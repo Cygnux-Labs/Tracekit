@@ -995,7 +995,8 @@ def _costs(agents):
 def lessons_part(rows, agents, calls, folder, now, since, known=None):
     """The LESSONS part (lessons.page) of rows and the transcripts' agents and calls, each project named by the
     folder its sessions ran in; `known`: the store's run ids, when read."""
-    cwds = {c["project"]: _shown(c["cwd"]) for c in calls.values() if c.get("cwd")}
+    last = {c["project"]: c["cwd"] for c in calls.values() if c.get("cwd")}   # each project's last call's folder
+    cwds = {p: _shown(cwd) for p, cwd in last.items()}   # _shown reads the filesystem: once a project, not a call
     return lessons.page(rows, calls, folder, _costs(agents), now, since, cwds, known)
 
 
