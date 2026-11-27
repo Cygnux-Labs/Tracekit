@@ -33,7 +33,7 @@ import threading
 import time
 from typing import Any, Collection, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
-from .analysis import analyse, analysed_run, workspace
+from .analysis import analyse, analysed_run, influence_graph, workspace
 from .core import (GENESIS, OWNER, REF, SCHEMA, content_hash, event_hash, event_problem, load_run, referenced_refs,
                    ts_seconds)
 from .evals import list_runs
@@ -439,7 +439,8 @@ class Store:
         return out
 
     def detail(self, run_id: str) -> Dict[str, Any]:
-        """run_detail() of one run, plus `replay`: its program and whether this server may replay it."""
+        """run_detail() of one run, plus `influence`: the influence graph of this run alone (the workspace's is across
+        every run), and `replay`: its program and whether this server may replay it."""
         path = self.run_path(run_id)
         if not os.path.exists(os.path.join(path, "events.jsonl")):
             raise IngestError(404, "no such run")
@@ -448,7 +449,8 @@ class Store:
             raise IngestError(422, "this run cannot be analysed: " + a["summary"]["broken"])
         run = a["run"]
         prog = run.start.get("program")
-        return {**run_detail(run), "replay": {"program": prog, "allowed": bool(prog) and prog in self.allow}}
+        return {**run_detail(run), "influence": influence_graph([(run, a["graph"])]),
+                "replay": {"program": prog, "allowed": bool(prog) and prog in self.allow}}
 
     # -- ingest
     def _head(self, path: str) -> Dict[str, Any]:

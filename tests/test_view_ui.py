@@ -3392,6 +3392,31 @@ class PlainPages(unittest.TestCase):
             process.stdout.write(JSON.stringify([same, writes]));"""))
         self.assertEqual(out, [1, 2])
 
+    def test_influence_of_a_selected_signed_run_is_that_runs_alone(self):
+        """INFLUENCE was every run's, whichever run was selected: a run's page listed other runs' sources and calls.
+        With a signed run selected it draws the influence of its own why import (its detail's), says which run in its
+        summary, and says "this run" when it has nothing; with none selected it is every run's, as before."""
+        needs_node(self)
+        S = self.STORE
+        own = {"sources": S["sources"][:1], "outcomes": [], "edges": [], "groups": []}
+        out = json.loads(page_js(self.INFLUENCE + ["NEEDWHY", "whyRef", "whyRunOf", "whyDetail", "renderWhyView"], f"""
+            let VIEW = "influence", WRUN = null, WPICK = null, WBUSY = null, WMSG = "", wvKey = "", scope = null, selected = null;
+            const V2 = true, GV = {{ inferred: false, ruled: false, focus: null, fit: true }}, RUNS = new Map([["sig1", {{ id: "sig1", verdict: "verified" }}]]), TZ = "UTC";
+            const WD = new Map([["tk-sig1-abc", {{ influence: {json.dumps(own)} }}]]);
+            const document = {{ body: {{ classList: {{ toggle() {{}} }} }}, activeElement: null }};
+            const WHY = {{ runs: [{{ run_id: "other", agents: [] }}, {{ run_id: "tk-sig1-abc", agents: [] }}], calls: {{}},
+                          influence: {{ sources: {json.dumps(S["sources"])}, outcomes: [], edges: {json.dumps(S["edges"])}, groups: {json.dumps(S["groups"])} }} }};
+            const el = {{ clientWidth: 900, clientHeight: 600 }}, got = {{ whyv: el }}, $ = id => got[id] ??= {{}};
+            const out = [];
+            renderWhyView(); out.push(got.wvsum.textContent);   // nothing selected: every run's
+            scope = "sig1"; renderWhyView(); out.push(got.wvsum.textContent);   // a signed run: its own
+            WD.set("tk-sig1-abc", {{ influence: {{ sources: [], outcomes: [], edges: [], groups: [] }} }}); wvKey = ""; renderWhyView();
+            out.push(got.wvsum.textContent, /Nothing yet: no model call in this run had/.test(got.whyv.innerHTML));
+            process.stdout.write(JSON.stringify(out));"""))
+        self.assertEqual(out[0], f"{len(S['groups'])} kinds of content · {len(S['sources'])} sources · 0 tools")
+        self.assertEqual(out[1], "0 kinds of content · 1 source · 0 tools · run sig1")
+        self.assertEqual(out[2:], ["0 kinds of content · 0 sources · 0 tools · run sig1", True])
+
     def test_influence_flow_and_answer_open_a_row_mark_its_tool_and_scroll_to_it(self):
         needs_node(self)
         S = self.STORE

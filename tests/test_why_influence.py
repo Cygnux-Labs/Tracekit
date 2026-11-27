@@ -751,6 +751,22 @@ class Workspace(unittest.TestCase):
             f.write(json.dumps({**load_run(log).events[-1], "id": "later"}) + "\n")
         self.assertEqual(sorted(map(os.path.basename, store.paths())), sorted(["desk", os.path.basename(imported)]))
 
+    def test_a_runs_detail_carries_the_influence_of_that_run_alone(self):
+        """The workspace's influence graph is across every run; a run's detail has its own, so INFLUENCE can show the
+        run being looked at without the others' sources and calls."""
+        store = Store(os.path.join(self.tmp, "runs"))
+        _, first = self.logged(store, "one")
+        _, second = self.logged(store, "two")
+        store.scan(announce=False)
+        ws = store.workspace()
+        self.assertEqual({c["run"] for c in ws["influence"]["calls"]}, {os.path.basename(first), os.path.basename(second)})
+        for imported in (first, second):
+            with self.subTest(run=os.path.basename(imported)):
+                own = store.detail(os.path.basename(imported))["influence"]
+                self.assertEqual([(c["run"], c["tool"], c["ended"]) for c in own["calls"]],
+                                 [(os.path.basename(imported), "send_email", "blocked")])
+                self.assertEqual(own["calls_total"], 1)
+
     def test_only_a_real_merge_covers_a_log(self):
         """A run another ingest token sent, named as the victim's import and ending with its last event id, hid the
         victim's run and its alerts (the review's p4); so did a tk-tk- folder an import's (p4b)."""
