@@ -45,6 +45,10 @@ SHELL_ENV = ("TRACEKIT_POLICY", "TRACEKIT_SOCKET", "TRACEKIT_CLIENT_HOME", "TRAC
              "GEMINI_CLI_TRUST_WORKSPACE", "GEMINI_RESTRICTED_MODE")
 PROXIES = urllib.request.getproxies()
 
+# The store's trust check rejects group-writable files, so a shell umask of 002 failed tests that make files and
+# expect them trusted. Set at import, so every xdist worker has it.
+os.umask(0o022)
+
 # A test's servers stop when it ends, and shutdown() returns once serve_forever sees it: after up to a poll interval
 # (the stdlib's 0.5 s, the signer's 0.2 s). Thousands stop in a run; polled every 0.02 s they stop at once.
 _serve_forever = socketserver.BaseServer.serve_forever
