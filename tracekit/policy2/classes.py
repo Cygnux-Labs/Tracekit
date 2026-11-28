@@ -4,6 +4,7 @@ The tool's class comes from the policy's `tools` map, never from the caller. A s
 shell.py in the engine. Fields that need signer state (payment.new_payee) are not extracted yet.
 """
 import fnmatch
+import functools
 import ipaddress
 import posixpath
 import re
@@ -143,17 +144,25 @@ def fs_path(raw):
     return "/".join(p for p in tail if p not in ("", "."))
 
 
-def fs_forms(raw):
-    """What a path rule matches: fs_path(raw) and, when a `..` cut it short, also the lexically normalised path (the
-    target unless a symlink redirects it); each also as Windows opens it (_windows) and casefolded, because the
-    agent's file system may ignore case (macOS, Windows) whatever the signer's does."""
-    if not isinstance(raw, str):
-        return []
+def _forms(raw):
     forms = [fs_path(raw)]
     if ".." in raw.replace("\\", "/").split("/"):
         forms.append(posixpath.normpath(raw.replace("\\", "/")))
     forms += [_windows(f) for f in forms]
-    return list(dict.fromkeys(forms + [f.casefold() for f in forms]))
+    return tuple(dict.fromkeys(forms + [f.casefold() for f in forms]))
+
+
+_kept_forms = functools.lru_cache(maxsize=1024)(_forms)
+
+
+def fs_forms(raw):
+    """What a path rule matches: fs_path(raw) and, when a `..` cut it short, also the lexically normalised path (the
+    target unless a symlink redirects it); each also as Windows opens it (_windows) and casefolded, because the
+    agent's file system may ignore case (macOS, Windows) whatever the signer's does. A call reads each path several
+    times, and agents repeat paths: the forms of a short one are kept."""
+    if not isinstance(raw, str):
+        return []
+    return list(_kept_forms(raw) if len(raw) <= 256 else _forms(raw))
 
 
 def _windows(path):
