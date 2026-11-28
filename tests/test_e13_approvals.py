@@ -117,6 +117,26 @@ class TestBinding(Signer):
         first = self.s.call(APPROVER, "approval_decide", req)
         self.final(aid)
         self.assertEqual(self.s.call(APPROVER, "approval_decide", req), first)
+        self.assertEqual(len(self.records("approval")), 1)   # the retry signs nothing new
+
+    def test_a_retry_after_run_final_spends_an_event_as_any_call_does(self):
+        """The writer answers a retry from its request-id cache, so the event rate limit counts it."""
+        aid = self.pending("mail")
+        req = {"request_id": "approval-retry-after-final", "approval_id": aid, "decision": "approve"}
+        first = self.s.call(APPROVER, "approval_decide", req)
+        self.final(aid)
+        with mock.patch.object(self.s.quotas, "limits", svc.Limits(events_per_s=1e-6, burst=1)):
+            self.assertEqual(self.s.call(APPROVER, "approval_decide", req), first)
+            self.refused("quota_exceeded", self.s.call, APPROVER, "approval_decide", req)
+
+    def test_the_run_owner_answering_under_its_own_requests_id_gets_a_conflict(self):
+        """The cache is keyed by who calls: the owner's approval_request id names that request, so an answer under it
+        is a conflict, never an answer, and the approval stays requested."""
+        with mock.patch.object(uuid, "uuid4", return_value=types.SimpleNamespace(hex="own")):
+            aid = self.pending("mail")
+        self.refused("conflict", self.s.call, self.s.identity, "approval_decide",
+                     {"request_id": "aown", "approval_id": aid, "decision": "approve"})
+        self.assertEqual(self.s.log.approvals[aid]["state"], "requested")
 
     def test_another_identity_replaying_an_answers_request_id_after_run_final_is_refused(self):
         aid = self.pending("mail")

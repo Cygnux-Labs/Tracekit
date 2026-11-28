@@ -4431,6 +4431,7 @@ class SignerService:
         # a retry gets its first answer even once the run is final and the approval gone (#765); not a viewer's
         # (`bridge`): its cache key is the person's, with no tenant, and only _visible checks the tenant
         if bridge is None and (identity.scheme, identity.subject, req["request_id"]) in self.log.done:
+            self.quotas.take_event(identity)   # the writer answers a retry as it does any call
             found, out = self.log.cached(identity, method, req)
             if found:
                 return out
