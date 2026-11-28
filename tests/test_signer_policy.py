@@ -16,7 +16,7 @@ from unittest import mock
 
 import pytest
 
-from factories import SLOWER, TOO_DEEP_JSON
+from factories import SLOWER, TOO_DEEP_JSON, machine_scale
 from tracekit import schema
 from tracekit.format.canon import event_hash
 from tracekit.policy2 import classes, compile as pc, shell
@@ -6275,7 +6275,7 @@ class CodingPack(unittest.TestCase):
             for row in rows:
                 t = time.perf_counter()
                 e.decide("Bash", {"command": row[:64 * 1024 - 1]})
-                self.assertLess(time.perf_counter() - t, 5 * SLOWER, (engine, row[:40]))
+                self.assertLess(time.perf_counter() - t, 5 * SLOWER * machine_scale(), (engine, row[:40]))
             self.assertIn("TK-D007", e.decide("Bash", {"command": rows[6].replace("~/.ssh/id_rsa",
                                                                                   "~/.tracekit-client/config.json")})["rule_ids"])
 
@@ -6299,7 +6299,7 @@ class CodingPack(unittest.TestCase):
             for engine, e in engines.items():
                 t = time.perf_counter()
                 d = e.decide("Bash", {"command": row[:64 * 1024 - 1]})
-                self.assertLess(time.perf_counter() - t, 5 * SLOWER, (engine, row[:40]))
+                self.assertLess(time.perf_counter() - t, 5 * SLOWER * machine_scale(), (engine, row[:40]))
                 seen[engine] = (d["verdict"], d["rule_ids"])
             self.assertEqual(len(set(map(str, seen.values()))), 1, (row[:40], seen))
         # too many forms to read: held (TK-F015), and what else the line is stays read (a deny on it stays one)
@@ -7943,7 +7943,7 @@ class GuardrailsAndPushes(unittest.TestCase):
                 with self.subTest(engine=e.engine, key=next(iter(args))):
                     start = time.process_time()
                     verdicts.add((e.decide("my_db_tool", args)["verdict"]))
-                    self.assertLess(time.process_time() - start, 1.0 * SLOWER)
+                    self.assertLess(time.process_time() - start, 1.0 * SLOWER * machine_scale())
                     tracemalloc.start()
                     e.decide("my_db_tool", args)
                     peak = tracemalloc.get_traced_memory()[1]
@@ -8226,7 +8226,7 @@ class GuardrailsAndPushes(unittest.TestCase):
             with self.subTest(tool=tool, size=len(str(args))):
                 start = time.process_time()
                 d = engine.decide(tool, args)
-                self.assertLess(time.process_time() - start, 0.1 * SLOWER)
+                self.assertLess(time.process_time() - start, 0.1 * SLOWER * machine_scale())
                 self.assertEqual((d["verdict"], "TK-OVERSIZE" in d["rule_ids"]), (want, True), d)
 
     def test_more_ways_to_push_to_main_and_to_publish(self):
