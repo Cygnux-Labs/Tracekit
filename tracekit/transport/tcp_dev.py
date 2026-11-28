@@ -52,6 +52,7 @@ class TcpDevServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     # lean: one thread per connection, and the read timeout is per recv, not per frame; a bounded pool and a frame
     # deadline when the signer service needs a connection cap
     daemon_threads = True
+    request_queue_size = 256   # socketserver's 5 refuses the rest of a burst of connects at once (EAGAIN on Linux)
 
     def __init__(self, endpoint_path, token, handle_frame, read_timeout=READ_TIMEOUT_S, publish=None):
         """Binds, then writes `endpoint_path`: the port and token, plus the fields of `publish`."""
