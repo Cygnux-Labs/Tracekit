@@ -3445,9 +3445,9 @@ _DATA_MODULES = {"json": {"load", "loads", "dump", "dumps"}, "csv": {"reader", "
 _DATA_BUILTINS = frozenset((
     "len int float str bool list dict tuple set range enumerate min max sum sorted any all zip repr print open "
     "ValueError KeyError IndexError TypeError").split())
-_DATA_CALLS = frozenset(("json.load", "json.loads", "json.dump", "json.dumps", "csv.reader", "csv.DictReader",
-                         "sys.stdin.read", "sys.stdin.readline", "sys.stdin.readlines")) | (
+_DATA_CALLS = frozenset(("json.load", "json.loads", "json.dump", "json.dumps", "csv.reader", "csv.DictReader")) | (
     _DATA_BUILTINS - {"ValueError", "KeyError", "IndexError", "TypeError"})
+_READ_METHODS = ("read", "readline", "readlines")   # (of stdin, or of the file open() gives)
 # the statements and expressions it is made of: no function, class, lambda, yield, await, walrus, global, raise,
 # delete or starred form; a name it binds can't be used to call anything (_DATA_CALLS names only)
 _DATA_NODES = tuple(getattr(ast, n) for n in (
@@ -3518,11 +3518,12 @@ def _is_safe_python_data_eval(code):
                 if n.attr not in _DATA_MODULES[named.get(n.value.id, n.value.id)]:
                     return False
                 based.add(id(n.value))
-            elif resolve(n.value) == "sys.stdin" and n.attr not in ("read", "readline", "readlines"):
+            elif resolve(n.value) == "sys.stdin" and n.attr not in _READ_METHODS:
                 return False
         elif isinstance(n, ast.Call):
-            name = resolve(n.func)
-            if name not in _DATA_CALLS or name == "open" and not _opens_argv_for_reading(n, resolve) or \
+            name = resolve(n.func) or ""
+            if not (name in _DATA_CALLS or isinstance(n.func, ast.Attribute) and n.func.attr in _READ_METHODS) or \
+                    name == "open" and not _opens_argv_for_reading(n, resolve) or \
                     name.partition(".")[0] in ("json", "csv") and not all(
                     isinstance(k.value, ast.Constant) for k in n.keywords) or any(k.arg is None for k in n.keywords):
                 return False
