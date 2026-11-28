@@ -1,6 +1,6 @@
 """The single writer of a record log (04-design §2.4, decision S1).
 
-Handlers enqueue a function with a Future and wait. One writer thread drains up to BATCH queued items (no linger) and
+Handlers enqueue a function with a Reply and wait. One writer thread drains up to BATCH queued items (no linger) and
 runs each against the cached run state: the request_id check, lifecycle and client counters here, then the item's own
 checks and writes. A refused item is rolled back through the batch's undo log, so it leaves no state anywhere. The
 writer assigns seq/prev_hash and run_seq/run_prev_hash, signs with the cached key and hands the whole batch to one
@@ -20,7 +20,6 @@ import threading
 import time
 import types
 from collections import OrderedDict, deque
-from concurrent.futures import Future
 
 from tracekit.core import now_ts
 from tracekit.format import registry
@@ -647,6 +646,31 @@ class Tx:
                          source="signer")
 
 
+class Reply:
+    """The writer's answer to one queued item: set once, by the writer; result() waits for it (a Future's condition
+    variable and callbacks cost more per item than the item's own handler)."""
+    __slots__ = ("_ready", "_value", "_error")
+
+    def __init__(self):
+        self._ready = threading.Lock()
+        self._ready.acquire()
+        self._value = self._error = None
+
+    def set_result(self, value):
+        self._value = value
+        self._ready.release()
+
+    def set_exception(self, error):
+        self._error = error
+        self._ready.release()
+
+    def result(self):
+        self._ready.acquire()
+        if self._error is not None:
+            raise self._error
+        return self._value
+
+
 class RecordLog:
     def __init__(self, storage, open_storage, sign, quotas, salt, metrics, bridge=None, certify=None, detector=None,
                  labels=None):
@@ -1023,7 +1047,7 @@ class RecordLog:
         return self._wait(fn)
 
     def _wait(self, fn):
-        fut = Future()
+        fut = Reply()
         with self._closing:   # nothing is queued behind close()'s None, which the writer never reads past
             if self._closed:
                 raise RPCError("unavailable", "the signer is shutting down")
@@ -1191,7 +1215,7 @@ class RecordLog:
                                 "failed, so the index never read them")
         since, err = self.down
         self.down = None
-        fut = Future()
+        fut = Reply()
         self._commit([(lambda tx: (tx.gap("signer_unavailable", f"storage refused writes: {err}", from_ts=since,
                                           to_ts=now_ts()), self._startup_records(tx)), fut)])
         return self.down is None
