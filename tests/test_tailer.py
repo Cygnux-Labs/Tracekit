@@ -2,6 +2,7 @@
 transcript, each way of losing the transcript (a signer-written tailer_lost gap), the delegated token the system-mode
 tailer calls with, and the hook starting it at SessionStart."""
 import contextlib
+import glob
 import io
 import json
 import os
@@ -993,6 +994,29 @@ class HookStartsTheTailer(unittest.TestCase):
     def test_session_with_an_old_end_marker_starts_at_registration(self):
         path = self.transcript(PROMPT, TOOL_USE)
         files.write_json(self.cc._state("s1", self.cc.ENDED), {})
+        popen = self.popen()
+        self.assertEqual(self.prompt(path, popen), 0)
+        handle = json.loads(popen.return_value.stdin.write.call_args.args[0])
+        self.assertEqual(handle["offsets"], {path: os.path.getsize(path)})
+
+    def test_session_end_marker_with_a_bad_subagent_offset_starts_at_registration(self):
+        path = self.transcript(PROMPT, TOOL_USE)
+        sub = os.path.join(self.d, "t", "subagents", "agent-a1.jsonl")
+        os.makedirs(os.path.dirname(sub))
+        with open(sub, "wb") as f:
+            f.write(line(PROMPT))
+        for bad in ("7", -1, 1.5, True):
+            with self.subTest(bad=bad):
+                files.write_json(self.cc._state("s1", self.cc.ENDED), {path: 0, sub: bad})
+                popen = self.popen()
+                self.assertEqual(self.prompt(path, popen), 0)
+                handle = json.loads(popen.return_value.stdin.write.call_args.args[0])
+                self.assertEqual(handle["offsets"], {path: os.path.getsize(path), sub: len(line(PROMPT))})
+                for f in glob.glob(glob.escape(self.cc._state("s1")[:-len(".json")]) + ".*"):
+                    os.remove(f)   # the run's state and tailer files; the marker is written again
+
+    def test_session_with_no_state_and_no_end_marker_starts_at_registration(self):
+        path = self.transcript(PROMPT, TOOL_USE)
         popen = self.popen()
         self.assertEqual(self.prompt(path, popen), 0)
         handle = json.loads(popen.return_value.stdin.write.call_args.args[0])
