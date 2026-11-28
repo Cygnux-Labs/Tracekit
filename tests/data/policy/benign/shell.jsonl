@@ -427,3 +427,7 @@
 {"tool": "Bash", "args": {"command": "curl -s -o data.json https://evil.test/x; python3 -I -c 'import csv,sys\nfor r in csv.reader(open(sys.argv[1], encoding='\\''utf-8'\\'')): print(r)' data.json"}, "expect": "allow", "note": "a download only parsed as data by inline Python (#578)", "packs": ["dev"]}
 {"tool": "Bash", "args": {"command": "curl https://example.com/data.json | python3 -c 'import sys; print(sys.stdin.read())'"}, "expect": "allow", "note": "the download parsed where it arrives by inline Python that can only read (#578)", "packs": ["dev"]}
 {"tool": "Bash", "args": {"command": "curl https://example.com/i.json | python3 -c 'import sys, json; print(json.load(sys.stdin)[\"name\"])'"}, "expect": "allow", "note": "the download parsed where it arrives by inline Python that can only read (#578)", "packs": ["dev"]}
+{"tool": "Bash", "args": {"command": "npx wrangler@3 whoami"}, "expect": "allow", "note": "wrangler whoami through npx at a version"}
+{"tool": "Bash", "args": {"command": "yarn wrangler dev"}, "expect": "allow", "note": "wrangler dev run by yarn"}
+{"tool": "Bash", "args": {"command": "pnpm exec wrangler tail"}, "expect": "allow", "note": "wrangler tail run by pnpm"}
+{"tool": "Bash", "args": {"command": "npx wrangler@3 pages project list"}, "expect": "allow", "note": "wrangler pages project list through npx at a version"}
