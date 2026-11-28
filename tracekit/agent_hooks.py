@@ -2251,6 +2251,12 @@ def config_path(harness, project=None, home=None):
             "goose": os.path.join(base, ".agents", "plugins", "tracekit", "hooks", "hooks.json"),
             "qwen": os.path.join(qwen, "settings.json"),
             "droid": os.path.join(base, ".factory", "hooks.json"),
+            # OpenClaw loads a plugin from <state dir>/extensions/<plugin id>/ (openclaw plugins list: "global:
+            # tracekit-recorder/dist/index.js" for a plugin there; 2026.11.10). `openclaw plugins install --help`
+            # and `plugins --help` show no project or workspace scope, so a project and a user share this path
+            # lean: another state directory (if OpenClaw has a way to move it) is not read here
+            "openclaw": os.path.join(home or os.path.expanduser("~"), ".openclaw", "extensions", "tracekit",
+                                     "index.js"),
             "antigravity": os.path.join(base, ".agents", "hooks.json") if project else
                            os.path.join(base, ".gemini", "config", "hooks.json"),
             "opencode": os.path.join(base, ".opencode", "plugin", "tracekit.js") if project else
@@ -2572,6 +2578,133 @@ def _install_opencode(path, uninstall=False, v2=False, python=None, harness="ope
                 files.write(d, name, plugin, 0o600)
         finally:
             files.close(d)
+    except (files.UnsafePath, OSError) as e:
+        raise SettingsError(f"{path}: {e}") from e
+    _said(path, {old} - {None}, uninstall, v2)
+    return path
+
+
+OPENCLAW_PLUGIN = r"""__MARKER__
+import { spawn } from "node:child_process";
+const commands = __COMMANDS__;
+// above the most a hook takes to answer, a held call's approval wait included (APPROVAL_WAIT_S): a hook still running
+// then hung, so it is killed and its call blocked. OpenClaw's own timeout for this handler is plugins.entries.tracekit.
+// hooks.timeouts.before_tool_call, which tracekit init raises to 600000 ms (the default, 15 s, would block a held call)
+const KILL_MS = 600000;
+
+function tracekit(event, payload) {
+  return new Promise((resolve) => {
+    let done = false, timer, stderr = "";
+    const finish = (result) => { if (!done) { done = true; clearTimeout(timer); resolve(result); } };
+    try {
+      const argv = commands[event];
+      const child = spawn(argv[0], argv.slice(1), { cwd: process.cwd(), stdio: ["pipe", "ignore", "pipe"] });
+      timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        finish({ code: 1, message: `[tracekit] the hook did not answer in ${KILL_MS / 1000} s: stopped` });
+      }, KILL_MS);
+      child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-4096); });
+      child.on("error", (error) => finish({ code: 1, message: `[tracekit] hook error (${error})` }));
+      child.on("close", (code) => finish({ code: code === null ? 1 : code, message: stderr.trim() }));
+      child.stdin.on("error", () => {});
+      child.stdin.end(JSON.stringify({ hook_event_name: event, ...payload }));
+    } catch (error) {
+      finish({ code: 1, message: `[tracekit] hook error (${error})` });
+    }
+  });
+}
+
+export default {
+  id: "tracekit",
+  name: "Tracekit",
+  description: "Tracekit hooks: policy gates and signed records for OpenClaw tool calls.",
+  register(api) {
+    api.on("before_tool_call", async (event, ctx) => {
+      const result = await tracekit("tool.execute.before", {
+        session_id: ctx && ctx.sessionId, tool_use_id: event.toolCallId, tool_name: event.toolName,
+        tool_input: event.params,
+      });
+      if (result.code !== 0) {   // blocked (2), or the hook could not decide the call: it doesn't run
+        return { block: true, blockReason: result.message || "Blocked by Tracekit: the hook could not decide this call" };
+      }
+    });
+    api.on("after_tool_call", async (event, ctx) => {   // observes only; a result is optional, so none is not success
+      const result = await tracekit("tool.execute.after", {
+        session_id: ctx && ctx.sessionId, tool_use_id: event.toolCallId, tool_name: event.toolName,
+        tool_input: event.params, tool_response: event.error ? { error: event.error } : event.result,
+      });
+      if (result.code !== 0) console.error(result.message);
+    });
+  },
+};
+"""
+OPENCLAW_SIBLINGS = ("openclaw.plugin.json", "package.json")
+
+
+def _openclaw_plugin(python, v2):
+    """OpenClaw's plugin index.js: before_tool_call spawns the hook without blocking the Gateway and returns
+    {block: true, blockReason} unless it exits 0, and blocks on any error or after 600 s (OpenClaw runs this handler
+    fail-closed). The hook runs as install._hook_command does (python, or this interpreter)."""
+    from .install import _dev_hook_argv
+    module = V2_MODULE if v2 else "tracekit.agent_hooks"
+    commands = {ev: [python, "-I", "-m", module, "openclaw", ev] if python else
+                _dev_hook_argv(module, "entry", ("openclaw", ev)) for ev in ("tool.execute.before", "tool.execute.after")}
+    return OPENCLAW_PLUGIN.replace("__MARKER__", _plugin_marker("openclaw")).replace("__COMMANDS__",
+                                                                                      json.dumps(commands))
+
+
+def _openclaw_files(main, python, v2):
+    manifest = {"id": "tracekit", "name": "Tracekit",
+                "description": "Tracekit hooks: policy gates and signed records for OpenClaw tool calls.",
+                "configSchema": {"type": "object", "additionalProperties": False, "properties": {}},
+                "activation": {"onStartup": True, "onCapabilities": ["hook"]}}
+    package = {"name": "openclaw-plugin-tracekit", "version": __version__, "type": "module", "private": True,
+               "openclaw": {"extensions": ["./" + main], "compat": {"pluginApi": ">=2026.5.17"}}}
+    return {main: _openclaw_plugin(python, v2), "openclaw.plugin.json": json.dumps(manifest, indent=2) + "\n",
+            "package.json": json.dumps(package, indent=2) + "\n"}
+
+
+def _install_openclaw(path, uninstall=False, v2=False, python=None):
+    """Write (or remove) Tracekit's OpenClaw plugin folder: `path` (index.js, which carries the marker), its manifest
+    and package.json. A folder whose index.js isn't Tracekit's, or that holds a manifest without one, is left alone.
+    Only files are written: enabling the plugin and raising its hook timeout are `openclaw` commands (tracekit init)."""
+    from .deploy import files
+    from .install import SettingsError
+    path = os.path.abspath(path)
+    folder, main = os.path.split(path)
+    if uninstall and not os.path.lexists(path):   # nothing to remove: no directory made for it either
+        return path
+    try:
+        os.makedirs(folder, exist_ok=True)
+        d = files.open_dir(folder)
+        try:
+            raw = files.read(d, main)
+            try:
+                text = raw.decode("utf-8") if raw is not None else ""
+            except UnicodeDecodeError as e:
+                raise SettingsError(f"{path} is not UTF-8; Tracekit did not change it.") from e
+            if raw is not None and _plugin_marker("openclaw") not in text or raw is None and any(
+                    files.read(d, n) is not None for n in OPENCLAW_SIBLINGS):
+                raise SettingsError(f"{folder} holds an OpenClaw plugin that is not Tracekit's; Tracekit did not "
+                                    "change it.")
+            old = _version(text)
+            wanted = {} if uninstall else {n: t.encode("utf-8") for n, t in _openclaw_files(main, python, v2).items()}
+            for name, data in wanted.items():
+                current = files.read(d, name)
+                if current not in (None, data):
+                    files.backup(d, name, current)
+                if current != data:
+                    files.write(d, name, data, 0o600)
+            if uninstall:
+                for name in (main, *OPENCLAW_SIBLINGS):
+                    if files.read(d, name) is not None:
+                        os.unlink(name if isinstance(d, int) else os.path.join(folder, name),
+                                  **({"dir_fd": d} if isinstance(d, int) else {}))
+        finally:
+            files.close(d)
+        if uninstall:
+            with contextlib.suppress(OSError):   # only if nothing else is in it
+                os.rmdir(folder)
     except (files.UnsafePath, OSError) as e:
         raise SettingsError(f"{path}: {e}") from e
     _said(path, {old} - {None}, uninstall, v2)
@@ -3375,6 +3508,8 @@ def install(harness, project=None, uninstall=False, v2=False, python=None, path=
         return _install_cline(path, uninstall, v2, python)
     if harness == "kiro":
         return _install_kiro(path, uninstall, v2, python)
+    if harness == "openclaw":
+        return _install_openclaw(path, uninstall, v2, python)
     if harness in ("droid", "copilot") and uninstall and not os.path.exists(path):   # nothing to remove: no file made
         if harness == "copilot" and project:
             _copilot_exclude(path, project, uninstall, False)

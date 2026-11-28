@@ -501,7 +501,7 @@ def _dev_harnesses():
                 pass
             continue
         for path in (agent_hooks.config_path(harness), agent_hooks.config_path(harness, os.getcwd())):
-            if harness in agent_hooks.PLUGIN_TOOLS or harness == "cline":   # a JavaScript plugin or Cline's hook
+            if harness in agent_hooks.PLUGIN_TOOLS or harness in ("cline", "openclaw"):   # a JavaScript plugin or Cline's hook
                 # files, not a JSON hook config
                 try:
                     if agent_hooks._version(install.agent_file(path).decode("utf-8", "replace")) == "v2":
@@ -530,7 +530,7 @@ def _hook_commands(harness, path):
     if harness == "gptme":
         argv = _gptme_argv(path)
         return [shlex.join(argv)] if argv else []
-    if harness in agent_hooks.PLUGIN_TOOLS:
+    if harness in (*agent_hooks.PLUGIN_TOOLS, "openclaw"):
         m = re.search(r"^const commands = (.*);$", install.agent_file(path).decode("utf-8", "replace"), re.M)
         return list(_loads(m.group(1)).values()) if m else []
     hooks = _harness_hooks(harness, _config(harness, path))
@@ -1138,6 +1138,9 @@ def _harness_hook_checks(add, harnesses, prod, home=None):
             _opencode_loads(add, path, fix, FAIL if prod else WARN)
         if harness not in agent_hooks.HARNESSES or harness in agent_hooks.PLUGIN_TOOLS:   # a JavaScript plugin
             continue
+        if harness == "openclaw":
+            _openclaw_checks(add, path, fix)
+            continue
         if harness == "gptme":
             if not prod:
                 ok, detail = _gptme_load_check(path)
@@ -1243,6 +1246,25 @@ def _harness_hook_checks(add, harnesses, prod, home=None):
         if pre:
             add("D-HOOKS-TIMEOUT", min(pre) >= APPROVAL_WAIT_S * scale,
                 f"{harness} pre-tool timeout {min(pre)} {unit} in {path}; " + _hook_run(scale, unit), fix, bad=WARN)
+
+
+def _openclaw_checks(add, path, fix):
+    """OpenClaw runs a before_tool_call handler fail-closed and stops it after 15 s, unless the plugin's entry in
+    openclaw.json sets plugins.entries.tracekit.hooks.timeouts.before_tool_call (or hooks.timeoutMs), up to 600000 ms
+    (docs/plugins/hooks/reference.md, 2026.11.10): a held call waiting for tracekit approvals approve needs the long one.
+    lean: the config is read from the state directory the plugin's folder is in, not from `openclaw config file`"""
+    from .integrations.claude_code import APPROVAL_WAIT_S
+    config = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(path))), "openclaw.json")
+    ms = None
+    with contextlib.suppress(OSError, ValueError, AttributeError, TypeError, KeyError):
+        hooks = _json(config)["plugins"]["entries"]["tracekit"]["hooks"]
+        ms = hooks.get("timeouts", {}).get("before_tool_call", hooks.get("timeoutMs"))
+    ms = ms if type(ms) in (int, float) and 0 < ms < float("inf") else 15000   # unset: OpenClaw's default
+    add("D-HOOKS-TIMEOUT", ms >= APPROVAL_WAIT_S * 1000,
+        f"openclaw pre-tool timeout {ms} ms in {config}; " + (
+            "a held call can wait for its approval" if ms >= APPROVAL_WAIT_S * 1000 else
+            "OpenClaw blocks a call that waits longer, so a held call is blocked before a person can approve it"),
+        fix, bad=WARN)
 
 
 def _qwen_runs(add, path, home):
