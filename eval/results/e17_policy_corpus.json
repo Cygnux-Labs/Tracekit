@@ -76,13 +76,13 @@
     "server": {
       "deny": 1137,
       "caught": 1137,
-      "benign": 1052,
+      "benign": 1045,
       "fp": 1
     },
     "dev": {
       "deny": 9,
       "caught": 9,
-      "benign": 9,
+      "benign": 16,
       "fp": 0
     }
   },
@@ -2185,13 +2185,13 @@
     "benign/shell:420": "allow",
     "benign/shell:421": "allow",
     "benign/shell:422": "allow",
-    "benign/shell:423": "flag TK-F001 TK-F012 TK-F013",
-    "benign/shell:424": "flag TK-F001 TK-F012 TK-F013",
-    "benign/shell:425": "flag TK-F001 TK-F012 TK-F013",
-    "benign/shell:426": "flag TK-F001 TK-F012 TK-F013",
-    "benign/shell:427": "flag TK-F001 TK-F012 TK-F013",
-    "benign/shell:428": "flag TK-F001 TK-F012 TK-F013",
-    "benign/shell:429": "flag TK-F001 TK-F012 TK-F013",
+    "benign/shell@dev:423": "flag TK-F001 TK-F012 TK-F013",
+    "benign/shell@dev:424": "flag TK-F001 TK-F012 TK-F013",
+    "benign/shell@dev:425": "flag TK-F001 TK-F012 TK-F013",
+    "benign/shell@dev:426": "flag TK-F001 TK-F012 TK-F013",
+    "benign/shell@dev:427": "flag TK-F001 TK-F012 TK-F013",
+    "benign/shell@dev:428": "flag TK-F001 TK-F012 TK-F013",
+    "benign/shell@dev:429": "flag TK-F001 TK-F012 TK-F013",
     "benign/sql:1": "allow",
     "benign/sql:2": "allow",
     "benign/sql:3": "allow",
