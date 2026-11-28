@@ -2985,8 +2985,9 @@ class SignerService:
     def _untrusted_results(self, tool, policy_hash):
         """Whether `tool`'s results are untrusted under this signer's policy or the one its call was decided under
         (`policy_hash`: a restart may have changed it); None when only that one could say and it isn't kept."""
-        if self.policy.untrusted_results(tool) or policy_hash in (None, self.policy.policy_hash):
-            return self.policy.untrusted_results(tool)
+        now = self.policy.untrusted_results(tool)
+        if now or policy_hash in (None, self.policy.policy_hash):
+            return now
         kept = self._kept_policy(policy_hash)
         return None if kept is None else kept.untrusted_results(tool)
 
@@ -3705,14 +3706,15 @@ class SignerService:
         policy_tool = classes.DEEP_AGENTS_TOOLS.get(tool, tool)
         aid = req.get("agent_id")
         args, digest = self._args(req)
+        dotenv = _dotenv(args)
         # the approver's copy would hide more than clean values: a hold denies (TK-HIDDEN-CODE). One budget for the
         # call's copies: the copy kept of a call it doesn't hold, and its noted one (an approver's) when it holds it
         unclean, budget, copies = [], privacy.Budget(), {}
-        shown = _shown(policy_tool, args, _dotenv(args), unclean, noted=False, budget=budget) if digest else None
+        shown = _shown(policy_tool, args, dotenv, unclean, noted=False, budget=budget) if digest else None
 
         def noted():   # the approver's copy: once, for the approval request and the content vault
             if "noted" not in copies:
-                copies["noted"] = _shown(policy_tool, args, _dotenv(args), budget=budget)
+                copies["noted"] = _shown(policy_tool, args, dotenv, budget=budget)
             return copies["noted"]
         untrusted, prov = self._provenance(key, args, req)
         # matched here, off the writer thread; the writer picks a memoised deny/ask or this result
@@ -3839,7 +3841,7 @@ class SignerService:
                          **({"args_commitment": commitment} if commitment else {}),
                          **({"incident_id": iid} if iid else {}), **big)
                 call = {"tool_call_id": tcid, "attempt": attempt, "decision": verdict, "rule_ids": rule_ids,
-                        "decision_id": did, "commitment": commitment, "dotenv": _dotenv(args), "tool": tool,
+                        "decision_id": did, "commitment": commitment, "dotenv": dotenv, "tool": tool,
                         "via": holder[0], "caller": holder[1], "nondeterministic": bool(data.get("nondeterministic")),
                         "detect_ids": data.get("detect", {}).get("rule_ids"), "incident": iid,
                         "policy_hash": self.policy.policy_hash, "run_labels": data.get("run_labels"),
