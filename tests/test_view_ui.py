@@ -3417,6 +3417,29 @@ class PlainPages(unittest.TestCase):
         self.assertEqual(out[1], "0 kinds of content · 1 source · 0 tools · run sig1")
         self.assertEqual(out[2:], ["0 kinds of content · 0 sources · 0 tools · run sig1", True])
 
+    def test_a_selected_run_whose_only_call_is_held_draws_that_call_as_held(self):
+        """A call held for a person and not answered yet has no result, so INFLUENCE left it out. A signed run whose
+        only call is held now draws it as a held tool node (not as a call that ran), under the content that came
+        before it, with the run named in the summary."""
+        needs_node(self)
+        own = {"sources": [{"id": "s3", "labels": ["a:UserPromptSubmit"], "trust": "trusted", "runs": 1, "cited_by": 1,
+                            "kind": "UserPromptSubmit", "preview": "x", "confirmed_tools": [], "seen": []}],
+               "outcomes": [], "edges": [{"source": "s3", "tool": "Deploy", "reach_runs": 1, "ended": {"held": 1}}],
+               "groups": [{"kind": "UserPromptSubmit", "trust": "trusted", "runs": 1, "reach": {"Deploy": 1},
+                           "ended": {"Deploy": {"held": 1}}}]}
+        page = page_js(self.INFLUENCE + ["NEEDWHY", "whyRef", "whyRunOf", "whyDetail", "renderWhyView"], f"""
+            let VIEW = "influence", WRUN = null, WPICK = null, WBUSY = null, WMSG = "", wvKey = "", scope = "sig1", selected = null;
+            const V2 = true, GV = {{ inferred: false, ruled: false, focus: null, fit: true }}, RUNS = new Map([["sig1", {{ id: "sig1", verdict: "verified" }}]]), TZ = "UTC";
+            const WD = new Map([["tk-sig1-abc", {{ influence: {json.dumps(own)} }}]]);
+            const document = {{ body: {{ classList: {{ toggle() {{}} }} }}, activeElement: null }};
+            const WHY = {{ runs: [{{ run_id: "tk-sig1-abc", agents: [] }}], calls: {{}}, influence: {{ sources: [], outcomes: [], edges: [], groups: [] }} }};
+            const el = {{ clientWidth: 900, clientHeight: 600 }}, got = {{ whyv: el }}, $ = id => got[id] ??= {{}};
+            renderWhyView(); process.stdout.write(JSON.stringify([got.wvsum.textContent, got.whyv.innerHTML]));""")
+        summary, drawn = json.loads(page)
+        self.assertTrue(summary.endswith("run sig1"), summary)
+        _, tools, _ = self.flow(drawn, ["UserPromptSubmit"], ["Deploy"])
+        self.assertEqual(tools, [["Deploy", "nd tl held"]])
+
     def test_influence_flow_and_answer_open_a_row_mark_its_tool_and_scroll_to_it(self):
         needs_node(self)
         S = self.STORE

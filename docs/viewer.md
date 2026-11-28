@@ -320,9 +320,11 @@ in run order (few or no links between them) wraps them into lines as wide as the
 at full size with FIT too (`scroll ↓` when it is taller). With ACTUAL SIZE another flowchart wider than its panel
 scrolls sideways (`scroll →` in the panel's title), and a clicked node is scrolled into view. A held call's node says how its approval ended
 (**APPROVED**, **REJECTED**, **EXPIRED**). The why views follow the run whose page is open; a run that failed
-verification has no graph, and GRAPH says why. A call held for a person and not answered yet has no result, so
-the why log leaves it out: a run whose only call is held shows an empty log, OVERVIEW and WHY say its held calls are in
-CALLS, and INFLUENCE does not count it.
+verification has no graph, and GRAPH says why. A call held for a person and not answered yet, in a run still open,
+is a **held call** node: it has the arguments and the signed decision it cites, and the edges a tool call has from what
+was read before it, but no result, and it is not a call that ran. INFLUENCE lists it as held. WHY asks of calls that
+ran or were stopped, so a run whose only call is held has nothing to investigate there, and OVERVIEW and WHY say its held
+calls are in CALLS. When the person answers, or the run ends, the held call is replaced by the call it became.
 
 With why logs (`--why DIR`, or a `why/` folder in the data dir) the viewer imports no signed run, so a run without a
 why log has no graph. GRAPH says so and names what shows it: `tracekit view` without `--why`, or, when the data dir

@@ -84,7 +84,7 @@ def signed_edges(run: Run, decision_of: Callable[[Any, Any, str], Optional[List[
     cites = {(ev["tracekit"].get("run_id"), ev["tracekit"].get("run_seq")): ev for ev in run.events
              if isinstance(ev.get("tracekit"), dict) and not ev.get("tracekit_mismatch")}
     out = set()
-    for ev in run.of_type("action"):
+    for ev in run.of_type("action") + run.of_type("held"):
         tk = ev.get("tracekit") if not ev.get("tracekit_mismatch") else None
         if not isinstance(tk, dict):
             continue
@@ -220,7 +220,7 @@ def chain(g: Graph, nid: str, keys: Set[str], goal: Set[str], memo=None) -> Tupl
     while True:
         n = g.nodes[x]
         nxt: Optional[str] = None
-        if n["type"] in ("action", "message"):
+        if n["type"] in ("action", "held", "message"):
             d = n["event"].get("decision")
             nxt = "ev:" + d if d and "ev:" + d in g.nodes else None
         elif n["type"] == "decision":
@@ -454,4 +454,4 @@ def influences(run: Run, g: Graph, risky: bool = False) -> List[Dict[str, Any]]:
             or bool(dec and _context(g, dec, memo)[1])
     return [call_influence(run, g, nid, goal, memo) for nid, n in
             sorted(g.nodes.items(), key=lambda kv: kv[1]["seq"])
-            if n["type"] == "action" and (shown(nid, n["event"]) if risky else consequential(run, n["event"]))]
+            if n["type"] in ("action", "held") and (shown(nid, n["event"]) if risky else consequential(run, n["event"]))]
