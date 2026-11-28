@@ -4,6 +4,7 @@ its workers, so the conftest passes each worker's findings to it."""
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -145,6 +146,20 @@ class Packing(unittest.TestCase):
                 for path, i in self.pack(self.durations, n, self.durations).items():
                     load[i] += self.durations[path]
                 self.assertLessEqual(max(load), 1.05 * sum(load) / n, load)
+
+
+class Budgets(unittest.TestCase):
+    def test_every_timed_assert_scales_its_budget_by_the_machine(self):
+        """AGENTS.md: a time budget is set on a laptop and multiplied by machine_scale(). SLOWER alone (3 under coverage,
+        else 1) left fixed seconds that CI's runners, 2-3.5x slower, overran (#1184, #1188). An assert that names SLOWER
+        names machine_scale() too on its line, or a `scale` taken from it."""
+        timed, bare = re.compile(r"self\.assert\w*\(.*\bSLOWER\b"), []
+        for name in sorted(os.listdir(TESTS)):
+            if name.startswith("test_") and name.endswith(".py"):
+                with open(os.path.join(TESTS, name), encoding="utf-8") as f:
+                    bare += [f"{name}:{i}" for i, line in enumerate(f, 1) if timed.search(line)
+                             and "machine_scale()" not in line and not re.search(r"\bscale\b", line)]
+        self.assertEqual(bare, [])
 
 
 if __name__ == "__main__":

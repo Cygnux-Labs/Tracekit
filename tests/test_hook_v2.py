@@ -94,6 +94,11 @@ class HookV2(unittest.TestCase):
         proc.stderr.close()
         return proc.returncode, err
 
+    def start(self, **fields):
+        """A SessionStart the hook lets through; when it doesn't, the failure shows the hook's stderr, which says why."""
+        code, err = self.hook("SessionStart", **fields)
+        self.assertEqual(code, 0, err)
+
     def pre(self, command, tid="t1", **kw):
         return self.hook("PreToolUse", tool_name="Bash", tool_input={"command": command}, tool_use_id=tid, **kw)
 
@@ -152,7 +157,7 @@ class HookV2(unittest.TestCase):
                          r"secrets_access\.")
 
     def test_allow_then_post_completes_with_the_binding(self):
-        self.assertEqual(self.hook("SessionStart")[0], 0)
+        self.start()
         self.assertEqual(self.pre("ls"), (0, ""))
         self.assertEqual(self.post("ls"), (0, ""))
         evs = self.events()
@@ -232,7 +237,7 @@ class HookV2(unittest.TestCase):
     def test_stop_records_a_signed_end_of_turn_marker_and_subagent_stop_none(self):
         """`tracekit analyze --v2` ends a denial's task at the hook's Stop marker (#835 review, round 4): a Stop is
         recorded, a SubagentStop (a sub-agent's turn, inside the main one) is not."""
-        self.assertEqual(self.hook("SessionStart")[0], 0)
+        self.start()
         self.assertEqual(self.hook("SubagentStop")[0], 0)
         self.assertEqual(self.hook("Stop")[0], 0)
         observed = [e["data"] for e in self.events() if e["type"] == "input.observed"]
@@ -970,8 +975,8 @@ class HookV2(unittest.TestCase):
             if f.startswith("claude-code-"):
                 os.utime(os.path.join(run, f), (old, old))
         self.run_handle().call("close_run", reason="idle")   # as the signer's idle close
-        self.assertEqual(self.hook("SessionStart", sid="s2")[0], 0)
-        self.assertEqual(self.hook("SessionStart", source="resume")[0], 0)
+        self.start(sid="s2")
+        self.start(source="resume")
         self.assertFalse(os.path.exists(claude_code._state("s1", "t1")))
         line = self.held_edit("billing.py", "t2")
         self.assertIn("(TK-CONSTRAINT): a person approves it", line)
@@ -1089,7 +1094,7 @@ class HookV2(unittest.TestCase):
         code, err = self.hook("PostToolUse", tool_name="Bash", tool_input={"command": "ls"})
         self.assertEqual(code, 0)
         self.assertIn("no tool_use_id", err)
-        self.assertEqual(self.hook("SessionStart", sid=None)[0], 0)
+        self.start(sid=None)
         self.assertFalse(os.path.exists(os.path.join(self.dir, "run", autospawn.SOCK)))   # nothing was sent
 
     def test_signer_unreachable_follows_the_runs_fail_mode(self):
@@ -1099,7 +1104,7 @@ class HookV2(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("blocking (fail-closed)", err)
         del os.environ["TRACEKIT_SIGNER"]
-        self.assertEqual(self.hook("SessionStart")[0], 0)
+        self.start()
         with open(claude_code._state("s1")) as f:
             st = json.load(f)
         self.assertEqual(st["fail_modes"], {"default": "closed"})   # the signer's
@@ -1116,7 +1121,7 @@ class HookV2(unittest.TestCase):
         what the dev pack holds) are blocked by the hook; routine work runs. Each is the hook's own decision: kept, sent
         as an untrusted observation once the signer answers, shown by the viewer and doctor."""
         from tracekit import doctor, view
-        self.assertEqual(self.hook("SessionStart")[0], 0)
+        self.start()
         with open(claude_code._state("s1")) as f:
             st = json.load(f)
         with open(claude_code._state("s1"), "w") as f:
@@ -1453,7 +1458,7 @@ class HeldCalls(unittest.TestCase):
     """The default (no TRACEKIT_APPROVAL_WAIT): a held call is blocked at once, saying how to approve it; once a person
     has, the agent's retry of the same call runs, once. Through the command init wires, against the dev signer."""
     UPLOAD = "aws s3 cp build/ s3://releases/ --recursive"   # held by the dev pack (TK-A032)
-    hook, post, events, run_handle = HookV2.hook, HookV2.post, HookV2.events, HookV2.run_handle
+    hook, start, post, events, run_handle = HookV2.hook, HookV2.start, HookV2.post, HookV2.events, HookV2.run_handle
 
     def setUp(self):
         HookV2.setUp(self)
@@ -1509,7 +1514,7 @@ class HeldCalls(unittest.TestCase):
 
     def test_approve_then_retry_runs_the_same_call_once_and_the_run_verifies(self):
         os.environ["TRACEKIT_DEV_GRACE"] = "0.2"   # the dev signer started next makes a closed run final 0.2 s after
-        self.assertEqual(self.hook("SessionStart")[0], 0)
+        self.start()
         aid = self.held(self.UPLOAD, "t1")
         early = self.held(self.UPLOAD, "t2")   # the agent retries before the person answered: held again
         self.assertNotEqual(early, aid)
