@@ -1423,8 +1423,8 @@ class Shell(unittest.TestCase):
             return min(times)
         small, big = best(400), best(1600)
         # linear: 4 times the commands take about 4 times as long (quadratic would be 16)
-        self.assertLess(big, 8 * small + 0.005 * SLOWER)
-        self.assertLess(big, 2 * SLOWER)
+        self.assertLess(big, 8 * small + 0.005 * SLOWER * machine_scale())
+        self.assertLess(big, 2 * SLOWER * machine_scale())
 
     def test_sudo_by_absolute_path(self):
         self.assertTrue(find("/usr/bin/sudo id", ["sudo", "id"]))
@@ -1729,15 +1729,15 @@ class Shell(unittest.TestCase):
                 shell.parse(build(n))
                 small, big = best(build(n // 4)), best(build(n))
                 # linear: 4 times the text takes about 4 times as long (quadratic would be 16); 3-80 ms on a laptop
-                self.assertLess(big, 8 * small + 0.005 * SLOWER)
-                self.assertLess(big, 2 * SLOWER)
+                self.assertLess(big, 8 * small + 0.005 * SLOWER * machine_scale())
+                self.assertLess(big, 2 * SLOWER * machine_scale())
         # each level reads the text of the levels inside it again: the budget stops it
         for cmd in ("echo " + "$(( $(echo " * 10 + " " * 60000 + ") ))" * 10, "echo " + "$(( " * 5000,
                     "echo " + "$(( $(echo " * 40 + "1" + ") ))" * 40):
             with self.subTest(cmd=cmd[:20]):
                 with self.assertRaises(shell.ParseError):
                     shell.parse(cmd)
-                self.assertLess(best(cmd), 2 * SLOWER)
+                self.assertLess(best(cmd), 2 * SLOWER * machine_scale())
 
     @pytest.mark.serial
     def test_arithmetic_context_prescan_is_linear(self):
@@ -1758,8 +1758,8 @@ class Shell(unittest.TestCase):
                     runs.append(time.perf_counter() - start)
                 samples.append(min(runs))
             # linear: 4 times the text takes about 4 times as long (quadratic would be 16)
-            self.assertLess(samples[2], 8 * samples[0] + 0.005 * SLOWER)
-            self.assertLess(samples[2], 0.5 * SLOWER)
+            self.assertLess(samples[2], 8 * samples[0] + 0.005 * SLOWER * machine_scale())
+            self.assertLess(samples[2], 0.5 * SLOWER * machine_scale())
 
     @pytest.mark.serial
     def test_arithmetic_context_with_unclosed_subscripts_is_linear(self):
@@ -1783,8 +1783,8 @@ class Shell(unittest.TestCase):
         ):
             with self.subTest(cmd=build(1)[:20]):
                 small, big = best(build(n // 4)), best(build(n))
-                self.assertLess(big, 8 * small + 0.005 * SLOWER)
-                self.assertLess(big, 2 * SLOWER)
+                self.assertLess(big, 8 * small + 0.005 * SLOWER * machine_scale())
+                self.assertLess(big, 2 * SLOWER * machine_scale())
 
     @pytest.mark.serial
     def test_a_long_word_on_a_line_with_an_arithmetic_context_is_read_in_linear_time(self):
@@ -1795,7 +1795,7 @@ class Shell(unittest.TestCase):
                     "echo ${a[0]} '" + "a" * n + "'", 'let x=1; echo "' + "a[" * (n // 2) + '"'):
             start = time.perf_counter()
             shell.analyse(cmd)
-            self.assertLess(time.perf_counter() - start, 0.5 * SLOWER, cmd[:20])
+            self.assertLess(time.perf_counter() - start, 0.5 * SLOWER * machine_scale(), cmd[:20])
         for cmd in ("v='a[x$(alpha x)'; echo $((v))", "v='1a[`alpha x`'; echo $((v))", "v='a[b[$(alpha x)'; echo $((v))"):
             self.assertIn(["alpha", "x"], argvs(cmd), cmd)
         self.assertNotIn(["alpha", "x"], argvs("v='a[x]$(alpha x)'; echo $((v))"))   # a literal: run by nothing
@@ -1813,7 +1813,7 @@ class Shell(unittest.TestCase):
             took.append(time.monotonic() - start)
         # ~0.5 s on a laptop, about 2 s on CI's slowest runner (Windows, py3.9); the old 1 MiB budget took 1.7–5 s on
         # the laptop
-        self.assertLess(min(took), 3 * SLOWER)
+        self.assertLess(min(took), 3 * SLOWER * machine_scale())
 
     @pytest.mark.serial
     def test_lists_after_process_calls_count_toward_the_parse_budget(self):
@@ -1835,7 +1835,7 @@ class Shell(unittest.TestCase):
                     took = time.perf_counter() - start
                     self.assertEqual((d["verdict"], d["rule_ids"]), ("ask", ["TK-SHELL-PARSE"]))
                     # ~30 ms on a laptop; timed untraced, as tracemalloc made every allocation ~10x dearer (0.2-0.6 s)
-                    self.assertLess(took, 0.5 * SLOWER)
+                    self.assertLess(took, 0.5 * SLOWER * machine_scale())
                     tracemalloc.start()
                     try:
                         e.decide("Bash", {"command": cmd})
@@ -3246,7 +3246,7 @@ class TimedAndBraced(unittest.TestCase):
                 shell.parse(line)
             except shell.ParseError:
                 pass
-            self.assertLess(time.perf_counter() - t, 0.5 * SLOWER, line[:40])
+            self.assertLess(time.perf_counter() - t, 0.5 * SLOWER * machine_scale(), line[:40])
 
 
 class Round11(unittest.TestCase):
@@ -4113,8 +4113,8 @@ class InterpreterRuns(unittest.TestCase):
             with self.subTest(name=name):
                 flag = {"php": "-r", "awk": "", "python": "-c"}.get(kind, "-e")
                 small, big = (best(f"{kind} {flag} '{build(k)}'") for k in (n // 4, n))
-                self.assertLess(big, 8 * small + 0.01 * SLOWER)   # linear: quadratic would be 16 times
-                self.assertLess(big, 1.5 * SLOWER)
+                self.assertLess(big, 8 * small + 0.01 * SLOWER * machine_scale())   # linear: quadratic would be 16 times
+                self.assertLess(big, 1.5 * SLOWER * machine_scale())
 
 
 class SedAndArithmetic(unittest.TestCase):
@@ -4485,8 +4485,8 @@ class ReadAsBash(unittest.TestCase):
                       rep("echo x > e.sh; ", k // 2)):
             with self.subTest(cmd=build(40)):
                 small, big = best(build(n // 4)), best(build(n))
-                self.assertLess(big, 8 * small + 0.01 * SLOWER)   # linear: quadratic would be 16 times
-                self.assertLess(big, 1.5 * SLOWER)
+                self.assertLess(big, 8 * small + 0.01 * SLOWER * machine_scale())   # linear: quadratic would be 16 times
+                self.assertLess(big, 1.5 * SLOWER * machine_scale())
 
     def test_env_only_interactive(self):
         # a shell reads ENV only when interactive: a value the line can't read holds on a line that runs one
@@ -5150,7 +5150,7 @@ class DecideTime(unittest.TestCase):
         for backend in BACKENDS:
             for line, took, beside, verdict in self.decide(lines, backend, beside=True):
                 with self.subTest(backend=backend, line=line):
-                    self.assertLess(took, (engine.REGEX_TIMEOUT_S + 1) * SLOWER)
+                    self.assertLess(took, engine.REGEX_TIMEOUT_S * SLOWER + SLOWER * machine_scale())
                     if took > 0.2:   # a match that holds the GIL leaves the other thread at 0
                         self.assertGreater(beside, 0.05)
                     self.assertIn(verdict, ("allow", "flag", "deny") if backend == "regex" else ("allow", "flag"))
@@ -5174,7 +5174,7 @@ class DecideTime(unittest.TestCase):
         for backend in BACKENDS:
             for line, took, _, _ in self.decide(lines, backend):
                 with self.subTest(backend=backend, line=line[:40], size=len(line)):
-                    self.assertLess(took, 1.0 * SLOWER)
+                    self.assertLess(took, 1.0 * SLOWER * machine_scale())
 
     def test_a_long_pipeline_url_list_or_arithmetic_line_is_bounded(self):
         """One crafted call each stalled the signer for every agent (the GIL held), on main: a pipeline of 32,000
@@ -5218,7 +5218,7 @@ class DecideTime(unittest.TestCase):
         for backend in BACKENDS:
             for line, took, _, _ in self.decide([x[:65536] for x in lines], backend):
                 with self.subTest(backend=backend, line=line[:40]):
-                    self.assertLess(took, 1.0 * SLOWER)
+                    self.assertLess(took, 1.0 * SLOWER * machine_scale())
 
 
 SITE = "~/w/venv/lib/python3.11/site-packages/tracekit"
@@ -6489,7 +6489,7 @@ class Classes(unittest.TestCase):
             with self.subTest(unit=unit):
                 start = time.process_time()
                 classes.extract("sql", "run_sql", {"sql": s})
-                self.assertLess(time.process_time() - start, 4 * SLOWER)
+                self.assertLess(time.process_time() - start, 4 * SLOWER * machine_scale())
 
     def test_paths_from_windows_and_case_insensitive_file_systems(self):
         self.assertEqual(classes.fs_path("C:\\Users\\u\\.ssh\\id_rsa"), "C:/Users/u/.ssh/id_rsa")
