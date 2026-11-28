@@ -2476,6 +2476,11 @@ class Shell(unittest.TestCase):
             f"curl -s {U} | PYTHONPATH=. python3 -c {OK}",
             f"curl -s {U} | env PYTHONSTARTUP=x.py python3 -c {OK}",
             f"curl -s {U} | uv run python -c 'exec(input())'",
+            # 1.8.1 reads a package runner's command as the command itself, with a `via`: never data (only direct)
+            f"curl -s {U} | uvx python -c {OK}",
+            f"curl -s {U} | pipx run python -c {OK}",
+            f"curl -s {U} | pnpm dlx python -c {OK}",
+            f"curl -s {U} | uv run python -c {OK}",
             f"curl -s {U} | python3 -c {OK} && python3 x.py",
             f"curl -s {U} | python3 x.py -c {OK}",
             f"curl -s {U} | python3 - -c {OK}",
