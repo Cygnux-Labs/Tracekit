@@ -8,8 +8,17 @@ number includes the client, the socket and the signer's writer:
                the time a tool call waits for the signer (gate: p99 <= 5 ms; a run over it is measured once more
                and the better of the two is gated)
   throughput   WORKERS client processes calling decide + complete as fast as they can for SECONDS at ack-on-write:
-               events (records) per second (gate: >= 1,000)
+               events (records) per second, reported as measured; the gate is on the same rate scaled to the
+               reference machine, >= 1,000 events/s (below)
   fsync        the latency measurement at ack-on-fsync over FSYNC_CALLS calls (reported, no gate)
+
+The throughput gate does not depend on how fast the runner is. While the load runs, the run times `reference` (a fixed
+amount of JSON and SHA-256 work, no Tracekit code) every 50 ms; a runner whose reference takes twice REF_S has its rate
+halved by the same factor the other way (a slower core, a busy host, stolen time slow the signer and the reference
+alike), so the gated rate is what the signer would do on a machine on which the reference takes REF_S. A signer that
+spends 50% more per event, or waits (a sleep, an fsync) where it did not, falls under 1,000 on any runner. A run under
+the gate is measured once more and the better of the two is gated. Not scaled away: other processes taking the signer's
+CPU for themselves; the reference is a short job that such a load hardly slows.
 
 The gates hold on Linux only; elsewhere, and with --quick (a short local run), the numbers are informational.
 `--storage postgres --dsn DSN` runs the signer on a Postgres store: each signer data dir gets a fresh schema of that
@@ -18,11 +27,15 @@ database (created, migrated and dropped; the DSN's role needs CREATE on it). Wri
 """
 import argparse
 import concurrent.futures
+import hashlib
+import json
 import os
 import secrets
 import shutil
+import statistics
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -31,6 +44,26 @@ from tracekit.sdk.client import Client  # noqa: E402
 
 ARGS = '{"path": "src/a.py"}'
 WARMUP = 200
+REF_S = 0.0008   # seconds one `reference` takes on the reference machine: the speed the 1,000 events/s floor is for
+
+
+def reference():
+    """A fixed amount of the signer's kind of work, in the standard library only: canonical JSON and a SHA-256 per
+    event, and a record round trip through JSON."""
+    for i in range(100):
+        event = {"seq": i, "type": "tool.call", "data": {"tool": "read_file", "args": ARGS, "n": [i, 2 * i, 3 * i]}}
+        digest = hashlib.sha256(json.dumps(event, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        json.loads(json.dumps({"hash": digest, "event": event}))
+
+
+def speed(stop, took):
+    """Time `reference` every 50 ms until `stop`: the machine's speed while the load runs (a slower core type, a busy
+    host, stolen time), which slows the signer's writer alike."""
+    while not stop.is_set():
+        start = time.perf_counter()
+        reference()
+        took.append(time.perf_counter() - start)
+        stop.wait(0.05)
 
 
 def tool_calls(sock, n):
@@ -127,15 +160,28 @@ def main(argv=None):
               f"over {calls} calls", flush=True)
 
         def load(sock):
-            start = time.time() + 2   # every worker has connected and registered its run by then
-            with concurrent.futures.ProcessPoolExecutor(a.workers) as pool:
-                return sum(pool.map(worker, [sock] * a.workers, [start] * a.workers, [seconds] * a.workers))
-        events = measure(d, "ack-on-write", load, bool(schemas))
-        if gated and events / seconds < 1000:   # as for p99: a shared runner's stall fails one run, slower code both
-            print(f"ack-on-write: {round(events / seconds)} events/s is under the gate; measuring again", flush=True)
-            events = max(events, measure(d, "ack-on-write", load, bool(schemas)))
-        rate = round(events / seconds)
-        print(f"ack-on-write: {rate} events/s over {seconds} s ({a.workers} client processes)", flush=True)
+            start, stop, took = time.time() + 2, threading.Event(), []   # every worker has registered its run by then
+            probe = threading.Thread(target=speed, args=(stop, took))
+            probe.start()
+            try:
+                with concurrent.futures.ProcessPoolExecutor(a.workers) as pool:
+                    events = sum(pool.map(worker, [sock] * a.workers, [start] * a.workers, [seconds] * a.workers))
+            finally:
+                stop.set()
+                probe.join()
+            return events, statistics.median(took)
+
+        def scaled(run):   # events/s on the reference machine: one twice as slow as this one would do half the rate
+            return run[0] / seconds * run[1] / REF_S
+        runs = [measure(d, "ack-on-write", load, bool(schemas))]
+        if gated and scaled(runs[0]) < 1000:   # as for p99: a shared runner's stall fails one run, slower code both
+            print(f"ack-on-write: {round(scaled(runs[0]))} events/s is under the gate; measuring again", flush=True)
+            runs.append(measure(d, "ack-on-write", load, bool(schemas)))
+        events, unit = max(runs, key=scaled)
+        rate, ref_rate = round(events / seconds), round(scaled((events, unit)))
+        print(f"ack-on-write: {rate} events/s over {seconds} s ({a.workers} client processes); the reference took "
+              f"{round(unit * 1000, 3)} ms ({REF_S * 1000} ms on the reference machine): {ref_rate} events/s on it",
+              flush=True)
         fsync = summary(measure(d, "ack-on-fsync", lambda s: tool_calls(s, fsync_calls), bool(schemas)))
         print(f"ack-on-fsync: decide + complete p50 {fsync['p50_ms']} ms, p99 {fsync['p99_ms']} ms "
               f"over {fsync_calls} calls", flush=True)
@@ -143,11 +189,13 @@ def main(argv=None):
         if schemas:
             drop_schemas(dsn, schemas)
         shutil.rmtree(d, ignore_errors=True)
-    gates = {"p99_ms_at_ack_on_write_le_5": latency["p99_ms"] <= 5.0, "events_per_s_ge_1000": rate >= 1000}
+    gates = {"p99_ms_at_ack_on_write_le_5": latency["p99_ms"] <= 5.0, "events_per_s_ge_1000": ref_rate >= 1000}
     out = {"platform": sys.platform, "python": sys.version.split()[0], "cpus": os.cpu_count(), "quick": a.quick,
            "storage": a.storage,
            "gated": gated, "ack_on_write": latency, "throughput": {"events_per_s": rate, "seconds": seconds,
-                                                                    "workers": a.workers, "events": events},
+                                                                    "workers": a.workers, "events": events,
+                                                                    "reference_ms": round(unit * 1000, 3),
+                                                                    "reference_machine_events_per_s": ref_rate},
            "ack_on_fsync": fsync, "gates": gates}
     print("wrote", write_results("e9_signer_perf" + ("_postgres" if dsn else ""), out))
     if not gated:

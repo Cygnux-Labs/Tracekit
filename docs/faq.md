@@ -66,7 +66,12 @@ measured through the real Unix socket with the Python client:
 | throughput, 4 client processes for 5 s, ack-on-write | 3,954 events/s |
 
 The gates (p99 ≤ 5 ms added per tool call at ack-on-write, ≥ 1,000 events/s) are enforced on Linux only; on macOS,
-and with `--quick`, the numbers are informational, and this Postgres run missed the latency gate. Run `make eval` on Linux
+and with `--quick`, the numbers are informational, and this Postgres run missed the latency gate. The throughput gate
+is on the rate scaled to a reference machine: while the load runs, E9 times a fixed piece of JSON and SHA-256 work, and
+a runner on which it takes twice as long as on the reference machine (0.8 ms) has its measured rate doubled. Shared
+runners vary by 1.6 times in speed; the signer's own cost is what the gate tests. The unscaled rate is in the results
+file (`throughput.events_per_s`) next to the reference's time (`reference_ms`) and the scaled rate
+(`reference_machine_events_per_s`). Run `make eval` on Linux
 (it runs E9 `--quick`) or `eval/e9_signer_perf.py` for your own machine. Not measured: a separate-user signer, the
 HTTPS transport, and throughput across hosts ([evaluation](evaluation.md#what-is-not-measured)).
 

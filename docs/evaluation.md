@@ -21,6 +21,7 @@ v0.2 as E2, E4 and E5, with different scenarios and numbers.
 The [technical report](../report/tracekit-v2.md) presents E1, E4, E8, E9, E10, E11, E12, E14, E15 and E16 in tables generated
 from `eval/results/` by `report/tables.py`.
 
+E9's throughput gate is on the rate scaled by the speed of a fixed reference job timed during the load (see the script's docstring), so a slow runner doesn't fail it.
 Timings depend on the machine. E2's are from Linux x86_64, Python 3.13, with a dev-mode signer on the same host; E9's,
 E14's and E21's from macOS arm64, Python 3.11. Each results file that measures time records its platform.
 
