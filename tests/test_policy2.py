@@ -6551,6 +6551,32 @@ class AwsExportCredentials(unittest.TestCase):
                         self.assertNotIn("TK-A021", result["rule_ids"])
 
 
+    def test_the_help_forms_print_no_credentials_and_are_not_held(self):
+        # aws takes `help` only as export-credentials' whole remaining arguments, and `--help` as a global option
+        # (awscli/argparser.py, awscli/customizations/commands.py)
+        help_forms = ("aws configure export-credentials help", "aws configure export-credentials --help",
+                      "aws --profile prod configure export-credentials help",
+                      "aws configure export-credentials --profile prod --help",
+                      "aws configure export-credentials --profile --help")
+        held = ("aws configure export-credentials --profile help", "aws --profile help configure export-credentials",
+                "aws configure export-credentials --format help", "aws configure export-credentials --profile=--help",
+                "aws configure export-credentials -- --help", "aws configure export-credentials --help --format env",
+                "aws configure export-credentials help --format env", "aws configure export-credentials --profile prod",
+                "echo hi | xargs aws configure export-credentials --help",
+                # a word the shell expands may become any words, a `--` among them
+                "aws configure export-credentials $(cat f) --help", "aws configure export-credentials `cat f` --help",
+                "aws configure export-credentials $X --help", "aws configure export-credentials * --help",
+                "aws configure export-credentials {--,x} --help", "aws --profile $(cat f) configure export-credentials --help")
+        for pack in ("coding", "dev", "server", "strict"):
+            policy, errors = pc.build(os.path.join(PACKS, pack + ".yaml"))
+            self.assertEqual(errors, [])
+            for backend in BACKENDS:
+                evaluator = Engine(policy, backend)
+                for command, want in [(c, False) for c in help_forms] + [(c, True) for c in held]:
+                    with self.subTest(pack=pack, backend=backend, command=command):
+                        self.assertEqual("TK-A021" in evaluator.decide("Bash", {"command": command})["rule_ids"], want)
+
+
 class QuietFlags(unittest.TestCase):
     """Flags a person needs to see (the 2026-11-14 flag-noise report: 29.8% of the calls on normal projects were
     flagged). Each narrowing leaves a call unflagged that main flagged, and a control keeps its risky form flagged; the
