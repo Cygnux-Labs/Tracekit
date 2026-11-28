@@ -163,9 +163,12 @@ _OPS = {_sre_c.LITERAL, _sre_c.NOT_LITERAL, _sre_c.ANY, _sre_c.IN, _sre_c.BRANCH
 _ATS = {_sre_c.AT_BEGINNING, _sre_c.AT_END, _sre_c.AT_BOUNDARY, _sre_c.AT_BEGINNING_STRING}
 
 
+_sorted_json = json.JSONEncoder(sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode   # not built per call
+
+
 def canonical(pol):
     # lean: plain sorted-key JSON; switch to tracekit.format.canon (JCS) once it lands on main
-    return json.dumps(pol, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return _sorted_json(pol)
 
 
 def policy_hash(pol):

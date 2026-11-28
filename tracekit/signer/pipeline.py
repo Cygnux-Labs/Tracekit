@@ -671,6 +671,9 @@ class Reply:
         return self._value
 
 
+_payload_json = json.JSONEncoder(sort_keys=True, default=repr).encode   # not built per request
+
+
 class RecordLog:
     def __init__(self, storage, open_storage, sign, quotas, salt, metrics, bridge=None, certify=None, detector=None,
                  labels=None):
@@ -1036,7 +1039,7 @@ class RecordLog:
         `late`: also accepted while the run is closing (a late record), not only while it is open."""
         if self.refuse_writes:
             raise RPCError("unavailable", self.refuse_writes)
-        digest = hashlib.sha256(json.dumps([method, req], sort_keys=True, default=repr).encode()).hexdigest()
+        digest = hashlib.sha256(_payload_json([method, req]).encode()).hexdigest()
         start = time.monotonic()
         out = self._wait(lambda tx: self._item(tx, identity, method, req, digest, fn, run_key, late))
         self.metrics.ack_seconds.observe(time.monotonic() - start)
