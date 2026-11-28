@@ -59,7 +59,8 @@ def _check(v, s, root, path, errs, warns=None, strict=False):
         errs.append(f"{path}: {shown} not in {s['enum']}")
     if isinstance(v, str):
         if "pattern" in s:
-            full = re.fullmatch(s["pattern"], v, re.ASCII) if strict or warns is not None else None   # only these read it
+            read = strict or warns is not None   # (only these read the full match)
+            full = re.fullmatch(s["pattern"], v, re.ASCII) if read else None
             if not (full if strict else re.search(s["pattern"], v)):
                 errs.append(f"{path}: does not match {s['pattern']}")
             elif not full and warns is not None:
