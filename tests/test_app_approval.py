@@ -2,6 +2,7 @@
 A same-user signer records it in place of the call's executed_against_policy gap; it is never an approval, and any other
 signer, any other call and a call whose rules set a run label keep the gap."""
 import os
+import shutil
 import unittest
 
 from test_bundle_v2 import harness_data
@@ -9,6 +10,7 @@ from test_reviews import AGENT, ME, Signed
 from test_run_conditions import POL, engine
 from tracekit.format.canon import event_hash
 from tracekit.signer import service as svc
+from tracekit.signer.pipeline import APP_RAN
 from tracekit.signer.rpc_schema import RPCError
 from tracekit.verify import v2
 
@@ -35,6 +37,19 @@ class AppApproval(Signed):
         self.call(who, "close_run", **run)
         return run, d["decision"], [r["event"] for r in self.s.log.storage.iter_run("default", run["run_id"])]
 
+    def held_and_ran(self, who=ME):
+        """A held call (its approval requested) that ran after the app's prompt allowed it: the run, its approval's id."""
+        run = self.register(who)
+        d = self.call(who, "decide", **run, stream="s", client_seq=0, tool_call_id="tc-1", tool="ipython",
+                      args_source="parsed", args=ARGS)
+        aid = self.call(who, "approval_request", **run, tool_call_id="tc-1")["approval_id"]
+        self.call(who, "complete", **run, stream="s", client_seq=1, tool_call_id="tc-1", decision_id=d["decision_id"],
+                  args_digest=event_hash({"tool": "ipython", "args": ARGS}), status="ok", app_allowed=CLAIM)
+        return run, aid
+
+    def records(self, run):
+        return [r["event"] for r in self.s.log.storage.iter_run("default", run["run_id"])]
+
     @staticmethod
     def shape(events):
         return [(e["type"], e["data"].get("kind") or e["data"].get("name") or e["data"].get("trigger")) for e in events]
@@ -55,6 +70,47 @@ class AppApproval(Signed):
         lines = {c["check"]: c for c in rep.checks}
         self.assertEqual(lines["app approvals"]["status"], "pass")
         self.assertNotIn("policy", lines)   # no call ran against a deny or an unapproved ask: the record says who allowed it
+
+    def test_the_hold_of_a_call_that_ran_in_place_is_closed_and_cannot_be_approved_later(self):
+        run, aid = self.held_and_ran()
+        events = self.records(run)
+        types = [e["type"] for e in events]
+        [closed] = [e for e in events if e["type"] == "approval.abandoned"]
+        self.assertEqual((closed["data"], closed["source"], closed["tool_call_id"]), ({"approval_id": aid, "reason": APP_RAN},
+                                                                                       "signer", "tc-1"))
+        self.assertLess(types.index("ext"), types.index("approval.abandoned"))
+        self.assertLess(types.index("approval.abandoned"), types.index("tool.result"))
+        self.assertEqual(self.s.log.approvals[aid]["state"], "expired")
+        self.assertEqual([a for a in self.s.call(ME, "approval_list", {})["approvals"] if a["state"] == "requested"], [])
+        with self.assertRaises(RPCError) as refused:
+            self.call(ME, "approval_decide", approval_id=aid, decision="approve")
+        self.assertEqual((refused.exception.code, refused.exception.message), ("approval_not_pending", APP_RAN))
+        self.assertEqual(len([e for e in self.records(run) if e["type"] == "approval"]), 0)   # nothing was answered
+        self.call(ME, "close_run", **run)
+        out, trust = self.export(run)
+        rep, code = v2.verify(out, trust)
+        self.assertEqual(code, 0, rep.checks)
+
+    def test_the_closed_hold_stays_closed_when_the_signer_restarts(self):
+        run, aid = self.held_and_ran()
+        data = os.path.join(self.dir, "data2")
+        self.s.close()
+        for snaps in (False, True):   # restarted from its snapshot, then from the log alone
+            if snaps:
+                shutil.rmtree(os.path.join(data, "store", "snapshots"), True)
+            self.s = svc.SignerService(data, grace_s=0, fsck_every_s=0, analyzers=[f"uid:{AGENT.subject}"])
+            self.assertEqual(self.s.log.storage.snapshot is None, snaps)
+            self.assertTrue(self.s.log.approvals[aid]["app_ran"])
+            self.s.close()
+        self.s = svc.SignerService(data, grace_s=0, fsck_every_s=0, analyzers=[f"uid:{AGENT.subject}"])
+        with self.assertRaises(RPCError) as refused:
+            self.call(ME, "approval_decide", approval_id=aid, decision="approve")
+        self.assertEqual(refused.exception.message, APP_RAN)
+
+    def test_a_signer_that_is_not_same_user_leaves_the_hold_waiting(self):
+        run, aid = self.held_and_ran(AGENT)
+        self.assertEqual(self.s.log.approvals[aid]["state"], "requested")
+        self.assertNotIn("approval.abandoned", [e["type"] for e in self.records(run)])
 
     def test_without_the_claim_the_call_ran_against_its_hold(self):
         _, _, events = self.held_run(claim=None)

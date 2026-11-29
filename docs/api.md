@@ -387,7 +387,10 @@ the app answered there, so no Tracekit approval exists. The signer takes it only
 consumed no approval (any other call: ignored, nothing recorded), and writes an `ext` record `approval.harness` before
 the result. In a same-user (dev) signer, for a call whose rules set no run label, it writes no `executed_against_policy`
 gap; any other signer, and a call whose rules set a label, writes the gap as without the field and the record says
-`in_place_of_gap: false`. The field never releases a hold, and no approval list, consume or accounting reads it.
+`in_place_of_gap: false`. A same-user signer that wrote no gap also closes the call's approval request that is still
+live, with an `approval.abandoned` record (`reason`: the call ran after the app's own prompt allowed it) before the
+result: the approval is `expired`, and `approval_decide` of it fails `approval_not_pending` with that reason. The field
+never releases a hold, and no approval list, consume or accounting reads it.
 
 **Who may call:** any caller with the default grants (a local user, or the dev token), or one whose `authorize` entry
 lists `complete`. A box's agent channel may call it too.

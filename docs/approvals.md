@@ -74,7 +74,11 @@ States: `requested → approved | rejected | expired`, `approved → consumed | 
   `capture.gap{executed_against_policy}` and shows as a `policy` warning in the verify report. The exception is a held
   call a person allowed in an app's own prompt (Claude Code's, in dev mode): the hook sends `app_allowed` on `complete`,
   and a same-user signer writes an `approval.harness` record, the app's word and never an approval, instead of the gap
-  ([format](format-v2.md#3-events)).
+  ([format](format-v2.md#3-events)). The hold's approval request is then closed in the same step (`approval.abandoned`,
+  reason: the call ran after the app's own prompt allowed it): it no longer waits, `tracekit approvals list` shows it
+  only with `--all`, as expired, and `approve` or `reject` of it is refused with that reason, so the call can't run a
+  second time. The viewer reads the hold as allowed in the app, not as waiting. A signer that is not same-user leaves the
+  request waiting.
 
 ## Approve, then retry
 

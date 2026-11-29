@@ -142,6 +142,7 @@ def approval(tenant, run_id, data, ts):
             "via": data.get("via"), "ai": data.get("ai")}
 
 
+APP_RAN = "the call ran after the app's own prompt allowed it: there is nothing left to approve"   # approval.abandoned's reason
 APPROVAL_ENDS = {"approval.consumed": "consumed", "approval.expired": "expired", "approval.abandoned": "expired",
                  "approval.revoked": "rejected"}
 
@@ -939,6 +940,8 @@ class RecordLog:
                 a["state"] = APPROVAL_ENDS[e["type"]]
                 if e["type"] == "approval.consumed":
                     a["consumed_at"] = e["seq"]   # SignerService._approval_consume
+                if e["data"].get("reason") == APP_RAN:   # SignerService._complete
+                    a["app_ran"] = True
                 used = [e.get("tool_call_id"), e.get("attempt", 0)]
                 if e["type"] == "approval.consumed" and used != [a["tool_call_id"], a["attempt"]]:   # a later call's
                     a["used_by"] = [*used, (run["calls"].get(used[0]) or {}).get("decision_id")]     # (ran)

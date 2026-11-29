@@ -489,6 +489,25 @@ class Translate(unittest.TestCase):
         [odd] = self.feed(*run(False))[-2:-1]
         self.assertNotIn("app_allowed", odd["v2"])
 
+    def test_the_hold_the_signer_closed_when_the_call_ran_in_place_is_no_wait_and_no_abandon(self):
+        """The signer closes the hold of a call the app's prompt allowed (approval.abandoned, APP_RAN): the tape says the
+        hold is closed, not that the adapter withdrew it, and the call's outcome stays the app's word."""
+        from tracekit.signer.pipeline import APP_RAN
+        recs = [v2rec(1, "policy.decision", {"tool_use_id": "c1", "tool": "Bash", "decision": "ask", "decision_id": "d1",
+                                             "rule_ids": ["TK-A056"]}),
+                v2rec(2, "approval.request", {"approval_id": "apr-1", "binding": {"tool_call_id": "c1", "tool": "Bash"},
+                                              "rule_ids": ["TK-A056"]}, tool_call_id="c1"),
+                v2rec(3, "ext", {"name": "approval.harness", "tool_call_id": "c1", "source": "hook",
+                                 "harness": "claude-code", "via": "prompt", "in_place_of_gap": True},
+                      tool_call_id="c1", source="signer"),
+                v2rec(4, "approval.abandoned", {"approval_id": "apr-1", "reason": APP_RAN}, tool_call_id="c1", source="signer"),
+                v2rec(5, "tool.result", {"tool_use_id": "c1", "ok": True, "decision_id": "d1"}, tool_call_id="c1")]
+        rep = mock.Mock(integrity="VERIFIED", assurance="dev")
+        self.assertEqual(dict(view.review(recs, rep, "verified")["permissions"]),
+                         {"allowed by you in Claude Code (the app's word)": 1})
+        closed = self.feed(*recs)[-2]
+        self.assertEqual((closed["title"], closed["text"], closed["v2"]["approval"]), ("HOLD CLOSED · Bash", APP_RAN, "app_ran"))
+
     def test_each_held_call_comes_to_one_outcome_and_a_use_nobody_answered_is_no_refusal(self):
         """Three holds nobody answered read "0 waiting · 6 answered": an abandoned one read expired (the use refused
         after it repeats the signer's state, expired), and the SDK's use of an approval nobody had answered yet read

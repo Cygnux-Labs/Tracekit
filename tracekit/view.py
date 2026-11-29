@@ -86,7 +86,7 @@ from .policy2 import compile as policy_compile
 from .policy2.engine import Engine
 from .sdk.client import Client, Incompatible, SignerUnavailable
 from .signer.labels import NOTE_TAIL
-from .signer.pipeline import SIGNER_RUN
+from .signer.pipeline import APP_RAN, SIGNER_RUN
 from .signer.rpc_schema import RPCError
 from .signer.service import data_dir_at, dev_data_dir, dev_witnesses, load_config, lookup, read_vkeys, reader
 from .storage.base import StorageChanged, StorageCorrupt, StorageUnavailable
@@ -666,6 +666,8 @@ class Translator(observe.Translator):
             # its rejection (or a revoke, which rejects: signer _revoke) is not on this tape
             return alert("med", f"APPROVAL REJECTED · {tool}", "the approval was rejected when the call came to use "
                          "it: the call did not run", "REJECT", approval="reject")
+        if t == "approval.abandoned" and d.get("reason") == APP_RAN:   # the call ran in place: nothing waits for an answer
+            return alert("info", f"HOLD CLOSED · {tool}", APP_RAN, "HOLD", approval="app_ran")
         if t in ("approval.consumed", "approval.expired", "approval.abandoned", "approval.refused",
                  "approval.binding_mismatch"):
             word = t.split(".")[1]
@@ -908,6 +910,8 @@ def held_outcome(was, t, d):
     that end. A use refused because the approval expired or was rejected, with no record of that end before it, is that
     end."""
     ids = d.get("rule_ids") or ()
+    if t == "approval.abandoned" and d.get("reason") == APP_RAN:
+        return was   # the app's word, recorded before this, is how the call came out; closing its hold changes nothing
     if t == "approval":
         return ANSWERS.get(d.get("decision"), d.get("decision"))
     if t == "approval.refused" and ({"TK-APPROVAL-REQUESTED", "TK-APPROVAL-VETO"} & set(ids)

@@ -40,7 +40,7 @@ One thing in that session is worth knowing. The push was held and then allowed i
 did not see a Tracekit approval. The hook tells the signer the prompt allowed it, and the signer records that as the app's
 word (`approval.harness`, [format](format-v2.md#3-events)), not as an approval: the sentence says the call ran after you
 allowed it in Claude Code, and the viewer says "allowed by you in Claude Code (the app's word)". No gap and no incident
-are written for it. That holds for a same-user signer (the dev signer): there nothing is proof against the agent anyway.
+are written for it, and the hold's approval request is closed, so nothing is left to answer. That holds for a same-user signer (the dev signer): there nothing is proof against the agent anyway.
 A signer that is not same-user (system mode, a server) still writes the call's `executed_against_policy` gap and
 incident, and the record keeps the claim beside them; so does a call whose rules set a run label (the label is set from
 the gap's record).

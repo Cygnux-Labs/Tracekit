@@ -356,7 +356,7 @@ from tracekit.signer import config_keys
 from tracekit.signer.config_keys import CONFIG_KEYS, DECISION_IMPORT, ON_BEHALF, OPERATOR
 from tracekit.signer import detect, labels, logkey, metrics, notice, reconcile, rpc_schema, webhook
 from tracekit.signer import otel as signer_otel
-from tracekit.signer.pipeline import (AGREEMENT_MIN, CHANGED, EXPIRED, LOST, PRECEDENT_S, RESULTS_PER_CALL, SIGNER_RUN,
+from tracekit.signer.pipeline import (AGREEMENT_MIN, APP_RAN, CHANGED, EXPIRED, LOST, PRECEDENT_S, RESULTS_PER_CALL, SIGNER_RUN,
                                       RecordLog, approval, constraint_state, cooldown_key, degrade, epoch, final_run, owner,
                                       person_only_keys, pinned, prune_ended, ran, repinned, salt_label, skipped,
                                       subject, writer)
@@ -3985,7 +3985,7 @@ class SignerService:
         open_call = self.log.runs[key].get("decisions", {}).get(did)
         if not (gw and open_call and (open_call.get("via"), open_call.get("caller")) == holder):
             self.quotas.take_event(identity, gw)   # a gateway's result for its own decision: its decide paid
-        written = []
+        written, closed = [], []
 
         def fn(tx, run):
             call = run["decisions"].get(did)
@@ -4012,6 +4012,13 @@ class SignerService:
                 tx.emit(run, "ext", {"name": "approval.harness", "tool_call_id": tcid, "source": "hook",
                                      "harness": allowed["harness"], "via": allowed["via"], "in_place_of_gap": bool(instead)},
                         source="signer", tool_call_id=tcid)
+            aid = instead and self.log.approval_index.get((*key, tcid, attempt))
+            if aid and self.log.approvals[aid]["state"] in LIVE:   # the call ran: its hold is closed, as approving it
+                tx.set(self.log.approvals[aid], "state", "expired")   # now would run it a second time
+                tx.set(self.log.approvals[aid], "app_ran", True)
+                tx.emit(run, "approval.abandoned", {"approval_id": aid, "reason": APP_RAN}, source="signer",
+                        tool_call_id=tcid, attempt=attempt)
+                closed.append(aid)
             seq = tx.event(run, req, "tool.result", {"tool_use_id": tcid, "ok": req["status"] == "ok", "output": output,
                                                      "decision_id": did, "redaction": manifest,
                                                      **({"via": holder[0]} if gw else {})},
@@ -4045,6 +4052,11 @@ class SignerService:
                         source="signer", tool_call_id=tcid)
             return {"run_seq": seq}
         res = self.log.submit(identity, "complete", req, fn, key, late=True)
+        for aid in closed:
+            self._drop_args(aid)
+        if closed:
+            with self._cond:
+                self._cond.notify_all()
         if written:
             self._retain(key, written[0], output["hash"], value)
         return res
@@ -4532,6 +4544,8 @@ class SignerService:
 
         def fn(tx, run):
             a = self.log.approvals[aid]
+            if a.get("app_ran"):
+                raise RPCError("approval_not_pending", APP_RAN)
             if a["state"] != "requested":
                 raise RPCError("approval_not_pending", a["state"])
             if a["expires_at"] <= _iso(time.time()):

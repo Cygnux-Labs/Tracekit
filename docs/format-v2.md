@@ -356,8 +356,10 @@ signer commits what the hook sends: it does not check the hook saw all, or any, 
 policy held, an `ext` record the signer writes from `complete`'s `app_allowed` field, before the call's `tool.result`:
 `{name: approval.harness, tool_call_id, source: hook, harness, via: prompt, in_place_of_gap}`. `harness` names the app
 (`claude-code`); `via` says how it asked (`prompt`: the app's own permission prompt). It is never a Tracekit approval:
-no `approval` record exists for the call, no approval accounting reads it, and the call's `approval.consumed` is
-absent. The signer writes it only for a call it held (an `ask` decision with no consumed approval); a claim for any
+no `approval` answer exists for the call, no approval accounting reads it, and the call's `approval.consumed` is
+absent. The hold's `approval.request`, if one was written, is ended by a signer-written `approval.abandoned` whose
+`reason` says the call ran after the app's own prompt allowed it (when `in_place_of_gap` is true), so no approval waits
+for a call that already ran. The signer writes it only for a call it held (an `ask` decision with no consumed approval); a claim for any
 other call is ignored and nothing is recorded. `in_place_of_gap` is true when the signer wrote no
 `capture.gap executed_against_policy` for the call because of it, which a same-user (dev) signer does for a call whose
 rules set no run label; any other signer, and a call whose rules set a label (the label comes from the gap's record),
