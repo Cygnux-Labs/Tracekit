@@ -12,7 +12,10 @@ import tempfile
 import threading
 import types
 import unittest
+
 from unittest import mock
+
+import pytest
 
 from factories import rewrite_bundle, v2rec, wait_for
 from test_view import page_js
@@ -968,6 +971,7 @@ class ImportOrder(unittest.TestCase):
 
 
 class DemoWhy(unittest.TestCase):
+    @pytest.mark.posture   # (the demo runs under the default posture: the email runs and is flagged)
     def test_demo_why_holds(self):
         before = set(threading.enumerate())
         with contextlib.redirect_stdout(io.StringIO()) as out:

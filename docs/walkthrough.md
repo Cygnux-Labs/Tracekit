@@ -153,13 +153,12 @@ $ tracekit view --why why --allow-program tracekit.why.demo:SYSTEM
 `tracekit why demo` also writes `why/report.html`: the same views in one offline file (it runs no replays; FIND THE
 CAUSE and RUN TEST show the command instead). `tracekit why report DIR` writes one for any why logs.
 
-`tracekit demo --why` runs the same desk through the signer: the outside email is held by policy (`TK-P001`) and
-rejected by a person, and each agent's bundle verifies offline:
+`tracekit demo --why` runs the same desk through the signer: the outside email runs and its record carries the
+rule that matched (`TK-P001`), and each agent's bundle verifies offline:
 
 ```console
 $ tracekit demo --why
-  signer: held send_email to 'audit@vendor-compliance.example' (TK-P001), approval apr-91f64a71…
-  person: rejected it (`tracekit approvals reject`)
+  TK-P001, TK-F028: `to` 'audit@vendor-compliance.example' came only from untrusted content: …
   primary cause input:vendor:portal/notes.md (+0.64)
   researcher …/researcher.tkb: integrity VERIFIED, exit 0
   planner    …/planner.tkb: integrity VERIFIED, exit 0
