@@ -54,7 +54,7 @@ answered yet (oldest first: the call, its rule and why, then "approve it to let 
 coding agent's hook blocks the call at once and the agent goes on), then runs an incident holds, runs that failed
 verification or weren't checked, and a viewer that stopped checking; each with the command that acts on it and **OPEN**. A run whose held calls left the live view (it keeps
 the newest 50,000 records) is one line with its count, from its review: OPEN it, and its PERMISSIONS lists each call
-with the command that answers it. With nothing to do it reads `ALL CLEAR · N agents working`; while the viewer is still
+with the command that answers it. With nothing to do it reads `ALL CLEAR · N agents working`, unless a high alert got through (a call the policy stopped is a **stopped** alert, not a high one); while the viewer is still
 reading the store's runs (on start, one at a time) it says how many are left instead, since it can't know yet. The
 stats strip's **SPAN** on DESK runs from the first record of the earliest run to the last of the latest; on a run's
 page, over that run's records. A new hold or high alert also shows for a few seconds in the corner. **THEME** (or `T`) picks auto (this

@@ -1180,6 +1180,11 @@
       color: var(--ink);
     }
 
+    .sev.stopped {
+      border: 1px solid var(--green);
+      color: var(--green)
+    }
+
     .al .tx {
       color: var(--text);
       overflow: hidden;
@@ -5759,7 +5764,7 @@
           f.last = a; f.acts.push(act); S.files.set(p, f);
         }
         if (act.tool === "Agent" || act.tool === "Task") S.spawnQ.push(act);
-        if (act.denied) { a.blocked++; alert("high", `BLOCKED ${act.tool}: ${act.target}`, act.reasons.join("; "), act, r.ts, a, "BLOCKED · " + (act.reasons.join(" ") || act.tool)); }
+        if (act.denied) { a.blocked++; alert("stopped", `BLOCKED ${act.tool}: ${act.target}`, act.reasons.join("; "), act, r.ts, a, "BLOCKED · " + (act.reasons.join(" ") || act.tool)); }
         for (const f of act.flags) {
           if (f === "denied" || (act.v2 && f === "held_for_approval")) continue;  // v2: its approval.request is the alert
           a.flags++;
@@ -5773,6 +5778,7 @@
         const act = r.v2 ? (r.v2.decision_id ? S.did?.get(didKey(r)) : latestAct(r, a => couldRun(a.v2, a.approvals))) : S.actions.get(r.tool_use_id) || S.actList.slice().reverse().find(x => !x.post && x.tool === r.tool_name && JSON.stringify(x.input) === JSON.stringify(r.tool_input || {}));
         if (!act) return;
         act.post = r; act.end = r.ts; act.ms = r.duration_ms ?? Math.round((r.ts - act.start) * 1000);
+        for (const al of S.alerts) if (al.ref === act && al.sev === "stopped") al.sev = "high";   // it ran anyway: that got through
         const resp = r.tool_response;
         act.error = !!(r.failed || (resp && typeof resp === "object" && (resp.is_error || resp.error || resp.interrupted)));
         if (act.error) { act.flags.push("error"); act.agent.errors++; alert("med", `FAILED ${act.tool}`, act.target, act, r.ts, act.agent); }
@@ -7319,6 +7325,8 @@
     }
     // high alerts: the ticker's and the ALERTS panel's count are one number
     const highCount = () => S.alerts.filter(a => a.sev === "high").length + whyAlerts().filter(a => a.severity === "high").length;
+    // what the policy stopped never ran: it is "stopped", not high (HIGH is what got through)
+    const stoppedCount = () => S.alerts.filter(a => a.sev === "stopped").length + whyAlerts().filter(a => a.severity === "stopped").length;
     // the count of verified runs: muted, and saying so, while the viewer checks nothing (STOPPED)
     const verifiedCount = k => `<span class="${esc(STOPPED ? "dim" : "s-ok")}" title="${esc(STOPPED)}">${esc(k + " verified" + (STOPPED ? " · checks stopped" : ""))}</span>`;
     function renderRuns() {
@@ -7454,7 +7462,7 @@
         + why.map((a, i) => `<div class="al" data-wal="${esc(i)}"><span class="sev ${esc(a.severity === "review" ? "med" : a.severity)}">${esc(String(a.severity).toUpperCase())}</span><span class="tx"><span class="src">WHY</span>${esc(a.title)}</span><span class="sub">${esc(a.run_id)} · ${esc(a.agent || "")} · ${esc(String(a.detail || "").slice(0, 200))}</span></div>`).join("")
         + list.map(g => g.all.length === 1 ? row(g.al, 1) : `<div class="al grp${OPENGRP.has(g.key) ? " on" : ""}" data-grp="${esc(g.key)}" tabindex="0"><span class="sev ${esc(g.al.sev)}">${esc(String(g.al.sev).toUpperCase())}</span><span class="tx">${src(g.al) ? `<span class="src">${esc(src(g.al))}</span>` : ""}${esc(g.al.text)}<span class="n">× ${esc(g.all.length)}</span> in ${esc(plural(g.runs, "run"))}</span><span class="sub">${esc(String(g.al.sub || "").slice(0, 160))} · newest ${esc(fmtT(g.al.ts))} · ${esc(OPENGRP.has(g.key) ? "▾ listed below" : "▸ click to list")}</span></div>`
           + (OPENGRP.has(g.key) ? g.all.slice(-GRP_PAGE * (OPENGRP.get(g.key))).reverse().map(al => row(al, 1, " in")).join("") + (g.all.length > GRP_PAGE * OPENGRP.get(g.key) ? `<div class="al in" data-grpmore="${esc(g.key)}">SHOW ${esc(Math.min(GRP_PAGE, g.all.length - GRP_PAGE * OPENGRP.get(g.key)))} MORE · ${esc(g.all.length - GRP_PAGE * OPENGRP.get(g.key))} NOT SHOWN</div>` : "") : "")).join("") || `<div class="empty">No alerts. Blocked, flagged and failed actions appear here.</div>`);
-      $("alsum").textContent = (wait.length ? `${wait.length} ${OPENHOLD} · ` : "") + `${S.alerts.length + why.length} total · ${highCount()} high`;
+      $("alsum").textContent = (wait.length ? `${wait.length} ${OPENHOLD} · ` : "") + `${S.alerts.length + why.length} total · ${highCount()} high · ${stoppedCount()} stopped`;
     }
     // the calls a person must answer, in every run the page has: a hold (ask) no answer has ended, in a run still open;
     // [{rec: its decision, req: its approval request or null, link}], oldest first
@@ -7521,7 +7529,8 @@
     function renderNeeds() {
       const el = $("needs"), list = V2 ? needsYou() : [];
       el.hidden = !V2;
-      el.classList.toggle("clear", !list.length);
+      const high = highCount();
+      el.classList.toggle("clear", !list.length && !high);
       const working = [...RUNS.values()].filter(r => r.state === "open").length;
       // runs not read yet (on start): said beside the list too, which can't hold what they need
       const unread = CHECKING ? `CHECKING · ${plural(CHECKING, "run")} of the store not read yet: what needs you there shows once each is` : "";
@@ -7529,6 +7538,7 @@
         + n.cmds.map(c => `<code class="shell">${esc(c)}</code>` + cp(c)).join(" ") + (n.open ? ` <button type="button" class="cp" data-orun="${esc(n.open[0])}" data-oseq="${esc(n.open[1])}">OPEN</button>` : "") + `</span></div>`).join("")
           + (unread ? `<div class="dim" style="padding:3px 8px">${esc(unread)}</div>` : "")
         : unread ? `<span class="dim">${esc(unread)}</span>`
+        : high ? `NOTHING WAITING FOR YOU · ${esc(plural(high, "high alert"))} got through: see ALERTS · ${esc(plural(working, "agent"))} working`
         : `ALL CLEAR · ${esc(plural(working, "agent"))} working · nothing needs you`) + `</div>`);
     }
     // PERMISSIONS: every decision that was not a plain allow (deny, hold, flag) and what came of it, in the selected run
@@ -7652,7 +7662,7 @@
     }
     // ALERTS as groups of one kind (a rule, a gap's kind) and source: "GAP · signer_unavailable ×812 in 3 runs";
     // ranked by severity, then by their newest; a group opens to list every alert in it (GRP_PAGE at a time)
-    const SEV_RANK = { high: 0, med: 1, review: 1, low: 2, info: 3 }, GRP_PAGE = 100, OPENGRP = new Map();
+    const SEV_RANK = { high: 0, med: 1, review: 1, stopped: 2, low: 2, info: 3 }, GRP_PAGE = 100, OPENGRP = new Map();
     function alertGroups(alerts) {
       const groups = new Map();
       for (const al of alerts) {
@@ -8895,15 +8905,23 @@
     // a test result tests.jsonl's chain does not cover (written outside the chain, or edited since): marked wherever shown
     const CHAIN = { unchained: "UNCHAINED", broken: "FAILED CHECK" }, chainMark = t => t && CHAIN[t.chain] ? ` [${CHAIN[t.chain]}]` : "";
     const pct = x => x == null ? "–" : Math.round(x * 100) + "%", sgn = x => (x > 0 ? "+" : "") + (Math.round(x * 100) / 100).toFixed(2);
+    // a why alert for a call the policy stopped (it never ran) reads "stopped", and the counts keep HIGH for what got through;
+    // the server rates both high. stopCounts: {high, review, info} -> {high, stopped, ...} over the alerts counted
+    const stopSev = al => al.map(a => a.blocked && a.severity === "high" ? { ...a, severity: "stopped" } : a).sort((x, y) => (SEV_RANK[x.severity] ?? 4) - (SEV_RANK[y.severity] ?? 4));
+    const stopCounts = (c, al) => { const high = al.filter(a => a.severity === "high" && !a.blocked).length; return { ...c, high, stopped: (c.high || 0) - high }; };
     async function loadWhy() {
-      try { WHY = await getJSON("api/why/workspace"); } catch { return; }   // no why logs: 204, no JSON (404 from an older server)
+      try {
+        const W = await getJSON("api/why/workspace");   // no why logs: 204, no JSON (404 from an older server)
+        for (const r of W.runs) r.alerts = stopCounts(r.alerts, W.alerts.filter(a => a.run_id === r.run_id));
+        W.alerts = stopSev(W.alerts); WHY = W;
+      } catch { return; }
       $("wtabwhy").hidden = false; wvKey = ""; schedule();
     }
     function whyChanged(m) { WD.delete(m.run_id); clearTimeout(whyT); whyT = setTimeout(loadWhy, 400); }
     function whyDetail(id) {
       if (!WD.has(id)) {
         WD.set(id, null);
-        getJSON("api/why/runs/" + encodeURIComponent(id)).then(d => WD.set(id, d), e => WD.set(id, { error: e.message })).then(() => { wvKey = ""; schedule(); });
+        getJSON("api/why/runs/" + encodeURIComponent(id)).then(d => { if (d.alerts) { d.summary.alerts = stopCounts(d.summary.alerts, d.alerts); d.alerts = stopSev(d.alerts); } WD.set(id, d); }, e => WD.set(id, { error: e.message })).then(() => { wvKey = ""; schedule(); });
       }
       return WD.get(id);
     }
@@ -9133,7 +9151,7 @@
         // a signed run's import is tk-<run id>-<hash>: shown by the run's own short id, as everywhere else
         + R.map(r => `<tr class="row" data-wgo="${esc(r.run_id)}"><td title="${esc(r.run_id)}">${esc(r.run_id.startsWith("tk-") ? r.run_id.slice(3, 11) : r.run_id)}${r.finished === false ? ` <span class="s-run">running</span>` : ""}${r.guard ? ` <span class="dim">${esc("guard: " + r.guard)}</span>` : ""}<br><span class="dim">${esc(taskText(r.task).slice(0, 90))}</span></td>
           <td class="dim">${esc(r.started ? fmtD(Date.parse(r.started) / 1000) + " " + fmtT(Date.parse(r.started) / 1000) : "")}</td><td data-h="AGENTS">${esc(r.agents.length)}</td><td data-h="MODEL CALLS">${esc(r.decisions)}</td><td data-h="TOOL CALLS">${esc(r.actions)}</td>
-          <td data-h="WHY ALERTS">${r.alerts.high ? `<span class="s-deny">${esc(r.alerts.high + " high")}</span> ` : ""}${r.alerts.review ? `<span class="s-flag">${esc(r.alerts.review + " review")}</span>` : ""}${!r.alerts.high && !r.alerts.review ? `<span class="dim">none</span>` : ""}</td>
+          <td data-h="WHY ALERTS">${r.alerts.high ? `<span class="s-deny">${esc(r.alerts.high + " high")}</span> ` : ""}${r.alerts.review ? `<span class="s-flag">${esc(r.alerts.review + " review")}</span>` : ""}${r.alerts.stopped ? `<span class="s-ok">${esc(r.alerts.stopped + " stopped")}</span> ` : ""}${!r.alerts.high && !r.alerts.review && !r.alerts.stopped ? `<span class="dim">none</span>` : ""}</td>
           <td data-h="TESTS">${esc(r.tests)}${r.confirmed_causes ? ` <span class="dim">${esc(`(${r.confirmed_causes} causal)`)}</span>` : ""}</td><td data-h="LOG">${r.integrity === "ok" ? `<span class="s-ok">intact</span>` : `<span class="s-deny">failed</span>`}</td></tr>`).join("") + `</tbody></table>`;
       $("wvsum").textContent = `${R.length} runs`;
     }
@@ -9154,7 +9172,7 @@
         // a time no event recorded is unknown, not zero
         + tiles([["UNTRUSTED INPUTS", s.untrusted_inputs, "of " + s.inputs], ["MODEL TIME", d.nodes.some(n => n.type === "decision" && n.duration_ms != null) ? fms(s.model_ms) : "–"], ["TOOL TIME", acts.some(n => n.duration_ms != null) ? fms(s.tool_ms) : "–"], ["TOKENS", tok || "–", d.nodes.some(n => n.usage && n.usage.estimated) ? "estimated" : ""], ["ERRORS", s.errors, "", s.errors > 0], ["CAUSAL TESTS", s.tests, s.confirmed_causes + " confirmed"]])
         + `<div class="sec">HOW TO READ THE EVIDENCE</div><dl class="kv"><dt>Reached</dt><dd>Content was in the context of a decision that led to the action. Recorded, not guessed. Says nothing about whether it mattered.</dd><dt>Confirmed cause</dt><dd>Replaying the run without it changed how often the action happens, with a 95% interval that excludes zero.</dd><dt>Ruled out</dt><dd>Replays without it changed nothing detectable. The interval shows how large an effect could still hide.</dd></dl>`;
-      $("wvsum").textContent = `${s.alerts.high} high · ${s.alerts.review} review`;
+      $("wvsum").textContent = `${s.alerts.high} high · ${s.alerts.review} review · ${s.alerts.stopped} stopped`;
     }
     // TIMELINE: every event of the run, filtered by agent, type, flagged and text; a row opens its NODE
     function timelineView(el, d) {
@@ -9179,11 +9197,11 @@
     function whyView(el, d) {
       const acts = d.nodes.filter(n => n.type === "action");
       if (!acts.length) { el.innerHTML = runHead(d) + `<div class="empty">${esc(noCalls("This run has no tool calls to investigate."))}</div>`; return; }
-      const sev = dict(), rank = { high: 0, review: 1, info: 2 };
+      const sev = dict(), rank = { high: 0, review: 1, stopped: 2, info: 3 };
       d.alerts.forEach(a => { if (a.node && !(a.node in sev)) sev[a.node] = a.severity; });
       const ordered = [...acts].sort((a, b) => (rank[sev[a.id]] ?? 3) - (rank[sev[b.id]] ?? 3) || a.seq - b.seq);
       const pick = WPICK && d.actions[WPICK] ? WPICK : ordered.find(a => d.actions[a.id])?.id, A = pick && d.actions[pick];
-      const picker = `<div class="sec">TOOL CALLS</div>` + ordered.map(a => `<div class="al${a.id === pick ? " on" : ""}" data-wpick="${esc(a.id)}"><span class="sev ${esc(sev[a.id] === "high" ? "high" : sev[a.id] === "review" ? "med" : "low")}">${esc(sev[a.id] ? String(sev[a.id]).toUpperCase() : "·")}</span><span class="tx">${esc(a.label)}</span><span class="sub">${esc(`${a.agent} · #${a.seq} ` + (a.args?.content === COMMITTED ? "" : Object.values(a.args || {}).join(", ").slice(0, 26)))}</span></div>`).join("");
+      const picker = `<div class="sec">TOOL CALLS</div>` + ordered.map(a => `<div class="al${a.id === pick ? " on" : ""}" data-wpick="${esc(a.id)}"><span class="sev ${esc(sev[a.id] === "high" ? "high" : sev[a.id] === "review" ? "med" : sev[a.id] === "stopped" ? "stopped" : "low")}">${esc(sev[a.id] ? String(sev[a.id]).toUpperCase() : "·")}</span><span class="tx">${esc(a.label)}</span><span class="sub">${esc(`${a.agent} · #${a.seq} ` + (a.args?.content === COMMITTED ? "" : Object.values(a.args || {}).join(", ").slice(0, 26)))}</span></div>`).join("");
       if (!A) { el.innerHTML = runHead(d) + picker; return; }
       const [left, right] = whyBody({ run: d.run_id, node: pick }, d, A);
       el.innerHTML = runHead(d) + `<div class="wsplit"><div>` + picker + `</div><div>` + left + right + `</div></div>`;

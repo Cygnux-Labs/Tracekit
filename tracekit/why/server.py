@@ -430,7 +430,7 @@ class Store:
                 keys["ev:" + ev["id"]] = isinstance(tk, dict) and f"{tk.get('run_id')}|{tk.get('run_seq')}"
             # a block the signer's own deny record already shows is that record's alert, not a second one
             out["alerts"] += [{"run_id": run.run_id, **{k: al.get(k) for k in ("severity", "title", "detail", "node",
-                                                                                 "tool", "agent", "seq")}}
+                                                                                 "tool", "agent", "seq", "blocked")}}
                               for al in a["alerts"] if not (al.get("blocked") and keys.get(al.get("node")) in denied)]
             for ev in run.of_type("action"):
                 key = keys["ev:" + ev["id"]]

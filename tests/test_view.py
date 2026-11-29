@@ -1979,6 +1979,8 @@ class View(unittest.TestCase):
             feed.records[:] = [r for r in feed.records if r.get("v2", {}).get("decision") != "deny"]
         self.assertEqual([a["title"] for a in store.workspace()["alerts"] if "blocked" in a["title"]],
                          ["rm was blocked by Tracekit policy"])
+        # the page reads a stopped call apart from what got through: the alert says it never ran
+        self.assertEqual([a["blocked"] for a in store.workspace()["alerts"] if "blocked" in a["title"]], [True])
 
     def test_a_store_with_no_why_logs_still_gets_a_graph_of_each_run_with_its_decisions(self):
         run_id = self.finished_run()
