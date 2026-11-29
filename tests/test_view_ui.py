@@ -781,19 +781,22 @@ class FullPass(unittest.TestCase):
               act("Bash", { command: "echo x > a.txt" }, { post: {}, workspace: { created: 1, modified: 2, deleted: 3, more: 4 } }),
               act("Bash", { command: "ls" }, { post: {}, workspace: { created: 0, modified: 0, deleted: 0, more: 0 } }),
               act("Bash", { command: "rm b.txt" }, { post: {}, workspace: { created: 1, modified: 1, deleted: 1, more: 2, files: [["deleted", "b.txt"], ["modified", "app.py"], ["created", "tests/test_x.py"]] } }),
-              act("Edit", { file_path: "app.py" }, { post: {}, workspace: { created: 0, modified: 1, deleted: 0, more: 0, files: [["modified", "app.py"]] } })];
+              act("Edit", { file_path: "app.py" }, { post: {}, workspace: { created: 0, modified: 1, deleted: 0, more: 0, files: [["modified", "app.py"]] } }),
+              act("Edit", { file_path: "app.py" }, { post: {}, workspace: { created: 1, modified: 1, deleted: 0, more: 0, files: [["modified", "app.py"], ["created", "notes.md"]] } }),
+              act("Edit", { file_path: "app.py" }, { post: {}, workspace: { created: 0, modified: 1, deleted: 0, more: 0, files: [["modified", "other.py"]] } }),
+              act("Edit", { file_path: "app.py" }, { post: {}, workspace: { created: 0, modified: 1, deleted: 0, more: 0 } })];
             S.tape = said.map((act, i) => ({ ts: 10 + i, i, agent: ag, ev: "TOOL", act, text: act.tool, rec: { event: "PreToolUse" } }));
             renderTape();
             const cells = [...$("tape").innerHTML.matchAll(/<td class="c-time">(.*?)<\/td>.*?<span class="ptool">.*? <\/span>(.*?)<\/td><td class="c-st">(.*?)<\/td>/g)].map(m => [m[1], m[2], m[3].replace(/<[^>]+>/g, "|")]);
             process.stdout.write(JSON.stringify([cells, $("tapesum").textContent, said.map(callSentence)]));"""))
         cells, summary, said = out
-        self.assertEqual([c[0] for c in cells], [str(n) for n in range(10, 24)])   # oldest first
-        self.assertEqual(summary, "14 events · oldest first")
+        self.assertEqual([c[0] for c in cells], [str(n) for n in range(10, 27)])   # oldest first
+        self.assertEqual(summary, "17 events · oldest first")
         self.assertEqual(said, ["Ran pytest -q", "Edited app.py", "Read app.py", "Tried cat ~/.aws/credentials: stopped",
                                 "git push origin main: held for you", "Tried a Bash call (command not recorded): stopped",
                                 "WebFetch (arguments not recorded): held for you", "Ran ls: failed", "Tried to read x: stopped",
                                 "git push origin main: held, then rejected",
-                                "Ran echo x > a.txt · created 1 file, changed 2 files, deleted 3 files and 4 more", "Ran ls", "Ran rm b.txt · deleted b.txt, edited app.py, created tests/test_x.py and 2 more", "Edited app.py · edited app.py"])
+                                "Ran echo x > a.txt · created 1 file, changed 2 files, deleted 3 files and 4 more", "Ran ls", "Ran rm b.txt · deleted b.txt, edited app.py, created tests/test_x.py and 2 more", "Edited app.py", "Edited app.py · edited app.py, created notes.md", "Edited app.py · edited other.py", "Edited app.py"])
         self.assertEqual(cells[3][1:], ["Tried cat ~/.aws/credentials: stopped", "|BLOCKED||TK-S004 TK-F005|"])   # the rule ids, muted, last
         self.assertEqual(cells[4][1:], ["git push origin main: held for you", "|TO ANSWER||TK-A056|"])
         # TIMELINE's row keeps room for the command beside the HELD and rejected badges (it read "Bash g.")
