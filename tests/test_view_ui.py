@@ -808,7 +808,7 @@ class FullPass(unittest.TestCase):
               act("Edit", { file_path: "app.py" }, { post: {}, workspace: { created: 0, modified: 1, deleted: 0, more: 0 } })];
             S.tape = said.map((act, i) => ({ ts: 10 + i, i, agent: ag, ev: "TOOL", act, text: act.tool, rec: { event: "PreToolUse" } }));
             renderTape();
-            const cells = [...$("tape").innerHTML.matchAll(/<td class="c-time">(.*?)<\/td>.*?<span class="ptool">.*? <\/span>(.*?)<\/td><td class="c-st">(.*?)<\/td>/g)].map(m => [m[1], m[2], m[3].replace(/<[^>]+>/g, "|")]);
+            const cells = [...$("tape").innerHTML.matchAll(/<td class="c-time">(.*?)<\\/td>.*?<span class="ptool">.*? <\\/span>(.*?)<\\/td><td class="c-st">(.*?)<\\/td>/g)].map(m => [m[1], m[2], m[3].replace(/<[^>]+>/g, "|")]);
             process.stdout.write(JSON.stringify([cells, $("tapesum").textContent, said.map(callSentence)]));"""))
         cells, summary, said = out
         self.assertEqual([c[0] for c in cells], [str(n) for n in range(10, 27)])   # oldest first
