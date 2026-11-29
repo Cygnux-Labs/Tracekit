@@ -139,17 +139,21 @@ def said_since(harness, p, stderr, end=None):
                 said_items = [(said.text(p["last_assistant_message"]), model, "unknown", "crush hook")]
             else:
                 resumed = ev == "SessionStart" and p.get("source") in claude_code.RESUMED
-                if st.get("path") != path or resumed:   # the session's first transcript, or a new one: from its
-                    # start; a resumed (or forked) session's holds its earlier history, which earlier runs recorded
-                    st = {"path": path, "offset": claude_code._end(path) if resumed else 0, "seen": []}
-                lines = _read(path, st)
+                if resumed:   # earlier history belongs to the earlier run
+                    st = {"paths": {path: {"offset": claude_code._end(path), "seen": []}}}
+                elif "paths" not in st:   # keep the read position of a session running before the upgrade
+                    previous = st.pop("path", None)
+                    cursor = {"offset": st.pop("offset", 0), "seen": st.pop("seen", [])}
+                    st["paths"] = {previous: cursor} if previous else {}
+                cursor = st["paths"].setdefault(path, {"offset": 0, "seen": []})
+                lines = _read(path, cursor)
                 said_items = ([(items, model) for items in _responses(lines)] if harness == "codex" else
                               # Open Interpreter's, Codex's format (0.0.61: native, Code Mode, claude-code)
                               [(items, model, "unknown", "interpreter rollout") for items in _responses(lines)]
                               if harness == "interpreter" else
-                              [(items, m.get("model"), "unknown", "qwen chat") for m, items in _qwen(lines, st["seen"])]
+                              [(items, m.get("model"), "unknown", "qwen chat") for m, items in _qwen(lines, cursor["seen"])]
                               if harness == "qwen" else
-                              [(items, m.get("model"), "google", "gemini chat") for m, items in _gemini(lines, st["seen"])])
+                              [(items, m.get("model"), "google", "gemini chat") for m, items in _gemini(lines, cursor["seen"])])
             if said_items:
                 client = claude_code.HookClient(answer_by=end)   # the hook's deadline: the event's own wait follows
                 try:
