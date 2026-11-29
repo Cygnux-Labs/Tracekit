@@ -379,7 +379,8 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
     ok = [x for x in runs if x["verdict"] == "verified"]   # a run that doesn't verify names no agent or identity
     return {"window": {"since": _iso(since), "until": _iso(until)}, "source": view.store_name(cfg), "trust": note,
             "tenant": tenant, "store": store, "runs": runs,
-            "by_agent": dict(collections.Counter(x["agent"] or "?" for x in ok).most_common()),
+            "by_agent": dict(sorted(collections.Counter(x["agent"] or "?" for x in ok).items(),
+                                    key=lambda x: (-x[1], x[0]))),
             "by_identity": dict(collections.Counter(x["identity"] for x in ok if x["identity"]).most_common()),
             "calls": {"total": sum(totals["decisions"].values()), **{k: totals["decisions"][k] for k in DECISIONS}},
             "holds": {"total": sum(totals["holds"].values()), "outcomes": dict(totals["holds"].most_common()),
@@ -446,6 +447,60 @@ def _counts(counter):
     return ", ".join(f"{k} {n:,}" for k, n in counter.items())
 
 
+def _opening(rep, agents, share_mode=False):
+    """Plain-sentence opening built from the report's counts (`agents`: raw `by_agent` or `--share`-sanitized)."""
+    w, runs, calls, holds = rep["window"], rep["runs"], rep["calls"], rep["holds"]
+    days = _days(when(w["until"]) - when(w["since"]))
+    span = "this week" if days == "7 days" else f"over {days}"
+    ok = sum(x["verdict"] == "verified" for x in runs)
+    g = rep["gaps"]["total"]
+    gap_tail = f", with {g:,} gap{'s' * (g != 1)} noted (something may be missing)" if ok and g else ""
+    if rep["store"]["verdict"] != "verified":
+        check = "The store failed verification against its checkpoint."
+    elif not runs:
+        check = "The store checks out."
+    elif ok < len(runs):
+        if share_mode:
+            check = f"{ok:,} of {len(runs):,} runs check out{gap_tail}."
+        else:
+            pending = sum(x["verdict"] == "pending" for x in runs)
+            bad = len(runs) - ok - pending
+            detail = ", ".join(([f"{bad:,} failed verification"] if bad else [])
+                               + ([f"{pending:,} pending checkpoint"] if pending else []))
+            check = f"{ok:,} of {len(runs):,} runs check out" + (f" ({detail})" if not bad else f"; {detail}") + f"{gap_tail}."
+    else:
+        check = f"The record of every run checks out{gap_tail}."
+    if not ok:
+        lead = f"No runs were recorded {span}." if not runs else f"No verified runs {span} ({len(runs):,} recorded)."
+        return f"{lead} {check}"
+    names = list(agents) or ["?"]
+    disp = [("another agent" if agents.get(n, 0) == 1 else "other agents") if n in ("?", "other") else n for n in names]
+    if len(names) == 1:
+        who = ("Another agent" if ok == 1 else "Other agents") if names[0] in ("?", "other") else names[0]
+        pron = "It" if names[0] not in ("?", "other") or ok == 1 else "They"
+    elif len(names) <= 3:
+        who, pron = f"{', '.join(disp[:-1])} and {disp[-1]}", "They"
+    else:
+        who, pron = f"{disp[0]}, {disp[1]} and {len(names) - 2:,} others", "They"
+    asked = holds["total"]
+    if not asked:
+        held = "No calls needed approval."
+    else:
+        if not share_mode and isinstance(holds.get("oversight"), dict):
+            o = holds["oversight"]
+            me = o.get("self_answered") or {}
+            answered = o.get("approved", 0) + o.get("rejected", 0) + me.get("approved", 0) + me.get("rejected", 0)
+        else:
+            answered = sum(n for k, n in holds["outcomes"].items() if k.split(" · ")[0] in ("approved", "rejected"))
+        verb = "was" if pron == "It" else "were"
+        ans = f"{answered:,}" if answered else "none"
+        held = f"{pron} {verb} asked {asked:,} time{'s' * (asked != 1)}, and you answered {ans}."
+    denied = calls["deny"]
+    stopped = "Tracekit stopped no calls." if not denied else f"Tracekit stopped {denied:,} call{'s' * (denied != 1)}."
+    return (f"{who} ran {ok:,} run{'s' * (ok != 1)} and {calls['total']:,} call{'s' * (calls['total'] != 1)} {span}. "
+            f"{held} {stopped} {check}")
+
+
 def text(rep, config=None, data_dir=None):
     """The report as plain text: a terminal's or an email's. `config`, `data_dir`: the store's, as the report was given
     it, for the command that exports a run."""
@@ -453,6 +508,7 @@ def text(rep, config=None, data_dir=None):
     ok = [x for x in runs if x["verdict"] == "verified"]
     out = [f"Tracekit report: {_when(w['since'])} to {_when(w['until'])}",
            f"Source: {rep['source']}" + (f" (tenant {rep['tenant']})" if rep["tenant"] else ""), "",
+           _opening(rep, rep["by_agent"]), "",
            f"Runs: {len(runs)}" + (f"   by agent{'' if len(ok) == len(runs) else f' (the {len(ok)} that verify)'}: "
                                    f"{_counts(rep['by_agent'])}" if ok else "")]
     if rep["by_identity"]:
@@ -580,6 +636,7 @@ def share(rep):
         gaps[kind if kind in view.GAP_WORDS else "other"] += n
     days = _days(when(w["until"]) - when(w["since"]))
     out = [f"Tracekit {__version__} field report (tracekit report --share): {days}",
+           _opening(rep, agents, share_mode=True),
            f"Integrity: the store {rep['store']['verdict']}, {ok} of {len(runs)} runs verify",
            f"Runs that verify, by agent: {_counts(agents) or 'none'}",
            f"Tool calls: {calls['total']:,}   " + _counts({k: calls[k] for k in DECISIONS}),

@@ -40,9 +40,18 @@ def _counts(words):
 RULE = _one(tracekit_rules() | APPROVAL_RULES | {"custom rule", "no rule"})
 OUTCOMES = {*view.OUTCOMES.values(), *view.ANSWERS.values(), view.OPEN, "not answered"}
 # the lines tracekit report --share and tracekit audit --share print (report.share, audit.share)
+_SPAN = r"(?:this week|over [\d.]+ (?:day|hour|minute|second)s?)"
+_WHO_ITEM = rf"(?:{_one(AGENTS)}|another agent|other agents)"
+_WHO = rf"(?:Another agent|Other agents|{_WHO_ITEM}(?:, {_WHO_ITEM})?(?: and (?:{_WHO_ITEM}|{N} others))?)"
+_GAP_TAIL = rf"(?:, with {N} gaps? noted \(something may be missing\))?"
+_CHECK = (rf"(?:The store failed verification against its checkpoint|The store checks out"
+          rf"|{N} of {N} runs check out{_GAP_TAIL}|The record of every run checks out{_GAP_TAIL})\.")
 SHARE = [re.compile(x) for x in (
     r"Tracekit [\w.+-]+ field report \(tracekit (?:report|audit) --share\): "
     r"(?:[\d.]+ (?:day|hour|minute|second)s?|every transcript)",
+    rf"No (?:runs were recorded|verified runs) {_SPAN}(?: \({N} recorded\))?\. {_CHECK}",
+    rf"{_WHO} ran {N} runs? and {N} calls? {_SPAN}\. (?:(?:It was|They were) asked {N} times?, and you answered "
+    rf"(?:{N}|none)|No calls needed approval)\. Tracekit stopped (?:no calls|{N} calls?)\. {_CHECK}",
     rf"a replay against today's policy, not a signed record: {N} (?:Claude Code|coding-agent) sessions?",
     r"Integrity: the store \w+, \d+ of \d+ runs verify",
     rf"Runs that verify, by agent: (?:{_counts(AGENTS | {'other'})}|none)",
@@ -95,6 +104,8 @@ def report_problems(text):
 
 
 WEEK = "\n".join([f"Tracekit {__version__} field report (tracekit report --share): 7 days",
+                  "claude-code ran 1 run and 4 calls this week. It was asked 3 times, and you answered 2. "
+                  "Tracekit stopped no calls. The record of every run checks out.",
                   "Integrity: the store verified, 1 of 1 runs verify", "Runs that verify, by agent: claude-code 1",
                   "Tool calls: 4   allow 1, flag 0, ask 3, deny 0",
                   "Holds: 3   approved · ran 1, rejected 1, not answered yet 1",
@@ -335,10 +346,12 @@ class TestFeedback(unittest.TestCase):
         replay = "a replay against today's policy, not a signed record: 1 coding-agent session"
         self.assertEqual(report_problems(f"{ok}\n{replay}\n```\n"), [])
         for line in ("Runs that verify, by agent: acme payroll bot 1", "  acme-payroll-guard 1, 0, 0",
-                     "Holds: 3   psql -h prod drop customers 1"):
+                     "Holds: 3   psql -h prod drop customers 1",
+                     "acme-bot ran 1 run and 4 calls this week. It was asked 3 times, and you answered 2. "
+                     "Tracekit stopped no calls. The record of every run checks out."):
             with self.subTest(line):
                 self.assertEqual(report_problems(f"{ok}\n{line}\n```\n"),
-                                 [f"line 18 ({line[:40]!r}): the counts hold only what tracekit report --share prints"])
+                                 [f"line 19 ({line[:40]!r}): the counts hold only what tracekit report --share prints"])
 
     def test_audit_shares_day_lines_are_count_lines(self):
         """#746: the day lines tracekit audit --share prints with --since may go in a field report file."""
@@ -382,7 +395,7 @@ class TestFeedback(unittest.TestCase):
                 + "x" * 5000 + "\n```\nand another line\n")
         problems = report_problems(text)
         for what in ("line 4 ('OS: macOS-26.3 at acme')", "line 6 ('Command: rm -rf build')",
-                     "line 22 ('  deny TK-D004 2 rm", "line 25 ('and another line')", "1544 characters of the counts",
+                     "line 23 ('  deny TK-D004 2 rm", "line 26 ('and another line')", "1694 characters of the counts",
                      "the command in backticks '`cat ~/.aws/config`'", "the path '~/.aws/config'",
                      "the path '/Users/alice/acme/x.py'", "the path 'src/billing/run.py'",
                      "the URL 'https://ci.acme.example/1'",

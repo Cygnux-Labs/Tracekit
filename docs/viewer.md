@@ -700,6 +700,8 @@ call decided by a real dev signer (the store's path shortened):
 Tracekit report: 2026-10-22 08:34 UTC to 2026-10-29 08:34 UTC
 Source: ~/Library/Application Support/tracekit/data/store
 
+researcher, planner and 2 others ran 4 runs and 460 calls this week. They were asked 3 times, and you answered 2. Tracekit stopped 6 calls. The record of every run checks out.
+
 Runs: 4   by agent: researcher 1, planner 1, coder 1, reviewer 1
   by identity: uid:501 (attested) 4
 
@@ -792,8 +794,9 @@ can't be checked, as `tracekit verify` does.
   or `--data-dir` and `--tenant`) and write a trust file that pins the signer's log key (`tracekit signer trust`), then
   the one that verifies the run against it. Every run id in the report is whole, as `--run` needs it. The trust file
   is the operator's word for the key: whoever verifies checks the key in it against their own copy.
-- **`--share`** prints the report's counts alone, to post as a [field report](field-reports.md): the window's length
-  in days, the version, whether the store and how many runs verify, the runs that verify by agent, the calls by
+- **`--share`** prints the report's counts alone, to post as a [field report](field-reports.md): an opening summary
+  in plain sentences built from those counts, the window's length in days, the version, whether the store and how
+  many runs verify, the runs that verify by agent, the calls by
   decision, the holds by outcome (and how many retries it counted with their held calls), the number of gaps, and
   each denied or flagged rule with its count, and each rule's holds with how many were approved (by a person or the
   run's own user) and how many never approved were rejected or expired (from the signed approval records). An agent name or rule id that isn't Tracekit's own is counted as
