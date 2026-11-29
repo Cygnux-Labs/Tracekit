@@ -135,7 +135,7 @@ class Viewer:
                 if not (view_base(self.home) or "").startswith(url):   # not the one an earlier start wrote
                     self._forget()
                 return
-            env = {k: os.environ[k] for k in autospawn._ENV if k in os.environ}
+            env = autospawn.environ()   # the runtime dir too: the viewer reads the signer's content on its socket
             with open(os.path.join(self.home, LOG_FILE), "ab") as log:   # why a viewer didn't start is kept
                 self.proc = subprocess.Popen(
                     [*autospawn.PYTHON, "-m", "tracekit", "view", "--dev", "--host", "127.0.0.1", "--port", str(port)],

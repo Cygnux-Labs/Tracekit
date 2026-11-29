@@ -17,6 +17,7 @@ import pytest
 
 from tracekit.integrations import claude_code
 from tracekit.sdk import autospawn
+from tracekit.signer.pipeline import APP_RAN
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -292,7 +293,10 @@ class RealSigner(unittest.TestCase):
                          [("t5", "claude-code", "prompt", True)], [e["type"] for e in events])
         self.assertEqual([e["data"]["kind"] for e in events if e["type"] == "capture.gap"], [])
         self.assertEqual([e["type"] for e in events if e["type"].startswith("incident")], [])
-        self.assertEqual([e["type"] for e in events if e["type"].startswith("approval") and e["type"] != "approval.request"], [])
+        # no answer of any approval: the hold's request is closed, since the call already ran
+        self.assertEqual([(e["type"], e["data"]["reason"]) for e in events
+                          if e["type"].startswith("approval") and e["type"] != "approval.request"],
+                         [("approval.abandoned", APP_RAN)])
         from tracekit import view
         rev = view.review([{"event": e, "hash": "h"} for e in events], mock.Mock(integrity="VERIFIED", assurance="dev"), "verified")
         self.assertEqual(dict(rev["holds"]), {"allowed by you in Claude Code (the app's word)": 1})
@@ -362,6 +366,37 @@ class RealSigner(unittest.TestCase):
         for address in other:   # not on this machine's other addresses
             with self.assertRaises(OSError), socket.create_connection((address, port), 1):
                 pass
+
+
+    def test_the_viewer_the_signer_starts_shows_a_calls_command(self):
+        """The viewer reads the retained arguments on the signer's socket, so it gets the signer's runtime dir: without it
+        every call read "command not recorded"."""
+        from tracekit.signer import notice
+        import http.client
+        self.assertEqual(self.hook("SessionStart", source="startup"), (0, None))
+        home = autospawn.data_dir()
+        for _ in range(notice.VIEW_START_S * 10 + 50):
+            if notice.view_base(home):
+                break
+            time.sleep(0.1)
+        base = notice.view_base(home)
+        self.assertEqual(self.call(1, "Bash", {"command": "pytest -q"})[0], (0, None))
+        port = int(os.environ["TRACEKIT_VIEW_PORT"])
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request("GET", "/?token=" + base.split("token=")[1])
+        cookie = conn.getresponse().getheader("Set-Cookie").split(";")[0]
+        conn.close()
+        kept = []
+        for _ in range(300):   # until a checkpoint covers the call and the viewer has read it
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            conn.request("GET", "/api/snapshot", headers={"Cookie": cookie})
+            kept = [r["tool_input"] for r in json.loads(conn.getresponse().read())["records"]
+                    if r.get("event") == "PreToolUse"]
+            conn.close()
+            if kept and kept[0]:
+                break
+            time.sleep(0.2)
+        self.assertEqual(kept, [{"command": "pytest -q"}])
 
 
 class Links(unittest.TestCase):
