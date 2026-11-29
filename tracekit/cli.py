@@ -1111,9 +1111,14 @@ def _run(a):
         from tracekit.signer import notice
         from tracekit.signer.service import dev_data_dir
         path = os.path.join(a.data_dir or dev_data_dir(create=False), notice.FEED)
+        told = os.path.exists(path) and os.path.getsize(path) > 0
         try:
             if a.all:
                 notice.watch(path, sys.stdout, follow=False)
+            print(f"Following {path}: " + ("nothing has been told yet; each notice appears here as it comes" if not told else
+                  "what was told before is above; new notices appear here as they come" if a.all else
+                  "new notices appear here as they come (--all prints those told before)") + " (Ctrl-C stops)",
+                  file=sys.stderr, flush=True)
             notice.watch(path, sys.stdout)
         except KeyboardInterrupt:
             pass

@@ -70,7 +70,7 @@ signer (`tracekit up`, or the first hook) has no `signer.yaml`: it tells with de
 
 `tracekit watch` follows the feed of the dev signer (`--data-dir DIR` another signer's) and prints each sentence as it comes,
 as `HH:MM:SS sentence`, from the end of the file. `tracekit watch --all` prints what was told before, then follows too; stop
-either with Ctrl-C. Nothing in Tracekit trims the feed file.
+either with Ctrl-C. It first says on stderr which file it follows and whether anything has been told yet, so an empty feed isn't silence. Nothing in Tracekit trims the feed file.
 
 Delivery is the [webhook](webhooks.md) sender's: a queue off the signer's writer, so a slow channel never holds up a call;
 Slack is retried as a webhook is, and a sentence that is not delivered is counted in

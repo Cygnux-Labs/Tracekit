@@ -141,6 +141,21 @@ class Channels(unittest.TestCase):
         t.join(5)
         self.assertNotIn("before", out.getvalue())
 
+    def test_tracekit_watch_says_what_it_follows_when_nothing_has_been_told_yet(self):
+        from tracekit import cli
+        path = os.path.join(self.dir, notice.FEED)
+        for told, flags, want in ((False, ["--all"], "nothing has been told yet"), (False, [], "nothing has been told yet"),
+                                  (True, ["--all"], "what was told before is above"),
+                                  (True, [], "--all prints those told before")):
+            with self.subTest(told=told, flags=flags):
+                if told:
+                    notice.feed(path, ["before"])
+                err = io.StringIO()
+                with mock.patch.object(notice, "watch"), mock.patch.object(sys, "stderr", err):
+                    self.assertEqual(cli.main(["watch", "--data-dir", self.dir, *flags]), 0)
+                self.assertIn(f"Following {path}: ", err.getvalue())
+                self.assertIn(want, err.getvalue())
+
     def test_a_kind_the_config_leaves_out_is_never_sent(self):
         path = os.path.join(self.dir, notice.FEED)
         s = self.sender("feed", path, events=["gap"])
