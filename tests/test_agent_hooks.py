@@ -1864,6 +1864,45 @@ class OpenHandsTools(unittest.TestCase):
         for action in ("kill", "list", "poll", "log", "clear", "remove"):
             self.assertEqual(t({"action": action, "sessionId": "p"})[0], "process")
 
+    def test_openclaw_plugin_blocks_unless_the_hook_exits_zero_and_the_installer_refuses_a_foreign_folder(self):
+        import re
+        from tracekit.install import SettingsError
+        text = agent_hooks._openclaw_plugin("/usr/bin/python3", True)
+        self.assertEqual(text.splitlines()[0], agent_hooks._plugin_marker("openclaw"))
+        self.assertEqual(json.loads(re.search(r"^const commands = (.*);$", text, re.M).group(1)),
+                         {ev: ["/usr/bin/python3", "-I", "-m", agent_hooks.V2_MODULE, "openclaw", ev]
+                          for ev in ("tool.execute.before", "tool.execute.after")})
+        # a held call's hook waits for its approval only when told how long, and a handler that fails or doesn't
+        # answer blocks the call
+        self.assertIn('TRACEKIT_APPROVAL_WAIT: "540"', text)
+        self.assertIn("if (result.code !== 0)", text)
+        self.assertIn("block: true", text)
+        self.assertIn("KILL_MS = 600000", text)
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        folder = os.path.join(d, "extensions", "tracekit")
+        path = os.path.join(folder, "index.js")
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent_hooks.install("openclaw", v2=True, python="/usr/bin/python3", path=path)
+            agent_hooks.install("openclaw", v2=True, python="/usr/bin/python3", path=path)   # again: nothing changes
+        self.assertEqual(sorted(os.listdir(folder)), ["index.js", "openclaw.plugin.json", "package.json"])
+        with open(os.path.join(folder, "package.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["openclaw"]["extensions"], ["./index.js"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent_hooks.install("openclaw", uninstall=True, path=path)
+        self.assertFalse(os.path.exists(folder))
+        # a folder that isn't Tracekit's is left alone: an index.js without the marker, and a manifest with no index.js
+        for files in ({"index.js": "export default {};\n"}, {"openclaw.plugin.json": "{}\n"}):
+            os.makedirs(folder)
+            for name, body in files.items():
+                with open(os.path.join(folder, name), "w", encoding="utf-8") as f:
+                    f.write(body)
+            with self.subTest(files=sorted(files)):
+                with self.assertRaises(SettingsError):
+                    agent_hooks.install("openclaw", v2=True, python="/usr/bin/python3", path=path)
+                self.assertEqual(sorted(os.listdir(folder)), sorted(files))
+            shutil.rmtree(folder)
+
     def test_openclaw_apply_patch_is_an_edit_of_every_file_it_names(self):
         patch = "*** Begin Patch\n*** Add File: /w/a\n+x\n*** Delete File: /w/.env\n*** End Patch"
         name, ti = agent_hooks.tool("openclaw", "apply_patch", {"input": patch})

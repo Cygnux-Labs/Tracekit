@@ -2598,7 +2598,9 @@ function tracekit(event, payload) {
     const finish = (result) => { if (!done) { done = true; clearTimeout(timer); resolve(result); } };
     try {
       const argv = commands[event];
-      const child = spawn(argv[0], argv.slice(1), { cwd: process.cwd(), stdio: ["pipe", "ignore", "pipe"] });
+      // a held call's hook waits for its approval only when it is told how long (TRACEKIT_APPROVAL_WAIT, seconds)
+      const env = { TRACEKIT_APPROVAL_WAIT: "__WAIT__", ...process.env };
+      const child = spawn(argv[0], argv.slice(1), { cwd: process.cwd(), env, stdio: ["pipe", "ignore", "pipe"] });
       timer = setTimeout(() => {
         child.kill("SIGKILL");
         finish({ code: 1, message: `[tracekit] the hook did not answer in ${KILL_MS / 1000} s: stopped` });
@@ -2649,7 +2651,9 @@ def _openclaw_plugin(python, v2):
     module = V2_MODULE if v2 else "tracekit.agent_hooks"
     commands = {ev: [python, "-I", "-m", module, "openclaw", ev] if python else
                 _dev_hook_argv(module, "entry", ("openclaw", ev)) for ev in ("tool.execute.before", "tool.execute.after")}
-    return OPENCLAW_PLUGIN.replace("__MARKER__", _plugin_marker("openclaw")).replace("__COMMANDS__",
+    from .integrations.claude_code import APPROVAL_WAIT_S
+    return OPENCLAW_PLUGIN.replace("__WAIT__", str(APPROVAL_WAIT_S)).replace(
+        "__MARKER__", _plugin_marker("openclaw")).replace("__COMMANDS__",
                                                                                       json.dumps(commands))
 
 
