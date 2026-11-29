@@ -354,7 +354,7 @@ from tracekit.policy2 import classes, compile as policy_compile, engine
 from tracekit.policy2.engine import Engine
 from tracekit.signer import config_keys
 from tracekit.signer.config_keys import CONFIG_KEYS, DECISION_IMPORT, ON_BEHALF, OPERATOR
-from tracekit.signer import detect, labels, logkey, metrics, reconcile, rpc_schema, webhook
+from tracekit.signer import detect, labels, logkey, metrics, notice, reconcile, rpc_schema, webhook
 from tracekit.signer import otel as signer_otel
 from tracekit.signer.pipeline import (AGREEMENT_MIN, CHANGED, EXPIRED, LOST, PRECEDENT_S, RESULTS_PER_CALL, SIGNER_RUN,
                                       RecordLog, approval, constraint_state, cooldown_key, degrade, epoch, final_run, owner,
@@ -409,7 +409,7 @@ TLOG_PATH = re.compile(r"/(?:registry/([0-9a-f]{32})/)?(?:(checkpoint)|tile/(ent
                        r"((?:x[0-9]{3}/)*[0-9]{3})(?:\.p/([1-9][0-9]?|1[0-9][0-9]|2[0-4][0-9]|25[0-5]))?)")
 # signer.yaml sections whose features are experimental (docs/support.md)
 EXPERIMENTAL_KEYS = ("http", "storage", "tenants", "multi_tenant_apps", "gateways", "witnesses", "anchors", "record_key",
-                     "log_key", "webhook", "otlp", "otel_out", "harness_binding", "suspensions", "verify_tool_results",
+                     "log_key", "webhook", "notices", "otlp", "otel_out", "harness_binding", "suspensions", "verify_tool_results",
                      "importers", "box_daemons")
 # lean: Box's one engine; add the next one here and in the verifiers' ENGINES when Box has it
 ENGINES = ("firecracker",)
@@ -1212,7 +1212,7 @@ class SignerService:
                  lock_timeout_s=0, fsck_every_s=FSCK_S, clock_skew_s=CLOCK_SKEW_S, rekor=None, otlp=None, otel_out=None,
                  storage_config=None, gateways=(), gateway_mandatory=False, log_key=None, slh_dsa_file=None,
                  harness_binding=None, record_key=None, route=None, oidc=None, decision_keys=None, webhooks=(),
-                 content=None, gateway_wait_s=GATEWAY_WAIT_S, suspensions=None, posture=None,
+                 notices=None, content=None, gateway_wait_s=GATEWAY_WAIT_S, suspensions=None, posture=None,
                  observe_grace_s=OBSERVE_GRACE_S, verify_tool_results=None, box_daemons=None,
                  witness_start_s=None, grants=None):
         """`identity` answers the in-process SignerAPI calls (default: this process's uid); transports call
@@ -1397,6 +1397,8 @@ class SignerService:
             os.path.join(data_dir, f"outbox-{hashlib.sha256(w['url'].encode()).hexdigest()[:16]}.json"),
             lambda lo, hi: self.log.storage.iter_range(lo, hi), self._cited, start, self.metrics.outbox_failures)
             for w in webhooks if "incident" in w["events"]]
+        self._webhooks += [webhook.Sender(address, events, None, self.metrics.webhook_dropped, fmt=fmt)
+                           for fmt, address, events in notice.targets(notices, data_dir)]   # what the person is told
         # before the startup checks, so their records go out too; then the containment's own follow-up
         self.log.observers += [w.put for w in self._webhooks] + [self._after_write]
         self.policy, self.isolation = policy, isolation
@@ -6540,6 +6542,8 @@ def load_config(path):
         issuer.check_signer_section(cfg["record_key"], path)
     if "webhook" in cfg:
         cfg["webhook"] = webhook.load(cfg["webhook"], base, path)
+    if "notices" in cfg:
+        cfg["notices"] = notice.load(cfg["notices"], base, path)
     approvals = cfg.get("approvals") if isinstance(cfg.get("approvals"), dict) else {}
     if any(len(str(k)) > 256 for k in cfg.get("gateways") or ()):   # each record names its gateway in full (`via`)
         raise ValueError(f"{path}: gateways: an identity is at most 256 characters")
@@ -6618,7 +6622,7 @@ def open_dev():
     data_dir = dev_data_dir()
     return SignerService(data_dir, isolation="same-user", fsck_every_s=0, analyzers=[_dev_identity()],
                          witnesses=[TlogWitness(w["url"], w["vkey"]) for w in dev_witnesses(data_dir)],
-                         witness_start_s=DEV_WITNESS_START_S,
+                         witness_start_s=DEV_WITNESS_START_S, notices=notice.DEV,
                          grace_s=float(os.environ.get("TRACEKIT_DEV_GRACE", GRACE_S)), **dev_content())
 
 
@@ -6695,6 +6699,7 @@ def open_service(cfg, **kw):
                          gateway_mandatory=cfg.get("gateway_mandatory") is True,
                          harness_binding=cfg.get("harness_binding"), record_key=cfg.get("record_key"),
                          route=cfg.get("route"), decision_keys=cfg.get("decision_keys"), webhooks=cfg.get("webhook", ()),
+                         notices=cfg.get("notices"),
                          content=cfg.get("content"), gateway_wait_s=float(cfg.get("gateway_wait_s", GATEWAY_WAIT_S)),
                          posture=cfg.get("posture"), observe_grace_s=float(cfg.get("observe_grace_s", OBSERVE_GRACE_S)),
                          verify_tool_results=cfg.get("verify_tool_results"), box_daemons=cfg.get("box_daemons"),

@@ -1,0 +1,224 @@
+"""The signer's notices (tracekit.signer.notice): a sentence per record kind, and each channel it is delivered by."""
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+from tracekit.signer import metrics, notice, webhook
+
+
+def rec(type_, seq=1, **data):
+    return {"event": {"type": type_, "data": data, "seq": seq}, "hash": f"h{seq}"}
+
+
+def decision(decision_, rule_ids, tool="Bash", tid="t1", did="d1"):
+    return rec("policy.decision", decision=decision_, rule_ids=rule_ids, tool=tool, tool_use_id=tid, decision_id=did)
+
+
+class Sentences(unittest.TestCase):
+    def say(self, *records):
+        words = notice.Words()
+        return [x for r in records if (x := words(r["event"]))]
+
+    def test_an_ordinary_call_is_nothing_to_tell(self):
+        self.assertEqual(self.say(decision("allow", []), rec("tool.result", tool_use_id="t1", ok=True)), [])
+
+    def test_a_deny_says_what_was_tried_and_stopped(self):
+        self.assertEqual(self.say(decision("deny", ["TK-S004"], tool="Read")), [(
+            "deny", "Your agent tried this and Tracekit stopped it: reading or touching a credentials file (Read; TK-S004).")])
+
+    def test_a_hold_asks_the_person_with_the_command_to_answer_it(self):
+        said = self.say(decision("ask", ["TK-A056"]), rec("approval.request", approval_id="apr-1", decision_id="d1",
+                                                          rule_ids=["TK-A056"]))
+        self.assertEqual(said, [("ask", "Your agent is trying this and waits for you: a push to the default branch or of "
+                                        "tags, or a publish or deploy (Bash; TK-A056). Are you sure? "
+                                        "`tracekit approvals show apr-1`")])
+
+    def test_a_secret_read_is_told_while_it_runs_and_when_it_is_done(self):
+        said = self.say(decision("allow", ["TK-F034"]), rec("tool.result", tool_use_id="t1", ok=True))
+        self.assertEqual(said, [("doing", "Your agent is reading a secret (Bash; TK-F034)."),
+                                ("did", "Your agent just did this: reading a secret (Bash).")])
+
+    def test_a_failed_call_is_not_told_as_done(self):
+        said = self.say(decision("allow", ["TK-F034"]), rec("tool.result", tool_use_id="t1", ok=False))
+        self.assertEqual([k for k, _ in said], ["doing"])
+
+    def test_a_held_call_a_person_approved_is_told_when_it_ran(self):
+        said = self.say(decision("ask", ["TK-A039"]), rec("approval.request", approval_id="apr-1", decision_id="d1"),
+                        rec("approval.consumed", tool_use_id="t1"), rec("tool.result", tool_use_id="t1", ok=True))
+        self.assertEqual([k for k, _ in said], ["ask", "did"])
+        self.assertTrue(said[1][1].startswith("Your agent just did this: dropping, truncating or deleting"), said)
+
+    def test_a_held_call_nobody_approved_is_never_told_as_done(self):
+        said = self.say(decision("ask", ["TK-A039"]), rec("approval.request", approval_id="apr-1", decision_id="d1"),
+                        rec("tool.result", tool_use_id="t1", ok=True))
+        self.assertEqual([k for k, _ in said], ["ask"])
+
+    def test_a_run_condition_rule_is_told_as_risky(self):
+        said = self.say(decision("flag", ["TK-F013", "TK-Q001"]))
+        self.assertEqual(said[0][0], "doing")
+        self.assertTrue(said[0][1].startswith("Your agent is doing something risky: this sends data off the machine"), said)
+
+    def test_a_gap_and_an_incident(self):
+        self.assertEqual(self.say(rec("capture.gap", kind="tailer_lost", reason="the tailer stopped")),
+                         [("gap", "The record has a gap: the tailer stopped.")])
+        self.assertEqual(self.say(rec("capture.gap", kind="tailer_lost")), [("gap", "The record has a gap: tailer_lost.")])
+        self.assertEqual(self.say(rec("incident.opened", trigger="executed_against_policy", rule_ids=["TK-X"])),
+                         [("incident", "Tracekit incident opened: executed_against_policy (TK-X).")])
+
+    def test_the_call_arguments_are_never_in_a_sentence(self):
+        said = self.say(rec("policy.decision", decision="allow", rule_ids=["TK-F034"], tool="Bash", tool_use_id="t1",
+                            decision_id="d1", args_commitment="hmac-sha256:aa", args={"command": "cat ~/.npmrc"}))
+        self.assertNotIn("npmrc", said[0][1])
+
+
+class Channels(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(dir="/tmp")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.dropped = metrics.Metrics().webhook_dropped if hasattr(metrics, "Metrics") else mock.Mock()
+
+    def sender(self, fmt, address="", events=notice.KINDS):
+        s = webhook.Sender(address, events, None, self.dropped, fmt=fmt)
+        self.addCleanup(s.close)
+        return s
+
+    def secret_read(self):
+        return [dict(decision("allow", ["TK-F034"]), said=None)]
+
+    def wait(self, condition):
+        for _ in range(100):
+            if condition():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def test_the_feed_gets_one_line_per_sentence_and_watch_prints_them(self):
+        path = os.path.join(self.dir, notice.FEED)
+        self.sender("feed", path).put([decision("deny", ["TK-S004"], tool="Read")])
+        self.assertTrue(self.wait(lambda: os.path.exists(path)))
+        out = io.StringIO()
+        notice.watch(path, out, follow=False)
+        self.assertRegex(out.getvalue(), r"^\d\d:\d\d:\d\d Your agent tried this and Tracekit stopped it: reading or "
+                                         r"touching a credentials file \(Read; TK-S004\)\.\n$")
+
+    def test_watch_follows_and_tells_only_what_comes_after_it_started(self):
+        path = os.path.join(self.dir, notice.FEED)
+        notice.feed(path, ["before"])
+        out, stop = io.StringIO(), threading.Event()
+        t = threading.Thread(target=notice.watch, args=(path, out), kwargs={"poll_s": 0.02, "stop": stop.is_set})
+        t.start()
+        time.sleep(0.1)
+        notice.feed(path, ["after"])
+        self.assertTrue(self.wait(lambda: "after" in out.getvalue()))
+        stop.set()
+        t.join(5)
+        self.assertNotIn("before", out.getvalue())
+
+    def test_a_kind_the_config_leaves_out_is_never_sent(self):
+        path = os.path.join(self.dir, notice.FEED)
+        s = self.sender("feed", path, events=["gap"])
+        s.put([decision("deny", ["TK-S004"])])   # a deny: not subscribed
+        s.put([rec("capture.gap", kind="k")])
+        self.assertTrue(self.wait(lambda: os.path.exists(path)))
+        with open(path) as f:
+            self.assertEqual([json.loads(l)["text"] for l in f], ["The record has a gap: k."])
+
+    def test_the_desktop_channel_shows_each_sentence_and_the_variable_turns_it_off(self):
+        with mock.patch.object(sys, "platform", "darwin"), mock.patch.dict(os.environ, {notice.OFF_ENV: "1"}), \
+                mock.patch.object(notice.subprocess, "Popen") as popen:
+            self.sender("desktop").put([decision("deny", ["TK-S004"])])
+            self.assertTrue(self.wait(lambda: popen.called))
+            argv = popen.call_args.args[0]
+            self.assertEqual(argv[:2], ["osascript", "-e"])
+            self.assertIn("Your agent tried this", argv[2])
+            self.assertEqual(popen.call_args.kwargs["start_new_session"], True)
+        for off in ("0", "off", "False", "no"):
+            with mock.patch.object(sys, "platform", "darwin"), mock.patch.dict(os.environ, {notice.OFF_ENV: off}), \
+                    mock.patch.object(notice.subprocess, "Popen") as popen:
+                notice.desktop(["x"])
+            popen.assert_not_called()
+
+    def test_the_command_for_each_platform(self):
+        with mock.patch.object(sys, "platform", "darwin"):
+            self.assertEqual(notice.command('a "x" \\ y\nz'), [
+                "osascript", "-e", 'display notification "a \\"x\\" \\\\ y z" with title "Tracekit"'])
+        with mock.patch.object(sys, "platform", "linux"), mock.patch("shutil.which", return_value="/usr/bin/notify-send"):
+            self.assertEqual(notice.command("-x hi"), ["notify-send", "--expire-time=10000", "--", "Tracekit", "-x hi"])
+        with mock.patch.object(sys, "platform", "linux"), mock.patch("shutil.which", return_value=None):
+            self.assertIsNone(notice.command("hi"))
+        with mock.patch.object(sys, "platform", "win32"):
+            self.assertIsNone(notice.command("hi"))
+
+    def test_a_notifier_that_cannot_start_is_no_trouble(self):
+        with mock.patch.object(sys, "platform", "darwin"), mock.patch.dict(os.environ, {notice.OFF_ENV: "1"}), \
+                mock.patch.object(notice.subprocess, "Popen", side_effect=FileNotFoundError):
+            notice.desktop(["x"])
+
+    def test_slack_gets_the_sentences_escaped_through_the_webhooks_post(self):
+        with mock.patch.object(webhook, "post", return_value=200) as post:
+            self.sender("slack", "https://hooks.slack.test/T/B/x").put([decision("deny", ["TK-S004"], tool="<!channel>")])
+            self.assertTrue(self.wait(lambda: post.called))
+        url, body = post.call_args.args[:2]
+        self.assertEqual(url, "https://hooks.slack.test/T/B/x")
+        self.assertIn("&lt;!channel&gt;", json.loads(body)["text"])
+        self.assertEqual(len(post.call_args.args), 2)   # no HMAC: the URL is the secret
+
+    def test_a_failed_slack_post_is_retried_then_counted_as_dropped(self):
+        dropped = mock.Mock()
+        with mock.patch.object(webhook, "post", return_value=503) as post, mock.patch.object(webhook, "BACKOFF_S", (0, 0)):
+            s = webhook.Sender("https://hooks.slack.test/x", notice.KINDS, None, dropped, fmt="slack")
+            s.put([decision("deny", ["TK-S004"])])
+            self.assertTrue(self.wait(lambda: dropped.inc.called))
+            s.close()
+        self.assertEqual(post.call_count, webhook.RETRIES)
+        dropped.inc.assert_called_with("failed", 1)
+
+    def test_a_slow_channel_never_blocks_the_writer(self):
+        release = threading.Event()
+        dropped = mock.Mock()
+        with mock.patch.object(notice, "feed", lambda path, texts: release.wait(30)), mock.patch.object(webhook, "QUEUE", 3):
+            s = webhook.Sender("x", notice.KINDS, None, dropped, fmt="feed")
+            started = time.monotonic()
+            for _ in range(50):
+                s.put([decision("deny", ["TK-S004"])])   # what the writer does for each record
+            self.assertLess(time.monotonic() - started, 2)
+            dropped.inc.assert_any_call("queue_full")   # a full queue drops and counts, it does not wait
+            release.set()
+            s.close()
+
+
+class Config(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(dir="/tmp")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def test_off_by_default_and_each_channel_by_its_own_key(self):
+        self.assertIsNone(notice.load(None, self.dir, "p"))
+        self.assertEqual(notice.targets(None, self.dir), [])
+        c = notice.load({"events": ["ask", "gap"], "desktop": True, "feed": True}, self.dir, "p")
+        self.assertEqual(sorted((f, a) for f, a, _ in notice.targets(c, self.dir)),
+                         [("desktop", ""), ("feed", os.path.join(self.dir, notice.FEED))])
+        self.assertEqual({tuple(sorted(e)) for _, _, e in notice.targets(c, self.dir)}, {("ask", "gap")})
+        self.assertEqual(notice.targets(notice.load({"events": ["ask"]}, self.dir, "p"), self.dir), [])
+
+    def test_the_slack_url_comes_from_its_secret_file_and_must_be_https(self):
+        with open(os.path.join(self.dir, "slack.url"), "w") as f:
+            f.write("https://hooks.slack.test/T/B/x\n")
+        c = notice.load({"slack": {"secret_file": "slack.url"}}, self.dir, "p")
+        self.assertEqual(notice.targets(c, self.dir), [("slack", "https://hooks.slack.test/T/B/x", set(notice.KINDS))])
+        with open(os.path.join(self.dir, "slack.url"), "w") as f:
+            f.write("http://example.org/x\n")
+        with self.assertRaises(ValueError):
+            notice.load({"slack": {"secret_file": "slack.url"}}, self.dir, "p")
+
+    def test_a_section_that_is_not_one_is_refused(self):
+        for bad in ({"events": ["nope"]}, {"desktop": "yes"}, {"colour": 1}, [], {"slack": {"url": "x"}}):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                notice.load(bad, self.dir, "p")

@@ -591,6 +591,11 @@ def _parser():
     p.add_argument("--json", action="store_true", help="print what was written as one JSON object, for scripts (with "
                    "--v2: the verifier version the bundle needs, verifier_min_version, and the records that raised it)")
 
+    p = sub.add_parser("watch", help="what your agents are doing, one plain sentence each as it happens (the signer's "
+                                     "notices: tracekit.signer.notice)")
+    p.add_argument("--data-dir", help="the signer's data dir (default: the dev signer's)")
+    p.add_argument("--all", action="store_true", help="print what was told before too, then follow")
+
     p = sub.add_parser("last", help="the dev signer's most recent finished run: export it, pin the dev signer's key "
                                     "and verify it")
     p.add_argument("--config", help="read the signer that signer.yaml configures (`tracekit signer serve --config`) "
@@ -1096,6 +1101,17 @@ def _run(a):
         return _grant(a)
     if a.cmd == "export" and (a.v2 or a.dev or a.data_dir or a.config or a.run_set or a.tenant):   # each names a v2 store
         return _export_v2(a)
+    if a.cmd == "watch":
+        from tracekit.signer import notice
+        from tracekit.signer.service import dev_data_dir
+        path = os.path.join(a.data_dir or dev_data_dir(create=False), notice.FEED)
+        try:
+            if a.all:
+                notice.watch(path, sys.stdout, follow=False)
+            notice.watch(path, sys.stdout)
+        except KeyboardInterrupt:
+            pass
+        return 0
     if a.cmd == "last":
         return _last(a)
     if a.cmd == "export":

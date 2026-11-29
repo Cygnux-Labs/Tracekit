@@ -133,6 +133,7 @@ def _no_shell_env():
         for k in SHELL_ENV:
             mp.delenv(k, raising=False)
         mp.setenv("TRACEKIT_RUNTIME_DIR", run)
+        mp.setenv("TRACEKIT_NOTIFY", "0")   # a held call in a test must not pop a notification on a developer's desktop
         yield
     for d in [run, *glob.glob(run + "-*")]:   # and the side dirs (autospawn._side) of other HOMEs' signers
         try:   # a dev signer a test started there and left running
