@@ -344,6 +344,13 @@ class Translate(unittest.TestCase):
                          [("HOLD", "med", "RUN MARK SELF-CLEARED · may have read a secret")])
         self.assertIn("the run's own user on a dev signer", rows[0]["text"])
 
+    def test_the_end_of_turn_marker_is_an_event_not_an_input_the_run_read(self):
+        reg, stop = self.feed(v2rec(0, "run.registered", {"agent": {"name": "claude-code"}}),
+                              v2rec(1, "input.observed", {"source": "claude-code:Stop", "trust": "trusted",
+                                                          "output": {"hash": "sha256:o", "size": 0}}))
+        self.assertEqual((stop["tape"], stop["title"]), ("SIGNER", "TURN ENDED · claude-code"))
+        self.assertNotIn("content the run read", stop["text"])
+
     def test_a_run_writer_is_a_row_in_words(self):
         rows = self.feed(v2rec(1, "run.writer", {"identity": "uid:990777", "stream": "s2", "gateway": True}))
         self.assertEqual([(r["tape"], r["severity"], r["title"], r["text"]) for r in rows],

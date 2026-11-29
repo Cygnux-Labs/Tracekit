@@ -386,7 +386,7 @@ def convert(recs: List[Dict[str, Any]], out_dir: str, reasons: Dict[str, Dict[st
         ev = None
         if t == "run.registered":
             ev = w.emit(agent, "agent.start", e["ts"], r, parent=None, role="")
-        elif t == "input.observed":
+        elif t == "input.observed" and not _turn_end(r):
             kind = "task" if d["source"] == "task" and d["trust"] == "trusted" else "input"   # the run's own task only
             ev = w.emit(agent, "input", e["ts"], r, ref=w.blob({"content": COMMITTED, **d["output"]}),
                         source=d["source"], trust=d["trust"], kind=kind)
@@ -468,6 +468,15 @@ def _is_task(ev: Dict[str, Any]) -> bool:
     return ev["type"] == "input" and ev["agent"] == "run" and ev.get("kind") == "task"
 
 
+TURN_END = ":Stop"   # an input.observed source: <agent>:Stop, the hook's end-of-turn marker (findings_v2.STOP_HOOK)
+
+
+def _turn_end(r: Dict[str, Any]) -> bool:
+    """The hook's end-of-turn marker: an event of the session, with no content, not an input the run read."""
+    d = r["event"]["data"]
+    return r["event"]["type"] == "input.observed" and d["trust"] == "trusted" and str(d["source"]).endswith(TURN_END)
+
+
 def _task_rec(r: Dict[str, Any]) -> bool:
     d = r["event"]["data"]
     return r["event"]["type"] == "input.observed" and d["source"] == "task" and d["trust"] == "trusted"
@@ -479,7 +488,7 @@ def _owed(recs: List[Dict[str, Any]], has_task: bool):
     exchanges = set()
     for r in recs:
         t, d = r["event"]["type"], r["event"]["data"]
-        if t in ("policy.decision", "tool.result") or (t == "input.observed" and not (has_task and _task_rec(r))):
+        if t in ("policy.decision", "tool.result") or (t == "input.observed" and not (has_task and _task_rec(r)) and not _turn_end(r)):
             yield r
         elif t == "model.exchange" and d.get("upstream") == "tracekit-why" and d["exchange_id"] not in exchanges:
             exchanges.add(d["exchange_id"])

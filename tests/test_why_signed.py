@@ -992,6 +992,20 @@ class ImportOrder(unittest.TestCase):
             self.rec(6, "approval.consumed", {"approval_id": "a1"}, tool_call_id="c1")), [("ask", "error")])
 
 
+    def test_the_end_of_turn_marker_is_no_input_the_run_read(self):
+        """The hook's Stop marker (an input.observed with no content) read as "Stop: trusted content the run read": an
+        input node in GRAPH and a line in INFLUENCE."""
+        stop = self.rec(1, "input.observed", {"source": "claude-code:Stop", "trust": "trusted",
+                                              "output": {"hash": "sha256:o", "size": 0}})
+        recs = [self.rec(0, "run.registered", {"agent": {"name": "a"}}), stop, self.rec(2, "run.final", {})]
+        with tempfile.TemporaryDirectory() as d:
+            run = load_run(import_v2.convert(recs, d, {}))
+        self.assertEqual([e["source"] for e in run.of_type("input")], [])
+        self.assertEqual(list(import_v2._owed(recs, False)), [])
+        from tracekit import findings_v2
+        self.assertEqual(import_v2.TURN_END, findings_v2.STOP_HOOK)
+
+
 class DemoWhy(unittest.TestCase):
     def test_demo_why_holds(self):
         before = set(threading.enumerate())

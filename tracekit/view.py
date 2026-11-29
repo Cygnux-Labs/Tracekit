@@ -527,6 +527,9 @@ class Translator(observe.Translator):
                                 "; a hook under this signer fails closed and decides no call itself" if odd else ""),
                             "INPUT", trust=d.get("trust"), source=d.get("source"),
                             **({"value": kept} if kept is not None else {}))
+            if d.get("trust") == "trusted" and str(d.get("source")).endswith(findings_v2.STOP_HOOK):   # an event, not content
+                return note(f"TURN ENDED · {self.agent_names.get(e['run_id'], 'agent')}", "the agent stopped and waits for the person: the hook signed this "
+                            "marker; it holds no content", "SIGNER", trust=d.get("trust"), source=d.get("source"))
             return note(f"INPUT · {d.get('source')}", f"{d.get('trust')} content the run read; the record holds "
                                                        "only its commitment", "INPUT", trust=d.get("trust"),
                         source=d.get("source"), **({"value": kept} if kept is not None else {}))
