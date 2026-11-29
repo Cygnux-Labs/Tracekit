@@ -9051,12 +9051,13 @@
       $("wrun").hidden = VIEW === "influence" || VIEW === "runs";
       // a run by its agents and short id (a signed run's import is tk-<run id>-<hash>)
       $("wrun").innerHTML = (WRUN ? "" : `<option value="" selected>no why run</option>`) + WHY.runs.map(r => `<option value="${esc(r.run_id)}"${r.run_id === WRUN ? " selected" : ""} title="${esc(r.run_id)}">${esc(r.run_id.startsWith("tk-") ? (r.agents.join(", ") || "run") + " · " + r.run_id.slice(3, 11) : r.run_id)}</option>`).join("");
-      if (VIEW === "influence") return influenceView(el);
-      const d = WRUN && whyDetail(WRUN);
+      if (VIEW === "influence" && !run) return influenceView(el);   // no signed run selected: every run's
+      // INFLUENCE of a selected signed run is its own import's, whichever why run another view picked
+      const w = VIEW === "influence" ? whyRunOf(scope) : WRUN, d = w && whyDetail(w);
       if (!d || d.error) {
         // SIGNER.why: the viewer reads why logs, so it imports no signed run ("--why", else the data dir whose why/ it reads)
         const calls = run && Object.values(run.decisions || {}).reduce((x, y) => x + y, 0);
-        el.innerHTML = `<div class="empty">${esc(d ? d.error : WRUN ? "loading…" : !run ? "No why logs yet."
+        el.innerHTML = `<div class="empty">${esc(d ? d.error : w ? "loading…" : !run ? "No why logs yet."
           : run.verdict === "failed" ? "This run failed verification: no graph or why view is built from records that don't verify. Its review in DETAIL says which check failed."
           : run.verdict !== "verified" && !SIGNER?.why ? "This run's graph is built once a checkpoint covers its records." : !calls ? "This run has no tool calls, so it has no graph."
           : !SIGNER?.why ? "This run's graph is being built…"
@@ -9064,6 +9065,8 @@
           : `This viewer reads why logs, so it draws graphs from those only, and none is this run's. To see this run's graph, import it into a new folder and open that, keeping the viewer's other options: tracekit why import --store ${word(SIGNER.why)} --run ${word(run.id)} --out NEWDIR, then tracekit view${signerArg()} --why NEWDIR`)}</div>`;
         $("wvsum").textContent = ""; return;
       }
+      // a selected signed run: its own influence (from its detail), never the other runs' sources and calls
+      if (VIEW === "influence") return influenceView(el, d.influence, "run " + String(scope).slice(0, 8));
       ({ graph: graphView, agents: agentsView, overview: overviewView, timeline: timelineView, why: whyView }[VIEW] || graphView)(el, d);
     }
     const fms = v => v == null ? "–" : v < 1 ? `${Math.round(v * 1000)} µs` : `${(+v).toFixed(1)} ms`;
@@ -9544,8 +9547,9 @@
       while (n < most && new Set(u.map(x => x.slice(0, n))).size < u.length) n++;
       return n;
     }
-    function influenceView(el) {
-      const I = WHY.influence, S2 = I.sources, T = I.outcomes, bySrc = new Map();
+    // `I`: the influence to draw (every run's by default); `own`: its run, named in the summary, when it is one run's
+    function influenceView(el, I = WHY.influence, own = "") {
+      const S2 = I.sources, T = I.outcomes, bySrc = new Map();
       for (const e of I.edges) bySrc.set(e.source, [...bySrc.get(e.source) || [], e]);
       const link = e => ({ tool: e.tool, runs: e.reach_runs, confirmed: !!e.confirmed, tested: e.max_effect != null || !!e.ruled_out, ruled_out: !!e.ruled_out, effect: e.max_effect, ended: e.ended || {} });
       const groups = (I.groups || []).map(g => {
@@ -9582,7 +9586,7 @@
       const flow = S2.length && el.clientWidth >= 600 ? inflFlow(groups, tools, el.clientWidth - 16, I.calls || []) : "";
       const sw = cls => flow ? `<svg class="ifl" width="22" height="8"><g class="${esc(cls ? "ln " + cls : "ln")}"><path class="v" d="M0,4H22" stroke-width="${esc(cls === "deny" ? 3.5 : 2)}"/></g></svg>` : "";
       const answers = S2.length || I.calls_total ? inflCalls(I, el.clientWidth) : "";
-      put("whyv", !S2.length ? answers || `<div class="empty">Nothing yet: no model call in these runs had content the agents read in front of it, so there is nothing to show. Runs that record their model calls show here what the agents read before each tool call.</div>`
+      put("whyv", !S2.length ? answers || `<div class="empty">Nothing yet: no model call in ${own ? "this run" : "these runs"} had content the agents read in front of it, so there is nothing to show. Runs that record their model calls show here what the agents read before each tool call.</div>`
         : answers + `<p class="dim" style="padding:0 8px">What the agents read, and the calls that followed. Red lines led to a stopped call.</p>`
           + flow + (!IFL.hint ? "" : `<div class="wbar glegend"><span>` + sw("") + `<span class="tag">tool N</span> came before its calls in N runs${flow ? ", the more the thicker" : ""}</span><span>` + sw("blk") + `<span class="tag blk">tool N blocked</span> calls blocked</span>`
           + `<span>` + sw("held") + `<span class="tag held">tool N held</span> held for a person</span><span>` + sw("flag") + `<span class="tag flag">tool N flagged</span> flagged</span>`
@@ -9596,7 +9600,7 @@
           + `</tbody></table>`);
       // content, a line or an answer clicked: its row at the top of the panel, once
       if (IFL.go != null) { const k = groups.findIndex(g => g.key === IFL.go); IFL.go = null; el.querySelectorAll("tr.ingrp")[k]?.scrollIntoView({ block: "start" }); }
-      $("wvsum").textContent = [many(groups.length, "kind") + " of content", many(S2.length, "source"), many(T.length, "tool")].join(" · ");
+      $("wvsum").textContent = [many(groups.length, "kind") + " of content", many(S2.length, "source"), many(T.length, "tool"), ...own ? [own] : []].join(" · ");
     }
     document.addEventListener("click", e => {
       const t = e.target.closest("[data-wtab],[data-wfby],[data-wfs],[data-wfc],[data-wft],[data-wfx],[data-wfclr],[data-wfnew],[data-page],[data-rv],[data-openrun],[data-rseq],[data-wal],[data-wtest],[data-wfind],[data-wnode],[data-wopen],[data-wwhy],[data-wreach],[data-gfit],[data-wgo],[data-wpick],[data-tlk],[data-ptab],[data-ppage],[data-ingrp],[data-inmore],[data-inhint],[data-icard],[data-iquiet],[data-ifk],[data-ift],[data-ifl],[data-tipsre],[data-fr],[data-fl],[data-flclear],[data-lrec]"); if (!t) return;

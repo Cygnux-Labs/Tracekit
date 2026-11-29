@@ -341,7 +341,7 @@ matrix fills in as tests run; the critical path is the longest chain of the run.
 
 ![INFLUENCE: sources on the left, tools on the right; thicker lines reached in more runs, red lines confirmed causes with their effect; the sources table below](viewer/1.5/influence.png)
 
-Across every why run, whichever run is selected, INFLUENCE answers first, per risky call, what led to it, graded by how each link is known
+Across every why run, INFLUENCE answers first, per risky call, what led to it, graded by how each link is known
 ([why.md](why.md#influence-what-moved-a-call)): exact (the signer's provenance, in records this viewer verified,
 traced an argument to the record), measured (a replay without the source changed the call, one whose replays were
 signed and verified), seen (the source was in the model's context when it decided) and hint (text overlap, never an
@@ -349,6 +349,8 @@ influence). A why log's own provenance, with no verified signed record behind it
 a replay test only the log's `tests.jsonl` holds as "claimed (local replay)": the agent can write that file, its chain
 too, so it decides nothing (what the call serves, the chain, the red lines of confirmed causes). The viewer doesn't
 join signed `why.finding`s to a why log yet: a replay shows as claimed here; `tracekit graph` reads signed findings.
+
+With a signed run selected, INFLUENCE is that run's alone: its own sources and calls, with the run named in the summary line (`run` and the first eight characters of its id). With none selected, it is every run's.
 
 - **The answer, first: a card per call stopped or flagged.** A call blocked, held, rejected by a person or flagged, one
   a replay without the task kept, and one the signer or a replay tied to untrusted content each get a card, worst first.
