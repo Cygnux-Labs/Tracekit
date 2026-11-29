@@ -343,13 +343,19 @@ def feed(path, texts):
             f.write(json.dumps({"ts": time.strftime("%H:%M:%S"), "text": text}) + "\n")
 
 
+def told(text):
+    """A feed line on one line: the sentence through one_line, the signer's own closing `[see it: ...]` as it is."""
+    m = SEE.search(text)
+    return f"{one_line(text[:m.start()])} {m.group().strip()}" if m else one_line(text)
+
+
 LINK = re.compile(r"\[see it: (https?://[^\s\]]+)\]$")
 
 
 def links(text):
     """`text` on one line, its closing `[see it: URL]` (the signer's own, appended after the sentence) a terminal
     hyperlink (OSC 8), so a link that wraps over lines still opens whole on a click; a URL in the sentence is only text."""
-    text = one_line(text)
+    text = told(text)
     return LINK.sub(lambda m: f"[see it: \x1b]8;;{m[1]}\x1b\\{m[1]}\x1b]8;;\x1b\\]", text)
 
 
@@ -369,7 +375,7 @@ def watch(path, out, follow=True, poll_s=0.5, stop=lambda: False):
         for line in lines.decode("utf-8", "replace").splitlines():
             try:
                 x = json.loads(line)
-                print(f"{x['ts']} {links(x['text']) if out.isatty() else one_line(x['text'])}", file=out, flush=True)
+                print(f"{x['ts']} {links(x['text']) if out.isatty() else told(x['text'])}", file=out, flush=True)
             except (ValueError, KeyError, TypeError):
                 continue
         if not follow or stop():

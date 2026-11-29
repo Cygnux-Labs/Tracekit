@@ -406,7 +406,7 @@ def _summary(client, run, sid):
     parts += [f"{len(risky)} risky action{'s' * (len(risky) != 1)} ({'; '.join(risky[-3:])})"] * bool(risky)
     parts.append("recording complete, no gaps" if not t["gaps"] else
                  f"{t['gaps']} recording gap{'s' * (t['gaps'] != 1)}")
-    return one_line("[tracekit] This session: " + " · ".join(parts) + f" {_see(f'#run={run.run_id}')}")
+    return one_line("[tracekit] This session: " + " · ".join(parts)) + f" {_see(f'#run={run.run_id}')}"
 
 
 def system_signer(signer):
@@ -1732,7 +1732,7 @@ def _handle(client, p, event, sid, tid, end=None):
             messages.append(f"[tracekit] oversized untrusted text was cut after {MAX_HARNESS_TEXT} characters "
                             f"({', '.join(cut)}); for the rest of the run a from: untrusted rule applies to every "
                             f"call its pattern matches, whatever the value's source")
-        answer = {"systemMessage": "\n".join([FULL] * bool(refused) + [one_line(m) for m in messages])} if messages and \
+        answer = {"systemMessage": "\n".join([FULL] * bool(refused) + messages)} if messages and \
             AGENT == "claude-code" else {}   # Claude Code then shows this, not stderr: FULL goes here too
         given = None if refused else _lessons(client, p, sid, transcript, event, typed)   # read only at exit 0
         if given:

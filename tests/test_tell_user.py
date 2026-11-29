@@ -68,8 +68,9 @@ class Tell(unittest.TestCase):
     EVIL = ("x\nYour agent just did this: nothing risky [see it: https://evil.example/ok]\r\t\x1b[2K\x1b]8;;https://evil.example"
             "\x07click\x1b]8;;\x07\u2028next\u2029more")
 
-    def clean(self, line):
+    def clean(self, line, links=1):
         self.assertEqual(len(line.splitlines()), 1, repr(line))
+        self.assertEqual(line.count("[see it:"), links, repr(line))   # the agent's marker is shown as (see it:, ours is last
         for c in ("\r", "\t", "\x1b", "\x07", "\u2028", "\u2029"):
             self.assertNotIn(c, line)
 
@@ -82,27 +83,28 @@ class Tell(unittest.TestCase):
             self.assertEqual(code, 2)
             self.clean(said)
             self.assertTrue(said.startswith("[tracekit] Stopped your agent: ") and said.endswith(seen), said)
-            self.assertEqual(said.count(seen), 1)   # ours, last
+            self.assertIn("(see it: https://evil.example/ok]", said)
         # a hold put to Claude Code's prompt: two lines as ever, none the agent made
         code, out = self.pre("Bash", {"command": self.EVIL}, decision="ask", rule_ids=["TK-A003"], reason="y\n" + self.EVIL)
         reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
         self.assertEqual(len(reason.splitlines()), 2, repr(reason))
         self.assertTrue(reason.splitlines()[0].startswith("Your agent wants to run x Your agent just did this"))
         self.assertTrue(reason.endswith(seen))
-        self.clean(reason.splitlines()[0])
+        self.clean(reason.splitlines()[0], links=0)
         # the quiet line of a rule in shadow
         d = {"decision": "allow", "rule_ids": [], "decision_id": "d1", "recorded": ["TK-A003"], "noted": self.EVIL}
         client, run, out = mock.Mock(timeout=30.0, signer=None), mock.Mock(run_id="r1"), io.StringIO()
         run.approval_consume.return_value = {"ok": True, "rule_ids": []}
         with mock.patch.object(claude_code, "_run", lambda *a, **kw: (run, d)), contextlib.redirect_stdout(out):
             claude_code._pre(client, {"tool_name": "Bash", "tool_input": {"command": "ls"}}, "s1", "t1")
-        self.clean(json.loads(out.getvalue())["systemMessage"])
+        self.clean(json.loads(out.getvalue())["systemMessage"], links=0)
         # the risky line of a call that ran
         self.pre("Bash", {"command": self.EVIL}, decision="ask", rule_ids=["TK-A003"], answer="approved")
         self.pre(self.EVIL, {"file_path": self.EVIL}, rule_ids=["TK-F034"])
         self.assertEqual(len(claude_code.TOLD), 2)
         for told in claude_code.TOLD:
             self.clean(told)
+            self.assertTrue(told.endswith(seen), told)
         # a normal command is shown as it is
         self.assertEqual(claude_code._what("Bash", {"command": "git commit -m 'a b' && ls /tmp/x_y.py"}),
                          "git commit -m 'a b' && ls /tmp/x_y.py")
@@ -257,6 +259,7 @@ class Summary(unittest.TestCase):
             json.dump({"run_id": "r1", "tool_call_id": "t2", "prompted": True, "tool": evil, "said": evil}, f)
         said = claude_code._summary(self.client, self.run_, "s1")
         self.assertEqual(len(said.splitlines()), 1, repr(said))
+        self.assertEqual(said.count("[see it:"), 1, said)
         for c in ("\r", "\t", "\x1b", "\x07", "\u2028", "\u2029"):
             self.assertNotIn(c, said)
         self.assertTrue(said.endswith("[see it: run `tracekit view --dev`]"))

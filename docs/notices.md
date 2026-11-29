@@ -17,7 +17,7 @@ Each sentence is one of six kinds. Most calls are none of them: an ordinary allo
 | `gap` | the record has a gap | `The record has a gap: <reason>.` A call that ran against a hold or a deny says so. |
 | `incident` | an incident opened, a run held or quarantined, or an identity suspended ([incidents](incidents.md)) | `Tracekit incident opened: <trigger>. Rules: <rule ids>.` |
 
-Agent-chosen text (a tool name, a command, a path) is shown on one line with its control characters removed: a newline, a tab or a terminal escape sequence in it can't start a line that looks like Tracekit's own, and the closing `[see it: …]` link is always the signer's. This holds in every channel and in the app's own lines (Claude Code's window, the block messages); the record keeps the text as the agent sent it.
+Agent-chosen text (a tool name, a command, a path) is shown on one line with its control characters removed: a newline, a tab or a terminal escape sequence in it can't start a line that looks like Tracekit's own, and a `[see it:` in it is shown as `(see it:`, so the `[see it: …]` link a line ends with is always the signer's. This holds in every channel and in the app's own lines (Claude Code's window, the block messages); the record keeps the text as the agent sent it.
 
 Every sentence ends with `[see it: <link>]` (on the desktop, which can't open a link, with `Open it: tracekit view --dev` instead). A sentence holds only what the signed record holds in the clear: the tool's
 name, the rule ids (last in the sentence, after what happened), and the rule's own reason. It never holds a call's arguments

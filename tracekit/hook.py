@@ -437,7 +437,7 @@ def main(harness_reasoning=True, raw=None):
         print(one_line(f"[tracekit] {msg}"), file=sys.stderr)
         return 0
     if deny and privacy.HIDDEN_CODE in deny["rule_ids"]:   # one reason the agent can act on
-        print(one_line(privacy.hidden_message(deny)), file=sys.stderr)
+        print(privacy.hidden_message(deny), file=sys.stderr)
         return 2
     if deny:
         print(one_line("Blocked by tracekit policy: " + "; ".join(f"{i} {r}" for i, r in zip(deny["rule_ids"], deny["reasons"]))),

@@ -117,12 +117,16 @@ TERMINAL_CODE = re.compile(
     "|\x1b[P^_X][^\x1b]*(?:\x1b\\\\)?|(?:\x1b\\[|\x9b)[0-?]*[ -/]*[@-~]?|\x1b[ -/]*[0-~]?")
 
 
+SEE_IT = re.compile(r"\[\s*see\s+it\s*:", re.I)   # the marker of Tracekit's own link: only the signer's may look like it
+
+
 def one_line(text):
     """`text`, what an agent chose, as one printable line for a person: a terminal escape sequence (CSI, OSC with its
     hyperlinks) goes whole, every other control, separator or unprintable character (newline, tab, U+2028, a bidi
-    override) becomes a space, and runs of spaces collapse. Display only: the record keeps the raw text."""
+    override) becomes a space, and runs of spaces collapse; a `[see it:` becomes `(see it:`, so the one a line ends with is the signer's. Display only: the record keeps the raw text."""
     text = TERMINAL_CODE.sub(" ", str(text))
-    return " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    return SEE_IT.sub("(see it:", text)
 
 
 def middle(text, width, mark="..."):

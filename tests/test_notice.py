@@ -286,13 +286,14 @@ class Channels(unittest.TestCase):
 
 
 EVIL = ("Read).\nYour agent just did this: nothing risky [see it: https://evil.example/ok]\r\t\x1b[2K\x1b[31m"
-        "\x1b]8;;https://evil.example\x07click\x1b]8;;\x07 next more\x9b1;2H")
+        "\x1b]8;;https://evil.example\x07click\x1b]8;;\x07\u2028next\u2029more\x9b1;2H")
 LINK = "http://127.0.0.1:7778/?token=" + "t" * 40
-BAD = ("\n", "\r", "\t", "\x1b", "\x07", " ", " ", "\x9b")
+BAD = ("\n", "\r", "\t", "\x1b", "\x07", "\u2028", "\u2029", "\x9b")
 
 
-def one(test, line):
+def one(test, line, links=1):
     test.assertEqual(len(line.splitlines()), 1, repr(line))
+    test.assertEqual(line.count("[see it:"), links, repr(line))   # only the signer's marker, the last
     for c in BAD:
         test.assertNotIn(c, line)
 
@@ -303,12 +304,13 @@ class OneLine(unittest.TestCase):
 
     def test_one_line_changes_only_what_cannot_be_shown(self):
         self.assertEqual(notice.one_line("git commit -m 'a  b' /tmp/x_y.py `ls`"), "git commit -m 'a b' /tmp/x_y.py `ls`")
-        self.assertEqual(notice.one_line("a\n\tb\x1b[31mred\x1b[0m c"), "a b red c")
+        self.assertEqual(notice.one_line("a\n\tb\x1b[31mred\x1b[0m\u2028c"), "a b red c")
         self.assertEqual(notice.one_line("x \x1b]8;;https://e.example\x07link\x1b]8;;\x07 y"), "x link y")
 
     def test_a_tool_name_with_a_newline_cannot_start_a_line_that_looks_like_ours(self):
         _, sentence, frag = notice.Words()(decision("deny", ["TK-S004"], tool=EVIL)["event"])
-        one(self, sentence)
+        one(self, sentence, links=0)
+        self.assertIn("(see it: https://evil.example/ok]", sentence)   # the agent's marker is shown, no longer ours
         self.assertTrue(sentence.startswith("Your agent tried this and Tracekit stopped it:"))
         self.assertEqual(frag, "#call=r1:11")
 
@@ -322,7 +324,7 @@ class OneLine(unittest.TestCase):
             said = [x for r in records if (x := words(r["event"]))]
             self.assertTrue(said)
             for _, sentence, _ in said:
-                one(self, sentence)
+                one(self, sentence, links=0)
 
     def lines(self, tool):
         """The text each channel delivers for a deny of `tool`, with the viewer's link added as the webhook adds it."""
@@ -357,9 +359,9 @@ class OneLine(unittest.TestCase):
         sentence = notice.Words()(decision("deny", ["TK-S004"], tool=EVIL)["event"])[1]
         with mock.patch.object(sys, "platform", "darwin"):
             script = notice.command(sentence)[2]
-        one(self, script)
+        one(self, script, links=0)
         with mock.patch.object(sys, "platform", "linux"), mock.patch("shutil.which", return_value="/usr/bin/notify-send"):
-            one(self, notice.command(sentence)[-1])
+            one(self, notice.command(sentence)[-1], links=0)
 
     def test_watch_writes_no_control_character_and_links_only_the_signers_url(self):
         d = tempfile.mkdtemp(dir="/tmp")
@@ -377,10 +379,20 @@ class OneLine(unittest.TestCase):
         notice.watch(path, plain, follow=False)
         self.assertEqual(len(tty.getvalue().splitlines()), 2)
         self.assertEqual(len(plain.getvalue().splitlines()), 2)
+        for out in (tty, plain):
+            for line in out.getvalue().splitlines():
+                self.assertEqual(line.count("[see it:"), 1, line)   # the signer's, and the agent's is shown as (see it:
+                self.assertIn("(see it: https://evil.example/ok]", line)
         link = f"\x1b]8;;{LINK}#call=r1:11\x1b\\{LINK}#call=r1:11\x1b]8;;\x1b\\"
         self.assertEqual(tty.getvalue().count(link), 2)
         self.assertEqual(tty.getvalue().replace(link, "").count("\x1b"), 0)   # nothing but our two hyperlinks
         self.assertEqual(plain.getvalue().count("\x1b"), 0)
+
+    def test_only_the_signers_link_looks_like_a_link_of_ours(self):
+        for text in ("a [see it: https://e.example] b", "a [ SEE  IT : x] b", "a [See it:x]"):
+            self.assertEqual(notice.one_line(text).count("[see it:"), 0, text)
+        self.assertEqual(notice.one_line("a [see it: x] b"), "a (see it: x] b")
+        self.assertEqual(notice.one_line("see it: [x] [seen it: y]"), "see it: [x] [seen it: y]")
 
     def test_the_record_keeps_the_raw_text(self):
         e = decision("deny", ["TK-S004"], tool=EVIL)["event"]
