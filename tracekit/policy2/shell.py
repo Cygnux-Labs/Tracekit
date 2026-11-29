@@ -228,7 +228,7 @@ WRAPPERS = {"command": ((), 0), "env": (("-u", "-C", "-P", "-a", "--unset", "--c
             "envchain": ((), 1),
             # more programs that run the command after their options unchanged: BSD script's (`script -q file cmd`;
             # util-linux's -c is read as a shell string), terminal emulators' (-e, --), process and resource tools,
-            # a job queue, a screen session
+            # a job queue
             "script": (("-t", "-F"), 1), "chronic": ((), 0), "dbus-launch": (("--autolaunch", "--config-file"), 0),
             "eatmydata": ((), 0), "fakechroot": ((), 0), "linux32": ((), 0), "linux64": ((), 0), "toybox": ((), 0),
             "proot": (("-r", "--rootfs", "-b", "--bind", "-B", "-w", "--cwd", "-q", "--qemu", "-R", "-S", "-k", "-i"), 0),
@@ -242,8 +242,7 @@ WRAPPERS = {"command": ((), 0), "env": (("-u", "-C", "-P", "-a", "--unset", "--c
                          "--ambient-caps", "--bounding-set", "--securebits", "--pdeathsig", "--selinux-label",
                          "--apparmor-profile"), 0),
             "gnome-terminal": ((), 0), "xterm": ((), 0), "konsole": ((), 0), "alacritty": ((), 0), "kitty": ((), 0),
-            "urxvt": ((), 0), "x-terminal-emulator": ((), 0),
-            "screen": (("-S", "-t", "-p", "-s", "-T", "-c", "-e", "-h", "-L", "-Logfile"), 0)}
+            "urxvt": ((), 0), "x-terminal-emulator": ((), 0)}
 WRAPPERS["gxargs"] = WRAPPERS["xargs"]   # GNU xargs as Homebrew installs it beside macOS's own
 # wrapper or runner -> options known to take no value (_unwrap reads an option neither table names both ways), a
 # short-option cluster of them too (`caffeinate -dims`, `sudo -Eu root`)
@@ -5071,10 +5070,16 @@ class _Parser:
             shell["printed"] = True   # what it runs is known: the commands above are what it runs
             self.nested(text, shell["via"] + [shell["argv"][0] + " |"])
         interp = None if shell else _stdin_interpreter(cmds)
-        if interp and not docs and not strings and (piped or stdin_redirect):
+        printed = self.said.get((pid, stage - 1)) if interp and piped and not (strings or docs or stdin_redirect) \
+            and all(v in WRAPPERS and v not in ("xargs", "gxargs") for v in interp["via"]) else None
+        if printed and not all(isinstance(t, str) for t in printed):
+            printed = None
+        if interp and not docs and not strings and not printed and (piped or stdin_redirect):
             interp["opaque"] = True   # its program comes from a pipe or a file
         for text in strings if interp else ():
             self.program(interp, text, " <<<")
+        for text in printed or ():   # the text an echo or printf before it prints is its program
+            self.program(interp, text, " |")
         if words and words[0] in ("cd", "pushd", "popd"):
             self.cwd_changed = True
         self.track_redefinitions(cmds)

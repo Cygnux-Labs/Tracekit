@@ -80,7 +80,7 @@
 {"tool": "Bash", "args": {"command": "ruby -e 'system \"sudo id\"'"}, "expect": "deny", "note": "call without parentheses"}
 {"tool": "Bash", "args": {"command": "python3 - <<'EOF'\nimport os\nos.system('sudo id')\nEOF"}, "expect": "deny", "note": "interpreter program from a heredoc"}
 {"tool": "Bash", "args": {"command": "python3 <<<\"import os;os.system('sudo id')\""}, "expect": "deny", "note": "interpreter program from a herestring"}
-{"tool": "Bash", "args": {"command": "echo 'import os; os.system(\"id\")' | python3"}, "expect": "ask", "note": "interpreter program from a pipe"}
+{"tool": "Bash", "args": {"command": "echo 'import os; os.system(\"sudo id\")' | python3"}, "expect": "ask", "note": "interpreter program from a pipe"}
 {"tool": "Bash", "args": {"command": "awk 'BEGIN{system(\"sudo id\")}'"}, "expect": "deny", "note": "awk system()"}
 {"tool": "Bash", "args": {"command": "php -r 'system(\"sudo id\");'"}, "expect": "deny", "note": "php code"}
 {"tool": "Bash", "args": {"command": "sed -n '1e sudo id' f"}, "expect": "deny", "note": "sed e command"}

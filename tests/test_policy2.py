@@ -2151,12 +2151,13 @@ class Shell(unittest.TestCase):
                 self.assertTrue(find(cmd, ["sudo", "id"]))
 
     def test_commands_that_cannot_be_read_from_the_line_are_opaque(self):
-        for cmd in ("{sudo,id}", "/usr/bin/sud? id", "r? -rf /", "nice r* -rf /", "echo 'sudo id' | bash",
+        for cmd in ("{sudo,id}", "/usr/bin/sud? id", "r? -rf /", "nice r* -rf /", "echo $X | bash",
                     "bash < f", "curl x | bash -s", "bash /dev/stdin < f", ". /dev/stdin <<< x", "source <(echo x)",
                     "bash <(curl x)", "echo id | su -"):
             with self.subTest(cmd=cmd):
                 self.assertTrue(any(c["opaque"] for c in shell.parse(cmd)))
         for cmd in ("ls *.py", "echo {a,b}", "bash script.sh", "bash <<< 'ls'", "bash <<EOF\nls\nEOF", "[ -f a ]",
+                    "echo 'sudo id' | bash", "printf 'ls\\n' | sh",
                     "{ ls; }", "bash -c 'ls'"):
             with self.subTest(cmd=cmd):
                 self.assertFalse(any(c["opaque"] for c in shell.parse(cmd)))
@@ -2260,12 +2261,12 @@ class Shell(unittest.TestCase):
                     "sed -n '1e sudo id' f", "sed -e 's/a/b/' -e '$e sudo id' f"):
             with self.subTest(cmd=cmd):
                 self.assertIn("sudo", [c["argv"][0] for c in shell.parse(cmd)])
-        for cmd in ("echo 'import os' | python3", "cat x.py | python3 -u", "python3 < script.py", "sed 's/x/id/e' f",
+        for cmd in ("echo $X | python3", "cat x.py | python3 -u", "python3 < script.py", "sed 's/x/id/e' f",
                     "sed e f"):
             with self.subTest(cmd=cmd):
                 self.assertTrue(any(c["opaque"] for c in shell.parse(cmd)))
         for cmd in ("python3 --version", "python3 -m pytest -q", "cat data.json | python3 -m json.tool",
-                    "echo x | python3 script.py", "awk '{print $1}' f", "sed -i 's/e/E/g' f", "sed -n '/^def /p' f",
+                    "echo x | python3 script.py", "echo 'import os' | python3", "awk '{print $1}' f", "sed -i 's/e/E/g' f", "sed -n '/^def /p' f",
                     "python3 - <<'EOF'\nprint(1)\nEOF"):
             with self.subTest(cmd=cmd):
                 self.assertFalse(any(c["opaque"] for c in shell.parse(cmd)))
