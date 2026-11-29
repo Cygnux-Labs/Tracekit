@@ -6353,7 +6353,7 @@
         + `<div class="sec">ANSWERED OR ENDED</div><table class="wt"><tbody>` + (done.slice(0, 100).map(r => {
           const kept = r.rec.tool_input && Object.keys(r.rec.tool_input).length, ans = r.ans || r.answers.filter(x => x.v2.approval !== "requested").pop();
           return `<tr class="row" data-orun="${esc(r.rec.session_id)}" data-oseq="${esc(r.rec.tk_seq)}"><td class="dim">${esc(fmtT(r.rec.ts))}</td><td class="${esc(r.out[0])}">${esc(r.out[1])}</td><td>${esc(`${r.rec.agent} · run ${String(r.rec.session_id).slice(0, 8)}`)}</td>`
-            + `<td>${esc(r.rec.tool_name)} · <span class="${kept ? "" : "dim"}">${esc(kept ? subject(r.rec.tool_name, r.rec.tool_input).slice(0, 200) : "arguments not kept")}</span></td><td class="dim">${esc((ans ? ans.text : "nobody answered before the run ended") + (r.ranBy ? ` · its retry ${r.ranBy.rec.v2.tool_use_id} ran with the approved arguments` : ""))}</td></tr>`;
+            + `<td>${esc(r.rec.tool_name)} · <span class="${kept ? "" : "dim"}">${esc(kept ? subject(r.rec.tool_name, r.rec.tool_input).slice(0, 200) : r.rec.tool_name === "Bash" ? "command not recorded" : "arguments not recorded")}</span></td><td class="dim">${esc((ans ? ans.text : "nobody answered before the run ended") + (r.ranBy ? ` · its retry ${r.ranBy.rec.v2.tool_use_id} ran with the approved arguments` : ""))}</td></tr>`;
         }).join("") || `<tr><td class="empty">None in the live view.</td></tr>`) + `</tbody></table>`);
       $("apprsum").textContent = [`${waitingCount()} ${OPENHOLD}`, ...[...by].map(([o, n]) => `${n} ${o}`)].join(" · ");
     }
