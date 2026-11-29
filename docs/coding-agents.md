@@ -807,21 +807,21 @@ OpenClaw support is experimental: recorded and tested against OpenClaw 2026.11.1
 Gemini model, on one machine ([limits](limits.md)).
 
 ```bash
-tracekit init --dev --v2 --agent openclaw    # ~/.openclaw/extensions/tracekit/ (OpenClaw has no project scope)
+tracekit init --dev --v2 --agent openclaw    # ~/.openclaw/extensions/tracekit/
 tracekit uninstall --agent openclaw          # removes Tracekit's plugin folder
 ```
 
-Init writes a plugin folder (`index.js` with Tracekit's marker, `openclaw.plugin.json`, `package.json`) and refuses a
-folder that isn't Tracekit's. It does not change OpenClaw's config or registry yet. On the machine tested, OpenClaw
-did not list the plugin until its registry was refreshed, which is offline-only (the Gateway stopped), and its hook
-timeout is a separate setting:
+Init writes the user-level plugin folder (`index.js` with Tracekit's marker, `openclaw.plugin.json`, `package.json`),
+refuses a folder that isn't Tracekit's, and prints the steps to refresh OpenClaw's registry, enable the plugin and set
+its hook timeout. Apply those steps with the Gateway stopped:
 
 ```bash
 systemctl --user stop openclaw-gateway.service       # or however your Gateway runs
 openclaw plugins registry --refresh
-systemctl --user start openclaw-gateway.service
+openclaw plugins enable tracekit
 openclaw config set plugins.entries.tracekit.hooks.timeouts.before_tool_call 600000 --strict-json
-tracekit doctor                                      # checks the plugin and that timeout
+systemctl --user start openclaw-gateway.service
+tracekit doctor                                      # checks the plugin settings and timeout
 ```
 
 The plugin handles OpenClaw's `before_tool_call` without blocking the Gateway: it runs
@@ -834,13 +834,15 @@ handler fail-closed and stops it after 15 s unless the plugin's `hooks.timeouts.
 **What is recorded.** `sessionId` is the run (`runId` is one turn, and `/new` keeps the same `sessionId`). `exec` is
 `Bash`; `read`, `write` and `edit` are `Read`, `Write` and `Edit` on their `path`; `apply_patch` is an `Edit` of every
 file its patch names; `web_fetch` is `WebFetch`; other tools keep their names. `process` `write` and `paste` are `Bash`
-with their text as the command; `send-keys` and `submit` are `Bash` marked typed, which the v2 engine holds for a
-person; `kill`, `list`, `poll`, `log`, `clear` and `remove` stay `process`. A call that names no path, URL or command is
-denied in the hook.
+with their text as the command, combined with unfinished input in that process when deciding it; `send-keys` and
+`submit` are `Bash` marked typed, which the v2 engine holds for a person; `kill`, `list`, `poll`, `log`, `clear` and
+`remove` stay `process`. The hook allows only the recorded `terminal` actions (`list` and `close`). It uses OpenClaw's
+configured agent workspace to resolve relative file paths and the default `exec` working directory. A call whose
+required path, URL, command or working directory can't be established is denied in the hook.
 
-**Code Mode.** OpenClaw wraps each tool call in a Code Mode `exec` (a `code` field, and a `command` equal to it): the
-wrapper is recorded as `code_mode`, class `app` in the dev policy, and each inner call fires its own hook and is
-decided as it comes. A held call waits only within Code Mode's own call budget, `tools.codeMode.timeoutMs` (default
+**Code Mode.** The plugin uses the Gateway's `toolKind` to identify a Code Mode `exec` and removes `command` from its
+parameters. The wrapper is recorded as `code_mode`, class `app` in the dev policy, and each inner call fires its own
+hook and is decided as it comes. A held call waits only within Code Mode's own call budget, `tools.codeMode.timeoutMs` (default
 10000, 100 to 60000): longer, OpenClaw aborts the call while the hook is still waiting. Raising it applies to every
 Code Mode run on the Gateway. An authored `tools.codeMode` object without `enabled` leaves Code Mode off, so set it too:
 

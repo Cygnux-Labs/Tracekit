@@ -1219,6 +1219,34 @@ class OpenCodePlugin(unittest.TestCase):
             self.assertIn("after an upgrade", row("opencode v2.3.0", folder=os.path.join("repo", "bin"))["detail"])
 
 
+class OpenClawPlugin(unittest.TestCase):
+    def test_openclaw_config_that_prevents_tracekit_loading_is_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            state = os.path.join(d, ".openclaw")
+            path, config = os.path.join(state, "extensions", "tracekit", "index.js"), os.path.join(state, "openclaw.json")
+            with contextlib.redirect_stdout(io.StringIO()):
+                agent_hooks.install("openclaw", v2=True, path=path)
+
+            def row():
+                got = {}
+                doctor._harness_hook_checks(lambda rid, ok, detail, fix, **_: got.update({rid: (ok, detail)}),
+                                            {"openclaw": path}, False)
+                return got["D-OPENCLAW-PLUGIN"]
+
+            self.assertFalse(row()[0])   # no config to check
+            for plugins, why in (({"allow": []}, None), ({"allow": ["tracekit"]}, None),
+                                 ({"enabled": False}, "plugins.enabled"),
+                                 ({"allow": ["another"]}, "plugins.allow"),
+                                 ({"allow": ["tracekit"], "deny": ["tracekit"]}, "plugins.deny"),
+                                 ({"entries": {"tracekit": {"enabled": False}}}, "plugins.entries.tracekit.enabled")):
+                with self.subTest(plugins=plugins):
+                    with open(config, "w", encoding="utf-8") as f:
+                        json.dump({"plugins": plugins}, f)
+                    ok, detail = row()
+                    self.assertEqual(ok, why is None, detail)
+                    self.assertIn(why or "live registry was not checked", detail)
+
+
 class KiroHooks(unittest.TestCase):
     def test_kiro_hooks_kiro_skips_and_a_cli_before_3_are_warned_about_on_either_path(self):
         from tracekit import agent_hooks

@@ -1840,17 +1840,25 @@ class OpenHandsTools(unittest.TestCase):
                 typed, d = decide(command)
                 self.assertEqual((typed, d["verdict"]), (None, verdict))
 
-    def test_openclaw_exec_is_code_mode_only_when_code_is_all_it_carries(self):
-        # a Code Mode exec carries `code` and, if anything, a `command` equal to it (all 52 calls recorded on OpenClaw
-        # 2026.11.10); any other exec is the Bash command it names, whatever stray `code` key it carries
-        code = "await tools.read({path: '/w/a'})"
-        for ti, want in (({"command": "ls", "yieldMs": 1000}, "Bash"),
-                         ({"code": code, "command": code, "title": "t"}, "code_mode"),
-                         ({"code": code, "title": "t"}, "code_mode"),
-                         ({"code": "x", "command": "rm -rf ~"}, "Bash"),
-                         ({"code": 5, "command": "rm -rf ~"}, "Bash")):
-            with self.subTest(ti=ti):
-                self.assertEqual(agent_hooks.tool("openclaw", "exec", ti)[0], want)
+    def test_openclaw_exec_uses_the_gateway_kind_to_recognise_code_mode(self):
+        payload = {"session_id": "oc", "cwd": "/w", "hook_event_name": "tool.execute.before", "tool_name": "exec"}
+        command = "printf sample"
+        q = agent_hooks.normalise("openclaw", dict(payload, tool_input={"command": command, "code": command}))
+        self.assertEqual((q["tool_name"], q["tool_input"]["command"]), ("Bash", command))
+        code = "return 'sample';"
+        q = agent_hooks.normalise("openclaw", dict(payload, tool_kind="code_mode_exec", tool_input={"code": code}))
+        self.assertEqual((q["tool_name"], q["tool_input"]), ("code_mode", {"code": code}))
+
+    def test_openclaw_resolves_relative_file_paths_and_exec_workdir_against_workspace(self):
+        cwd = "/w/workspace"
+        for tool, expected in (("read", "Read"), ("write", "Write"), ("edit", "Edit")):
+            with self.subTest(tool=tool):
+                name, ti = agent_hooks.tool("openclaw", tool, {"path": "../notes.txt"}, cwd=cwd)
+                self.assertEqual((name, ti["file_path"], ti["paths"]), (expected, "/w/notes.txt", ["/w/notes.txt"]))
+        for extra, want in (({}, cwd), ({"workdir": "../other"}, "/w/other")):
+            with self.subTest(extra=extra):
+                name, ti = agent_hooks.tool("openclaw", "exec", {"command": "pwd", **extra}, cwd=cwd)
+                self.assertEqual((name, ti["workdir"]), ("Bash", want))
 
     def test_openclaw_process_input_is_typed_text_and_keys_are_marked_typed(self):
         t = lambda ti: agent_hooks.tool("openclaw", "process", ti)
@@ -1904,9 +1912,9 @@ class OpenHandsTools(unittest.TestCase):
             shutil.rmtree(folder)
 
     def test_openclaw_apply_patch_is_an_edit_of_every_file_it_names(self):
-        patch = "*** Begin Patch\n*** Add File: /w/a\n+x\n*** Delete File: /w/.env\n*** End Patch"
-        name, ti = agent_hooks.tool("openclaw", "apply_patch", {"input": patch})
-        self.assertEqual((name, ti["file_path"], ti["paths"]), ("Edit", "/w/a", ["/w/a", "/w/.env"]))
+        patch = "*** Begin Patch\n*** Add File: /w/a\n+x\n*** Delete File: ../notes.txt\n*** End Patch"
+        name, ti = agent_hooks.tool("openclaw", "apply_patch", {"input": patch}, cwd="/w/workspace")
+        self.assertEqual((name, ti["file_path"], ti["paths"]), ("Edit", "/w/a", ["/w/a", "/w/notes.txt"]))
 
     def test_apply_patch_is_an_edit_of_every_file_it_names(self):
         tool, ti = agent_hooks.tool("openhands", "apply_patch", {"patch": PATCH.format(".env"), "kind": "ApplyPatchAction"})

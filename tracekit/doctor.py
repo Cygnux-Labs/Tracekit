@@ -1309,10 +1309,29 @@ def _openclaw_checks(add, path, fix):
     lean: the config is read from the state directory the plugin's folder is in, not from `openclaw config file`"""
     from .integrations.claude_code import APPROVAL_WAIT_S
     config = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(path))), "openclaw.json")
+    verify = "refresh the OpenClaw registry and check `openclaw plugins list --enabled`"
     ms = None
-    with contextlib.suppress(OSError, ValueError, AttributeError, TypeError, KeyError):
-        hooks = _json(config)["plugins"]["entries"]["tracekit"]["hooks"]
+    try:
+        plugins = _json(config).get("plugins", {})
+        entry = plugins.get("entries", {}).get("tracekit", {})
+        allow, deny = plugins.get("allow", []), plugins.get("deny", [])
+        enabled, tracekit = plugins.get("enabled", True), entry.get("enabled", True)
+        if type(enabled) is not bool or type(tracekit) is not bool or not all(
+                isinstance(ids, list) and all(isinstance(i, str) for i in ids) for ids in (allow, deny)):
+            raise ValueError("invalid OpenClaw plugin settings")
+        off = [why for blocked, why in ((not enabled, "plugins.enabled is false"),
+                                        (allow and "tracekit" not in allow, "plugins.allow excludes tracekit"),
+                                        ("tracekit" in deny, "plugins.deny includes tracekit"),
+                                        (not tracekit, "plugins.entries.tracekit.enabled is false")) if blocked]
+        hooks = entry.get("hooks", {})
         ms = hooks.get("timeouts", {}).get("before_tool_call", hooks.get("timeoutMs"))
+    except (OSError, ValueError, AttributeError, TypeError):
+        add("D-OPENCLAW-PLUGIN", False, f"can't read OpenClaw plugin settings in {config}; can't confirm Tracekit runs",
+            verify, bad=WARN)
+    else:
+        detail = f"OpenClaw won't load Tracekit: {', '.join(off)} in {config}" if off else \
+            f"OpenClaw's config allows Tracekit ({config}); the live registry was not checked"
+        add("D-OPENCLAW-PLUGIN", not off, detail, f"update {config}, then {verify}", bad=WARN)
     ms = ms if type(ms) in (int, float) and 0 < ms < float("inf") else 15000   # unset: OpenClaw's default
     add("D-HOOKS-TIMEOUT", ms >= APPROVAL_WAIT_S * 1000,
         f"openclaw pre-tool timeout {ms} ms in {config}; " + (

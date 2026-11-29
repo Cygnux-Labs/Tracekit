@@ -20,7 +20,8 @@
       "args": {
         "command": "sleep 300",
         "background": true,
-        "title": "sleep 300 background"
+        "title": "sleep 300 background",
+        "workdir": "/w"
       }
     },
     "exit": 0,
@@ -202,10 +203,10 @@
       "hook_event_name": "tool.execute.before",
       "tool_name": "exec",
       "tool_use_id": "tc-8",
+      "tool_kind": "code_mode_exec",
       "tool_input": {
         "code": "return await read({ path: \"/w/oc-test.txt\" });",
-        "title": "Read /w/oc-test.txt",
-        "command": "return await read({ path: \"/w/oc-test.txt\" });"
+        "title": "Read /w/oc-test.txt"
       }
     },
     "decision": "allow",
@@ -214,8 +215,7 @@
       "tool_call_id": "tc-8",
       "args": {
         "code": "return await read({ path: \"/w/oc-test.txt\" });",
-        "title": "Read /w/oc-test.txt",
-        "command": "return await read({ path: \"/w/oc-test.txt\" });"
+        "title": "Read /w/oc-test.txt"
       }
     },
     "exit": 0,

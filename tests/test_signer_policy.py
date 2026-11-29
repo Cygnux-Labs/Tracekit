@@ -17,7 +17,7 @@ from unittest import mock
 import pytest
 
 from factories import SLOWER, TOO_DEEP_JSON, machine_scale
-from tracekit import schema
+from tracekit import agent_hooks, schema
 from tracekit.format.canon import event_hash
 from tracekit.policy2 import classes, compile as pc, shell
 from tracekit.policy2 import engine as engine_mod
@@ -3552,6 +3552,15 @@ class CodingPack(unittest.TestCase):
                 with self.subTest(pack=pack, engine=engine, tool=tool, args=str(args)[:60]):
                     got = e.decide(tool, args)["rule_ids"]
                     self.assertFalse({"TK-F009", "TK-F015"} & set(got), got)
+
+    def test_openclaw_relative_targets_are_checked_by_harness_config_rules(self):
+        cwd = "/test/.openclaw/workspace"
+        for name, args, rule in (("write", {"path": "../openclaw.json.fixture"}, "TK-F009"),
+                                 ("exec", {"command": "printf sample > ../extensions/tracekit/fixture.note"}, "TK-F015")):
+            with self.subTest(tool=name):
+                tool, mapped = agent_hooks.tool("openclaw", name, args, cwd=cwd)
+                decision, _, _ = svc.evaluate(self.e, tool, mapped)
+                self.assertIn(rule, decision["rule_ids"], decision)
 
     def test_openhands_config_changes_are_harness_config_in_every_pack(self):
         # #563: a write or delete of OpenHands' project or user folder (.openhands/: hooks.json, agent_settings.json)
