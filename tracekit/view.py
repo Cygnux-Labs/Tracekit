@@ -535,7 +535,8 @@ class Translator(observe.Translator):
         if ev == "pre":
             word = {"allowed": "allowed by the hook (fail-open)", "blocked": f"blocked by the hook ({d.get('why') or 'the signer was down'})",
                     "asked": f"asked in {app}: the app's word"}.get(decision, str(decision))
-            title, text = f"{tool} · {word}", " ".join(str(shown or "").split())[:300]
+            said = " ".join(str(shown or "").split())[:80]   # the command first: the row's text is cut to its column
+            title, text = f"{tool} · {said + ' · ' if said else ''}{word}", ""
         elif ev == "post":
             title = f"{'RESULT' if d.get('status') == 'ok' else 'FAILED'} · {d.get('tool_call_id')}" \
                 + (f" · allowed in {app}" if d.get("prompted") else "")
@@ -543,7 +544,8 @@ class Translator(observe.Translator):
         else:
             src = str(d.get("input_source") or "").rpartition(":")[2]
             title = {"UserPromptSubmit": "PROMPT", "Stop": "TURN ENDED"}.get(src, src or "INPUT")
-            text = " ".join(str(kept.get("value") if isinstance(kept, dict) else "").split())[:300]
+            said = " ".join(str(kept.get("value") if isinstance(kept, dict) else "").split())[:80]
+            title, text = title + (f" · {said}" if said else ""), ""
         return note((f"{flag} · " if flag else "") + f"HOOK'S WORD · {title}",
                     f"{text + ' · ' if text else ''}kept by the hook while the signer was down, at {_hms(d.get('ts'))}",
                     "STATE", hook_word=True, **({"hook_flag": flag} if flag else {}),
