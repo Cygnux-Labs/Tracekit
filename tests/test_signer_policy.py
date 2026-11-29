@@ -6379,8 +6379,8 @@ class CodingPack(unittest.TestCase):
             # the server pack keeps the wider TK-F003 its delete-burst limit counts)
             "rm .env": (("flag", ["TK-F005"]), ("flag", ["TK-F003", "TK-F005"])),
             "rm -f ./.env.test": (("flag", ["TK-F005"]), ("flag", ["TK-F003", "TK-F005"])),
-            "rm ~/.ssh/id_rsa": (("flag", ["TK-F001", "TK-F003", "TK-F005"]),
-                                 ("deny", ["TK-S004", "TK-F001", "TK-F003", "TK-F005"])),
+            "rm ~/.ssh/id_rsa": (("flag", ["TK-F003", "TK-F005"]),
+                                 ("deny", ["TK-S004", "TK-F003", "TK-F005"])),
             "rm .git/hooks/pre-commit": (("flag", ["TK-F003"]),) * 2,
             "rm -rf .git/hooks": (("flag", ["TK-F003"]),) * 2,
             "find .git/hooks -name '*.sample' -delete": (("allow", []),) * 2,

@@ -576,4 +576,8 @@ class FalseStops(unittest.TestCase):
             "echo hi > /etc/tracekit/policy.yaml", "sed -i s/a/b/ /etc/tracekit/policy.yaml",
             "python3 -c \"import shutil; shutil.rmtree('/var/lib/tracekit')\"",
             f"echo 'pkill -f tracekitd' {PIPE_SH}", f"echo -n 'tracekit signer stop' | ba{SH}",
-            "x=$(echo /var/lib/tracekit); rm -rf $x")
+            "x=$(echo /var/lib/tracekit); rm -rf $x",
+            # code that runs the name, and a git alias that runs its arguments
+            "python3 -c \"import os; os.system('pkill -f tracekitd')\"",
+            "python3 -c \"import subprocess; subprocess.run(['systemctl', 'stop', 'tracekit'])\"",
+            "awk 'BEGIN { system(\"pkill tracekitd\") }'", "git config alias.z '!pkill tracekitd'")
