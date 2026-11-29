@@ -1006,6 +1006,23 @@ class ImportOrder(unittest.TestCase):
         self.assertEqual(import_v2.TURN_END, findings_v2.STOP_HOOK)
 
 
+    def test_a_sub_agent_is_an_agent_with_its_own_calls_and_the_import_says_how_many_records_it_holds(self):
+        """The audit's sub-agent was not in AGENTS ("1 agent") and its Grep was credited to claude-code."""
+        call = self.rec(1, "policy.decision", {"tool_use_id": "c1", "tool": "Grep", "decision": "allow", "decision_id": "dA",
+                                               "rule_ids": [], "policy_hash": "sha256:p"}, agent_id="agent-7f3a")
+        result = self.rec(2, "tool.result", {"tool_use_id": "c1", "decision_id": "dA", "ok": True,
+                                             "output": {"hash": "sha256:o", "size": 2}}, agent_id="agent-7f3a")
+        main = self.decision(3, "dB", "allow")
+        recs = [self.rec(0, "run.registered", {"agent": {"name": "claude-code"}}), call, result, main,
+                self.rec(4, "run.final", {})]
+        with tempfile.TemporaryDirectory() as d:
+            run = load_run(import_v2.convert(recs, d, {}))
+        starts = {e["agent"]: (e.get("parent"), e["role"]) for e in run.of_type("agent.start")}
+        self.assertEqual(starts, {"claude-code": (None, ""), "agent-7f3a": ("claude-code", "subagent")})
+        self.assertEqual([(e["agent"], e["tool"]) for e in run.of_type("action")],
+                         [("agent-7f3a", "Grep"), ("claude-code", "Bash")])
+        self.assertEqual(run.start["meta"]["records"], len(recs))   # the page says when it holds fewer than the run has
+
 class DemoWhy(unittest.TestCase):
     def test_demo_why_holds(self):
         before = set(threading.enumerate())

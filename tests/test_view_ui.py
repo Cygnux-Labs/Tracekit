@@ -4751,5 +4751,15 @@ class Truthful(unittest.TestCase):
         self.assertIn("WHY LOGS · THE SAME RUNS, SEEN AS CAUSE AND EFFECT", PAGE)
 
 
+    def test_a_why_log_imported_before_the_run_grew_says_it_is_catching_up(self):
+        needs_node(self)
+        out = json.loads(page_js(["behindNote"], """
+            const RUNS = new Map([["r1", { records: 12 }]]), esc = s => String(s);
+            process.stdout.write(JSON.stringify([behindNote({ run_id: "r1", source: { records: 5 } }), behindNote({ run_id: "r1", source: { records: 12 } }),
+                                                 behindNote({ run_id: "r1", source: null })]));"""))
+        self.assertIn("Catching up: this view holds the first 5 of the run's 12 records and updates by itself.", out[0])
+        self.assertEqual(out[1:], ["", ""])
+
+
 if __name__ == "__main__":
     unittest.main()
