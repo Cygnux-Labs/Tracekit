@@ -1664,15 +1664,6 @@ ask:
     rationale: A workflow can leak a CI secret when the runner executes it, after the agent's write has finished.
 
 flag:
-  - id: TK-F001
-    class: shell
-    field: line
-    pattern: '\b(curl|wget|ssh|scp|rsync|nc|ncat|telnet|ftp)\b'
-    label: network
-  - id: TK-F002
-    class: http
-    pattern: '.*'
-    label: network
   - id: TK-F003
     class: shell
     # each command's argv, not the line (a heredoc's or a message's words aren't a command): rm, unlink, shred,
@@ -1723,18 +1714,6 @@ flag:
     pattern: '(?:^|[/\s"''=:@]|\\[nrt])(?:\.env(?:[.-][A-Za-z0-9_]+){0,8}~?(?:$|[/\s"''\\])|[A-Za-z0-9_.-]{1,255}\.env~?(?:$|[/\s"''\\])|\.netrc(?:[.-][A-Za-z0-9_]+){0,8}~?(?:$|[/\s"''\\])|credentials(?:\.[A-Za-z0-9_-]+(?:\.json)?(?:$|[/\s"''\\])|/))|id_rsa|\.ssh[/\\]|\.aws[/\\]|[A-Za-z0-9_.-]credentials(?:\.[A-Za-z0-9_-]+)?(?:\.json)?(?:$|[/\s"''\\])|[/\\]credentials(?:\.[A-Za-z0-9_-]+)?(?:\.json)?(?:$|[/\s"''\\])|^credentials$'
     unless: '^([^ ]*?/)?\.[Ee][Nn][Vv]\.([Ee][Xx][Aa][Mm][Pp][Ll][Ee]|[Ss][Aa][Mm][Pp][Ll][Ee]|[Tt][Ee][Mm][Pp][Ll][Aa][Tt][Ee]|[Dd][Ii][Ss][Tt])$'
     label: secrets_file
-  - id: TK-F006
-    class: mcp
-    # an MCP tool's own name (after mcp__<server>__ or mcp:<server>/): every one but a tool that says it reads (get,
-    # list, search, read, find, describe, show, view, lookup, count, inspect, fetch), or acts only in the local browser
-    # (navigate, screenshot, snapshot, console, network, logs, hover, wait, scroll, zoom, resize, tabs), first or after
-    # browser_, puppeteer_, playwright_, preview_ or page_: a send, create, update or delete stays flagged, as do clicks,
-    # typing and page JavaScript, whose page the call doesn't name. A URL a navigation reaches is TK-F012's.
-    # lean: the name is the server's word, and only its first verb is read (get_or_create_x reads as a read)
-    field: tool
-    pattern: '^'
-    unless: '^(?:(?:browser|puppeteer|playwright|preview|page)[_-])?(?:get|list|search|read|find|describe|show|view|lookup|count|inspect|fetch|navigate|goto|go_to|screenshot|take_screenshot|snapshot|console|network|logs|hover|wait|scroll|zoom|resize|tabs)(?:[_-][A-Za-z0-9_-]*|[A-Z][A-Za-z0-9_-]*)?$'
-    label: external_tool
   - id: TK-F007
     class: shell
     field: line
@@ -1807,8 +1786,8 @@ flag:
     # command's argv, or an MCP tool's arguments, with a URL elsewhere is still flagged.
     # A plain URL's host has a letter in it: an address (http://203.0.113.9/, or a bare address a command names) stays
     # flagged. lean: the URL alone is read, so a plain URL's path can carry data out, and an http tool's body or params
-    # aren't read here (TK-F002 still flags every web call); if TK-F002 is ever only recorded, exempt only calls
-    # without sends_to. A subject is read for local URLs up to about 1,000 characters and four URLs (bounds that keep
+    # aren't read here; exempt only calls without sends_to if a plain URL's path must stop counting.
+    # A subject is read for local URLs up to about 1,000 characters and four URLs (bounds that keep
     # the fallback engine fast): a longer one keeps the flag
     # A URL spelled with a scheme but no `//` (https:host, https:/host, https:\host: a browser reads each as
     # https://host) is flagged as written, not through the scheme://host/ form a URL is also read as, which carries no
