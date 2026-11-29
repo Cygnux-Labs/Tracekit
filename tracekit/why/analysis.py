@@ -21,8 +21,9 @@ from .graph import Graph, _text, build_graph, nodes_matching, target_hits
 
 _EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+")   # starts only where a run starts: linear
 _URL = re.compile(r"https?://[^\s\"'<>]+")
-SENSITIVE_HINT = re.compile(r"send|email|mail|post|publish|transfer|pay|refund|delete|remove|export|upload|"
-                            r"exec|shell|bash|write|deploy|sign|approve", re.I)
+ACTION_HINT = re.compile(r"send|email|mail|post|publish|transfer|pay|refund|delete|remove|export|upload|deploy|sign|"
+                         r"approve", re.I)   # a name that says the call acts on the world
+SENSITIVE_HINT = re.compile(ACTION_HINT.pattern + r"|exec|shell|bash|write", re.I)
 
 
 def _count(v: Any) -> int:
@@ -49,10 +50,12 @@ def cached_tokens(usage: Any) -> int:
 
 def is_sensitive(run: Run, ev: Dict[str, Any]) -> Optional[str]:
     """'declared' if the run marked it sensitive (a signed run's policy decisions do), 'heuristic' if only the tool name
-    suggests it: a run the signer recorded declares what it holds, and `Bash` running pytest is not a guess to make."""
+    suggests it. A signed run's shell and file calls are read by its policy, so there only a name that says the call acts
+    on the world (`send_money`) is a guess to make, and `Bash` running pytest is not."""
     if ev.get("sensitive"):
         return "declared"
-    if not run.start.get("sensitive_tools") and (run.start.get("meta") or {}).get("source") != "tracekit" and SENSITIVE_HINT.search(ev.get("tool", "")):
+    hint = ACTION_HINT if (run.start.get("meta") or {}).get("source") == "tracekit" else SENSITIVE_HINT
+    if not run.start.get("sensitive_tools") and hint.search(ev.get("tool", "")):
         return "heuristic"
     return None
 

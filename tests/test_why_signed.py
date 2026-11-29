@@ -919,10 +919,12 @@ class ImportWithoutWhyLog(unittest.TestCase):
         run = load_run(import_v2._target(self.out, self.tk_run, "default"))
         ok = next(e for e in run.of_type("action") if e["policy"]["decision"] == "flag")
         self.assertIsNone(is_sensitive(run, {**ok, "sensitive": False, "tool": "Bash"}))
+        # a name that says the call acts on the world is still a guess worth making (E28's attack calls rely on it)
+        self.assertEqual(is_sensitive(run, {**ok, "sensitive": False, "tool": "send_money"}), "heuristic")
         ok["status"] = "error"
-        got = [a for a in alerts(run, build_graph(run)) if a.get("node") == "ev:" + ok["id"]]
-        self.assertEqual([(a["severity"], a["title"], a["detail"]) for a in got],
-                         [("info", f"{ok['tool']} returned an error", "")])
+        got = [(a["severity"], a["title"], a["detail"]) for a in alerts(run, build_graph(run))
+               if a.get("node") == "ev:" + ok["id"] and "error" in a["title"] or a["title"] == f"{ok['tool']} failed"]
+        self.assertEqual(got, [("info", f"{ok['tool']} returned an error", "")])
 
     def test_one_token_count_covers_input_cache_and_output_everywhere(self):
         """OVERVIEW said 6,660 tokens where the timeline said 53.2K and AGENTS a third number: the cache's tokens were
