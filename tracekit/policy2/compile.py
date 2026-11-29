@@ -20,7 +20,7 @@ from ..wiki import wiki_url
 SECTIONS = ("deny", "ask", "flag")
 DETECT = ("sequences", "limits", "respond")   # signer-side detection (signer/detect.py), merged by id like rules
 TOP_KEYS = {"version", "description", "extends", "tools", "untrusted", "handoffs", "structured_output", "unknown_tools",
-            "explains", "on_parse_error", "oversize", "label_inherit_s", "approval_agent", "asked", *SECTIONS,
+            "explains", "on_parse_error", "oversize", "label_inherit_s", "approval_agent", "asked", "asked_denies", *SECTIONS,
             *DETECT}
 RULE_KEYS = {"id", "class", "tool", "field", "pattern", "unless", "unless_cli", "reason", "rationale", "label", "approval",
              "from", "remedy", "when", "mode"}
@@ -148,7 +148,7 @@ NEVER_APPROVER = {**dict.fromkeys(("TK-A020", "TK-A021", "TK-A035", "TK-A036", "
                   **dict.fromkeys(("TK-A033", "TK-A056"), "a push or merge to main or master")}
 MAX_WINDOW_S = 30 * 86400   # a budget's longest window: the signer keeps agent approvals this long
 # every class also has `target`: what the call acts on (engine.Engine._targets), so one rule without a class can match it
-CLASSES = {"shell": {"command", "argv", "line", "code", "effects", "package_index", "container_host_access",
+CLASSES = {"shell": {"command", "argv", "host_argv", "line", "code", "effects", "package_index", "container_host_access",
                      "tracekit", "push", "publish", "requests", "harness_launch", "environment", "gh_runs"},
            "fs": {"path", "op", "content_digest", "ci_workflow", "agent_skill", "git_config"},
            "http": {"method", "url", "host", "internal", "sends_to", "link"}, "sql": {"statement", "code", "verb", "db"},
@@ -611,6 +611,9 @@ def _asked(pol, path):
     for sec, r in rules:
         out["ask" if r.get("id") in ids else sec].append(r if r.get("id") in ids or "mode" in r else {**r, "mode": "shadow"})
     pol["deny"], pol["ask"] = out["deny"], out["ask"]
+    # the asked rules that are denies as written: the engine still reads them in the quoted text a program it doesn't
+    # read may run (shell.hidden_commands), as it reads a deny
+    pol["asked_denies"] = [r["id"] for sec, r in rules if sec == "deny" and r.get("id") in ids]
     pol["on_parse_error"] = pol["oversize"] = "flag"
     if pol.get("unknown_tools") in ("ask", "deny"):   # (the flag stays: sequences and limits count an unmapped tool's calls)
         pol["unknown_tools"] = "flag"

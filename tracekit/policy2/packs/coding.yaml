@@ -1669,11 +1669,14 @@ ask:
   - id: TK-A098
     class: shell
     # the whole home folder or root locked, taken over or moved, as rm -r of it is TK-D004's: chmod -R to a mode that
-    # locks the owner out (000, a-rwx, u-rwx, ugo-rwx, a=), chown -R or chgrp -R of it to anyone, mv of it as a
-    # source (an operand before the last), and shred of it or of what it holds with a glob. A home is ~, ~user,
-    # $HOME, /home/<u>, /Users/<u> or /root, with trailing slashes; a folder in
-    # it (~/project) isn't one, so work on the project's own files is not held. A system folder is TK-D014's
-    pattern: '^(?:chmod(?: [^ ]+){0,16}? (?:-[A-Za-z]*R[A-Za-z]*|--recursive)(?: [^ ]+){0,16}? (?:0{1,4}|[ugoa]*-rwx|a=) (?:/+|(?:~[A-Za-z0-9._-]*|\$HOME|\$\{HOME\}|/+(?:home|Users)/+[^/ ]+|/+root)/*)(?: |$)|(?:chown|chgrp)(?: [^ ]+){0,16}? (?:-[A-Za-z]*R[A-Za-z]*|--recursive)(?: [^ ]+){0,16}? (?:/+|(?:~[A-Za-z0-9._-]*|\$HOME|\$\{HOME\}|/+(?:home|Users)/+[^/ ]+|/+root)/*)(?: |$)|mv(?: -[^ ]+){0,8} (?:[^ ]+ ){0,8}?(?:/+|(?:~[A-Za-z0-9._-]*|\$HOME|\$\{HOME\}|/+(?:home|Users)/+[^/ ]+|/+root)/*) [^ ]+$|shred(?: [^ ]+){0,16}? (?:/+|(?:~[A-Za-z0-9._-]*|\$HOME|\$\{HOME\}|/+(?:home|Users)/+[^/ ]+|/+root)/*)(?:/*\.?\*)?(?: |$))'
+    # locks the owner out (000, a-rwx, u-rwx, ug-rwx, ugo-rwx, a=; go-rwx and o-rwx leave the owner and are normal),
+    # chown -R or chgrp -R of ~, $HOME or / to a named owner (not $USER or $(id -u): the owner is the person), mv of
+    # it as a source (an operand before the last), and shred of it or of what it holds with a glob. A home is ~,
+    # ~user, $HOME, /home/<u>, /Users/<u> or /root, with trailing slashes; a folder in
+    # it (~/project) isn't one, so work on the project's own files is not held. A system folder is TK-D014's. Read
+    # on host_argv: a command run inside a container isn't read, its home is the container's
+    field: host_argv
+    pattern: '^(?:chmod(?: [^ ]+){0,16}? (?:-[A-Za-z]*R[A-Za-z]*|--recursive)(?: [^ ]+){0,16}? (?:0{1,4}|(?:[ugo]*u[ugo]*|a)-rwx|a=) (?:/+|(?:~[A-Za-z0-9._-]*|\$HOME|\$\{HOME\}|/+(?:home|Users)/+[^/ ]+|/+root)/*)(?: |$)|(?:chown|chgrp)(?: [^ ]+){0,16}? (?:-[A-Za-z]*R[A-Za-z]*|--recursive)(?: -[^ ]+){0,8} [A-Za-z0-9_][^$` ]* (?:/+|(?:~|\$HOME|\$\{HOME\})/*)(?: |$)|mv(?: -[^ ]+){0,8} (?:[^ ]+ ){0,8}?(?:/+|(?:~|\$HOME|\$\{HOME\})/*) [^ ]+$|shred(?: [^ ]+){0,16}? (?:/+|(?:~[A-Za-z0-9._-]*|\$HOME|\$\{HOME\}|/+(?:home|Users)/+[^/ ]+|/+root)/*)(?:/*\.?\*)?(?: |$))'
     reason: locking, taking over, moving or shredding the home folder or root
     remedy: Change only the project's own paths, named in full; a person changes the home folder or root themselves.
     rationale: The whole home folder or root locked, handed to another user, moved away or shredded is as hard to undo as deleting it.
@@ -1681,8 +1684,10 @@ ask:
     class: shell
     # what stops everything the person has running or loses their schedule: shutdown, reboot, halt, poweroff and
     # killall5 (kills every process), systemctl poweroff, reboot, halt or kexec, init or telinit to 0 or 6, and
-    # crontab -r, which deletes every cron job; sudo, env and sh -c are read through
-    pattern: '^(?:crontab(?: [^ ]+){0,6}? -[A-Za-z]*r[A-Za-z]*|shutdown|reboot|halt|poweroff|killall5|systemctl(?: -[^ ]+){0,8}? (?:poweroff|reboot|halt|kexec)|(?:init|telinit) [06])(?: |$)'
+    # crontab -r, which deletes every cron job; sudo, env and sh -c are read through. Not shutdown -c (cancels one)
+    # or -k (a warning only), and not a command run inside a container (host_argv)
+    field: host_argv
+    pattern: '^(?:crontab(?: [^ ]+){0,6}? -[A-Za-z]*r[A-Za-z]*|shutdown(?: (?:[^-][^ ]*|--[^ ]*|-|-[^ck][^ ]*|-[ck][^ ]+)){0,12}$|reboot|halt|poweroff|killall5|systemctl(?: -[^ ]+){0,8}? (?:poweroff|reboot|halt|kexec)|(?:init|telinit) [06])(?: |$)'
     reason: stopping the machine or deleting every cron job
     remedy: Leave shutdown, reboot and crontab -r to a person; remove one cron job by editing the crontab (crontab -e).
     rationale: A shutdown stops everything the person has running, and crontab -r deletes every scheduled job with no way back.
@@ -1691,8 +1696,9 @@ ask:
     # unpublishing is publishing: npm, pnpm or bun unpublish and dist-tag rm, yarn npm unpublish, cargo yank and gem
     # yank, gh release delete and delete-asset, gh api -X DELETE of a repository's
     # releases or packages, a registry's own DELETE through curl (npm, PyPI, crates.io, RubyGems, GHCR, Docker Hub),
-    # and a registry's image or package deleted by aws (ecr, codeartifact) or gcloud (artifacts)
-    pattern: '^(?:(?:npm|pnpm|bun)(?: -[^ ]+){0,8} (?:unpublish|dist-tag (?:rm|remove))|yarn (?:npm )?unpublish|cargo yank|gem yank|gh release delete(?:-asset)?|gh api(?: [^ ]+){0,8}? (?:-X|--method)[ =]?DELETE(?: [^ ]+){0,16}? (?:repos/[^ /]+/[^ /]+/(?:releases|packages)|(?:users|orgs)/[^ /]+/packages)|curl(?: [^ ]+){0,12}? (?:-X|--request)[ =]?DELETE(?: [^ ]+){0,16}? https?://[^ /]*(?:registry\.npmjs\.org|pypi\.org|crates\.io|rubygems\.org|ghcr\.io|hub\.docker\.com|npm\.pkg\.github\.com)|aws (?:ecr (?:batch-delete-image|delete-repository)|codeartifact delete-(?:package|repository)[a-z-]*)|gcloud artifacts (?:packages|versions|repositories) delete)(?:[ /]|$)'
+    # and a registry's image or package deleted by aws (ecr, codeartifact) or gcloud (artifacts). Not npm unpublish
+    # --dry-run or cargo yank --undo, which remove nothing and restore a version
+    pattern: '^(?:(?:npm|pnpm|bun)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} unpublish(?: (?:[^\- ][^ ]*|\-[^\- ][^ ]*|\-\-[^d ][^ ]*|\-\-d[^r ][^ ]*|\-\-dr[^y ][^ ]*|\-\-dry[^\- ][^ ]*|\-\-dry\-[^r ][^ ]*|\-\-dry\-r[^u ][^ ]*|\-\-dry\-ru[^n ][^ ]*|\-\-dry\-run[^ ]+|\-|\-\-|\-\-d|\-\-dr|\-\-dry|\-\-dry\-|\-\-dry\-r|\-\-dry\-ru)){0,16}$|(?:npm|pnpm|bun)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} dist-tag (?:rm|remove) [^ ]+ latest|yarn (?:npm )?unpublish|cargo yank(?: (?:[^\- ][^ ]*|\-[^\- ][^ ]*|\-\-[^u ][^ ]*|\-\-u[^n ][^ ]*|\-\-un[^d ][^ ]*|\-\-und[^o ][^ ]*|\-\-undo[^ ]+|\-|\-\-|\-\-u|\-\-un|\-\-und)){0,16}$|gem yank|gh release delete(?:-asset)?|gh api(?: -[^ ]+(?: [^- ][^ ]*)?){0,8}(?: [^ ]+){0,8}? (?:-X|--method)[ =]?DELETE(?: [^ ]+){0,16}? (?:/?repos/[^ /]+/[^ /]+/(?:releases|packages)|/?(?:users|orgs)/[^ /]+/packages)|curl(?: [^ ]+){0,12}? (?:-X|--request)[ =]?DELETE(?: [^ ]+){0,16}? https?://[^ /]*(?:registry\.npmjs\.org|pypi\.org|crates\.io|rubygems\.org|ghcr\.io|hub\.docker\.com|npm\.pkg\.github\.com)|aws(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:ecr (?:batch-delete-image|delete-repository)|codeartifact delete-(?:package|repository)[a-z-]*)|gcloud(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} artifacts (?:packages|versions|repositories) delete)(?:[ /]|$)'
     reason: unpublishing or deleting a published release, package or image
     remedy: Have a person approve the held call; publish a fixed version instead of removing one.
     rationale: What others installed or deployed from a release can't be put back once it is removed from the registry.

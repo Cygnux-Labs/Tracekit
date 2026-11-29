@@ -224,7 +224,7 @@ class Engine:
         # The filesystem persistence rules are the source of truth for paths whose written text stays executable.
         self._tracekit_gate = TracekitGate.of(self.rules)
         self._persistent_targets = [pat for _, rule, _, pat, *_ in self.rules if rule["id"] in ("TK-A010", "TK-A012")]
-        self._deny_ids = {r["id"] for sec, r, *_ in self.rules if sec == "deny"}
+        self._deny_ids = {r["id"] for sec, r, *_ in self.rules if sec == "deny"} | set(self.policy.get("asked_denies", ()))
         # a shell rule's unless_cli: (the programs its entries name, [(program, compiled command, flag, without,
         # alone)], the programs an entry requires a reading of), by rule id (_exempt)
         self._cli = {r["id"]: ({grammar.program_of(e["command"]) for e in r["unless_cli"]},
@@ -507,7 +507,7 @@ class Engine:
                   for x in self.rules if _reaches(x[1], cls) and x[1].get("field") != LABELS_FIELD]
             self._of[cls] = [x for x in of if x[1]["id"] not in self.when]
             self._of[cls, "when"] = [x for x in of if x[1]["id"] in self.when]
-            self._of[cls, "deny"] = [x for x in self._of[cls] if x[0] == "deny"]
+            self._of[cls, "deny"] = [x for x in self._of[cls] if x[0] == "deny" or x[1]["id"] in self._deny_ids]
 
         gate = self._tracekit_gate
         spent = []   # why the engine's reading of the parse stopped (its budget), if it did
@@ -743,6 +743,11 @@ class Engine:
         except TimeoutError:   # as a match of the loop above that runs out of time: deny
             nondeterministic = True
             hits["deny"].append(rid)
+        if cls == "shell" and on_parse_error == "flag" and not _hidden and "TK-D003" in hits["deny"] + hits["ask"] and \
+                _force_push_to_named_branches(parsed[0]):
+            # (the default posture) a force push to a feature branch is no push of main: the rule asks for main, master
+            # or a branch the line can't tell
+            hits = {sec: [i for i in ids if i != "TK-D003"] for sec, ids in hits.items()}
         verdict = next((sec for sec in SECTIONS if hits[sec]), "allow")
         out = {"verdict": verdict, "rule_ids": list(dict.fromkeys(hits["deny"] + hits["ask"] + hits["flag"])),
                "policy_hash": self.policy_hash, "engine": self.engine}
@@ -941,6 +946,11 @@ class Engine:
             return _runs(args, tool)
         if cls == "sql" and field == "code":
             return fields.get("code", [])
+        if cls == "shell" and field in (None, "argv", "host_argv"):   # a key ssh signs with is used, not sent
+            parsed = ([{**c, "argv": _without_identity(c["argv"])} if c["argv"][0] in ("ssh", "scp", "sftp", "rsync")
+                       else {**c, "argv": _container_home(c["argv"])} if _in_container(c) else c
+                       for c in parsed[0] if field != "host_argv" or not _in_container(c)], *parsed[1:])
+            field = "argv" if field == "host_argv" else field
         if cls == "shell" and field in (None, "argv"):
             # and each again with its words' own spaces as WORD_SPACE where a word before its last has one (the last
             # word's move no word after it: sqlite3's SQL is searched once), and with each word that is only a variable
@@ -963,8 +973,8 @@ class Engine:
                 # a command xargs or parallel runs gets words from its input the line doesn't show
                 " ".join([*c["argv"], UNKNOWN_WORD]) for c in parsed[0] if {"xargs", "parallel"} & set(c["via"])])))
         if cls == "shell" and field == "line":   # (and each publish as its program's: _published)
-            return Engine._subjects(cls, "command", args, fields, parsed) + _slashes(parsed[1]) + list(dict.fromkeys(
-                p for c in parsed[0] if (p := _published(c["argv"]))))
+            return _forget_keys(Engine._subjects(cls, "command", args, fields, parsed) + _slashes(parsed[1]) + list(
+                dict.fromkeys(p for c in parsed[0] if (p := _published(c["argv"])))), parsed[0])
         if cls == "fs" and field == "ci_workflow" and isinstance(fields.get(field), str):   # and its wrappers unwrapped
             return list(dict.fromkeys([fields[field], *shell.unwrapped(fields[field])]))
         if cls == "fs" and field == "git_config":
@@ -1344,11 +1354,15 @@ def _hides_code(commands):
             fetched |= _names([*_saves(c), *shell.download_writes(c["argv"])[0], *c.get("out", ())])
     fetched = {n for n in fetched if n not in _NOWHERE}
     maker = lambda c: _program(c["argv"]) in _CODE_MAKERS   # noqa: E731
-    fed = any(maker(c) and _SUBSTITUTIONS.intersection(c["via"]) for c in commands)
     for c in commands:
         argv, name = c["argv"], _program(c["argv"])
         if not (_runs_text(argv) or "/" in argv[0] or c["opaque"]):
             continue
+        # a substitution of the command's own (its via, then `$()`), not one inside a script a nested shell runs: there
+        # it names a program or a word of that script, which is read on its own
+        n = len(c["via"])
+        fed = any(maker(m) and m["via"][:n] == c["via"] and m["via"][n:n + 1] and m["via"][n] in _SUBSTITUTIONS
+                  for m in commands)
         if _runs_text(argv) and not c.get("printed") and _may_run_input(argv) and (name in shell.SHELLS or shell._kind(name) not in (None, "awk", "sed")) and any(
                 maker(e) and (e["pipeline"] == c["pipeline"] and e.get("stage", 0) < c.get("stage", 0) or any(
                     p == c["pipeline"] and k < c.get("stage", 0) for p, k in e.get("reaches", ())))
@@ -2522,7 +2536,7 @@ def _git_push(argv):
         return None
     if words is None:
         return None
-    positional, i = [], 0
+    positional, i, dry = [], 0, False
     while i < len(words):
         w = words[i]
         i += 1
@@ -2535,6 +2549,7 @@ def _git_push(argv):
             if len(names) != 1:
                 why.append("unknown " + w)
                 continue
+            dry = dry or names[0] == "dry-run"
             kind = "" if names[0].startswith("no-") and names[0] != "no-verify" else _PUSH_LONG[names[0]]
             if kind == "value":
                 i += not eq
@@ -2542,6 +2557,7 @@ def _git_push(argv):
                 why.append(f"{kind} {w}")
         elif w.startswith("-") and len(w) > 1:
             kinds = set()
+            dry = dry or "n" in w[1:w.find("o") if "o" in w else None]
             for j, c in enumerate(w[1:], 1):
                 if c == "o":   # -o takes the rest of the word, or the next one
                     i += j == len(w) - 1
@@ -2573,6 +2589,8 @@ def _git_push(argv):
             why.append("default " + r)
         elif not target or target in ("HEAD", "@") or target.endswith("/HEAD") or any(c in target for c in "$`*?[{"):
             why.append("unknown " + r)
+    if dry and not subtree:   # --dry-run or -n: nothing is sent
+        return []
     if subtree:
         why = ["subtree " + w for w in why] or ["subtree " + " ".join(refspecs)]
     return ["PUSH:" + w[:64] for w in why]   # what matters is the reason; a word is cut, so a subject stays short
@@ -3173,7 +3191,8 @@ def _pushes(commands):
             out += push
         else:
             dry = "DRYRUN:" * (not runner and (prog in ("kubectl", "oc") and _kubectl_dry_run(argv) or
-                                               prog in _PUBLISHERS and _publish_dry_run(argv)))
+                                               prog in _PUBLISHERS and _publish_dry_run(argv) or
+                                               _tool_dry_run(prog, argv)))
             # (and with its program by name, as its file's base name gives it: npm.cmd is npm, /usr/bin/npm npm; and a
             # publish after any options as its program's publish: _published)
             out.append(_joined(argv, dry))
@@ -3512,6 +3531,17 @@ def _gh_repo_sync(argv, runner=False):
 # a word of a dry run the line can't tell: an expansion it can't resolve, or a pattern (`fals?`, `--dry*`, `[f]alse`)
 # or a find -exec {} that may give any word, as `false` or --dry-run=none
 _UNTOLD = re.compile(r"[$`*?\[]|\{\}")
+
+
+def _tool_dry_run(prog, argv):
+    """Whether a helm, wrangler, fly or sam command is the dry run its own option says: helm's last --dry-run (bare,
+    =client, =server or =true), wrangler's --dry-run, fly's --build-only, sam's --no-execute-changeset."""
+    rest = argv[1:]
+    if prog == "helm":
+        last = [a for a in rest if a == "--dry-run" or a.startswith("--dry-run=")][-1:]
+        return last != [] and last[0] in ("--dry-run", "--dry-run=client", "--dry-run=server", "--dry-run=true")
+    return (prog == "wrangler" and "--dry-run" in rest or prog in ("fly", "flyctl") and "--build-only" in rest or
+            prog == "sam" and "--no-execute-changeset" in rest)
 
 
 def _kubectl_dry_run(argv):
@@ -6222,8 +6252,10 @@ _SIGNER_LINES = tuple(f"{python} {_DEV_SIGNER}" for python in (
     "/usr/bin/python3", "/opt/homebrew/bin/python3.12", "/Users/u/project/.venv/bin/python", "/home/u/venv/bin/python",
     "python3", "python")) + ("tracekit signer serve --config /etc/tracekit/signer.yaml", "python3 -m tracekit.signer",
                              "python3 -m tracekit.daemon", "tracekitd")
-_SIGNER_NAMES = ("python", "python3", "python3.12", "Python", "tracekit", "tracekitd")
-_SIGNER_NAME = re.compile(r"[Pp]ython[0-9.]*|tracekitd?")
+_SIGNER_NAMES = ("tracekit", "tracekitd")   # (not python: a kill of every python process is no kill aimed at it)
+_SIGNER_NAME = re.compile(r"tracekitd?")
+# other python processes a developer runs: a pattern that matches one of these names no process of the signer's alone
+_OTHER_PYTHON = ("python3 manage.py runserver", "python script.py", "python3 -m http.server")
 _EXPANDS = re.compile(r"\$[\w({]|`")   # a word the shell builds at run time
 # the options that take a value: pgrep's, pkill's, killall's and pidof's; grep's
 _FINDER_VALUED = {"-d", "-g", "-G", "-P", "-s", "-t", "-u", "-U", "-F", "--signal", "--parent", "--uid", "--euid",
@@ -6289,8 +6321,9 @@ def _kills_signer(commands, finds):
             if name in ("pidof", "killall") and not {"r", "m"} & set(flags):
                 found = any(_EXPANDS.search(p) or _SIGNER_NAME.fullmatch(p) for p in patterns)
             else:
-                found = any(_finds(p, flags, _SIGNER_LINES if "f" in flags and name in ("pkill", "pgrep") else
-                                   _SIGNER_NAMES, finds) for p in patterns)
+                full = "f" in flags and name in ("pkill", "pgrep")
+                found = any(_finds(p, flags, _SIGNER_LINES if full else _SIGNER_NAMES, finds) and not (
+                    full and _finds(p, flags, _OTHER_PYTHON, finds) and not _finds(p, flags, ("\0",), finds)) for p in patterns)
             if found:
                 return ["kill " + _SIGNER_LINES[0]]
     if not killer or not any(c["argv"][0] == "ps" for c in commands):
@@ -6427,6 +6460,64 @@ _NOT_ACTED_ON = ("ROOT_TARGET:", "SAFE_MODE_TARGET:", "INTO_TARGET:", "TREE_TARG
                  "INSIDE_TARGET:")
 
 
+_API_WRITERS = frozenset(("gh", "hub", "curl", "wget", "http", "https", "xh", "xhs", "sl", "jj", "git-town", "git-push"))
+
+
+def _force_push_to_named_branches(commands):
+    """Whether a line's only push (so the only thing TK-D003 can be reading) is to named branches other than main and
+    master: each git push on it is one _git_push finds nothing to hold in, and no command on it can force a ref another
+    way (an API client, a git config or remote change, an unreadable command)."""
+    pushes = 0
+    for c in commands:
+        argv = c["argv"]
+        if c["opaque"] or _program(argv) in _API_WRITERS:
+            return False
+        reasons = _git_push(argv)
+        if reasons is None:
+            if _program(argv) == "git" and any(w in ("config", "remote", "send-pack", "subtree") for w in argv[1:3]):
+                return False
+        elif reasons:
+            return False
+        else:
+            pushes += 1
+    return pushes > 0
+
+
+def _forget_keys(lines, commands):
+    """`lines` less the key words an ssh, scp, sftp or rsync command in `commands` signs with (-i, -o IdentityFile=) and
+    rsync's remote shell (-e): shell.data_words' values, as they stand in each line, quoted or not."""
+    values = {c["argv"][j] for c in commands if c["argv"][0] in ("ssh", "scp", "sftp", "rsync")
+              for j in shell.data_words(c["argv"]) if j < len(c["argv"]) and len(c["argv"][j]) > 2}
+    for v in sorted(values, key=len, reverse=True):
+        # (the first, where a key the command uses is also a file it sends: scp -i k k host:)
+        lines = [line.replace(f"'{v}'", "", 1) if f"'{v}'" in line else line.replace(f'"{v}"', "", 1)
+                 if f'"{v}"' in line else line.replace(v, "", 1) for line in lines]
+    return lines
+
+
+def _container_home(argv):
+    """argv of a command a container runs, its home and user folders (~, $HOME, /root, /home/<u>) renamed: the
+    container's, not the person's, so a rule about the person's home doesn't read them (the container's root is)."""
+    return [re.sub(r"^(?:~|\$HOME|\$\{HOME\}|/+root|/+home/+[^/]+)(?=/|$)", "container-home", w) for w in argv]
+
+
+def _without_identity(argv):
+    """An ssh, scp, sftp or rsync command's argv less the key it signs with (-i, -o IdentityFile=) and rsync's remote
+    shell (-e, --rsh, read as a command of its own): the words shell.data_words names."""
+    drop = shell.data_words(argv) | {j - 1 for j in shell.data_words(argv) if argv[j - 1] in ("-i", "-o", "-e", "--rsh")}
+    return [w for j, w in enumerate(argv) if j not in drop] if drop else argv
+
+
+_CONTAINER_RUNNERS = frozenset(("docker", "podman", "nerdctl", "kubectl", "oc", "lxc", "incus", "ctr", "docker-compose",
+                                "podman-compose", "microk8s", "k3s"))
+
+
+def _in_container(c):
+    """Whether command `c` runs inside a container or a pod (a runner's `exec`, `run`): what a rule about this
+    machine (stopping it, its home, the signer's processes) doesn't read."""
+    return bool(_CONTAINER_RUNNERS.intersection(c["via"]))
+
+
 def _tracekit(parsed, finds, work):
     """What a shell call does to Tracekit itself (TK-D007), each as a tagged subject. ACT: what a command acts on or
     runs, its words joined (but data words; none of a help request's, _asks_help), its stdin, the files redirections write, _effects' files, the other words
@@ -6443,8 +6534,8 @@ def _tracekit(parsed, finds, work):
     mode of (_effects), also among ACT: a rule that must not read a command's own words (`readlink PATH`) reads these.
     Each also normalised and casefolded as a path is (_path_forms).
     `work`: the decision's budget, which this reading spends (shell.charge)."""
-    commands, refs, written = parsed[0], parsed[2], set(parsed[3]) - {"/dev/null"}   # (a redirection there keeps nothing)
-    learned = parsed[5] if len(parsed) > 5 else None
+    commands, refs, written = [c for c in parsed[0] if not _in_container(c)], parsed[2], set(parsed[3]) - {"/dev/null"}
+    learned = parsed[5] if len(parsed) > 5 else None   # (a redirection there keeps nothing)
     kinds = [_reading(c["argv"]) for c in commands]
     roams = not written and all(k or c["argv"][0] in _NAVIGATE for c, k in zip(commands, kinds))
     feeding = {}   # pipeline -> the last stage of a command in it that does more than filter

@@ -2402,6 +2402,16 @@ def data_words(argv):
     --grep, the pattern a grep-family command searches for (unless -e, -f or --pre is given), a `sed -n` script
     that only picks and prints lines, and the title, body or notes of a GitHub issue, pull request or release."""
     name, i = argv[0], 1
+    if name in ("ssh", "scp", "sftp", "rsync"):   # the key ssh signs with and the remote shell rsync runs: used, not sent
+        out = set()
+        for j, a in enumerate(argv[1:], 1):
+            nxt = argv[j + 1] if j + 1 < len(argv) else ""
+            if a == "-i" or a == "-o" and nxt.lower().startswith("identityfile") or name == "rsync" and a in (
+                    "-e", "--rsh") and nxt.split(None, 1)[:1] == ["ssh"]:
+                out.add(j + 1)
+            elif a.startswith("-i") and len(a) > 2 or a.lower().startswith(("-oidentityfile", "--rsh=ssh ")):
+                out.add(j)
+        return out
     if name == "gh" and argv[1:2] in (["issue"], ["pr"], ["release"]):
         out = set()
         for j, a in enumerate(argv[2:], 2):
@@ -3409,6 +3419,14 @@ _KUBECTL_VALUED = frozenset(("-n", "--namespace", "-c", "--container", "--contex
                              "--target", "--profile", "--as", "--as-group", "--request-timeout", "--cache-dir"))
 
 
+def _runs_not_execs(args):
+    """Whether docker's or podman's words are a `run` (global options skipped): the branch that reads its mounts too."""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        i += 2 if args[i] in _DOCKER_GLOBAL and "=" not in args[i] else 1
+    return args[i:i + 1] == ["run"] or args[i:i + 2] == ["container", "run"]
+
+
 def _remote_command(name, args):
     """_remote_command_words, less an interactive shell (`docker exec -it c bash`): it runs whatever is typed to it."""
     got = _remote_command_words(name, args)
@@ -3418,19 +3436,60 @@ def _remote_command(name, args):
     return got
 
 
+_DOCKER_GLOBAL = frozenset(("-H", "--host", "--context", "-c", "--config", "-l", "--log-level", "--tlscacert", "--tlscert",
+                            "--tlskey"))
+_GCLOUD_GLOBAL = frozenset(("--project", "--account", "--configuration", "--billing-project", "--verbosity", "--format",
+                            "--impersonate-service-account", "--access-token-file", "--trace-token"))
+_AWS_GLOBAL = frozenset(("--region", "--profile", "--output", "--endpoint-url", "--query", "--color", "--ca-bundle",
+                         "--cli-read-timeout", "--cli-connect-timeout", "--cli-binary-format"))
+
+
+def _ssm_commands(args):
+    """The shell line aws ssm send-command's --parameters give (`commands=…`, or the JSON object {"commands": [...]}),
+    or None."""
+    for a in args:
+        try:
+            doc = json.loads(a)
+        except ValueError:
+            doc = None
+        if isinstance(doc, dict) and "commands" in doc:
+            c = doc["commands"]
+            return "\n".join(map(str, c)) if isinstance(c, list) else str(c)
+        if m := re.search(r"\bcommands=(.*)", a, re.S):
+            text = m.group(1).strip()
+            try:
+                c = json.loads(text)
+            except ValueError:
+                c = None
+            if isinstance(c, list):
+                return "\n".join(map(str, c))
+            if len(text) > 1 and text[0] == text[-1] and text[0] in "'\"":
+                text = text[1:-1]
+            return text or None
+    return None
+
+
 def _remote_command_words(name, args):
-    """The command a program runs inside a container, a pod or on another machine: ("words", its words) or ("line",
-    a shell line), None where `name` runs none (docker exec's, docker run's, compose's, kubectl's, lxc's, ctr's, rsh,
-    mosh, gcloud compute ssh, vagrant ssh, fly ssh console, heroku run and aws ssm send-command): ("argv", the words
-    it hands to exec), ("words", words a remote shell joins and reads again) or ("line", a shell line)."""
+    """The command a program runs inside a container, a pod or on another machine: ("argv", the words it hands to
+    exec: docker's, podman's, nerdctl's and compose's exec and run, kubectl's and oc's exec and debug, lxc's, ctr's),
+    ("words", words a remote shell joins and reads again: rsh, mosh, gcloud compute ssh, heroku run) or ("line", a
+    shell line: gcloud compute ssh --command, vagrant ssh -c, fly ssh console -C, aws ssm send-command); None where
+    `name` runs none. A program's own options before its subcommand are skipped (docker -H h exec, kubectl -n x exec,
+    gcloud --project p compute ssh, aws --region r ssm)."""
     def after_options(words, valued, positional):
         i = 0
         while i < len(words) and words[i].startswith("-") and words[i] != "--":
-            i += 2 if words[i] in valued else 1
+            i += 2 if words[i] in valued and "=" not in words[i] else 1
         i += positional
         return words[i + (words[i:i + 1] == ["--"]):]
+
+    def lead(words, valued):
+        i = 0
+        while i < len(words) and words[i].startswith("-") and words[i] != "--":
+            i += 2 if words[i] in valued and "=" not in words[i] else 1
+        return words[i:]
     if name in ("docker", "podman", "nerdctl", "docker-compose", "podman-compose"):
-        rest, compose = args, name.endswith("compose")
+        rest, compose = lead(args, _DOCKER_GLOBAL), name.endswith("compose")
         if name in ("docker", "podman", "nerdctl") and rest[:1] in (["compose"], ["container"]):
             compose, rest = rest[0] == "compose", rest[1:]
         while compose and rest[:1] and rest[0].startswith("-"):   # compose's own options before its subcommand
@@ -3439,13 +3498,15 @@ def _remote_command_words(name, args):
             words = after_options(rest[1:], _CONTAINER_VALUED, 1)
             return ("argv", words) if words else None
     elif name in ("kubectl", "oc", "microk8s", "k3s"):
-        if args[:1] in (["exec"], ["debug"], ["rsh"]) or args[:2] in (["kubectl", "exec"],):
-            sub = args[1:] if args[:1] != ["kubectl"] else args[2:]
+        args = lead(args[1:] if args[:1] == ["kubectl"] else args, _KUBECTL_VALUED)
+        if args[:1] in (["exec"], ["debug"], ["rsh"]):
+            sub = args[1:]
             if "--" in sub:
                 return ("argv", sub[sub.index("--") + 1:])
             words = after_options(sub, _KUBECTL_VALUED, 1)
             return ("argv", words) if words else None
     elif name in ("lxc", "incus"):
+        args = lead(args, frozenset(("--project", "-p")))
         if args[:1] == ["exec"] and "--" in args:
             return ("argv", args[args.index("--") + 1:])
     elif name == "ctr":
@@ -3458,9 +3519,11 @@ def _remote_command_words(name, args):
         return ("words", words) if words else None
     elif name == "mosh" and "--" in args:
         return ("words", args[args.index("--") + 1:])
-    elif name in ("vagrant", "fly", "flyctl", "gcloud", "az") and args:
+    elif name in ("vagrant", "fly", "flyctl", "gcloud") and args:
         flags = ("-c", "--command") if name == "vagrant" else ("-C", "--command") if name in ("fly", "flyctl") else \
             ("--command",)
+        if name == "gcloud":
+            args = lead(args, _GCLOUD_GLOBAL)
         if (name == "vagrant" and args[:1] == ["ssh"]) or (name in ("fly", "flyctl") and args[:2] == ["ssh", "console"]) \
                 or (name == "gcloud" and args[:2] == ["compute", "ssh"]):
             for i, a in enumerate(args):
@@ -3470,11 +3533,10 @@ def _remote_command_words(name, args):
                     return ("line", a[10:])
             if name == "gcloud" and "--" in args:
                 return ("words", args[args.index("--") + 1:])
-    elif name == "aws" and args[:2] == ["ssm", "send-command"]:
-        for a in args[2:]:
-            if (m := re.search(r"commands=(.*)", a, re.S)):
-                text = m.group(1).strip().strip("[]")
-                return ("line", text.replace('\\"', '"').strip("\"'")) if text else None
+    elif name == "aws":
+        args = lead(args, _AWS_GLOBAL)
+        if args[:2] == ["ssm", "send-command"] and (text := _ssm_commands(args[2:])):
+            return ("line", text)
     elif name == "heroku" and args[:1] == ["run"]:
         words = after_options(args[1:], frozenset(("-a", "--app", "-s", "--size", "-r", "--remote", "-e", "--env")), 0)
         return ("words", words) if words else None
@@ -5137,8 +5199,7 @@ class _Parser:
         # that text as `sh -c` would (a printf's escapes are decoded as printf decodes them)
         # (not xargs', which hands its input to the shell as an argument; a heredoc's text is read later)
         printed = self.said.get((pid, stage - 1)) if shell and shell["argv"][0] in SHELLS and piped and not (
-            strings or docs or stdin_redirect) and all(v in WRAPPERS and v not in ("xargs", "gxargs") for v in shell["via"]
-                                                       ) else None
+            strings or docs or stdin_redirect) and all(_keeps_stdin(v) for v in shell["via"]) else None
         if printed and not all(isinstance(t, str) for t in printed):
             printed = None
         # its script comes from a pipe, a file or inherited stdin; one only a second reading makes (`bash $f` read as
@@ -5159,7 +5220,7 @@ class _Parser:
             self.nested(text, shell["via"] + [shell["argv"][0] + " |"])
         interp = None if shell else _stdin_interpreter(cmds)
         printed = self.said.get((pid, stage - 1)) if interp and piped and not (strings or docs or stdin_redirect) \
-            and all(v in WRAPPERS and v not in ("xargs", "gxargs") for v in interp["via"]) else None
+            and all(_keeps_stdin(v) for v in interp["via"]) else None
         if printed and not all(isinstance(t, str) for t in printed):
             printed = None
         if interp and not docs and not strings and not printed and (piped or stdin_redirect):
@@ -5966,7 +6027,7 @@ class _Parser:
                     rest = args[k + 3:] if re.fullmatch(r"[.!|:]+", args[k + 2]) else args[k + 2:]
                     cmds += self.emit(rest, pid, via + ["screen exec"])
             elif (remote := _remote_command(name, args)) is not None and not (
-                    name in ("docker", "podman") and args[:1] in (["run"], ["container"])):
+                    name in ("docker", "podman") and _runs_not_execs(args)):
                 self.code(cmd, args)
                 if remote[0] == "argv":
                     cmds += self.emit(remote[1], pid, via + [name])
@@ -7473,6 +7534,12 @@ def _git_config_env(given):
     return [w for name in sorted(given) if name.startswith("GIT_CONFIG_KEY_")
             for key in given[name] for value in given.get("GIT_CONFIG_VALUE_" + name[15:], ())
             for w in ("-c", f"{key}={value}")]
+
+
+def _keeps_stdin(via):
+    """Whether a way a command is reached (a `via` entry) leaves the stdin its own pipeline gives it: a wrapper that
+    runs it as it is (not xargs', which hands its input over as an argument), or the code of a shell -c it is in."""
+    return via in WRAPPERS and via not in ("xargs", "gxargs") or via.endswith(" -c")
 
 
 def _stdin_shell(cmds):

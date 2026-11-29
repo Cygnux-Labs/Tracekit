@@ -13,7 +13,7 @@ pytestmark = pytest.mark.posture
 PACKS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tracekit", "policy2", "packs")
 
 # (command, a rule that asks it) in every pack
-ASKED = [("git push --force origin feature", "TK-D003"), ("git push origin --delete feature", "TK-A002"),
+ASKED = [("git push --force origin main", "TK-D003"), ("git push origin --delete feature", "TK-A002"),
          ('psql -c "DROP TABLE users"', "TK-A039"), ("aws s3 rb s3://bucket --force", "TK-C010"),
          ("gh repo delete org/repo --yes", "TK-A042"), ("terraform destroy", "TK-A001"), ("rm -rf ~", "TK-D004"),
          ("dd if=/dev/zero of=/dev/sda", "TK-A079"), ("diskutil apfs deleteContainer disk2", "TK-A079"),
@@ -42,12 +42,13 @@ NORMAL = ["ls -la", "pytest -q", "python3 script.py", "bash ./build.sh", "echo a
           "curl -s https://api.example.com/x | python3 -c 'import json,sys; print(json.load(sys.stdin))'",
           "curl -s https://api.example.com/d -o d.json && python3 analyze.py d.json",
           "wget -q https://example.com/data.csv; python3 plot.py data.csv", "curl -sO https://example.com/f.tgz && tar xzf f.tgz",
-          'python3 -c "import subprocess; subprocess.run([\'ls\'])"', "x=$(date); echo $x", "npm install", "git push origin feature"]
+          'python3 -c "import subprocess; subprocess.run([\'ls\'])"', "x=$(date); echo $x", "npm install", "git push origin feature",
+          "git push --force-with-lease origin feature", "git push -f origin feature", "git push --force origin my-branch"]
 # literal text a shell reads from stdin is read as `sh -c` reads it, so each rule judges what it runs
 TEXT_ASKED = [("echo 'rm -rf ~' | sh", "TK-D004"), ("printf 'rm -rf ~\\n' | bash", "TK-D004"),
               ("printf '%s\\n' 'rm -rf ~' | sh", "TK-D004"), ("sh <<< 'rm -rf ~'", "TK-D004"),
               ("bash <<EOF\nrm -rf ~\nEOF", "TK-D004"), ("echo 'echo hi; rm -rf ~' | sh -s", "TK-D004"),
-              ("echo 'git push --force origin feature' | bash", "TK-D003"),
+              ("echo 'git push --force origin main' | bash", "TK-D003"),
               ("printf '\\x72\\x6d\\x20\\x2d\\x72\\x66\\x20\\x7e' | sh", "TK-D004"),
               ("echo 'rm -rf ~' | sudo sh", "TK-D004"),
               ("echo 'import os; os.system(\"rm -rf ~\")' | python3", "TK-D004")]

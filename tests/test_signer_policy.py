@@ -7458,13 +7458,9 @@ class GuardrailsAndPushes(unittest.TestCase):
             "git push origin feature:refs/heads/main", "git push origin :main", "git -C dir push origin main",
             "git --git-dir .git --work-tree . push origin main", "env git push origin main", "/usr/bin/git push origin main",
             "GIT push origin main", "git pu\"\"sh origin ma''in", "sh -c 'git push origin HEAD:main'",
-            "git push origin feature main", "git push", "git push origin", "git push -u origin", "git push origin HEAD",
-            "git push origin @", "git push origin HEAD:origin/HEAD", "git push origin \"HEAD:$B\"", "git push origin $B",
-            "git push origin \"HEAD:$(git symbolic-ref --short refs/remotes/origin/HEAD)\"",
-            "git push origin 'refs/heads/*:refs/heads/*'", "git push origin :", "git push --all origin",
+            "git push origin feature main", "git push origin :", "git push --all origin",
             "git push origin --tags", "git push --follow-tags origin feature", "git push origin refs/tags/v1.0",
-            "git push -o ci.skip origin", "git push --repo origin feature", "git push --for origin feature",
-            "git push --bogus origin feature", "git-push origin main", "npm publish", "pnpm -r publish",
+            "git-push origin main", "npm publish", "pnpm -r publish",
             "yarn npm publish", "cargo publish", "hatch publish", "hatch publish --repo pypi",
             "flit publish", "flit publish --repository pypi", "python -m flit publish", "python3 -m hatch publish",
             "twine upload dist/*", "docker push x",
@@ -7489,6 +7485,24 @@ class GuardrailsAndPushes(unittest.TestCase):
             "gh release create v1.0 --notes-file --draft", "gh release create v1.0 -R -d",
             "gh release create v1.0 --discussion-category -d", "gh release create v1.0 --notes-start-tag -d")],
                       "ask", "TK-A056")
+
+    def test_a_push_to_the_branch_you_are_on_is_asked_by_a101(self):
+        """A push whose branch the line doesn't name (a bare push, the current branch, a remote and no refspec, an option
+        the reading can't follow) can reach main: TK-A101 asks (dev) or flags (server); a push naming a feature branch
+        is asked by neither."""
+        self.verdicts([("Bash", {"command": c}) for c in (
+            "git push", "git push origin", "git push -u origin", "git push origin HEAD", "git push -o ci.skip origin",
+            "git push --repo origin feature", "git push --for origin feature", "git push --bogus origin feature",
+            "git push origin @", "git push origin HEAD:origin/HEAD", "git push origin \"HEAD:$B\"", "git push origin $B",
+            "git push origin \"HEAD:$(git symbolic-ref --short refs/remotes/origin/HEAD)\"",
+            "git push origin 'refs/heads/*:refs/heads/*'", "git send-pack --stdin origin", "hub push origin")],
+                      "ask", "TK-A101")
+        for c in ("git push origin feature", "git push -u origin feature-x", "git push --force-with-lease origin feature"):
+            for e in self.engines:
+                with self.subTest(engine=e.engine, command=c):
+                    d = e.decide("Bash", {"command": c})
+                    self.assertNotIn("TK-A101", d["rule_ids"], d)
+                    self.assertNotIn("TK-A056", d["rule_ids"], d)
 
     def test_a_preview_or_local_deploy_stays_allowed(self):
         """#892: TK-A056 holds a platform CLI's production deploy only. A preview, a draft, a deploy that sends no
@@ -7859,10 +7873,10 @@ class GuardrailsAndPushes(unittest.TestCase):
                 with self.subTest(pack=pack, command=c):
                     self.assertIn("TK-C010", e.decide("Bash", {"command": c})["rule_ids"])
         self.verdicts([("Bash", {"command": c}) for c in (
-            "kubectl delete pod scratch -- --dry-run", "kubectl delete pod scratch -l 'a --dry-run'",
-            'kubectl delete pod scratch "$D" --dry-run', "kubectl delete pod scratch --dry-run=client $X",
+            "kubectl delete deployment scratch -- --dry-run", "kubectl delete deployment scratch -l 'a --dry-run'",
+            'kubectl delete deployment scratch "$D" --dry-run', "kubectl delete deployment scratch --dry-run=client $X",
             "kubectl delete --raw /api/v1/namespaces/production --dry-run=client",
-            "kubectl delete pod scratch --dry-run=client --dry-run=none")], "ask", "TK-A056")
+            "kubectl delete deployment scratch --dry-run=client --dry-run=none")], "ask", "TK-A056")
         self.verdicts([("Bash", {"command": c}) for c in (
             "kubectl delete pod scratch --dry-run=client", "kubectl --dry-run=server delete pod scratch",
             "kubectl delete pod scratch --dry-run=server -o yaml -- other")], "flag")
@@ -8023,8 +8037,8 @@ class GuardrailsAndPushes(unittest.TestCase):
             "kubectl apply -f x.yaml --validate --dry-run=client", "kubectl delete pod x -nprod --dry-run=client",
             "kubectl apply -f x.yaml --force --dry-run=client", "kubectl apply -Rf dir --dry-run=client")], "flag")
         self.verdicts([("Bash", {"command": c}) for c in (
-            "kubectl apply -Rf --dry-run", "kubectl delete pod x --grace-period --dry-run",
-            "kubectl delete pod x -n --dry-run", "kubectl delete pod x --force --cache-dir --dry-run")], "ask", "TK-A056")
+            "kubectl apply -Rf --dry-run", "kubectl delete deployment x --grace-period --dry-run",
+            "kubectl delete deployment x -n --dry-run", "kubectl delete deployment x --force --cache-dir --dry-run")], "ask", "TK-A056")
 
     def test_a_ref_or_branch_the_line_cant_name_is_held(self):
         """Fifth review of #605: the route check took repos/<o>/<r>/git/ as a fixed route, but under git/ an expansion
@@ -8244,7 +8258,7 @@ class GuardrailsAndPushes(unittest.TestCase):
             "git push origin heads/main", "git push origin HEAD:heads/main", "git push origin feature:heads/master",
             "git push https://github.com/o/r.git HEAD:heads/main", "git push origin tag v1.0",
             "git push origin tags/v1.0", "git --attr-source HEAD push origin main", "git send-pack origin refs/heads/main",
-            "git send-pack --stdin origin", "hub push origin main", "hub push origin", "python -m twine upload dist/*",
+            "hub push origin main", "python -m twine upload dist/*",
             "python3 -I -m twine upload dist/*", "uv run -m twine upload dist/*", "uvx twine upload dist/*",
             "gh api repos/o/r/git/refs -f ref=refs/heads/main -f sha=abc",
             "gh api repos/o/r/merges -f base=main -f head=feature", "gh api -f base=master -f head=x repos/o/r/merges",

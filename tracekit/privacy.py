@@ -843,6 +843,17 @@ def _secret_values(line, name, args):
         else:
             continue
         at = getattr(args[value], "at", None) if value < len(args) else None
+        if not at and value < len(args):
+            # a word the line doesn't hold as written (a remote shell's words joined, a script a program is given as
+            # one word): its credential stands in the line wherever the same text does; where nothing does, it is not
+            # placed (a_ None), and no copy of the line may be shown
+            cred = str(args[value])[skip:]
+            cred = cred.partition(":")[2] if user and ":" in cred else cred
+            if not re.sub(r"\$(\{\w+\}|\w+)|:", "", cred):   # (only variables: no secret in it)
+                continue
+            hits = [m.start() for m in re.finditer(re.escape(cred), line)] if len(cred) > 2 else []
+            found += [(value, h, h + len(cred), False, False) for h in hits] or [(value, None, None, False, False)]
+            continue
         if not at:
             continue
         a_, b_ = at
@@ -971,7 +982,7 @@ class _Facts:
         self.programs, self.placed, self.args, self.sure, work = [], [], [], False, [0] if work is None else work
         text = line if line is not None else "\n".join(argv)
         self.runners, self.written, self.runs_file = [], [], bool(_SOURCES_ENV.search(text))
-        self.secrets, self.quoted = [], set()
+        self.secrets, self.quoted, self.unplaced = [], set(), False
         shell, engine = _policy("shell"), _policy("engine")
         if (len(line) if line is not None else sum(map(len, argv))) > engine.MAX_SUBJECT:
             return
@@ -992,6 +1003,9 @@ class _Facts:
             reads = name in DATA_READERS and c.get("word") == name and not renamed and not runs
             data = set(_data_args(name, args)) if name in _DATA_OPTIONS else set()
             for k, a, b, clean, quoted in _secret_values(line, name, args) if line is not None else ():
+                if a is None:   # a credential the line doesn't hold anywhere as written: nothing can hide it
+                    self.unplaced = True
+                    continue
                 self.secrets.append((a, b))
                 if clean and c.get("word") == name and not renamed:
                     data.add(k)
@@ -1521,6 +1535,8 @@ def redact_command(cmd, dotenv=False, own=True, how="line", unclean=None, budget
         if facts.sure and facts.placed or facts.secrets:
             r = _read_shell(cmd, facts) if facts.sure and facts.placed else r
             marks, crossed = _marks(cmd, r, dotenv, own, True, facts.secrets)
+    if unclean is not None and facts is not None and facts.unplaced:
+        unclean.append(True)   # (a credential the line doesn't hold as written: the copy would show it)
     if unclean is not None and marks:
         if how != "line":
             dirty = how != "word" or any(_CODE_LIKE.search(cmd, v, e) or v in crossed for v, e, _ in marks)

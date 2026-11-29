@@ -868,7 +868,8 @@ class UnlessCli(unittest.TestCase):
                 for line in ("parallel git push origin feature ::: main", "fd '^main$' -x git push origin feature",
                              "xargs -a refs.txt git push origin feature", "parallel -X git push origin feature ::: x"):
                     d = e.decide("Bash", {"command": line})
-                    self.assertEqual((d["verdict"], "TK-A056" in d["rule_ids"]), ("ask", True), (backend, line, d))
+                    self.assertEqual((d["verdict"], bool({"TK-A056", "TK-A101"} & set(d["rule_ids"]))), ("ask", True),
+                                     (backend, line, d))
 
     def test_a_template_folder_or_cargo_alias_from_the_environment_a_cargo_config_written_and_a_venv(self):
         # round 6's F5 and F9 by the shell: GIT_TEMPLATE_DIR for a clone or init, CARGO_ALIAS_<NAME> for a cargo

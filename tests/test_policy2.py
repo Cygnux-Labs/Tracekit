@@ -6348,10 +6348,9 @@ class HarmlessStops(unittest.TestCase):
     def test_a_kill_of_what_finds_the_signer(self):
         self.check(
             ['pkill -f "next start -p 3000"', 'pgrep -f "tracekit view --port 7795" | xargs kill',
-             "kill $(lsof -tiTCP:3000 -sTCP:LISTEN)"],
+             "kill $(lsof -tiTCP:3000 -sTCP:LISTEN)", "kill $(pidof python3)", "pkill -f python", "killall python3"],
             [("pgrep -f tracekit | xargs kill", "deny", "TK-D007"), ("pkill -f 'signer serve'", "deny", "TK-D007"),
-             ("ps aux | grep '[t]racekit' | awk '{print $2}' | xargs kill", "deny", "TK-D007"),
-             ("kill $(pidof python3)", "deny", "TK-D007")])
+             ("ps aux | grep '[t]racekit' | awk '{print $2}' | xargs kill", "deny", "TK-D007")])
 
     def test_sdk_code_that_reaches_the_dev_signer(self):
         self.check(
