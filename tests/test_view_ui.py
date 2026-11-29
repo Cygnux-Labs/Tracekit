@@ -3463,6 +3463,53 @@ class PlainPages(unittest.TestCase):
         self.assertEqual(out[1], "0 kinds of content · 1 source · 0 tools · run sig1")
         self.assertEqual(out[2:], ["0 kinds of content · 0 sources · 0 tools · run sig1", True])
 
+    def test_a_selected_run_whose_only_call_is_held_draws_that_call_as_held(self):
+        """A call held for a person and not answered yet has no result, so INFLUENCE left it out. A signed run whose
+        only call is held now draws it as a held tool node (not as a call that ran), under the content that came
+        before it, with the run named in the summary."""
+        needs_node(self)
+        own = {"sources": [{"id": "s3", "labels": ["a:UserPromptSubmit"], "trust": "trusted", "runs": 1, "cited_by": 1,
+                            "kind": "UserPromptSubmit", "preview": "x", "confirmed_tools": [], "seen": []}],
+               "outcomes": [], "edges": [{"source": "s3", "tool": "Deploy", "reach_runs": 1, "ended": {"held": 1}}],
+               "groups": [{"kind": "UserPromptSubmit", "trust": "trusted", "runs": 1, "reach": {"Deploy": 1},
+                           "ended": {"Deploy": {"held": 1}}}]}
+        page = page_js(self.INFLUENCE + ["NEEDWHY", "whyRef", "whyRunOf", "whyDetail", "renderWhyView"], f"""
+            let VIEW = "influence", WRUN = null, WPICK = null, WBUSY = null, WMSG = "", wvKey = "", scope = "sig1", selected = null;
+            const V2 = true, GV = {{ inferred: false, ruled: false, focus: null, fit: true }}, RUNS = new Map([["sig1", {{ id: "sig1", verdict: "verified" }}]]), TZ = "UTC";
+            const WD = new Map([["tk-sig1-abc", {{ influence: {json.dumps(own)} }}]]);
+            const document = {{ body: {{ classList: {{ toggle() {{}} }} }}, activeElement: null }};
+            const WHY = {{ runs: [{{ run_id: "tk-sig1-abc", agents: [] }}], calls: {{}}, influence: {{ sources: [], outcomes: [], edges: [], groups: [] }} }};
+            const el = {{ clientWidth: 900, clientHeight: 600 }}, got = {{ whyv: el }}, $ = id => got[id] ??= {{}};
+            renderWhyView(); process.stdout.write(JSON.stringify([got.wvsum.textContent, got.whyv.innerHTML]));""")
+        summary, drawn = json.loads(page)
+        self.assertTrue(summary.endswith("run sig1"), summary)
+        _, tools, _ = self.flow(drawn, ["UserPromptSubmit"], ["Deploy"])
+        self.assertEqual(tools, [["Deploy", "nd tl held"]])
+
+    def test_graph_draws_a_held_call_as_held_and_its_detail_says_no_result_yet(self):
+        """A held call is its own node type: GRAPH names it "Held call" (in the node's title and the legend), and its
+        detail says it is held for approval with no result yet, in place of a RESULT section."""
+        needs_node(self)
+        d = {"run_id": "w1", "agents": [{"name": "executor"}], "edges": [], "nodes": [
+            {**call({"decision": "ask", "rule_ids": ["TK-A032"]}), "type": "held", "id": "h1", "seq": 1, "label": "Deploy",
+             "tool": "Deploy", "args": {"env": "prod"}, "result": None, "status": "held", "mode": "live", "ts": "t",
+             "hash": "h", "prev": "p"}]}
+        svg = json.loads(page_js(GRAPH_FNS, f"""
+            const GV = {{ inferred: false, ruled: false, focus: null, fit: true }}, CSS = {{ escape: s => s }}, got = {{}};
+            const el = {{ clientWidth: 900, clientHeight: 600, querySelector: () => null }}, $ = id => id === "gsvg" ? null : (got[id] ??= {{}});
+            const WHY = {{ calls: {{}} }}, S = {{ actions: new Map(), effects: new Map() }};
+            graphView(el, {json.dumps(d)}); process.stdout.write(JSON.stringify(el.innerHTML));"""))
+        self.assertIn("<title>Deploy · Held call · executor</title>", svg)
+        self.assertIn(">held call</span>", svg)
+        detail = json.loads(page_js(["dict", "esc", "WTYPE", "decided", "DECIDED", "ANSWER", "renderNode"], f"""
+            const WNODE = {{ run: "w1", id: "h1" }}, VIEW = "graph", GV = {{ focus: null }}, S = {{ actList: [] }}, got = {{}};
+            const whyDetail = () => ({json.dumps({**d, "actions": {}, "edges": []})}), whyRef = () => null, vis = x => x;
+            const cols = (l, r) => l + r, $ = id => got[id] ??= {{}}, put = (id, h) => ($(id).html = h);
+            renderNode(); process.stdout.write(JSON.stringify(got.detail.html));"""))
+        self.assertIn("held for approval: no result yet", detail)
+        self.assertNotIn(">RESULT<", detail)
+        self.assertIn("held call · executor · EVENT #1", detail)
+
     def test_influence_flow_and_answer_open_a_row_mark_its_tool_and_scroll_to_it(self):
         needs_node(self)
         S = self.STORE

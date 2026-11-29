@@ -8901,7 +8901,7 @@
     const WD = new Map(), WTARGET = {}, WJOINT = new Set(), GV = { inferred: false, ruled: false, focus: null, fit: true };
     const taskText = v => v && typeof v === "object" ? (v.content === COMMITTED ? "task text not kept: only its hash is in the log" : JSON.stringify(v)) : String(v || "");
     const COMMITTED = "content committed, not in the log";   // a signed run's imported content: no value (why.core)
-    const WTYPE = { input: "input", decision: "model call", action: "tool call", message: "message" };
+    const WTYPE = { input: "input", decision: "model call", action: "tool call", held: "held call", message: "message" };
     const WSTATUS = { confirmed: "PRIMARY CAUSE", contributing: "CONTRIBUTING FACTOR", suppressive: "SUPPRESSES IT", inconclusive: "INCONCLUSIVE", untested: "NOT TESTED", "no-effect-seen": "NO EFFECT SEEN", "ruled-out": "RULED OUT" };
     const PSTATE = { unavailable: "unavailable (signer restarted: the run's untrusted-value index is kept in memory only)", truncated: "truncated (past 20000 untrusted values in the run, later ones are not tracked)" };
     // a test result tests.jsonl's chain does not cover (written outside the chain, or edited since): marked wherever shown
@@ -9060,14 +9060,14 @@
           + `<div class="sec">WHAT IT SAW (${esc(n.context.length)})</div><div class="wflow">` + (n.context.map(c => (c.node && by[c.node] ? link(c.node) : esc(c.source)) + (c.trust === "untrusted" ? ` <span class="s-deny">untrusted</span>` : "")).join("<br>") || `<span class="dim">nothing</span>`) + `</div>`
           + (n.ablated && n.ablated.length ? `<p class="dim">removed by the replay's intervention: ${esc(n.ablated.length)}</p>` : "")
           + `<div class="sec">WHAT IT PRODUCED</div><pre>${esc(n.output)}</pre>`;
-      } else if (n.type === "action") {
+      } else if (n.type === "action" || n.type === "held") {
         const dc = decided(n.policy, n.mode === "live"), pr = n.policy && n.policy.rule_ids || [];
         const pol = dc && `${dc[0]} (${n.policy.decision})` + (pr.length ? " · " + pr.map((r, i) => (r + " " + ((n.policy.reasons || [])[i] || "")).trim()).join("; ") : "");
         const ap = n.policy && n.policy.approval;
         const g = n.guard ? n.guard.verdict + (n.guard.alerts && n.guard.alerts.length ? ": " + n.guard.alerts.map(a => a.title).join("; ") : "") : null;
         body = kv([["tool", n.tool], ["took", ms(n.duration_ms)], ["status", n.status], ["executed", n.mode], ["sensitive", n.sensitive ? "yes" : null], ["signed decision", pol],
           ["approval", ap ? `${ap.decision} by ${ap.approver}${ap.self_approved ? " (self-approved)" : ""}` + (ap.ran_by ? ` · its retry ${ap.ran_by} ran with the approved arguments` : ap.retry_of ? ` · the agent's retry of ${ap.retry_of}, under that call's approval` : "") : null], ["guard", g]])
-          + `<div class="sec">ARGUMENTS</div><pre>${esc(JSON.stringify(n.args, null, 2))}</pre><div class="sec">RESULT</div><pre>${esc(n.result)}</pre>`
+          + `<div class="sec">ARGUMENTS</div><pre>${esc(JSON.stringify(n.args, null, 2))}</pre>${n.type === "held" ? `<p class="dim">held for approval: no result yet</p>` : `<div class="sec">RESULT</div><pre>${esc(n.result)}</pre>`}`
           + (d.actions[n.id] ? `<p><button type="button" data-wwhy="${esc(n.id)}">WHY DID THIS HAPPEN? →</button></p>` : "");
       } else {
         body = kv([[n.type === "message" ? "channel" : "source", n.type === "message" ? `${n.agent} → ${n.to}` : n.source || n.label], ["trust", n.trust]])
@@ -9226,7 +9226,7 @@
       const ap = p.approval && p.approval.decision;   // a held call whose retry ran under its approval: RETRY RAN
       return ap === "approve" ? [p.approval.ran_by ? "APPROVED · RETRY RAN" : ran ? "APPROVED · RAN" : "APPROVED", "--green"] : ap ? [ANSWER[ap] || String(ap).toUpperCase(), "--red"] : DECIDED[p.decision] || [String(p.decision).toUpperCase(), "--muted"];
     }
-    const GTYPE = { input: "Input", decision: "Model call", action: "Tool call", message: "Message" };
+    const GTYPE = { input: "Input", decision: "Model call", action: "Tool call", held: "Held call", message: "Message" };
     // an edge's proof, as GRAPH draws it: tested, inferred, observed (a kernel or egress sensor saw it), blocked (into a call
     // its signed decision stopped: decided's red), signed (a recorded flow between two signed records), else recorded
     const signedNode = n => !!(n && (n.evidence?.length || n.tracekit));
@@ -9305,7 +9305,7 @@
       // the legend names only what this graph shows
       const types = new Set(N.map(n => n.type)), marks = new Map(N.map(n => n.type === "action" && decided(n.policy, n.mode === "live")).filter(Boolean));
       const swatch = (style, text) => `<span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" style="${esc(style)}"/></svg> ${esc(text)}</span>`;
-      const legend = `<span class="legend">` + [["input", "--cyan", "input"], ["decision", "--magenta", "model call"], ["action", "--green", "tool call"], ["message", "--amber", "message"]].filter(([k]) => types.has(k)).map(([, c, l]) => `<span style="${esc(`--c:var(${c})`)}">${esc(l)}</span>`).join("") + `</span>`
+      const legend = `<span class="legend">` + [["input", "--cyan", "input"], ["decision", "--magenta", "model call"], ["action", "--green", "tool call"], ["held", "--amber", "held call"], ["message", "--amber", "message"]].filter(([k]) => types.has(k)).map(([, c, l]) => `<span style="${esc(`--c:var(${c})`)}">${esc(l)}</span>`).join("") + `</span>`
         + Object.entries(GRADE).filter(([g]) => G.includes(g)).map(([, [k, dash, text]]) => swatch(`stroke:var(--${k});stroke-width:1.5` + (dash ? ";stroke-dasharray:" + dash : ""), text)).join("")
         + (E.some(e => e.evidence === "tested" && e.verdict === "causal") ? swatch("stroke:var(--red);stroke-width:3", "confirmed cause") : "") + (E.some(e => e.evidence === "tested" && e.verdict === "suppressive") ? swatch("stroke:var(--blue);stroke-width:3", "suppresses it") : "")
         + (N.some(n => n.trust === "untrusted" && n.type === "input") ? `<span class="gunt">untrusted</span>` : "") + [...marks].map(([w, c]) => `<span style="${esc(`color:var(${c})`)}">${esc(w)}</span>`).join("");
