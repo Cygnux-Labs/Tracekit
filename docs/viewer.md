@@ -67,7 +67,15 @@ view and record, and Back and Forward step through what you opened. Links from b
 run's page, and the old view names (`view=timeline` is CALLS with the why log's events) map to the new places.
 `#approval=apr-…` opens the call that approval held, on its run's page; `tracekit view --approval apr-…` prints the
 link that ends with it (`tracekit approvals show` names that command). A held call whose records the page doesn't
-have yet (it shows the newest ones) opens nothing: open its run from RUNS.
+have yet (it shows the newest ones) opens nothing: open its run from RUNS. `#run=…&seq=N` opens one call. These are the
+links in the signer's [notices](notices.md#the-links): the dev signer starts `tracekit view --dev` for them on `127.0.0.1`
+(port 7778, `TRACEKIT_VIEW_PORT`), with its token in `data_dir/view.token`, its address in `data_dir/view.url` and its own
+output in `data_dir/view.log`; that viewer shows runs and approvals and answers nothing.
+
+A run the viewer verified reads `VERIFIED` in green. When the run's signer ran as the agent's own user and no witness
+cosigned the log, the chip is amber and reads `VERIFIED · SAME-USER SIGNER`, with the line "Nothing changed after signing.
+The agent runs as you, so it could have rewritten the record.": the check passed, and it isn't proof against the agent
+([guarantees](guarantees.md)).
 
 ## Tour
 
@@ -638,6 +646,10 @@ run with the code `tracekit verify` runs. The page is the observer's terminal, f
   policies show rule ids only); `tracekit signer reveal --record <seq>` gives an auditor the salt. With the dev signer
   (`tracekit view --dev`, 1.2.2), each call also shows what it ran: its redacted arguments from the dev signer's
   [content vault](privacy.md#the-content-vault), read once per run and refresh (a `content.accessed` record each).
+- **A demo store's commands**: `tracekit demo --server --keep` prints `tracekit view --content --data-dir DIR`, which shows
+  that store's calls with what they ran. It opens a same-user signer over the store for the reads, so each one is a signed
+  `content.accessed` record in that store, as `--dev`'s are. It refuses a store whose signer is running and says to use
+  `tracekit view --dev` instead.
 - **Asked and said** (with the dev signer's content): a person's prompt is a `PROMPT` row, and what the model said a
   `THINK` or `SAYS` row and an entry of the Reasoning panel, labelled by its form (full, summary, withheld: sealed or
   absent). A call's detail shows what was said before it in the message that asked for it, marked "signed before this

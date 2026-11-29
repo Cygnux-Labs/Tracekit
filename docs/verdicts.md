@@ -14,9 +14,16 @@ Pinned log key SHA-256 fingerprint: <64 hex digits>.
 
 A signer the agent can't reach says `PROOF AGAINST THE AGENT: the signing key was out of the agent's reach
 (separate-user).` It says so only when something outside the bundle vouches for the signing key: always for a v2 bundle
-(your trust file pins it), and for a v1 bundle only with `--key` or `--witness`. Without them a v1 bundle prints `NOT
-SHOWN: nothing outside the bundle vouches for the signing key. Pin it with --key, or use a witness.` With several runs,
-the weakest isolation counts.
+(your trust file pins it), and for a v1 bundle only with `--key` or `--witness`. Without them a v1 bundle of a same-user signer that is whole, with no gaps or findings, is two lines:
+
+```text
+VERIFIED, NOT ANCHORED: 6 calls, none changed since signing. Not proof against the agent (same-user signer).
+Next: --key signer.pub, the signer's public key. --verbose lists the warnings.
+```
+
+`--verbose` prints the longer form instead (`VERIFIED BUT UNANCHORED: ...`, the warnings by name, and `NOT SHOWN: nothing
+outside the bundle vouches for the signing key. Pin it with --key, or use a witness.`), which a bundle with gaps or
+findings prints without it. With several runs, the weakest isolation counts.
 
 A v2 bundle then says whether it is anchored ([witnesses](witnesses.md)):
 

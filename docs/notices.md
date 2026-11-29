@@ -1,0 +1,113 @@
+# Notices: what Tracekit tells you
+
+Tracekit tells you when your agent does something that matters, in one plain sentence, with a link that opens that call in
+[`tracekit view`](viewer.md). The signer writes the sentences, from the records it signs, so they read the same whatever
+agent or app made the call. Claude Code adds its own lines in its own window ([below](#claude-codes-own-lines)).
+
+## What it says
+
+Each sentence is one of six kinds. Most calls are none of them: an ordinary allowed call says nothing.
+
+| Kind | When | Sentence |
+|---|---|---|
+| `ask` | a call is held and waits for you | `Your agent is trying this and waits for you: <why> (<tool>; <rule ids>). Are you sure? tracekit approvals show apr-…` |
+| `deny` | the policy stopped a call | `Your agent tried this and Tracekit stopped it: <why> (<tool>; <rule ids>).` |
+| `doing` | a call that reads a secret, or that a run-condition rule names, is allowed to run | `Your agent is reading a secret (<tool>; <rule ids>).` or `Your agent is doing something risky: <why> (<tool>; <rule ids>).` |
+| `did` | that call, or a held call you approved, came back ok | `Your agent just did this: <what> (<tool>).` |
+| `gap` | the record has a gap | `The record has a gap: <reason>.` A call that ran against a hold or a deny says so. |
+| `incident` | an incident opened, a run held or quarantined, or an identity suspended ([incidents](incidents.md)) | `Tracekit incident opened: <trigger> (<rule ids>).` |
+
+Every sentence ends with `[see it: <link>]`. A sentence holds only what the signed record holds in the clear: the tool's
+name, the rule ids, and the rule's own reason. It never holds a call's arguments (the record keeps those only as a
+commitment, [privacy](privacy.md)), a command, a path or a secret's value. Rules an operator wrote themselves are named
+by id and read as "something the policy watches", because the wording comes from the shipped packs.
+
+A session as the feed shows it (taken from a real dev signer in a scratch home, a short Claude Code session through its
+hooks: a read of `~/.npmrc`, a push to `main`, a read of `~/.aws/credentials`; the token is shortened):
+
+```text
+15:47:50 Your agent is reading a secret (Bash; TK-F034). [see it: http://127.0.0.1:7778/?token=<token>#run=e97b…&seq=1]
+15:47:50 Your agent just did this: reading a secret (Bash). [see it: http://127.0.0.1:7778/?token=<token>#run=e97b…&seq=3]
+15:47:50 Your agent is trying this and waits for you: a push to the default branch or of tags, or a publish or deploy (Bash; TK-A056, TK-F004, TK-F037, TK-Q001). Are you sure? `tracekit approvals show apr-2e2f…` [see it: http://127.0.0.1:7778/?token=<token>#approval=apr-2e2f…]
+15:47:50 A call ran that the policy had held or denied, without a Tracekit approval (t2): the person's answer, if any, was given elsewhere. [see it: …#run=e97b…&seq=7]
+15:47:50 Tracekit incident opened: executed_against_policy. [see it: …#run=e97b…]
+15:47:51 Your agent tried this and Tracekit stopped it: reading or touching a credentials file (Read; TK-S004, TK-F005, TK-F033). [see it: …#run=e97b…&seq=10]
+```
+
+The same wording is tested in `tests/test_notice.py` (one record to one sentence) and `tests/test_tell_user.py` (a
+session through the real hook and signer).
+
+One thing in that session is worth knowing. The push was held and then allowed in Claude Code's own prompt, so the signer
+did not see a Tracekit approval: it tells you the call ran against the hold, and opens an incident for it (the hold was
+answered in the harness, which the signer takes only as the harness's word).
+
+## Where it goes
+
+| Channel | What you get | Turn it on | Turn it off |
+|---|---|---|---|
+| Desktop | a notification on the machine the signer runs on: `osascript` on macOS, `notify-send` on Linux where it is installed; none on Windows | the dev signer has it on; `desktop: true` | `TRACEKIT_NOTIFY=0` (also `off`, `false`, `no`) in the signer's environment, whatever `signer.yaml` says |
+| Feed | each sentence as a JSON line (`ts`, `text`) in `<data_dir>/notices.jsonl` (0600), which `tracekit watch` prints | the dev signer has it on; `feed: true` | `feed: false` (the dev signer's feed stays on) |
+| Slack | the sentences as a Slack message, escaped, through an incoming-webhook URL | `slack: {secret_file: slack.url}` | leave `slack` out |
+
+In `signer.yaml`:
+
+```yaml
+notices:
+  events: [ask, deny, doing, did, gap, incident]   # default: all six
+  desktop: true
+  feed: true
+  slack:
+    secret_file: slack.url     # relative to signer.yaml; holds the Slack incoming-webhook URL (https)
+```
+
+With no `notices` section a signer tells no one. With one, each channel is off unless named (`desktop` and `feed` default to
+false). The signer refuses to start on an unknown key or kind, or when the Slack file doesn't hold an https URL. The dev
+signer (`tracekit up`, or the first hook) has no `signer.yaml`: it tells with desktop and feed, all six kinds.
+
+`tracekit watch` follows the feed of the dev signer (`--data-dir DIR` another signer's) and prints each sentence as it comes,
+as `HH:MM:SS sentence`, from the end of the file. `tracekit watch --all` prints what was told before, then follows too; stop
+either with Ctrl-C. Nothing in Tracekit trims the feed file.
+
+Delivery is the [webhook](webhooks.md) sender's: a queue off the signer's writer, so a slow channel never holds up a call;
+Slack is retried as a webhook is, and a sentence that is not delivered is counted in
+`tracekit_signer_webhook_dropped_total` ([observability](observability.md)). Delivery is best effort: the signed log is
+the evidence, the notice is a pointer to it.
+
+## The links
+
+A link is `http://127.0.0.1:<port>/?token=<token>#run=<run id>&seq=<n>` for a call, `#run=<run id>` for a run, or
+`#approval=<id>` for a held call. It opens `tracekit view --dev` on that call.
+
+The dev signer starts that viewer for you, in the background, when it starts:
+
+- It listens on `127.0.0.1` only, on port 7778 (`TRACEKIT_VIEW_PORT` changes it). A viewer already answering on the port is
+  reused; if something else holds the port there is no viewer and no link.
+- Every request needs a token. The signer makes it once, in `<data_dir>/view.token` (0600), and writes the address with it to
+  `<data_dir>/view.url`. The desktop and feed links carry the token, so a link opens straight away; a Slack link has none,
+  because Slack isn't where a token belongs (and `127.0.0.1` only opens on your own machine).
+- The viewer's own output goes to `<data_dir>/view.log`: read it when no link appears. Starting can take up to 60 s on a slow
+  machine; until the address file exists, sentences say ``[see it: run `tracekit view --dev`]``, the command that opens the
+  same view.
+- It stops with the signer. `TRACEKIT_VIEW_LINKS=0` starts none.
+- It is read-only: it shows runs and approvals and answers nothing. Answering a held call is the approvals page with a
+  signed-in approver, or `tracekit approvals approve` ([approvals](approvals.md)).
+
+A signer that isn't the dev signer starts no viewer, so its sentences carry the `run tracekit view --dev` pointer, not a link.
+
+## Claude Code's own lines
+
+Besides the signer's notices, Claude Code's hook tells you in Claude Code's window:
+
+- **A held call is asked in Claude Code's own permission prompt**, in dev mode, in the default, plan, accept-edits and auto
+  permission modes: `Your agent wants to run <command>: <why>. Allow?` and a note that allowing records it as allowed by you
+  in Claude Code, with a link to the hold. It is the harness's answer: the signer records the call as run against its hold,
+  and the answer as an observation it takes as the harness's word. `TRACEKIT_ASK=0` keeps the block with the approval's
+  commands instead; so do system mode and the modes that answer for themselves (`bypassPermissions`, `dontAsk`).
+- **A stopped call is one line**: `[tracekit] Stopped your agent: <what>. Why: <reason>. [see it: …]`. The model reads the long
+  text; you don't.
+- **A line for a risky call that ran**: a read of a secret, or a held call after you allowed it. These name the command,
+  because Claude Code shows it to you anyway; the signer's notices never do.
+- **The session summary at Stop** (this example is from `tests/test_tell_user.py`): `[tracekit] This session: 5 calls · edited 1 file · ran tests once · 1 stopped · 2 risky
+  actions (…) · recording complete, no gaps [see it: …]`. It says nothing when nothing happened since the last one.
+
+More in [coding agents](coding-agents.md#held-calls-approve-then-retry).
