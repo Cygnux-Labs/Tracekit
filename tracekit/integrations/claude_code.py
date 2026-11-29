@@ -663,12 +663,19 @@ def _restart(client, path, st):
     again = why is None
     try:
         if not parked:
+            ends = _seen(st["transcript"]) or {}
+            cut = next((p for p in ends if ends[p] < handle["offsets"].get(p, 0)), None)
+            lost = why or (f"the transcript is shorter than the {handle['offsets'][cut]} bytes the tailer had read"
+                           if cut else None if offsets else "its progress log is gone: where it got is not known")
             RunHandle(client, st).call("tailer_lost", offset=handle["offsets"].get(st["transcript"], 0), reason=(
-                "the transcript tailer stopped without a word (killed, or it failed before it could say why); " + (
+                f"{'lost' if lost else 'nothing lost'}: the transcript tailer stopped without a word (killed, or it "
+                "failed before it could say why); " + (
                     f"a new one reads on from where it stopped (restart {n + 1} of at most {RESTARTS}): the lines "
                     "written meanwhile are recorded late" if again else
                     f"it is not started again ({why}): what the transcript says after that is not recorded: read "
-                    "the transcript itself for it")))
+                    "the transcript itself for it") +
+                f" (it had read {sum(handle['offsets'].get(p, 0) for p in ends)} of {sum(ends.values())} bytes of the "
+                f"transcripts{'; ' + lost if lost and not why else ''})"))
     except RPCError as e:
         if e.code not in GONE:
             held.close()
@@ -1026,8 +1033,17 @@ def _post(client, p, sid, tid):
                 break
     elif p.get("tool_name") in model_receipt.TOOLS and isinstance(value, dict):   # their key is the hook's alone
         value = {k: v for k, v in value.items() if k != "model_receipts"}
-    _run(client, sid, register=False, send="complete", tool_call_id=tid, decision_id=call["decision_id"],
-         args_digest=call["args_digest"], status="ok" if ok else "error", result=value)
+    try:
+        _run(client, sid, register=False, send="complete", tool_call_id=tid, decision_id=call["decision_id"],
+             args_digest=call["args_digest"], status="ok" if ok else "error", result=value)
+    except RPCError as e:
+        if e.code not in GONE:
+            raise
+        # the call already ran, so nothing here blocks: the run ended first (a result the signer was sent after that is
+        # its late_activity; nothing of it is kept)
+        os.remove(path)
+        print(f"[tracekit] the run ended before the result of tool call {tid}; result not recorded", file=sys.stderr)
+        return 1
     os.remove(path)
     return 0
 

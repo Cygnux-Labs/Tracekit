@@ -2093,10 +2093,13 @@ class SignerService:
             tx.emit(run, "capture.gap", {
                 "kind": "decided_not_completed", "tool_use_id": tcid,
                 "reason": f"{tcid} ({str(c.get('tool') or '?')[:200]}) was "
-                          f"{'approved' if c['decision'] == 'ask' else 'allowed'} and never completed: no result "
-                          "reached the signer (the agent stopped or was interrupted, its post-call hook did not run, "
-                          "or a client dropped the result); read the harness's transcript or the app's log for "
-                          "whether it ran, and run `tracekit doctor` to check the hooks"},
+                          f"{'approved' if c['decision'] == 'ask' else 'allowed'} and never completed: " + (
+                              "the transcript shows its result went back to the model, so it ran; the hook never "
+                              "sent its result (its post-call hook did not run, or a client dropped the result); run "
+                              "`tracekit doctor` to check the hooks" if tcid in (run.get("rec") or {}).get("sent", ())
+                              else "no result reached the signer (the agent stopped or was interrupted, its post-call "
+                                   "hook did not run, or a client dropped the result); read the harness's transcript "
+                                   "or the app's log for whether it ran, and run `tracekit doctor` to check the hooks")},
                     source="signer", tool_call_id=tcid, attempt=c["attempt"])
         if len(open_calls) > DECIDED_GAPS_MAX:
             n = len(open_calls) - DECIDED_GAPS_MAX
