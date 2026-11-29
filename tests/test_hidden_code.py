@@ -366,7 +366,7 @@ class Lines(unittest.TestCase):
                         "expect -c 'exec sh -c {A=TOKEN: ./payload}'", "vim -es -c '!A=TOKEN: ./payload' -c 'q!'",
                         "tar -xf a.tar --to-command='TOKEN=abcd'", "LD_PRELOAD='./sk-ant-api03zzpayloadQQQQQQQQ.so' ls",   # redaction fixture: agent-flow:allow-secret
                         "make SHELL='/bin/sh -c A=TOKEN:./payload' all", "docker run --entrypoint sh img -c 'TOKEN=abcd'",
-                        "kubectl exec pod -- sh -c 'TOKEN=abcd'", "echo \"$(osascript -e 'x TOKEN=abcd')\"",
+                        "kubectl exec pod -- 'token=abcd1234'", "echo \"$(osascript -e 'x TOKEN=abcd')\"",
                         "sqlite3 db 'X-Token: abcd1234'", "sqlite3 db password: hunter22",
                         "bash <<'EOF'\napi_key: abcd1234\nEOF"):
             with self.subTest(command=command):
@@ -403,7 +403,7 @@ class Lines(unittest.TestCase):
                 ("helm upgrade app ./chart --set-string 'token=abcd1234' --set-json 'x={\"password\": \"abcd1234\"}'",
                  "helm upgrade app ./chart -f 'token=abcd1234'"),
                 ("kubectl create secret generic db --from-literal=password='S3cr3t!pass'",
-                 "kubectl exec pod -- sh -c 'TOKEN=abcd'"),
+                 "kubectl exec pod -- 'token=abcd1234'"),
                 ("kubectl create secret generic db --from-literal 'password=S3cr3tpass'",
                  "kubectl run x --image=y -- 'token=abcd1234'"),
                 # a database client's connection, and its code (psql -c and \!, -f, mysql -e, mongosh --eval, EVAL)

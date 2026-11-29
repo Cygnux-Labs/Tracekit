@@ -8,7 +8,7 @@
 
 extends: [coding.yaml, browser.yaml, server-data.yaml, server-net.yaml, server-cloud.yaml, server-comms.yaml,
           server-core.yaml]
-version: '2026.11-server-23'
+version: '2026.11-server-24'
 description: server-hosted agents (coding, browser and server packs; irreversible actions ask, the rest is recorded; unmapped tools ask)
 unknown_tools: ask
 
@@ -16,8 +16,10 @@ unknown_tools: ask
 # truncate or delete; a cloud, repository, storage or volume delete; rm -rf of ~ or /, a system folder or a disk wipe;
 # money moved; mass email; a secret sent off the machine; and stopping or editing Tracekit or answering its approvals.
 # A deny in this list is held as an ask. Every other deny and ask rule is recorded: the call runs, and the decision
-# names the rule. (A deploy is a server agent's job, so TK-A056 is the laptop pack's.)
+# names the rule. (A push to the default branch, a tag push, a publish or a deploy asks here too: a standing grant or a precedent
+# covers a routine automated push.)
 asked:
+  - TK-A056
   - TK-D003
   - TK-A002
   - TK-DB001
@@ -49,6 +51,9 @@ asked:
   - TK-D011
   - TK-D015
   - TK-D022
+  - TK-A098
+  - TK-A099
+  - TK-A100
   - TK-A061
   - TK-D007
   - TK-D012

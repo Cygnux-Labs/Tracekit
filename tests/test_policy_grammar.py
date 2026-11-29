@@ -447,7 +447,7 @@ class UnlessCli(unittest.TestCase):
         for (name, backend), e in self.engines.items():
             for line in lines:
                 d = e.decide("Bash", {"command": line})
-                want = ("ask", "TK-A056") if name == "dev" else ("ask", "TK-F030") if name == "strict" else \
+                want = ("ask", "TK-A056") if name in ("dev", "server") else ("ask", "TK-F030") if name == "strict" else \
                     (d["verdict"] if d["verdict"] in ("ask", "deny") else "flag", "TK-F030")
                 self.assertEqual((d["verdict"], want[1] in d["rule_ids"]), (want[0], True), (name, backend, line, d))
             if name == "dev":
@@ -806,7 +806,7 @@ class UnlessCli(unittest.TestCase):
                     d = e.decide("Bash", {"command": line})
                     self.assertEqual(d["verdict"], "ask", (name, backend, line, d))
             d = e.decide("Bash", {"command": "gh workflow run deploy.yml"})
-            self.assertEqual((d["verdict"], "TK-A056" in d["rule_ids"]), ("ask", True) if name == "dev" else
+            self.assertEqual((d["verdict"], "TK-A056" in d["rule_ids"]), ("ask", True) if name in ("dev", "server", "strict") else
                              (d["verdict"], False), (name, backend, d))
 
     def test_a_git_or_cargo_config_file_a_file_tool_writes(self):

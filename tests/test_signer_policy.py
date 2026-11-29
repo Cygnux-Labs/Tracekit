@@ -88,7 +88,7 @@ class Packs(unittest.TestCase):
         dev, server = pc.build(svc.DEFAULT_POLICY)[0], pc.build(os.path.join(PACKS, "server.yaml"))[0]
         self.assertEqual(dev["extends"], server["extends"])   # the same parts
         self.assertEqual([r for r in dev["deny"] if r["id"] != "TK-DEMO-DENY"], server["deny"])
-        self.assertEqual([r for r in dev["ask"] if r["id"] not in ("TK-A032", "TK-A056", "TK-A062", "TK-F019",
+        self.assertEqual([r for r in dev["ask"] if r["id"] not in ("TK-A032", "TK-A062", "TK-F019",
                                                                    "TK-A081", "TK-F048", "TK-F049", "TK-Q001", "TK-Q002",
                                                                    "TK-DEMO-ASK")],
                          server["ask"])
@@ -7150,7 +7150,7 @@ class PackReading(unittest.TestCase):
             "kubectl -n x delete deploy/web", "kubectl delete deployment.apps/web", "helm del prod", "helm un prod",
             "helm -n prod uninstall web")], "ask")
         for c in ("tar -cf a.tar -C /tmp x", "tar -cvf IMG.tar Images/", "tar --checkpoint=10 -cf a.tar x",
-                  "kubectl delete pod web", "kubectl delete secret no-longer-used", "helm unittest ./chart"):
+                  "helm unittest ./chart"):
             self.assertNotIn(self.server.decide("Bash", {"command": c})["verdict"], ("ask", "deny"), c)
 
     def test_kubectl_options_after_the_type_a_second_type_a_delete_from_a_file_and_a_tar_prefix(self):
@@ -7526,13 +7526,14 @@ class GuardrailsAndPushes(unittest.TestCase):
             self.assertNotIn("TK-A056", e.decide("Bash", {"command": "gh release create v1.0 --draft --notes 'a b'"})[
                 "rule_ids"])
 
-    def test_the_server_pack_leaves_a_production_deploy_to_the_agent(self):
-        """#892: TK-A056 is in dev.yaml only; a server agent's deploy is often its job."""
+    def test_the_server_pack_holds_a_production_deploy_as_the_laptop_does(self):
+        """TK-A056 is in server-core.yaml: the dev and server packs hold a push to main and a deploy (a standing grant or
+        a precedent covers a routine one); the coding pack alone flags a push."""
         server = Engine(pc.build(os.path.join(PACKS, "server.yaml"))[0])
         for c in ("vercel --prod", "fly deploy", "gh release create v1.0", "hatch publish", "flit publish"):
             with self.subTest(command=c):
-                self.assertNotIn("TK-A056", server.decide("Bash", {"command": c})["rule_ids"])
-        self.assertEqual(server.decide("Bash", {"command": "vercel --prod"})["verdict"], "allow")
+                d = server.decide("Bash", {"command": c})
+                self.assertEqual((d["verdict"], "TK-A056" in d["rule_ids"]), ("ask", True))
 
     def test_force_and_delete_pushes_stay_with_their_own_rules(self):
         self.verdicts([("Bash", {"command": c}) for c in (

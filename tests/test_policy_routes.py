@@ -1087,7 +1087,7 @@ class Routes(unittest.TestCase):
                               "npx changeset publish", "npx @changesets/cli publish", "pnpm changeset publish",
                               "bunx changeset publish", "yarn changeset publish", "changeset publish",
                               "bun pm publish", "bun --bun pm publish", "lerna --loglevel silly publish --yes"),
-                    "ask", "TK-A056", packs=("dev",))
+                    "ask", "TK-A056", packs=("dev", "server", "strict"))
         self.expect(self.bash("lerna run build", "lerna version", "lerna list", "npx changeset status",
                               "changeset status", "changeset version", "bun pm ls", "hatch build"),
                     "allow", packs=("dev",))
@@ -1098,7 +1098,7 @@ class Routes(unittest.TestCase):
                               "gh --method PUT api repos/o/r/contents/README.md -f message=m -f content=eA==",
                               "gh -X PATCH api repos/o/r/git/refs/heads/main -f sha=abc",
                               "gh -f base=main api repos/o/r/merges -f head=feature", "gh -R x repo sync o/r"),
-                    "ask", "TK-A056", packs=("dev",))
+                    "ask", "TK-A056", packs=("dev", "server", "strict"))
         self.expect(self.bash("gh -X DELETE api repos/o/r"), "ask", "TK-A042")
         self.expect(self.bash("gh -X DELETE api repos/o/r/branches/main/protection"), "ask", "TK-A047")
         self.expect(self.bash("gh -X DELETE api repos/o/r/git/refs/heads/release"), "ask", "TK-A002")
@@ -1219,7 +1219,7 @@ class Routes(unittest.TestCase):
             # branch fields are (the last one was read)
             "curl -X PUT https://api.github.com/repos/o/r/contents/a.md -d '{\"branch\":\"main\",\"branch\":\"dev\"}'",
             "xh PUT api.github.com/repos/o/r/contents/a.txt message=m branch=main branch=dev"),
-            "ask", "TK-A056", packs=("dev",))
+            "ask", "TK-A056", packs=("dev", "server"))
         self.expect(self.bash(
             "curl https://api.github.com/repos/o/r/git/refs/heads/main",
             "curl -X PUT https://api.github.com/repos/o/r/contents/a.md -d '{\"message\":\"m\",\"branch\":\"dev\"}'",
@@ -1236,7 +1236,7 @@ class Routes(unittest.TestCase):
                               c + "'{\"message\":\"m\",\"\\u0062ranch\":\"main\",\"x\":{\"branch\":\"feature\"}}'",
                               c + "'{\"message\":\"m\",\"branch\":\"main\\u0000\"}'",
                               "http PUT api.github.com/repos/o/r/contents/a.md message=m branch:='\"main\"'"),
-                    "ask", "TK-A056", packs=("dev",))
+                    "ask", "TK-A056", packs=("dev", "server", "strict"))
         self.expect(self.bash(c + "'{\"message\":\"a\\nb\",\"branch\":\"dev\"}'",
                               c + "'{\"message\":\"m\",\"content\":\"eA==\",\"branch\":\"feature/x-1\"}'"),
                     ("allow", "flag"), packs=("dev",))
@@ -1248,7 +1248,7 @@ class Routes(unittest.TestCase):
         self.expect(self.bash("echo main | xargs -I{} " + c + "{}", "echo m | xargs -IX " + c + "Xain",
                               "find main -maxdepth 0 -exec " + c + "{} \\;", "parallel " + c + "{} ::: main",
                               "parallel -I ,, " + c + ",, ::: main", "fd -x " + c + "{/}"),
-                    "ask", "TK-A056", packs=("dev",))
+                    "ask", "TK-A056", packs=("dev", "server", "strict"))
         self.expect(self.bash("echo x | xargs -I{} " + c + "feature", "parallel " + c + "feature ::: a"),
                     ("allow", "flag"), packs=("dev",))
 
@@ -1264,7 +1264,7 @@ class Routes(unittest.TestCase):
                               # reads an abbreviation, one dash and `no-` in any case
                               "npm publish --dry-run false", "pnpm publish --dry-run false",
                               "npm publish --dry-run --dry=false", "npm publish --dry-run -dry-run=false",
-                              "npm publish --dry-run --NO-dry-run"), "ask", "TK-A056", packs=("dev",))
+                              "npm publish --dry-run --NO-dry-run"), "ask", "TK-A056", packs=("dev", "server", "strict"))
         # npm reads an option before its command too: a dry run spelled so is decided as the trailing one is, and a
         # publish after options is one the strict pack holds
         self.expect(self.bash("npm --dry-run publish", "npm --dry-run=true publish"),
@@ -1295,13 +1295,13 @@ class Routes(unittest.TestCase):
                           "corepack pnpm@9 -r exec npm publish", "npx pnpm@9 -r exec npm publish",
                           # and the review of round 5: yarn's workspace <name>
                           "yarn workspace foo npm publish", "yarn workspace foo exec npm publish")
-        self.expect(cases, "ask", "TK-A056", packs=("dev",))
-        self.expect(cases, {"coding": "flag", "server": "flag", "strict": "ask"}, "TK-F004",
+        self.expect(cases, "ask", "TK-A056", packs=("dev", "server", "strict"))
+        self.expect(cases, {"coding": "flag", "server": "ask", "strict": "ask"}, "TK-F004",
                     packs=("coding", "server", "strict"))
         # #990: hatch and flit publish are held on dev only; TK-F004 doesn't read them on the other packs,
         # so they are not in `cases` above
         self.expect(self.bash("hatch publish", "hatch publish --repo pypi", "flit publish",
-                              "flit publish --repository pypi"), "ask", "TK-A056", packs=("dev",))
+                              "flit publish --repository pypi"), "ask", "TK-A056", packs=("dev", "server", "strict"))
         self.expect(self.bash("pnpm -r exec sudo -u root -E -H npm publish"), "deny", "TK-A056", packs=("dev",))
         self.expect(self.bash("pnpm recursive publish --dry-run", "cargo +nightly publish --dry-run",
                               "timeout 600 npm publish --dry-run", "env CI=1 npm publish --dry-run",
@@ -1321,7 +1321,7 @@ class Routes(unittest.TestCase):
                               "xargs -I{} npm publish --dry-run {} < f", "fd -x npm publish --dry-run",
                               "touch false; npm publish --dry-run fals?", "touch false; npm publish --dry-run fals*",
                               "echo --dry-run=none | xargs kubectl apply -f x.yaml --dry-run=client",
-                              "kubectl apply -f x.yaml --dry-run=client --dry*"), "ask", "TK-A056", packs=("dev",))
+                              "kubectl apply -f x.yaml --dry-run=client --dry*"), "ask", "TK-A056", packs=("dev", "server", "strict"))
         self.expect(self.bash("npm publish --dry-run ./pkg", "kubectl apply -f x.yaml --dry-run=client",
                               "kubectl delete -f x.yaml --dry-run=server -- dep*"), "flag", packs=("dev",))
 
@@ -1329,8 +1329,8 @@ class Routes(unittest.TestCase):
         # sec08 adversarial review: npm runs an unambiguous prefix of a command's name (abbrev: pu, pub, publ and
         # publi are publish; p is not), which no pack read as a publish
         cases = self.bash("npm pu", "npm pub", "npm publ --tag latest", "npm publi", "npm pub --dry-run false")
-        self.expect(cases + self.bash("npm --tag latest pub"), "ask", "TK-A056", packs=("dev",))
-        self.expect(cases, {"coding": "flag", "server": "flag", "strict": "ask"}, "TK-F004",
+        self.expect(cases + self.bash("npm --tag latest pub"), "ask", "TK-A056", packs=("dev", "server", "strict"))
+        self.expect(cases, {"coding": "flag", "server": "ask", "strict": "ask"}, "TK-F004",
                     packs=("coding", "server", "strict"))
         self.expect(self.bash("npm pack", "npm prune"), "allow", packs=("dev",))
 
