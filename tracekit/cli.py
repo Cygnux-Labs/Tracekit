@@ -239,7 +239,7 @@ def main(argv=None):
 # every command is in exactly one group), then what Tracekit does that is not a command of its own
 _GROUPS = (
     ("Start here", "init up down status doctor demo feedback"),
-    ("See what agents did", "view last report audit tips why graph cost analyze"),
+    ("See what agents did", "view watch last report audit tips why graph cost analyze"),
     ("Approvals", "approvals grant pending approve reject"),
     ("Evidence", "export verify verify-model pcm"),
     ("Policy", "policy"),
