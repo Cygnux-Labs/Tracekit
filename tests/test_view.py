@@ -258,6 +258,57 @@ class Translate(unittest.TestCase):
         [bare] = self.feed(rec)   # a viewer that can't read the vault: the counts
         self.assertNotIn("files", bare["v2"]["workspace"])
 
+    def spool(self, window=None, events=(), content=None):
+        """The rows of a hook's account of an outage: the window (run_seq 2) and one record for each of `events`."""
+        w = {"name": "spool.window", "source": "hook", "agent": "claude-code", "spooled_under": "r1", "first": 0,
+             "lines": len(events), "next": len(events), "sealed": len(events), "last": True,
+             "from_ts": "2026-10-10T16:59:00.000000Z", "to_ts": "2026-10-10T17:00:03.000000Z", "gap_seq": 1,
+             "missed_events": len(events), "integrity": "ok", "duplicates": 0, "outside_bound": 0, "dropped": 0,
+             "signer_up_since": "2026-10-10T16:59:59.000000Z", **(window or {})}
+        tr = view.Translator(SERVER)
+        rows = tr.feed(v2rec(2, "ext", w, source="signer"))
+        for k, ev in enumerate(events):
+            r = v2rec(3 + k, "ext", {"name": "spool.event", "source": "hook", "window_seq": 2, "i": k,
+                                     "ts": "2026-10-10T17:00:01.000000Z", "mac": "ok", "salt_id": "ab" * 16, **ev},
+                      source="signer")
+            tr.content.update({("r1", 3 + k): content[k]} if content and k in content else {})
+            rows += tr.feed(r)
+        return rows
+
+    def test_what_the_hook_kept_while_the_signer_was_down_is_dashed_rows_that_say_whose_word_it_is(self):
+        rows = self.spool(events=[
+            {"event": "pre", "tool": "Bash", "tool_call_id": "t1", "decision": "allowed", "args_commitment": "hmac-sha256:" + "c3" * 32},
+            {"event": "pre", "tool": "Bash", "tool_call_id": "t2", "decision": "blocked", "why": "deploys"},
+            {"event": "pre", "tool": "Edit", "tool_call_id": "t3", "decision": "asked"},
+            {"event": "observe", "input_source": "claude-code:UserPromptSubmit", "trust": "trusted"}],
+            content={0: {"args": {"command": "npm test"}}})
+        window, *calls = rows
+        self.assertEqual(window["title"], "THE HOOK'S ACCOUNT OF THAT WINDOW · 4 events · integrity ok")
+        self.assertIn("kept by the hook while the signer was down (16:59:00 UTC–17:00:03 UTC)", window["text"])
+        self.assertTrue(all(r["v2"]["hook_word"] and r["tape"] == "STATE" for r in rows))
+        self.assertEqual([r["title"] for r in calls], [
+            "HOOK'S WORD · Bash · allowed by the hook (fail-open)",
+            "HOOK'S WORD · Bash · blocked by the hook (deploys)",
+            "HOOK'S WORD · Edit · asked in Claude Code: the app's word", "HOOK'S WORD · PROMPT"])
+        self.assertTrue(calls[0]["text"].startswith("npm test · kept by the hook while the signer was down, at 17:00:01 UTC"))
+        self.assertNotIn("hook_flag", calls[0]["v2"])
+
+    def test_a_row_of_the_hooks_account_turns_red_when_it_was_edited_or_the_signer_was_running(self):
+        rows = self.spool(window={"integrity": "edited at 0"}, events=[
+            {"event": "pre", "tool": "Bash", "tool_call_id": "t1", "decision": "allowed", "mac": "bad"}])
+        self.assertEqual(rows[0]["v2"]["hook_flag"], "edited at 0")
+        self.assertTrue(rows[1]["title"].startswith("EDITED AFTER IT WAS WRITTEN · HOOK'S WORD"))
+        up = self.spool(window={"signer_up_since": "2026-10-10T16:00:00.000000Z"}, events=[
+            {"event": "pre", "tool": "Bash", "tool_call_id": "t1", "decision": "allowed"}])
+        self.assertIn("the signer was already running when it began", up[0]["text"])
+        self.assertTrue(up[1]["title"].startswith("THE SIGNER WAS RUNNING THEN · HOOK'S WORD"))
+
+    def test_the_viewer_reads_the_kept_command_of_a_spool_event(self):
+        rec = v2rec(3, "ext", {"name": "spool.event", "args_commitment": "hmac-sha256:" + "c3" * 32}, source="signer")
+        self.assertTrue(view.wanted(rec))
+        self.assertFalse(view.wanted(v2rec(3, "ext", {"name": "spool.event", "result_commitment": "hmac-sha256:" + "c3" * 32},
+                                           source="signer")))
+
     def test_egress_network_totals_are_structured_effects_without_a_call_claim(self):
         [row] = self.feed(v2rec(7, "effect.observed", {
             "observer": "mtls:spiffe://acme/egress", "kind": "net", "host": "example.com", "port": 443,

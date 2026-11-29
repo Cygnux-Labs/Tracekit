@@ -446,6 +446,7 @@ class Translator(observe.Translator):
         self.grants = observe._Bounded(observe.MAX_RUNS_KEPT)   # grant id -> its intent.grant record's data
         self.isolation = observe._Bounded(observe.MAX_RUNS_KEPT)   # run id -> its run.registered signer_isolation
         self.gap_at = observe._Bounded(observe.MAX_RUNS_KEPT)   # (run id, run_seq) -> the kind of the gap that record is
+        self.windows = observe._Bounded(observe.MAX_RUNS_KEPT)   # (run, run_seq) -> a spool.window's data, for its lines' rows
 
     def _base(self, e, rec, event):   # tk_tier: T2 a gateway or executor wrote it for its client (said vs did)
         return {**super()._base(e, rec, event), "agent": self.agent_names.get(e["run_id"], "agent"),
@@ -516,6 +517,37 @@ class Translator(observe.Translator):
         except (KeyError, TypeError):
             out["left"] = None
         return out
+
+    def _spool_event(self, e, d, note):
+        """A row of what the hook kept while the signer was down (ext spool.event): dashed and tagged HOOK'S WORD, with
+        the hook's time and, for a call, its command when the vault has it. Red when its line was edited after the hook
+        wrote it or the signer was running then."""
+        w = self.windows.get((e["run_id"], d.get("window_seq"))) or {}
+        kept = self.content.pop((e["run_id"], e.get("run_seq")), None)
+        edited = d.get("mac") == "bad" or str(w.get("integrity", "")).startswith("edited")
+        up = w.get("signer_up_since") and w.get("from_ts") and w["signer_up_since"] <= w["from_ts"]
+        flag = "EDITED AFTER IT WAS WRITTEN" if edited else "THE SIGNER WAS RUNNING THEN" if up else None
+        what = (kept.get("args") if isinstance(kept, dict) else None)
+        shown = (what.get("command") or what.get("file_path") or what.get("path") or what.get("pattern")
+                 if isinstance(what, dict) else None)
+        ev, tool, decision = d.get("event"), d.get("tool"), d.get("decision")
+        app = {"claude-code": "Claude Code"}.get(w.get("agent"), "the app")
+        if ev == "pre":
+            word = {"allowed": "allowed by the hook (fail-open)", "blocked": f"blocked by the hook ({d.get('why') or 'the signer was down'})",
+                    "asked": f"asked in {app}: the app's word"}.get(decision, str(decision))
+            title, text = f"{tool} · {word}", " ".join(str(shown or "").split())[:300]
+        elif ev == "post":
+            title = f"{'RESULT' if d.get('status') == 'ok' else 'FAILED'} · {d.get('tool_call_id')}" \
+                + (f" · allowed in {app}" if d.get("prompted") else "")
+            text = "the result the hook saw; kept as its digest or its content"
+        else:
+            src = str(d.get("input_source") or "").rpartition(":")[2]
+            title = {"UserPromptSubmit": "PROMPT", "Stop": "TURN ENDED"}.get(src, src or "INPUT")
+            text = " ".join(str(kept.get("value") if isinstance(kept, dict) else "").split())[:300]
+        return note((f"{flag} · " if flag else "") + f"HOOK'S WORD · {title}",
+                    f"{text + ' · ' if text else ''}kept by the hook while the signer was down, at {_hms(d.get('ts'))}",
+                    "STATE", hook_word=True, **({"hook_flag": flag} if flag else {}),
+                    **({"tool": tool, "tool_call_id": d.get("tool_call_id")} if tool else {}))
 
     def _v2(self, e, rec, t, d):
         def alert(sev, title, text, tape, **v2):
@@ -801,6 +833,22 @@ class Translator(observe.Translator):
                          + (f" by {d['by']}" if d.get("by") else "")
                          + (f" · policy {str(d['policy_hash'])[:16]}" if d.get("policy_hash") else "")
                          + f" · via {d.get('observer')}; its message is committed, not shown", "STATE")
+        if t == "ext" and d.get("name") == "spool.window" and type(d.get("lines")) is int:
+            self.windows[(e["run_id"], e.get("run_seq"))] = d
+            odd = d.get("integrity") != "ok"
+            return note(f"THE HOOK'S ACCOUNT OF THAT WINDOW · {d['lines']} event{'s' * (d['lines'] != 1)} · integrity "
+                        f"{d.get('integrity')}",
+                        f"kept by the hook while the signer was down ({_hms(d.get('from_ts'))}–{_hms(d.get('to_ts'))}), "
+                        "signed by the signer when it came back: the hook's word, not a decision or a result"
+                        + (f" · {d['duplicates']} already recorded" if d.get("duplicates") else "")
+                        + (f" · {d['dropped']} more past the hook's caps, counted only" if d.get("dropped") else "")
+                        + (f" · {d['outside_bound']} timed outside the window" if d.get("outside_bound") else "")
+                        + (" · the signer was already running when it began: the hook couldn't reach it, or this "
+                           "account isn't what it says" if d.get("signer_up_since") and d.get("from_ts")
+                           and d["signer_up_since"] <= d["from_ts"] else ""), "STATE", hook_word=True,
+                        **({"hook_flag": d.get("integrity")} if odd else {}), spool={"lines": d["lines"]})
+        if t == "ext" and d.get("name") == "spool.event":
+            return self._spool_event(e, d, note)
         if t == "ext" and d.get("name") == "workspace.effect" and isinstance(d.get("changes"), list):
             # the hook's report of files that changed around a call (its paths are commitments): the counts, for the call
             n = {op: sum(1 for c in d["changes"] if isinstance(c, dict) and c.get("op") == op)
@@ -1091,6 +1139,8 @@ def wanted(r):
     return bool(e["type"] == "policy.decision" and d.get("args_commitment")
                 or e["type"] == "model.exchange" and d.get("content_digest")
                 or e["type"] == "ext" and d.get("name") == "workspace.effect" and d.get("paths_commitment")
+                or e["type"] == "ext" and d.get("name") == "spool.event"
+                and (d.get("args_commitment") or d.get("value_commitment"))
                 or e["type"] == "input.observed" and d.get("trust") == "trusted" and (
                     str(d.get("source")).endswith(lessons.PROMPT)
                     or d.get("source") in (lessons.SOURCE, lessons.PERSON)))

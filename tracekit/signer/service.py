@@ -4226,7 +4226,7 @@ class SignerService:
                 label = salt_label({"type": "ext", "data": {"salt_id": sid}})
                 what = {"pre": ("args", "args_commitment"), "post": ("result", "result_commitment"),
                         "observe": ("value", "value_commitment")}[x["event"]]
-                body, _ = _redact(x.get(what[0]), _dotenv(x.get("args")))
+                body = {what[0]: _redact(x.get(what[0]), _dotenv(x.get("args")))[0]}   # (as the vault keeps it)
                 commit = self._commit(label, "sha256:" + hashlib.sha256(canonical(body)).hexdigest()) \
                     if what[0] in x else None
                 data = {"name": "spool.event", "source": "hook", "window_seq": wseq, "i": x["i"], "ts": x["ts"],
@@ -4238,7 +4238,7 @@ class SignerService:
                 seq = tx.emit(run, "ext", data, source="signer",
                               **({"tool_call_id": x["tool_call_id"]} if "tool_call_id" in x else {}))
                 if commit:
-                    written.append((seq, commit, {what[0]: body}))
+                    written.append((seq, commit, body))
             return {"run_seq": wseq, "signed": len(todo), "duplicates": dups, "from_ts": bound["from"] or window["to_ts"],
                     "to_ts": bound["to"]}
         res = self.log.submit(identity, "spool", req, fn, key)

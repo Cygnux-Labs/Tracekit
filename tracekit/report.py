@@ -270,6 +270,7 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
     rules, waits, alerts, unread, hold_examples = {}, [], [], collections.Counter(), {}
     totals = {k: collections.Counter() for k in ("decisions", "holds", "answered", "gaps", "retries")}
     words, first_ts = {}, None   # first_ts: the first record in the window, of any run
+    outages = collections.Counter()   # the hooks' accounts of signer outages: windows, events, windows that failed their check
     with tempfile.TemporaryDirectory(prefix="tk-report-") as tmp:
         trust = view.write_trust(os.path.join(tmp, "trust.json"), vkeys)
         r = view.reader(cfg)
@@ -351,6 +352,10 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
                 totals["answered"].update(_answer(a) for a in rv["approvals"]
                                           if a["decision"] in ("approve", "reject") and a["tool_use_id"] in held)
                 totals["gaps"].update(rv["gaps"])
+                for x in mine:
+                    d = x["event"].get("data") or {}
+                    if x["event"]["type"] == "ext" and d.get("name") == "spool.window" and type(d.get("lines")) is int:
+                        outages.update(windows=1, events=d["lines"], failed=d.get("integrity") != "ok")
                 words.update(rv.get("gap_words", {}))
         finally:
             r.close()
@@ -393,6 +398,7 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
             "rules": sorted(rules.values(), key=lambda g: (-g["count"], g["decision"], g["rule"], str(g["why"]))),
             "gaps": {"total": sum(totals["gaps"].values()), "by_kind": dict(totals["gaps"].most_common()),
                      "words": words},
+            "outages": {k: outages[k] for k in ("windows", "events", "failed")},
             "notes": [f"{n:,} {'denied' if dec == 'deny' else 'flagged'} call{'s cite' if n != 1 else ' cites'} a "
                       "policy this report can't read (not shipped, not the --config policy, not kept readable in the "
                       "data dir's policies/), so none of their rules is placed as why: run it as the signer's user, or "
@@ -492,6 +498,10 @@ def text(rep, config=None, data_dir=None):
         out += [f"  {k} {n:,}: {gaps['words'].get(k, k)}" for k, n in gaps["by_kind"].items()]
         most = sorted((x for x in runs if x["gaps"]), key=lambda x: -x["gaps"])[:TOP_GAPS]
         out.append("  most: " + ", ".join(f"run {x['run_id']} ({x['agent'] or '?'}) {x['gaps']:,}" for x in most))
+    if rep["outages"]["windows"]:
+        o = rep["outages"]
+        out += ["", f"Signer outages: {o['windows']:,}, {o['events']:,} event{'s' * (o['events'] != 1)} in the hooks' "
+                f"accounts" + (f" ({o['failed']:,} failed its integrity check)" if o["failed"] else "")]
     store = rep["store"]
     out += ["", "Integrity: " + ("the store FAILED; " if store["verdict"] != "verified" else "")
             + f"{len(ok)} of {len(runs)} runs verify"
