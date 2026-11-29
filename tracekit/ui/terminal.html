@@ -9165,6 +9165,7 @@
       // a selected signed run: its own influence (from its detail), never the other runs' sources and calls
       if (VIEW === "influence") return influenceView(el, d.influence, "run " + String(scope).slice(0, 8));
       ({ graph: graphView, agents: agentsView, overview: overviewView, timeline: timelineView, why: whyView }[VIEW] || graphView)(el, d);
+      if (VIEW === "graph" || VIEW === "agents") el.insertAdjacentHTML("afterbegin", behindNote(d));   // the others open on runHead, which says it
     }
     const fms = v => v == null ? "–" : v < 1 ? `${Math.round(v * 1000)} µs` : `${(+v).toFixed(1)} ms`;
     const tiles = list => `<div class="wtiles">` + list.map(([k, v, small, bad]) => `<div class="${bad ? "s-deny" : ""}"><span class="dim">${esc(k)}</span><b>${esc(v)}</b>${small ? ` <span class="dim">${esc(small)}</span>` : ""}</div>`).join("") + `</div>`;
@@ -9348,7 +9349,7 @@
         + Object.entries(GRADE).filter(([g]) => G.includes(g)).map(([, [k, dash, text]]) => swatch(`stroke:var(--${k});stroke-width:1.5` + (dash ? ";stroke-dasharray:" + dash : ""), text)).join("")
         + (E.some(e => e.evidence === "tested" && e.verdict === "causal") ? swatch("stroke:var(--red);stroke-width:3", "confirmed cause") : "") + (E.some(e => e.evidence === "tested" && e.verdict === "suppressive") ? swatch("stroke:var(--blue);stroke-width:3", "suppresses it") : "")
         + (N.some(n => n.trust === "untrusted" && n.type === "input") ? `<span class="gunt">untrusted</span>` : "") + [...marks].map(([w, c]) => `<span style="${esc(`color:var(${c})`)}">${esc(w)}</span>`).join("");
-      el.innerHTML = behindNote(d) + `<div class="wbar"><label><input type="checkbox" data-gv="inferred"${GV.inferred ? " checked" : ""}> inferred links</label><label><input type="checkbox" data-gv="ruled"${GV.ruled ? " checked" : ""}> ruled-out tests</label>
+      el.innerHTML = `<div class="wbar"><label><input type="checkbox" data-gv="inferred"${GV.inferred ? " checked" : ""}> inferred links</label><label><input type="checkbox" data-gv="ruled"${GV.ruled ? " checked" : ""}> ruled-out tests</label>
         <button type="button" data-gfit="1" class="${GV.fit ? "on" : ""}">FIT</button><button type="button" data-gfit="" class="${GV.fit ? "" : "on"}">ACTUAL SIZE</button><button type="button" data-wnode="">CLEAR HIGHLIGHT</button><span>click a node to trace it upstream and downstream</span></div>
         <div class="wbar glegend">` + legend + `</div>`
         + (d.edges.length ? "" : `<div class="wbar"><span><b>No links between calls yet:</b> nothing in this run records one call using another's result, so its calls are drawn in run order${wrap ? ", left to right and down" : ""}.</span></div>`)
@@ -9370,7 +9371,7 @@
     }
     function agentsView(el, d) {
       const M = d.matrix;
-      el.innerHTML = behindNote(d) + `<div class="sec">AGENTS</div><table class="wt"><thead><tr><th>AGENT</th><th>ROLE</th><th>SPAWNED BY</th><th>MODEL CALLS</th><th>TOOL CALLS</th><th>SENT / RECEIVED</th><th>MODEL TIME</th><th>TOKENS</th></tr></thead><tbody>`
+      el.innerHTML = `<div class="sec">AGENTS</div><table class="wt"><thead><tr><th>AGENT</th><th>ROLE</th><th>SPAWNED BY</th><th>MODEL CALLS</th><th>TOOL CALLS</th><th>SENT / RECEIVED</th><th>MODEL TIME</th><th>TOKENS</th></tr></thead><tbody>`
         + d.agents.map(a => `<tr><td>${esc(a.name)}</td><td>${esc(a.role || "")}</td><td>${esc(a.parent || "")}</td><td>${esc(a.decisions || 0)}</td><td>${esc(a.actions || 0)}</td><td>${esc(`${a.sent || 0} / ${a.received || 0}`)}</td><td>${esc(a.model_ms ? `${a.model_ms} ms` : "–")}</td><td title="input, cached and output tokens">${esc(a.tokens ? fmtTok(a.tokens) : "–")}</td></tr>`).join("") + `</tbody></table>`
         + `<div class="sec">CHANNELS USED · DO THE AGENTS LISTEN TO EACH OTHER?</div><table class="wt"><thead><tr><th>CHANNEL</th><th>MESSAGES</th><th>USED BY THE RECEIVER</th><th>TESTED INFLUENCE</th></tr></thead><tbody>`
         + (d.channels.map(c => `<tr><td>${esc(c.channel.replace("->", " → "))}</td><td>${esc(c.sent)}</td><td>${esc(`${c.used}/${c.sent}`)}</td><td>`

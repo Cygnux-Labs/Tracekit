@@ -1912,12 +1912,12 @@ class GraphGrades(unittest.TestCase):
                                   "used", "foldsOf", "FOLDS", "callKey", "actsOf", "latestAct", "couldRun", "ingest", "accept", "rebuild", "runRows", "inScope", "joinEgress", "renderWhyView",
                                   "whyRef", "netEffects", "effectHow", "dict", "esc", "plural", "ANSWER", "DECIDED",
                                   "decided", "signedNode", "edgeGrade", "GRADE", "reach", "GTYPE", "GRAPH_MAX", "pct",
-                                  "graphView"], """
+                                  "behindNote", "graphView"], """
             let S; reset(); const STOPPED = "", pushTape = r => r, alert = () => {}, toastOf = () => {};
             const ALL = [], RUNS = new Map([["r1", { id: "r1", verdict: "verified" }]]), LOADED = new Map();
             let V2 = true, scope = "r1", R = null, DROPPED = 0, MAXREC = 5, tapeShown = 0;
             const elements = {}, $ = id => id === "gsvg" ? null : elements[id] ??= {
-              clientWidth: 900, clientHeight: 600, querySelector: () => null };
+              clientWidth: 900, clientHeight: 600, querySelector: () => null, insertAdjacentHTML() {} };
             const document = { body: { classList: { toggle() {} } }, activeElement: null }, CSS = { escape: s => s };
             const NEEDWHY = new Set(["graph"]), GV = { inferred: false, ruled: false, focus: null, fit: true };
             let VIEW = "graph", WRUN = "w1", WPICK = null, WBUSY = null, WMSG = "", wvKey = "";
@@ -3681,7 +3681,8 @@ class PlainPages(unittest.TestCase):
 
     def test_one_agent_is_one_agent(self):
         needs_node(self)
-        out = json.loads(page_js(["esc", "plural", "COMMITTED", "taskText", "runHead"], """
+        out = json.loads(page_js(["esc", "plural", "COMMITTED", "taskText", "behindNote", "runHead"], """
+            const RUNS = new Map();
             process.stdout.write(JSON.stringify(runHead({ run_id: "w1", summary: { task: null, integrity: "ok", replayable: false,
               agents: ["planner"], decisions: 1, actions: 3, messages: 0 } })));"""))
         self.assertIn("1 agent · 1 model call · 3 tool calls · 0 messages", out)
