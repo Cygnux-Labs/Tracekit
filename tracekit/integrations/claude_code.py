@@ -1033,8 +1033,17 @@ def _post(client, p, sid, tid):
                 break
     elif p.get("tool_name") in model_receipt.TOOLS and isinstance(value, dict):   # their key is the hook's alone
         value = {k: v for k, v in value.items() if k != "model_receipts"}
-    _run(client, sid, register=False, send="complete", tool_call_id=tid, decision_id=call["decision_id"],
-         args_digest=call["args_digest"], status="ok" if ok else "error", result=value)
+    try:
+        _run(client, sid, register=False, send="complete", tool_call_id=tid, decision_id=call["decision_id"],
+             args_digest=call["args_digest"], status="ok" if ok else "error", result=value)
+    except RPCError as e:
+        if e.code not in GONE:
+            raise
+        # the call already ran, so nothing here blocks: the run ended first (a result the signer was sent after that is
+        # its late_activity; nothing of it is kept)
+        os.remove(path)
+        print(f"[tracekit] the run ended before the result of tool call {tid}; result not recorded", file=sys.stderr)
+        return 1
     os.remove(path)
     return 0
 

@@ -1086,6 +1086,23 @@ class HookV2(unittest.TestCase):
         self.assertEqual([f for f in os.listdir(os.path.join(self.dir, "run")) if f.startswith("claude-code-")],
                          [os.path.basename(claude_code._state("s1", claude_code.ENDED))])   # only that it ended
 
+    def test_a_result_after_the_run_ended_is_a_plain_notice_not_a_hook_error(self):
+        """The call already ran: the PostToolUse command (as init wires it) exits 1, a non-blocking notice, and says the
+        run ended, not that the hook failed."""
+        self.start()
+        self.pre("echo C", tid="tC")
+        self.run_handle().call("close_run", reason="idle_timeout")
+        for _ in range(100):   # the grace window ends
+            if any(e["type"] == "run.final" for e in self.events()):
+                break
+            time.sleep(0.2)
+        post = install._hook_command(install.V2_HOOK, args=("PostToolUse",), pre=False)
+        code, err = self.hook("PostToolUse", command=post, tool_name="Bash", tool_input={"command": "echo C"},
+                              tool_use_id="tC", tool_response={"stdout": "C"})
+        self.assertEqual(code, 1)
+        self.assertEqual(err, "[tracekit] the run ended before the result of tool call tC; result not recorded\n")
+        self.assertFalse(os.path.exists(claude_code._state("s1", "tC")))
+
     def test_missing_ids_are_never_defaulted(self):
         code, err = self.hook("PreToolUse", tool_name="Bash", tool_input={"command": "ls"})
         self.assertEqual(code, 2)
