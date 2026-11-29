@@ -68,7 +68,8 @@ asked: [TK-A056]                # optional: only these deny and ask rules hold a
                                 # other deny and ask rule of this file applies in shadow (the call runs and the decision
                                 # names the rule), and on_parse_error and oversize become flag. dev.yaml and server.yaml
                                 # list the short list of irreversible actions; a policy that extends them applies its
-                                # own rules as written
+                                # own rules as written. `asked: all` (strict.yaml) applies every rule of the file and of
+                                # the packs it extends as written: nothing is recorded in place of a hold
 tools:                          # tool name or glob (fnmatch) -> class
   Bash: shell
   'mcp__*': mcp

@@ -513,7 +513,8 @@ def tools(path):
 
 def build(path, seen=(), posture=True):
     """Return (effective_policy, errors). `extends` names a relative file, or a list of them merged in order; the
-    result records each parent's policy_hash. `posture=False` ignores `asked`: every rule applies as written."""
+    result records each parent's policy_hash. `posture=False` ignores `asked`: every rule applies as written, and so
+    does every rule of a pack that says `asked: all` (a control profile such as strict.yaml) and of its parents."""
     try:
         pol = _read(path)
     except Exception as e:   # OSError, JSON or YAML syntax: all reported as lint errors
@@ -547,6 +548,7 @@ def build(path, seen=(), posture=True):
                       f"dependencies reach ({wiki_url('docs/egress.md', 'explains')})")
         pol["explains"] = []
     base = pol.pop("extends", None)
+    posture = posture and pol.get("asked") != "all"
     parents = []
     for b in base if isinstance(base, list) else [] if base is None else [base]:
         if not isinstance(b, str) or posixpath.isabs(b) or ntpath.isabs(b) or b.startswith("~"):
@@ -583,7 +585,7 @@ def build(path, seen=(), posture=True):
                 merged[sec] = items
         merged["extends"] = [policy_hash(p) for p in parents] if isinstance(base, list) else policy_hash(parents[0])
         pol = merged
-    if "asked" in pol:
+    if "asked" in pol and pol["asked"] != "all":
         errors += _asked(pol, path) if posture else []
     return pol, errors + _lint(pol, path)
 
