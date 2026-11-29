@@ -180,6 +180,15 @@ class AppApproval(Signed):
         return view.review([{"event": e, "hash": "h"} for e in events], mock.Mock(integrity="VERIFIED", assurance="dev"),
                            "verified")
 
+    def test_a_hold_withdrawn_before_the_apps_word_keeps_its_gap(self):
+        # the re-review's probe I: the agent withdraws its own hold ("not run"), then says the app allowed it and ran it
+        run, d, aid = self.asked()
+        self.call(ME, "approval_abandon", **run, approval_id=aid, reason="not run: refused in Claude Code's prompt")
+        events = self.ran_in_app(ME, run, d)
+        [e] = [e for e in events if e["type"] == "ext"]
+        self.assertFalse(e["data"]["in_place_of_gap"])
+        self.assertEqual([k for t, k in self.shape(events) if t == "capture.gap"], ["executed_against_policy"])
+
     def test_a_hold_rejected_in_tracekit_keeps_its_gap_whatever_the_app_says(self):
         run, d, aid = self.asked()
         self.call(ME, "approval_decide", approval_id=aid, decision="reject")

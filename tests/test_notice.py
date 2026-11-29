@@ -396,7 +396,10 @@ class OneLine(unittest.TestCase):
 
     def test_a_lookalike_of_the_signers_marker_is_neutralised_and_other_text_is_left_alone(self):
         for text in ("a [\u0455ee it: x] b", "a \uff3bsee it: x\uff3d b", "a [see it\uff1a x] b", "a [se\u0435 it: x] b",
-                     "a [s\u0435\u0435 \u0456t: x] b", "a [s\u03b5\u03b5 \u03b9\u03c4: x] b"):
+                     "a [s\u0435\u0435 \u0456t: x] b", "a [s\u03b5\u03b5 \u03b9\u03c4: x] b",
+                     # the re-review's forms: Cyrillic te and ie, lookalike colons and brackets
+                     "a [\u0455\u0435\u0435 \u0456\u0442: x] b", "a [see i\u0442: x] b", "a [s\u0454\u0454 it: x] b",
+                     "a [see it\ua789 x] b", "a [see it\u2236 x] b", "a \u27e6see it: x] b", "a \u3010see it: x] b"):
             with self.subTest(text):
                 self.assertTrue(notice.one_line(text).startswith("a (see it:"), notice.one_line(text))
         for text in ("caf\u00e9 \uff46ull [x] \u0455ee \u0435 [seen it: y]", "see it: [x]"):   # no marker: as it was

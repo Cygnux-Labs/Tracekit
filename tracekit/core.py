@@ -119,8 +119,10 @@ TERMINAL_CODE = re.compile(
 
 
 SEE_IT = re.compile(r"\[\s*see\s+it\s*:", re.I)   # the marker of Tracekit's own link: only the signer's may look like it
-# the Cyrillic and Greek letters that read as s, e, i, t in "see it" (NFKC already folds fullwidth forms)
-LOOKALIKES = str.maketrans("ѕеіειτТЕІЅΕΙΤ", "seieitTEISEIT")
+# the letters, brackets and colons that read as "[see it:" (NFKC already folds fullwidth forms). lean: a list, not
+# Unicode's whole confusables table (stdlib has none); the signer's link stays last in every line, so a missed form
+# can only add a second, earlier lookalike; add each form found here, with a test
+LOOKALIKES = str.maketrans("ѕеіειτтєТЕІЅΕΙΤ꞉∶⟦【〔", "seieitteTEISEIT::[[[")
 
 
 def one_line(text):
