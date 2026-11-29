@@ -42,6 +42,9 @@ class TestPinned(unittest.TestCase):
         self.assertTrue(reviewer.hold_alias(judge("my-ft-v3", asked="my-ft-v3")))
         self.assertFalse(reviewer.hold_alias(judge("gpt-4o"), allow_alias=True))
         self.assertFalse(reviewer.hold_alias(judge("q", "ollama:sha256:" + "ab" * 32, asked="q")))
+        self.assertTrue(reviewer.hold_alias([{"identity": "gpt-4o fp_ollama:abc"}]))
+        self.assertFalse(reviewer.hold_alias([{"identity": "q ollama:sha256:" + "ab" * 32}]))
+        self.assertFalse(reviewer.hold_alias([{"identity": "ollama:sha256:" + "ab" * 32}]))
 
     def test_allow_alias_must_be_a_boolean(self):
         self.assertFalse([e for e in pc._lint(ta.laptop(allow_alias=True), "p") if "allow_alias" in e])
@@ -121,6 +124,19 @@ class TestAliasShown(unittest.TestCase):
         self.assertNotIn("only suggests", row["detail"])
         self.assertNotIn("allow_alias is on", row["detail"])
         self.assertEqual(status_says(path, signer)[1], row["detail"] + "\n")
+
+    def test_a_signer_yaml_that_is_not_a_mapping_warns(self):
+        """load_config raises TypeError for a scalar document and for a non-string policy. That warns, it doesn't crash."""
+        path = yaml(self, "model: gpt-4o\n")
+        d = os.path.dirname(path)
+        signer = os.path.join(d, "signer.yaml")
+        for text in ("true\n", "data_dir: .\npolicy: 5\n"):
+            with open(signer, "w") as f:
+                f.write(text)
+            row = {r["id"]: r for r in doctor.reviewer_checks(path, signer)}["D-REVIEWER-ALIAS"]
+            self.assertEqual(row["status"], "warn", text)
+            self.assertIn("couldn't be loaded", row["detail"])
+            self.assertEqual(status_says(path, signer)[1], row["detail"] + "\n")
 
 
 def answer(case, model, fp="fp_1"):

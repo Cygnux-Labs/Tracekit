@@ -279,6 +279,9 @@ def identity(resp):
 
 _DATED = re.compile(r"-(?:\d{4}-\d{2}-\d{2}|\d{8})$")
 _NUMBERED = re.compile(r"-\d{3}$")
+# identity() joins the answer's model and system_fingerprint with one space. Direct.show's digest is
+# "ollama:sha256:" and 64 hex digits, and that digest is also recorded on its own. Only those two strings.
+_OLLAMA_IDENT = re.compile(r"(?:\S+ )?ollama:sha256:[0-9a-f]{64}\Z")
 
 
 def pinned(name):
@@ -293,9 +296,10 @@ def pinned(name):
 
 
 def hosted_name(ident):
-    """The model name a hosted answer's identity leads with, or None: no identity, an Ollama `/api/show` digest, or a
-    fingerprint with no model name."""
-    if not isinstance(ident, str) or not ident or "ollama:" in ident:
+    """The model name a hosted answer's identity leads with, or None: no identity, an Ollama `/api/show` digest
+    (the digest alone, or `model` then that digest, as identity() records it), or a fingerprint with no model name.
+    `ollama:` elsewhere in a fingerprint is still a hosted name."""
+    if not isinstance(ident, str) or not ident or _OLLAMA_IDENT.fullmatch(ident):
         return None
     name, _, rest = ident.partition(" ")
     return None if not name or (not rest and name.startswith("fp_")) else name
@@ -327,7 +331,7 @@ def policy_allow_alias(config=None):
             config = V2_CONFIG if sc and sc.get("signer") else None
         path = (load_config(config).get("policy") or DEFAULT_POLICY) if isinstance(config, str) else DEFAULT_POLICY
         return (load_policy(path).policy.get("approval_agent") or {}).get("allow_alias") is True
-    except (OSError, ValueError, ImportError, client.SystemConfigError):
+    except (OSError, ValueError, TypeError, ImportError, client.SystemConfigError):
         return None
 
 
