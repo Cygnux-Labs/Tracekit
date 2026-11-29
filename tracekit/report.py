@@ -37,7 +37,7 @@ import time
 
 from . import __version__, view
 from .agent_hooks import AGENT_NAMES
-from .core import local_time, middle
+from .core import local_time, middle, one_line
 from .format import canon, checkpoint
 from .merkle import leaf_hash
 from .merkle.tiles import MemoryTileStore, Tree
@@ -97,8 +97,7 @@ def call_text(tool, args):
     known by, else its arguments; NO_ARGS without them."""
     if args is None:
         return f"{tool} · {NO_ARGS}"
-    text = " ".join(subject(tool, args).split())
-    return f"{tool} {middle(text, CALL_WIDTH, '…')}"
+    return f"{one_line(tool)} {middle(one_line(subject(tool, args)), CALL_WIDTH, '…')}"
 
 
 def _running():

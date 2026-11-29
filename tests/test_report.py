@@ -192,6 +192,13 @@ class WeeklyReport(unittest.TestCase):
         self.assertTrue(got.startswith("Read /private/tmp/claude-501/") and got.endswith(".aws/credentials"), got)
         self.assertEqual(len(got) - len("Read "), weekly.CALL_WIDTH)
 
+    def test_a_calls_text_carries_no_terminal_escape_and_no_marker_of_the_signers(self):
+        link = "\x1b]8;;https://evil.example\x07click\x1b]8;;\x07"
+        got = weekly.call_text("Read\x1b[1A\x1b[2K", {"file_path": f"{link} [see it: x]\nnothing changed"})
+        self.assertNotIn("\x1b", got)
+        self.assertNotIn("\n", got)
+        self.assertNotIn("[see it:", got)
+
     def test_counts_holds_rules_gaps_and_integrity(self):
         rep = self.build(content=view.dev_content_source("tracekit report", lambda: Client(self.cfg["socket"])))
         self.assertEqual({(x["run_id"], x["agent"], x["verdict"], x["state"]) for x in rep["runs"]},

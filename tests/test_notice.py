@@ -394,6 +394,14 @@ class OneLine(unittest.TestCase):
         self.assertEqual(notice.one_line("a [see it: x] b"), "a (see it: x] b")
         self.assertEqual(notice.one_line("see it: [x] [seen it: y]"), "see it: [x] [seen it: y]")
 
+    def test_a_lookalike_of_the_signers_marker_is_neutralised_and_other_text_is_left_alone(self):
+        for text in ("a [\u0455ee it: x] b", "a \uff3bsee it: x\uff3d b", "a [see it\uff1a x] b", "a [se\u0435 it: x] b",
+                     "a [s\u0435\u0435 \u0456t: x] b", "a [s\u03b5\u03b5 \u03b9\u03c4: x] b"):
+            with self.subTest(text):
+                self.assertTrue(notice.one_line(text).startswith("a (see it:"), notice.one_line(text))
+        for text in ("caf\u00e9 \uff46ull [x] \u0455ee \u0435 [seen it: y]", "see it: [x]"):   # no marker: as it was
+            self.assertEqual(notice.one_line(text), text)
+
     def test_the_record_keeps_the_raw_text(self):
         e = decision("deny", ["TK-S004"], tool=EVIL)["event"]
         notice.Words()(e)

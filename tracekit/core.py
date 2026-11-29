@@ -13,6 +13,7 @@ import hashlib
 import json
 import re
 import os
+import unicodedata
 
 GENESIS = "0" * 64
 SCHEMA_VERSION = "tracekit.event.v1"
@@ -118,6 +119,8 @@ TERMINAL_CODE = re.compile(
 
 
 SEE_IT = re.compile(r"\[\s*see\s+it\s*:", re.I)   # the marker of Tracekit's own link: only the signer's may look like it
+# the Cyrillic and Greek letters that read as s, e, i, t in "see it" (NFKC already folds fullwidth forms)
+LOOKALIKES = str.maketrans("ѕеіειτТЕІЅΕΙΤ", "seieitTEISEIT")
 
 
 def one_line(text):
@@ -126,7 +129,8 @@ def one_line(text):
     override) becomes a space, and runs of spaces collapse; a `[see it:` becomes `(see it:`, so the one a line ends with is the signer's. Display only: the record keeps the raw text."""
     text = TERMINAL_CODE.sub(" ", str(text))
     text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
-    return SEE_IT.sub("(see it:", text)
+    folded = unicodedata.normalize("NFKC", text).translate(LOOKALIKES)
+    return SEE_IT.sub("(see it:", folded) if SEE_IT.search(folded) else text
 
 
 def middle(text, width, mark="..."):
