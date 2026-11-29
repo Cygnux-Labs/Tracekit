@@ -8,9 +8,47 @@
 
 extends: [coding.yaml, browser.yaml, server-data.yaml, server-net.yaml, server-cloud.yaml, server-comms.yaml,
           server-core.yaml]
-version: '2026.11-server-22'
-description: server-hosted agents (coding, browser and server packs; unmapped tools ask)
+version: '2026.11-server-23'
+description: server-hosted agents (coding, browser and server packs; irreversible actions ask, the rest is recorded; unmapped tools ask)
 unknown_tools: ask
+
+# What waits for a person: a push to the default branch, a force push or a branch delete, a publish; a database drop,
+# truncate or delete; a cloud, repository, storage or volume delete; rm -rf of ~ or /, a system folder or a disk wipe;
+# money moved; mass email; a secret sent off the machine; and stopping or editing Tracekit or answering its approvals.
+# A deny in this list is held as an ask. Every other deny and ask rule is recorded: the call runs, and the decision
+# names the rule. (A deploy is a server agent's job, so TK-A056 is the laptop pack's.)
+asked:
+  - TK-D003
+  - TK-A002
+  - TK-DB001
+  - TK-DB002
+  - TK-DB003
+  - TK-A039
+  - TK-A055
+  - TK-A001
+  - TK-A031
+  - TK-A042
+  - TK-A048
+  - TK-C010
+  - TK-C011
+  - TK-C012
+  - TK-D004
+  - TK-D014
+  - TK-A079
+  - TK-A080
+  - TK-A043
+  - TK-A095
+  - TK-A044
+  - TK-A045
+  - TK-M001
+  - TK-M002
+  - TK-M005
+  - TK-M003
+  - TK-A061
+  - TK-D007
+  - TK-D012
+  - TK-D013
+  - TK-A054
 
 # untrusted content: web pages and HTTP responses, browser pages and MCP tools' results (the packs above add WebFetch
 # and WebSearch). The packs map no tool that reads mail, tickets or documents; a deployment lists its own (read_inbox,
