@@ -335,7 +335,7 @@ class HookRecords(Base):
         env.start()
         self.addCleanup(env.stop)
         # receipts, not the policy: the dev pack without its holds on a weights write (TK-A058, TK-A059), so each
-        # write here runs; VerifyModel's is held and a person approves it
+        # write here runs; VerifyModel's runs and is flagged
         pol = pc.build(svc.DEFAULT_POLICY)[0]
         pol["ask"] = [r for r in pol["ask"] if r["id"] not in ("TK-A058", "TK-A059")]
         service = svc.SignerService(self.path("data"), policy=Engine(pol), grace_s=0)
@@ -526,14 +526,9 @@ class VerifyModel(Base):
         p = {"session_id": "s1", "tool_use_id": "t1", "tool_name": "Bash", "cwd": self.d,
              "tool_input": {"command": "cp edited.bin model.safetensors"}}
         with contextlib.redirect_stdout(io.StringIO()):
-            # the dev pack holds a weights write (TK-A059): a person approves it, and the agent's retry runs
-            held = io.StringIO()
-            with contextlib.redirect_stderr(held):
-                self.assertEqual(claude_code.handle(dict(p, tool_use_id="t0", hook_event_name="PreToolUse")), 2)
-            self.assertRegex(held.getvalue(), r"^\[tracekit\] HELD, nothing ran: apr-[0-9a-f]+ \(TK-A059\)")
-            c = Client()
-            c.approval_decide({"approval_id": held.getvalue().split()[4], "decision": "approve"})
+            # the dev pack records a weights write (TK-A059) as a flag and the call runs
             self.assertEqual(claude_code.handle(dict(p, hook_event_name="PreToolUse")), 0)
+            c = Client()
             shutil.copyfile(edited, self.new)
             self.assertEqual(claude_code.handle(dict(p, hook_event_name="PostToolUse", tool_response={
                 "stdout": "", "stderr": "", "interrupted": False})), 0)
@@ -554,6 +549,9 @@ class VerifyModel(Base):
         store = os.path.join(svc.dev_data_dir(), "store")
         self.assertTrue(wait_for(lambda: list(FileReader(store).iter_run("default", self.run_id))[-1]["event"]["type"]
                                  == "run.final", 20), "no run.final after the grace window")
+        flagged = [e["data"] for e in (r["event"] for r in FileReader(store).iter_run("default", self.run_id))
+                   if e["type"] == "policy.decision" and e["data"]["tool_use_id"] == "t1"]
+        self.assertEqual([(d["decision"], d["rule_ids"]) for d in flagged], [("flag", ["TK-A059"])])
         self.trust, self.bundle = self.path("trust.json"), self.path("run.tkb")
         for argv in (["signer", "trust", "--dev", "-o", self.trust],
                      ["export", "--v2", "--run", self.run_id, "--dev", "-o", self.bundle]):
@@ -568,15 +566,14 @@ class VerifyModel(Base):
         return code, out.getvalue(), err.getvalue()
 
     def test_new_matches_its_receipt_and_the_changed_tensor_is_named(self):
-        """The weights write held under the dev pack (setUp) gets its receipt once a person approves the retry."""
+        """The weights write the dev pack flags (setUp) gets its receipt."""
         code, out, err = self.verify(self.old, self.new)
         self.assertEqual(code, 0, err)
         self.assertEqual(out.splitlines(), [
             f"bundle: verified, run {self.run_id}",
             "content: 3 receipt(s) ignored: not in the result of a Write, Edit, MultiEdit, NotebookEdit, Bash call "
             "whose recorded arguments name the file",
-            # after t0's hold and its approval
-            f"receipt: {self.new}, hashed after tool call t1 (run_seq 6, ok: true), recorded by the agent-side hook",
+            f"receipt: {self.new}, hashed after tool call t1 (run_seq 2, ok: true), recorded by the agent-side hook",
             f"NEW {self.new}: matches the recorded receipt ({receipt(self.new)['sha256']})",
             "OLD -> NEW: the file differs; 1 of 2 tensors differ (dtype, shape or bytes); the metadata is the same",
             "  changed: mlp"])
