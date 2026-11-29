@@ -189,6 +189,8 @@ class Channels(unittest.TestCase):
             argv = popen.call_args.args[0]
             self.assertEqual(argv[:2], ["osascript", "-e"])
             self.assertIn("Your agent tried this", argv[2])
+            self.assertNotIn("http", argv[2])   # a desktop notice can't be clicked open: no link it can't follow
+            self.assertIn("Open it: tracekit view --dev", argv[2])
             self.assertEqual(popen.call_args.kwargs["start_new_session"], True)
         for off in ("0", "off", "False", "no"):
             with mock.patch.object(sys, "platform", "darwin"), mock.patch.dict(os.environ, {notice.OFF_ENV: off}), \
@@ -199,13 +201,51 @@ class Channels(unittest.TestCase):
     def test_the_command_for_each_platform(self):
         with mock.patch.object(sys, "platform", "darwin"):
             self.assertEqual(notice.command('a "x" \\ y\nz'), [
-                "osascript", "-e", 'display notification "a \\"x\\" \\\\ y z" with title "Tracekit"'])
+                "osascript", "-e", 'display notification "a \\"x\\" \\\\ y z Open it: tracekit view --dev" with title "Tracekit"'])
+            ask = notice.command("Are you sure? `tracekit approvals show apr-1`. [see it: http://127.0.0.1:7778/?token=t#approval=apr-1]")
+            self.assertNotIn("Open it", ask[2])   # an ask already carries its command
+            self.assertNotIn("http", ask[2])
         with mock.patch.object(sys, "platform", "linux"), mock.patch("shutil.which", return_value="/usr/bin/notify-send"):
-            self.assertEqual(notice.command("-x hi"), ["notify-send", "--expire-time=10000", "--", "Tracekit", "-x hi"])
+            self.assertEqual(notice.command("-x hi"), ["notify-send", "--expire-time=10000", "--", "Tracekit",
+                                                       "-x hi Open it: tracekit view --dev"])
         with mock.patch.object(sys, "platform", "linux"), mock.patch("shutil.which", return_value=None):
             self.assertIsNone(notice.command("hi"))
         with mock.patch.object(sys, "platform", "win32"):
             self.assertIsNone(notice.command("hi"))
+
+    def test_a_sentence_is_cut_at_a_word_and_a_link_is_never_cut(self):
+        link = "http://127.0.0.1:7778/?token=" + "t" * 40 + "#run=r1&seq=3"
+        cut = notice.shorten("Your agent is trying this " + "word " * 60 + link)
+        self.assertTrue(cut.startswith("Your agent is trying this word"))
+        self.assertTrue(cut.endswith("\u2026"))
+        self.assertLessEqual(len(cut), notice.SHORT + 1)
+        self.assertNotIn("http", cut)   # the link stayed whole by staying out
+        self.assertEqual(notice.shorten("a " * 10 + link, 200), "a " * 10 + link)
+        with mock.patch.object(sys, "platform", "darwin"):
+            self.assertNotIn("[see", notice.command("word " * 80 + f"[see it: {link}]")[2])
+
+    def test_the_dev_signers_channels_are_the_feed_and_the_desktop_only_when_asked(self):
+        for value, shown in (("", False), ("0", False), ("1", True), ("on", True), ("no", False)):
+            with mock.patch.dict(os.environ, {notice.OFF_ENV: value}):
+                got = {fmt: events for fmt, _, events in notice.targets(notice.dev(), self.dir)}
+            self.assertEqual("desktop" in got, shown, value)
+            self.assertEqual(got["feed"], set(notice.KINDS))
+        self.assertTrue(notice.load({"desktop": True}, self.dir, "p")["desktop"])   # signer.yaml's is as it says
+
+    def test_watch_prints_whole_links_and_hyperlinks_them_on_a_terminal(self):
+        link = "http://127.0.0.1:7778/?token=" + "t" * 60 + "#run=r1&seq=3"
+        path = os.path.join(self.dir, notice.FEED)
+        notice.feed(path, [f"Your agent just did this. [see it: {link}]"])
+
+        class Tty(io.StringIO):
+            def isatty(self):
+                return True
+        plain, tty = io.StringIO(), Tty()
+        notice.watch(path, plain, follow=False)
+        notice.watch(path, tty, follow=False)
+        self.assertIn(f"[see it: {link}]", plain.getvalue())
+        self.assertNotIn("\x1b", plain.getvalue())
+        self.assertIn(f"\x1b]8;;{link}\x1b\\{link}\x1b]8;;\x1b\\", tty.getvalue())
 
     def test_a_notifier_that_cannot_start_is_no_trouble(self):
         with mock.patch.object(sys, "platform", "darwin"), mock.patch.dict(os.environ, {notice.OFF_ENV: "1"}), \

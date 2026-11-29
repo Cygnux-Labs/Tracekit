@@ -17,7 +17,7 @@ Each sentence is one of six kinds. Most calls are none of them: an ordinary allo
 | `gap` | the record has a gap | `The record has a gap: <reason>.` A call that ran against a hold or a deny says so. |
 | `incident` | an incident opened, a run held or quarantined, or an identity suspended ([incidents](incidents.md)) | `Tracekit incident opened: <trigger>. Rules: <rule ids>.` |
 
-Every sentence ends with `[see it: <link>]`. A sentence holds only what the signed record holds in the clear: the tool's
+Every sentence ends with `[see it: <link>]` (on the desktop, which can't open a link, with `Open it: tracekit view --dev` instead). A sentence holds only what the signed record holds in the clear: the tool's
 name, the rule ids (last in the sentence, after what happened), and the rule's own reason. It never holds a call's arguments
 (the record keeps those only as a sealed fingerprint, [privacy](privacy.md)), a command, a path or a secret's value. The
 engine's and the signer's own rule ids (`TK-SHELL-PARSE`, `TK-OVERSIZE`, …) each have a plain reason too. A rule an operator
@@ -48,10 +48,12 @@ the gap's record).
 
 ## Where it goes
 
+By default the dev signer tells you in two places, both with the link: **the agent's own window** (Claude Code's chat lines, its own permission prompt, the stop line and the session summary, [below](#claude-codes-own-lines); other apps show their hook's messages) and **`tracekit watch`** in any terminal. A terminal or Claude Code opens a link on Cmd-click (Ctrl-click on Linux and Windows terminals). The desktop is there as an opt-in.
+
 | Channel | What you get | Turn it on | Turn it off |
 |---|---|---|---|
-| Desktop | a notification on the machine the signer runs on: `osascript` on macOS, `notify-send` on Linux where it is installed; none on Windows | the dev signer has it on; `desktop: true` | `TRACEKIT_NOTIFY=0` (also `off`, `false`, `no`) in the signer's environment, whatever `signer.yaml` says |
-| Feed | each sentence as a JSON line (`ts`, `text`) in `<data_dir>/notices.jsonl` (0600), which `tracekit watch` prints | the dev signer has it on; `feed: true` | `feed: false` (the dev signer's feed stays on) |
+| Feed | each sentence as a JSON line (`ts`, `text`) in `<data_dir>/notices.jsonl` (0600), which `tracekit watch` prints, with the whole link; on a terminal each link is a hyperlink that opens whole even where it wraps | the dev signer has it on; `feed: true` | `feed: false` (the dev signer's feed stays on) |
+| Desktop | text only, no link: a notification on the machine the signer runs on, `osascript` on macOS, `notify-send` on Linux where it is installed; none on Windows. A click on it opens nothing (macOS gives it to Script Editor), so it ends `Open it: tracekit view --dev` (an ask names its own command) and is cut at a word, 200 characters | `TRACEKIT_NOTIFY=1` (also `on`, `true`, `yes`) for the dev signer; `desktop: true` in `signer.yaml` | the dev signer: leave it off, as it is by default; `TRACEKIT_NOTIFY=0` (also `off`, `false`, `no`) in the signer's environment turns it off whatever `signer.yaml` says |
 | Slack | the sentences as a Slack message, escaped, through an incoming-webhook URL | `slack: {secret_file: slack.url}` | leave `slack` out |
 
 In `signer.yaml`:
@@ -67,7 +69,7 @@ notices:
 
 With no `notices` section a signer tells no one. With one, each channel is off unless named (`desktop` and `feed` default to
 false). The signer refuses to start on an unknown key or kind, or when the Slack file doesn't hold an https URL. The dev
-signer (`tracekit up`, or the first hook) has no `signer.yaml`: it tells with desktop and feed, all six kinds.
+signer (`tracekit up`, or the first hook) has no `signer.yaml`: it tells with the feed, all six kinds, and with the desktop only under `TRACEKIT_NOTIFY=1`.
 
 `tracekit watch` follows the feed of the dev signer (`--data-dir DIR` another signer's) and prints each sentence as it comes,
 as `HH:MM:SS sentence`, from the end of the file. `tracekit watch --all` prints what was told before, then follows too; stop
@@ -80,7 +82,7 @@ the evidence, the notice is a pointer to it.
 
 ## The links
 
-A link is `http://127.0.0.1:<port>/?token=<token>#run=<run id>&seq=<n>` for a call (`<n>` is the call's place in its run, the
+A link opens from the agent's window and from `tracekit watch`, not from a desktop notification. It is `http://127.0.0.1:<port>/?token=<token>#run=<run id>&seq=<n>` for a call (`<n>` is the call's place in its run, the
 `run_seq` of its record; the page opens the call at or just before it), `#run=<run id>` for a run, or
 `#approval=<id>` for a held call. It opens `tracekit view --dev` on that call.
 
@@ -89,7 +91,7 @@ The dev signer starts that viewer for you, in the background, when it starts:
 - It listens on `127.0.0.1` only, on port 7778 (`TRACEKIT_VIEW_PORT` changes it). A viewer already answering on the port is
   reused; if something else holds the port there is no viewer and no link.
 - Every request needs a token. The signer makes it once, in `<data_dir>/view.token` (0600), and writes the address with it to
-  `<data_dir>/view.url`. The desktop and feed links carry the token, so a link opens straight away; a Slack link has none,
+  `<data_dir>/view.url`. The feed's and the agent's window's links carry the token, so a link opens straight away on a click; a Slack link has none,
   because Slack isn't where a token belongs (and `127.0.0.1` only opens on your own machine).
 - The viewer's own output goes to `<data_dir>/view.log`: read it when no link appears. Starting can take up to 60 s on a slow
   machine; until the address file exists, sentences say ``[see it: run `tracekit view --dev`]``, the command that opens the

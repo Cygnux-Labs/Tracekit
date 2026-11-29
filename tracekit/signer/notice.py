@@ -18,6 +18,7 @@ import functools
 import glob
 import json
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -28,14 +29,21 @@ import time
 from tracekit.client import remote_url_error
 
 KINDS = ("ask", "deny", "doing", "did", "gap", "incident")
-OFF_ENV = "TRACEKIT_NOTIFY"   # 0, off, false or no: no desktop notification, whatever signer.yaml says
+OFF_ENV = "TRACEKIT_NOTIFY"   # 0, off, false or no: no desktop notification, whatever signer.yaml says; 1, on, true or yes: the dev signer shows them
 FEED = "notices.jsonl"
-DEV = {"events": list(KINDS), "desktop": True, "feed": True, "slack": None}   # the dev signer's: on a laptop the person is there
 KEPT = 4096   # calls remembered between a decision and its result
 VIEW_ENV, PORT_ENV = "TRACEKIT_VIEW_LINKS", "TRACEKIT_VIEW_PORT"   # VIEW_ENV=0: the dev signer starts no viewer
 URL_FILE, TOKEN_FILE, VIEW_PORT = "view.url", "view.token", 7778
 LOG_FILE, VIEW_START_S = "view.log", 60   # the viewer's own output; how long a slow machine may take to start it
 INCIDENT = ("incident.opened", "run.held", "run.quarantined", "identity.suspension")
+
+
+def dev():
+    """The dev signer's notices: the feed (`tracekit watch`) always, and the desktop only when asked for with
+    $TRACEKIT_NOTIFY=1: a desktop notification can't be clicked open, so the links live in the agent's window and the
+    feed."""
+    on = os.environ.get(OFF_ENV, "").strip().lower() in ("1", "on", "true", "yes")
+    return {"events": list(KINDS), "desktop": on, "feed": True, "slack": None}
 
 
 @functools.lru_cache(maxsize=1)
@@ -278,12 +286,28 @@ def targets(notices, data_dir):
         ("slack", notices["slack"]) if notices["slack"] else (None, None)) if fmt]
 
 
+SEE = re.compile(r"\s*\[see it: [^\]]*\]\s*$")
+OPEN_IT = "Open it: tracekit view --dev"
+SHORT = 200   # characters of a sentence on the desktop
+
+
+def shorten(text, limit=SHORT):
+    """`text` on one line, cut at a space (never inside a word or a link) with an ellipsis when it is over `limit`."""
+    text = "".join(c for c in " ".join(text.split()) if c.isprintable())
+    if len(text) <= limit:
+        return text
+    return text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:") + "\u2026"
+
+
 def command(text):
     """The command that shows `text` as a desktop notification (osascript on macOS, notify-send on Linux where it is
-    installed), or None. lean: no Windows toast; PowerShell's needs a registered app id, add it if Windows signers
-    matter"""
+    installed), or None. A desktop notification can't be clicked open (osascript's belongs to Script Editor), so the
+    text has no link: the sentence cut at a word, then the command that opens the viewer (an ask already has its own).
+    lean: no Windows toast; PowerShell's needs a registered app id, add it if Windows signers matter"""
     import shutil
-    text = "".join(c for c in " ".join(text.split()) if c.isprintable())[:200]
+    text = shorten(SEE.sub("", text))
+    if "`tracekit " not in text:
+        text = f"{text} {OPEN_IT}"
     if sys.platform == "darwin":
         quoted = '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
         return ["osascript", "-e", f'display notification {quoted} with title "Tracekit"']
@@ -313,6 +337,11 @@ def feed(path, texts):
             f.write(json.dumps({"ts": time.strftime("%H:%M:%S"), "text": text}) + "\n")
 
 
+def links(text):
+    """`text` with each URL a terminal hyperlink (OSC 8), so a link that wraps over lines still opens whole on a click."""
+    return re.sub(r"https?://[^\s\]]+", lambda m: f"\x1b]8;;{m.group()}\x1b\\{m.group()}\x1b]8;;\x1b\\", text)
+
+
 def watch(path, out, follow=True, poll_s=0.5, stop=lambda: False):
     """Print the sentences of the feed at `path` as `HH:MM:SS sentence`; with `follow`, the new ones as they come, until
     `stop()` (from the end of the file: what was told before is not told again)."""
@@ -329,7 +358,7 @@ def watch(path, out, follow=True, poll_s=0.5, stop=lambda: False):
         for line in lines.decode("utf-8", "replace").splitlines():
             try:
                 x = json.loads(line)
-                print(f"{x['ts']} {x['text']}", file=out, flush=True)
+                print(f"{x['ts']} {links(x['text']) if out.isatty() else x['text']}", file=out, flush=True)
             except (ValueError, KeyError, TypeError):
                 continue
         if not follow or stop():

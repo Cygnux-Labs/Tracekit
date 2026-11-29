@@ -6683,7 +6683,7 @@ def open_dev():
     data_dir = dev_data_dir()
     return SignerService(data_dir, isolation="same-user", fsck_every_s=0, analyzers=[_dev_identity()],
                          witnesses=[TlogWitness(w["url"], w["vkey"]) for w in dev_witnesses(data_dir)],
-                         witness_start_s=DEV_WITNESS_START_S, notices=notice.DEV,
+                         witness_start_s=DEV_WITNESS_START_S, notices=notice.dev(),
                          grace_s=float(os.environ.get("TRACEKIT_DEV_GRACE", GRACE_S)), **dev_content())
 
 
