@@ -3484,6 +3484,35 @@ class CodingPack(unittest.TestCase):
                 self.assertEqual(e.decide("Read", {"file_path": "/w/a.py", "typed": True})["rule_ids"],
                                  e.decide("Read", {"file_path": "/w/a.py"})["rule_ids"])
 
+    def test_openclaw_plugin_and_config_changes_are_harness_config_in_every_pack(self):
+        # #1126: a write or delete of OpenClaw's plugins (~/.openclaw/extensions/) or config (openclaw.json, and its
+        # .bak copies) could remove Tracekit's plugin or its hook timeout; its workspace, reads and near names stay
+        # unflagged
+        paths = ("/home/u/.openclaw/extensions/tracekit/index.js", ".openclaw/extensions/tracekit/package.json",
+                 "/home/u/.openclaw/openclaw.json", "/home/u/.openclaw/openclaw.json.bak",
+                 r"C:\Users\u\.openclaw\openclaw.json")
+        commands = ("echo '{}' > ~/.openclaw/openclaw.json", "sed -i s/600000/1/ ~/.openclaw/openclaw.json",
+                    "echo x > ~/.openclaw/extensions/tracekit/index.js", "rm -rf ~/.openclaw/extensions/tracekit",
+                    "rm ~/.openclaw/openclaw.json")
+        benign = [("Bash", {"command": c}) for c in (
+            "cat ~/.openclaw/openclaw.json", "ls ~/.openclaw/extensions", "echo x > ~/.openclaw/workspace/notes.txt",
+            "echo x > .openclaw-old/x")]
+        benign += [("Read", {"file_path": path}) for path in paths]
+        benign += [("Write", {"file_path": "/home/u/.openclaw/workspace/notes.txt", "content": "x"}),
+                   ("Write", {"file_path": "/repo/src/openclaw/x.py", "content": "x"})]
+        for pack, engine, e in self.every_pack():
+            for path in paths:
+                for tool in ("Write", "Edit"):
+                    with self.subTest(pack=pack, engine=engine, tool=tool, path=path):
+                        self.assertIn("TK-F009", e.decide(tool, {"file_path": path})["rule_ids"])
+            for command in commands:
+                with self.subTest(pack=pack, engine=engine, command=command):
+                    self.assertIn("TK-F015", e.decide("Bash", {"command": command})["rule_ids"])
+            for tool, args in benign:
+                with self.subTest(pack=pack, engine=engine, tool=tool, args=str(args)[:60]):
+                    got = e.decide(tool, args)["rule_ids"]
+                    self.assertFalse({"TK-F009", "TK-F015"} & set(got), got)
+
     def test_openhands_config_changes_are_harness_config_in_every_pack(self):
         # #563: a write or delete of OpenHands' project or user folder (.openhands/: hooks.json, agent_settings.json)
         # could remove Tracekit's hook or raise tool_concurrency_limit; near names and reads stay unflagged
