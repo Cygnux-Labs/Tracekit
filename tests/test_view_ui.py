@@ -904,6 +904,17 @@ class Permissions(unittest.TestCase):
             const post = {{ tk_seq: 2, tk_source: "signer" }}, ask = {{ v2: {{ decision: "ask" }}, approvals: [], flags: [], post }}, ok = {{ ...ask, appAllowed: {json.dumps(word)}, tool: "Bash", input: {{ command: "git push origin main" }} }};
             process.stdout.write(JSON.stringify([permRows().map(x => [x.rec.tool_use_id, x.tabs.filter(Boolean).join(" "), ...x.out]),
                                                  callState(ok), didFact(ok)[0], callSentence(ok)]));"""))
+        # read as the page reads records as they arrive: the note files the word with its call, before the result
+        read = json.loads(page_js(["tuid", "FIELD", "FILE_TOOLS", "subject", "rel", "ANSWER", "lastAnswer", "ended", "heldCall", "used", "foldsOf",
+                                   "FOLDS", "callKey", "actsOf", "latestAct", "couldRun", "callState", "ingest", "appPill"], f"""
+            const S = {{ recs: [], sessions: new Map(), agents: new Map(), actions: new Map(), actList: [], alerts: [], tape: [], files: new Map(),
+                        tools: new Map(), spawnQ: [], cited: new Map(), effects: new Map(), gaps: 0, firstTs: null, lastTs: null }};
+            const agents = {{}}, agentOf = r => agents[r.session_id] ??= {{ session: r.session_id, actions: 0, blocked: 0, flags: 0, errors: 0 }};
+            const sessionOf = r => {{ if (!S.sessions.has(r.session_id)) S.sessions.set(r.session_id, {{ prompts: [], end: null }}); return S.sessions.get(r.session_id); }};
+            const pushTape = r => r, alert = () => {{}}, STOPPED = "", ALL = {json.dumps(recs)};
+            for (const r of ALL) {{ sessionOf(r); ingest(r); }}
+            process.stdout.write(JSON.stringify(S.actList.map(a => [a.id, callState(a)])));"""))
+        self.assertEqual(read, [["r1|c1", ["s-ok", "ALLOWED IN CLAUDE CODE"]], ["r1|c2", ["s-err", "NOT ANSWERED · RAN ANYWAY"]]])
         self.assertEqual(out[0], [["c2", "all ask expired", "s-err", "NOT ANSWERED · RAN ANYWAY"],
                                   ["c1", "all ask", "s-ok", "ALLOWED IN CLAUDE CODE"]])
         self.assertEqual(out[1], ["s-ok", "ALLOWED IN CLAUDE CODE"])
