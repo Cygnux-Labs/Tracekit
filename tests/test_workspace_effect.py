@@ -28,7 +28,14 @@ def sha(text):
 
 
 class Rpc(Signed):
-    def observe(self, run, who=ME, seq=0, **kw):
+    def decided(self, run, who=ME, tcid="tc-1", seq=0):
+        """The call the hook reports on: observe_workspace takes only a call this client decided in the run."""
+        return self.call(who, "decide", **run, stream="s", client_seq=seq, tool_call_id=tcid, tool="Bash",
+                         args_source="parsed", args={"command": "ls"})
+
+    def observe(self, run, who=ME, seq=1, **kw):
+        if seq == 1:
+            self.decided(run, who)
         return self.call(who, "observe_workspace", **run, stream="s", client_seq=seq, tool_call_id="tc-1", scan="git",
                          changes=[{"op": "created", "path": "a.txt", "size": 2, "digest": sha("x\n")}], **kw)
 
@@ -63,13 +70,15 @@ class Rpc(Signed):
 
     def test_a_scan_with_no_digest_for_a_file_commits_the_path_only(self):
         run = self.register(ME)
-        self.call(ME, "observe_workspace", **run, stream="s", client_seq=0, tool_call_id="tc-1", scan="walk",
+        self.decided(run)
+        self.call(ME, "observe_workspace", **run, stream="s", client_seq=1, tool_call_id="tc-1", scan="walk",
                   changes=[{"op": "deleted", "path": "a", "size": 0}])
         [c] = self.records(run)[0]["data"]["changes"]
         self.assertNotIn("digest_commitment", c)
 
     def test_the_caps_are_the_contracts(self):
         run = self.register(ME)
+        self.decided(run)
         change = {"op": "created", "path": "a", "size": 1}
         for name, kw in (("201 changes", {"changes": [change] * 201}), ("an op the contract lacks",
                                                                         {"changes": [dict(change, op="renamed")]}),
@@ -77,10 +86,10 @@ class Rpc(Signed):
                          ("a path over 1024 characters", {"changes": [dict(change, path="x" * 1025)]})):
             with self.subTest(name):
                 with self.assertRaises(RPCError) as cm:
-                    self.call(ME, "observe_workspace", **run, stream="s", client_seq=0, tool_call_id="tc-1",
+                    self.call(ME, "observe_workspace", **run, stream="s", client_seq=1, tool_call_id="tc-1",
                               **{"scan": "git", "changes": [change], **kw})
                 self.assertEqual(cm.exception.code, "invalid_request")
-        self.call(ME, "observe_workspace", **run, stream="s", client_seq=0, tool_call_id="tc-1", scan="git",
+        self.call(ME, "observe_workspace", **run, stream="s", client_seq=1, tool_call_id="tc-1", scan="git",
                   changes=[change] * 200)
 
     def test_a_default_caller_may_call_it_and_a_named_one_only_when_granted(self):
@@ -90,8 +99,12 @@ class Rpc(Signed):
         for who, ok in (("hook", False), ("granted", True)):
             ident = CallerIdentity("token", who, True)
             r = s.call(ident, "register_run", {"request_id": "r1", "agent": {"name": "a"}})
+            if ok:
+                s.call(ident, "decide", {"request_id": "r0", "run_id": r["run_id"], "run_token": r["run_token"],
+                                         "stream": "s", "client_seq": 0, "tool_call_id": "t", "tool": "Bash",
+                                         "args_source": "parsed", "args": {"command": "ls"}})
             req = {"request_id": "r2", "run_id": r["run_id"], "run_token": r["run_token"], "stream": "s",
-                   "client_seq": 0, "tool_call_id": "t", "scan": "git", "changes": []}
+                   "client_seq": 1, "tool_call_id": "t", "scan": "git", "changes": []}
             with self.subTest(who):
                 if ok:
                     self.assertIn("run_seq", s.call(ident, "observe_workspace", req))

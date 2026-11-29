@@ -173,7 +173,9 @@ class Released(Signed):
         """A run with what the hook saw change around a call (ext workspace.effect, 1.9.0): a verifier before 1.9.0
         verifies it and says it did not interpret the name."""
         run = self.register(ME)
-        self.call(ME, "observe_workspace", **run, stream="s", client_seq=0, tool_call_id="tc-1", scan="git",
+        self.call(ME, "decide", **run, stream="s", client_seq=0, tool_call_id="tc-1", tool="Bash", args_source="parsed",
+                  args={"command": "ls"})
+        self.call(ME, "observe_workspace", **run, stream="s", client_seq=1, tool_call_id="tc-1", scan="git",
                   changes=[{"op": "modified", "path": "a.txt", "size": 3,
                             "digest": "sha256:" + "cd" * 32}])
         self.call(ME, "close_run", **run)

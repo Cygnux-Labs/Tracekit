@@ -4,10 +4,12 @@ signer, any other call and a call whose rules set a run label keep the gap."""
 import os
 import shutil
 import unittest
+from unittest import mock
 
 from test_bundle_v2 import harness_data
 from test_reviews import AGENT, ME, Signed
 from test_run_conditions import POL, engine
+from tracekit import view
 from tracekit.format.canon import event_hash
 from tracekit.signer import service as svc
 from tracekit.signer.pipeline import APP_RAN
@@ -159,6 +161,85 @@ class AppApproval(Signed):
             with self.subTest(bad), self.assertRaises(RPCError):
                 self.call(ME, "complete", **run, stream="s", client_seq=1, tool_call_id="tc-1", decision_id=d["decision_id"],
                           args_digest=event_hash({"tool": "ipython", "args": ARGS}), status="ok", app_allowed=bad)
+
+    def asked(self, who=ME, tcid="tc-1", seq=0, tool="ipython", args=ARGS):
+        run = self.register(who)
+        d = self.call(who, "decide", **run, stream="s", client_seq=seq, tool_call_id=tcid, tool=tool,
+                      args_source="parsed", args=args)
+        aid = self.call(who, "approval_request", **run, tool_call_id=tcid)["approval_id"]
+        return run, d, aid
+
+    def ran_in_app(self, who, run, d, tcid="tc-1", seq=1, tool="ipython", args=ARGS):
+        self.call(who, "complete", **run, stream="s", client_seq=seq, tool_call_id=tcid, decision_id=d["decision_id"],
+                  args_digest=event_hash({"tool": tool, "args": args}), status="ok", app_allowed=CLAIM)
+        self.call(who, "close_run", **run)
+        return self.records(run)
+
+    @staticmethod
+    def reviewed(events):
+        return view.review([{"event": e, "hash": "h"} for e in events], mock.Mock(integrity="VERIFIED", assurance="dev"),
+                           "verified")
+
+    def test_a_hold_rejected_in_tracekit_keeps_its_gap_whatever_the_app_says(self):
+        run, d, aid = self.asked()
+        self.call(ME, "approval_decide", approval_id=aid, decision="reject")
+        events = self.ran_in_app(ME, run, d)
+        [e] = [e for e in events if e["type"] == "ext"]
+        self.assertFalse(e["data"]["in_place_of_gap"])
+        self.assertEqual([k for t, k in self.shape(events) if t == "capture.gap"], ["executed_against_policy"])
+        rv = self.reviewed(events)
+        self.assertEqual(dict(rv["permissions"]), {"rejected · ran anyway": 1})
+
+    def test_the_review_never_lets_the_apps_word_overwrite_a_rejected_outcome(self):
+        run, d, aid = self.asked()
+        self.call(ME, "approval_decide", approval_id=aid, decision="reject")
+        events = self.ran_in_app(ME, run, d)
+        [e] = [e for e in events if e["type"] == "ext"]
+        e["data"]["in_place_of_gap"] = True   # a record from before the signer checked what the hold came to
+        self.assertEqual(dict(self.reviewed(events)["permissions"]), {"rejected · ran anyway": 1})
+
+    def test_a_hold_an_operator_put_on_the_run_keeps_its_gap_and_incident_whatever_the_app_says(self):
+        operator = type(ME)("uid", "3000", True)
+        self.s.close()
+        coding = svc.load_policy(os.path.join(os.path.dirname(svc.DEFAULT_POLICY), "coding.yaml"))
+        self.s = svc.SignerService(os.path.join(self.dir, "data4"), coding, grace_s=0, fsck_every_s=0,
+                                   authorize={"uid:3000": ["run_hold"]}, approvals={"approvers": ["group:corp/ops"]})
+        self.addCleanup(self.s.close)
+        run = self.register(ME)
+        self.call(operator, "run_hold", run_id=run["run_id"])
+        d = self.call(ME, "decide", **run, stream="s", client_seq=0, tool_call_id="tc-9", tool="Bash",
+                      args_source="parsed", args={"command": "ls"})
+        self.assertTrue(d["incident_id"])
+        aid = self.call(ME, "approval_request", **run, tool_call_id="tc-9")["approval_id"]
+        events = self.ran_in_app(ME, run, d, tcid="tc-9", tool="Bash", args={"command": "ls"})
+        self.assertEqual([k for t, k in self.shape(events) if t == "capture.gap"], ["executed_against_policy"])
+        self.assertEqual([e["type"] for e in events if e["type"].startswith("approval.")], ["approval.request"])
+        self.assertNotIn("app_ran", self.s.log.approvals[aid])
+        self.assertEqual(self.s.log.approvals[aid]["state"], "requested")
+
+    def test_a_clients_own_app_ran_abandon_is_not_the_signers_word(self):
+        for who in (AGENT, ME):
+            run, d, aid = self.asked(who)
+            self.call(who, "approval_abandon", **run, approval_id=aid, reason=APP_RAN)
+            events = self.records(run)
+            [ab] = [e for e in events if e["type"] == "approval.abandoned"]
+            self.assertNotEqual(ab["source"], "signer")
+            tr = view.Translator()
+            titles = [r.get("title", "") for e in events for r in tr.feed({"event": e, "hash": "h"}) if isinstance(r, dict)]
+            self.assertFalse([t for t in titles if "HOLD CLOSED" in t], titles)
+            self.assertEqual(dict(self.reviewed(events)["permissions"]), {"abandoned": 1})
+        data = os.path.join(self.dir, "data2")
+        self.s.close()
+        self.s = svc.SignerService(data, grace_s=0, fsck_every_s=0, analyzers=[f"uid:{AGENT.subject}"])
+        self.assertFalse(self.s.log.approvals[aid].get("app_ran"))
+
+    def test_a_workspace_report_for_a_call_that_was_never_decided_is_refused(self):
+        run = self.register(AGENT)
+        with self.assertRaises(RPCError) as cm:
+            self.call(AGENT, "observe_workspace", **run, stream="s", client_seq=0, tool_call_id="never-decided",
+                      scan="git", changes=[{"op": "deleted", "path": "a", "size": 0}])
+        self.assertEqual(cm.exception.code, "unknown_decision")
+        self.assertEqual([e["type"] for e in self.records(run)], ["run.registered"])
 
 
 if __name__ == "__main__":

@@ -75,6 +75,7 @@ from http.client import HTTPException
 from urllib.parse import urlencode, urlsplit
 
 from . import observe
+from .core import one_line
 from .signer.notice import APPS
 from . import findings_text, findings_v2, fleet, grants, lessons, parsers
 from .bundle_v2 import bundle, export
@@ -578,7 +579,7 @@ class Translator(observe.Translator):
                          f"{about or '?'}", "FINDING",
                          finding=v, cites=d.get("cites") or [], about=about)
         if t == "run.closing":
-            return [{**self._base(e, rec, "SessionEnd"), "reason": {"close_run": "the session ended",
+            return [{**self._base(e, rec, "SessionEnd"), "reason": {"close_run": "closed by the agent's app",
                                                                     "idle_timeout": "closed after the idle timeout"}
                      .get(d.get("reason"), d.get("reason"))}]
         if t == "model.exchange":
@@ -607,7 +608,7 @@ class Translator(observe.Translator):
         aid = d.get("approval_id")
         tool, rule_ids, asked = self.requests.get(aid, ("", [], None))
         was = self.held.get(aid, OPEN)
-        now = held_outcome(was, t, d) if t == "approval" or t in OUTCOMES else was
+        now = held_outcome(was, t, d, e.get("source")) if t == "approval" or t in OUTCOMES else was
         if aid and now != was:
             self.held[aid] = now
         if t == "approval.refused" and now == was:   # it repeats its approval's state: no outcome of the call's own
@@ -686,7 +687,7 @@ class Translator(observe.Translator):
             # its rejection (or a revoke, which rejects: signer _revoke) is not on this tape
             return alert("med", f"APPROVAL REJECTED · {tool}", "the approval was rejected when the call came to use "
                          "it: the call did not run", "REJECT", approval="reject")
-        if t == "approval.abandoned" and d.get("reason") == APP_RAN:   # the call ran in place: nothing waits for an answer
+        if t == "approval.abandoned" and d.get("reason") == APP_RAN and e.get("source") == "signer":   # signer-written: nothing waits for an answer
             return alert("info", f"HOLD CLOSED · {tool}", APP_RAN, "HOLD", approval="app_ran")
         if t in ("approval.consumed", "approval.expired", "approval.abandoned", "approval.refused",
                  "approval.binding_mismatch"):
@@ -807,7 +808,7 @@ class Translator(observe.Translator):
             more = d["more"] if type(d.get("more")) is int else 0
             kept = self.content.pop((e["run_id"], e.get("run_seq")), None)   # the paths, when the vault has them
             paths = kept.get("paths") if isinstance(kept, dict) else None
-            named = [[c.get("op"), p] for c, p in zip(d["changes"], paths)
+            named = [[c.get("op"), one_line(p)] for c, p in zip(d["changes"], paths)
                      if isinstance(c, dict) and isinstance(p, str)] if isinstance(paths, list) else []
             seen, cut = sum(n.values()) + more, d.get("truncated") is True
             # a cut look with nothing found says it could not finish, not that nothing changed
@@ -932,7 +933,7 @@ ANSWERS = {"approve": "approved", "reject": "rejected", "timeout": "timed out",
            "self_approval_refused": "self-approval refused"}
 
 
-def held_outcome(was, t, d):
+def held_outcome(was, t, d, source=None):
     """What a held call came to after its approval's record of type `t` and data `d`, from what it had come to (`was`:
     OPEN, approved, ...): review() counts these, and the page's rows say them. A refused use that only repeats its
     approval's state changes nothing: one nobody had answered yet (TK-APPROVAL-REQUESTED) is still not answered, an
@@ -941,7 +942,7 @@ def held_outcome(was, t, d):
     that end. A use refused because the approval expired or was rejected, with no record of that end before it, is that
     end."""
     ids = d.get("rule_ids") or ()
-    if t == "approval.abandoned" and d.get("reason") == APP_RAN:
+    if t == "approval.abandoned" and d.get("reason") == APP_RAN and source == "signer":
         return was   # the app's word, recorded before this, is how the call came out; closing its hold changes nothing
     if t == "approval":
         return ANSWERS.get(d.get("decision"), d.get("decision"))
@@ -1006,7 +1007,7 @@ def review(records, rep, verdict, outcomes=None):
         elif t == "tool.result" and d.get("decision_id") and d["decision_id"] in dids:
             ran.add(dids[d["decision_id"]])
         elif t == "ext" and d.get("name") == "approval.harness" and d.get("in_place_of_gap") is True \
-                and cur.get(d.get("tool_call_id")) in asked:   # the app's word, before the call's result
+                and perms.get(cur.get(d.get("tool_call_id"))) == OPEN:   # the app's word, before the call's result, never over an answer
             perms[cur[d["tool_call_id"]]] = f"allowed by you in {APPS.get(d.get('harness'), 'the app')} (the app's word)"
         elif t == "constraint.added":
             out["constraints"].append({"kind": CONSTRAINTS.get(d.get("kind"), d.get("kind")), "seq": e.get("seq")})
@@ -1055,13 +1056,13 @@ def review(records, rep, verdict, outcomes=None):
                 asked.discard(mine)   # id: one held call, whose outcome the retry's use is
                 out["retries"] += 1
             if refused and held in perms:   # the call that tried it comes to it, unless it repeats the approval's state
-                now = held_outcome(perms[held], t, d)
+                now = held_outcome(perms[held], t, d, e.get("source"))
                 if now != perms[held] and mine in asked:
                     perms[mine] = now
             else:
                 call = mine if refused or held is None else held
                 if call in asked and (t == "approval" or t in OUTCOMES):   # a held call's: a deny or flag has none
-                    perms[call] = held_outcome(perms[call], t, d)
+                    perms[call] = held_outcome(perms[call], t, d, e.get("source"))
         if key and key not in out["first"]:
             out["first"][key] = e.get("seq")
     # a hold the run ended without an answer to

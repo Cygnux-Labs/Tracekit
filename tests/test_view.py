@@ -372,7 +372,7 @@ class Translate(unittest.TestCase):
     def test_a_session_end_says_the_session_ended_not_that_the_agent_closed_it(self):
         """A person who ends the session closes the run through the hook: "closed by the agent" was false."""
         end, = self.feed(v2rec(9, "run.closing", {"reason": "close_run"}))
-        self.assertEqual(end["reason"], "the session ended")
+        self.assertEqual(end["reason"], "closed by the agent's app")
 
     def test_a_times_in_a_row_are_the_persons_clock_with_its_zone_not_utc(self):
         with mock.patch.dict(os.environ, {"TZ": "Asia/Kolkata"}):

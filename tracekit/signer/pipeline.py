@@ -940,7 +940,7 @@ class RecordLog:
                 a["state"] = APPROVAL_ENDS[e["type"]]
                 if e["type"] == "approval.consumed":
                     a["consumed_at"] = e["seq"]   # SignerService._approval_consume
-                if e["data"].get("reason") == APP_RAN:   # SignerService._complete
+                if e["data"].get("reason") == APP_RAN and e.get("source") == "signer":   # SignerService._complete; a client may write the text
                     a["app_ran"] = True
                 used = [e.get("tool_call_id"), e.get("attempt", 0)]
                 if e["type"] == "approval.consumed" and used != [a["tool_call_id"], a["attempt"]]:   # a later call's

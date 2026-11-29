@@ -4006,7 +4006,12 @@ class SignerService:
             # the app's word stands in for the gap only in a same-user signer, where nothing is proof against the agent
             # anyway. lean: a call whose rules set a run label keeps its gap, the record that sets the label for a
             # verifier before 1.9; give this record a label of its own once no such verifier is in use
+            # and only for a hold nobody answered in Tracekit and no incident put on the call: a rejection, a revoke,
+            # an approval or an operator's or detector's hold keeps its gap, and the incident's approval its own end
+            appr = self.log.approvals.get(self.log.approval_index.get((*key, tcid, attempt))) or {}
             instead = allowed and (self.isolation or self._isolation(identity)) == "same-user" \
+                and not call.get("incident") and appr.get("state", "requested") in ("requested", "expired") \
+                and not (appr.get("answered") or appr.get("revoked")) \
                 and not (self.log.labels and self.log.labels.of_call(call["tool"], call["rule_ids"]))
             if allowed:
                 tx.emit(run, "ext", {"name": "approval.harness", "tool_call_id": tcid, "source": "hook",
@@ -4126,6 +4131,10 @@ class SignerService:
         written = []
 
         def fn(tx, run):
+            call = run["calls"].get(req["tool_call_id"])
+            if call is None:   # the hook reports on a call this client decided in this run, not on any id
+                raise RPCError("unknown_decision", f"{req['tool_call_id'][:128]} is not a call decided in this run")
+            self._hold(call, (None, None), req["tool_call_id"])
             written.append(tx.event(run, req, "ext", data, source="signer", tool_call_id=req["tool_call_id"]))
             return {"run_seq": written[0]}
         res = self.log.submit(identity, "observe_workspace", req, fn, key, late=True)
