@@ -41,6 +41,12 @@ def _error_text(res: Any) -> str:
     return said[:200] if isinstance(said, str) else ""
 
 
+def cached_tokens(usage: Any) -> int:
+    """The tokens a model step read from or wrote to its prompt cache: the timeline's count has them, so every count does."""
+    u = usage if isinstance(usage, dict) else {}
+    return _count(u.get("cache_read_input_tokens")) + _count(u.get("cache_creation_input_tokens"))
+
+
 def is_sensitive(run: Run, ev: Dict[str, Any]) -> Optional[str]:
     """'declared' if the run marked it sensitive (a signed run's policy decisions do), 'heuristic' if only the tool name
     suggests it: a run the signer recorded declares what it holds, and `Bash` running pytest is not a guess to make."""
@@ -1162,9 +1168,10 @@ def run_summary(run: Run, g: Optional[Graph] = None, al: Optional[List[Dict[str,
     task = next((run.value(e["ref"]) for e in run.of_type("input") if e.get("kind") == "task"), None)
     acts = run.of_type("action")
     decs = run.of_type("decision")
-    usage = {"input_tokens": 0, "output_tokens": 0}
+    usage = {"input_tokens": 0, "output_tokens": 0, "cached_tokens": 0}
     for d in decs:
-        for k in usage:
+        usage["cached_tokens"] += cached_tokens(d.get("usage"))
+        for k in ("input_tokens", "output_tokens"):
             usage[k] += _count((d.get("usage") if isinstance(d.get("usage"), dict) else {}).get(k))
     return {
         "run_id": run.run_id, "program": run.start.get("program", ""), "started": run.events[0]["ts"] if run.events else "",
@@ -1391,7 +1398,7 @@ def broken_summary(path: str, err: Exception) -> Dict[str, Any]:
     """The workspace row of a run that cannot be analysed: listed, with why, so a bad log never hides a run."""
     return {"run_id": os.path.basename(path), "program": "", "started": "", "task": None, "agents": [], "decisions": 0,
             "actions": 0, "messages": 0, "inputs": 0, "untrusted_inputs": 0, "errors": 0, "model_ms": 0, "tool_ms": 0,
-            "usage": {"input_tokens": 0, "output_tokens": 0}, "tests": 0, "confirmed_causes": 0,
+            "usage": {"input_tokens": 0, "output_tokens": 0, "cached_tokens": 0}, "tests": 0, "confirmed_causes": 0,
             "alerts": {"high": 1, "review": 0, "info": 0}, "integrity": "failed", "tools_run": [], "replayable": False,
             "finished": False, "blocked": 0, "guard": None, "broken": f"{type(err).__name__}: {err}"[:300]}
 

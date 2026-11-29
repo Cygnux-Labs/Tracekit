@@ -1347,7 +1347,7 @@ class Waterfall(unittest.TestCase):
         self.assertIn('<span class="ic tool" role="cell"><svg', out[3])  # tools keep their glyphs
 
 
-WF_RENDER = WF_NAMES + ["wfTokens", "wfLabel", "wfMark", "wfBarHtml", "wfRowHtml", "wfSortWord", "wfHeadHtml", "wfChipsHtml", "wfStripHtml",
+WF_RENDER = WF_NAMES + ["fmtInt", "fmtTok", "wfTokens", "wfLabel", "wfMark", "wfBarHtml", "wfRowHtml", "wfSortWord", "wfHeadHtml", "wfChipsHtml", "wfStripHtml",
                         "wfSeal", "wfFoot", "wfSelected", "WF", "wfReset", "renderWaterfall", "llmTurn"]
 # a run that is over (opened days later) with calls that ran when they should not have, waited for nobody, or left no result
 WF_ENDED = """

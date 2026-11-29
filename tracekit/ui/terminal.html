@@ -6162,8 +6162,8 @@
       const s = TIPS.sources, [w0, w1] = TIPS.window, days = Math.round((w1 - w0) / 86400), tr = s.transcripts, cx = s.codex;
       const also = s.signed.also || {};
       const span = s.signed.span ? ` from ${fmtD(s.signed.span[0])} ${fmtT(s.signed.span[0]).slice(0, 5)} to ${fmtD(s.signed.span[1])} ${fmtT(s.signed.span[1]).slice(0, 5)}, the viewer's live view` : "";
-      put("tipsp", `<div class="tips"><div class="tread">READ: ${esc(plural(s.signed.records, "signed record") + span)} (${esc(plural(s.signed.steps, "model step"))} with token counts, ${esc(plural(s.signed.holds, "held call"))})`
-        + esc(also.steps ? ` · ${plural(also.steps, "more signed model step")} of ${plural(also.runs, "run")} the transcripts also hold, counted once, at their signed counts` : "")
+      put("tipsp", `<div class="tips"><div class="tread">READ: ${esc(plural(s.signed.records, "signed record") + span)} (${esc(plural(s.signed.steps + (also.steps || 0), "signed model step"))} with token counts, ${esc(plural(s.signed.holds, "held call"))})`
+        + esc(also.steps ? ` · ${also.steps} of those steps, of ${plural(also.runs, "run")}, the transcripts also hold: counted once, at their signed counts` : "")
         + esc(s.signed.refused ? ` · ${plural(s.signed.refused, "signed model step")} not taken for a transcript's turn (another run's, or signed outside the turn's time): the transcript's counts stand` : "")
         + esc(TIPS.root ? ` · Claude Code's transcripts in ${TIPS.root}, read-only: ${plural(tr.files, "file")}, ${plural(tr.steps, "step")}` + (tr.unreadable ? `, ${tr.unreadable} unreadable` : "")
           + "; the tips list sessions from every project under that folder"
@@ -7998,7 +7998,7 @@
       const said = (c, t, a, at) => (c === a ? plural(c, "call") : `${c}/${a} calls`) + (at ? " · " + (t === at ? plural(t, "model turn") : `${t}/${at} model turns`) : "");
       return `<div class="fl">` + item("swap", said(calls, turns, allCalls, allTurns)) + item("fail", nf + " failed", nf ? "bad" : "")
         + (m.counts.held ? item("pause", nh + " held", nh ? "held" : "") : "") + (m.counts.deny ? item("stop", nd + " denied", nd ? "bad" : "") : "")
-        + (wfTokens(m.all) ? item("db", (tok >= 1000 ? +(tok / 1000).toFixed(1) + "K" : tok) + " tokens") : "") + item("clock", wfDur(Math.max(0, m.hi - m.lo)), "dur") + `</div>` + wfSeal(m);
+        + (wfTokens(m.all) ? item("db", fmtTok(tok) + " tokens") : "") + item("clock", wfDur(Math.max(0, m.hi - m.lo)), "dur") + `</div>` + wfSeal(m);
     }
     // the drawer's tab bodies
     const wfRule = x => `<div class="rl"><b>${esc(x.id)}</b> ${esc(x.reason || "(not in a policy this viewer has)")}${x.remedy ? `<div class="rm">what to do: ${esc(x.remedy)}</div>` : ""}</div>`;
@@ -9179,7 +9179,7 @@
     const noCalls = (none) => V2 && scope && RUNS.get(scope)?.decisions?.ask ? "The why log has no tool call yet. Calls held for a person show in CALLS." : none;
     function overviewView(el, d) {
       const s = d.summary, acts = d.nodes.filter(n => n.type === "action"), flagged = new Set(d.alerts.filter(a => a.severity === "high").map(a => a.node));
-      const tok = (s.usage.input_tokens || 0) + (s.usage.output_tokens || 0);
+      const tok = (s.usage.input_tokens || 0) + (s.usage.cached_tokens || 0) + (s.usage.output_tokens || 0);
       el.innerHTML = runHead(d) + `<div class="sec">WHAT THE AGENTS DID</div><div class="wflow">`
         + (acts.map(a => `<span class="wstep${flagged.has(a.id) ? " unt" : ""}" data-wwhy="${esc(a.id)}" data-wr="${esc(d.run_id)}" title="${esc(JSON.stringify(a.args))}">${esc(`${a.agent} · ${a.label}${flagged.has(a.id) ? " ⚑" : ""}`)}</span>`).join(" ") || `<span class="dim">${esc(noCalls("No tool calls."))}</span>`) + `</div>`
         + `<div class="sec">NEEDS ATTENTION</div>` + (d.alerts.map(a => {
@@ -9189,7 +9189,7 @@
             + (a.node && d.actions[a.node] ? `<span class="sub"><button type="button" data-wwhy="${esc(a.node)}" data-wr="${esc(d.run_id)}">INVESTIGATE →</button></span>` : "") + `</div>`;
         }).join("") || `<div class="empty">No alerts. No untrusted content reached a sensitive action.</div>`)
         // a time no event recorded is unknown, not zero
-        + tiles([["UNTRUSTED INPUTS", s.untrusted_inputs, "of " + s.inputs], ["MODEL TIME", d.nodes.some(n => n.type === "decision" && n.duration_ms != null) ? fms(s.model_ms) : "–"], ["TOOL TIME", acts.some(n => n.duration_ms != null) ? fms(s.tool_ms) : "–"], ["TOKENS", tok || "–", d.nodes.some(n => n.usage && n.usage.estimated) ? "estimated" : ""], ["ERRORS", s.errors, "", s.errors > 0], ["CAUSAL TESTS", s.tests, s.confirmed_causes + " confirmed"]])
+        + tiles([["UNTRUSTED INPUTS", s.untrusted_inputs, "of " + s.inputs], ["MODEL TIME", d.nodes.some(n => n.type === "decision" && n.duration_ms != null) ? fms(s.model_ms) : "–"], ["TOOL TIME", acts.some(n => n.duration_ms != null) ? fms(s.tool_ms) : "–"], ["TOKENS", tok ? fmtTok(tok) : "–", [d.nodes.some(n => n.usage && n.usage.estimated) ? "estimated" : "", tok ? "in + cached + out" : ""].filter(Boolean).join(" · ")], ["ERRORS", s.errors, "", s.errors > 0], ["CAUSAL TESTS", s.tests, s.confirmed_causes + " confirmed"]])
         + `<div class="sec">HOW TO READ THE EVIDENCE</div><dl class="kv"><dt>Reached</dt><dd>Content was in the context of a decision that led to the action. Recorded, not guessed. Says nothing about whether it mattered.</dd><dt>Confirmed cause</dt><dd>Replaying the run without it changed how often the action happens, with a 95% interval that excludes zero.</dd><dt>Ruled out</dt><dd>Replays without it changed nothing detectable. The interval shows how large an effect could still hide.</dd></dl>`;
       $("wvsum").textContent = `${s.alerts.high} high · ${s.alerts.review} review · ${s.alerts.stopped} stopped`;
     }
@@ -9346,7 +9346,7 @@
     function agentsView(el, d) {
       const M = d.matrix;
       el.innerHTML = `<div class="sec">AGENTS</div><table class="wt"><thead><tr><th>AGENT</th><th>ROLE</th><th>SPAWNED BY</th><th>MODEL CALLS</th><th>TOOL CALLS</th><th>SENT / RECEIVED</th><th>MODEL TIME</th><th>TOKENS</th></tr></thead><tbody>`
-        + d.agents.map(a => `<tr><td>${esc(a.name)}</td><td>${esc(a.role || "")}</td><td>${esc(a.parent || "")}</td><td>${esc(a.decisions || 0)}</td><td>${esc(a.actions || 0)}</td><td>${esc(`${a.sent || 0} / ${a.received || 0}`)}</td><td>${esc(a.model_ms ? `${a.model_ms} ms` : "–")}</td><td>${esc(a.tokens || "–")}</td></tr>`).join("") + `</tbody></table>`
+        + d.agents.map(a => `<tr><td>${esc(a.name)}</td><td>${esc(a.role || "")}</td><td>${esc(a.parent || "")}</td><td>${esc(a.decisions || 0)}</td><td>${esc(a.actions || 0)}</td><td>${esc(`${a.sent || 0} / ${a.received || 0}`)}</td><td>${esc(a.model_ms ? `${a.model_ms} ms` : "–")}</td><td title="input, cached and output tokens">${esc(a.tokens ? fmtTok(a.tokens) : "–")}</td></tr>`).join("") + `</tbody></table>`
         + `<div class="sec">CHANNELS USED · DO THE AGENTS LISTEN TO EACH OTHER?</div><table class="wt"><thead><tr><th>CHANNEL</th><th>MESSAGES</th><th>USED BY THE RECEIVER</th><th>TESTED INFLUENCE</th></tr></thead><tbody>`
         + (d.channels.map(c => `<tr><td>${esc(c.channel.replace("->", " → "))}</td><td>${esc(c.sent)}</td><td>${esc(`${c.used}/${c.sent}`)}</td><td>`
           + (c.tests.map(t => cell(t) + ` <span class="dim">${esc(t.target)}</span>`).join("<br>") || `<span class="dim">not tested: remove the channel in a replay to measure it</span>`) + `</td></tr>`).join("")

@@ -924,6 +924,19 @@ class ImportWithoutWhyLog(unittest.TestCase):
         self.assertEqual([(a["severity"], a["title"], a["detail"]) for a in got],
                          [("info", f"{ok['tool']} returned an error", "")])
 
+    def test_one_token_count_covers_input_cache_and_output_everywhere(self):
+        """OVERVIEW said 6,660 tokens where the timeline said 53.2K and AGENTS a third number: the cache's tokens were
+        in one count and not in the others."""
+        from tracekit.why.view import run_detail
+        run = load_run(import_v2._target(self.out, self.tk_run, "default"))
+        dec = run.of_type("decision")[0]
+        dec["usage"] = {"input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 5000,
+                        "cache_creation_input_tokens": 300}
+        detail = run_detail(run)
+        u = detail["summary"]["usage"]
+        self.assertEqual(u["input_tokens"] + u["cached_tokens"] + u["output_tokens"], 5420)
+        self.assertEqual(sum(a["tokens"] for a in detail["agents"]), 5420)
+
     def test_a_prompt_line_is_no_model_call(self):
         """A transcript's prompt line is a request alone (model "unknown"): it imported as a model call."""
         recs = import_v2.store_records(os.path.join(self.dir, "data"))[self.tk_run]
