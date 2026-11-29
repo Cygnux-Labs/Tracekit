@@ -225,6 +225,21 @@ class Translate(unittest.TestCase):
                          ({"created": 1, "modified": 1, "deleted": 2, "more": 2, "truncated": False}, "t1"))
         self.assertNotIn("effect", row["v2"])   # the hook's word about files: no kernel sensor's effect, never joined
 
+    def test_the_workspace_row_names_the_files_when_the_vault_gave_their_paths(self):
+        change = {"path_commitment": "hmac-sha256:" + "a1" * 32, "size": 2}
+        rec = v2rec(4, "ext", {"name": "workspace.effect", "tool_call_id": "t1", "source": "hook", "scan": "git",
+                               "more": 0, "truncated": False, "elapsed_ms": 5, "salt_id": "ab" * 16,
+                               "paths_commitment": "hmac-sha256:" + "c3" * 32,
+                               "changes": [{**change, "op": "modified"}, {**change, "op": "created"}]},
+                    source="signer", tool_call_id="t1")
+        self.assertTrue(view.wanted(rec))
+        tr = view.Translator(SERVER)
+        tr.content[("r1", 4)] = {"paths": ["app.py", "tests/test_x.py"]}
+        [row] = tr.feed(rec)
+        self.assertEqual(row["v2"]["workspace"]["files"], [["modified", "app.py"], ["created", "tests/test_x.py"]])
+        [bare] = self.feed(rec)   # a viewer that can't read the vault: the counts
+        self.assertNotIn("files", bare["v2"]["workspace"])
+
     def test_egress_network_totals_are_structured_effects_without_a_call_claim(self):
         [row] = self.feed(v2rec(7, "effect.observed", {
             "observer": "mtls:spiffe://acme/egress", "kind": "net", "host": "example.com", "port": 443,

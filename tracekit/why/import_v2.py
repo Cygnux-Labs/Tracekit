@@ -93,7 +93,8 @@ def cite(rec: Dict[str, Any]) -> Dict[str, Any]:
          "hash": rec["hash"]}
     commitment = ((d.get("output") or {}).get("hash") if e["type"] in ("input.observed", "tool.result")
                   else d.get("args_commitment") if e["type"] == "policy.decision"
-                  else d.get("content_digest") if e["type"] == "model.exchange" else None)
+                  else d.get("content_digest") if e["type"] == "model.exchange"
+                  else d.get("paths_commitment") if e["type"] == "ext" else None)
     if commitment:
         c["commitment"] = commitment
     return c

@@ -137,7 +137,7 @@ def _content(path, size, budget):
 
 def changes(before, after, budget_s=HASH_S):
     """{scan, changes, more, truncated, elapsed_ms} of what differs between two snapshots of one folder, or None when
-    nothing does and neither look was cut. A change is {op: created|modified|deleted, path_digest, size, digest?}."""
+    nothing does and neither look was cut. A change is {op: created|modified|deleted, path, size, digest?}."""
     start = time.monotonic()
     cut = before["cut"] or after["cut"]
     if before["scan"] != after["scan"]:   # a look that fell from git to a walk can't be compared with one that didn't
@@ -156,7 +156,7 @@ def changes(before, after, budget_s=HASH_S):
     budget, out = [READ_CAP], []
     for op, path, now in found[:MAX_CHANGES]:
         size = max(now[0], 0) if now else 0
-        c = {"op": op, "path_digest": _digest(path.encode("utf-8", "surrogateescape")), "size": size}
+        c = {"op": op, "path": path.encode("utf-8", "replace").decode("utf-8"), "size": size}
         if now and now[0] >= 0 and time.monotonic() - start < budget_s:
             digest = _content(os.path.join(root, path), size, budget)
             if digest:

@@ -174,7 +174,7 @@ class Released(Signed):
         verifies it and says it did not interpret the name."""
         run = self.register(ME)
         self.call(ME, "observe_workspace", **run, stream="s", client_seq=0, tool_call_id="tc-1", scan="git",
-                  changes=[{"op": "modified", "path_digest": "sha256:" + "ab" * 32, "size": 3,
+                  changes=[{"op": "modified", "path": "a.txt", "size": 3,
                             "digest": "sha256:" + "cd" * 32}])
         self.call(ME, "close_run", **run)
         return run

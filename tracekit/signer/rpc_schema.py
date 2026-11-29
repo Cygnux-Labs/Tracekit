@@ -372,13 +372,13 @@ REQUESTS = {
     "observe": _obj(_EVENT_REQ + ["source", "trust", "value"], **_EVENT, caller=IDENTITY, source=_str(256, minLength=1),
                     trust={"enum": ["trusted", "untrusted"]}, value=ANY),
     # the hook's report of the files that changed around a tool call (the signer writes ext workspace.effect): each
-    # change's path and, when the file was read, its content as sha256 digests the signer commits to under a salt of
-    # its own; `more` counts the changes past the list, `truncated` that the scan hit its time or file cap
+    # change's path and, when the file was read, its content as a sha256 digest. The signer commits to both under a salt
+    # of its own and keeps the paths only in the content vault; `more` counts the changes past the list, `truncated` that the scan hit its time or file cap
     "observe_workspace": _obj(_EVENT_REQ + ["tool_call_id", "scan", "changes"], **_EVENT, tool_call_id=ID,
                               scan={"enum": ["git", "walk"]},
                               changes={"type": "array", "maxItems": MAX_WORKSPACE_CHANGES, "items": _obj(
-                                  ["op", "path_digest", "size"], op={"enum": ["created", "modified", "deleted"]},
-                                  path_digest=DIGEST, size=SEQ, digest=DIGEST)},
+                                  ["op", "path", "size"], op={"enum": ["created", "modified", "deleted"]},
+                                  path=_str(1024, minLength=1), size=SEQ, digest=DIGEST)},
                               more=SEQ, truncated={"type": "boolean"}, elapsed_ms=SEQ),
     "state_write": _obj(_EVENT_REQ + ["key", "value_digest"], **_EVENT, key=_str(256, minLength=1), value_digest=DIGEST,
                         prev_digest={"oneOf": [DIGEST, {"type": "null"}]}),   # the state the write started from

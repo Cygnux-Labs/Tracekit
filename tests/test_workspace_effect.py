@@ -30,7 +30,7 @@ def sha(text):
 class Rpc(Signed):
     def observe(self, run, who=ME, seq=0, **kw):
         return self.call(who, "observe_workspace", **run, stream="s", client_seq=seq, tool_call_id="tc-1", scan="git",
-                         changes=[{"op": "created", "path_digest": sha("a.txt"), "size": 2, "digest": sha("x\n")}], **kw)
+                         changes=[{"op": "created", "path": "a.txt", "size": 2, "digest": sha("x\n")}], **kw)
 
     def records(self, run):
         return [r["event"] for r in self.s.log.storage.iter_run("default", run["run_id"])
@@ -64,17 +64,17 @@ class Rpc(Signed):
     def test_a_scan_with_no_digest_for_a_file_commits_the_path_only(self):
         run = self.register(ME)
         self.call(ME, "observe_workspace", **run, stream="s", client_seq=0, tool_call_id="tc-1", scan="walk",
-                  changes=[{"op": "deleted", "path_digest": DIGEST, "size": 0}])
+                  changes=[{"op": "deleted", "path": "a", "size": 0}])
         [c] = self.records(run)[0]["data"]["changes"]
         self.assertNotIn("digest_commitment", c)
 
     def test_the_caps_are_the_contracts(self):
         run = self.register(ME)
-        change = {"op": "created", "path_digest": DIGEST, "size": 1}
+        change = {"op": "created", "path": "a", "size": 1}
         for name, kw in (("201 changes", {"changes": [change] * 201}), ("an op the contract lacks",
                                                                         {"changes": [dict(change, op="renamed")]}),
                          ("a scan of another kind", {"scan": "inotify"}),
-                         ("a path in clear", {"changes": [dict(change, path_digest="app.py")]})):
+                         ("a path over 1024 characters", {"changes": [dict(change, path="x" * 1025)]})):
             with self.subTest(name):
                 with self.assertRaises(RPCError) as cm:
                     self.call(ME, "observe_workspace", **run, stream="s", client_seq=0, tool_call_id="tc-1",
@@ -134,7 +134,7 @@ class Look(unittest.TestCase):
         return workspace.changes(before, workspace.snapshot(self.root))
 
     def ops(self, report):
-        return {(c["op"], c["path_digest"]): c for c in report["changes"]}
+        return {(c["op"], c["path"]): c for c in report["changes"]}
 
     def test_a_created_a_modified_and_a_deleted_file_with_the_digests_of_their_content(self):
         self.git_repo()
@@ -146,12 +146,12 @@ class Look(unittest.TestCase):
         report = self.between(act)
         self.assertEqual((report["scan"], report["more"], report["truncated"]), ("git", 0, False))
         got = self.ops(report)
-        self.assertEqual(set(got), {("created", sha("new.txt")), ("modified", sha("c.txt")),
-                                    ("deleted", sha("b.txt"))})
-        self.assertEqual((got[("created", sha("new.txt"))]["digest"], got[("created", sha("new.txt"))]["size"]),
+        self.assertEqual(set(got), {("created", "new.txt"), ("modified", "c.txt"),
+                                    ("deleted", "b.txt")})
+        self.assertEqual((got[("created", "new.txt")]["digest"], got[("created", "new.txt")]["size"]),
                          (sha("x\n"), 2))
-        self.assertEqual(got[("modified", sha("c.txt"))]["digest"], sha("edited\n"))
-        self.assertNotIn("digest", got[("deleted", sha("b.txt"))])
+        self.assertEqual(got[("modified", "c.txt")]["digest"], sha("edited\n"))
+        self.assertNotIn("digest", got[("deleted", "b.txt")])
 
     def test_a_call_that_changes_nothing_is_no_report(self):
         self.git_repo()
@@ -163,7 +163,7 @@ class Look(unittest.TestCase):
         write(self.root, "u.txt", "untracked\n")
         self.assertIsNone(self.between(lambda: None))
         report = self.between(lambda: write(self.root, "c.txt", "dirty again\n"))
-        self.assertEqual(set(self.ops(report)), {("modified", sha("c.txt"))})
+        self.assertEqual(set(self.ops(report)), {("modified", "c.txt")})
 
     def test_a_dirty_file_the_call_restored_is_a_change_and_one_it_committed_is_not(self):
         self.git_repo()
@@ -171,7 +171,7 @@ class Look(unittest.TestCase):
         write(self.root, "u.txt", "untracked\n")
         report = self.between(lambda: subprocess.run(
             ["git", "-C", self.root, "checkout", "--", "c.txt"], check=True, capture_output=True))
-        self.assertEqual(set(self.ops(report)), {("modified", sha("c.txt"))})
+        self.assertEqual(set(self.ops(report)), {("modified", "c.txt")})
 
         def commit():
             for cmd in (["add", "u.txt"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "u"]):
@@ -181,20 +181,20 @@ class Look(unittest.TestCase):
     def test_an_ignored_folder_the_call_made_is_seen_as_a_whole(self):
         self.git_repo()
         report = self.between(lambda: write(self.root, "build/out.bin", "o"))
-        self.assertEqual(set(self.ops(report)), {("created", sha("build/"))})
+        self.assertEqual(set(self.ops(report)), {("created", "build/")})
         self.assertNotIn("digest", report["changes"][0])
 
     def test_git_itself_is_never_looked_at_and_a_folder_outside_git_is_walked(self):
         write(self.root, "a.txt", "a\n")
         write(self.root, ".git/HEAD", "ref\n")   # a folder named .git, not a repository's here: still skipped
         report = self.between(lambda: (write(self.root, "b.txt", "b\n"), write(self.root, ".git/x", "y")))
-        self.assertEqual((report["scan"], set(self.ops(report))), ("walk", {("created", sha("b.txt"))}))
+        self.assertEqual((report["scan"], set(self.ops(report))), ("walk", {("created", "b.txt")}))
 
     def test_a_walk_sees_a_deletion_and_a_modification_too(self):
         write(self.root, "a.txt", "a\n")
         write(self.root, "d/b.txt", "b\n")
         report = self.between(lambda: (os.remove(os.path.join(self.root, "d/b.txt")), write(self.root, "a.txt", "aa\n")))
-        self.assertEqual(set(self.ops(report)), {("deleted", sha("d/b.txt")), ("modified", sha("a.txt"))})
+        self.assertEqual(set(self.ops(report)), {("deleted", "d/b.txt"), ("modified", "a.txt")})
 
     def test_the_report_lists_200_changes_and_counts_the_rest(self):
         self.git_repo()
@@ -206,8 +206,8 @@ class Look(unittest.TestCase):
         with mock.patch.object(workspace, "FILE_CAP", 4):
             report = self.between(lambda: (write(self.root, "big.txt", "123456789"), write(self.root, "s.txt", "12")))
         got = self.ops(report)
-        self.assertEqual((got[("created", sha("big.txt"))]["size"], "digest" in got[("created", sha("big.txt"))],
-                          got[("created", sha("s.txt"))]["digest"]), (9, False, sha("12")))
+        self.assertEqual((got[("created", "big.txt")]["size"], "digest" in got[("created", "big.txt")],
+                          got[("created", "s.txt")]["digest"]), (9, False, sha("12")))
 
     def test_a_look_past_the_file_cap_says_truncated(self):
         for i in range(8):

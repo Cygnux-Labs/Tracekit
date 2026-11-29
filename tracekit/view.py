@@ -777,12 +777,17 @@ class Translator(observe.Translator):
             n = {op: sum(1 for c in d["changes"] if isinstance(c, dict) and c.get("op") == op)
                  for op in ("created", "modified", "deleted")}
             more = d["more"] if type(d.get("more")) is int else 0
+            kept = self.content.pop((e["run_id"], e.get("run_seq")), None)   # the paths, when the vault has them
+            paths = kept.get("paths") if isinstance(kept, dict) else None
+            named = [[c.get("op"), p] for c, p in zip(d["changes"], paths)
+                     if isinstance(c, dict) and isinstance(p, str)] if isinstance(paths, list) else []
             return note(f"WORKSPACE · the hook saw {sum(n.values()) + more} file(s) change",
                         f"{n['created']} created, {n['modified']} modified, {n['deleted']} deleted"
                         + (f", {more} more not listed" if more else "") + (" · the scan was cut short"
                                                                          if d.get("truncated") else "")
-                        + " · the hook's report; the paths are committed, not shown", "EFFECT",
-                        workspace={**n, "more": more, "truncated": d.get("truncated") is True})
+                        + (" · the hook's report" if named else " · the hook's report; the paths are committed, not shown"), "EFFECT",
+                        workspace={**n, "more": more, "truncated": d.get("truncated") is True,
+                                   **({"files": named[:12]} if named else {})})
         if t == "ext" and d.get("name") == "pcm.sent":   # a proof-carrying message the signer signed: a row, not an alert
             return note("PCM · MESSAGE SENT", f"to {d.get('to')} · message {d.get('id')} · intent {d.get('intent')}",
                         "STATE")
@@ -1030,13 +1035,15 @@ def review(records, rep, verdict, outcomes=None):
 
 
 def wanted(r):
-    """Whether the viewer (and tracekit tips) reads record r's kept content: a decision's arguments, a model exchange's
+    """Whether the viewer (and tracekit tips) reads record r's kept content: a decision's arguments, the paths of a
+    workspace.effect, a model exchange's
     content, and the trusted observes TIPS' lessons read: a prompt's typed part and the lessons a session was given
     (the hooks send them), and a person's answer to a lesson (tracekit tips sends it)."""
     e = r["event"]
     d = e.get("data") or {}
     return bool(e["type"] == "policy.decision" and d.get("args_commitment")
                 or e["type"] == "model.exchange" and d.get("content_digest")
+                or e["type"] == "ext" and d.get("name") == "workspace.effect" and d.get("paths_commitment")
                 or e["type"] == "input.observed" and d.get("trust") == "trusted" and (
                     str(d.get("source")).endswith(lessons.PROMPT)
                     or d.get("source") in (lessons.SOURCE, lessons.PERSON)))

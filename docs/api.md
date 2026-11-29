@@ -573,8 +573,9 @@ connections from a kernel sensor. Each call also counts as a heartbeat of the ob
 
 Records what a harness hook saw change on disk around one tool call: the files it created, modified or deleted in the
 session's folder, each as a path and, when it read the file, a content digest. The signer records an `ext` record
-`workspace.effect` ([format](format-v2.md#3-events)) that commits to each digest under a salt of its own, so no path or
-file content is in the record. It is the hook's word, signed as such: the signer checks none of it against the disk. A
+`workspace.effect` ([format](format-v2.md#3-events)) that commits to each path and digest under a salt of its own, so
+no path or file content is in the record; the paths go to the content vault, when the signer keeps one, like a call's
+arguments. It is the hook's word, signed as such: the signer checks none of it against the disk. A
 call that changed nothing is not reported. `more` counts the changes past the 200 `changes` lists; `truncated` says the
 scan hit its time or file cap. Added in version 30.
 
@@ -598,7 +599,7 @@ lists `observe_workspace`.
 | `scan` | one of `git`, `walk` | yes |  |
 | `changes` | list of objects | yes | up to 200 items |
 | `changes[].op` | one of `created`, `modified`, `deleted` | yes |  |
-| `changes[].path_digest` | text | yes | up to 71 characters; matches `^sha256:[0-9a-f]{64}(?![\s\S])` |
+| `changes[].path` | text | yes | 1 to 1024 characters |
 | `changes[].size` | whole number | yes |  |
 | `changes[].digest` | text | no | up to 71 characters; matches `^sha256:[0-9a-f]{64}(?![\s\S])` |
 | `more` | whole number | no |  |
