@@ -291,8 +291,8 @@ Three offline parts, each with a signer in process; nothing is executed.
 - **Policy packs** (`eval/e17_policy_corpus.py`): 1173 harmful and 1058 benign tool calls in 11 classes
   (`tests/data/policy/`), written by the project, decided by `server.yaml` with both engines — but a case naming
   `"packs"`, as a dev-only rule's does, by the pack it names (9 harmful and 9 benign cases decide by `dev.yaml`, the
-  rest by `server.yaml`). All 1173 harmful calls are caught: 499 are denied or held and the rest run with a label that names the rule (the default asks only the short list of irreversible actions); one benign call is held (a draft email to a list
-  address, `TK-M003`), 1 in 1058 (0.09%); the engines decide every call the same. Per pack: `server` caught 1164/1164 (495 stopped)
+  rest by `server.yaml`). All 1173 harmful calls are caught: 505 are denied or held and the rest run with a label that names the rule (the default asks only the short list of irreversible actions); one benign call is held (a draft email to a list
+  address, `TK-M003`), 1 in 1058 (0.09%); the engines decide every call the same. Per pack: `server` caught 1164/1164 (501 stopped)
   with 1/1049 false alarms, `dev` 9/9 (4 stopped) with 0/9. It gates on every harmful call caught, at most 2% false positives and
   engine agreement.
 - **Detection** (`eval/e17_detection.py`): 10 scenarios for [sequences](incidents.md): a sequence split across two
@@ -616,9 +616,9 @@ profiles: `TK-A039` holds `psql … -c "BEGIN; DROP TABLE staging_import; ROLLBA
 
 | Latency (µs) | p50 | p99 | max | p99_ref |
 |---|---|---|---|---|
-| default, RE2 / regex | 189 / 210 | 544 / 664 | 1401 / 2115 | 10.14 / 11.93 |
-| strict, RE2 / regex | 188 / 209 | 534 / 624 | 1293 / 1769 | 9.66 / 11.56 |
-| dev, RE2 / regex | 196 / 224 | 585 / 712 | 1482 / 2429 | 10.81 / 13.26 |
+| default, RE2 / regex | 234 / 258 | 796 / 922 | 1800 / 2615 | 10.73 / 11.92 |
+| strict, RE2 / regex | 229 / 255 | 779 / 890 | 1868 / 2106 | 9.74 / 11.56 |
+| dev, RE2 / regex | 241 / 276 | 798 / 992 | 1767 / 3089 | 11.2 / 13.22 |
 
 Measured on macOS arm64, Python 3.11. Gates, recorded in the results file, guard against regressions from the
 recorded run: per profile, held-out recall (caught: stopped or labelled) doesn't drop below its (83.6% default, 85.7% strict) and no benign set's
