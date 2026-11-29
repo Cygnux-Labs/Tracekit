@@ -215,8 +215,12 @@ LAPTOP = None
 
 def laptop_policy():
     global LAPTOP
-    if LAPTOP is None:   # the laptop default, opted in as docs/approvals.md#the-ai-approver shows
-        pol, errors = pc.build(os.path.join(ROOT, "tracekit", "policy2", "packs", "dev.yaml"))
+    if LAPTOP is None:   # the laptop default, opted in as docs/approvals.md#the-ai-approver shows: the rules the AI
+        # approver answers are asked (the default asks only the short list of irreversible actions)
+        pol, errors = pc.build(os.path.join(ROOT, "tracekit", "policy2", "packs", "dev.yaml"), posture=False)
+        pol["asked"] = [*pol["asked"], *pc.APPROVER_RULES[1:]]   # (TK-SHELL-PARSE is on_parse_error)
+        errors += pc._asked(pol, "laptop")
+        pol["on_parse_error"] = "ask"
         pol["approval_agent"] = {"mode": "enforce", "rules": list(pc.APPROVER_RULES),
                                  "run": {"clean": ["secrets_access"]}}
         assert not errors and not pc._lint(pol, "laptop"), errors

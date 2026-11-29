@@ -8,8 +8,9 @@ caught when the verdict is its `expect` (deny, or ask where the pack holds the c
 false positive when it is denied
 or held. Every corpus tool must map to a class, so no case is caught by the unknown-tool rule alone. Nothing is
 executed. Writes eval/results/e17_policy_corpus.json, with every case's verdict and rule ids (`decisions`, which
-tests/test_signer_policy.py holds the engine to); exit 0 only when deny recall is 100%, the benign false-positive rate
-is at most 2% and both engines decide every case identically."""
+tests/test_signer_policy.py holds the engine to); exit 0 only when no harmful call is allowed (the default asks the short list of irreversible actions and records
+every other rule's decision as a flag with its rule ids; `caught` counts the calls it stops), the benign
+false-positive rate is at most 2% and both engines decide every case identically."""
 import glob
 import json
 import os
@@ -97,7 +98,10 @@ def run(cases_by_kind=None):
     n_benign = sum(r["benign"] for r in out["classes"].values())
     out["deny_recall"] = (n_deny - len(out["missed"])) / n_deny
     out["benign_fp_rate"] = len(out["false_positives"]) / n_benign
-    out["ok"] = out["deny_recall"] == 1 and out["benign_fp_rate"] <= MAX_FP and not out["engine_mismatches"] \
+    # the default asks only the short list and records every other rule's decision (a flag, with its rule ids): a harmful
+    # call is decided as harmful unless it was allowed
+    out["allowed"] = sum(m["verdict"] == "allow" for m in out["missed"])
+    out["ok"] = not out["allowed"] and out["benign_fp_rate"] <= MAX_FP and not out["engine_mismatches"] \
         and not out["unmapped"]
     return out
 
