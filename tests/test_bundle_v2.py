@@ -253,8 +253,9 @@ def spool_records(window=None, events=None, gap=True, late=None, gap_data=None):
                           "missed_events": 0, "dropped": 0}, {}),
                  ("ext", {"name": "spool.event", "source": "hook", "window_seq": 5, "i": 2, "ts": base + "11:59:40.000000Z",
                           "event": "post", "mac": "ok", "salt_id": "ab" * 16, "tool_call_id": "t0", "status": "ok",
-                          "late": True, "result_commitment": "hmac-sha256:" + "c3" * 32, **late}, {})]
-    return [*gaps, ("ext", w, {}), *(("ext", x, {}) for x in e), *extra]
+                          "late": True, "result_commitment": "hmac-sha256:" + "c3" * 32, **late},
+                  {"tool_call_id": "t0"})]
+    return [*gaps, ("ext", w, {}), *(("ext", x, {"tool_call_id": x["tool_call_id"]}) for x in e), *extra]
 
 
 def spool_bundle(log, out, **over):

@@ -359,11 +359,12 @@ class Reviewed(SpoolCalls):
     def test_a_refused_spool_call_steps_no_key(self):
         self.live()
         self.kept(1)
-        self.s.quotas._buckets.clear()
-        with mock.patch.object(self.s.quotas, "take_lines", side_effect=RPCError("quota_exceeded", "x")):
+        steps = []
+        with mock.patch.object(self.s.quotas, "take_lines", side_effect=RPCError("quota_exceeded", "x")), \
+                mock.patch.object(svc.spool, "step", lambda k: steps.append(1)):
             with self.assertRaises(RPCError):
                 self.send()
-        self.assertEqual(self.s._spool_keys, {})
+        self.assertEqual((steps, self.s._spool_keys), ([], {}))   # (nothing was derived for a call it refused)
 
     def test_keys_are_stepped_from_where_the_signer_last_was_not_from_the_root(self):
         self.live()
