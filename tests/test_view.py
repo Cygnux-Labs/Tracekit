@@ -213,6 +213,18 @@ class Translate(unittest.TestCase):
         self.assertEqual((policy["tape"], policy["title"]), ("STATE", "OPENSHELL POLICY · approved"))
         self.assertIn("by user:dev@example.com · policy 3f3f3f3f3f3f3f3f", policy["text"])
 
+    def test_the_hooks_workspace_effect_is_a_row_with_counts_for_its_call(self):
+        change = {"path_commitment": "hmac-sha256:" + "a1" * 32, "size": 2}
+        [row] = self.feed(v2rec(4, "ext", {
+            "name": "workspace.effect", "tool_call_id": "t1", "source": "hook", "scan": "git", "more": 2,
+            "truncated": False, "elapsed_ms": 5, "salt_id": "ab" * 16, "changes": [
+                {**change, "op": "created"}, {**change, "op": "modified"}, {**change, "op": "deleted"},
+                {**change, "op": "deleted"}]}, source="signer", tool_call_id="t1"))
+        self.assertEqual((row["tape"], row["title"]), ("EFFECT", "WORKSPACE · the hook saw 6 file(s) change"))
+        self.assertEqual((row["v2"]["workspace"], row["v2"]["tool_use_id"]),
+                         ({"created": 1, "modified": 1, "deleted": 2, "more": 2, "truncated": False}, "t1"))
+        self.assertNotIn("effect", row["v2"])   # the hook's word about files: no kernel sensor's effect, never joined
+
     def test_egress_network_totals_are_structured_effects_without_a_call_claim(self):
         [row] = self.feed(v2rec(7, "effect.observed", {
             "observer": "mtls:spiffe://acme/egress", "kind": "net", "host": "example.com", "port": 443,

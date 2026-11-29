@@ -765,7 +765,7 @@ class FullPass(unittest.TestCase):
         """The tape listed a run's calls newest first, as rule text ("HOLD Bash TK-A056 a push to the default branch ...")."""
         needs_node(self)
         out = json.loads(page_js(self.TAPE + ["ANSWER", "lastAnswer", "ended", "used", "callState", "FIELD", "subject", "VERBS",
-                                              "callSubject", "callRules", "callSentence"], """
+                                              "callSubject", "callRules", "workspaceWords", "callSentence", "callSentenceOf"], """
             const el = {}, $ = id => el[id] ??= { textContent: "", innerHTML: "" }, put = (id, h) => { $(id).innerHTML = h; };
             const label = a => a.name, fmtT = String, rel = s => s, srcOf = () => "SIGNED", actMatch = () => true, ag = { name: "a1", id: "a1", session: "r1" };
             let F = { agent: null, tool: null, file: null, flag: false, find: null, kind: null }, selected = null;
@@ -777,18 +777,21 @@ class FullPass(unittest.TestCase):
               act("Bash", { command: "git push origin main" }, { v2: { decision: "ask", rules: [{ id: "TK-A056" }] } }),
               act("Bash", {}, { denied: true, v2: { rules: [{ id: "TK-D003" }] } }), act("WebFetch", {}, { v2: { decision: "ask", rules: [] } }),
               act("Bash", { command: "ls" }, { error: true }), act("Read", { file_path: "x" }, { denied: true }),
-              act("Bash", { command: "git push origin main" }, { v2: { decision: "ask" }, approvals: [{ v2: { approval: "reject" } }] })];
+              act("Bash", { command: "git push origin main" }, { v2: { decision: "ask" }, approvals: [{ v2: { approval: "reject" } }] }),
+              act("Bash", { command: "echo x > a.txt" }, { post: {}, workspace: { created: 1, modified: 2, deleted: 3, more: 4 } }),
+              act("Bash", { command: "ls" }, { post: {}, workspace: { created: 0, modified: 0, deleted: 0, more: 0 } })];
             S.tape = said.map((act, i) => ({ ts: 10 + i, i, agent: ag, ev: "TOOL", act, text: act.tool, rec: { event: "PreToolUse" } }));
             renderTape();
             const cells = [...$("tape").innerHTML.matchAll(/<td class="c-time">(.*?)<\/td>.*?<span class="ptool">.*? <\/span>(.*?)<\/td><td class="c-st">(.*?)<\/td>/g)].map(m => [m[1], m[2], m[3].replace(/<[^>]+>/g, "|")]);
             process.stdout.write(JSON.stringify([cells, $("tapesum").textContent, said.map(callSentence)]));"""))
         cells, summary, said = out
-        self.assertEqual([c[0] for c in cells], [str(n) for n in range(10, 20)])   # oldest first
-        self.assertEqual(summary, "10 events · oldest first")
+        self.assertEqual([c[0] for c in cells], [str(n) for n in range(10, 22)])   # oldest first
+        self.assertEqual(summary, "12 events · oldest first")
         self.assertEqual(said, ["Ran pytest -q", "Edited app.py", "Read app.py", "Tried cat ~/.aws/credentials: stopped",
                                 "git push origin main: held for you", "Tried a Bash call (command not recorded): stopped",
                                 "WebFetch (arguments not recorded): held for you", "Ran ls: failed", "Tried to read x: stopped",
-                                "git push origin main: held, then rejected"])
+                                "git push origin main: held, then rejected",
+                                "Ran echo x > a.txt · created 1 file, changed 2 files, deleted 3 files and 4 more", "Ran ls"])
         self.assertEqual(cells[3][1:], ["Tried cat ~/.aws/credentials: stopped", "|BLOCKED||TK-S004 TK-F005|"])   # the rule ids, muted, last
         self.assertEqual(cells[4][1:], ["git push origin main: held for you", "|TO ANSWER||TK-A056|"])
         # TIMELINE's row keeps room for the command beside the HELD and rejected badges (it read "Bash g.")

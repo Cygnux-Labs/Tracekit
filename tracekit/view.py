@@ -772,6 +772,17 @@ class Translator(observe.Translator):
                          + (f" by {d['by']}" if d.get("by") else "")
                          + (f" · policy {str(d['policy_hash'])[:16]}" if d.get("policy_hash") else "")
                          + f" · via {d.get('observer')}; its message is committed, not shown", "STATE")
+        if t == "ext" and d.get("name") == "workspace.effect" and isinstance(d.get("changes"), list):
+            # the hook's report of files that changed around a call (its paths are commitments): the counts, for the call
+            n = {op: sum(1 for c in d["changes"] if isinstance(c, dict) and c.get("op") == op)
+                 for op in ("created", "modified", "deleted")}
+            more = d["more"] if type(d.get("more")) is int else 0
+            return note(f"WORKSPACE · the hook saw {sum(n.values()) + more} file(s) change",
+                        f"{n['created']} created, {n['modified']} modified, {n['deleted']} deleted"
+                        + (f", {more} more not listed" if more else "") + (" · the scan was cut short"
+                                                                         if d.get("truncated") else "")
+                        + " · the hook's report; the paths are committed, not shown", "EFFECT",
+                        workspace={**n, "more": more, "truncated": d.get("truncated") is True})
         if t == "ext" and d.get("name") == "pcm.sent":   # a proof-carrying message the signer signed: a row, not an alert
             return note("PCM · MESSAGE SENT", f"to {d.get('to')} · message {d.get('id')} · intent {d.get('intent')}",
                         "STATE")

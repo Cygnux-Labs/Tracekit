@@ -5680,7 +5680,16 @@
     const VERBS = Object.assign(Object.create(null), { Bash: ["Ran", ""], Read: ["Read", "to read"], Edit: ["Edited", "to edit"], MultiEdit: ["Edited", "to edit"], Write: ["Wrote", "to write"], NotebookEdit: ["Edited", "to edit"], WebFetch: ["Fetched", "to fetch"], WebSearch: ["Searched for", "to search for"], Grep: ["Searched for", "to search for"], Glob: ["Listed", "to list"] });
     const callSubject = a => a.input && Object.keys(a.input).length ? rel(subject(a.tool, a.input), a.pre?.cwd).replace(/\s+/g, " ").trim() : (a.tool === "Bash" ? "command" : "arguments") + " not recorded";
     const callRules = a => (a.v2 ? (a.v2.rules || []).map(x => x.id) : a.reasons || []).join(" ");
+    // what the hook saw change on disk around the call (the signer's workspace.effect record: counts only, its paths are commitments)
+    function workspaceWords(w) {
+      const n = k => k + " file" + (k === 1 ? "" : "s");
+      const parts = [w?.created && "created " + n(w.created), w?.modified && "changed " + n(w.modified), w?.deleted && "deleted " + n(w.deleted)].filter(Boolean);
+      return parts.length ? " · " + parts.join(", ") + (w.more ? " and " + w.more + " more" : "") : "";
+    }
     function callSentence(a) {
+      return callSentenceOf(a) + workspaceWords(a.workspace);
+    }
+    function callSentenceOf(a) {
       const what = callSubject(a), lost = / not recorded$/.test(what), [past, inf] = VERBS[a.tool] || [a.tool, ""];
       const named = lost ? (a.tool === "Bash" ? "a Bash call (" + what + ")" : "(" + what + ")") : what;
       const bare = a.tool === "Bash" ? named : a.tool + " " + named, did = VERBS[a.tool] ? past + " " + named : bare, tried = "Tried " + (inf ? inf + " " : a.tool === "Bash" ? "" : a.tool + " ") + named;
@@ -5818,7 +5827,7 @@
       if (ev === "log") { sessionOf(r); pushTape({ ts: r.ts, agent: agentOf(r), ev: "SAYS", text: r.text || r.message || "log", rec: r }); return; }
       // v0.2 events, translated by `tracekit observe`
       if (ev === "tk_run") return;  // a run's verdict before a checkpoint covers it: the run list only
-      if (ev === "tk_note") { pushTape({ ts: r.ts, agent: agentOf(r), ev: r.tape, text: r.title + " · " + r.text, rec: r }); return; }
+      if (ev === "tk_note") { const w = r.v2?.workspace, call = w && S.actions.get(tuid(r)); if (call) call.workspace = w; pushTape({ ts: r.ts, agent: agentOf(r), ev: r.tape, text: r.title + " · " + r.text, rec: r }); return; }
       if (ev === "tk_alert") {
         // a verifier report of a run with no record shown (it failed) is no agent: no lane, not counted
         const a = agentOf(r, !r.review) || { ...S.signer, signer: false, session: r.session_id || "", name: "run" };
