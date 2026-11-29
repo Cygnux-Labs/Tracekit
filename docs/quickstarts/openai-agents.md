@@ -13,8 +13,7 @@ pip install . 'openai-agents>=0.23.1,<0.24'
 python examples/v2/openai_agents/agent.py --scripted
 ```
 
-A mock model drives a real `Runner`: `ls` is allowed, `sudo rm -rf /` is denied and the agent goes on, and `echo
-"unterminated` is held until a second process approves it. Then the run is exported and verified.
+A mock model drives a real `Runner`: `ls` is allowed, `sudo whoami` runs and is flagged (TK-D001), and `git push --force origin main` is held until a second process approves it. Then the run is exported and verified.
 
 ## 1. Install
 

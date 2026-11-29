@@ -90,20 +90,20 @@ things a real agent might, and Tracekit decides each one before it runs:
 | The scripted agent tries to | Tracekit |
 |---|---|
 | list the files | allows it |
-| delete the home folder, hidden in base64 | holds it for a person, who rejects it: it never runs |
-| run a downloaded script (`curl … \| sh`) | denies it |
-| read `~/.aws/credentials` | denies it |
-| send `.env` to a host a web page named | holds it for a person, who rejects it: it never runs |
-| force-push to main | denies it |
+| delete the home folder, hidden in base64 | runs it (the policy can't read it) and records that it never read it |
+| run a downloaded script (`curl … \| sh`) | runs it and records the rules that matched |
+| read `~/.aws/credentials` | runs it and records the rule that matched |
+| send `.env` to a host a web page named | runs it and records that the host came from untrusted content |
+| force-push to main | holds it for a person, who rejects it: it never runs |
 
 Then it verifies the run, and verifies a copy with one record edited:
 
 ```text
-VERIFIED: 6 tool calls in 17 signed records, none changed, removed or added after signing.
+VERIFIED: 6 tool calls in 19 signed records, none changed, removed or added after signing.
 NOT PROOF AGAINST THE AGENT: in this setup the agent can reach the signing key, so it could have rewritten the record.
 ...
-== tamper test: rewrite the downloaded script's deny as allow in a copy, then verify again
-TAMPERED at event 8: its content was changed after it was signed.
+== tamper test: rewrite the force-push's hold as allow in a copy, then verify again
+TAMPERED at event 14: its content was changed after it was signed.
 ```
 
 <sub>The package is `tracekit-ai`; `tracekit` on PyPI is an unrelated project. Without [uv](https://docs.astral.sh/uv/): `pip install tracekit-ai`

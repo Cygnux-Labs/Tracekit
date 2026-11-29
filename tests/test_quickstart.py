@@ -20,7 +20,7 @@ from quickstart_agents import AGENTS, REFUSED
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUDGET_S = 300
 STEPS_BUDGET_S = 120   # install, run the agent, `tracekit last`: the framework itself is the agent the user has
-HELD = {"command": 'echo "unterminated'}   # the signer can't parse it, so it asks (TK-SHELL-PARSE)
+HELD = {"command": "git push --force origin main"}   # a force push can't be undone, so it asks (TK-D003)
 
 
 def sh(*argv, env, code=0, **kw):
@@ -88,8 +88,10 @@ class Quickstart(unittest.TestCase):
                 out = json.loads(self.sh(self.py, path).stdout.splitlines()[-1])   # step 2
                 run_s = time.monotonic() - t
                 self.assertTrue(out[0].startswith("ran "), out)
-                if name != "openai":
+                if name == "mcp":
                     self.assertIn(REFUSED, out[1])
+                elif name != "openai":
+                    self.assertTrue(out[1].startswith("ran "), out)
                 took = self.install_s + run_s + self.last()
                 print(f"\nquickstart ({name}): install {self.install_s:.1f} s + agent {run_s:.1f} s + tracekit last = "
                       f"{took:.1f} s", file=sys.stderr)

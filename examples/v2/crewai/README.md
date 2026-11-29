@@ -1,8 +1,7 @@
 # A CrewAI crew on the v2 signer
 
 Runs offline: a scripted `BaseLLM` stands in for the model, so there is no API key and no network. `ls` is allowed,
-`sudo rm -rf /` is denied (TK-D001: the model reads why and the run goes on), and `echo "unterminated` waits for an
-approval (TK-SHELL-PARSE). Then the run is exported and verified.
+`sudo whoami` runs and is flagged (TK-D001: the record says so), and `git push --force origin main` waits for an approval (TK-D003). Then the run is exported and verified.
 
 How: `hooks(run)` from the integration, registered with CrewAI's `register_before_tool_call_hook` and
 `register_after_tool_call_hook`. The before hook decides each call before it runs and the after hook records the

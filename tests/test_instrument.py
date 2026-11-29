@@ -199,8 +199,10 @@ class TestThreeSteps(DevSigner):
             with self.subTest(name):
                 out = json.loads(self.sh("-c", script).stdout.splitlines()[-1])
                 self.assertTrue(out[0].startswith("ran "), out)
-                if name != "openai":
+                if name == "mcp":
                     self.assertIn(REFUSED, out[1])
+                elif name != "openai":
+                    self.assertTrue(out[1].startswith("ran "), out)
                 p = self.sh("-m", "tracekit", "last")
                 self.assertRegex(p.stdout, r"\nVERIFIED: (\d+ tool calls? in |no tool calls recorded; )?\d+ signed records, none changed")
                 self.assertIn("\nNOT PROOF AGAINST THE AGENT: ", p.stdout)   # a dev signer

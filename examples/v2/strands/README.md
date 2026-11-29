@@ -1,8 +1,7 @@
 # A Strands agent on the v2 signer
 
 Runs offline: a scripted `Model` stands in for the model, so there is no API key and no network. `ls` is allowed,
-`sudo rm -rf /` is denied (TK-D001: the model reads why as an error tool result and the run goes on), and
-`echo "unterminated` waits for an approval (TK-SHELL-PARSE). Then the run is exported and verified.
+`sudo whoami` runs and is flagged (TK-D001: the record says so), and `git push --force origin main` waits for an approval (TK-D003). Then the run is exported and verified.
 
 How: `hooks=[Tracekit(run)]` on the agent. Its `BeforeToolCallEvent` callbacks decide each call before it runs and its
 `AfterToolCallEvent` callback records the outcome after ([the integration page](../../../docs/integrations/strands.md)).

@@ -1,6 +1,5 @@
 """An OpenAI Agents SDK agent on the v2 signer, offline: a mock model asks for three shell commands. The dev signer
-allows `ls`, denies `sudo rm -rf /` (the model gets the refusal as the tool output and goes on) and holds an unparsable
-command: the run is interrupted until a person approves, then resumed. Then the run is exported and verified.
+allows `ls`, allows `sudo whoami` and flags it (TK-D001) and holds `git push --force origin main`: the run is interrupted until a person approves, then resumed. Then the run is exported and verified.
 
     python examples/v2/openai_agents/agent.py [--scripted]
 """

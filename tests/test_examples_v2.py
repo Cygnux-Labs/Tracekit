@@ -1,7 +1,8 @@
 """The v2 examples (examples/v2/<framework>/agent.py) run to completion in scripted mode on a dev signer they start on
-demand, each with its deny, its approval and a verified bundle; and `tracekit demo --server` verifies its bundle and
+demand, each with its flagged call, its approval and a verified bundle; and `tracekit demo --server` verifies its bundle and
 fails the tampered copy. A temp HOME and runtime dir keep them off the user's own dev signer."""
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
@@ -49,7 +51,15 @@ class Examples(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("Integrity: VERIFIED.\nAssurance: dev", p.stdout)
         self.assertIn("approved: apr-", p.stdout)
-        self.assertIn("blocked by policy: TK-DEMO-DENY" if name == "mcp" else "TK-D001", p.stdout)
+        if name == "mcp":
+            self.assertIn("blocked by policy: TK-DEMO-DENY", p.stdout)
+        else:   # `sudo whoami` runs, and its signed decision is a flag that names the rule
+            bundle = os.path.join(self.dir, re.search(r"^\$ tracekit verify (\S+\.tkb) ", p.stdout, re.M).group(1))
+            with zipfile.ZipFile(bundle) as z:
+                events = [json.loads(line)["event"] for n in z.namelist() if n.startswith("runs/")
+                          for line in z.read(n).splitlines()]
+            sudo = [e["data"] for e in events if e["type"] == "policy.decision" and "TK-D001" in e["data"]["rule_ids"]]
+            self.assertEqual([d["decision"] for d in sudo], ["flag"], p.stdout)
         return p.stdout
 
     def test_custom(self):
@@ -125,14 +135,14 @@ class DemoServer(unittest.TestCase):
         # each scripted call's verdict and first rule under the server pack as shipped
         self.assertIn("\n  policy: server pack\n", verified)
         self.assertEqual(re.findall(r"': (\w+) ?(\S*)", verified),
-                         [("allow", ""), ("ask", "TK-SHELL-PARSE"), ("deny", "TK-D002"), ("deny", "TK-S004"),
-                          ("ask", "TK-P003"), ("deny", "TK-D003")])
-        self.assertEqual(len(re.findall(r"^    rejected apr-[0-9a-f]{32}: it never runs$", verified, re.M)), 2)
-        self.assertIn("\nVERIFIED: 6 tool calls in 17 signed records, none changed, removed or added after signing.\n"
+                         [("allow", ""), ("allow", "TK-SHELL-PARSE"), ("allow", "TK-SHELL-PARSE"), ("allow", "TK-S004"),
+                          ("allow", "TK-P003"), ("ask", "TK-D003")])
+        self.assertEqual(len(re.findall(r"^    rejected apr-[0-9a-f]{32}: it never runs$", verified, re.M)), 1)
+        self.assertIn("\nVERIFIED: 6 tool calls in 19 signed records, none changed, removed or added after signing.\n"
                       "NOT PROOF AGAINST THE AGENT: in this setup the agent can reach the signing key, so it could "
                       "have rewritten the record.\n", verified)   # what dev mode means
         self.assertNotIn("PASS", verified)
-        self.assertIn("\nTAMPERED at event 8: its content was changed after it was signed.\n", tampered)
+        self.assertIn("\nTAMPERED at event 14: its content was changed after it was signed.\n", tampered)
         self.assertRegex(tampered, r"\ndeleted .+ \(--keep keeps it\)\n$")
 
     def test_detail_prints_every_check_and_keep_says_where_the_files_are(self):

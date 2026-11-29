@@ -1,8 +1,6 @@
 # LangGraph agent (ToolNode + checkpointer) on the v2 signer
 
-Runs offline: a mock model, no API key, no network. `ls` is allowed, `sudo rm -rf /` is denied (TK-D001) and the agent
-goes on, and `echo "unterminated` waits for an approval (TK-SHELL-PARSE: the signer can't parse the command, so a person
-decides). Then the run is exported and verified.
+Runs offline: a mock model, no API key, no network. `ls` is allowed, `sudo whoami` runs and is flagged (TK-D001: the record says so), and `git push --force origin main` waits for an approval (TK-D003). Then the run is exported and verified.
 
 How: `tracekit_tool_node` gates every call of the graph's ToolNode; `TracekitCheckpointer` commits each checkpoint to
 the signer. The ask pauses the graph with `interrupt()`; it resumes with `Command(resume={"approval_id": ...})`.

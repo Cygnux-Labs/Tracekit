@@ -1,6 +1,5 @@
 """A LangGraph agent (ToolNode + checkpointer) on the v2 signer, offline: a mock model asks for three shell commands.
-The dev signer allows `ls`, denies `sudo rm -rf /` (the model gets the refusal and goes on) and holds an unparsable
-command: the graph pauses with interrupt() until a person approves, then resumes. Then the run is exported and verified.
+The dev signer allows `ls`, allows `sudo whoami` and flags it (TK-D001) and holds `git push --force origin main`: the graph pauses with interrupt() until a person approves, then resumes. Then the run is exported and verified.
 
     python examples/v2/langchain/agent.py [--scripted]
 """

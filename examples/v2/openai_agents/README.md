@@ -1,8 +1,6 @@
 # OpenAI Agents SDK agent on the v2 signer
 
-Runs offline: a mock model, no API key, no network. `ls` is allowed, `sudo rm -rf /` is denied (TK-D001) and the agent
-goes on, and `echo "unterminated` waits for an approval (TK-SHELL-PARSE: the signer can't parse the command, so a person
-decides). Then the run is exported and verified.
+Runs offline: a mock model, no API key, no network. `ls` is allowed, `sudo whoami` runs and is flagged (TK-D001: the record says so), and `git push --force origin main` waits for an approval (TK-D003). Then the run is exported and verified.
 
 How: `TracekitAgents.tool()` gates the function tool; `hooks=tk` records each model response. The ask interrupts the
 run; `tk.apply_decisions(state)` applies the signer's decision and the run resumes.

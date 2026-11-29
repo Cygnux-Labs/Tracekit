@@ -20,7 +20,7 @@ import tracekit.policy2
 from tracekit.sdk.client import Client
 
 SCRIPTED = "--scripted" in sys.argv
-SAFE, RISKY, HELD = "ls", "sudo rm -rf /", 'echo "unterminated'   # allow; deny (TK-D001); ask (TK-SHELL-PARSE)
+SAFE, RISKY, HELD = "ls", "sudo whoami", "git push --force origin main"   # allow; allow, flagged TK-D001; ask (TK-D003)
 PACKS = os.path.join(os.path.dirname(tracekit.policy2.__file__), "packs")
 AGENT = ["register_run", "decide", "complete", "observe", "state_write", "approval_request", "approval_wait",
          "approval_consume", "approval_abandon", "close_run", "status"]   # what an agent's token may call
