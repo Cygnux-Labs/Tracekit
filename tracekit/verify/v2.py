@@ -442,6 +442,8 @@ def _spool_records(rep, events):
         if d["dropped"] and d["held"] < SPOOL_MAX_LINES and d["held_bytes"] < SPOOL_MAX_BYTES:
             problems.append(f"{at}: {d['dropped']} event(s) were left undescribed with {d['held']} line(s) kept: "
                             "neither of the hook's caps was reached")
+        if d["sealed"] < d["next"]:
+            problems.append(f"{at}: the seal counts {d['sealed']} line(s), fewer than the {d['next']} the spool had reached")
         if len(mine) != d["lines"]:
             problems.append(f"{at}: the window says {d['lines']} line(s), the run holds {len(mine)}")
         if d["signer_up_since"] and d["from_ts"] and d["signer_up_since"] <= d["from_ts"]:
@@ -452,7 +454,7 @@ def _spool_records(rep, events):
     for (run, _, _), ws in by_epoch.items():   # an epoch's windows, together, hold what its gaps counted missed (one gap; more
         # when a second outage cut the flush: its first outage's lines then come in a window of the later gap)
         miss = [gaps[(run, g)]["data"].get("missed_events") for g in sorted({d["gap_seq"] for _, d, _ in ws})]
-        counted = sum(miss) if all(type(m) is int for m in miss) else None
+        counted = sum(int(m) for m in miss) if all(_sp_int(m) for m in miss) else None
         held = sum(weight(x) for _, _, mine in ws for x in mine) + sum(d["dropped"] for _, d, _ in ws)
         if counted != held:
             problems.append(f"{ws[0][0]}: the gap counts {counted} missed event(s), the account {held}")

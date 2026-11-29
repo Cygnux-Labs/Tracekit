@@ -1016,6 +1016,22 @@ class Agreement(SignerBundles):
         self.assertEqual([c for c in ts_verify(floaty, trust)["checks"] if c["check"] == "signer outages"], [line])
         self.assertEqual(line["status"], "warn")
 
+    def test_both_verifiers_read_a_gap_count_spelled_as_a_whole_float_alike(self):
+        import test_bundle_v2 as b
+        trust = os.path.join(self.d, "float-trust3.json")
+        with open(trust, "w") as f:
+            json.dump(b.trust_config(), f)
+        for name, kw, status in (("one gap", {}, "pass"), ("a cut flush", {"cut": {}}, "pass"),
+                                 ("a count that is no whole number", {"spelled": b"2.5"}, "warn")):
+            with self.subTest(name):
+                log = b.Log(os.path.join(self.d, f"fg-{uuid.uuid4().hex}"))
+                self.addCleanup(log.store.close)
+                out = b.float_gap_bundle(log, os.path.join(self.d, f"fg-{uuid.uuid4().hex}.tkb"), **kw)
+                _, rep = self.agree(out, trust)
+                [line] = [c for c in rep.checks if c["check"] == "signer outages"]
+                self.assertEqual([c for c in ts_verify(out, trust)["checks"] if c["check"] == "signer outages"], [line])
+                self.assertEqual(line["status"], status)
+
     def test_both_verifiers_say_the_same_of_a_boxed_agent(self):
         """#602: a box's runs get the same `boxed agent` lines from both (proof against the boxed agent, its own
         account, review before running, the witness that anchored it), and a label the signer never writes gets the

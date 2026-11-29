@@ -278,6 +278,22 @@ def spool_bundle(log, out, **over):
     return out
 
 
+def float_gap_bundle(log, out, spelled=b"2.0", **over):
+    """spool_bundle's, with its first gap's `missed_events` respelled 2 -> `spelled` (2.0: the same canonical bytes)."""
+    plain = spool_bundle(log, out + ".plain", **over)
+
+    def respell(files, manifest):
+        k = next(x for x in files if x.startswith("runs/"))
+        body = files[k]
+        at = body.index(b'"kind":"client_counter_gap"')
+        start, end = body.rfind(b"\n", 0, at) + 1, body.index(b"\n", at)
+        rec = body[start:end].replace(b'"missed_events":2', b'"missed_events":' + spelled, 1)
+        assert rec != body[start:end]
+        files[k] = body[:start] + rec + body[end:]
+    rewrite_bundle(plain, out, respell)
+    return out
+
+
 # the signer outages line of spool_bundle's: passes as the signer writes it, else a warning
 SPOOL_PASSES = ("as the signer writes it", "a result after the return", "events dropped with the cap reached",
                 "a flush a second outage cut", "a spool sent again that wrote and counted nothing")
@@ -294,6 +310,7 @@ SPOOLS = {"as the signer writes it": {}, "a result after the return": {"late": {
           "events dropped with neither cap reached": {"window": {"dropped": 3}, "gap_data": {"missed_events": 5}},
           "events dropped with the cap reached": {"window": {"dropped": 3, "held": 1000}, "gap_data": {"missed_events": 5}},
           "a result after the return that isn't marked late": {"late": {"late": None}},
+          "a seal that counts fewer lines than the spool had reached": {"window": {"sealed": 1}},
           "an edited line": {"events": {"mac": "bad"}},
           "a truncated spool": {"window": {"integrity": "truncated at 1"}},
           "a window with no gap before it": {"gap": False},
@@ -1935,6 +1952,17 @@ class TestExt(Case):
         self.assertEqual(line["status"], "warn")
         self.assertEqual([p.split(": ", 1)[1] for p in line["problems"]],
                          ["3 event(s) were left undescribed with 2 line(s) kept: neither of the hook's caps was reached"])
+
+    def test_a_gap_count_spelled_as_a_whole_float_is_the_same_count(self):
+        """F1: the Python verifier took a gap's `missed_events` only as an int, the TypeScript one as any number."""
+        for name, kw in (("one gap", {}), ("a cut flush", {"cut": {}})):
+            with self.subTest(name):
+                out = float_gap_bundle(self.log(f"fg-{random.random()}"), os.path.join(self.d, f"fg{random.random()}.tkb"), **kw)
+                [line] = [c for c in self.verify(out)[0].checks if c["check"] == "signer outages"]
+                self.assertEqual((line["status"], line.get("problems")), ("pass", []))
+        out = float_gap_bundle(self.log(f"fg-{random.random()}"), os.path.join(self.d, f"fg{random.random()}.tkb"), b"2.5")
+        [line] = [c for c in self.verify(out)[0].checks if c["check"] == "signer outages"]   # (not a count at all)
+        self.assertEqual([p.split(": ", 1)[1] for p in line["problems"]], ["the gap counts None missed event(s), the account 2"])
 
     def test_an_ext_interpretation_adds_only_its_own_lines(self):
         """What may go in ext: every line a verifier that doesn't interpret a name prints stays true without it, so the

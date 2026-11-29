@@ -93,6 +93,7 @@ def read(records):
     outside the bound, a signer that came up after the outage began, no note); `notes`, for each window's (run_id,
     run_seq), what its account lacks: no gap before it, a seal that counts more lines than the windows hold, a gap that
     counts what the lines don't."""
+    from tracekit.verify.v2 import _sp_int   # (here, not above: the hook imports this module and needs none of the verifier)
     gaps, wins, lines, sealed, nxt, notes = {}, {}, {}, {}, {}, {}
     for r in records:
         e, d = r["event"], r["event"].get("data") or {}
@@ -113,6 +114,8 @@ def read(records):
             note.append("no gap before it")
         else:
             by_epoch.setdefault((run, d.get("spooled_under"), d.get("epoch")), []).append((g, d, mine))
+        if (d.get("sealed") or 0) < (d.get("next") or 0):
+            note.append(f"the seal counts {d.get('sealed') or 0} lines, fewer than the {d['next']} the spool had reached")
         under = (run, d.get("spooled_under"))
         sealed[under], nxt[under] = max(sealed.get(under, 0), d.get("sealed") or 0), max(nxt.get(under, 0), d.get("next") or 0)
         notes[(run, seq)] = note
@@ -131,7 +134,7 @@ def read(records):
     for ws in by_epoch.values():   # an epoch's windows, together, hold what its gaps counted missed
         epoch_gaps = {g for g, _, _ in ws}
         counted = [gaps[g] for g in sorted(epoch_gaps, key=lambda g: g[1])]
-        total = sum(counted) if all(type(c) is int for c in counted) else None
+        total = sum(int(c) for c in counted) if all(_sp_int(c) for c in counted) else None
         held = sum(0 if x.get("late") or x.get("differs") else x.get("events", 1) for _, _, mine in ws for x in mine) \
             + sum(d.get("dropped") or 0 for _, d, _ in ws)
         clean = not any(x.get("differs") for _, _, mine in ws for x in mine) and all(

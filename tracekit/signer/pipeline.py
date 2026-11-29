@@ -52,7 +52,9 @@ def new_run(tenant, run_id):
     wrote each stream first (writer()), `tails`: the last client_seq a close_run said each stream ended at; both memory
     and snapshot only. `stream_ts`: the time of each stream's last client event (a client_counter_gap's from_ts);
     `spooled`: for each run a hook's spool was kept for, {next: the index the spool goes on at, from, to: its window,
-    gap: the run_seq of the gap it came with, last, epoch} (SignerService._spool); `spool_next` (set only when a window names the run): the index a spool kept for THIS run has reached, wherever its
+    gap: the run_seq of the gap it came with, last, epoch, base, held and bytes: the most lines and bytes it held at once,
+    and, in memory and snapshots only, n: the seal's count, fb: the bytes of the flush so far; a restart mid-flush reads
+    the rest of it as a flush of its own} (SignerService._spool); `spool_next` (set only when a window names the run): the index a spool kept for THIS run has reached, wherever its
     windows were recorded (kept past run.final); `spool_calls`: the calls its spool lines
     name (the newest SPOOL_CALLS), which a late result may be of; all rebuilt from the records. `results`: tool_call_id -> [[decision_id, output hash, comparable, redacted, the form digest it
     matched or None], ...] of its tool.results (the newest RESULTS_PER_CALL: an id may be reused), which a gateway's

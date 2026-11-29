@@ -909,6 +909,9 @@ function checkSpoolRecords(rep: Report, events: J[]) {
       problems.push(`${where}: ${d.dropped as number} event(s) were left undescribed with ${d.held as number} line(s) kept: `
         + "neither of the hook's caps was reached");
     }
+    if ((d.sealed as number) < (d.next as number)) {
+      problems.push(`${where}: the seal counts ${d.sealed as number} line(s), fewer than the ${d.next as number} the spool had reached`);
+    }
     if (mine.length !== d.lines) problems.push(`${where}: the window says ${d.lines as number} line(s), the run holds ${mine.length}`);
     if (typeof d.signer_up_since === "string" && typeof d.from_ts === "string" && d.signer_up_since <= d.from_ts) {
       problems.push(`${where}: the signer was already running when the window began: the hook couldn't reach it, or this `
@@ -922,10 +925,10 @@ function checkSpoolRecords(rep: Report, events: J[]) {
     // second outage cut the flush: its first outage's lines then come in a window of the later gap)
     const run = k.slice(0, k.indexOf("/")), seqs = [...new Set(ws.map(([, d]) => d.gap_seq as number))];
     const miss = seqs.map((g) => get(get(gaps.get(`${run}/${str(g)}`) as J, "data"), "missed_events"));
-    const counted = miss.every((m) => typeof m === "number") ? (miss as number[]).reduce((t, m) => t + m, 0) : undefined;
+    const counted = miss.every((m) => spInt(m)) ? (miss as number[]).reduce((t, m) => t + m, 0) : undefined;
     const held = ws.reduce((t, [, , mine]) => t + mine.reduce((u, x) => u + weight(x), 0), 0)
       + ws.reduce((t, [, d]) => t + (d.dropped as number), 0);
-    if (counted !== held) problems.push(`${ws[0][0]}: the gap counts ${str(counted)} missed event(s), the account ${held}`);
+    if (counted !== held) problems.push(`${ws[0][0]}: the gap counts ${counted ?? "None"} missed event(s), the account ${held}`);
   }
   for (const [e, d] of lines) {
     if (d.differs === true) problems.push(`seq ${str(get(e, "seq"))}: a line differs from the event the run recorded at its client_seq`);

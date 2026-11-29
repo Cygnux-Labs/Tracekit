@@ -150,6 +150,19 @@ class SpoolEngine(unittest.TestCase):
         self.assertEqual(self.keep()[0]["i"], 3)   # a second outage of the run goes on at 3: a replay is never mistaken for it
         self.assertEqual(s["tids"], {"t0": "allowed", "t1": "allowed", "t2": "allowed"})   # kept for a late result
 
+    def test_a_gap_count_spelled_as_a_whole_float_is_the_same_count_to_the_view(self):
+        """F1: the verifiers read a gap's count that way; the viewer's reading must not say another thing."""
+        def rec(seq, typ, data):
+            return {"event": {"run_id": "r", "run_seq": seq, "type": typ, "data": data}}
+        win = {"name": "spool.window", "lines": 1, "gap_seq": 1, "spooled_under": "r", "sealed": 1, "next": 1, "epoch": 0,
+               "dropped": 0, "integrity": "ok", "outside_bound": 0, "signer_up_since": None, "from_ts": None}
+        for count, accounted in ((1, True), (1.0, True), (1.5, False)):
+            with self.subTest(count=count):
+                gap = {"kind": "client_counter_gap", "missed_events": count}
+                got, notes = spool.read([rec(1, "capture.gap", gap), rec(2, "ext", win),
+                                         rec(3, "ext", {"name": "spool.event", "window_seq": 2})])
+                self.assertEqual(got, {("r", 1)} if accounted else set())
+
     def test_events_past_the_caps_stay_in_the_state_until_the_flushs_last_call_is_taken(self):
         """P2: a call that wasn't the flush's last cleared them, and the call that ends the flush, which alone counts
         them, said none."""
