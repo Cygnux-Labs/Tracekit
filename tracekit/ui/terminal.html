@@ -7207,7 +7207,7 @@
     /* ---------------- deep links: #page=…&run=…&view=…&seq=…, or #approval=…; Back and Forward step through what was opened ---------------- */
     let linked = false, following = false;   // linked: the page's link was read (until then the URL keeps it)
     function linkOf() {
-      const sel = selected && (selected.pre || selected), seq = sel && lseq(sel), p = new URLSearchParams();
+      const sel = selected && (selected.pre || selected), seq = sel && (scope && sel.v2?.run_seq != null ? sel.v2.run_seq : lseq(sel)), p = new URLSearchParams();
       if (PAGE !== "run" && (PAGE !== "desk" || scope)) p.set("page", PAGE);   // a run alone (#run=…) opens its page
       if (scope) p.set("run", scope);
       if (PAGE === "run") p.set("view", CALLSLOG ? "timeline" : RV);
@@ -7217,6 +7217,13 @@
         if (seq != null && WFTAB !== "request") p.set("tab", WFTAB);
       }
       return p.toString() ? "#" + p : "";
+    }
+    // a link's seq is the record's place in its run (run_seq: what the notices and the hook's lines say); the page's own
+    // seq is the store's. The record at or before that place in the run, as the page's seq; a run with no v2 records keeps n
+    function linkSeq(n) {
+      if (!scope || !S.recs.some(r => r.v2?.run_seq != null)) return n;
+      const r = S.recs.reduce((b, r) => r.v2?.run_seq != null && r.v2.run_seq <= n && (!b || r.v2.run_seq > b.v2.run_seq) ? r : b, null);
+      return r ? r.tk_seq : null;
     }
     // a step of a replay, or a link just followed (whose record may open as the row before it), replaces the entry
     function syncLink() {
@@ -7244,7 +7251,8 @@
       selected = null;
       const rg = (p.get("range") || "").split("-").map(Number);
       WFR = rg.length === 2 && rg.every(x => Number.isFinite(x) && x >= 0 && x < 1e7) && rg[1] > rg[0] ? rg : null; WFTAB = WFTABS.includes(p.get("tab")) ? p.get("tab") : "request";
-      if (seq != null && seq !== "") openSeq(+seq);
+      const at = seq == null || seq === "" ? null : held ? +seq : linkSeq(+seq);
+      if (at != null) openSeq(at);
       schedule();
     }
     window.addEventListener("popstate", () => linked && followLink());

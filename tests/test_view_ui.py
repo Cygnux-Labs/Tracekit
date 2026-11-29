@@ -83,9 +83,9 @@ class DeepLinks(unittest.TestCase):
         """The URL said nothing of what was open: a run could be linked (#run=) but not its view or record, and Back
         left the page."""
         needs_node(self)
-        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink"], """
+        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink", "linkSeq"], """
             let WFR = null, WFTAB = "request"; let scope = null, PAGE = "desk", RV = STORY, CALLSLOG = false, selected = null, R = null, linked = false, following = false, wvKey = "x";
-            const V2 = true, RUNS = new Map([["r 1&x", {}]]), lseq = r => r.tk_seq, schedule = () => {}, seen = [], goLive = () => {};
+            const S = { recs: [] }, V2 = true, RUNS = new Map([["r 1&x", {}]]), lseq = r => r.tk_seq, schedule = () => {}, seen = [], goLive = () => {};
             const location = { hash: "#seq=7&view=graph&run=r+1%26x", pathname: "/" };
             const write = how => (_, __, h) => { seen.push([how, h]); location.hash = h.startsWith("#") ? h : ""; };
             const history = { pushState: write("push"), replaceState: write("replace") };
@@ -117,10 +117,10 @@ class DeepLinks(unittest.TestCase):
         """#587: nothing linked a hold to the page, which had no link by approval id: #approval=apr-… opens the held
         call's run and its hold's record; an approval the page has no record of leaves it on DESK."""
         needs_node(self)
-        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink"], """
+        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink", "linkSeq"], """
             let WFR = null, WFTAB = "request"; let scope = null, PAGE = "desk", RV = STORY, CALLSLOG = false, selected = null, R = null, linked = false, following = false, wvKey = "x";
             const V2 = true, RUNS = new Map([["r1", {}]]), lseq = r => r.tk_seq, schedule = () => {}, seen = [], goLive = () => {};
-            const ALL = [{ session_id: "r1", event: "PreToolUse", tool_use_id: "t1", tk_seq: 5, v2: { decision: "ask" } },
+            const S = { recs: [] }, ALL = [{ session_id: "r1", event: "PreToolUse", tool_use_id: "t1", tk_seq: 5, v2: { decision: "ask" } },
                          { session_id: "r1", event: "tk_alert", tk_seq: 6, v2: { approval: "requested", approval_id: "apr-1", tool_use_id: "t1" } }];
             const location = { hash: "#approval=apr-1", pathname: "/" };
             const history = { pushState() {}, replaceState(_, __, h) { location.hash = h; } };
@@ -131,6 +131,25 @@ class DeepLinks(unittest.TestCase):
             seen.push([scope, PAGE, selected]);
             process.stdout.write(JSON.stringify(seen));"""))
         self.assertEqual(out, [["r1", "run", "waterfall", {"tk_seq": 5}], "#run=r1&view=waterfall&seq=5", [None, "desk", None]])
+
+    def test_a_seq_link_is_the_calls_place_in_its_run_so_a_store_with_another_run_opens_the_right_call(self):
+        """A notice's [see it] link carries run_seq; the page read it as the store's seq and opened another run's record."""
+        needs_node(self)
+        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink", "linkSeq"], """
+            let WFR = null, WFTAB = "request"; let scope = null, PAGE = "desk", RV = STORY, CALLSLOG = false, selected = null, R = null, linked = false, following = false, wvKey = "x";
+            const V2 = true, RUNS = new Map([["old", {}], ["new", {}]]), lseq = r => r.tk_seq, schedule = () => {}, seen = [], goLive = () => {};
+            const ALL = [];
+            const rec = (run, tk, rs) => ({ session_id: run, tk_seq: tk, v2: { run_seq: rs } });
+            // run "old" holds store seqs 0-9; run "new" starts at 10, so its run_seq 2 is store seq 11
+            const S = { recs: [rec("new", 10, 1), rec("new", 11, 2), rec("new", 13, 4)] };
+            const location = { hash: "#run=new&seq=2", pathname: "/" }, history = { pushState() {}, replaceState(_, __, h) { location.hash = h; } };
+            const setScope = id => { scope = id; selected = null; };
+            const openSeq = n => { selected = S.recs.find(r => r.tk_seq === n); };
+            followLink(); seen.push(selected.tk_seq);
+            location.hash = "#run=new&seq=3"; followLink(); seen.push(selected.tk_seq);   // no record 3: the one before it
+            selected = S.recs[2]; syncLink(); seen.push(location.hash);
+            process.stdout.write(JSON.stringify(seen));"""))
+        self.assertEqual(out, [11, 11, "#run=new&view=waterfall&seq=4"])
 
     def test_back_and_forward_follow_the_link_and_the_seq_command_shares_its_record_lookup(self):
         self.assertIn('window.addEventListener("popstate", () => linked && followLink());', PAGE)
