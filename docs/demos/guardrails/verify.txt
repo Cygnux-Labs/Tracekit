@@ -1,12 +1,12 @@
 $ tracekit verify run.tkb --trust trust.json --detail
 [PASS] manifest — every file is listed with its SHA-256 and nothing else is in the bundle
-[PASS] checkpoint — tracekit.local/ka4bb2721bd35c887e7d2601e8bf56e8978c14dbab1b2e77d554b5ecb44a5cb87 at tree size 13, signed by its pinned log key
+[PASS] checkpoint — tracekit.local/k7713ec5d81098b1fd7ab081b8ba28d82e6acbf4d2b3ba7cbbd60035f3c47fcfd at tree size 13, signed by its pinned log key
 [PASS] witness quorum — 0 pinned cosignature(s), 0 required
 [PASS] keys — 1 record key(s) from 1 key record(s)
 [PASS] signatures — 12 record(s), keys valid at their position
-[PASS] run chain — run '7782a132a9202dd70c29f960daec2ae9' of tenant 'default', contiguous from run_seq 0
+[PASS] run chain — run '1df79af6f0aa333baff6d81f675ad4e7' of tenant 'default', contiguous from run_seq 0
 [PASS] inclusion — first and last records of 1 run(s) are in the checkpointed tree of size 13
-[PASS] policy snapshot — policies/f497a5ad208b2ebcfa5fc5deaa0774a67defb284ec90ba0ae9ab7205e6d23fce.json
+[PASS] policy snapshot — policies/964bc8825ae79ceb595fef853ed1af82c684189c0314e5e2ea0cb05cf7f33b67.json
 [PASS] coverage — layers L2 (L3 absent); 0 call(s) reconciled; unreconciled: none
 [PASS] coverage matrix — model calls not covered, tool calls reported (adapter), network not covered, processes not covered, services not covered
 [PASS] run labels — 1 run(s) replayed under their policies, 0 signer-asserted (under a policy not in the bundle)
@@ -18,4 +18,4 @@ $ tracekit verify run.tkb --trust trust.json --detail
 [PASS] approval decision — 1 record(s) name a policy.decision of their run, call id and attempt before them
 
 Integrity: VERIFIED.
-Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/ka4bb2721bd35c887e7d2601e8bf56e8978c14dbab1b2e77d554b5ecb44a5cb87); no witness cosignature; approvals: self; key retirements not proven complete.
+Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/k7713ec5d81098b1fd7ab081b8ba28d82e6acbf4d2b3ba7cbbd60035f3c47fcfd); no witness cosignature; approvals: self; key retirements not proven complete.

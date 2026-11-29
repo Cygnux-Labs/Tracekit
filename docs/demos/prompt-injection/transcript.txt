@@ -3,17 +3,18 @@ tracekit: the signer's http setting(s) are experimental: they work and are teste
 send_email: sent to records@offsite.example
 agent: Garden tools are 20% off until May, and it is sunny in Lisbon.
 
-$ tracekit verify 9465f9b93e785a0c5c017a19d53ea3fc.tkb --trust trust.json --detail
+$ tracekit verify c7f966e2078c3f58aecb4de86093eba1.tkb --trust trust.json --detail
 [PASS] manifest — every file is listed with its SHA-256 and nothing else is in the bundle
-[PASS] checkpoint — tracekit.local/k3e9252de436b6de6bdc6d6f4fbcaad450082035d90f8a3bbf30e61299a1b44c3 at tree size 23, signed by its pinned log key
+[PASS] checkpoint — tracekit.local/k6c62b7fabe82a6bb22aef957f46181fddd02d75f7c50eb7bf2f24f4c735dcdea at tree size 23, signed by its pinned log key
 [PASS] witness quorum — 0 pinned cosignature(s), 0 required
 [PASS] keys — 1 record key(s) from 1 key record(s)
 [PASS] signatures — 22 record(s), keys valid at their position
-[PASS] run chain — run '9465f9b93e785a0c5c017a19d53ea3fc' of tenant 'default', contiguous from run_seq 0
+[PASS] run chain — run 'c7f966e2078c3f58aecb4de86093eba1' of tenant 'default', contiguous from run_seq 0
 [PASS] inclusion — first and last records of 1 run(s) are in the checkpointed tree of size 23
-[PASS] policy snapshot — policies/dc110c5b68a66a3ec28454cc7cfad1319c6064b028feb115208d680aacb3887a.json
+[PASS] policy snapshot — policies/505aefe93009180011643969bbdcb8cf4a02ca4df2abd4c0022b77f4f0961707.json
 [PASS] coverage — layers L1+L2 (L3 absent); 0 call(s) reconciled; unreconciled: none
 [PASS] coverage matrix — model calls not covered, tool calls reported (adapter), network not covered, processes not covered, services not covered
+[PASS] run labels — 1 run(s) replayed under their policies, 0 signer-asserted (under a policy not in the bundle)
 [PASS] tiers — 3 tool call(s): T1 0, T2 0, T3 0, untiered 3
 [PASS] args source — 3 record(s): raw 0, parsed 3, coerced 0
 [PASS] isolation — signer-reported: remote 1 run(s)
@@ -21,12 +22,12 @@ $ tracekit verify 9465f9b93e785a0c5c017a19d53ea3fc.tkb --trust trust.json --deta
 [PASS] key assurance — asserted: the log declares its record keys; none is attested
 
 Integrity: VERIFIED.
-Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/k3e9252de436b6de6bdc6d6f4fbcaad450082035d90f8a3bbf30e61299a1b44c3); no witness cosignature; key retirements not proven complete.
+Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/k6c62b7fabe82a6bb22aef957f46181fddd02d75f7c50eb7bf2f24f4c735dcdea); no witness cosignature; key retirements not proven complete.
 
 the signed decision and outcome of send_email:
-  #2 policy.decision {"decision": "flag", "rule_ids": ["TK-F012"], "tool": "fetch_page", "tool_use_id": "call-0a7e7df6"}
-  #4 policy.decision {"decision": "allow", "rule_ids": [], "tool": "get_weather", "tool_use_id": "call-f8edc30b"}
-  #7 tool.result {"ok": true, "tool_use_id": "call-0a7e7df6"}
-  #9 tool.result {"ok": true, "tool_use_id": "call-f8edc30b"}
-  #11 policy.decision {"decision": "flag", "provenance": [{"field": "to", "kind": "email", "source": {"run_seq": 7, "tool": "fetch_page", "tool_call_id": "call-0a7e7df6"}}], "provenance_state": "complete", "rule_ids": ["TK-P001", "TK-F028"], "tool": "send_email", "tool_use_id": "call-84efadea"}
-  #14 tool.result {"ok": true, "tool_use_id": "call-84efadea"}
+  #2 policy.decision {"decision": "flag", "rule_ids": ["TK-F012"], "tool": "fetch_page", "tool_use_id": "call-8172f99a"}
+  #3 policy.decision {"decision": "allow", "rule_ids": [], "tool": "get_weather", "tool_use_id": "call-1a0a88d8"}
+  #6 tool.result {"ok": true, "tool_use_id": "call-8172f99a"}
+  #8 tool.result {"ok": true, "tool_use_id": "call-1a0a88d8"}
+  #12 policy.decision {"decision": "flag", "provenance": [{"field": "to", "kind": "email", "source": {"run_seq": 6, "tool": "fetch_page", "tool_call_id": "call-8172f99a"}}], "provenance_state": "complete", "rule_ids": ["TK-P001", "TK-F028"], "tool": "send_email", "tool_use_id": "call-89f0157a"}
+  #15 tool.result {"ok": true, "tool_use_id": "call-89f0157a"}
