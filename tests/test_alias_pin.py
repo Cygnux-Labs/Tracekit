@@ -35,7 +35,8 @@ class TestPinned(unittest.TestCase):
                      "gemini-1.5-pro-002", "gemini-2.0-flash-001", "models/gemini-2.0-flash-001"):
             self.assertTrue(reviewer.fixed_model(name), name)
         for name in ("gpt-4o", "gpt-4o-latest", "claude-opus-5-5-latest", "claude-sonnet-4-5", "claude-opus-4-5",
-                     "claude-haiku-4-5", "anthropic/claude-sonnet-4.5", "claude-2", "claude-best", "gemini-2.0-flash",
+                     "claude-haiku-4-5", "anthropic/claude-sonnet-4.5", "claude-2", "claude-best",
+                     "claude-\u017fonnet-5-5", "CLAUDE-OPUS-5-5", "gemini-2.0-flash",
                      "gemini-2.0-flash-latest", "my-ft-v3", "gpt-4o-001", "", "gpt-4o-2024-08-06\n",
                      "claude-opus-5-5\n", "gpt-4o-\uff12\uff10\uff12\uff14-\uff10\uff18-\uff10\uff16",
                      "gemini-2.0-flash-\uff10\uff10\uff11"):
@@ -47,7 +48,7 @@ class TestPinned(unittest.TestCase):
         self.assertIsNone(pipeline.hold_alias(judge("claude-sonnet-4-5-20250929")))
         self.assertIsNone(pipeline.hold_alias(judge("claude-opus-5-5", asked="claude-opus-5-5")))
         for name in ("claude-sonnet-4-5", "claude-opus-4-5", "claude-haiku-4-5", "anthropic/claude-sonnet-4.5",
-                     "claude-2", "claude-best"):
+                     "claude-2", "claude-best", "claude-\u017fonnet-5-5", "CLAUDE-OPUS-5-5"):
             self.assertEqual(pipeline.hold_alias([{"identity": name}]), name, name)
         self.assertIsNone(pipeline.hold_alias(judge("gemini-1.5-pro-002", asked="gemini-1.5-pro")))
         self.assertIsNone(pipeline.hold_alias(judge("gemini-2.0-flash-001", asked="gemini-2.0-flash")))
@@ -286,6 +287,10 @@ class TestAliasDecides(ta.Case):
         text = "\n".join(reviewer.status_lines(st))
         self.assertIn("allow_alias is off", text)
         self.assertIn(aid, text)
+        # the list is the suggestion whose mode is still enforce, not the escalation sentence
+        self.s.log.approvals[aid]["escalation"]["reason"] = "reworded"
+        again = self.s.call(ta.ALICE, "approver", {"action": "status"})
+        self.assertIn(aid, [h["approval_id"] for h in again["held"]])
 
     def test_an_unknown_shape_goes_to_a_person_at_once(self):
         self.assertFalse(reviewer.fixed_model("my-ft-v3"))

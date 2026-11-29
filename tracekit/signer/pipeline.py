@@ -123,7 +123,8 @@ def approval(tenant, run_id, data, ts):
     """The signer's state for the approval an `approval.request` record (`data`, written at `ts`) opened. `agent`: the
     record's agent eligibility; `ai`: its `ai`, when the policy's approval_agent lists every rule it was held by (its
     precedent key); `via`: the gateway whose call it is; `escalated`: only people answer it now
-    (`escalation`: by whom and why); an answer adds `answered` (by, kind) and `answer` (its self_approved and person,
+    (`escalation`: by whom and why); a suggestion records `suggestion_mode` (enforce: the answer was held); an answer
+    adds `answered` (by, kind) and `answer` (its self_approved and person,
     when the record has them); an agent approver's latest answer, deciding or not, `agent_answer` (decision, mode,
     by, its reason, an AI answer's `view`: the commitment to the view it answered, `precedent`: the first
     person's approval it named, and `answers`: the models' answers, and once a yes is taken back `revoked`: by whom,
@@ -293,10 +294,13 @@ def approver_state(set_, log, run, e, a, pop):
     # labels_of's inputs): when, last
     if typ == "run.label" or log.labels and log.labels.tried(e):
         set_(ag, "label_seqs", {**ag.get("label_seqs", {}), **dict.fromkeys(labels.requesters(run), e["seq"])})
-    # a held answer is a suggestion whose mode is still enforce: recorded so the agreement count and who
-    # answered survive, and it does not pin or drop the rule (an unfixed model goes to a person)
+    # a suggestion whose mode is still enforce was held (an unfixed model): status lists it from that, and it
+    # does not pin or drop the rule. A shadow suggestion's mode is shadow, and that one does pin.
+    mode = (d.get("relied_on") or {}).get("mode") if typ == "approval.suggested" else None
+    if mode and a is not None:
+        set_(a, "suggestion_mode", mode)
     if typ in ("approval", "approval.suggested") and ap and d.get("approver_kind") == "agent" and "relied_on" in d \
-            and not (typ == "approval.suggested" and d["relied_on"].get("mode") == "enforce"):
+            and mode != "enforce":
         for r in ap["key"]["rules"]:   # what answered: a change of it runs in shadow until a person enables the rule
             k = f"{tenant}\0{r}"
             pin, changed = repinned(ag["pins"].get(k), pinned(d))
@@ -423,9 +427,9 @@ _NUMBERED = re.compile(r"-[0-9]{3}\Z")
 # snapshot (claude-fable-5-2, claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5); before that the undated name
 # (claude-sonnet-4-5, claude-opus-4-5, claude-haiku-4-5) aliases a dated id. The shape is
 # claude-{family}-{major}[-{minor}]: https://platform.claude.com/docs/en/about-claude/models/model-ids-and-versions
+# no IGNORECASE: Claude ids are lowercase. Python's re would also fold s to ſ (U+017F) and k to K (U+212A).
 _CLAUDE_FIXED = re.compile(
-    r"claude-(?:fable|haiku|mythos|opus|sonnet)-(?:(?:[5-9]|[1-9][0-9]+)(?:-[0-9]+)?|4-(?:[6-9]|[1-9][0-9]+))\Z",
-    re.IGNORECASE)
+    r"claude-(?:fable|haiku|mythos|opus|sonnet)-(?:(?:[5-9]|[1-9][0-9]+)(?:-[0-9]+)?|4-(?:[6-9]|[1-9][0-9]+))\Z")
 # identity() joins the answer's model and system_fingerprint with one space. Direct.show's digest is
 # "ollama:sha256:" and 64 hex digits, and that digest is also recorded on its own. Only those two strings.
 _OLLAMA_IDENT = re.compile(r"(?:\S+ )?ollama:sha256:[0-9a-f]{64}\Z")

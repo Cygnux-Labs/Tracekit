@@ -4801,15 +4801,13 @@ class SignerService:
                 book, ag, aa = self.log.agent["playbook"].get(tenant), self.log.agent, self.policy.policy["approval_agent"]
                 sw = ag.get("switch", {}).get(tenant)
                 pairs = {k.split("\0", 1)[1]: v for k, v in ag["pairs"].items() if k.startswith(tenant + "\0")}
-                # lean: the approvals still in memory whose answer named no fixed model (_agent_answer's reason);
-                # a finished run drops them with its approvals
+                # lean: approvals still in memory. A suggestion whose mode is still enforce was held
+                # (approver_state); a finished run drops it with its approvals
                 held = []
                 for aid, a in self.log.approvals.items():
-                    if a["run_key"][0] != tenant:
+                    if a["run_key"][0] != tenant or a.get("suggestion_mode") != "enforce":
                         continue
-                    esc, ans = a.get("escalation") or {}, a.get("agent_answer") or {}
-                    if esc.get("by") != "signer" or not str(esc.get("reason") or "").startswith("the answer named "):
-                        continue
+                    ans = a.get("agent_answer") or {}
                     if "decision" not in ans or "by" not in ans:
                         continue
                     held.append({"approval_id": aid, "decision": ans["decision"], "by": ans["by"],
