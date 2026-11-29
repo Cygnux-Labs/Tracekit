@@ -109,7 +109,6 @@ import shlex
 import stat
 import subprocess
 import sys
-import threading
 import time
 import uuid
 import warnings
@@ -1097,23 +1096,27 @@ def _pre(client, p, sid, tid, end=None):
     return 0
 
 
-def _beside(f, *args):
-    """A call to `f` that runs beside the signer calls that follow (a look at the folder is git's time, not ours): the
-    function that waits for and returns its result, None when it failed."""
-    out = []
+def _beside(cwd):
+    """The look at the folder `cwd` (workspace.begin), begun now: git runs in a process of its own beside the signer
+    calls that follow, and the function returned waits for it at most workspace.BUDGET_S from its call (a look at the
+    folder is git's time, not ours; this process's own work doesn't count against it): the look, None when it failed."""
+    try:
+        finish = workspace.begin(cwd)
+    except Exception:
+        return lambda: None
 
-    def run():
-        with contextlib.suppress(Exception):
-            out.append(f(*args))
-    t = threading.Thread(target=run, daemon=True)
-    t.start()
-    return lambda: (t.join(), out[0] if out else None)[1]
+    def look():
+        try:
+            return finish()
+        except Exception:
+            return None
+    return look
 
 
 def _look_start(tool, cwd):
     """Begin the session's folder look before a call that may change it, beside its decide; None for a tool that
     only reads (READ_ONLY)."""
-    return None if AGENT != "claude-code" or tool in READ_ONLY else _beside(workspace.snapshot, cwd)
+    return None if AGENT != "claude-code" or tool in READ_ONLY else _beside(cwd)
 
 
 def _look_keep(sid, tid, look):
@@ -1240,7 +1243,7 @@ def _post(client, p, sid, tid):
                 break
     elif p.get("tool_name") in model_receipt.TOOLS and isinstance(value, dict):   # their key is the hook's alone
         value = {k: v for k, v in value.items() if k != "model_receipts"}
-    after = _beside(workspace.snapshot, p.get("cwd")) if os.path.exists(_state(sid, tid, "ws")) else None
+    after = _beside(p.get("cwd")) if os.path.exists(_state(sid, tid, "ws")) else None
     try:
         _run(client, sid, register=False, send="complete", tool_call_id=tid, decision_id=call["decision_id"],
              args_digest=call["args_digest"], status="ok" if ok else "error", result=value,
