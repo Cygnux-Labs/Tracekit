@@ -671,16 +671,16 @@ def _spool_keep(sid, fields, used=0, seq=None, counted=True):
     with open(_state(sid)[:-len(".json")] + ".lock", "a") as lk:
         lock_file(lk)
         st = _load(_state(sid))
-        if not (st and st.get("spool_key") and not st.get("ended")):
+        sp = st and spool.Spool(_spool_base(sid, st["run_id"]))
+        if not (st and not st.get("ended") and sp.state()):
             return False, False
-        sp = spool.Spool(_spool_base(sid, st["run_id"]))
-        before = sp.state()
+        before = sp.pending()
         if fields is None:   # an event no line describes: counted, when its send took a client_seq
             if used:
-                sp.drop(st["run_id"], st["spool_key"], used)
+                sp.drop(st["run_id"], None, used)
             return False, False
-        sp.append(st["run_id"], st["spool_key"], fields, used, seq, counted)
-        return True, not (before and (before["lines"] or before["dropped"]))
+        sp.append(st["run_id"], None, fields, used, seq, counted)
+        return True, not before
 
 
 def _flush_spool(client, path, st, sid):
@@ -695,6 +695,7 @@ def _flush_spool(client, path, st, sid):
         under, tally, window = sp.state()["under"], {"allowed": 0, "blocked": 0, "asked": 0}, None
         try:
             for lines, sealed, skip in sp.batches():
+                skip *= under == st["run_id"]   # another run's events were never this stream's: no values to leave unsent
                 seq = st["seq"] + skip   # taken only once the signer has the call: a failed one leaves the counter alone
                 for _ in range(3):
                     try:
@@ -749,10 +750,13 @@ def _register(client, path, prev=None, offsets=None, continues=True):
     # lean: any process of the agent's uid can read and use this token (another uid cannot); binding runs to the
     # harness's processes (a root-owned harness helper) narrows that
     st = {"run_id": out["run_id"], "run_token": out["run_token"], "fail_modes": out.get("fail_modes") or {},
-          "stream": uuid.uuid4().hex, "seq": 0, **({"spool_key": out["spool_key"]} if out.get("spool_key") else {}),
+          "stream": uuid.uuid4().hex, "seq": 0,
           **{k: v for k, v in (prev or {}).items() if k in ("transcript", "offsets", "constraints", "skew", "lessons")},
           **({"offsets": offsets} if offsets else {})}
     files.write_json(path, st)
+    if out.get("spool_key"):   # the root key goes only into the spool's own state, which each line moves on (tracekit.spool)
+        spool.Spool(path[:-len(".json")] + "." + hashlib.sha256(SPOOL.encode()).hexdigest() + "."
+                    + hashlib.sha256(out["run_id"].encode()).hexdigest()).begin(out["run_id"], out["spool_key"])
     return st
 
 
@@ -1357,7 +1361,8 @@ def _post(client, p, sid, tid):
     call, st = _load(path), _load(_state(sid))
     if not call and st and _spooled(sid, tid):   # the hook kept the call while the signer was down: its result too
         _run(client, sid, register=False)   # (the signer still down: this raises, and the event is kept as any other)
-        if (fields := _spool_fields(p, p["hook_event_name"])) and _spool_keep(sid, fields, counted=False)[0]:
+        if (fields := _spool_fields(p, p["hook_event_name"])) and _spool_keep(
+                sid, {**fields, "late": True}, counted=False)[0]:
             with contextlib.suppress(OSError):   # (the turn's summary)
                 if _outcome(p)[1]:
                     _bump(sid, lambda t: _count(t, p.get("tool_name"), p.get("tool_input"), None))

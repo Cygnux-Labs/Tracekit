@@ -37,6 +37,7 @@ TAIL = 1024          # records whose signatures are checked on every open; `trac
 RECOVER_S = 1.0
 DONE_MAX = 100_000   # request_ids remembered for retries
 DONE_PER_IDENTITY = 10_000   # of them, at most this many per identity, so no caller evicts another's
+SPOOL_CALLS = 4096   # the calls of a run's spool lines remembered, for a late result's check (SignerService._spool)
 SIGNER_RUN = ("tracekit", "tracekit/signer")   # signer-level records; "/" keeps it out of reach of client run_ids
 # a tenant's signer records (content.accessed, content.erased) go in that tenant's run SIGNER_RUN[1]: never swept
 EXPIRED = "the record key's certificate has expired and the issuer has not renewed it yet"
@@ -51,11 +52,12 @@ def new_run(tenant, run_id):
     wrote each stream first (writer()), `tails`: the last client_seq a close_run said each stream ended at; both memory
     and snapshot only. `stream_ts`: the time of each stream's last client event (a client_counter_gap's from_ts);
     `spooled`: for each run a hook's spool was kept for, {next: the index the spool goes on at, from, to: its window,
-    gap: the run_seq of the gap it came with} (SignerService._spool); both rebuilt from the records. `results`: tool_call_id -> [[decision_id, output hash, comparable, redacted, the form digest it
+    gap: the run_seq of the gap it came with, last, epoch} (SignerService._spool); `spool_calls`: the calls its spool lines
+    name (the newest SPOOL_CALLS), which a late result may be of; all rebuilt from the records. `results`: tool_call_id -> [[decision_id, output hash, comparable, redacted, the form digest it
     matched or None], ...] of its tool.results (the newest RESULTS_PER_CALL: an id may be reused), which a gateway's
     tool result digests are checked against (SignerService._results_checked)."""
     return {"tenant": tenant, "run_id": run_id, "run_seq": 0, "head": ZERO_HASH, "streams": {}, "writers": {},
-            "tails": {}, "stream_ts": {}, "spooled": {}, "closed": False, "results": {},
+            "tails": {}, "stream_ts": {}, "spooled": {}, "spool_calls": {}, "closed": False, "results": {},
             "final": False, "calls": {}, "decisions": {}, "denied": {}, "states": {}, "owner": None, "source": "sdk",
             "principal": None, "people": (None, None), "harness": None, "active": time.monotonic(), "closing_at": None,
             "rec": reconcile.new(), "digests": {}, "prov": None, "replay": False}
@@ -804,6 +806,7 @@ class RecordLog:
                     r.setdefault("tails", {})
                     r.setdefault("stream_ts", {})   # before 1.9
                     r.setdefault("spooled", {})
+                    r.setdefault("spool_calls", {})
                     r.setdefault("results", {})   # before 1.3: results recorded since the snapshot are checked
                     r.setdefault("replay", False)   # before 1.4: set already in a findings or replay run's state
                     calls = [c for c in (*r["calls"].values(), *r["decisions"].values())
@@ -850,7 +853,11 @@ class RecordLog:
             if e["type"] == "ext" and e["data"].get("name") == "spool.window":
                 run["spooled"][e["data"]["spooled_under"]] = {
                     "next": e["data"]["next"], "from": e["data"]["from_ts"], "to": e["data"]["to_ts"],
-                    "gap": e["data"]["gap_seq"]}
+                    "gap": e["data"]["gap_seq"], "last": e["data"]["last"], "epoch": e["data"]["epoch"]}
+            if e["type"] == "ext" and e["data"].get("name") == "spool.event" and e["data"].get("event") == "pre":
+                run["spool_calls"][e["data"]["tool_call_id"]] = True
+                if len(run["spool_calls"]) > SPOOL_CALLS:
+                    del run["spool_calls"][next(iter(run["spool_calls"]))]
             elif e["type"] == "capture.gap" and e["data"].get("kind") == "client_counter_gap" and "stream" in e:
                 # what a gap already covers, so values still arriving after a restart are no second gap
                 run["tails"][e["stream"]] = last_seq(run, e["stream"]) + e["data"].get("missed_events", 0)

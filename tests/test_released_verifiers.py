@@ -201,11 +201,13 @@ class Released(Signed):
         run = self.register(ME)
         key = self.s.tokens.spool_key("default", run["run_id"])
         self.call(ME, "observe", **run, stream="s", client_seq=0, source="a", trust="trusted", value="x")
+        self.call(ME, "decide", **run, stream="s", client_seq=1, tool_call_id="live", tool="read_file",
+                  args_source="parsed", args={})   # (a call of the run's own: every verifier has a tiers line for it)
         sp = Spool(os.path.join(self.dir, "spool"))
         sp.append(run["run_id"], key, {"event": "pre", "tool_call_id": "t1", "tool": "Bash", "args": {"command": "ls"},
                                        "decision": "allowed"})
         [(lines, seal, skip)] = sp.batches()
-        self.call(ME, "spool", **run, stream="s", client_seq=1 + skip, spooled_under=run["run_id"], lines=lines, seal=seal)
+        self.call(ME, "spool", **run, stream="s", client_seq=2 + skip, spooled_under=run["run_id"], lines=lines, seal=seal)
         self.call(ME, "close_run", **run)
         return run
 

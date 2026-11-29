@@ -3,13 +3,15 @@
 import hashlib
 import hmac
 import os
+import time
 import unittest
+from unittest import mock
 
 from test_reviews import AGENT, ME, Signed
 from tracekit.format.canon import canonical
 from tracekit.signer import service as svc
 from tracekit.signer.rpc_schema import RPCError
-from tracekit.spool import Spool, mac as line_mac, step
+from tracekit.spool import Spool, key_at as spool_key_at, mac as line_mac, seal as spool_seal, step
 
 
 class SpoolCalls(Signed):
@@ -197,6 +199,232 @@ class Taken(SpoolCalls):
         self.kept(2)
         self.assertEqual(bytes.fromhex(self.sp.state()["key"]), step(step(bytes.fromhex(self.key))))
         self.assertNotIn(self.key, open(self.sp.state_path).read())
+
+
+class Reviewed(SpoolCalls):
+    """The adversarial review's probes (11-29, head 19c58adb86), each a regression."""
+
+    def setUp(self):
+        super().setUp()
+        self.s._up_since = "2999-01-01T00:00:00.000000Z"   # (this signer came up after every outage here began)
+
+    def flush(self, seq):
+        """As the hook's flush: each call at the client_seq the hook is at (+ what it leaves unsent), then the ack."""
+        for lines, sealed, skip in self.sp.batches():
+            under = self.sp.state()["under"]
+            skip *= under == self.run["run_id"]
+            self.call(ME, "spool", **self.run, stream="s", client_seq=seq + skip, spooled_under=under, lines=lines,
+                      seal=sealed)
+            seq += skip + 1
+            self.sp.ack(lines)
+        return seq
+
+    def windows(self):
+        return [w["data"] for w in self.ext("spool.window")]
+
+    def outages(self):
+        """(status, problems) of the signer outages line of the run's bundle."""
+        from tracekit.verify.v2 import verify
+        self.call(ME, "close_run", **self.run)
+        rep, _ = verify(*self.export(self.run))
+        [line] = [c for c in rep.checks if c["check"] == "signer outages"]
+        return line["status"], line.get("problems", [])
+
+    def pre(self, name, seq, under=None, key=None, **more):
+        return self.sp.append(under or self.run["run_id"], key or self.key,
+                              {"event": "pre", "tool_call_id": name, "tool": "Bash", "args": {"command": name},
+                               "decision": "allowed", **more}, 1, seq)
+
+    def gaps(self, run=None):
+        return [r["event"] for r in self.s.log.storage.iter_run("default", (run or self.run)["run_id"])
+                if r["event"]["type"] == "capture.gap"]
+
+    def test_a_second_outage_in_a_run_is_bound_by_its_own_gap(self):
+        """F1: it named the first gap and its real lines were flagged outside the bound."""
+        self.live()
+        self.pre("a0", 1), self.pre("a1", 2)
+        seq = self.flush(3)
+        time.sleep(0.01)
+        self.call(ME, "observe", **self.run, stream="s", client_seq=seq, source="a", trust="trusted", value="up")
+        time.sleep(0.01)
+        self.pre("b0", seq + 1), self.pre("b1", seq + 2)
+        self.flush(seq + 3)
+        first, second = self.windows()
+        self.assertEqual((first["outside_bound"], second["outside_bound"], second["missed_events"], second["integrity"]),
+                         (0, 0, 2, "ok"))
+        self.assertNotEqual(first["gap_seq"], second["gap_seq"])
+        self.assertEqual(len(self.gaps()), 2)
+        self.assertEqual(self.outages()[0], "pass")
+
+    def test_a_result_after_the_return_is_late_and_needs_no_gap(self):
+        """F2: it got outside_bound 1 on every call spanning the return."""
+        self.live()
+        self.pre("a0", 1)
+        seq = self.flush(2)
+        time.sleep(0.01)
+        self.sp.append(self.run["run_id"], self.key, {"event": "post", "tool_call_id": "a0", "status": "ok",
+                                                      "result": {"hash": "sha256:" + "ab" * 32, "size": 1}, "late": True},
+                       counted=False)
+        self.flush(seq)
+        late = self.windows()[1]
+        self.assertEqual((late["gap_seq"], late["outside_bound"], late["missed_events"], late["integrity"]),
+                         (None, 0, 0, "ok"))
+        self.assertTrue(self.ext("spool.event")[1]["data"]["late"])
+        self.assertEqual(self.outages()[0], "pass")
+
+    def test_a_result_marked_late_of_a_call_the_spool_never_held_is_no_late_result(self):
+        self.live()
+        self.sp.append(self.run["run_id"], self.key, {"event": "post", "tool_call_id": "nope", "status": "ok",
+                                                      "result": "x", "late": True}, counted=False)
+        self.flush(1)
+        self.assertNotIn("late", self.ext("spool.event")[0]["data"])
+        status, problems = self.outages()
+        self.assertEqual(status, "warn")
+        self.assertTrue(any("no client_counter_gap before it" in p for p in problems), problems)
+
+    def test_a_window_with_no_skipped_client_seq_does_not_take_over_an_old_gap(self):
+        """P3: fake history after a real outage took the old gap, with missed_events 0 and integrity ok."""
+        self.live()
+        self.pre("a0", 1), self.pre("a1", 2)
+        seq = self.flush(3)
+        self.call(ME, "observe", **self.run, stream="s", client_seq=seq, source="a", trust="trusted", value="later")
+        root = bytes.fromhex(self.key)
+        st = self.sp.state()
+        x = {"i": st["n"], "ts": self.windows()[0]["to_ts"], "event": "pre", "tool_call_id": "fake1", "tool": "Bash",
+             "args": {"command": "echo fake"}, "decision": "allowed"}
+        x["mac"] = line_mac(spool_key_at(root, x["i"]), x)
+        n = st["n"] + 1
+        seal = {"n": n, "dropped": 0, "mac": spool_seal(spool_key_at(root, n), n, 0), "last": True}
+        self.call(ME, "spool", **self.run, stream="s", client_seq=seq + 1, spooled_under=self.run["run_id"], lines=[x],
+                  seal=seal)
+        forged = self.windows()[1]
+        self.assertIsNone(forged["gap_seq"])
+        status, problems = self.outages()
+        self.assertEqual(status, "warn")
+        self.assertTrue(any("no client_counter_gap before it" in p for p in problems), problems)
+
+    def test_a_spool_sent_after_an_idle_close_is_counted_in_a_gap_for_the_run_it_was_kept_for(self):
+        """F3: the new run's window had no gap and every line outside the bound; the old run got no gap."""
+        a = self.run
+        self.live()
+        self.pre("a0", 1), self.pre("a1", 2)
+        time.sleep(0.01)
+        self.run = self.register(ME)   # the hook found the run closed: a new one, a new stream
+        self.flush(0)
+        [w] = self.windows()
+        [gap] = self.gaps()
+        self.assertEqual((gap["data"]["run_id"], gap["data"]["missed_events"], w["gap_seq"], w["missed_events"],
+                          w["outside_bound"], w["integrity"], w["spooled_under"]), (a["run_id"], 2, gap["run_seq"], 2, 0,
+                                                                                    "ok", a["run_id"]))
+        self.assertEqual(self.outages()[0], "pass")
+
+    def test_lines_the_agent_backfilled_seqs_for_are_not_duplicates(self):
+        """P2: a background process sent three observes on the seqs the lines took; the flush called them duplicates."""
+        self.live()
+        for k in range(3):
+            self.pre(f"t{k}", 1 + k)
+        for s in (1, 2, 3):
+            self.call(ME, "observe", **self.run, stream="s", client_seq=s, source="a", trust="trusted", value="ok")
+        out = self.send(seq=4)
+        self.assertEqual((out["signed"], out["duplicates"]), (3, 0))
+        self.assertTrue(all(e["data"].get("differs") for e in self.ext("spool.event")))
+
+    def test_a_line_is_a_duplicate_only_when_the_event_at_its_seq_is_the_same(self):
+        self.live()
+        self.call(ME, "observe", **self.run, stream="s", client_seq=1, source="claude-code:Stop", trust="trusted",
+                  value="")
+        self.sp.append(self.run["run_id"], self.key, {"event": "observe", "source": "claude-code:Stop", "trust": "trusted",
+                                                      "value": ""}, 1, 1)
+        self.sp.append(self.run["run_id"], self.key, {"event": "observe", "source": "claude-code:Stop", "trust": "trusted",
+                                                      "value": "other"}, 1, 1)
+        out = self.send(seq=2)
+        self.assertEqual((out["signed"], out["duplicates"]), (1, 1))   # the first is the recorded event, the second isn't
+
+    def test_a_long_spool_does_not_starve_the_runs_live_calls(self):
+        """P6: 500 lines took 1 + lines each from the rate bucket; the next live observe was refused."""
+        self.live()
+        for k in range(500):
+            self.pre(f"t{k}", 1 + k)
+        seq = 501
+        for lines, sealed, skip in self.sp.batches():
+            try:
+                self.call(ME, "spool", **self.run, stream="s", client_seq=seq + skip, spooled_under=self.run["run_id"],
+                          lines=lines, seal=sealed)
+            except RPCError as e:
+                self.assertEqual((e.code, e.message), ("quota_exceeded", "spool line rate limit"))
+                break
+            seq += 1 + skip * 0
+        self.call(ME, "observe", **self.run, stream="s", client_seq=seq, source="a", trust="trusted", value="live")
+
+    def test_a_refused_spool_call_steps_no_key(self):
+        self.live()
+        self.kept(1)
+        self.s.quotas._buckets.clear()
+        with mock.patch.object(self.s.quotas, "take_lines", side_effect=RPCError("quota_exceeded", "x")):
+            with self.assertRaises(RPCError):
+                self.send()
+        self.assertEqual(self.s._spool_keys, {})
+
+    def test_keys_are_stepped_from_where_the_signer_last_was_not_from_the_root(self):
+        self.live()
+        for k in range(60):
+            self.pre(f"t{k}", 1 + k)
+        self.send(seq=61)
+        self.sp.ack(self.sp.read())
+        self.pre("late0", 61)
+        steps = []
+        real = svc.spool.step
+        with mock.patch.object(svc.spool, "step", lambda k: steps.append(1) or real(k)):
+            self.send(seq=62)
+        self.assertLessEqual(len(steps), 2)
+
+    def test_events_past_the_caps_with_few_lines_are_flagged(self):
+        """P5: a state counter set to the cap made the next calls only counted, with integrity ok."""
+        self.live()
+        self.kept(1)
+        [(lines, sealed, _)] = self.sp.batches()
+        k = bytes.fromhex(self.sp.state()["key"])
+        sealed = {"n": sealed["n"], "dropped": 3, "mac": spool_seal(k, sealed["n"], 3), "last": True}
+        self.send(lines, sealed)
+        self.assertEqual(self.windows()[0]["integrity"], "dropped below its caps")
+        self.assertEqual(self.outages()[0], "warn")
+
+    def test_events_past_the_caps_with_the_caps_reached_are_not(self):
+        self.live()
+        self.kept(1)
+        [(lines, sealed, _)] = self.sp.batches()
+        k = bytes.fromhex(self.sp.state()["key"])
+        n = sealed["n"]
+        with mock.patch.object(svc.spool, "MAX_LINES", 1):
+            self.send(lines, {"n": n, "dropped": 3, "mac": spool_seal(k, n, 3), "last": True})
+        self.assertEqual(self.windows()[0]["integrity"], "ok")
+
+
+class Shown(SpoolCalls):
+    """What the viewer says of an outage the hook kept."""
+
+    def rows(self):
+        from tracekit import view
+        recs = list(self.s.log.storage.iter_run("default", self.run["run_id"]))
+        tr = view.Translator()
+        tr.prime(recs)
+        return [x for r in recs for x in tr.feed(r)]
+
+    def test_a_fully_accounted_outage_raises_no_high_or_medium_alert_for_its_gap(self):
+        self.s._up_since = "2999-01-01T00:00:00.000000Z"   # (this signer came up after the outage began)
+        self.live()
+        self.kept(3)
+        self.send()
+        rows = self.rows()
+        self.assertEqual([r["severity"] for r in rows if r.get("tape") == "GAP"], ["info"])
+        self.assertFalse([r["title"] for r in rows if r.get("severity") == "high"])
+
+    def test_an_outage_whose_account_fails_keeps_its_gap_medium(self):
+        self.live()
+        self.kept(3)
+        [(lines, seal, _)] = self.sp.batches()
+        self.send(lines[:2])
+        self.assertEqual([r["severity"] for r in self.rows() if r.get("tape") == "GAP"], ["med"])
 
 
 class Vault(SpoolCalls):

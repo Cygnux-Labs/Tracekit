@@ -975,7 +975,7 @@ class Agreement(SignerBundles):
                 [line] = [c for c in rep.checks if c["check"] == "signer outages"]
                 [theirs] = [c for c in ts_verify(bundle, trust)["checks"] if c["check"] == "signer outages"]
                 self.assertEqual(theirs, line)
-                self.assertEqual(line["status"], "warn" if kw else "pass")
+                self.assertEqual(line["status"], "pass" if name in b.SPOOL_PASSES else "warn")
 
     def test_both_verifiers_say_the_same_of_a_boxed_agent(self):
         """#602: a box's runs get the same `boxed agent` lines from both (proof against the boxed agent, its own

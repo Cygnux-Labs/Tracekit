@@ -104,6 +104,27 @@ class Spool:
     def _write(self, s):
         files.write_json(self.state_path, s)
 
+    @staticmethod
+    def _empty(under, root):
+        return {"under": under, "key": root, "n": 0, "unused": 0, "dropped": 0, "lines": 0, "bytes": 0, "tids": {}}
+
+    def begin(self, under, root):
+        """Open the spool of run `under` when the run is registered: `root`, its root key (hex), is this file's first
+        key and nothing else keeps it; each line replaces the key with the next, so no file the agent can read holds a
+        key that verifies a line already written. No-op when the spool exists."""
+        if self.state() is None:
+            self._write(self._empty(under, root))
+
+    def held(self):
+        """(lines, bytes) of the lines file: what the caps are counted from, never the state's counters, which the
+        agent's user can edit."""
+        try:
+            with open(self.lines_path, "rb") as f:
+                body = f.read()
+        except OSError:
+            return 0, 0
+        return body.count(b"\n"), len(body)
+
     def append(self, under, root, fields, used=0, seq=None, counted=True):
         """Keep one event as a line of the spool of run `under` (root: its root key, hex); `fields`: the line's own
         (`event` and what the live call would have sent); `used`: how many client_seq values the event's failed send
@@ -111,9 +132,11 @@ class Spool:
         was back). -> the line, or None when the spool is full: the event is then only counted.
         The line's key replaces the one before it in the state file first, so a crash between the two leaves a line
         missing, never a key reused."""
-        s = self.state() or {"under": under, "key": root, "n": 0, "unused": 0, "dropped": 0, "lines": 0, "bytes": 0,
-                             "tids": {}}
-        if s["lines"] >= MAX_LINES or s["bytes"] >= MAX_BYTES:
+        s = self.state() or (root and self._empty(under, root))
+        if not s:
+            return None
+        lines, size = self.held()
+        if lines >= MAX_LINES or size >= MAX_BYTES:
             s["dropped"] += max(used, 1)
             s["unused"] += used == 0 and counted
             self._write(s)
@@ -125,7 +148,7 @@ class Spool:
         tids = {**s["tids"], **({line["tool_call_id"]: line.get("decision", "result")} if "tool_call_id" in line
                                 else {})}
         s.update(key=step(bytes.fromhex(s["key"])).hex(), n=s["n"] + 1, unused=s["unused"] + (used == 0 and counted),
-                 lines=s["lines"] + 1, bytes=s["bytes"] + len(data), tids=dict(list(tids.items())[-TIDS:]))
+                 lines=lines + 1, bytes=size + len(data), tids=dict(list(tids.items())[-TIDS:]))
         self._write(s)
         fd = os.open(self.lines_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "ab") as f:
@@ -134,9 +157,9 @@ class Spool:
 
     def drop(self, under, root, used):
         """Count `used` events of failed sends that took a client_seq each, which no line describes."""
-        s = self.state() or {"under": under, "key": root, "n": 0, "unused": 0, "dropped": 0, "lines": 0, "bytes": 0,
-                             "tids": {}}
-        self._write(dict(s, dropped=s["dropped"] + used))
+        s = self.state() or (root and self._empty(under, root))
+        if s:
+            self._write(dict(s, dropped=s["dropped"] + used))
 
     def read(self):
         """The unsent lines, as written: a line that doesn't parse (torn by a crash) is skipped, and the signer reads
@@ -158,7 +181,7 @@ class Spool:
     def pending(self):
         """Whether there is anything to send the signer: lines, or events counted past the caps; not a spool it refused."""
         s = self.state()
-        return bool(s and not s.get("refused") and (s["lines"] or s["dropped"]))
+        return bool(s and not s.get("refused") and (self.held()[0] or s["dropped"]))
 
     def refuse(self, why):
         """The signer refused the spool for good (a call it will refuse again): it is kept, for doctor, and not sent."""

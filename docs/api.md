@@ -686,6 +686,7 @@ lists `spool`.
 | `lines[] (variant 2).status` | one of `ok`, `error` | yes |  |
 | `lines[] (variant 2).result` | any value | no |  |
 | `lines[] (variant 2).prompted` | always `true` | no |  |
+| `lines[] (variant 2).late` | always `true` | no |  |
 | `lines[] (variant 3)` | object | no |  |
 | `lines[] (variant 3).i` | whole number | yes |  |
 | `lines[] (variant 3).ts` | text | yes | up to 27 characters; matches `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z(?![\s\S])` |

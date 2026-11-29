@@ -447,6 +447,8 @@ class Translator(observe.Translator):
         self.isolation = observe._Bounded(observe.MAX_RUNS_KEPT)   # run id -> its run.registered signer_isolation
         self.gap_at = observe._Bounded(observe.MAX_RUNS_KEPT)   # (run id, run_seq) -> the kind of the gap that record is
         self.windows = observe._Bounded(observe.MAX_RUNS_KEPT)   # (run, run_seq) -> a spool.window's data, for its lines' rows
+        self.accounted = observe._Bounded(observe.MAX_RUNS_KEPT)   # (run, run_seq) of a gap the hook's account fully explains
+        self.notes = observe._Bounded(observe.MAX_RUNS_KEPT)   # (run, run_seq) of a spool.window -> what its account lacks
 
     def _base(self, e, rec, event):   # tk_tier: T2 a gateway or executor wrote it for its client (said vs did)
         return {**super()._base(e, rec, event), "agent": self.agent_names.get(e["run_id"], "agent"),
@@ -517,6 +519,52 @@ class Translator(observe.Translator):
         except (KeyError, TypeError):
             out["left"] = None
         return out
+
+    def prime(self, records):
+        """Read the hook's accounts among `records` (a run's, in order) before they are translated: a gap whose windows
+        and lines add up to what it counted missed, with nothing flagged, is a plain fact (`accounted`), not an alert;
+        and what a window's account lacks (no gap before it, a seal that counts more lines than the windows hold) is
+        a note on its row (`notes`), as the verifier warns."""
+        gaps, wins, lines, sealed, nxt = {}, {}, {}, {}, {}
+        for r in records:
+            e, d = r["event"], r["event"].get("data") or {}
+            k = (e["run_id"], e.get("run_seq"))
+            if e["type"] == "capture.gap" and d.get("kind") == "client_counter_gap":
+                gaps[k] = d.get("missed_events")
+            elif e["type"] == "ext" and d.get("name") == "spool.window" and type(d.get("lines")) is int:
+                wins[k] = d
+            elif e["type"] == "ext" and d.get("name") == "spool.event":
+                lines.setdefault((e["run_id"], d.get("window_seq")), []).append(d)
+        by_gap = {}
+        for (run, seq), d in wins.items():
+            mine = lines.get((run, seq), [])
+            g = (run, d.get("gap_seq"))
+            note = []
+            if d.get("gap_seq") is None:
+                if not mine or not all(x.get("late") for x in mine):
+                    note.append("no gap before it")
+            elif g not in gaps or g[1] >= seq:
+                note.append("no gap before it")
+            else:
+                by_gap.setdefault(g, []).append((d, mine))
+            under = (run, d.get("spooled_under"))
+            sealed[under], nxt[under] = max(sealed.get(under, 0), d.get("sealed") or 0), max(nxt.get(under, 0), d.get("next") or 0)
+            self.notes[(run, seq)] = note
+        for (run, seq), d in wins.items():
+            under = (run, d.get("spooled_under"))
+            if d.get("last") and nxt[under] < sealed[under]:
+                self.notes[(run, seq)].append(f"the seal counts {sealed[under]} lines, the windows hold {nxt[under]}")
+        for g, ws in by_gap.items():
+            held = sum(0 if x.get("late") or x.get("differs") else x.get("events", 1) for _, mine in ws for x in mine) \
+                + sum(d.get("dropped") or 0 for d, _ in ws)
+            clean = all(d.get("integrity") == "ok" and not d.get("outside_bound") and not (
+                d.get("signer_up_since") and d.get("from_ts") and d["signer_up_since"] <= d["from_ts"]) for d, _ in ws)
+            ours = [k for k, d in wins.items() if (k[0], d.get("gap_seq")) == g]
+            if clean and held == gaps[g] and not any(self.notes.get(k) for k in ours):
+                self.accounted[g] = True
+            elif held != gaps[g]:
+                for k in ours:
+                    self.notes[k].append(f"the gap counts {gaps[g]} missed event(s), the account {held}")
 
     def _spool_event(self, e, d, note):
         """A row of what the hook kept while the signer was down (ext spool.event): dashed and tagged HOOK'S WORD, with
@@ -745,6 +793,9 @@ class Translator(observe.Translator):
             text += f" · {d['missed_events']} events missed" if d.get("missed_events") else ""
             text += f" · {_hms(d.get('from_ts'))}–{_hms(d.get('to_ts'))}" if d.get("from_ts") else ""
             sev = "high" if t.startswith("reconcile.") or kind in SEVERE_GAPS else "med"
+            if (e["run_id"], e.get("run_seq")) in self.accounted:   # the hook's account of that window adds up: a fact
+                sev, text = "info", "kept by the hook while the signer was down: its account of that window follows, and "\
+                                    "adds up" + (f" · {_hms(d['from_ts'])}–{_hms(d['to_ts'])}" if d.get("from_ts") else "")
             return alert(sev, f"GAP · {GAP_WORDS.get(kind, kind)}", text.strip(" ·") or "signed gap: records may be "
                          "missing", "GAP", kind=kind)
         if t == "signer.epoch":
@@ -837,7 +888,8 @@ class Translator(observe.Translator):
                          + f" · via {d.get('observer')}; its message is committed, not shown", "STATE")
         if t == "ext" and d.get("name") == "spool.window" and type(d.get("lines")) is int:
             self.windows[(e["run_id"], e.get("run_seq"))] = d
-            odd = d.get("integrity") != "ok"
+            lacks = self.notes.get((e["run_id"], e.get("run_seq"))) or []
+            odd = d.get("integrity") != "ok" or bool(lacks)
             return note(f"THE HOOK'S ACCOUNT OF THAT WINDOW · {d['lines']} event{'s' * (d['lines'] != 1)} · integrity "
                         f"{d.get('integrity')}",
                         f"kept by the hook while the signer was down ({_hms(d.get('from_ts'))}–{_hms(d.get('to_ts'))}), "
@@ -847,8 +899,10 @@ class Translator(observe.Translator):
                         + (f" · {d['outside_bound']} timed outside the window" if d.get("outside_bound") else "")
                         + (" · the signer was already running when it began: the hook couldn't reach it, or this "
                            "account isn't what it says" if d.get("signer_up_since") and d.get("from_ts")
-                           and d["signer_up_since"] <= d["from_ts"] else ""), "STATE", hook_word=True,
-                        **({"hook_flag": d.get("integrity")} if odd else {}), spool={"lines": d["lines"]})
+                           and d["signer_up_since"] <= d["from_ts"] else "")
+                        + "".join(f" · {x}" for x in lacks), "STATE", hook_word=True,
+                        **({"hook_flag": d.get("integrity") if d.get("integrity") != "ok" else lacks[0]} if odd else {}),
+                        spool={"lines": d["lines"]})
         if t == "ext" and d.get("name") == "spool.event":
             return self._spool_event(e, d, note)
         if t == "ext" and d.get("name") == "workspace.effect" and isinstance(d.get("changes"), list):
@@ -1017,6 +1071,7 @@ def review(records, rep, verdict, outcomes=None):
            "records": len(records),
            "first_ts": None, "last_ts": None,
            "decisions": collections.Counter(), "approvals": [], "gaps": collections.Counter(), "coverage": None,
+           "hook": collections.Counter(),
            "incidents": [], "constraints": [], "constraint_holds": 0, "retries": 0,
            "state": "open", "first": {}}
     from .why.import_v2 import _call_id, held_calls
@@ -1059,6 +1114,8 @@ def review(records, rep, verdict, outcomes=None):
         elif t == "ext" and d.get("name") == "approval.harness" and d.get("in_place_of_gap") is True \
                 and perms.get(cur.get(d.get("tool_call_id"))) == OPEN:   # the app's word, before the call's result, never over an answer
             perms[cur[d["tool_call_id"]]] = f"allowed by you in {APPS.get(d.get('harness'), 'the app')} (the app's word)"
+        elif t == "ext" and d.get("name") == "spool.event" and d.get("event") == "pre" and not d.get("differs"):
+            out["hook"][d.get("decision")] += 1   # the calls the hook kept while the signer was down: its word, apart
         elif t == "constraint.added":
             out["constraints"].append({"kind": CONSTRAINTS.get(d.get("kind"), d.get("kind")), "seq": e.get("seq")})
         elif t == "approval":
@@ -1556,6 +1613,7 @@ class StoreFeed:
                     self.tr.content.update({(run_id, s): c for s, c in self.content(run_id, want).items()})
                 except EvidenceAlert as x:   # the vault's content does not open its record: none of it shown
                     new = [self._own(e, "high", "CONTENT NOT SHOWN", str(x)[:1024], "ALERT")]
+            self.tr.prime(records)   # (a gap and the hook's account of it are read together)
             rows = [x for r in records[state["shown"]:] for x in self.tr.feed(r)]   # translated: later rows need it
             new += [] if hidden else rows
             rv = review(records, rep, "verified")

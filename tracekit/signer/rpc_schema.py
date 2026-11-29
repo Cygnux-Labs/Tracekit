@@ -155,7 +155,8 @@ SPOOL_LINE = {"oneOf": [
          tool_call_id=ID, tool=_str(256, minLength=1), args=ANY, decision={"enum": ["allowed", "blocked", "asked"]},
          why=_str(256), agent_id=_str(200, minLength=1)),
     _obj(["i", "ts", "mac", "event", "tool_call_id", "status"], **_LINE, event={"const": "post"}, tool_call_id=ID,
-         status={"enum": ["ok", "error"]}, result=ANY, prompted={"const": True}),
+         status={"enum": ["ok", "error"]}, result=ANY, prompted={"const": True},
+         late={"const": True}),   # late: the result came after the signer was back, of a call already in the spool
     _obj(["i", "ts", "mac", "event", "source", "trust", "value"], **_LINE, event={"const": "observe"},
          source=_str(256, minLength=1), trust={"enum": ["trusted", "untrusted"]}, value=ANY)]}
 _RUN = dict(request_id=ID, run_id=ID, run_token=TOKEN)

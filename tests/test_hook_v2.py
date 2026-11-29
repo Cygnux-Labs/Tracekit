@@ -25,7 +25,7 @@ import pytest
 import adapter_contract as ac
 from factories import start_dev_signer
 from test_bundle_v2 import LOG_SECRET, ORIGIN, pub
-from tracekit import agent_hooks, cli, constraints, install, lessons, privacy, tips
+from tracekit import agent_hooks, cli, constraints, install, lessons, privacy, spool, tips
 from tracekit.bundle_v2 import export
 from tracekit.client import client_home
 from tracekit.format.canon import event_hash
@@ -1273,6 +1273,21 @@ class HookV2(unittest.TestCase):
         # nothing waits: the spool's lines are gone, and what is left of it is its ratchet's state
         self.assertEqual(claude_code._spools("s1")[0].read(), [])
 
+    def test_no_file_the_agent_can_read_holds_a_key_that_verifies_a_line_already_written(self):
+        """The review's P1: the session state kept the spool's root key, so the agent could rewrite the spool."""
+        self.go_down()
+        [sp] = claude_code._spools("s1")
+        k0 = sp.state()["key"]   # the key line 0 will be MACed under
+        self.assertEqual(self.pre("ls")[0], 0)
+        [line] = sp.read()
+        self.assertEqual(line["mac"], spool.mac(bytes.fromhex(k0), line))
+        self.assertNotIn("spool_key", json.load(open(claude_code._state("s1"))))
+        for root, _, names in os.walk(autospawn.runtime_dir(create=False)):
+            for name in names:
+                if os.path.isfile(os.path.join(root, name)):   # (not the signer's socket)
+                    with open(os.path.join(root, name), errors="replace") as f:
+                        self.assertNotIn(k0, f.read(), name)
+
     def test_a_result_that_comes_after_the_return_goes_as_a_line_of_the_spool(self):
         """A call the hook kept at PreToolUse while the signer was down, whose result arrives once it is back: no
         decision is waiting for it, so its result is kept as one more line and sent at once."""
@@ -1285,7 +1300,7 @@ class HookV2(unittest.TestCase):
                           and e["data"]["name"] == "spool.event"], [("spool.event", "pre"), ("spool.event", "post")])
         windows = [e["data"] for e in evs if e["type"] == "ext" and e["data"]["name"] == "spool.window"]
         gap = [e["run_seq"] for e in evs if e["type"] == "capture.gap" and e["data"]["kind"] == "client_counter_gap"]
-        self.assertEqual([(w["gap_seq"], w["lines"], w["integrity"]) for w in windows], [(gap[0], 1, "ok")] * 2)   # one gap
+        self.assertEqual([(w["gap_seq"], w["lines"], w["integrity"]) for w in windows], [(gap[0], 1, "ok"), (None, 1, "ok")])   # (the result, late, needs no gap)
 
     def test_a_call_blocked_while_the_signer_hung_is_named_and_the_return_is_said(self):
         """The audit's s8: a hook that gets no answer (the signer stopped, not gone) fails closed, and the call it
@@ -1316,9 +1331,8 @@ class HookV2(unittest.TestCase):
         self.go_down()
         with open(claude_code._state("s1")) as f:
             st = json.load(f)
-        st.pop("spool_key")
-        with open(claude_code._state("s1"), "w") as f:
-            json.dump(st, f)
+        for sp in claude_code._spools("s1"):
+            sp.finish()
         code, told, _ = self.say("PreToolUse", tool_name="Bash", tool_input={"command": "ls"}, tool_use_id="t1")
         self.assertEqual(code, 0)
         self.assertIn("so this call is not being recorded: ls was allowed (fail-open)", told)

@@ -91,6 +91,33 @@ class SpoolEngine(unittest.TestCase):
         self.assertIsNotNone(first[0])
         self.assertEqual([x["i"] for x in self.sp.read()], [0])
 
+    def test_the_root_key_lives_only_in_the_spools_own_state_and_each_line_replaces_it(self):
+        """P1: the session state kept the root, with which the agent re-keyed every line of the spool."""
+        self.sp.begin("run-a", ROOT)
+        self.assertEqual(self.sp.state()["key"], ROOT)
+        line = self.keep()[0]
+        self.assertNotIn(ROOT, open(self.sp.state_path).read())
+        self.assertEqual(line["mac"], spool.mac(bytes.fromhex(ROOT), {k: v for k, v in line.items() if k != "mac"}))
+        stolen = bytes.fromhex(self.sp.state()["key"])   # all a reader of the state holds now
+        self.assertNotEqual(spool.mac(stolen, line), line["mac"])
+
+    def test_begin_never_rewinds_a_spool(self):
+        self.keep(2)
+        self.sp.begin("run-a", ROOT)
+        self.assertEqual(self.sp.state()["n"], 2)
+
+    def test_the_caps_come_from_the_lines_file_not_from_the_states_counters(self):
+        """P5: a counter set to the cap made every later call only counted."""
+        self.keep(1)
+        s = self.sp.state()
+        with open(self.sp.state_path, "w") as f:
+            json.dump(dict(s, lines=spool.MAX_LINES, bytes=spool.MAX_BYTES), f)
+        self.assertIsNotNone(self.keep()[0])
+        self.assertEqual(self.sp.state()["dropped"], 0)
+        with mock.patch.object(spool, "MAX_LINES", 2):   # and the file's own lines are what fill it
+            self.assertIsNone(self.keep()[0])
+        self.assertEqual(self.sp.state()["dropped"], 1)
+
     def test_a_line_over_the_cap_keeps_its_digest_not_its_text(self):
         line = self.sp.append("run-a", ROOT, dict(PRE, args={"command": "x" * (spool.MAX_LINE_BYTES + 1)}))
         self.assertEqual(set(line["args"]), {"too_large", "size"})

@@ -629,7 +629,7 @@ async function check(rep: Report, manifest: J, files: Map<string, Uint8Array>, t
   const order: J[] = [null, "T3", "T1", "T2"];
   const tiers = new Map<string, J>(), claims = new Map<string, J>(), paths = new Map<string, Set<string>>();
   for (const e of events) {
-    if (get(e, "tool_call_id") === null) continue;
+    if (get(e, "tool_call_id") === null || get(e, "type") === "ext" && get(get(e, "data"), "name") === "spool.event") continue;
     const k = JSON.stringify([get(e, "run_id"), e.tool_call_id]);
     const decided = ["policy.decision", "tool.result"].includes(get(e, "type"));
     const tier = order.includes(get(e, "tier")) ? get(e, "tier") : null;
@@ -825,7 +825,7 @@ function checkApprovalHarness(rep: Report, events: J[]) {
     .slice(0, 20), true);
 }
 
-const SP_INTEGRITY = /^(ok|seal bad|(truncated|edited) at \d+)$/u, SP_TS = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/u;
+const SP_INTEGRITY = /^(ok|seal bad|dropped below its caps|(truncated|edited) at \d+)$/u, SP_TS = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/u;
 const spInt = (v: J, low = 0): boolean => typeof v === "number" && Number.isInteger(v) && v >= low;
 const spTs = (v: J): boolean => v === null || v === undefined || typeof v === "string" && SP_TS.test(v);
 const spHas = (d: J, k: string): boolean => d[k] !== undefined && d[k] !== null;
@@ -839,7 +839,7 @@ function spoolShape(e: J): J | null {
   if (!(get(e, "type") === "ext" && get(e, "source") === "signer" && isObj(d) && get(d, "source") === "hook")) return null;
   if (get(d, "name") === "spool.window") {
     return typeof get(d, "agent") === "string" && typeof get(d, "spooled_under") === "string" && WS_ID.test(d.spooled_under)
-      && (!spHas(d, "first") || spInt(d.first)) && ["lines", "next", "sealed", "missed_events", "duplicates", "outside_bound",
+      && (!spHas(d, "first") || spInt(d.first)) && ["lines", "next", "epoch", "sealed", "missed_events", "duplicates", "outside_bound",
         "dropped"].every((k) => spInt(get(d, k))) && typeof get(d, "last") === "boolean" && spTs(get(d, "from_ts"))
       && spTs(get(d, "to_ts")) && (!spHas(d, "gap_seq") || spInt(d.gap_seq)) && typeof get(d, "integrity") === "string"
       && SP_INTEGRITY.test(d.integrity) && spTs(get(d, "signer_up_since")) ? d : null;
@@ -854,7 +854,7 @@ function spoolShape(e: J): J | null {
     && (!spHas(d, "client_seq") || spInt(d.client_seq)) && (!spHas(d, "events") || spInt(d.events, 2))
     && ["args_commitment", "result_commitment", "value_commitment"].every((k) => !spHas(d, k)
       || typeof d[k] === "string" && WS_COMMIT.test(d[k] as string))
-    && ["prompted", "differs"].every((k) => !spHas(d, k) || d[k] === true)
+    && ["prompted", "differs", "late"].every((k) => !spHas(d, k) || d[k] === true)
     && (ev !== "pre" || spHas(d, "decision") && spHas(d, "tool_call_id"))
     && (ev !== "post" || spHas(d, "status") && spHas(d, "tool_call_id"))
     && (ev !== "observe" || typeof get(d, "input_source") === "string") ? d : null;
@@ -884,8 +884,8 @@ function checkSpoolRecords(rep: Report, events: J[]) {
     const k = `${str(get(e, "run_id"))}/${str(d.window_seq)}`;
     own.set(k, [...own.get(k) ?? [], d]);
   }
-  const weight = (x: J): number => spHas(x, "events") ? x.events as number : 1;
-  const sealed = new Map<string, number>(), next = new Map<string, number>();
+  const weight = (x: J): number => x.late === true || x.differs === true ? 0 : spHas(x, "events") ? x.events as number : 1;
+  const sealed = new Map<string, number>(), next = new Map<string, number>(), byGap = new Map<string, [string, J, J[]][]>();
   for (const [e, d] of windows) {
     const where = `seq ${str(get(e, "seq"))}`, run = str(get(e, "run_id"));
     const mine = own.get(`${run}/${str(get(e, "run_seq"))}`) ?? [];
@@ -894,11 +894,13 @@ function checkSpoolRecords(rep: Report, events: J[]) {
     if ((d.outside_bound as number) > 0) {
       problems.push(`${where}: ${d.outside_bound as number} line(s) are timed outside the window the signer's own records bound`);
     }
-    if (gap === undefined || (get(gap, "run_seq") as number) >= (get(e, "run_seq") as number)) {
+    if (!spHas(d, "gap_seq")) {   // only a result that came after the signer was back, of a call already kept, has none
+      if (mine.length === 0 || !mine.every((x) => x.late === true)) problems.push(`${where}: the window has no client_counter_gap before it`);
+    } else if (gap === undefined || (get(gap, "run_seq") as number) >= (get(e, "run_seq") as number)) {
       problems.push(`${where}: the window has no client_counter_gap before it`);
-    } else if ((d.missed_events as number) > 0
-      && d.missed_events !== mine.filter((x) => x.differs !== true).reduce((t, x) => t + weight(x), 0) + (d.dropped as number)) {
-      problems.push(`${where}: the gap counts ${d.missed_events as number} missed event(s), the account ${mine.length} line(s)`);
+    } else {
+      const k = `${run}/${str(d.gap_seq)}`;
+      byGap.set(k, [...byGap.get(k) ?? [], [where, d, mine]]);
     }
     if (mine.length !== d.lines) problems.push(`${where}: the window says ${d.lines as number} line(s), the run holds ${mine.length}`);
     if (typeof d.signer_up_since === "string" && typeof d.from_ts === "string" && d.signer_up_since <= d.from_ts) {
@@ -908,6 +910,12 @@ function checkSpoolRecords(rep: Report, events: J[]) {
     const k = `${run}/${d.spooled_under as string}`;
     sealed.set(k, Math.max(sealed.get(k) ?? 0, d.sealed as number));
     next.set(k, Math.max(next.get(k) ?? 0, d.next as number));
+  }
+  for (const [k, ws] of byGap) {   // a gap's windows, together, hold what it counted missed
+    const counted = get(get(gaps.get(k) as J, "data"), "missed_events");
+    const held = ws.reduce((t, [, , mine]) => t + mine.reduce((u, x) => u + weight(x), 0), 0)
+      + ws.reduce((t, [, d]) => t + (d.dropped as number), 0);
+    if (counted !== held) problems.push(`${ws[0][0]}: the gap counts ${str(counted)} missed event(s), the account ${held}`);
   }
   for (const [e, d] of lines) {
     if (d.mac === "bad") problems.push(`seq ${str(get(e, "seq"))}: a line's MAC failed: the line was edited after the hook wrote it`);
@@ -920,7 +928,7 @@ function checkSpoolRecords(rep: Report, events: J[]) {
   }
   for (const e of bad) problems.push(`seq ${str(get(e, "seq"))}: ext.${str(get(get(e, "data"), "name"))} is not a record the signer writes`);
   rep.check("signer outages", problems.length === 0, `the hook's account of signer outages: ${windows.length} window(s), `
-    + `${lines.reduce((t, [, d]) => t + weight(d), 0)} event(s); the signer signed them `
+    + `${lines.reduce((t, [, d]) => t + (spHas(d, "events") ? d.events as number : 1), 0)} event(s); the signer signed them `
     + "after the gap, the hook's word and not a decision or a result", problems.slice(0, 20), true);
 }
 
