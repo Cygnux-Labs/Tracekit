@@ -5788,7 +5788,7 @@
         for (const al of S.alerts) if (al.ref === act && al.sev === "stopped") al.sev = "high";   // it ran anyway: that got through
         const resp = r.tool_response;
         act.error = !!(r.failed || (resp && typeof resp === "object" && (resp.is_error || resp.error || resp.interrupted)));
-        if (act.error) { act.flags.push("error"); act.agent.errors++; alert("med", `FAILED ${act.tool}`, act.target, act, r.ts, act.agent); }
+        if (act.error) { act.flags.push("error"); act.agent.errors++; alert("info", `FAILED ${act.tool}`, act.target, act, r.ts, act.agent); }
         if (act.agent.current === act) act.agent.current = null;
         return;
       }

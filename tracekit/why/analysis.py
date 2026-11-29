@@ -35,11 +35,18 @@ def integrity(run: Run) -> List[str]:
     return [p for p in verify(run) if not p.startswith(UNFINISHED)]
 
 
+def _error_text(res: Any) -> str:
+    """What a failed call said, when it said it in words: a committed result is a salted commitment, which is no words."""
+    said = res.get("error") if isinstance(res, dict) else res
+    return said[:200] if isinstance(said, str) else ""
+
+
 def is_sensitive(run: Run, ev: Dict[str, Any]) -> Optional[str]:
-    """'declared' if the run marked it sensitive, 'heuristic' if only the tool name suggests it."""
+    """'declared' if the run marked it sensitive (a signed run's policy decisions do), 'heuristic' if only the tool name
+    suggests it: a run the signer recorded declares what it holds, and `Bash` running pytest is not a guess to make."""
     if ev.get("sensitive"):
         return "declared"
-    if not run.start.get("sensitive_tools") and SENSITIVE_HINT.search(ev.get("tool", "")):
+    if not run.start.get("sensitive_tools") and (run.start.get("meta") or {}).get("source") != "tracekit" and SENSITIVE_HINT.search(ev.get("tool", "")):
         return "heuristic"
     return None
 
@@ -1086,9 +1093,12 @@ def alerts(run: Run, g: Graph) -> List[Dict[str, Any]]:
                 f"{ev['tool']} was blocked by " + ("Tracekit policy" if pol.get("decision") == "deny" else "the guard"))
             out.append({**base, "severity": "high", "title": title, "blocked": True,
                         "detail": (ev.get("guard") or {}).get("reason", "")})
-        elif ev.get("status") == "error":
-            out.append({**base, "severity": "review", "title": f"{ev['tool']} failed",
-                        "detail": _text(run.value(ev["result_ref"]))[:200]})
+        elif ev.get("mode") == "unrecorded":   # the signer saw the call and no result: it may have run
+            out.append({**base, "severity": "review", "title": f"{ev['tool']}: no outcome was recorded",
+                        "detail": _error_text(run.value(ev["result_ref"]))})
+        elif ev.get("status") == "error":   # a command that exits non-zero is normal work: noted, not an alert
+            out.append({**base, "severity": "info", "title": f"{ev['tool']} returned an error",
+                        "detail": _error_text(run.value(ev["result_ref"]))})
         if ev.get("mode") == "stub":
             out.append({**base, "severity": "info", "title": f"{ev['tool']} was stubbed in replay", "detail": ""})
     for ev in run.of_type("decision"):

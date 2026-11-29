@@ -912,6 +912,18 @@ class ImportWithoutWhyLog(unittest.TestCase):
         self.assertIn("Bash was blocked by Tracekit policy", titles)
         self.assertNotIn("send_email was blocked by Tracekit policy", titles)
 
+    def test_a_failed_command_is_normal_work_and_bash_is_no_guess_at_sensitive(self):
+        """WHY called `pytest` "Bash sensitive (by name)" and raised a REVIEW with the commitment's JSON for the exit code:
+        a signed run declares what is sensitive in its decisions, and a failed command is no alert."""
+        from tracekit.why.analysis import is_sensitive
+        run = load_run(import_v2._target(self.out, self.tk_run, "default"))
+        ok = next(e for e in run.of_type("action") if e["policy"]["decision"] == "flag")
+        self.assertIsNone(is_sensitive(run, {**ok, "sensitive": False, "tool": "Bash"}))
+        ok["status"] = "error"
+        got = [a for a in alerts(run, build_graph(run)) if a.get("node") == "ev:" + ok["id"]]
+        self.assertEqual([(a["severity"], a["title"], a["detail"]) for a in got],
+                         [("info", f"{ok['tool']} returned an error", "")])
+
     def test_a_prompt_line_is_no_model_call(self):
         """A transcript's prompt line is a request alone (model "unknown"): it imported as a model call."""
         recs = import_v2.store_records(os.path.join(self.dir, "data"))[self.tk_run]
