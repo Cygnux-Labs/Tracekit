@@ -33,7 +33,7 @@ refusal, a failure while a call waits for its approval, or any other error: bloc
 PostToolUse (declined in the harness's own permission prompt, interrupted, or an unreadable payload) is completed as
 an error at SessionEnd; one that is never completed is the signer's decided_not_completed gap. A held call put to Claude
 Code's prompt that gets none (the person refused it, or never answered) didn't run: its approval is withdrawn (NOT_RUN),
-unless the transcript holds its result or can't be read (_unfinished). In Code Mode (#862)
+unless the transcript holds a result for it other than Claude Code's refusal, or can't be read (_unfinished). In Code Mode (#862)
 each tool call the code makes is a call of its own here (a `repl_` id), the script its REPL call: a call from code
 another hook refused is completed at its REPL's PostToolUse with the error the code saw, when that call is certain
 (_refused_inner), and a script refused as a whole at SessionEnd with NO_POST_REPL.
@@ -132,8 +132,12 @@ TOOL_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
 NO_POST = ("no PostToolUse came by the end of the session: declined (the harness's permission prompt, another hook), "
            "interrupted, or its payload was unreadable")
 # the reason a held call's approval is withdrawn when the person's answer in Claude Code's prompt never came back
-NOT_RUN = ("the call did not run: Claude Code's prompt was refused or never answered, and no PostToolUse came by the "
-           "end of the session")
+NOT_RUN = "not run, refused or unanswered: no result for the call is in Claude Code's transcript"
+NOT_RUN_REFUSED = "not run: refused in Claude Code's prompt"   # its transcript holds Claude Code's refusal as the result
+# lean: Claude Code's refusal texts as of 2026-11; a new wording falls back to the gap, which is the safe side; update
+# when Claude Code changes them
+REFUSALS = ("The user doesn't want to proceed with this tool use.",
+            "The user doesn't want to take this action right now.")
 # the same for a Code Mode script (Claude Code 2.1.325+: its REPL tool), refused as a whole or unfinished (#862)
 NO_POST_REPL = ("no PostToolUse came by the end of the session for this Code Mode script: refused as a whole (another "
                 "hook, the harness), interrupted, or it didn't finish")
@@ -1530,36 +1534,53 @@ def prompted(run, prompt):
     return full
 
 
-def _result_seen(transcript, tid):
-    """Whether the transcript has a tool result for call `tid`, error or not: True if it does, False when the
-    transcript is read and holds none, None when it can't be read (no path, a missing or unreadable file)."""
+def _result(transcript, tid):
+    """The transcript's tool_result block for call `tid`: the block, False when the transcript is read and holds none,
+    None when it can't be read (no path, a missing or unreadable file)."""
     try:
         with open(transcript, encoding="utf-8", errors="replace") as f:
             for line in f:
                 if tid in line and '"tool_result"' in line:
                     for b in (json.loads(line).get("message") or {}).get("content") or ():
                         if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") == tid:
-                            return True
+                            return b
     except (OSError, TypeError, ValueError, AttributeError):
         return None
     return False
 
 
+def _refused(block):
+    """Whether tool_result `block` is Claude Code's own record of a refused permission prompt."""
+    text = block.get("content")
+    if isinstance(text, list):
+        text = " ".join(x.get("text", "") for x in text if isinstance(x, dict))
+    return block.get("is_error") is True and isinstance(text, str) and text.strip().startswith(REFUSALS)
+
+
+def _unrun_reason(transcript, tid):
+    """The reason a prompted call that got no PostToolUse did not run, or None when it may have: no result for it in a
+    transcript that is read, or Claude Code's refusal as its result. An unreadable transcript and any other result
+    (an error that is not the refusal included) mean it may have run."""
+    found = _result(transcript, tid)
+    return NOT_RUN if found is False else NOT_RUN_REFUSED if found and _refused(found) else None
+
+
 def _unfinished(client, sid):
     """Settle the session's calls that never got their PostToolUse at SessionEnd, when none can still be running. One
-    the person was asked about in Claude Code's own prompt (`prompted`) and whose result the transcript, when it can be
-    read, doesn't hold was refused or never answered, so it didn't run: its approval is withdrawn (NOT_RUN) and no
-    gap is written for it. Any other (declined by another hook, interrupted, a payload this hook couldn't read, a
-    prompted one whose result did go back, or one whose transcript can't be read) is completed as an error, so
-    the signer doesn't write a decided_not_completed gap for each; a prompted one that ran gets the signer's executed_against_policy gap."""
+    the person was asked about in Claude Code's own prompt (`prompted`) that didn't run (_unrun_reason: Claude Code's refusal
+    is its result, or a readable transcript has none) has its approval withdrawn and no gap written for it. Any other
+    (declined by another hook, interrupted, a payload this hook couldn't read, a prompted one with a result of its own,
+    or whose transcript can't be read) is completed as an error, so the signer doesn't write a decided_not_completed
+    gap for each; a prompted one that ran gets the signer's executed_against_policy gap."""
     for path in glob.glob(glob.escape(_state(sid)[:-len(".json")]) + ".*.json"):
         call, st = _load(path), _load(_state(sid))
         if isinstance(call, dict) and st and call.get("run_id") == st["run_id"] and "tool_call_id" in call:
             try:
-                if call.get("prompted") and call.get("approval_id") and _result_seen(
-                        st.get("transcript"), call["tool_call_id"]) is False:
+                why = call.get("prompted") and call.get("approval_id") and _unrun_reason(
+                    st.get("transcript"), call["tool_call_id"])
+                if why:
                     run, _ = _run(client, sid, register=False)
-                    run.call("approval_abandon", approval_id=call["approval_id"], reason=NOT_RUN)
+                    run.call("approval_abandon", approval_id=call["approval_id"], reason=why)
                 else:
                     _run(client, sid, register=False, send="complete", tool_call_id=call["tool_call_id"],
                          decision_id=call["decision_id"], args_digest=call["args_digest"], status="error",

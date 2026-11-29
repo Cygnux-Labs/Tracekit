@@ -459,22 +459,38 @@ class RealSigner(unittest.TestCase):
         return run.call("read")["events"]
 
     def transcript(self, *results):
-        """A transcript file holding a tool result for each (tool_use_id, is_error) of `results`."""
+        """A transcript file holding a tool_result line for each (tool_use_id, is_error, content) of `results`."""
         tx = os.path.join(self.dir, "t.jsonl")
         with open(tx, "w") as f:
             f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": []}}) + "\n")
-            for tid, bad in results:
+            for tid, bad, content in results:
                 f.write(json.dumps({"type": "user", "message": {"role": "user", "content": [
-                    {"type": "tool_result", "tool_use_id": tid, "content": "x", "is_error": bad}]}}) + "\n")
+                    {"type": "tool_result", "tool_use_id": tid, "content": content, "is_error": bad}]}}) + "\n")
         return tx
 
+    REFUSAL_TEXTS = ("The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a "
+                     "file edit, the new_string was NOT written to the file). To tell Claude what to do differently, ...",
+                     "The user doesn't want to take this action right now. STOP what you are doing and wait for the "
+                     "user to tell you how to proceed.")
+
     def test_a_push_the_person_refused_in_the_prompt_is_not_recorded_as_run_against_policy(self):
-        events = self.session_end_events(self.transcript(("another-call", False)))
+        events = self.session_end_events(self.transcript(("another-call", False, "x")))
         self.assertEqual([e["data"]["kind"] for e in events if e["type"] == "capture.gap"], [])
         self.assertEqual([e["type"] for e in events if e["type"].startswith("incident")], [])
         self.assertEqual([e["type"] for e in events if e["type"] == "tool.result"], [])
         self.assertEqual([(e["type"], e["data"]["reason"]) for e in events if e["type"] == "approval.abandoned"],
                          [("approval.abandoned", claude_code.NOT_RUN)])
+
+    def test_a_push_refused_in_the_prompt_with_claude_codes_refusal_as_its_result_is_not_run_and_has_no_gap(self):
+        for text in self.REFUSAL_TEXTS:
+            with self.subTest(text[:40]):
+                self.tearDown()
+                self.setUp()
+                events = self.session_end_events(self.transcript(("t1", True, "  " + text)))
+                self.assertEqual([e["data"]["kind"] for e in events if e["type"] == "capture.gap"], [])
+                self.assertEqual([e["type"] for e in events if e["type"] == "tool.result"], [])
+                self.assertEqual([e["data"]["reason"] for e in events if e["type"] == "approval.abandoned"],
+                                 [claude_code.NOT_RUN_REFUSED])
 
     def test_a_push_whose_transcript_cannot_be_read_is_completed_as_an_error_and_keeps_its_gap(self):
         for transcript in (None, os.path.join(self.dir, "missing.jsonl")):
@@ -488,7 +504,7 @@ class RealSigner(unittest.TestCase):
                 self.assertEqual([e["data"]["ok"] for e in events if e["type"] == "tool.result"], [False])
 
     def test_a_push_whose_transcript_holds_an_error_result_for_it_is_completed_as_an_error(self):
-        events = self.session_end_events(self.transcript(("t1", True)))
+        events = self.session_end_events(self.transcript(("t1", True, "Exit code 1\nremote: Permission denied")))
         self.assertEqual([e["data"]["kind"] for e in events if e["type"] == "capture.gap"], ["executed_against_policy"])
         self.assertEqual([e["type"] for e in events if e["type"] == "approval.abandoned"], [])
 
