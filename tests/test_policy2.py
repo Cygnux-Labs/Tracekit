@@ -6499,6 +6499,14 @@ class Classes(unittest.TestCase):
         self.assertEqual(classes.fs_forms("/Users/u/.SSH/x"), ["/Users/u/.SSH/x", "/users/u/.ssh/x"])
         self.assertEqual(classes.fs_forms("C:\\p\\..\\.ENV"), [".ENV", "C:/.ENV", ".env", "c:/.env"])
 
+    def test_kept_path_forms_are_as_computed_and_each_caller_gets_its_own_list(self):
+        for raw in ("a/b", "/x/../y", "C:\\p\\..\\.ENV", "p/" * 200, "q" * 300):
+            computed = list(classes._forms(raw))
+            for _ in range(2):   # the second call is the kept one
+                got = classes.fs_forms(raw)
+                self.assertEqual(got, computed)
+                got.append("changed by the caller")
+
 
 class ReadOnce(unittest.TestCase):
     """A decision reads each part of a call once: a line whose second readings read nothing more is not parsed again
