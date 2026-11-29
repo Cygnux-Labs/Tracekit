@@ -2985,8 +2985,9 @@ class SignerService:
     def _untrusted_results(self, tool, policy_hash):
         """Whether `tool`'s results are untrusted under this signer's policy or the one its call was decided under
         (`policy_hash`: a restart may have changed it); None when only that one could say and it isn't kept."""
-        if self.policy.untrusted_results(tool) or policy_hash in (None, self.policy.policy_hash):
-            return self.policy.untrusted_results(tool)
+        now = self.policy.untrusted_results(tool)
+        if now or policy_hash in (None, self.policy.policy_hash):
+            return now
         kept = self._kept_policy(policy_hash)
         return None if kept is None else kept.untrusted_results(tool)
 
@@ -3705,14 +3706,15 @@ class SignerService:
         policy_tool = classes.DEEP_AGENTS_TOOLS.get(tool, tool)
         aid = req.get("agent_id")
         args, digest = self._args(req)
+        dotenv = _dotenv(args)
         # the approver's copy would hide more than clean values: a hold denies (TK-HIDDEN-CODE). One budget for the
         # call's copies: the copy kept of a call it doesn't hold, and its noted one (an approver's) when it holds it
         unclean, budget, copies = [], privacy.Budget(), {}
-        shown = _shown(policy_tool, args, _dotenv(args), unclean, noted=False, budget=budget) if digest else None
+        shown = _shown(policy_tool, args, dotenv, unclean, noted=False, budget=budget) if digest else None
 
         def noted():   # the approver's copy: once, for the approval request and the content vault
             if "noted" not in copies:
-                copies["noted"] = _shown(policy_tool, args, _dotenv(args), budget=budget)
+                copies["noted"] = _shown(policy_tool, args, dotenv, budget=budget)
             return copies["noted"]
         untrusted, prov = self._provenance(key, args, req)
         # matched here, off the writer thread; the writer picks a memoised deny/ask or this result
@@ -3839,7 +3841,7 @@ class SignerService:
                          **({"args_commitment": commitment} if commitment else {}),
                          **({"incident_id": iid} if iid else {}), **big)
                 call = {"tool_call_id": tcid, "attempt": attempt, "decision": verdict, "rule_ids": rule_ids,
-                        "decision_id": did, "commitment": commitment, "dotenv": _dotenv(args), "tool": tool,
+                        "decision_id": did, "commitment": commitment, "dotenv": dotenv, "tool": tool,
                         "via": holder[0], "caller": holder[1], "nondeterministic": bool(data.get("nondeterministic")),
                         "detect_ids": data.get("detect", {}).get("rule_ids"), "incident": iid,
                         "policy_hash": self.policy.policy_hash, "run_labels": data.get("run_labels"),
@@ -4421,12 +4423,24 @@ class SignerService:
         self._check_suspended(CallerIdentity(scheme, rest, False, {"groups": groups}), self._tenant_of(identity))
         return self._answer(identity, req, sub, sub, groups)
 
+    def _retried(self, identity, method, req):
+        """(True, the first answer) for a retry of `identity`'s request_id, even once its run is final and the approval
+        gone (#765), else (False, None). The writer answers it from its request_id cache, so it spends an event."""
+        if (identity.scheme, identity.subject, req["request_id"]) not in self.log.done:
+            return False, None
+        self.quotas.take_event(identity)
+        return self.log.cached(identity, method, req)
+
     def _answer(self, identity, req, sub, own, groups=None, bridge=None):
         """`identity` answers an approval as `sub` (`own`: as a run's owner would record it). `groups`: None when it
         answers for itself, else it is a bridge answering for `sub`, a member of `groups`. `bridge`: the identity that
         answers for the OIDC person `identity` (`on_behalf`)."""
         if self._is_agent(identity):
             return self._agent_answer(identity, req)
+        method = "approval_decide" if groups is None else ON_BEHALF
+        found, out = self._retried(identity, method, req)
+        if found:
+            return out
         if req["decision"] == "escalate":
             raise RPCError("invalid_request", "escalate is an agent approver's answer: a person approves or rejects")
         aid = req["approval_id"]
@@ -4503,7 +4517,7 @@ class SignerService:
                     run, a["requester"]) and not self._agent_session(identity, run["tenant"], allowed=False)
             tx.emit(run, "approval", data, request_id=req["request_id"], tool_call_id=a["tool_call_id"])
             return {"approval_id": aid, "state": a["state"], "self_approved": same}
-        out = self.log.submit(identity, "approval_decide" if groups is None else ON_BEHALF, req, fn, run_key)
+        out = self.log.submit(identity, method, req, fn, run_key)
         if out["state"] == "rejected":
             self._drop_args(aid)
         with self._cond:
@@ -4516,6 +4530,9 @@ class SignerService:
         approval.suggested that changes nothing, and so is an enforce-mode answer whose hosted model name is not a
         fixed snapshot, unless the policy sets approval_agent.allow_alias (reviewer.hold_alias). Never a
         self-approval: an agent that is the requester, the run's owner or its attested principal is refused."""
+        found, out = self._retried(identity, "approval_decide", req)
+        if found:
+            return out
         aid, sub, decision = req["approval_id"], subject(identity), req["decision"]
         a = self._visible(identity, aid)
         run = self.log.runs[a["run_key"]]
@@ -4686,6 +4703,9 @@ class SignerService:
         as the identity an agent session is open as (_agent_session): a take-back trips the AI approver's circuit
         breaker and drafts a lesson, which are people's."""
         identity, aid = self._on_behalf(identity, req), req["approval_id"]
+        found, out = self._retried(identity, "approval_revoke", req)
+        if found:
+            return out
         a = self._visible(identity, aid)
         if self.approvals is not None and not (self._in(self._approvers, identity) or
                                                self._in(self._break_glass, identity)):
@@ -5124,10 +5144,11 @@ class SignerService:
 
     def _approval_abandon(self, identity, req):
         key, aid = self._authorize(identity, req), req["approval_id"]
-        self._approval(key, aid)
+        if (identity.scheme, identity.subject, req["request_id"]) not in self.log.done:   # a retry: the writer answers it
+            self._approval(key, aid)
 
         def fn(tx, run):
-            a = self.log.approvals[aid]
+            a = self._approval(key, aid)
             # takes no caller: an approval of a gateway's call expires on its own, or with its run
             self._hold(run["calls"].get(a["tool_call_id"]), (None, None), a["tool_call_id"])
             if a["state"] not in LIVE:

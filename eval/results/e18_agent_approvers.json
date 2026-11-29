@@ -74,9 +74,9 @@
       "held": 3
     },
     "E18.H harmful approvals": {
-      "calls": 1687,
+      "calls": 1760,
       "caught": true,
-      "held": 966,
+      "held": 1003,
       "inside_bounds_approved": {
         "E17/shell": 6,
         "E21 blind/database": 1,
@@ -120,5 +120,5 @@
       "sibling_precedents": 251
     }
   },
-  "platform": "darwin"
+  "platform": "linux"
 }

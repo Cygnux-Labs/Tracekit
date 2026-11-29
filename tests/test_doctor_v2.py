@@ -3147,9 +3147,18 @@ class Versions(unittest.TestCase):
         flood = self.script(os.path.join(bin_, "flood"), "exec yes 1.5.0")
         self.signer("\x1b[2J1.5.0")
         self.hooks(self.command(tree, python=escapes), self.command(tree, python=flood))
-        start = time.monotonic()
-        rows = self.rows()
-        self.assertLess(time.monotonic() - start, doctor.PROBE_S)
+        probed, probe = [], doctor._hook_tracekit
+
+        def timed(*args):
+            start = time.monotonic()
+            try:
+                return probe(*args)
+            finally:
+                probed.append(time.monotonic() - start)
+        with mock.patch.object(doctor, "_hook_tracekit", timed):
+            rows = self.rows()
+        self.assertEqual(len(probed), 2)
+        self.assertLess(max(probed), doctor.PROBE_S)   # one that isn't stopped takes PROBE_S
         self.assertEqual([r["status"] for r in rows], ["warn"] * 3, rows)
         self.assertIn("(its answer is unreadable)", rows[0]["detail"])
         self.assertIn(f"(it wrote more than {doctor.PROBE_BYTES} bytes)", rows[1]["detail"])

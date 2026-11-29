@@ -212,6 +212,7 @@ class _Conn(socketserver.BaseRequestHandler):
 # without AF_UNIX (Windows) there is no helper, but the signers still import match and normalize_harnesses from here
 class Server(socketserver.ThreadingMixIn, getattr(socketserver, "UnixStreamServer", object)):
     daemon_threads = True
+    request_queue_size = 256   # socketserver's 5 refuses the rest of a burst of connects at once (EAGAIN on Linux)
 
     def __init__(self, path, allow_uid):
         """Serve on the socket systemd passed (path None) or bind path, for allow_uid only."""
