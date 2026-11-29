@@ -4685,5 +4685,20 @@ class ApprovalsPage(unittest.TestCase):
         self.assertTrue(row[3].endswith("…"))   # the summary is cut at its end, the note kept
 
 
+class Truthful(unittest.TestCase):
+    """What the page tells a person is true of the run in front of them (the 11-29 truth audit)."""
+
+    def test_overview_lists_the_holds_and_gaps_it_called_no_alerts(self):
+        needs_node(self)
+        out = json.loads(page_js(["runAttention"], """
+            const RUNS = new Map([["r1", { gaps: { client_counter_gap: 1 }, gap_words: { client_counter_gap: "events the client sent never arrived" } }], ["r2", {}]]);
+            const needsYou = () => [{ kind: "HOLD", sev: "med", open: ["r1", 5], what: "Bash · git push", detail: "claude-code · no approval requested yet" },
+                                    { kind: "HOLD", sev: "med", open: ["r2", 5], what: "other run's", detail: "" }];
+            process.stdout.write(JSON.stringify([runAttention("r1"), runAttention("r2"), runAttention("nope")]));"""))
+        self.assertEqual([[a["tag"] for a in x] for x in out], [["HOLD", "GAP"], ["HOLD"], []])
+        self.assertEqual(out[0][1]["title"], "events the client sent never arrived ×1")
+        self.assertIn('(attention.length ? "" : `<div class="empty">Nothing needs attention.', PAGE)
+
+
 if __name__ == "__main__":
     unittest.main()
