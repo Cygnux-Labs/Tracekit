@@ -27,6 +27,36 @@ from factories import TOO_DEEP_JSON, DaemonCase, ledger_records, no_tomllib, pat
 PATCH = "*** Begin Patch\n*** Add File: notes.txt\n+hi\n*** Update File: {}\n@@\n-A=1\n+A=2\n*** End Patch"
 
 
+class BlockReasonFits(unittest.TestCase):
+    """The JSON deny reason of Codex (Windows), Cursor and Gemini CLI holds 500 characters: whole lines, Why and Instead
+    before the person's commands before the agent's line, and no command ever cut."""
+    AID = "apr-33ae300dac2c2322cc83ff18917e1191"
+
+    def held(self, prefix, reason="uploading to cloud storage. Instead: Have a person approve the held call."):
+        from tracekit.sdk.client import stopped
+        person = "; ".join(f"{what} with `{prefix} approvals {cmd} {self.AID}`"
+                           for what, cmd in (("look", "show"), ("allow once", "approve"), ("refuse", "reject"))) + "."
+        return stopped(f"HELD, nothing ran: {self.AID} (TK-A032), expires 09:27 UTC.", reason, person).split("\n")
+
+    def test_why_and_instead_come_first_and_the_agents_line_is_the_one_dropped(self):
+        got = agent_hooks._fit(self.held("tracekit"))
+        self.assertEqual([x.split(":")[0] for x in got.split("\n")], ["[tracekit] HELD, nothing ran", "Why", "Instead", "Person"])
+        self.assertLessEqual(len(got), 500)
+        self.assertTrue(got.endswith(f"refuse with `tracekit approvals reject {self.AID}`."), got)
+
+    def test_a_person_line_too_long_shows_whole_commands_and_never_half_of_one(self):
+        py = "!/Users/someone/work/Tracekit/.venv/bin/python -I -m tracekit"
+        got = agent_hooks._fit(self.held(py, "a push to the default branch or of tags. Instead: " + "Leave it to a person. " * 9))
+        self.assertLessEqual(len(got), 500)
+        self.assertIn(f"approve {self.AID}`", got)   # the command that allows it is whole
+        self.assertTrue(all(line.count("`") % 2 == 0 for line in got.split("\n")), got)
+        self.assertTrue(got.split("\n")[1].startswith("Why: "), got)
+
+    def test_a_short_message_is_unchanged(self):
+        lines = ["[tracekit] BLOCKED, nothing ran (TK-D001).", "Why: privilege escalation", "Agent: tell the person."]
+        self.assertEqual(agent_hooks._fit(lines), "\n".join(lines))
+
+
 class CopilotMapping(unittest.TestCase):
     """Copilot CLI 1.0.107's payloads onto Tracekit's tools. The bash, apply_patch, view, glob, rg, web_fetch, task,
     web_search and MCP shapes are captured ones; the others' arguments are as Copilot's bundle parses them."""
