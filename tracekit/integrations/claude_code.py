@@ -382,9 +382,8 @@ def _summary(client, run, sid):
     and how to open the run; None when nothing happened since the last one."""
     path = _state(sid, TALLY)
     t = _load(path) or {}
-    unanswered, down = _unanswered(sid), _load(_state(sid, HOOK_DECIDED)) or []
-    down = [x.get("decision") for x in down if isinstance(x, dict)]
-    now = [t.get("calls", 0), t.get("stopped", 0), t.get("failed", 0), len(unanswered), len(down)]
+    unanswered = _unanswered(sid)
+    now = [t.get("calls", 0), t.get("stopped", 0), t.get("failed", 0), len(unanswered)]
     if not any(now) or t.get("shown") == now:
         return None
     seq = t.get("scanned", 0)   # lean: the signer reads the run from its start for each page; index by run_seq if runs grow long
@@ -406,7 +405,6 @@ def _summary(client, run, sid):
     parts += [f"{stopped} stopped"] * bool(stopped)
     parts += [f"{len(unanswered)} not run, refused or unanswered in Claude Code's prompt ({'; '.join(unanswered[-3:])})"
               ] * bool(unanswered)
-    parts += [f"{down.count(kind)} {kind} while the signer was down" for kind in ("blocked", "allowed") if kind in down]
     parts += [f"{len(risky)} risky action{'s' * (len(risky) != 1)} ({'; '.join(risky[-3:])})"] * bool(risky)
     parts.append("recording complete, no gaps" if not t["gaps"] else
                  f"{t['gaps']} recording gap{'s' * (t['gaps'] != 1)}")

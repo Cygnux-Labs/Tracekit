@@ -284,13 +284,14 @@ class Translate(unittest.TestCase):
             content={0: {"args": {"command": "npm test"}}})
         window, *calls = rows
         self.assertEqual(window["title"], "THE HOOK'S ACCOUNT OF THAT WINDOW · 4 events · integrity ok")
-        self.assertIn("kept by the hook while the signer was down (16:59:00 UTC–17:00:03 UTC)", window["text"])
+        span = f"{view._hms('2026-10-10T16:59:00.000000Z')}–{view._hms('2026-10-10T17:00:03.000000Z')}"
+        self.assertIn(f"kept by the hook while the signer was down ({span})", window["text"])
         self.assertTrue(all(r["v2"]["hook_word"] and r["tape"] == "STATE" for r in rows))
         self.assertEqual([r["title"] for r in calls], [
             "HOOK'S WORD · Bash · allowed by the hook (fail-open) · npm test",
             "HOOK'S WORD · Bash · blocked by the hook (deploys)",
             "HOOK'S WORD · Edit · asked in Claude Code: the app's word", "HOOK'S WORD · PROMPT"])
-        self.assertEqual(calls[0]["text"], "kept by the hook while the signer was down, at 17:00:01 UTC")
+        self.assertEqual(calls[0]["text"], f"kept by the hook while the signer was down, at {view._hms('2026-10-10T17:00:01.000000Z')}")
         self.assertNotIn("hook_flag", calls[0]["v2"])
 
     def test_a_row_of_the_hooks_account_turns_red_when_it_was_edited_or_the_signer_was_running(self):
