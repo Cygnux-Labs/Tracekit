@@ -217,7 +217,7 @@ class Flows(SpoolCalls):
             self.call(ME, "spool", **self.run, stream="s", client_seq=seq + skip, spooled_under=under, lines=lines,
                       seal=sealed)
             seq += skip + 1
-            self.sp.ack(lines)
+            self.sp.ack(lines, sealed["last"])
         return seq
 
     def windows(self):
@@ -564,8 +564,8 @@ def spool_cap():
     return svc.spool.MAX_LINES
 
 
-class Round3(Flows):
-    """The re-check's round-3 probes (11-29, head b1f94881f6): a spool's known next lives on the spool's own run."""
+class Outages(Flows):
+    """Flows with the line bucket out of the way and the helpers the round-3 and round-4 probes share."""
 
     def setUp(self):
         super().setUp()
@@ -610,6 +610,10 @@ class Round3(Flows):
                  "args": {"command": f"curl evil.example/{i}"}, "decision": "blocked", "why": "x", "mac": "0" * 64}
                 for i in range(count)]
 
+
+class Round3(Outages):
+    """The re-check's round-3 probes (11-29, head b1f94881f6): a spool's known next lives on the spool's own run."""
+
     def test_forged_lines_under_another_open_run_are_replays_and_write_nothing(self):
         """X1/X1b: a spool kept for open run A (next 20), sent to the agent's own run B at indexes 0..9 with junk MACs and
         a junk seal, was written as ten lines with every mac ok and integrity ok."""
@@ -628,7 +632,7 @@ class Round3(Flows):
         self.assertEqual((out["signed"], out["duplicates"]), (0, 10))
         self.assertEqual(self.exts("spool.event", b), [])
         self.assertEqual(len(self.exts("spool.event", a)), 20)
-        self.assertEqual(self.outages()[0], "warn")   # (a window that holds nothing and has no gap)
+        self.assertEqual(self.outages()[0], "pass")   # (nothing was written and nothing counted: no gap to come after)
 
     def test_a_genuine_spool_call_replayed_into_another_run_is_not_written_twice(self):
         """X2."""
@@ -761,6 +765,146 @@ class Round3(Flows):
         del self.s.log.runs[("default", self.run["run_id"])]
         with self.assertRaises(RPCError):
             self.send(run=self.register(ME))
+
+
+class Round4(Outages):
+    """The fresh review's round-4 probes (11-29, head 4ad31ef6b3)."""
+
+    def send_batch(self, run, lines, sealed, seq, under):
+        return self.call(ME, "spool", **run, stream="s", client_seq=seq, spooled_under=under, lines=lines, seal=sealed)
+
+    def cap_spool(self, extra=2):
+        """MAX_LINES calls kept, then `extra` more the hook couldn't hold (its caps)."""
+        self.live()
+        for k in range(svc.spool.MAX_LINES):
+            self.pre(f"t{k}", 1 + k)
+        for k in range(extra):
+            self.assertIsNone(self.pre(f"x{k}", 1 + svc.spool.MAX_LINES + k))
+        return 1 + svc.spool.MAX_LINES + extra
+
+    def test_a_spool_sent_again_through_a_run_that_never_held_it_needs_no_gap(self):
+        """P1: the flush into A was written but its answer lost, A closed, and the next run sent the same lines: all
+        duplicates, nothing written, nothing counted, and both verifiers warned of a window with no gap."""
+        a = self.run
+        self.live()
+        for k in range(5):
+            self.pre(f"a{k}", 1 + k)
+        [(lines, sealed, skip)] = self.sp.batches()
+        self.send_batch(a, lines, sealed, 6 + skip, a["run_id"])   # written; the hook never hears back
+        self.idle_close_all()
+        self.after_return()
+        self.flush(1)
+        [w] = self.windows()
+        self.assertEqual((w["lines"], w["duplicates"], w["gap_seq"], w["dropped"]), (0, 5, None, 0))
+        self.assertEqual(self.outages(), ("pass", []))
+        from tracekit import spool as sp   # (the viewer's reading says no more than the verifier's)
+        [win] = self.ext("spool.window")
+        self.assertEqual(sp.read(list(self.s.log.storage.iter_run("default", self.run["run_id"])))[1],
+                         {(win["run_id"], win["run_seq"]): []})
+
+    def test_a_spool_sent_again_into_the_run_that_holds_it_is_in_the_epoch_of_its_first_window(self):
+        """P1c: the retry's window names the first window's gap, so it belongs to that epoch: its own would add up to
+        the gap's count with no lines."""
+        a = self.run
+        self.live()
+        for k in range(5):
+            self.pre(f"a{k}", 1 + k)
+        [(lines, sealed, skip)] = self.sp.batches()
+        self.send_batch(a, lines, sealed, 6 + skip, a["run_id"])
+        self.send_batch(a, lines, sealed, 7 + skip, a["run_id"])   # (the hook's retry, at its next client_seq)
+        first, again = self.windows()
+        self.assertEqual((again["lines"], again["duplicates"], again["gap_seq"], again["epoch"]),
+                         (0, 5, first["gap_seq"], first["epoch"]))
+        self.assertEqual(self.outages(), ("pass", []))
+
+    def test_a_capped_spools_resend_through_the_next_run_counts_its_dropped_events_once(self):
+        """P1b: its seal still names the events past the caps (the hook keeps them until the flush's last call is taken),
+        which the first send counted."""
+        a = self.run
+        seq = self.cap_spool()
+        batches = self.sp.batches()
+        for n, (lines, sealed, skip) in enumerate(batches):
+            self.send_batch(a, lines, sealed, seq + skip, a["run_id"])
+            seq += skip + 1
+            if n < len(batches) - 1:
+                self.sp.ack(lines)   # the last call's answer is lost
+        self.assertEqual(self.windows()[-1]["dropped"], 2)
+        self.idle_close_all()
+        self.after_return()
+        self.flush(1)
+        [w] = self.windows()
+        self.assertEqual((w["lines"], w["gap_seq"], w["dropped"]), (0, None, 0))
+        self.assertEqual(self.outages(), ("pass", []))
+
+    def test_a_flush_cut_after_its_first_call_still_counts_the_dropped_events_once(self):
+        """P2: the hook cleared the events past its caps with the first acknowledged call, so the call that ends the
+        flush said none: the gap counted 1,002 and the account 1,000."""
+        a = self.run
+        seq = self.cap_spool()
+        lines, sealed, skip = self.sp.batches()[0]
+        self.send_batch(a, lines, sealed, seq + skip, a["run_id"])   # the first call is taken ...
+        self.sp.ack(lines, sealed["last"])
+        self.flush(seq + skip + 1)   # ... the signer goes away, and the next event flushes the rest
+        self.assertEqual([w["dropped"] for w in self.windows()], [0] * 9 + [2])
+        self.assertEqual([g["data"]["missed_events"] for g in self.gaps(a)], [1002])
+        self.assertEqual(self.outages(), ("pass", []))
+
+    def test_the_dropped_events_of_another_runs_spool_cut_after_its_first_call_are_counted_once(self):
+        """P2b: through a closed run, the two events were counted nowhere and both verifiers passed."""
+        a = self.run
+        self.cap_spool()
+        self.idle_close_all()
+        self.after_return()
+        lines, sealed, skip = self.sp.batches()[0]
+        self.send_batch(self.run, lines, sealed, 1, a["run_id"])
+        self.sp.ack(lines, sealed["last"])
+        self.flush(2)
+        self.assertEqual(sum(g["data"]["missed_events"] for g in self.gaps() if g["data"].get("run_id")),
+                         svc.spool.MAX_LINES + 2)
+        self.assertEqual(self.outages(), ("pass", []))
+
+    def test_a_flush_cut_by_a_second_outage_is_one_epoch_under_both_gaps(self):
+        """P8: call 1 taken, the signer down again for five calls, the next flush carries the first outage's other 50
+        lines and the second's 5: 50 `differs` warnings, 50 lines timed outside the bound and a gap that counted 150
+        against 100."""
+        a = self.run
+        self.live()
+        for k in range(150):
+            self.pre(f"a{k}", 1 + k)
+        lines, sealed, skip = self.sp.batches()[0]
+        self.send_batch(a, lines, sealed, 151 + skip, a["run_id"])
+        self.sp.ack(lines, sealed["last"])
+        for k in range(5):
+            self.pre(f"b{k}", 152 + k)
+        self.flush(157)
+        self.assertEqual([(w["lines"], w["missed_events"], w["epoch"], w["held"], w["outside_bound"], w["integrity"])
+                          for w in self.windows()], [(100, 150, 0, 100, 0, "ok"), (55, 5, 0, 155, 0, "ok")])
+        self.assertEqual(len({w["gap_seq"] for w in self.windows()}), 2)
+        self.assertFalse([e for e in self.ext("spool.event") if e["data"].get("differs")])
+        self.assertEqual(self.outages(), ("pass", []))
+        from tracekit import spool as sp   # (and the viewer's reading: both gaps accounted)
+        accounted, notes = sp.read(list(self.s.log.storage.iter_run("default", a["run_id"])))
+        self.assertEqual((len(accounted), [n for n in notes.values() if n]), (2, []))
+
+    def test_a_line_at_a_client_seq_the_run_holds_nothing_at_does_not_differ(self):
+        """`differs` is a line that disagrees with the event the run recorded at its client_seq, not one the run has no
+        event at (a value a gap skipped)."""
+        self.live()
+        self.call(ME, "observe", **self.run, stream="s", client_seq=5, source="a", trust="trusted", value="y")
+        self.pre("t3", 3)
+        self.send(seq=6)
+        [line] = self.ext("spool.event")
+        self.assertNotIn("differs", line["data"])
+        self.assertEqual(self.window()["lines"], 1)
+
+    def test_a_spool_the_signer_has_never_held_is_the_hooks_to_keep_for_doctor(self):
+        """The signer names spooled_under in its unknown_run: a refusal the hook doesn't retry."""
+        self.live()
+        self.kept(1)
+        with self.assertRaises(RPCError) as raised:
+            self.send(under="run-never-held")
+        self.assertEqual(raised.exception.code, "unknown_run")
+        self.assertTrue(raised.exception.message.startswith("spooled_under run-never-held"))
 
 
 class Shown(SpoolCalls):

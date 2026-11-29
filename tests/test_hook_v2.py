@@ -1345,6 +1345,32 @@ class HookV2(unittest.TestCase):
         self.assertEqual(self.hook("SessionEnd", reason="other")[0], 0)
         self.assertEqual(doctor._unsent_spools(), [])
 
+    def test_the_events_past_the_hooks_caps_are_counted_by_the_flush_and_not_sent_again(self):
+        """The flush's last call carries the count and, once the signer has it, the hook forgets it."""
+        self.go_down()
+        self.pre("ls")
+        [sp] = claude_code._spools("s1")
+        sp._write(dict(sp.state(), dropped=3))   # (three events the caps left no line for)
+        self.come_back()
+        self.assertEqual(self.pre("ls", tid="t2")[0], 0)
+        self.assertEqual([w["data"]["dropped"] for w in self.events() if w["type"] == "ext"
+                          and w["data"]["name"] == "spool.window"], [3])
+        self.assertEqual((sp.state()["dropped"], sp.pending()), (0, False))
+
+    def test_a_spool_the_signer_holds_no_run_for_is_kept_for_doctor_and_not_sent_again(self):
+        """After a signer reset the run a spool was kept for is unknown: no later event can change that, so the hook stops
+        reading and sending the spool at every event."""
+        from tracekit import doctor
+        self.go_down()
+        self.pre("ls")
+        [sp] = claude_code._spools("s1")
+        sp._write(dict(sp.state(), under="run-the-signer-lost"))
+        self.come_back()
+        self.assertEqual(self.pre("ls", tid="t2")[0], 0)
+        self.assertTrue(sp.state()["refused"].startswith("unknown_run: spooled_under run-the-signer-lost"))
+        self.assertFalse(sp.pending())
+        self.assertEqual(len(doctor._unsent_spools()), 1)
+
     def test_typed_input_split_across_calls_with_no_signer_answering(self):
         """The review's two calls: Codex types `gi`, then `t push origin main` and a line end, into one terminal while
         no signer answers and the run's fail mode is open. The fragment doesn't run, so the push never forms; the same

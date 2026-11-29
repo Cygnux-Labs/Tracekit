@@ -103,16 +103,16 @@ def read(records):
             wins[k] = d
         elif e["type"] == "ext" and d.get("name") == "spool.event":
             lines.setdefault((e["run_id"], d.get("window_seq")), []).append(d)
-    by_gap = {}
+    by_epoch = {}
     for (run, seq), d in wins.items():
         mine, g, note = lines.get((run, seq), []), (run, d.get("gap_seq")), []
-        if d.get("gap_seq") is None:
-            if not mine or not all(x.get("late") for x in mine):
+        if d.get("gap_seq") is None:   # (a late result's, or a spool sent again that wrote and counted nothing)
+            if not (d["lines"] == 0 and not d.get("dropped")) and (not mine or not all(x.get("late") for x in mine)):
                 note.append("no gap before it")
         elif g not in gaps or g[1] >= seq:
             note.append("no gap before it")
         else:
-            by_gap.setdefault(g, []).append((d, mine))
+            by_epoch.setdefault((run, d.get("spooled_under"), d.get("epoch")), []).append((g, d, mine))
         under = (run, d.get("spooled_under"))
         sealed[under], nxt[under] = max(sealed.get(under, 0), d.get("sealed") or 0), max(nxt.get(under, 0), d.get("next") or 0)
         notes[(run, seq)] = note
@@ -128,18 +128,21 @@ def read(records):
         if n:
             notes[(run, seq)].append(f"{n} line(s) differ from the event the run recorded at their client_seq")
     accounted = set()
-    for g, ws in by_gap.items():
-        held = sum(0 if x.get("late") or x.get("differs") else x.get("events", 1) for _, mine in ws for x in mine) \
-            + sum(d.get("dropped") or 0 for d, _ in ws)
-        clean = not any(x.get("differs") for _, mine in ws for x in mine) and all(
+    for ws in by_epoch.values():   # an epoch's windows, together, hold what its gaps counted missed
+        epoch_gaps = {g for g, _, _ in ws}
+        counted = [gaps[g] for g in sorted(epoch_gaps, key=lambda g: g[1])]
+        total = sum(counted) if all(type(c) is int for c in counted) else None
+        held = sum(0 if x.get("late") or x.get("differs") else x.get("events", 1) for _, _, mine in ws for x in mine) \
+            + sum(d.get("dropped") or 0 for _, d, _ in ws)
+        clean = not any(x.get("differs") for _, _, mine in ws for x in mine) and all(
             d.get("integrity") == "ok" and not d.get("outside_bound") and not d.get("dropped") and not (
-            d.get("signer_up_since") and d.get("from_ts") and d["signer_up_since"] <= d["from_ts"]) for d, _ in ws)
-        ours = [k for k, d in wins.items() if (k[0], d.get("gap_seq")) == g]
-        if clean and held == gaps[g] and not any(notes.get(k) for k in ours):
-            accounted.add(g)
-        elif held != gaps[g]:
+            d.get("signer_up_since") and d.get("from_ts") and d["signer_up_since"] <= d["from_ts"]) for _, d, _ in ws)
+        ours = [k for k, d in wins.items() if (k[0], d.get("gap_seq")) in epoch_gaps]
+        if clean and held == total and not any(notes.get(k) for k in ours):
+            accounted |= epoch_gaps
+        elif held != total:
             for k in ours:
-                notes[k].append(f"the gap counts {gaps[g]} missed event(s), the account {held}")
+                notes[k].append(f"the gap counts {total} missed event(s), the account {held}")
     return accounted, notes
 
 
@@ -271,9 +274,10 @@ class Spool:
         out.append(cur)   # (no lines, only events past the caps: one call that carries the seal)
         return [(b, {**sealed, "last": k == len(out) - 1}, s["unused"] if k == 0 else 0) for k, b in enumerate(out)]
 
-    def ack(self, sent):
-        """The signer took `sent` (a call's lines): they leave the file, and the events counted past the caps and the
-        client_seq values left unsent are the signer's now."""
+    def ack(self, sent, last=False):
+        """The signer took `sent` (a call's lines): they leave the file, and the client_seq values left unsent are the
+        signer's now. The events counted past the caps are the signer's only with the flush's last call (it alone counts
+        them, and every call's seal says them)."""
         s = self.state()
         if s is None:
             return
@@ -285,7 +289,7 @@ class Spool:
         with os.fdopen(fd, "wb") as f:
             f.write(body)
         os.replace(tmp, self.lines_path)
-        self._write(dict(s, lines=len(keep), bytes=len(body), unused=0, dropped=0))
+        self._write(dict(s, lines=len(keep), bytes=len(body), unused=0, **({"dropped": 0} if last else {})))
 
     def finish(self):
         """The spool is empty and the session is over: its files go."""

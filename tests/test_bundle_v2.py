@@ -231,10 +231,12 @@ APP_APPROVALS = {"as the signer writes it": {}, "beside a gap": {"in_place_of_ga
                  "a kernel sensor's word": {"source": "tetragon"}, "a way the signer never writes": {"via": "approval"},
                  "no app": {"harness": ""}, "a gap flag that is not one": {"in_place_of_gap": 1}}
 
-def spool_records(window=None, events=None, gap=True, late=None, gap_data=None):
+def spool_records(window=None, events=None, gap=True, late=None, gap_data=None, kept=True, cut=None):
     """The records of a run's outage as the signer writes them (SignerService._spool): its client_counter_gap, an ext
     spool.window and an ext spool.event for each of two lines (a call the hook let run and one it blocked), as
-    (type, data, fields). `window`, `events` (one dict for the second line): what to change; `gap` False: no gap."""
+    (type, data, fields). `window`, `events` (one dict for the second line): what to change; `gap` False: no gap;
+    `kept` False: no line records; `cut` (a dict for its second gap): a flush a second outage cut, the first outage's
+    second line coming in the window of the later gap, with a call the second outage kept."""
     base = "2026-10-09T"
     w = {"name": "spool.window", "source": "hook", "agent": "claude-code", "spooled_under": "run-a", "first": 0, "lines": 2,
          "next": 2, "epoch": 0, "base": -1, "held": 2, "held_bytes": 400, "sealed": 2, "last": True, "from_ts": base + "11:59:00.000000Z", "to_ts": base + "12:00:00.000000Z",
@@ -255,7 +257,14 @@ def spool_records(window=None, events=None, gap=True, late=None, gap_data=None):
                           "event": "post", "mac": "ok", "salt_id": "ab" * 16, "tool_call_id": "t0", "status": "ok",
                           "late": True, "result_commitment": "hmac-sha256:" + "c3" * 32, **late},
                   {"tool_call_id": "t0"})]
-    return [*gaps, ("ext", w, {}), *(("ext", x, {"tool_call_id": x["tool_call_id"]}) for x in e), *extra]
+    rec = lambda x: ("ext", x, {"tool_call_id": x["tool_call_id"]})   # noqa: E731
+    if cut is not None:   # records at run_seq 1 (gap), 2 (window), 3 (line), 4 (gap), 5 (window), 6 and 7 (lines)
+        second = ("capture.gap", {**gaps[0][1], "reason": "stream s skipped client_seq 3..3", "missed_events": 1, **cut}, {})
+        w1 = {**w, "lines": 1, "next": 1, "held": 1, "last": False}
+        w2 = {**w, "first": 1, "lines": 2, "next": 3, "held": 3, "sealed": 3, "gap_seq": 4, "missed_events": 1}
+        return [gaps[0], ("ext", w1, {}), rec(e[0]), second, ("ext", w2, {}),
+                rec({**e[1], "window_seq": 5}), rec({**e[0], "window_seq": 5, "i": 2, "tool_call_id": "t2"})]
+    return [*gaps, ("ext", w, {}), *(rec(x) for x in e if kept), *extra]
 
 
 def spool_bundle(log, out, **over):
@@ -270,8 +279,16 @@ def spool_bundle(log, out, **over):
 
 
 # the signer outages line of spool_bundle's: passes as the signer writes it, else a warning
-SPOOL_PASSES = ("as the signer writes it", "a result after the return", "events dropped with the cap reached")
+SPOOL_PASSES = ("as the signer writes it", "a result after the return", "events dropped with the cap reached",
+                "a flush a second outage cut", "a spool sent again that wrote and counted nothing")
 SPOOLS = {"as the signer writes it": {}, "a result after the return": {"late": {}},
+          "a flush a second outage cut": {"cut": {}},
+          "a cut flush whose gaps count more than its windows hold": {"cut": {"missed_events": 4}},
+          "a spool sent again that wrote and counted nothing": {
+              "gap": False, "kept": False, "window": {"first": None, "lines": 0, "duplicates": 2, "missed_events": 0}},
+          "a spool sent again that counts events it didn't write": {
+              "gap": False, "kept": False, "window": {"first": None, "lines": 0, "duplicates": 2, "missed_events": 0,
+                                                       "dropped": 2, "held": 1000}},
           "a line that differs from the event at its seq": {"events": {"differs": True},
                                                             "gap_data": {"missed_events": 1}},
           "events dropped with neither cap reached": {"window": {"dropped": 3}, "gap_data": {"missed_events": 5}},
@@ -1903,6 +1920,21 @@ class TestExt(Case):
         rep, code = self.verify(floaty)
         [line] = [c for c in rep.checks if c["check"] == "signer outages"]
         self.assertEqual((code, line["status"]), (0, "pass"), line)
+
+    def test_a_whole_number_spelled_as_a_float_is_said_as_that_number(self):
+        """P6: the warning for `"held":2e0` said `2.0 line(s)`, the TypeScript verifier's `2`."""
+        out = spool_bundle(self.log(f"fs-{random.random()}"), os.path.join(self.d, "plain.tkb"), window={"dropped": 3},
+                           gap_data={"missed_events": 5})
+        floaty = os.path.join(self.d, "floaty.tkb")
+
+        def respell(files, manifest):
+            k = next(x for x in files if x.startswith("runs/"))
+            files[k] = files[k].replace(b'"dropped":3', b'"dropped":3.0', 1).replace(b'"held":2', b'"held":2e0', 1)
+        rewrite_bundle(out, floaty, respell)
+        [line] = [c for c in self.verify(floaty)[0].checks if c["check"] == "signer outages"]
+        self.assertEqual(line["status"], "warn")
+        self.assertEqual([p.split(": ", 1)[1] for p in line["problems"]],
+                         ["3 event(s) were left undescribed with 2 line(s) kept: neither of the hook's caps was reached"])
 
     def test_an_ext_interpretation_adds_only_its_own_lines(self):
         """What may go in ext: every line a verifier that doesn't interpret a name prints stays true without it, so the

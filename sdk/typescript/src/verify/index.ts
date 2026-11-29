@@ -885,7 +885,7 @@ function checkSpoolRecords(rep: Report, events: J[]) {
     own.set(k, [...own.get(k) ?? [], d]);
   }
   const weight = (x: J): number => x.late === true || x.differs === true ? 0 : spHas(x, "events") ? x.events as number : 1;
-  const sealed = new Map<string, number>(), next = new Map<string, number>(), byGap = new Map<string, [string, J, J[]][]>();
+  const sealed = new Map<string, number>(), next = new Map<string, number>(), byEpoch = new Map<string, [string, J, J[]][]>();
   for (const [e, d] of windows) {
     const where = `seq ${str(get(e, "seq"))}`, run = str(get(e, "run_id"));
     const mine = own.get(`${run}/${str(get(e, "run_seq"))}`) ?? [];
@@ -894,13 +894,16 @@ function checkSpoolRecords(rep: Report, events: J[]) {
     if ((d.outside_bound as number) > 0) {
       problems.push(`${where}: ${d.outside_bound as number} line(s) are timed outside the window the signer's own records bound`);
     }
-    if (!spHas(d, "gap_seq")) {   // only a result that came after the signer was back, of a call already kept, has none
-      if (mine.length === 0 || !mine.every((x) => x.late === true)) problems.push(`${where}: the window has no client_counter_gap before it`);
+    if (!spHas(d, "gap_seq")) {   // a result that came after the signer was back (of a call already kept), or a spool sent
+      // again (nothing written, nothing counted), needs none
+      if (!(d.lines === 0 && d.dropped === 0) && (mine.length === 0 || !mine.every((x) => x.late === true))) {
+        problems.push(`${where}: the window has no client_counter_gap before it`);
+      }
     } else if (gap === undefined || (get(gap, "run_seq") as number) >= (get(e, "run_seq") as number)) {
       problems.push(`${where}: the window has no client_counter_gap before it`);
     } else {
-      const k = `${run}/${str(d.gap_seq)}`;
-      byGap.set(k, [...byGap.get(k) ?? [], [where, d, mine]]);
+      const k = `${run}/${d.spooled_under as string}/${str(d.epoch)}`;
+      byEpoch.set(k, [...byEpoch.get(k) ?? [], [where, d, mine]]);
     }
     if ((d.dropped as number) > 0 && (d.held as number) < 1000 && (d.held_bytes as number) < (8 << 20)) {
       problems.push(`${where}: ${d.dropped as number} event(s) were left undescribed with ${d.held as number} line(s) kept: `
@@ -915,8 +918,11 @@ function checkSpoolRecords(rep: Report, events: J[]) {
     sealed.set(k, Math.max(sealed.get(k) ?? 0, d.sealed as number));
     next.set(k, Math.max(next.get(k) ?? 0, d.next as number));
   }
-  for (const [k, ws] of byGap) {   // a gap's windows, together, hold what it counted missed
-    const counted = get(get(gaps.get(k) as J, "data"), "missed_events");
+  for (const [k, ws] of byEpoch) {   // an epoch's windows, together, hold what its gaps counted missed (one gap; more when a
+    // second outage cut the flush: its first outage's lines then come in a window of the later gap)
+    const run = k.slice(0, k.indexOf("/")), seqs = [...new Set(ws.map(([, d]) => d.gap_seq as number))];
+    const miss = seqs.map((g) => get(get(gaps.get(`${run}/${str(g)}`) as J, "data"), "missed_events"));
+    const counted = miss.every((m) => typeof m === "number") ? (miss as number[]).reduce((t, m) => t + m, 0) : undefined;
     const held = ws.reduce((t, [, , mine]) => t + mine.reduce((u, x) => u + weight(x), 0), 0)
       + ws.reduce((t, [, d]) => t + (d.dropped as number), 0);
     if (counted !== held) problems.push(`${ws[0][0]}: the gap counts ${str(counted)} missed event(s), the account ${held}`);

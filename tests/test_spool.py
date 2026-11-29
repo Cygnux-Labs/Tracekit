@@ -150,6 +150,19 @@ class SpoolEngine(unittest.TestCase):
         self.assertEqual(self.keep()[0]["i"], 3)   # a second outage of the run goes on at 3: a replay is never mistaken for it
         self.assertEqual(s["tids"], {"t0": "allowed", "t1": "allowed", "t2": "allowed"})   # kept for a late result
 
+    def test_events_past_the_caps_stay_in_the_state_until_the_flushs_last_call_is_taken(self):
+        """P2: a call that wasn't the flush's last cleared them, and the call that ends the flush, which alone counts
+        them, said none."""
+        with mock.patch.object(spool, "MAX_LINES", 3):
+            self.keep(5)
+        self.assertEqual(self.sp.state()["dropped"], 2)
+        lines = self.sp.read()
+        self.sp.ack(lines[:2])
+        self.assertEqual((self.sp.state()["dropped"], self.sp.pending()), (2, True))
+        self.assertEqual(self.sp.batches()[-1][1]["dropped"], 2)   # (the seal the last call carries)
+        self.sp.ack(lines[2:], True)
+        self.assertEqual((self.sp.state()["dropped"], self.sp.pending()), (0, False))
+
     def test_files_are_private_and_not_followed_through_a_link(self):
         self.keep()
         for p in (self.sp.lines_path, self.sp.state_path):

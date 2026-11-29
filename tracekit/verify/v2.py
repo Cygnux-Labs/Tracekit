@@ -391,7 +391,7 @@ def _spool_shape(e):
               and (d["event"] != "observe" or isinstance(d.get("input_source"), str)))
     else:
         ok = False
-    return d if ok else None
+    return {k: int(v) if type(v) is float else v for k, v in d.items()} if ok else None   # (a whole float reads as its int)
 
 
 def _spool_records(rep, events):
@@ -399,10 +399,12 @@ def _spool_records(rep, events):
     which the signer wrote after the client_counter_gap the missing client_seq values made. The agent's own process can
     influence it (source `hook`), so it is the hook's word, never a decision or a result. Each window names the gap it
     comes with (a capture.gap earlier in its run, `events` holds them too), and its lines number the window's events;
-    a gap's windows together, with the events past the hook's caps, hold what the gap counted missed. A warning for a
+    an epoch's windows (a flush's, from the first outage's lines to the last call) together, with the events past the
+    hook's caps, hold what its gaps counted missed. A warning for a
     record in another shape, an integrity that isn't ok, a line whose MAC failed or that differs from the event the run
-    recorded at its client_seq, a time outside the window's bound, a window with no gap (but a late result's), a window
-    whose lines aren't the number it says, a gap whose windows don't add up to its count, events left undescribed with
+    recorded at its client_seq, a time outside the window's bound, a window with no gap (but a late result's, or a
+    spool sent again that wrote and counted nothing), a window
+    whose lines aren't the number it says, gaps whose windows don't add up to their count, events left undescribed with
     neither of the hook's caps reached, a signer that was running when the window began, and a spool whose seal counts
     more lines than the windows hold."""
     windows, lines, bad, problems = [], [], [], []
@@ -419,7 +421,7 @@ def _spool_records(rep, events):
     own = {}
     for e, d in lines:
         own.setdefault((e.get("run_id"), d["window_seq"]), []).append(d)
-    sealed, nxt, by_gap = {}, {}, {}
+    sealed, nxt, by_epoch = {}, {}, {}
     weight = lambda x: 0 if x.get("late") or x.get("differs") else x.get("events", 1)   # noqa: E731
     for e, d in windows:
         at, run = f"seq {e.get('seq')}", e.get("run_id")
@@ -429,13 +431,14 @@ def _spool_records(rep, events):
             problems.append(f"{at}: the hook's account says {d['integrity']}")
         if d["outside_bound"]:
             problems.append(f"{at}: {d['outside_bound']} line(s) are timed outside the window the signer's own records bound")
-        if d["gap_seq"] is None:   # only a result that came after the signer was back, of a call already kept, has none
-            if not mine or not all(x.get("late") for x in mine):
+        if d["gap_seq"] is None:   # a result that came after the signer was back (of a call already kept), or a spool
+            # sent again (nothing written, nothing counted), needs none
+            if not (d["lines"] == 0 and d["dropped"] == 0) and (not mine or not all(x.get("late") for x in mine)):
                 problems.append(f"{at}: the window has no client_counter_gap before it")
         elif gap is None or gap["run_seq"] >= e.get("run_seq", 0):
             problems.append(f"{at}: the window has no client_counter_gap before it")
         else:
-            by_gap.setdefault((run, d["gap_seq"]), []).append((at, d, mine))
+            by_epoch.setdefault((run, d["spooled_under"], d["epoch"]), []).append((at, d, mine))
         if d["dropped"] and d["held"] < SPOOL_MAX_LINES and d["held_bytes"] < SPOOL_MAX_BYTES:
             problems.append(f"{at}: {d['dropped']} event(s) were left undescribed with {d['held']} line(s) kept: "
                             "neither of the hook's caps was reached")
@@ -446,8 +449,10 @@ def _spool_records(rep, events):
                             "or this account isn't what it says")
         key = (run, d["spooled_under"])
         sealed[key], nxt[key] = max(sealed.get(key, 0), d["sealed"]), max(nxt.get(key, 0), d["next"])
-    for (run, seq), ws in by_gap.items():   # a gap's windows, together, hold what it counted missed
-        counted = gaps[(run, seq)]["data"].get("missed_events")
+    for (run, _, _), ws in by_epoch.items():   # an epoch's windows, together, hold what its gaps counted missed (one gap; more
+        # when a second outage cut the flush: its first outage's lines then come in a window of the later gap)
+        miss = [gaps[(run, g)]["data"].get("missed_events") for g in sorted({d["gap_seq"] for _, d, _ in ws})]
+        counted = sum(miss) if all(type(m) is int for m in miss) else None
         held = sum(weight(x) for _, _, mine in ws for x in mine) + sum(d["dropped"] for _, d, _ in ws)
         if counted != held:
             problems.append(f"{ws[0][0]}: the gap counts {counted} missed event(s), the account {held}")

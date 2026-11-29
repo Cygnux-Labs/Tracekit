@@ -710,12 +710,12 @@ def _flush_spool(client, path, st, sid):
                     raise RPCError("client_seq_reused", f"{st['stream']}/{seq}")
                 st = dict(st, seq=seq + 1)
                 files.write_json(path, st)
-                sp.ack(lines)
+                sp.ack(lines, sealed["last"])
                 window = window or (out, lines)
                 for k, v in spool.counts(lines).items():
                     tally[k] += v
         except RPCError as e:   # the spool stays: the next event sends it again, unless the signer refuses it for good
-            if e.code in ("invalid_request", "forbidden"):
+            if e.code in ("invalid_request", "forbidden") or e.code == "unknown_run" and e.message.startswith("spooled_under"):
                 sp.refuse(f"{e.code}: {e.message}")
         if window:
             out, app = window[0], {"claude-code": "Claude Code"}.get(AGENT, AGENT)

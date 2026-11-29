@@ -4262,8 +4262,9 @@ class SignerService:
             known, own = run["spooled"].get(under), self.log.runs.get((tenant, under)) or {}
             nxt = max(known["next"] if known else 0, own.get("spool_next", 0))   # (what counts as new: the spool's own)
             gap, same_run, now = skipped(run, req), under == run["run_id"], now_ts()
-            cont_epoch = bool(known) and known.get("last") is False and not gap   # a later call of the flush
-            cont = cont_epoch and same_run   # another run's spool: each call its own gap (epoch, held and base carry on)
+            cont_epoch = bool(known) and known.get("last") is False   # a later call of the flush, a second outage's gap or not
+            cont = cont_epoch and same_run and not gap   # (a gap's own: another run's spool, each call; a flush a second
+            # outage cut, the new gap)
             fresh = [x for x in lines if x["i"] >= nxt]
             problems, expect = [], nxt
             for x in fresh:
@@ -4278,11 +4279,11 @@ class SignerService:
             base = known["base"] if cont_epoch else last_seq(run, stream)   # the stream's last value before the flush's first call
             dups, differs, late, todo = 0, set(), set(), []
             for x in fresh:
-                held = same_run and "client_seq" in x and x["client_seq"] <= base
-                if held and (x["client_seq"] in recorded and self._same_event(x, recorded[x["client_seq"]], run)):
+                held = same_run and x.get("client_seq") in recorded and x["client_seq"] <= base
+                if held and self._same_event(x, recorded[x["client_seq"]], run):
                     dups += 1
                     continue
-                if held:
+                if held:   # (a client_seq the run holds no event at is a gap's, not a difference)
                     differs.add(x["i"])
                 if x.get("late") and same_run and x.get("tool_call_id") in run["spool_calls"]:
                     late.add(x["i"])
@@ -4291,18 +4292,19 @@ class SignerService:
             weight = lambda x: 0 if x["i"] in late or x["i"] in differs else x.get("events", 1)   # noqa: E731
             size = sum(len(json.dumps(x, separators=(",", ":"), ensure_ascii=False).encode()) + 1 for x in fresh)
             held, held_bytes = (known["held"] + len(fresh), known["bytes"] + size) if cont_epoch else (len(fresh), size)
-            dropped = seal["dropped"] if seal.get("last") and (todo or gap or not known) else 0
+            dropped = seal["dropped"] if seal.get("last") and (todo or gap or not (known or dups)) else 0   # (not a resend's)
             if cont:
                 epoch, new, gap_seq, missed = known["epoch"], False, known["gap"], 0
                 bound = {"from": known["from"], "to": known["to"]}
             else:
                 epoch, new = known["epoch"] if cont_epoch else nxt, bool(todo) and not all(x["i"] in late for x in todo)
-                bound = {"from": run["stream_ts"].get(stream) or run.get("registered"), "to": now}
+                bound = {"from": known["from"] if cont_epoch and same_run else run["stream_ts"].get(stream) or run.get("registered"),
+                         "to": now}   # (a flush a second outage cut keeps its start: its first outage's lines are in this call)
                 gap_seq, missed = None, 0
                 if gap and same_run:
                     gap_seq, missed = run["run_seq"], req["client_seq"] - last_seq(run, stream) - 1
                 elif not new and known and not todo:   # a spool sent again: it writes no line, and says which gap it was
-                    gap_seq, bound = known["gap"], {"from": known["from"], "to": known["to"]}
+                    epoch, gap_seq, bound = known["epoch"], known["gap"], {"from": known["from"], "to": known["to"]}
                 elif new and not same_run:   # the run it was kept for is closed: this run records its gap
                     missed = sum(weight(x) for x in todo) + dropped
                     bound["from"] = max(other.get("stream_ts", {}).values(), default=None)

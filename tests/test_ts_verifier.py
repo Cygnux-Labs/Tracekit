@@ -996,6 +996,26 @@ class Agreement(SignerBundles):
         self.assertEqual([c for c in ts_verify(floaty, trust)["checks"] if c["check"] == "signer outages"], [line])
         self.assertEqual(line["status"], "pass")
 
+    def test_both_verifiers_word_a_float_spelled_whole_number_in_a_spool_window_alike(self):
+        import test_bundle_v2 as b
+        trust = os.path.join(self.d, "float-trust2.json")
+        with open(trust, "w") as f:
+            json.dump(b.trust_config(), f)
+        log = b.Log(os.path.join(self.d, f"float-{uuid.uuid4().hex}"))
+        self.addCleanup(log.store.close)
+        plain = b.spool_bundle(log, os.path.join(self.d, f"float-{uuid.uuid4().hex}.tkb"), window={"dropped": 3},
+                               gap_data={"missed_events": 5})
+        floaty = os.path.join(self.d, f"floaty-{uuid.uuid4().hex}.tkb")
+
+        def respell(files, manifest):
+            k = next(x for x in files if x.startswith("runs/"))
+            files[k] = files[k].replace(b'"dropped":3', b'"dropped":3.0', 1).replace(b'"held":2', b'"held":2e0', 1)
+        rewrite_bundle(plain, floaty, respell)
+        _, rep = self.agree(floaty, trust)
+        [line] = [c for c in rep.checks if c["check"] == "signer outages"]
+        self.assertEqual([c for c in ts_verify(floaty, trust)["checks"] if c["check"] == "signer outages"], [line])
+        self.assertEqual(line["status"], "warn")
+
     def test_both_verifiers_say_the_same_of_a_boxed_agent(self):
         """#602: a box's runs get the same `boxed agent` lines from both (proof against the boxed agent, its own
         account, review before running, the witness that anchored it), and a label the signer never writes gets the
