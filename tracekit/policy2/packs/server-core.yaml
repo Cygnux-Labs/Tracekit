@@ -85,6 +85,16 @@ deny:
     rationale: tar, git, ssh, zip, rsync and vim options that run a program are a way to run what the shell rules would stop.
 
 ask:
+  - id: TK-P004
+    # TK-P003 in a run that has read a secret (a run condition: the run carries secrets_access, this call included):
+    # data sent to a host that only untrusted content brought, where what leaves may be what the run read. The default
+    # posture (`asked`) holds this one and records TK-P003 alone; a policy that reads every rule as written holds both
+    field: sends_to
+    pattern: '.'
+    from: untrusted
+    when: {run_has: [secrets_access]}
+    reason: sending data to a host that came only from untrusted content, after the session read a secret
+    rationale: Injected instructions send what an agent has read to a host of their own choosing; a person checks the host before a run that read a secret sends anything there.
   - id: TK-S011
     class: a2a
     pattern: '.'

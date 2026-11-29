@@ -39,7 +39,7 @@ RESERVED_IDS = {"TK-UNKNOWN-TOOL", "TK-SQL-PARSE", "TK-SHELL-PARSE", "TK-SOURCE-
                 "TK-ARGS-INVALID", "TK-CONSTRAINT", "TK-HOLD", "TK-QUARANTINE", "TK-LIMIT-SUM", "TK-APPROVED", "TK-A2A-NAME",
                 "TK-GRANT",
                 "TK-HOOK-BLOCKED",   # tracekit audit's id for a call an agent's hook denies before the policy
-                privacy.HIDDEN_CODE}
+                "TK-SHELL-HIDDEN", privacy.HIDDEN_CODE}
 # the reason and remedy the signer gives with an id the engine gives itself, as with a rule's own: fixed text, never
 # the call's
 ENGINE_REASONS = {"TK-A2A-NAME": {
@@ -104,6 +104,11 @@ ENGINE_REASONS = {"TK-A2A-NAME": {
                            "syntax": {"reason": "the line uses shell syntax the policy doesn't read",
                                       "remedy": "Split it into plain commands; pipes, &&, if, for, case and functions "
                                                 "are read."}}},
+    # the default posture asks for it (on_parse_error: flag, the line runs otherwise): code made on the way to a shell
+    "TK-SHELL-HIDDEN": {"reason": "your agent wants to run code that is hidden from view: it is decoded, built at run "
+                                  "time or fetched, so no one can read it before it runs",
+                        "remedy": "Write the commands out in plain text and run them directly, or download the file "
+                                  "and show it for review first."},
     "TK-SQL-PARSE": {"reason": "the policy can't read this SQL",
                      "remedy": "Close the quote or comment so the policy can read it."},
     "TK-SOURCE-PARSE": {"reason": "the policy can't read what this Python cell or delivery runs",

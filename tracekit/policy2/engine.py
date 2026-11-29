@@ -77,6 +77,7 @@ _BARE_ADDRESS = re.compile(r"[0-9][0-9A-Za-z.]*(:[0-9]*)?([/?#]|$)")   # curl 28
 # too much
 _BARE_TARGET = re.compile(r"http://[1-9][0-9]*(\.[0-9]+){3}/")
 _PROSE_SPLIT = re.compile(r"[\s()<>{}\[\],;'\"`|]+")   # a message's words: `(169.254.169.254)`, `169.254.169.254,`
+HIDDEN_EXEC = "TK-SHELL-HIDDEN"   # (compile.ENGINE_REASONS)
 _SCHEDULED = {"at <<<", "at <<", "batch <<<", "batch <<"}   # shell.py's `via` for code at or batch run later
 # what every second reading of a line starts from (shell.analyse's `readings`): an expansion or substitution read as
 # empty, a pattern as matching nothing or as the names its brackets make. The texts the parser reads hold only the
@@ -475,9 +476,13 @@ class Engine:
                 # their code was read; with a writer's name in it, it counts for TK-D008 (_effects). A trap's action
                 # runs in this shell, within the call: held as any other
                 held = next((c for c in parsed[0] if c["opaque"] and not _SCHEDULED.intersection(c["via"])), None)
-                if unread or held:
+                why = unread or held and _unread_cause(held)
+                if on_parse_error == "flag" and not _hidden and (why == "code" or _hides_code(parsed[0])):
+                    hits["ask"].append(HIDDEN_EXEC)   # code nobody can read runs: a person decides, even where
+                    cause = why or "hidden"   # a line the parser can't read otherwise runs and is recorded
+                elif unread or held:
                     hits[on_parse_error].append("TK-SHELL-PARSE")
-                    cause = unread or _unread_cause(held)
+                    cause = why
                 elif parsed[5:] and parsed[5].get("pieces_cut"):   # loop values the budget left unread
                     hits[on_parse_error].append("TK-SHELL-PARSE")
                     cause = "budget"
@@ -636,7 +641,9 @@ class Engine:
             fresh = entry[8] not in memo
             try:
                 if (found := hit(entry, parsed, memo, oversize, held)) is not None:
-                    hits[entry[0]].append(found)
+                    # a call over the size a rule reads takes the rule's section, unless the policy records it
+                    hits["flag" if found == "TK-OVERSIZE" and self.policy.get("oversize") == "flag" else entry[0]
+                         ].append(found)
             except TimeoutError:   # the time of the whole decision is spent: deny, and leave the other rules out
                 nondeterministic = True
                 hits["deny"].append(entry[1]["id"])
@@ -1309,6 +1316,66 @@ def _finer(req, lits):
 def _reaches(rule, cls):
     """Whether a rule reads a call of class `cls`: one of no class or of that class (decide and reads alike)."""
     return rule.get("class", cls) == cls
+
+
+# what turns text into code on its way to a shell or interpreter: a decoder, a decompressor, printf's escapes, a
+# download (rev and tr scramble it)
+_CODE_MAKERS = {"base64", "base32", "basenc", "xxd", "uudecode", "openssl", "rev", "printf", "gunzip", "zcat", "bzcat",
+            "xzcat", "curl", "wget", "wget2", "wcurl", "curlie", "aria2c"}
+_DOWNLOADERS = {"curl", "wget", "wget2", "wcurl", "curlie", "aria2c"}
+_SUBSTITUTIONS = {"$()", "``", "<()"}
+
+
+def _runs_text(argv):
+    """The words of a command that run code written elsewhere: a shell, an interpreter, source or `.`, or eval."""
+    return bool(argv) and (_runs_code(argv) or argv[0] == "eval")
+
+
+def _hides_code(commands):
+    """Whether the line runs code that nobody reads, because it is made on the way: a shell or interpreter that reads
+    its code from stdin after a decoder, a decompressor, printf or a download in its pipeline; a shell, interpreter,
+    source or eval whose code is a substitution of one (`eval "$(echo … | base64 -d)"`, `source <(curl …)`); or a
+    file a download on the line saved, run by a shell, an interpreter or its own path. Code a person typed into the
+    line, in a file the line didn't make, or a substitution of a program that prints a setup (`eval "$(ssh-agent
+    -s)"`) isn't: it stays a line the policy records (TK-SHELL-PARSE) when it can't read it."""
+    fetched = set()
+    for c in commands:
+        if c["argv"][0] in _DOWNLOADERS:
+            fetched |= _names([*_saves(c), *shell.download_writes(c["argv"])[0], *c.get("out", ())])
+    fetched = {n for n in fetched if n not in _NOWHERE}
+    maker = lambda c: _program(c["argv"]) in _CODE_MAKERS   # noqa: E731
+    fed = any(maker(c) and _SUBSTITUTIONS.intersection(c["via"]) for c in commands)
+    for c in commands:
+        argv, name = c["argv"], _program(c["argv"])
+        if not (_runs_text(argv) or "/" in argv[0] or c["opaque"]) or _SCHEDULED.intersection(c["via"]):
+            continue
+        if _runs_text(argv) and _may_run_input(argv) and (name in shell.SHELLS or shell._kind(name) not in (None, "awk", "sed")) and any(
+                maker(e) and e["pipeline"] == c["pipeline"] and e.get("stage", 0) < c.get("stage", 0)
+                for e in commands):
+            return True
+        if fed and _runs_text(argv) and (c["opaque"] or name == "eval" or any(
+                re.search(r"\$\(|`|<\(", a) for a in argv[1:])):
+            return True
+        if fetched and _runs_file(argv, fetched, c["opaque"]):
+            return True
+    return False
+
+
+def _runs_file(argv, names, opaque):
+    """Whether a command runs a file whose name is in `names`: its own path (the parser reads `./x` as the opaque
+    command `x`), a shell's or an interpreter's script, or what source reads."""
+    name, args = _program(argv), argv[1:]
+    if ("/" in argv[0] or opaque) and _names([argv[0]]) & names:
+        return True
+    if name in ("source", "."):
+        return bool(args) and bool(_names(args[:1]) & names)
+    if name in shell.SHELLS:
+        mode, script = shell._shell_mode(args, name)
+        return mode is None and isinstance(script, str) and bool(_names([script]) & names)
+    kind = shell._kind(name)
+    if kind in shell.CODE_FLAGS and (i := shell._script_operand(kind, args)) is not None:
+        return bool(_names([args[i]]) & names)
+    return False
 
 
 def _unread_cause(command):
