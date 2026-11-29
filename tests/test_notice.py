@@ -228,3 +228,18 @@ class Config(unittest.TestCase):
         for bad in ({"events": ["nope"]}, {"desktop": "yes"}, {"colour": 1}, [], {"slack": {"url": "x"}}):
             with self.subTest(bad), self.assertRaises(ValueError):
                 notice.load(bad, self.dir, "p")
+
+
+class ViewerStart(unittest.TestCase):
+    def test_a_viewer_that_does_not_start_leaves_its_reason_and_no_link(self):
+        """Its output was thrown away, so a viewer that didn't start (a slow machine, a crash) left no trace and no link."""
+        from tracekit.sdk import autospawn
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home, True)
+        failing = [sys.executable, "-c", "import sys; print('viewer failed: no module', file=sys.stderr); sys.exit(1)"]
+        with mock.patch.object(autospawn, "PYTHON", failing), mock.patch.dict(os.environ, {notice.PORT_ENV: "1"}), \
+                mock.patch.object(notice, "_listening", return_value=False):
+            notice.Viewer(home)._start()
+        with open(os.path.join(home, notice.LOG_FILE), encoding="utf-8") as f:
+            self.assertIn("viewer failed: no module", f.read())
+        self.assertIsNone(notice.view_base(home))

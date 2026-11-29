@@ -34,6 +34,7 @@ DEV = {"events": list(KINDS), "desktop": True, "feed": True, "slack": None}   # 
 KEPT = 4096   # calls remembered between a decision and its result
 VIEW_ENV, PORT_ENV = "TRACEKIT_VIEW_LINKS", "TRACEKIT_VIEW_PORT"   # VIEW_ENV=0: the dev signer starts no viewer
 URL_FILE, TOKEN_FILE, VIEW_PORT = "view.url", "view.token", 7778
+LOG_FILE, VIEW_START_S = "view.log", 60   # the viewer's own output; how long a slow machine may take to start it
 INCIDENT = ("incident.opened", "run.held", "run.quarantined", "identity.suspension")
 
 
@@ -135,11 +136,12 @@ class Viewer:
                     self._forget()
                 return
             env = {k: os.environ[k] for k in autospawn._ENV if k in os.environ}
-            self.proc = subprocess.Popen(
-                [*autospawn.PYTHON, "-m", "tracekit", "view", "--dev", "--host", "127.0.0.1", "--port", str(port)],
-                env=dict(env, TRACEKIT_VIEW_TOKEN=token), cwd=self.home, stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-            for _ in range(100):
+            with open(os.path.join(self.home, LOG_FILE), "ab") as log:   # why a viewer didn't start is kept
+                self.proc = subprocess.Popen(
+                    [*autospawn.PYTHON, "-m", "tracekit", "view", "--dev", "--host", "127.0.0.1", "--port", str(port)],
+                    env=dict(env, TRACEKIT_VIEW_TOKEN=token), cwd=self.home, stdin=subprocess.DEVNULL,
+                    stdout=log, stderr=log, start_new_session=True)
+            for _ in range(VIEW_START_S * 10):
                 if _listening(port):
                     with open(os.path.join(self.home, URL_FILE), "w", encoding="utf-8") as f:
                         f.write(url + token)

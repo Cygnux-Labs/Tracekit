@@ -242,7 +242,7 @@ class RealSigner(unittest.TestCase):
         from tracekit.signer import notice
         self.assertEqual(self.hook("SessionStart", source="startup"), (0, None))
         home = autospawn.data_dir()
-        for _ in range(200):   # the dev signer starts its viewer in the background
+        for _ in range(notice.VIEW_START_S * 10 + 50):   # the dev signer starts its viewer in the background
             if notice.view_base(home):
                 break
             time.sleep(0.1)
@@ -311,7 +311,7 @@ class RealSigner(unittest.TestCase):
         from tracekit.signer import notice
         self.assertEqual(self.hook("SessionStart", source="startup"), (0, None))
         home = autospawn.data_dir()
-        for _ in range(200):
+        for _ in range(notice.VIEW_START_S * 10 + 50):   # as long as a slow machine may take to start it
             if notice.view_base(home):
                 break
             time.sleep(0.1)
