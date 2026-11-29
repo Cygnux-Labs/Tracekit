@@ -391,7 +391,7 @@ class WhoseWords(unittest.TestCase):
             "WHOSE WORDS · WHERE THE INSTRUCTION BEHIND IT CAME FROM "
             "to, body RELAYED a message from agent planner to executor (untrusted) · seq 11 "
             "url TOOL/WEB the result of WebFetch c0 · seq 13 "
-            "path TOOL/WEB record run_seq 99, the result of Read: not in this view "
+            "path TOOL/WEB record 99, the result of Read: not in this view "
             "TK-CONSTRAINT TYPED CONSTRAINT · don&#39;t push: from the person&#39;s request, as its client reported it "
             "· seq 14 "
             "run input TYPED task: the person&#39;s request or task, by its client&#39;s word (trusted) · seq 10 "
@@ -591,7 +591,7 @@ class NeedsYou(unittest.TestCase):
         self.assertEqual(out[0]["detail"], "billing · approve it to let the agent's retry run")
         self.assertEqual(out[0]["cmds"], ["tracekit approvals approve apr-1", "tracekit approvals reject apr-1"])
         self.assertEqual((out[1]["what"], out[1]["detail"], out[1]["cmds"]),
-                         ("send_email", "billing · arguments kept as a commitment only · no approval requested yet", []))
+                         ("send_email", "billing · arguments kept private · no approval requested yet", []))
         self.assertEqual(out[2]["what"], "billing · run held by incident inc-1")
         self.assertEqual(out[3]["detail"], "[FAIL] signatures")
 
@@ -1308,10 +1308,10 @@ class Waterfall(unittest.TestCase):
         needs_node(self)
         out = page_js(WF_NAMES, WF_RUN + """
             process.stdout.write(wfDrawerHtml(wfToolRow(S.actList[0], 0), "request", 100) + wfDrawerHtml(wfToolRow(S.actList[0], 0), "response", 100));""")
-        self.assertIn("only a salted commitment to the arguments", out)
+        self.assertIn("The arguments are kept private: this record holds only a sealed fingerprint of them", out)
         self.assertIn("The content vault opens it", out)
         self.assertIn("tracekit signer reveal --record 1", out)
-        self.assertIn("only a commitment to the result (2.0 KB)", out)
+        self.assertIn("only a sealed fingerprint of the result (2.0 KB)", out)
 
     def test_a_model_turn_shows_its_tokens_and_does_not_claim_a_first_token_time(self):
         needs_node(self)
@@ -2267,7 +2267,7 @@ class Horizon(unittest.TestCase):
         self.assertNotIn("Object.fromEntries(d.nodes", script)
 
     def test_calls_without_arguments_are_said_on_the_page(self):
-        self.assertIn("calls have their arguments only as a commitment here, so each is placed by its tool", PAGE)
+        self.assertIn("calls have their arguments kept private here, so each is placed by its tool", PAGE)
         self.assertIn("A TOOL, NO FILE OR HOST RECORDED", PAGE)
 
     def test_reduced_motion_draws_a_still_frame_on_each_change_and_no_loop(self):
@@ -4737,7 +4737,18 @@ class Truthful(unittest.TestCase):
         self.assertEqual(out[0], [["wait", 10, 14], ["ok", 14, 16]])
         self.assertEqual(out[1][0][0], "deny")   # no word from anyone, and it ran: that stays red
         # WHO ANSWERS names the app's own prompt when that is how the call was answered
-        self.assertIn("if (a.appAllowed) who = `you, in the app's own prompt: ", PAGE)
+        self.assertIn("if (a.appAllowed) who = esc(`you, in the app's own prompt: ", PAGE)
+
+
+    def test_a_run_that_cannot_be_re_run_says_so_in_plain_words_and_offers_no_cause_tests(self):
+        """Every Claude Code run read "CAN'T REPLAY: NO PROGRAM RECORDED", "record it with a System" and the legend of tests
+        it could not run; its WHY said "0 inputs" while GRAPH linked the prompt; RUNS listed it twice."""
+        for gone in ("CAN'T REPLAY", "record it with a System", "CAUSAL TESTS", "No upstream inputs recorded", "Confirmed cause</dt>",
+                     "<th>TESTS</th>", ">running</span>"):
+            self.assertNotIn(gone, PAGE)
+        self.assertIn("RECORDED, NOT RE-RUNNABLE", PAGE)
+        self.assertIn("(s.replayable || s.tests ?", PAGE)   # the cause-test tile and its legend wait for a run that can have them
+        self.assertIn("WHY LOGS · THE SAME RUNS, SEEN AS CAUSE AND EFFECT", PAGE)
 
 
 if __name__ == "__main__":

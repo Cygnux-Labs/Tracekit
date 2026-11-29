@@ -314,6 +314,19 @@ ENGINE_RULES = {"TK-UNKNOWN-TOOL": "a tool the policy does not map", "TK-SQL-PAR
                 "TK-SOURCE-PARSE": policy_compile.ENGINE_REASONS["TK-SOURCE-PARSE"]["reason"],
                 "TK-A2A-NAME": policy_compile.ENGINE_REASONS["TK-A2A-NAME"]["reason"]}
 # a signed gap's kind in words (the kind itself stays on the row, for its tooltip and DETAIL)
+# run.final's coverage layers (signer/reconcile.py) as a person names what saw the calls
+LAYER_WORDS = {"L1": "the run's state writes", "L2": "the signer's decisions", "L3": "the model's own tool requests"}
+
+
+def coverage_words(cov, provider_run=None):
+    """What saw this run's calls and how they matched, from run.final's coverage: for a person, the layers and
+    kinds stay on the row for its tooltip."""
+    seen = " and ".join(LAYER_WORDS.get(x, x) for x in cov.get("layers") or []) or "nothing"
+    return (f"calls seen through {seen} · {cov.get('reconciled', 0)} matched between them"
+            + "".join(f" · {n} not matched ({GAP_WORDS.get('reconcile.' + k) or GAP_WORDS.get(k, k)})" for k, n in sorted((cov.get("unreconciled") or {}).items()))
+            + (f" · {provider_run} run by the model provider" if provider_run else ""))
+
+
 LABEL_WORDS = {"secrets_access": "may have read a secret", "untrusted_content": "has read untrusted content"}
 GAP_WORDS = {
     "signer_unavailable": "the signer was unreachable: calls may be missing",
@@ -536,7 +549,7 @@ class Translator(observe.Translator):
                 return note(f"TURN ENDED · {self.agent_names.get(e['run_id'], 'agent')}", "the agent stopped and waits for the person: the hook signed this "
                             "marker; it holds no content", "SIGNER", trust=d.get("trust"), source=d.get("source"))
             return note(f"INPUT · {d.get('source')}", f"{d.get('trust')} content the run read; the record holds "
-                                                       "only its commitment", "INPUT", trust=d.get("trust"),
+                                                       "only a sealed fingerprint of it", "INPUT", trust=d.get("trust"),
                         source=d.get("source"), **({"value": kept} if kept is not None else {}))
         if t == "content.accessed":   # the tape folds a row of reads by one reader for one purpose
             seqs = d.get("seqs") or []
@@ -571,11 +584,8 @@ class Translator(observe.Translator):
         if t == "model.exchange":
             return self._exchange(e, rec, d)
         if t == "run.final":
-            cov = d.get("coverage") or {}
-            line = (f"final · head run_seq {d.get('head_run_seq')} · coverage {'+'.join(cov.get('layers') or []) or 'none'}"
-                    f" · reconciled {cov.get('reconciled', 0)}"
-                    + "".join(f" · unreconciled {k} {v}" for k, v in sorted((cov.get("unreconciled") or {}).items()))
-                    + (f" · provider-run tools {d['provider_executed']}" if d.get("provider_executed") else ""))
+            line = f"the run ended after {d.get('head_run_seq')} records · " + coverage_words(
+                d.get("coverage") or {}, d.get("provider_executed"))
             return [{**self._base(e, rec, "SessionEnd"), "reason": line, "v2": {"coverage": line}}]
         if t == "policy.decision":
             dec, rules = d.get("decision"), self.rules(d)
@@ -626,7 +636,7 @@ class Translator(observe.Translator):
         if t == "approval.suggested":   # shadow mode: recorded, changes nothing
             self.suggested[aid] = d.get("decision")
             return alert("low", f"AGENT SUGGESTED {str(d.get('decision')).upper()} · {tool}",
-                         f"shadow mode, changes nothing · by agent {d.get('approver')}{model}"
+                         f"recording only, changes nothing · by agent {d.get('approver')}{model}"
                          + (f" · “{d['reason']}”" if d.get("reason") else ""), "HOLD", approval="suggested")
         if t == "approval.escalated":
             by = f"agent {_who(d.get('approver_identity'))} (model output, over arguments the requesting agent " \
@@ -651,7 +661,7 @@ class Translator(observe.Translator):
                 for r in rule_ids:
                     self.shadow[r][0] += hit
                     self.shadow[r][1] += 1
-                shadow = " · shadow agent " + ("agreed" if hit else "disagreed") + " · agreement " + ", ".join(
+                shadow = " · the recording-only agent approver " + ("agreed" if hit else "disagreed") + " · agreement " + ", ".join(
                     f"{r} {self.shadow[r][0]}/{self.shadow[r][1]}" for r in rule_ids)
             text = (f"by {'agent ' if agent else ''}{_who(who) if who else d.get('approver')}{model}"
                     + (f" · vouched for by {_who(d['via'])} via {d.get('channel')}" if d.get("via") else "")
@@ -1027,7 +1037,8 @@ def review(records, rep, verdict, outcomes=None):
             cov = d.get("coverage") or {}
             out["coverage"] = {"layers": cov.get("layers") or [], "reconciled": cov.get("reconciled", 0),
                                "unreconciled": cov.get("unreconciled") or {},
-                               "provider_executed": d.get("provider_executed", 0)}
+                               "provider_executed": d.get("provider_executed", 0),
+                               "words": coverage_words(cov, d.get("provider_executed"))}
             out["state"] = "final"
         elif t == "run.closing" and out["state"] == "open":
             out["state"] = "closing"
