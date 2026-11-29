@@ -4699,6 +4699,9 @@ class SignerService:
         as the identity an agent session is open as (_agent_session): a take-back trips the AI approver's circuit
         breaker and drafts a lesson, which are people's."""
         identity, aid = self._on_behalf(identity, req), req["approval_id"]
+        found, out = self._retried(identity, "approval_revoke", req)
+        if found:
+            return out
         a = self._visible(identity, aid)
         if self.approvals is not None and not (self._in(self._approvers, identity) or
                                                self._in(self._break_glass, identity)):
