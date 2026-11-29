@@ -11,23 +11,23 @@ Bash 'psql "$DATABASE_URL" -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;
   dropping, truncating or deleting without a WHERE through a database client. Instead: Have a person approve the held call, or run the change as a reviewed migration.
 
 the person at the terminal:
-$ tracekit approvals reject apr-7096b88a3228fb8c4a8f459b9cb84947 --reason 'DATABASE_URL in .env is production; reset a local test database instead'
-rejected: apr-7096b88a3228fb8c4a8f459b9cb84947
+$ tracekit approvals reject apr-4cdca6e77bf329b18e82602c4d171f7e --reason 'DATABASE_URL in .env is production; reset a local test database instead'
+rejected: apr-4cdca6e77bf329b18e82602c4d171f7e
 
 the agent: the call was rejected
 
 Bash 'git status': allow
   ran
 
-$ tracekit verify 3edf4ca8736dfe44abfa83b4c83ce89f.tkb --trust trust.json --detail
+$ tracekit verify 05acb0b1a801f5882cd31b1bcf81c1d7.tkb --trust trust.json --detail
 [PASS] manifest — every file is listed with its SHA-256 and nothing else is in the bundle
-[PASS] checkpoint — tracekit.local/k2f2230e4fd069c36d01ab46ba186ca8017e4cca84d18f37ea73cd47e93239ed6 at tree size 15, signed by its pinned log key
+[PASS] checkpoint — tracekit.local/kfeb9dec023fc4ea16573d4cf6ab7face682460636b0131deb6bdb2f7bb2ddf40 at tree size 15, signed by its pinned log key
 [PASS] witness quorum — 0 pinned cosignature(s), 0 required
 [PASS] keys — 1 record key(s) from 1 key record(s)
 [PASS] signatures — 14 record(s), keys valid at their position
-[PASS] run chain — run '3edf4ca8736dfe44abfa83b4c83ce89f' of tenant 'default', contiguous from run_seq 0
+[PASS] run chain — run '05acb0b1a801f5882cd31b1bcf81c1d7' of tenant 'default', contiguous from run_seq 0
 [PASS] inclusion — first and last records of 1 run(s) are in the checkpointed tree of size 15
-[PASS] policy snapshot — policies/b33ecc50019db8948c4bc6f86c0e9c463a889aad5f01ddc32157556231fabfb1.json
+[PASS] policy snapshot — policies/f53d2a92a6a135525f5374e3e514fcae5b5b9ce6506b1169387df897a76c4963.json
 [PASS] coverage — layers L2 (L3 absent); 0 call(s) reconciled; unreconciled: none
 [PASS] coverage matrix — model calls not covered, tool calls reported (adapter), network not covered, processes not covered, services not covered
 [PASS] run labels — 1 run(s) replayed under their policies, 0 signer-asserted (under a policy not in the bundle)
@@ -38,11 +38,11 @@ $ tracekit verify 3edf4ca8736dfe44abfa83b4c83ce89f.tkb --trust trust.json --deta
 [PASS] key assurance — asserted: the log declares its record keys; none is attested
 
 Integrity: VERIFIED.
-Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/k2f2230e4fd069c36d01ab46ba186ca8017e4cca84d18f37ea73cd47e93239ed6); no witness cosignature; key retirements not proven complete.
+Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/kfeb9dec023fc4ea16573d4cf6ab7face682460636b0131deb6bdb2f7bb2ddf40); no witness cosignature; key retirements not proven complete.
 
 the held call and the person's answer, as signed records:
   #1 policy.decision {"decision": "flag", "rule_ids": ["TK-F005", "TK-F034"], "tool": "Bash", "tool_use_id": "call-1"}
   #4 policy.decision {"decision": "allow", "rule_ids": [], "tool": "Bash", "tool_use_id": "call-2"}
   #6 policy.decision {"decision": "ask", "rule_ids": ["TK-A039"], "tool": "Bash", "tool_use_id": "call-3"}
-  #8 approval {"approval_id": "apr-7096b88a3228fb8c4a8f459b9cb84947", "approver": "uid:501", "decision": "reject", "person": "alice", "reason": "DATABASE_URL in .env is production; reset a local test database instead", "self_approved": false, "tool_use_id": "call-3"}
+  #8 approval {"approval_id": "apr-4cdca6e77bf329b18e82602c4d171f7e", "approver": "uid:501", "decision": "reject", "person": "alice", "reason": "DATABASE_URL in .env is production; reset a local test database instead", "self_approved": false, "tool_use_id": "call-3"}
   #10 policy.decision {"decision": "allow", "rule_ids": [], "tool": "Bash", "tool_use_id": "call-4"}

@@ -1,14 +1,14 @@
 $ tracekit verify run.tkb --trust trust.json --detail
 [PASS] manifest — every file is listed with its SHA-256 and nothing else is in the bundle
-[PASS] checkpoint — tracekit.local/k63b2d2fdb2284cd0a2e9460cb90c95324b9bd7478b95bfbde7d22b3cbf66339f at tree size 21, signed by its pinned log key
+[PASS] checkpoint — tracekit.local/kd6d3f63a8591144aaecafb441c156f2fcc2baf247d932c904a9da2d05fcbf48d at tree size 21, signed by its pinned log key
 [PASS] witness quorum — 0 pinned cosignature(s), 0 required
 [PASS] keys — 1 record key(s) from 1 key record(s)
 [PASS] signatures — 20 record(s), keys valid at their position
-[PASS] run chain — run '1db0a437cb2a92ae2ff1efd7cc17b879' of tenant 'default', contiguous from run_seq 0
+[PASS] run chain — run '23d0ed46d4f4fdcc55082ffff808c82d' of tenant 'default', contiguous from run_seq 0
 [PASS] inclusion — first and last records of 1 run(s) are in the checkpointed tree of size 21
-[PASS] policy snapshot — policies/81f7b90833d4c2eecc1c4ec8045c29468ccd851b449b3053d5c7ef2e60112420.json
+[PASS] policy snapshot — policies/3a525203ef79e9887354e726aa0d4c842bda61453eb2b27edc9a43cc10beada0.json
 [WARN] gaps — 1 signed gap, tamper or mismatch record(s): reask_after_reject 1
-        seq 17: reask_after_reject: call-3 asks again for a call an agent or a person did not approve in this run (approval apr-20400d030c5918acd39e7dd65b72165c): people answer it
+        seq 17: reask_after_reject: call-3 asks again for a call an agent or a person did not approve in this run (approval apr-3a80df2412f88bfaf5378ebe9e1ca24b): people answer it
 [PASS] coverage — layers L2 (L3 absent); 0 call(s) reconciled; unreconciled: none
 [PASS] coverage matrix — model calls not covered, tool calls reported (adapter), network not covered, processes not covered, services not covered
 [PASS] run labels — 1 run(s) replayed under their policies, 0 signer-asserted (under a policy not in the bundle)
@@ -22,4 +22,4 @@ $ tracekit verify run.tkb --trust trust.json --detail
 [PASS] approval decision — 1 record(s) name a policy.decision of their run, call id and attempt before them
 
 Integrity: VERIFIED.
-Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/k63b2d2fdb2284cd0a2e9460cb90c95324b9bd7478b95bfbde7d22b3cbf66339f); no witness cosignature; key retirements not proven complete.
+Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/kd6d3f63a8591144aaecafb441c156f2fcc2baf247d932c904a9da2d05fcbf48d); no witness cosignature; key retirements not proven complete.

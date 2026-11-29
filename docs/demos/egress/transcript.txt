@@ -2,19 +2,19 @@ $ python examples/v2/demos/egress.py
 tracekit: the signer's http setting(s) are experimental: they work and are tested, but may change (https://github.com/Cygnux-Labs/Tracekit/wiki/Support)
 tracekit: the egress observer is experimental: it works and is tested, but may change (https://github.com/Cygnux-Labs/Tracekit/wiki/Support)
 Bash './install.sh': allow
-  the script fetched http://localhost:59753/pkg: installed 1 package
+  the script fetched http://localhost:65287/pkg: installed 1 package
 
-$ tracekit verify 20b3da1931d6b60b4912589f0490686d.tkb --trust trust.json --detail
+$ tracekit verify 4a1a53a61cb79a0eff7384ff3d34b997.tkb --trust trust.json --detail
 [PASS] manifest — every file is listed with its SHA-256 and nothing else is in the bundle
-[PASS] checkpoint — tracekit.local/kbc9462cace80ab9581d98d1b2ae0f3f8502a86625515d0ee24e3fdffa01ccc27 at tree size 9, signed by its pinned log key
+[PASS] checkpoint — tracekit.local/k335277c205a69bfdda14a2f65b1ee4456d50a4b72a5ac739e9363658360691f7 at tree size 9, signed by its pinned log key
 [PASS] witness quorum — 0 pinned cosignature(s), 0 required
 [PASS] keys — 1 record key(s) from 1 key record(s)
 [PASS] signatures — 8 record(s), keys valid at their position
-[PASS] run chain — run '20b3da1931d6b60b4912589f0490686d' of tenant 'default', contiguous from run_seq 0
+[PASS] run chain — run '4a1a53a61cb79a0eff7384ff3d34b997' of tenant 'default', contiguous from run_seq 0
 [PASS] inclusion — first and last records of 1 run(s) are in the checkpointed tree of size 9
-[PASS] policy snapshot — policies/8a4e49147f72011a4422f2bb1157ded9c14fdee7ca835d0e14831cf51c947930.json
+[PASS] policy snapshot — policies/a9aae136bdb024d24bcf1e337434b78ac3ea0af3f91a77ed13d01d84ba6e494b.json
 [WARN] coverage — layers L2 (L3 absent); 0 call(s) reconciled; unreconciled: unexplained_effect 1
-        seq 5: reconcile.unexplained_effect: the run reached localhost:59753 and no http or model call to it nor explains entry of the policy covers it: if one of the run's tools needs it (a CDN, a package index), add it to the policy's explains
+        seq 5: reconcile.unexplained_effect: the run reached localhost:65287 and no http or model call to it nor explains entry of the policy covers it: if one of the run's tools needs it (a CDN, a package index), add it to the policy's explains
 [PASS] coverage matrix — model calls not covered, tool calls reported (adapter), network observed (egress), processes not covered, services not covered
 [PASS] incidents — 1 incident(s): 0 checked against the bundle, 1 signer-asserted (operator, cross-run, under several policies, or under a policy not in the bundle)
 [PASS] run labels — 1 run(s) replayed under their policies, 0 signer-asserted (under a policy not in the bundle)
@@ -25,10 +25,10 @@ $ tracekit verify 20b3da1931d6b60b4912589f0490686d.tkb --trust trust.json --deta
 [PASS] key assurance — asserted: the log declares its record keys; none is attested
 
 Integrity: VERIFIED.
-Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/kbc9462cace80ab9581d98d1b2ae0f3f8502a86625515d0ee24e3fdffa01ccc27); no witness cosignature; key retirements not proven complete.
+Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/k335277c205a69bfdda14a2f65b1ee4456d50a4b72a5ac739e9363658360691f7); no witness cosignature; key retirements not proven complete.
 
 what the observer saw and the signer made of it:
   #1 policy.decision {"decision": "allow", "rule_ids": [], "tool": "Bash", "tool_use_id": "call-1"}
-  #3 effect.observed {"attribution": "token", "bytes_in": 133, "bytes_out": 95, "connections": 1, "first_ts": "2026-11-29T14:00:02.502785Z", "host": "localhost", "kind": "net", "last_ts": "2026-11-29T14:00:02.503393Z", "observer": "token:egress", "port": 59753}
-  #4 reconcile.unexplained_effect {"detail": "the run reached localhost:59753 and no http or model call to it nor explains entry of the policy covers it: if one of the run's tools needs it (a CDN, a package index), add it to the policy's explains; else find which call opened it", "host": "localhost", "kind": "net", "layers": ["L6"], "observer": "token:egress", "port": 59753}
-  #5 incident.opened {"actions": [], "cites": [{"run_id": "20b3da1931d6b60b4912589f0490686d", "run_seq": 4}], "incident_id": "inc-58744e84db0aac845e05b635c98b20cd", "mode": "shadow", "rule_ids": [], "scope": {"id": "20b3da1931d6b60b4912589f0490686d", "kind": "run"}, "trigger": "unexplained_effect", "would": ["notify"]}
+  #3 effect.observed {"attribution": "token", "bytes_in": 133, "bytes_out": 95, "connections": 1, "first_ts": "2026-11-29T16:28:17.345495Z", "host": "localhost", "kind": "net", "last_ts": "2026-11-29T16:28:17.346177Z", "observer": "token:egress", "port": 65287}
+  #4 reconcile.unexplained_effect {"detail": "the run reached localhost:65287 and no http or model call to it nor explains entry of the policy covers it: if one of the run's tools needs it (a CDN, a package index), add it to the policy's explains; else find which call opened it", "host": "localhost", "kind": "net", "layers": ["L6"], "observer": "token:egress", "port": 65287}
+  #5 incident.opened {"actions": [], "cites": [{"run_id": "4a1a53a61cb79a0eff7384ff3d34b997", "run_seq": 4}], "incident_id": "inc-204321d297be7db55e65098328c8e0fb", "mode": "shadow", "rule_ids": [], "scope": {"id": "4a1a53a61cb79a0eff7384ff3d34b997", "kind": "run"}, "trigger": "unexplained_effect", "would": ["notify"]}

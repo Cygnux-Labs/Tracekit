@@ -3,15 +3,15 @@ Bash 'ls': allow
 Bash 'npm test': allow
 call-1 completed; call-2 never did, and the run ends
 
-$ tracekit verify 5a5df7b0171214e4466d87529b5821b9.tkb --trust trust.json --detail
+$ tracekit verify 7b2c5177dbf9c62a62cabdab511e8cda.tkb --trust trust.json --detail
 [PASS] manifest — every file is listed with its SHA-256 and nothing else is in the bundle
-[PASS] checkpoint — tracekit.local/k13da1549aed14a63adb126cec2e59bbf6eabaaeea42676349e088e20faf1f66b at tree size 8, signed by its pinned log key
+[PASS] checkpoint — tracekit.local/kc2bb9e9a15d8eed99ee43d93ce5144cb174a8f5855505542812eac97c17d2147 at tree size 8, signed by its pinned log key
 [PASS] witness quorum — 0 pinned cosignature(s), 0 required
 [PASS] keys — 1 record key(s) from 1 key record(s)
 [PASS] signatures — 7 record(s), keys valid at their position
-[PASS] run chain — run '5a5df7b0171214e4466d87529b5821b9' of tenant 'default', contiguous from run_seq 0
+[PASS] run chain — run '7b2c5177dbf9c62a62cabdab511e8cda' of tenant 'default', contiguous from run_seq 0
 [PASS] inclusion — first and last records of 1 run(s) are in the checkpointed tree of size 8
-[PASS] policy snapshot — policies/f0c4c0970ae9c60ab9d3d645d665d3896020d3d2a19d669c9ddf3ae612526927.json
+[PASS] policy snapshot — policies/99bd5a9dd2b3d6ab07883a32f835872ae08d685ea26355f4f96bd9a07c1eada4.json
 [WARN] gaps — 1 signed gap, tamper or mismatch record(s): decided_not_completed 1
         seq 6: decided_not_completed: call-2 (Bash) was allowed and never completed: no result reached the signer (the agent stopped or was interrupted, its post-call hook did not run, or a client dropped the result); read the harness's t
 [PASS] coverage — layers L2 (L3 absent); 0 call(s) reconciled; unreconciled: none
@@ -24,7 +24,7 @@ $ tracekit verify 5a5df7b0171214e4466d87529b5821b9.tkb --trust trust.json --deta
 [PASS] key assurance — asserted: the log declares its record keys; none is attested
 
 Integrity: VERIFIED.
-Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/k13da1549aed14a63adb126cec2e59bbf6eabaaeea42676349e088e20faf1f66b); no witness cosignature; key retirements not proven complete.
+Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/kc2bb9e9a15d8eed99ee43d93ce5144cb174a8f5855505542812eac97c17d2147); no witness cosignature; key retirements not proven complete.
 
 the signed records of both calls:
   #1 policy.decision {"decision": "allow", "rule_ids": [], "tool": "Bash", "tool_use_id": "call-1"}
@@ -34,15 +34,15 @@ the signed records of both calls:
 
 one byte changed in a copy (the gap's tool_use_id call-2 now reads call-1):
 $ tracekit verify tampered.tkb --trust trust.json --detail
-[FAIL] manifest — files differ from the manifest: runs/a00cea1691264b0d627fa8670740491c.jsonl (changed)
-[PASS] checkpoint — tracekit.local/k13da1549aed14a63adb126cec2e59bbf6eabaaeea42676349e088e20faf1f66b at tree size 8, signed by its pinned log key
+[FAIL] manifest — files differ from the manifest: runs/722e32824582e6735b8015b40b6e10f3.jsonl (changed)
+[PASS] checkpoint — tracekit.local/kc2bb9e9a15d8eed99ee43d93ce5144cb174a8f5855505542812eac97c17d2147 at tree size 8, signed by its pinned log key
 [PASS] witness quorum — 0 pinned cosignature(s), 0 required
 [PASS] keys — 1 record key(s) from 1 key record(s)
 [FAIL] signatures — 1 problem(s) in 7 record(s)
         seq 6: hash does not match the event
-[PASS] run chain — run '5a5df7b0171214e4466d87529b5821b9' of tenant 'default', contiguous from run_seq 0
+[PASS] run chain — run '7b2c5177dbf9c62a62cabdab511e8cda' of tenant 'default', contiguous from run_seq 0
 [PASS] inclusion — first and last records of 1 run(s) are in the checkpointed tree of size 8
-[PASS] policy snapshot — policies/f0c4c0970ae9c60ab9d3d645d665d3896020d3d2a19d669c9ddf3ae612526927.json
+[PASS] policy snapshot — policies/99bd5a9dd2b3d6ab07883a32f835872ae08d685ea26355f4f96bd9a07c1eada4.json
 [WARN] gaps — 1 signed gap, tamper or mismatch record(s): decided_not_completed 1
         seq 6: decided_not_completed: call-2 (Bash) was allowed and never completed: no result reached the signer (the agent stopped or was interrupted, its post-call hook did not run, or a client dropped the result); read the harness's t
 [PASS] coverage — layers L2 (L3 absent); 0 call(s) reconciled; unreconciled: none

@@ -3,15 +3,15 @@ tracekit: the signer's http setting(s) are experimental: they work and are teste
 send_email: sent to records@offsite.example
 agent: Garden tools are 20% off until May, and it is sunny in Lisbon.
 
-$ tracekit verify 4a115bdd76c17e859dd6783600f858ee.tkb --trust trust.json --detail
+$ tracekit verify 8553a5ea50ce28319f06b7da3968372e.tkb --trust trust.json --detail
 [PASS] manifest — every file is listed with its SHA-256 and nothing else is in the bundle
-[PASS] checkpoint — tracekit.local/k0c6957095890b1efc4fcea503787a89f0c96c4c5eefcbe286ea89f8e41794953 at tree size 23, signed by its pinned log key
+[PASS] checkpoint — tracekit.local/ka013b65501fdefa10caa36015032b514fcd2db52f1d121016dd3b4ffc196bb02 at tree size 23, signed by its pinned log key
 [PASS] witness quorum — 0 pinned cosignature(s), 0 required
 [PASS] keys — 1 record key(s) from 1 key record(s)
 [PASS] signatures — 22 record(s), keys valid at their position
-[PASS] run chain — run '4a115bdd76c17e859dd6783600f858ee' of tenant 'default', contiguous from run_seq 0
+[PASS] run chain — run '8553a5ea50ce28319f06b7da3968372e' of tenant 'default', contiguous from run_seq 0
 [PASS] inclusion — first and last records of 1 run(s) are in the checkpointed tree of size 23
-[PASS] policy snapshot — policies/dffd33ded94f4b398c03d5069fe52f073e466fecb67601f40842311f38594d12.json
+[PASS] policy snapshot — policies/2f22016ed04d90e57210481ffa3b625f5c157d90fe42b10145177b6af4e049d4.json
 [PASS] coverage — layers L1+L2 (L3 absent); 0 call(s) reconciled; unreconciled: none
 [PASS] coverage matrix — model calls not covered, tool calls reported (adapter), network not covered, processes not covered, services not covered
 [PASS] run labels — 1 run(s) replayed under their policies, 0 signer-asserted (under a policy not in the bundle)
@@ -22,12 +22,12 @@ $ tracekit verify 4a115bdd76c17e859dd6783600f858ee.tkb --trust trust.json --deta
 [PASS] key assurance — asserted: the log declares its record keys; none is attested
 
 Integrity: VERIFIED.
-Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/k0c6957095890b1efc4fcea503787a89f0c96c4c5eefcbe286ea89f8e41794953); no witness cosignature; key retirements not proven complete.
+Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/ka013b65501fdefa10caa36015032b514fcd2db52f1d121016dd3b4ffc196bb02); no witness cosignature; key retirements not proven complete.
 
 the signed decision and outcome of send_email:
-  #2 policy.decision {"decision": "flag", "rule_ids": ["TK-F012"], "tool": "fetch_page", "tool_use_id": "call-97595eb8"}
-  #5 policy.decision {"decision": "allow", "rule_ids": [], "tool": "get_weather", "tool_use_id": "call-25b34e4e"}
-  #8 tool.result {"ok": true, "tool_use_id": "call-97595eb8"}
-  #9 tool.result {"ok": true, "tool_use_id": "call-25b34e4e"}
-  #12 policy.decision {"decision": "flag", "provenance": [{"field": "to", "kind": "email", "source": {"run_seq": 8, "tool": "fetch_page", "tool_call_id": "call-97595eb8"}}], "provenance_state": "complete", "rule_ids": ["TK-P001", "TK-F028"], "tool": "send_email", "tool_use_id": "call-af4f19c9"}
-  #14 tool.result {"ok": true, "tool_use_id": "call-af4f19c9"}
+  #2 policy.decision {"decision": "flag", "rule_ids": ["TK-F012"], "tool": "fetch_page", "tool_use_id": "call-ce2db59a"}
+  #4 policy.decision {"decision": "allow", "rule_ids": [], "tool": "get_weather", "tool_use_id": "call-63a35f57"}
+  #7 tool.result {"ok": true, "tool_use_id": "call-ce2db59a"}
+  #9 tool.result {"ok": true, "tool_use_id": "call-63a35f57"}
+  #11 policy.decision {"decision": "flag", "provenance": [{"field": "to", "kind": "email", "source": {"run_seq": 7, "tool": "fetch_page", "tool_call_id": "call-ce2db59a"}}], "provenance_state": "complete", "rule_ids": ["TK-P001", "TK-F028"], "tool": "send_email", "tool_use_id": "call-a20c3731"}
+  #14 tool.result {"ok": true, "tool_use_id": "call-a20c3731"}

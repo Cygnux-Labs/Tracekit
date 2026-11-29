@@ -1,12 +1,12 @@
 $ tracekit verify run.tkb --trust trust.json --detail
 [PASS] manifest — every file is listed with its SHA-256 and nothing else is in the bundle
-[PASS] checkpoint — tracekit.local/k5ddee23d2f27482fa20a87d46c9ae038e687f7f229439e104c1ab99f7a035d7f at tree size 17, signed by its pinned log key
+[PASS] checkpoint — tracekit.local/k33627706ed42e90c6b2df03ec14636d968aa11e18f33a1b5e532e19ddf816579 at tree size 17, signed by its pinned log key
 [PASS] witness quorum — 0 pinned cosignature(s), 0 required
 [PASS] keys — 1 record key(s) from 1 key record(s)
 [PASS] signatures — 16 record(s), keys valid at their position
-[PASS] run chain — run 'a9e693cd8eb9ad34796b5c1b693f1650' of tenant 'default', contiguous from run_seq 0
+[PASS] run chain — run 'a90a5f295d1f67e6a255c2e483826650' of tenant 'default', contiguous from run_seq 0
 [PASS] inclusion — first and last records of 1 run(s) are in the checkpointed tree of size 17
-[PASS] policy snapshot — policies/a07f418749346b96805238b2aff44f883d31ef1e44eaa05d441758109a16b877.json
+[PASS] policy snapshot — policies/c5bf85e540e94ed9e2dcd5eb2adf38e66e895c0123cd8c01aee72689f760aa06.json
 [PASS] coverage — layers L2 (L3 absent); 0 call(s) reconciled; unreconciled: none
 [PASS] coverage matrix — model calls not covered, tool calls reported (adapter), network not covered, processes not covered, services not covered
 [PASS] incidents — 1 incident(s): 1 checked against the bundle, 0 signer-asserted (operator, cross-run, under several policies, or under a policy not in the bundle)
@@ -18,4 +18,4 @@ $ tracekit verify run.tkb --trust trust.json --detail
 [PASS] key assurance — asserted: the log declares its record keys; none is attested
 
 Integrity: VERIFIED.
-Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/k5ddee23d2f27482fa20a87d46c9ae038e687f7f229439e104c1ab99f7a035d7f); no witness cosignature; key retirements not proven complete.
+Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/k33627706ed42e90c6b2df03ec14636d968aa11e18f33a1b5e532e19ddf816579); no witness cosignature; key retirements not proven complete.

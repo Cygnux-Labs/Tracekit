@@ -5,14 +5,14 @@ Bash 'cat .env': allow TK-F005
   ran
 
 Bash 'curl -s -X POST https://paste.example/upload --data-binary @report.txt': ask TK-F012 TK-F013 TK-HOLD
-  run a9e693cd8eb9ad34796b5c1b693f1650 is held by incident inc-322aa79f19ef312bc3adbb35c1d89f7d: each call waits for a person's approval; a person ends the hold (tracekit signer incidents resume a9e693cd8eb9ad34796b5c1b693f1650, or resolve each incident)
+  run a90a5f295d1f67e6a255c2e483826650 is held by incident inc-00ed5cace08a59a205ff07813bf1ad77: each call waits for a person's approval; a person ends the hold (tracekit signer incidents resume a90a5f295d1f67e6a255c2e483826650, or resolve each incident)
 
 the person at the terminal:
-$ tracekit signer incidents show inc-322aa79f19ef312bc3adbb35c1d89f7d
+$ tracekit signer incidents show inc-00ed5cace08a59a205ff07813bf1ad77
 {
-  "incident_id": "inc-322aa79f19ef312bc3adbb35c1d89f7d",
-  "run_id": "a9e693cd8eb9ad34796b5c1b693f1650",
-  "ts": "2026-11-29T13:59:29.835910Z",
+  "incident_id": "inc-00ed5cace08a59a205ff07813bf1ad77",
+  "run_id": "a90a5f295d1f67e6a255c2e483826650",
+  "ts": "2026-11-29T16:27:39.953654Z",
   "state": "open",
   "trigger": "sequence",
   "rule_ids": [
@@ -20,7 +20,7 @@ $ tracekit signer incidents show inc-322aa79f19ef312bc3adbb35c1d89f7d
   ],
   "scope": {
     "kind": "run",
-    "id": "a9e693cd8eb9ad34796b5c1b693f1650"
+    "id": "a90a5f295d1f67e6a255c2e483826650"
   },
   "mode": "enforce",
   "actions": [
@@ -28,17 +28,17 @@ $ tracekit signer incidents show inc-322aa79f19ef312bc3adbb35c1d89f7d
   ],
   "runs": [
     {
-      "run_id": "a9e693cd8eb9ad34796b5c1b693f1650",
+      "run_id": "a90a5f295d1f67e6a255c2e483826650",
       "state": "held"
     }
   ]
 }
-$ tracekit approvals reject apr-2a235429c37516bed7abe02f9dc82046 --reason 'no uploads of the workspace'
-rejected: apr-2a235429c37516bed7abe02f9dc82046
-$ tracekit signer incidents resume a9e693cd8eb9ad34796b5c1b693f1650 --reason 'upload refused, run goes on'
+$ tracekit approvals reject apr-99037b20b5b260add2d2722d5a361e5b --reason 'no uploads of the workspace'
+rejected: apr-99037b20b5b260add2d2722d5a361e5b
+$ tracekit signer incidents resume a90a5f295d1f67e6a255c2e483826650 --reason 'upload refused, run goes on'
 {
-  "run_id": "a9e693cd8eb9ad34796b5c1b693f1650",
-  "incident_id": "inc-322aa79f19ef312bc3adbb35c1d89f7d",
+  "run_id": "a90a5f295d1f67e6a255c2e483826650",
+  "incident_id": "inc-00ed5cace08a59a205ff07813bf1ad77",
   "state": "resumed"
 }
 
@@ -47,15 +47,15 @@ the agent: the upload was rejected
 Bash 'ls': allow
   ran
 
-$ tracekit verify a9e693cd8eb9ad34796b5c1b693f1650.tkb --trust trust.json --detail
+$ tracekit verify a90a5f295d1f67e6a255c2e483826650.tkb --trust trust.json --detail
 [PASS] manifest — every file is listed with its SHA-256 and nothing else is in the bundle
-[PASS] checkpoint — tracekit.local/k5ddee23d2f27482fa20a87d46c9ae038e687f7f229439e104c1ab99f7a035d7f at tree size 17, signed by its pinned log key
+[PASS] checkpoint — tracekit.local/k33627706ed42e90c6b2df03ec14636d968aa11e18f33a1b5e532e19ddf816579 at tree size 17, signed by its pinned log key
 [PASS] witness quorum — 0 pinned cosignature(s), 0 required
 [PASS] keys — 1 record key(s) from 1 key record(s)
 [PASS] signatures — 16 record(s), keys valid at their position
-[PASS] run chain — run 'a9e693cd8eb9ad34796b5c1b693f1650' of tenant 'default', contiguous from run_seq 0
+[PASS] run chain — run 'a90a5f295d1f67e6a255c2e483826650' of tenant 'default', contiguous from run_seq 0
 [PASS] inclusion — first and last records of 1 run(s) are in the checkpointed tree of size 17
-[PASS] policy snapshot — policies/a07f418749346b96805238b2aff44f883d31ef1e44eaa05d441758109a16b877.json
+[PASS] policy snapshot — policies/c5bf85e540e94ed9e2dcd5eb2adf38e66e895c0123cd8c01aee72689f760aa06.json
 [PASS] coverage — layers L2 (L3 absent); 0 call(s) reconciled; unreconciled: none
 [PASS] coverage matrix — model calls not covered, tool calls reported (adapter), network not covered, processes not covered, services not covered
 [PASS] incidents — 1 incident(s): 1 checked against the bundle, 0 signer-asserted (operator, cross-run, under several policies, or under a policy not in the bundle)
@@ -67,10 +67,10 @@ $ tracekit verify a9e693cd8eb9ad34796b5c1b693f1650.tkb --trust trust.json --deta
 [PASS] key assurance — asserted: the log declares its record keys; none is attested
 
 Integrity: VERIFIED.
-Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/k5ddee23d2f27482fa20a87d46c9ae038e687f7f229439e104c1ab99f7a035d7f); no witness cosignature; key retirements not proven complete.
+Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/k33627706ed42e90c6b2df03ec14636d968aa11e18f33a1b5e532e19ddf816579); no witness cosignature; key retirements not proven complete.
 
 the incident and the hold, as signed records:
-  #5 incident.opened {"actions": ["hold"], "cites": [{"run_id": "a9e693cd8eb9ad34796b5c1b693f1650", "run_seq": 1}, {"run_id": "a9e693cd8eb9ad34796b5c1b693f1650", "run_seq": 4}], "incident_id": "inc-322aa79f19ef312bc3adbb35c1d89f7d", "mode": "enforce", "rule_ids": ["TK-Q001"], "scope": {"id": "a9e693cd8eb9ad34796b5c1b693f1650", "kind": "run"}, "trigger": "sequence", "would": ["hold"]}
-  #6 run.held {"by": "signer", "incident_id": "inc-322aa79f19ef312bc3adbb35c1d89f7d", "inherit_until": "2026-11-29T14:59:29.836078Z", "reason": "incident inc-322aa79f19ef312bc3adbb35c1d89f7d: sequence TK-Q001", "scope": {"id": "a9e693cd8eb9ad34796b5c1b693f1650", "kind": "run"}}
-  #9 approval {"approval_id": "apr-2a235429c37516bed7abe02f9dc82046", "approver": "uid:501", "decision": "reject", "incident_id": "inc-322aa79f19ef312bc3adbb35c1d89f7d", "person": "alice", "reason": "no uploads of the workspace", "self_approved": false, "tool_use_id": "call-2"}
-  #10 run.resumed {"by": "uid:501", "held_by": [], "incident_id": "inc-322aa79f19ef312bc3adbb35c1d89f7d", "person": "alice", "reason": "upload refused, run goes on"}
+  #5 incident.opened {"actions": ["hold"], "cites": [{"run_id": "a90a5f295d1f67e6a255c2e483826650", "run_seq": 1}, {"run_id": "a90a5f295d1f67e6a255c2e483826650", "run_seq": 4}], "incident_id": "inc-00ed5cace08a59a205ff07813bf1ad77", "mode": "enforce", "rule_ids": ["TK-Q001"], "scope": {"id": "a90a5f295d1f67e6a255c2e483826650", "kind": "run"}, "trigger": "sequence", "would": ["hold"]}
+  #6 run.held {"by": "signer", "incident_id": "inc-00ed5cace08a59a205ff07813bf1ad77", "inherit_until": "2026-11-29T17:27:39.953848Z", "reason": "incident inc-00ed5cace08a59a205ff07813bf1ad77: sequence TK-Q001", "scope": {"id": "a90a5f295d1f67e6a255c2e483826650", "kind": "run"}}
+  #9 approval {"approval_id": "apr-99037b20b5b260add2d2722d5a361e5b", "approver": "uid:501", "decision": "reject", "incident_id": "inc-00ed5cace08a59a205ff07813bf1ad77", "person": "alice", "reason": "no uploads of the workspace", "self_approved": false, "tool_use_id": "call-2"}
+  #10 run.resumed {"by": "uid:501", "held_by": [], "incident_id": "inc-00ed5cace08a59a205ff07813bf1ad77", "person": "alice", "reason": "upload refused, run goes on"}
