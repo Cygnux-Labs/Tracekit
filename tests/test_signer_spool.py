@@ -652,7 +652,7 @@ class Round3(Flows):
         self.assertEqual(self.s.log.runs[("default", a["run_id"])]["spool_next"], 600)   # (kept past run.final)
         self.assertTrue(self.s.log.runs[("default", a["run_id"])]["final"])
         self.after_return()
-        seq = self.flush(1)
+        self.flush(1)
         self.assertEqual(self.sp.held()[0], 0)   # (the hook's spool was acknowledged: nothing refused)
         self.assertEqual(self.s.log.runs[("default", a["run_id"])]["spool_next"], 1100)
         self.assertEqual([(w["integrity"], w["lines"]) for w in self.windows()], [("ok", 100)] * 5)
