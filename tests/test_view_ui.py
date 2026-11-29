@@ -765,7 +765,7 @@ class FullPass(unittest.TestCase):
         """The tape listed a run's calls newest first, as rule text ("HOLD Bash TK-A056 a push to the default branch ...")."""
         needs_node(self)
         out = json.loads(page_js(self.TAPE + ["ANSWER", "lastAnswer", "ended", "used", "callState", "FIELD", "subject", "VERBS",
-                                              "callSubject", "callRules", "workspaceWords", "callSentence", "callSentenceOf"], """
+                                              "callSubject", "callRules", "callSentence"], """
             const el = {}, $ = id => el[id] ??= { textContent: "", innerHTML: "" }, put = (id, h) => { $(id).innerHTML = h; };
             const label = a => a.name, fmtT = String, rel = s => s, srcOf = () => "SIGNED", actMatch = () => true, ag = { name: "a1", id: "a1", session: "r1" };
             let F = { agent: null, tool: null, file: null, flag: false, find: null, kind: null }, selected = null;
