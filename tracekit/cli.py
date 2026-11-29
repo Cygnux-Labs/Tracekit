@@ -210,6 +210,8 @@ def main(argv=None):
         finally:
             experimental(_EXPERIMENTAL[args[0]], help=True)
     ap, sub = _parser()
+    if args in (["-h"], ["--help"]):   # the grouped help a bare `tracekit` and `tracekit help` print, not a bare list
+        return _help(ap, sub, None)
     if args and not args[0].startswith("-") and args[0] not in sub.choices:   # argparse would list every command
         import difflib
         near = difflib.get_close_matches(args[0], sub.choices, 1)
