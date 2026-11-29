@@ -1273,7 +1273,9 @@ class HookRestartsTheTailer(unittest.TestCase):
         found, lost, _ = self.finish()
         self.assertEqual(len(lost), 2)
         self.assertIn("a line already read changed in place while no tailer ran", lost[1])
-        self.assertEqual(found, [("reconcile.fabricated", "toolu_2")])   # its line came after the change: not read
+        # its line came after the change, so the transcript wasn't read there: the signed gap says so, and the call is
+        # left unchecked rather than called fabricated
+        self.assertEqual(found, [])
 
     def test_a_tailer_started_again_signs_no_usage_the_stopped_one_signed(self):
         """#865: a turn is signed once across a run's tailers. The tailer read a message's first tool use, signed
