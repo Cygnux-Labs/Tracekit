@@ -6429,6 +6429,13 @@ def _tracekit(parsed, finds, work):
                       if a in ("-path", "-wholename", "-ipath", "-iwholename", "-name", "-iname") for s in starts]
         feeds = feeding.get(c["pipeline"], -1) > c.get("stage", 0) or \
             bool({"$()", "``", "<()"} & set(c["via"])) or bool(set(c.get("out", ())) - {"/dev/null"})
+        if c["argv"][0] in ("echo", "printf") and "-v" not in c["argv"][1:]:
+            # to the terminal its words name nothing it acts on; where they go on (a pipe, a substitution, a file) they
+            # are read as a command line, without the echo
+            if feeds:
+                text = list(itertools.dropwhile(_OPTION.fullmatch, words[1:]))
+                act += ([_joined(text)] if text else []) + at(named, bases)[len(named):]
+            continue
         if c["argv"][0] in _NAVIGATE:
             if roams:
                 deep += at(named, bases)
