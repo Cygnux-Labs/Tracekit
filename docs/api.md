@@ -590,7 +590,8 @@ session's folder, each as a path and, when it read the file, a content digest. T
 no path or file content is in the record; the paths go to the content vault, when the signer keeps one, like a call's
 arguments. It is the hook's word, signed as such: the signer checks none of it against the disk. A
 call that changed nothing is not reported. `more` counts the changes past the 200 `changes` lists; `truncated` says the
-scan hit its time or file cap. Added in version 30.
+scan hit its time or file cap. `tool_call_id` must name a call this client decided in the run (`unknown_decision`
+otherwise, `forbidden` for a call a gateway decided). Added in version 30.
 
 **Who may call:** any caller with the default grants (a local user, or the dev token), or one whose `authorize` entry
 lists `observe_workspace`.
