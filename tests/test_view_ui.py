@@ -83,8 +83,8 @@ class DeepLinks(unittest.TestCase):
         """The URL said nothing of what was open: a run could be linked (#run=) but not its view or record, and Back
         left the page."""
         needs_node(self)
-        out = json.loads(page_js(["PAGES", "RVIEWS", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink"], """
-            let WFR = null, WFTAB = "request"; let scope = null, PAGE = "desk", RV = "calls", CALLSLOG = false, selected = null, R = null, linked = false, following = false, wvKey = "x";
+        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink"], """
+            let WFR = null, WFTAB = "request"; let scope = null, PAGE = "desk", RV = STORY, CALLSLOG = false, selected = null, R = null, linked = false, following = false, wvKey = "x";
             const V2 = true, RUNS = new Map([["r 1&x", {}]]), lseq = r => r.tk_seq, schedule = () => {}, seen = [], goLive = () => {};
             const location = { hash: "#seq=7&view=graph&run=r+1%26x", pathname: "/" };
             const write = how => (_, __, h) => { seen.push([how, h]); location.hash = h.startsWith("#") ? h : ""; };
@@ -109,16 +109,16 @@ class DeepLinks(unittest.TestCase):
                                ["replace", "#run=r+1%26x&view=calls"], ["r 1&x", "run", "calls"],
                                ["push", "#page=desk&run=r+1%26x"], ["push", "/"],
                                ["#view=timeline", "run", "calls", True], ["#view=permissions", "permissions", "calls", True],
-                               ["#run=r+1%26x", "run", "calls", False], ["#page=runs", "runs", "calls", False],
+                               ["#run=r+1%26x", "run", "waterfall", False], ["#page=runs", "runs", "waterfall", False],
                                ["#view=waterfall&run=r+1%26x", "run", "waterfall", False],
-                               ["#page=map", "horizon", "waterfall", False]])
+                               ["#page=map", "horizon", "waterfall", False]])   # a run alone opens on its story, TIMELINE
 
     def test_an_approval_link_opens_the_call_it_held(self):
         """#587: nothing linked a hold to the page, which had no link by approval id: #approval=apr-… opens the held
         call's run and its hold's record; an approval the page has no record of leaves it on DESK."""
         needs_node(self)
-        out = json.loads(page_js(["PAGES", "RVIEWS", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink"], """
-            let WFR = null, WFTAB = "request"; let scope = null, PAGE = "desk", RV = "calls", CALLSLOG = false, selected = null, R = null, linked = false, following = false, wvKey = "x";
+        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink"], """
+            let WFR = null, WFTAB = "request"; let scope = null, PAGE = "desk", RV = STORY, CALLSLOG = false, selected = null, R = null, linked = false, following = false, wvKey = "x";
             const V2 = true, RUNS = new Map([["r1", {}]]), lseq = r => r.tk_seq, schedule = () => {}, seen = [], goLive = () => {};
             const ALL = [{ session_id: "r1", event: "PreToolUse", tool_use_id: "t1", tk_seq: 5, v2: { decision: "ask" } },
                          { session_id: "r1", event: "tk_alert", tk_seq: 6, v2: { approval: "requested", approval_id: "apr-1", tool_use_id: "t1" } }];
@@ -130,7 +130,7 @@ class DeepLinks(unittest.TestCase):
             scope = null; PAGE = "desk"; selected = null; location.hash = "#approval=apr-2"; followLink();
             seen.push([scope, PAGE, selected]);
             process.stdout.write(JSON.stringify(seen));"""))
-        self.assertEqual(out, [["r1", "run", "calls", {"tk_seq": 5}], "#run=r1&view=calls&seq=5", [None, "desk", None]])
+        self.assertEqual(out, [["r1", "run", "waterfall", {"tk_seq": 5}], "#run=r1&view=waterfall&seq=5", [None, "desk", None]])
 
     def test_back_and_forward_follow_the_link_and_the_seq_command_shares_its_record_lookup(self):
         self.assertIn('window.addEventListener("popstate", () => linked && followLink());', PAGE)
@@ -1369,7 +1369,7 @@ class WaterfallHonesty(unittest.TestCase):
     def test_a_crafted_window_cannot_hang_the_tab_or_leave_the_run_and_a_left_edge_drag_links_back(self):
         """M4: range=1e17-(1e17+16) hung the tick loop; a window dragged from before the first record wrote a negative start that did not read back."""
         needs_node(self)
-        out = json.loads(page_js(["PAGES", "RVIEWS", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink", "esc", "WFI", "wfSvg", "tickStep", "wfRel", "wfSortWord", "wfHeadHtml", "wfStripHtml"], """
+        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink", "esc", "WFI", "wfSvg", "tickStep", "wfRel", "wfSortWord", "wfHeadHtml", "wfStripHtml"], """
             let WFR = null, WFTAB = "request", WFSORT = { k: "start", dir: 1 }; let scope = "r1", PAGE = "run", RV = "waterfall", CALLSLOG = false, selected = null, R = null, linked = true, following = false, wvKey = "x";
             const V2 = true, RUNS = new Map([["r1", {}]]), lseq = r => r.tk_seq, schedule = () => {}, seen = [], goLive = () => {}, setScope = id => { scope = id; }, openSeq = () => {};
             const location = { hash: "", pathname: "/" }, history = { pushState: (_, __, h) => { seen.push(["push", h]); location.hash = h; }, replaceState: (_, __, h) => { seen.push(["replace", h]); location.hash = h; } };
@@ -4197,7 +4197,7 @@ class NothingLost(unittest.TestCase):
 
     def test_every_global_page_and_run_view_is_reachable(self):
         needs_node(self)
-        out = json.loads(page_js(["PAGES", "RVIEWS", "show", "centre"], """
+        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "show", "centre"], """
             let PAGE = "desk", RV = "calls", CALLSLOG = false; const goLive = () => { PAGE = "run"; }, seen = {};
             for (const v of [...PAGES, ...RVIEWS, "timeline", "map"]) { show(v); seen[v] = [PAGE, RV, centre()]; }
             process.stdout.write(JSON.stringify(seen));"""))
@@ -4236,7 +4236,7 @@ class NothingLost(unittest.TestCase):
         """v7 left the why log's TIMELINE (agent select, type segments, flagged only, search) reachable only by a
         #view=timeline link: CALLS has a button to it, and it a button back."""
         needs_node(self)
-        out = json.loads(page_js(["esc", "KINDS", "PAGES", "RVIEWS", "show", "centre", "kindChips"], """
+        out = json.loads(page_js(["esc", "KINDS", "PAGES", "RVIEWS", "STORY", "show", "centre", "kindChips"], """
             let PAGE = "run", RV = "calls", CALLSLOG = false, F = { kind: null }, WHY = { runs: [] }, V2 = true;
             const seen = [], click = html => show(/data-rv="([^"]+)"/.exec(html)[1]);
             click(kindChips()); seen.push([PAGE, RV, centre()]);
@@ -4265,7 +4265,7 @@ class NothingLost(unittest.TestCase):
         const GV = { focus: null }, whyAlerts = () => WHY.alerts, whyRef = a => a === CALL ? { run: "w1", node: "ev:5" } : null;
         const shown = () => [PAGE, VIEW, [...cls].filter(c => /^(pg|rv)-/.test(c) || c === "callslog" && cls.has("pg-run")).sort().join(" ")];
         """)
-    RENDERED = ["PAGES", "RVIEWS", "NEEDWHY", "show", "goLive", "centre", "render", "openWhy"]
+    RENDERED = ["PAGES", "RVIEWS", "STORY", "NEEDWHY", "show", "goLive", "centre", "render", "openWhy"]
 
     def test_render_settles_each_page_and_run_view_with_and_without_a_run(self):
         """render() turned a v2 run's page with no run into RUNS, the why views included, so every why link with no
@@ -4287,7 +4287,7 @@ class NothingLost(unittest.TestCase):
 
         def want(v, run_page):
             if v == "live":   # the newest open run
-                return ["run", "desk", "pg-run rv-calls"]
+                return ["run", "desk", "pg-run rv-waterfall"]
             if v in pages:
                 return [v, v if v in ("permissions", "influence") else "desk", "pg-" + v]
             if not run_page:
@@ -4300,6 +4300,14 @@ class NothingLost(unittest.TestCase):
             for v in pages + list(views):
                 with self.subTest(mode=mode, view=v):
                     self.assertEqual(out[mode][v], want(v, run_page(v)))
+
+    def test_a_run_opened_from_a_list_opens_on_its_story_not_its_calls(self):
+        needs_node(self)
+        out = json.loads(page_js(self.RENDERED, self.RENDER + page_click() + """
+            PAGE = "runs"; V2 = true; RV = "calls";
+            onClick({ target: { closest: () => ({ dataset: { openrun: "r1" }, closest: () => null }) }, preventDefault() {} });
+            render(); process.stdout.write(JSON.stringify([scope, PAGE, RV, shown()[2]]));"""))
+        self.assertEqual(out, ["r1", "run", "waterfall", "pg-run rv-waterfall"])
 
     def test_each_why_link_opens_its_why_view_with_no_run_selected(self):
         """From DESK with no signed run selected, a lineage step, SHOW WHAT IT REACHED, WHY DID THIS HAPPEN?, a row of

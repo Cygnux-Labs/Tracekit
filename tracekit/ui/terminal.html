@@ -5907,7 +5907,9 @@
     // RV "waterfall" is the run's TIMELINE (an old link's view=timeline was the why log's events: CALLS shows them)
     const PAGES = ["desk", "runs", "live", "approvals", "permissions", "horizon", "influence", "tips", "fleet"];
     const RVIEWS = ["overview", "calls", "waterfall", "graph", "why", "agents", "evidence"], RVNAME = { waterfall: "TIMELINE" };
-    let PAGE = "desk", RV = "calls", CALLSLOG = false;
+    // a run opens on its story, the calls in the order they happened (TIMELINE); OVERVIEW lists tools, not calls
+    const STORY = "waterfall";
+    let PAGE = "desk", RV = STORY, CALLSLOG = false;
     // a view by any of its names, old (links, the why views' own buttons) or new; MAP was HORIZON's first name
     function show(v) {
       if (v === "live") return goLive();
@@ -5920,7 +5922,7 @@
       const by = [...RUNS.values()].sort((x, y) => (y.state === "open") - (x.state === "open") || String(y.first_ts || "").localeCompare(String(x.first_ts || "")));
       if (!by.length) { PAGE = "runs"; return; }
       if (by[0].id !== scope) setScope(by[0].id);
-      PAGE = "run"; RV = "calls"; CALLSLOG = false;
+      PAGE = "run"; RV = STORY; CALLSLOG = false;
     }
     // the why panel's view for this page: a run's why views, PERMISSIONS and INFLUENCE; "desk" is none
     const centre = () => PAGE === "run" ? ({ calls: CALLSLOG ? "timeline" : "desk", waterfall: "desk" }[RV] ?? RV)
@@ -7194,7 +7196,7 @@
       if (V2 && run !== scope && (!run || RUNS.has(run))) setScope(run);
       // a page by name; else a view by its old or new name; else a run's page for a run, DESK without one
       if ([...PAGES, "map"].includes(p.get("page"))) show(p.get("page")); else if (p.get("view")) show(p.get("view")); else PAGE = scope ? "run" : "desk";
-      if (PAGE === "run" && !p.get("view")) { RV = "calls"; CALLSLOG = false; }
+      if (PAGE === "run" && !p.get("view")) { RV = STORY; CALLSLOG = false; }
       wvKey = "";
       selected = null;
       const rg = (p.get("range") || "").split("-").map(Number);
@@ -9641,7 +9643,7 @@
         return schedule();
       }
       if (t.dataset.rv) { show(t.dataset.rv); wvKey = ""; return schedule(); }
-      if (t.dataset.openrun) { setScope(t.dataset.openrun); show("calls"); return schedule(); }
+      if (t.dataset.openrun) { setScope(t.dataset.openrun); show(STORY); return schedule(); }
       if (t.dataset.ptab) { PERM.tab = t.dataset.ptab; PERM.page = 0; return schedule(); }
       if (t.dataset.ppage) { PERM.page = Math.max(0, PERM.page + +t.dataset.ppage); return schedule(); }
       if (t.dataset.wtab) { WTAB = t.dataset.wtab; return schedule(); }
