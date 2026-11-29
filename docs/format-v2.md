@@ -361,20 +361,25 @@ the time of the stream's last record, and `to_ts`, now), one `spool.window`, and
 order. They are `ext` records of source `signer` whose data says `source: hook`: the hook's word, never a decision or a
 result, so no run label, provenance index or detector reads them and they close no gap.
 
-`{name: spool.window, source: hook, agent, spooled_under, first, lines, next, sealed, last, from_ts, to_ts, gap_seq,
+`{name: spool.window, source: hook, agent, spooled_under, first, lines, next, epoch, sealed, last, from_ts, to_ts, gap_seq,
 missed_events, integrity, duplicates, outside_bound, dropped, signer_up_since}`. `spooled_under` is the run the lines were
 kept for (the sending run's own, or an earlier run of the same owner, when an outage outlived an idle close); `first` and
 `lines` are the first index and the number of lines written; `next` is the index the spool goes on at, and `sealed` the
 line count its seal states; `gap_seq` is the run_seq of the gap it came with; `missed_events` is that gap's count when this
-window is the first of it; `dropped` counts events the hook left undescribed past its caps. `integrity` is `ok`, `edited at
-i` (a line's MAC failed), `truncated at i` (an index is missing, or the seal counts more lines than came) or `seal bad`.
+window is the first of it; `dropped` counts events the hook left undescribed past its caps. A window is bound by its own
+gap: a later call of the same flush (the previous window said `last: false`) goes on under it; a spool kept for another
+run (one the signer closed idle) comes with a gap this run writes for that run (`run_id`, counted from the lines); a result
+that came after the signer was back, of a call already in the spool, is a `late` line in a window with no gap. `epoch` is
+the index the flush began at. `integrity` is `ok`, `edited at i` (a line's MAC failed), `truncated at i` (an index is
+missing, or the seal counts more lines than came), `seal bad`, or `dropped below its caps` (events were left
+undescribed with fewer lines than the caps hold).
 `duplicates` counts lines the run already had (a send that timed out after it was written, or a spool sent twice),
 `outside_bound` lines timed outside the window the signer's own records bound, and `signer_up_since` is when this signer
 process started: before `from_ts` it was already running when the window began, so the hook couldn't reach it or the
 account isn't what it says.
 
 `{name: spool.event, source: hook, window_seq, i, ts, event: pre|post|observe, mac: ok|bad, salt_id, tool?, tool_call_id?,
-decision?: allowed|blocked|asked, why?, status?, client_seq?, events?, input_source?, trust?, prompted?, differs?,
+decision?: allowed|blocked|asked, why?, status?, client_seq?, events?, input_source?, trust?, prompted?, late?, differs?,
 args_commitment?, result_commitment?, value_commitment?}`. `i` and `ts` are the hook's; each line's MAC is HMAC-SHA-256 over
 its JCS bytes without `mac`, under a key that moves on one step for each line (`k[i+1] = SHA-256("next" || k[i])`) from a root
 key the signer derives from its run-token secret, the tenant and the run (`register_run`'s `spool_key`); an agent that takes
