@@ -93,7 +93,7 @@ class Translate(unittest.TestCase):
         self.assertEqual(call["policy"], {"decision": "deny", "reasons": ["TK-N001", "TK-S001", "TK-NEW"], "flags": []})
         self.assertEqual(call["v2"], {"type": "policy.decision", "run_seq": 2, "tool_use_id": "c3", "decision": "deny",
                                       "args_commitment": "hmac-sha256:ab", "policy_hash": SERVER_HASH,
-                                      "decision_id": "dec-1", "cls": "http", "read": {"deny": 7, "ask": 5, "flag": 6},
+                                      "decision_id": "dec-1", "cls": "http", "read": {"deny": 7, "ask": 6, "flag": 4},
                                       "secs": {"TK-N001": "deny", "TK-S001": "deny"}, "rules": [
                                           {"id": "TK-N001", "reason": "request to an internal address"},
                                           {"id": "TK-S001", "reason": "cloud metadata service",
@@ -319,8 +319,9 @@ class Translate(unittest.TestCase):
         # the page and tracekit report: noted, nothing blocked (labels.noted's words), for a rule in shadow only
         dev = policy_compile.build(os.path.join(os.path.dirname(policy_compile.__file__), "packs", "dev.yaml"))[0]
         reasons = view.policy_reasons()[policy_compile.policy_hash(dev)]
-        self.assertEqual(reasons["TK-Q001"]["reason"], "noted: this sends data off the machine after the session read a "
-                         "secret. Nothing is blocked in 1.8; it's in the record.")
+        self.assertEqual(reasons["TK-Q002"]["reason"], "noted: this starts a send in the background, which may run after "
+                         "a secret is read. Nothing is blocked in 1.8; it's in the record.")
+        self.assertEqual(reasons["TK-Q001"]["reason"], "this sends data off the machine after the session read a secret")
         self.assertEqual(reasons["TK-F013"]["reason"], "egress")
         recs = [v2rec(1, "constraint.added", {"kind": "keep_away", "salt_id": "a" * 32,
                                               "object_commitment": "hmac-sha256:" + "b" * 64}),
