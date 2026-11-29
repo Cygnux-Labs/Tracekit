@@ -192,9 +192,8 @@ class AppApproval(Signed):
     def test_a_hold_past_its_expiry_keeps_its_gap_before_the_sweep_marks_it(self):
         # the final review: a hold past expires_at is still "requested" until the sweep runs, and a swept one keeps its gap
         run, d, aid = self.asked()
-        later = svc.time.time() + 30 * 86400
-        with mock.patch.object(svc.time, "time", return_value=later):
-            events = self.ran_in_app(ME, run, d)
+        self.s.log.approvals[aid]["expires_at"] = "2000-01-01T00:00:00.000000Z"   # past, and no sweep runs here
+        events = self.ran_in_app(ME, run, d)
         [e] = [e for e in events if e["type"] == "ext"]
         self.assertFalse(e["data"]["in_place_of_gap"])
         self.assertEqual([k for t, k in self.shape(events) if t == "capture.gap"], ["executed_against_policy"])
