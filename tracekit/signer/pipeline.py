@@ -49,11 +49,13 @@ def new_run(tenant, run_id):
     snapshot before 1.4). `prov`: the run's provenance index (SignerService._index), memory only; None after a restart
     until SignerService._rebuild rebuilds it (unavailable: no content vault to rebuild it from). `writers`: who
     wrote each stream first (writer()), `tails`: the last client_seq a close_run said each stream ended at; both memory
-    and snapshot only. `results`: tool_call_id -> [[decision_id, output hash, comparable, redacted, the form digest it
+    and snapshot only. `stream_ts`: the time of each stream's last client event (a client_counter_gap's from_ts);
+    `spooled`: for each run a hook's spool was kept for, {next: the index the spool goes on at, from, to: its window,
+    gap: the run_seq of the gap it came with} (SignerService._spool); both rebuilt from the records. `results`: tool_call_id -> [[decision_id, output hash, comparable, redacted, the form digest it
     matched or None], ...] of its tool.results (the newest RESULTS_PER_CALL: an id may be reused), which a gateway's
     tool result digests are checked against (SignerService._results_checked)."""
     return {"tenant": tenant, "run_id": run_id, "run_seq": 0, "head": ZERO_HASH, "streams": {}, "writers": {},
-            "tails": {}, "closed": False, "results": {},
+            "tails": {}, "stream_ts": {}, "spooled": {}, "closed": False, "results": {},
             "final": False, "calls": {}, "decisions": {}, "denied": {}, "states": {}, "owner": None, "source": "sdk",
             "principal": None, "people": (None, None), "harness": None, "active": time.monotonic(), "closing_at": None,
             "rec": reconcile.new(), "digests": {}, "prov": None, "replay": False}
@@ -570,6 +572,7 @@ class Tx:
         self.set(log.head, "prev", r["hash"])
         self.set(run, "run_seq", e["run_seq"] + 1)
         self.set(run, "head", r["hash"])
+        self.set(run, "last_ts", e["ts"])
         if typ == "run.registered":
             self.set(run, "registered", e["ts"])
         found = reconcile.observe(self.set, run, e, digests, log.handoff)
@@ -602,13 +605,16 @@ class Tx:
         provenance index partial. An event given its `ts` gives its gap the same, so no ts goes back."""
         stream, cseq, gap = req["stream"], req["client_seq"], skipped(run, req)
         if gap:
+            now = top.get("ts") or now_ts()
             self.emit(run, "capture.gap", {"kind": "client_counter_gap", "reason": gap,
-                                           "missed_events": cseq - last_seq(run, stream) - 1},
-                      source="signer", stream=stream, **({"ts": top["ts"]} if "ts" in top else {}))
+                                           "missed_events": cseq - last_seq(run, stream) - 1,
+                                           "from_ts": run["stream_ts"].get(stream) or run.get("registered"), "to_ts": now},
+                      source="signer", stream=stream, ts=now)
             degrade(self, run.get("prov"), "partial", gap + LOST)
         self.set(run["streams"], stream, cseq)
         seq = self.emit(run, typ, data, digests=digests, request_id=req["request_id"], stream=stream, client_seq=cseq,
                         **top)
+        self.set(run["stream_ts"], stream, run["last_ts"])
         self._overlap(run)
         return seq
 
@@ -795,6 +801,8 @@ class RecordLog:
                     r["denied"], r["digests"], r["prov"] = {}, {}, None
                     r.setdefault("writers", {})   # a snapshot written before 1.2
                     r.setdefault("tails", {})
+                    r.setdefault("stream_ts", {})   # before 1.9
+                    r.setdefault("spooled", {})
                     r.setdefault("results", {})   # before 1.3: results recorded since the snapshot are checked
                     r.setdefault("replay", False)   # before 1.4: set already in a findings or replay run's state
                     calls = [c for c in (*r["calls"].values(), *r["decisions"].values())
@@ -837,6 +845,11 @@ class RecordLog:
             run["run_seq"], run["head"], prev = e["run_seq"] + 1, r["hash"], r["hash"]
             if "client_seq" in e:
                 run["streams"][e["stream"]] = max(e["client_seq"], run["streams"].get(e["stream"], -1))
+                run["stream_ts"][e["stream"]] = e["ts"]
+            if e["type"] == "ext" and e["data"].get("name") == "spool.window":
+                run["spooled"][e["data"]["spooled_under"]] = {
+                    "next": e["data"]["next"], "from": e["data"]["from_ts"], "to": e["data"]["to_ts"],
+                    "gap": e["data"]["gap_seq"]}
             elif e["type"] == "capture.gap" and e["data"].get("kind") == "client_counter_gap" and "stream" in e:
                 # what a gap already covers, so values still arriving after a restart are no second gap
                 run["tails"][e["stream"]] = last_seq(run, e["stream"]) + e["data"].get("missed_events", 0)
@@ -852,6 +865,7 @@ class RecordLog:
                 run["spans"][f"{e['span_id']}:{e['type']}"] = True
             if e["type"] == "run.registered":
                 run["owner"], run["source"] = detect.recorded_owner(e), e["source"]
+                run["agent"] = (e["data"].get("agent") or {}).get("name")
                 run["registered"] = e["ts"]
                 run["principal"] = e.get("principal")
                 run["people"] = (e["data"]["identity"].get("person"), e.get("principal") if e.get("principal_attested") else None)

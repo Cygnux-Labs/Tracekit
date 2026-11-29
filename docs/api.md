@@ -101,7 +101,7 @@ A call or field that this page does not list below was already in version 15. Th
 | 27 | `decide`'s `agent_id`: the sub-agent that made the call, as the harness reported it |
 | 28 (Tracekit 1.8) | `run_label_clear`, an operator call (on a dev signer, the run's own user's too): a person ends one of a run's labels ([run conditions](policy-v2.md#run-conditions)); `decide`'s `recorded`: the rules in shadow that would hold the call |
 | 29 (Tracekit 1.8) | the [AI approver](approvals.md#the-ai-approver): `approval_request`'s `project`; `approval_decide`'s `ai` and `view_digest`; `approval_review`'s `ai`; `approver`, for people; an approval's `ai` on `approval_get` and `approval_list`; `approval_list`'s `ended` |
-| 30 | `observe_workspace`: the hook's report of what changed on disk around a tool call, which the signer records as an `ext` record `workspace.effect` ([format](format-v2.md#3-events)); `complete`'s `app_allowed`: the hook says the app's own prompt allowed a held call, which a same-user signer records as an `ext` record `approval.harness`, the app's word and never an approval |
+| 30 | `observe_workspace`: the hook's report of what changed on disk around a tool call, which the signer records as an `ext` record `workspace.effect` ([format](format-v2.md#3-events)); `complete`'s `app_allowed`: the hook says the app's own prompt allowed a held call, which a same-user signer records as an `ext` record `approval.harness`, the app's word and never an approval; `spool`: the hook's account of the calls it kept while the signer was down, which the signer records as `ext` records `spool.window` and `spool.event` ([format](format-v2.md#spool)); `register_run`'s answer's `spool_key`; a `client_counter_gap`'s `from_ts` and `to_ts` |
 
 ## Errors
 
@@ -283,6 +283,7 @@ lists `register_run`. A box's agent channel may call it too.
 | `principal` | text | no | up to 256 characters |
 | `principal_attested` | true or false | yes |  |
 | `fail_modes` | object | no | each value: one of `open`, `closed` |
+| `spool_key` | text | no | up to 64 characters; matches `^[0-9a-f]{64}(?![\s\S])` |
 
 </details>
 <!-- api-doc:end register_run -->
@@ -628,6 +629,91 @@ lists `observe_workspace`.
 
 </details>
 <!-- api-doc:end observe_workspace -->
+
+### `spool`
+
+Sends the signer the hook's account of the calls it kept while the signer was down ([the spool](format-v2.md#spool)).
+Each of `lines` stands for the event call the hook's failed send was: a `pre` line for a `decide` (with the hook's own
+decision, `allowed`, `blocked` or `asked`), a `post` line for a `complete`, an `observe` line for an `observe`. The
+hook MACs each line under a key that moves on for each one, from the root key `register_run` gave it as `spool_key`,
+and `seal` says how many lines it wrote, how many events it left undescribed past its caps and whether this call has
+the last of them. The call's `client_seq` is the first of the values the failed sends left unsent, so the signer writes
+the `client_counter_gap` they make first (now with `from_ts` and `to_ts`), then an `ext` record `spool.window`, then an
+`ext` record `spool.event` for each line, in one write. They are the hook's word, never a decision or a result. The
+signer checks each line's MAC and the seal, that `spooled_under` is a run of the caller's owner, each time against the
+window, and whether it was running when the window began; a line it already has, or an index it already took, is
+counted in `duplicates` and not written again. Added in version 30.
+
+**Who may call:** any caller with the default grants (a local user, or the dev token), or one whose `authorize` entry
+lists `spool`.
+
+<!-- api-doc:begin spool -->
+<details>
+<summary>Request and answer fields</summary>
+
+**Request**
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `request_id` | text | yes | 1 to 128 characters; matches `^[A-Za-z0-9._:-]+(?![\s\S])` |
+| `run_id` | text | yes | 1 to 128 characters; matches `^[A-Za-z0-9._:-]+(?![\s\S])` |
+| `run_token` | text | yes | 1 to 1024 characters |
+| `stream` | text | yes | 1 to 128 characters; matches `^[A-Za-z0-9._:-]+(?![\s\S])` |
+| `client_seq` | whole number | yes |  |
+| `spooled_under` | text | yes | 1 to 128 characters; matches `^[A-Za-z0-9._:-]+(?![\s\S])` |
+| `lines` | list of objects | yes | up to 100 items |
+| `lines[] (variant 1)` | object | no |  |
+| `lines[] (variant 1).i` | whole number | yes |  |
+| `lines[] (variant 1).ts` | text | yes | up to 27 characters; matches `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z(?![\s\S])` |
+| `lines[] (variant 1).mac` | text | yes | up to 64 characters; matches `^[0-9a-f]{64}(?![\s\S])` |
+| `lines[] (variant 1).client_seq` | whole number | no |  |
+| `lines[] (variant 1).events` | whole number | no | at least 2; at most 4096 |
+| `lines[] (variant 1).event` | always `"pre"` | yes |  |
+| `lines[] (variant 1).tool_call_id` | text | yes | 1 to 128 characters; matches `^[A-Za-z0-9._:-]+(?![\s\S])` |
+| `lines[] (variant 1).tool` | text | yes | 1 to 256 characters |
+| `lines[] (variant 1).args` | any value | yes |  |
+| `lines[] (variant 1).decision` | one of `allowed`, `blocked`, `asked` | yes |  |
+| `lines[] (variant 1).why` | text | no | up to 256 characters |
+| `lines[] (variant 1).agent_id` | text | no | 1 to 200 characters |
+| `lines[] (variant 2)` | object | no |  |
+| `lines[] (variant 2).i` | whole number | yes |  |
+| `lines[] (variant 2).ts` | text | yes | up to 27 characters; matches `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z(?![\s\S])` |
+| `lines[] (variant 2).mac` | text | yes | up to 64 characters; matches `^[0-9a-f]{64}(?![\s\S])` |
+| `lines[] (variant 2).client_seq` | whole number | no |  |
+| `lines[] (variant 2).events` | whole number | no | at least 2; at most 4096 |
+| `lines[] (variant 2).event` | always `"post"` | yes |  |
+| `lines[] (variant 2).tool_call_id` | text | yes | 1 to 128 characters; matches `^[A-Za-z0-9._:-]+(?![\s\S])` |
+| `lines[] (variant 2).status` | one of `ok`, `error` | yes |  |
+| `lines[] (variant 2).result` | any value | no |  |
+| `lines[] (variant 2).prompted` | always `true` | no |  |
+| `lines[] (variant 3)` | object | no |  |
+| `lines[] (variant 3).i` | whole number | yes |  |
+| `lines[] (variant 3).ts` | text | yes | up to 27 characters; matches `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z(?![\s\S])` |
+| `lines[] (variant 3).mac` | text | yes | up to 64 characters; matches `^[0-9a-f]{64}(?![\s\S])` |
+| `lines[] (variant 3).client_seq` | whole number | no |  |
+| `lines[] (variant 3).events` | whole number | no | at least 2; at most 4096 |
+| `lines[] (variant 3).event` | always `"observe"` | yes |  |
+| `lines[] (variant 3).source` | text | yes | 1 to 256 characters |
+| `lines[] (variant 3).trust` | one of `trusted`, `untrusted` | yes |  |
+| `lines[] (variant 3).value` | any value | yes |  |
+| `seal` | object | yes |  |
+| `seal.n` | whole number | yes |  |
+| `seal.dropped` | whole number | yes |  |
+| `seal.mac` | text | yes | up to 64 characters; matches `^[0-9a-f]{64}(?![\s\S])` |
+| `seal.last` | true or false | no |  |
+
+**Answer**
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `run_seq` | whole number | yes |  |
+| `signed` | whole number | yes |  |
+| `duplicates` | whole number | yes |  |
+| `from_ts` | text | no | up to 27 characters; matches `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z(?![\s\S])` |
+| `to_ts` | text | no | up to 27 characters; matches `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z(?![\s\S])` |
+
+</details>
+<!-- api-doc:end spool -->
 
 ### `state_write`
 

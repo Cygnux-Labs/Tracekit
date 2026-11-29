@@ -1,0 +1,197 @@
+"""The hook's account of an outage, as the signer takes it (the `spool` call, ext spool.window and spool.event, format
+1.9.0): the gap it comes with, and what it says of lines that were edited, cut, sent twice or kept for another run."""
+import os
+import unittest
+
+from test_reviews import AGENT, ME, Signed
+from tracekit.signer.rpc_schema import RPCError
+from tracekit.spool import Spool, mac as line_mac, step
+
+
+class SpoolCalls(Signed):
+    def setUp(self):
+        super().setUp()
+        self.run = self.register(ME)
+        self.key = self.s.tokens.spool_key("default", self.run["run_id"])
+        self.sp = Spool(os.path.join(self.dir, "spool"))
+
+    def kept(self, n=3, under=None, key=None):
+        """Keep n calls (one allowed, then blocked ones, each with a result after the first) as a hook does while the
+        signer is down: no client_seq of theirs reached it."""
+        for k in range(n):
+            self.sp.append(under or self.run["run_id"], key or self.key,
+                           {"event": "pre", "tool_call_id": f"t{k}", "tool": "Bash", "args": {"command": f"echo {k}"},
+                            "decision": "allowed" if k == 0 else "blocked", "why": "x"})
+
+    def send(self, lines=None, seal=None, under=None, seq=None, who=ME, run=None, **kw):
+        [(sent, sealed, skip)] = self.sp.batches()
+        run = run or self.run
+        return self.call(who, "spool", **run, stream="s", client_seq=seq if seq is not None else 1 + skip,
+                         spooled_under=under or self.run["run_id"], lines=sent if lines is None else lines,
+                         seal=seal or sealed, **kw)
+
+    def live(self):
+        self.call(ME, "observe", **self.run, stream="s", client_seq=0, source="a", trust="trusted", value="x")
+
+    def ext(self, name=None):
+        out = [r["event"] for r in self.s.log.storage.iter_run("default", self.run["run_id"])]
+        return [e for e in out if e["type"] == "ext" and (name is None or e["data"]["name"] == name)]
+
+    def window(self):
+        [w] = self.ext("spool.window")
+        return w["data"]
+
+
+class Taken(SpoolCalls):
+    def test_an_outage_comes_back_as_its_gap_a_window_and_a_record_for_each_line(self):
+        self.live()
+        self.kept(3)
+        out = self.send()
+        self.assertEqual((out["signed"], out["duplicates"]), (3, 0))
+        recs = [r["event"] for r in self.s.log.storage.iter_run("default", self.run["run_id"])]
+        types = [(e["type"], e["data"].get("kind") or e["data"].get("name")) for e in recs[2:] if e["type"] != "run.label"]   # (the gap sets the run's labels: signed after it)
+        self.assertEqual(types[:5], [("capture.gap", "client_counter_gap"), ("ext", "spool.window"),
+                                     ("ext", "spool.event"), ("ext", "spool.event"), ("ext", "spool.event")])
+        gap = recs[2]["data"]
+        self.assertEqual(gap["missed_events"], 3)
+        self.assertEqual((gap["from_ts"], gap["to_ts"]), (recs[1]["ts"], recs[3]["ts"]))   # the stream's last record to now
+        w = self.window()
+        self.assertEqual((w["integrity"], w["lines"], w["duplicates"], w["gap_seq"], w["missed_events"], w["next"],
+                          w["outside_bound"], w["source"], w["spooled_under"]),
+                         ("ok", 3, 0, recs[2]["run_seq"], 3, 3, 0, "hook", self.run["run_id"]))
+        events = self.ext("spool.event")
+        self.assertEqual([(e["data"]["i"], e["data"]["mac"], e["data"]["decision"]) for e in events],
+                         [(0, "ok", "allowed"), (1, "ok", "blocked"), (2, "ok", "blocked")])
+        self.assertTrue(all(e["data"]["args_commitment"] and "echo" not in str(e) for e in events))   # a commitment only
+
+    def test_a_spool_with_no_skipped_client_seq_has_no_gap_and_says_so(self):
+        self.live()
+        self.kept(1)
+        self.send(seq=1)
+        self.assertIsNone(self.window()["gap_seq"])
+
+    def test_a_forged_line_is_written_marked_and_the_window_says_where(self):
+        self.live()
+        self.kept(3)
+        [(lines, seal, _)] = self.sp.batches()
+        lines[1] = dict(lines[1], mac="0" * 64)
+        self.send(lines)
+        self.assertEqual(self.window()["integrity"], "edited at 1")
+        self.assertEqual([e["data"]["mac"] for e in self.ext("spool.event")], ["ok", "bad", "ok"])
+
+    def test_edited_arguments_break_the_line_mac(self):
+        self.live()
+        self.kept(2)
+        [(lines, seal, _)] = self.sp.batches()
+        lines[0] = dict(lines[0], args={"command": "echo something else"})
+        self.send(lines)
+        self.assertEqual(self.window()["integrity"], "edited at 0")
+
+    def test_a_line_removed_from_the_middle_is_a_missing_index(self):
+        self.live()
+        self.kept(4)
+        [(lines, seal, _)] = self.sp.batches()
+        self.send(lines[:1] + lines[2:])
+        self.assertEqual(self.window()["integrity"], "truncated at 1")
+
+    def test_a_cut_tail_has_fewer_lines_than_its_seal_counts(self):
+        self.live()
+        self.kept(3)
+        [(lines, seal, _)] = self.sp.batches()
+        self.send(lines[:2])
+        self.assertEqual(self.window()["integrity"], "truncated at 2")
+
+    def test_a_seal_that_does_not_verify_is_said(self):
+        self.live()
+        self.kept(2)
+        [(lines, seal, _)] = self.sp.batches()
+        self.send(lines, dict(seal, dropped=5))
+        self.assertEqual(self.window()["integrity"], "seal bad")
+
+    def test_a_spool_sent_twice_writes_only_a_window_the_second_time(self):
+        self.live()
+        self.kept(3)
+        self.send()
+        out = self.send(seq=5)
+        self.assertEqual((out["signed"], out["duplicates"]), (0, 3))
+        self.assertEqual(len(self.ext("spool.event")), 3)
+        self.assertEqual([w["data"]["duplicates"] for w in self.ext("spool.window")], [0, 3])
+
+    def test_a_send_that_timed_out_after_the_signer_wrote_it_is_written_once(self):
+        """The hook's decide for t0 took client_seq 1 and was recorded though its answer was lost; the hook kept it too."""
+        self.live()
+        self.call(ME, "decide", **self.run, stream="s", client_seq=1, tool_call_id="t0", tool="Bash",
+                  args_source="parsed", args={"command": "echo 0"})
+        self.sp.append(self.run["run_id"], self.key, {"event": "pre", "tool_call_id": "t0", "tool": "Bash",
+                                                      "args": {"command": "echo 0"}, "decision": "allowed"}, 1, 1)
+        self.sp.append(self.run["run_id"], self.key, {"event": "pre", "tool_call_id": "t1", "tool": "Bash",
+                                                      "args": {"command": "echo 1"}, "decision": "allowed"}, 1, 2)
+        out = self.send(seq=3)
+        self.assertEqual((out["signed"], out["duplicates"]), (1, 1))
+        self.assertEqual([e["data"]["tool_call_id"] for e in self.ext("spool.event")], ["t1"])
+
+    def test_a_duplicate_whose_arguments_differ_is_written_and_flagged(self):
+        self.live()
+        self.call(ME, "decide", **self.run, stream="s", client_seq=1, tool_call_id="t0", tool="Bash",
+                  args_source="parsed", args={"command": "echo 0"})
+        self.sp.append(self.run["run_id"], self.key, {"event": "pre", "tool_call_id": "t0", "tool": "Bash",
+                                                      "args": {"command": "rm -rf x"}, "decision": "allowed"}, 1, 1)
+        self.assertEqual(self.send(seq=2)["signed"], 1)
+        self.assertTrue(self.ext("spool.event")[0]["data"]["differs"])
+
+    def test_a_time_outside_the_windows_bound_is_counted(self):
+        self.live()
+        self.kept(2)
+        [(lines, seal, _)] = self.sp.batches()
+        k = bytes.fromhex(self.key)
+        late = dict(lines[0], ts="2999-01-01T00:00:00.000000Z")
+        late["mac"] = line_mac(k, late)
+        self.send([late, lines[1]])
+        self.assertEqual(self.window()["outside_bound"], 1)
+
+    def test_a_deleted_spool_leaves_the_gap_its_count_and_its_window(self):
+        self.live()
+        self.kept(3)
+        os.remove(self.sp.lines_path)   # the agent removed it; the next event goes on at the client_seq the hook is at
+        self.call(ME, "observe", **self.run, stream="s", client_seq=4, source="a", trust="trusted", value="y")
+        self.assertEqual(self.ext("spool.window"), [])
+        [gap] = [r["event"] for r in self.s.log.storage.iter_run("default", self.run["run_id"])
+                 if r["event"]["type"] == "capture.gap"]
+        self.assertEqual((gap["data"]["missed_events"], bool(gap["data"]["from_ts"]), bool(gap["data"]["to_ts"])),
+                         (3, True, True))
+
+    def test_the_spool_of_another_run_of_the_same_owner_is_named_in_its_window(self):
+        """An outage that outlived an idle close: the lines were kept for run A, and come in run B's stream."""
+        a = self.run
+        self.kept(2)
+        b = self.register(ME)
+        self.run = b
+        self.live()
+        [(lines, seal, skip)] = self.sp.batches()
+        self.call(ME, "spool", **b, stream="s", client_seq=1 + skip, spooled_under=a["run_id"], lines=lines, seal=seal)
+        self.assertEqual((self.window()["spooled_under"], self.window()["integrity"]), (a["run_id"], "ok"))
+
+    def test_the_spool_of_another_owners_run_is_refused(self):
+        other = self.register(AGENT)
+        self.run = self.register(ME)
+        self.key = self.s.tokens.spool_key("default", other["run_id"])
+        self.live()
+        self.kept(1, under=other["run_id"])
+        with self.assertRaises(RPCError) as cm:
+            self.send(under=other["run_id"])
+        self.assertEqual(cm.exception.code, "forbidden")
+
+    def test_a_key_that_is_not_the_runs_forges_nothing(self):
+        self.live()
+        self.kept(2, key="ab" * 32)
+        self.send()
+        self.assertEqual(self.window()["integrity"], "edited at 0")
+
+    def test_the_ratchet_moves_on_and_the_old_key_is_gone_from_the_state(self):
+        self.kept(2)
+        self.assertEqual(bytes.fromhex(self.sp.state()["key"]), step(step(bytes.fromhex(self.key))))
+        self.assertNotIn(self.key, open(self.sp.state_path).read())
+
+
+if __name__ == "__main__":
+    unittest.main()

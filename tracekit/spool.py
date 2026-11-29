@@ -1,0 +1,206 @@
+"""The spool: what a hook kept of an agent's calls while the signer was down, and how the signer checks it came back whole.
+
+A hook that cannot reach the signer appends one line per event to a file in the agent user's runtime dir
+(`Spool.append`), and sends them to the signer's `spool` call when it answers again (`Spool.batches`, `Spool.ack`). The
+signer writes them as ext records `spool.event` after an `ext` record `spool.window` and the client_counter_gap that
+the skipped client_seq values make: the hook's account of the window, never a decision or a result (docs/format-v2.md).
+
+Every line carries a MAC under a key that moves on one step for each line, from a root key the signer gives the run
+(`root_key`, register_run's `spool_key`): `k[i+1] = SHA-256("next" || k[i])`, and the new key replaces the old in the
+state file before the line is appended. A process that takes the key after line j can write lines from j on; it can
+never alter or drop an earlier one, which no key it holds can sign. The `seal` is a MAC of the line count and of the
+events past the caps, under the key the next line would take: a spool cut at its tail has fewer lines than its seal
+counts. Nothing here locks: the caller holds the session's lock (integrations/claude_code.py `_run`).
+"""
+import hashlib
+import hmac
+import json
+import os
+
+from tracekit.core import now_ts
+from tracekit.deploy import files
+from tracekit.format.canon import canonical, event_hash
+
+DOMAIN = b"tracekit.spool.v1\n"
+MAX_LINES = 1000   # lean: events past 1,000 lines or 8 MiB unsent are counted, not described; raise it if real outages reach it
+MAX_BYTES = 8 << 20
+BATCH = 100   # lines in one `spool` call
+BATCH_BYTES = 768 << 10   # bytes of the lines in one call: under the signer's frame (quotas.MAX_LINE)
+MAX_LINE_BYTES = 128 << 10   # a line's own bytes; a larger argument, prompt or result is kept as its digest
+MAX_INDEX = 1 << 17   # the signer derives a line's key by stepping from the root: it takes no index past this
+TIDS = 256   # the calls whose events the state file remembers, for a result that comes after the signer is back
+
+
+def root_key(secret, tenant, run_id):
+    """The key of run `run_id`'s spool: HMAC of the tenant and run under the signer's run-token secret (nothing new to
+    keep: the signer derives it again when the spool comes)."""
+    return hmac.new(secret, DOMAIN + tenant.encode() + b"\n" + run_id.encode(), hashlib.sha256).digest()
+
+
+def step(key):
+    return hashlib.sha256(b"next" + key).digest()
+
+
+def mac(key, line):
+    """HMAC of line `line` (a dict) without its `mac`, as JCS."""
+    body = {k: v for k, v in line.items() if k != "mac"}
+    return hmac.new(key, canonical(body), hashlib.sha256).hexdigest()
+
+
+def seal(key, n, dropped):
+    """The seal of a spool of `n` lines and `dropped` events past its caps, under `key`, the key line `n` would take."""
+    return hmac.new(key, f"seal\n{n}\n{dropped}".encode(), hashlib.sha256).hexdigest()
+
+
+def key_at(root, i):
+    """The key line `i` is MACed under, from the root key."""
+    k = root
+    for _ in range(i):
+        k = step(k)
+    return k
+
+
+def counts(lines):
+    """{allowed, blocked, asked} of the calls (`pre` lines) among `lines`."""
+    out = {"allowed": 0, "blocked": 0, "asked": 0}
+    for x in lines:
+        if x.get("event") == "pre" and x.get("decision") in out:
+            out[x["decision"]] += 1
+    return out
+
+
+def sentence(from_ts, to_ts, tally, app="your agent's app"):
+    """What a person is told of a window (the notice, the hook's line on return): `tally` as counts gives."""
+    hm = lambda t: t[11:16] if isinstance(t, str) and len(t) >= 16 else "?"   # noqa: E731
+    n = tally["allowed"] + tally["blocked"] + tally["asked"]
+    parts = [f"{tally[k]} {word}" for k, word in (("allowed", "allowed"), ("blocked", "blocked"),
+                                                  ("asked", f"asked in {app}")) if tally[k]]
+    return (f"Tracekit's signer was down {hm(from_ts)}–{hm(to_ts)}; your agent made {n} call{'s' * (n != 1)} then"
+            + (f" ({', '.join(parts)})" if parts else "")
+            + ". Tracekit's hook kept them, and the signer signed them when it came back: they're the hook's account.")
+
+
+class Spool:
+    """The spool of one run of one session, in files beside `base`: `base`.json (the state: the run, the key the next
+    line takes, the lines written and unsent, the events past the caps, the calls seen) and `base`.jsonl (the lines)."""
+
+    def __init__(self, base):
+        self.state_path, self.lines_path = base + ".json", base + ".jsonl"
+
+    def state(self):
+        try:
+            with open(self.state_path, encoding="utf-8") as f:
+                s = json.load(f)
+        except (OSError, ValueError):
+            return None
+        return s if isinstance(s, dict) and isinstance(s.get("key"), str) and type(s.get("n")) is int else None
+
+    def _write(self, s):
+        files.write_json(self.state_path, s)
+
+    def append(self, under, root, fields, used=0, seq=None):
+        """Keep one event as a line of the spool of run `under` (root: its root key, hex); `fields`: the line's own
+        (`event` and what the live call would have sent); `used`: how many client_seq values the event's failed send
+        took, `seq`: the first of them. -> the line, or None when the spool is full: the event is then only counted.
+        The line's key replaces the one before it in the state file first, so a crash between the two leaves a line
+        missing, never a key reused."""
+        s = self.state() or {"under": under, "key": root, "n": 0, "unused": 0, "dropped": 0, "lines": 0, "bytes": 0,
+                             "tids": {}}
+        if s["lines"] >= MAX_LINES or s["bytes"] >= MAX_BYTES:
+            s["dropped"] += max(used, 1)
+            s["unused"] += used == 0
+            self._write(s)
+            return None
+        line = _fit({"i": s["n"], "ts": now_ts(), **fields, **({"client_seq": seq} if used and seq is not None else {}),
+                     **({"events": used} if used > 1 else {})})
+        line["mac"] = mac(bytes.fromhex(s["key"]), line)
+        data = (json.dumps(line, separators=(",", ":"), ensure_ascii=False) + "\n").encode()
+        tids = {**s["tids"], **({line["tool_call_id"]: line.get("decision", "result")} if "tool_call_id" in line
+                                else {})}
+        s.update(key=step(bytes.fromhex(s["key"])).hex(), n=s["n"] + 1, unused=s["unused"] + (used == 0),
+                 lines=s["lines"] + 1, bytes=s["bytes"] + len(data), tids=dict(list(tids.items())[-TIDS:]))
+        self._write(s)
+        fd = os.open(self.lines_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "ab") as f:
+            f.write(data)
+        return line
+
+    def drop(self, n):
+        """Count `n` events of the failed sends that took a client_seq each, which no line describes."""
+        s = self.state()
+        if s and n:
+            self._write(dict(s, dropped=s["dropped"] + n))
+
+    def read(self):
+        """The unsent lines, as written: a line that doesn't parse (torn by a crash) is skipped, and the signer reads
+        its index as missing."""
+        out = []
+        try:
+            with open(self.lines_path, "rb") as f:
+                for raw in f:
+                    try:
+                        x = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if isinstance(x, dict) and type(x.get("i")) is int:
+                        out.append(x)
+        except OSError:
+            pass
+        return out
+
+    def pending(self):
+        """Whether there is anything the signer has not been sent: lines, or events counted past the caps."""
+        s = self.state()
+        return bool(s and (s["lines"] or s["dropped"]))
+
+    def batches(self):
+        """The calls that send the spool: [(`spool`'s `lines`, its `seal`, the client_seq values the call
+        leaves unsent)]; only the last call's seal says `last`. [] without a state."""
+        s = self.state()
+        if s is None:
+            return []
+        lines, out, cur, size = self.read(), [], [], 0
+        sealed = {"n": s["n"], "dropped": s["dropped"], "mac": seal(bytes.fromhex(s["key"]), s["n"], s["dropped"])}
+        for x in lines:
+            n = len(json.dumps(x, separators=(",", ":"), ensure_ascii=False).encode())
+            if cur and (len(cur) >= BATCH or size + n > BATCH_BYTES):
+                out.append(cur)
+                cur, size = [], 0
+            cur.append(x)
+            size += n
+        out.append(cur)   # (no lines, only events past the caps: one call that carries the seal)
+        return [(b, {**sealed, "last": k == len(out) - 1}, s["unused"] if k == 0 else 0) for k, b in enumerate(out)]
+
+    def ack(self, sent):
+        """The signer took `sent` (a call's lines): they leave the file, and the events counted past the caps and the
+        client_seq values left unsent are the signer's now."""
+        s = self.state()
+        if s is None:
+            return
+        gone = {x["i"] for x in sent}
+        keep = [x for x in self.read() if x["i"] not in gone]
+        body = b"".join((json.dumps(x, separators=(",", ":"), ensure_ascii=False) + "\n").encode() for x in keep)
+        tmp = self.lines_path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(body)
+        os.replace(tmp, self.lines_path)
+        self._write(dict(s, lines=len(keep), bytes=len(body), unused=0, dropped=0))
+
+    def finish(self):
+        """The spool is empty and the session is over: its files go."""
+        for p in (self.lines_path, self.state_path):
+            try:
+                os.remove(p)
+            except FileNotFoundError:
+                pass
+
+
+def _fit(line):
+    """`line`, its argument, prompt or result replaced by its digest and size when the line is over MAX_LINE_BYTES."""
+    if len(json.dumps(line, ensure_ascii=False).encode()) <= MAX_LINE_BYTES:
+        return line
+    for k in ("args", "value", "result"):
+        if k in line:
+            line = {**line, k: {"too_large": event_hash(line[k]), "size": len(json.dumps(line[k]))}}
+    return line
