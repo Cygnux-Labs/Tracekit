@@ -63,6 +63,7 @@ import re
 import secrets
 import shutil
 import signal
+import socket
 import ssl
 import subprocess
 import sys
@@ -1071,6 +1072,30 @@ def dev_content_source(purpose="tracekit view", connect=None, say=None, chunk=No
     return read
 
 
+def store_content_source(data_dir):
+    """dev_content_source for a signer data dir that is not the dev signer's (a `tracekit demo --keep` store): a
+    same-user signer opened over it, which grants this user content_read and serves content_get on a socket in a temp
+    dir, so each read is still one signed content.accessed record in that store. None where there are no Unix sockets."""
+    if not hasattr(socket, "AF_UNIX"):   # lean: the dev signer's TCP endpoint (tcp_dev) is not wired here; add it for Windows
+        return None
+    from .signer import service as svc
+    from .transport import answering_hello, hello
+    from .transport.unix import UnixServer
+    d = tempfile.mkdtemp(prefix="tk-view-", dir="/tmp" if os.path.isdir("/tmp") else None)   # macOS caps socket paths
+    service = svc.SignerService(data_dir, isolation="same-user", fsck_every_s=0, content={"retain": True},
+                                authorize={svc._dev_identity(): sorted(svc.DEFAULT_GRANTS | {svc.CONTENT_READ})})
+    srv = UnixServer(os.path.join(d, "signer.sock"), answering_hello(service.handle_frame, hello()))
+    threading.Thread(target=srv.serve_forever, args=(0.2,), daemon=True).start()
+
+    def close():
+        srv.shutdown()
+        srv.server_close()
+        service.close()
+        shutil.rmtree(d, ignore_errors=True)
+    atexit.register(close)
+    return dev_content_source(connect=lambda: Client(os.path.join(d, "signer.sock")))
+
+
 def dev_analysis():
     """StoreFeed's `analyze` for the dev signer's store: tracekit analyze --v2 over a final run, its content read with
     content_get and each item opening its record's commitment (why.signed.vault_content). A signer that gives no
@@ -2017,6 +2042,8 @@ def main(argv=None):
     g.add_argument("--dev", action="store_true", help="the same-user dev signer's data dir (the default)")
     g.add_argument("--config", help="signer.yaml: view its data_dir")
     g.add_argument("--data-dir", help="a signer data dir (holds store/ and log.vkey)")
+    ap.add_argument("--content", action="store_true", help="with --data-dir: show each call's kept arguments, read through "
+                   "a same-user signer opened over the store (a signed content.accessed record each), as --dev does")
     g.add_argument("--ledger", nargs="?", const="", metavar="HOME",
                    help="the v1 signer's ledger (tracekitd; HOME default: the client config's signer home)")
     g.add_argument("--bundle", help="a v1 .tkb bundle, verified first (refused when it fails)")
@@ -2124,7 +2151,9 @@ def main(argv=None):
                 # exported bundle); name the bundle route on the page if Postgres signers keep why logs there
                 signer["why"] = os.path.abspath(cfg["data_dir"]) \
                     if os.path.isdir(os.path.join(cfg["data_dir"], WHY_DIR)) else "--why"
-            feed = None if runs or alone else StoreFeed(cfg, a.log_vkey, mirror, dev_content_source() if dev else None,
+            feed = None if runs or alone else StoreFeed(cfg, a.log_vkey, mirror,
+                                                        dev_content_source() if dev else
+                                                        store_content_source(cfg["data_dir"]) if a.content and a.data_dir else None,
                                                         dev_analysis() if dev else None, signer)
             if feed:   # FLEET: the verified runs' summaries
                 feed.fleet = fleet.Page(feed, prices, a.prices and os.path.basename(a.prices))
