@@ -535,8 +535,8 @@ class Translator(observe.Translator):
         if ev == "pre":
             word = {"allowed": "allowed by the hook (fail-open)", "blocked": f"blocked by the hook ({d.get('why') or 'the signer was down'})",
                     "asked": f"asked in {app}: the app's word"}.get(decision, str(decision))
-            said = " ".join(str(shown or "").split())[:80]   # the command first: the row's text is cut to its column
-            title, text = f"{tool} · {said + ' · ' if said else ''}{word}", ""
+            said = " ".join(str(shown or "").split())[:80]   # the row's text is cut to its column: what the hook did first
+            title, text = f"{tool} · {word}{' · ' + said if said else ''}", ""
         elif ev == "post":
             title = f"{'RESULT' if d.get('status') == 'ok' else 'FAILED'} · {d.get('tool_call_id')}" \
                 + (f" · allowed in {app}" if d.get("prompted") else "")

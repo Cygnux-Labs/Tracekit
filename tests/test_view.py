@@ -287,7 +287,7 @@ class Translate(unittest.TestCase):
         self.assertIn("kept by the hook while the signer was down (16:59:00 UTC–17:00:03 UTC)", window["text"])
         self.assertTrue(all(r["v2"]["hook_word"] and r["tape"] == "STATE" for r in rows))
         self.assertEqual([r["title"] for r in calls], [
-            "HOOK'S WORD · Bash · npm test · allowed by the hook (fail-open)",
+            "HOOK'S WORD · Bash · allowed by the hook (fail-open) · npm test",
             "HOOK'S WORD · Bash · blocked by the hook (deploys)",
             "HOOK'S WORD · Edit · asked in Claude Code: the app's word", "HOOK'S WORD · PROMPT"])
         self.assertEqual(calls[0]["text"], "kept by the hook while the signer was down, at 17:00:01 UTC")
