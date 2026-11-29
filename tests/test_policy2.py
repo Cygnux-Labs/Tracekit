@@ -1,5 +1,6 @@
 """Policy v2: compiler and lint, engine conformance (RE2 vs regex) and the structural shell parser."""
 import functools
+import gc
 import glob
 import importlib.util
 import builtins
@@ -1276,8 +1277,12 @@ class Speed(unittest.TestCase):
     def test_a_gh_api_call_of_many_words_is_read_in_linear_time(self):
         """The 1.8 parsing review: _gh_api copied its list of routes for each word of the call, so 64 KiB of words
         took time quadratic in their count (1.2 s for 30,000). Four times the words now take about four times as long,
-        not sixteen (each the best of three, so a busy moment doesn't decide it)."""
+        not sixteen (each the best of three, so a busy moment doesn't decide it). Collection is off while it times: a full
+        pass over the process's heap lands in one run of the two and not the other, and 4x the words was 9x the time
+        under Python 3.9 on CI."""
         e = Engine(pc.build(os.path.join(PACKS, "dev.yaml"))[0], "re2" if "re2" in BACKENDS else BACKENDS[0])
+        gc.disable()
+        self.addCleanup(gc.enable)
 
         def took(n):
             cmd = "gh api repos/o/r/a" + " b" * n
