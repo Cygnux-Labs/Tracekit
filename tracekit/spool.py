@@ -12,6 +12,7 @@ never alter or drop an earlier one, which no key it holds can sign. The `seal` i
 events past the caps, under the key the next line would take: a spool cut at its tail has fewer lines than its seal
 counts. Nothing here locks: the caller holds the session's lock (integrations/claude_code.py `_run`).
 """
+import datetime
 import hashlib
 import hmac
 import json
@@ -71,7 +72,12 @@ def counts(lines):
 
 def sentence(from_ts, to_ts, tally, app="your agent's app"):
     """What a person is told of a window (the notice, the hook's line on return): `tally` as counts gives."""
-    hm = lambda t: t[11:16] if isinstance(t, str) and len(t) >= 16 else "?"   # noqa: E731
+    def hm(t):   # the person's own clock: the records say UTC
+        try:
+            return datetime.datetime.strptime(t, "%Y-%m-%dT%H:%M:%S.%fZ").replace(
+                tzinfo=datetime.timezone.utc).astimezone().strftime("%H:%M")
+        except (TypeError, ValueError):
+            return "?"
     n = tally["allowed"] + tally["blocked"] + tally["asked"]
     parts = [f"{tally[k]} {word}" for k, word in (("allowed", "allowed"), ("blocked", "blocked"),
                                                   ("asked", f"asked in {app}")) if tally[k]]

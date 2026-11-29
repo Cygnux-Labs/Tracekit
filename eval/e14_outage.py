@@ -4,9 +4,11 @@
 The signer's fail modes are {default: closed, fs: open}: Read is an fs call, Bash a shell call. Each scenario checks
 its expected outcome:
 
-  a  signer down, fail-closed class (Claude Code v2 hook, Bash): every call is blocked
+  a  signer down, fail-closed class (Claude Code v2 hook, Bash): every call is blocked; once the signer is back, the
+     run's next call makes it write the gap, then the hook's account of the window with each blocked call named
   b  signer down, fail-open class (the hook, Read): the calls run; once the signer is back, the run's next call makes it
-     write a signed client_counter_gap covering exactly the missed calls
+     write a signed client_counter_gap covering exactly the missed calls, then a spool.window and a spool.event for
+     each of them (the hook's account, integrity ok)
   c  signer kill -9'd and restarted mid-run (Python client): the run goes on, and an approval requested before the
      restart is approved, consumed and completed after it
   d  network partition to an HTTPS signer (a TCP proxy that silently drops all traffic; the held-call adapter that MCP
@@ -78,6 +80,17 @@ def counters(evs, run_id):
              if e["type"] == "capture.gap" and e["data"]["kind"] == "client_counter_gap"])
 
 
+def account(evs, run_id):
+    """(the spool.window records of the run, its spool.event records), in log order, with the run_seq of the gap each
+    window names and whether that gap is a client_counter_gap before it."""
+    mine = [e for e in evs if e.get("run_id") == run_id and e["type"] == "ext"]
+    gaps = {e["run_seq"] for e in evs if e.get("run_id") == run_id and e["type"] == "capture.gap"
+            and e["data"]["kind"] == "client_counter_gap"}
+    windows = [e["data"] for e in mine if e["data"]["name"] == "spool.window"]
+    return ([{**w, "after_its_gap": w["gap_seq"] in gaps} for w in windows],
+            [e["data"] for e in mine if e["data"]["name"] == "spool.event"])
+
+
 def kinds(evs, kind):
     return [e for e in evs if e["type"] == "capture.gap" and e["data"]["kind"] == kind]
 
@@ -106,22 +119,30 @@ def hooks(d, n):
             opened = [pre("b", READ, i) for i in range(1, n + 1)]
             p, _ = v2_signer(data, config=FAIL_CFG)
             back = pre("b", READ, n + 1)
-            run_b = claude_code._load(claude_code._state("b"))["run_id"]
+            back_a = pre("a", BASH, n + 1)
+            run_a, run_b = (claude_code._load(claude_code._state(s))["run_id"] for s in "ab")
     finally:
         p.terminate()
         p.wait(30)
     evs = events(os.path.join(data, "data"))
     seqs, gaps = counters(evs, run_b)
-    # each call the hook let run while the signer was down is reported once it is back, as an untrusted input
-    # (claude_code's hook-decided observation), then the next call is decided: n + 1 events after the signed gap
-    told = [e for e in evs if e.get("run_id") == run_b and e["type"] == "input.observed"
-            and ":hook-decided:allowed:" in e["data"].get("source", "")]
+    # each call the hook kept while the signer was down is signed once it is back, after the gap: a window and a record
+    # for each call (the hook's account), then the next call is decided
+    [window_b], told = account(evs, run_b)[0], account(evs, run_b)[1]
+    [window_a], blocked_a = account(evs, run_a)[0], account(evs, run_a)[1]
     problems = fsck(os.path.join(data, "data"))
-    a = {"calls_while_down": n, "blocked": closed.count(2), "ok": up[0] == 0 and closed == [2] * n and not problems}
+    a = {"calls_while_down": n, "blocked": closed.count(2), "named_after_recovery": len(blocked_a),
+         "window": {k: window_a[k] for k in ("lines", "integrity", "missed_events", "after_its_gap")},
+         "ok": up[0] == 0 and closed == [2] * n and not problems and back_a == 0 and len(blocked_a) == n
+         and {x["decision"] for x in blocked_a} == {"blocked"} and window_a["integrity"] == "ok"
+         and window_a["after_its_gap"] and window_a["missed_events"] == n}
     b = {"calls_while_down": n, "ran": opened.count(0), "client_seqs_recorded": seqs, "client_counter_gaps": gaps,
-         "reported_after_recovery": len(told), "fsck_problems": problems,
-         "ok": up[1] == back == 0 and opened == [0] * n and seqs == [0, *range(n + 1, 2 * n + 2)] and gaps == [n]
-         and len(told) == n and not problems}
+         "reported_after_recovery": len(told), "window": {k: window_b[k] for k in ("lines", "integrity", "missed_events",
+                                                                                    "after_its_gap")},
+         "fsck_problems": problems,
+         "ok": up[1] == back == 0 and opened == [0] * n and seqs == [0, n + 1, n + 2] and gaps == [n]
+         and len(told) == n and {x["decision"] for x in told} == {"allowed"} and window_b["integrity"] == "ok"
+         and window_b["after_its_gap"] and window_b["missed_events"] == n and not problems}
     return a, b
 
 

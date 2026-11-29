@@ -5,6 +5,7 @@ import os
 import shutil
 import stat
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -128,7 +129,19 @@ class SpoolEngine(unittest.TestCase):
         self.assertFalse(self.sp.pending())
         self.assertEqual(json.load(open(self.sp.state_path))["refused"], "invalid_request: x")
 
+    def clock(self, zone):
+        self.addCleanup(time.tzset)
+        self.addCleanup(os.environ.pop, "TZ", None)
+        os.environ["TZ"] = zone
+        time.tzset()
+
+    def test_a_window_is_told_on_the_persons_own_clock(self):
+        self.clock("Asia/Kolkata")
+        self.assertIn("was down 15:32–15:35;", spool.sentence("2026-11-29T10:02:00.000000Z", "2026-11-29T10:05:09.000000Z",
+                                                              {"allowed": 1, "blocked": 0, "asked": 0}))
+
     def test_what_a_person_reads_of_a_window(self):
+        self.clock("UTC")
         tally = {"allowed": 3, "blocked": 1, "asked": 0}
         self.assertEqual(spool.sentence("2026-11-29T10:02:00.000000Z", "2026-11-29T10:05:09.000000Z", tally),
                          "Tracekit's signer was down 10:02–10:05; your agent made 4 calls then (3 allowed, 1 blocked). "

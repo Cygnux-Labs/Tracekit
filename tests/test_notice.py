@@ -92,6 +92,10 @@ class Sentences(unittest.TestCase):
                                  "or of tags, or a publish or deploy (Bash)."))
 
     def test_an_outage_the_hook_kept_is_told_once_its_lines_have_come(self):
+        self.addCleanup(time.tzset)   # the person's own clock: the records say UTC
+        self.addCleanup(os.environ.pop, "TZ", None)
+        os.environ["TZ"] = "UTC"
+        time.tzset()
         window = dict(name="spool.window", lines=3, integrity="ok", agent="claude-code",
                       from_ts="2026-11-29T10:02:00.000000Z", to_ts="2026-11-29T10:05:09.000000Z")
         event = lambda seq, d: rec("ext", seq=seq, name="spool.event", window_seq=11, decision=d)   # noqa: E731
