@@ -171,6 +171,18 @@ class PlainWords(unittest.TestCase):
         self.assertEqual(violations(literals, allowed=VIEW_DETAILS), [])
 
 
+class ReviewReasons(unittest.TestCase):
+    def test_why_a_check_could_not_run_is_said_in_words(self):
+        """The run review's "not checkable" lines: "the signer kept no content" was false where the vault was on, and
+        the final record's own name is the record's word, not a person's."""
+        from tracekit import findings_box, findings_effects, findings_text, findings_v2
+        said = [text for m in (findings_v2, findings_effects, findings_box, findings_text)
+                for pair in m.REASONS.values() for text in pair]
+        self.assertGreater(len(said), 20)
+        self.assertEqual(violations(said, allowed=[]), [])
+        self.assertNotIn("the signer kept no content for the records", " ".join(said))
+
+
 # view.py's sentences that name the record's own words as a detail on purpose, each with its reason
 VIEW_DETAILS = []
 

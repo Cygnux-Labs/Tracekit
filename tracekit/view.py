@@ -733,11 +733,11 @@ class Translator(observe.Translator):
         if t == "state.write":
             return alert("info", f"STATE WRITE · {d.get('store')}", f"key {d.get('key')}", "STATE")
         if t == "incident.opened":   # containment (docs/incidents.md): read-only marks on the timeline
-            acts = "+".join(d.get("actions") or []) or ("would " + "+".join(d.get("would") or []) if d.get("would")
+            acts = "+".join(d.get("actions") or []) or ("nothing done; it would have: " + "+".join(d.get("would") or []) if d.get("would")
                                                          else "recorded")
             return alert("high" if d.get("actions") else "med",
                          f"INCIDENT · {d.get('trigger')} {' '.join(d.get('rule_ids') or [])}".strip(),
-                         f"{d.get('incident_id')} · {d.get('mode')} · {acts}"
+                         f"{d.get('incident_id')} · {'recording only' if d.get('mode') == 'shadow' else d.get('mode')} · {acts}"
                          + (f" · {d['reason']}" if d.get("reason") else ""), "ALERT", incident=d.get("incident_id"))
         if t in ("run.held", "run.quarantined", "run.resumed"):
             word = {"run.held": "RUN HELD", "run.quarantined": "RUN QUARANTINED", "run.resumed": "RUN RESUMED"}[t]

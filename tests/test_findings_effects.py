@@ -277,7 +277,7 @@ class ActionWithNoEffect(Base):   # TK-X207
                          ([{"reason": "no_sensor", "n": 1}], [{"reason": "no_sensor", "n": 1}]))
         self.assertNotIn("TK-X207", out["shown"]["calls"]["t"]["checks"])
         text = findings_v2.render(out)
-        self.assertIn("TK-X207 for 1 call: run.final's coverage matrix doesn't say a kernel sensor observed", text)
+        self.assertIn("TK-X207 for 1 call: the run's final record doesn't say a kernel sensor observed", text)
         self.assertIn("run `tracekit sensor import` for this run", text)
 
 

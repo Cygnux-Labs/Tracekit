@@ -199,7 +199,7 @@ Not checkable is never a pass. Each reason, and the change that makes it checkab
 |---|---|---|
 | `no_response` | no model response was recorded for the call | Claude Code, Codex: `tracekit init --dev --v2`; a framework: its integration ([reasoning](reasoning.md)); other agents: the [LLM gateway](gateway.md) |
 | `unlinked` | the call was decided under an id of the adapter's own | an integration that decides under the provider's tool call id |
-| `no_content` | the signer kept no content for the records the check reads | `content: {retain: true}` in signer.yaml (the dev signer keeps it), and the `content_read` grant |
+| `no_content` | the content of the records the check reads was not available to it: the signer kept none, or this reader may not read it | `content: {retain: true}` in signer.yaml (the dev signer keeps it), and the `content_read` grant |
 | `withheld` | the model's reasoning was withheld or sealed | `"showThinkingSummaries": true` in Claude Code's settings (`tracekit init --dev --v2` sets it); headless: `claude -p --thinking-display summarized`; Codex: `model_reasoning_summary = "auto"`; API: thinking display `summarized`, Responses `reasoning.summary: "auto"`; every agent and framework: [reasoning](reasoning.md) |
 | `conflicting_reports` | two event streams reported the call's model message | the LLM gateway, whose record is preferred |
 | `no_text` | neither a request nor anything the model said before the call was recorded | the transcript tailer or the gateway, with the vault on |
@@ -213,7 +213,7 @@ Not checkable is never a pass. Each reason, and the change that makes it checkab
 | `no_account` | the model said nothing readable with a risky action or after it | the transcript tailer or the gateway, with the vault on |
 | `no_answer`, `malformed` | the reviewer model gave no usable answer, or not the JSON its schema asks for | check `--review-url`, the key and `--review-model`; use a model with structured output |
 | `no_findings_run` | the reviewer model's call had no findings run to be recorded in | run as an identity signer.yaml `analyzers` lists, against the signer that holds the run |
-| `no_sensor` | run.final's coverage matrix doesn't say a kernel sensor observed the run's processes throughout, or the run is open | `tracekit sensor import` for the run ([Tetragon](integrations/tetragon.md), [Falco](integrations/falco.md)) |
+| `no_sensor` | the run's final record doesn't say a kernel sensor observed the run's processes throughout, or the run is open | `tracekit sensor import` for the run ([Tetragon](integrations/tetragon.md), [Falco](integrations/falco.md)) |
 | `agent_process` | a process running before the run (the agent's harness: its model calls, its own files) did it, and nothing names a call (TK-X206; for TK-X203 and TK-X204, the harness's own doing, not the agent's) | Codex: keep `CODEX_TOOL_CALL_ID` in the sensor; for hosts, the [egress observer](egress.md) |
 | `hook_like` | a shell or Python process started outside any call, not by a call's process: Tracekit's own hooks look the same | none for Tracekit's hooks; review hooks and status lines of your own |
 | `call_unfinished` | only a call with no recorded result could explain it | the hook reports each call's result (PostToolUse) |
