@@ -780,7 +780,7 @@ class FullPass(unittest.TestCase):
               act("Bash", { command: "git push origin main" }, { v2: { decision: "ask" }, approvals: [{ v2: { approval: "reject" } }] })];
             S.tape = said.map((act, i) => ({ ts: 10 + i, i, agent: ag, ev: "TOOL", act, text: act.tool, rec: { event: "PreToolUse" } }));
             renderTape();
-            const cells = [...$("tape").innerHTML.matchAll(/<td class="c-time">(.*?)<\/td>.*?<span class="ptool">.*? <\/span>(.*?)<\/td>/g)].map(m => [m[1], m[2].replace(/<[^>]+>/g, "|")]);
+            const cells = [...$("tape").innerHTML.matchAll(/<td class="c-time">(.*?)<\/td>.*?<span class="ptool">.*? <\/span>(.*?)<\/td><td class="c-st">(.*?)<\/td>/g)].map(m => [m[1], m[2], m[3].replace(/<[^>]+>/g, "|")]);
             process.stdout.write(JSON.stringify([cells, $("tapesum").textContent, said.map(callSentence)]));"""))
         cells, summary, said = out
         self.assertEqual([c[0] for c in cells], [str(n) for n in range(10, 20)])   # oldest first
@@ -789,10 +789,11 @@ class FullPass(unittest.TestCase):
                                 "git push origin main: held for you", "Tried a Bash call (command not recorded): stopped",
                                 "WebFetch (arguments not recorded): held for you", "Ran ls: failed", "Tried to read x: stopped",
                                 "git push origin main: held, then rejected"])
-        self.assertEqual(cells[3][1], "Tried cat ~/.aws/credentials: stopped |TK-S004 TK-F005|")   # the rule ids, muted, last
-        self.assertEqual(cells[4][1], "git push origin main: held for you |TK-A056|")
+        self.assertEqual(cells[3][1:], ["Tried cat ~/.aws/credentials: stopped", "|BLOCKED||TK-S004 TK-F005|"])   # the rule ids, muted, last
+        self.assertEqual(cells[4][1:], ["git push origin main: held for you", "|TO ANSWER||TK-A056|"])
         # TIMELINE's row keeps room for the command beside the HELD and rejected badges (it read "Bash g.")
         self.assertRegex(PAGE, r"#wf \.ar \{\s*flex: 1 1 auto;\s*min-width: 14ch;")
+        self.assertRegex(PAGE, r"#wf \.nm b \{\s*flex: 0 0 auto;\s*max-width: 12ch;")
 
     def test_an_alert_group_shows_its_newest_alerts_title(self):
         """ALERTS titled a group by its key, its numbers made "n": "RUN tracekit/signer · Integrity VERIFIED TO HEAD n"."""
