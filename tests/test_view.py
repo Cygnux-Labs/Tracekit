@@ -318,22 +318,30 @@ class Translate(unittest.TestCase):
                          v2rec(3, "run.label", {"label": "secrets_access", "action": "add", "by": "signer",
                                                 "inherited": {"run_id": "r0", "run_seq": 4}}))
         self.assertEqual([(r["tape"], r["severity"], r["title"]) for r in rows],
-                         [("HOLD", "med", "RUN LABEL · secrets_access"),
-                          ("HOLD", "info", "RUN LABEL CLEARED · secrets_access"),
-                          ("HOLD", "med", "RUN LABEL · secrets_access")])
+                         [("HOLD", "med", "RUN MARKED · may have read a secret"),
+                          ("HOLD", "info", "RUN MARK CLEARED · may have read a secret"),
+                          ("HOLD", "med", "RUN MARKED · may have read a secret")])
+        tail = (". A later call that a run-condition rule reads this for is held for a person, unless that rule "
+                "only records.")
         self.assertEqual([r["text"] for r in rows], [
-            "set by this run's record 0: a later call a run condition reads it for is held for a person (recorded "
-            "only, under a rule in shadow)",
-            'by alice · "test values"',
-            "inherited from run r0, of the same requester: a later call a run condition reads it for is held for a "
-            "person (recorded only, under a rule in shadow)"])
+            "set by this run's record 0" + tail, 'by alice · "test values"',
+            "inherited from run r0, of the same requester" + tail])
+
+    def test_a_label_a_gap_set_is_a_low_note_not_a_med_alert_on_normal_use(self):
+        """A client gap marks the run as maybe having read a secret; no secret was touched, and the row said so twice."""
+        gap, label = self.feed(v2rec(7, "capture.gap", {"kind": "client_counter_gap"}),
+                               v2rec(8, "run.label", {"label": "secrets_access", "action": "add", "by": "signer",
+                                                      "source": 7}))
+        self.assertEqual((label["severity"], label["title"]), ("low", "RUN MARKED · may have read a secret"))
+        self.assertIn("the run's record has a gap (record 7), so Tracekit can't rule that out", label["text"])
+        self.assertNotIn("shadow", label["text"])
 
     def test_a_self_cleared_label_is_a_warning(self):
         # a dev signer's own user cleared it: whom the agent runs as, so it may have been the agent
         rows = self.feed(v2rec(1, "run.label", {"label": "secrets_access", "action": "clear", "by": "person",
                                                 "identity": "uid:501", "person": "uid:501", "self_cleared": True}))
         self.assertEqual([(r["tape"], r["severity"], r["title"]) for r in rows],
-                         [("HOLD", "med", "RUN LABEL SELF-CLEARED · secrets_access")])
+                         [("HOLD", "med", "RUN MARK SELF-CLEARED · may have read a secret")])
         self.assertIn("the run's own user on a dev signer", rows[0]["text"])
 
     def test_a_run_writer_is_a_row_in_words(self):

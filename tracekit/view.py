@@ -313,6 +313,7 @@ ENGINE_RULES = {"TK-UNKNOWN-TOOL": "a tool the policy does not map", "TK-SQL-PAR
                 "TK-SOURCE-PARSE": policy_compile.ENGINE_REASONS["TK-SOURCE-PARSE"]["reason"],
                 "TK-A2A-NAME": policy_compile.ENGINE_REASONS["TK-A2A-NAME"]["reason"]}
 # a signed gap's kind in words (the kind itself stays on the row, for its tooltip and DETAIL)
+LABEL_WORDS = {"secrets_access": "may have read a secret", "untrusted_content": "has read untrusted content"}
 GAP_WORDS = {
     "signer_unavailable": "the signer was unreachable: calls may be missing",
     "client_counter_gap": "events the client sent never arrived",
@@ -425,6 +426,7 @@ class Translator(observe.Translator):
         self.analyzes = observe._Bounded(observe.MAX_RUNS_KEPT)
         self.grants = observe._Bounded(observe.MAX_RUNS_KEPT)   # grant id -> its intent.grant record's data
         self.isolation = observe._Bounded(observe.MAX_RUNS_KEPT)   # run id -> its run.registered signer_isolation
+        self.gap_at = observe._Bounded(observe.MAX_RUNS_KEPT)   # (run id, run_seq) -> the kind of the gap that record is
 
     def _base(self, e, rec, event):   # tk_tier: T2 a gateway or executor wrote it for its client (said vs did)
         return {**super()._base(e, rec, event), "agent": self.agent_names.get(e["run_id"], "agent"),
@@ -685,6 +687,7 @@ class Translator(observe.Translator):
                          "APPROVE" if word == "consumed" else "HOLD" if sev != "high" else "ALERT", approval=word)
         if t == "capture.gap" or t.startswith("reconcile."):
             kind = d.get("kind") or t
+            self.gap_at[(e["run_id"], e.get("run_seq"))] = kind
             text = (d.get("reason") or d.get("detail") or "")
             text += f" · {d['missed_events']} events missed" if d.get("missed_events") else ""
             text += f" · {_hms(d.get('from_ts'))}–{_hms(d.get('to_ts'))}" if d.get("from_ts") else ""
@@ -738,19 +741,23 @@ class Translator(observe.Translator):
                          constraint=d.get("kind"))
         if t == "run.label":   # a run label (docs/policy-v2.md#run-conditions): what the run's conditions read
             if d.get("action") == "clear" and d.get("self_cleared"):   # a dev signer's own user: maybe the agent
-                return alert("med", f"RUN LABEL SELF-CLEARED · {d.get('label')}"
+                return alert("med", f"RUN MARK SELF-CLEARED · {LABEL_WORDS.get(d.get('label'), d.get('label'))}"
                              + (f" · of run {d['run_id']}" if d.get("run_id") else ""),
                              f"by {d.get('identity')}, the run's own user on a dev signer, whom the agent runs as"
                              + (f" · {json.dumps(d['reason'])}" if d.get("reason") else ""), "HOLD")
             if d.get("action") == "clear":
-                return alert("info", f"RUN LABEL CLEARED · {d.get('label')}"
+                return alert("info", f"RUN MARK CLEARED · {LABEL_WORDS.get(d.get('label'), d.get('label'))}"
                              + (f" · of run {d['run_id']}" if d.get("run_id") else ""),
                              f"by {d.get('person') or d.get('identity')}"
                              + (f" · {json.dumps(d['reason'])}" if d.get("reason") else ""), "HOLD")
-            how = f"inherited from run {(d.get('inherited') or {}).get('run_id')}, of the same requester" \
-                if "inherited" in d else f"set by this run's record {d.get('source')}"
-            return alert("med", f"RUN LABEL · {d.get('label')}", f"{how}: a later call a run condition reads it "
-                         "for is held for a person (recorded only, under a rule in shadow)", "HOLD")
+            label, gap = d.get("label"), "inherited" not in d and self.gap_at.get((e["run_id"], d.get("source")))
+            how = (f"inherited from run {d['inherited'].get('run_id')}, of the same requester" if "inherited" in d else
+                   f"the run's record has a gap (record {d.get('source')}), so Tracekit can't rule that out" if gap else
+                   f"set by this run's record {d.get('source')}")
+            # a gap is no call known to have done it: a note, not a MED alert on normal use
+            return alert("low" if gap else "med", f"RUN MARKED · {LABEL_WORDS.get(label, label)}",
+                         f"{how}. A later call that a run-condition rule reads this for is held for a person, "
+                         "unless that rule only records.", "HOLD", label=label)
         if t == "run.writer":   # a requester of the run besides its owner: the run's labels are its too
             return alert("info", f"RUN WRITER · {d.get('identity')}",
                          f"writes stream {d.get('stream')}{' through a gateway' if d.get('gateway') else ''}: the "
