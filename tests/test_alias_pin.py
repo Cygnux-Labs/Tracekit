@@ -13,6 +13,7 @@ import test_approver as ta
 from tracekit import doctor, reviewer, slack_approvals
 from tracekit.policy2 import compile as pc
 from tracekit.signer import pipeline
+from tracekit.signer.rpc_schema import RESPONSES, validate
 
 
 def chat(model, fp="fp_1"):
@@ -30,19 +31,24 @@ def judge(model, fp="fp_1", asked="gpt-4o"):
 class TestPinned(unittest.TestCase):
     def test_a_dated_suffix_and_a_gemini_number_are_pinned_and_the_rest_are_not(self):
         for name in ("gpt-4o-2024-08-06", "claude-sonnet-4-5-20250929", "claude-opus-5-5", "models/claude-opus-5-5",
+                     "claude-sonnet-4-6", "claude-opus-5", "claude-fable-5-2", "claude-haiku-5-5", "claude-mythos-5",
                      "gemini-1.5-pro-002", "gemini-2.0-flash-001", "models/gemini-2.0-flash-001"):
-            self.assertTrue(reviewer.pinned(name), name)
-        for name in ("gpt-4o", "gpt-4o-latest", "claude-opus-5-5-latest", "gemini-2.0-flash",
+            self.assertTrue(reviewer.fixed_model(name), name)
+        for name in ("gpt-4o", "gpt-4o-latest", "claude-opus-5-5-latest", "claude-sonnet-4-5", "claude-opus-4-5",
+                     "claude-haiku-4-5", "anthropic/claude-sonnet-4.5", "claude-2", "claude-best", "gemini-2.0-flash",
                      "gemini-2.0-flash-latest", "my-ft-v3", "gpt-4o-001", "", "gpt-4o-2024-08-06\n",
                      "claude-opus-5-5\n", "gpt-4o-\uff12\uff10\uff12\uff14-\uff10\uff18-\uff10\uff16",
                      "gemini-2.0-flash-\uff10\uff10\uff11"):
-            self.assertFalse(reviewer.pinned(name), name)
+            self.assertFalse(reviewer.fixed_model(name), name)
 
     def test_a_mocked_answer_is_judged_by_the_model_it_names(self):
         """Ask for an alias. A snapshot in the answer decides; an echo, an unknown shape, is held. Ollama is not."""
         self.assertIsNone(pipeline.hold_alias(judge("gpt-4o-2024-08-06")))
         self.assertIsNone(pipeline.hold_alias(judge("claude-sonnet-4-5-20250929")))
         self.assertIsNone(pipeline.hold_alias(judge("claude-opus-5-5", asked="claude-opus-5-5")))
+        for name in ("claude-sonnet-4-5", "claude-opus-4-5", "claude-haiku-4-5", "anthropic/claude-sonnet-4.5",
+                     "claude-2", "claude-best"):
+            self.assertEqual(pipeline.hold_alias([{"identity": name}]), name, name)
         self.assertIsNone(pipeline.hold_alias(judge("gemini-1.5-pro-002", asked="gemini-1.5-pro")))
         self.assertIsNone(pipeline.hold_alias(judge("gemini-2.0-flash-001", asked="gemini-2.0-flash")))
         self.assertEqual(pipeline.hold_alias(judge("gpt-4o")), "gpt-4o")
@@ -95,18 +101,10 @@ def signer_yaml(reviewer_yaml, allow):
     return path
 
 
-def status_says(reviewer_yaml, signer):
-    """What `tracekit reviewer status --config` prints for this reviewer.yaml when the system signer loads `signer`."""
-    with mock.patch("tracekit.client.system_config", return_value={"signer": "/s.sock"}), \
-            mock.patch("tracekit.install.V2_CONFIG", signer), \
-            contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
-        code = reviewer.main(["status", "--config", reviewer_yaml, "--signer", "/no/signer.sock"])
-    return code, out.getvalue()
-
-
 class TestAliasShown(unittest.TestCase):
-    def test_doctor_and_status_read_allow_alias_from_the_policy(self):
-        """The same reviewer.yaml. The policy's allow_alias decides what doctor and status say; reviewer.yaml has no key."""
+    def test_doctor_reads_allow_alias_from_the_policy(self):
+        """The same reviewer.yaml. The policy's allow_alias decides what doctor says; reviewer.yaml has no key.
+        With it on, the info row is listed without --verbose. The signer's status reports the switch."""
         path = yaml(self, "model: my-ft-v3\n")
         off = signer_yaml(path, False)
         row = {r["id"]: r for r in doctor.reviewer_checks(path, off)}["D-REVIEWER-ALIAS"]
@@ -115,15 +113,23 @@ class TestAliasShown(unittest.TestCase):
         self.assertIn("claude-opus-5-5", row["fix"])
         self.assertIn("approval_agent.allow_alias: true in the policy", row["fix"])
         self.assertNotIn("reviewer.yaml", row["fix"])
-        self.assertEqual(status_says(path, off), (2, row["detail"] + "\n"))
         on = signer_yaml(path, True)
-        row = {r["id"]: r for r in doctor.reviewer_checks(path, on)}["D-REVIEWER-ALIAS"]
+        checks = doctor.reviewer_checks(path, on)
+        row = {r["id"]: r for r in checks}["D-REVIEWER-ALIAS"]
         self.assertEqual(row["status"], "info")
         self.assertIn("allow_alias is on", row["detail"])
-        self.assertEqual(status_says(path, on)[1], row["detail"] + "\n")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            doctor.report(checks)
+        self.assertIn("allow_alias is on", out.getvalue())
+        self.assertIn("D-REVIEWER-ALIAS", out.getvalue())
         dated = yaml(self, "model: gpt-4o-2024-08-06\n")
         row = {r["id"]: r for r in doctor.reviewer_checks(dated)}["D-REVIEWER-ALIAS"]
-        self.assertEqual((row["status"], "fixed snapshot" in row["detail"]), ("ok", True))
+        self.assertEqual((row["status"], "is a fixed snapshot" in row["detail"]), ("ok", True))
+
+    def test_status_takes_no_config(self):
+        with self.assertRaises(SystemExit) as cm:
+            reviewer.main(["status", "--config", "reviewer.yaml"])
+        self.assertEqual(cm.exception.code, 2)
 
     def test_reviewer_yaml_cannot_set_the_switch(self):
         path = yaml(self, "model: gpt-4o\nallow_alias: true\n")
@@ -141,7 +147,6 @@ class TestAliasShown(unittest.TestCase):
         self.assertIn("couldn't be loaded", row["detail"])
         self.assertNotIn("person at once", row["detail"])
         self.assertNotIn("allow_alias is on", row["detail"])
-        self.assertEqual(status_says(path, signer)[1], row["detail"] + "\n")
 
     def test_a_signer_yaml_that_is_not_a_mapping_warns(self):
         """load_config raises TypeError for a scalar document and for a non-string policy. That warns, it doesn't crash."""
@@ -154,15 +159,20 @@ class TestAliasShown(unittest.TestCase):
             row = {r["id"]: r for r in doctor.reviewer_checks(path, signer)}["D-REVIEWER-ALIAS"]
             self.assertEqual(row["status"], "warn", text)
             self.assertIn("couldn't be loaded", row["detail"])
-            self.assertEqual(status_says(path, signer)[1], row["detail"] + "\n")
 
     def test_an_openai_alias_and_a_claude_id_do_not_warn(self):
         """OpenAI answers gpt-4o with a dated snapshot, which decides. claude-opus-5-5 is the id Anthropic publishes."""
-        for model in ("gpt-4o", "gpt-4o-mini", "gpt-5", "o3", "claude-opus-5-5"):
+        for model in ("gpt-4o", "gpt-4o-mini", "gpt-5", "o3", "claude-opus-5-5", "claude-sonnet-4-6"):
             path = yaml(self, f"model: {model}\n")
             row = {r["id"]: r for r in doctor.reviewer_checks(path)}["D-REVIEWER-ALIAS"]
             self.assertEqual(row["status"], "ok", (model, row["detail"]))
             self.assertNotIn("person at once", row["detail"])
+        for model in ("claude-sonnet-4-5", "claude-opus-4-5", "claude-haiku-4-5", "anthropic/claude-sonnet-4.5",
+                      "claude-2", "claude-best"):
+            path = yaml(self, f"model: {model}\n")
+            row = {r["id"]: r for r in doctor.reviewer_checks(path)}["D-REVIEWER-ALIAS"]
+            self.assertEqual(row["status"], "warn", (model, row["detail"]))
+            self.assertNotIn("is a fixed snapshot", row["detail"])
         path = yaml(self, "model: gpt-4o-latest\n")
         row = {r["id"]: r for r in doctor.reviewer_checks(path)}["D-REVIEWER-ALIAS"]
         self.assertEqual(row["status"], "warn")
@@ -214,22 +224,28 @@ def answer(case, model, fp="fp_1"):
 
 class TestAliasDecides(ta.Case):
     def test_an_alias_the_answer_resolves_decides(self):
-        self.assertTrue(reviewer.pinned("gpt-4o-2024-08-06"))
+        self.assertTrue(reviewer.fixed_model("gpt-4o-2024-08-06"))
         self.assertEqual(answer(self, "gpt-4o-2024-08-06")["state"], "approved")
 
     def test_a_dated_snapshot_decides(self):
-        self.assertTrue(reviewer.pinned("claude-sonnet-4-5-20250929"))
+        self.assertTrue(reviewer.fixed_model("claude-sonnet-4-5-20250929"))
         self.assertEqual(answer(self, "claude-sonnet-4-5-20250929")["state"], "approved")
 
     def test_a_gemini_numbered_version_decides(self):
-        self.assertTrue(reviewer.pinned("gemini-2.0-flash-001"))
+        self.assertTrue(reviewer.fixed_model("gemini-2.0-flash-001"))
         self.assertEqual(answer(self, "gemini-2.0-flash-001")["state"], "approved")
 
     def test_a_claude_id_with_no_date_decides(self):
-        """The default and the documented reviewer.yaml: Anthropic answers claude-opus-5-5, with no dated id."""
+        """The default and the documented reviewer.yaml: claude-opus-5-5 is the snapshot Anthropic publishes."""
         self.assertEqual(reviewer.DEFAULT_MODEL, "claude-opus-5-5")
-        self.assertTrue(reviewer.pinned("claude-opus-5-5"))
+        self.assertTrue(reviewer.fixed_model("claude-opus-5-5"))
         self.assertEqual(answer(self, "claude-opus-5-5")["state"], "approved")
+
+    def test_a_claude_alias_of_a_dated_id_goes_to_a_person(self):
+        self.assertFalse(reviewer.fixed_model("claude-sonnet-4-5"))
+        out = answer(self, "claude-sonnet-4-5")
+        self.assertEqual((out["state"], out.get("escalated")), ("requested", True))
+        self.sees("claude-sonnet-4-5")
 
     def test_an_echoed_alias_goes_to_a_person_at_once(self):
         out = answer(self, "gpt-4o")
@@ -237,8 +253,42 @@ class TestAliasDecides(ta.Case):
         self.assertEqual(self.s.log.agent["demoted"], {})
         self.sees("gpt-4o")
 
+    def test_the_held_answer_is_a_suggestion_and_an_escalation_and_it_counts(self):
+        """The suggestion keeps who answered and what they said; the escalation is the signer's, written with it.
+        A person's later answer counts toward agreement, and status lists the answer it held."""
+        self.precedent()
+        aid, _ = self.ask()
+        ident = "gpt-4o fp_1"
+        ai = {"answers": [{"model": "gpt-4o", "decision": "approve", "identity": ident},
+                          {"model": "gpt-4o", "decision": "approve", "identity": ident}]}
+        out = self.ai(aid, ai=ai, reason="the mirror people use")
+        self.assertEqual((out["state"], out.get("escalated")), ("requested", True))
+        recs = [e for e in (r["event"] for r in ta.ts.records(self.dir))
+                if e["data"].get("approval_id") == aid and e["type"] in ("approval.suggested", "approval.escalated")]
+        self.assertEqual([e["type"] for e in recs], ["approval.suggested", "approval.escalated"])
+        sug, esc = (e["data"] for e in recs)
+        self.assertLess(recs[0]["seq"], recs[1]["seq"])
+        self.assertEqual(sug["approver_identity"]["subject"], ta.REVIEWER.subject)
+        self.assertEqual((sug["asserted"]["model"], sug["asserted"]["attested"]), ("m-a", False))
+        self.assertEqual(sug["reason"], "the mirror people use")
+        self.assertEqual([a["identity"] for a in sug["relied_on"]["answers"]], [ident, ident])
+        self.assertEqual((esc["by"], "gpt-4o" in esc["reason"]), ("signer", True))
+        self.person(aid)
+        st = self.s.call(ta.ALICE, "approver", {"action": "status"})
+        self.assertEqual(validate(RESPONSES["approver"], st), [])
+        self.assertFalse(st["allow_alias"])
+        self.assertEqual(st["agreement"], [{"rule": "TK-A025", "agreed": 1, "of": 1,
+                                            "recent": {"agreed": 1, "of": 1}}])
+        [held] = [h for h in st["held"] if h["approval_id"] == aid]
+        self.assertEqual((held["by"], held["decision"], held["reason"]),
+                         (f"uid:{ta.REVIEWER.subject}", "approve", "the mirror people use"))
+        self.assertEqual(held["answers"][0]["identity"], ident)
+        text = "\n".join(reviewer.status_lines(st))
+        self.assertIn("allow_alias is off", text)
+        self.assertIn(aid, text)
+
     def test_an_unknown_shape_goes_to_a_person_at_once(self):
-        self.assertFalse(reviewer.pinned("my-ft-v3"))
+        self.assertFalse(reviewer.fixed_model("my-ft-v3"))
         out = answer(self, "my-ft-v3")
         self.assertEqual((out["state"], out.get("escalated")), ("requested", True))
         self.sees("my-ft-v3")
@@ -269,7 +319,7 @@ class TestAliasDecides(ta.Case):
                          [])
         got = self.s.call(ta.ALICE, "approval_get", {"approval_id": row["approval_id"]})
         text = slack_approvals.Bridge.blocks(got, "requested")[0]["text"]["text"]
-        self.assertIn("Escalated to people by the signer: " + reason, text)
+        self.assertIn("Escalated to people by the signer: " + json.dumps(reason, ensure_ascii=False), text)
         self.s.sweep(wall=time.time() + ta.svc.AGENT_TIMEOUT_S + 1)
         self.assertEqual(self.s.log.approvals[row["approval_id"]]["escalation"]["reason"], reason)
 
@@ -284,7 +334,10 @@ class TestAllowAlias(ta.Case):
         row = {r["id"]: r for r in doctor.reviewer_checks(path, on)}["D-REVIEWER-ALIAS"]
         self.assertEqual(row["status"], "info")
         self.assertIn("allow_alias is on", row["detail"])
-        self.assertIn("allow_alias is on", status_says(path, on)[1])
+        st = self.s.call(ta.ALICE, "approver", {"action": "status"})
+        self.assertTrue(st["allow_alias"])
+        self.assertEqual(st["held"], [])
+        self.assertIn("allow_alias is on", "\n".join(reviewer.status_lines(st)))
 
     def test_a_missing_name_still_goes_to_a_person(self):
         self.precedent()

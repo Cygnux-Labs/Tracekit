@@ -1,6 +1,8 @@
-"""The signer RPC contract, version 29: one JSON Schema per request and response, the error shape, and `SignerAPI`.
+"""The signer RPC contract, version 30: one JSON Schema per request and response, the error shape, and `SignerAPI`.
 
-Frozen: a change to any schema here is a new RPC_VERSION. Version 29 adds the AI approver (docs/approvals.md#the-ai-
+Frozen: a change to any schema here is a new RPC_VERSION. Version 30 adds `approver` status's `allow_alias` (the
+policy's switch) and `held` (the answers the signer handed to a person because the model was not a fixed snapshot:
+who answered and what they said). Version 29 adds the AI approver (docs/approvals.md#the-ai-
 approver): approval_request's `project` (the folder the agent works in, as its client names it), approval_decide's
 `ai` (an agent approver's answers, each with its model's identity where the model's server gave one) and
 `view_digest` (the approval_review it answers, required for an approval
@@ -60,7 +62,7 @@ from typing import Protocol
 from tracekit.format.canon import MAX_SAFE_INT
 from tracekit.schema import _check
 
-RPC_VERSION = 29
+RPC_VERSION = 30
 RPC_MIN = 15   # the oldest client version a signer serves
 MAX_RAW_ARGS = 1 << 20   # characters of a raw arguments string
 MAX_EXTERNAL_RECORD = 1 << 16   # characters of an external system's own decision record
@@ -641,11 +643,12 @@ RESPONSES = {
     # the AI reviewer, how often people agreed with it per rule (all of the circuit breaker's last pairs, and the most
     # recent ones), the rules the breaker dropped, the playbook and the proposals (each entry with `binds`: people said
     # no to calls like it, so the signer holds them for a person; else it is advice the reviewer reads), the run labels
-    # that send a session's calls to people (`clean`), and whether the operator's kill switch (approval_agents) has
-    # agent approvals off (`agents_off`); a change: its record, what an `off` or an accept that binds withdrew, and
-    # whether an accepted entry binds
+    # that send a session's calls to people (`clean`), whether the operator's kill switch (approval_agents) has
+    # agent approvals off (`agents_off`), whether an echoed alias may decide (`allow_alias`, version 30) and the
+    # answers the signer held for a model that was not a fixed snapshot (`held`: who answered and what they said);
+    # a change: its record, what an `off` or an accept that binds withdrew, and whether an accepted entry binds
     "approver": {"oneOf": [_obj(["switch", "rules", "mode", "agreement", "demoted", "playbook", "proposals", "clean",
-                                 "agents_off"],
+                                 "agents_off", "allow_alias", "held"],
                                 switch={"oneOf": [{"type": "null"}, _obj(
                                     ["on", "by", "at"], on={"type": "boolean"}, by=_str(256), at=_str(40),
                                     person=_str(256),
@@ -657,7 +660,15 @@ RESPONSES = {
                                 agreement={"type": "array", "maxItems": 32, "items": _obj(
                                     ["rule", "agreed", "of", "recent"], rule=_str(64), agreed=SEQ, of=SEQ,
                                     recent=_obj(["agreed", "of"], agreed=SEQ, of=SEQ))},
-                                demoted={"type": "array"}, playbook={"type": "object"}, proposals={"type": "array"}),
+                                demoted={"type": "array"}, playbook={"type": "object"}, proposals={"type": "array"},
+                                allow_alias={"type": "boolean"},
+                                held={"type": "array", "maxItems": 1000, "items": _obj(
+                                    ["approval_id", "decision", "by"], approval_id=ID,
+                                    decision={"enum": ["approve", "reject", "escalate"]}, by=_str(289), reason=REASON,
+                                    answers={"type": "array", "maxItems": 2, "items": _obj(
+                                        ["model", "decision"], model=_str(128, minLength=1),
+                                        decision={"enum": ["approve", "reject", "escalate"]},
+                                        identity=_str(256, minLength=1))})}),
                            _obj(["action", "run_seq"], action={"enum": ["on", "off", "accept", "retire", "drop",
                                                                         "revoke", "enable"]},
                                 run_seq=SEQ, revoked={"type": "array", "maxItems": 100000, "items": ID},

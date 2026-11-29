@@ -293,7 +293,10 @@ def approver_state(set_, log, run, e, a, pop):
     # labels_of's inputs): when, last
     if typ == "run.label" or log.labels and log.labels.tried(e):
         set_(ag, "label_seqs", {**ag.get("label_seqs", {}), **dict.fromkeys(labels.requesters(run), e["seq"])})
-    if typ in ("approval", "approval.suggested") and ap and d.get("approver_kind") == "agent" and "relied_on" in d:
+    # a held answer is a suggestion whose mode is still enforce: recorded so the agreement count and who
+    # answered survive, and it does not pin or drop the rule (an unfixed model goes to a person)
+    if typ in ("approval", "approval.suggested") and ap and d.get("approver_kind") == "agent" and "relied_on" in d \
+            and not (typ == "approval.suggested" and d["relied_on"].get("mode") == "enforce"):
         for r in ap["key"]["rules"]:   # what answered: a change of it runs in shadow until a person enables the rule
             k = f"{tenant}\0{r}"
             pin, changed = repinned(ag["pins"].get(k), pinned(d))
@@ -415,7 +418,14 @@ def repinned(old, new):
 # a hosted answer's model name. [0-9] and \Z: \d matches fullwidth digits, and $ a trailing newline.
 _DATED = re.compile(r"-(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{8})\Z")
 _NUMBERED = re.compile(r"-[0-9]{3}\Z")
-_CLAUDE = re.compile(r"claude-.+\Z", re.IGNORECASE)
+# lean: families whose dateless id is the snapshot, from the 4.6 generation on. Update the families when Anthropic
+# ships one. https://platform.claude.com/docs/en/about-claude/models/overview — dateless ids from 4.6 on are the
+# snapshot (claude-fable-5-2, claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5); before that the undated name
+# (claude-sonnet-4-5, claude-opus-4-5, claude-haiku-4-5) aliases a dated id. The shape is
+# claude-{family}-{major}[-{minor}]: https://platform.claude.com/docs/en/about-claude/models/model-ids-and-versions
+_CLAUDE_FIXED = re.compile(
+    r"claude-(?:fable|haiku|mythos|opus|sonnet)-(?:(?:[5-9]|[1-9][0-9]+)(?:-[0-9]+)?|4-(?:[6-9]|[1-9][0-9]+))\Z",
+    re.IGNORECASE)
 # identity() joins the answer's model and system_fingerprint with one space. Direct.show's digest is
 # "ollama:sha256:" and 64 hex digits, and that digest is also recorded on its own. Only those two strings.
 _OLLAMA_IDENT = re.compile(r"(?:\S+ )?ollama:sha256:[0-9a-f]{64}\Z")
@@ -425,15 +435,15 @@ _OPENAI_ALIAS = re.compile(r"(?:gpt-4o|gpt-4\.1|gpt-5|o[1-9])(?:-(?:mini|nano|pr
 
 def fixed_model(name):
     """Whether a hosted model name is a fixed snapshot: a `-YYYY-MM-DD` or `-YYYYMMDD` suffix, a `-NNN` suffix on a
-    Gemini model, or a Claude id that does not end in `-latest` (Anthropic publishes no dated id; the API answers
-    `claude-opus-5-5`). `-latest`, a bare name and any shape this doesn't know are not. An Ollama model is pinned by
-    its `/api/show` digest, not by this."""
+    Gemini model, or a dateless Claude id from the 4.6 generation on (`claude-opus-5-5`, `claude-sonnet-4-6`: that id
+    is the snapshot). A Claude alias of a dated id (`claude-sonnet-4-5`), `-latest`, a bare name and any shape this
+    doesn't know are not. An Ollama model is pinned by its `/api/show` digest, not by this."""
     if not isinstance(name, str) or not name:
         return False
     if _DATED.search(name):
         return True
     base = name.rsplit("/", 1)[-1]
-    if _CLAUDE.fullmatch(base) and not base.lower().endswith("-latest"):
+    if _CLAUDE_FIXED.fullmatch(base):
         return True
     return base.lower().startswith("gemini") and _NUMBERED.search(name) is not None
 

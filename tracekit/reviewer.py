@@ -51,7 +51,7 @@ refuses them); a model server on this machine's loopback must listen as that use
 at start and before each call (endpoint_problem). Each answer carries the model's identity as its server gives it
 (identity: an Ollama model's /api/show digest, else the answer's `model` and `system_fingerprint`), which the signer's
 circuit breaker pins with the model's name: a model recreated under the same name answers in shadow until a person
-enables its rules again. A hosted AI-approver answer whose model name is not a fixed snapshot (pinned), or that names
+enables its rules again. A hosted AI-approver answer whose model name is not a fixed snapshot (fixed_model), or that names
 no model, is handed to a person at once in enforce mode, unless the policy sets approval_agent.allow_alias (a present
 name may then decide; a missing name still goes to a person).
 """
@@ -76,7 +76,7 @@ from tracekit.client import no_redirect_opener, remote_url_error
 from tracekit.deploy import files
 from tracekit.sdk.client import SignerUnavailable
 from tracekit.signer import rpc_schema
-from tracekit.signer.pipeline import fixed_model as pinned, openai_alias
+from tracekit.signer.pipeline import fixed_model, openai_alias
 from tracekit.signer.rpc_schema import RPCError
 
 DEFAULT_MODEL = "claude-opus-5-5"
@@ -278,9 +278,10 @@ def identity(resp):
     return "".join(c for c in said if c.isprintable())[:256] or None
 
 
-# what doctor tells a person whose configured name, echoed, would not decide. A Claude id has no dated form.
-_ALIAS_FIX = ("name a dated snapshot (gpt-4o-2024-08-06), a Gemini numbered version (gemini-2.0-flash-001), or a "
-              "Claude id that does not end in -latest (claude-opus-5-5: Anthropic publishes no dated id), or set "
+# what doctor tells a person whose configured name, echoed, would not decide. A dateless Claude id from the 4.6
+# generation on is the snapshot (claude-opus-5-5); claude-sonnet-4-5 is an alias of a dated id.
+_ALIAS_FIX = ("name a dated snapshot (gpt-4o-2024-08-06 or claude-sonnet-4-5-20250929), a Gemini numbered version "
+              "(gemini-2.0-flash-001), or a dateless Claude id from the 4.6 generation on (claude-opus-5-5), or set "
               "approval_agent.allow_alias: true in the policy")
 
 
@@ -303,17 +304,17 @@ def policy_allow_alias(config=None):
 
 
 def alias_check(cfg, config=None):
-    """(status, detail, fix) for doctor and `reviewer status --config`: an unpinned hosted model name, and whether
-    the policy's approval_agent.allow_alias is on (policy_allow_alias). reviewer.yaml has no such key. A loopback
-    `url` is ok only when `/api/show` returns the digest the signer pins (show_digest); another local server is the
-    same warning as a hosted alias."""
+    """(status, detail, fix) for doctor: an unpinned hosted model name, and whether the policy's
+    approval_agent.allow_alias is on (policy_allow_alias). reviewer.yaml has no such key. A loopback `url` is ok only
+    when `/api/show` returns the digest the signer pins (show_digest); another local server is the same warning as a
+    hosted alias. `tracekit reviewer status` reads the switch and the answers the signer held from the signer."""
     names = list(dict.fromkeys(cfg.get("models") or ()))
     # a loopback server echoes the name, so an OpenAI alias is loose there until /api/show shows a digest. Off this
     # machine OpenAI answers gpt-4o with the dated snapshot, which then decides: that name is not a warning.
     local = "url" in cfg and loopback(cfg["url"])
-    loose = [m for m in names if not pinned(m) and (local or not openai_alias(m))]
+    loose = [m for m in names if not fixed_model(m) and (local or not openai_alias(m))]
     if not loose:
-        detail = (f"{', '.join(names)} is a fixed snapshot" if all(pinned(m) for m in names) else
+        detail = (f"{', '.join(names)} is a fixed snapshot" if all(fixed_model(m) for m in names) else
                   f"{', '.join(names)} is an OpenAI alias the API answers with a dated snapshot, which decides")
         return "ok", detail, ""
     if local:
@@ -672,8 +673,9 @@ LABEL_NEVER = {"secrets_access": "a call in a session that read a secret",
 def status_lines(out):
     """What `tracekit reviewer status` says first, in plain words: whether the AI reviewer is on and who switched it,
     what it may answer now (nothing while it is off; the switch's rules only; a rule the circuit breaker dropped only
-    suggests) and what it never answers (the policy's run bound among it), and how often people agreed with it per
-    rule, with a suggestion when they agreed enough to let it answer a rule it only suggests for."""
+    suggests) and what it never answers (the policy's run bound among it), how often people agreed with it per
+    rule, with a suggestion when they agreed enough to let it answer a rule it only suggests for, whether
+    `allow_alias` is on, and the answers the signer held."""
     from tracekit.signer.pipeline import AGREEMENT_BAR, AGREEMENT_MIN
     sw, demoted, killed = out["switch"], {x["rule"] for x in out["demoted"]}, out.get("agents_off")
     off = [r for r in out["rules"] if killed or sw and (not sw["on"] or sw.get("rules") and r not in sw["rules"])]
@@ -708,7 +710,18 @@ def status_lines(out):
                 "; set approval_agent.mode: enforce in your policy to let it answer" if out["mode"] == "shadow" else "")
         lines.append(f"  {x['rule']}: {x['agreed']} of the last {x['of']} (the last {x['recent']['of']}: "
                      f"{x['recent']['agreed']}){hint}")
-    return lines + (["  none yet"] if not out["agreement"] else [])
+    lines += ["  none yet"] if not out["agreement"] else []
+    lines.append("allow_alias is " + ("on: an answer that echoes an alias may decide" if out.get("allow_alias") else
+                 "off: an answer that names no fixed model goes to a person"))
+    held = out.get("held") or []
+    lines.append("answers it held:" + ("" if held else " none"))
+    for h in held:
+        names = ", ".join((a.get("identity") or a.get("model") or "") for a in h.get("answers") or ()
+                          if isinstance(a, dict))
+        said = h.get("reason") or ""
+        lines.append(f"  {h['approval_id']}: {h.get('by', '')} said {h.get('decision', '')}"
+                     + (f" ({names})" if names else "") + (f": {said}" if said else ""))
+    return lines
 
 
 # what a lesson in force does (service.binds): people said no to calls like it, or it is advice
@@ -741,15 +754,8 @@ def lesson_lines(out):
 def people(a):
     """`tracekit reviewer status | lessons | on | off | accept | drop | retire | revoke | enable`: the AI approver for
     people, over the signer RPC `approver` (an approver of the tenant only, with no agent session of its own open;
-    `lessons` is status's lessons part). `status --config` also says whether reviewer.yaml's model name is an alias,
-    and whether the policy's approval_agent.allow_alias is on (policy_allow_alias: the policy the signer loads)."""
-    if a.cmd == "status" and not a.json and getattr(a, "config", None):
-        try:
-            _, detail, _ = alias_check(load(a.config))
-        except (OSError, ValueError) as e:
-            print(f"tracekit reviewer status: {e}", file=sys.stderr)
-            return 2
-        print(detail, flush=True)
+    `lessons` is status's lessons part). `status` says whether the policy's approval_agent.allow_alias is on and lists
+    the answers the signer held (status_lines)."""
     from tracekit.sdk.client import Client, Incompatible
     c = Client(a.signer)
     try:
@@ -817,9 +823,6 @@ def main(argv=None):
         p.add_argument("--signer", help="the signer: its Unix socket, tcp://host:port or https://host:port")
         if name in ("status", "lessons"):
             p.add_argument("--json", action="store_true", help="print the signer's answer as JSON")
-            if name == "status":
-                p.add_argument("--config", help="reviewer.yaml: say whether its model name is an alias; "
-                               "allow_alias is the policy's approval_agent.allow_alias")
         elif name == "enable":
             p.add_argument("rules", nargs="+", help="rule ids, from `tracekit reviewer status`")
         elif name == "on":

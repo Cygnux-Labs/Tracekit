@@ -95,7 +95,10 @@ def report(results, as_json=False, verbose=False):
         print(json.dumps(results, indent=2))
     else:
         head = verdict(results)
-        shown = results if verbose else [] if head == DEV_OK else [r for r in results if r["status"] in (WARN, FAIL)]
+        # D-REVIEWER-ALIAS info (allow_alias on) is the switch a person set: say it without --verbose
+        shown = results if verbose else [] if head == DEV_OK else [
+            r for r in results if r["status"] in (WARN, FAIL)
+            or r["id"] == "D-REVIEWER-ALIAS" and r["status"] == INFO]
         print(head)
         for r in shown:
             print(f"{r['status'] if r['status'] in (OK, INFO) else r['status'].upper():<6}{r['detail']}  ({r['id']})"
@@ -155,8 +158,10 @@ def reviewer_checks(path, config=None):
     approvals.md#the-ai-approver): D-REVIEWER-CONFIG, it loads, and it, its folder, `state_file` and `key_file` are that
     user's or root's and not writable by group or others (reviewer.load); D-REVIEWER-MODEL, a model server on this
     machine's loopback listens as that user or root (reviewer.endpoint_problem); D-REVIEWER-ALIAS, a hosted model name
-    that isn't a fixed snapshot (a Claude id that does not end in -latest is fixed; an OpenAI alias such as gpt-4o is
-    not a warning), and whether the policy's approval_agent.allow_alias is on (reviewer.alias_check).
+    that isn't a fixed snapshot (a dateless Claude id from the 4.6 generation on is fixed, such as claude-opus-5-5;
+    claude-sonnet-4-5 is an alias of a dated id; an OpenAI alias such as gpt-4o is not a warning), and whether the
+    policy's approval_agent.allow_alias is on (reviewer.alias_check). With allow_alias on, that info row is listed
+    without --verbose.
     `config` is a signer.yaml, as `tracekit doctor --config`; the alias check reads that policy, else the one
     doctor.collect loads."""
     from . import reviewer

@@ -4590,8 +4590,11 @@ class SignerService:
                                                "it again and answer that")
                 prec, carried, book, _ = state
                 pin = pinned({**data, "relied_on": {**given, "playbook": book}})
-                demoted = demoted or next((CHANGED for r in ap["key"]["rules"] if repinned(
-                    self.log.agent["pins"].get(f"{run['tenant']}\0{r}"), pin)[1]), None)
+                # an unfixed model is a person's at once and does not drop the rule; a pin change is the circuit
+                # breaker's, and only for an answer that may decide
+                if alias is None:
+                    demoted = demoted or next((CHANGED for r in ap["key"]["rules"] if repinned(
+                        self.log.agent["pins"].get(f"{run['tenant']}\0{r}"), pin)[1]), None)
                 ext = {"relied_on": {   # the reviewer's word first: the signer's own keys are never its
                     **given, "precedents": prec, "playbook": book,
                     "view": self._commit(f"approval.view:{aid}", served[0]), "policy_hash": a["policy_hash"],
@@ -4604,10 +4607,12 @@ class SignerService:
                     if not prec["approve"] else
                     "a person rejected a call like this one: a person decides" if prec["reject"] else None)
             if alias is not None and not shadow and not demoted:
-                # the answer arrived: a person decides now, not after agent_timeout_s ("no agent answered")
+                # the answer arrived: a person decides now, not after agent_timeout_s ("no agent answered").
+                # the suggestion keeps who answered and what they said, and the agreement count (approver_state)
                 shown = alias or "nothing"
                 reason = (f"the answer named {shown}, not a fixed model: a person decides; name a fixed model or set "
                           "`approval_agent.allow_alias`")
+                tx.emit(run, "approval.suggested", {**data, **ext}, **top)
                 tx.emit(run, "approval.escalated", {"approval_id": aid, "by": "signer", "reason": reason, **ext}, **top)
                 return {"approval_id": aid, "state": "requested", "self_approved": False, "escalated": True}
             if shadow or demoted:
@@ -4774,7 +4779,8 @@ class SignerService:
     def _approver(self, identity, req):
         """The AI approver, for people (docs/approvals.md#the-ai-approver): `status` (a person's switch, the rules and
         mode the policy gives it, how often people agreed with it per rule, the rules the circuit breaker dropped to
-        shadow, the playbook in force and the entries proposed), `on` (for `rules` only, when given) and `off`, `accept`
+        shadow, the playbook in force and the entries proposed, whether `approval_agent.allow_alias` is on, and the
+        answers it held for a model that was not a fixed snapshot), `on` (for `rules` only, when given) and `off`, `accept`
         or `retire` a playbook entry by id, `revoke` a precedent (a person's answer that should no longer count: a
         revert, a mistake) and `enable` rules the breaker dropped. Only an approver of the caller's tenant with no agent
         session of its own open (unless self_approval allows); each change is a signed record in the tenant's signer
@@ -4795,8 +4801,23 @@ class SignerService:
                 book, ag, aa = self.log.agent["playbook"].get(tenant), self.log.agent, self.policy.policy["approval_agent"]
                 sw = ag.get("switch", {}).get(tenant)
                 pairs = {k.split("\0", 1)[1]: v for k, v in ag["pairs"].items() if k.startswith(tenant + "\0")}
+                # lean: the approvals still in memory whose answer named no fixed model (_agent_answer's reason);
+                # a finished run drops them with its approvals
+                held = []
+                for aid, a in self.log.approvals.items():
+                    if a["run_key"][0] != tenant:
+                        continue
+                    esc, ans = a.get("escalation") or {}, a.get("agent_answer") or {}
+                    if esc.get("by") != "signer" or not str(esc.get("reason") or "").startswith("the answer named "):
+                        continue
+                    if "decision" not in ans or "by" not in ans:
+                        continue
+                    held.append({"approval_id": aid, "decision": ans["decision"], "by": ans["by"],
+                                 **({"reason": ans["reason"]} if ans.get("reason") else {}),
+                                 **({"answers": ans["answers"]} if ans.get("answers") else {})})
                 return {"switch": sw and {**sw, "at": _iso(sw["at"])}, "rules": aa["rules"], "mode": aa["mode"],
                         "clean": aa["run"]["clean"], "agents_off": ag["off"],
+                        "allow_alias": aa.get("allow_alias") is True, "held": held[-1000:],
                         "agreement": [{"rule": r, "agreed": sum(v), "of": len(v), "recent": {
                             "agreed": sum(v[-AGREEMENT_MIN:]), "of": len(v[-AGREEMENT_MIN:])}}
                             for r, v in sorted(pairs.items())],

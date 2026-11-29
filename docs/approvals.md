@@ -670,18 +670,23 @@ that is advice can't widen a bound.
 
 An answer whose `model` is not a fixed snapshot goes to a person at once, even in enforce mode, and does not drop the
 rule. A `-YYYY-MM-DD` or `-YYYYMMDD` suffix is a snapshot, and so is a `-NNN` suffix on a Gemini model
-(`gemini-1.5-pro-002`, `gemini-2.0-flash-001`), and so is a Claude id that does not end in `-latest` (`claude-opus-5-5`:
-Anthropic publishes no dated id; the API answers that name). `-latest`, a bare name and any other shape are not. An
+(`gemini-1.5-pro-002`, `gemini-2.0-flash-001`), and so is a dateless Claude id from the 4.6 generation on
+(`claude-opus-5-5`, `claude-sonnet-4-6`: that id is the snapshot;
+[Anthropic's models overview](https://platform.claude.com/docs/en/about-claude/models/overview)).
+A Claude name from before that (`claude-sonnet-4-5`, `claude-opus-4-5`, `claude-haiku-4-5`) is an alias of a dated id.
+`-latest`, a bare name and any other shape are not. An
 alias the answer resolves (ask `gpt-4o`, the answer says `gpt-4o-2024-08-06`) is that snapshot and decides. An alias
-the answer echoes is not, so the signer escalates then, with the reason, and a person answers it: it is not left
+the answer echoes is not, so the signer records what the reviewer said (`approval.suggested`) and escalates in the
+same step, with the reason, and a person answers it: it is not left
 looking as if an agent could still decide until `agent_timeout_s`. An answer that names no model does the same. A
 per-rule `approval.agent` approver is not held this way. `approval_agent.allow_alias: true` is the opt-out: an echoed
 alias decides; a missing name still goes to a person. That key lives
-only in the policy. `tracekit doctor --reviewer` and `tracekit reviewer status --config` read it from the policy the
-signer loads (signer.yaml's `policy:`, or the dev pack when there is no system signer) and say whether it is on
-(`D-REVIEWER-ALIAS`). Doctor does not warn on an OpenAI alias such as `gpt-4o`: the API answers with the dated name,
+only in the policy. `tracekit doctor --reviewer` reads it from the policy the
+signer loads (signer.yaml's `policy:`, or the dev pack when there is no system signer) and says whether it is on
+(`D-REVIEWER-ALIAS`; with it on, that row shows without `--verbose`). `tracekit reviewer status` reports the same
+switch and the answers the signer held. Doctor does not warn on an OpenAI alias such as `gpt-4o`: the API answers with the dated name,
 which then decides. A local Ollama model is unchanged: its identity is the digest, and doctor says so only when that server's `/api/show` returns it. Another local server, whose answers carry no digest, is the same warning as a hosted alias.
-What this does not catch is a provider that changes a dated or numbered snapshot, or a Claude id, which they commit not to.
+What this does not catch is a provider that changes a dated or numbered snapshot, or a dateless Claude id from the 4.6 generation on, which they commit not to.
 
 **Playbook.** `tracekit reviewer status` lists the rules dropped to shadow, the playbook in force, and entries proposed
 from people's answers of the last week: a kind of call with 3 or more answers, all one way ("TK-A025 by Bash, TK-A025

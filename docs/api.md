@@ -67,7 +67,7 @@ field that a table does not list is refused, as Versioning says; the notes do no
 
 ## Versioning
 
-The contract has one version number, and this page describes version 29. A released version never changes: any change to
+The contract has one version number, and this page describes version 30. A released version never changes: any change to
 a request or an answer is a new version.
 
 A signer serves a range of versions, from 15 up to its own highest. A client sends `hello` first, which is not one of
@@ -101,6 +101,7 @@ A call or field that this page does not list below was already in version 15. Th
 | 27 | `decide`'s `agent_id`: the sub-agent that made the call, as the harness reported it |
 | 28 (Tracekit 1.8) | `run_label_clear`, an operator call (on a dev signer, the run's own user's too): a person ends one of a run's labels ([run conditions](policy-v2.md#run-conditions)); `decide`'s `recorded`: the rules in shadow that would hold the call |
 | 29 (Tracekit 1.8) | the [AI approver](approvals.md#the-ai-approver): `approval_request`'s `project`; `approval_decide`'s `ai` and `view_digest`; `approval_review`'s `ai`; `approver`, for people; an approval's `ai` on `approval_get` and `approval_list`; `approval_list`'s `ended` |
+| 30 | `approver` status's `allow_alias` and `held`: whether an echoed alias may decide, and the answers the signer held for a person because the model was not a fixed snapshot |
 
 ## Errors
 
@@ -1378,7 +1379,8 @@ The [AI approver](approvals.md#the-ai-approver), for people. `status` says wheth
 whether the operator's kill switch has agent approvals off (`agents_off`), how often people agreed with it per rule
 (`agreement`), the rules its circuit breaker dropped to shadow, the playbook in force and the entries people's answers
 propose, each with `binds` (people said no to calls like it: the signer holds them for a person, in any project, and
-asks no model; else it is advice the reviewer reads). `on` (for `rules` only, when given) and `off` switch it; `off`
+asks no model; else it is advice the reviewer reads), whether an echoed alias may decide (`allow_alias`), and the
+answers the signer held for a model that was not a fixed snapshot (`held`: who answered and what they said). `on` (for `rules` only, when given) and `off` switch it; `off`
 withdraws its approvals not yet used and hands its waiting calls to people (`revoked` lists the approvals withdrawn).
 `accept` puts a proposal in force (`id`: `L-…`, a lesson drafted from a disagreement with a person, or `P-…`, from
 people's answers all one way) and answers whether it `binds`; one that binds also hands calls like it that wait to
@@ -1474,7 +1476,7 @@ lists `status`. A box's agent channel may call it too.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `rpc_version` | always `29` | yes |  |
+| `rpc_version` | always `30` | yes |  |
 | `signer` | object | yes |  |
 | `signer.name` | text | yes | up to 128 characters |
 | `signer.version` | text | yes | up to 64 characters |
