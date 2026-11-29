@@ -527,6 +527,31 @@ class TestBudget(Case):
 class TestVetoAndRevoke(Case):
     agent = {"veto_s": 60}
 
+    def final(self, aid):
+        self.s.close_run({"request_id": rid(), **self.run})
+        self.s.sweep(now=time.monotonic() + svc.GRACE_S + 1)
+        self.assertNotIn(aid, self.s.log.approvals)
+
+    def test_an_agents_answer_retried_after_its_run_ends_gets_its_first_answer(self):
+        aid, _ = self.ask()
+        req = {"request_id": "agent-1", "approval_id": aid, "decision": "approve"}
+        first = self.s.call(AGENT, "approval_decide", req)
+        self.final(aid)
+        self.assertEqual(self.s.call(AGENT, "approval_decide", dict(req)), first)
+        self.refused("conflict", AGENT, "approval_decide", {**req, "decision": "reject"})
+        with mock.patch.object(self.s.quotas, "limits", svc.Limits(events_per_s=1e-6, burst=1)):
+            self.assertEqual(self.s.call(AGENT, "approval_decide", dict(req)), first)
+            self.refused("quota_exceeded", AGENT, "approval_decide", dict(req))
+        self.assertEqual(len([e for e in self.events() if e["type"] == "approval"]), 1)
+
+    def test_nobody_else_gets_an_agents_cached_answer(self):
+        aid, _ = self.ask()
+        req = {"request_id": "agent-1", "approval_id": aid, "decision": "approve"}
+        self.s.call(AGENT, "approval_decide", req)
+        self.final(aid)
+        self.refused("unknown_approval", ALICE, "approval_decide", dict(req))
+
+
     def test_a_persons_veto_sticks_when_the_call_is_asked_again(self):
         aid, _ = self.ask()
         self.answer(AGENT, aid)

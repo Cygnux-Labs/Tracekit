@@ -4529,6 +4529,9 @@ class SignerService:
         signer escalates it), reject, or escalate (people answer it from then on). In shadow mode its answer is an
         approval.suggested that changes nothing. Never a self-approval: an agent that is the requester, the run's
         owner or its attested principal is refused."""
+        found, out = self._retried(identity, "approval_decide", req)
+        if found:
+            return out
         aid, sub, decision = req["approval_id"], subject(identity), req["decision"]
         a = self._visible(identity, aid)
         run = self.log.runs[a["run_key"]]
