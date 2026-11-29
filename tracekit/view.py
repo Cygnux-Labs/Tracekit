@@ -794,13 +794,19 @@ class Translator(observe.Translator):
             paths = kept.get("paths") if isinstance(kept, dict) else None
             named = [[c.get("op"), p] for c, p in zip(d["changes"], paths)
                      if isinstance(c, dict) and isinstance(p, str)] if isinstance(paths, list) else []
-            return note(f"WORKSPACE · the hook saw {sum(n.values()) + more} file(s) change",
-                        f"{n['created']} created, {n['modified']} modified, {n['deleted']} deleted"
-                        + (f", {more} more not listed" if more else "") + (" · the scan was cut short"
-                                                                         if d.get("truncated") else "")
-                        + (" · the hook's report" if named else " · the hook's report; the paths are committed, not shown"), "EFFECT",
-                        workspace={**n, "more": more, "truncated": d.get("truncated") is True,
-                                   **({"files": named[:12]} if named else {})})
+            seen, cut = sum(n.values()) + more, d.get("truncated") is True
+            # a cut look with nothing found says it could not finish, not that nothing changed
+            title = (f"WORKSPACE · {seen} file(s) changed" if seen and not cut else
+                     f"WORKSPACE · {seen} file(s) changed, maybe more" if seen else
+                     "WORKSPACE · the hook could not finish looking for file changes")
+            return note(title,
+                        (f"{n['created']} created, {n['modified']} modified, {n['deleted']} deleted"
+                         + (f", {more} more not listed" if more else "") if seen else "it ran out of time, so it can't "
+                         "say none changed") + (" · its look was cut short, so it may have missed some" if cut and seen
+                                                else "")
+                        + (" · the hook's report" if named else " · the hook's report; file names are kept privately"),
+                        "EFFECT", workspace={**n, "more": more, "truncated": cut,
+                                             **({"files": named[:12]} if named else {})})
         if t == "ext" and d.get("name") == "approval.harness":   # the app's own prompt allowed a held call: its word, no approval
             app = APPS.get(d.get("harness"), "the app")
             word = f"allowed by you in {app} (the app's word)"

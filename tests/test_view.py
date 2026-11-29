@@ -220,10 +220,28 @@ class Translate(unittest.TestCase):
             "truncated": False, "elapsed_ms": 5, "salt_id": "ab" * 16, "changes": [
                 {**change, "op": "created"}, {**change, "op": "modified"}, {**change, "op": "deleted"},
                 {**change, "op": "deleted"}]}, source="signer", tool_call_id="t1"))
-        self.assertEqual((row["tape"], row["title"]), ("EFFECT", "WORKSPACE · the hook saw 6 file(s) change"))
+        self.assertEqual((row["tape"], row["title"]), ("EFFECT", "WORKSPACE · 6 file(s) changed"))
+        self.assertIn("file names are kept privately", row["text"])
+        self.assertNotIn("committed", row["text"])
         self.assertEqual((row["v2"]["workspace"], row["v2"]["tool_use_id"]),
                          ({"created": 1, "modified": 1, "deleted": 2, "more": 2, "truncated": False}, "t1"))
         self.assertNotIn("effect", row["v2"])   # the hook's word about files: no kernel sensor's effect, never joined
+
+    def test_a_cut_look_says_it_could_not_finish_only_when_it_was_cut(self):
+        """"The hook saw 0 file(s) change · the scan was cut short" sat on a plain `ls`: it read as an alarm, and as
+        saying nothing changed."""
+        def row(truncated, changes):
+            [r] = self.feed(v2rec(4, "ext", {"name": "workspace.effect", "tool_call_id": "t1", "source": "hook",
+                                             "scan": "git", "more": 0, "truncated": truncated, "elapsed_ms": 5,
+                                             "salt_id": "ab" * 16, "changes": changes}, source="signer",
+                                  tool_call_id="t1"))
+            return r
+        change = {"path_commitment": "hmac-sha256:" + "a1" * 32, "size": 2, "op": "created"}
+        cut = row(True, [])
+        self.assertEqual(cut["title"], "WORKSPACE · the hook could not finish looking for file changes")
+        self.assertIn("can't say none changed", cut["text"])
+        self.assertNotIn("cut short", row(False, [change])["text"])
+        self.assertIn("may have missed some", row(True, [change])["text"])
 
     def test_the_workspace_row_names_the_files_when_the_vault_gave_their_paths(self):
         change = {"path_commitment": "hmac-sha256:" + "a1" * 32, "size": 2}
