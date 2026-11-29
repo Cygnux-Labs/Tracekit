@@ -1329,8 +1329,6 @@ class HookV2(unittest.TestCase):
     def test_an_outage_with_no_spool_key_still_says_what_it_did_not_record(self):
         """A run registered by a signer that gave no spool_key (an older one) has nowhere to keep the call."""
         self.go_down()
-        with open(claude_code._state("s1")) as f:
-            st = json.load(f)
         for sp in claude_code._spools("s1"):
             sp.finish()
         code, told, _ = self.say("PreToolUse", tool_name="Bash", tool_input={"command": "ls"}, tool_use_id="t1")
