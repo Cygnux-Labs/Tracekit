@@ -950,7 +950,7 @@ def _run(a):
             return 0
         cfg = st["client_config"] or {}   # system mode's: its hooks section
         chosen = (cfg.get("hooks") or {}).get("no_hooks") if system else cfg.get("no_hooks")
-        print(*_status_lines(st, v2, install.plugin_enabled(), chosen), *([install.DEV_MODE_LINE] if dev else []),
+        print(*_status_lines(st, v2, install.plugin_enabled(), chosen), *([install.DEV_MODE_POINTER] if dev else []),
               "(tracekit status --json prints all of it)", sep="\n")
         return 0
     if a.cmd == "up":
@@ -964,6 +964,7 @@ def _run(a):
             set_dev_witness(True)
         if a.replace or a.no_witness:
             autospawn.down()
+        running = autospawn.status().get("running")
         conn = autospawn.ensure(wait=a.wait or a.json)
         hello = conn and conn[2]
         if conn:
@@ -972,7 +973,7 @@ def _run(a):
             print(json.dumps(hello))
         else:
             print(f"dev signer {hello['version']} running (pid {hello['pid']})" if hello else "dev signer starting")
-            print(install.DEV_MODE_LINE)
+            print(install.DEV_MODE_POINTER if running else install.DEV_MODE_LINE)   # in full when up starts the signer
             if a.wait:   # the data dir a client takes the signer's from (its hello's): read, nothing made there
                 print(*_dev_anchoring(autospawn.data_dir(), make=False), sep="\n")
             elif a.no_witness:

@@ -156,7 +156,7 @@ def main(config=None, as_json=False, k8s=False, manifests=None, issuer_key=None,
         rows = collect(config, issuer_key)
         code = report(rows, as_json)
         # the dev profile's own warning (D-PROCESS-BOUNDARY: it runs as you) and nothing else: say it is healthy
-        if not as_json and any(r["detail"] == install.DEV_MODE_LINE for r in rows) and \
+        if not as_json and any(r["detail"] == install.DEV_MODE_POINTER for r in rows) and \
                 all(r["status"] in (OK, INFO) or r["id"] == "D-PROCESS-BOUNDARY" for r in rows):
             print("dev setup OK: every call is decided and recorded, but the agent runs as you and could switch "
                   "Tracekit off; system mode or Tracekit Box close that (D-PROCESS-BOUNDARY)")
@@ -1756,7 +1756,7 @@ def v2_checks(config, profile="production", agent=None, settings=None, signer=No
         add("D-PROCESS-BOUNDARY", owner is not None and not why, why or f"{data} belongs to uid {owner}, not the agent",
             "run the signer as its own user: " + REINIT)
     else:
-        add("D-PROCESS-BOUNDARY", False, install.DEV_MODE_LINE,
+        add("D-PROCESS-BOUNDARY", False, install.DEV_MODE_POINTER,
             "use system mode where the agent must not reach the signer: " + REINIT, bad=WARN)
     agents = (cfg.get("approvals") or {}).get("agents") or ()
     if owner is not None and any(str(a).startswith("uid:") for a in agents):   # an AI approver on this machine

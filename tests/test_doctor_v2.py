@@ -1815,7 +1815,7 @@ class FirstDay(unittest.TestCase):
         self.assertEqual([got[i]["status"] for i in first], ["warn"] * 3)
 
     def test_a_healthy_dev_run_ends_with_one_ok_line(self):
-        ok = [doctor.result("D-PROCESS-BOUNDARY", doctor.WARN, install.DEV_MODE_LINE, "system mode"),
+        ok = [doctor.result("D-PROCESS-BOUNDARY", doctor.WARN, install.DEV_MODE_POINTER, "system mode"),
               doctor.result("D-WITNESS-CONFIGURED", doctor.INFO, "no witnesses", "a signer.yaml"),
               doctor.result("D-KEYS-MODE", doctor.OK, "8 keys")]
 
