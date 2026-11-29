@@ -77,7 +77,7 @@ from urllib.parse import urlencode, urlsplit
 from . import observe
 from .core import one_line
 from .signer.notice import APPS
-from . import findings_text, findings_v2, fleet, grants, lessons, parsers
+from . import findings_text, findings_v2, fleet, grants, lessons, parsers, spool
 from .bundle_v2 import bundle, export
 from .format import checkpoint
 from .format.records import RecordSigner
@@ -521,50 +521,14 @@ class Translator(observe.Translator):
         return out
 
     def prime(self, records):
-        """Read the hook's accounts among `records` (a run's, in order) before they are translated: a gap whose windows
-        and lines add up to what it counted missed, with nothing flagged, is a plain fact (`accounted`), not an alert;
-        and what a window's account lacks (no gap before it, a seal that counts more lines than the windows hold) is
-        a note on its row (`notes`), as the verifier warns."""
-        gaps, wins, lines, sealed, nxt = {}, {}, {}, {}, {}
-        for r in records:
-            e, d = r["event"], r["event"].get("data") or {}
-            k = (e["run_id"], e.get("run_seq"))
-            if e["type"] == "capture.gap" and d.get("kind") == "client_counter_gap":
-                gaps[k] = d.get("missed_events")
-            elif e["type"] == "ext" and d.get("name") == "spool.window" and type(d.get("lines")) is int:
-                wins[k] = d
-            elif e["type"] == "ext" and d.get("name") == "spool.event":
-                lines.setdefault((e["run_id"], d.get("window_seq")), []).append(d)
-        by_gap = {}
-        for (run, seq), d in wins.items():
-            mine = lines.get((run, seq), [])
-            g = (run, d.get("gap_seq"))
-            note = []
-            if d.get("gap_seq") is None:
-                if not mine or not all(x.get("late") for x in mine):
-                    note.append("no gap before it")
-            elif g not in gaps or g[1] >= seq:
-                note.append("no gap before it")
-            else:
-                by_gap.setdefault(g, []).append((d, mine))
-            under = (run, d.get("spooled_under"))
-            sealed[under], nxt[under] = max(sealed.get(under, 0), d.get("sealed") or 0), max(nxt.get(under, 0), d.get("next") or 0)
-            self.notes[(run, seq)] = note
-        for (run, seq), d in wins.items():
-            under = (run, d.get("spooled_under"))
-            if d.get("last") and nxt[under] < sealed[under]:
-                self.notes[(run, seq)].append(f"the seal counts {sealed[under]} lines, the windows hold {nxt[under]}")
-        for g, ws in by_gap.items():
-            held = sum(0 if x.get("late") or x.get("differs") else x.get("events", 1) for _, mine in ws for x in mine) \
-                + sum(d.get("dropped") or 0 for d, _ in ws)
-            clean = all(d.get("integrity") == "ok" and not d.get("outside_bound") and not (
-                d.get("signer_up_since") and d.get("from_ts") and d["signer_up_since"] <= d["from_ts"]) for d, _ in ws)
-            ours = [k for k, d in wins.items() if (k[0], d.get("gap_seq")) == g]
-            if clean and held == gaps[g] and not any(self.notes.get(k) for k in ours):
-                self.accounted[g] = True
-            elif held != gaps[g]:
-                for k in ours:
-                    self.notes[k].append(f"the gap counts {gaps[g]} missed event(s), the account {held}")
+        """Read the hook's accounts among `records` (a run's, in order) before they are translated (tracekit.spool.read):
+        a gap whose windows and lines add up to what it counted missed, with nothing flagged, is a plain fact
+        (`accounted`), not an alert; what a window's account lacks is a note on its row (`notes`), as the verifier warns."""
+        accounted, notes = spool.read(records)
+        for k in accounted:
+            self.accounted[k] = True
+        for k, v in notes.items():
+            self.notes[k] = v
 
     def _spool_event(self, e, d, note):
         """A row of what the hook kept while the signer was down (ext spool.event): dashed and tagged HOOK'S WORD, with
@@ -1835,9 +1799,9 @@ class StoreFeed:
             return None
         # lean: the retained arguments are not read again (each read is a signed content.accessed record); the live
         # view shows them
-        tr = Translator(self.tr.reasons)
-        body = json.dumps({"rows": [dict(x, tenant=tenant) for rec in verified.get(run_id, [])[:self.max_records]
-                                    for x in tr.feed(rec)]}, ensure_ascii=False).encode("utf-8")
+        tr, shown = Translator(self.tr.reasons), verified.get(run_id, [])[:self.max_records]
+        tr.prime(shown)
+        body = json.dumps({"rows": [dict(x, tenant=tenant) for rec in shown for x in tr.feed(rec)]}, ensure_ascii=False).encode("utf-8")
         key = (tenant, run_id, count)   # its own covered records: another run's checkpoint costs it a lookup
         with self.lock:
             if (self.runs.get(key[:2]) or {}).get("failed"):   # the watcher failed it while this checked it

@@ -86,6 +86,58 @@ def sentence(from_ts, to_ts, tally, app="your agent's app"):
             + ". Tracekit's hook kept them, and the signer signed them when it came back: they're the hook's account.")
 
 
+def read(records):
+    """(accounted, notes) of the hook's accounts among `records`, a run's in order (the viewer and the why import read them
+    the same way, as the verifier checks them): `accounted`, the (run_id, run_seq) of each client_counter_gap whose spool
+    windows and lines, together, add up to the events it counted missed, with nothing flagged (integrity ok, no line
+    outside the bound, a signer that came up after the outage began, no note); `notes`, for each window's (run_id,
+    run_seq), what its account lacks: no gap before it, a seal that counts more lines than the windows hold, a gap that
+    counts what the lines don't."""
+    gaps, wins, lines, sealed, nxt, notes = {}, {}, {}, {}, {}, {}
+    for r in records:
+        e, d = r["event"], r["event"].get("data") or {}
+        k = (e["run_id"], e.get("run_seq"))
+        if e["type"] == "capture.gap" and d.get("kind") == "client_counter_gap":
+            gaps[k] = d.get("missed_events")
+        elif e["type"] == "ext" and d.get("name") == "spool.window" and type(d.get("lines")) is int:
+            wins[k] = d
+        elif e["type"] == "ext" and d.get("name") == "spool.event":
+            lines.setdefault((e["run_id"], d.get("window_seq")), []).append(d)
+    by_gap = {}
+    for (run, seq), d in wins.items():
+        mine, g, note = lines.get((run, seq), []), (run, d.get("gap_seq")), []
+        if d.get("gap_seq") is None:
+            if not mine or not all(x.get("late") for x in mine):
+                note.append("no gap before it")
+        elif g not in gaps or g[1] >= seq:
+            note.append("no gap before it")
+        else:
+            by_gap.setdefault(g, []).append((d, mine))
+        under = (run, d.get("spooled_under"))
+        sealed[under], nxt[under] = max(sealed.get(under, 0), d.get("sealed") or 0), max(nxt.get(under, 0), d.get("next") or 0)
+        notes[(run, seq)] = note
+    newest = {}
+    for (run, seq), d in wins.items():
+        newest[(run, d.get("spooled_under"))] = max(seq, newest.get((run, d.get("spooled_under")), -1))
+    for (run, seq), d in wins.items():
+        under = (run, d.get("spooled_under"))
+        if seq == newest[under] and nxt[under] < sealed[under]:   # (the spool's latest window: what is still missing)
+            notes[(run, seq)].append(f"the seal counts {sealed[under]} lines, the windows hold {nxt[under]}")
+    accounted = set()
+    for g, ws in by_gap.items():
+        held = sum(0 if x.get("late") or x.get("differs") else x.get("events", 1) for _, mine in ws for x in mine) \
+            + sum(d.get("dropped") or 0 for d, _ in ws)
+        clean = all(d.get("integrity") == "ok" and not d.get("outside_bound") and not (
+            d.get("signer_up_since") and d.get("from_ts") and d["signer_up_since"] <= d["from_ts"]) for d, _ in ws)
+        ours = [k for k, d in wins.items() if (k[0], d.get("gap_seq")) == g]
+        if clean and held == gaps[g] and not any(notes.get(k) for k in ours):
+            accounted.add(g)
+        elif held != gaps[g]:
+            for k in ours:
+                notes[k].append(f"the gap counts {gaps[g]} missed event(s), the account {held}")
+    return accounted, notes
+
+
 class Spool:
     """The spool of one run of one session, in files beside `base`: `base`.json (the state: the run, the key the next
     line takes, the lines written and unsent, the events past the caps, the calls seen) and `base`.jsonl (the lines)."""

@@ -420,6 +420,25 @@ class Shown(SpoolCalls):
         self.assertEqual([r["severity"] for r in rows if r.get("tape") == "GAP"], ["info"])
         self.assertFalse([r["title"] for r in rows if r.get("severity") == "high"])
 
+    def test_the_why_analysis_raises_no_capture_gap_alert_for_an_accounted_outage(self):
+        """The NEEDS YOU banner's "1 high alert got through" came from the why import's evidence alert for every gap."""
+        from tracekit.why import import_v2
+        self.s._up_since = "2999-01-01T00:00:00.000000Z"
+        self.live()
+        self.kept(3)
+        self.send()
+        recs = list(self.s.log.storage.iter_run("default", self.run["run_id"]))
+        self.assertEqual(import_v2._evidence(recs), [])
+        [(lines, seal, _)] = self.sp.batches()
+        self.sp.ack(lines)
+        self.kept(2)
+        [(lines, seal, _)] = self.sp.batches()
+        self.call(ME, "spool", **self.run, stream="s", client_seq=9, spooled_under=self.run["run_id"], lines=lines[:1],
+                  seal=dict(seal, last=True))   # (a cut spool: its gap stays an alert)
+        recs = list(self.s.log.storage.iter_run("default", self.run["run_id"]))
+        self.assertEqual([x["title"] for x in import_v2._evidence(recs)],
+                         ["The signer recorded a capture gap: events may be missing"])
+
     def test_an_outage_whose_account_fails_keeps_its_gap_medium(self):
         self.live()
         self.kept(3)

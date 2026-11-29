@@ -294,10 +294,13 @@ def _blocked(policy: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _evidence(recs: List[Dict[str, Any]]) -> List[Dict[str, str]]:
-    out = []
+    from tracekit import spool
+    out, accounted = [], spool.read(recs)[0]   # a gap the hook's account of it fully explains is no alert
     for r in recs:
         e, d = r["event"], r["event"]["data"]
         where = f"run {e['run_id']} record {e['run_seq']}, log {e['log_id']} seq {e['seq']}"
+        if e["type"] == "capture.gap" and (e["run_id"], e["run_seq"]) in accounted:
+            continue
         if e["type"] == "capture.gap":
             out.append({"title": "The signer recorded a capture gap: events may be missing",
                         "detail": f"{d.get('kind', '')}: {d.get('reason', '')} ({where})"})
