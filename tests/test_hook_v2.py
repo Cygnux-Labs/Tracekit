@@ -102,9 +102,9 @@ class HookV2(unittest.TestCase):
     def pre(self, command, tid="t1", **kw):
         return self.hook("PreToolUse", tool_name="Bash", tool_input={"command": command}, tool_use_id=tid, **kw)
 
-    def post(self, command, tid="t1", event="PostToolUse"):
+    def post(self, command, tid="t1", event="PostToolUse", **kw):
         return self.hook(event, tool_name="Bash", tool_input={"command": command}, tool_use_id=tid,
-                         tool_response={"stdout": "ok"})
+                         tool_response={"stdout": "ok"}, **kw)
 
     def run_handle(self, sid="s1"):
         with open(claude_code._state(sid)) as f:
@@ -391,6 +391,57 @@ class HookV2(unittest.TestCase):
                 decision = next(e["data"] for e in self.events(sid)
                                 if e["type"] == "policy.decision" and e["data"]["decision_id"] == d["decision_id"])
                 self.assertTrue(decision["provenance"])
+
+    def repo(self):
+        """A git work tree of three committed files, where a call's command runs."""
+        repo = os.path.join(self.dir, "repo")
+        os.makedirs(repo)
+        for name in ("a.txt", "b.txt", "c.txt"):
+            with open(os.path.join(repo, name), "w") as f:
+                f.write(name + "\n")
+        for cmd in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
+            subprocess.run(["git", "-C", repo, *cmd], check=True, capture_output=True)
+        return repo
+
+    def effects(self):
+        return [e["data"] for e in self.events() if e["type"] == "ext" and e["data"].get("name") == "workspace.effect"]
+
+    def test_a_call_that_changed_files_records_what_the_hook_saw_and_a_read_only_one_nothing(self):
+        if not shutil.which("git"):
+            self.skipTest("needs git")
+        repo = self.repo()
+        self.start(cwd=repo)
+        self.assertEqual(self.pre("echo x > new.txt; rm b.txt; sed -i s/c/d/ c.txt", cwd=repo)[0], 0)
+        with open(os.path.join(repo, "new.txt"), "w") as f:   # what the command did
+            f.write("x\n")
+        os.remove(os.path.join(repo, "b.txt"))
+        with open(os.path.join(repo, "c.txt"), "w") as f:
+            f.write("d.txt\n")
+        self.assertEqual(self.post("echo x > new.txt; rm b.txt; sed -i s/c/d/ c.txt", cwd=repo)[0], 0)
+        self.assertEqual(self.pre("ls", tid="t2", cwd=repo)[0], 0)
+        self.assertEqual(self.post("ls", tid="t2", cwd=repo)[0], 0)
+        [d] = self.effects()
+        self.assertEqual((d["tool_call_id"], d["source"], d["scan"], d["more"], d["truncated"]),
+                         ("t1", "hook", "git", 0, False))
+        self.assertEqual(sorted((c["op"], c["size"], "digest_commitment" in c) for c in d["changes"]),
+                         [("created", 2, True), ("deleted", 0, False), ("modified", 6, True)])
+        self.assertNotIn("new.txt", json.dumps(self.events()))   # paths are commitments, never in the record
+        self.assertEqual(glob.glob(claude_code._state("s1", "t1", "ws")), [])   # its look is gone with the call
+
+    def test_a_read_only_tool_takes_no_look_at_the_folder(self):
+        repo = self.repo()
+        self.start(cwd=repo)
+        with mock.patch.object(claude_code.workspace, "snapshot") as snapshot:
+            self.assertIsNone(claude_code._look_start("Read", repo))
+        snapshot.assert_not_called()
+
+    def test_a_look_at_the_folder_runs_beside_the_signer_call_it_overlaps_and_a_failed_one_is_no_report(self):
+        started = threading.Event()   # the look waits for the caller, which only goes on once it has been started
+        join = claude_code._beside(lambda: started.wait(5) and "looked")
+        started.set()
+        self.assertEqual(join(), "looked")
+        self.assertIsNone(claude_code._beside(lambda: 1 / 0)())
+        self.assertIsNone(claude_code._look_start("Read", self.dir))
 
     @pytest.mark.serial
     def test_prompt_parts_is_linear_and_bounds_observations(self):

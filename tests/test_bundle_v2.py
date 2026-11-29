@@ -180,6 +180,36 @@ def approval_decision_bundle(log, out, name="d1", decision_tcid="t1", decision_a
     return out
 
 
+def workspace_change(op="modified", size=7, digest=True):
+    c = {"op": op, "path_commitment": "hmac-sha256:" + "a1" * 32, "size": size}
+    return {**c, "digest_commitment": "hmac-sha256:" + "b2" * 32} if digest else c
+
+
+def workspace_data(**over):
+    """A workspace.effect record's data as the signer writes it (SignerService._observe_workspace)."""
+    return {"name": "workspace.effect", "tool_call_id": "t1", "source": "hook", "scan": "git",
+            "changes": [workspace_change("created"), workspace_change("modified"), workspace_change("deleted", 0, False)],
+            "more": 2, "truncated": False, "elapsed_ms": 12, "salt_id": "ab" * 16, **over}
+
+
+def workspace_bundle(log, out, **over):
+    """Export to `out` a run holding one workspace.effect record, its data `workspace_data(**over)`."""
+    log.epoch(KEY1)
+    log.register()
+    log.add("ext", workspace_data(**over))
+    log.final()
+    export(log.store, "acme", "run-a", log.note(), out)
+    return out
+
+
+# the workspace effect line of workspace_bundle's: passes as the signer writes it, else a warning
+WORKSPACE_EFFECTS = {"as the signer writes it": {}, "a kernel sensor's word": {"source": "tetragon"},
+                     "a scan of another kind": {"scan": "inotify"}, "a change of another op": {
+                         "changes": [{**workspace_change(), "op": "renamed"}]},
+                     "a path in clear": {"changes": [{**workspace_change(), "path_commitment": "app.py"}]},
+                     "more than the cap": {"changes": [workspace_change()] * 201},
+                     "a negative count": {"more": -1}, "no salt": {"salt_id": None}}
+
 # the approval decision line of approval_decision_bundle's: passes as the signer writes it, else a warning
 APPROVAL_DECISIONS = {"the call's decision before it": {}, "no such decision": {"name": "d2"},
                       "another tool call id": {"consume_tcid": "t2"}, "another attempt": {"consume_attempt": 1},
@@ -1729,6 +1759,23 @@ class TestExt(Case):
                                                                  os.path.join(self.d, f"a{random.random()}.tkb"), **kw))
                 self.assertEqual((code, next(c["status"] for c in rep.checks if c["check"] == "approval decision")),
                                  (0, "warn" if kw else "pass"))
+
+    def test_a_workspace_effect_is_read_as_the_hooks_word(self):
+        """ext.workspace.effect (1.9.0): what the hook saw change around a call. It needs only the ext slot (1.4.0) to
+        verify, and 1.9.0 to be interpreted; a record the signer never writes is a warning, not a failure."""
+        for name, kw in WORKSPACE_EFFECTS.items():
+            with self.subTest(name):
+                out = workspace_bundle(self.log(f"ws-{random.random()}"), os.path.join(self.d, f"w{random.random()}.tkb"),
+                                       **kw)
+                rep, code = self.verify(out)
+                [line] = [c for c in rep.checks if c["check"] == "workspace effects"]
+                self.assertEqual((code, line["status"]), (0, "warn" if kw else "pass"), line)
+                if not kw:
+                    self.assertEqual(line["detail"], "the hook saw 5 file(s) change around 1 call(s): 5 file(s) around "
+                                     "call t1 (1 created, 1 modified, 1 deleted). Paths and files are salted "
+                                     "commitments; this is the hook's report")
+                manifest = json.loads(v2.read_zip(out)["manifest.json"])
+                self.assertEqual((manifest["verifier_min_version"], manifest["verifier_version"]), ("1.4.0", "1.9.0"))
 
     def test_an_ext_interpretation_adds_only_its_own_lines(self):
         """What may go in ext: every line a verifier that doesn't interpret a name prints stays true without it, so the

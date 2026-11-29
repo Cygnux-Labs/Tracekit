@@ -291,6 +291,12 @@ export const MEANING: Record<string, Partial<Record<Check["status"], string>>> =
     warn: "A record carries an OpenShell policy change where or how the signer never writes one. The record verified "
       + "like every other.",
   },
+  "workspace effects": {
+    pass: "Files the Claude Code hook saw change on disk around a tool call, each path and file a salted commitment: "
+      + "the hook's report, signed into the run by the signer. A shell command's file changes are not otherwise recorded.",
+    warn: "A record carries a workspace effect where or how the signer never writes one. The record verified like "
+      + "every other.",
+  },
   "boxed agent": {
     pass: "Runs of a Tracekit Box box and of its agent: proof against the agent in that box only, whose box never held "
       + "the signing key. The records are the agent's own account; the box's doors are what held it.",

@@ -35,6 +35,11 @@ each tool call the code makes is a call of its own here (a `repl_` id), the scri
 another hook refused is completed at its REPL's PostToolUse with the error the code saw, when that call is certain
 (_refused_inner), and a script refused as a whole at SessionEnd with NO_POST_REPL.
 
+A call that may change files (any tool but a read-only one, READ_ONLY) gets a look at its folder before it runs (_look_start)
+and after it (_changed, tracekit.workspace): what differs is sent as `observe_workspace`, which the signer records as
+ext workspace.effect, the hook's word. A call that changed nothing sends nothing; a look that can't be sent is only
+missing.
+
 Each run of a session gets one transcript tailer (tracekit.tailer) on the transcript the hook payloads name, from the
 run's first event: it records the model's tool uses, thinking and text, and the user's prompts (as commitments, with
 their content when the signer keeps content) from the transcript, which no hook payload carries. In dev mode each event
@@ -101,12 +106,13 @@ import shlex
 import stat
 import subprocess
 import sys
+import threading
 import time
 import uuid
 import warnings
 from collections import deque
 
-from tracekit import __version__, model_receipt, privacy
+from tracekit import __version__, model_receipt, privacy, workspace
 from tracekit.client import SystemConfigError, system_config
 from tracekit.core import subagent_id
 from tracekit.deploy import files
@@ -126,6 +132,7 @@ NO_POST = ("no PostToolUse came by the end of the session: declined (the harness
 # the same for a Code Mode script (Claude Code 2.1.325+: its REPL tool), refused as a whole or unfinished (#862)
 NO_POST_REPL = ("no PostToolUse came by the end of the session for this Code Mode script: refused as a whole (another "
                 "hook, the harness), interrupted, or it didn't finish")
+READ_ONLY = frozenset({"Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "TodoWrite"})   # no look at the folder
 REPL = "REPL"   # Claude Code's Code Mode tool: its code's own tool calls reach the hooks as calls of their own
 # a call Code Mode refused while its script ran, one line of the REPL's tool_response.refusedCalls (2.1.325):
 # - "Bash", refused: "<the error the code saw, JSON-quoted>"
@@ -984,8 +991,10 @@ def _pre(client, p, sid, tid, end=None):
         files.write_json(_state(sid, tid), {"run_id": run.run_id, "tool_call_id": tid, "decision_id": d["decision_id"],
                                             "args_digest": event_hash({"tool": tool, "args": args}), "tool": tool,
                                             "send_result": d.get("send_result", False), **more})
+        _look_keep(sid, tid, look)
 
     tool, args = p.get("tool_name") or "?", p.get("tool_input")
+    look = _look_start(tool, p.get("cwd"))   # beside the decide below: git's time overlaps the signer's
     cap()
     approved, said_no = _reworded(client, sid, args, cap) if _bash(tool, args) else (None, None)
     if approved is not None:
@@ -1077,6 +1086,49 @@ def _pre(client, p, sid, tid, end=None):
         _tell(f"{risk[0]} {_see(_at(run, d))}")
     keep(**{"approval_id": aid} if d["decision"] == "ask" else {}, **{"risky": risk[1]} if risk else {})
     return 0
+
+
+def _beside(f, *args):
+    """A call to `f` that runs beside the signer calls that follow (a look at the folder is git's time, not ours): the
+    function that waits for and returns its result, None when it failed."""
+    out = []
+
+    def run():
+        with contextlib.suppress(Exception):
+            out.append(f(*args))
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    return lambda: (t.join(), out[0] if out else None)[1]
+
+
+def _look_start(tool, cwd):
+    """Begin the session's folder look before a call that may change it, beside its decide; None for a tool that
+    only reads (READ_ONLY)."""
+    return None if AGENT != "claude-code" or tool in READ_ONLY else _beside(workspace.snapshot, cwd)
+
+
+def _look_keep(sid, tid, look):
+    """Keep the look for the call's PostToolUse (_changed); a look that failed only means no report."""
+    snap = look and look()
+    if snap:
+        with contextlib.suppress(OSError):
+            files.write_json(_state(sid, tid, "ws"), snap)
+
+
+def _changed(client, sid, tid, after):
+    """What the call changed in the folder `_look_keep` kept, sent as observe_workspace; nothing when it changed
+    nothing. `after`: the folder's look begun beside the call's result (_beside). The call ran and its result is
+    recorded: a report that can't be sent is only missing."""
+    path = _state(sid, tid, "ws")
+    before = _load(path)
+    if before is None:
+        return
+    os.remove(path)
+    with contextlib.suppress(Exception):
+        after = after()
+        report = after and workspace.changes(before, after)
+        if report:
+            _run(client, sid, register=False, send="observe_workspace", tool_call_id=tid, **report)
 
 
 def _not_run(client, sid, tid, msg, digest, refused=None):
@@ -1179,6 +1231,7 @@ def _post(client, p, sid, tid):
                 break
     elif p.get("tool_name") in model_receipt.TOOLS and isinstance(value, dict):   # their key is the hook's alone
         value = {k: v for k, v in value.items() if k != "model_receipts"}
+    after = _beside(workspace.snapshot, p.get("cwd")) if os.path.exists(_state(sid, tid, "ws")) else None
     try:
         _run(client, sid, register=False, send="complete", tool_call_id=tid, decision_id=call["decision_id"],
              args_digest=call["args_digest"], status="ok" if ok else "error", result=value)
@@ -1191,6 +1244,8 @@ def _post(client, p, sid, tid):
         print(f"[tracekit] the run ended before the result of tool call {tid}; result not recorded", file=sys.stderr)
         return 1
     os.remove(path)
+    if after:
+        _changed(client, sid, tid, after)
     if call.get("prompted"):   # it ran, so the person allowed it in Claude Code's prompt: the harness's word, no more
         with contextlib.suppress(SignerUnavailable, RPCError):
             _run(client, sid, register=False, send="observe", source=f"{AGENT}:permission-prompt", trust="untrusted",

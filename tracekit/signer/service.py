@@ -708,7 +708,7 @@ def _committed(e):
     d = e["data"]
     return {"policy.decision": d.get("args_commitment"), "tool.result": (d.get("output") or {}).get("hash"),
             "input.observed": (d.get("output") or {}).get("hash"),
-            "model.exchange": d.get("content_digest")}.get(e["type"])
+            "model.exchange": d.get("content_digest"), "ext": d.get("paths_commitment")}.get(e["type"])
 
 
 def _redact(value, dotenv, claim=None):
@@ -4080,6 +4080,34 @@ class SignerService:
         res = self.log.submit(identity, "observe", req, fn, key)
         if written:
             self._retain(key, written[0], data["output"]["hash"], value)
+        return res
+
+    def _observe_workspace(self, identity, req):
+        """ext workspace.effect: what the hook saw change on disk around a call, its paths and file contents as
+        commitments under a salt of this record's own. The hook's word (`source: hook`): the signer commits to what it
+        was sent and checks none of it against the disk."""
+        key = self._authorize(identity, req)
+        self.quotas.take_event(identity)
+        sid = secrets.token_hex(16)
+        label = salt_label({"type": "ext", "data": {"salt_id": sid}})
+        paths = [c["path"] for c in req["changes"]]
+        changes = [{"op": c["op"], "path_commitment": self._commit(label, "sha256:" + hashlib.sha256(
+            c["path"].encode("utf-8")).hexdigest()), "size": c["size"],
+                    **({"digest_commitment": self._commit(label, c["digest"])} if "digest" in c else {})}
+                   for c in req["changes"]]
+        data = {"name": "workspace.effect", "tool_call_id": req["tool_call_id"], "source": "hook", "scan": req["scan"],
+                "changes": changes, "more": req.get("more", 0), "truncated": req.get("truncated", False),
+                "elapsed_ms": req.get("elapsed_ms", 0), "salt_id": sid,
+                "paths_commitment": self._commit(label, "sha256:" + hashlib.sha256(
+                    canonical({"paths": paths})).hexdigest())}
+        written = []
+
+        def fn(tx, run):
+            written.append(tx.event(run, req, "ext", data, source="signer", tool_call_id=req["tool_call_id"]))
+            return {"run_seq": written[0]}
+        res = self.log.submit(identity, "observe_workspace", req, fn, key, late=True)
+        if written:   # the paths, for the local viewer: what the vault keeps of a call's arguments
+            self._retain(key, written[0], data["paths_commitment"], {"paths": paths})
         return res
 
     def _state_write(self, identity, req):
