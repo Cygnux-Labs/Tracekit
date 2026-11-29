@@ -3440,6 +3440,30 @@ class PlainPages(unittest.TestCase):
         _, tools, _ = self.flow(drawn, ["UserPromptSubmit"], ["Deploy"])
         self.assertEqual(tools, [["Deploy", "nd tl held"]])
 
+    def test_graph_draws_a_held_call_as_held_and_its_detail_says_no_result_yet(self):
+        """A held call is its own node type: GRAPH names it "Held call" (in the node's title and the legend), and its
+        detail says it is held for approval with no result yet, in place of a RESULT section."""
+        needs_node(self)
+        d = {"run_id": "w1", "agents": [{"name": "executor"}], "edges": [], "nodes": [
+            {**call({"decision": "ask", "rule_ids": ["TK-A032"]}), "type": "held", "id": "h1", "seq": 1, "label": "Deploy",
+             "tool": "Deploy", "args": {"env": "prod"}, "result": None, "status": "held", "mode": "live", "ts": "t",
+             "hash": "h", "prev": "p"}]}
+        svg = json.loads(page_js(GRAPH_FNS, f"""
+            const GV = {{ inferred: false, ruled: false, focus: null, fit: true }}, CSS = {{ escape: s => s }}, got = {{}};
+            const el = {{ clientWidth: 900, clientHeight: 600, querySelector: () => null }}, $ = id => id === "gsvg" ? null : (got[id] ??= {{}});
+            const WHY = {{ calls: {{}} }}, S = {{ actions: new Map(), effects: new Map() }};
+            graphView(el, {json.dumps(d)}); process.stdout.write(JSON.stringify(el.innerHTML));"""))
+        self.assertIn("<title>Deploy · Held call · executor</title>", svg)
+        self.assertIn(">held call</span>", svg)
+        detail = json.loads(page_js(["dict", "esc", "WTYPE", "decided", "DECIDED", "ANSWER", "renderNode"], f"""
+            const WNODE = {{ run: "w1", id: "h1" }}, VIEW = "graph", GV = {{ focus: null }}, S = {{ actList: [] }}, got = {{}};
+            const whyDetail = () => ({json.dumps({**d, "actions": {}, "edges": []})}), whyRef = () => null, vis = x => x;
+            const cols = (l, r) => l + r, $ = id => got[id] ??= {{}}, put = (id, h) => ($(id).html = h);
+            renderNode(); process.stdout.write(JSON.stringify(got.detail.html));"""))
+        self.assertIn("held for approval: no result yet", detail)
+        self.assertNotIn(">RESULT<", detail)
+        self.assertIn("held call · executor · EVENT #1", detail)
+
     def test_influence_flow_and_answer_open_a_row_mark_its_tool_and_scroll_to_it(self):
         needs_node(self)
         S = self.STORE
