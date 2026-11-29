@@ -466,6 +466,29 @@ class Translate(unittest.TestCase):
         self.assertEqual(view.review(recs[:4], rep, "verified")["permissions"], {"expired": 1})
         self.assertEqual(view.review(recs, rep, "verified")["permissions"], {"expired": 1})
 
+    def test_a_hold_the_apps_prompt_allowed_comes_to_allowed_in_the_app_and_a_gap_that_stands_ran_anyway(self):
+        """The signer's approval.harness record, written in place of the call's executed_against_policy gap, makes the held
+        call "allowed by you in Claude Code (the app's word)": no approval, and not a call that ran anyway. One written
+        beside its gap (a signer that is not same-user) is not that: the call still ran anyway."""
+        def run(in_place):
+            return [v2rec(1, "policy.decision", {"tool_use_id": "c1", "tool": "Bash", "decision": "ask", "decision_id": "d1",
+                                                 "rule_ids": ["TK-A056"]}),
+                    v2rec(2, "approval.request", {"approval_id": "apr-1", "binding": {"tool_call_id": "c1", "tool": "Bash"},
+                                                  "rule_ids": ["TK-A056"]}, tool_call_id="c1"),
+                    v2rec(3, "ext", {"name": "approval.harness", "tool_call_id": "c1", "source": "hook",
+                                     "harness": "claude-code", "via": "prompt", "in_place_of_gap": in_place},
+                          tool_call_id="c1", source="signer"),
+                    v2rec(4, "tool.result", {"tool_use_id": "c1", "ok": True, "decision_id": "d1"}, tool_call_id="c1")]
+        rep = mock.Mock(integrity="VERIFIED", assurance="dev")
+        word = "allowed by you in Claude Code (the app's word)"
+        self.assertEqual(dict(view.review(run(True), rep, "verified")["permissions"]), {word: 1})
+        self.assertEqual(dict(view.review(run(False), rep, "verified")["permissions"]),
+                         {"not answered · ran anyway": 1})
+        [note] = self.feed(*run(True))[-2:-1]
+        self.assertEqual((note["title"], note["v2"]["app_allowed"]), ("HELD CALL ALLOWED IN CLAUDE CODE", word))
+        [odd] = self.feed(*run(False))[-2:-1]
+        self.assertNotIn("app_allowed", odd["v2"])
+
     def test_each_held_call_comes_to_one_outcome_and_a_use_nobody_answered_is_no_refusal(self):
         """Three holds nobody answered read "0 waiting · 6 answered": an abandoned one read expired (the use refused
         after it repeats the signer's state, expired), and the SDK's use of an approval nobody had answered yet read

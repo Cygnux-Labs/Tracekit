@@ -15,8 +15,9 @@ hook fails exits 1, an error the harness shows without blocking. A call the poli
 at once with one message (stopped): why, what to do instead, for a hold its approval's id and the commands that answer
 it, and what the agent does (Claude Code: also the deny reason the model reads and a systemMessage the person sees,
 _block); in Claude Code's dev mode a hold goes to Claude Code's own prompt instead (`ask`, _may_ask): the person's
-answer there reaches the signer only as an untrusted observation, the harness's word, once the call's PostToolUse
-comes, and the signer signs the call as run against its hold; once a person approves a held call, the agent's retry of the same call (the same tool and
+answer there reaches the signer only as the harness's word, `app_allowed` on the call's result (PostToolUse): the
+signer records it as an `approval.harness` ext record, and a same-user signer then writes no executed_against_policy gap;
+once a person approves a held call, the agent's retry of the same call (the same tool and
 exactly the same arguments) runs under that approval, which approval_request returns for it. A Claude Code Bash call's
 free-text `description`, which a model rewords on almost every retry, is the exception: a retry that differs only there
 from a held call of the same command a person approved (none of them rejected) is decided and consumed with
@@ -1043,11 +1044,11 @@ def _pre(client, p, sid, tid, end=None):
             # Claude Code's `! `, and Gemini CLI's and Codex's `!`, command run as the person's OS user;
             # with a named signer, that user is the agent's, whom the signer refuses.
             bang = _approval_command_prefix(AGENT, client.signer)
-            expires, look = _utc(asked.get("expires_at")), f"look with `{bang}{cmd} show {aid}`"
+            expires, see_it = _utc(asked.get("expires_at")), f"look with `{bang}{cmd} show {aid}`"
             if waited.get("reason"):   # an agent approver's approval in its veto delay: approved, it may run after it
                 return block(stopped(f"HELD, nothing ran: {aid}{_rules(d['rule_ids'])} is {waited['reason']}, then "
                                       "make the identical call again.", reason,
-                                      f"{look}; take it back before it runs with `{bang}{cmd} revoke {aid}`.",
+                                      f"{see_it}; take it back before it runs with `{bang}{cmd} revoke {aid}`.",
                                       "wait as the first line says, then make the identical call again; if it is "
                                       "held again, tell the person and pass on what it says."))
             if _may_ask(client, p):   # Claude Code's own prompt; the person's answer reaches the signer only as _post says
@@ -1059,7 +1060,7 @@ def _pre(client, p, sid, tid, end=None):
                 return 0
             return block(stopped(f"HELD, nothing ran: {aid}{_rules(d['rule_ids'])}"
                                   + (f", expires {expires}." if expires else "."), reason,
-                                  f"{look}; allow once with `{bang}{cmd} approve {aid}`; refuse with "
+                                  f"{see_it}; allow once with `{bang}{cmd} approve {aid}`; refuse with "
                                   f"`{bang}{cmd} reject {aid}`."))
         if c is None:   # rejected (and by whom), expired, or the wait failed
             outcome = (state == "rejected" and waited.get("reason")) or state
@@ -1234,7 +1235,8 @@ def _post(client, p, sid, tid):
     after = _beside(workspace.snapshot, p.get("cwd")) if os.path.exists(_state(sid, tid, "ws")) else None
     try:
         _run(client, sid, register=False, send="complete", tool_call_id=tid, decision_id=call["decision_id"],
-             args_digest=call["args_digest"], status="ok" if ok else "error", result=value)
+             args_digest=call["args_digest"], status="ok" if ok else "error", result=value,
+             **({"app_allowed": {"harness": AGENT, "via": "prompt"}} if call.get("prompted") else {}))   # it ran
     except RPCError as e:
         if e.code not in GONE:
             raise
@@ -1246,11 +1248,6 @@ def _post(client, p, sid, tid):
     os.remove(path)
     if after:
         _changed(client, sid, tid, after)
-    if call.get("prompted"):   # it ran, so the person allowed it in Claude Code's prompt: the harness's word, no more
-        with contextlib.suppress(SignerUnavailable, RPCError):
-            _run(client, sid, register=False, send="observe", source=f"{AGENT}:permission-prompt", trust="untrusted",
-                 value={"tool_use_id": tid, "tool": call.get("tool"), "approval_id": call.get("approval_id"),
-                        "allowed": "in Claude Code's prompt (the harness's word)"})
     with contextlib.suppress(OSError):   # (the summary's count: no reason to fail the result)
         _bump(sid, lambda t: _count(t, p.get("tool_name"), ti, call.get("risky")))
     return 0

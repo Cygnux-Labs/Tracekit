@@ -171,6 +171,9 @@ class Viewer:
             self._forget()
 
 
+APPS = {"claude-code": "Claude Code"}   # approval.harness's `harness`, as a person names the app
+
+
 def _where(d):
     return f"{d.get('tool', 'a tool')}; {', '.join(d.get('rule_ids') or ())}".rstrip("; ")
 
@@ -179,7 +182,7 @@ class Words:
     """Records to sentences, one signer's stream at a time: it remembers a call between its decision and its result."""
 
     def __init__(self):
-        self.calls = collections.OrderedDict()   # tool_use_id -> [tool, what it is, whether it ran under an approval]
+        self.calls = collections.OrderedDict()   # tool_use_id -> [tool, what it is, whether it ran under an approval or the app's allow, the app]
         self.decisions = {}                      # decision_id -> (tool, rule_ids), until its approval request
 
     def _keep(self, table, key, value):
@@ -215,10 +218,14 @@ class Words:
         if t == "approval.consumed" and d.get("tool_use_id") in self.calls:
             self.calls[d["tool_use_id"]][2] = True
             return None
+        if t == "ext" and d.get("name") == "approval.harness" and d.get("in_place_of_gap") and d.get("tool_call_id") in self.calls:
+            self.calls[d["tool_call_id"]][2:] = [True, APPS.get(d.get("harness"), "the app")]
+            return None
         if t == "tool.result":
             call = self.calls.pop(d.get("tool_use_id"), None)
             if call and call[2] and d.get("ok"):
-                return "did", f"Your agent just did this: {call[1]} ({call[0]}).", call_frag(e)
+                after = f" after you allowed it in {call[3]}" if len(call) > 3 else ""
+                return "did", f"Your agent just did this{after}: {call[1]} ({call[0]}).", call_frag(e)
             return None
         if t == "capture.gap":
             if d.get("kind") == "executed_against_policy":

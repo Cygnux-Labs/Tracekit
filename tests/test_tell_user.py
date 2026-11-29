@@ -122,23 +122,28 @@ class Tell(unittest.TestCase):
         self.assertEqual(code, 2)
 
     def test_the_prompts_answer_reaches_the_record_only_as_the_harness_word_when_the_call_ran(self):
-        os.makedirs(self.dir, exist_ok=True)
-        self.pre("Bash", {"command": "git push --force"}, decision="ask", rule_ids=["TK-A003"])
-        client, sent = mock.Mock(), []
-        with open(claude_code._state("s1"), "w") as f:
-            json.dump({"run_id": "r1"}, f)
-        with open(claude_code._state("s1", "t1")) as f:
-            call = json.load(f)
-        call["run_id"] = "r1"
-        with open(claude_code._state("s1", "t1"), "w") as f:
-            json.dump(call, f)
-        with mock.patch.object(claude_code, "_run", lambda *a, **kw: sent.append(kw)):
-            claude_code._post(client, {"hook_event_name": "PostToolUse", "tool_name": "Bash",
-                                       "tool_input": {"command": "git push --force"}, "tool_response": {}}, "s1", "t1")
-        self.assertEqual([k["send"] for k in sent], ["complete", "observe"])
-        self.assertEqual((sent[1]["source"], sent[1]["trust"]), ("claude-code:permission-prompt", "untrusted"))
-        self.assertEqual(sent[1]["value"]["allowed"], "in Claude Code's prompt (the harness's word)")
-        self.assertEqual(sent[1]["value"]["approval_id"], "apr-1")
+        """The hook says the prompt allowed the call on the call's result, so the signer has it before it decides whether
+        the call ran against its hold; a call that was not put to the prompt carries none."""
+        for prompted in (True, False):
+            with self.subTest(prompted=prompted):
+                os.makedirs(self.dir, exist_ok=True)
+                if prompted:
+                    self.pre("Bash", {"command": "git push --force"}, decision="ask", rule_ids=["TK-A003"])
+                else:
+                    self.pre("Bash", {"command": "ls"})
+                client, sent = mock.Mock(), []
+                with open(claude_code._state("s1"), "w") as f:
+                    json.dump({"run_id": "r1"}, f)
+                with open(claude_code._state("s1", "t1")) as f:
+                    call = json.load(f)
+                call["run_id"] = "r1"
+                with open(claude_code._state("s1", "t1"), "w") as f:
+                    json.dump(call, f)
+                with mock.patch.object(claude_code, "_run", lambda *a, **kw: sent.append(kw)):
+                    claude_code._post(client, {"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                                               "tool_input": {"command": "git push --force"}, "tool_response": {}}, "s1", "t1")
+                self.assertEqual([k["send"] for k in sent], ["complete"])
+                self.assertEqual(sent[0].get("app_allowed"), {"harness": "claude-code", "via": "prompt"} if prompted else None)
 
     def test_the_first_line_told_is_the_one_the_person_sees(self):
         claude_code.TOLD[:] = []
@@ -277,23 +282,29 @@ class RealSigner(unittest.TestCase):
                          r"stopped · 2 risky actions \(read a secret \(cat ~/\.npmrc\); ran git push origin main, allowed by "
                          r"you in Claude Code's prompt\) · recording complete, no gaps " + see % "run=[0-9a-f]+" + "$")
         self.assertEqual(self.hook("Stop"), (0, None))   # nothing new since: not said again
-        # the record: the call ran against the hold, signed as that, and the harness's word beside it
+        # the record: the harness's word that the person allowed the call, beside its result, and no gap
         from tracekit.integrations.claude_code import _state
         from tracekit.sdk.client import Client, RunHandle
         with open(_state("s1")) as f:
             events = RunHandle(Client(), json.load(f)).call("read")["events"]
-        prompt = [e["data"] for e in events if e["type"] == "input.observed" and e["data"]["source"] == "claude-code:permission-prompt"]
-        self.assertEqual(len(prompt), 1, [e["type"] for e in events])
-        self.assertIn("executed_against_policy", [e["data"].get("kind") for e in events if e["type"] == "capture.gap"])
+        harness = [e["data"] for e in events if e["type"] == "ext" and e["data"]["name"] == "approval.harness"]
+        self.assertEqual([(d["tool_call_id"], d["harness"], d["via"], d["in_place_of_gap"]) for d in harness],
+                         [("t5", "claude-code", "prompt", True)], [e["type"] for e in events])
+        self.assertEqual([e["data"]["kind"] for e in events if e["type"] == "capture.gap"], [])
+        self.assertEqual([e["type"] for e in events if e["type"].startswith("incident")], [])
+        self.assertEqual([e["type"] for e in events if e["type"].startswith("approval") and e["type"] != "approval.request"], [])
+        from tracekit import view
+        rev = view.review([{"event": e, "hash": "h"} for e in events], mock.Mock(integrity="VERIFIED", assurance="dev"), "verified")
+        self.assertEqual(dict(rev["holds"]), {"allowed by you in Claude Code (the app's word)": 1})
         # the signer's own notices of the same session, for any harness: the feed `tracekit watch` prints
         feed = os.path.join(home, notice.FEED)
         for _ in range(100):
-            if os.path.exists(feed) and len(open(feed).read().splitlines()) >= 6:
+            if os.path.exists(feed) and len(open(feed).read().splitlines()) >= 5:
                 break
             time.sleep(0.05)
         with open(feed) as f:
             told = [json.loads(line)["text"] for line in f]
-        self.assertEqual(len(told), 6, told)
+        self.assertEqual(len(told), 5, told)
         link = lambda frag: r" " + see % frag   # noqa: E731
         seq = r"run=[0-9a-f]+&seq=\d+"
         self.assertRegex(told[0], r"^Your agent is reading a secret \(Bash; TK-F034\)\." + link(seq) + "$")
@@ -301,11 +312,22 @@ class RealSigner(unittest.TestCase):
         self.assertRegex(told[2], r"^Your agent is trying this and waits for you: a push to the default branch or of tags, "
                                   r"or a publish or deploy \(Bash; TK-A056.*\)\. Are you sure\? `tracekit approvals show "
                                   r"apr-[0-9a-f]+`" + link("approval=apr-[0-9a-f]+") + "$")
-        self.assertRegex(told[3], r"^A call ran that the policy had held or denied, without a Tracekit approval" + ".*"
-                         + link(seq) + "$")
-        self.assertRegex(told[4], r"^Tracekit incident opened: executed_against_policy\." + link("run=[0-9a-f]+") + "$")
-        self.assertRegex(told[5], r"^Your agent tried this and Tracekit stopped it: reading or touching a credentials file "
+        self.assertRegex(told[3], r"^Your agent just did this after you allowed it in Claude Code: a push to the default "
+                                  r"branch or of tags, or a publish or deploy \(Bash\)\." + link(seq) + "$")
+        self.assertRegex(told[4], r"^Your agent tried this and Tracekit stopped it: reading or touching a credentials file "
                                   r"\(Read; TK-S004, TK-F005, TK-F033\)\." + link(seq) + "$")
+
+    def test_a_hold_with_the_prompt_off_is_blocked_and_nothing_is_said_of_an_app_allowing_it(self):
+        with mock.patch.dict(os.environ, {claude_code.ASK_ENV: "0"}):
+            self.assertEqual(self.hook("SessionStart", source="startup"), (0, None))
+            (code, out), post = self.call(1, "Bash", {"command": "git push origin main"})
+        self.assertEqual((code, out["hookSpecificOutput"]["permissionDecision"], post), (2, "deny", None))
+        from tracekit.integrations.claude_code import _state
+        from tracekit.sdk.client import Client, RunHandle
+        with open(_state("s1")) as f:
+            events = RunHandle(Client(), json.load(f)).call("read")["events"]
+        self.assertEqual([e["data"].get("name") or e["data"].get("kind") for e in events if e["type"] in ("ext", "capture.gap")], [])
+        self.assertIn("approval.request", [e["type"] for e in events])   # held for a Tracekit approval, as before
 
     def test_the_viewer_the_link_opens_wants_its_token_and_listens_on_loopback_only(self):
         from tracekit.signer import notice

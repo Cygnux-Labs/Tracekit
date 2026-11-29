@@ -297,6 +297,12 @@ export const MEANING: Record<string, Partial<Record<Check["status"], string>>> =
     warn: "A record carries a workspace effect where or how the signer never writes one. The record verified like "
       + "every other.",
   },
+  "app approvals": {
+    pass: "Calls the policy held that ran after the person allowed them in the app's own prompt, as the app said: the "
+      + "app's word, signed into the run by the signer. It is not a Tracekit approval.",
+    warn: "A record carries an app approval where or how the signer never writes one. The record verified like every "
+      + "other.",
+  },
   "boxed agent": {
     pass: "Runs of a Tracekit Box box and of its agent: proof against the agent in that box only, whose box never held "
       + "the signing key. The records are the agent's own account; the box's doors are what held it.",

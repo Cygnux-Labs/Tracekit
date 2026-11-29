@@ -886,6 +886,30 @@ class Permissions(unittest.TestCase):
                                ["s-err", "REJECTED · RAN ANYWAY"], "blocked by the signer, and it ran anyway",
                                "held, not approved, and it ran anyway", "held, not approved, and it ran anyway"])
 
+    def test_a_hold_the_apps_prompt_allowed_reads_allowed_in_the_app_not_ran_anyway(self):
+        """A held call whose person allowed it in Claude Code's own prompt (the signer's approval.harness record, which
+        stands in for the call's gap) is neither an approval nor a call that ran anyway: its row, pill and sentence say
+        allowed by you in the app, the app's word. One whose gap stands is still ran anyway."""
+        needs_node(self)
+        done = lambda seq, call, did: {"event": "PostToolUse", "session_id": "r1", "tool_use_id": call,  # noqa: E731
+                                       "tk_seq": seq, "v2": {"decision_id": did}}
+        word = "allowed by you in Claude Code (the app's word)"
+        note = {"event": "tk_note", "session_id": "r1", "tool_use_id": "c1", "tk_seq": 2, "v2": {"tool_use_id": "c1", "app_allowed": word}}
+        recs = [hold(1, "c1", decision_id="d1"), note, done(3, "c1", "d1"), hold(4, "c2", decision_id="d2"), done(5, "c2", "d2")]
+        out = json.loads(page_js(["ANSWER", "permRows", "used", "foldsOf", "FOLDS", "callKey", "actsOf", "latestAct", "couldRun", "tuid",
+                                  "permOf", "lastAnswer", "ended", "callState", "didFact", "appPill", "FIELD", "subject", "VERBS",
+                                  "callSubject", "callRules", "callSentence"], f"""
+            const rel = s => s;
+            const ALL = {json.dumps(recs)}, LOADED = new Map(), runRows = () => ALL; let scope = null, permKey = [], permList = [];
+            const post = {{ tk_seq: 2, tk_source: "signer" }}, ask = {{ v2: {{ decision: "ask" }}, approvals: [], flags: [], post }}, ok = {{ ...ask, appAllowed: {json.dumps(word)}, tool: "Bash", input: {{ command: "git push origin main" }} }};
+            process.stdout.write(JSON.stringify([permRows().map(x => [x.rec.tool_use_id, x.tabs.filter(Boolean).join(" "), ...x.out]),
+                                                 callState(ok), didFact(ok)[0], callSentence(ok)]));"""))
+        self.assertEqual(out[0], [["c2", "all ask expired", "s-err", "NOT ANSWERED · RAN ANYWAY"],
+                                  ["c1", "all ask", "s-ok", "ALLOWED IN CLAUDE CODE"]])
+        self.assertEqual(out[1], ["s-ok", "ALLOWED IN CLAUDE CODE"])
+        self.assertEqual(out[2], "b")
+        self.assertEqual(out[3], "Ran git push origin main: held, then " + word)
+
     def test_a_use_refused_after_a_rejection_or_a_revoke_reads_as_the_run_review_says(self):
         """A use the signer refused because a person rejected the approval read rejected in the run review and the
         report, and REFUSED in PERMISSIONS; one of an approval a person revoked read rejected and REFUSED."""

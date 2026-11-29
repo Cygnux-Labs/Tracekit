@@ -397,6 +397,13 @@ def vectors():
         case(name, closed(slug, ("ext", data, {})), t, 0, "VERIFIED", "witnessed",
              decided_by="§9 (ext.workspace.effect: non-critical, a warning when read in a shape the signer never writes)")
 
+    for slug, name, data in (("approval-harness", "an approval.harness record: interpreted by 1.9, verified by 1.4 on",
+                              tb.harness_data()),
+                             ("approval-harness-odd", "an approval.harness record the signer never writes: a warning",
+                              tb.harness_data(via="approval"))):
+        case(name, closed(slug, ("ext", data, {})), t, 0, "VERIFIED", "witnessed",
+             decided_by="§9 (ext.approval.harness: non-critical, a warning when read in a shape the signer never writes)")
+
     # open definitions: another field passes their schema
     for name, (typ, data) in {
             "error-data": ("error", {"message": "x", "zz": 1}),

@@ -3995,6 +3995,23 @@ class SignerService:
             if not self._same(call, req["args_digest"]):
                 raise RPCError("args_mismatch", f"{tcid} ran with other arguments than decision {did}")
             tx.pop(run["decisions"], did)
+            # approved: this call consumed the approval (pipeline.ran), not the attempt whose approval a retry consumed,
+            # and only once: under the decision that consumed it, or a later one while that is still open
+            a = self.log.approvals.get(self.log.approval_index.get((*key, tcid, attempt)), {})
+            approved = a.get("state") == "consumed" and ran(a)[:2] == (tcid, attempt) \
+                and (ran(a)[2] == did or ran(a)[2] in run["decisions"]) \
+                and self._opens(a["commitment"], a["label"], req["args_digest"])
+            held = call["decision"] == "ask" and not approved
+            allowed = held and not gw and req.get("app_allowed")   # the hook's claim, for a call this signer held
+            # the app's word stands in for the gap only in a same-user signer, where nothing is proof against the agent
+            # anyway. lean: a call whose rules set a run label keeps its gap, the record that sets the label for a
+            # verifier before 1.9; give this record a label of its own once no such verifier is in use
+            instead = allowed and (self.isolation or self._isolation(identity)) == "same-user" \
+                and not (self.log.labels and self.log.labels.of_call(call["tool"], call["rule_ids"]))
+            if allowed:
+                tx.emit(run, "ext", {"name": "approval.harness", "tool_call_id": tcid, "source": "hook",
+                                     "harness": allowed["harness"], "via": allowed["via"], "in_place_of_gap": bool(instead)},
+                        source="signer", tool_call_id=tcid)
             seq = tx.event(run, req, "tool.result", {"tool_use_id": tcid, "ok": req["status"] == "ok", "output": output,
                                                      "decision_id": did, "redaction": manifest,
                                                      **({"via": holder[0]} if gw else {})},
@@ -4018,15 +4035,9 @@ class SignerService:
                 degrade(tx, run.get("prov"), "partial", f"the policy {tcid} was decided under is not in the signer's "
                                                           f"policies directory: whether {tool[:64]}'s results are "
                                                           "untrusted is unknown")
-            # approved: this call consumed the approval (pipeline.ran), not the attempt whose approval a retry consumed,
-            # and only once: under the decision that consumed it, or a later one while that is still open
-            a = self.log.approvals.get(self.log.approval_index.get((*key, tcid, attempt)), {})
-            approved = a.get("state") == "consumed" and ran(a)[:2] == (tcid, attempt) \
-                and (ran(a)[2] == did or ran(a)[2] in run["decisions"]) \
-                and self._opens(a["commitment"], a["label"], req["args_digest"])
             if approved and ran(a)[2] in run["decisions"]:   # the approved call completed under a later decision
                 tx.pop(run["decisions"], ran(a)[2])
-            if call["decision"] == "deny" or (call["decision"] == "ask" and not approved):
+            if (call["decision"] == "deny" or held) and not instead:
                 tx.emit(run, "capture.gap", {"kind": "executed_against_policy", "tool_use_id": tcid,
                                              "reason": f"{tcid} ran after a {call['decision']} decision"
                                                        + (" without consuming an approval of these arguments"

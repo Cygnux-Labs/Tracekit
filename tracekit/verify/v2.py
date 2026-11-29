@@ -316,6 +316,33 @@ def _workspace_effect(rep, events):
                for e in bad][:20], warn=True)
 
 
+def _harness_shape(e):
+    """The record `e` as the signer writes approval.harness (SignerService._complete): an `ext` record, source signer,
+    with the call's tool_call_id, source `hook`, the app's name, via `prompt` and whether the record stands in place of
+    the call's executed_against_policy gap; its data, else None."""
+    d = e.get("data")
+    if e.get("type") == "ext" and e.get("source") == "signer" and isinstance(d, dict) and d.get("name") == "approval.harness" \
+            and isinstance(d.get("tool_call_id"), str) and _WS_ID.fullmatch(d["tool_call_id"]) and d.get("source") == "hook" \
+            and isinstance(d.get("harness"), str) and 1 <= len(d["harness"]) <= 64 and d.get("via") == "prompt" \
+            and type(d.get("in_place_of_gap")) is bool:
+        return d
+
+
+def _approval_harness(rep, events):
+    """ext.approval.harness (1.9.0): the app's word that its own prompt allowed a call the policy held. It is never a
+    Tracekit approval: no approval accounting reads it. Where `in_place_of_gap` is true the signer wrote it instead of the
+    call's executed_against_policy gap (a same-user signer); a record in any other shape is a warning."""
+    good = [d for d in map(_harness_shape, events) if d]
+    bad = [e for e in events if not _harness_shape(e)]
+    apps = ", ".join(sorted({d["harness"] for d in good}))
+    rep.check("app approvals", not bad,
+              f"{len(good)} held call(s) ran after the person allowed them in the app's own prompt ({apps or 'none'}); "
+              f"{sum(d['in_place_of_gap'] for d in good)} of them without a gap record. The app's word, not a Tracekit "
+              "approval",
+              [f"seq {e.get('seq')}: ext.approval.harness is not an app approval the signer writes" for e in bad][:20],
+              warn=True)
+
+
 # a Tracekit Box engine, as verify names what its box is (tracekit.signer.service.ENGINES)
 ENGINES = {"firecracker": "micro-VM"}
 BOXED = "PROOF AGAINST THE BOXED AGENT"
@@ -541,7 +568,7 @@ def _approval_decision(rep, events):
 # share a check are read together, once: a grant, its revocation and the calls it released
 EXT_CHECKS = {"amended": _amended, "openshell.policy": _openshell_policy, "box": _box, "approval.decision":
               _approval_decision, "intent.grant": _grants, "intent.revoked": _grants, "grant": _grants,
-              "workspace.effect": _workspace_effect}
+              "workspace.effect": _workspace_effect, "approval.harness": _approval_harness}
 MAX_UNREAD = 20   # `not interpreted` lines, one per ext name; the rest on one line
 RUN_PROBLEMS = 20   # a run's problems past which its later records go unchecked: forged records cost a verifier little
 

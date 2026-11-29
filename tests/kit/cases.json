@@ -96,6 +96,8 @@
   "kit/vectors/ai-approver-switched.tkb": "5bb51f5ca28c1cc8d33539555dd6d1bf784748937a8bbf8fbefb6d067ef4a023",
   "kit/vectors/an-inclusion-proof-node-in-non-canonical-base64.tkb": "932fd32cc5fdb9235b0ca83ac4275b03c1193c830931d3658e71711ada79ce49",
   "kit/vectors/approval-decision.tkb": "605df592bf58b063ea89f2820c1c89e70fedf6e9f080804eb11dca9320e52212",
+  "kit/vectors/approval-harness-odd.tkb": "b83ee11113949502f708a8042756da60ec9b0b387f0e14ffc0ecedbe73a29abd",
+  "kit/vectors/approval-harness.tkb": "e86ca5807676b2450204d745f537e9eda428f064ff37a3f106c9c34e8e3e0152",
   "kit/vectors/certified-key.tkb": "76c543c7d7cb77357974a451df22802683b29ecd6ab9dbabe6fa8faaa2625858",
   "kit/vectors/every-type.tkb": "bf26a8d07fa4ebe0490429c700b9d0314887db7f7ad278c8acc03d5a9f73d8bf",
   "kit/vectors/ext.tkb": "323743b93439dd22b8cc45ac7b288b51443de323f0bfdef54005e3bfb15545e9",
@@ -1072,6 +1074,26 @@
    "level": "witnessed",
    "failed_check": null,
    "decided_by": "§9 (ext.workspace.effect: non-critical, a warning when read in a shape the signer never writes)"
+  },
+  {
+   "name": "an approval.harness record: interpreted by 1.9, verified by 1.4 on",
+   "input": "kit/vectors/approval-harness.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 0,
+   "verdict": "VERIFIED",
+   "level": "witnessed",
+   "failed_check": null,
+   "decided_by": "§9 (ext.approval.harness: non-critical, a warning when read in a shape the signer never writes)"
+  },
+  {
+   "name": "an approval.harness record the signer never writes: a warning",
+   "input": "kit/vectors/approval-harness-odd.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 0,
+   "verdict": "VERIFIED",
+   "level": "witnessed",
+   "failed_check": null,
+   "decided_by": "§9 (ext.approval.harness: non-critical, a warning when read in a shape the signer never writes)"
   },
   {
    "name": "an unknown field in an open definition (error-data)",

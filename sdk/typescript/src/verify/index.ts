@@ -15,7 +15,8 @@
  * per name; it interprets `amended` (the fields an LLM gateway changed in a request to show reasoning),
  * `openshell.policy` (OpenShell's sandbox policy changes, from the OpenShell middleware's OCSF import), `box` (a
  * Tracekit Box box's run label) and `intent.grant`, `intent.revoked` and `grant` (intent grants and the calls they
- * released) and `workspace.effect` (the files the hook saw change around a call).
+ * released), `workspace.effect` (the files the hook saw change around a call) and `approval.harness` (a held call the
+ * app's own prompt allowed, as the app said).
  * `verify(bundle, null)` (no trust config) checks what needs no pinned key and is never VERIFIED. web.ts is this
  * verifier as a browser page (verify.html).
  */
@@ -794,6 +795,36 @@ function checkWorkspaceEffect(rep: Report, events: J[]) {
     .slice(0, 20), true);
 }
 
+/**
+ * The data of `e` when it is an approval.harness record as the signer writes it (SignerService._complete): an `ext`
+ * record, source signer, with the call's tool_call_id, source `hook`, the app's name, via `prompt` and whether the
+ * record stands in place of the call's executed_against_policy gap; else null.
+ */
+function harnessShape(e: J): J | null {
+  const d = get(e, "data");
+  return get(e, "type") === "ext" && get(e, "source") === "signer" && isObj(d) && get(d, "name") === "approval.harness"
+    && typeof get(d, "tool_call_id") === "string" && WS_ID.test(d.tool_call_id) && get(d, "source") === "hook"
+    && typeof get(d, "harness") === "string" && d.harness.length >= 1 && d.harness.length <= 64
+    && get(d, "via") === "prompt" && typeof get(d, "in_place_of_gap") === "boolean" ? d : null;
+}
+
+/**
+ * ext.approval.harness (1.9.0): the app's word that its own prompt allowed a call the policy held. It is never a
+ * Tracekit approval: no approval accounting reads it. Where `in_place_of_gap` is true the signer wrote it instead of the
+ * call's executed_against_policy gap (a same-user signer); a record in any other shape is a warning.
+ */
+function checkApprovalHarness(rep: Report, events: J[]) {
+  const good = events.map(harnessShape).filter((d): d is J => d !== null);
+  const bad = events.filter((e) => harnessShape(e) === null);
+  const apps = [...new Set(good.map((d) => d.harness as string))].sort().join(", ");
+  rep.check("app approvals", bad.length === 0,
+    `${good.length} held call(s) ran after the person allowed them in the app's own prompt (${apps || "none"}); `
+    + `${good.filter((d) => d.in_place_of_gap === true).length} of them without a gap record. The app's word, not a `
+    + "Tracekit approval",
+  bad.map((e) => `seq ${str(get(e, "seq"))}: ext.approval.harness is not an app approval the signer writes`)
+    .slice(0, 20), true);
+}
+
 /** A Tracekit Box engine, as verify names what its box is (tracekit/signer/service.py ENGINES). */
 const ENGINES: Record<string, string> = { firecracker: "micro-VM" };
 const BOXED = "PROOF AGAINST THE BOXED AGENT";
@@ -1182,7 +1213,8 @@ export function checkApprovalDecision(rep: Report, events: J[]): void {
  */
 const EXT_CHECKS = new Map<string, ExtCheck>([["amended", checkAmended], ["openshell.policy", checkOpenshellPolicy],
   ["box", checkBox], ["approval.decision", checkApprovalDecision], ["intent.grant", checkGrants],
-  ["intent.revoked", checkGrants], ["grant", checkGrants], ["workspace.effect", checkWorkspaceEffect]]);
+  ["intent.revoked", checkGrants], ["grant", checkGrants], ["workspace.effect", checkWorkspaceEffect],
+  ["approval.harness", checkApprovalHarness]]);
 const MAX_UNREAD = 20;   // `not interpreted` lines, one per ext name; the rest on one line
 /** A run's problems past which its later records go unchecked: forged records cost a verifier little. */
 const RUN_PROBLEMS = 20;

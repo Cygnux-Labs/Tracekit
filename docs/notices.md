@@ -29,8 +29,7 @@ hooks: a read of `~/.npmrc`, a push to `main`, a read of `~/.aws/credentials`; t
 15:47:50 Your agent is reading a secret (Bash; TK-F034). [see it: http://127.0.0.1:7778/?token=<token>#run=e97b…&seq=1]
 15:47:50 Your agent just did this: reading a secret (Bash). [see it: http://127.0.0.1:7778/?token=<token>#run=e97b…&seq=3]
 15:47:50 Your agent is trying this and waits for you: a push to the default branch or of tags, or a publish or deploy (Bash; TK-A056, TK-F004, TK-F037, TK-Q001). Are you sure? `tracekit approvals show apr-2e2f…` [see it: http://127.0.0.1:7778/?token=<token>#approval=apr-2e2f…]
-15:47:50 A call ran that the policy had held or denied, without a Tracekit approval (t2): the person's answer, if any, was given elsewhere. [see it: …#run=e97b…&seq=7]
-15:47:50 Tracekit incident opened: executed_against_policy. [see it: …#run=e97b…]
+15:47:50 Your agent just did this after you allowed it in Claude Code: a push to the default branch or of tags, or a publish or deploy (Bash). [see it: …#run=e97b…&seq=…]
 15:47:51 Your agent tried this and Tracekit stopped it: reading or touching a credentials file (Read; TK-S004, TK-F005, TK-F033). [see it: …#run=e97b…&seq=10]
 ```
 
@@ -38,8 +37,13 @@ The same wording is tested in `tests/test_notice.py` (one record to one sentence
 session through the real hook and signer).
 
 One thing in that session is worth knowing. The push was held and then allowed in Claude Code's own prompt, so the signer
-did not see a Tracekit approval: it tells you the call ran against the hold, and opens an incident for it (the hold was
-answered in the harness, which the signer takes only as the harness's word).
+did not see a Tracekit approval. The hook tells the signer the prompt allowed it, and the signer records that as the app's
+word (`approval.harness`, [format](format-v2.md#3-events)), not as an approval: the sentence says the call ran after you
+allowed it in Claude Code, and the viewer says "allowed by you in Claude Code (the app's word)". No gap and no incident
+are written for it. That holds for a same-user signer (the dev signer): there nothing is proof against the agent anyway.
+A signer that is not same-user (system mode, a server) still writes the call's `executed_against_policy` gap and
+incident, and the record keeps the claim beside them; so does a call whose rules set a run label (the label is set from
+the gap's record).
 
 ## Where it goes
 
@@ -100,8 +104,9 @@ Besides the signer's notices, Claude Code's hook tells you in Claude Code's wind
 
 - **A held call is asked in Claude Code's own permission prompt**, in dev mode, in the default, plan, accept-edits and auto
   permission modes: `Your agent wants to run <command>: <why>. Allow?` and a note that allowing records it as allowed by you
-  in Claude Code, with a link to the hold. It is the harness's answer: the signer records the call as run against its hold,
-  and the answer as an observation it takes as the harness's word. `TRACEKIT_ASK=0` keeps the block with the approval's
+  in Claude Code, with a link to the hold. It is the harness's answer, which the signer takes as the harness's word: the
+  call's result carries it (`app_allowed`), and a same-user signer records the call as allowed by you in Claude Code, never
+  as a Tracekit approval. `TRACEKIT_ASK=0` keeps the block with the approval's
   commands instead; so do system mode and the modes that answer for themselves (`bypassPermissions`, `dontAsk`).
 - **A stopped call is one line**: `[tracekit] Stopped your agent: <what>. Why: <reason>. [see it: …]`. The model reads the long
   text; you don't.

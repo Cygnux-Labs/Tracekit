@@ -61,6 +61,20 @@ class Sentences(unittest.TestCase):
         self.assertEqual([k for k, _ in said], ["ask", "did"])
         self.assertTrue(said[1][1].startswith("Your agent just did this: dropping, truncating or deleting"), said)
 
+    def test_a_held_call_the_apps_prompt_allowed_is_told_as_the_persons_own_answer_there(self):
+        """The signer's approval.harness record, written in place of the gap, comes before the result: a did sentence that
+        says where the person allowed it. One written beside its gap (not same-user) tells nothing of the kind."""
+        for in_place, told in ((True, ["ask", "did"]), (False, ["ask"])):
+            said = self.say(decision("ask", ["TK-A056"]), rec("approval.request", approval_id="apr-1", decision_id="d1"),
+                            rec("ext", name="approval.harness", tool_call_id="t1", harness="claude-code", via="prompt",
+                                in_place_of_gap=in_place), rec("tool.result", tool_use_id="t1", ok=True))
+            self.assertEqual([k for k, _ in said], told)
+        self.assertEqual(self.say(decision("ask", ["TK-A056"]), rec("ext", name="approval.harness", tool_call_id="t1",
+                                                                    harness="claude-code", via="prompt", in_place_of_gap=True),
+                                  rec("tool.result", tool_use_id="t1", ok=True))[-1],
+                         ("did", "Your agent just did this after you allowed it in Claude Code: a push to the default branch "
+                                 "or of tags, or a publish or deploy (Bash)."))
+
     def test_a_held_call_nobody_approved_is_never_told_as_done(self):
         said = self.say(decision("ask", ["TK-A039"]), rec("approval.request", approval_id="apr-1", decision_id="d1"),
                         rec("tool.result", tool_use_id="t1", ok=True))

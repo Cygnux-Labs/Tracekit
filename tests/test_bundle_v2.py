@@ -210,6 +210,27 @@ WORKSPACE_EFFECTS = {"as the signer writes it": {}, "a kernel sensor's word": {"
                      "more than the cap": {"changes": [workspace_change()] * 201},
                      "a negative count": {"more": -1}, "no salt": {"salt_id": None}}
 
+def harness_data(**over):
+    """An approval.harness record's data as the signer writes it (SignerService._complete)."""
+    return {"name": "approval.harness", "tool_call_id": "t1", "source": "hook", "harness": "claude-code", "via": "prompt",
+            "in_place_of_gap": True, **over}
+
+
+def harness_bundle(log, out, **over):
+    """Export to `out` a run holding one approval.harness record, its data `harness_data(**over)`."""
+    log.epoch(KEY1)
+    log.register()
+    log.add("ext", harness_data(**over))
+    log.final()
+    export(log.store, "acme", "run-a", log.note(), out)
+    return out
+
+
+# the app approvals line of harness_bundle's: passes as the signer writes it, else a warning
+APP_APPROVALS = {"as the signer writes it": {}, "beside a gap": {"in_place_of_gap": False},
+                 "a kernel sensor's word": {"source": "tetragon"}, "a way the signer never writes": {"via": "approval"},
+                 "no app": {"harness": ""}, "a gap flag that is not one": {"in_place_of_gap": 1}}
+
 # the approval decision line of approval_decision_bundle's: passes as the signer writes it, else a warning
 APPROVAL_DECISIONS = {"the call's decision before it": {}, "no such decision": {"name": "d2"},
                       "another tool call id": {"consume_tcid": "t2"}, "another attempt": {"consume_attempt": 1},
@@ -1774,6 +1795,23 @@ class TestExt(Case):
                     self.assertEqual(line["detail"], "the hook saw 5 file(s) change around 1 call(s): 5 file(s) around "
                                      "call t1 (1 created, 1 modified, 1 deleted). Paths and files are salted "
                                      "commitments; this is the hook's report")
+                manifest = json.loads(v2.read_zip(out)["manifest.json"])
+                self.assertEqual((manifest["verifier_min_version"], manifest["verifier_version"]), ("1.4.0", "1.9.0"))
+
+    def test_an_app_approval_is_read_as_the_apps_word(self):
+        """ext.approval.harness (1.9.0): the app's word that its own prompt allowed a held call. It needs only the ext slot
+        (1.4.0) to verify, and 1.9.0 to be interpreted; a record the signer never writes is a warning, not a failure."""
+        for name, kw in APP_APPROVALS.items():
+            with self.subTest(name):
+                out = harness_bundle(self.log(f"ah-{random.random()}"), os.path.join(self.d, f"h{random.random()}.tkb"), **kw)
+                rep, code = self.verify(out)
+                [line] = [c for c in rep.checks if c["check"] == "app approvals"]
+                bad = name not in ("as the signer writes it", "beside a gap")
+                self.assertEqual((code, line["status"]), (0, "warn" if bad else "pass"), line)
+                if name == "as the signer writes it":
+                    self.assertEqual(line["detail"], "1 held call(s) ran after the person allowed them in the app's own "
+                                     "prompt (claude-code); 1 of them without a gap record. The app's word, not a "
+                                     "Tracekit approval")
                 manifest = json.loads(v2.read_zip(out)["manifest.json"])
                 self.assertEqual((manifest["verifier_min_version"], manifest["verifier_version"]), ("1.4.0", "1.9.0"))
 

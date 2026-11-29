@@ -352,6 +352,17 @@ record's `salt_id` like `args_commitment`, so neither a path nor a file's conten
 bytes. `paths_commitment` (`"hmac-sha256:"` + hex over the list of paths, under the same salt) is what the content vault's copy of the paths opens, which a local viewer reads like a call's arguments. `more` counts the changes beyond the 200 listed and `truncated` says the scan hit its time or file cap. The
 signer commits what the hook sends: it does not check the hook saw all, or any, of what changed.
 
+`ext.approval.harness` (format 1.9, [approvals](approvals.md)): the app's word that its own prompt allowed a call the
+policy held, an `ext` record the signer writes from `complete`'s `app_allowed` field, before the call's `tool.result`:
+`{name: approval.harness, tool_call_id, source: hook, harness, via: prompt, in_place_of_gap}`. `harness` names the app
+(`claude-code`); `via` says how it asked (`prompt`: the app's own permission prompt). It is never a Tracekit approval:
+no `approval` record exists for the call, no approval accounting reads it, and the call's `approval.consumed` is
+absent. The signer writes it only for a call it held (an `ask` decision with no consumed approval); a claim for any
+other call is ignored and nothing is recorded. `in_place_of_gap` is true when the signer wrote no
+`capture.gap executed_against_policy` for the call because of it, which a same-user (dev) signer does for a call whose
+rules set no run label; any other signer, and a call whose rules set a label (the label comes from the gap's record),
+writes the record with `in_place_of_gap: false` and the gap beside it.
+
 ## 4. Records and the signature message
 
 A record is one line of JSON:
@@ -707,6 +718,10 @@ a new critical row, so a verifier from 1.4.0 on keeps verifying later bundles:
 - `workspace.effect` is non-critical: it is the hook's report of files that changed around a call, beside every record
   a verifier reads; without it every line stays true, and a verifier that reads it adds a `workspace effects` line
   (`the hook saw n file(s) change around n call(s)`, a warning when a record is not as the signer writes it).
+- `approval.harness` is non-critical: it is the app's report beside records that stay true without it (the call ran
+  after a hold; a verifier before 1.9 reads no gap for it, which is what the signer wrote); a verifier that reads it adds an
+  `app approvals` line (`n held call(s) ran after the person allowed them in the app's own prompt`, a warning when a
+  record is not as the signer writes it).
 - `box` is non-critical: a box channel's run records `signer_isolation: unknown`, so a verifier that doesn't read the
   label claims nothing for it; one that reads it adds a `boxed agent` line, which narrows what the run proves (against
   the boxed agent only) and never widens it.

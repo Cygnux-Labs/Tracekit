@@ -71,7 +71,10 @@ States: `requested → approved | rejected | expired`, `approved → consumed | 
   carry the `approval_id` as a hint, but an adapter must call `approval_consume` on every gated execution; the
   signer resolves the approval from its own index and refuses a hint that names a different one.
 - A tool call that ran without a consumed approval (or against a deny) is signed by the signer as
-  `capture.gap{executed_against_policy}` and shows as a `policy` warning in the verify report.
+  `capture.gap{executed_against_policy}` and shows as a `policy` warning in the verify report. The exception is a held
+  call a person allowed in an app's own prompt (Claude Code's, in dev mode): the hook sends `app_allowed` on `complete`,
+  and a same-user signer writes an `approval.harness` record, the app's word and never an approval, instead of the gap
+  ([format](format-v2.md#3-events)).
 
 ## Approve, then retry
 

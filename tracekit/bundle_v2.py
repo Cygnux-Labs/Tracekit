@@ -98,8 +98,9 @@ VERSIONS = {
               "ext": ["approval.decision"]},
     # 1.9: what the agent changed on disk around a call, in the non-critical slot: workspace.effect, the hook's report
     # (the signer writes it from the hook's observe_workspace); an older verifier verifies it and says it did not
-    # interpret the name
-    "1.9.0": {"types": [], "fields": {}, "values": {}, "ext": ["workspace.effect"]},
+    # interpret the name; approval.harness, the app's word that its own prompt allowed a call the policy held (a signer
+    # that is not same-user, or whose call sets a run label, still writes the call's executed_against_policy gap)
+    "1.9.0": {"types": [], "fields": {}, "values": {}, "ext": ["workspace.effect", "approval.harness"]},
 }
 # the version that added the non-critical slot: an `ext` field on any record, and the `ext` record type. A record that
 # uses it needs that version (an older one fails its schema); a verifier from it on checks the record's signature, chain

@@ -74,6 +74,7 @@ from http.client import HTTPException
 from urllib.parse import urlencode, urlsplit
 
 from . import observe
+from .signer.notice import APPS
 from . import findings_text, findings_v2, fleet, grants, lessons, parsers
 from .bundle_v2 import bundle, export
 from .format import checkpoint
@@ -788,6 +789,12 @@ class Translator(observe.Translator):
                         + (" · the hook's report" if named else " · the hook's report; the paths are committed, not shown"), "EFFECT",
                         workspace={**n, "more": more, "truncated": d.get("truncated") is True,
                                    **({"files": named[:12]} if named else {})})
+        if t == "ext" and d.get("name") == "approval.harness":   # the app's own prompt allowed a held call: its word, no approval
+            app = APPS.get(d.get("harness"), "the app")
+            word = f"allowed by you in {app} (the app's word)"
+            return note(f"HELD CALL ALLOWED IN {app.upper()}", f"{word} · not a Tracekit approval"
+                        + ("" if d.get("in_place_of_gap") else " · its gap record stands"), "STATE",
+                        **({"app_allowed": word} if d.get("in_place_of_gap") else {}))
         if t == "ext" and d.get("name") == "pcm.sent":   # a proof-carrying message the signer signed: a row, not an alert
             return note("PCM · MESSAGE SENT", f"to {d.get('to')} · message {d.get('id')} · intent {d.get('intent')}",
                         "STATE")
@@ -963,6 +970,9 @@ def review(records, rep, verdict, outcomes=None):
                 asked.add(seq)
         elif t == "tool.result" and d.get("decision_id") and d["decision_id"] in dids:
             ran.add(dids[d["decision_id"]])
+        elif t == "ext" and d.get("name") == "approval.harness" and d.get("in_place_of_gap") is True \
+                and cur.get(d.get("tool_call_id")) in asked:   # the app's word, before the call's result
+            perms[cur[d["tool_call_id"]]] = f"allowed by you in {APPS.get(d.get('harness'), 'the app')} (the app's word)"
         elif t == "constraint.added":
             out["constraints"].append({"kind": CONSTRAINTS.get(d.get("kind"), d.get("kind")), "seq": e.get("seq")})
         elif t == "approval":
@@ -1021,7 +1031,7 @@ def review(records, rep, verdict, outcomes=None):
     # a hold the run ended without an answer to
     ended = {c: "not answered" if o == OPEN and (out["state"] == "final" or c in ran) else o for c, o in perms.items()}
     # one the policy refused, or a hold nobody approved, whose result the signer signed under that decision: it ran
-    ended = {c: f"{o} · ran anyway" if c in ran and (o == "blocked" or c in asked and not o.startswith("approved"))
+    ended = {c: f"{o} · ran anyway" if c in ran and (o == "blocked" or c in asked and not o.startswith(("approved", "allowed by you")))
              else o for c, o in ended.items()}
     out["permissions"] = collections.Counter(ended.values())
     held = {c: o for c, o in ended.items() if c in asked}

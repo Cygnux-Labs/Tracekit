@@ -5594,6 +5594,8 @@
                      expired: "EXPIRED", abandoned: "ABANDONED", refused: "REFUSED", binding_mismatch: "REFUSED: ARGUMENTS CHANGED" };
     // a call's last answer: approve, reject, ... revoked (a person vetoed an agent's approval: the call never runs), expired;
     // a retry's, that of the held call whose approval it used
+    // "allowed by you in Claude Code (the app's word)" as a pill: ALLOWED IN CLAUDE CODE
+    const appPill = word => word.replace(/^allowed by you in (.*) \(the app's word\)$/, "ALLOWED IN $1").toUpperCase();
     const lastAnswer = a => (a.retryOf || a).approvals?.filter(x => x.v2.approval in ANSWER).pop()?.v2.approval;
     const ended = a => S.sessions.get(a.agent.session)?.end != null;
     // An approved call runs only by using its approval (`used`)
@@ -5667,6 +5669,7 @@
         const ap = lastAnswer(a);
         if (ap === "approve") return ["s-ok", a.ranBy ? "APPROVED · RETRY RAN" : used(a.approvals) ? "APPROVED · RAN" : "APPROVED"];
         if (ap) return a.post ? ["s-err", ANSWER[ap] + " · RAN ANYWAY"] : ["s-deny", ANSWER[ap]];
+        if (a.appAllowed && a.post) return ["s-ok", appPill(a.appAllowed)];   // Claude Code's own prompt: the app's word, no Tracekit approval
         if (a.post) return ["s-err", "NOT ANSWERED · RAN ANYWAY"];
         return ["s-flag", ended(a) ? "NOT ANSWERED" : "TO ANSWER"];
       }
@@ -5690,6 +5693,7 @@
       if (w === "BLOCKED") return tried + ": stopped";
       if (w === "FAILED") return did + ": failed";
       if (w === "TO ANSWER") return bare + ": held for you";
+      if (/^ALLOWED IN/.test(w)) return did + ": held, then " + a.appAllowed;
       if (/RAN ANYWAY/.test(w)) return did + ": held, but it ran without an answer";
       if (w === "NOT ANSWERED") return bare + ": held, nobody answered";
       if (/^APPROVED/.test(w)) return (/RAN/.test(w) ? did : bare) + ": held, then approved";
@@ -5819,7 +5823,7 @@
       if (ev === "log") { sessionOf(r); pushTape({ ts: r.ts, agent: agentOf(r), ev: "SAYS", text: r.text || r.message || "log", rec: r }); return; }
       // v0.2 events, translated by `tracekit observe`
       if (ev === "tk_run") return;  // a run's verdict before a checkpoint covers it: the run list only
-      if (ev === "tk_note") { const w = r.v2?.workspace, call = w && S.actions.get(tuid(r)); if (call) call.workspace = w; pushTape({ ts: r.ts, agent: agentOf(r), ev: r.tape, text: r.title + " · " + r.text, rec: r }); return; }
+      if (ev === "tk_note") { const w = r.v2?.workspace, call = w && S.actions.get(tuid(r)); if (call) call.workspace = w; const ap = r.v2?.app_allowed, held = ap && S.actions.get(tuid(r)); if (held) held.appAllowed = ap; pushTape({ ts: r.ts, agent: agentOf(r), ev: r.tape, text: r.title + " · " + r.text, rec: r }); return; }
       if (ev === "tk_alert") {
         // a verifier report of a run with no record shown (it failed) is no agent: no lane, not counted
         const a = agentOf(r, !r.review) || { ...S.signer, signer: false, session: r.session_id || "", name: "run" };
@@ -7576,6 +7580,7 @@
           dids.set(didKey(r), row);
           if (r.v2.decision !== "allow") { rows.push(row); rowOf.set(r, row); }
         }
+        else if (r.event === "tk_note" && r.v2?.app_allowed) { const row = latest(x => x.rec.v2.decision === "ask"); if (row) row.appAllowed = r.v2.app_allowed; }
         else if (r.event === "PostToolUse") { const row = r.v2?.decision_id ? dids.get(didKey(r)) : latest(x => couldRun(x.rec.v2, x.answers)); if (row) row.post = r; }
         else if (r.v2?.approval) {
           // an approval's records are the call's its request was for; a use refused, the call's that tried it
@@ -7590,7 +7595,7 @@
         // a payment a person's grant released (docs/intent-grants.md): it ran without a stop, within the grant's limits
         const [tab, out] = row.rec.v2.grant ? ["granted", row.post ? ["s-ok", "RAN · WITHIN GRANT"] : done ? ["dim", "NO RESULT"] : ["s-run", "RUNNING"]] : d === "deny" ? ["", row.post ? ["s-err", "BLOCKED · RAN ANYWAY"] : ["s-deny", "BLOCKED"]] : d === "flag" ? ["", row.post ? ["s-flag", "RAN · FLAGGED"] : done ? ["dim", "NO RESULT"] : ["s-run", "RUNNING"]]
           : a === "approve" ? ["approved", ["s-ok", row.ranBy ? "APPROVED · RETRY RAN" : used(row.answers) ? "APPROVED · RAN" : "APPROVED"]] : ["expired", "timeout", "abandoned"].includes(a) ? ["expired", row.post ? ["s-err", ANSWER[a] + " · RAN ANYWAY"] : ["dim", ANSWER[a]]]
-          : a ? ["rejected", row.post ? ["s-err", ANSWER[a] + " · RAN ANYWAY"] : ["s-deny", ANSWER[a]]] : row.post ? ["expired", ["s-err", "NOT ANSWERED · RAN ANYWAY"]] : done ? ["expired", ["dim", "NOT ANSWERED"]] : ["waiting", ["s-flag", "TO ANSWER"]];
+          : a ? ["rejected", row.post ? ["s-err", ANSWER[a] + " · RAN ANYWAY"] : ["s-deny", ANSWER[a]]] : row.post && row.appAllowed ? ["", ["s-ok", appPill(row.appAllowed)]] : row.post ? ["expired", ["s-err", "NOT ANSWERED · RAN ANYWAY"]] : done ? ["expired", ["dim", "NOT ANSWERED"]] : ["waiting", ["s-flag", "TO ANSWER"]];
         return { ...row, ans, who: row.answers.filter(x => x.v2.approver).pop(), req: row.answers.find(x => x.v2.approval === "requested"), out, tabs: ["all", d, tab] };
       });
     }
@@ -8326,10 +8331,10 @@
     // a call's signed outcome: [mark, words, the record that shows it]
     function didFact(c) {
       const p = c.post || c.ranBy?.post;
-      if (c.post && (c.denied || c.v2?.decision === "ask" && lastAnswer(c) !== "approve"))
+      if (c.post && (c.denied || c.v2?.decision === "ask" && lastAnswer(c) !== "approve" && !c.appAllowed))
         return ["x", c.denied ? "blocked by the signer, and it ran anyway" : "held, not approved, and it ran anyway", c.post];
       if (c.denied) return ["x", "blocked by the signer: it never ran", c.pre];
-      if (c.v2?.decision === "ask" && lastAnswer(c) !== "approve") return ["x", `held, ${callState(c)[1].toLowerCase()}: it has not run`, c.approvals.at(-1) || c.pre];
+      if (c.v2?.decision === "ask" && lastAnswer(c) !== "approve" && !c.appAllowed) return ["x", `held, ${callState(c)[1].toLowerCase()}: it has not run`, c.approvals.at(-1) || c.pre];
       if (!p) return ["w", "no result recorded", c.pre];
       if (c.error) return ["x", "its signed result is a failure", p];
       if (p.tk_tier === "T2" || p.tk_source === "gateway" || p.tk_source === "signer")

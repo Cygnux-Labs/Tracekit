@@ -1,0 +1,109 @@
+"""The app's word that its own prompt allowed a held call (ext approval.harness, format 1.9.0): `complete`'s `app_allowed`.
+A same-user signer records it in place of the call's executed_against_policy gap; it is never an approval, and any other
+signer, any other call and a call whose rules set a run label keep the gap."""
+import os
+import unittest
+
+from test_bundle_v2 import harness_data
+from test_reviews import AGENT, ME, Signed
+from test_run_conditions import POL, engine
+from tracekit.format.canon import event_hash
+from tracekit.signer import service as svc
+from tracekit.signer.rpc_schema import RPCError
+from tracekit.verify import v2
+
+ARGS = {"code": "print(1)"}   # the coding pack holds an ipython call (TK-A063)
+CLAIM = {"harness": "claude-code", "via": "prompt"}
+
+
+class AppApproval(Signed):
+    def setUp(self):
+        super().setUp()
+        self.s.close()
+        coding = svc.load_policy(os.path.join(os.path.dirname(svc.DEFAULT_POLICY), "coding.yaml"))
+        self.s = svc.SignerService(os.path.join(self.dir, "data2"), coding, grace_s=0, fsck_every_s=0,
+                                   analyzers=[f"uid:{AGENT.subject}"])
+        self.addCleanup(self.s.close)
+
+    def held_run(self, who=ME, claim=CLAIM, tool="ipython", args=ARGS):
+        """A run whose call of `tool` was decided and then completed with the hook's claim `claim`, and its records."""
+        run = self.register(who)
+        d = self.call(who, "decide", **run, stream="s", client_seq=0, tool_call_id="tc-1", tool=tool,
+                      args_source="parsed", args=args)
+        self.call(who, "complete", **run, stream="s", client_seq=1, tool_call_id="tc-1", decision_id=d["decision_id"],
+                  args_digest=event_hash({"tool": tool, "args": args}), status="ok", **({"app_allowed": claim} if claim else {}))
+        self.call(who, "close_run", **run)
+        return run, d["decision"], [r["event"] for r in self.s.log.storage.iter_run("default", run["run_id"])]
+
+    @staticmethod
+    def shape(events):
+        return [(e["type"], e["data"].get("kind") or e["data"].get("name") or e["data"].get("trigger")) for e in events]
+
+    def test_a_same_user_signer_records_the_apps_word_in_place_of_the_gap(self):
+        run, decision, events = self.held_run()
+        self.assertEqual(decision, "ask")
+        [e] = [e for e in events if e["type"] == "ext"]
+        self.assertEqual((e["source"], e["tool_call_id"], e["data"]), ("signer", "tc-1", harness_data(tool_call_id="tc-1")))
+        types = [t for t, _ in self.shape(events)]
+        self.assertNotIn("capture.gap", types)
+        self.assertNotIn("incident.opened", types)
+        self.assertFalse([t for t in types if t.startswith("approval")], types)   # the app's word is no approval
+        self.assertLess(types.index("ext"), types.index("tool.result"))
+        out, trust = self.export(run)
+        rep, code = v2.verify(out, trust)
+        self.assertEqual(code, 0, rep.checks)
+        lines = {c["check"]: c for c in rep.checks}
+        self.assertEqual(lines["app approvals"]["status"], "pass")
+        self.assertNotIn("policy", lines)   # no call ran against a deny or an unapproved ask: the record says who allowed it
+
+    def test_without_the_claim_the_call_ran_against_its_hold(self):
+        _, _, events = self.held_run(claim=None)
+        self.assertEqual([k for t, k in self.shape(events) if t == "capture.gap"], ["executed_against_policy"])
+
+    def test_a_signer_that_is_not_same_user_keeps_the_gap_and_its_incident(self):
+        _, _, claimed = self.held_run(AGENT)
+        _, _, plain = self.held_run(AGENT, claim=None)
+        self.assertEqual([k for t, k in self.shape(claimed) if t == "capture.gap"], ["executed_against_policy"])
+        [e] = [e for e in claimed if e["type"] == "ext"]
+        self.assertFalse(e["data"]["in_place_of_gap"])
+        self.assertEqual([x for x in self.shape(claimed) if x[0] != "ext"], self.shape(plain))   # nothing else differs
+
+    def test_a_claim_for_a_call_that_was_never_held_changes_nothing(self):
+        for tool, args in (("read_file", {}), ("ls", {})):
+            with self.subTest(tool):
+                _, decision, claimed = self.held_run(tool=tool, args=args)
+                _, _, plain = self.held_run(tool=tool, args=args, claim=None)
+                self.assertNotEqual(decision, "ask")
+                self.assertEqual(self.shape(claimed), self.shape(plain))
+        # a denied call: the claim does not turn its gap into the app's word
+        _, decision, claimed = self.held_run(tool="Bash", args={"command": "pkill tracekitd"})
+        _, _, plain = self.held_run(tool="Bash", args={"command": "pkill tracekitd"}, claim=None)
+        self.assertEqual(decision, "deny")
+        self.assertEqual(self.shape(claimed), self.shape(plain))
+        self.assertIn("executed_against_policy", [k for t, k in self.shape(claimed)])
+
+    def test_a_call_whose_rules_set_a_run_label_keeps_its_gap(self):
+        """The label comes from the gap's record, which a verifier before 1.9 reads and cannot read from this one."""
+        self.s.close()
+        self.s = svc.SignerService(os.path.join(self.dir, "data3"), policy=engine(POL), grace_s=0, fsck_every_s=0)
+        self.addCleanup(self.s.close)
+        _, decision, events = self.held_run(tool="vault", args={})
+        self.assertEqual(decision, "ask")
+        self.assertEqual([k for t, k in self.shape(events) if t == "capture.gap"], ["executed_against_policy"])
+        [e] = [e for e in events if e["type"] == "ext"]
+        self.assertFalse(e["data"]["in_place_of_gap"])
+        self.assertIn(("run.label", None), self.shape(events))   # set from the gap, as before
+
+    def test_the_claim_is_one_the_schema_knows(self):
+        run = self.register(ME)
+        d = self.call(ME, "decide", **run, stream="s", client_seq=0, tool_call_id="tc-1", tool="ipython",
+                      args_source="parsed", args=ARGS)
+        for bad in ({"harness": "claude-code", "via": "approval"}, {"harness": "", "via": "prompt"},
+                    {"harness": "claude-code"}, {"harness": "claude-code", "via": "prompt", "id": "x"}):
+            with self.subTest(bad), self.assertRaises(RPCError):
+                self.call(ME, "complete", **run, stream="s", client_seq=1, tool_call_id="tc-1", decision_id=d["decision_id"],
+                          args_digest=event_hash({"tool": "ipython", "args": ARGS}), status="ok", app_allowed=bad)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,7 +1,9 @@
 """The signer RPC contract, version 30: one JSON Schema per request and response, the error shape, and `SignerAPI`.
 
 Frozen: a change to any schema here is a new RPC_VERSION. Version 30 adds `observe_workspace` (the hook's report of what
-changed on disk around a tool call, which the signer commits to as an `ext` record `workspace.effect`). Version 29 adds the AI approver (docs/approvals.md#the-ai-
+changed on disk around a tool call, which the signer commits to as an `ext` record `workspace.effect`) and `complete`'s
+`app_allowed` (the hook says the app's own prompt allowed a held call: the signer records it as an `ext` record
+`approval.harness`, the app's word, never an approval). Version 29 adds the AI approver (docs/approvals.md#the-ai-
 approver): approval_request's `project` (the folder the agent works in, as its client names it), approval_decide's
 `ai` (an agent approver's answers, each with its model's identity where the model's server gave one) and
 `view_digest` (the approval_review it answers, required for an approval
@@ -366,7 +368,9 @@ REQUESTS = {
                      args_digest=DIGEST,   # sha256(JCS({"tool", "args"})) of the args that ran
                      status={"enum": ["ok", "error"]}, result=ANY, error=_str(4096),
                      # the client redacted result/error already; recorded as its claim, the signer redacts regardless
-                     redacted={"const": True}, redaction=_obj([], rules=RULE_IDS, count=SEQ)),
+                     redacted={"const": True}, redaction=_obj([], rules=RULE_IDS, count=SEQ),
+                     # the hook's claim that the app's own prompt allowed this held call (never an approval)
+                     app_allowed=_obj(["harness", "via"], harness=_str(64, minLength=1), via={"const": "prompt"})),
     # content that entered the run other than as a tool result (the task, a mail, a ticket): recorded as its
     # commitment and indexed for provenance; `trust` is the caller's claim, about content it supplies itself
     "observe": _obj(_EVENT_REQ + ["source", "trust", "value"], **_EVENT, caller=IDENTITY, source=_str(256, minLength=1),
