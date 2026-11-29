@@ -237,7 +237,7 @@ WRAPPERS = {"command": ((), 0), "env": (("-u", "-C", "-P", "-a", "--unset", "--c
             "cpulimit": (("-l", "--limit", "-p", "--pid", "-e", "--exe"), 0), "tsp": (("-N", "-L", "-D", "-U", "-W"), 0),
             "rlwrap": (("-a", "-b", "-c", "-C", "-D", "-f", "-H", "-m", "-M", "-s", "-S", "-z", "-e", "-g", "-N"), 0),
             "prlimit": ((), 0), "setarch": ((), 1), "trickle": (("-d", "-u", "-w", "-t", "-l", "-n", "-L", "-P"), 0),
-            "cgexec": (("-g",), 0), "sshpass": (("-p", "-f", "-d", "-P"), 0),
+            "cgexec": (("-g",), 0),
             "setpriv": (("--reuid", "--regid", "--ruid", "--euid", "--rgid", "--egid", "--groups", "--inh-caps",
                          "--ambient-caps", "--bounding-set", "--securebits", "--pdeathsig", "--selinux-label",
                          "--apparmor-profile"), 0),

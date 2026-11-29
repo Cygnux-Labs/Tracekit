@@ -59,7 +59,7 @@ WRAPPERS = ["script -q /dev/null", "unbuffer", "stdbuf -oL", "timeout 5", "timeo
             "builtin", "exec", "env -i", "sudo", "doas", "strace", "ltrace", "faketime '2026-01-01'", "chronic",
             "unshare -r", "firejail", "proot", "numactl -C 0", "cpulimit -l 50 --", "systemd-run --user", "tsp",
             "gnome-terminal --", "xvfb-run", "torsocks", "proxychains", "eatmydata", "fakeroot", "dbus-launch",
-            "rlwrap", "prlimit --nofile=64", "setarch x86_64", "sshpass -p x", "setpriv --reuid 1000"]
+            "rlwrap", "prlimit --nofile=64", "setarch x86_64", "setpriv --reuid 1000"]
 SHELL_LINE_WRAPPERS = ["flock -n /tmp/l -c", "su -c", "su root -c", "script -qc", "hyperfine", "hyperfine -r1", "watch",
                        "watch -n1", "sg x -c", "sh -c", "bash -lc", "sudo sh -c", "timeout 5 sh -c", "xargs -I{} sh -c",
                        "at now <<<", "batch <<<", "nohup sh -c", "env X=1 sh -c", "parallel",
