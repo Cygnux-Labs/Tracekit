@@ -518,7 +518,7 @@ class Links(unittest.TestCase):
                     break
                 time.sleep(0.05)
         text = json.loads(post.call_args.args[1])["text"]
-        self.assertIn("http://127.0.0.1:7778/#run=r1&amp;seq=4", text)
+        self.assertIn("http://127.0.0.1:7778/#call=r1:4", text)
         self.assertNotIn("SECRET", text)
 
     def test_a_second_start_reuses_the_viewer_and_a_busy_port_gets_none(self):
