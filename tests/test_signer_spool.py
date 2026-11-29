@@ -1,9 +1,13 @@
 """The hook's account of an outage, as the signer takes it (the `spool` call, ext spool.window and spool.event, format
 1.9.0): the gap it comes with, and what it says of lines that were edited, cut, sent twice or kept for another run."""
+import hashlib
+import hmac
 import os
 import unittest
 
 from test_reviews import AGENT, ME, Signed
+from tracekit.format.canon import canonical
+from tracekit.signer import service as svc
 from tracekit.signer.rpc_schema import RPCError
 from tracekit.spool import Spool, mac as line_mac, step
 
@@ -54,7 +58,9 @@ class Taken(SpoolCalls):
                                      ("ext", "spool.event"), ("ext", "spool.event"), ("ext", "spool.event")])
         gap = recs[2]["data"]
         self.assertEqual(gap["missed_events"], 3)
-        self.assertEqual((gap["from_ts"], gap["to_ts"]), (recs[1]["ts"], self.ext("spool.window")[0]["ts"]))   # the stream's last record to now
+        self.assertEqual((gap["from_ts"], gap["to_ts"]), (recs[1]["ts"], recs[2]["ts"]))   # the stream's last record to now
+        self.assertEqual(self.window()["to_ts"], gap["to_ts"])   # the window's bound is the gap's
+        self.assertEqual([e["ts"] for e in recs], sorted(e["ts"] for e in recs))   # no time goes back
         w = self.window()
         self.assertEqual((w["integrity"], w["lines"], w["duplicates"], w["gap_seq"], w["missed_events"], w["next"],
                           w["outside_bound"], w["source"], w["spooled_under"]),
@@ -191,6 +197,53 @@ class Taken(SpoolCalls):
         self.kept(2)
         self.assertEqual(bytes.fromhex(self.sp.state()["key"]), step(step(bytes.fromhex(self.key))))
         self.assertNotIn(self.key, open(self.sp.state_path).read())
+
+
+class Vault(SpoolCalls):
+    """A signer that keeps content (the dev signer's): the viewer reads a call's command and a prompt from it."""
+
+    def setUp(self):
+        super().setUp()
+        self.s.close()
+        self.s = svc.SignerService(os.path.join(self.dir, "vault"), grace_s=0, fsck_every_s=0, **svc.dev_content())
+        self.addCleanup(self.s.close)
+        self.run = self.register(ME)
+        self.key = self.s.tokens.spool_key("default", self.run["run_id"])
+
+    def test_the_command_and_the_prompt_are_in_the_vault_and_open_their_records(self):
+        self.live()
+        self.sp.append(self.run["run_id"], self.key, {"event": "pre", "tool_call_id": "t0", "tool": "Bash",
+                                                      "args": {"command": "npm test"}, "decision": "allowed"})
+        self.sp.append(self.run["run_id"], self.key, {"event": "observe", "source": "claude-code:UserPromptSubmit",
+                                                      "trust": "trusted", "value": "push it"})
+        self.sp.append(self.run["run_id"], self.key, {"event": "post", "tool_call_id": "t0", "status": "ok",
+                                                      "result": {"hash": "sha256:" + "ab" * 32, "size": 3}})
+        self.send()
+        events = self.ext("spool.event")
+        got = self.s.call(ME, "content_get", {"run_id": self.run["run_id"], "seqs": [e["run_seq"] for e in events],
+                                              "purpose": "test"})
+        self.assertEqual([i["content"] for i in got["items"]],
+                         [{"args": {"command": "npm test"}}, {"value": "push it"},
+                          {"result": {"hash": "sha256:" + "ab" * 32, "size": 3}}])
+        for item, e in zip(got["items"], events):
+            commitment = next(e["data"][k] for k in ("args_commitment", "value_commitment", "result_commitment")
+                              if k in e["data"])
+            digest = "sha256:" + hashlib.sha256(canonical(item["content"])).hexdigest()
+            self.assertEqual(commitment, "hmac-sha256:" + hmac.new(bytes.fromhex(item["salt"]), digest.encode(),
+                                                                   "sha256").hexdigest())
+            self.assertNotIn("npm test", str(e))   # in the vault, never in the record
+
+    def test_a_secret_in_a_kept_command_is_redacted_before_it_is_committed_or_kept(self):
+        self.live()
+        token = "ghp_" + "Zx9" * 12
+        self.sp.append(self.run["run_id"], self.key, {"event": "pre", "tool_call_id": "t0", "tool": "Bash",
+                                                      "args": {"command": f"curl -H 'Authorization: token {token}' x"},
+                                                      "decision": "allowed"})
+        self.send()
+        [e] = self.ext("spool.event")
+        [item] = self.s.call(ME, "content_get", {"run_id": self.run["run_id"], "seqs": [e["run_seq"]],
+                                                  "purpose": "test"})["items"]
+        self.assertNotIn(token, str(item))
 
 
 if __name__ == "__main__":

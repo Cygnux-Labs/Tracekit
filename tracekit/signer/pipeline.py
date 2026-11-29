@@ -600,12 +600,13 @@ class Tx:
             self.emit(run, "reconcile." + kind, {"layers": layers, "detail": detail}, source="signer", tool_call_id=tcid)
         return e["run_seq"]
 
-    def event(self, run, req, typ, data, digests=None, **top):
+    def event(self, run, req, typ, data, digests=None, gap_ts=None, **top):
         """A client event call: skipped client_seq values first become a signer-written gap, and make the run's
-        provenance index partial. An event given its `ts` gives its gap the same, so no ts goes back."""
+        provenance index partial. An event given its `ts` gives its gap the same, so no ts goes back; `gap_ts`: the gap's
+        alone (a spool's window says it as its bound)."""
         stream, cseq, gap = req["stream"], req["client_seq"], skipped(run, req)
         if gap:
-            now = top.get("ts") or now_ts()
+            now = gap_ts or top.get("ts") or now_ts()
             self.emit(run, "capture.gap", {"kind": "client_counter_gap", "reason": gap,
                                            "missed_events": cseq - last_seq(run, stream) - 1,
                                            "from_ts": run["stream_ts"].get(stream) or run.get("registered"), "to_ts": now},

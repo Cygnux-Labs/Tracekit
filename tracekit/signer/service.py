@@ -710,7 +710,9 @@ def _committed(e):
     d = e["data"]
     return {"policy.decision": d.get("args_commitment"), "tool.result": (d.get("output") or {}).get("hash"),
             "input.observed": (d.get("output") or {}).get("hash"),
-            "model.exchange": d.get("content_digest"), "ext": d.get("paths_commitment")}.get(e["type"])
+            "model.exchange": d.get("content_digest"),
+            "ext": d.get("paths_commitment") or d.get("args_commitment") or d.get("value_commitment")
+            or d.get("result_commitment")}.get(e["type"])
 
 
 def _redact(value, dotenv, claim=None):
@@ -4218,7 +4220,7 @@ class SignerService:
                       "missed_events": req["client_seq"] - last_seq(run, stream) - 1 if gap else 0, "integrity": integrity, "duplicates": dups,
                       "outside_bound": outside, "dropped": seal["dropped"] if gap or not known else 0,   # (once for a flush)
                       "signer_up_since": self._up_since}
-            wseq = tx.event(run, req, "ext", window, source="signer", ts=bound["to"] if not known else now_ts())
+            wseq = tx.event(run, req, "ext", window, source="signer", gap_ts=None if known else bound["to"])
             tx.set(run["spooled"], under, {"next": window["next"], "from": bound["from"], "to": bound["to"],
                                            "gap": bound["gap"]})
             for x in todo:
