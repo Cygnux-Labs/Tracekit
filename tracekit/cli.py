@@ -615,6 +615,8 @@ def _parser():
                    help="format v2: record-key revocations, JSON lines (an issuer's issuance.jsonl)")
     p.add_argument("--detail", action="store_true", help="print every check, then the Integrity and Assurance lines "
                    "(the full report; scripts that read the text use it, or --json)")
+    p.add_argument("--verbose", action="store_true", help="the short result in full: a v1 bundle of a same-user signer "
+                   "that nothing outside vouches for is two lines by default")
     p.add_argument("--json", action="store_true", help="print the report as JSON")
 
     p = sub.add_parser("policy", help="check a v2 policy and try it on past runs: `policy compile FILE` prints "
@@ -1155,7 +1157,7 @@ def _run(a):
             mod.print_report(rep, code)
         else:
             from .verify import summary
-            summary(rep, code, integrity, assurance)
+            summary(rep, code, integrity, assurance, verbose=a.verbose)
         return code
     if a.cmd == "policy":
         from .policy2 import compile as policy_compile
