@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import os
+import shutil
 import time
 import unittest
 from unittest import mock
@@ -578,8 +579,10 @@ class Round3(Flows):
         self.s.sweep(now=time.monotonic() + svc.IDLE_S + 1)
         self.s.sweep(now=time.monotonic() + svc.IDLE_S + 2)
 
-    def restart(self):
+    def restart(self, snapshots=True):
         self.s.close()
+        if not snapshots:   # (the log is replayed whole)
+            shutil.rmtree(os.path.join(self.dir, "data", "store", "snapshots"), True)
         self.s = svc.SignerService(os.path.join(self.dir, "data"), grace_s=0, fsck_every_s=0,
                                    analyzers=[f"uid:{ANALYZER.subject}", f"uid:{AGENT.subject}"])
         self.addCleanup(self.s.close)
@@ -702,7 +705,7 @@ class Round3(Flows):
                 a = self.two_epochs(600, 500)
                 if snapshot:
                     self.s.log.snapshot()
-                self.restart()
+                self.restart(snapshots=snapshot)
                 self.assertEqual(self.s.log.runs[("default", a["run_id"])]["spool_next"], 600)
                 self.after_return()
                 self.flush(1)
