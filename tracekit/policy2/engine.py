@@ -712,10 +712,10 @@ class Engine:
         # a call over MAX_SUBJECT (its arguments as JSON), which the policy can't read, waits for a person (the dev pack),
         # not a deny; a smaller one whose reading makes a subject longer (a variable expanded several times, more URLs
         # than are read one by one) stays a deny, as the agent chose to make it so
-        if self.policy.get("oversize") == "ask" and "TK-OVERSIZE" in hits["deny"] and \
+        if self.policy.get("oversize") in ("ask", "flag") and "TK-OVERSIZE" in hits["deny"] and \
                 len(_text(canonical(args)).encode()) > MAX_SUBJECT:
             hits["deny"] = [i for i in hits["deny"] if i != "TK-OVERSIZE"]
-            hits["ask"].append("TK-OVERSIZE")
+            hits[self.policy["oversize"]].append("TK-OVERSIZE")
         # the rules on the call's labels: those of the rules it matched (not the run condition rules held aside), as
         # one subject (labels_subject); a run condition rule's waits in `cond`, another's applies now
         mine = labels_subject((i for sec in SECTIONS for i in hits[sec]), self._subject_labels) \

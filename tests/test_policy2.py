@@ -140,8 +140,9 @@ class Compile(unittest.TestCase):
             with self.subTest(pack=name):
                 self.assertEqual(pc.build(os.path.join(PACKS, name))[1], [])
 
-    def test_oversize_is_ask_or_deny_and_inherited(self):
-        self.assertIn("oversize must be ask or deny", "\n".join(self.errors("oversize: flag\n")))
+    def test_oversize_is_ask_deny_or_flag_and_inherited(self):
+        self.assertIn("oversize must be ask, deny or flag", "\n".join(self.errors("oversize: allow\n")))
+        self.assertNotIn("oversize must be", "\n".join(self.errors("oversize: flag\n")))
         self.assertNotIn("oversize must be", "\n".join(self.errors("oversize: deny\n")))
         self.write("base.yaml", "oversize: ask\ntools:\n  Bash: shell\n")
         self.assertEqual(pc.build(self.write("p.yaml", "extends: base.yaml\n"))[0]["oversize"], "ask")
@@ -162,8 +163,9 @@ class Compile(unittest.TestCase):
         d = Engine(child, "regex").decide("Write", big)
         self.assertEqual((d["verdict"], d["rule_ids"]), ("deny", ["TK-OVERSIZE"]))
 
-    def test_on_parse_error_is_ask_or_deny_and_inherited(self):
-        self.assertIn("on_parse_error must be ask or deny", "\n".join(self.errors("on_parse_error: flag\n")))
+    def test_on_parse_error_is_ask_deny_or_flag_and_inherited(self):
+        self.assertIn("on_parse_error must be ask, deny or flag", "\n".join(self.errors("on_parse_error: allow\n")))
+        self.assertNotIn("on_parse_error must be", "\n".join(self.errors("on_parse_error: flag\n")))
         self.write("base.yaml", "on_parse_error: deny\ntools:\n  Bash: shell\n")
         self.assertEqual(pc.build(self.write("p.yaml", "extends: base.yaml\n"))[0]["on_parse_error"], "deny")
         self.assertEqual(pc.build(self.write("p.yaml", "extends: base.yaml\non_parse_error: ask\n"))[0]["on_parse_error"],
@@ -230,6 +232,60 @@ class Compile(unittest.TestCase):
         self.assertEqual(pol["deny"][0]["id"], "X")
         self.assertIn(f"policy_hash: {pc.policy_hash(pol)}", err.getvalue())
         self.assertIn("rule X: pattern:", err.getvalue())
+
+    def test_asked_holds_the_listed_rules_and_records_the_rest(self):
+        """`asked`: a listed deny becomes an ask, every other deny and ask applies in shadow (the call runs, the
+        decision records the rule as a flag), and a policy that extends it keeps its own rules as written."""
+        base = self.write("base.yaml", """
+tools: {Bash: shell}
+asked: [R-PUSH, R-DROP]
+deny:
+  - {id: R-PUSH, class: shell, pattern: '^git push', reason: a push}
+  - {id: R-OTHER, class: shell, pattern: '^sudo ', reason: sudo}
+  - {id: R-KEEP, class: shell, pattern: '^keep ', reason: stays a deny, mode: enforce}
+ask:
+  - {id: R-DROP, class: shell, pattern: '^drop ', reason: a drop}
+  - {id: R-CHATTY, class: shell, pattern: '^chatty ', reason: noise}
+""")
+        pol, errors = pc.build(base)
+        self.assertEqual(errors, [])
+        self.assertEqual(([(r["id"], r.get("mode")) for r in pol["ask"]], [(r["id"], r["mode"]) for r in pol["deny"]]),
+                         ([("R-PUSH", None), ("R-DROP", None), ("R-CHATTY", "shadow")],
+                          [("R-OTHER", "shadow"), ("R-KEEP", "enforce")]))
+        e = Engine(pol)
+        for cmd, verdict, ids in (("git push", "ask", ["R-PUSH"]), ("drop x", "ask", ["R-DROP"]),
+                                  ("sudo id", "flag", ["R-OTHER"]), ("ls", "allow", [])):
+            with self.subTest(cmd=cmd):
+                d = e.decide("Bash", {"command": cmd})
+                self.assertEqual((d["verdict"], d["rule_ids"]), (verdict, ids))
+        child = self.write("child.yaml", """
+extends: base.yaml
+deny:
+  - {id: R-OWN, class: shell, pattern: '^own ', reason: its own}
+""")
+        pol, errors = pc.build(child)
+        self.assertEqual((errors, "asked" in pol), ([], False))
+        self.assertEqual(Engine(pol).decide("Bash", {"command": "own x"})["verdict"], "deny")
+        self.assertEqual(Engine(pol).decide("Bash", {"command": "sudo id"})["verdict"], "flag")
+
+    def test_asked_names_rules_that_exist(self):
+        for bad, want in (("[R-NOPE]", "asked names R-NOPE, which is no deny or ask rule"),
+                          ("[R-A, R-A]", "asked must list rule ids, each once"), ("R-A", "asked must list rule ids")):
+            with self.subTest(asked=bad):
+                self.assertIn(f"{want}", " ".join(self.errors(
+                    f"asked: {bad}\ndeny: [{{id: R-A, class: shell, pattern: x, reason: r}}]\n")))
+
+    def test_an_unread_line_and_a_large_call_are_recorded_when_the_policy_says_flag(self):
+        pol = {"tools": {"Bash": "shell", "Write": "fs"}, "on_parse_error": "flag", "oversize": "flag",
+               "deny": [{"id": "X", "class": "fs", "pattern": "never"}]}
+        path = self.write("p.json", json.dumps(pol))
+        pol, errors = pc.build(path)
+        self.assertEqual(errors, [])
+        e = Engine(pol)
+        d = e.decide("Bash", {"command": "echo $(((("})
+        self.assertEqual((d["verdict"], d["rule_ids"]), ("flag", ["TK-SHELL-PARSE"]))
+        d = e.decide("Write", {"file_path": "/a", "content": "x" * (MAX_SUBJECT + 1)})
+        self.assertEqual((d["verdict"], d["rule_ids"]), ("flag", ["TK-OVERSIZE"]))
 
 
 PATTERNS = [r"^(sudo|doas)\b", r"a$", r"\s", r"\S+\s\S+", r"[\s]x", r"\bfoo\b", r"[^a]", r"^.$", r"\x41", r"é+",

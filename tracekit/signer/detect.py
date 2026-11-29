@@ -85,8 +85,8 @@ class Detector:
         rules = [r for sec in SECTIONS for r in pol.get(sec, [])]
         self.label = {r["id"]: r["label"] for r in rules if "label" in r}
         self.untrusted = {r["id"] for r in rules if "from" in r}
-        self.deny = {r["id"] for r in pol.get("deny", [])} | ({"TK-UNKNOWN-TOOL"} if pol.get("unknown_tools") == "deny"
-                                                               else set())
+        self.deny = {r["id"] for r in pol.get("deny", []) if r.get("mode") != "shadow"} | (
+            {"TK-UNKNOWN-TOOL"} if pol.get("unknown_tools") == "deny" else set())
         self.sequences, self.limits = pol.get("sequences", []), pol.get("limits", [])
         self.respond = {r["trigger"]: r for r in pol.get("respond", [])}
         self.counts = bool(self.sequences or self.limits)   # decisions carry `detect`

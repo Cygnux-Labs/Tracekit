@@ -20,7 +20,8 @@ from ..wiki import wiki_url
 SECTIONS = ("deny", "ask", "flag")
 DETECT = ("sequences", "limits", "respond")   # signer-side detection (signer/detect.py), merged by id like rules
 TOP_KEYS = {"version", "description", "extends", "tools", "untrusted", "handoffs", "structured_output", "unknown_tools",
-            "explains", "on_parse_error", "oversize", "label_inherit_s", "approval_agent", *SECTIONS, *DETECT}
+            "explains", "on_parse_error", "oversize", "label_inherit_s", "approval_agent", "asked", *SECTIONS,
+            *DETECT}
 RULE_KEYS = {"id", "class", "tool", "field", "pattern", "unless", "unless_cli", "reason", "rationale", "label", "approval",
              "from", "remedy", "when", "mode"}
 CLI_KEYS = {"command", "flag", "without", "alone", "required"}   # an unless_cli entry's (_lint_cli)
@@ -558,7 +559,7 @@ def build(path, seen=()):
             parents.append(parent)
     if parents:
         own = {r.get("id") for sec in SECTIONS for r in pol.get(sec, []) if isinstance(r, dict)}
-        merged = {k: v for p in parents for k, v in p.items() if k not in SECTIONS + ("extends",)}
+        merged = {k: v for p in parents for k, v in p.items() if k not in SECTIONS + ("extends", "asked")}
         merged.update({k: v for k, v in pol.items() if k not in SECTIONS})
         merged["tools"] = {k: v for p in parents + [pol] for k, v in p.get("tools", {}).items()}
         untrusted = list(dict.fromkeys(u for p in parents + [pol] for u in p.get("untrusted", [])))
@@ -582,7 +583,27 @@ def build(path, seen=()):
                 merged[sec] = items
         merged["extends"] = [policy_hash(p) for p in parents] if isinstance(base, list) else policy_hash(parents[0])
         pol = merged
+    if "asked" in pol:
+        errors += _asked(pol, path)
     return pol, errors + _lint(pol, path)
+
+
+def _asked(pol, path):
+    """`asked: [rule ids]`: these deny and ask rules hold the call for a person (a deny among them becomes an ask), and
+    every other deny and ask rule applies in shadow: the call runs and the decision records the rule. A rule that sets
+    its own `mode` keeps it (`mode: enforce` stays the deny it is). Rewrites `pol`'s deny and ask sections; its own
+    rules, and a policy that extends it, apply as they are written."""
+    ids = pol["asked"]
+    if not (isinstance(ids, list) and all(isinstance(i, str) for i in ids) and len(set(ids)) == len(ids)):
+        pol["asked"] = []
+        return [f"{path}: asked must list rule ids, each once"]
+    rules = [(sec, r) for sec in ("deny", "ask") for r in pol.get(sec, []) if isinstance(r, dict)]
+    errors = [f"{path}: asked names {i}, which is no deny or ask rule" for i in ids if i not in {r.get("id") for _, r in rules}]
+    out = {"deny": [], "ask": []}
+    for sec, r in rules:
+        out["ask" if r.get("id") in ids else sec].append(r if r.get("id") in ids or "mode" in r else {**r, "mode": "shadow"})
+    pol["deny"], pol["ask"] = out["deny"], out["ask"]
+    return errors
 
 
 def item_id(x):
@@ -598,13 +619,13 @@ def _lint(pol, path):
             errors.append(f"{path}: tool {tool!r} has unknown class {cls!r}")
     if pol.get("unknown_tools", "allow") not in SECTIONS + ("allow",):
         errors.append(f"{path}: unknown_tools must be allow, flag, ask or deny")
-    if pol.get("on_parse_error", "ask") not in ("ask", "deny"):
-        errors.append(f"{path}: on_parse_error must be ask or deny")
+    if pol.get("on_parse_error", "ask") not in ("ask", "deny", "flag"):
+        errors.append(f"{path}: on_parse_error must be ask, deny or flag")
     if "label_inherit_s" in pol and not _int(pol["label_inherit_s"], 0, MAX_WINDOW):   # (labels.labels_for)
         errors.append(f"{path}: label_inherit_s must be whole seconds from 0 to {MAX_WINDOW}: how long a run's labels "
                       "stay with its requester after it ends")
-    if pol.get("oversize", "deny") not in ("ask", "deny"):   # (deny, or left out: TK-OVERSIZE takes its rule's section)
-        errors.append(f"{path}: oversize must be ask or deny")
+    if pol.get("oversize", "deny") not in ("ask", "deny", "flag"):   # (deny, or left out: TK-OVERSIZE takes its rule's section)
+        errors.append(f"{path}: oversize must be ask, deny or flag")
     for sec in SECTIONS:
         for r in pol.get(sec, []):
             if not isinstance(r, dict) or not isinstance(r.get("id"), str) or not isinstance(r.get("pattern"), str):
@@ -618,9 +639,9 @@ def _lint(pol, path):
                 errors += [f"{where}: unless_cli: {e}" for e in _lint_cli(r)]
             if "when" in r:
                 errors += [f"{where}: {e}" for e in _lint_when(r, sec, pol)]
-            if "mode" in r and not (sec == "ask" and r["mode"] in ("shadow", "enforce")):
-                errors.append(f"{where}: mode is shadow or enforce, on an ask rule (shadow: it records the calls it "
-                              "would hold, as a flag, and holds none)")
+            if "mode" in r and not (sec in ("deny", "ask") and r["mode"] in ("shadow", "enforce")):
+                errors.append(f"{where}: mode is shadow or enforce, on a deny or ask rule (shadow: it records the calls "
+                              "it would stop, as a flag, and stops none)")
             if r.get("from", "untrusted") != "untrusted":
                 errors.append(f"{where}: from must be untrusted")
             if isinstance(r.get("remedy"), str):

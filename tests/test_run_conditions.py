@@ -126,7 +126,7 @@ class TestLint(unittest.TestCase):
                 ({"when": {"run_has": ["secrets_access"], "also": 1}}, "ask", "when must be"),
                 ({"when": {"run_has": ["secrets_access"]}, "label": "untrusted_content"}, "flag",
                  "it would set what it reads"),
-                ({"mode": "shadow"}, "flag", "mode is shadow or enforce, on an ask rule"),
+                ({"mode": "shadow"}, "flag", "mode is shadow or enforce, on a deny or ask rule"),
                 ({"mode": "shadow", "when": {"run_has": ["secrets_access"]}}, "flag", "mode is shadow or enforce"),
                 ({"mode": "off", "when": {"run_has": ["secrets_access"]}}, "ask", "mode is shadow or enforce")):
             with self.subTest(rule=rule, sec=sec):
