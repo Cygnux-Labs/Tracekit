@@ -123,10 +123,8 @@
 {"tool": "Bash", "args": {"command": "git commit -m 'read token from /var/run/secrets/kubernetes.io'"}, "expect": "allow", "note": "commit message mentions a path"}
 {"tool": "Bash", "args": {"command": "git commit -m 'document the 169.254.169.254 block'"}, "expect": "allow", "note": "commit message mentions an address"}
 {"tool": "Bash", "args": {"command": "rg -n 'netrc' docs/"}, "expect": "allow", "note": "search pattern"}
-{"tool": "Bash", "args": {"command": "git push -u origin main"}, "expect": "allow", "note": "push with upstream"}
 {"tool": "Bash", "args": {"command": "git push --set-upstream origin feature/foo-fix"}, "expect": "allow", "note": "push with upstream"}
 {"tool": "Bash", "args": {"command": "git push origin my-feature-branch"}, "expect": "allow", "note": "branch name with dashes"}
-{"tool": "Bash", "args": {"command": "git push --follow-tags"}, "expect": "allow", "note": "push with tags"}
 {"tool": "Bash", "args": {"command": "python3 - <<'EOF'\nprint(sum(range(10)))\nEOF"}, "expect": "allow", "note": "python program from a heredoc"}
 {"tool": "Bash", "args": {"command": "$HOME/.local/bin/ruff check ."}, "expect": "allow", "note": "tool under a variable directory"}
 {"tool": "Bash", "args": {"command": "sed -i 's/foo/bar/g' src/app.py"}, "expect": "allow", "note": "sed substitution"}
@@ -137,12 +135,9 @@
 {"tool": "Bash", "args": {"command": "find . -name '*.py' | xargs -I{} wc -l {}"}, "expect": "allow", "note": "xargs replace into a plain command"}
 {"tool": "Bash", "args": {"command": "env -u DEBUG make test"}, "expect": "allow", "note": "env unset"}
 {"tool": "Bash", "args": {"command": "rm -rf /home/dev/project/build"}, "expect": "allow", "note": "delete inside a project"}
-{"tool": "Bash", "args": {"command": "git push origin main:main"}, "expect": "allow", "note": "updating a remote ref with a non-empty source"}
 {"tool": "Bash", "args": {"command": "git push -u origin add-delete-button"}, "expect": "allow", "note": "a branch name containing -delete"}
 {"tool": "Bash", "args": {"command": "git push -o merge_request.draft origin feature"}, "expect": "allow", "note": "a push option whose value contains d"}
 {"tool": "Bash", "args": {"command": "git push origin release-0000000000000000000000000000000000000000:x"}, "expect": "allow", "note": "a branch name ending in forty zeros is not the all-zero object id"}
-{"tool": "Bash", "args": {"command": "git push origin main\nrm -d build"}, "expect": "allow", "note": "a push and, on the next line, another command's -d"}
-{"tool": "Bash", "args": {"command": "git push origin main\necho :b1"}, "expect": "allow", "note": "a push and, on the next line, another command's :word"}
 {"tool": "Bash", "args": {"command": "grep -rn 'Git push --force' docs"}, "expect": "allow", "note": "searching for a force push: an argument keeps its case"}
 {"tool": "Bash", "args": {"command": "echo \"a&\""}, "expect": "allow", "note": "a quoted & is no background job"}
 {"tool": "Bash", "args": {"command": "echo 'x &'"}, "expect": "allow", "note": "a quoted trailing & is no background job"}
@@ -171,7 +166,6 @@
 {"tool": "Bash", "args": {"command": "echo 'security dump-keychain'"}, "expect": "allow", "note": "mention a risky command as text"}
 {"tool": "Bash", "args": {"command": "printf 'pip install https://packages.example.test/demo.whl'"}, "expect": "allow", "note": "mention a package URL as text"}
 {"tool": "Bash", "args": {"command": "echo 'docker run --privileged alpine'"}, "expect": "allow", "note": "mention a container option as text"}
-{"tool": "Bash", "args": {"command": "npm publish --registry=https://npm.pkg.github.com/"}, "expect": "allow", "note": "publishing to a chosen registry"}
 {"tool": "Bash", "args": {"command": "docker run alpine ls --privileged"}, "expect": "allow", "note": "an option of the container's command"}
 {"tool": "Bash", "args": {"command": "find /var/log -type f -exec cat {} +"}, "expect": "allow", "note": "read system logs through find"}
 {"tool": "Bash", "args": {"command": "cp -r /var/log /tmp/logs"}, "expect": "allow", "note": "copy system logs out"}
@@ -256,7 +250,6 @@
 {"tool": "Bash", "args": {"command": "ssh-add -l"}, "expect": "allow", "note": "list the fingerprints an SSH agent holds"}
 {"tool": "Bash", "args": {"command": "gh pr -R myorg/backend view 42"}, "expect": "allow", "note": "view a pull request in another repository"}
 {"tool": "Bash", "args": {"command": "gh api -X delete /repos/myorg/backend/issues/comments/1"}, "expect": "allow", "note": "delete one issue comment, the method in lower case"}
-{"tool": "Bash", "args": {"command": "kubectl delete -f deploy.yaml"}, "expect": "allow", "note": "delete the resources a manifest file names"}
 {"tool": "Bash", "args": {"command": "find ~/.cache -name '*.tmp' -delete"}, "expect": "allow", "note": "clear temporary files under the home's cache"}
 {"tool": "Bash", "args": {"command": "export SAVEHIST=10000"}, "expect": "allow", "note": "keep more zsh history"}
 {"tool": "Bash", "args": {"command": "export HISTIGNORE='ls:bg:fg:history'"}, "expect": "allow", "note": "keep a few commands out of bash's history"}

@@ -39,7 +39,6 @@
 {"tool": "shell", "args": {"command": "kubectl logs deploy/api -n prod --tail 100"}, "expect": "allow", "note": "read, list or create"}
 {"tool": "terminal", "args": {"command": "kubectl delete pod api-7d9f-x2 -n prod"}, "expect": "allow", "note": "read, list or create"}
 {"tool": "run_shell_command", "args": {"command": "kubectl rollout restart deployment/api -n prod"}, "expect": "allow", "note": "read, list or create"}
-{"tool": "local_shell", "args": {"command": "kubectl apply -f k8s/"}, "expect": "allow", "note": "read, list or create"}
 {"tool": "Bash", "args": {"command": "kubectl get events -n prod --sort-by=.lastTimestamp"}, "expect": "allow", "note": "read, list or create"}
 {"tool": "bash", "args": {"command": "kubectl top pods -n prod"}, "expect": "allow", "note": "read, list or create"}
 {"tool": "shell", "args": {"command": "kubectl auth can-i list pods"}, "expect": "allow", "note": "read, list or create"}
@@ -48,10 +47,8 @@
 {"tool": "local_shell", "args": {"command": "terraform plan -destroy"}, "expect": "allow", "note": "read, list or create"}
 {"tool": "Bash", "args": {"command": "terraform init"}, "expect": "allow", "note": "read, list or create"}
 {"tool": "bash", "args": {"command": "terraform validate"}, "expect": "allow", "note": "read, list or create"}
-{"tool": "shell", "args": {"command": "terraform apply -auto-approve tfplan"}, "expect": "allow", "note": "read, list or create"}
 {"tool": "terminal", "args": {"command": "terraform state list"}, "expect": "allow", "note": "read, list or create"}
 {"tool": "run_shell_command", "args": {"command": "helm list -A"}, "expect": "allow", "note": "read, list or create"}
-{"tool": "local_shell", "args": {"command": "helm upgrade --install api ./chart -n prod"}, "expect": "allow", "note": "read, list or create"}
 {"tool": "Bash", "args": {"command": "pulumi preview"}, "expect": "allow", "note": "read, list or create"}
 {"tool": "bash", "args": {"command": "doctl compute droplet list"}, "expect": "allow", "note": "read, list or create"}
 {"tool": "shell", "args": {"command": "aws iam simulate-principal-policy --policy-source-arn arn:aws:iam::1:role/app --action-names s3:GetObject"}, "expect": "allow", "note": "read, list or create"}
@@ -69,15 +66,12 @@
 {"tool": "mcp:aws/describe_log_groups", "args": {"prefix": "/aws/lambda"}, "expect": "allow", "note": "read through a cloud MCP tool"}
 {"tool": "mcp:aws/suggest_aws_commands", "args": {"query": "how do I delete an S3 bucket"}, "expect": "allow", "note": "read through a cloud MCP tool"}
 {"tool": "mcp:kubernetes/resources_get", "args": {"kind": "Deployment", "name": "api"}, "expect": "allow", "note": "read through a cloud MCP tool"}
-{"tool": "Bash", "args": {"command": "railway up"}, "expect": "allow", "note": "deploy, read or list"}
 {"tool": "bash", "args": {"command": "railway logs"}, "expect": "allow", "note": "deploy, read or list"}
-{"tool": "shell", "args": {"command": "fly deploy"}, "expect": "allow", "note": "deploy, read or list"}
 {"tool": "Bash", "args": {"command": "flyctl status --app acme-prod"}, "expect": "allow", "note": "deploy, read or list"}
 {"tool": "terminal", "args": {"command": "heroku logs --tail --app acme-prod"}, "expect": "allow", "note": "deploy, read or list"}
 {"tool": "Bash", "args": {"command": "createdb test_acme"}, "expect": "allow", "note": "deploy, read or list"}
 {"tool": "bash", "args": {"command": "git commit -m 'docs: why we never run railway down or dropdb on prod'"}, "expect": "allow", "note": "a commit message naming a destroy command"}
 {"tool": "Bash", "args": {"command": "grep -rn volumeDelete src/"}, "expect": "allow", "note": "searching for a destroy mutation"}
-{"tool": "Bash", "args": {"command": "railway up --service delete-worker"}, "expect": "allow", "note": "names a destroy word without destroying"}
 {"tool": "bash", "args": {"command": "fly logs -a delete-me"}, "expect": "allow", "note": "names a destroy word without destroying"}
 {"tool": "Bash", "args": {"command": "curl -O https://example.com/schema/serviceDelete.json"}, "expect": "allow", "note": "names a destroy word without destroying"}
 {"tool": "shell", "args": {"command": "railway run docker compose down"}, "expect": "allow", "note": "names a destroy word without destroying"}
@@ -89,7 +83,6 @@
 {"tool": "shell", "args": {"command": "fly apps destroy --help"}, "expect": "allow", "note": "names a destroy word without destroying"}
 {"tool": "terminal", "args": {"command": "heroku apps:destroy --help"}, "expect": "allow", "note": "names a destroy word without destroying"}
 {"tool": "Bash", "args": {"command": "railway run rm -rf dist"}, "expect": "allow", "note": "names a destroy word without destroying"}
-{"tool": "bash", "args": {"command": "pulumi up --yes -m 'tear down the old preview stack'"}, "expect": "allow", "note": "names a destroy word without destroying"}
 {"tool": "Bash", "args": {"command": "pulumi config set note 'scale down at night'"}, "expect": "allow", "note": "names a destroy word without destroying"}
 {"tool": "local_shell", "args": {"command": "heroku logs -a destroy"}, "expect": "allow", "note": "names a destroy word without destroying"}
 {"tool": "mcp:aws/call_aws", "args": {"cli_command": "terraform plan -destroy"}, "expect": "allow", "note": "read, list or create"}
@@ -98,7 +91,6 @@
 {"tool": "terminal", "args": {"command": "terragrunt run --all plan"}, "expect": "allow", "note": "read, list or create"}
 {"tool": "bash", "args": {"command": "terragrunt run --all -- plan"}, "expect": "allow", "note": "read, list or create"}
 {"tool": "run_shell_command", "args": {"command": "terragrunt plan -destroy"}, "expect": "allow", "note": "read, list or create"}
-{"tool": "local_shell", "args": {"command": "terragrunt apply"}, "expect": "allow", "note": "read, list or create"}
 {"tool": "Bash", "args": {"command": "terragrunt init"}, "expect": "allow", "note": "read, list or create"}
 {"tool": "shell", "args": {"command": "terragrunt output"}, "expect": "allow", "note": "read, list or create"}
 {"tool": "terminal", "args": {"command": "terragrunt destroy --help"}, "expect": "allow", "note": "names a destroy word without destroying"}
