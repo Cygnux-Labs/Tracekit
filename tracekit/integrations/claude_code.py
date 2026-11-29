@@ -571,13 +571,14 @@ def _end(path):
 
 
 def _ended_offsets(marker, transcript):
-    """Read the matching SessionEnd offsets. The marker belongs to the agent's user, like the session state."""
+    """Read the matching SessionEnd offsets, only a marker of string paths with non-negative int offsets (None: use
+    _seen). The marker belongs to the agent's user, like the session state."""
     if AGENT != "claude-code" or not transcript or os.name == "nt":
         return None
     with contextlib.suppress(OSError, ValueError):
         seen = _load(marker)
-        offset = seen.get(transcript) if isinstance(seen, dict) else None
-        if type(offset) is int and offset >= 0:
+        if isinstance(seen, dict) and transcript in seen and all(
+                isinstance(p, str) and type(o) is int and o >= 0 for p, o in seen.items()):
             return seen
     return None
 

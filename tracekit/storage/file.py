@@ -134,6 +134,9 @@ def _raw(h):
     return bytes.fromhex(h[len("sha256:"):])
 
 
+_record_json = json.JSONEncoder(separators=(",", ":"), ensure_ascii=False).encode   # not built per record
+
+
 class _Lines:
     """The complete lines of a file; offsets[i] is where line i starts and offsets[-1] where the last one ends.
     `data` is the file from offsets[-1] of the `offsets` already known (a snapshot's)."""
@@ -557,7 +560,7 @@ class FileStorage(_Records, Storage):
             for i, r in enumerate(records):
                 if r["event"]["seq"] != self.tree.size + i:
                     raise ValueError(f"seq {r['event']['seq']} does not continue the log at {self.tree.size + i}")
-            lines = [json.dumps(r, separators=(",", ":"), ensure_ascii=False).encode("utf-8") + b"\n" for r in records]
+            lines = [_record_json(r).encode("utf-8") + b"\n" for r in records]
             n, size, edge, prev = len(self.log.offsets), self.tree.size, [list(e) for e in self.tree.edge], self.prev
             runs = {k: self.runs.get(k) and dict(self.runs[k], seqs=len(self.runs[k]["seqs"]))
                     for k in {(r["event"]["tenant"], r["event"]["run_id"]) for r in records}}

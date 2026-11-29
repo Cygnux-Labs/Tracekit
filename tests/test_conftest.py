@@ -162,5 +162,12 @@ class Budgets(unittest.TestCase):
         self.assertEqual(bare, [])
 
 
+class Umask(unittest.TestCase):
+    def test_a_test_runs_under_umask_022_whatever_the_shell_had(self):
+        mask = os.umask(0o022)
+        os.umask(mask)
+        self.assertEqual(mask, 0o022)
+
+
 if __name__ == "__main__":
     unittest.main()

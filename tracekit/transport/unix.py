@@ -30,6 +30,7 @@ class UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     # lean: one thread per connection, and the read timeout is per recv, not per frame; a bounded pool and a frame
     # deadline when the signer service needs a connection cap
     daemon_threads = True
+    request_queue_size = 256   # socketserver's 5 refuses the rest of a burst of connects at once (EAGAIN on Linux)
 
     def __init__(self, path, handle_frame, read_timeout=READ_TIMEOUT_S):
         self.handle_frame, self.read_timeout = handle_frame, read_timeout
