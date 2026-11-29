@@ -18,8 +18,11 @@ import functools
 import glob
 import json
 import os
+import secrets
+import socket
 import subprocess
 import sys
+import threading
 import time
 
 from tracekit.client import remote_url_error
@@ -29,6 +32,8 @@ OFF_ENV = "TRACEKIT_NOTIFY"   # 0, off, false or no: no desktop notification, wh
 FEED = "notices.jsonl"
 DEV = {"events": list(KINDS), "desktop": True, "feed": True, "slack": None}   # the dev signer's: on a laptop the person is there
 KEPT = 4096   # calls remembered between a decision and its result
+VIEW_ENV, PORT_ENV = "TRACEKIT_VIEW_LINKS", "TRACEKIT_VIEW_PORT"   # VIEW_ENV=0: the dev signer starts no viewer
+URL_FILE, TOKEN_FILE, VIEW_PORT = "view.url", "view.token", 7778
 INCIDENT = ("incident.opened", "run.held", "run.quarantined", "identity.suspension")
 
 
@@ -55,6 +60,115 @@ def _why(ids):
     return (said[0] if said else "something the policy watches").rstrip(".")
 
 
+def call_frag(e):
+    """The viewer's link fragment that opens the call of record `e`: its run and the record's seq."""
+    return f"#run={e.get('run_id', '')}&seq={e.get('run_seq', 0)}"
+
+
+def run_frag(run_id):
+    return f"#run={run_id}"
+
+
+def view_base(home):
+    """The viewer's address with the token it needs (http://127.0.0.1:PORT/?token=T), as the dev signer's viewer
+    wrote it, or None when it is not running."""
+    try:
+        with open(os.path.join(home, URL_FILE), encoding="utf-8") as f:
+            return f.read().strip() or None
+    except (OSError, TypeError):
+        return None
+
+
+def see(home, frag, token=True):
+    """`[see it: URL]`, the link that opens `frag` in the viewer; with no viewer running, the one command that opens
+    it. `token`: the URL carries the viewer's token (not for a channel other people read)."""
+    base = view_base(home) if home else None
+    if not base:
+        return "[see it: run `tracekit view --dev`]"
+    return f"[see it: {base if token else base.split('?')[0]}{frag}]"
+
+
+def _listening(port):
+    try:
+        socket.create_connection(("127.0.0.1", port), 0.3).close()
+        return True
+    except OSError:
+        return False
+
+
+class Viewer:
+    """The viewer `tracekit view --dev` of the dev signer's data dir, started with the signer so that a notice's link
+    opens: on 127.0.0.1 only, on a stable port ($TRACEKIT_VIEW_PORT, default 7778), behind a token kept in
+    data_dir/view.token (0600) that the viewer requires of every request; its address, token included, is kept in
+    data_dir/view.url for the notices. A viewer already answering on the port is reused (the url file stays); a port
+    something else holds gets no viewer and no link. It stops with the signer that started it."""
+
+    def __init__(self, home):
+        self.home, self.proc = home, None
+
+    def _token(self):
+        path = os.path.join(self.home, TOKEN_FILE)
+        try:
+            with open(path, encoding="utf-8") as f:
+                return f.read().strip()
+        except FileNotFoundError:
+            token = secrets.token_urlsafe(24)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(token)
+            return token
+
+    def start(self):
+        """Start it in the background, unless it is off ($TRACEKIT_VIEW_LINKS=0) or already there."""
+        if os.environ.get(VIEW_ENV) == "0":
+            return
+        threading.Thread(target=self._start, name="tracekit-signer-viewer", daemon=True).start()
+
+    def _start(self):
+        from tracekit.sdk import autospawn
+        port = int(os.environ.get(PORT_ENV) or VIEW_PORT)
+        url = f"http://127.0.0.1:{port}/?token="
+        try:
+            token = self._token()
+            if _listening(port):
+                if not (view_base(self.home) or "").startswith(url):   # not the one an earlier start wrote
+                    self._forget()
+                return
+            env = {k: os.environ[k] for k in autospawn._ENV if k in os.environ}
+            self.proc = subprocess.Popen(
+                [*autospawn.PYTHON, "-m", "tracekit", "view", "--dev", "--host", "127.0.0.1", "--port", str(port)],
+                env=dict(env, TRACEKIT_VIEW_TOKEN=token), cwd=self.home, stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            for _ in range(100):
+                if _listening(port):
+                    with open(os.path.join(self.home, URL_FILE), "w", encoding="utf-8") as f:
+                        f.write(url + token)
+                    return
+                if self.proc.poll() is not None:
+                    break
+                time.sleep(0.1)
+            self.stop()
+        except OSError:   # no viewer, no link: the notices say how to open it
+            self._forget()
+
+    def _forget(self):
+        try:
+            os.remove(os.path.join(self.home, URL_FILE))
+        except OSError:
+            pass
+
+    def stop(self):
+        """Stop the viewer this one started, and forget its address."""
+        if self.proc:
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+            self.proc = None
+            self._forget()
+
+
 def _where(d):
     return f"{d.get('tool', 'a tool')}; {', '.join(d.get('rule_ids') or ())}".rstrip("; ")
 
@@ -72,12 +186,13 @@ class Words:
             table.pop(next(iter(table)))
 
     def __call__(self, e):
-        """(kind, sentence) of record event `e`, or None when it is none to tell."""
+        """(kind, sentence, viewer link fragment) of record event `e`, or None when it is none to tell."""
         t, d = e["type"], e["data"]
         if t == "policy.decision":
             ids, tool = d.get("rule_ids") or [], d.get("tool", "a tool")
             if d["decision"] == "deny":
-                return "deny", f"Your agent tried this and Tracekit stopped it: {_why(ids)} ({_where(d)})."
+                return ("deny", f"Your agent tried this and Tracekit stopped it: {_why(ids)} ({_where(d)}).",
+                        call_frag(e))
             if d["decision"] == "ask":
                 self._keep(self.decisions, d.get("decision_id"), (tool, ids))
                 self._keep(self.calls, d.get("tool_use_id"), [tool, _why(ids), False])
@@ -88,28 +203,29 @@ class Words:
             if risky:
                 what = "reading a secret" if secret else _why([i for i in ids if known.get(i, {}).get("when")])
                 self._keep(self.calls, d.get("tool_use_id"), [tool, what, True])
-                return "doing", f"Your agent is {what if secret else 'doing something risky: ' + what} ({_where(d)})."
+                return ("doing", f"Your agent is {what if secret else 'doing something risky: ' + what} ({_where(d)}).",
+                        call_frag(e))
             return None
         if t == "approval.request":
             tool, ids = self.decisions.get(d.get("decision_id"), ("a tool", d.get("rule_ids") or []))
             return "ask", (f"Your agent is trying this and waits for you: {_why(ids)} ({tool}; {', '.join(ids)}). Are you sure? "
-                           f"`tracekit approvals show {d['approval_id']}`")
+                           f"`tracekit approvals show {d['approval_id']}`"), f"#approval={d['approval_id']}"
         if t == "approval.consumed" and d.get("tool_use_id") in self.calls:
             self.calls[d["tool_use_id"]][2] = True
             return None
         if t == "tool.result":
             call = self.calls.pop(d.get("tool_use_id"), None)
             if call and call[2] and d.get("ok"):
-                return "did", f"Your agent just did this: {call[1]} ({call[0]})."
+                return "did", f"Your agent just did this: {call[1]} ({call[0]}).", call_frag(e)
             return None
         if t == "capture.gap":
             if d.get("kind") == "executed_against_policy":
                 return "gap", ("A call ran that the policy had held or denied, without a Tracekit approval "
-                               f"({d.get('tool_use_id', 'a call')}): the person's answer, if any, was given elsewhere.")
-            return "gap", f"The record has a gap: {d.get('reason') or d.get('kind', 'unknown')}."
+                           f"({d.get('tool_use_id', 'a call')}): the person's answer, if any, was given elsewhere."), call_frag(e)
+            return "gap", f"The record has a gap: {d.get('reason') or d.get('kind', 'unknown')}.", call_frag(e)
         if t in INCIDENT:
             return "incident", (f"Tracekit {t.replace('.', ' ')}: {d.get('trigger') or d.get('state') or 'see the viewer'}"
-                                f"{' (' + ', '.join(d['rule_ids']) + ')' if d.get('rule_ids') else ''}.")
+                                f"{' (' + ', '.join(d['rule_ids']) + ')' if d.get('rule_ids') else ''}."), run_frag(e.get("run_id", ""))
         return None
 
 

@@ -1397,7 +1397,7 @@ class SignerService:
             os.path.join(data_dir, f"outbox-{hashlib.sha256(w['url'].encode()).hexdigest()[:16]}.json"),
             lambda lo, hi: self.log.storage.iter_range(lo, hi), self._cited, start, self.metrics.outbox_failures)
             for w in webhooks if "incident" in w["events"]]
-        self._webhooks += [webhook.Sender(address, events, None, self.metrics.webhook_dropped, fmt=fmt)
+        self._webhooks += [webhook.Sender(address, events, None, self.metrics.webhook_dropped, fmt=fmt, home=data_dir)
                            for fmt, address, events in notice.targets(notices, data_dir)]   # what the person is told
         # before the startup checks, so their records go out too; then the containment's own follow-up
         self.log.observers += [w.put for w in self._webhooks] + [self._after_write]
@@ -6860,7 +6860,9 @@ def _serve_dev():
 
     def open_handler():   # the user may sign findings about their own runs: they read self-asserted (docs/verdicts.md)
         service = open_dev()
-        return service.handle_frame, service.close
+        viewer = notice.Viewer(dev_data_dir())   # the links in the notices open in it
+        viewer.start()
+        return service.handle_frame, lambda: (service.close(), viewer.stop())
     stacks = None
     if hasattr(signal, "SIGUSR1"):
         try:   # faulthandler writes them from C, so it does even with the main thread stuck (#517)

@@ -4,7 +4,9 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
@@ -19,13 +21,20 @@ from tracekit.sdk import autospawn
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 class Tell(unittest.TestCase):
     """The hook in this process, with a mocked signer that decides as each test says."""
 
     def setUp(self):
         self.dir = tempfile.mkdtemp(dir="/tmp")
         self.addCleanup(shutil.rmtree, self.dir, True)
-        env = mock.patch.dict(os.environ, {"TRACEKIT_RUNTIME_DIR": self.dir})
+        env = mock.patch.dict(os.environ, {"TRACEKIT_RUNTIME_DIR": self.dir, "HOME": self.dir, "XDG_DATA_HOME": self.dir,
+                                           "LOCALAPPDATA": self.dir})
         env.start()
         self.addCleanup(env.stop)
         for k in (claude_code.ASK_ENV, claude_code.WAIT_ENV):
@@ -60,7 +69,7 @@ class Tell(unittest.TestCase):
 
     def test_a_secret_read_that_ran_is_told_with_what_the_agent_did(self):
         self.assertEqual(self.pre("Bash", {"command": "cat ~/.npmrc"}, rule_ids=["TK-F034"])[0], 0)
-        self.assertEqual(claude_code.TOLD, ["[tracekit] Your agent is reading a secret: cat ~/.npmrc."])
+        self.assertEqual(claude_code.TOLD, ["[tracekit] Your agent is reading a secret: cat ~/.npmrc. [see it: run `tracekit view --dev`]"])
 
     def test_a_rule_that_is_no_secret_rule_tells_nothing(self):
         self.pre("Bash", {"command": "curl https://example.com"}, rule_ids=["TK-F013"])   # egress
@@ -68,7 +77,7 @@ class Tell(unittest.TestCase):
 
     def test_a_held_call_a_person_approved_is_told_when_it_runs(self):
         self.pre("Bash", {"command": "git push --force"}, decision="ask", rule_ids=["TK-A003"], answer="approved")
-        self.assertEqual(claude_code.TOLD, ["[tracekit] Your agent is running git push --force (force push); you approved it."])
+        self.assertEqual(claude_code.TOLD, ["[tracekit] Your agent is running git push --force (force push); you approved it. [see it: run `tracekit view --dev`]"])
 
     def test_a_held_call_goes_to_claude_codes_prompt_with_the_reason_in_plain_words(self):
         code, out = self.pre("Bash", {"command": "git push --force"}, decision="ask", rule_ids=["TK-A003"])
@@ -76,7 +85,7 @@ class Tell(unittest.TestCase):
         said = json.loads(out)["hookSpecificOutput"]
         self.assertEqual((said["hookEventName"], said["permissionDecision"]), ("PreToolUse", "ask"))
         self.assertEqual(said["permissionDecisionReason"], "Your agent wants to run git push --force: force push. Allow?\n"
-                                                           "Allowing records it as allowed by you in Claude Code.")
+                                                           "Allowing records it as allowed by you in Claude Code. [see it: run `tracekit view --dev`]")
         self.assertNotIn("approvals", said["permissionDecisionReason"])   # the route to approve is in the feed and the view
         with open(claude_code._state("s1", "t1")) as f:   # PostToolUse reads this: the call ran if it comes
             self.assertEqual(json.load(f)["prompted"], True)
@@ -97,8 +106,8 @@ class Tell(unittest.TestCase):
     def test_the_person_never_reads_the_models_guidance(self):
         deny = "[tracekit] BLOCKED, nothing ran.\nWhy: touching a thing\nInstead: do x\nAgent: tell the person"
         hold = "[tracekit] HELD, nothing ran: apr-1.\nWhy: y\nPerson: look with `! tracekit approvals show apr-1`.\nAgent: ask"
-        self.assertEqual(claude_code._person_line(deny, "Read a"), "[tracekit] Stopped your agent: Read a. Why: touching a thing.")
-        self.assertEqual(claude_code._person_line(hold, "x"), hold.rsplit("\n", 1)[0])
+        self.assertEqual(claude_code._person_line(deny, "Read a"), "[tracekit] Stopped your agent: Read a. Why: touching a thing. [see it: run `tracekit view --dev`]")
+        self.assertEqual(claude_code._person_line(hold, "x"), hold.rsplit("\n", 1)[0] + "\n[see it: run `tracekit view --dev`]")
 
     def test_a_hold_is_blocked_where_the_prompt_is_not_the_persons(self):
         args = ("Bash", {"command": "git push --force"})
@@ -145,7 +154,8 @@ class Summary(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(dir="/tmp")
         self.addCleanup(shutil.rmtree, self.dir, True)
-        env = mock.patch.dict(os.environ, {"TRACEKIT_RUNTIME_DIR": self.dir})
+        env = mock.patch.dict(os.environ, {"TRACEKIT_RUNTIME_DIR": self.dir, "HOME": self.dir, "XDG_DATA_HOME": self.dir,
+                                           "LOCALAPPDATA": self.dir})
         env.start()
         self.addCleanup(env.stop)
         with open(claude_code._state("s1"), "w") as f:
@@ -165,8 +175,7 @@ class Summary(unittest.TestCase):
         self.count("Bash", {"command": "git push origin main"}, "ran git push origin main, allowed by you")
         said = claude_code._summary(self.client, self.run_, "s1")
         self.assertEqual(said, "[tracekit] This session: 7 calls · edited 2 files · ran tests 2 times · 1 risky action "
-                               "(ran git push origin main, allowed by you) · recording complete, no gaps · see it: run "
-                               "`tracekit view --dev` in another terminal, then open run r1")
+                               "(ran git push origin main, allowed by you) · recording complete, no gaps [see it: run `tracekit view --dev`]")
 
     def test_one_call_one_test_and_nothing_since_the_last_summary(self):
         self.count("Bash", {"command": "pytest"})
@@ -184,10 +193,10 @@ class Summary(unittest.TestCase):
             {"run_seq": 4, "type": "capture.gap", "data": {"kind": "tailer_lost"}},
             {"run_seq": 5, "type": "capture.gap", "data": {"kind": "executed_against_policy"}},
             {"run_seq": 6, "type": "tool.result", "data": {}}], "next_seq": None}
-        self.assertIn("1 recording gap · see it", claude_code._summary(self.client, self.run_, "s1"))
+        self.assertIn("1 recording gap [see it", claude_code._summary(self.client, self.run_, "s1"))
         self.count("Read", {"file_path": "a"})
         self.run_.call.return_value = {"events": [], "next_seq": None}
-        self.assertIn("1 recording gap · see it", claude_code._summary(self.client, self.run_, "s1"))
+        self.assertIn("1 recording gap [see it", claude_code._summary(self.client, self.run_, "s1"))
         self.assertEqual(self.run_.call.call_args.kwargs["from_seq"], 7)   # reads on from where it stopped
 
     def test_stopped_calls_are_counted(self):
@@ -206,10 +215,11 @@ class RealSigner(unittest.TestCase):
         env = mock.patch.dict(os.environ, {
             "TRACEKIT_RUNTIME_DIR": os.path.join(self.dir, "run"), "TRACEKIT_DEV_IDLE": "60", "PYTHONPATH": ROOT,
             "HOME": os.path.join(self.dir, "home"), "XDG_DATA_HOME": os.path.join(self.dir, "data"),
-            "LOCALAPPDATA": os.path.join(self.dir, "data"), "TRACEKIT_NOTIFY": "0"})
+            "LOCALAPPDATA": os.path.join(self.dir, "data"), "TRACEKIT_NOTIFY": "0",
+            "TRACEKIT_VIEW_PORT": str(free_port())})
         env.start()
         self.addCleanup(env.stop)
-        for k in ("TRACEKIT_SIGNER", "TRACEKIT_FAIL_CLOSED", "TRACEKIT_POLICY", claude_code.WAIT_ENV):
+        for k in ("TRACEKIT_SIGNER", "TRACEKIT_FAIL_CLOSED", "TRACEKIT_POLICY", claude_code.WAIT_ENV, "TRACEKIT_VIEW_LINKS"):
             os.environ.pop(k, None)
         self.addCleanup(autospawn.down)
         self.cwd = os.path.join(self.dir, "cwd")
@@ -229,32 +239,43 @@ class RealSigner(unittest.TestCase):
         return pre, post
 
     def test_a_session_as_the_person_sees_it(self):
+        from tracekit.signer import notice
         self.assertEqual(self.hook("SessionStart", source="startup"), (0, None))
+        home = autospawn.data_dir()
+        for _ in range(200):   # the dev signer starts its viewer in the background
+            if notice.view_base(home):
+                break
+            time.sleep(0.1)
+        base = notice.view_base(home)
+        self.assertRegex(base, r"^http://127\.0\.0\.1:\d+/\?token=[\w-]{20,}$")
+        see = r"\[see it: " + re.escape(base) + r"#%s\]"
         for n, (tool, args) in enumerate((("Read", {"file_path": "a.py"}), ("Edit", {"file_path": "a.py"}),
                                           ("Bash", {"command": "pytest -q"})), 1):
             self.assertEqual(self.call(n, tool, args)[0], (0, None), tool)   # ordinary calls: nothing said
-        # a secret read the policy lets through (a rule labelled secrets_access), with what it did
+        # a secret read the policy lets through (a rule labelled secrets_access), with what it is doing
         (code, out), _ = self.call(4, "Bash", {"command": "cat ~/.npmrc"})
-        self.assertEqual((code, out), (0, {"systemMessage": "[tracekit] Your agent is reading a secret: cat ~/.npmrc."}))
-        # a push to main is held: Claude Code's own prompt, with the reason
+        self.assertEqual(code, 0)
+        self.assertRegex(out["systemMessage"], r"^\[tracekit\] Your agent is reading a secret: cat ~/\.npmrc\. "
+                         + see % r"run=[0-9a-f]+&seq=\d+")
+        # a push to main is held: Claude Code's own prompt, short, with the reason
         (code, out), post = self.call(5, "Bash", {"command": "git push origin main"})
         said = out["hookSpecificOutput"]
         self.assertEqual((code, said["permissionDecision"]), (0, "ask"))
-        self.assertEqual(said["permissionDecisionReason"], "Your agent wants to run git push origin main: a push to the "
-                                                           "default branch or of tags, or a publish or deploy. Allow?\n"
-                                                           "Allowing records it as allowed by you in Claude Code.")
+        self.assertRegex(said["permissionDecisionReason"],
+                         r"^Your agent wants to run git push origin main: a push to the default branch or of tags, or a "
+                         r"publish or deploy\. Allow\?\nAllowing records it as allowed by you in Claude Code\. "
+                         + see % "approval=apr-[0-9a-f]+")
         self.assertEqual(post, (0, None))   # it ran: the person allowed it in the prompt
         # a credentials read is denied, never asked
         (code, out), _ = self.call(6, "Read", {"file_path": os.path.expanduser("~/.aws/credentials")})
         self.assertEqual((code, out["hookSpecificOutput"]["permissionDecision"]), (2, "deny"))
-        self.assertRegex(out["systemMessage"], r"^\[tracekit\] Stopped your agent: Read .*\.aws/credentials\. Why: reading or touching a credentials file\.$")
+        self.assertRegex(out["systemMessage"], r"^\[tracekit\] Stopped your agent: Read .*\.aws/credentials\. Why: reading "
+                         r"or touching a credentials file\. " + see % r"run=[0-9a-f]+&seq=\d+")
         code, out = self.hook("Stop")
         self.assertEqual(code, 0)
-        said = out["systemMessage"]
-        self.assertTrue(said.startswith("[tracekit] This session: 5 calls · edited 1 file · ran tests once · 1 stopped · "
-                                        "2 risky actions (read a secret (cat ~/.npmrc); ran git push origin main, "
-                                        "allowed by you in Claude Code's prompt) · recording complete, no gaps · see it: "
-                                        "run `tracekit view --dev` in another terminal, then open run "), said)
+        self.assertRegex(out["systemMessage"], r"^\[tracekit\] This session: 5 calls · edited 1 file · ran tests once · 1 "
+                         r"stopped · 2 risky actions \(read a secret \(cat ~/\.npmrc\); ran git push origin main, allowed by "
+                         r"you in Claude Code's prompt\) · recording complete, no gaps " + see % "run=[0-9a-f]+" + "$")
         self.assertEqual(self.hook("Stop"), (0, None))   # nothing new since: not said again
         # the record: the call ran against the hold, signed as that, and the harness's word beside it
         from tracekit.integrations.claude_code import _state
@@ -265,8 +286,7 @@ class RealSigner(unittest.TestCase):
         self.assertEqual(len(prompt), 1, [e["type"] for e in events])
         self.assertIn("executed_against_policy", [e["data"].get("kind") for e in events if e["type"] == "capture.gap"])
         # the signer's own notices of the same session, for any harness: the feed `tracekit watch` prints
-        from tracekit.signer import notice
-        feed = os.path.join(autospawn.data_dir(), notice.FEED)
+        feed = os.path.join(home, notice.FEED)
         for _ in range(100):
             if os.path.exists(feed) and len(open(feed).read().splitlines()) >= 6:
                 break
@@ -274,12 +294,131 @@ class RealSigner(unittest.TestCase):
         with open(feed) as f:
             told = [json.loads(line)["text"] for line in f]
         self.assertEqual(len(told), 6, told)
-        self.assertEqual(told[:2], ["Your agent is reading a secret (Bash; TK-F034).",
-                                    "Your agent just did this: reading a secret (Bash)."])
+        link = lambda frag: r" " + see % frag   # noqa: E731
+        seq = r"run=[0-9a-f]+&seq=\d+"
+        self.assertRegex(told[0], r"^Your agent is reading a secret \(Bash; TK-F034\)\." + link(seq) + "$")
+        self.assertRegex(told[1], r"^Your agent just did this: reading a secret \(Bash\)\." + link(seq) + "$")
         self.assertRegex(told[2], r"^Your agent is trying this and waits for you: a push to the default branch or of tags, "
-                                  r"or a publish or deploy \(Bash; TK-A056.*\)\. Are you sure\? `tracekit approvals show apr-")
-        self.assertTrue(told[3].startswith("A call ran that the policy had held or denied, without a Tracekit approval"),
-                        told[3])
-        self.assertEqual(told[4], "Tracekit incident opened: executed_against_policy.")
-        self.assertEqual(told[5], "Your agent tried this and Tracekit stopped it: reading or touching a credentials file "
-                                  "(Read; TK-S004, TK-F005, TK-F033).")
+                                  r"or a publish or deploy \(Bash; TK-A056.*\)\. Are you sure\? `tracekit approvals show "
+                                  r"apr-[0-9a-f]+`" + link("approval=apr-[0-9a-f]+") + "$")
+        self.assertRegex(told[3], r"^A call ran that the policy had held or denied, without a Tracekit approval" + ".*"
+                         + link(seq) + "$")
+        self.assertRegex(told[4], r"^Tracekit incident opened: executed_against_policy\." + link("run=[0-9a-f]+") + "$")
+        self.assertRegex(told[5], r"^Your agent tried this and Tracekit stopped it: reading or touching a credentials file "
+                                  r"\(Read; TK-S004, TK-F005, TK-F033\)\." + link(seq) + "$")
+
+    def test_the_viewer_the_link_opens_wants_its_token_and_listens_on_loopback_only(self):
+        from tracekit.signer import notice
+        self.assertEqual(self.hook("SessionStart", source="startup"), (0, None))
+        home = autospawn.data_dir()
+        for _ in range(200):
+            if notice.view_base(home):
+                break
+            time.sleep(0.1)
+        base = notice.view_base(home)
+        port = int(os.environ["TRACEKIT_VIEW_PORT"])
+        self.assertTrue(base.startswith(f"http://127.0.0.1:{port}/?token="))
+        import urllib.error
+        import urllib.request
+        with self.assertRaises(urllib.error.HTTPError) as refused:   # no token: no access
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=10)
+        self.assertIn(refused.exception.code, (401, 403))
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request("GET", "/?token=" + base.split("token=")[1])   # the link's own token is exchanged for a session
+        answer = conn.getresponse()
+        self.assertIn(answer.status, (200, 302, 303))
+        self.assertTrue(answer.getheader("Set-Cookie") or answer.status == 200)
+        conn.close()
+        for name in (notice.TOKEN_FILE,):
+            self.assertEqual(os.stat(os.path.join(home, name)).st_mode & 0o777, 0o600)
+        try:
+            found = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+        except OSError:   # a host name that does not resolve: no other address to try
+            found = []
+        other = {a[4][0] for a in found} - {"127.0.0.1"}
+        for address in other:   # not on this machine's other addresses
+            with self.assertRaises(OSError), socket.create_connection((address, port), 1):
+                pass
+
+
+class Links(unittest.TestCase):
+    """The link of each record kind, and the viewer's start (reused by a second one, loopback only)."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(dir="/tmp")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def test_the_fragment_of_each_record_kind_is_what_the_viewer_reads(self):
+        """terminal.html's linkOf/heldAt: `#run=<run>&seq=<seq>` opens a call of a run, `#approval=apr-…` the call a hold
+        holds, `#run=<run>` a run."""
+        from tracekit.signer import notice
+        e = {"run_id": "r1", "run_seq": 7}
+        words = notice.Words()
+        said = {}
+        for name, rec in (("deny", {"type": "policy.decision", "data": {"decision": "deny", "rule_ids": ["TK-S004"], "tool": "Read"}, **e}),
+                          ("gap", {"type": "capture.gap", "data": {"kind": "tailer_lost"}, **e}),
+                          ("incident", {"type": "incident.opened", "data": {"trigger": "t"}, **e}),
+                          ("ask", {"type": "approval.request", "data": {"approval_id": "apr-9", "decision_id": "d"}, **e})):
+            said[name] = words(rec)[2]
+        self.assertEqual(said, {"deny": "#run=r1&seq=7", "gap": "#run=r1&seq=7", "incident": "#run=r1",
+                                "ask": "#approval=apr-9"})
+        for frag in said.values():   # each parses as the page's URLSearchParams
+            from urllib.parse import parse_qs
+            self.assertTrue(set(parse_qs(frag[1:])) <= {"run", "seq", "approval"}, frag)
+
+    def test_with_no_viewer_the_link_is_the_command_that_opens_it_and_slack_gets_no_token(self):
+        from tracekit.signer import notice
+        self.assertEqual(notice.see(self.dir, "#run=r1"), "[see it: run `tracekit view --dev`]")
+        with open(os.path.join(self.dir, notice.URL_FILE), "w") as f:
+            f.write("http://127.0.0.1:7778/?token=SECRET")
+        self.assertEqual(notice.see(self.dir, "#run=r1&seq=3"), "[see it: http://127.0.0.1:7778/?token=SECRET#run=r1&seq=3]")
+        self.assertEqual(notice.see(self.dir, "#run=r1", token=False), "[see it: http://127.0.0.1:7778/#run=r1]")
+
+    def test_the_slack_message_carries_the_link_without_the_token(self):
+        from tracekit.signer import notice, webhook
+        from tracekit.signer.notice import URL_FILE
+        with open(os.path.join(self.dir, URL_FILE), "w") as f:
+            f.write("http://127.0.0.1:7778/?token=SECRET")
+        s = webhook.Sender("https://hooks.slack.test/x", notice.KINDS, None, mock.Mock(), fmt="slack", home=self.dir)
+        self.addCleanup(s.close)
+        with mock.patch.object(webhook, "post", return_value=200) as post:
+            s.put([{"event": {"type": "capture.gap", "data": {"kind": "k"}, "run_id": "r1", "run_seq": 4}, "hash": "h"}])
+            for _ in range(100):
+                if post.called:
+                    break
+                time.sleep(0.05)
+        text = json.loads(post.call_args.args[1])["text"]
+        self.assertIn("http://127.0.0.1:7778/#run=r1&amp;seq=4", text)
+        self.assertNotIn("SECRET", text)
+
+    def test_a_second_start_reuses_the_viewer_and_a_busy_port_gets_none(self):
+        from tracekit.signer import notice
+        port = free_port()
+        with mock.patch.dict(os.environ, {notice.PORT_ENV: str(port)}), mock.patch.object(notice.subprocess, "Popen") as popen, \
+                mock.patch.object(notice.time, "sleep"):
+            popen.return_value.poll.return_value = None
+            with socket.socket() as busy:   # something else holds the port: no viewer, no link
+                busy.bind(("127.0.0.1", port))
+                busy.listen()
+                viewer = notice.Viewer(self.dir)
+                viewer._start()
+                popen.assert_not_called()
+                self.assertIsNone(notice.view_base(self.dir))
+                with open(os.path.join(self.dir, notice.URL_FILE), "w") as f:   # a viewer of ours is there: reused
+                    f.write(f"http://127.0.0.1:{port}/?token=T")
+                notice.Viewer(self.dir)._start()
+                popen.assert_not_called()
+                self.assertEqual(notice.view_base(self.dir), f"http://127.0.0.1:{port}/?token=T")
+            viewer._start()   # nothing listens now: one is started, on loopback, with the token in its environment
+            argv, kw = popen.call_args.args[0], popen.call_args.kwargs
+            self.assertEqual(argv[argv.index("--host") + 1], "127.0.0.1")
+            self.assertEqual(argv[argv.index("--port") + 1], str(port))
+            self.assertEqual(kw["env"]["TRACEKIT_VIEW_TOKEN"], open(os.path.join(self.dir, notice.TOKEN_FILE)).read())
+            self.assertNotIn("0.0.0.0", argv)
+
+    def test_the_variable_turns_the_viewer_off(self):
+        from tracekit.signer import notice
+        with mock.patch.dict(os.environ, {notice.VIEW_ENV: "0"}), mock.patch.object(notice.threading, "Thread") as t:
+            notice.Viewer(self.dir).start()
+        t.assert_not_called()

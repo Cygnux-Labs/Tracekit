@@ -162,10 +162,11 @@ class Sender:
     """POSTs the OCSF events of the records given to `put` that fall under `events` to `url`. `dropped`: a metrics
     Counter by reason (queue_full, failed, shutdown)."""
 
-    def __init__(self, url, events, secret, dropped, fmt="ocsf"):
+    def __init__(self, url, events, secret, dropped, fmt="ocsf", home=None):
         """`fmt`: ocsf, or a channel of notice.py's notices (desktop, feed, slack): `events` are then notice kinds, and
         `url` the channel's address (a file for feed, the Slack URL)."""
         self.url, self.events, self.secret, self.dropped, self.fmt = url, set(events), secret, dropped, fmt
+        self.home = home   # the data dir whose viewer a notice links to (notice.see)
         self.words = notice.Words() if fmt != "ocsf" else None
         self._q, self._stop = queue.Queue(QUEUE), threading.Event()
         self._thread = threading.Thread(target=self._loop, name="tracekit-signer-webhook", daemon=True)
@@ -182,7 +183,7 @@ class Sender:
                     continue
                 if not (said and said[0] in self.events):
                     continue
-                r = dict(r, said=said[1])
+                r = dict(r, said=said[1:])
             elif not kinds(r["event"]) & self.events:
                 continue
             try:
@@ -227,13 +228,15 @@ class Sender:
     def _body(self, batch):
         if self.fmt == "ocsf":
             return json.dumps([ocsf(r) for r in batch]).encode()
-        return json.dumps([r["said"] for r in batch]).encode()
+        return json.dumps([r["said"] for r in batch]).encode()   # [sentence, viewer fragment]
 
     def _send(self, body):
         """The status of delivering `body`: a POST, or 200 once a local channel has it (a failure there is 500: retried)."""
         if self.fmt == "ocsf":
             return post(self.url, body, self.secret)
-        texts = json.loads(body)
+        said = json.loads(body)
+        # Slack's link has no token: the viewer's token is the person's, and Slack is not where it belongs
+        texts = [f"{t} {notice.see(self.home, frag, token=self.fmt != 'slack')}" for t, frag in said]
         if self.fmt == "slack":
             return post(self.url, json.dumps({"text": "\n".join(_slack(t) for t in texts)}).encode())
         try:

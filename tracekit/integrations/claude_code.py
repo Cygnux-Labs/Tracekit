@@ -245,23 +245,34 @@ def _skew(client, sid):
     return notice
 
 
-def _person_line(msg, what):
+def _at(run, d):
+    """The viewer's link fragment that opens the call decision `d` of `run` made."""
+    return f"#run={run.run_id}&seq={d.get('run_seq', 0)}"
+
+
+def _see(frag):
+    """`[see it: URL]`, the link that opens `frag` in the viewer (tracekit.signer.notice.see), or the command that opens it."""
+    from tracekit.signer import notice
+    return notice.see(autospawn.data_dir(), frag)
+
+
+def _person_line(msg, what, frag=""):
     """What the person sees of a block `msg`: a deny in one line (what was stopped and why), a hold with the commands that
     answer it; never the Agent line, which is for the model."""
     lines = msg.split("\n")
     if any(l.startswith("Person:") for l in lines):
-        return "\n".join(l for l in lines if not l.startswith("Agent:"))
+        return "\n".join(l for l in lines if not l.startswith("Agent:")) + f"\n{_see(frag)}"
     why = next((l[len("Why: "):] for l in lines if l.startswith("Why: ")), "the policy says no")
-    return f"[tracekit] Stopped your agent: {what}. Why: {why}."
+    return f"[tracekit] Stopped your agent: {what}. Why: {why}. {_see(frag)}"
 
 
-def _block(msg, what="a call"):
+def _block(msg, what="a call", frag=""):
     """Block a call with `msg` (stopped): on stderr, and for Claude Code also as its JSON deny, whose reason the model
     reads (in place of the hook's command line and stderr) and whose systemMessage, `_person_line`, the person sees. -> 2,
     the exit code that blocks the call even where the JSON isn't read."""
     print(msg, file=sys.stderr)
     if AGENT == "claude-code":
-        print(json.dumps({"systemMessage": _person_line(msg, what), "hookSpecificOutput": {
+        print(json.dumps({"systemMessage": _person_line(msg, what, frag), "hookSpecificOutput": {
             "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": msg}}))
     return 2
 
@@ -358,10 +369,7 @@ def _summary(client, run, sid):
     parts += [f"{len(risky)} risky action{'s' * (len(risky) != 1)} ({'; '.join(risky[-3:])})"] * bool(risky)
     parts.append("recording complete, no gaps" if not t["gaps"] else
                  f"{t['gaps']} recording gap{'s' * (t['gaps'] != 1)}")
-    program, named = person_cmd(client.signer)
-    parts.append(f"see it: run `{program} view --dev{named}` in another terminal, then open run {run.run_id}"
-                 if not system_signer(client.signer) else f"run {run.run_id}")
-    return "[tracekit] This session: " + " · ".join(parts)
+    return "[tracekit] This session: " + " · ".join(parts) + f" {_see(f'#run={run.run_id}')}"
 
 
 def system_signer(signer):
@@ -963,7 +971,7 @@ def _pre(client, p, sid, tid, end=None):
         _not_run(client, sid, tid, msg, event_hash({"tool": tool, "args": args}), refused)
         with contextlib.suppress(OSError):   # (the summary's count: no reason to let the call run)
             _bump(sid, lambda t: t.update(stopped=t.get("stopped", 0) + 1))
-        return _block(msg, _what(tool, args))
+        return _block(msg, _what(tool, args), _at(run, d))
 
     def keep(**more):
         files.write_json(_state(sid, tid), {"run_id": run.run_id, "tool_call_id": tid, "decision_id": d["decision_id"],
@@ -1031,7 +1039,7 @@ def _pre(client, p, sid, tid, end=None):
                 print(json.dumps({"hookSpecificOutput": {
                     "hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason":
                     f"Your agent wants to run {_what(tool, args)}: {_why(d)}. Allow?\n"
-                    "Allowing records it as allowed by you in Claude Code."}}))
+                    f"Allowing records it as allowed by you in Claude Code. {_see(f'#approval={aid}')}"}}))
                 return 0
             return block(stopped(f"HELD, nothing ran: {aid}{_rules(d['rule_ids'])}"
                                   + (f", expires {expires}." if expires else "."), reason,
@@ -1059,7 +1067,7 @@ def _pre(client, p, sid, tid, end=None):
         print(note, file=sys.stderr)
     risk = _risk(tool, args, d, "you approved it")
     if risk and not note:
-        _tell(risk[0])
+        _tell(f"{risk[0]} {_see(_at(run, d))}")
     keep(**{"approval_id": aid} if d["decision"] == "ask" else {}, **{"risky": risk[1]} if risk else {})
     return 0
 

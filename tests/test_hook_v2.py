@@ -1490,7 +1490,7 @@ class HeldCalls(unittest.TestCase):
         reply = json.loads(out)   # Claude Code shows the person the systemMessage and the model the deny's reason
         self.assertEqual((reply["systemMessage"], reply["hookSpecificOutput"]["permissionDecisionReason"],
                           reply["hookSpecificOutput"]["permissionDecision"]),
-                         ("\n".join([head, why, instead, person]), err.strip(), "deny"))   # no Agent line for the person
+                         ("\n".join([head, why, instead, person, "[see it: run `tracekit view --dev`]"]), err.strip(), "deny"))   # no Agent line for the person
         return aid
 
     def ran(self, answer):
@@ -1498,7 +1498,7 @@ class HeldCalls(unittest.TestCase):
         code, out, err = answer
         self.assertEqual((code, err), (0, ""))
         said = json.loads(out)["systemMessage"]
-        self.assertRegex(said, r"^\[tracekit\] Your agent is running .* \(uploading to cloud storage\); you approved it\.$")
+        self.assertRegex(said, r"^\[tracekit\] Your agent is running .* \(uploading to cloud storage\); you approved it\. \[see it: run `tracekit view --dev`\]$")
 
     def approvals(self, *args):
         """`tracekit approvals ARGS` as the person, from another terminal."""
@@ -1516,7 +1516,7 @@ class HeldCalls(unittest.TestCase):
         reply = json.loads(out)
         self.assertEqual((reply["hookSpecificOutput"]["permissionDecisionReason"],
                           reply["hookSpecificOutput"]["permissionDecision"]), (err.strip(), "deny"))
-        self.assertRegex(reply["systemMessage"], r"^\[tracekit\] Stopped your agent: pkill tracekitd\. Why: .+\.$")
+        self.assertRegex(reply["systemMessage"], r"^\[tracekit\] Stopped your agent: pkill tracekitd\. Why: .+\. \[see it: run `tracekit view --dev`\]$")
         self.assertNotIn("\n", reply["systemMessage"])   # one line for the person; the Agent guidance is the model's
         self.assertTrue(err.startswith("[tracekit] BLOCKED, nothing ran, and no one can approve it (TK-D007).\nWhy: "),
                         err)
@@ -2318,7 +2318,8 @@ class HoldLine(unittest.TestCase):
         err, out = io.StringIO(), io.StringIO()
         with mock.patch.object(claude_code, "_run", decide), contextlib.redirect_stderr(err), \
                 contextlib.redirect_stdout(out), mock.patch.dict(os.environ, {claude_code.WAIT_ENV: wait}), \
-                mock.patch.object(claude_code, "AGENT", "claude-code"):   # an in-process harness hook sets another
+                mock.patch.object(claude_code, "AGENT", "claude-code"), \
+                mock.patch.object(claude_code, "_see", lambda frag: "[see it: run `tracekit view --dev`]"):   # an in-process harness hook sets another
             code = claude_code._pre(client, {"tool_name": "Bash", "tool_input": {"command": "x"}}, "s1", "t1")
         return code, err.getvalue().splitlines(), out.getvalue()
 
@@ -2354,7 +2355,7 @@ class HoldLine(unittest.TestCase):
                                   f"Agent: {HELD_AGENT}"])
                 self.assertEqual(lines, held.split("\n"))   # no waiting line: nothing waited
                 self.assertEqual(self.waits, [0])   # one look, to see whether an agent approved it already
-                self.assertEqual(json.loads(out), {"systemMessage": held.rsplit("\n", 1)[0], "hookSpecificOutput": {
+                self.assertEqual(json.loads(out), {"systemMessage": held.rsplit("\n", 1)[0] + "\n[see it: run `tracekit view --dev`]", "hookSpecificOutput": {
                     "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": held}})
 
     def test_a_held_call_asks_the_person_approve_or_skip(self):

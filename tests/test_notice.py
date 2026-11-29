@@ -14,7 +14,7 @@ from tracekit.signer import metrics, notice, webhook
 
 
 def rec(type_, seq=1, **data):
-    return {"event": {"type": type_, "data": data, "seq": seq}, "hash": f"h{seq}"}
+    return {"event": {"type": type_, "data": data, "seq": seq, "run_id": "r1", "run_seq": seq + 10}, "hash": f"h{seq}"}
 
 
 def decision(decision_, rule_ids, tool="Bash", tid="t1", did="d1"):
@@ -24,7 +24,7 @@ def decision(decision_, rule_ids, tool="Bash", tid="t1", did="d1"):
 class Sentences(unittest.TestCase):
     def say(self, *records):
         words = notice.Words()
-        return [x for r in records if (x := words(r["event"]))]
+        return [x[:2] for r in records if (x := words(r["event"]))]
 
     def test_an_ordinary_call_is_nothing_to_tell(self):
         self.assertEqual(self.say(decision("allow", []), rec("tool.result", tool_use_id="t1", ok=True)), [])
@@ -112,7 +112,7 @@ class Channels(unittest.TestCase):
         out = io.StringIO()
         notice.watch(path, out, follow=False)
         self.assertRegex(out.getvalue(), r"^\d\d:\d\d:\d\d Your agent tried this and Tracekit stopped it: reading or "
-                                         r"touching a credentials file \(Read; TK-S004\)\.\n$")
+                                         r"touching a credentials file \(Read; TK-S004\)\. \[see it: run `tracekit view --dev`\]\n$")
 
     def test_watch_follows_and_tells_only_what_comes_after_it_started(self):
         path = os.path.join(self.dir, notice.FEED)
@@ -134,7 +134,7 @@ class Channels(unittest.TestCase):
         s.put([rec("capture.gap", kind="k")])
         self.assertTrue(self.wait(lambda: os.path.exists(path)))
         with open(path) as f:
-            self.assertEqual([json.loads(l)["text"] for l in f], ["The record has a gap: k."])
+            self.assertEqual([json.loads(l)["text"] for l in f], ["The record has a gap: k. " + "[see it: run `tracekit view --dev`]"])
 
     def test_the_desktop_channel_shows_each_sentence_and_the_variable_turns_it_off(self):
         with mock.patch.object(sys, "platform", "darwin"), mock.patch.dict(os.environ, {notice.OFF_ENV: "1"}), \
