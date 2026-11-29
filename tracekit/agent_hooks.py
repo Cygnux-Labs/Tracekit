@@ -2137,8 +2137,8 @@ def _person_options(line):
 def _fit(lines, limit=500):
     """`lines` (a stop's first line, then its Why, Instead, Person and Agent lines, then any waiting line) in at most
     `limit` characters, in order, whole lines only: each line is kept if what comes before it leaves room, a Person
-    line as far as its whole commands go (_person_options). A Person line that can't be shown at all takes the
-    Instead line's place, since the person needs the commands more; the first line is cut at a space at worst."""
+    line as far as its whole commands go (_person_options). When leaving the Instead line out shows more of the Person
+    line, it is left out, since the person needs the commands more; the first line is cut at a space at worst."""
     head, *rest = lines
     if len(head) > limit:
         head = head[:limit - 1].rsplit(" ", 1)[0] + "…"
@@ -2154,11 +2154,9 @@ def _fit(lines, limit=500):
             else:
                 out.append(None)
         return out
-    out = fill(rest)
-    for i, line in enumerate(rest):
-        if line.startswith("Person: ") and out[i + 1] is None:
-            out = fill([x for x in rest if not x.startswith("Instead: ")])
-            break
+    def person(out):
+        return max((len(x) for x in out if x and x.startswith("Person: ")), default=0)
+    out = max(fill(rest), fill([x for x in rest if not x.startswith("Instead: ")]), key=person)   # a tie: with Instead
     return "\n".join(x for x in out if x is not None)
 
 

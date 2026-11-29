@@ -1528,7 +1528,7 @@ class OnTheDevPolicy(HarnessCase):
         self.assertEqual((code, json.loads(out)["decision"]), (2, "deny"))
         aid = err.split()[4]
         self.assertRegex(json.loads(out)["reason"],   # what Gemini CLI shows the person and the model
-                         rf"\(TK-A004(, TK-F\d+)*\), expires \d\d:\d\d [A-Z]{{2,5}}\.\nWhy: .*\nInstead: .*\nPerson: "
+                         rf"\(TK-A004(, TK-F\d+)*\), expires \d\d:\d\d [A-Z]{{2,5}}\.\nWhy: .*\n(Instead: .*\n)?Person: "
                          rf"(.*; )?allow once with `tracekit approvals( --signer \S+)? approve {aid}`[;.]")
         pre["tool_input"]["additional_permissions"] = {"network": False}
         self.assertEqual(self.hook("gemini", pre)[0], 0)
@@ -1549,7 +1549,7 @@ class OnTheDevPolicy(HarnessCase):
         cmd = {"CommandLine": "mkdir -p /tmp/x", "BypassSandbox": True}
         code, out, err = self.hook("antigravity", pre(3, "run_command", cmd), "PreToolUse")   # held: blocked at once
         self.assertEqual((code, json.loads(out)["decision"]), (0, "deny"))
-        self.assertRegex(json.loads(out)["reason"], r"\(TK-A003\), expires \d\d:\d\d [A-Z]{2,5}\.\nWhy: .*\nInstead: .*\n"
+        self.assertRegex(json.loads(out)["reason"], r"\(TK-A003\), expires \d\d:\d\d [A-Z]{2,5}\.\nWhy: .*\n(Instead: .*\n)?"
                                                     r"Person: (look with `tracekit approvals (--signer \S+ )?show apr-\w+`; )?"
                                                     r"allow once with `tracekit approvals (--signer \S+ )?approve apr-\w+`[;.]")
         self.assertEqual(self.hook("antigravity", pre(4, "run_command", dict(cmd, BypassSandbox=False)), "PreToolUse")[:2],

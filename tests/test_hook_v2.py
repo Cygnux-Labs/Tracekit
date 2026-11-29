@@ -1832,17 +1832,22 @@ class HeldCalls(unittest.TestCase):
 
         msg, err, aid = pre("m1")
         self.assertGreater(len(err), 500)
-        # the person's commands right after the first line: the cut takes the end of the reasons and the agent's line
+        # whole lines only: the first line, the reasons and the person's commands, which the longest hold's Instead
+        # line gives way to; the agent's line is the one dropped
         head, why, instead, commands, agent = err.split("\n")
         self.assertEqual(commands, person(aid))
-        self.assertEqual((len(msg), msg), (500, "\n".join([head, commands, why, instead, agent])[:499] + "…"))
+        self.assertEqual(msg, "\n".join([head, why, commands]))
+        self.assertLessEqual(len(msg), 500)
         self.assertTrue(msg.startswith(f"[tracekit] HELD, nothing ran: {aid} (TK-A043), expires "), msg)
         self.assertIn("\nWhy: moving money", msg)
         self.approvals("reject", aid)
         msg, _, again = pre("m2")
-        self.assertIn(f"\n{person(again)}\nWhy: a person rejected this exact call ({aid}, by uid:{os.getuid()}); ask "
-                      "them before trying again; moving money", msg)
-        self.assertTrue(msg.endswith("…"), msg)
+        lines = msg.split("\n")
+        self.assertLessEqual(len(msg), 500)
+        self.assertTrue(lines[1].startswith(f"Why: a person rejected this exact call ({aid}, by uid:{os.getuid()}); ask "
+                                            "them before trying again; moving money"), msg)
+        self.assertTrue(lines[-1].startswith("Person: ") and f"approve {again}`" in lines[-1], msg)   # whole commands
+        self.assertTrue(all(x.count("`") % 2 == 0 for x in lines), msg)
         msg, err, waited = pre("m3", wait="1")   # nobody answers within the wait
         self.assertTrue(err.startswith(f"[tracekit] waiting for approval {waited} (TK-A043): a person approves it "
                                        f"from another terminal with `tracekit approvals approve {waited}` or rejects "
@@ -1850,8 +1855,9 @@ class HeldCalls(unittest.TestCase):
                                        f"exact call ({aid}, "), err)
         with self.subTest("unanswered: the held line first"):
             self.assertTrue(msg.startswith(f"[tracekit] HELD, nothing ran: {waited} (TK-A043), expires "), msg)
-            self.assertIn(f"\n{person(waited)}\nWhy: a person rejected", msg)
-            self.assertTrue(msg.endswith("…"), msg)
+            self.assertIn("\nWhy: a person rejected this exact call", msg)
+            self.assertTrue(msg.split("\n")[-1].startswith("Person: ") and f"approve {waited}`" in msg, msg)
+            self.assertTrue(all(x.count("`") % 2 == 0 for x in msg.split("\n")), msg)
         p = subprocess.Popen(cursor, shell=True, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, env=dict(os.environ, **{claude_code.WAIT_ENV: "30"}))
         p.stdin.write(payload("m4"))
@@ -1865,7 +1871,7 @@ class HeldCalls(unittest.TestCase):
         with self.subTest("rejected during the wait: the outcome first"):
             self.assertRegex(msg, rf"^\[tracekit\] NOT APPROVED, nothing ran: \S+ \(TK-A043\): rejected by "
                                   rf"uid:{os.getuid()}\.\nWhy: a person rejected this exact call \({aid}, ")
-            self.assertTrue(msg.endswith("…"), msg)
+            self.assertLessEqual(len(msg), 500)
 
     def test_a_command_the_policy_cant_read_says_why_and_the_readable_way(self):
         """#519: a hold for a command the parser can't read (a program named by a variable) gave no why, and its agent
@@ -2450,11 +2456,12 @@ class HoldLine(unittest.TestCase):
         self.assertIn("Don't reword around the hold, but do take an Instead step that's yours and say so; otherwise "
                       "wait for their answer.", held)
         self.assertEqual(held.count("Instead step"), 1)   # one rule, said once
-        # and both halves survive the 500 characters another harness's reply is cut to
+        # and another harness's reply, cut to 500 characters, keeps the Instead step and the commands whole and drops
+        # the agent's line, whole
         out = io.StringIO()
         agent_hooks._reply("codex", out, False, held.replace("! tracekit", "tracekit"), True)
         cut = json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecisionReason"]
-        self.assertIn("Don't reword around the hold, but do take an Instead step that's yours", cut)
+        self.assertEqual(cut.split("\n"), [x.replace("! tracekit", "tracekit") for x in lines[:-1]])
 
     def test_a_retry_in_an_agents_veto_delay_says_it_is_approved_and_how_long_to_wait(self):
         """An agent approver's approval reads `requested` while people may still revoke it: the held retry said to
