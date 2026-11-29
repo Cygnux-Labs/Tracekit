@@ -758,6 +758,39 @@ class FullPass(unittest.TestCase):
         self.assertTrue(chip)
         self.assertEqual(self.tape("own")[0], ["50 LOG"])   # a filter of their own
 
+    def test_a_runs_tape_is_oldest_first_and_a_calls_row_is_a_sentence_with_its_rules_at_the_end(self):
+        """The tape listed a run's calls newest first, as rule text ("HOLD Bash TK-A056 a push to the default branch ...")."""
+        needs_node(self)
+        out = json.loads(page_js(self.TAPE + ["ANSWER", "lastAnswer", "ended", "used", "callState", "FIELD", "subject", "VERBS",
+                                              "callSubject", "callRules", "callSentence"], """
+            const el = {}, $ = id => el[id] ??= { textContent: "", innerHTML: "" }, put = (id, h) => { $(id).innerHTML = h; };
+            const label = a => a.name, fmtT = String, rel = s => s, srcOf = () => "SIGNED", actMatch = () => true, ag = { name: "a1", id: "a1", session: "r1" };
+            let F = { agent: null, tool: null, file: null, flag: false, find: null, kind: null }, selected = null;
+            let tapeKey = [], tapeMax = 600, tapeShown = 0, PAGE = "run", V2 = true, WHY = null; const DROPPED = 0, MAXREC = 50000, TAPE_PAGE = 600;
+            const S = { recs: [], effects: new Map(), sessions: new Map() };
+            const act = (tool, input, o = {}) => ({ tool, input, agent: ag, approvals: [], flags: [], reasons: [], v2: { rules: [] }, ...o });
+            const said = [act("Bash", { command: "pytest  -q" }, { post: {} }), act("Edit", { file_path: "app.py" }, { post: {} }), act("Read", { file_path: "app.py" }, { post: {} }),
+              act("Bash", { command: "cat ~/.aws/credentials" }, { denied: true, v2: { rules: [{ id: "TK-S004" }, { id: "TK-F005" }] } }),
+              act("Bash", { command: "git push origin main" }, { v2: { decision: "ask", rules: [{ id: "TK-A056" }] } }),
+              act("Bash", {}, { denied: true, v2: { rules: [{ id: "TK-D003" }] } }), act("WebFetch", {}, { v2: { decision: "ask", rules: [] } }),
+              act("Bash", { command: "ls" }, { error: true }), act("Read", { file_path: "x" }, { denied: true }),
+              act("Bash", { command: "git push origin main" }, { v2: { decision: "ask" }, approvals: [{ v2: { approval: "reject" } }] })];
+            S.tape = said.map((act, i) => ({ ts: 10 + i, i, agent: ag, ev: "TOOL", act, text: act.tool, rec: { event: "PreToolUse" } }));
+            renderTape();
+            const cells = [...$("tape").innerHTML.matchAll(/<td class="c-time">(.*?)<\/td>.*?<span class="ptool">.*? <\/span>(.*?)<\/td>/g)].map(m => [m[1], m[2].replace(/<[^>]+>/g, "|")]);
+            process.stdout.write(JSON.stringify([cells, $("tapesum").textContent, said.map(callSentence)]));"""))
+        cells, summary, said = out
+        self.assertEqual([c[0] for c in cells], [str(n) for n in range(10, 20)])   # oldest first
+        self.assertEqual(summary, "10 events · oldest first")
+        self.assertEqual(said, ["Ran pytest -q", "Edited app.py", "Read app.py", "Tried cat ~/.aws/credentials: stopped",
+                                "git push origin main: held for you", "Tried a Bash call (command not recorded): stopped",
+                                "WebFetch (arguments not recorded): held for you", "Ran ls: failed", "Tried to read x: stopped",
+                                "git push origin main: held, then rejected"])
+        self.assertEqual(cells[3][1], "Tried cat ~/.aws/credentials: stopped |TK-S004 TK-F005|")   # the rule ids, muted, last
+        self.assertEqual(cells[4][1], "git push origin main: held for you |TK-A056|")
+        # TIMELINE's row keeps room for the command beside the HELD and rejected badges (it read "Bash g.")
+        self.assertRegex(PAGE, r"#wf \.ar \{\s*flex: 1 1 auto;\s*min-width: 14ch;")
+
     def test_an_alert_group_shows_its_newest_alerts_title(self):
         """ALERTS titled a group by its key, its numbers made "n": "RUN tracekit/signer · Integrity VERIFIED TO HEAD n"."""
         needs_node(self)
@@ -1078,7 +1111,7 @@ CALLS_JS = """
 
 
 # the TIMELINE BY CALL's rows: a run of 100 s to 180 s with a call in each state and a model turn (see Waterfall)
-WF_NAMES = ["esc", "plural", "lseq", "short", "j", "ANSWER", "lastAnswer", "ended", "used", "FILE_TOOLS", "category", "callState", "heldCall",
+WF_NAMES = ["esc", "plural", "lseq", "short", "j", "ANSWER", "lastAnswer", "ended", "used", "FILE_TOOLS", "category", "callState", "FIELD", "subject", "rel", "callSubject", "heldCall",
             "wfBars", "wfDur", "wfRel", "wfBytes", "wfTok", "wfTitleCase", "wfAgent", "wfHashed", "wfSize", "wfFailWord", "wfAnswer", "wfToolRow",
             "wfLlmRow", "WFMAX", "wfPlaying", "wfOpen", "wfStop", "wfPill", "wfGrown", "wfRowKey", "wfIn", "wfRows", "WFCMP", "tickStep", "wfModel", "wfRangeKey", "wfPhases", "wfTimingHtml", "wfRule", "wfCode",
             "wfDecisionHtml", "WFI", "wfSvg", "wfIconOf", "WFMODELS", "wfModelMark", "wfIconBox", "wfEvidenceHtml", "wfRetriesHtml", "WFTABS", "wfDrawerHtml", "wfLive"]

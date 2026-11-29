@@ -1115,6 +1115,11 @@
       color: var(--text)
     }
 
+    .tgt .rid {
+      color: var(--faint);
+      margin-left: .6em
+    }
+
     .dim {
       color: var(--muted)
     }
@@ -1690,8 +1695,8 @@
     }
 
     #wf .ar {
-      flex: 1 1 0;
-      min-width: 0;
+      flex: 1 1 auto;
+      min-width: 14ch;
       overflow: hidden;
       text-overflow: ellipsis;
       color: var(--muted)
@@ -5662,6 +5667,31 @@
       return ended(a) ? ["dim", "NO RESULT"] : ["s-run", "RUNNING"];
     }
 
+    // a call in plain words: "Ran pytest -q", "Tried cat ~/.aws/credentials: stopped", "git push origin main: held for you".
+    // It is made of the tool, the arguments the signer kept (none kept: said so) and the call's state (callState's words);
+    // its rule ids go to the end of the row (callRules)
+    const VERBS = Object.assign(Object.create(null), { Bash: ["Ran", ""], Read: ["Read", "to read"], Edit: ["Edited", "to edit"], MultiEdit: ["Edited", "to edit"], Write: ["Wrote", "to write"], NotebookEdit: ["Edited", "to edit"], WebFetch: ["Fetched", "to fetch"], WebSearch: ["Searched for", "to search for"], Grep: ["Searched for", "to search for"], Glob: ["Listed", "to list"] });
+    const callSubject = a => a.input && Object.keys(a.input).length ? rel(subject(a.tool, a.input), a.pre?.cwd).replace(/\s+/g, " ").trim() : (a.tool === "Bash" ? "command" : "arguments") + " not recorded";
+    const callRules = a => (a.v2 ? (a.v2.rules || []).map(x => x.id) : a.reasons || []).join(" ");
+    function callSentence(a) {
+      const what = callSubject(a), lost = / not recorded$/.test(what), [past, inf] = VERBS[a.tool] || [a.tool, ""];
+      const named = lost ? (a.tool === "Bash" ? "a Bash call (" + what + ")" : "(" + what + ")") : what;
+      const bare = a.tool === "Bash" ? named : a.tool + " " + named, did = VERBS[a.tool] ? past + " " + named : bare, tried = "Tried " + (inf ? inf + " " : a.tool === "Bash" ? "" : a.tool + " ") + named;
+      const w = callState(a)[1];
+      if (/^BLOCKED · RAN ANYWAY/.test(w)) return did + ": the policy blocked it, but it ran";
+      if (w === "BLOCKED") return tried + ": stopped";
+      if (w === "FAILED") return did + ": failed";
+      if (w === "TO ANSWER") return bare + ": held for you";
+      if (/RAN ANYWAY/.test(w)) return did + ": held, but it ran without an answer";
+      if (w === "NOT ANSWERED") return bare + ": held, nobody answered";
+      if (/^APPROVED/.test(w)) return (/RAN/.test(w) ? did : bare) + ": held, then approved";
+      if (w === "OK") return did;
+      if (w === "⚑ OK") return did + " (flagged)";
+      if (w === "RUNNING") return did + " (running)";
+      if (w === "NO RESULT") return did + ": no result";
+      return bare + ": held, then " + w.toLowerCase();
+    }
+
     // a model turn, for the TIMELINE: from the agent's previous record to this one (a turn records no start of its own)
     const llmTurn = (a, r, tin, tout) => ({ ts: r.ts, from: a.before, agent: a, model: r.model, tin, tout, cr: r.usage?.cache_read_input_tokens || 0, cw: r.usage?.cache_creation_input_tokens || 0, started: r.started, rec: r });
     function ingest(r) {
@@ -7357,9 +7387,9 @@
     const reader = r => r.rec?.event === "tk_note" && r.rec.v2?.purpose !== undefined ? JSON.stringify([r.rec.v2.principal, r.rec.v2.purpose]) : null;
     function tapeRow(row, isNew, n = 1) {
       const a = row.act, sel = selected && (selected === a || selected === row.rec) ? " sel" : "";
-      let tool = "", text = "", st = "", ms = "";
+      let tool = "", text = "", st = "", ms = "", tip = "", rules = "";
       if (a) {
-        tool = a.tool; text = a.target;
+        tool = a.tool; text = callSentence(a); tip = a.target; rules = callRules(a);
         if (a.child) text += `  → ${label(a.child)}`;
         st = callState(a);   // the call's final state; its approvals are the rows folded under it
         ms = a.ms != null ? a.ms : "";
@@ -7371,7 +7401,7 @@
       }
       // a row that is no signed record says where it comes from; a gap's code is in its tooltip
       const src = srcOf(row.rec), tag = src === "ANALYSIS" || (src === "WHY" && V2) ? src : "", code = row.rec?.v2?.kind;
-      return `<tr class="row${esc(isNew)}${esc(sel)}${row.under ? " sub" : ""}" data-i="${esc(row.i)}" tabindex="0"><td class="c-time">${esc(fmtT(row.ts))}</td><td class="c-agent" title="${esc(label(row.agent))}">${esc(label(row.agent))}</td><td class="c-ev ev-${esc(row.ev)}">${esc(EVWORD[row.ev] || row.ev)}</td><td class="c-tool">${esc(tool)}</td><td class="tgt${a ? "" : " dim"}" title="${esc((code ? code + ": " : "") + text.slice(0, 400))}">${tool ? `<span class="ptool">${esc(tool)} </span>` : ""}${tag ? `<span class="src">${esc(tag)}</span>` : ""}${n > 1 ? `<span class="n">×${esc(n)} </span>` : ""}${esc(text.slice(0, 300))}</td><td class="c-st">${st ? `<span class="${esc(st[0])}">${esc(st[1])}</span>` : ""}</td><td class="c-ms">${esc(ms)}</td></tr>`;
+      return `<tr class="row${esc(isNew)}${esc(sel)}${row.under ? " sub" : ""}" data-i="${esc(row.i)}" tabindex="0"><td class="c-time">${esc(fmtT(row.ts))}</td><td class="c-agent" title="${esc(label(row.agent))}">${esc(label(row.agent))}</td><td class="c-ev ev-${esc(row.ev)}">${esc(EVWORD[row.ev] || row.ev)}</td><td class="c-tool">${esc(tool)}</td><td class="tgt${a ? "" : " dim"}" title="${esc((code ? code + ": " : "") + (tip || text).slice(0, 400))}">${tool ? `<span class="ptool">${esc(tool)} </span>` : ""}${tag ? `<span class="src">${esc(tag)}</span>` : ""}${n > 1 ? `<span class="n">×${esc(n)} </span>` : ""}${esc(text.slice(0, 300))}${rules ? ` <span class="rid">${esc(rules)}</span>` : ""}</td><td class="c-st">${st ? `<span class="${esc(st[0])}">${esc(st[1])}</span>` : ""}</td><td class="c-ms">${esc(ms)}</td></tr>`;
     }
     // the tape's kind chips (v2 runs); with why logs, a way to the why log's own events (agents, types, search): on a
     // run's page, and on every page when no v2 runs are on the tape (tracekit view --why DIR, the why report)
@@ -7386,7 +7416,10 @@
       if (key.every((x, i) => x === tapeKey[i])) return;
       tapeKey = key;
       // by time, as the rows of several runs arrive run by run
-      const rows = S.tape.filter(r => !r.under && rowMatch(r)).sort((x, y) => x.ts - y.ts || x.i - y.i), shown = rows.slice(-tapeMax).reverse();
+      const rows = S.tape.filter(r => !r.under && rowMatch(r)).sort((x, y) => x.ts - y.ts || x.i - y.i), shown = rows.slice(-tapeMax);
+      // a run's page reads oldest first, what happened in order; DESK's feed keeps the newest on top
+      const asc = PAGE === "run";
+      if (!asc) shown.reverse();
       const fresh = rows.length - tapeShown; tapeShown = rows.length;
       // the same signer note in a row is one line ×N, and so are content reads in a row by one principal for one
       // purpose (tracekit view's, tracekit report's), of any run (a hundred records a read): the line shows the newest.
@@ -7395,20 +7428,21 @@
       for (const row of shown) {
         const last = items[items.length - 1];
         if (row.rec?.event === "tk_note" && last?.row.rec?.event === "tk_note" && last.row.agent === row.agent
-            && (last.row.text === row.text || reader(row) && reader(row) === reader(last.row))) last.n++;
+            && (last.row.text === row.text || reader(row) && reader(row) === reader(last.row))) { last.n++; if (asc) last.row = row; }
         else items.push({ row, n: 1 });
       }
       let html = "";
       items.forEach(({ row, n }, i) => {
-        html += tapeRow(row, i < fresh && fresh < 20 ? " new" : "", n);
+        html += tapeRow(row, (asc ? i >= items.length - fresh : i < fresh) && fresh < 20 ? " new" : "", n);
         for (const sub of row.act?.subs || []) html += tapeRow(sub, "");
       });
       const older = rows.length - shown.length;
-      if (older) html += `<tr><td colspan="7" class="more"><button type="button" data-older="1">SHOW ${esc(Math.min(TAPE_PAGE, older))} OLDER · ${esc(older)} NOT SHOWN</button></td></tr>`;
-      else if (DROPPED) html += `<tr><td colspan="7" class="more dim">${esc(DROPPED)} older rows left the live view (it keeps the newest ${esc(MAXREC)}); each run's verdict stays under RUNS, and a run's bundle has all its records</td></tr>`;
+      const more = older ? `<tr><td colspan="7" class="more"><button type="button" data-older="1">SHOW ${esc(Math.min(TAPE_PAGE, older))} OLDER · ${esc(older)} NOT SHOWN</button></td></tr>`
+        : DROPPED ? `<tr><td colspan="7" class="more dim">${esc(DROPPED)} older rows left the live view (it keeps the newest ${esc(MAXREC)}); each run's verdict stays under RUNS, and a run's bundle has all its records</td></tr>` : "";
+      html = asc ? more + html : html + more;
       put("tape", html || `<tr><td colspan="7" class="empty">${anyFilter() ? "Nothing matches the filter." : "Waiting for events…"}</td></tr>`);
       const own = anyFilter() || !V2 ? 0 : S.tape.filter(r => r.agent?.signer).length;   // under Tracekit's own
-      $("tapesum").textContent = (anyFilter() ? `${rows.length} of ${S.tape.length} events` : `${S.tape.length - own} events · newest first`) + (older ? ` · newest ${shown.length} shown` : "") + (DROPPED ? ` · ${DROPPED} older rows left the live view` : "");
+      $("tapesum").textContent = (anyFilter() ? `${rows.length} of ${S.tape.length} events` : `${S.tape.length - own} events · ${asc ? "oldest" : "newest"} first`) + (older ? ` · newest ${shown.length} shown` : "") + (DROPPED ? ` · ${DROPPED} older rows left the live view` : "");
     }
     function renderAlerts() {
       if (PAGE !== "desk") return;   // DESK's only, as the ticker
@@ -7794,7 +7828,7 @@
       else if (attempts > 1) badges.push(["retry", "×" + attempts, attempts + " attempts under this call's id"]);
       if (flags.length) badges.push(["flag", "⚑ " + flags[0].replace(/_/g, " ") + (flags.length > 1 ? " +" + (flags.length - 1) : ""), "flagged: " + flags.join(", ")]);
       const failed = a.denied || a.error || cls === "s-deny" || anyway, running = bars.some(b => b[2] == null), noResult = !a.post && a.end == null && !held && !a.denied && !running;
-      return { key: "a" + i, kind: "tool", x: a, i, agent: a.agent, start: a.start, end, bars, name: a.tool, arg: a.target, badges, held: !!held, denied: !!a.denied, failed: !!a.error || anyway,
+      return { key: "a" + i, kind: "tool", x: a, i, agent: a.agent, start: a.start, end, bars, name: a.tool, arg: callSubject(a), badges, held: !!held, denied: !!a.denied, failed: !!a.error || anyway,
         retry: !!(a.retryOf || attempts > 1), running, noResult, state: failed ? "fail" : running ? "run" : held || a.retryOf || attempts > 1 ? "retry" : "done", words: [cls, words],
         size, sizeText: size == null ? "–" : wfBytes(size),
         dur: running || noResult ? null : run ? run[2] - run[1] : wait && waitDur != null ? waitDur - wait[1] : a.denied ? null : end - a.start, durFrom: running ? (run || wait)[1] : null, bad: failed };
