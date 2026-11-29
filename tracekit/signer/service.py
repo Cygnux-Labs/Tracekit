@@ -4423,6 +4423,14 @@ class SignerService:
         self._check_suspended(CallerIdentity(scheme, rest, False, {"groups": groups}), self._tenant_of(identity))
         return self._answer(identity, req, sub, sub, groups)
 
+    def _retried(self, identity, method, req):
+        """(True, the first answer) for a retry of `identity`'s request_id, even once its run is final and the approval
+        gone (#765), else (False, None). The writer answers it from its request_id cache, so it spends an event."""
+        if (identity.scheme, identity.subject, req["request_id"]) not in self.log.done:
+            return False, None
+        self.quotas.take_event(identity)
+        return self.log.cached(identity, method, req)
+
     def _answer(self, identity, req, sub, own, groups=None, bridge=None):
         """`identity` answers an approval as `sub` (`own`: as a run's owner would record it). `groups`: None when it
         answers for itself, else it is a bridge answering for `sub`, a member of `groups`. `bridge`: the identity that
@@ -4430,13 +4438,9 @@ class SignerService:
         if self._is_agent(identity):
             return self._agent_answer(identity, req)
         method = "approval_decide" if groups is None else ON_BEHALF
-        # a retry gets its first answer even once the run is final and the approval gone (#765); not a viewer's
-        # (`bridge`): its cache key is the person's, with no tenant, and only _visible checks the tenant
-        if bridge is None and (identity.scheme, identity.subject, req["request_id"]) in self.log.done:
-            self.quotas.take_event(identity)   # the writer answers a retry as it does any call
-            found, out = self.log.cached(identity, method, req)
-            if found:
-                return out
+        found, out = self._retried(identity, method, req)
+        if found:
+            return out
         if req["decision"] == "escalate":
             raise RPCError("invalid_request", "escalate is an agent approver's answer: a person approves or rejects")
         aid = req["approval_id"]

@@ -105,9 +105,11 @@ def _monotonic(t):
     return time.monotonic() - max(0.0, time.time() - t)
 
 
-def _digest(method, req):
-    """A request's payload digest, which the request_id cache (RecordLog.done) keeps with its response."""
-    return hashlib.sha256(_payload_json([method, req]).encode()).hexdigest()
+def _digest(identity, method, req):
+    """A request's payload digest, which the request_id cache (RecordLog.done) keeps with its response. The tenant the
+    identity acts in is part of it: a viewer answers as a person whose cache key has no tenant, and another tenant's
+    request under the same id is a conflict, never the first one's answer."""
+    return hashlib.sha256(_payload_json([method, req, identity.claims.get("tenant")]).encode()).hexdigest()
 
 
 def since(ts):
@@ -1044,7 +1046,7 @@ class RecordLog:
         `late`: also accepted while the run is closing (a late record), not only while it is open."""
         if self.refuse_writes:
             raise RPCError("unavailable", self.refuse_writes)
-        digest = _digest(method, req)
+        digest = _digest(identity, method, req)
         start = time.monotonic()
         out = self._wait(lambda tx: self._item(tx, identity, method, req, digest, fn, run_key, late))
         self.metrics.ack_seconds.observe(time.monotonic() - start)
@@ -1053,7 +1055,7 @@ class RecordLog:
     def cached(self, identity, method, req):
         """(True, the response) when `identity` already sent `req`'s request id with this payload, else (False, None); a
         conflict for another payload. A retry gets its answer here even once its run is final, which submit refuses."""
-        digest, rid = _digest(method, req), (identity.scheme, identity.subject, req["request_id"])
+        digest, rid = _digest(identity, method, req), (identity.scheme, identity.subject, req["request_id"])
 
         def fn(tx):
             item = self.done.get(rid)
