@@ -118,6 +118,9 @@ DEV_MODE_LINE = ("Dev mode decides and records every call: a denied call is bloc
                  "agent runs as you, so it could stop the signer, change its policy or reach its key. To close that, "
                  f"run the signer as another user (system mode: {wiki_url('docs/deploy.md')}) or the agent in Tracekit "
                  "Box, a micro-VM (https://github.com/Cygnux-Labs/Tracekit-box).")
+# where init has said it in full already: status, doctor and a running `up` say this
+DEV_MODE_POINTER = ("Dev mode: the agent runs as you, so it could rewrite the record. To close that: system mode, "
+                    f"{wiki_url('docs/deploy.md')}")
 TAILER_METHODS = ["model_event", "state_write", "tailer_lost", "tailer_heartbeat", "status"]
 V2_RUN = {"linux": "/run/tracekit-signer", "darwin": "/Library/Application Support/tracekit-signer"}   # the socket's dir
 V2_UNIT_TEXT = """[Unit]

@@ -83,8 +83,8 @@ class DeepLinks(unittest.TestCase):
         """The URL said nothing of what was open: a run could be linked (#run=) but not its view or record, and Back
         left the page."""
         needs_node(self)
-        out = json.loads(page_js(["PAGES", "RVIEWS", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink"], """
-            let WFR = null, WFTAB = "request"; let scope = null, PAGE = "desk", RV = "calls", CALLSLOG = false, selected = null, R = null, linked = false, following = false, wvKey = "x";
+        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink"], """
+            let WFR = null, WFTAB = "request"; let scope = null, PAGE = "desk", RV = STORY, CALLSLOG = false, selected = null, R = null, linked = false, following = false, wvKey = "x";
             const V2 = true, RUNS = new Map([["r 1&x", {}]]), lseq = r => r.tk_seq, schedule = () => {}, seen = [], goLive = () => {};
             const location = { hash: "#seq=7&view=graph&run=r+1%26x", pathname: "/" };
             const write = how => (_, __, h) => { seen.push([how, h]); location.hash = h.startsWith("#") ? h : ""; };
@@ -109,16 +109,16 @@ class DeepLinks(unittest.TestCase):
                                ["replace", "#run=r+1%26x&view=calls"], ["r 1&x", "run", "calls"],
                                ["push", "#page=desk&run=r+1%26x"], ["push", "/"],
                                ["#view=timeline", "run", "calls", True], ["#view=permissions", "permissions", "calls", True],
-                               ["#run=r+1%26x", "run", "calls", False], ["#page=runs", "runs", "calls", False],
+                               ["#run=r+1%26x", "run", "waterfall", False], ["#page=runs", "runs", "waterfall", False],
                                ["#view=waterfall&run=r+1%26x", "run", "waterfall", False],
-                               ["#page=map", "horizon", "waterfall", False]])
+                               ["#page=map", "horizon", "waterfall", False]])   # a run alone opens on its story, TIMELINE
 
     def test_an_approval_link_opens_the_call_it_held(self):
         """#587: nothing linked a hold to the page, which had no link by approval id: #approval=apr-… opens the held
         call's run and its hold's record; an approval the page has no record of leaves it on DESK."""
         needs_node(self)
-        out = json.loads(page_js(["PAGES", "RVIEWS", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink"], """
-            let WFR = null, WFTAB = "request"; let scope = null, PAGE = "desk", RV = "calls", CALLSLOG = false, selected = null, R = null, linked = false, following = false, wvKey = "x";
+        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink"], """
+            let WFR = null, WFTAB = "request"; let scope = null, PAGE = "desk", RV = STORY, CALLSLOG = false, selected = null, R = null, linked = false, following = false, wvKey = "x";
             const V2 = true, RUNS = new Map([["r1", {}]]), lseq = r => r.tk_seq, schedule = () => {}, seen = [], goLive = () => {};
             const ALL = [{ session_id: "r1", event: "PreToolUse", tool_use_id: "t1", tk_seq: 5, v2: { decision: "ask" } },
                          { session_id: "r1", event: "tk_alert", tk_seq: 6, v2: { approval: "requested", approval_id: "apr-1", tool_use_id: "t1" } }];
@@ -130,7 +130,7 @@ class DeepLinks(unittest.TestCase):
             scope = null; PAGE = "desk"; selected = null; location.hash = "#approval=apr-2"; followLink();
             seen.push([scope, PAGE, selected]);
             process.stdout.write(JSON.stringify(seen));"""))
-        self.assertEqual(out, [["r1", "run", "calls", {"tk_seq": 5}], "#run=r1&view=calls&seq=5", [None, "desk", None]])
+        self.assertEqual(out, [["r1", "run", "waterfall", {"tk_seq": 5}], "#run=r1&view=waterfall&seq=5", [None, "desk", None]])
 
     def test_back_and_forward_follow_the_link_and_the_seq_command_shares_its_record_lookup(self):
         self.assertIn('window.addEventListener("popstate", () => linked && followLink());', PAGE)
@@ -143,6 +143,15 @@ class Panels(unittest.TestCase):
         recs = [v2rec(1, "run.registered", {"agent": {"name": "coder"}, "parent_run": "orch", "session": "orch"})]
         self.assertEqual(view.review(recs, mock.Mock(integrity="VERIFIED", assurance="dev"), "verified")["parent"], "orch")
         self.assertNotIn("parent", view.review(recs[:0], mock.Mock(integrity="VERIFIED", assurance="dev"), "verified"))
+
+    def test_a_run_is_same_user_unless_its_signer_was_apart_or_a_witness_anchored_it(self):
+        """The green VERIFIED chip said a run was proof when the agent could have rewritten it: the review says whether its
+        signer ran as the agent's user with no anchoring witness."""
+        for isolation, anchored, want in [({"same-user": 2}, None, True), ({"same-user": 1, "separate-user": 1}, None, True),
+                                          ({"separate-user": 1}, None, False), ({"same-user": 1}, (["w1"], 1, 9), False),
+                                          ({"same-user": 1}, (["w1"], 2, 9), True), ({}, None, False)]:
+            rep = mock.Mock(integrity="VERIFIED", assurance="dev", isolation=isolation, anchoring=anchored)
+            self.assertIs(view.review([], rep, "verified")["same_user"], want, (isolation, anchored))
 
     def test_the_tree_puts_each_after_its_parent_and_keeps_orphans_and_loops(self):
         """Panel 1 listed runs by time and sub-agents one level under main: who started whom was not shown."""
@@ -600,17 +609,20 @@ class NeedsYou(unittest.TestCase):
         out = json.loads(page_js(["esc", "plural", "renderNeeds"], """
             const el = {}, $ = id => el[id] ??= { classList: { toggle() {} } }, html = {}, put = (id, h) => { html[id] = h; };
             const RUNS = new Map([["r1", { id: "r1", state: "open" }]]), V2 = true;
-            let CHECKING = 24, items = [];
-            const needsYou = () => items, seen = [];
+            let CHECKING = 24, items = [], high = 0;
+            const needsYou = () => items, highCount = () => high, seen = [];
             renderNeeds(); seen.push(html.needs); CHECKING = 0; renderNeeds(); seen.push(html.needs);
             CHECKING = 3; items = [{ kind: "HOLD", sev: "med", what: "send_email waits", detail: "d", cmds: [], open: null }];
             renderNeeds(); seen.push(html.needs);
+            CHECKING = 0; items = []; high = 2; renderNeeds(); seen.push(html.needs);
             process.stdout.write(JSON.stringify(seen));"""))
         self.assertIn("CHECKING · 24 runs of the store not read yet", out[0])
         self.assertNotIn("ALL CLEAR", out[0])
         self.assertIn("ALL CLEAR · 1 agent working · nothing needs you", out[1])
         self.assertIn("send_email waits", out[2])   # what is known, and that more may come
         self.assertIn("CHECKING · 3 runs of the store not read yet", out[2])
+        self.assertNotIn("ALL CLEAR", out[3])   # never beside high alerts: they got through
+        self.assertIn("NOTHING WAITING FOR YOU · 2 high alerts got through: see ALERTS", out[3])
 
 
 class Span(unittest.TestCase):
@@ -749,12 +761,46 @@ class FullPass(unittest.TestCase):
         self.assertTrue(chip)
         self.assertEqual(self.tape("own")[0], ["50 LOG"])   # a filter of their own
 
+    def test_a_runs_tape_is_oldest_first_and_a_calls_row_is_a_sentence_with_its_rules_at_the_end(self):
+        """The tape listed a run's calls newest first, as rule text ("HOLD Bash TK-A056 a push to the default branch ...")."""
+        needs_node(self)
+        out = json.loads(page_js(self.TAPE + ["ANSWER", "lastAnswer", "ended", "used", "callState", "FIELD", "subject", "VERBS",
+                                              "callSubject", "callRules", "callSentence"], """
+            const el = {}, $ = id => el[id] ??= { textContent: "", innerHTML: "" }, put = (id, h) => { $(id).innerHTML = h; };
+            const label = a => a.name, fmtT = String, rel = s => s, srcOf = () => "SIGNED", actMatch = () => true, ag = { name: "a1", id: "a1", session: "r1" };
+            let F = { agent: null, tool: null, file: null, flag: false, find: null, kind: null }, selected = null;
+            let tapeKey = [], tapeMax = 600, tapeShown = 0, PAGE = "run", V2 = true, WHY = null; const DROPPED = 0, MAXREC = 50000, TAPE_PAGE = 600;
+            const S = { recs: [], effects: new Map(), sessions: new Map() };
+            const act = (tool, input, o = {}) => ({ tool, input, agent: ag, approvals: [], flags: [], reasons: [], v2: { rules: [] }, ...o });
+            const said = [act("Bash", { command: "pytest  -q" }, { post: {} }), act("Edit", { file_path: "app.py" }, { post: {} }), act("Read", { file_path: "app.py" }, { post: {} }),
+              act("Bash", { command: "cat ~/.aws/credentials" }, { denied: true, v2: { rules: [{ id: "TK-S004" }, { id: "TK-F005" }] } }),
+              act("Bash", { command: "git push origin main" }, { v2: { decision: "ask", rules: [{ id: "TK-A056" }] } }),
+              act("Bash", {}, { denied: true, v2: { rules: [{ id: "TK-D003" }] } }), act("WebFetch", {}, { v2: { decision: "ask", rules: [] } }),
+              act("Bash", { command: "ls" }, { error: true }), act("Read", { file_path: "x" }, { denied: true }),
+              act("Bash", { command: "git push origin main" }, { v2: { decision: "ask" }, approvals: [{ v2: { approval: "reject" } }] })];
+            S.tape = said.map((act, i) => ({ ts: 10 + i, i, agent: ag, ev: "TOOL", act, text: act.tool, rec: { event: "PreToolUse" } }));
+            renderTape();
+            const cells = [...$("tape").innerHTML.matchAll(/<td class="c-time">(.*?)<\/td>.*?<span class="ptool">.*? <\/span>(.*?)<\/td><td class="c-st">(.*?)<\/td>/g)].map(m => [m[1], m[2], m[3].replace(/<[^>]+>/g, "|")]);
+            process.stdout.write(JSON.stringify([cells, $("tapesum").textContent, said.map(callSentence)]));"""))
+        cells, summary, said = out
+        self.assertEqual([c[0] for c in cells], [str(n) for n in range(10, 20)])   # oldest first
+        self.assertEqual(summary, "10 events · oldest first")
+        self.assertEqual(said, ["Ran pytest -q", "Edited app.py", "Read app.py", "Tried cat ~/.aws/credentials: stopped",
+                                "git push origin main: held for you", "Tried a Bash call (command not recorded): stopped",
+                                "WebFetch (arguments not recorded): held for you", "Ran ls: failed", "Tried to read x: stopped",
+                                "git push origin main: held, then rejected"])
+        self.assertEqual(cells[3][1:], ["Tried cat ~/.aws/credentials: stopped", "|BLOCKED||TK-S004 TK-F005|"])   # the rule ids, muted, last
+        self.assertEqual(cells[4][1:], ["git push origin main: held for you", "|TO ANSWER||TK-A056|"])
+        # TIMELINE's row keeps room for the command beside the HELD and rejected badges (it read "Bash g.")
+        self.assertRegex(PAGE, r"#wf \.ar \{\s*flex: 1 1 auto;\s*min-width: 14ch;")
+        self.assertRegex(PAGE, r"#wf \.nm b \{\s*flex: 0 0 auto;\s*max-width: 12ch;")
+
     def test_an_alert_group_shows_its_newest_alerts_title(self):
         """ALERTS titled a group by its key, its numbers made "n": "RUN tracekit/signer · Integrity VERIFIED TO HEAD n"."""
         needs_node(self)
         out = page_js(["esc", "srcOf", "SEV_RANK", "alertGroups", "renderAlerts"], """
             const el = {}, $ = id => el[id] ??= { textContent: "" }, put = (id, h) => { el[id] = { ...$(id), innerHTML: h }; };
-            const PAGE = "desk", scope = null, OPENHOLD = "", whyAlerts = () => [], waiting = () => [], highCount = () => 0, agentMatch = () => true;
+            const PAGE = "desk", scope = null, OPENHOLD = "", whyAlerts = () => [], waiting = () => [], highCount = () => 0, stoppedCount = () => 0, agentMatch = () => true;
             const fmtT = String, label = a => a.name, plural = (n, w) => `${n} ${w}s`, rec = { rec: { session_id: "signer", tk_seq: 1 } };
             const S = { alerts: [12, 18].map((n, i) => ({ sev: "info", text: `RUN tracekit/signer · Integrity VERIFIED TO HEAD ${n} (open)`,
               sub: "dev assurance", ref: rec, ts: i, key: `RUN tracekit/signer · Integrity VERIFIED TO HEAD n (open)`, i })) };
@@ -977,7 +1023,7 @@ class Evidence(unittest.TestCase):
                 page_rec(8, "PostToolUse", "tool.result", tool_use_id="c1"),
                 {"event": "tk_alert", "session_id": "r1", "tk_seq": None, "analysis": True, "title": "RUN r1"},
                 page_rec(9, "tk_model", "model.exchange")]
-        out = json.loads(page_js(["tuid", "WALK_MAX", "evidenceOf"], f"""
+        out = json.loads(page_js(["tuid", "WALK_MAX", "sameSigner", "SAME_USER", "evidenceOf"], f"""
             const recs = {json.dumps(recs)}, S = {{ actions: new Map([["r1|c1", {{ tool: "send_email", target: "to a@b", pre: recs[1] }}]]) }}, STOPPED = "";
             const of = r => {{ const e = evidenceOf(r, recs); return [e.ok, e.stamp, e.total, e.rows.map(x => [x.seq, x.what, x.type, x.hash.slice(-2)]),
                                                                    e.checks.map(c => [c.status, c.check, c.detail, c.problems])]; }};
@@ -1008,7 +1054,7 @@ class Evidence(unittest.TestCase):
     def test_the_view_draws_the_walk_stamp_commands_tip_and_review(self):
         needs_node(self)
         recs = [page_rec(5, "SessionStart", "run.registered"), page_rec(6, "tk_note", "input.observed", title="INPUT · task")]
-        out = json.loads(page_js(["esc", "cp", "tuid", "WALK_MAX", "evidenceOf", "evidenceView"], f"""
+        out = json.loads(page_js(["esc", "cp", "tuid", "WALK_MAX", "sameSigner", "SAME_USER", "evidenceOf", "evidenceView"], f"""
             const S = {{ recs: {json.dumps(recs)}, actions: new Map() }}, RUNS = new Map(), el = {{}}, html = {{}};
             const $ = id => el[id] ??= {{}}, put = (id, h) => {{ html[id] = h; }};
             const cmdLines = r => `<CMDS ${{r.id}}>`, reviewHtml = (r, cmds) => `<REVIEW cmds=${{cmds}}>`;
@@ -1069,7 +1115,7 @@ CALLS_JS = """
 
 
 # the TIMELINE BY CALL's rows: a run of 100 s to 180 s with a call in each state and a model turn (see Waterfall)
-WF_NAMES = ["esc", "plural", "lseq", "short", "j", "ANSWER", "lastAnswer", "ended", "used", "FILE_TOOLS", "category", "callState", "heldCall",
+WF_NAMES = ["esc", "plural", "lseq", "short", "j", "ANSWER", "lastAnswer", "ended", "used", "FILE_TOOLS", "category", "callState", "FIELD", "subject", "rel", "callSubject", "heldCall",
             "wfBars", "wfDur", "wfRel", "wfBytes", "wfTok", "wfTitleCase", "wfAgent", "wfHashed", "wfSize", "wfFailWord", "wfAnswer", "wfToolRow",
             "wfLlmRow", "WFMAX", "wfPlaying", "wfOpen", "wfStop", "wfPill", "wfGrown", "wfRowKey", "wfIn", "wfRows", "WFCMP", "tickStep", "wfModel", "wfRangeKey", "wfPhases", "wfTimingHtml", "wfRule", "wfCode",
             "wfDecisionHtml", "WFI", "wfSvg", "wfIconOf", "WFMODELS", "wfModelMark", "wfIconBox", "wfEvidenceHtml", "wfRetriesHtml", "WFTABS", "wfDrawerHtml", "wfLive"]
@@ -1340,7 +1386,7 @@ class WaterfallHonesty(unittest.TestCase):
     def test_the_seal_is_for_a_final_run_that_verified_and_a_file_or_a_replay_is_never_live(self):
         """M3: 'Verified' for a closing run, for a replay page that checked no signature, and 'Live' for a bundle."""
         needs_node(self)
-        out = json.loads(page_js(["esc", "WFI", "wfSvg", "wfSeal", "wfLive", "ended"], """
+        out = json.loads(page_js(["esc", "WFI", "wfSvg", "sameSigner", "SAME_USER", "wfSeal", "wfLive", "ended"], """
             let V2, scope, RUNS, STOPPED, chainState, mode, ENDED, SOURCE, BOOT, url;
             const document = { get URL() { return url; } };
             const seal = h => (/class="seal (\\w*)"[^>]*>(?:<svg.*?<\\/svg>)?(?:<i><\\/i>)?([^<]*)/.exec(h) || [, "none", ""]).slice(1).join(": ").trim();
@@ -1350,17 +1396,17 @@ class WaterfallHonesty(unittest.TestCase):
             process.stdout.write(JSON.stringify({
               final: v2({ state: "final", verdict: "verified" }), closing: v2({ state: "closing", verdict: "verified" }), pending: v2({ state: "final", verdict: "pending" }),
               error: v2({ state: "final", verdict: "error" }), failed: v2({ state: "final", verdict: "failed", label: "x" }), open: v2({ state: "open", verdict: "verified" }),
-              stopped: v2({ state: "final", verdict: "verified" }, { STOPPED: "stopped" }), ended: v2({ state: "final", verdict: "verified" }, { ENDED: "restarted" }), nostate: v2({ verdict: "verified" }),
+              stopped: v2({ state: "final", verdict: "verified" }, { STOPPED: "stopped" }), sameUser: v2({ state: "final", verdict: "verified", same_user: true }), ended: v2({ state: "final", verdict: "verified" }, { ENDED: "restarted" }), nostate: v2({ verdict: "verified" }),
               replay: run({ mode: "replay", BOOT: { x: 1 }, chainState: ok }), replayBroken: run({ mode: "replay", BOOT: { x: 1 }, chainState: { ok: false, n: 3 } }), ledgerBroken: run({ chainState: { ok: false, n: 3 } }), ledger: run({ chainState: ok }), ledgerEnded: run({ ENDED: "restarted", chainState: ok }),
               bundle: run({ SOURCE: "bundle", chainState: ok }), file: run({ url: "file:///x/report.html", chainState: ok }) }));"""))
         self.assertEqual(out, {"final": "ok: Verified", "closing": ": Closing", "pending": ": Checking…", "error": ": Not checked", "failed": "bad: Run failed its check", "open": "live: Live",
-                               "stopped": ": Verified earlier · checks stopped", "ended": "none:", "nostate": "none:", "replay": ": Chain ✓ (signatures not checked)", "replayBroken": "bad: Chain ✗", "ledgerBroken": "bad: Chain ✗", "ledger": "live: Live",
+                               "stopped": ": Verified earlier · checks stopped", "sameUser": "warn: Verified · same-user signer", "ended": "none:", "nostate": "none:", "replay": ": Chain ✓ (signatures not checked)", "replayBroken": "bad: Chain ✗", "ledgerBroken": "bad: Chain ✗", "ledger": "live: Live",
                                "ledgerEnded": "none:", "bundle": "ok: Verified", "file": ": Chain ✓ (signatures not checked)"})
 
     def test_a_crafted_window_cannot_hang_the_tab_or_leave_the_run_and_a_left_edge_drag_links_back(self):
         """M4: range=1e17-(1e17+16) hung the tick loop; a window dragged from before the first record wrote a negative start that did not read back."""
         needs_node(self)
-        out = json.loads(page_js(["PAGES", "RVIEWS", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink", "esc", "WFI", "wfSvg", "tickStep", "wfRel", "wfSortWord", "wfHeadHtml", "wfStripHtml"], """
+        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink", "esc", "WFI", "wfSvg", "tickStep", "wfRel", "wfSortWord", "wfHeadHtml", "wfStripHtml"], """
             let WFR = null, WFTAB = "request", WFSORT = { k: "start", dir: 1 }; let scope = "r1", PAGE = "run", RV = "waterfall", CALLSLOG = false, selected = null, R = null, linked = true, following = false, wvKey = "x";
             const V2 = true, RUNS = new Map([["r1", {}]]), lseq = r => r.tk_seq, schedule = () => {}, seen = [], goLive = () => {}, setScope = id => { scope = id; }, openSeq = () => {};
             const location = { hash: "", pathname: "/" }, history = { pushState: (_, __, h) => { seen.push(["push", h]); location.hash = h; }, replaceState: (_, __, h) => { seen.push(["replace", h]); location.hash = h; } };
@@ -3417,6 +3463,53 @@ class PlainPages(unittest.TestCase):
         self.assertEqual(out[1], "0 kinds of content · 1 source · 0 tools · run sig1")
         self.assertEqual(out[2:], ["0 kinds of content · 0 sources · 0 tools · run sig1", True])
 
+    def test_a_selected_run_whose_only_call_is_held_draws_that_call_as_held(self):
+        """A call held for a person and not answered yet has no result, so INFLUENCE left it out. A signed run whose
+        only call is held now draws it as a held tool node (not as a call that ran), under the content that came
+        before it, with the run named in the summary."""
+        needs_node(self)
+        own = {"sources": [{"id": "s3", "labels": ["a:UserPromptSubmit"], "trust": "trusted", "runs": 1, "cited_by": 1,
+                            "kind": "UserPromptSubmit", "preview": "x", "confirmed_tools": [], "seen": []}],
+               "outcomes": [], "edges": [{"source": "s3", "tool": "Deploy", "reach_runs": 1, "ended": {"held": 1}}],
+               "groups": [{"kind": "UserPromptSubmit", "trust": "trusted", "runs": 1, "reach": {"Deploy": 1},
+                           "ended": {"Deploy": {"held": 1}}}]}
+        page = page_js(self.INFLUENCE + ["NEEDWHY", "whyRef", "whyRunOf", "whyDetail", "renderWhyView"], f"""
+            let VIEW = "influence", WRUN = null, WPICK = null, WBUSY = null, WMSG = "", wvKey = "", scope = "sig1", selected = null;
+            const V2 = true, GV = {{ inferred: false, ruled: false, focus: null, fit: true }}, RUNS = new Map([["sig1", {{ id: "sig1", verdict: "verified" }}]]), TZ = "UTC";
+            const WD = new Map([["tk-sig1-abc", {{ influence: {json.dumps(own)} }}]]);
+            const document = {{ body: {{ classList: {{ toggle() {{}} }} }}, activeElement: null }};
+            const WHY = {{ runs: [{{ run_id: "tk-sig1-abc", agents: [] }}], calls: {{}}, influence: {{ sources: [], outcomes: [], edges: [], groups: [] }} }};
+            const el = {{ clientWidth: 900, clientHeight: 600 }}, got = {{ whyv: el }}, $ = id => got[id] ??= {{}};
+            renderWhyView(); process.stdout.write(JSON.stringify([got.wvsum.textContent, got.whyv.innerHTML]));""")
+        summary, drawn = json.loads(page)
+        self.assertTrue(summary.endswith("run sig1"), summary)
+        _, tools, _ = self.flow(drawn, ["UserPromptSubmit"], ["Deploy"])
+        self.assertEqual(tools, [["Deploy", "nd tl held"]])
+
+    def test_graph_draws_a_held_call_as_held_and_its_detail_says_no_result_yet(self):
+        """A held call is its own node type: GRAPH names it "Held call" (in the node's title and the legend), and its
+        detail says it is held for approval with no result yet, in place of a RESULT section."""
+        needs_node(self)
+        d = {"run_id": "w1", "agents": [{"name": "executor"}], "edges": [], "nodes": [
+            {**call({"decision": "ask", "rule_ids": ["TK-A032"]}), "type": "held", "id": "h1", "seq": 1, "label": "Deploy",
+             "tool": "Deploy", "args": {"env": "prod"}, "result": None, "status": "held", "mode": "live", "ts": "t",
+             "hash": "h", "prev": "p"}]}
+        svg = json.loads(page_js(GRAPH_FNS, f"""
+            const GV = {{ inferred: false, ruled: false, focus: null, fit: true }}, CSS = {{ escape: s => s }}, got = {{}};
+            const el = {{ clientWidth: 900, clientHeight: 600, querySelector: () => null }}, $ = id => id === "gsvg" ? null : (got[id] ??= {{}});
+            const WHY = {{ calls: {{}} }}, S = {{ actions: new Map(), effects: new Map() }};
+            graphView(el, {json.dumps(d)}); process.stdout.write(JSON.stringify(el.innerHTML));"""))
+        self.assertIn("<title>Deploy · Held call · executor</title>", svg)
+        self.assertIn(">held call</span>", svg)
+        detail = json.loads(page_js(["dict", "esc", "WTYPE", "decided", "DECIDED", "ANSWER", "renderNode"], f"""
+            const WNODE = {{ run: "w1", id: "h1" }}, VIEW = "graph", GV = {{ focus: null }}, S = {{ actList: [] }}, got = {{}};
+            const whyDetail = () => ({json.dumps({**d, "actions": {}, "edges": []})}), whyRef = () => null, vis = x => x;
+            const cols = (l, r) => l + r, $ = id => got[id] ??= {{}}, put = (id, h) => ($(id).html = h);
+            renderNode(); process.stdout.write(JSON.stringify(got.detail.html));"""))
+        self.assertIn("held for approval: no result yet", detail)
+        self.assertNotIn(">RESULT<", detail)
+        self.assertIn("held call · executor · EVENT #1", detail)
+
     def test_influence_flow_and_answer_open_a_row_mark_its_tool_and_scroll_to_it(self):
         needs_node(self)
         S = self.STORE
@@ -3578,7 +3671,7 @@ class ApproveThenRetry(unittest.TestCase):
         recs = retried("fin") + retried("open", final=False)
         out = json.loads(page_js(["tuid", "FIELD", "FILE_TOOLS", "subject", "rel", "ANSWER", "lastAnswer", "ended", "heldCall",
                                   "used", "foldsOf", "FOLDS", "callKey", "actsOf", "latestAct", "couldRun", "callState", "ingest", "wfBars", "OPENHOLD", "plural", "runSentence", "permOf"], f"""
-            const S = {{ recs: [], sessions: new Map(), agents: new Map(), actions: new Map(), actList: [], tape: [], files: new Map(),
+            const S = {{ recs: [], sessions: new Map(), agents: new Map(), actions: new Map(), actList: [], alerts: [], tape: [], files: new Map(),
                         tools: new Map(), spawnQ: [], cited: new Map(), effects: new Map(), gaps: 0, firstTs: null, lastTs: null }};
             const agents = {{}}, agentOf = r => agents[r.session_id] ??= {{ session: r.session_id, actions: 0, blocked: 0, flags: 0, errors: 0 }};
             const sessionOf = r => {{ if (!S.sessions.has(r.session_id)) S.sessions.set(r.session_id, {{ prompts: [], end: null }}); return S.sessions.get(r.session_id); }};
@@ -3658,7 +3751,7 @@ class ApproveThenRetry(unittest.TestCase):
         page = json.loads(page_js(["vis", "tuid", "FIELD", "FILE_TOOLS", "subject", "rel", "ANSWER", "lastAnswer", "ended",
                                    "heldCall", "used", "foldsOf", "FOLDS", "callKey", "actsOf", "latestAct", "couldRun",
                                    "callState", "ingest"], f"""
-            const S = {{ recs: [], sessions: new Map(), agents: new Map(), actions: new Map(), actList: [], tape: [], files: new Map(),
+            const S = {{ recs: [], sessions: new Map(), agents: new Map(), actions: new Map(), actList: [], alerts: [], tape: [], files: new Map(),
                         tools: new Map(), spawnQ: [], cited: new Map(), effects: new Map(), gaps: 0, firstTs: null, lastTs: null }};
             const agentOf = r => ({{ session: r.session_id, actions: 0, blocked: 0, flags: 0, errors: 0 }});
             const sessionOf = r => S.sessions.get(r.session_id) ?? S.sessions.set(r.session_id, {{ prompts: [], end: null }}).get(r.session_id);
@@ -3668,6 +3761,30 @@ class ApproveThenRetry(unittest.TestCase):
             process.stdout.write(JSON.stringify(S.actList.map(a => [a.pre.tk_seq, a.v2.decision, a.post?.tk_seq ?? null])));"""))
         why = load_run(import_v2.convert(recs, tempfile.mkdtemp(), {}))
         return page, [(a["policy"]["decision"], a["status"]) for a in why.of_type("action")]
+
+    def test_a_blocked_call_is_a_stopped_alert_not_a_high_one_unless_it_ran_anyway(self):
+        """Calls the policy stopped were rated HIGH, so a run that went well read as an incident (5 HIGH, ALL CLEAR)."""
+        needs_node(self)
+        top = {"run": "stop", "tool_call_id": "c1", "attempt": 0, "tenant": "t", "log_id": "L"}
+        deny = lambda n, cid: v2rec(n, "policy.decision", {"tool_use_id": cid, "tool": "Bash", "decision": "deny", "decision_id": f"d{n}",
+                                                           "rule_ids": ["TK-D001"], "policy_hash": "p", "args_commitment": "hmac-sha256:x"}, **{**top, "tool_call_id": cid})
+        recs = [v2rec(1, "run.registered", {"agent": {"name": "a"}}, **top), deny(2, "c1"), deny(3, "c2"),
+                v2rec(4, "tool.result", {"tool_use_id": "c2", "ok": True, "decision_id": "d3", "output": {"hash": "sha256:o", "size": 1}}, **{**top, "tool_call_id": "c2"})]
+        tr, rows = view.Translator(), []
+        for r in recs:
+            rows += [{**x, "ts": r["event"]["run_seq"], "session_id": "stop", "tk_seq": r["event"]["run_seq"]} for x in tr.feed(r)]
+        out = json.loads(page_js(["vis", "tuid", "FIELD", "FILE_TOOLS", "subject", "rel", "ANSWER", "lastAnswer", "ended",
+                                  "heldCall", "used", "foldsOf", "FOLDS", "callKey", "actsOf", "latestAct", "couldRun",
+                                  "callState", "ingest"], f"""
+            const S = {{ recs: [], sessions: new Map(), agents: new Map(), actions: new Map(), actList: [], alerts: [], tape: [], files: new Map(),
+                        tools: new Map(), spawnQ: [], cited: new Map(), effects: new Map(), gaps: 0, firstTs: null, lastTs: null }};
+            const agentOf = r => ({{ session: r.session_id, actions: 0, blocked: 0, flags: 0, errors: 0 }});
+            const sessionOf = r => S.sessions.get(r.session_id) ?? S.sessions.set(r.session_id, {{ prompts: [], end: null }}).get(r.session_id);
+            const pushTape = r => r, alert = (sev, text, sub, ref) => S.alerts.push({{ sev, text, sub, ref }}), ALL = {json.dumps(rows)}, seen = [];
+            foldsOf(ALL, FOLDS);
+            for (const r of ALL) {{ sessionOf(r); ingest(r); if (r.event === "PreToolUse" && r.tool_use_id === "c2") seen.push(S.alerts.map(a => a.sev)); }}
+            process.stdout.write(JSON.stringify([seen[0], S.alerts.map(a => a.sev)]));"""))
+        self.assertEqual(out, [["stopped", "stopped"], ["stopped", "high"]])   # the second ran anyway: that got through
 
     def test_a_deny_that_ran_anyway_is_filed_as_it_ran(self):
         """The signer takes a result for any open decision, a deny's too (an agent that ran it anyway), and signs which
@@ -3711,7 +3828,7 @@ class ApproveThenRetry(unittest.TestCase):
         out = json.loads(page_js(["vis", "tuid", "FIELD", "FILE_TOOLS", "subject", "rel", "ANSWER", "lastAnswer", "ended",
                                   "heldCall", "used", "foldsOf", "FOLDS", "callKey", "actsOf", "latestAct", "couldRun",
                                   "callState", "ingest", "permOf"], f"""
-            const S = {{ recs: [], sessions: new Map(), agents: new Map(), actions: new Map(), actList: [], tape: [], files: new Map(),
+            const S = {{ recs: [], sessions: new Map(), agents: new Map(), actions: new Map(), actList: [], alerts: [], tape: [], files: new Map(),
                         tools: new Map(), spawnQ: [], cited: new Map(), effects: new Map(), gaps: 0, firstTs: null, lastTs: null }};
             const agentOf = r => ({{ session: r.session_id, actions: 0, blocked: 0, flags: 0, errors: 0 }});
             const sessionOf = r => S.sessions.get(r.session_id) ?? S.sessions.set(r.session_id, {{ prompts: [], end: null }}).get(r.session_id);
@@ -3745,7 +3862,7 @@ class ApproveThenRetry(unittest.TestCase):
         out_flag = json.loads(page_js(["vis", "tuid", "FIELD", "FILE_TOOLS", "subject", "rel", "ANSWER", "lastAnswer", "ended",
                                        "heldCall", "used", "foldsOf", "FOLDS", "callKey", "actsOf", "latestAct", "couldRun",
                                        "callState", "ingest", "permOf"], f"""
-            const S = {{ recs: [], sessions: new Map(), agents: new Map(), actions: new Map(), actList: [], tape: [], files: new Map(),
+            const S = {{ recs: [], sessions: new Map(), agents: new Map(), actions: new Map(), actList: [], alerts: [], tape: [], files: new Map(),
                         tools: new Map(), spawnQ: [], cited: new Map(), effects: new Map(), gaps: 0, firstTs: null, lastTs: null }};
             const agentOf = r => ({{ session: r.session_id, actions: 0, blocked: 0, flags: 0, errors: 0 }});
             const sessionOf = r => S.sessions.get(r.session_id) ?? S.sessions.set(r.session_id, {{ prompts: [], end: null }}).get(r.session_id);
@@ -3934,9 +4051,9 @@ class FinalQA(unittest.TestCase):
         self.assertEqual([(c, o, who, re.sub(r"<[^>]+>", "", what), html.unescape(why)) for c, o, who, what, why in rows], [
             ("s-ok", "APPROVED · RAN", "executor · run executor", "send_email · to=c.rao@example.com",
              "by uid:501 · not self-approved"),
-            ("dim", "EXPIRED", "coder · run coder", "Bash · arguments not kept", "expired before anyone answered"),
+            ("dim", "EXPIRED", "coder · run coder", "Bash · command not recorded", "expired before anyone answered"),
             # its last column was empty without the adapter's reason
-            ("dim", "ABANDONED", "planner · run planner", "Bash · arguments not kept",
+            ("dim", "ABANDONED", "planner · run planner", "Bash · command not recorded",
              "withdrawn by the agent's adapter before anyone answered: the call did not run · no answer; moved on")])
         self.assertIn("ANSWERED OR ENDED", page)
         self.assertNotIn("ANSWERED<", page)
@@ -4120,7 +4237,7 @@ class RunChip(unittest.TestCase):
         """While the viewer's checks were stopped (VERIFICATION STOPPED), a selected run's chip still read a green
         RUN VERIFIED: no later edit of it would have shown."""
         needs_node(self)
-        out = json.loads(page_js(["renderTop", "filterChips"], """
+        out = json.loads(page_js(["renderTop", "filterChips", "sameSigner", "SAME_USER"], """
             const el = {}, $ = id => el[id] ??= { classList: { toggle() {} } };
             const document = { URL: "http://127.0.0.1/", body: { classList: { toggle() {} } } };
             let mode = "live", liveOk = true, liveErr = "", SOURCE = "", STOPPED = "", ENDED = "";
@@ -4130,10 +4247,29 @@ class RunChip(unittest.TestCase):
             for (const s of ["", "verification stopped: the store can't be checked"]) {
               STOPPED = s; renderTop(); seen.push([el.chain.className, el.chain.textContent, el.chain.title]);
             }
+            STOPPED = ""; RUNS.get("r1").same_user = true; renderTop(); seen.push([el.chain.className, el.chain.textContent, el.chain.title]);
             process.stdout.write(JSON.stringify(seen));"""))
         self.assertEqual(out, [["chain ok", "RUN \u2713 VERIFIED", "VERIFIED \u00b7 operator-side"],
                                ["chain", "RUN \u2713 VERIFIED \u00b7 CHECKS STOPPED",
-                                "VERIFIED \u00b7 operator-side \u00b7 verification stopped: the store can't be checked"]])
+                                "VERIFIED \u00b7 operator-side \u00b7 verification stopped: the store can't be checked"],
+                               ["chain warn", "RUN \u2713 VERIFIED \u00b7 SAME-USER SIGNER",
+                                "VERIFIED \u00b7 operator-side \u00b7 Nothing changed after signing. The agent runs as you, so it could "
+                                "have rewritten the record."]])
+
+    def test_a_verified_run_with_a_same_user_signer_reads_amber_and_says_why_wherever_its_chip_is_explained(self):
+        needs_node(self)
+        out = json.loads(page_js(["esc", "sameSigner", "SAME_USER", "vchip", "tuid", "WALK_MAX", "evidenceOf"], """
+            let STOPPED = "";
+            const run = { verdict: "verified", same_user: true };
+            process.stdout.write(JSON.stringify([vchip(run), vchip({ verdict: "verified" }), vchip({ verdict: "failed", same_user: true }),
+              evidenceOf(run, []).stamp, (STOPPED = "x", vchip(run))]));"""))
+        self.assertEqual(out[0], '<span class="vchip samesigner" title="Nothing changed after signing. The agent runs as you, so it '
+                                 'could have rewritten the record.">VERIFIED \u00b7 SAME-USER SIGNER</span>')
+        self.assertEqual(out[1], '<span class="vchip verified" title="">VERIFIED</span>')
+        self.assertEqual(out[2], '<span class="vchip failed" title="">FAILED</span>')
+        self.assertEqual(out[3], ["wait", "VERIFIED \u00b7 SAME-USER SIGNER"])
+        self.assertIn("CHECKS STOPPED", out[4])
+        self.assertEqual(PAGE.count("esc(SAME_USER)"), 3)   # verdictLine, the run review, EVIDENCE: the line wherever it is explained
 
     def test_a_run_being_checked_again_says_so_in_its_review_not_that_no_checkpoint_covers_it(self):
         """A run waiting for its re-check after the store's bytes changed read "Pending: no checkpoint covers this run's
@@ -4164,13 +4300,13 @@ class RunChip(unittest.TestCase):
         """The run chip said checks stopped, but the verdict chips (run header, RUNS, panel 1, a call's detail, the run
         review), EVIDENCE's stamp, HORIZON's HUD, ALL RUNS' count and the review's summary still read VERIFIED."""
         needs_node(self)
-        out = json.loads(page_js(["esc", "vchip", "tuid", "WALK_MAX", "evidenceOf", "hzChain", "plural", "verifiedCount",
+        out = json.loads(page_js(["esc", "sameSigner", "SAME_USER", "vchip", "tuid", "WALK_MAX", "evidenceOf", "hzChain", "plural", "verifiedCount",
                                   "heldCall", "runSentence"], """
             const S = { actions: new Map(), actList: [], recs: [] }, seen = [];
             let STOPPED = "";
             for (const s of ["", "verification stopped: the store can't be checked"]) {
               STOPPED = s;
-              seen.push([vchip("verified", "VERIFIED"), vchip("failed"), evidenceOf({ verdict: "verified" }, []).stamp,
+              seen.push([vchip({ verdict: "verified" }, "VERIFIED"), vchip({ verdict: "failed" }), evidenceOf({ verdict: "verified" }, []).stamp,
                          hzChain([{ gr: "signed" }]), verifiedCount(3), runSentence({ verdict: "verified" })]);
             }
             process.stdout.write(JSON.stringify(seen));"""))
@@ -4185,7 +4321,7 @@ class RunChip(unittest.TestCase):
                                   'checks stopped</span>', "Verified \u00b7 checks stopped. 0 calls."])
         # every verdict chip the page draws is vchip's: none builds its own from the verdict
         self.assertEqual(PAGE.count('class="vchip ${esc('), 1)
-        self.assertEqual(len(re.findall(r"\bvchip\(\w+\.verdict", PAGE)), 5)
+        self.assertEqual(len(re.findall(r"(?<!function )\bvchip\(\w+[,)]", PAGE)), 5)
 
 
 class NothingLost(unittest.TestCase):
@@ -4194,7 +4330,7 @@ class NothingLost(unittest.TestCase):
 
     def test_every_global_page_and_run_view_is_reachable(self):
         needs_node(self)
-        out = json.loads(page_js(["PAGES", "RVIEWS", "show", "centre"], """
+        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "show", "centre"], """
             let PAGE = "desk", RV = "calls", CALLSLOG = false; const goLive = () => { PAGE = "run"; }, seen = {};
             for (const v of [...PAGES, ...RVIEWS, "timeline", "map"]) { show(v); seen[v] = [PAGE, RV, centre()]; }
             process.stdout.write(JSON.stringify(seen));"""))
@@ -4233,7 +4369,7 @@ class NothingLost(unittest.TestCase):
         """v7 left the why log's TIMELINE (agent select, type segments, flagged only, search) reachable only by a
         #view=timeline link: CALLS has a button to it, and it a button back."""
         needs_node(self)
-        out = json.loads(page_js(["esc", "KINDS", "PAGES", "RVIEWS", "show", "centre", "kindChips"], """
+        out = json.loads(page_js(["esc", "KINDS", "PAGES", "RVIEWS", "STORY", "show", "centre", "kindChips"], """
             let PAGE = "run", RV = "calls", CALLSLOG = false, F = { kind: null }, WHY = { runs: [] }, V2 = true;
             const seen = [], click = html => show(/data-rv="([^"]+)"/.exec(html)[1]);
             click(kindChips()); seen.push([PAGE, RV, centre()]);
@@ -4262,7 +4398,7 @@ class NothingLost(unittest.TestCase):
         const GV = { focus: null }, whyAlerts = () => WHY.alerts, whyRef = a => a === CALL ? { run: "w1", node: "ev:5" } : null;
         const shown = () => [PAGE, VIEW, [...cls].filter(c => /^(pg|rv)-/.test(c) || c === "callslog" && cls.has("pg-run")).sort().join(" ")];
         """)
-    RENDERED = ["PAGES", "RVIEWS", "NEEDWHY", "show", "goLive", "centre", "render", "openWhy"]
+    RENDERED = ["PAGES", "RVIEWS", "STORY", "NEEDWHY", "show", "goLive", "centre", "render", "openWhy"]
 
     def test_render_settles_each_page_and_run_view_with_and_without_a_run(self):
         """render() turned a v2 run's page with no run into RUNS, the why views included, so every why link with no
@@ -4284,7 +4420,7 @@ class NothingLost(unittest.TestCase):
 
         def want(v, run_page):
             if v == "live":   # the newest open run
-                return ["run", "desk", "pg-run rv-calls"]
+                return ["run", "desk", "pg-run rv-waterfall"]
             if v in pages:
                 return [v, v if v in ("permissions", "influence") else "desk", "pg-" + v]
             if not run_page:
@@ -4297,6 +4433,23 @@ class NothingLost(unittest.TestCase):
             for v in pages + list(views):
                 with self.subTest(mode=mode, view=v):
                     self.assertEqual(out[mode][v], want(v, run_page(v)))
+
+    def test_a_run_opened_from_a_list_opens_on_its_story_not_its_calls(self):
+        needs_node(self)
+        out = json.loads(page_js(self.RENDERED, self.RENDER + page_click() + """
+            PAGE = "runs"; V2 = true; RV = "calls";
+            onClick({ target: { closest: () => ({ dataset: { openrun: "r1" }, closest: () => null }) }, preventDefault() {} });
+            render(); process.stdout.write(JSON.stringify([scope, PAGE, RV, shown()[2]]));"""))
+        self.assertEqual(out, ["r1", "run", "waterfall", "pg-run rv-waterfall"])
+
+    def test_the_why_alerts_for_stopped_calls_read_stopped_and_the_counts_keep_high_for_what_got_through(self):
+        needs_node(self)
+        out = json.loads(page_js(["SEV_RANK", "stopSev", "stopCounts"], """
+            const al = [{ severity: "review", title: "r" }, { severity: "high", title: "stopped", blocked: true }, { severity: "high", title: "got through" },
+                        { severity: "high", title: "held", blocked: true }];
+            process.stdout.write(JSON.stringify([stopSev(al).map(a => [a.severity, a.title]), stopCounts({ high: 4, review: 1, info: 0 }, al)]));"""))
+        self.assertEqual(out[0], [["high", "got through"], ["review", "r"], ["stopped", "stopped"], ["stopped", "held"]])
+        self.assertEqual(out[1], {"high": 1, "review": 1, "info": 0, "stopped": 3})   # 4 counted high: 1 got through, the rest never ran
 
     def test_each_why_link_opens_its_why_view_with_no_run_selected(self):
         """From DESK with no signed run selected, a lineage step, SHOW WHAT IT REACHED, WHY DID THIS HAPPEN?, a row of

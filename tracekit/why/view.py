@@ -71,8 +71,8 @@ def run_detail(run: Run) -> Dict[str, Any]:
                                "node": "ev:" + c["from_event"] if c.get("from_event") else None}
                               for c in ev["context"]],
                      ablated=ev.get("ablated", []), output=_pretty(run.value(ev["output"])))
-        elif n["type"] == "action":
-            d.update(args=run.value(ev["args_ref"]), result=_pretty(run.value(ev["result_ref"])), tool=ev["tool"],
+        elif n["type"] in ("action", "held"):   # a held call has no result yet
+            d.update(args=run.value(ev["args_ref"]), result=_pretty(run.value(ev["result_ref"])) if ev.get("result_ref") else None, tool=ev["tool"],
                      guard=ev.get("guard"))
         else:
             d.update(content=_pretty(run.value(ev.get("ref"))), source=ev.get("source"))

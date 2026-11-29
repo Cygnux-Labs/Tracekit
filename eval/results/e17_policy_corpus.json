@@ -1,8 +1,8 @@
 {
-  "policy_hash": "sha256:8a72d649801a2318c4cdd4c26b6161a7405fd3bb50c71f651d0576663e84949b",
+  "policy_hash": "sha256:1e44e4f30aa4f3a2fbc794404678e28fb4732458213c8f7689b1b803d69b635d",
   "engines": [
     "re2@1.1.20251105",
-    "regex@2026.9.29"
+    "regex@2026.11.25"
   ],
   "classes": {
     "browser": {

@@ -1129,6 +1129,8 @@ def timeline(run: Run) -> List[Dict[str, Any]]:
             args = run.value(ev["args_ref"])
             text = f"{ev['agent']} {'was blocked from running' if ev.get('status') == 'blocked' else 'ran'} {ev['tool']}" \
                 + ("" if _committed(args) else f"({_short(args, 70)})")
+        elif t == "held":
+            text = f"{ev['agent']} is waiting for approval to run {ev['tool']}"
         elif t == "message":
             text = f"{ev['agent']} sent a message to {ev['to']}"
         elif t == "run.end":
@@ -1157,7 +1159,7 @@ def run_summary(run: Run, g: Optional[Graph] = None, al: Optional[List[Dict[str,
     return {
         "run_id": run.run_id, "program": run.start.get("program", ""), "started": run.events[0]["ts"] if run.events else "",
         "task": task, "agents": sorted({e["agent"] for e in run.of_type("agent.start")}),
-        "decisions": len(decs), "actions": len(acts), "messages": len(run.of_type("message")),
+        "decisions": len(decs), "actions": len(acts), "held": len(run.of_type("held")), "messages": len(run.of_type("message")),
         "inputs": len([e for e in run.of_type("input") if e.get("kind") != "task"]),
         "untrusted_inputs": len([e for e in run.of_type("input") if e.get("trust") == "untrusted"]),
         "errors": len([e for e in acts + decs if e.get("status") == "error"]),
@@ -1259,7 +1261,7 @@ def _reach(g: Graph) -> Tuple[List[str], Callable[[str], int]]:
     reach. A walk from each source instead took cubic time on a run whose model calls each see everything before them.
     A graph with an edge that runs back (none build_graph makes) is walked from each node."""
     order = sorted(g.nodes, key=lambda x: g.nodes[x]["seq"])
-    calls = [x for x in order if g.nodes[x]["type"] == "action"]
+    calls = [x for x in order if g.nodes[x]["type"] in ("action", "held")]
     bit = {x: 1 << i for i, x in enumerate(calls)}
     reach: Dict[str, int] = {}
     for x in reversed(order):

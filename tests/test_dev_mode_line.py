@@ -32,14 +32,19 @@ def run(argv):
 class DevModeLine(unittest.TestCase):
     def test_the_line_is_the_one_in_the_task(self):
         self.assertEqual(install.DEV_MODE_LINE, LINE)
+        self.assertTrue(len(install.DEV_MODE_POINTER) < 160 and "\n" not in install.DEV_MODE_POINTER)   # one line
 
-    def test_up_says_it(self):
+    def test_up_says_it_in_full_when_it_starts_the_signer_and_points_to_it_when_one_runs(self):
         hello = {"version": "9", "pid": 1}
+        for running, line in ((False, LINE), (True, install.DEV_MODE_POINTER)):
+            with self.subTest(running=running), mock.patch.object(cli, "_signer_extra", return_value=True), \
+                    mock.patch.object(autospawn, "status", return_value={"running": running}), \
+                    mock.patch.object(autospawn, "ensure", return_value=(mock.Mock(), None, hello)):
+                code, out = run(["up"])
+                self.assertEqual(code, 0)
+                self.assertEqual(out.splitlines()[1:], [line])
         with mock.patch.object(cli, "_signer_extra", return_value=True), \
                 mock.patch.object(autospawn, "ensure", return_value=(mock.Mock(), None, hello)):
-            code, out = run(["up"])
-            self.assertEqual(code, 0)
-            self.assertEqual(out.splitlines()[1:], [LINE])
             self.assertEqual(json.loads(run(["up", "--json"])[1].split("\n")[0]), hello)   # --json: still one document
 
     def test_init_dev_says_it_once(self):
@@ -169,13 +174,14 @@ class DevModeLine(unittest.TestCase):
         self.assertIn("v2 hooks: not installed: the Tracekit Claude Code plugin", out)
         self.assertEqual(out.count(LINE), 1)
 
-    def test_doctor_says_it_once_as_the_process_boundary_check(self):
+    def test_doctor_points_to_it_once_as_the_process_boundary_check(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
         os.chmod(d, 0o700)
         got = doctor.v2_checks({"data_dir": d}, "dev", settings=os.path.join(d, "none"))
         self.assertEqual([r["status"] for r in got if r["id"] == "D-PROCESS-BOUNDARY"], ["warn"])
-        self.assertEqual([r["id"] for r in got if r["detail"] == LINE], ["D-PROCESS-BOUNDARY"])
+        self.assertEqual([r["id"] for r in got if r["detail"] == install.DEV_MODE_POINTER], ["D-PROCESS-BOUNDARY"])
+        self.assertEqual([r["id"] for r in got if r["detail"] == LINE], [])
 
     def status(self, dev, system):
         with mock.patch.object(install, "status", return_value={"client_config": None}), \
@@ -191,7 +197,7 @@ class DevModeLine(unittest.TestCase):
                 mock.patch("tracekit.client.system_config", return_value=None):
             self.assertEqual(run(["status"]), (0, "\n".join([
                 "signer      dev signer 9, running (pid 7), socket s.sock", "data        /d (its keys and signed runs)",
-                "hooks       none in Claude Code's settings: tracekit init --dev --v2 adds them", LINE,
+                "hooks       none in Claude Code's settings: tracekit init --dev --v2 adds them", install.DEV_MODE_POINTER,
                 "(tracekit status --json prints all of it)", ""])))
 
     def test_status_reads_any_settings_file_and_says_how_to_add_hooks(self):

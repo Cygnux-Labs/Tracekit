@@ -1990,6 +1990,30 @@ class Installer(unittest.TestCase):
                     self.assertEqual(call(), code, err.getvalue())   # blocked: no tool_use_id
                 self.assertIn("tool_use_id", err.getvalue())
 
+    @unittest.skipUnless(shutil.which("node"), "runs the installed OpenClaw plugin under Node")
+    def test_openclaw_blocks_only_the_pre_call_when_its_hook_cannot_start(self):
+        d = ac.tmpdir(self)
+        path = os.path.join(d, "tracekit", "index.js")
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent_hooks.install("openclaw", v2=True, python=os.path.join(d, "gone", "python"), path=path)
+        script = """
+import assert from "node:assert/strict";
+import plugin from "./index.js";
+
+const hooks = {};
+plugin.register({ on: (name, callback) => { hooks[name] = callback; } });
+const event = { toolName: "read", params: { path: "notes.txt" }, toolCallId: "t" };
+const context = { sessionId: "s" };
+const reply = await hooks.before_tool_call(event, context);
+assert.equal(reply.block, true);
+assert.match(reply.blockReason, /ENOENT/);
+assert.equal(await hooks.after_tool_call(event, context), undefined);
+"""
+        p = subprocess.run(["node", "--input-type=module", "-e", script], cwd=os.path.dirname(path),
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("ENOENT", p.stderr)
+
     @unittest.skipUnless(os.name == "posix", "a POSIX shell wraps the hook")
     def test_a_hook_that_cannot_start_blocks_only_a_tool_call(self):
         # init before 1.3 wrapped every event's command to fail closed, so a Python that moved blocked each prompt too;
@@ -1997,10 +2021,10 @@ class Installer(unittest.TestCase):
         d = ac.tmpdir(self)
         gone, old = os.path.join(d, "gone", "python"), install._blocking
         for python in (None, gone):   # dev mode (this interpreter, moved), system mode (OPT_PYTHON)
-            # OpenCode: no shell; agy answers at exit 0 in JSON (test_antigravity_installed_commands_answer_in_json_…)
+            # OpenCode and OpenClaw are JavaScript plugins; agy answers at exit 0 in JSON (its own test above)
             # Cline's hook files answer a cancel themselves (test_a_cline_hook_file_cancels_a_call_whose_hook_...)
             for harness in ("claude", *(h for h in agent_hooks.HARNESSES
-                                        if h not in (*agent_hooks.PLUGIN_TOOLS, "antigravity", "cline", "gptme"))):
+                                        if h not in (*agent_hooks.PLUGIN_TOOLS, "antigravity", "cline", "gptme", "openclaw"))):
                 path = os.path.join(d, str(bool(python)), harness, "hooks.json")
 
                 def init():
@@ -3362,7 +3386,7 @@ class VersionNotice(HarnessCase):
         code, out, err = self.pre("t1")
         self.assertEqual(code, 2)
         self.assertTrue(err.startswith("[tracekit] BLOCKED, nothing ran"), err)
-        self.assertEqual(json.loads(out)["systemMessage"], err.strip())   # the block's own JSON (#587), no notice
+        self.assertTrue(json.loads(out)["systemMessage"].startswith("[tracekit] Stopped your agent: "))   # the block's own JSON (#587), no notice
         self.assertNotIn("older than", err + out)
         self.decision = "allow"
         self.assertIn("older than this hook's", json.loads(self.pre("t2")[1])["systemMessage"])

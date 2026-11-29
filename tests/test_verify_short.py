@@ -314,6 +314,29 @@ class V1(unittest.TestCase):
         self.assertTrue(warned.startswith("Warnings: signing key, ") and warned.endswith(". Add --detail to read them."),
                         warned)
 
+    def test_an_unpinned_dev_bundle_is_two_lines_and_verbose_has_the_rest(self):
+        """VERIFIED BUT UNANCHORED, three warnings, a replay.html version note and two NOT lines: seven lines to say
+        that nothing changed and that the agent could have rewritten it."""
+        out, key = self.export()
+        code, said = verify(out)
+        self.assertEqual((code, said), (0, "VERIFIED, NOT ANCHORED: 1 call, none changed since signing. Not proof against "
+                                           "the agent (same-user signer).\nNext: --key signer.pub, the signer's public "
+                                           "key. --verbose lists the warnings.\n"))
+        code, said = verify(out, "--verbose")
+        n = bundle.verify(out)[0].events
+        self.assertTrue(said.startswith(f"VERIFIED BUT UNANCHORED: 1 tool call in {n} signed records"), said)
+        self.assertTrue(said.endswith("\n" + UNANCHORED + DEV), said)
+        self.assertIn("Warnings: trust root, ", said)
+        self.assertEqual(verify(out, "--key", key)[1].split("\n")[0], f"VERIFIED: 1 tool call in {n} signed records, none changed after signing.")
+
+    def test_a_replay_page_of_another_version_is_no_line_of_the_short_result(self):
+        out = io.StringIO()
+        rep = type("Rep", (), {"checks": [], "notes": [f"{summary.__globals__['REPLAY_NOTE']} '0.2.0rc1' and is not compared"],
+                               "info": {}, "gaps": 0, "mismatches": 0, "calls": 1, "events": 3, "warnings": [],
+                               "isolation": {"separate-user": 1}})()
+        summary(rep, 0, "VERIFIED", "dev", stream=out)
+        self.assertNotIn("Note:", out.getvalue())
+
     @unittest.skipUnless(hasattr(os, "getuid"), "the v1 signer stamps isolation from the peer's uid; Windows has none")
     def test_another_users_signer_is_proof_only_with_its_key_pinned(self):
         out, key = self.export(peer_uid=os.getuid() + 1)   # the signer stamps the agent's user as not its own
