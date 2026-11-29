@@ -18,14 +18,16 @@ from tracekit.policy2.engine import Engine
 from tracekit.signer import service as svc
 from tracekit.signer.rpc_schema import RPCError
 
-GOLDEN = ("09fc8fc17fe9b7b5ba9c2e947fea1e9a62594dcba0ebb01b4f9e227c0862d820",
+GOLDEN = ("8db05e5f99081d22365e894aba77fdbd035b9d487b1e85ecec99e7ccac782c39",
           "86272f584e38e5bba030f7cf9c5f7dc2b20f62f8bb1d881cab78684856fa38b5")
 CALLER = CallerIdentity("uid", "1000", True)   # not this process's uid, which differs by machine
 POLICY = Engine({"ask": [{"id": "TEST-PAY", "tool": "pay", "pattern": "^"}],
                  "deny": [{"id": "TEST-RM", "tool": "Bash", "field": "command", "pattern": "rm -rf"}]})
 POLICY.engine = "re2@pinned"   # its name is in every decision record, and its version is the machine's
 # agent-flow:allow-secret (a redaction fixture, not a key)
-SECRET_RESULT = {"out": "key AKIAIOSEMPLEEXAMPLE1 and a note", "n": [1, 2.5, None, True], "é": "ü"}
+SECRET_RESULT = {"out": "key AKIAIOSEMPLEEXAMPLE1 and a note", "k": "ü",
+                 "n": [1, 2.5, 1.0, -0.0, 1e21, 123456789.125, 9007199254740991, None, True]}
+UNICODE_KEYS = {"é": 1, "z": [1.0, {"ü": 2.5}], "a": "b"}   # keys JCS orders as UTF-16 (no fast path)
 
 
 def freeze(case):
@@ -89,7 +91,7 @@ class TestSignerBytes(unittest.TestCase):
                 parsed = json.loads(args) if source == "raw" else args
                 event("complete", tool_call_id=tcid, decision_id=d["decision_id"],
                       args_digest=event_hash({"tool": tool, "args": parsed}), status="error" if i == 3 else "ok",
-                      **({"error": "denied"} if i == 3 else {"result": SECRET_RESULT}))
+                      **({"error": "denied"} if i == 3 else {"result": UNICODE_KEYS if i == 7 else SECRET_RESULT}))
         seq = itertools.count(next(seq) + 3)   # skipped client_seq values: a signed gap
         event("decide", tool_call_id="tc-gap", tool="read_file", args_source="parsed", args={"path": "gap.txt"})
         event("state_write", key="k", value_digest="sha256:" + "0" * 64)
