@@ -419,9 +419,9 @@ Latency of a tool call under the partition (scenario d):
 <!-- table e14-partition -->
 | Phase | Calls | p50 ms | p95 ms | added p50 ms | added p99 ms |
 |---|---|---|---|---|---|
-| baseline | 200 | 8.05 | 13.74 | - | - |
-| during | 40 | 1003.39 | 1007.87 | 995.34 | 1036.78 |
-| after | 200 | 2.17 | 2.78 | -5.88 | -4.85 |
+| baseline | 200 | 2.11 | 2.87 | - | - |
+| during | 40 | 1003.75 | 1005.51 | 1001.64 | 1005.96 |
+| after | 200 | 2.12 | 3.39 | 0.01 | 5.55 |
 
 Client timeout: 1000.0 ms.
 <!-- /table -->
