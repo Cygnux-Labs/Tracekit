@@ -151,13 +151,10 @@ def _no_shell_env():
 _LEFT_RUNNING = []
 
 
-@pytest.fixture(autouse=True, scope="session")
-def _rules_as_written():
-    """A rule's test checks what the rule matches, so packs build with every rule as written (compile.build's
-    posture=False), also in setUpClass; a test marked `posture` reads the default posture, which asks only the short
-    list (_default_posture)."""
-    with mock.patch.object(pc.build, "__defaults__", ((), False)):
-        yield
+# A rule's test checks what the rule matches, so packs build with every rule as written (compile.build's posture=False).
+# It is set when conftest loads, not in a fixture: a test module builds a pack at import, during collection, and a
+# test marked `posture` reads the default posture, which asks only the short list (_default_posture).
+pc.build.__defaults__ = ((), False)
 
 
 @pytest.fixture(autouse=True)
