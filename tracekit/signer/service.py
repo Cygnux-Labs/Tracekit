@@ -4214,7 +4214,10 @@ class SignerService:
         idx = [x["i"] for x in lines]
         if any(i > spool.MAX_INDEX for i in [*idx, seal["n"]]) or idx != sorted(set(idx)):
             raise RPCError("invalid_request", f"a spool's lines are in order, one each, at indexes up to {spool.MAX_INDEX}")
-        known = max(((r.get("spooled") or {}).get(under) or {}).get("next", 0) for r in (self.log.runs[key], other))
+        # the index the spool has reached, kept on the run it was kept for wherever its windows were sent, and past that
+        # run's final (pipeline.final_run). lean: a run the signer no longer holds at all is refused above (unknown_run):
+        # its owner can't be checked; a spool of such a run is lost, and its hook keeps it for `tracekit doctor`
+        known = other.get("spool_next", 0)
         if any(i > known + spool.MAX_LINES for i in [*idx, seal["n"]]):   # (a call steps at most this many keys)
             raise RPCError("invalid_request", f"a spool call names indexes at most {spool.MAX_LINES} past the {known} "
                                               "this run's signer holds for it")
@@ -4222,7 +4225,7 @@ class SignerService:
         if lines:
             self.quotas.take_lines(identity, len(lines))
         at, k = self._spool_key(tenant, under, max(known, idx[0]) if idx else known)
-        macs = {}
+        macs, cache = {}, None
         for x in lines:   # the key of each line, stepped on from where the signer last was
             if x["i"] < known:   # an index the signer took already: a replay, written no more, its MAC not checked
                 macs[x["i"]] = True
@@ -4230,13 +4233,17 @@ class SignerService:
             while at < x["i"]:
                 k, at = spool.step(k), at + 1
             macs[x["i"]] = hmac.compare_digest(x["mac"], spool.mac(k, x))
+            cache = True
+        if cache:   # the key at the next the record will hold, never one past it (a seal's)
+            k, at = spool.step(k), at + 1
+            cache = (at, k)
         while at < seal["n"] and seal["n"] > known:
             k, at = spool.step(k), at + 1
         # a seal at or below the index the signer holds is a replay's, which writes no line: nothing to check it for
         sealed = seal["n"] <= known or at == seal["n"] and hmac.compare_digest(
             seal["mac"], spool.seal(k, seal["n"], seal["dropped"]))
-        if at >= (self._spool_keys.get((tenant, under)) or (0,))[0]:   # (a replay's lower index never moves it back)
-            self._spool_keys[(tenant, under)] = (at, k)
+        if cache and cache[0] >= (self._spool_keys.get((tenant, under)) or (0,))[0]:
+            self._spool_keys[(tenant, under)] = cache
         if (tenant, under) in self._spool_keys:
             self._spool_keys.move_to_end((tenant, under))
         while len(self._spool_keys) > 256:
@@ -4252,10 +4259,11 @@ class SignerService:
         written = []
 
         def fn(tx, run):
-            known = run["spooled"].get(under)
-            nxt = known["next"] if known else 0
+            known, own = run["spooled"].get(under), self.log.runs.get((tenant, under)) or {}
+            nxt = max(known["next"] if known else 0, own.get("spool_next", 0))   # (what counts as new: the spool's own)
             gap, same_run, now = skipped(run, req), under == run["run_id"], now_ts()
-            cont = bool(known) and known.get("last") is False and not gap   # a later call of the flush that has its gap
+            cont_epoch = bool(known) and known.get("last") is False and not gap   # a later call of the flush
+            cont = cont_epoch and same_run   # another run's spool: each call its own gap (epoch, held and base carry on)
             fresh = [x for x in lines if x["i"] >= nxt]
             problems, expect = [], nxt
             for x in fresh:
@@ -4267,7 +4275,7 @@ class SignerService:
             problems.sort()
             integrity = f"{problems[0][1]} {problems[0][0]}" if problems else "seal bad" if not sealed else \
                 f"truncated at {expect}" if seal.get("last") and expect < seal["n"] else "ok"
-            base = known["base"] if cont else last_seq(run, stream)   # the stream's last value before the flush's first call
+            base = known["base"] if cont_epoch else last_seq(run, stream)   # the stream's last value before the flush's first call
             dups, differs, late, todo = 0, set(), set(), []
             for x in fresh:
                 held = same_run and "client_seq" in x and x["client_seq"] <= base
@@ -4281,13 +4289,14 @@ class SignerService:
                 todo.append(x)
             dups += len(lines) - len(fresh)
             weight = lambda x: 0 if x["i"] in late or x["i"] in differs else x.get("events", 1)   # noqa: E731
-            size = sum(len(json.dumps(x, separators=(",", ":"), ensure_ascii=False).encode()) + 1 for x in todo)
-            held, held_bytes = (known["held"] + len(todo), known["bytes"] + size) if cont else (len(todo), size)
+            size = sum(len(json.dumps(x, separators=(",", ":"), ensure_ascii=False).encode()) + 1 for x in fresh)
+            held, held_bytes = (known["held"] + len(fresh), known["bytes"] + size) if cont_epoch else (len(fresh), size)
+            dropped = seal["dropped"] if seal.get("last") and (todo or gap or not known) else 0
             if cont:
                 epoch, new, gap_seq, missed = known["epoch"], False, known["gap"], 0
                 bound = {"from": known["from"], "to": known["to"]}
             else:
-                epoch, new = nxt, bool(todo) and not all(x["i"] in late for x in todo)
+                epoch, new = known["epoch"] if cont_epoch else nxt, bool(todo) and not all(x["i"] in late for x in todo)
                 bound = {"from": run["stream_ts"].get(stream) or run.get("registered"), "to": now}
                 gap_seq, missed = None, 0
                 if gap and same_run:
@@ -4295,7 +4304,7 @@ class SignerService:
                 elif not new and known and not todo:   # a spool sent again: it writes no line, and says which gap it was
                     gap_seq, bound = known["gap"], {"from": known["from"], "to": known["to"]}
                 elif new and not same_run:   # the run it was kept for is closed: this run records its gap
-                    missed = sum(weight(x) for x in todo) + seal["dropped"]
+                    missed = sum(weight(x) for x in todo) + dropped
                     bound["from"] = max(other.get("stream_ts", {}).values(), default=None)
                     gap_seq = tx.emit(run, "capture.gap", {
                         "kind": "client_counter_gap", "run_id": under, "missed_events": missed,
@@ -4304,7 +4313,6 @@ class SignerService:
                                   "them (spool), and this run signs its account"}, source="signer", ts=now)
             # the events past the hook's caps are counted once, by the call that ends the flush (which holds the epoch's
             # whole count of lines and bytes); a drop with neither cap reached is the hook's account of what it hid
-            dropped = seal["dropped"] if seal.get("last") and (todo or gap or not known) else 0
             if integrity == "ok" and dropped and held < spool.MAX_LINES and held_bytes < spool.MAX_BYTES:
                 integrity = "dropped below its caps"
             outside = sum(1 for x in todo if x["i"] not in late and not bound["from"] <= x["ts"] <= bound["to"]) \
@@ -4320,6 +4328,8 @@ class SignerService:
             tx.set(run["spooled"], under, {"next": window["next"], "from": bound["from"], "to": bound["to"],
                                            "gap": gap_seq, "last": window["last"], "epoch": epoch, "base": base, "held": held,
                                            "bytes": held_bytes})
+            if own:
+                tx.set(own, "spool_next", max(own.get("spool_next", 0), window["next"]))
             for x in todo:
                 sid = secrets.token_hex(16)
                 label = salt_label({"type": "ext", "data": {"salt_id": sid}})

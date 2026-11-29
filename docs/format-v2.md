@@ -390,11 +390,14 @@ the key after line j can write lines from j on, never alter an earlier one. The 
 sends took, and `differs` that the run holds another event at the line's client_seq: not the same call, the same verdict (allowed or
 blocked) or the same result. A `differs` line is written, never counted toward a gap, and both verifiers warn on it.
 
-A verifier from 1.9 (`signer outages`) checks the shapes, that each window names a `client_counter_gap` of its run before it,
-that its lines are the ones it counts and, where it is the first window of its gap, that they number what the gap counted
-missed, and says `the hook's account of signer outages: W window(s), N event(s)`. It warns on an integrity that isn't `ok`, a
-line whose MAC failed, `outside_bound`, a signer that was already running, and a spool whose seal counts more lines than
-the windows hold. A verifier before 1.9 verifies the records and says it did not interpret the names.
+A verifier from 1.9 (`signer outages`) checks the shapes (a number written as a whole float, `10.0`, is the whole number
+10: both verifiers read it so), that each window names a `client_counter_gap` of its run before it (a late result's window
+has none), that a window holds the number of lines it says, and that a gap's windows together, with their `dropped`, hold
+what the gap counted missed (a late or `differs` line counts for none). It says `the hook's account of signer outages:
+W window(s), N event(s)`. It warns on an integrity that isn't `ok`, a line whose MAC failed, a line that `differs`,
+`outside_bound`, events left undescribed with neither of the hook's caps reached, a signer that was already running, and a
+spool whose seal counts more lines than the windows hold.
+A verifier before 1.9 verifies the records and says it did not interpret the names.
 
 `ext.approval.harness` (format 1.9, [approvals](approvals.md)): the app's word that its own prompt allowed a call the
 policy held, an `ext` record the signer writes from `complete`'s `app_allowed` field, before the call's `tool.result`:

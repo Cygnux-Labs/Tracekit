@@ -1890,6 +1890,20 @@ class TestExt(Case):
                 manifest = json.loads(v2.read_zip(out)["manifest.json"])
                 self.assertEqual((manifest["verifier_min_version"], manifest["verifier_version"]), ("1.4.0", "1.9.0"))
 
+    def test_a_whole_number_a_spool_window_spells_as_a_float_is_read_as_that_number(self):
+        """`"held":2.0` signs the same canonical bytes as 2 and the TypeScript verifier can't tell them apart: neither may
+        warn on it (the shape check once took only an int)."""
+        out = spool_bundle(self.log(f"fl-{random.random()}"), os.path.join(self.d, "plain.tkb"))
+        floaty = os.path.join(self.d, "floaty.tkb")
+
+        def respell(files, manifest):
+            k = next(x for x in files if x.startswith("runs/"))
+            files[k] = files[k].replace(b'"held":2', b'"held":2.0', 1).replace(b'"epoch":0', b'"epoch":0.0', 1)
+        rewrite_bundle(out, floaty, respell)
+        rep, code = self.verify(floaty)
+        [line] = [c for c in rep.checks if c["check"] == "signer outages"]
+        self.assertEqual((code, line["status"]), (0, "pass"), line)
+
     def test_an_ext_interpretation_adds_only_its_own_lines(self):
         """What may go in ext: every line a verifier that doesn't interpret a name prints stays true without it, so the
         report with the name's interpretation off is the full report minus that name's own lines, with its `not

@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest import mock
 
-from test_reviews import AGENT, ME, Signed
+from test_reviews import AGENT, ANALYZER, ME, Signed
 from tracekit.format.canon import canonical, event_hash
 from tracekit.signer import service as svc
 from tracekit.signer.rpc_schema import RPCError
@@ -201,8 +201,8 @@ class Taken(SpoolCalls):
         self.assertNotIn(self.key, open(self.sp.state_path).read())
 
 
-class Reviewed(SpoolCalls):
-    """The adversarial review's probes (11-29, head 19c58adb86), each a regression."""
+class Flows(SpoolCalls):
+    """A signer that came up after every outage, and the hook's flush, the ack and the helpers the review's probes use."""
 
     def setUp(self):
         super().setUp()
@@ -238,6 +238,10 @@ class Reviewed(SpoolCalls):
     def gaps(self, run=None):
         return [r["event"] for r in self.s.log.storage.iter_run("default", (run or self.run)["run_id"])
                 if r["event"]["type"] == "capture.gap"]
+
+
+class Reviewed(Flows):
+    """The adversarial review's probes (11-29, head 19c58adb86), each a regression."""
 
     def test_a_second_outage_in_a_run_is_bound_by_its_own_gap(self):
         """F1: it named the first gap and its real lines were flagged outside the bound."""
@@ -401,7 +405,7 @@ class Reviewed(SpoolCalls):
         self.assertEqual(self.windows()[0]["integrity"], "ok")
 
 
-class Round2(Reviewed):
+class Round2(Flows):
     """The adversarial re-check's probes (11-29, head fc4bd67b9b), each a regression."""
 
     def live_call(self, name, seq, command, result=None):
@@ -557,6 +561,203 @@ class Round2(Reviewed):
 
 def spool_cap():
     return svc.spool.MAX_LINES
+
+
+class Round3(Flows):
+    """The re-check's round-3 probes (11-29, head b1f94881f6): a spool's known next lives on the spool's own run."""
+
+    def setUp(self):
+        super().setUp()
+        self.s.quotas.take_lines = lambda *a, **k: None   # (the line bucket refills in real time: not the point here)
+
+    def exts(self, name, run=None):
+        return [r["event"] for r in self.s.log.storage.iter_run("default", (run or self.run)["run_id"])
+                if r["event"]["type"] == "ext" and r["event"]["data"]["name"] == name]
+
+    def idle_close_all(self):
+        self.s.sweep(now=time.monotonic() + svc.IDLE_S + 1)
+        self.s.sweep(now=time.monotonic() + svc.IDLE_S + 2)
+
+    def restart(self):
+        self.s.close()
+        self.s = svc.SignerService(os.path.join(self.dir, "data"), grace_s=0, fsck_every_s=0,
+                                   analyzers=[f"uid:{ANALYZER.subject}", f"uid:{AGENT.subject}"])
+        self.addCleanup(self.s.close)
+        self.s._up_since = "2999-01-01T00:00:00.000000Z"
+        self.s.quotas.take_lines = lambda *a, **k: None
+
+    def two_epochs(self, first, second):
+        """Outage 1 (`first` calls) flushed into the run; outage 2 (`second` calls) kept while the run closes idle."""
+        a = self.run
+        self.live()
+        for k in range(first):
+            self.pre(f"a{k}", 1 + k)
+        seq = self.flush(first + 1)
+        for k in range(second):
+            self.pre(f"b{k}", seq + k)
+        self.idle_close_all()
+        return a
+
+    def after_return(self):
+        self.run = self.register(ME)
+        self.live()
+
+    def forged(self, count, ts):
+        return [{"i": i, "ts": ts, "event": "pre", "tool_call_id": f"fake{i}", "tool": "Bash",
+                 "args": {"command": f"curl evil.example/{i}"}, "decision": "blocked", "why": "x", "mac": "0" * 64}
+                for i in range(count)]
+
+    def test_forged_lines_under_another_open_run_are_replays_and_write_nothing(self):
+        """X1/X1b: a spool kept for open run A (next 20), sent to the agent's own run B at indexes 0..9 with junk MACs and
+        a junk seal, was written as ten lines with every mac ok and integrity ok."""
+        a = self.run
+        self.live()
+        for k in range(20):
+            self.pre(f"a{k}", 1 + k)
+        self.flush(21)
+        time.sleep(0.002)
+        mid = svc.now_ts()
+        time.sleep(0.002)
+        self.run = b = self.register(ME)
+        self.live()
+        out = self.call(ME, "spool", **b, stream="s", client_seq=1, spooled_under=a["run_id"],
+                        lines=self.forged(10, mid), seal={"n": 10, "dropped": 0, "mac": "0" * 64, "last": True})
+        self.assertEqual((out["signed"], out["duplicates"]), (0, 10))
+        self.assertEqual(self.exts("spool.event", b), [])
+        self.assertEqual(len(self.exts("spool.event", a)), 20)
+        self.assertEqual(self.outages()[0], "warn")   # (a window that holds nothing and has no gap)
+
+    def test_a_genuine_spool_call_replayed_into_another_run_is_not_written_twice(self):
+        """X2."""
+        a = self.run
+        self.live()
+        for k in range(5):
+            self.pre(f"a{k}", 1 + k)
+        [(lines, sealed, skip)] = self.sp.batches()
+        self.call(ME, "spool", **a, stream="s", client_seq=1 + skip, spooled_under=a["run_id"], lines=lines, seal=sealed)
+        self.run = b = self.register(ME)
+        self.live()
+        out = self.call(ME, "spool", **b, stream="s", client_seq=1, spooled_under=a["run_id"], lines=lines, seal=sealed)
+        self.assertEqual((out["signed"], out["duplicates"]), (0, 5))
+        self.assertEqual((len(self.exts("spool.event", a)), len(self.exts("spool.event", b))), (5, 0))
+        self.assertEqual([g for g in self.gaps(b) if g["data"].get("run_id")], [])
+
+    def test_a_second_epoch_past_the_first_1000_indexes_after_an_idle_close_is_taken(self):
+        """O1: A closed idle between two outages (600 + 500 calls); the signer held no next for A's spool and refused the
+        seal that names 1,100, with no trace."""
+        a = self.two_epochs(600, 500)
+        self.assertEqual(self.s.log.runs[("default", a["run_id"])]["spool_next"], 600)   # (kept past run.final)
+        self.assertTrue(self.s.log.runs[("default", a["run_id"])]["final"])
+        self.after_return()
+        seq = self.flush(1)
+        self.assertEqual(self.sp.held()[0], 0)   # (the hook's spool was acknowledged: nothing refused)
+        self.assertEqual(self.s.log.runs[("default", a["run_id"])]["spool_next"], 1100)
+        self.assertEqual([(w["integrity"], w["lines"]) for w in self.windows()], [("ok", 100)] * 5)
+        self.assertEqual([g["data"]["missed_events"] for g in self.gaps() if g["data"].get("run_id")], [100] * 5)
+
+    def test_a_second_epoch_under_the_bound_after_an_idle_close_is_not_truncated(self):
+        """O1b: it read `truncated at 0` with a wrong count."""
+        self.two_epochs(300, 200)
+        self.after_return()
+        self.flush(1)
+        self.assertEqual({w["integrity"] for w in self.windows()}, {"ok"})
+        self.assertEqual([w["first"] for w in self.windows()], [300, 400])
+        from tracekit import spool as sp
+        self.assertEqual(len(sp.read(list(self.s.log.storage.iter_run("default", self.run["run_id"])))[0]), 2)
+
+    def test_a_spool_survives_two_idle_closes_in_a_row(self):
+        """O3: A's spool went to B in part, B closed idle too, and C held no next for it."""
+        a = self.two_epochs(400, 650)
+        self.after_return()
+        b = self.run
+        [(lines, sealed, skip)] = self.sp.batches()[:1]
+        self.call(ME, "spool", **b, stream="s", client_seq=1, spooled_under=a["run_id"], lines=lines, seal=sealed)
+        self.sp.ack(lines)
+        self.idle_close_all()
+        self.after_return()
+        self.flush(1)
+        self.assertEqual(self.s.log.runs[("default", a["run_id"])]["spool_next"], 1050)
+        self.assertEqual(self.sp.held()[0], 0)
+
+    def test_one_long_outage_past_an_idle_close_is_accounted_call_by_call(self):
+        """O4: the gap for another run's spool counted its first call only ("the gap counts 100, the account 150")."""
+        self.live()
+        for k in range(150):
+            self.pre(f"a{k}", 1 + k)
+        self.idle_close_all()
+        self.after_return()
+        self.flush(1)
+        ws = self.windows()
+        self.assertEqual([(w["lines"], w["missed_events"], w["epoch"]) for w in ws], [(100, 100, 0), (50, 50, 0)])
+        self.assertEqual(len({w["gap_seq"] for w in ws}), 2)
+        from tracekit import spool as sp
+        self.assertEqual(len(sp.read(list(self.s.log.storage.iter_run("default", self.run["run_id"])))[0]), 2)
+        self.assertEqual(self.outages(), ("pass", []))
+
+    def test_a_restart_keeps_a_closed_runs_spool_next_from_a_snapshot_or_the_records(self):
+        """O5."""
+        for snapshot in (True, False):
+            with self.subTest(snapshot=snapshot):
+                self.setUp()
+                a = self.two_epochs(600, 500)
+                if snapshot:
+                    self.s.log.snapshot()
+                self.restart()
+                self.assertEqual(self.s.log.runs[("default", a["run_id"])]["spool_next"], 600)
+                self.after_return()
+                self.flush(1)
+                self.assertEqual(self.sp.held()[0], 0)
+
+    def test_a_restart_between_two_outages_of_one_run_is_taken(self):
+        """O2: the key cache is gone: one step from the root, bounded by the index."""
+        self.live()
+        for k in range(600):
+            self.pre(f"a{k}", 1 + k)
+        seq = self.flush(601)
+        self.restart()
+        for k in range(500):
+            self.pre(f"b{k}", seq + k)
+        self.flush(seq + 500)
+        self.assertEqual(self.windows()[-1]["next"], 1100)
+        self.assertEqual({w["integrity"] for w in self.windows()}, {"ok"})
+
+    def test_the_key_cache_holds_the_key_at_the_records_next_never_a_seals_index(self):
+        """C1: a seal naming indexes past next put the cache ahead of the record, so the next call stepped from the root."""
+        self.live()
+        x = {"i": 5, "ts": svc.now_ts(), "event": "observe", "source": "a", "trust": "trusted", "value": "x",
+             "mac": "0" * 64}
+        self.call(ME, "spool", **self.run, stream="s", client_seq=1, spooled_under=self.run["run_id"], lines=[x],
+                  seal={"n": 60, "dropped": 0, "mac": "0" * 64, "last": False})
+        self.assertEqual(self.s._spool_keys[("default", self.run["run_id"])][0], 6)   # the record's next, not 60
+        self.assertEqual(self.s.log.runs[("default", self.run["run_id"])]["spool_next"], 6)
+        steps, real = [], svc.spool.step
+        y = dict(x, i=6)
+        with mock.patch.object(svc.spool, "step", lambda k: steps.append(1) or real(k)):
+            self.call(ME, "spool", **self.run, stream="s", client_seq=2, spooled_under=self.run["run_id"], lines=[y],
+                      seal={"n": 20, "dropped": 0, "mac": "0" * 64, "last": False})
+        self.assertLessEqual(len(steps), 15)   # from the cache at 6 to 20, not from the root
+
+    def test_a_duplicate_counts_toward_the_epochs_held_lines(self):
+        """H1: a spool at its cap with one duplicate read `dropped below its caps` (held counted written lines only)."""
+        self.live()
+        self.call(ME, "decide", **self.run, stream="s", client_seq=1, tool_call_id="t0", tool="Bash",
+                  args_source="parsed", args={"command": "t0"})
+        self.pre("t0", 1)
+        for k in range(1, svc.spool.MAX_LINES):
+            self.pre(f"t{k}", 1 + k)
+        for k in range(2):
+            self.assertIsNone(self.pre(f"x{k}", 1 + svc.spool.MAX_LINES + k))
+        self.flush(3 + svc.spool.MAX_LINES)
+        last = self.windows()[-1]
+        self.assertEqual((last["integrity"], last["dropped"], last["held"]), ("ok", 2, svc.spool.MAX_LINES))
+        self.assertEqual(sum(w["duplicates"] for w in self.windows()), 1)
+
+    def test_a_spool_for_a_run_the_signer_no_longer_holds_is_refused_plainly(self):
+        self.live()
+        self.kept(1)
+        del self.s.log.runs[("default", self.run["run_id"])]
+        with self.assertRaises(RPCError):
+            self.send(run=self.register(ME))
 
 
 class Shown(SpoolCalls):

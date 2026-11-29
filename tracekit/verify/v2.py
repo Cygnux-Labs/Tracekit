@@ -163,6 +163,7 @@ import contextlib
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
 import struct
@@ -350,7 +351,9 @@ _SP_TS = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z")
 
 
 def _sp_int(v, low=0):
-    return type(v) is int and v >= low
+    """A whole number >= `low`: an int, or a finite float with a whole value (`10.0` signs the same canonical bytes as 10,
+    and the TypeScript verifier cannot tell them apart)."""
+    return (type(v) is int or type(v) is float and math.isfinite(v) and v == int(v)) and v >= low
 
 
 def _sp_ts(v):
@@ -396,10 +399,12 @@ def _spool_records(rep, events):
     which the signer wrote after the client_counter_gap the missing client_seq values made. The agent's own process can
     influence it (source `hook`), so it is the hook's word, never a decision or a result. Each window names the gap it
     comes with (a capture.gap earlier in its run, `events` holds them too), and its lines number the window's events;
-    the first window of a gap counts, with the events past the hook's caps, what the gap counted missed. A warning for a
-    record in another shape, an integrity that isn't ok, a line whose MAC failed, a time outside the window's bound, a
-    window with no gap, one that disagrees with its gap's count, a signer that was running when the window began, and a
-    spool whose seal counts more lines than the windows hold."""
+    a gap's windows together, with the events past the hook's caps, hold what the gap counted missed. A warning for a
+    record in another shape, an integrity that isn't ok, a line whose MAC failed or that differs from the event the run
+    recorded at its client_seq, a time outside the window's bound, a window with no gap (but a late result's), a window
+    whose lines aren't the number it says, a gap whose windows don't add up to its count, events left undescribed with
+    neither of the hook's caps reached, a signer that was running when the window began, and a spool whose seal counts
+    more lines than the windows hold."""
     windows, lines, bad, problems = [], [], [], []
     for e in events:
         if e.get("type") == "ext" and isinstance((e.get("data") or {}).get("name"), str) \

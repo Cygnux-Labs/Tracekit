@@ -52,7 +52,8 @@ def new_run(tenant, run_id):
     wrote each stream first (writer()), `tails`: the last client_seq a close_run said each stream ended at; both memory
     and snapshot only. `stream_ts`: the time of each stream's last client event (a client_counter_gap's from_ts);
     `spooled`: for each run a hook's spool was kept for, {next: the index the spool goes on at, from, to: its window,
-    gap: the run_seq of the gap it came with, last, epoch} (SignerService._spool); `spool_calls`: the calls its spool lines
+    gap: the run_seq of the gap it came with, last, epoch} (SignerService._spool); `spool_next` (set only when a window names the run): the index a spool kept for THIS run has reached, wherever its
+    windows were recorded (kept past run.final); `spool_calls`: the calls its spool lines
     name (the newest SPOOL_CALLS), which a late result may be of; all rebuilt from the records. `results`: tool_call_id -> [[decision_id, output hash, comparable, redacted, the form digest it
     matched or None], ...] of its tool.results (the newest RESULTS_PER_CALL: an id may be reused), which a gateway's
     tool result digests are checked against (SignerService._results_checked)."""
@@ -102,7 +103,8 @@ def prune_ended(pop, ended, now):
 def final_run(run):
     """What a final run keeps: enough to refuse late writes, check a token's run and answer its owner, and its labels'
     (a clear of one: labels.origin, labels.derived, and its requesters: labels.requesters)."""
-    return {**{k: run[k] for k in FINAL_KEYS}, **{k: run[k] for k in ("caller", "labels", "label_src") if run.get(k)}}
+    return {**{k: run[k] for k in FINAL_KEYS}, **{k: run[k] for k in ("caller", "labels", "label_src", "spool_next")
+                                                  if run.get(k)}}
 
 
 def _monotonic(t):
@@ -855,6 +857,9 @@ class RecordLog:
                     "next": e["data"]["next"], "from": e["data"]["from_ts"], "to": e["data"]["to_ts"],
                     "gap": e["data"]["gap_seq"], "last": e["data"]["last"], "epoch": e["data"]["epoch"],
                     "held": e["data"]["held"], "bytes": e["data"]["held_bytes"], "base": e["data"]["base"]}
+                own = runs.get((e["tenant"], e["data"]["spooled_under"]))   # the spool's own run: where its next is kept
+                if own is not None:
+                    own["spool_next"] = max(own.get("spool_next", 0), e["data"]["next"])
             if e["type"] == "ext" and e["data"].get("name") == "spool.event" and e["data"].get("event") == "pre":
                 run["spool_calls"][e["data"]["tool_call_id"]] = e["data"]["decision"]
                 if len(run["spool_calls"]) > SPOOL_CALLS:
