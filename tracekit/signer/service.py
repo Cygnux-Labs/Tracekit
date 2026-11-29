@@ -4230,13 +4230,15 @@ class SignerService:
             while at < x["i"]:
                 k, at = spool.step(k), at + 1
             macs[x["i"]] = hmac.compare_digest(x["mac"], spool.mac(k, x))
-        while at < seal["n"]:
+        while at < seal["n"] and seal["n"] > known:
             k, at = spool.step(k), at + 1
         # a seal at or below the index the signer holds is a replay's, which writes no line: nothing to check it for
         sealed = seal["n"] <= known or at == seal["n"] and hmac.compare_digest(
             seal["mac"], spool.seal(k, seal["n"], seal["dropped"]))
-        self._spool_keys[(tenant, under)] = (at, k)
-        self._spool_keys.move_to_end((tenant, under))
+        if at >= (self._spool_keys.get((tenant, under)) or (0,))[0]:   # (a replay's lower index never moves it back)
+            self._spool_keys[(tenant, under)] = (at, k)
+        if (tenant, under) in self._spool_keys:
+            self._spool_keys.move_to_end((tenant, under))
         while len(self._spool_keys) > 256:
             self._spool_keys.popitem(last=False)
         stream, recorded = req["stream"], {}

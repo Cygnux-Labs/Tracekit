@@ -272,7 +272,8 @@ def spool_bundle(log, out, **over):
 # the signer outages line of spool_bundle's: passes as the signer writes it, else a warning
 SPOOL_PASSES = ("as the signer writes it", "a result after the return", "events dropped with the cap reached")
 SPOOLS = {"as the signer writes it": {}, "a result after the return": {"late": {}},
-          "a line that differs from the event at its seq": {"events": {"differs": True}},
+          "a line that differs from the event at its seq": {"events": {"differs": True},
+                                                            "gap_data": {"missed_events": 1}},
           "events dropped with neither cap reached": {"window": {"dropped": 3}, "gap_data": {"missed_events": 5}},
           "events dropped with the cap reached": {"window": {"dropped": 3, "held": 1000}, "gap_data": {"missed_events": 5}},
           "a result after the return that isn't marked late": {"late": {"late": None}},

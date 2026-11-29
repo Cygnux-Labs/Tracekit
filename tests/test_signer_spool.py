@@ -524,6 +524,7 @@ class Round2(Reviewed):
         self.send(lines, sealed, seq=61)
         steps = []
         real = svc.spool.step
+        self.s._spool_keys.clear()   # (a signer that has just restarted: nothing cached)
         with mock.patch.object(svc.spool, "step", lambda k: steps.append(1) or real(k)):
             self.call(ME, "spool", **self.run, stream="s", client_seq=62, spooled_under=self.run["run_id"],
                       lines=lines, seal=sealed)   # the same spool again
@@ -535,6 +536,7 @@ class Round2(Reviewed):
         n = far["i"] + 1
         seal = {"n": n, "dropped": 0, "mac": spool_seal(spool_key_at(bytes.fromhex(self.key), n), n, 0), "last": True}
         steps.clear()
+        self.s._spool_keys[("default", self.run["run_id"])] = (60, spool_key_at(bytes.fromhex(self.key), 60))
         with mock.patch.object(svc.spool, "step", lambda k: steps.append(1) or real(k)):
             self.call(ME, "spool", **self.run, stream="s", client_seq=63, spooled_under=self.run["run_id"], lines=[far],
                       seal=seal)
