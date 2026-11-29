@@ -970,10 +970,13 @@ def _approval_command_prefix(agent, signer):
 
 def _agent(p):
     """decide's `agent_id`: the sub-agent the payload says made the call (Claude Code's `agent_id`, on a Task-tool
-    subagent's tool events only), signed as the harness reported it; its result's comes from the decision.
+    subagent's tool events only), signed as the harness reported it, `<agent_type>:<agent_id>` when the payload names
+    its type too (the id has no colon, so the last one splits them); its result's comes from the decision.
     lean: an id the event format can't hold (``core.subagent_id``) is recorded as the main agent's rather than
-    blocking the call"""
-    a = subagent_id(p.get("agent_id"))
+    blocking the call, and one that holds only without the type is recorded without it"""
+    a, kind = subagent_id(p.get("agent_id")), p.get("agent_type")
+    if a and isinstance(kind, str) and kind and kind.isprintable():
+        a = subagent_id(f"{kind}:{a}") or a
     return {"agent_id": a} if a else {}
 
 

@@ -349,7 +349,7 @@ trust Tracekit's hooks. Until then `interpreter exec` runs none of them, without
 context is decided as a Read of that file: `view_image`'s `path`, and each `local_image`, `local_audio` or `skill` item that
 `spawn_agent` or `send_input` sends a sub-agent (a call with such an item and no readable path is denied in the hook;
 `send_input` reaches the hook as `multi_agent_v1send_input`, its namespace and name joined).
-A sub-agent's own calls fire the hooks too, in the session's run, with its `agent_id` (recorded). Any other tool
+A sub-agent's own calls fire the hooks too, in the session's run, with its `agent_id` (recorded, as `<type>:<id>`, `Explore:a272a0b95321d4c5d`, when Claude Code's payload names the sub-agent's `agent_type`). Any other tool
 (`get_goal`) passes through by name. Every
 call carries a `tool_use_id`: the model's call id, or `exec-<uuid>` for a call made from Code Mode. In **Code Mode**
 (what OpenAI's preset models turn on), the model gets one `exec` tool that runs JavaScript calling the real tools:
