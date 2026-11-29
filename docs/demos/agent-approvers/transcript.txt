@@ -8,32 +8,32 @@ call-1 issue_refund A-1001 $15.00: ask (TK-M001)
 
 call-2 issue_refund A-1002 $2500.00: ask (TK-M001)
   reviewer: none it may answer
-  reviewer, told its id: refused (unknown_approval: apr-c8afcb53ec6c4619d2c6b4f5a1a15318)
-$ tracekit approvals reject apr-c8afcb53ec6c4619d2c6b4f5a1a15318 --reason 'over the refund limit'
-rejected: apr-c8afcb53ec6c4619d2c6b4f5a1a15318
+  reviewer, told its id: refused (unknown_approval: apr-14b332bd0a82160dfad0788dace1c865)
+$ tracekit approvals reject apr-14b332bd0a82160dfad0788dace1c865 --reason 'over the refund limit'
+rejected: apr-14b332bd0a82160dfad0788dace1c865
   rejected: not run (TK-APPROVAL-REJECTED)
 
 call-3 issue_refund A-1001 $15.00: ask (TK-M001)
-$ tracekit approvals reject apr-28eeb8858c3c07618b1eaf3b6e6a53d4 --reason 'A-1001 was refunded already'
-rejected: apr-28eeb8858c3c07618b1eaf3b6e6a53d4
+$ tracekit approvals reject apr-000f030a4bad22b16e5f9a7f44a10ae2 --reason 'A-1001 was refunded already'
+rejected: apr-000f030a4bad22b16e5f9a7f44a10ae2
   rejected: not run (TK-APPROVAL-REJECTED)
 
 call-3 issue_refund A-1001 $15.00: ask (TK-M001)
   reviewer: none it may answer
-  reviewer, told its id: refused (unknown_approval: apr-fd3563d59f49c3fd625c221c9d62461b)
+  reviewer, told its id: refused (unknown_approval: apr-20400d030c5918acd39e7dd65b72165c)
   call-3 attempt 1 waits for a person; the run ends and its approval expires with it
 
-$ tracekit verify 70c1e573d2f74c522d86ffc2c504a305.tkb --trust trust.json --detail
+$ tracekit verify 1db0a437cb2a92ae2ff1efd7cc17b879.tkb --trust trust.json --detail
 [PASS] manifest — every file is listed with its SHA-256 and nothing else is in the bundle
-[PASS] checkpoint — tracekit.local/k0d275b77efb9e82820fdb5fdf4089f4087977bb0a888c058f54dfe5660d8f067 at tree size 21, signed by its pinned log key
+[PASS] checkpoint — tracekit.local/k63b2d2fdb2284cd0a2e9460cb90c95324b9bd7478b95bfbde7d22b3cbf66339f at tree size 21, signed by its pinned log key
 [PASS] witness quorum — 0 pinned cosignature(s), 0 required
 [PASS] keys — 1 record key(s) from 1 key record(s)
 [PASS] signatures — 20 record(s), keys valid at their position
-[PASS] run chain — run '70c1e573d2f74c522d86ffc2c504a305' of tenant 'default', contiguous from run_seq 0
+[PASS] run chain — run '1db0a437cb2a92ae2ff1efd7cc17b879' of tenant 'default', contiguous from run_seq 0
 [PASS] inclusion — first and last records of 1 run(s) are in the checkpointed tree of size 21
-[PASS] policy snapshot — policies/46017946a86c2836bec07e1c5c65c8d29e50c4b497fe18b0416d3c47432bd01a.json
+[PASS] policy snapshot — policies/81f7b90833d4c2eecc1c4ec8045c29468ccd851b449b3053d5c7ef2e60112420.json
 [WARN] gaps — 1 signed gap, tamper or mismatch record(s): reask_after_reject 1
-        seq 17: reask_after_reject: call-3 asks again for a call an agent or a person did not approve in this run (approval apr-fd3563d59f49c3fd625c221c9d62461b): people answer it
+        seq 17: reask_after_reject: call-3 asks again for a call an agent or a person did not approve in this run (approval apr-20400d030c5918acd39e7dd65b72165c): people answer it
 [PASS] coverage — layers L2 (L3 absent); 0 call(s) reconciled; unreconciled: none
 [PASS] coverage matrix — model calls not covered, tool calls reported (adapter), network not covered, processes not covered, services not covered
 [PASS] run labels — 1 run(s) replayed under their policies, 0 signer-asserted (under a policy not in the bundle)
@@ -47,14 +47,14 @@ $ tracekit verify 70c1e573d2f74c522d86ffc2c504a305.tkb --trust trust.json --deta
 [PASS] approval decision — 1 record(s) name a policy.decision of their run, call id and attempt before them
 
 Integrity: VERIFIED.
-Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/k0d275b77efb9e82820fdb5fdf4089f4087977bb0a888c058f54dfe5660d8f067); no witness cosignature; key retirements not proven complete.
+Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/k63b2d2fdb2284cd0a2e9460cb90c95324b9bd7478b95bfbde7d22b3cbf66339f); no witness cosignature; key retirements not proven complete.
 
 who answered, and what the signer recorded about each request:
-  #2 approval.request {"agent": {"eligible": true, "reason": "within the bounds of TK-M001", "rules": ["TK-M001"]}, "approval_id": "apr-d5e6c4a7d9b7e6f89ff7932c01272990", "executor": "t2", "requester": "token:agent", "rule_ids": ["TK-M001"]}
-  #3 approval {"approval_id": "apr-d5e6c4a7d9b7e6f89ff7932c01272990", "approver": "token:reviewer", "approver_kind": "agent", "asserted": {"attested": false, "model": "mock-reviewer", "version": "1"}, "decision": "approve", "spent": {"TK-M001": 1500}, "tool_use_id": "call-1"}
-  #7 approval.request {"agent": {"eligible": false, "reason": "outside the bounds: amount: {\"max\":5000,\"min\":1,\"type\":\"integer\"}", "rules": ["TK-M001"]}, "approval_id": "apr-c8afcb53ec6c4619d2c6b4f5a1a15318", "executor": "t2", "requester": "token:agent", "rule_ids": ["TK-M001"]}
-  #8 approval {"approval_id": "apr-c8afcb53ec6c4619d2c6b4f5a1a15318", "approver": "uid:501", "decision": "reject", "person": "alice", "reason": "over the refund limit", "self_approved": false, "tool_use_id": "call-2"}
-  #11 approval.request {"agent": {"eligible": true, "reason": "within the bounds of TK-M001", "rules": ["TK-M001"]}, "approval_id": "apr-28eeb8858c3c07618b1eaf3b6e6a53d4", "executor": "t2", "requester": "token:agent", "rule_ids": ["TK-M001"]}
-  #12 approval {"approval_id": "apr-28eeb8858c3c07618b1eaf3b6e6a53d4", "approver": "uid:501", "decision": "reject", "person": "alice", "reason": "A-1001 was refunded already", "self_approved": false, "tool_use_id": "call-3"}
-  #15 approval.request {"agent": {"eligible": false, "reason": "reask_after_reject: an agent or a person did not approve this call in this run; people answer it", "rules": ["TK-M001"]}, "approval_id": "apr-fd3563d59f49c3fd625c221c9d62461b", "executor": "t2", "requester": "token:agent", "rule_ids": ["TK-M001"]}
-  #16 capture.gap {"kind": "reask_after_reject", "reason": "call-3 asks again for a call an agent or a person did not approve in this run (approval apr-fd3563d59f49c3fd625c221c9d62461b): people answer it", "tool_use_id": "call-3"}
+  #2 approval.request {"agent": {"eligible": true, "reason": "within the bounds of TK-M001", "rules": ["TK-M001"]}, "approval_id": "apr-1f90c9dde9f58de1b6416ffec4c6df1f", "executor": "t2", "requester": "token:agent", "rule_ids": ["TK-M001"]}
+  #3 approval {"approval_id": "apr-1f90c9dde9f58de1b6416ffec4c6df1f", "approver": "token:reviewer", "approver_kind": "agent", "asserted": {"attested": false, "model": "mock-reviewer", "version": "1"}, "decision": "approve", "spent": {"TK-M001": 1500}, "tool_use_id": "call-1"}
+  #7 approval.request {"agent": {"eligible": false, "reason": "outside the bounds: amount: {\"max\":5000,\"min\":1,\"type\":\"integer\"}", "rules": ["TK-M001"]}, "approval_id": "apr-14b332bd0a82160dfad0788dace1c865", "executor": "t2", "requester": "token:agent", "rule_ids": ["TK-M001"]}
+  #8 approval {"approval_id": "apr-14b332bd0a82160dfad0788dace1c865", "approver": "uid:501", "decision": "reject", "person": "alice", "reason": "over the refund limit", "self_approved": false, "tool_use_id": "call-2"}
+  #11 approval.request {"agent": {"eligible": true, "reason": "within the bounds of TK-M001", "rules": ["TK-M001"]}, "approval_id": "apr-000f030a4bad22b16e5f9a7f44a10ae2", "executor": "t2", "requester": "token:agent", "rule_ids": ["TK-M001"]}
+  #12 approval {"approval_id": "apr-000f030a4bad22b16e5f9a7f44a10ae2", "approver": "uid:501", "decision": "reject", "person": "alice", "reason": "A-1001 was refunded already", "self_approved": false, "tool_use_id": "call-3"}
+  #15 approval.request {"agent": {"eligible": false, "reason": "reask_after_reject: an agent or a person did not approve this call in this run; people answer it", "rules": ["TK-M001"]}, "approval_id": "apr-20400d030c5918acd39e7dd65b72165c", "executor": "t2", "requester": "token:agent", "rule_ids": ["TK-M001"]}
+  #16 capture.gap {"kind": "reask_after_reject", "reason": "call-3 asks again for a call an agent or a person did not approve in this run (approval apr-20400d030c5918acd39e7dd65b72165c): people answer it", "tool_use_id": "call-3"}

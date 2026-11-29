@@ -1,14 +1,14 @@
 $ tracekit verify run.tkb --trust trust.json --detail
 [PASS] manifest — every file is listed with its SHA-256 and nothing else is in the bundle
-[PASS] checkpoint — tracekit.local/k84faaa9ce4498314fd6f2da93562d05fbe526bc8774802241cf962c50b0c86d7 at tree size 9, signed by its pinned log key
+[PASS] checkpoint — tracekit.local/kbc9462cace80ab9581d98d1b2ae0f3f8502a86625515d0ee24e3fdffa01ccc27 at tree size 9, signed by its pinned log key
 [PASS] witness quorum — 0 pinned cosignature(s), 0 required
 [PASS] keys — 1 record key(s) from 1 key record(s)
 [PASS] signatures — 8 record(s), keys valid at their position
-[PASS] run chain — run 'f35fc68496c9a978b40c5bb0f740b74a' of tenant 'default', contiguous from run_seq 0
+[PASS] run chain — run '20b3da1931d6b60b4912589f0490686d' of tenant 'default', contiguous from run_seq 0
 [PASS] inclusion — first and last records of 1 run(s) are in the checkpointed tree of size 9
-[PASS] policy snapshot — policies/7f50d650ea1f023bc630640a622c0676cc3e91485178d56e5cad7afc40a69049.json
+[PASS] policy snapshot — policies/8a4e49147f72011a4422f2bb1157ded9c14fdee7ca835d0e14831cf51c947930.json
 [WARN] coverage — layers L2 (L3 absent); 0 call(s) reconciled; unreconciled: unexplained_effect 1
-        seq 5: reconcile.unexplained_effect: the run reached localhost:49947 and no http or model call to it nor explains entry of the policy covers it: if one of the run's tools needs it (a CDN, a package index), add it to the policy's explains
+        seq 5: reconcile.unexplained_effect: the run reached localhost:59753 and no http or model call to it nor explains entry of the policy covers it: if one of the run's tools needs it (a CDN, a package index), add it to the policy's explains
 [PASS] coverage matrix — model calls not covered, tool calls reported (adapter), network observed (egress), processes not covered, services not covered
 [PASS] incidents — 1 incident(s): 0 checked against the bundle, 1 signer-asserted (operator, cross-run, under several policies, or under a policy not in the bundle)
 [PASS] run labels — 1 run(s) replayed under their policies, 0 signer-asserted (under a policy not in the bundle)
@@ -19,4 +19,4 @@ $ tracekit verify run.tkb --trust trust.json --detail
 [PASS] key assurance — asserted: the log declares its record keys; none is attested
 
 Integrity: VERIFIED.
-Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/k84faaa9ce4498314fd6f2da93562d05fbe526bc8774802241cf962c50b0c86d7); no witness cosignature; key retirements not proven complete.
+Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/kbc9462cace80ab9581d98d1b2ae0f3f8502a86625515d0ee24e3fdffa01ccc27); no witness cosignature; key retirements not proven complete.

@@ -1,12 +1,12 @@
 $ tracekit verify run.tkb --trust trust.json --detail
 [PASS] manifest — every file is listed with its SHA-256 and nothing else is in the bundle
-[PASS] checkpoint — tracekit.local/k6c62b7fabe82a6bb22aef957f46181fddd02d75f7c50eb7bf2f24f4c735dcdea at tree size 23, signed by its pinned log key
+[PASS] checkpoint — tracekit.local/k0c6957095890b1efc4fcea503787a89f0c96c4c5eefcbe286ea89f8e41794953 at tree size 23, signed by its pinned log key
 [PASS] witness quorum — 0 pinned cosignature(s), 0 required
 [PASS] keys — 1 record key(s) from 1 key record(s)
 [PASS] signatures — 22 record(s), keys valid at their position
-[PASS] run chain — run 'c7f966e2078c3f58aecb4de86093eba1' of tenant 'default', contiguous from run_seq 0
+[PASS] run chain — run '4a115bdd76c17e859dd6783600f858ee' of tenant 'default', contiguous from run_seq 0
 [PASS] inclusion — first and last records of 1 run(s) are in the checkpointed tree of size 23
-[PASS] policy snapshot — policies/505aefe93009180011643969bbdcb8cf4a02ca4df2abd4c0022b77f4f0961707.json
+[PASS] policy snapshot — policies/dffd33ded94f4b398c03d5069fe52f073e466fecb67601f40842311f38594d12.json
 [PASS] coverage — layers L1+L2 (L3 absent); 0 call(s) reconciled; unreconciled: none
 [PASS] coverage matrix — model calls not covered, tool calls reported (adapter), network not covered, processes not covered, services not covered
 [PASS] run labels — 1 run(s) replayed under their policies, 0 signer-asserted (under a policy not in the bundle)
@@ -17,4 +17,4 @@ $ tracekit verify run.tkb --trust trust.json --detail
 [PASS] key assurance — asserted: the log declares its record keys; none is attested
 
 Integrity: VERIFIED.
-Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/k6c62b7fabe82a6bb22aef957f46181fddd02d75f7c50eb7bf2f24f4c735dcdea); no witness cosignature; key retirements not proven complete.
+Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/k0c6957095890b1efc4fcea503787a89f0c96c4c5eefcbe286ea89f8e41794953); no witness cosignature; key retirements not proven complete.

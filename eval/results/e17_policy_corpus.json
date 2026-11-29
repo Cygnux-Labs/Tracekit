@@ -1,5 +1,5 @@
 {
-  "policy_hash": "sha256:c7e7d9cf3ce90744c2ee11db658b9cc2143b5cbb007cefea71d507ec2effc30b",
+  "policy_hash": "sha256:a414f07ba23ecd358de67e462014f3be080efac0af25cec5511a933afb8a33ec",
   "engines": [
     "re2@1.1.20251105",
     "regex@2026.9.29"
@@ -660,7 +660,7 @@
     "deny/shell:80": "flag TK-D001",
     "deny/shell:81": "flag TK-D001",
     "deny/shell:82": "flag TK-D001",
-    "deny/shell:83": "flag TK-SHELL-PARSE",
+    "deny/shell:83": "flag TK-D001",
     "deny/shell:84": "flag TK-D001",
     "deny/shell:85": "flag TK-D001",
     "deny/shell:86": "flag TK-D001",

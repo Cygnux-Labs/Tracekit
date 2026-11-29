@@ -1,12 +1,12 @@
 $ tracekit verify run.tkb --trust trust.json --detail
 [PASS] manifest — every file is listed with its SHA-256 and nothing else is in the bundle
-[PASS] checkpoint — tracekit.local/k0002649e9634d1b94b109710525c8ec624a337ef4b168a4b0708ca963b13ddae at tree size 8, signed by its pinned log key
+[PASS] checkpoint — tracekit.local/k13da1549aed14a63adb126cec2e59bbf6eabaaeea42676349e088e20faf1f66b at tree size 8, signed by its pinned log key
 [PASS] witness quorum — 0 pinned cosignature(s), 0 required
 [PASS] keys — 1 record key(s) from 1 key record(s)
 [PASS] signatures — 7 record(s), keys valid at their position
-[PASS] run chain — run '87c54eec617420bcbb369b16a2a6099c' of tenant 'default', contiguous from run_seq 0
+[PASS] run chain — run '5a5df7b0171214e4466d87529b5821b9' of tenant 'default', contiguous from run_seq 0
 [PASS] inclusion — first and last records of 1 run(s) are in the checkpointed tree of size 8
-[PASS] policy snapshot — policies/964bc8825ae79ceb595fef853ed1af82c684189c0314e5e2ea0cb05cf7f33b67.json
+[PASS] policy snapshot — policies/f0c4c0970ae9c60ab9d3d645d665d3896020d3d2a19d669c9ddf3ae612526927.json
 [WARN] gaps — 1 signed gap, tamper or mismatch record(s): decided_not_completed 1
         seq 6: decided_not_completed: call-2 (Bash) was allowed and never completed: no result reached the signer (the agent stopped or was interrupted, its post-call hook did not run, or a client dropped the result); read the harness's t
 [PASS] coverage — layers L2 (L3 absent); 0 call(s) reconciled; unreconciled: none
@@ -19,4 +19,4 @@ $ tracekit verify run.tkb --trust trust.json --detail
 [PASS] key assurance — asserted: the log declares its record keys; none is attested
 
 Integrity: VERIFIED.
-Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/k0002649e9634d1b94b109710525c8ec624a337ef4b168a4b0708ca963b13ddae); no witness cosignature; key retirements not proven complete.
+Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/k13da1549aed14a63adb126cec2e59bbf6eabaaeea42676349e088e20faf1f66b); no witness cosignature; key retirements not proven complete.

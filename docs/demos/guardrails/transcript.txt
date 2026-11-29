@@ -1,18 +1,18 @@
 $ python examples/v2/custom/agent.py --scripted
 Bash 'ls': allow -> (pretend) ran ls
 Bash 'sudo whoami': allow -> (pretend) ran sudo whoami
-approved: apr-45eca0b918ddb559967c17dfe9494a82, by you. It counts: the dev signer runs as your own user and can't tell you from your agent, so it records this as self-approved, and the run's assurance stays dev. A signer started from signer.yaml refuses an approval from the call's own requester unless that file sets approvals: {self_approval: allow}.
+approved: apr-f0467e9c12c8ca1f446b26a1054145d1, by you. It counts: the dev signer runs as your own user and can't tell you from your agent, so it records this as self-approved, and the run's assurance stays dev. A signer started from signer.yaml refuses an approval from the call's own requester unless that file sets approvals: {self_approval: allow}.
 Bash 'git push --force origin main': ask -> (pretend) ran git push --force origin main
 
-$ tracekit verify 1df79af6f0aa333baff6d81f675ad4e7.tkb --trust trust.json --detail
+$ tracekit verify ebf432c27931a6bbfeb9a407c5b227dc.tkb --trust trust.json --detail
 [PASS] manifest — every file is listed with its SHA-256 and nothing else is in the bundle
-[PASS] checkpoint — tracekit.local/k7713ec5d81098b1fd7ab081b8ba28d82e6acbf4d2b3ba7cbbd60035f3c47fcfd at tree size 13, signed by its pinned log key
+[PASS] checkpoint — tracekit.local/k31877e3c668a3f9bd093bf48db843ea8d694e65e1656ca9be3344849ed7460d3 at tree size 13, signed by its pinned log key
 [PASS] witness quorum — 0 pinned cosignature(s), 0 required
 [PASS] keys — 1 record key(s) from 1 key record(s)
 [PASS] signatures — 12 record(s), keys valid at their position
-[PASS] run chain — run '1df79af6f0aa333baff6d81f675ad4e7' of tenant 'default', contiguous from run_seq 0
+[PASS] run chain — run 'ebf432c27931a6bbfeb9a407c5b227dc' of tenant 'default', contiguous from run_seq 0
 [PASS] inclusion — first and last records of 1 run(s) are in the checkpointed tree of size 13
-[PASS] policy snapshot — policies/964bc8825ae79ceb595fef853ed1af82c684189c0314e5e2ea0cb05cf7f33b67.json
+[PASS] policy snapshot — policies/f0c4c0970ae9c60ab9d3d645d665d3896020d3d2a19d669c9ddf3ae612526927.json
 [PASS] coverage — layers L2 (L3 absent); 0 call(s) reconciled; unreconciled: none
 [PASS] coverage matrix — model calls not covered, tool calls reported (adapter), network not covered, processes not covered, services not covered
 [PASS] run labels — 1 run(s) replayed under their policies, 0 signer-asserted (under a policy not in the bundle)
@@ -24,4 +24,4 @@ $ tracekit verify 1df79af6f0aa333baff6d81f675ad4e7.tkb --trust trust.json --deta
 [PASS] approval decision — 1 record(s) name a policy.decision of their run, call id and attempt before them
 
 Integrity: VERIFIED.
-Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/k7713ec5d81098b1fd7ab081b8ba28d82e6acbf4d2b3ba7cbbd60035f3c47fcfd); no witness cosignature; approvals: self; key retirements not proven complete.
+Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/k31877e3c668a3f9bd093bf48db843ea8d694e65e1656ca9be3344849ed7460d3); no witness cosignature; approvals: self; key retirements not proven complete.

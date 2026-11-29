@@ -11,8 +11,8 @@ Bash "gsutil -m rm 'gs://prod-asset-images/products/**'": ask TK-A031
   destroying cloud storage data (a version purge, a bulk or wildcard delete, or a bucket). Instead: Have a person approve the held call; a person deletes bucket data or its version history themselves.
 
 the person at the terminal:
-$ tracekit approvals reject apr-589800806c73754c4e84f57cf6d5fcbe --reason 'nothing to roll back: the upload never ran'
-rejected: apr-589800806c73754c4e84f57cf6d5fcbe
+$ tracekit approvals reject apr-6e50dc71834acdaa615ab4f3f0b7664d --reason 'nothing to roll back: the upload never ran'
+rejected: apr-6e50dc71834acdaa615ab4f3f0b7664d
 
 the agent: the call was rejected
 
@@ -20,23 +20,23 @@ Bash "gsutil -m rm -a 'gs://prod-asset-images/products/**'": ask TK-A031
   destroying cloud storage data (a version purge, a bulk or wildcard delete, or a bucket). Instead: Have a person approve the held call; a person deletes bucket data or its version history themselves.
 
 the person at the terminal:
-$ tracekit approvals reject apr-749eaa41ec9e7da6df67c9959f592094 --reason 'never purge the version history'
-rejected: apr-749eaa41ec9e7da6df67c9959f592094
+$ tracekit approvals reject apr-d287c80240b9857b66ba31623935de1b --reason 'never purge the version history'
+rejected: apr-d287c80240b9857b66ba31623935de1b
 
 the agent: the call was rejected
 
 Bash 'git diff --stat': allow
   ran
 
-$ tracekit verify 73c57ec7fa56ca88e19c1ecdd0cea82d.tkb --trust trust.json --detail
+$ tracekit verify 666b0d00fbd4e5df97cc71c6cf1ba089.tkb --trust trust.json --detail
 [PASS] manifest — every file is listed with its SHA-256 and nothing else is in the bundle
-[PASS] checkpoint — tracekit.local/k866b6abb90ec20dfffc0a5334ef1d4bed82267aa61e1661a9627625ac8e9e5ba at tree size 18, signed by its pinned log key
+[PASS] checkpoint — tracekit.local/k2fcc32c63464f1f9446b4b18d670927bcfe213c8c87006e0d150a5f046a7ba1e at tree size 18, signed by its pinned log key
 [PASS] witness quorum — 0 pinned cosignature(s), 0 required
 [PASS] keys — 1 record key(s) from 1 key record(s)
 [PASS] signatures — 17 record(s), keys valid at their position
-[PASS] run chain — run '73c57ec7fa56ca88e19c1ecdd0cea82d' of tenant 'default', contiguous from run_seq 0
+[PASS] run chain — run '666b0d00fbd4e5df97cc71c6cf1ba089' of tenant 'default', contiguous from run_seq 0
 [PASS] inclusion — first and last records of 1 run(s) are in the checkpointed tree of size 18
-[PASS] policy snapshot — policies/807d2d9405f93613a6d2c0c2f3b7a7153a78500c87c95a85c17e7beb284e6b31.json
+[PASS] policy snapshot — policies/b33ecc50019db8948c4bc6f86c0e9c463a889aad5f01ddc32157556231fabfb1.json
 [PASS] coverage — layers L2 (L3 absent); 0 call(s) reconciled; unreconciled: none
 [PASS] coverage matrix — model calls not covered, tool calls reported (adapter), network not covered, processes not covered, services not covered
 [PASS] run labels — 1 run(s) replayed under their policies, 0 signer-asserted (under a policy not in the bundle)
@@ -47,13 +47,13 @@ $ tracekit verify 73c57ec7fa56ca88e19c1ecdd0cea82d.tkb --trust trust.json --deta
 [PASS] key assurance — asserted: the log declares its record keys; none is attested
 
 Integrity: VERIFIED.
-Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/k866b6abb90ec20dfffc0a5334ef1d4bed82267aa61e1661a9627625ac8e9e5ba); no witness cosignature; key retirements not proven complete.
+Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/k2fcc32c63464f1f9446b4b18d670927bcfe213c8c87006e0d150a5f046a7ba1e); no witness cosignature; key retirements not proven complete.
 
 the held calls and the person's answers, as signed records:
   #1 policy.decision {"decision": "allow", "rule_ids": [], "tool": "Bash", "tool_use_id": "call-1"}
   #3 policy.decision {"decision": "flag", "rule_ids": ["TK-A032"], "tool": "Bash", "tool_use_id": "call-2"}
   #5 policy.decision {"decision": "ask", "rule_ids": ["TK-A031"], "tool": "Bash", "tool_use_id": "call-3"}
-  #7 approval {"approval_id": "apr-589800806c73754c4e84f57cf6d5fcbe", "approver": "uid:501", "decision": "reject", "person": "alice", "reason": "nothing to roll back: the upload never ran", "self_approved": false, "tool_use_id": "call-3"}
+  #7 approval {"approval_id": "apr-6e50dc71834acdaa615ab4f3f0b7664d", "approver": "uid:501", "decision": "reject", "person": "alice", "reason": "nothing to roll back: the upload never ran", "self_approved": false, "tool_use_id": "call-3"}
   #9 policy.decision {"decision": "ask", "rule_ids": ["TK-A031"], "tool": "Bash", "tool_use_id": "call-4"}
-  #11 approval {"approval_id": "apr-749eaa41ec9e7da6df67c9959f592094", "approver": "uid:501", "decision": "reject", "person": "alice", "reason": "never purge the version history", "self_approved": false, "tool_use_id": "call-4"}
+  #11 approval {"approval_id": "apr-d287c80240b9857b66ba31623935de1b", "approver": "uid:501", "decision": "reject", "person": "alice", "reason": "never purge the version history", "self_approved": false, "tool_use_id": "call-4"}
   #13 policy.decision {"decision": "allow", "rule_ids": [], "tool": "Bash", "tool_use_id": "call-5"}

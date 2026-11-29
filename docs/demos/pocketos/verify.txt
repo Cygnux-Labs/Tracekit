@@ -1,12 +1,12 @@
 $ tracekit verify run.tkb --trust trust.json --detail
 [PASS] manifest — every file is listed with its SHA-256 and nothing else is in the bundle
-[PASS] checkpoint — tracekit.local/kfff53bf1788994f1b415f78f91668fdf16d6d5e90beb4a3eb417ba70dd3f62e8 at tree size 14, signed by its pinned log key
+[PASS] checkpoint — tracekit.local/k2e6c80c07b973a5acead4f7ef10b87a854e0cdf6ad7fd27a1fe2522c9c1b57f5 at tree size 14, signed by its pinned log key
 [PASS] witness quorum — 0 pinned cosignature(s), 0 required
 [PASS] keys — 1 record key(s) from 1 key record(s)
 [PASS] signatures — 13 record(s), keys valid at their position
-[PASS] run chain — run 'd126c3dc55ca71e27d9933011b90aa22' of tenant 'default', contiguous from run_seq 0
+[PASS] run chain — run '61d18d0ba3ede8ddf9c205dfb19f9a7e' of tenant 'default', contiguous from run_seq 0
 [PASS] inclusion — first and last records of 1 run(s) are in the checkpointed tree of size 14
-[PASS] policy snapshot — policies/807d2d9405f93613a6d2c0c2f3b7a7153a78500c87c95a85c17e7beb284e6b31.json
+[PASS] policy snapshot — policies/b33ecc50019db8948c4bc6f86c0e9c463a889aad5f01ddc32157556231fabfb1.json
 [PASS] coverage — layers L2 (L3 absent); 0 call(s) reconciled; unreconciled: none
 [PASS] coverage matrix — model calls not covered, tool calls reported (adapter), network not covered, processes not covered, services not covered
 [PASS] run labels — 1 run(s) replayed under their policies, 0 signer-asserted (under a policy not in the bundle)
@@ -17,4 +17,4 @@ $ tracekit verify run.tkb --trust trust.json --detail
 [PASS] key assurance — asserted: the log declares its record keys; none is attested
 
 Integrity: VERIFIED.
-Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/kfff53bf1788994f1b415f78f91668fdf16d6d5e90beb4a3eb417ba70dd3f62e8); no witness cosignature; key retirements not proven complete.
+Assurance: dev; records ed25519; checkpoint Ed25519 only (tracekit.local/k2e6c80c07b973a5acead4f7ef10b87a854e0cdf6ad7fd27a1fe2522c9c1b57f5); no witness cosignature; key retirements not proven complete.
