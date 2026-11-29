@@ -1268,6 +1268,7 @@ class HookV2(unittest.TestCase):
                            e["data"]["input_source"]) for e in after if e["data"]["name"] == "spool.event"],
                          [("pre", "allowed"), ("post", "ok"), ("observe", "claude-code:UserPromptSubmit"),
                           ("pre", "blocked"), ("pre", "asked"), ("observe", "claude-code:Stop")])
+        self.assertIn("This session: 1 call · 1 stopped · 1 recording gap", self.say("Stop")[1])   # the blocked call counts
         self.assertEqual(self.pre("ls", tid="t5"), (0, ""))   # the signer's own again
         # nothing waits: the spool's lines are gone, and what is left of it is its ratchet's state
         self.assertEqual(claude_code._spools("s1")[0].read(), [])
@@ -1294,7 +1295,9 @@ class HookV2(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("blocked cat notes.txt: the signer isn't answering and this run fails closed", told)
         self.come_back()
-        self.assertIn("The signer answers again.", self.say("Stop")[1])
+        told = self.say("Stop")[1]
+        self.assertIn("The signer answers again.", told)
+        self.assertIn("1 stopped", told)
         recs = [e for e in self.events() if e["type"] == "ext" and e["data"]["name"] == "spool.event"]
         self.assertEqual([(e["data"]["tool_call_id"], e["data"]["decision"]) for e in recs], [("t3", "blocked")])
 

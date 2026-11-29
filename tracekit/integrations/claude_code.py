@@ -653,7 +653,13 @@ def _spool_outage(sid, p, name, seq, decision, why):
     (tracekit.spool). -> (whether the hook kept it, whether it opens an outage)."""
     used = max((_next_seq(sid) or 0) - (seq or 0), 0) if isinstance(seq, int) else 0
     try:
-        return _spool_keep(sid, _spool_fields(p, name, decision, why), used, seq if used else None)
+        kept = _spool_keep(sid, _spool_fields(p, name, decision, why), used, seq if used else None)
+        with contextlib.suppress(OSError):   # (the turn's summary counts the call the hook stopped, or let run, as a live one)
+            if decision == "blocked":
+                _bump(sid, lambda t: t.update(stopped=t.get("stopped", 0) + 1))
+            elif name in ("PostToolUse", "PostToolUseFailure") and kept[0] and _outcome(p)[1]:
+                _bump(sid, lambda t: _count(t, p.get("tool_name"), p.get("tool_input"), None))
+        return kept
     except Exception:   # unkept here: the gap the skipped client_seq values make still counts it
         return False, False
 
@@ -1354,6 +1360,9 @@ def _post(client, p, sid, tid):
     if not call and st and _spooled(sid, tid):   # the hook kept the call while the signer was down: its result too
         _run(client, sid, register=False)   # (the signer still down: this raises, and the event is kept as any other)
         if (fields := _spool_fields(p, p["hook_event_name"])) and _spool_keep(sid, fields, counted=False)[0]:
+            with contextlib.suppress(OSError):   # (the turn's summary)
+                if _outcome(p)[1]:
+                    _bump(sid, lambda t: _count(t, p.get("tool_name"), p.get("tool_input"), None))
             _run(client, sid, register=False)
             return 0
     if not call or not st or call["run_id"] != st["run_id"]:
