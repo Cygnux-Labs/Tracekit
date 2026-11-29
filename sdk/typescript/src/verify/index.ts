@@ -15,7 +15,7 @@
  * per name; it interprets `amended` (the fields an LLM gateway changed in a request to show reasoning),
  * `openshell.policy` (OpenShell's sandbox policy changes, from the OpenShell middleware's OCSF import), `box` (a
  * Tracekit Box box's run label) and `intent.grant`, `intent.revoked` and `grant` (intent grants and the calls they
- * released).
+ * released) and `workspace.effect` (the files the hook saw change around a call).
  * `verify(bundle, null)` (no trust config) checks what needs no pinned key and is never VERIFIED. web.ts is this
  * verifier as a browser page (verify.html).
  */
@@ -742,6 +742,58 @@ function checkOpenshellPolicy(rep: Report, events: J[]) {
     + "recorded").slice(0, 20), true);
 }
 
+const WS_OPS = ["created", "modified", "deleted"];
+const MAX_WORKSPACE_CHANGES = 200;   // the changes one workspace.effect record lists; `more` counts the rest
+const WS_ID = /^[A-Za-z0-9._:-]{1,128}$/u, WS_COMMIT = /^hmac-sha256:[0-9a-f]{64}$/u;
+const wsInt = (v: J): boolean => typeof v === "number" && Number.isInteger(v) && v >= 0;
+
+/**
+ * The changes of `e` when it is a workspace.effect record as the signer writes it (SignerService._observe_workspace):
+ * an `ext` record, source signer, with the hook's tool_call_id, source `hook`, scan git or walk, up to
+ * MAX_WORKSPACE_CHANGES changes {op, path_commitment, size, digest_commitment?}, more, truncated, elapsed_ms and the
+ * salt_id; else null.
+ */
+function workspaceShape(e: J): J[] | null {
+  const d = get(e, "data");
+  if (!(get(e, "type") === "ext" && get(e, "source") === "signer" && isObj(d) && get(d, "name") === "workspace.effect"
+    && typeof get(d, "tool_call_id") === "string" && WS_ID.test(d.tool_call_id) && get(d, "source") === "hook"
+    && (get(d, "scan") === "git" || get(d, "scan") === "walk") && Array.isArray(get(d, "changes"))
+    && d.changes.length <= MAX_WORKSPACE_CHANGES && typeof get(d, "salt_id") === "string"
+    && typeof get(d, "truncated") === "boolean" && wsInt(get(d, "more")) && wsInt(get(d, "elapsed_ms")))) return null;
+  for (const c of d.changes as J[]) {
+    if (!(isObj(c) && Object.keys(c).every((k) => ["op", "path_commitment", "size", "digest_commitment"].includes(k))
+      && WS_OPS.includes(get(c, "op") as string) && typeof get(c, "path_commitment") === "string"
+      && WS_COMMIT.test(c.path_commitment) && wsInt(get(c, "size"))
+      && (!("digest_commitment" in c) || typeof c.digest_commitment === "string" && WS_COMMIT.test(c.digest_commitment)))) {
+      return null;
+    }
+  }
+  return d.changes;
+}
+
+/**
+ * ext.workspace.effect (1.9.0): what the hook saw change on disk around a tool call, the paths and file contents as
+ * salted commitments: the hook's report, which the agent's own process can influence (source `hook`), signed into the
+ * run by the signer. A record in any other shape is a warning.
+ */
+function checkWorkspaceEffect(rep: Report, events: J[]) {
+  const all = events.map((e) => [e, workspaceShape(e)] as const);
+  const good = all.filter(([, c]) => c !== null) as (readonly [J, J[]])[];
+  const bad = all.filter(([, c]) => c === null).map(([e]) => e);
+  const n = good.reduce((t, [e, c]) => t + c.length + (at(at(e, "data"), "more") as number), 0);
+  const line = ([e, c]: readonly [J, J[]]) => {
+    const d = at(e, "data");
+    return `${c.length + (d.more as number)} file(s) around call ${d.tool_call_id as string} (`
+      + WS_OPS.map((o) => `${c.filter((x) => x.op === o).length} ${o}`).join(", ")
+      + `${d.truncated ? "; scan cut short" : ""})`;
+  };
+  rep.check("workspace effects", bad.length === 0, `the hook saw ${n} file(s) change around ${good.length} call(s): `
+    + good.slice(0, 3).map(line).join("; ") + (good.length > 3 ? "; ..." : "")
+    + ". Paths and files are salted commitments; this is the hook's report",
+  bad.map((e) => `seq ${str(get(e, "seq"))}: ext.workspace.effect is not a workspace effect the signer writes`)
+    .slice(0, 20), true);
+}
+
 /** A Tracekit Box engine, as verify names what its box is (tracekit/signer/service.py ENGINES). */
 const ENGINES: Record<string, string> = { firecracker: "micro-VM" };
 const BOXED = "PROOF AGAINST THE BOXED AGENT";
@@ -1130,7 +1182,7 @@ export function checkApprovalDecision(rep: Report, events: J[]): void {
  */
 const EXT_CHECKS = new Map<string, ExtCheck>([["amended", checkAmended], ["openshell.policy", checkOpenshellPolicy],
   ["box", checkBox], ["approval.decision", checkApprovalDecision], ["intent.grant", checkGrants],
-  ["intent.revoked", checkGrants], ["grant", checkGrants]]);
+  ["intent.revoked", checkGrants], ["grant", checkGrants], ["workspace.effect", checkWorkspaceEffect]]);
 const MAX_UNREAD = 20;   // `not interpreted` lines, one per ext name; the rest on one line
 /** A run's problems past which its later records go unchecked: forged records cost a verifier little. */
 const RUN_PROBLEMS = 20;

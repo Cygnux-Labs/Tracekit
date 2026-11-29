@@ -390,6 +390,12 @@ def vectors():
                  ("ext", {"name": "acme.note", "detail": {"k": "v"}}, {}))
     case("an ext field and an ext record no verifier interprets", ext, t, 0, "VERIFIED", "witnessed",
          decided_by="§9 (criticality: a name not interpreted is a warning; the integrity stays VERIFIED)")
+    for slug, name, data in (("workspace-effect", "a workspace.effect record: interpreted by 1.9, verified by 1.4 on",
+                              tb.workspace_data()),
+                             ("workspace-effect-odd", "a workspace.effect record the signer never writes: a warning",
+                              tb.workspace_data(scan="inotify"))):
+        case(name, closed(slug, ("ext", data, {})), t, 0, "VERIFIED", "witnessed",
+             decided_by="§9 (ext.workspace.effect: non-critical, a warning when read in a shape the signer never writes)")
 
     # open definitions: another field passes their schema
     for name, (typ, data) in {

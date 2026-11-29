@@ -144,7 +144,9 @@
   "kit/vectors/trust-policy.json": "5e0b92af019a05334652046951780548b47ec95b08aeafebf6f80dc474146eb6",
   "kit/vectors/trust-two-logs.json": "830edf08998c5e9844de6f799ef3c26f4180d2c239567a462d39bef14791c93e",
   "kit/vectors/trust.json": "b0c81d58854284eaca0e2cec37846b53fd0beecb37f541ef2176566a7f1302de",
-  "kit/vectors/v-float.tkb": "85a7dc87f46994a42c41510e438d2ff72f34ab723a6a6e12ea0a841d466943bd"
+  "kit/vectors/v-float.tkb": "85a7dc87f46994a42c41510e438d2ff72f34ab723a6a6e12ea0a841d466943bd",
+  "kit/vectors/workspace-effect-odd.tkb": "967d09d9d62d2b4814713a04d78b8728f348c4580d4e46d92d9b0f2e6232295b",
+  "kit/vectors/workspace-effect.tkb": "eddbc0b3c19686e349f8212e5dc497257f02e04a36e8d3d3ff3b71dc9aef40ed"
  },
  "cases": [
   {
@@ -1050,6 +1052,26 @@
    "level": "witnessed",
    "failed_check": null,
    "decided_by": "§9 (criticality: a name not interpreted is a warning; the integrity stays VERIFIED)"
+  },
+  {
+   "name": "a workspace.effect record: interpreted by 1.9, verified by 1.4 on",
+   "input": "kit/vectors/workspace-effect.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 0,
+   "verdict": "VERIFIED",
+   "level": "witnessed",
+   "failed_check": null,
+   "decided_by": "§9 (ext.workspace.effect: non-critical, a warning when read in a shape the signer never writes)"
+  },
+  {
+   "name": "a workspace.effect record the signer never writes: a warning",
+   "input": "kit/vectors/workspace-effect-odd.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 0,
+   "verdict": "VERIFIED",
+   "level": "witnessed",
+   "failed_check": null,
+   "decided_by": "§9 (ext.workspace.effect: non-critical, a warning when read in a shape the signer never writes)"
   },
   {
    "name": "an unknown field in an open definition (error-data)",

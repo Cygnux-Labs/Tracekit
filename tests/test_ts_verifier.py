@@ -930,6 +930,22 @@ class Agreement(SignerBundles):
                                  [line])
                 self.assertEqual(line["status"], status)
 
+    def test_both_verifiers_read_ext_workspace_effect_alike(self):
+        import test_bundle_v2 as b   # as the signer writes it, and in each shape it never writes: a warning in both
+        trust = os.path.join(self.d, "workspace-trust.json")
+        with open(trust, "w") as f:
+            json.dump(b.trust_config(), f)
+        for name, kw in b.WORKSPACE_EFFECTS.items():
+            with self.subTest(name):
+                log = b.Log(os.path.join(self.d, f"workspace-{uuid.uuid4().hex}"))
+                self.addCleanup(log.store.close)
+                bundle = b.workspace_bundle(log, os.path.join(self.d, f"workspace-{uuid.uuid4().hex}.tkb"), **kw)
+                _, rep = self.agree(bundle, trust)
+                [line] = [c for c in rep.checks if c["check"] == "workspace effects"]
+                self.assertEqual([c for c in ts_verify(bundle, trust)["checks"] if c["check"] == "workspace effects"],
+                                 [line])
+                self.assertEqual(line["status"], "warn" if kw else "pass")
+
     def test_both_verifiers_say_the_same_of_a_boxed_agent(self):
         """#602: a box's runs get the same `boxed agent` lines from both (proof against the boxed agent, its own
         account, review before running, the witness that anchored it), and a label the signer never writes gets the

@@ -340,6 +340,18 @@ the client's request before sending it, to have the provider show the reasoning 
 `auto`). The record's `content_digest` (and its vault body) is of the request as sent. The signer writes it only for a
 gateway (`model_event` with `caller`), on a request record.
 
+`ext.workspace.effect` (format 1.9, [limits](limits.md)): what the agent's harness hook saw change on disk around one
+tool call, an `ext` record the signer writes from the hook's `observe_workspace` call, after the call's result:
+`{name: workspace.effect, tool_call_id, source: hook, scan: git|walk, changes: [{op: created|modified|deleted,
+path_commitment, size, digest_commitment?}] (at most 200), more, truncated, elapsed_ms, salt_id}`. `tool_call_id` is the
+hook's word; `source: hook` says the report is the hook's, below a kernel sensor's: a process the agent controls can
+touch the files between the hook's two looks, so a reader says "the hook saw". `scan` is how the hook looked: `git`
+(the repository's status) or `walk` (a capped walk of the folder). `path_commitment` and `digest_commitment` (the
+file's bytes, left out when the file was too large to read or is gone) are `"hmac-sha256:" + hex`, salted under the
+record's `salt_id` like `args_commitment`, so neither a path nor a file's content is in the record; `size` is in
+bytes. `more` counts the changes beyond the 200 listed and `truncated` says the scan hit its time or file cap. The
+signer commits what the hook sends: it does not check the hook saw all, or any, of what changed.
+
 ## 4. Records and the signature message
 
 A record is one line of JSON:
@@ -692,6 +704,9 @@ a new critical row, so a verifier from 1.4.0 on keeps verifying later bundles:
   sent either way); a verifier that reads it adds a `gateway amendments` line.
 - `openshell.policy` is non-critical: it is OpenShell's report of its own configuration, beside every record a
   verifier reads; without it every line stays true, and a verifier that reads it adds an `openshell policy` line.
+- `workspace.effect` is non-critical: it is the hook's report of files that changed around a call, beside every record
+  a verifier reads; without it every line stays true, and a verifier that reads it adds a `workspace effects` line
+  (`the hook saw n file(s) change around n call(s)`, a warning when a record is not as the signer writes it).
 - `box` is non-critical: a box channel's run records `signer_isolation: unknown`, so a verifier that doesn't read the
   label claims nothing for it; one that reads it adds a `boxed agent` line, which narrows what the run proves (against
   the boxed agent only) and never widens it.
