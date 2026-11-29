@@ -50,6 +50,7 @@ import atexit
 import base64
 import bisect
 import collections
+import datetime
 import functools
 import glob
 import hashlib
@@ -401,7 +402,11 @@ def _who(i):
 
 
 def _hms(ts):
-    return ts[11:19] + " UTC" if ts else "?"
+    """A record's ISO time as the person's own clock and zone, as the page's times are."""
+    try:
+        return datetime.datetime.fromisoformat(ts[:19] + "+00:00").astimezone().strftime("%H:%M:%S %Z")
+    except (TypeError, ValueError):
+        return "?"
 
 
 class Translator(observe.Translator):
@@ -740,7 +745,7 @@ class Translator(observe.Translator):
         if t == "constraint.added":   # a live constraint (#309): the person's request said not to do this
             return alert("info", f"CONSTRAINT · {CONSTRAINTS.get(d.get('kind'), d.get('kind'))}",
                          "a later call that breaks it waits for a person's approval (TK-CONSTRAINT)"
-                         + (": the file is committed, not named" if d.get("object_commitment") else ""), "HOLD",
+                         + (": the file is kept privately, not named" if d.get("object_commitment") else ""), "HOLD",
                          constraint=d.get("kind"))
         if t == "run.label":   # a run label (docs/policy-v2.md#run-conditions): what the run's conditions read
             if d.get("action") == "clear" and d.get("self_cleared"):   # a dev signer's own user: maybe the agent

@@ -374,6 +374,16 @@ class Translate(unittest.TestCase):
         end, = self.feed(v2rec(9, "run.closing", {"reason": "close_run"}))
         self.assertEqual(end["reason"], "the session ended")
 
+    def test_a_times_in_a_row_are_the_persons_clock_with_its_zone_not_utc(self):
+        with mock.patch.dict(os.environ, {"TZ": "Asia/Kolkata"}):
+            time.tzset()
+            try:
+                self.assertEqual(view._hms("2026-10-10T17:00:34.1Z"), "22:30:34 IST")
+            finally:
+                os.environ.pop("TZ", None)
+        time.tzset()
+        self.assertEqual(view._hms(None), "?")
+
     def test_a_run_writer_is_a_row_in_words(self):
         rows = self.feed(v2rec(1, "run.writer", {"identity": "uid:990777", "stream": "s2", "gateway": True}))
         self.assertEqual([(r["tape"], r["severity"], r["title"], r["text"]) for r in rows],
@@ -395,7 +405,7 @@ class Translate(unittest.TestCase):
         added = self.feed(*recs)[:2]
         self.assertEqual([(r["tape"], r["title"]) for r in added],
                          [("HOLD", "CONSTRAINT · keep a file unchanged"), ("HOLD", "CONSTRAINT · don't push")])
-        self.assertIn("the file is committed, not named", added[0]["text"])
+        self.assertIn("the file is kept privately, not named", added[0]["text"])
         rv = view.review(recs, mock.Mock(integrity="VERIFIED", assurance="dev; records ed25519"), "verified")
         self.assertEqual((rv["constraints"], rv["constraint_holds"]),
                          ([{"kind": "keep a file unchanged", "seq": 1}, {"kind": "don't push", "seq": 2}], 1))
@@ -426,7 +436,8 @@ class Translate(unittest.TestCase):
             self.assertEqual((r["signer"], r["agent"], r["tape"]), (True, "signer", "SIGNER"))
         self.assertEqual(epoch["text"], "1 signing key(s): ed25519 6cb1e807d627")
         self.assertEqual((refused["title"], refused["text"]),
-                         ("SIGNER REFUSED 2 · forbidden", "from uid:501 · 17:00:34 UTC–17:00:35 UTC"))
+                         ("SIGNER REFUSED 2 · forbidden", f"from uid:501 · {view._hms('2026-10-10T17:00:34.1Z')}–{view._hms('2026-10-10T17:00:35.1Z')}"))
+        self.assertNotIn("UTC", refused["text"] if time.tzname[0] != "UTC" else "")
 
     def test_inputs_reads_and_signed_findings_are_rows_in_words(self):
         """An observed input, the viewer's own content reads and a findings run's signed findings were ALERT rows of
