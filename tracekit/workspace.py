@@ -45,20 +45,26 @@ def _root(cwd):
     return path
 
 
-def _git(cwd, *args, timeout):
+def _git(cwd, *args):
+    """Start git in `cwd`, running in a process of its own from now: its Popen, or None when it can't start."""
     try:
-        p = subprocess.run([*GIT, "-C", cwd, *args], capture_output=True, timeout=timeout, env=_ENV,
-                           stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired):
+        return subprocess.Popen([*GIT, "-C", cwd, *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=_ENV,
+                                stdin=subprocess.DEVNULL)
+    except OSError:
         return None
-    return p.stdout if p.returncode == 0 else None
 
 
-def _status(root, timeout):
-    """({path: kind}, cut) of git status in `root`: kind `?` untracked, `!` ignored (a directory, with its slash, when
-    the whole of it is), `M` tracked and changed; None when git can't say in `timeout` seconds."""
-    out = _git(root, *STATUS, timeout=timeout)
-    if out is None:
+def _status(git, timeout):
+    """({path: kind}, cut) of the git status process `git` started in a work tree: kind `?` untracked, `!` ignored (a
+    directory, with its slash, when the whole of it is), `M` tracked and changed; None when git can't say in `timeout`
+    seconds from now."""
+    try:
+        out, _ = git.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        git.kill()
+        git.communicate()
+        return None
+    if git.returncode != 0:
         return None
     found = {}
     for entry in out.split(b"\0"):
@@ -96,21 +102,33 @@ def _walk(root, deadline):
     return found, False
 
 
-def snapshot(cwd, budget_s=BUDGET_S):
-    """The folder `cwd` as it is now: {root, scan: git|walk, files: {path: [size, mtime_ns] or None if gone}, kinds:
-    {path: kind}, cut}; None when `cwd` is no folder. `budget_s`: past it the snapshot is what was read so far, cut."""
+def begin(cwd):
+    """Start a look at the folder `cwd`: in a work tree git begins its status at once, in a process of its own, so the
+    caller's other work (the signer calls, its imports) goes on beside it. -> `finish(budget_s)`, the folder as it is
+    now: {root, scan: git|walk, files: {path: [size, mtime_ns] or None if gone}, kinds: {path: kind}, cut}; None when
+    `cwd` is no folder. `budget_s`: how long finish waits for git, counted from its call, so a look is cut only for
+    time the caller spends waiting on it, never for time the caller spent elsewhere; past it the snapshot is what was
+    read so far, cut."""
     if not isinstance(cwd, str) or not os.path.isdir(cwd):
-        return None
-    start = time.monotonic()
-    root = _root(cwd)
-    listed = root and _status(root, budget_s)
-    scan = "git"
-    if not listed:   # no work tree, or git said nothing in time: a capped walk of the folder
-        scan, root = "walk", cwd
-        listed = _walk(cwd, start + budget_s)
-    kinds, cut = listed
-    return {"root": root, "scan": scan, "kinds": kinds, "cut": cut,
-            "files": {p: _stat(os.path.join(root, p.rstrip("/"))) for p in kinds}}
+        return lambda budget_s=BUDGET_S: None
+    work_tree = _root(cwd)
+    git = work_tree and _git(work_tree, *STATUS)
+
+    def finish(budget_s=BUDGET_S):
+        start = time.monotonic()
+        listed, scan, root = git and _status(git, budget_s), "git", work_tree
+        if not listed:   # no work tree, or git said nothing in time: a capped walk of the folder
+            scan, root = "walk", cwd
+            listed = _walk(cwd, start + budget_s)
+        kinds, cut = listed
+        return {"root": root, "scan": scan, "kinds": kinds, "cut": cut,
+                "files": {p: _stat(os.path.join(root, p.rstrip("/"))) for p in kinds}}
+    return finish
+
+
+def snapshot(cwd, budget_s=BUDGET_S):
+    """The folder `cwd` as it is now (begin's look, finished at once)."""
+    return begin(cwd)(budget_s)
 
 
 def _digest(data):

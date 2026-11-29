@@ -101,6 +101,26 @@ def subagent_id(value):
     return value
 
 
+def local_time(ts, date=False):
+    """An RFC 3339 UTC time (`...Z`) as the clock on this machine reads it, with its zone: `HH:MM ZONE` (`date`:
+    `YYYY-MM-DD HH:MM ZONE`); None when `ts` is no such time. Records keep UTC; this is for what a person reads."""
+    m = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z", ts or "")
+    try:
+        t = m and _dt.datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=_dt.timezone.utc).astimezone()
+        return t and t.strftime("%Y-%m-%d %H:%M %Z" if date else "%H:%M %Z")
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def middle(text, width, mark="..."):
+    """`text` of at most `width` characters, cut from its middle with `mark` so that its beginning and its end stay (a
+    path keeps its file name)."""
+    if len(text) <= width:
+        return text
+    keep = width - len(mark)
+    return text[:keep - keep // 2] + mark + text[len(text) - keep // 2:]
+
+
 def b64e(b):
     return base64.b64encode(b).decode("ascii")
 

@@ -1814,6 +1814,16 @@ class FirstDay(unittest.TestCase):
         got = rows()
         self.assertEqual([got[i]["status"] for i in first], ["warn"] * 3)
 
+    def test_a_dev_setup_with_no_hooks_says_what_is_not_recorded_and_how_to_fix_it(self):
+        boundary = doctor.result("D-PROCESS-BOUNDARY", doctor.WARN, install.DEV_MODE_POINTER, "system mode")
+        for hooks in (doctor.result("D-HOOKS-PRESENT", doctor.INFO, "no coding-agent hooks: tracekit init hasn't been "
+                                    "run here", "to record Claude Code too: tracekit init --dev --v2"),
+                      doctor.result("D-HOOKS-PRESENT", doctor.OK, "no Claude Code hooks, as init --no-hooks chose")):
+            head = doctor.verdict([boundary, hooks, doctor.result("D-KEYS-MODE", doctor.OK, "8 keys")])
+            self.assertNotIn("every call is decided and recorded", head)
+            self.assertIn("a coding agent's calls (Claude Code, Codex, ...) are neither decided nor recorded", head)
+            self.assertTrue(head.endswith("tracekit init --dev --v2"), head)
+
     def test_a_healthy_dev_run_is_one_verdict_line_and_verbose_lists_every_check(self):
         ok = [doctor.result("D-PROCESS-BOUNDARY", doctor.WARN, install.DEV_MODE_POINTER, "system mode"),
               doctor.result("D-WITNESS-CONFIGURED", doctor.INFO, "no witnesses", "a signer.yaml"),

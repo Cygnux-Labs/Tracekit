@@ -1,6 +1,7 @@
 """What Claude Code's hook tells the person as it happens: a line for a risky call that ran, a held call put to Claude
 Code's own prompt, and the session's summary at Stop."""
 import contextlib
+import glob
 import io
 import json
 import os
@@ -15,6 +16,7 @@ from unittest import mock
 
 import pytest
 
+from tracekit.core import local_time
 from tracekit.integrations import claude_code
 from tracekit.sdk import autospawn
 from tracekit.signer.pipeline import APP_RAN
@@ -62,6 +64,21 @@ class Tell(unittest.TestCase):
         with mock.patch.object(claude_code, "_run", lambda *a, **kw: (run, d)), contextlib.redirect_stdout(out):
             code = claude_code._pre(client, {"tool_name": tool, "tool_input": args, "permission_mode": mode}, "s1", "t1")
         return code, out.getvalue()
+
+    def test_a_long_path_is_shortened_from_its_middle_and_keeps_its_file_name(self):
+        path = "/private/tmp/claude-501/-Users-bravishghosh-Tracekit/78758913-4eef-46f5-9989-b9e44a3397d6/.aws/credentials"
+        said = claude_code._what("Read", {"file_path": path})
+        self.assertTrue(said.startswith("Read /private/tmp/claude-501/") and said.endswith("/.aws/credentials"), said)
+        self.assertEqual(len(said), len("Read ") + 80)
+        self.assertEqual(claude_code._what("Bash", {"command": "ls"}), "ls")
+
+    def test_a_hold_says_when_it_expires_on_the_persons_clock(self):
+        for zone, want in (("Asia/Kolkata", "17:33 IST"), ("UTC", "12:03 UTC")):
+            with self.subTest(zone=zone), mock.patch.dict(os.environ, {"TZ": zone}):
+                time.tzset()
+                self.addCleanup(time.tzset)
+                self.assertEqual(local_time("2026-11-22T12:03:00Z"), want)
+        self.assertIsNone(local_time("later"))
 
     def test_an_ordinary_call_tells_the_person_nothing(self):
         for tool, args in (("Read", {"file_path": "a.py"}), ("Edit", {"file_path": "a.py"}), ("Bash", {"command": "pytest -q"})):
@@ -170,8 +187,8 @@ class Summary(unittest.TestCase):
         self.run_.call.return_value = {"events": [], "next_seq": None}
         self.client = mock.Mock(signer=None)
 
-    def count(self, tool, args, risky=None):
-        claude_code._bump("s1", lambda t: claude_code._count(t, tool, args, risky))
+    def count(self, tool, args, risky=None, ok=True):
+        claude_code._bump("s1", lambda t: claude_code._count(t, tool, args, risky, ok))
 
     def test_the_counts(self):
         for tool, args in (("Read", {"file_path": "a"}), ("Edit", {"file_path": "a"}), ("Write", {"file_path": "b"}),
@@ -182,6 +199,31 @@ class Summary(unittest.TestCase):
         said = claude_code._summary(self.client, self.run_, "s1")
         self.assertEqual(said, "[tracekit] This session: 7 calls · edited 2 files · ran tests 2 times · 1 risky action "
                                "(ran git push origin main, allowed by you) · recording complete, no gaps [see it: run `tracekit view --dev`]")
+
+    def test_a_failed_test_run_and_a_failed_call_are_counted_as_failed(self):
+        self.count("Bash", {"command": "pytest"}, ok=False)
+        self.count("Bash", {"command": "pytest"})
+        self.count("Bash", {"command": "ls nowhere"}, ok=False)
+        self.assertIn("3 calls · ran tests 2 times, 1 failed · 1 other call failed · recording",
+                      claude_code._summary(self.client, self.run_, "s1"))
+
+    def test_a_call_the_prompt_never_ran_and_a_call_blocked_while_the_signer_was_down_are_in_the_summary(self):
+        with open(claude_code._state("s1"), "w") as f:
+            json.dump({"run_id": "r1"}, f)
+        with open(claude_code._state("s1", "t2"), "w") as f:   # asked in Claude Code's prompt, no PostToolUse since
+            json.dump({"run_id": "r1", "tool_call_id": "t2", "prompted": True, "said": "git push origin main"}, f)
+        claude_code._hook_decided("s1", "t3", "Bash", {"command": "rm -rf x"}, "blocked", "a deletion")
+        said = claude_code._summary(self.client, self.run_, "s1")
+        self.assertIn("1 not run, refused or unanswered in Claude Code's prompt (git push origin main) · 1 blocked while "
+                      "the signer was down · recording", said)
+        self.assertIsNone(claude_code._summary(self.client, self.run_, "s1"))   # not said again
+
+    def test_a_session_end_after_the_signer_was_down_settles_the_calls_and_clears_the_hook_decided_list(self):
+        with open(claude_code._state("s1"), "w") as f:
+            json.dump({"run_id": "r1"}, f)
+        claude_code._hook_decided("s1", "t3", "Bash", {"command": "rm -rf x"}, "blocked", "a deletion")
+        claude_code._unfinished(self.client, "s1")
+        self.assertEqual(glob.glob(glob.escape(claude_code._state("s1")[:-len(".json")]) + ".*.json"), [])
 
     def test_one_call_one_test_and_nothing_since_the_last_summary(self):
         self.count("Bash", {"command": "pytest"})
@@ -332,6 +374,37 @@ class RealSigner(unittest.TestCase):
             events = RunHandle(Client(), json.load(f)).call("read")["events"]
         self.assertEqual([e["data"].get("name") or e["data"].get("kind") for e in events if e["type"] in ("ext", "capture.gap")], [])
         self.assertIn("approval.request", [e["type"] for e in events])   # held for a Tracekit approval, as before
+
+    def session_end_events(self, transcript=None):
+        """The events of a session whose push the hook put to Claude Code's prompt and that got no PostToolUse, read
+        after its SessionEnd."""
+        from tracekit.integrations.claude_code import _state
+        from tracekit.sdk.client import Client, RunHandle
+        self.assertEqual(self.hook("SessionStart", source="startup", **({"transcript_path": transcript} if transcript else {})), (0, None))
+        push = {"command": "git push origin main"}
+        pre = self.hook("PreToolUse", tool_name="Bash", tool_input=push, tool_use_id="t1")
+        self.assertEqual(pre[1]["hookSpecificOutput"]["permissionDecision"], "ask")
+        with open(_state("s1")) as f:
+            run = RunHandle(Client(), json.load(f))
+        self.assertEqual(self.hook("SessionEnd", reason="prompt_input_exit"), (0, None))
+        return run.call("read")["events"]
+
+    def test_a_push_the_person_refused_in_the_prompt_is_not_recorded_as_run_against_policy(self):
+        events = self.session_end_events()
+        self.assertEqual([e["data"]["kind"] for e in events if e["type"] == "capture.gap"], [])
+        self.assertEqual([e["type"] for e in events if e["type"].startswith("incident")], [])
+        self.assertEqual([e["type"] for e in events if e["type"] == "tool.result"], [])
+        self.assertEqual([(e["type"], e["data"]["reason"]) for e in events if e["type"] == "approval.abandoned"],
+                         [("approval.abandoned", claude_code.NOT_RUN)])
+
+    def test_a_push_the_transcript_shows_ran_without_its_post_tool_use_keeps_its_gap(self):
+        tx = os.path.join(self.dir, "t.jsonl")
+        with open(tx, "w") as f:
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "pushed"}]}}) + "\n")
+        events = self.session_end_events(tx)
+        self.assertEqual([e["data"]["kind"] for e in events if e["type"] == "capture.gap"], ["executed_against_policy"])
+        self.assertEqual([e["type"] for e in events if e["type"] == "approval.abandoned"], [])
 
     def test_the_viewer_the_link_opens_wants_its_token_and_listens_on_loopback_only(self):
         from tracekit.signer import notice

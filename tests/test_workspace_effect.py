@@ -153,6 +153,17 @@ class Look(unittest.TestCase):
         self.assertEqual(got[("modified", "c.txt")]["digest"], sha("edited\n"))
         self.assertNotIn("digest", got[("deleted", "b.txt")])
 
+    def test_a_look_is_cut_only_for_time_spent_waiting_on_it(self):
+        """A look began before the hook's other work (the signer calls, its imports) is a finished look when the hook
+        comes for it, however long that work took; git's 100 ms was counted from the start, so a first look in a busy
+        hook came back cut ("the scan was cut short") on calls that changed nothing."""
+        self.git_repo()
+        finish = workspace.begin(self.root)
+        time.sleep(0.5)   # the caller busy elsewhere, git long done
+        got = finish(0.001)
+        self.assertEqual((got["scan"], got["cut"]), ("git", False))
+        self.assertIsNone(workspace.changes(got, workspace.snapshot(self.root)))
+
     def test_a_call_that_changes_nothing_is_no_report(self):
         self.git_repo()
         self.assertIsNone(self.between(lambda: None))
