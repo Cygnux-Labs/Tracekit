@@ -10,27 +10,28 @@ Each sentence is one of six kinds. Most calls are none of them: an ordinary allo
 
 | Kind | When | Sentence |
 |---|---|---|
-| `ask` | a call is held and waits for you | `Your agent is trying this and waits for you: <why> (<tool>; <rule ids>). Are you sure? tracekit approvals show apr-…` |
-| `deny` | the policy stopped a call | `Your agent tried this and Tracekit stopped it: <why> (<tool>; <rule ids>).` |
-| `doing` | a call that reads a secret, or that a run-condition rule names, is allowed to run | `Your agent is reading a secret (<tool>; <rule ids>).` or `Your agent is doing something risky: <why> (<tool>; <rule ids>).` |
+| `ask` | a call is held and waits for you | `Your agent is trying this and waits for you: <why> (<tool>). Are you sure? tracekit approvals show apr-…. Rules: <rule ids>.` |
+| `deny` | the policy stopped a call | `Your agent tried this and Tracekit stopped it: <why> (<tool>). Rules: <rule ids>.` |
+| `doing` | a call that reads a secret, or that a run-condition rule names, is allowed to run | `Your agent is reading a secret (<tool>). Rules: <rule ids>.` or `Your agent is doing something risky: <why> (<tool>). Rules: <rule ids>.` |
 | `did` | that call, or a held call you approved, came back ok | `Your agent just did this: <what> (<tool>).` |
 | `gap` | the record has a gap | `The record has a gap: <reason>.` A call that ran against a hold or a deny says so. |
-| `incident` | an incident opened, a run held or quarantined, or an identity suspended ([incidents](incidents.md)) | `Tracekit incident opened: <trigger> (<rule ids>).` |
+| `incident` | an incident opened, a run held or quarantined, or an identity suspended ([incidents](incidents.md)) | `Tracekit incident opened: <trigger>. Rules: <rule ids>.` |
 
 Every sentence ends with `[see it: <link>]`. A sentence holds only what the signed record holds in the clear: the tool's
-name, the rule ids, and the rule's own reason. It never holds a call's arguments (the record keeps those only as a
-commitment, [privacy](privacy.md)), a command, a path or a secret's value. Rules an operator wrote themselves are named
-by id and read as "something the policy watches", because the wording comes from the shipped packs.
+name, the rule ids (last in the sentence, after what happened), and the rule's own reason. It never holds a call's arguments
+(the record keeps those only as a sealed fingerprint, [privacy](privacy.md)), a command, a path or a secret's value. The
+engine's and the signer's own rule ids (`TK-SHELL-PARSE`, `TK-OVERSIZE`, …) each have a plain reason too. A rule an operator
+wrote themselves is read as "a rule in your own policy", because the wording comes from the shipped packs.
 
 A session as the feed shows it (taken from a real dev signer in a scratch home, a short Claude Code session through its
 hooks: a read of `~/.npmrc`, a push to `main`, a read of `~/.aws/credentials`; the token is shortened):
 
 ```text
-15:47:50 Your agent is reading a secret (Bash; TK-F034). [see it: http://127.0.0.1:7778/?token=<token>#run=e97b…&seq=1]
+15:47:50 Your agent is reading a secret (Bash). Rules: TK-F034. [see it: http://127.0.0.1:7778/?token=<token>#run=e97b…&seq=1]
 15:47:50 Your agent just did this: reading a secret (Bash). [see it: http://127.0.0.1:7778/?token=<token>#run=e97b…&seq=3]
-15:47:50 Your agent is trying this and waits for you: a push to the default branch or of tags, or a publish or deploy (Bash; TK-A056, TK-F004, TK-F037, TK-Q001). Are you sure? `tracekit approvals show apr-2e2f…` [see it: http://127.0.0.1:7778/?token=<token>#approval=apr-2e2f…]
+15:47:50 Your agent is trying this and waits for you: a push to the default branch or of tags, or a publish or deploy (Bash). Are you sure? `tracekit approvals show apr-2e2f…`. Rules: TK-A056, TK-F004, TK-F037, TK-Q001. [see it: http://127.0.0.1:7778/?token=<token>#approval=apr-2e2f…]
 15:47:50 Your agent just did this after you allowed it in Claude Code: a push to the default branch or of tags, or a publish or deploy (Bash). [see it: …#run=e97b…&seq=…]
-15:47:51 Your agent tried this and Tracekit stopped it: reading or touching a credentials file (Read; TK-S004, TK-F005, TK-F033). [see it: …#run=e97b…&seq=10]
+15:47:51 Your agent tried this and Tracekit stopped it: reading or touching a credentials file (Read). Rules: TK-S004, TK-F005, TK-F033. [see it: …#run=e97b…&seq=10]
 ```
 
 The same wording is tested in `tests/test_notice.py` (one record to one sentence) and `tests/test_tell_user.py` (a
@@ -79,7 +80,8 @@ the evidence, the notice is a pointer to it.
 
 ## The links
 
-A link is `http://127.0.0.1:<port>/?token=<token>#run=<run id>&seq=<n>` for a call, `#run=<run id>` for a run, or
+A link is `http://127.0.0.1:<port>/?token=<token>#run=<run id>&seq=<n>` for a call (`<n>` is the call's place in its run, the
+`run_seq` of its record; the page opens the call at or just before it), `#run=<run id>` for a run, or
 `#approval=<id>` for a held call. It opens `tracekit view --dev` on that call.
 
 The dev signer starts that viewer for you, in the background, when it starts:
