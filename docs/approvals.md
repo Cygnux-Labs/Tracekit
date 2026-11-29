@@ -675,7 +675,7 @@ An answer whose `model` is not a fixed snapshot only suggests, even in enforce m
 that answer only suggests. `approval_agent.allow_alias: true` is the opt-out: an echoed alias decides. That key lives
 only in the policy. `tracekit doctor --reviewer` and `tracekit reviewer status --config` read it from the policy the
 signer loads (signer.yaml's `policy:`, or the dev pack when there is no system signer) and say whether it is on
-(`D-REVIEWER-ALIAS`). A local Ollama model is unchanged: its identity is the digest.
+(`D-REVIEWER-ALIAS`). A local Ollama model is unchanged: its identity is the digest, and doctor says so only when that server's `/api/show` returns it. Another local server, whose answers carry no digest, is the same warning as a hosted alias.
 What this does not catch is a provider that changes a dated or numbered snapshot, which they commit not to.
 
 **Playbook.** `tracekit reviewer status` lists the rules dropped to shadow, the playbook in force, and entries proposed

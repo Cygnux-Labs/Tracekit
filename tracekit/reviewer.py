@@ -338,13 +338,29 @@ def policy_allow_alias(config=None):
 def alias_check(cfg, config=None):
     """(status, detail, fix) for doctor and `reviewer status --config`: an unpinned hosted model name, and whether
     the policy's approval_agent.allow_alias is on (policy_allow_alias). reviewer.yaml has no such key. A loopback
-    `url` is a local server (Ollama is pinned by its digest)."""
+    `url` is ok only when `/api/show` returns the digest the signer pins (show_digest); another local server is the
+    same warning as a hosted alias."""
     names = list(dict.fromkeys(cfg.get("models") or ()))
-    if "url" in cfg and loopback(cfg["url"]):
-        return "ok", "the model is on this machine: an Ollama model is pinned by its digest, not by this name", ""
     loose = [m for m in names if not pinned(m)]
     if not loose:
         return "ok", f"{', '.join(names)} is a fixed snapshot", ""
+    if "url" in cfg and loopback(cfg["url"]):
+        digest, quiet = [], []
+        for model in loose:
+            got, answered = show_digest(cfg["url"], model, 5)
+            if got:
+                digest.append(model)
+            elif not answered:
+                quiet.append(model)
+        loose = [m for m in loose if m not in digest and m not in quiet]
+        if quiet and not loose:
+            shown = ", ".join(quiet)
+            return "warn", (f"{shown} is on this machine, and /api/show didn't answer, so this doesn't say whether "
+                            "an answer that echoes it decides"), (
+                "start the model server, or name a dated snapshot (gpt-4o-2024-08-06) or a Gemini numbered version "
+                "(gemini-2.0-flash-001)")
+        if not loose:
+            return "ok", "Ollama pins this model by its /api/show digest, not by this name", ""
     shown = ", ".join(loose)
     allow = policy_allow_alias(config)
     if allow is None:
@@ -428,18 +444,9 @@ class Direct:
         self.api = "messages" if urllib.parse.urlsplit(url).path.rstrip("/").endswith(APIS["messages"]) else "chat"
 
     def show(self, model):
-        """The digest of what an Ollama server at the endpoint's origin says `model` is (/api/show: its weights, template,
-        system prompt and parameters, all but modified_at), or None from a server that answers no such thing."""
-        u = urllib.parse.urlsplit(self.url)
-        try:
-            got = post(f"{u.scheme}://{u.netloc}/api/show", {"model": model}, {}, self.timeout)
-        except (OSError, ValueError):   # urllib's HTTPError is an OSError: not an Ollama server, or not now
-            return None
-        if not isinstance(got, dict) or not got:
-            return None
-        got.pop("modified_at", None)
-        return "ollama:sha256:" + hashlib.sha256(json.dumps(got, sort_keys=True, separators=(",", ":"))
-                                                 .encode("utf-8", "surrogatepass")).hexdigest()
+        """The digest of what an Ollama server at the endpoint's origin says `model` is, or None when it doesn't
+        (show_digest)."""
+        return show_digest(self.url, model, self.timeout)[0]
 
     def __call__(self, tenant, view, model):
         headers = {"anthropic-version": "2023-06-01"} if self.api == "messages" else {}
@@ -453,6 +460,25 @@ class Direct:
         if local and self.show(model) != before:
             raise ValueError(f"the model {model} at {self.url} changed during the call")
         return dict(resp, system_fingerprint=before) if before and isinstance(resp, dict) else resp
+
+
+def show_digest(url, model, timeout):
+    """(digest, answered) of Ollama's `/api/show` for `model` at `url`'s origin: the digest Direct records as the
+    fingerprint (`ollama:sha256:` and 64 hex digits), or None from a server that answers and has no such document.
+    answered is False when nothing answered (refused, timed out, or the listener isn't the reviewer's user)."""
+    import urllib.error
+    u = urllib.parse.urlsplit(url)
+    try:
+        got = post(f"{u.scheme}://{u.netloc}/api/show", {"model": model}, {}, timeout)
+    except urllib.error.HTTPError:   # a local server that isn't Ollama (vLLM, LM Studio) answers 404
+        return None, True
+    except (OSError, ValueError):
+        return None, False
+    if not isinstance(got, dict) or not got:
+        return None, True
+    got.pop("modified_at", None)
+    return "ollama:sha256:" + hashlib.sha256(json.dumps(got, sort_keys=True, separators=(",", ":"))
+                                             .encode("utf-8", "surrogatepass")).hexdigest(), True
 
 
 def post(url, body, headers, timeout):

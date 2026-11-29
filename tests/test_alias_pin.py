@@ -43,6 +43,8 @@ class TestPinned(unittest.TestCase):
         self.assertFalse(reviewer.hold_alias(judge("gpt-4o"), allow_alias=True))
         self.assertFalse(reviewer.hold_alias(judge("q", "ollama:sha256:" + "ab" * 32, asked="q")))
         self.assertTrue(reviewer.hold_alias([{"identity": "gpt-4o fp_ollama:abc"}]))
+        self.assertTrue(reviewer.hold_alias([{"identity": "llama3 fp_x"}]))
+        self.assertTrue(reviewer.hold_alias([{"identity": "llama3"}]))
         self.assertFalse(reviewer.hold_alias([{"identity": "q ollama:sha256:" + "ab" * 32}]))
         self.assertFalse(reviewer.hold_alias([{"identity": "ollama:sha256:" + "ab" * 32}]))
 
@@ -137,6 +139,35 @@ class TestAliasShown(unittest.TestCase):
             self.assertEqual(row["status"], "warn", text)
             self.assertIn("couldn't be loaded", row["detail"])
             self.assertEqual(status_says(path, signer)[1], row["detail"] + "\n")
+
+
+def local_yaml(case, model):
+    """reviewer.yaml for a loopback server that takes no key. Nothing is listening on port 9."""
+    d = case.dir if hasattr(case, "dir") else ta.ts.tmpdir(case)
+    path = os.path.join(d, "reviewer.yaml")
+    with open(path, "w") as f:
+        f.write("signer: /s.sock\nurl: http://127.0.0.1:9/v1/chat/completions\nmodel: " + model + "\n")
+    return path
+
+
+class TestLocalServer(unittest.TestCase):
+    def test_a_loopback_server_that_is_not_ollama_warns_like_a_hosted_alias(self):
+        """The signer holds llama3 with no digest. Doctor says ok only when /api/show returns one."""
+        path = local_yaml(self, "llama3")
+        digest = "ollama:sha256:" + "ab" * 32
+        with mock.patch.object(reviewer, "show_digest", return_value=(None, True)):
+            row = {r["id"]: r for r in doctor.reviewer_checks(path)}["D-REVIEWER-ALIAS"]
+        self.assertEqual(row["status"], "warn")
+        self.assertIn("only suggests", row["detail"])
+        with mock.patch.object(reviewer, "show_digest", return_value=(None, False)):
+            row = {r["id"]: r for r in doctor.reviewer_checks(path)}["D-REVIEWER-ALIAS"]
+        self.assertEqual(row["status"], "warn")
+        self.assertIn("didn't answer", row["detail"])
+        self.assertNotIn("only suggests", row["detail"])
+        with mock.patch.object(reviewer, "show_digest", return_value=(digest, True)):
+            row = {r["id"]: r for r in doctor.reviewer_checks(path)}["D-REVIEWER-ALIAS"]
+        self.assertEqual(row["status"], "ok")
+        self.assertIn("/api/show digest", row["detail"])
 
 
 def answer(case, model, fp="fp_1"):
