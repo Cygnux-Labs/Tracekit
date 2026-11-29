@@ -112,6 +112,19 @@ def local_time(ts, date=False):
         return None
 
 
+TERMINAL_CODE = re.compile(
+    "\x1b\\][^\x07\x1b\x9c]*(?:\x07|\x1b\\\\|\x9c)?|\x9d[^\x07\x1b\x9c]*(?:\x07|\x1b\\\\|\x9c)?"
+    "|\x1b[P^_X][^\x1b]*(?:\x1b\\\\)?|(?:\x1b\\[|\x9b)[0-?]*[ -/]*[@-~]?|\x1b[ -/]*[0-~]?")
+
+
+def one_line(text):
+    """`text`, what an agent chose, as one printable line for a person: a terminal escape sequence (CSI, OSC with its
+    hyperlinks) goes whole, every other control, separator or unprintable character (newline, tab, U+2028, a bidi
+    override) becomes a space, and runs of spaces collapse. Display only: the record keeps the raw text."""
+    text = TERMINAL_CODE.sub(" ", str(text))
+    return " ".join("".join(c if c.isprintable() else " " for c in text).split())
+
+
 def middle(text, width, mark="..."):
     """`text` of at most `width` characters, cut from its middle with `mark` so that its beginning and its end stay (a
     path keeps its file name)."""

@@ -27,6 +27,7 @@ import threading
 import time
 
 from tracekit.client import remote_url_error
+from tracekit.core import one_line
 
 KINDS = ("ask", "deny", "doing", "did", "gap", "incident")
 OFF_ENV = "TRACEKIT_NOTIFY"   # 0, off, false or no: no desktop notification, whatever signer.yaml says; 1, on, true or yes: the dev signer shows them
@@ -207,7 +208,12 @@ class Words:
             table.pop(next(iter(table)))
 
     def __call__(self, e):
-        """(kind, sentence, viewer link fragment) of record event `e`, or None when it is none to tell."""
+        """(kind, sentence, viewer link fragment) of record event `e`, or None when it is none to tell. The sentence is
+        one line whatever the agent put in the tool name or any other field it chose (one_line)."""
+        said = self._say(e)
+        return said and (said[0], one_line(said[1]), said[2])
+
+    def _say(self, e):
         t, d = e["type"], e["data"]
         if t == "policy.decision":
             ids, tool = d.get("rule_ids") or [], d.get("tool", "a tool")
@@ -293,7 +299,7 @@ SHORT = 200   # characters of a sentence on the desktop
 
 def shorten(text, limit=SHORT):
     """`text` on one line, cut at a space (never inside a word or a link) with an ellipsis when it is over `limit`."""
-    text = "".join(c for c in " ".join(text.split()) if c.isprintable())
+    text = one_line(text)
     if len(text) <= limit:
         return text
     return text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:") + "\u2026"
@@ -337,9 +343,14 @@ def feed(path, texts):
             f.write(json.dumps({"ts": time.strftime("%H:%M:%S"), "text": text}) + "\n")
 
 
+LINK = re.compile(r"\[see it: (https?://[^\s\]]+)\]$")
+
+
 def links(text):
-    """`text` with each URL a terminal hyperlink (OSC 8), so a link that wraps over lines still opens whole on a click."""
-    return re.sub(r"https?://[^\s\]]+", lambda m: f"\x1b]8;;{m.group()}\x1b\\{m.group()}\x1b]8;;\x1b\\", text)
+    """`text` on one line, its closing `[see it: URL]` (the signer's own, appended after the sentence) a terminal
+    hyperlink (OSC 8), so a link that wraps over lines still opens whole on a click; a URL in the sentence is only text."""
+    text = one_line(text)
+    return LINK.sub(lambda m: f"[see it: \x1b]8;;{m[1]}\x1b\\{m[1]}\x1b]8;;\x1b\\]", text)
 
 
 def watch(path, out, follow=True, poll_s=0.5, stop=lambda: False):
@@ -358,7 +369,7 @@ def watch(path, out, follow=True, poll_s=0.5, stop=lambda: False):
         for line in lines.decode("utf-8", "replace").splitlines():
             try:
                 x = json.loads(line)
-                print(f"{x['ts']} {links(x['text']) if out.isatty() else x['text']}", file=out, flush=True)
+                print(f"{x['ts']} {links(x['text']) if out.isatty() else one_line(x['text'])}", file=out, flush=True)
             except (ValueError, KeyError, TypeError):
                 continue
         if not follow or stop():

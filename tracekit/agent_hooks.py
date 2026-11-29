@@ -148,7 +148,7 @@ import threading
 import urllib.parse
 
 from . import __version__, hook as H
-from .core import canon, subagent_id
+from .core import canon, one_line, subagent_id
 from .locking import lock_file, unlock_file
 from .policy2.classes import _CI_WORKFLOW, PATH_KEYS, first, fs_forms
 
@@ -2087,7 +2087,7 @@ def run(harness, raw, stdout=None, stderr=None, event=None):
                   "v2 hook (tracekit init --dev --v2 --agent openhands), which holds it for approval.")
     err = Tee(stderr)
     if reason is not None:   # a call the hook can't decide as it runs: denied before the pipeline
-        print(reason, file=err)
+        print(one_line(reason), file=err)
         code = 2
     else:
         H.AGENT_NAME = AGENT_NAMES[harness]
@@ -2164,7 +2164,7 @@ def _reply(harness, stdout, allowed, msg, is_pre):
     # a block message in at most 500 characters, whole lines only (_fit). The hook's outcome, its last line and the lines
     # that go on from it (sdk.client.stopped's: Why, Instead, Person, Agent), goes first (before a waiting line); a
     # longer one loses its last lines, never half of one
-    lines = msg.split("\n")
+    lines = [one_line(x) for x in msg.split("\n")]
     start = max((i for i, x in enumerate(lines) if not x.startswith(STOPPED_LINES)), default=0)
     msg = _fit([*lines[start:], *lines[:start]])
     if harness == "cursor":

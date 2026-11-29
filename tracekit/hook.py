@@ -24,7 +24,7 @@ import time
 from .core import read_text
 from . import client, privacy
 from . import policy as policy_mod
-from .core import now_ts, subagent_id
+from .core import now_ts, one_line, subagent_id
 from .locking import lock_file, unlock_file
 
 AGENT_NAME = "claude-code"
@@ -289,8 +289,8 @@ def wait_for_approval(ev_call, decision, pol):
     if not r.get("ok"):
         return False, f"approval request failed: {r.get('error')}"
     aid = r["approval_id"]
-    print(f"[tracekit] waiting for approval {aid}: {privacy.approval_summary(d['name'], d['input'])[:200]} "
-          f"({'; '.join(decision['reasons'])}). From another terminal: tracekit approve {aid}  |  tracekit reject {aid}",
+    print(one_line(f"[tracekit] waiting for approval {aid}: {privacy.approval_summary(d['name'], d['input'])[:200]} "
+                   f"({'; '.join(decision['reasons'])}). From another terminal: tracekit approve {aid}  |  tracekit reject {aid}"),
           file=sys.stderr, flush=True)
     end = time.time() + timeout + (5 if APPROVAL_CAP_S is None else 0)
     while time.time() < end:
@@ -432,15 +432,15 @@ def main(harness_reasoning=True, raw=None):
         call = next(e for e in evs if e["type"] == "tool.call")
         ok, msg = wait_for_approval(call, deny, pol)
         if not ok:
-            print(f"Held by tracekit policy ({'; '.join(deny['rule_ids'])}) and not approved: {msg}", file=sys.stderr)
+            print(one_line(f"Held by tracekit policy ({'; '.join(deny['rule_ids'])}) and not approved: {msg}"), file=sys.stderr)
             return 2
-        print(f"[tracekit] {msg}", file=sys.stderr)
+        print(one_line(f"[tracekit] {msg}"), file=sys.stderr)
         return 0
     if deny and privacy.HIDDEN_CODE in deny["rule_ids"]:   # one reason the agent can act on
-        print(privacy.hidden_message(deny), file=sys.stderr)
+        print(one_line(privacy.hidden_message(deny)), file=sys.stderr)
         return 2
     if deny:
-        print("Blocked by tracekit policy: " + "; ".join(f"{i} {r}" for i, r in zip(deny["rule_ids"], deny["reasons"])),
+        print(one_line("Blocked by tracekit policy: " + "; ".join(f"{i} {r}" for i, r in zip(deny["rule_ids"], deny["reasons"]))),
               file=sys.stderr)
         return 2
     if signer_down and p.get("hook_event_name") == "PreToolUse" and pol.get("fail_mode") == "closed":

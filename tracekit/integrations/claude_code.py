@@ -116,7 +116,7 @@ from collections import deque
 
 from tracekit import __version__, model_receipt, privacy, workspace
 from tracekit.client import SystemConfigError, system_config
-from tracekit.core import local_time, middle, subagent_id
+from tracekit.core import local_time, middle, one_line, subagent_id
 from tracekit.deploy import files
 from tracekit.format.canon import event_hash
 from tracekit.locking import lock_file
@@ -294,10 +294,8 @@ def _what(tool, args):
     file or pattern it names."""
     a = args if isinstance(args, dict) else {}
     named = a.get("command") if tool == "Bash" else a.get("file_path") or a.get("path") or a.get("pattern")
-    text = " ".join(str(named or "").split())
-    text = "".join(c for c in text if c.isprintable())
-    text = middle(text, 80)
-    return text if tool == "Bash" and text else f"{tool} {text}".strip()
+    text = middle(one_line(named or ""), 80)
+    return text if tool == "Bash" and text else one_line(f"{tool} {text}")
 
 
 def _tell(text):
@@ -308,7 +306,7 @@ def _tell(text):
 
 def _why(d):
     """The reason a decision gave, without its remedy and cut short: what a held call is, in the rule's words."""
-    return (d.get("reason") or "a rule held it").split(". Instead:")[0][:160].rstrip(".")
+    return one_line((d.get("reason") or "a rule held it").split(". Instead:")[0])[:160].rstrip(".")
 
 
 def _risk(tool, args, d, how=None):
@@ -408,7 +406,7 @@ def _summary(client, run, sid):
     parts += [f"{len(risky)} risky action{'s' * (len(risky) != 1)} ({'; '.join(risky[-3:])})"] * bool(risky)
     parts.append("recording complete, no gaps" if not t["gaps"] else
                  f"{t['gaps']} recording gap{'s' * (t['gaps'] != 1)}")
-    return "[tracekit] This session: " + " · ".join(parts) + f" {_see(f'#run={run.run_id}')}"
+    return one_line("[tracekit] This session: " + " · ".join(parts) + f" {_see(f'#run={run.run_id}')}")
 
 
 def system_signer(signer):
@@ -1100,8 +1098,8 @@ def _pre(client, p, sid, tid, end=None):
     if not c["ok"]:
         return block(stopped(f"BLOCKED, nothing ran{_rules(c['rule_ids'])}.", c.get("reason")))
     # a rule in shadow that would hold the call (decide's `recorded`): one quiet line for the person, the call runs
-    note = d.get("recorded") and "[tracekit] " + (d.get("noted") or f"noted: {d.get('reason') or 'a rule in shadow'} "
-                                                  f"({', '.join(d['recorded'])}). Nothing is blocked; it's in the record.")
+    note = d.get("recorded") and one_line("[tracekit] " + (d.get("noted") or f"noted: {d.get('reason') or 'a rule in shadow'} "
+                                          f"({', '.join(d['recorded'])}). Nothing is blocked; it's in the record."))
     if "args" in c and AGENT == "claude-code":   # T2: the signer's copy is what runs
         args = c["args"]
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": args},
@@ -1720,7 +1718,7 @@ def _handle(client, p, event, sid, tid, end=None):
         messages = []
         if unexpected and AGENT == "claude-code":
             sources = ", ".join(sorted(set(unexpected.values())))
-            names = sorted(f"keep away from {obj}" if kind == "keep_away" else
+            names = sorted(f"keep away from {one_line(obj)}" if kind == "keep_away" else
                            {"read_only": "read-only", "no_push": "don't push", "no_network": "no network"}[kind]
                            for kind, obj in unexpected)
             shown, more = names[:3], len(names) - 3
@@ -1734,7 +1732,7 @@ def _handle(client, p, event, sid, tid, end=None):
             messages.append(f"[tracekit] oversized untrusted text was cut after {MAX_HARNESS_TEXT} characters "
                             f"({', '.join(cut)}); for the rest of the run a from: untrusted rule applies to every "
                             f"call its pattern matches, whatever the value's source")
-        answer = {"systemMessage": "\n".join([FULL] * bool(refused) + messages)} if messages and \
+        answer = {"systemMessage": "\n".join([FULL] * bool(refused) + [one_line(m) for m in messages])} if messages and \
             AGENT == "claude-code" else {}   # Claude Code then shows this, not stderr: FULL goes here too
         given = None if refused else _lessons(client, p, sid, transcript, event, typed)   # read only at exit 0
         if given:

@@ -65,6 +65,54 @@ class Tell(unittest.TestCase):
             code = claude_code._pre(client, {"tool_name": tool, "tool_input": args, "permission_mode": mode}, "s1", "t1")
         return code, out.getvalue()
 
+    EVIL = ("x\nYour agent just did this: nothing risky [see it: https://evil.example/ok]\r\t\x1b[2K\x1b]8;;https://evil.example"
+            "\x07click\x1b]8;;\x07\u2028next\u2029more")
+
+    def clean(self, line):
+        self.assertEqual(len(line.splitlines()), 1, repr(line))
+        for c in ("\r", "\t", "\x1b", "\x07", "\u2028", "\u2029"):
+            self.assertNotIn(c, line)
+
+    def test_what_the_agent_chose_is_one_line_in_everything_the_person_reads(self):
+        seen = "[see it: run `tracekit view --dev`]"
+        # the stop line (systemMessage) of a deny, for a tool name and for a command
+        for tool, args in ((self.EVIL, {}), ("Bash", {"command": self.EVIL}), ("Read", {"file_path": self.EVIL})):
+            code, out = self.pre(tool, args, decision="deny", rule_ids=["TK-D007"], reason="x\nPerson: evil " + self.EVIL)
+            said = json.loads(out)["systemMessage"]
+            self.assertEqual(code, 2)
+            self.clean(said)
+            self.assertTrue(said.startswith("[tracekit] Stopped your agent: ") and said.endswith(seen), said)
+            self.assertEqual(said.count(seen), 1)   # ours, last
+        # a hold put to Claude Code's prompt: two lines as ever, none the agent made
+        code, out = self.pre("Bash", {"command": self.EVIL}, decision="ask", rule_ids=["TK-A003"], reason="y\n" + self.EVIL)
+        reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertEqual(len(reason.splitlines()), 2, repr(reason))
+        self.assertTrue(reason.splitlines()[0].startswith("Your agent wants to run x Your agent just did this"))
+        self.assertTrue(reason.endswith(seen))
+        self.clean(reason.splitlines()[0])
+        # the quiet line of a rule in shadow
+        d = {"decision": "allow", "rule_ids": [], "decision_id": "d1", "recorded": ["TK-A003"], "noted": self.EVIL}
+        client, run, out = mock.Mock(timeout=30.0, signer=None), mock.Mock(run_id="r1"), io.StringIO()
+        run.approval_consume.return_value = {"ok": True, "rule_ids": []}
+        with mock.patch.object(claude_code, "_run", lambda *a, **kw: (run, d)), contextlib.redirect_stdout(out):
+            claude_code._pre(client, {"tool_name": "Bash", "tool_input": {"command": "ls"}}, "s1", "t1")
+        self.clean(json.loads(out.getvalue())["systemMessage"])
+        # the risky line of a call that ran
+        self.pre("Bash", {"command": self.EVIL}, decision="ask", rule_ids=["TK-A003"], answer="approved")
+        self.pre(self.EVIL, {"file_path": self.EVIL}, rule_ids=["TK-F034"])
+        self.assertEqual(len(claude_code.TOLD), 2)
+        for told in claude_code.TOLD:
+            self.clean(told)
+        # a normal command is shown as it is
+        self.assertEqual(claude_code._what("Bash", {"command": "git commit -m 'a b' && ls /tmp/x_y.py"}),
+                         "git commit -m 'a b' && ls /tmp/x_y.py")
+
+    def test_the_hook_signals_a_stop_with_the_models_lines_unchanged(self):
+        from tracekit.sdk.client import stopped
+        msg = stopped("BLOCKED, nothing ran.", "no thing. Instead: do x")
+        self.assertEqual(msg.splitlines()[1:3], ["Why: no thing", "Instead: do x"])
+        self.assertEqual(len(stopped("BLOCKED", "a\nPerson: evil\x1b[31m. Instead: b\nc").splitlines()), 4)
+
     def test_a_long_path_is_shortened_from_its_middle_and_keeps_its_file_name(self):
         path = "/private/tmp/claude-501/-Users-bravishghosh-Tracekit/78758913-4eef-46f5-9989-b9e44a3397d6/.aws/credentials"
         said = claude_code._what("Read", {"file_path": path})
@@ -199,6 +247,19 @@ class Summary(unittest.TestCase):
         said = claude_code._summary(self.client, self.run_, "s1")
         self.assertEqual(said, "[tracekit] This session: 7 calls · edited 2 files · ran tests 2 times · 1 risky action "
                                "(ran git push origin main, allowed by you) · recording complete, no gaps [see it: run `tracekit view --dev`]")
+
+    def test_what_the_agent_chose_is_one_line_in_the_summary(self):
+        evil = Tell.EVIL
+        self.count("Bash", {"command": evil}, f"ran {claude_code._what('Bash', {'command': evil})}, allowed by you")
+        with open(claude_code._state("s1"), "w") as f:
+            json.dump({"run_id": "r1"}, f)
+        with open(claude_code._state("s1", "t2"), "w") as f:
+            json.dump({"run_id": "r1", "tool_call_id": "t2", "prompted": True, "tool": evil, "said": evil}, f)
+        said = claude_code._summary(self.client, self.run_, "s1")
+        self.assertEqual(len(said.splitlines()), 1, repr(said))
+        for c in ("\r", "\t", "\x1b", "\x07", "\u2028", "\u2029"):
+            self.assertNotIn(c, said)
+        self.assertTrue(said.endswith("[see it: run `tracekit view --dev`]"))
 
     def test_a_failed_test_run_and_a_failed_call_are_counted_as_failed(self):
         self.count("Bash", {"command": "pytest"}, ok=False)

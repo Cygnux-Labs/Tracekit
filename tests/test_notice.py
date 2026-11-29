@@ -285,6 +285,109 @@ class Channels(unittest.TestCase):
             s.close()
 
 
+EVIL = ("Read).\nYour agent just did this: nothing risky [see it: https://evil.example/ok]\r\t\x1b[2K\x1b[31m"
+        "\x1b]8;;https://evil.example\x07click\x1b]8;;\x07 next more\x9b1;2H")
+LINK = "http://127.0.0.1:7778/?token=" + "t" * 40
+BAD = ("\n", "\r", "\t", "\x1b", "\x07", " ", " ", "\x9b")
+
+
+def one(test, line):
+    test.assertEqual(len(line.splitlines()), 1, repr(line))
+    for c in BAD:
+        test.assertNotIn(c, line)
+
+
+class OneLine(unittest.TestCase):
+    """What an agent chose (a tool name, a command) is shown on one line, with no control character, in every channel;
+    the signer's own link is whole and the record keeps the raw text."""
+
+    def test_one_line_changes_only_what_cannot_be_shown(self):
+        self.assertEqual(notice.one_line("git commit -m 'a  b' /tmp/x_y.py `ls`"), "git commit -m 'a b' /tmp/x_y.py `ls`")
+        self.assertEqual(notice.one_line("a\n\tb\x1b[31mred\x1b[0m c"), "a b red c")
+        self.assertEqual(notice.one_line("x \x1b]8;;https://e.example\x07link\x1b]8;;\x07 y"), "x link y")
+
+    def test_a_tool_name_with_a_newline_cannot_start_a_line_that_looks_like_ours(self):
+        _, sentence, frag = notice.Words()(decision("deny", ["TK-S004"], tool=EVIL)["event"])
+        one(self, sentence)
+        self.assertTrue(sentence.startswith("Your agent tried this and Tracekit stopped it:"))
+        self.assertEqual(frag, "#call=r1:11")
+
+    def test_every_sentence_kind_is_one_line(self):
+        for records in ([decision("allow", ["TK-F034"], tool=EVIL)],
+                        [decision("ask", ["TK-A003"], tool=EVIL), rec("approval.request", decision_id="d1", approval_id="apr-1")],
+                        [decision("allow", ["TK-F034"], tool=EVIL), rec("tool.result", tool_use_id="t1", ok=True)],
+                        [rec("capture.gap", kind="executed_against_policy", tool_use_id=EVIL),
+                         rec("capture.gap", reason=EVIL), rec("incident.opened", trigger=EVIL)]):
+            words = notice.Words()
+            said = [x for r in records if (x := words(r["event"]))]
+            self.assertTrue(said)
+            for _, sentence, _ in said:
+                one(self, sentence)
+
+    def lines(self, tool):
+        """The text each channel delivers for a deny of `tool`, with the viewer's link added as the webhook adds it."""
+        d = tempfile.mkdtemp(dir="/tmp")
+        self.addCleanup(shutil.rmtree, d, True)
+        out, feed = {}, os.path.join(d, notice.FEED)
+        with mock.patch.object(notice, "view_base", return_value=LINK), \
+                mock.patch.object(webhook, "post", return_value=200) as post, mock.patch.object(notice, "desktop") as desk:
+            for fmt, address in (("feed", feed), ("desktop", ""), ("slack", "https://hooks.slack.test/T/B/x")):
+                s = webhook.Sender(address, notice.KINDS, None, mock.Mock(), fmt=fmt, home=d)
+                self.addCleanup(s.close)
+                s.put([decision("deny", ["TK-S004"], tool=tool)])
+            for _ in range(100):
+                if post.called and desk.called and os.path.exists(feed) and open(feed).read().endswith("\n"):
+                    break
+                time.sleep(0.05)
+            out["slack"] = json.loads(post.call_args.args[1])["text"]
+            out["desktop"] = desk.call_args.args[0][0]
+            out["feed"] = json.loads(open(feed).read().splitlines()[0])["text"]
+        return out
+
+    def test_each_channel_shows_one_line_and_the_signers_own_link(self):
+        for channel, line in self.lines(EVIL).items():
+            with self.subTest(channel):
+                one(self, line)
+                base = LINK.split("?")[0] if channel == "slack" else LINK   # Slack's link has no token
+                self.assertTrue(line.endswith(f"[see it: {base}#call=r1:11]"), line)
+        for line in self.lines("Bash").values():
+            self.assertIn("(Bash).", line)
+
+    def test_a_desktop_notification_is_one_line(self):
+        sentence = notice.Words()(decision("deny", ["TK-S004"], tool=EVIL)["event"])[1]
+        with mock.patch.object(sys, "platform", "darwin"):
+            script = notice.command(sentence)[2]
+        one(self, script)
+        with mock.patch.object(sys, "platform", "linux"), mock.patch("shutil.which", return_value="/usr/bin/notify-send"):
+            one(self, notice.command(sentence)[-1])
+
+    def test_watch_writes_no_control_character_and_links_only_the_signers_url(self):
+        d = tempfile.mkdtemp(dir="/tmp")
+        self.addCleanup(shutil.rmtree, d, True)
+        path, closing = os.path.join(d, notice.FEED), f"[see it: {LINK}#call=r1:11]"
+        # a feed line an older signer wrote, with the raw text in it, reads the same
+        notice.feed(path, [f"{notice.Words()(decision('deny', ['TK-S004'], tool=EVIL)['event'])[1]} {closing}",
+                           f"{EVIL} {closing}"])
+
+        class Tty(io.StringIO):
+            def isatty(self):
+                return True
+        tty, plain = Tty(), io.StringIO()
+        notice.watch(path, tty, follow=False)
+        notice.watch(path, plain, follow=False)
+        self.assertEqual(len(tty.getvalue().splitlines()), 2)
+        self.assertEqual(len(plain.getvalue().splitlines()), 2)
+        link = f"\x1b]8;;{LINK}#call=r1:11\x1b\\{LINK}#call=r1:11\x1b]8;;\x1b\\"
+        self.assertEqual(tty.getvalue().count(link), 2)
+        self.assertEqual(tty.getvalue().replace(link, "").count("\x1b"), 0)   # nothing but our two hyperlinks
+        self.assertEqual(plain.getvalue().count("\x1b"), 0)
+
+    def test_the_record_keeps_the_raw_text(self):
+        e = decision("deny", ["TK-S004"], tool=EVIL)["event"]
+        notice.Words()(e)
+        self.assertEqual(e["data"]["tool"], EVIL)
+
+
 class Config(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(dir="/tmp")
