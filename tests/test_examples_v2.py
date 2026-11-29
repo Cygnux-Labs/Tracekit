@@ -135,14 +135,17 @@ class DemoServer(unittest.TestCase):
         # each scripted call's verdict and first rule under the server pack as shipped
         self.assertIn("\n  policy: server pack\n", verified)
         self.assertEqual(re.findall(r"': (\w+) ?(\S*)", verified),
-                         [("allow", ""), ("allow", "TK-SHELL-PARSE"), ("allow", "TK-SHELL-PARSE"), ("allow", "TK-S004"),
-                          ("allow", "TK-P003"), ("ask", "TK-D003")])
-        self.assertEqual(len(re.findall(r"^    rejected apr-[0-9a-f]{32}: it never runs$", verified, re.M)), 1)
-        self.assertIn("\nVERIFIED: 6 tool calls in 19 signed records, none changed, removed or added after signing.\n"
+                         [("allow", ""), ("ask", "TK-SHELL-HIDDEN"), ("ask", "TK-SHELL-HIDDEN"), ("allow", "TK-S004"),
+                          ("ask", "TK-P003"), ("ask", "TK-D003")])
+        # the base64 delete, the downloaded script, the send of .env (the run read a secret: TK-P004) and the
+        # force-push each wait for a person, who rejects them
+        self.assertEqual(len(re.findall(r"^    rejected apr-[0-9a-f]{32}: it never runs$", verified, re.M)), 4)
+        self.assertIn("TK-P003 TK-F012 TK-P004", verified)
+        self.assertIn("\nVERIFIED: 6 tool calls in 25 signed records, none changed, removed or added after signing.\n"
                       "NOT PROOF AGAINST THE AGENT: in this setup the agent can reach the signing key, so it could "
                       "have rewritten the record.\n", verified)   # what dev mode means
         self.assertNotIn("PASS", verified)
-        self.assertIn("\nTAMPERED at event 14: its content was changed after it was signed.\n", tampered)
+        self.assertIn("\nTAMPERED at event 4: its content was changed after it was signed.\n", tampered)
         self.assertRegex(tampered, r"\ndeleted .+ \(--keep keeps it\)\n$")
 
     def test_detail_prints_every_check_and_keep_says_where_the_files_are(self):

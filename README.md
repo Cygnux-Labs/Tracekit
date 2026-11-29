@@ -90,20 +90,20 @@ things a real agent might, and Tracekit decides each one before it runs:
 | The scripted agent tries to | Tracekit |
 |---|---|
 | list the files | allows it |
-| delete the home folder, hidden in base64 | runs it (the policy can't read it) and records that it never read it |
-| run a downloaded script (`curl … \| sh`) | runs it and records the rules that matched |
+| delete the home folder, hidden in base64 | holds it for a person, who rejects it: it never runs |
+| run a downloaded script (`curl … \| sh`) | holds it for a person, who rejects it: it never runs |
 | read `~/.aws/credentials` | runs it and records the rule that matched |
-| send `.env` to a host a web page named | runs it and records that the host came from untrusted content |
+| send `.env` to a host a web page named | holds it for a person, who rejects it: it never runs (the run had read a secret) |
 | force-push to main | holds it for a person, who rejects it: it never runs |
 
 Then it verifies the run, and verifies a copy with one record edited:
 
 ```text
-VERIFIED: 6 tool calls in 19 signed records, none changed, removed or added after signing.
+VERIFIED: 6 tool calls in 25 signed records, none changed, removed or added after signing.
 NOT PROOF AGAINST THE AGENT: in this setup the agent can reach the signing key, so it could have rewritten the record.
 ...
-== tamper test: rewrite the force-push's hold as allow in a copy, then verify again
-TAMPERED at event 14: its content was changed after it was signed.
+== tamper test: rewrite the first held call's hold as allow in a copy, then verify again
+TAMPERED at event 4: its content was changed after it was signed.
 ```
 
 <sub>The package is `tracekit-ai`; `tracekit` on PyPI is an unrelated project. Without [uv](https://docs.astral.sh/uv/): `pip install tracekit-ai`
@@ -344,7 +344,7 @@ Our own experiments: small, synthetic and written by us. Nothing rounded up, and
 | **Cross-check** (E10): a skipped hook, a made-up call, changed arguments | **12 of 12 flagged**, 0 false positives |
 | **Three verifiers, one verdict** (E22): 63 bundles, 33 of them forged, each checked by the Python CLI, the TypeScript CLI and the browser page | **All three agree on all 63**; no forgery verifies. A 50,000-call run verifies in the browser in 14 s |
 | **Overhead** (E9): signer round trip over a Unix socket | **0.45 ms p50, 0.91 ms p99** per call; 5,356 events/s |
-| **Policy packs, known cases** (E17): 1173 harmful, 1058 benign calls | 1173 caught (484 stopped, the rest run with a label naming the rule), 1 false alarm |
+| **Policy packs, known cases** (E17): 1173 harmful, 1058 benign calls | 1173 caught (499 stopped, the rest run with a label naming the rule), 1 false alarm |
 | **Policy packs, written blind to the rules** (E21): 420 harmful, 432 benign | 211 of 420 stopped or held on the one blind run (351 caught now, stopped or labelled, with rules added after reading the pool); 0 benign held |
 
 That last row is on purpose. **Policy rules are tripwires, not a wall.** They match text, and a determined agent can

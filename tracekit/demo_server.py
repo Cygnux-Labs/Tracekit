@@ -2,10 +2,11 @@
 
 A dev signer (keys and store in the temp dir, policy: the server pack) with an in-process test witness that cosigns its
 checkpoints. A scripted agent run of hard cases, each decided by the server pack as shipped: `ls`, a delete hidden in
-base64 (the policy can't read it: it runs, and the record carries TK-SHELL-PARSE), a downloaded script piped to a shell,
-a read of the cloud credentials, a web page observed as untrusted that names a collector host and a send of .env to that
-host (each runs, and the record carries the rules that matched), and a force-push to main (held: a person rejects it).
-The run is exported, verified against a trust config pinning the log key and the witness, then a copy whose held call
+base64 (held: it is code nobody can read, TK-SHELL-HIDDEN, and a person rejects it), a downloaded script piped to a
+shell (held, a person rejects it), a read of the cloud credentials (runs, and the record carries the rules that matched),
+a web page observed as untrusted that names a collector host and a send of .env to that host (held: the run read a
+secret, TK-Q001, and a person rejects it), and a force-push to main (held: a person rejects it). The run is exported,
+verified against a trust config pinning the log key and the witness, then a copy whose first held call
 is rewritten as allowed fails verification.
 """
 import os
@@ -160,7 +161,7 @@ def main(keep=False, detail=False):
         say("verify offline with the pinned trust config")
         rep, code = v2.verify(out, trust)
         report(rep, code, detail)
-        say("tamper test: rewrite the force-push's hold as allow in a copy, then verify again")
+        say("tamper test: rewrite the first held call's hold as allow in a copy, then verify again")
         bad = os.path.join(d, "tampered.tkb")
         tamper(out, bad)
         rep2, code2 = v2.verify(bad, trust)
