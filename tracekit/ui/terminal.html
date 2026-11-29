@@ -7804,7 +7804,7 @@
       const ans = a.approvals.filter(x => x.v2.approval in ANSWER).pop();
       if (!ans) return a.post ? [["deny", a.start, ranTo]] : [["wait", a.start, wfOpen(a) ? null : wfStop(a)]];
       if (ans.v2.approval === "approve") return [["wait", a.start, ans.ts], ...a.ranBy || !a.post && a.end == null && !wfOpen(a) ? [] : [run(ans.ts)]];   // a ran bar needs a result, an end, or a run still going
-      return [["wait", a.start, ans.ts], a.post ? ["deny", ans.ts, ranTo] : ["deny", ans.ts, ans.ts]];
+      return [["wait", a.start, ans.ts], a.post ? ["deny", ans.ts, Math.max(ans.ts, ranTo)] : ["deny", ans.ts, ans.ts]];   // a result signed before its answer is no bar that ends before it starts
     }
     const wfDur = d => { if (d == null) return "–"; if (d < 1) return Math.round(d * 1000) + "ms"; if (d < 10) return d.toFixed(1) + "s"; const s = Math.round(d); return s < 60 ? s + "s" : Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s"; };
     const wfRel = (s, step) => { if (step < 1) return +s.toFixed(3) + "s"; s = Math.round(s); if (s >= 86400) return Math.floor(s / 86400) + "d" + (s % 86400 >= 3600 ? " " + Math.floor(s % 86400 / 3600) + "h" : ""); if (s >= 3600) return Math.floor(s / 3600) + "h" + (s % 3600 >= 60 ? " " + Math.floor(s % 3600 / 60) + "m" : ""); return s < 60 ? s + "s" : Math.floor(s / 60) + "m" + (s % 60 ? " " + s % 60 + "s" : ""); };

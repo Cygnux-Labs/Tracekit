@@ -4700,5 +4700,16 @@ class Truthful(unittest.TestCase):
         self.assertIn('(attention.length ? "" : `<div class="empty">Nothing needs attention.', PAGE)
 
 
+    def test_a_call_whose_result_was_signed_before_its_refusal_has_no_negative_bar(self):
+        """The refused push of the audit showed "-5399ms" in the list: its result was signed before the refusal."""
+        needs_node(self)
+        out = json.loads(page_js(["wfBars"], """
+            const ANSWER = { reject: 1, approve: 1 }, wfOpen = () => false, wfStop = () => 0;
+            const a = { denied: false, error: true, flags: [], start: 10, end: 12, post: { ts: 12 }, retryOf: null,
+                        v2: { decision: "ask" }, approvals: [{ ts: 17.4, v2: { approval: "reject" } }] };
+            process.stdout.write(JSON.stringify(wfBars(a)));"""))
+        self.assertEqual(out, [["wait", 10, 17.4], ["deny", 17.4, 17.4]])
+
+
 if __name__ == "__main__":
     unittest.main()
