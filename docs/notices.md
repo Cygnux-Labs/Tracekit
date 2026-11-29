@@ -113,6 +113,6 @@ Besides the signer's notices, Claude Code's hook tells you in Claude Code's wind
 - **A line for a risky call that ran**: a read of a secret, or a held call after you allowed it. These name the command,
   because Claude Code shows it to you anyway; the signer's notices never do.
 - **The session summary at Stop** (this example is from `tests/test_tell_user.py`): `[tracekit] This session: 5 calls · edited 1 file · ran tests once · 1 stopped · 2 risky
-  actions (…) · recording complete, no gaps [see it: …]`. It says nothing when nothing happened since the last one.
+  actions (…) · recording complete, no gaps [see it: …]`. It counts what did not go well too: test runs and other calls that failed (`ran tests 2 times, 1 failed`), calls Claude Code's own prompt asked about that were refused or never answered and so did not run, and calls blocked or allowed while the signer was down. It says nothing when nothing happened since the last one.
 
 More in [coding agents](coding-agents.md#held-calls-approve-then-retry).

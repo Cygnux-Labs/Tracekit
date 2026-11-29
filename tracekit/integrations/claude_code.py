@@ -343,17 +343,36 @@ def _bump(sid, change):
         files.write_json(path, t)
 
 
-def _count(t, tool, args, risky):
-    """Add one call that ran to the tally `t`: the files it edited, a test run, a risky action."""
+def _count(t, tool, args, risky, ok=True):
+    """Add one call that ran to the tally `t`: the files it edited, a test run, a risky action, whether it failed."""
     a = args if isinstance(args, dict) else {}
     t["calls"] = t.get("calls", 0) + 1
+    t["failed"] = t.get("failed", 0) + (not ok)
     edited = a.get("file_path") or a.get("notebook_path")
     if tool in EDIT_TOOLS and isinstance(edited, str):
         t["edited"] = sorted({*t.get("edited", ()), edited})[:1000]
     if tool == "Bash" and TESTS.search(str(a.get("command"))):
         t["tests"] = t.get("tests", 0) + 1
+        t["tests_failed"] = t.get("tests_failed", 0) + (not ok)
     if risky:
         t["risky"] = [*t.get("risky", ()), risky][-20:]
+
+
+def _open_calls(sid):
+    """[(state file, call)] of the session's tool calls that have a decision and no result yet (state files of its
+    current run that name a tool call: not its tally, nor the calls the hook decided with no signer, a list)."""
+    st = _load(_state(sid))
+    if not st:
+        return []
+    calls = [(path, _load(path)) for path in glob.glob(glob.escape(_state(sid)[:-len(".json")]) + ".*.json")]
+    return [(path, c) for path, c in calls if isinstance(c, dict) and c.get("run_id") == st["run_id"]
+            and "tool_call_id" in c]
+
+
+def _unanswered(sid):
+    """What each call Claude Code's own prompt asked the person about (`prompted`) and that has no result yet reads as
+    (_what): at a turn's end, calls that were refused or never answered, which did not run."""
+    return [str(c.get("said") or c.get("tool") or "a call") for _, c in _open_calls(sid) if c.get("prompted")]
 
 
 def _summary(client, run, sid):
@@ -361,7 +380,9 @@ def _summary(client, run, sid):
     and how to open the run; None when nothing happened since the last one."""
     path = _state(sid, TALLY)
     t = _load(path) or {}
-    now = [t.get("calls", 0), t.get("stopped", 0)]
+    unanswered, down = _unanswered(sid), _load(_state(sid, HOOK_DECIDED)) or []
+    down = [x.get("decision") for x in down if isinstance(x, dict)]
+    now = [t.get("calls", 0), t.get("stopped", 0), t.get("failed", 0), len(unanswered), len(down)]
     if not any(now) or t.get("shown") == now:
         return None
     seq = t.get("scanned", 0)   # lean: the signer reads the run from its start for each page; index by run_seq if runs grow long
@@ -376,8 +397,14 @@ def _summary(client, run, sid):
                                         t.get("stopped", 0), t.get("risky", ()))
     parts = [f"{n} call{'s' * (n != 1)}"]
     parts += [f"edited {edited} file{'s' * (edited != 1)}"] * bool(edited)
-    parts += [f"ran tests {'once' if tests == 1 else f'{tests} times'}"] * bool(tests)
+    broke = t.get("tests_failed", 0)
+    parts += [f"ran tests {'once' if tests == 1 else f'{tests} times'}" + (f", {broke} failed" if broke else "")] * bool(tests)
+    other = t.get("failed", 0) - broke
+    parts += [f"{other} other call{'s' * (other != 1)} failed"] * (other > 0)
     parts += [f"{stopped} stopped"] * bool(stopped)
+    parts += [f"{len(unanswered)} not run, refused or unanswered in Claude Code's prompt ({'; '.join(unanswered[-3:])})"
+              ] * bool(unanswered)
+    parts += [f"{down.count(kind)} {kind} while the signer was down" for kind in ("blocked", "allowed") if kind in down]
     parts += [f"{len(risky)} risky action{'s' * (len(risky) != 1)} ({'; '.join(risky[-3:])})"] * bool(risky)
     parts.append("recording complete, no gaps" if not t["gaps"] else
                  f"{t['gaps']} recording gap{'s' * (t['gaps'] != 1)}")
@@ -1059,7 +1086,7 @@ def _pre(client, p, sid, tid, end=None):
                                       "wait as the first line says, then make the identical call again; if it is "
                                       "held again, tell the person and pass on what it says."))
             if _may_ask(client, p):   # Claude Code's own prompt; the person's answer reaches the signer only as _post says
-                keep(approval_id=aid, prompted=True, risky=_risk(tool, args, d, "allowed by you in Claude Code's prompt")[1])
+                keep(approval_id=aid, prompted=True, said=_what(tool, args), risky=_risk(tool, args, d, "allowed by you in Claude Code's prompt")[1])
                 print(json.dumps({"hookSpecificOutput": {
                     "hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason":
                     f"Your agent wants to run {_what(tool, args)}: {_why(d)}. Allow?\n"
@@ -1260,7 +1287,7 @@ def _post(client, p, sid, tid):
     if after:
         _changed(client, sid, tid, after)
     with contextlib.suppress(OSError):   # (the summary's count: no reason to fail the result)
-        _bump(sid, lambda t: _count(t, p.get("tool_name"), ti, call.get("risky")))
+        _bump(sid, lambda t: _count(t, p.get("tool_name"), ti, call.get("risky"), ok))
     return 0
 
 
@@ -1535,7 +1562,7 @@ def _unfinished(client, sid):
     decided_not_completed gap for each; a prompted one that ran gets the signer's executed_against_policy gap."""
     for path in glob.glob(glob.escape(_state(sid)[:-len(".json")]) + ".*.json"):
         call, st = _load(path), _load(_state(sid))
-        if call and st and call.get("run_id") == st["run_id"] and "tool_call_id" in call:
+        if isinstance(call, dict) and st and call.get("run_id") == st["run_id"] and "tool_call_id" in call:
             try:
                 if call.get("prompted") and call.get("approval_id") and not _answered_ok(
                         st.get("transcript"), call["tool_call_id"]):

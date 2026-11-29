@@ -1,6 +1,7 @@
 """What Claude Code's hook tells the person as it happens: a line for a risky call that ran, a held call put to Claude
 Code's own prompt, and the session's summary at Stop."""
 import contextlib
+import glob
 import io
 import json
 import os
@@ -177,8 +178,8 @@ class Summary(unittest.TestCase):
         self.run_.call.return_value = {"events": [], "next_seq": None}
         self.client = mock.Mock(signer=None)
 
-    def count(self, tool, args, risky=None):
-        claude_code._bump("s1", lambda t: claude_code._count(t, tool, args, risky))
+    def count(self, tool, args, risky=None, ok=True):
+        claude_code._bump("s1", lambda t: claude_code._count(t, tool, args, risky, ok))
 
     def test_the_counts(self):
         for tool, args in (("Read", {"file_path": "a"}), ("Edit", {"file_path": "a"}), ("Write", {"file_path": "b"}),
@@ -189,6 +190,31 @@ class Summary(unittest.TestCase):
         said = claude_code._summary(self.client, self.run_, "s1")
         self.assertEqual(said, "[tracekit] This session: 7 calls · edited 2 files · ran tests 2 times · 1 risky action "
                                "(ran git push origin main, allowed by you) · recording complete, no gaps [see it: run `tracekit view --dev`]")
+
+    def test_a_failed_test_run_and_a_failed_call_are_counted_as_failed(self):
+        self.count("Bash", {"command": "pytest"}, ok=False)
+        self.count("Bash", {"command": "pytest"})
+        self.count("Bash", {"command": "ls nowhere"}, ok=False)
+        self.assertIn("3 calls · ran tests 2 times, 1 failed · 1 other call failed · recording",
+                      claude_code._summary(self.client, self.run_, "s1"))
+
+    def test_a_call_the_prompt_never_ran_and_a_call_blocked_while_the_signer_was_down_are_in_the_summary(self):
+        with open(claude_code._state("s1"), "w") as f:
+            json.dump({"run_id": "r1"}, f)
+        with open(claude_code._state("s1", "t2"), "w") as f:   # asked in Claude Code's prompt, no PostToolUse since
+            json.dump({"run_id": "r1", "tool_call_id": "t2", "prompted": True, "said": "git push origin main"}, f)
+        claude_code._hook_decided("s1", "t3", "Bash", {"command": "rm -rf x"}, "blocked", "a deletion")
+        said = claude_code._summary(self.client, self.run_, "s1")
+        self.assertIn("1 not run, refused or unanswered in Claude Code's prompt (git push origin main) · 1 blocked while "
+                      "the signer was down · recording", said)
+        self.assertIsNone(claude_code._summary(self.client, self.run_, "s1"))   # not said again
+
+    def test_a_session_end_after_the_signer_was_down_settles_the_calls_and_clears_the_hook_decided_list(self):
+        with open(claude_code._state("s1"), "w") as f:
+            json.dump({"run_id": "r1"}, f)
+        claude_code._hook_decided("s1", "t3", "Bash", {"command": "rm -rf x"}, "blocked", "a deletion")
+        claude_code._unfinished(self.client, "s1")
+        self.assertEqual(glob.glob(glob.escape(claude_code._state("s1")[:-len(".json")]) + ".*.json"), [])
 
     def test_one_call_one_test_and_nothing_since_the_last_summary(self):
         self.count("Bash", {"command": "pytest"})
