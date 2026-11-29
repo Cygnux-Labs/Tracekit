@@ -572,7 +572,6 @@ class Tx:
         self.set(log.head, "prev", r["hash"])
         self.set(run, "run_seq", e["run_seq"] + 1)
         self.set(run, "head", r["hash"])
-        self.set(run, "last_ts", e["ts"])
         if typ == "run.registered":
             self.set(run, "registered", e["ts"])
         found = reconcile.observe(self.set, run, e, digests, log.handoff)
@@ -598,6 +597,7 @@ class Tx:
             log.respond(self, run, e, None)
         for kind, tcid, layers, detail in found:
             self.emit(run, "reconcile." + kind, {"layers": layers, "detail": detail}, source="signer", tool_call_id=tcid)
+        self.last_ts = e["ts"]   # (the record's own: what the records emitted after it leave out)
         return e["run_seq"]
 
     def event(self, run, req, typ, data, digests=None, gap_ts=None, **top):
@@ -615,7 +615,7 @@ class Tx:
         self.set(run["streams"], stream, cseq)
         seq = self.emit(run, typ, data, digests=digests, request_id=req["request_id"], stream=stream, client_seq=cseq,
                         **top)
-        self.set(run["stream_ts"], stream, run["last_ts"])
+        self.set(run["stream_ts"], stream, self.last_ts)
         self._overlap(run)
         return seq
 
