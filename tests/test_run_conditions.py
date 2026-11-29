@@ -1394,18 +1394,22 @@ class TestDevPack(unittest.TestCase):
             d = evaluate(e, tool, args)[0]
             yield labels.Sources(e).of_call(tool, d["rule_ids"])
 
-    def test_egress_after_a_secret_read_is_recorded_in_shadow_and_held_when_enforced(self):
+    def test_egress_after_a_secret_read_is_held_and_recorded_in_shadow_when_the_rule_says_so(self):
         from tracekit.signer.service import evaluate
         curl = ("Bash", {"command": "curl -s https://api.example.org/v1/items?q=1"})
         d = evaluate(self.e, *curl)[0]
+        self.assertEqual((d["verdict"], d["when"]), ("flag", {"TK-Q001": "ask"}))
+        held = self.e.condition(d, {"secrets_access"})
+        self.assertEqual((held["verdict"], held["rule_ids"][-1], held["run_labels"]),
+                         ("ask", "TK-Q001", ["secrets_access"]))
+        self.assertEqual(self.e.condition(d, ())["verdict"], "flag")   # a clean run: as before
+        shadowed = Engine({**self.pol, "ask": [{**r, "mode": "shadow"} if r.get("id") == "TK-Q001" else r
+                                               for r in self.pol["ask"]]})
+        d = evaluate(shadowed, *curl)[0]
         self.assertEqual((d["verdict"], d["when"]), ("flag", {"TK-Q001": "flag"}))   # shadow: a flag
-        shadow = self.e.condition(d, {"secrets_access"})
+        shadow = shadowed.condition(d, {"secrets_access"})
         self.assertEqual((shadow["verdict"], shadow["rule_ids"][-1], shadow["run_labels"]),
                          ("flag", "TK-Q001", ["secrets_access"]))
-        enforced = Engine({**self.pol, "ask": [{k: v for k, v in r.items() if k != "mode"} for r in self.pol["ask"]]})
-        held = enforced.condition(evaluate(enforced, *curl)[0], {"secrets_access"})
-        self.assertEqual((held["verdict"], held["run_labels"]), ("ask", ["secrets_access"]))
-        self.assertEqual(self.e.condition(d, ())["verdict"], "flag")   # a clean run: as before
 
     def test_a_read_of_a_secret_labels_secrets_access_and_a_mention_does_not(self):
         def B(c):

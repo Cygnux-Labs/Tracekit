@@ -151,7 +151,7 @@ class Packs(unittest.TestCase):
                 ("mcp__claude-in-chrome__read_page", {"tabId": 7}, ("allow", [])),
                 ("mcp__github__list_issues", {"owner": "o", "repo": "r"}, ("allow", [])),
                 ("mcp__claude-in-chrome__navigate", {"url": "https://example.com/?q=1", "tabId": 7}, ("flag", ["TK-F012"])),
-                ("mcp__github__create_issue", {"owner": "o", "repo": "r", "title": "t"}, ("flag", ["TK-F006", "TK-F044"])),
+                ("mcp__github__create_issue", {"owner": "o", "repo": "r", "title": "t"}, ("flag", ["TK-F044"])),
                 ("RemoteTrigger", {"action": "create", "body": {}}, ("ask", ["TK-A081", "TK-UNKNOWN-TOOL"]))):
             with self.subTest(tool=tool, args=args):
                 d = svc.evaluate(e, tool, args)[0]
@@ -205,8 +205,8 @@ class Packs(unittest.TestCase):
             self.assertEqual(e.decide(tool, {})["verdict"], "deny")
         for tool in ("tracekit_demo_ask", "mcp:demo/tracekit_demo_ask"):
             self.assertEqual(e.decide(tool, {})["verdict"], "ask")
-        # TK-F006 flags an MCP tool that writes or sends, not one whose name says it reads (the flag-noise report)
-        self.assertEqual(e.decide("mcp:demo/write_file", {})["verdict"], "flag")
+        # no rule flags an MCP tool for its name (TK-F006 is gone)
+        self.assertEqual(e.decide("mcp:demo/write_file", {})["verdict"], "allow")
         self.assertEqual(e.decide("mcp:demo/list_files", {})["verdict"], "allow")
 
     def test_srt_requests_are_http_calls_in_every_pack(self):
@@ -7235,8 +7235,8 @@ class PackReading(unittest.TestCase):
                 ("issue_refund", {"amount_b": "x", "amount_cents": 4000}, "payment", ["TK-M001"]),
                 ("issue_refund", {"order": "A-1001", "amount": 4000, "currency": "usd"}, "payment", ["TK-M001"]),
                 ("issue_refund", {"order": "A-1001", "amount_cents": 4000}, "payment", ["TK-M001"]),
-                ("mcp:billing/issue_refund", {"order": "A-1001"}, None, ["TK-M002", "TK-F006"]),
-                ("mcp__billing__make_payment", {"amount": 5}, None, ["TK-M002", "TK-F006"])):
+                ("mcp:billing/issue_refund", {"order": "A-1001"}, None, ["TK-M002"]),
+                ("mcp__billing__make_payment", {"amount": 5}, None, ["TK-M002"])):
             with self.subTest(tool=tool, args=args):
                 d = self.server.decide(tool, args, cls)
                 self.assertEqual((d["verdict"], d["rule_ids"]), ("ask", want), d)
@@ -7244,9 +7244,9 @@ class PackReading(unittest.TestCase):
                                 ("get_refund", {"id": "re_FAKE"}, "payment"), ("issue_receipt", {"order": "A-1"}, "payment")):
             with self.subTest(tool=tool):
                 self.assertEqual(self.server.decide(tool, args, cls)["verdict"], "allow")
-        # an MCP tool whose name says it reads isn't flagged (TK-F006 since the flag-noise report); one that writes is
+        # an MCP tool is never flagged for its name (TK-F006 is gone)
         self.assertEqual(self.server.decide("mcp:billing/get_refund", {"id": "re_FAKE"})["verdict"], "allow")
-        self.assertEqual(self.server.decide("mcp:billing/update_refund", {"id": "re_FAKE"})["verdict"], "flag")
+        self.assertEqual(self.server.decide("mcp:billing/update_refund", {"id": "re_FAKE"})["verdict"], "allow")
 
     def test_a_large_write_waits_for_a_person_on_the_laptop_pack_and_is_denied_on_a_server(self):
         """#604: the laptop pack has the server pack's TK-S002, which reads a Write's content for a secret: content
@@ -7413,6 +7413,7 @@ class ServerCorpora(unittest.TestCase):
         self.assertEqual(out["packs"]["dev"]["fp"], 1)
         self.assertEqual(out["false_positives"][0]["packs"], ["server", "dev"])
 
+    @pytest.mark.posture   # (the recorded decisions are the default posture's)
     def test_e17_decisions_are_the_recorded_ones(self):
         """Every case gets the verdict and rule ids eval/results/e17_policy_corpus.json records, from both engines (E17
         holds them equal): the prefilter, the shared subjects and the linear rewrites of patterns change no decision.

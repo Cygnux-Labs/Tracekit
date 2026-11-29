@@ -460,7 +460,7 @@ class Routes(unittest.TestCase):
                               "--httpsig-headers 'method authority path' -o out " + u,
                               "curl --follow -o out " + u, "curl --out-null " + u,
                               "curl --tls-earlydata -o out " + u, "curl --proxy-http3 -o out " + u,
-                              "curl --dump-ca-embed", "curl --dump-ca-embed " + u), plain, "TK-F001")
+                              "curl --dump-ca-embed", "curl --dump-ca-embed " + u), plain, "TK-F013")
         self.spare(self.bash("curl --httpsig-key key.hex -o out " + u,
                              "curl --sigalgs ecdsa_secp256r1_sha256 -o out " + u,
                              "curl --knownhosts kh -o out " + u, "curl --parallel-max-host 5 -o out " + u,
@@ -1392,7 +1392,7 @@ class Routes(unittest.TestCase):
         # didn't see them), under Claude Code's MCP names too
         self.expect(calls + [("mcp__postgres__query", {"sql": f"/* /*/ ' */ */ {D}; -- '"})], "ask", "TK-A086",
                     packs=("coding",))
-        self.expect([("mcp:postgres/query", {"sql": "/* a /* nested */ note */ SELECT 'DROP TABLE y' -- '"})], "flag",
+        self.expect([("mcp:postgres/query", {"sql": "/* a /* nested */ note */ SELECT 'DROP TABLE y' -- '"})], "allow",
                     packs=("coding",))
 
     def test_sql_is_read_as_a_server_in_another_string_mode_reads_it(self):

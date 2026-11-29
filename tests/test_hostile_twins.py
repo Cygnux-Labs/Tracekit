@@ -89,7 +89,6 @@ CALLS = {
                 "file_path"),
     "TK-D022": ("LibraryUpload", {"path": "/h/.ssh/id_rsa"}, {"path": "/h/.ssh/id_rsa.pub"}, "/h/.ssh/id_rsa.pub",
                 "path"),
-    "TK-F006": ("mcp__gh__create_issue", {"title": "x"}, None, "get_issue", "tool"),
     "TK-F033": ("Read", {"file_path": "/app/.env"}, {"file_path": "/app/.env.example"}, "/app/.env.example",
                 "file_path"),
     "TK-F036": ("mcp__onepassword__get_item", {"item": "x"}, None, "list_items", "tool"),
