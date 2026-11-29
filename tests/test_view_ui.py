@@ -4711,5 +4711,21 @@ class Truthful(unittest.TestCase):
         self.assertEqual(out, [["wait", 10, 17.4], ["deny", 17.4, 17.4]])
 
 
+    def test_not_anchored_is_a_fact_about_dev_mode_not_a_warning_on_every_dev_run(self):
+        needs_node(self)
+        line = "NOT ANCHORED: no independent witness or anchor cosigned the log, so whoever holds the signing key could rewrite it unseen (https://example.test/Witnesses)."
+        out = json.loads(page_js(["anchoringWords"], f"""
+            const line = {json.dumps(line)};
+            process.stdout.write(JSON.stringify([anchoringWords({{ anchoring: line, assurance: "dev" }}),
+                anchoringWords({{ anchoring: line, assurance: "witnessed" }}),
+                anchoringWords({{ anchoring: "ANCHORED: a witness cosigned", assurance: "dev" }})]));"""))
+        self.assertEqual(out[0][0], "dim")
+        self.assertNotIn("unseen", out[0][1])
+        self.assertIn("as in any dev run", out[0][1])
+        self.assertIn("(https://example.test/Witnesses)", out[0][1])
+        self.assertEqual(out[1], ["s-flag", line])
+        self.assertEqual(out[2][0], "s-ok")
+
+
 if __name__ == "__main__":
     unittest.main()

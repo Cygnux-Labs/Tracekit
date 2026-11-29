@@ -8286,6 +8286,14 @@
     // user, with no witness cosigning, reads SAME-USER SIGNER in amber: nothing changed after signing, but the agent could
     // have rewritten the record. `title`: what the chip's title says too
     const SAME_USER = "Nothing changed after signing. The agent runs as you, so it could have rewritten the record.";
+    // the verifier's anchoring line, said at its weight: on a dev run no outside witness is expected, so "not anchored" is a fact
+    // about dev mode and what to do when it matters, not a warning on every run
+    function anchoringWords(r) {
+      const a = String(r.anchoring), none = /^NOT ANCHORED: no independent witness/.test(a), wiki = /\((https?:[^)\s]+)\)/.exec(a);
+      if (/^ANCHORED/.test(a)) return ["s-ok", a];
+      if (none && /^dev\b/.test(r.assurance || "")) return ["dim", "No outside witness has signed this log, as in any dev run. It matters when the record has to hold against someone who can reach the signing key: then a witness must sign it" + (wiki ? ` (${wiki[1]}).` : ".")];
+      return ["s-flag", a];
+    }
     const sameSigner = run => run.verdict === "verified" && !STOPPED && !!run.same_user;
     function vchip(run, title) {
       const v = run.verdict, s = v === "verified" && !!STOPPED, same = sameSigner(run);
@@ -8510,7 +8518,7 @@
     function reviewHtml(r, cmds = true) {
       const d = r.decisions || {}, f = r.first || {};
       const line = (seq, k, text, cls, tip) => `<dt>${esc(k)}</dt><dd class="${esc(cls || "")}${seq != null ? " go" : ""}" data-tkseq="${esc(seq ?? "")}" title="${esc(tip || "")}">${esc(text)}</dd>`;
-      let left = `<div class="summary">${esc(runSentence(r))}</div><div class="sec">RUN REVIEW</div><dl class="kv"><dt>RUN` + cp(r.id) + `</dt><dd>${esc(r.agent || "run")} · ${esc(r.id)}</dd><dt>INTEGRITY</dt><dd>` + vchip(r) + `${esc(r.integrity && r.integrity.toLowerCase() !== String(r.verdict) ? " " + r.integrity : "")}${sameSigner(r) ? `<div class="dim">${esc(SAME_USER)}</div>` : ""}</dd>${r.assurance ? `<dt>ASSURANCE</dt><dd>${esc(r.assurance)}</dd>` : ""}${r.anchoring ? `<dt>ANCHORING</dt><dd class="${/^ANCHORED/.test(r.anchoring) ? "s-ok" : "s-flag"}">${esc(r.anchoring)}</dd>` : ""}<dt></dt><dd class="dim">${esc(r.label)}</dd>`, right = "";
+      let left = `<div class="summary">${esc(runSentence(r))}</div><div class="sec">RUN REVIEW</div><dl class="kv"><dt>RUN` + cp(r.id) + `</dt><dd>${esc(r.agent || "run")} · ${esc(r.id)}</dd><dt>INTEGRITY</dt><dd>` + vchip(r) + `${esc(r.integrity && r.integrity.toLowerCase() !== String(r.verdict) ? " " + r.integrity : "")}${sameSigner(r) ? `<div class="dim">${esc(SAME_USER)}</div>` : ""}</dd>${r.assurance ? `<dt>ASSURANCE</dt><dd>${esc(r.assurance)}</dd>` : ""}${r.anchoring ? (a => `<dt>ANCHORING</dt><dd class="${esc(a[0])}">${esc(a[1])}</dd>`)(anchoringWords(r)) : ""}<dt></dt><dd class="dim">${esc(r.label)}</dd>`, right = "";
       if (r.analyzes) left += `<dt>FINDINGS ABOUT</dt><dd class="go" data-run="${esc(r.analyzes)}">${esc("run " + r.analyzes + ": its signed findings are the rows of this run")}</dd>`;
       // live constraints: what the person's request said not to do; a call that breaks one waits for a person
       if (r.constraints?.length) left += line(r.constraints[0].seq, "CONSTRAINTS", r.constraints.map(c => c.kind).join(" · ") + ` · held ${plural(r.constraint_holds, "call")} for approval`, "s-flag");
