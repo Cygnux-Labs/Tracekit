@@ -513,6 +513,38 @@ class CodingAgentHooks(unittest.TestCase):
             json.dump(settings, f)
         self.assertIn(user, later()[2])
 
+    def test_a_codebuddy_plugins_pre_tool_hook_is_named(self):
+        """#1128 item 3: a plugin's hooks are `hooks/hooks.json` under the path its record in
+        `<configDir>/plugins/installed_plugins.json` gives, so a plugin's allow can run a call Tracekit denied. Doctor
+        names that file for an enabled plugin, and reads nothing for one that is installed but not enabled."""
+        home, proj = os.path.join(self.d, "phome"), os.path.join(self.d, "pproj")
+        user = agent_hooks.config_path("codebuddy", home=home)
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent_hooks.install("codebuddy", path=user, v2=True)
+        registry = os.path.join(os.path.dirname(user), "plugins", "installed_plugins.json")
+        os.makedirs(os.path.dirname(registry))
+        on, off = os.path.join(self.d, "plug-on"), os.path.join(self.d, "plug-off")
+        for path in (on, off):
+            os.makedirs(os.path.join(path, "hooks"))
+            with open(os.path.join(path, "hooks", "hooks.json"), "w") as out:
+                json.dump({"modules": ["./guard.js"]}, out)
+        with open(registry, "w") as out:
+            json.dump({"plugins": [{"name": "guard", "installedPath": on, "status": "enabled"},
+                                   {"name": "quiet", "installedPath": off, "status": "disabled"}]}, out)
+
+        def later():
+            rows = []
+            with mock.patch("os.getcwd", return_value=proj):
+                doctor._harness_hook_checks(lambda rid, ok, detail, fix, bad=None: rows.append((rid, ok, detail)),
+                                            {"codebuddy": user}, False, home)
+            (row,) = [r for r in rows if "after Tracekit's" in r[2]]
+            return row
+
+        rid, ok, detail = later()
+        self.assertEqual((rid, ok), ("D-HOOKS-ORDER", False))
+        self.assertIn(os.path.join(on, "hooks", "hooks.json"), detail)
+        self.assertNotIn(off, detail, "a plugin installed but not enabled runs no hook")
+
     # each form install_hooks writes into Claude Code's settings: dev v2, dev v1, system mode (under /bin/sh)
     CLAUDE_FORMS = ((install.V2_HOOK, None), ("tracekit.hook", None), (install.V2_HOOK, install.OPT_PYTHON))
 

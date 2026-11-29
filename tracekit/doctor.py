@@ -1360,16 +1360,56 @@ def _codebuddy_off(home=None):
     return at if value is True else None
 
 
+def _codebuddy_plugins(home=None):
+    """The `hooks/hooks.json` of each plugin CodeBuddy Code has installed and enabled. The registry is
+    `<configDir>/plugins/installed_plugins.json`, beside `known_marketplaces.json` (`@tencent-ai/codebuddy-code`
+    2.187.0, `dist/codebuddy.js`: the constants `installed_plugins.json`, `known_marketplaces.json`, `marketplace.json`,
+    `plugin.json` and the folder `plugins`), and each record carries `status` and `installedPath`
+    (`dist-server/types/vendor/cbc-plugins/node/plugins/plugin-protocol.d.ts`: `PluginInfo`, whose
+    `status?: PluginStatus` is `installed`, `enabled` or `disabled`, and `installedPath?: string`). A plugin's hooks are
+    `hooks/hooks.json` under that path, whose `modules` are paths relative to `hooks/`.
+    lean: the registry's serialized shape is not declared in the package, so this reads a list of records and a map of
+    them (a map's values, and a `plugins` list in either) and nothing else: a shape it doesn't recognise reads no
+    plugin, which is the behavior before this check, rather than a guess that could report a plugin it did not read"""
+    from . import agent_hooks
+    user = agent_hooks.config_path("codebuddy", home=home) if home else agent_hooks.config_path("codebuddy")
+    registry = os.path.join(os.path.dirname(user), "plugins", "installed_plugins.json")
+    try:
+        data = _json(registry)
+    except (OSError, ValueError):   # no registry, or not JSON
+        return []
+    records = []
+    for group in (data, data.get("plugins") if isinstance(data, dict) else None):
+        if isinstance(group, list):
+            records += group
+        elif isinstance(group, dict):
+            records += list(group.values())
+    found = []
+    for r in records:
+        if not isinstance(r, dict) or r.get("status") != "enabled":
+            continue
+        path = r.get("installedPath")
+        if not isinstance(path, str) or not path:
+            continue
+        hooks = os.path.join(path, "hooks", "hooks.json")
+        if hooks not in found:
+            found.append(hooks)
+    return found
+
+
 def _codebuddy_later(home=None):
     """The settings files with a CodeBuddy Code PreToolUse hook that runs after Tracekit's. CodeBuddy runs the user's
     settings' hooks (`home`: the agent user's home), then the project's .codebuddy/settings.json and
     settings.local.json (doctor's working directory's), each in its order, and the last permissionDecision stands.
     Tracekit's hook is the first that runs its module; after it, any hook but the exact PreToolUse command init writes
     (v1 or v2, dev or system mode) is named: one that only names the module, in a comment, may answer anything.
-    lean: a plugin's, a skill's or an SDK host's hooks, which run later too, aren't read (docs/limits.md). The bundle
-    names the file a plugin's hooks live in — `hooks/hooks.json` inside the plugin ("no hooks module to load;
-    hooks/hooks.json names none in …", "hooks.json declares PreToolUse/PermissionRequest at its top") — but not the root
-    a plugin or a skill is installed under, which is what a check would have to walk"""
+    A plugin's hooks are read too (`_codebuddy_plugins`): the bundle names the file — `hooks/hooks.json` inside the
+    plugin — and, in 2.187.0, the registry each installed plugin is named in, so the root is read rather than
+    guessed.
+    lean: where a plugin's hooks sit in the order relative to the settings files isn't in the bundle, so a plugin
+    that declares PreToolUse is named as one that can answer, not as one that answers after Tracekit's; a skill's
+    front-matter `hooks` (`parseFrontmatterHooks` over each SKILL.md) and an SDK host's in-code hooks aren't read
+    (docs/limits.md)"""
     from . import agent_hooks
     mine = {agent_hooks._command("codebuddy", "PreToolUse", v2, python)
             for v2 in (True, False) for python in (None, install.OPT_PYTHON)}
@@ -1387,6 +1427,10 @@ def _codebuddy_later(home=None):
             if ours and not (isinstance(cmd, str) and cmd in mine) and f not in later:
                 later.append(f)
             ours = ours or agent_hooks._version(cmd) is not None
+    if ours:   # a plugin's own hooks can answer a call Tracekit's decided; only later than Tracekit's counts
+        for f in _codebuddy_plugins(home):
+            if f not in later:
+                later.append(f)
     return later
 
 
