@@ -11,6 +11,7 @@ Last full scan: 2026-10-08 · 22 docs · 9 stale (41%)
 | Contributing | `CONTRIBUTING.md` | active | 2026-10-02 |
 | Security policy | `SECURITY.md` | active | 2026-10-02 |
 | Coding agents (Codex, Cursor, Gemini, OpenCode) | `docs/coding-agents.md` | active | 2026-10-07 |
+| What Tracekit records for each agent app | `docs/what-tracekit-records.md` | active | 2026-11-30 |
 | Privacy | `docs/privacy.md` | active | 2026-10-07 |
 | Proof pack | `docs/proofpack.md` | active | 2026-10-07 |
 | Findings detectors | `docs/findings.md` | active | 2026-10-07 |
