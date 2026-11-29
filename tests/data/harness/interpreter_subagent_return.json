@@ -1,0 +1,368 @@
+{
+  "cli_version": "0.0.61",
+  "recording": "Open Interpreter 0.0.61 (rust-v0.0.61) official Linux x86_64 release bundle, native Responses mode, loopback-only scripted model; no real provider; only echo commands",
+  "release": "https://github.com/openinterpreter/openinterpreter/releases/tag/rust-v0.0.61",
+  "capture_method": "A capture-only hook was trusted through the disposable CLI's /hooks UI. The parent spawned a child, the child ran echo and stopped, and the parent later ran echo. Each append contains only filtered response_item lines added by that hook; unrelated context and raw paths were removed, and session, path, agent, and opaque IDs were aliased.",
+  "note": "The captured wait_agent target returned not_found; the child Bash and SubagentStop still occurred before the parent follow-up echo.",
+  "hooks": [
+    {
+      "capture_n": 2,
+      "rollout": "1",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_use_id": "tk1183_parent_first_3",
+        "tool_input": {
+          "command": "echo tk1183-first"
+        },
+        "model": "gpt-5.1-codex",
+        "session_id": "oi1183-session",
+        "transcript_path": "1"
+      },
+      "append": [
+        {
+          "type": "response_item",
+          "payload": {
+            "type": "message",
+            "id": "msg_1",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "Parent calls echo first."
+              }
+            ]
+          }
+        },
+        {
+          "type": "response_item",
+          "payload": {
+            "type": "function_call",
+            "id": "fc_2",
+            "call_id": "tk1183_parent_first_3",
+            "name": "exec_command",
+            "arguments": "{\"cmd\": \"echo tk1183-first\", \"yield_time_ms\": 1000}"
+          }
+        }
+      ]
+    },
+    {
+      "capture_n": 4,
+      "rollout": "1",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "spawn_agent",
+        "tool_use_id": "tk1183_parent_spawn_8",
+        "tool_input": {
+          "message": "TRACEKIT_1183_CHILD Run echo tk1183-childcall, then finish."
+        },
+        "model": "gpt-5.1-codex",
+        "session_id": "oi1183-session",
+        "transcript_path": "1"
+      },
+      "append": [
+        {
+          "type": "response_item",
+          "payload": {
+            "type": "function_call_output",
+            "id": "fco_oi1183-id-1",
+            "call_id": "tk1183_parent_first_3",
+            "output": "Chunk ID: ffcae3\nWall time: 0.0725 seconds\nProcess exited with code 0\nOriginal token count: 4\nOutput:\ntk1183-first\n"
+          }
+        },
+        {
+          "type": "response_item",
+          "payload": {
+            "type": "message",
+            "id": "msg_6",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "Parent spawns child."
+              }
+            ]
+          }
+        },
+        {
+          "type": "response_item",
+          "payload": {
+            "type": "function_call",
+            "id": "fc_7",
+            "call_id": "tk1183_parent_spawn_8",
+            "name": "spawn_agent",
+            "namespace": "multi_agent_v1",
+            "arguments": "{\"message\": \"TRACEKIT_1183_CHILD Run echo tk1183-childcall, then finish.\"}"
+          }
+        }
+      ]
+    },
+    {
+      "capture_n": 5,
+      "rollout": "2",
+      "payload": {
+        "hook_event_name": "SubagentStart",
+        "model": "gpt-5.1-codex",
+        "agent_type": "default",
+        "agent_id": "oi1183-child",
+        "session_id": "oi1183-session",
+        "transcript_path": "2"
+      },
+      "append": []
+    },
+    {
+      "capture_n": 9,
+      "rollout": "2",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_use_id": "tk1183_child_childcall_15",
+        "tool_input": {
+          "command": "echo tk1183-childcall"
+        },
+        "model": "gpt-5.1-codex",
+        "agent_type": "default",
+        "agent_id": "oi1183-child",
+        "session_id": "oi1183-session",
+        "transcript_path": "2"
+      },
+      "append": [
+        {
+          "type": "response_item",
+          "payload": {
+            "type": "message",
+            "id": "msg_13",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "Child calls echo."
+              }
+            ]
+          }
+        },
+        {
+          "type": "response_item",
+          "payload": {
+            "type": "function_call",
+            "id": "fc_14",
+            "call_id": "tk1183_child_childcall_15",
+            "name": "exec_command",
+            "arguments": "{\"cmd\": \"echo tk1183-childcall\", \"yield_time_ms\": 1000}"
+          }
+        }
+      ]
+    },
+    {
+      "capture_n": 10,
+      "rollout": "1",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "tool_name": "multi_agent_v1wait_agent",
+        "tool_use_id": "tk1183_parent_wait_11",
+        "tool_input": {
+          "timeout_ms": 10000,
+          "targets": [
+            "oi1183-stale-wait-target"
+          ]
+        },
+        "tool_response": "{\"status\":{\"oi1183-stale-wait-target\":\"not_found\"},\"timed_out\":false}",
+        "model": "gpt-5.1-codex",
+        "session_id": "oi1183-session",
+        "transcript_path": "1"
+      },
+      "append": [
+        {
+          "type": "response_item",
+          "payload": {
+            "type": "function_call_output",
+            "id": "fco_oi1183-stale-wait-target",
+            "call_id": "tk1183_parent_spawn_8",
+            "output": "{\"agent_id\":\"oi1183-child\",\"nickname\":\"Peirce\"}"
+          }
+        },
+        {
+          "type": "response_item",
+          "payload": {
+            "type": "function_call",
+            "id": "fc_10",
+            "call_id": "tk1183_parent_wait_11",
+            "name": "wait_agent",
+            "namespace": "multi_agent_v1",
+            "arguments": "{\"timeout_ms\": 10000, \"targets\": [\"oi1183-stale-wait-target\"]}"
+          }
+        }
+      ]
+    },
+    {
+      "capture_n": 12,
+      "rollout": "2",
+      "payload": {
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
+        "tool_use_id": "tk1183_child_childcall_15",
+        "tool_input": {
+          "command": "echo tk1183-childcall"
+        },
+        "tool_response": "tk1183-childcall\n",
+        "model": "gpt-5.1-codex",
+        "agent_type": "default",
+        "agent_id": "oi1183-child",
+        "session_id": "oi1183-session",
+        "transcript_path": "2"
+      },
+      "append": []
+    },
+    {
+      "capture_n": 14,
+      "rollout": "1",
+      "payload": {
+        "hook_event_name": "SubagentStop",
+        "model": "gpt-5.1-codex",
+        "agent_type": "default",
+        "last_assistant_message": "Child finished.",
+        "agent_id": "oi1183-child",
+        "session_id": "oi1183-session",
+        "transcript_path": "1"
+      },
+      "append": [
+        {
+          "type": "response_item",
+          "payload": {
+            "type": "function_call_output",
+            "id": "fco_oi1183-id-2",
+            "call_id": "tk1183_parent_wait_11",
+            "output": "{\"status\":{\"oi1183-stale-wait-target\":\"not_found\"},\"timed_out\":false}"
+          }
+        },
+        {
+          "type": "response_item",
+          "payload": {
+            "type": "function_call",
+            "id": "fc_17",
+            "call_id": "tk1183_parent_wait_18",
+            "name": "wait_agent",
+            "namespace": "multi_agent_v1",
+            "arguments": "{\"timeout_ms\": 10000, \"targets\": [\"oi1183-stale-wait-target\"]}"
+          }
+        },
+        {
+          "type": "response_item",
+          "payload": {
+            "type": "function_call_output",
+            "id": "fco_oi1183-id-3",
+            "call_id": "tk1183_parent_wait_18",
+            "output": "{\"status\":{\"oi1183-stale-wait-target\":\"not_found\"},\"timed_out\":false}"
+          }
+        },
+        {
+          "type": "response_item",
+          "payload": {
+            "type": "function_call",
+            "id": "fc_22",
+            "call_id": "tk1183_parent_wait_23",
+            "name": "wait_agent",
+            "namespace": "multi_agent_v1",
+            "arguments": "{\"timeout_ms\": 10000, \"targets\": [\"oi1183-stale-wait-target\"]}"
+          }
+        }
+      ]
+    },
+    {
+      "capture_n": 22,
+      "rollout": "1",
+      "payload": {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_use_id": "tk1183_parent_after_3",
+        "tool_input": {
+          "command": "echo tk1183-after"
+        },
+        "model": "gpt-5.1-codex",
+        "session_id": "oi1183-session",
+        "transcript_path": "1"
+      },
+      "append": [
+        {
+          "type": "response_item",
+          "payload": {
+            "type": "function_call_output",
+            "id": "fco_oi1183-id-4",
+            "call_id": "tk1183_parent_wait_23",
+            "output": "{\"status\":{\"oi1183-stale-wait-target\":\"not_found\"},\"timed_out\":false}"
+          }
+        },
+        {
+          "type": "response_item",
+          "payload": {
+            "type": "function_call",
+            "id": "fc_25",
+            "call_id": "tk1183_parent_wait_26",
+            "name": "wait_agent",
+            "namespace": "multi_agent_v1",
+            "arguments": "{\"timeout_ms\": 10000, \"targets\": [\"oi1183-stale-wait-target\"]}"
+          }
+        },
+        {
+          "type": "response_item",
+          "payload": {
+            "type": "function_call_output",
+            "id": "fco_oi1183-id-5",
+            "call_id": "tk1183_parent_wait_26",
+            "output": "{\"status\":{\"oi1183-stale-wait-target\":\"not_found\"},\"timed_out\":false}"
+          }
+        },
+        {
+          "type": "response_item",
+          "payload": {
+            "type": "function_call",
+            "id": "fc_28",
+            "call_id": "tk1183_parent_wait_29",
+            "name": "wait_agent",
+            "namespace": "multi_agent_v1",
+            "arguments": "{\"timeout_ms\": 10000, \"targets\": [\"oi1183-stale-wait-target\"]}"
+          }
+        },
+        {
+          "type": "response_item",
+          "payload": {
+            "type": "function_call_output",
+            "id": "fco_oi1183-id-6",
+            "call_id": "tk1183_parent_wait_29",
+            "output": "{\"status\":{\"oi1183-stale-wait-target\":\"not_found\"},\"timed_out\":false}"
+          }
+        },
+        {
+          "type": "response_item",
+          "payload": {
+            "type": "message",
+            "id": "msg_1",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "Parent calls echo after child completion."
+              }
+            ]
+          }
+        },
+        {
+          "type": "response_item",
+          "payload": {
+            "type": "function_call",
+            "id": "fc_2",
+            "call_id": "tk1183_parent_after_3",
+            "name": "exec_command",
+            "arguments": "{\"cmd\": \"echo tk1183-after\", \"yield_time_ms\": 1000}"
+          }
+        }
+      ]
+    }
+  ],
+  "expected_messages": [
+    "Parent calls echo first.",
+    "Parent spawns child.",
+    "Child calls echo.",
+    "Parent calls echo after child completion."
+  ]
+}
