@@ -116,7 +116,7 @@ from collections import deque
 
 from tracekit import __version__, model_receipt, privacy, workspace
 from tracekit.client import SystemConfigError, system_config
-from tracekit.core import subagent_id
+from tracekit.core import middle, subagent_id
 from tracekit.deploy import files
 from tracekit.format.canon import event_hash
 from tracekit.locking import lock_file
@@ -296,7 +296,7 @@ def _what(tool, args):
     named = a.get("command") if tool == "Bash" else a.get("file_path") or a.get("path") or a.get("pattern")
     text = " ".join(str(named or "").split())
     text = "".join(c for c in text if c.isprintable())
-    text = f"{text[:77]}..." if len(text) > 80 else text
+    text = middle(text, 80)
     return text if tool == "Bash" and text else f"{tool} {text}".strip()
 
 

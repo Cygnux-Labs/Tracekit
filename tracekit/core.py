@@ -101,6 +101,15 @@ def subagent_id(value):
     return value
 
 
+def middle(text, width, mark="..."):
+    """`text` of at most `width` characters, cut from its middle with `mark` so that its beginning and its end stay (a
+    path keeps its file name)."""
+    if len(text) <= width:
+        return text
+    keep = width - len(mark)
+    return text[:keep - keep // 2] + mark + text[len(text) - keep // 2:]
+
+
 def b64e(b):
     return base64.b64encode(b).decode("ascii")
 

@@ -63,6 +63,13 @@ class Tell(unittest.TestCase):
             code = claude_code._pre(client, {"tool_name": tool, "tool_input": args, "permission_mode": mode}, "s1", "t1")
         return code, out.getvalue()
 
+    def test_a_long_path_is_shortened_from_its_middle_and_keeps_its_file_name(self):
+        path = "/private/tmp/claude-501/-Users-bravishghosh-Tracekit/78758913-4eef-46f5-9989-b9e44a3397d6/.aws/credentials"
+        said = claude_code._what("Read", {"file_path": path})
+        self.assertTrue(said.startswith("Read /private/tmp/claude-501/") and said.endswith("/.aws/credentials"), said)
+        self.assertEqual(len(said), len("Read ") + 80)
+        self.assertEqual(claude_code._what("Bash", {"command": "ls"}), "ls")
+
     def test_an_ordinary_call_tells_the_person_nothing(self):
         for tool, args in (("Read", {"file_path": "a.py"}), ("Edit", {"file_path": "a.py"}), ("Bash", {"command": "pytest -q"})):
             self.assertEqual(self.pre(tool, args), (0, ""))

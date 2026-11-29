@@ -179,6 +179,12 @@ class WeeklyReport(unittest.TestCase):
             f.write("\n".join(lines) + "\n")
         return seqs
 
+    def test_a_long_call_is_cut_from_its_middle_and_keeps_its_file_name(self):
+        path = "/private/tmp/claude-501/-Users-bravishghosh-Tracekit/78758913-4eef-46f5-9989-b9e44a3397d6/home/.aws/credentials"
+        got = weekly.call_text("Read", {"file_path": path})
+        self.assertTrue(got.startswith("Read /private/tmp/claude-501/") and got.endswith(".aws/credentials"), got)
+        self.assertEqual(len(got) - len("Read "), weekly.CALL_WIDTH)
+
     def test_counts_holds_rules_gaps_and_integrity(self):
         rep = self.build(content=view.dev_content_source("tracekit report", lambda: Client(self.cfg["socket"])))
         self.assertEqual({(x["run_id"], x["agent"], x["verdict"], x["state"]) for x in rep["runs"]},
