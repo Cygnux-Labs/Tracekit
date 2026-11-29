@@ -54,7 +54,7 @@ class Taken(SpoolCalls):
                                      ("ext", "spool.event"), ("ext", "spool.event"), ("ext", "spool.event")])
         gap = recs[2]["data"]
         self.assertEqual(gap["missed_events"], 3)
-        self.assertEqual((gap["from_ts"], gap["to_ts"]), (recs[1]["ts"], recs[3]["ts"]))   # the stream's last record to now
+        self.assertEqual((gap["from_ts"], gap["to_ts"]), (recs[1]["ts"], self.ext("spool.window")[0]["ts"]))   # the stream's last record to now
         w = self.window()
         self.assertEqual((w["integrity"], w["lines"], w["duplicates"], w["gap_seq"], w["missed_events"], w["next"],
                           w["outside_bound"], w["source"], w["spooled_under"]),
