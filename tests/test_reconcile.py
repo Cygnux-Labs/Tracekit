@@ -76,6 +76,25 @@ class Wording(unittest.TestCase):
         self.assertNotIn("never asked", detail)
 
 
+    def test_a_decide_the_unread_transcript_lacks_is_unchecked_not_fabricated(self):
+        """After a tailer_lost gap the transcript was not read to its end: a decide with no tool use is not one the
+        model never asked for. With no such gap (the transcript was read) the same decide is fabricated."""
+        put = lambda d, k, v: d.__setitem__(k, v)
+        for lost in (True, False):
+            with self.subTest(tailer_lost=lost):
+                run = {"rec": reconcile.new(), "digests": {}}
+                reconcile.observe(put, run, {"type": "model.exchange", "source": "sdk", "data": {"tool_uses": [
+                    use("toolu_0", "Read")]}})
+                reconcile.observe(put, run, {"type": "policy.decision", "tool_call_id": "toolu_1", "args_source": "parsed",
+                                             "source": "sdk", "data": {"tool": "Bash", "decision": "allow",
+                                                                       "rule_ids": []}})
+                if lost:
+                    reconcile.observe(put, run, {"type": "capture.gap", "source": "signer",
+                                                 "data": {"kind": "tailer_lost", "reason": "idle"}})
+                found = [(kind, tcid) for kind, tcid, _, _ in reconcile._found(run, mandatory=False)
+                         if kind == "fabricated"]
+                self.assertEqual(found, [] if lost else [("fabricated", "toolu_1")])
+
     def test_a_fabricated_subagent_handback_says_what_it_most_likely_is(self):
         """Claude Code's progress summary of a background agent calls SubagentHandback in a request no transcript
         records (docs/limits.md): that decide's gap stays a fabricated one, and its detail says what it most likely

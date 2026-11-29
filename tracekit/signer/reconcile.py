@@ -14,7 +14,8 @@ against a tool use the gateway recorded it excuses nothing, and the mismatch say
 provider ran itself (executed_by provider) are counted for run.final's `provider_executed`, never matched against a
 decide. Each decide with neither an L3 tool use nor a provider one → fabricated; each id in tool_results_sent with
 neither a decide nor an L3 tool use → result_without_call. A run with no L3 record gets none of these: its coverage
-says L3 is absent. A response recorded `said_only` (what the model said, without its calls: a harness whose hooks name
+says L3 is absent. After a signed tailer_lost gap the transcript was not read to its end, so a decide with no tool use is unchecked, not
+fabricated: the gap says so, and the call counts as neither reconciled nor discrepant. A response recorded `said_only` (what the model said, without its calls: a harness whose hooks name
 no call) is no L3 record, so it never makes a decide fabricated. The internal args digests live in the run's `digests`,
 which no snapshot holds.
 
@@ -90,6 +91,8 @@ def observe(put, run, e, digests=None, handoff=lambda tool: False):
         put(sub(put, rec, "mismatched"), e["tool_call_id"], True)
     if rec is not None and e["type"] == "capture.gap" and e["data"].get("kind") == "result_unchecked":   # once per call
         put(sub(put, rec, "unchecked"), e["tool_call_id"], True)
+    if rec is not None and e["type"] == "capture.gap" and e["data"].get("kind") == "tailer_lost":
+        put(rec, "tailer_lost", True)   # the transcript was not read to its end: a decide it lacks is unchecked
     if rec is not None and e["type"] == "run.registered" and (e["data"].get("agent") or {}).get("name") == "claude-code":
         put(rec, "claude_code", True)   # its decides are compared as Claude Code's hooks see a tool use (compared)
     if rec is None or layer is None or e["data"].get("said_only"):   # said_only: no call to read from it
@@ -309,6 +312,8 @@ def _found(run, mandatory, handoff=lambda tool: False, structured=lambda tool: F
                 " (the decide says a framework coerced them)" if d["coerced"] else "")))
     for tcid, d in rec["l2"].items():
         if tcid not in l3 and tcid not in provider and tcid not in pairs.values() and not structured(d["name"]):
+            if rec.get("tailer_lost") and tcid not in rec["l3"]:
+                continue   # the run's tailer_lost gap says the transcript was not read: not a call the model never asked for
             out.append(("fabricated", tcid, ["L2", "L3"], f"a decide for {d['name'][:200]} the model never asked for"
                         f"{_summary(d['name'])}" if tcid not in rec["l3"] else   # gateway_mandatory: only the agent reported the model asking
                         f"a decide for {d['name'][:200]} that no gateway exchange asked for: the agent reported the "
