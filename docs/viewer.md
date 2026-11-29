@@ -67,7 +67,7 @@ view and record, and Back and Forward step through what you opened. Links from b
 run's page, and the old view names (`view=timeline` is CALLS with the why log's events) map to the new places.
 `#approval=apr-…` opens the call that approval held, on its run's page; `tracekit view --approval apr-…` prints the
 link that ends with it (`tracekit approvals show` names that command). A held call whose records the page doesn't
-have yet (it shows the newest ones) opens nothing: open its run from RUNS. `#run=…&seq=N` opens one call: `N` is its place in the run (the `run_seq` of its record), and the page writes the same number as you click. These are the
+have yet (it shows the newest ones) opens nothing: open its run from RUNS. `#call=<run>:N` (a notice's link, which has no `&` for an app to escape) opens one call: `N` is its place in the run (the `run_seq` of its record), and the page writes the same number as you click. The older `#run=…&seq=N`, and its `&amp;seq=N` form, open the same call. These are the
 links in the signer's [notices](notices.md#the-links): the dev signer starts `tracekit view --dev` for them on `127.0.0.1`
 (port 7778, `TRACEKIT_VIEW_PORT`), with its token in `data_dir/view.token`, its address in `data_dir/view.url` and its own
 output in `data_dir/view.log`; that viewer shows runs and approvals and answers nothing.

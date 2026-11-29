@@ -133,7 +133,7 @@ class DeepLinks(unittest.TestCase):
         self.assertEqual(out, [["r1", "run", "waterfall", {"tk_seq": 5}], "#run=r1&view=waterfall&seq=5", [None, "desk", None]])
 
     def test_a_seq_link_is_the_calls_place_in_its_run_so_a_store_with_another_run_opens_the_right_call(self):
-        """A notice's [see it] link carries run_seq; the page read it as the store's seq and opened another run's record."""
+        """A notice's [see it] link (#call=<run>:<seq>, or the older #run=…&seq=…, escaped or not) carries run_seq; the page read it as the store's seq and opened another run's record."""
         needs_node(self)
         out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink", "linkSeq"], """
             let WFR = null, WFTAB = "request"; let scope = null, PAGE = "desk", RV = STORY, CALLSLOG = false, selected = null, R = null, linked = false, following = false, wvKey = "x";
@@ -147,9 +147,11 @@ class DeepLinks(unittest.TestCase):
             const openSeq = n => { selected = S.recs.find(r => r.tk_seq === n); };
             followLink(); seen.push(selected.tk_seq);
             location.hash = "#run=new&seq=3"; followLink(); seen.push(selected.tk_seq);   // no record 3: the one before it
+            location.hash = "#call=new:2"; followLink(); seen.push(selected.tk_seq);
+            location.hash = "#run=new&amp;seq=2"; followLink(); seen.push(selected.tk_seq);   // an escaped old link
             selected = S.recs[2]; syncLink(); seen.push(location.hash);
             process.stdout.write(JSON.stringify(seen));"""))
-        self.assertEqual(out, [11, 11, "#run=new&view=waterfall&seq=4"])
+        self.assertEqual(out, [11, 11, 11, 11, "#run=new&view=waterfall&seq=4"])
 
     def test_back_and_forward_follow_the_link_and_the_seq_command_shares_its_record_lookup(self):
         self.assertIn('window.addEventListener("popstate", () => linked && followLink());', PAGE)

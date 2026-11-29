@@ -259,7 +259,7 @@ def _skew(client, sid):
 
 def _at(run, d):
     """The viewer's link fragment that opens the call decision `d` of `run` made."""
-    return f"#run={run.run_id}&seq={d.get('run_seq', 0)}"
+    return f"#call={run.run_id}:{d.get('run_seq', 0)}"
 
 
 def _see(frag):

@@ -27,11 +27,11 @@ A session as the feed shows it (taken from a real dev signer in a scratch home, 
 hooks: a read of `~/.npmrc`, a push to `main`, a read of `~/.aws/credentials`; the token is shortened):
 
 ```text
-15:47:50 Your agent is reading a secret (Bash). Rules: TK-F034. [see it: http://127.0.0.1:7778/?token=<token>#run=e97b…&seq=1]
-15:47:50 Your agent just did this: reading a secret (Bash). [see it: http://127.0.0.1:7778/?token=<token>#run=e97b…&seq=3]
+15:47:50 Your agent is reading a secret (Bash). Rules: TK-F034. [see it: http://127.0.0.1:7778/?token=<token>#call=e97b…:1]
+15:47:50 Your agent just did this: reading a secret (Bash). [see it: http://127.0.0.1:7778/?token=<token>#call=e97b…:3]
 15:47:50 Your agent is trying this and waits for you: a push to the default branch or of tags, or a publish or deploy (Bash). Are you sure? `tracekit approvals show apr-2e2f…`. Rules: TK-A056, TK-F004, TK-F037, TK-Q001. [see it: http://127.0.0.1:7778/?token=<token>#approval=apr-2e2f…]
-15:47:50 Your agent just did this after you allowed it in Claude Code: a push to the default branch or of tags, or a publish or deploy (Bash). [see it: …#run=e97b…&seq=…]
-15:47:51 Your agent tried this and Tracekit stopped it: reading or touching a credentials file (Read). Rules: TK-S004, TK-F005, TK-F033. [see it: …#run=e97b…&seq=10]
+15:47:50 Your agent just did this after you allowed it in Claude Code: a push to the default branch or of tags, or a publish or deploy (Bash). [see it: …#call=e97b…:…]
+15:47:51 Your agent tried this and Tracekit stopped it: reading or touching a credentials file (Read). Rules: TK-S004, TK-F005, TK-F033. [see it: …#call=e97b…:10]
 ```
 
 The same wording is tested in `tests/test_notice.py` (one record to one sentence) and `tests/test_tell_user.py` (a
@@ -82,9 +82,9 @@ the evidence, the notice is a pointer to it.
 
 ## The links
 
-A link opens from the agent's window and from `tracekit watch`, not from a desktop notification. It is `http://127.0.0.1:<port>/?token=<token>#run=<run id>&seq=<n>` for a call (`<n>` is the call's place in its run, the
+A link opens from the agent's window and from `tracekit watch`, not from a desktop notification. It is `http://127.0.0.1:<port>/?token=<token>#call=<run id>:<n>` for a call (`<n>` is the call's place in its run, the
 `run_seq` of its record; the page opens the call at or just before it), `#run=<run id>` for a run, or
-`#approval=<id>` for a held call. It opens `tracekit view --dev` on that call.
+`#approval=<id>` for a held call. No link has an `&`, which Slack and some apps show as `&amp;` and so break the link. Notices before this form used `#run=<run id>&seq=<n>`; the page still opens that, and its `&amp;` form too. It opens `tracekit view --dev` on that call.
 
 The dev signer starts that viewer for you, in the background, when it starts:
 

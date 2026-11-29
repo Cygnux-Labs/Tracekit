@@ -7241,7 +7241,9 @@
     }
     function followLink() {
       const p = new URLSearchParams(location.hash.slice(1)), held = heldAt(p.get("approval"));
-      const run = held ? held[0] : p.get("run") || null, seq = held ? held[1] : p.get("seq");
+      // #call=<run>:<seq> is a notice's link (no &, which an app may show as &amp;); #run=…&seq=… an older one, whose escaped form &amp;seq= opens too
+      const call = (p.get("call") || "").match(/^(.+):(\d+)$/);
+      const run = held ? held[0] : call ? call[1] : p.get("run") || null, seq = held ? held[1] : call ? call[2] : p.get("seq") ?? p.get("amp;seq");
       linked = following = true;
       if (V2 && run !== scope && (!run || RUNS.has(run))) setScope(run);
       // a page by name; else a view by its old or new name; else a run's page for a run, DESK without one

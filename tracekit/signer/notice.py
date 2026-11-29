@@ -79,7 +79,7 @@ def _ids(ids):
 
 def call_frag(e):
     """The viewer's link fragment that opens the call of record `e`: its run and the record's seq."""
-    return f"#run={e.get('run_id', '')}&seq={e.get('run_seq', 0)}"
+    return f"#call={e.get('run_id', '')}:{e.get('run_seq', 0)}"
 
 
 def run_frag(run_id):

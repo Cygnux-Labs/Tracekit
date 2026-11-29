@@ -304,7 +304,7 @@ class RealSigner(unittest.TestCase):
         (code, out), _ = self.call(4, "Bash", {"command": "cat ~/.npmrc"})
         self.assertEqual(code, 0)
         self.assertRegex(out["systemMessage"], r"^\[tracekit\] Your agent is reading a secret: cat ~/\.npmrc\. "
-                         + see % r"run=[0-9a-f]+&seq=\d+")
+                         + see % r"call=[0-9a-f]+:\d+")
         # a push to main is held: Claude Code's own prompt, short, with the reason
         (code, out), post = self.call(5, "Bash", {"command": "git push origin main"})
         said = out["hookSpecificOutput"]
@@ -318,7 +318,7 @@ class RealSigner(unittest.TestCase):
         (code, out), _ = self.call(6, "Read", {"file_path": os.path.expanduser("~/.aws/credentials")})
         self.assertEqual((code, out["hookSpecificOutput"]["permissionDecision"]), (2, "deny"))
         self.assertRegex(out["systemMessage"], r"^\[tracekit\] Stopped your agent: Read .*\.aws/credentials\. Why: reading "
-                         r"or touching a credentials file\. " + see % r"run=[0-9a-f]+&seq=\d+")
+                         r"or touching a credentials file\. " + see % r"call=[0-9a-f]+:\d+")
         code, out = self.hook("Stop")
         self.assertEqual(code, 0)
         self.assertRegex(out["systemMessage"], r"^\[tracekit\] This session: 5 calls · edited 1 file · ran tests once · 1 "
@@ -352,7 +352,7 @@ class RealSigner(unittest.TestCase):
             told = [json.loads(line)["text"] for line in f]
         self.assertEqual(len(told), 5, told)
         link = lambda frag: r" " + see % frag   # noqa: E731
-        seq = r"run=[0-9a-f]+&seq=\d+"
+        seq = r"call=[0-9a-f]+:\d+"
         self.assertRegex(told[0], r"^Your agent is reading a secret \(Bash\)\. Rules: TK-F034\." + link(seq) + "$")
         self.assertRegex(told[1], r"^Your agent just did this: reading a secret \(Bash\)\." + link(seq) + "$")
         self.assertRegex(told[2], r"^Your agent is trying this and waits for you: a push to the default branch or of tags, "
@@ -480,7 +480,7 @@ class Links(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir, True)
 
     def test_the_fragment_of_each_record_kind_is_what_the_viewer_reads(self):
-        """terminal.html's linkOf/heldAt: `#run=<run>&seq=<seq>` opens a call of a run, `#approval=apr-…` the call a hold
+        """terminal.html's linkOf/heldAt: `#call=<run>:<seq>` opens a call of a run, `#approval=apr-…` the call a hold
         holds, `#run=<run>` a run."""
         from tracekit.signer import notice
         e = {"run_id": "r1", "run_seq": 7}
@@ -491,18 +491,17 @@ class Links(unittest.TestCase):
                           ("incident", {"type": "incident.opened", "data": {"trigger": "t"}, **e}),
                           ("ask", {"type": "approval.request", "data": {"approval_id": "apr-9", "decision_id": "d"}, **e})):
             said[name] = words(rec)[2]
-        self.assertEqual(said, {"deny": "#run=r1&seq=7", "gap": "#run=r1&seq=7", "incident": "#run=r1",
+        self.assertEqual(said, {"deny": "#call=r1:7", "gap": "#call=r1:7", "incident": "#run=r1",
                                 "ask": "#approval=apr-9"})
-        for frag in said.values():   # each parses as the page's URLSearchParams
-            from urllib.parse import parse_qs
-            self.assertTrue(set(parse_qs(frag[1:])) <= {"run", "seq", "approval"}, frag)
+        for frag in said.values():   # no &: Slack and other apps show it as &amp;, which doesn't open the call
+            self.assertNotIn("&", frag)
 
     def test_with_no_viewer_the_link_is_the_command_that_opens_it_and_slack_gets_no_token(self):
         from tracekit.signer import notice
         self.assertEqual(notice.see(self.dir, "#run=r1"), "[see it: run `tracekit view --dev`]")
         with open(os.path.join(self.dir, notice.URL_FILE), "w") as f:
             f.write("http://127.0.0.1:7778/?token=SECRET")
-        self.assertEqual(notice.see(self.dir, "#run=r1&seq=3"), "[see it: http://127.0.0.1:7778/?token=SECRET#run=r1&seq=3]")
+        self.assertEqual(notice.see(self.dir, "#call=r1:3"), "[see it: http://127.0.0.1:7778/?token=SECRET#call=r1:3]")
         self.assertEqual(notice.see(self.dir, "#run=r1", token=False), "[see it: http://127.0.0.1:7778/#run=r1]")
 
     def test_the_slack_message_carries_the_link_without_the_token(self):

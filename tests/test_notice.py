@@ -214,7 +214,7 @@ class Channels(unittest.TestCase):
             self.assertIsNone(notice.command("hi"))
 
     def test_a_sentence_is_cut_at_a_word_and_a_link_is_never_cut(self):
-        link = "http://127.0.0.1:7778/?token=" + "t" * 40 + "#run=r1&seq=3"
+        link = "http://127.0.0.1:7778/?token=" + "t" * 40 + "#call=r1:3"
         cut = notice.shorten("Your agent is trying this " + "word " * 60 + link)
         self.assertTrue(cut.startswith("Your agent is trying this word"))
         self.assertTrue(cut.endswith("\u2026"))
@@ -233,7 +233,7 @@ class Channels(unittest.TestCase):
         self.assertTrue(notice.load({"desktop": True}, self.dir, "p")["desktop"])   # signer.yaml's is as it says
 
     def test_watch_prints_whole_links_and_hyperlinks_them_on_a_terminal(self):
-        link = "http://127.0.0.1:7778/?token=" + "t" * 60 + "#run=r1&seq=3"
+        link = "http://127.0.0.1:7778/?token=" + "t" * 60 + "#call=r1:3"
         path = os.path.join(self.dir, notice.FEED)
         notice.feed(path, [f"Your agent just did this. [see it: {link}]"])
 
