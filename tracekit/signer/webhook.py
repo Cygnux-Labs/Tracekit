@@ -15,6 +15,9 @@ Incident records (INCIDENT: incident.*, run.held/resumed/quarantined, identity.s
 instead: a cursor over the record log that moves only once the endpoint took a batch, so they are delivered at least
 once, across outages and restarts, as OCSF Incident Findings (class 2005, `finding_info_list[0].uid` the incident id) or
 Slack messages. Operator notes (`reason`) never leave.
+
+The same Sender delivers signer notices to desktop, feed, Slack and email channels. Email uses SMTP with verified TLS;
+its credentials come from notice.py's checked secret file settings.
 """
 import hashlib
 import hmac
@@ -22,10 +25,14 @@ import json
 import logging
 import os
 import queue
+import smtplib
+import ssl
 import threading
 import time
 import urllib.error
 import urllib.request
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
 
 from tracekit import __version__
 from tracekit.deploy import files
@@ -38,6 +45,7 @@ INCIDENT = ("incident.opened", "incident.updated", "incident.capped", "incident.
             "run.held", "run.resumed", "run.quarantined", "identity.suspension")
 QUEUE, BATCH, RETRIES, BACKOFF_S, TIMEOUT_S = 10000, 100, 5, (0.5, 30.0), 10
 OCSF_VERSION = "1.3.0"
+EMAIL_SUBJECT = "Tracekit notice"
 # what of a record's data leaves: ids, verdicts, identities, digests and commitments, never free text
 KEEP = ("decision", "rule_ids", "tool", "tool_use_id", "args_commitment", "approval_id", "binding_digest", "policy_hash",
         "requester", "approver", "via", "self_approved", "break_glass", "expires_at", "kind", "before", "after")
@@ -127,6 +135,44 @@ def post(url, body, secret=None):
         return 0
 
 
+def email(config, texts):
+    """Send `texts` as one plain-text email; 5xx is permanent and every other failure is retryable."""
+    smtp = None
+    try:
+        message = EmailMessage()
+        message["Subject"], message["From"], message["To"] = EMAIL_SUBJECT, config["from"], config["to"]
+        message["Date"] = formatdate(localtime=True)
+        message["Message-ID"] = make_msgid(domain=config["from"].rsplit("@", 1)[1])
+        message.set_content("\n".join(texts))
+        context = ssl.create_default_context()
+        smtp = smtplib.SMTP_SSL(config["server"], config["port"], timeout=TIMEOUT_S, context=context) if (
+            config["security"] == "tls") else smtplib.SMTP(config["server"], config["port"], timeout=TIMEOUT_S)
+        if config["security"] == "starttls":
+            smtp.starttls(context=context)
+        if config["credentials"]:
+            smtp.login(*config["credentials"])
+        smtp.send_message(message)
+        return 250
+    except smtplib.SMTPRecipientsRefused as e:
+        code = next(iter(e.recipients.values()))[0]
+        return code if code >= 500 else 0
+    except smtplib.SMTPResponseException as e:
+        return e.smtp_code if e.smtp_code >= 500 else 0
+    except ValueError:
+        return 550
+    except (OSError, smtplib.SMTPException):
+        return 0
+    finally:
+        if smtp is not None:
+            try:
+                smtp.quit()
+            except (OSError, smtplib.SMTPException):
+                try:
+                    smtp.close()
+                except (OSError, smtplib.SMTPException):
+                    pass
+
+
 def signature(secret, body, t=None):
     t = int(time.time()) if t is None else t
     return f"t={t},v1=" + hmac.new(secret, f"{t}.".encode() + body, hashlib.sha256).hexdigest()
@@ -160,11 +206,11 @@ def load(section, base, path):
 
 class Sender:
     """POSTs the OCSF events of the records given to `put` that fall under `events` to `url`. `dropped`: a metrics
-    Counter by reason (queue_full, failed, shutdown)."""
+    Counter by reason (queue_full, failed, refused, shutdown)."""
 
     def __init__(self, url, events, secret, dropped, fmt="ocsf", home=None):
-        """`fmt`: ocsf, or a channel of notice.py's notices (desktop, feed, slack): `events` are then notice kinds, and
-        `url` the channel's address (a file for feed, the Slack URL)."""
+        """`fmt`: ocsf, or a notice.py channel (desktop, feed, slack, email): `events` are then notice kinds, and
+        `url` the channel's address (a file, URL, or email settings)."""
         self.url, self.events, self.secret, self.dropped, self.fmt = url, set(events), secret, dropped, fmt
         self.home = home   # the data dir whose viewer a notice links to (notice.see)
         self.words = notice.Words() if fmt != "ocsf" else None
@@ -216,6 +262,9 @@ class Sender:
                 status = self._send(body)
                 if 200 <= status < 300:
                     break
+                if self.fmt == "email" and 500 <= status < 600:
+                    self.dropped.inc("refused", len(batch))
+                    break
                 if 400 <= status < 500 and status not in (408, 429):   # refused: sending it again won't help
                     self.dropped.inc("failed", len(batch))
                     break
@@ -235,10 +284,12 @@ class Sender:
         if self.fmt == "ocsf":
             return post(self.url, body, self.secret)
         said = json.loads(body)
-        # Slack's link has no token: the viewer's token is the person's, and Slack is not where it belongs
-        texts = [f"{t} {notice.see(self.home, frag, token=self.fmt != 'slack')}" for t, frag in said]
+        # Shared channels get no token: the viewer's token is the person's, and they are not where it belongs.
+        texts = [f"{t} {notice.see(self.home, frag, token=self.fmt not in ('slack', 'email'))}" for t, frag in said]
         if self.fmt == "slack":
             return post(self.url, json.dumps({"text": "\n".join(_slack(t) for t in texts)}).encode())
+        if self.fmt == "email":
+            return email(self.url, texts)
         try:
             notice.desktop(texts) if self.fmt == "desktop" else notice.feed(self.url, texts)
         except OSError:

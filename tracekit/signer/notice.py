@@ -4,7 +4,9 @@ made the call, because the sentence comes from the signer's records and not from
     notices: {events: [ask, deny, doing, did, gap, incident],   # default: all of them
               desktop: true,                  # a desktop notification on the signer's machine
               feed: true,                     # data_dir/notices.jsonl, what `tracekit watch` prints
-              slack: {secret_file: slack.url}}   # the Slack incoming-webhook URL (https) is the secret
+              slack: {secret_file: slack.url},   # the Slack incoming-webhook URL (https) is the secret
+              email: {server: smtp.example.org, port: 587, from: tracekit@example.org, to: me@example.org,
+                      security: starttls, secret_file: smtp.secret}}   # username then password, one per line
 
 `Words` turns a record into (kind, sentence): `ask`: the agent is trying to do something and waits for a person
 (approval.request), `deny`: it tried and Tracekit stopped it, `doing`: it is doing something risky now (a call that
@@ -16,6 +18,7 @@ rules' own reasons), never the call's arguments, which the record keeps only as 
 import collections
 import functools
 import glob
+import ipaddress
 import json
 import os
 import secrets
@@ -24,13 +27,15 @@ import subprocess
 import sys
 import threading
 import time
+from email.utils import parseaddr
 
 from tracekit.client import remote_url_error
 
 KINDS = ("ask", "deny", "doing", "did", "gap", "incident")
 OFF_ENV = "TRACEKIT_NOTIFY"   # 0, off, false or no: no desktop notification, whatever signer.yaml says
 FEED = "notices.jsonl"
-DEV = {"events": list(KINDS), "desktop": True, "feed": True, "slack": None}   # the dev signer's: on a laptop the person is there
+DEV = {"events": list(KINDS), "desktop": True, "feed": True, "slack": None,
+       "email": None}   # the dev signer's: on a laptop the person is there
 KEPT = 4096   # calls remembered between a decision and its result
 VIEW_ENV, PORT_ENV = "TRACEKIT_VIEW_LINKS", "TRACEKIT_VIEW_PORT"   # VIEW_ENV=0: the dev signer starts no viewer
 URL_FILE, TOKEN_FILE, VIEW_PORT = "view.url", "view.token", 7778
@@ -231,36 +236,102 @@ class Words:
         return None
 
 
+def _email_address(value):
+    """Whether `value` is one plain mailbox, not a list or a header."""
+    if not isinstance(value, str) or not value or not value.isascii() or not value.isprintable():
+        return False
+    name, address = parseaddr(value)
+    local, _, domain = value.rpartition("@")
+    return bool(value == value.strip() and not name and address == value and local and domain
+                and value.count("@") == 1 and all(domain.split(".")))
+
+
+def _smtp_host(server, scheme):
+    """An URL used only to apply client.remote_url_error's host and loopback rules to an SMTP server name."""
+    if not (isinstance(server, str) and server and server == server.strip()
+            and not any(c.isspace() or c in "/@?#[]" for c in server)):
+        return None
+    if ":" in server:
+        try:
+            ipaddress.ip_address(server)
+        except ValueError:
+            return None
+        server = f"[{server}]"
+    else:
+        try:
+            if any(not label or len(label.encode("idna")) > 63 for label in server.split(".")):
+                return None
+        except UnicodeError:
+            return None
+    return f"{scheme}://{server}"
+
+
 def load(section, base, path):
-    """The `notices` section of signer.yaml, checked: {events, desktop, feed, slack: URL or None}."""
+    """The checked `notices` section of signer.yaml: desktop, feed, Slack and email channels."""
     if section is None:
         return None
-    keys = {"events", "desktop", "feed", "slack"}
+    keys = {"events", "desktop", "feed", "slack", "email"}
     if not (isinstance(section, dict) and set(section) <= keys and isinstance(section.get("events", []), list)
             and set(section.get("events", [])) <= set(KINDS) and all(
                 isinstance(section.get(k, False), bool) for k in ("desktop", "feed"))
-            and isinstance(section.get("slack", {}), dict) and set(section.get("slack", {})) <= {"secret_file"}):
+            and isinstance(section.get("slack", {}), dict) and set(section.get("slack", {})) <= {"secret_file"}
+            and isinstance(section.get("email", {}), dict)):
         raise ValueError(f"{path}: notices is {{events (of {', '.join(KINDS)}), desktop, feed (true or false), "
-                         "slack: {secret_file (holding the Slack webhook URL)}}")
+                         "slack: {secret_file (holding the Slack webhook URL)}, email: {server, port, from, to, "
+                         "security, secret_file}}")
     url = None
     if section.get("slack"):
         with open(os.path.join(base, section["slack"]["secret_file"]), encoding="utf-8") as f:
             url = f.read().strip()
         if not url.startswith("https://") or remote_url_error(url):
             raise ValueError(f"{path}: {section['slack']['secret_file']} does not hold an https Slack webhook URL")
+    email = None
+    if section.get("email"):
+        email = dict(section["email"])
+        allowed = {"server", "port", "from", "to", "security", "secret_file"}
+        if set(email) - allowed:
+            unknown = sorted((str(key) for key in set(email) - allowed))
+            raise ValueError(f"{path}: notices.email has unknown keys: {', '.join(unknown)}")
+        server, security = email.get("server"), email.get("security", "starttls")
+        smtp_url = _smtp_host(server, "https")
+        if not smtp_url or remote_url_error(smtp_url):
+            raise ValueError(f"{path}: notices.email.server is one SMTP host name or IP address")
+        if security not in ("starttls", "tls", "none"):
+            raise ValueError(f"{path}: notices.email.security is starttls, tls or none")
+        port = email.get("port", 465 if security == "tls" else 25 if security == "none" else 587)
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise ValueError(f"{path}: notices.email.port is an integer from 1 to 65535")
+        for key in ("from", "to"):
+            if not _email_address(email.get(key)):
+                raise ValueError(f"{path}: notices.email.{key} is one non-empty email address without newlines")
+        if security == "none" and remote_url_error(_smtp_host(server, "http")):
+            raise ValueError(f"{path}: notices.email.security none is allowed only for a loopback server")
+        credentials = None
+        if "secret_file" in email:
+            secret_file = email["secret_file"]
+            if not isinstance(secret_file, str) or not secret_file:
+                raise ValueError(f"{path}: notices.email.secret_file is a non-empty file name")
+            with open(os.path.join(base, secret_file), encoding="utf-8") as f:
+                credentials = f.read().splitlines()
+            if len(credentials) != 2 or not all(credentials) or not all(value.isascii() for value in credentials):
+                raise ValueError(f"{path}: {secret_file} must hold a username and password, one per line")
+            credentials = tuple(credentials)
+        email = {"server": server, "port": port, "from": email["from"], "to": email["to"],
+                 "security": security, "credentials": credentials}
     return {"events": section.get("events") or list(KINDS), "desktop": section.get("desktop", False),
-            "feed": section.get("feed", False), "slack": url}
+            "feed": section.get("feed", False), "slack": url, "email": email}
 
 
 def targets(notices, data_dir):
-    """[(format, address, events)] of the channels a notices section turns on: desktop, feed (a file), slack (a URL)."""
+    """[(format, address, events)] for enabled desktop, feed, Slack and email notice channels."""
     if not notices:
         return []
     events = set(notices["events"])
     return [(fmt, address, events) for fmt, address in (
         ("desktop", "") if notices["desktop"] else (None, None),
         ("feed", os.path.join(data_dir, FEED)) if notices["feed"] else (None, None),
-        ("slack", notices["slack"]) if notices["slack"] else (None, None)) if fmt]
+        ("slack", notices["slack"]) if notices["slack"] else (None, None),
+        ("email", notices["email"]) if notices["email"] else (None, None)) if fmt]
 
 
 def command(text):

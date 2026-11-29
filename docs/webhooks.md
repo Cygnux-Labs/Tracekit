@@ -47,7 +47,8 @@ Recompute the HMAC over the raw body, compare in constant time, and refuse a `t`
 The signer's writer only queues events; one thread per webhook sends them. A post that fails (unreachable, 5xx, 408
 or 429) is tried 5 times in all, waiting 0.5, 1, 2 and 4 s between tries; another 4xx is not retried. Events not delivered are
 dropped and counted in `tracekit_signer_webhook_dropped_total` by reason: `queue_full` (more than 10000 waiting),
-`failed`, `shutdown` (still queued when the signer stopped) ([observability](observability.md)). Delivery is best
+`failed`, `refused` (an email SMTP server's permanent 5xx), `shutdown` (still queued when the signer stopped)
+([observability](observability.md)). Delivery is best
 effort: the signed log, not the webhook, is the evidence.
 
 ## Incidents: at least once
@@ -65,3 +66,26 @@ the tools of the records it cites), every value escaped so that a tool name or p
 
 Tested in `tests/test_webhook.py`: events from a real signer validated against the OCSF subset they use
 (`tests/data/ocsf/`), the signature, retries and drops.
+
+## Person notices
+
+The separate `notices` section tells a person about asks, denials, risky work, completed work, gaps and incidents.
+Its channels are desktop notifications, the `tracekit watch` feed, Slack and email:
+
+```yaml
+# signer.yaml
+notices:
+  events: [ask, deny, doing, did, gap, incident]
+  email:
+    server: smtp.example.org
+    port: 587
+    from: tracekit@example.org
+    to: ops@example.org
+    security: starttls                    # starttls (default), tls or none (loopback only)
+    secret_file: smtp.secret              # username then password, one per line; omit if unauthenticated
+```
+
+Paths are relative to `signer.yaml`. SMTP credentials are accepted only from `secret_file`, never inline. Email uses
+verified TLS by default and contains one plain-text sentence per line; like Slack it leaves the viewer token out.
+Notices use the same non-blocking queue, retry and drop counter as ordinary webhooks. SMTP 5xx refusal is permanent;
+4xx, connection and timeout failures are retried.

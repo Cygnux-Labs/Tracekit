@@ -3,14 +3,60 @@ import io
 import json
 import os
 import shutil
+import socketserver
+import smtplib
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from email import policy
+from email.parser import BytesParser
 from unittest import mock
 
+import pytest
+
 from tracekit.signer import metrics, notice, webhook
+
+
+class SMTPHandler(socketserver.StreamRequestHandler):
+    """The small plaintext SMTP server used by the delivery tests (smtpd is gone in Python 3.12)."""
+
+    def handle(self):
+        self.wfile.write(b"220 localhost Tracekit test SMTP\r\n")
+        data = False
+        message = []
+        while line := self.rfile.readline():
+            if data:
+                if line == b".\r\n":
+                    self.server.messages.append(b"".join(message))
+                    self.wfile.write(b"250 queued\r\n")
+                    data, message = False, []
+                else:
+                    message.append(line[1:] if line.startswith(b"..") else line)
+                continue
+            command = line.split(None, 1)[0].upper()
+            if command in (b"EHLO", b"HELO"):
+                self.wfile.write(b"250-localhost\r\n250 8BITMIME\r\n")
+            elif command in (b"MAIL", b"RCPT", b"RSET"):
+                self.wfile.write(b"250 ok\r\n")
+            elif command == b"DATA":
+                data = True
+                self.wfile.write(b"354 end with .\r\n")
+            elif command == b"QUIT":
+                self.wfile.write(b"221 bye\r\n")
+                return
+            else:
+                self.wfile.write(b"502 unsupported\r\n")
+
+
+class SMTPServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), SMTPHandler)
+        self.messages = []
 
 
 def rec(type_, seq=1, **data):
@@ -90,8 +136,8 @@ class Channels(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir, True)
         self.dropped = metrics.Metrics().webhook_dropped if hasattr(metrics, "Metrics") else mock.Mock()
 
-    def sender(self, fmt, address="", events=notice.KINDS):
-        s = webhook.Sender(address, events, None, self.dropped, fmt=fmt)
+    def sender(self, fmt, address="", events=notice.KINDS, home=None):
+        s = webhook.Sender(address, events, None, self.dropped, fmt=fmt, home=home)
         self.addCleanup(s.close)
         return s
 
@@ -186,6 +232,152 @@ class Channels(unittest.TestCase):
         self.assertEqual(post.call_count, webhook.RETRIES)
         dropped.inc.assert_called_with("failed", 1)
 
+    def test_email_gets_the_message_for_each_kind_without_the_viewer_token(self):
+        sent = []
+        with open(os.path.join(self.dir, notice.URL_FILE), "w") as f:
+            f.write("http://127.0.0.1:7778/?token=viewer-secret")
+        address = {"server": "smtp.example.org", "port": 587, "from": "tracekit@example.org",
+                   "to": "me@example.org", "security": "starttls", "credentials": None}
+        records = [decision("ask", ["TK-A056"], tid="ask"),
+                   rec("approval.request", approval_id="apr-1", decision_id="d1", rule_ids=["TK-A056"]),
+                   decision("deny", ["TK-S004"], tool="Read", tid="deny", did="d2"),
+                   decision("allow", ["TK-F034"], tool="Read", tid="did", did="d3"),
+                   rec("tool.result", tool_use_id="did", ok=True), rec("capture.gap", kind="lost"),
+                   rec("incident.opened", trigger="executed_against_policy", rule_ids=["TK-X"])]
+        with mock.patch.object(webhook, "email", side_effect=lambda _, texts: sent.extend(texts) or 250):
+            self.sender("email", address, home=self.dir).put(records)
+            self.assertTrue(self.wait(lambda: len(sent) == len(notice.KINDS)))
+        self.assertEqual(len(sent), len(notice.KINDS))
+        for phrase in ("waits for you", "Tracekit stopped it", "is reading a secret", "just did this",
+                       "record has a gap", "incident opened"):
+            self.assertTrue(any(phrase in text for text in sent), (phrase, sent))
+        self.assertTrue(all("http://127.0.0.1:7778/" in text for text in sent))
+        self.assertFalse(any("token=" in text for text in sent))
+
+    def test_email_transient_failures_retry_but_a_permanent_refusal_does_not(self):
+        address = {"server": "smtp.example.org", "port": 587, "from": "tracekit@example.org",
+                   "to": "me@example.org", "security": "starttls", "credentials": None}
+        dropped = mock.Mock()
+        with mock.patch.object(webhook, "email", side_effect=[0, 250]) as send, \
+                mock.patch.object(webhook, "BACKOFF_S", (0, 0)):
+            s = webhook.Sender(address, notice.KINDS, None, dropped, fmt="email")
+            s.put([decision("deny", ["TK-S004"])])
+            self.assertTrue(self.wait(lambda: send.call_count == 2))
+            s.close()
+        dropped.inc.assert_not_called()
+        dropped = mock.Mock()
+        with mock.patch.object(webhook, "email", return_value=550) as send:
+            s = webhook.Sender(address, notice.KINDS, None, dropped, fmt="email")
+            s.put([decision("deny", ["TK-S004"])])
+            self.assertTrue(self.wait(lambda: dropped.inc.called))
+            s.close()
+        self.assertEqual(send.call_count, 1)
+        dropped.inc.assert_called_once_with("refused", 1)
+
+    def test_smtp_recipient_and_auth_responses_are_classified(self):
+        address = {"server": "smtp.example.org", "port": 587, "from": "tracekit@example.org",
+                   "to": "me@example.org", "security": "starttls", "credentials": None}
+        smtp = mock.MagicMock()
+        smtp.__enter__.return_value = smtp
+        smtp.send_message.side_effect = smtplib.SMTPRecipientsRefused({"me@example.org": (450, b"later")})
+        with mock.patch.object(webhook.smtplib, "SMTP", return_value=smtp):
+            self.assertEqual(webhook.email(address, ["héllo"]), 0)
+        smtp.send_message.side_effect = smtplib.SMTPRecipientsRefused({"me@example.org": (550, b"no")})
+        with mock.patch.object(webhook.smtplib, "SMTP", return_value=smtp):
+            self.assertEqual(webhook.email(address, ["héllo"]), 550)
+        smtp.send_message.side_effect = smtplib.SMTPAuthenticationError(535, b"bad login")
+        with mock.patch.object(webhook.smtplib, "SMTP", return_value=smtp):
+            self.assertEqual(webhook.email(address, ["héllo"]), 535)
+
+    def test_smtp_uses_verified_tls_and_untrusted_text_stays_in_the_body(self):
+        address = {"server": "smtp.example.org", "port": 587, "from": "tracekit@example.org",
+                   "to": "me@example.org", "security": "starttls", "credentials": ("alice", "secret")}
+        smtp, context = mock.MagicMock(), object()
+        smtp.__enter__.return_value = smtp
+        smtp.send_message.return_value = {}
+        with mock.patch.object(webhook.ssl, "create_default_context", return_value=context), \
+                mock.patch.object(webhook, "formatdate", return_value="Sun, 29 Nov 2026 12:00:00 -0800") as date, \
+                mock.patch.object(webhook, "make_msgid", return_value="<notice@example.org>") as message_id, \
+                mock.patch.object(webhook.smtplib, "SMTP", return_value=smtp):
+            self.assertEqual(webhook.email(address, ["héllo\nBcc: stolen@example.org"]), 250)
+        smtp.starttls.assert_called_once_with(context=context)
+        smtp.login.assert_called_once_with("alice", "secret")
+        message = smtp.send_message.call_args.args[0]
+        self.assertEqual(message["Subject"], webhook.EMAIL_SUBJECT)
+        self.assertEqual(message["Date"], "Sun, 29 Nov 2026 12:00:00 -0800")
+        self.assertEqual(message["Message-ID"], "<notice@example.org>")
+        date.assert_called_once_with(localtime=True)
+        message_id.assert_called_once_with(domain="example.org")
+        self.assertIsNone(message["Bcc"])
+        self.assertIn("héllo\nBcc: stolen@example.org", message.get_content())
+
+    @pytest.mark.serial
+    def test_message_id_does_not_wait_for_a_hostname_lookup(self):
+        address = {"server": "smtp.example.org", "port": 587, "from": "tracekit@example.org",
+                   "to": "me@example.org", "security": "starttls", "credentials": None}
+        smtp = mock.MagicMock()
+        with mock.patch("socket.getfqdn", side_effect=lambda: time.sleep(2)), \
+                mock.patch.object(webhook.smtplib, "SMTP", return_value=smtp):
+            started = time.monotonic()
+            self.assertEqual(webhook.email(address, ["hello"]), 250)
+            self.assertLess(time.monotonic() - started, 0.5)
+
+    def test_an_error_after_data_was_accepted_does_not_retry_the_message(self):
+        address = {"server": "smtp.example.org", "port": 587, "from": "tracekit@example.org",
+                   "to": "me@example.org", "security": "starttls", "credentials": None}
+        smtp = mock.MagicMock()
+        smtp.quit.side_effect = smtplib.SMTPResponseException(500, b"quit failed")
+        with mock.patch.object(webhook.smtplib, "SMTP", return_value=smtp):
+            self.assertEqual(webhook.email(address, ["hello"]), 250)
+        smtp.send_message.assert_called_once()
+        smtp.close.assert_called_once()
+
+    def test_a_message_construction_value_error_is_counted_as_a_permanent_failure(self):
+        address = {"server": "smtp.example.org", "port": 587, "from": "bad\nFrom: stolen@example.org",
+                   "to": "me@example.org", "security": "starttls", "credentials": None}
+        dropped = mock.Mock()
+        s = webhook.Sender(address, notice.KINDS, None, dropped, fmt="email")
+        s.put([decision("deny", ["TK-S004"])])
+        self.assertTrue(self.wait(lambda: dropped.inc.called))
+        s.close()
+        dropped.inc.assert_called_once_with("refused", 1)
+
+    def test_a_slow_email_never_blocks_the_writer(self):
+        release = threading.Event()
+        dropped = mock.Mock()
+        address = {"server": "smtp.example.org", "port": 587, "from": "tracekit@example.org",
+                   "to": "me@example.org", "security": "starttls", "credentials": None}
+        with mock.patch.object(webhook, "email", side_effect=lambda *_: release.wait(30) or 250), \
+                mock.patch.object(webhook, "QUEUE", 3):
+            s = webhook.Sender(address, notice.KINDS, None, dropped, fmt="email")
+            started = time.monotonic()
+            for _ in range(50):
+                s.put([decision("deny", ["TK-S004"])])
+            self.assertLess(time.monotonic() - started, 2)
+            dropped.inc.assert_any_call("queue_full")
+            release.set()
+            s.close()
+
+    def test_email_delivers_unicode_and_untrusted_text_only_in_the_body(self):
+        try:
+            server = SMTPServer()
+        except PermissionError:
+            self.skipTest("this sandbox does not permit loopback listeners")
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        address = {"server": "127.0.0.1", "port": server.server_address[1], "from": "tracekit@example.org",
+                   "to": "me@example.org", "security": "none", "credentials": None}
+        self.sender("email", address).put([decision("deny", ["TK-S004"], tool="évil\nBcc: stolen@example.org")])
+        self.assertTrue(self.wait(lambda: bool(server.messages)))
+        message = BytesParser(policy=policy.default).parsebytes(server.messages[0])
+        self.assertEqual(message["Subject"], webhook.EMAIL_SUBJECT)
+        self.assertEqual(message["From"], "tracekit@example.org")
+        self.assertEqual(message["To"], "me@example.org")
+        self.assertIsNone(message["Bcc"])
+        self.assertIn("évil\nBcc: stolen@example.org", message.get_content().replace("\r\n", "\n"))
+
     def test_a_slow_channel_never_blocks_the_writer(self):
         release = threading.Event()
         dropped = mock.Mock()
@@ -223,6 +415,57 @@ class Config(unittest.TestCase):
             f.write("http://example.org/x\n")
         with self.assertRaises(ValueError):
             notice.load({"slack": {"secret_file": "slack.url"}}, self.dir, "p")
+
+    def test_email_defaults_to_verified_starttls_and_reads_credentials_from_a_relative_file(self):
+        with open(os.path.join(self.dir, "smtp.secret"), "w") as f:
+            f.write("alice\nsecret\n")
+        c = notice.load({"email": {"server": "smtp.example.org", "from": "tracekit@example.org",
+                                   "to": "me@example.org", "secret_file": "smtp.secret"}}, self.dir, "p")
+        target = notice.targets(c, self.dir)
+        self.assertEqual(target[0][0], "email")
+        self.assertEqual(target[0][1], {"server": "smtp.example.org", "port": 587,
+                                        "from": "tracekit@example.org", "to": "me@example.org",
+                                        "security": "starttls", "credentials": ("alice", "secret")})
+        self.assertEqual(target[0][2], set(notice.KINDS))
+
+    def test_email_is_off_without_its_config(self):
+        c = notice.load({"events": ["deny"], "desktop": True}, self.dir, "p")
+        self.assertEqual([fmt for fmt, _, _ in notice.targets(c, self.dir)], ["desktop"])
+
+    def test_each_invalid_email_setting_is_refused(self):
+        base = {"server": "smtp.example.org", "from": "tracekit@example.org", "to": "me@example.org"}
+        bad = ["yes", dict(base, extra=True), {**base, 5: True}, dict(base, username="alice"),
+               dict(base, password="secret"),
+               dict(base, server=""), dict(base, server=1), dict(base, server="bad/name"),
+               dict(base, server="bad\nhost"), dict(base, server="smtp..example.org"),
+               dict(base, server="x" * 64 + ".example.org"), dict(base, server="host:587"),
+               dict(base, security="maybe"), dict(base, port="587"), dict(base, port=True),
+               dict(base, port=0), dict(base, port=65536), dict(base, **{"from": ""}),
+               *[dict(base, **{"from": value}) for value in (5, True, [], {})],
+               dict(base, **{"from": "a@example.org,b@example.org"}),
+               dict(base, **{"from": "a@example.org\nBcc: b@example.org"}), dict(base, to=""), dict(base, to=[]),
+               dict(base, to="a@example.org,b@example.org"), dict(base, to="a@example.org\r\nBcc: b@example.org"),
+               *[dict(base, to=value) for value in (5, True, [], {})],
+               *[dict(base, to=value) for value in ("me@example..org", "me@.org", "me@example.org. ",
+                                                     "me\x00@example.org", "me\x1f@example.org", "mé@example.org")],
+               dict(base, security="none"), dict(base, secret_file=""), dict(base, secret_file=1)]
+        for email in bad:
+            with self.subTest(email=email), self.assertRaises(ValueError):
+                notice.load({"email": email}, self.dir, "signer.yaml")
+
+    def test_an_email_secret_must_be_exactly_two_nonempty_lines_without_echoing_it(self):
+        config = {"email": {"server": "smtp.example.org", "from": "tracekit@example.org",
+                            "to": "me@example.org", "secret_file": "smtp.secret"}}
+        for contents in ("", "alice\n", "alice\n\n", "alice\nsecret\nextra\n", "alïce\nsecret\n", "alice\nsëcret\n"):
+            with open(os.path.join(self.dir, "smtp.secret"), "w") as f:
+                f.write(contents)
+            with self.subTest(contents=contents), self.assertRaises(ValueError) as raised:
+                notice.load(config, self.dir, "signer.yaml")
+            if contents:
+                self.assertNotIn(contents, str(raised.exception))
+            for secret in ("alïce", "sëcret"):
+                if secret in contents:
+                    self.assertNotIn(secret, str(raised.exception))
 
     def test_a_section_that_is_not_one_is_refused(self):
         for bad in ({"events": ["nope"]}, {"desktop": "yes"}, {"colour": 1}, [], {"slack": {"url": "x"}}):

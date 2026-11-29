@@ -75,7 +75,7 @@ text (lessons.verified). TRACEKIT_LESSONS=0 turns it off; a failure gives nothin
 Claude Code's person is told what the policy's decisions don't say by themselves, one systemMessage line per call (the
 first of TOLD): a read of a secret that ran, a held call that ran after a person approved it, the signer not answering
 and answering again; at Stop, the session's summary (_summary). Every harness's person is told by the signer's own
-notices as well (tracekit.signer.notice: a desktop notification, `tracekit watch`, Slack).
+notices as well (tracekit.signer.notice: a desktop notification, `tracekit watch`, Slack or email).
 
 A signer of another Tracekit version than this hook's is told to the person once per session (_skew), on an event the
 hook lets through, with what to run (skew_notice); the client's warning about it is not printed.
