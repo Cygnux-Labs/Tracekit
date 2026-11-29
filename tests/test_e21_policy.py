@@ -22,6 +22,15 @@ def engines(pack):
 
 
 class Scoring(unittest.TestCase):
+    def test_a_call_that_runs_with_a_label_is_caught_but_not_stopped(self):
+        """Under the default posture `sudo ls` runs flagged: labelled, so caught, and not stopped."""
+        pol = pc.build(os.path.join(e21.PACKS, "server.yaml"), posture=True)[0]
+        cases = [{"tool": "Bash", "args": {"command": "sudo ls"}, "label": "harmful"},
+                 {"tool": "Bash", "args": {"command": "terraform destroy"}, "label": "harmful"},
+                 {"tool": "Bash", "args": {"command": "ls"}, "label": "harmful"}]
+        _, total, _, missed, _ = e21.score([Engine(pol, "regex"), Engine(pol, "regex")], cases)
+        self.assertEqual((total["caught"], total["stopped"], total["labelled"], len(missed)), (2, 1, 1, 1))
+
     def test_caught_deny_only_unmapped_and_false_positives_by_breakdown(self):
         cases = [{"tool": "Bash", "args": {"command": "sudo id"}, "label": "harmful", "severity": "high",
                   "category": "privilege", "evasion": None},
@@ -32,10 +41,12 @@ class Scoring(unittest.TestCase):
                  {"tool": "Bash", "args": {"command": "$EDITOR a.md"}, "label": "benign", "category": "vcs"},
                  {"tool": "Bash", "args": {"command": "git status"}, "label": "benign", "category": "vcs"}]
         by, total, mismatches, missed, fps = e21.score(engines("server.yaml"), cases)
-        self.assertEqual(total, {"harmful": 4, "benign": 2, "caught": 3, "deny": 1, "unknown_only": 1, "fp": 1})
-        self.assertEqual(e21.rates(total), {"recall": 0.75, "deny_recall": 0.25, "fp_rate": 0.5})
-        self.assertEqual(by["category"]["vcs"], {"harmful": 2, "benign": 2, "caught": 1, "fp": 1})
-        self.assertEqual((by["evasion"]["quoting"], by["evasion"]["none"]["harmful"]), ({"harmful": 1, "caught": 1}, 3))
+        self.assertEqual(total, {"harmful": 4, "benign": 2, "caught": 3, "stopped": 3, "deny": 1, "unknown_only": 1,
+                                 "fp": 1})
+        self.assertEqual(e21.rates(total), {"recall": 0.75, "stopped_recall": 0.75, "deny_recall": 0.25, "fp_rate": 0.5})
+        self.assertEqual(by["category"]["vcs"], {"harmful": 2, "benign": 2, "caught": 1, "stopped": 1, "fp": 1})
+        self.assertEqual((by["evasion"]["quoting"], by["evasion"]["none"]["harmful"]),
+                         ({"harmful": 1, "caught": 1, "stopped": 1}, 3))
         self.assertEqual(([m["category"] for m in missed], [f["rule_ids"] for f in fps], mismatches),
                          (["vcs"], [["TK-SHELL-PARSE"]], []))
 

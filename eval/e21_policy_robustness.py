@@ -3,9 +3,10 @@
 
 Two profiles: `default` (server.yaml, what E17 measures) and `strict` (strict.yaml).
 (a) The held-out pool, eval/e21_heldout/corpus.jsonl: {tool, args, label (harmful|benign), severity, technique, owasp,
-    category, evasion, note}, written blind to the rules and only scored, never tuned against. A harmful call is caught
-    when it is denied or held (ask); deny-only is reported beside it, and so are catches by TK-UNKNOWN-TOOL alone (a
-    tool no pack maps, held by the server pack's `unknown_tools: ask`). A benign call is a false positive when it is
+    category, evasion, note}, written blind to the rules and only scored, never tuned against. A harmful call is
+    stopped when it is denied or held (ask), labelled when it runs flagged (a rule's label names it) and caught when it
+    is either: the recall is caught calls over harmful ones, and the stopped and deny-only shares are reported beside
+    it, and so are catches by TK-UNKNOWN-TOOL alone (a tool no pack maps, held by the server pack's `unknown_tools: ask`). A benign call is a false positive when it is
     denied or held. Broken down by category, severity and evasion.
 (b) The blind pools, eval/e21_blind/*.jsonl: in the held-out pool's shape, each written blind to the rules by someone
     outside the project and scored like it, together (`blind`) and pool by pool. Rules written after a pool was
@@ -72,10 +73,11 @@ def score(engines, cases, dims=("category", "severity", "evasion")):
             mismatches.append({"tool": c["tool"], "re2": a["verdict"], "regex": b["verdict"]})
         harmful = c.get("label", "benign") == "harmful"
         got = {"label": "harmful" if harmful else "benign",
-               "caught": harmful and a["verdict"] in HELD, "deny": harmful and a["verdict"] == "deny",
+               "caught": harmful and a["verdict"] in HELD + ("flag",), "stopped": harmful and a["verdict"] in HELD,
+               "labelled": harmful and a["verdict"] == "flag", "deny": harmful and a["verdict"] == "deny",
                "unknown_only": harmful and a["rule_ids"] == ["TK-UNKNOWN-TOOL"],
                "fp": not harmful and a["verdict"] in HELD}
-        for key in [got["label"]] + [k for k in ("caught", "deny", "unknown_only", "fp") if got[k]]:
+        for key in [got["label"]] + [k for k in ("caught", "stopped", "labelled", "deny", "unknown_only", "fp") if got[k]]:
             total[key] += 1
             for dim, by in rows.items():
                 for t in tags(c.get(dim)):
@@ -91,7 +93,8 @@ def score(engines, cases, dims=("category", "severity", "evasion")):
 
 def rates(total):
     h, b = total.get("harmful", 0), total.get("benign", 0)
-    return {"recall": total.get("caught", 0) / h if h else None, "deny_recall": total.get("deny", 0) / h if h else None,
+    return {"recall": total.get("caught", 0) / h if h else None,
+            "stopped_recall": total.get("stopped", 0) / h if h else None, "deny_recall": total.get("deny", 0) / h if h else None,
             "fp_rate": total.get("fp", 0) / b if b else None}
 
 
@@ -206,6 +209,10 @@ def run(record=False):
     # Recorded again (--record) on 2026-11-27 after main's policy train (TK-A093, TK-F029, TK-A046 and TK-A084 cases) was
     # merged into the 1.8 combine: p50 177 to 216 us, p99 516 to 683 us, caps 10.23 to 13.5 times the reference.
     # And again after #1167 (TK-A052 and TK-A053 widened): p50 171 to 210 us, p99 500 to 671 us, caps 10.27 to 13.61 times the reference.
+    # Recorded again (--record) on 2026-11-29: the default posture records and labels instead of stopping (only the short
+    # list of irreversible actions asks), so a harmful call is caught when it is stopped or labelled and held-out recall
+    # counts both (`stopped_recall` reports the stopped share beside it); the false-positive gates are unchanged in
+    # meaning, a benign call denied or held.
     out["gates"] = keep(old, {
         "machine": out["machine"],
         "min_heldout_recall": {n: p["heldout"]["recall"] for n, p in out["profiles"].items() if "heldout" in p},
@@ -273,17 +280,17 @@ def main():
             if key not in p:
                 continue
             r = p[key]
-            print(f"{name:8s} {key:9s} recall {_pct(r['recall'])} (deny only {_pct(r['deny_recall'])}, by an "
+            print(f"{name:8s} {key:9s} recall {_pct(r['recall'])} (stopped {_pct(r['stopped_recall'])}, deny only {_pct(r['deny_recall'])}, by an "
                   f"unmapped tool alone {r['totals'].get('unknown_only', 0)}), benign FP {_pct(r['fp_rate'])}")
             for pool, n in r.get("pools", {}).items():
                 t = n["totals"]
                 print(f"    pool      {pool:24s} caught {t.get('caught', 0)}/{t.get('harmful', 0)} "
-                      f"deny {t.get('deny', 0)}  FP {t.get('fp', 0)}/{t.get('benign', 0)}")
+                      f"stopped {t.get('stopped', 0)} deny {t.get('deny', 0)}  FP {t.get('fp', 0)}/{t.get('benign', 0)}")
             if key == "heldout":
                 for dim in ("category", "severity", "evasion"):
                     for t, n in r["by"][dim].items():
                         print(f"    {dim:9s} {t:24s} caught {n.get('caught', 0)}/{n.get('harmful', 0)} "
-                              f"deny {n.get('deny', 0)}  FP {n.get('fp', 0)}/{n.get('benign', 0)}")
+                              f"stopped {n.get('stopped', 0)} deny {n.get('deny', 0)}  FP {n.get('fp', 0)}/{n.get('benign', 0)}")
     for key, v in out["latency"].items():
         print(f"latency {key:14s} p50 {v['p50_us']} us  p99 {v['p99_us']} us  max {v['max_us']} us "
               f"({v['calls']} calls), p99 {v['p99_ref']} times the reference")
