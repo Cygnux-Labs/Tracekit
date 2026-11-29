@@ -6147,6 +6147,15 @@ class GuardrailsAndPushes(unittest.TestCase):
                     if rule:
                         self.assertIn(rule, d["rule_ids"], d)
 
+    def test_openclaw_code_mode_wrapper_is_an_app_tool_not_an_unmapped_one_with_a_command(self):
+        """OpenClaw's Code Mode exec wraps every tool call and carries its JavaScript as `command` too, so a laptop
+        policy that doesn't map it held every call as an unmapped tool given a command (TK-A062, TK-UNKNOWN-TOOL). It
+        reaches nothing without a tool call of its own (each is decided as it comes), so it is class app."""
+        code = 'return await read({ path: "/w/a.txt" });'
+        for e in self.engines:
+            self.assertEqual(e.tool_class("code_mode"), "app")
+        self.verdicts([("code_mode", {"code": code, "command": code, "title": "Read /w/a.txt"})], "allow")
+
     def test_pushes_to_main_or_an_untold_branch_and_tag_pushes_are_held(self):
         self.verdicts([("Bash", {"command": c}) for c in (
             "git push origin main", "git push origin master", "git push origin HEAD:main",
