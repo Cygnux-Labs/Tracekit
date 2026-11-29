@@ -369,8 +369,8 @@ class Translate(unittest.TestCase):
         self.assertEqual((stop["tape"], stop["title"]), ("SIGNER", "TURN ENDED · claude-code"))
         self.assertNotIn("content the run read", stop["text"])
 
-    def test_a_session_end_says_the_session_ended_not_that_the_agent_closed_it(self):
-        """A person who ends the session closes the run through the hook: "closed by the agent" was false."""
+    def test_a_session_end_says_the_agents_app_closed_it_not_that_the_session_ended(self):
+        """Any client can call close_run (the hook at a person's session end, the agent's own code): "the session ended" was a guess, "closed by the agent's app" is true either way."""
         end, = self.feed(v2rec(9, "run.closing", {"reason": "close_run"}))
         self.assertEqual(end["reason"], "closed by the agent's app")
 

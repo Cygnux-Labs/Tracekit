@@ -230,8 +230,14 @@ class AppApproval(Signed):
             self.assertEqual(dict(self.reviewed(events)["permissions"]), {"abandoned": 1})
         data = os.path.join(self.dir, "data2")
         self.s.close()
+        for snaps in (False, True):   # restarted from its snapshot, then from the log alone
+            if snaps:
+                shutil.rmtree(os.path.join(data, "store", "snapshots"), True)
+            self.s = svc.SignerService(data, grace_s=0, fsck_every_s=0, analyzers=[f"uid:{AGENT.subject}"])
+            self.assertEqual(self.s.log.storage.snapshot is None, snaps)
+            self.assertFalse(self.s.log.approvals[aid].get("app_ran"))
+            self.s.close()
         self.s = svc.SignerService(data, grace_s=0, fsck_every_s=0, analyzers=[f"uid:{AGENT.subject}"])
-        self.assertFalse(self.s.log.approvals[aid].get("app_ran"))
 
     def test_a_workspace_report_for_a_call_that_was_never_decided_is_refused(self):
         run = self.register(AGENT)
