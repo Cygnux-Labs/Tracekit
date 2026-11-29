@@ -1328,6 +1328,65 @@ class HookRestartsTheTailer(unittest.TestCase):
         found, lost, exchanges = self.finish()
         self.assertEqual((found, lost, exchanges), ([], [], ["u-3", "msg_1"]))
 
+    def test_a_restart_says_whether_anything_was_lost(self):
+        """Every restart was one alarming gap, though the new tailer reads on from the stopped one's progress and the
+        lines written meanwhile are recorded late: the gap now says "nothing lost" and how far the tailer had read, and
+        "lost" where the transcript is shorter than that, the progress log is gone or the restarts are used up."""
+        self.write(PROMPT, TOOL_USE)
+        self.hook(start="startup")
+        self.decide("toolu_1", "Bash", ARGS)
+        self.tailer(then=Killed)
+        read = os.path.getsize(self.path)
+        self.write(NEXT)
+        self.decide("toolu_2", "Read", {"file_path": "a.txt"})
+        reason = self.finish()[1][0]
+        self.assertTrue(reason.startswith("nothing lost: the transcript tailer stopped"), reason)
+        self.assertIn(f"it had read {read} of {os.path.getsize(self.path)} bytes of the transcripts)", reason)
+
+    def test_a_restart_over_a_shorter_transcript_says_lost(self):
+        self.write(PROMPT, TOOL_USE, RESULT)
+        self.hook(start="startup")
+        self.decide("toolu_1", "Bash", ARGS)
+        self.tailer(then=Killed)
+        with open(self.path, "wb") as f:
+            f.write(line(PROMPT))
+        self.decide("toolu_2", "Read", {"file_path": "a.txt"})
+        reason = self.finish()[1][0]
+        self.assertTrue(reason.startswith("lost: "), reason)
+        self.assertIn("the transcript is shorter than the", reason)
+
+    def test_a_restart_with_no_progress_log_says_lost(self):
+        self.write(PROMPT, TOOL_USE)
+        self.hook(start="startup")
+        self.decide("toolu_1", "Bash", ARGS)
+        self.tailer(then=Killed)
+        os.remove(self.started[-1][0]["progress"])
+        self.decide("toolu_2", "Read", {"file_path": "a.txt"})
+        reason = self.finish()[1][0]
+        self.assertTrue(reason.startswith("lost: "), reason)
+        self.assertIn("its progress log is gone", reason)
+
+    def test_the_restart_that_is_not_started_says_lost(self):
+        self.write(PROMPT, TOOL_USE)
+        self.hook(start="startup")
+        with mock.patch.object(self.cc, "RESTARTS", 0):
+            self.tailer(then=Killed)
+            self.decide("toolu_1", "Bash", ARGS)
+        self.assertTrue(self.finish()[1][0].startswith("lost: "))
+
+    def test_a_tailer_killed_before_stop_is_started_again_at_stop(self):
+        """Stop runs the tailer check like any event: the final text written before it is read, with a gap."""
+        self.write(PROMPT, TOOL_USE)
+        self.hook(start="startup")
+        self.tailer(then=Killed)
+        self.write(NEXT)
+        self.hook(send="observe", source="claude-code:Stop", trust="trusted", value="")
+        self.assertEqual(len(self.started), 2)
+        self.tailer()
+        found, lost, exchanges = self.finish()
+        self.assertEqual(len(lost), 1)
+        self.assertIn("msg_2", exchanges)
+
 
 if __name__ == "__main__":
     unittest.main()
