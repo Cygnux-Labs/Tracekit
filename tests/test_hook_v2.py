@@ -1492,6 +1492,13 @@ class HeldCalls(unittest.TestCase):
                           reply["hookSpecificOutput"]["permissionDecision"]), (err.strip(), err.strip(), "deny"))
         return aid
 
+    def ran(self, answer):
+        """A call that runs under its approval: nothing on stderr, and the one line that tells the person so."""
+        code, out, err = answer
+        self.assertEqual((code, err), (0, ""))
+        said = json.loads(out)["systemMessage"]
+        self.assertRegex(said, r"^\[tracekit\] the agent ran .* \(uploading to cloud storage\); you approved it\.$")
+
     def approvals(self, *args):
         """`tracekit approvals ARGS` as the person, from another terminal."""
         p = subprocess.run([sys.executable, "-m", "tracekit", "approvals", *args], capture_output=True, text=True,
@@ -1523,7 +1530,7 @@ class HeldCalls(unittest.TestCase):
                          "your own user and can't tell you from your agent, so it records this as self-approved, and "
                          "the run's assurance stays dev. A signer started from signer.yaml refuses an approval from "
                          "the call's own requester unless that file sets approvals: {self_approval: allow}.")
-        self.assertEqual(self.pre(self.UPLOAD, "t3"), (0, "", ""))   # the same call again: it runs
+        self.ran(self.pre(self.UPLOAD, "t3"))   # the same call again: it runs
         self.assertEqual(self.post(self.UPLOAD, "t3"), (0, ""))
         self.assertNotIn(self.held(self.UPLOAD, "t4"), (aid, early))   # once: the next one is held again
         self.assertNotIn(self.held(self.UPLOAD.replace("releases", "backups"), "t5"), (aid, early))   # other args
@@ -1565,7 +1572,7 @@ class HeldCalls(unittest.TestCase):
                 self.assertEqual(code, 2, err)
                 self.assertTrue(err.startswith("[tracekit] HELD, nothing ran: "), err)
                 self.assertNotEqual(err.split()[4], aid)
-        self.assertEqual(self.pre(tid="t2", **dict(asked, description="Retry the upload to S3")), (0, "", ""))
+        self.ran(self.pre(tid="t2", **dict(asked, description="Retry the upload to S3")))
         self.assertEqual(self.post(self.UPLOAD, "t2"), (0, ""))
         # the signer consumed the approval (for t2, the only call that ran): it does only for a decision of the
         # approved arguments
@@ -1574,7 +1581,7 @@ class HeldCalls(unittest.TestCase):
         self.assertNotEqual(again, aid)
         self.approvals("approve", again)
         # exactly the same arguments: the signer matches them itself, as before; nothing to hand back
-        self.assertEqual(self.pre(tid="t4", **dict(asked, description="Upload once more")), (0, "", ""))
+        self.ran(self.pre(tid="t4", **dict(asked, description="Upload once more")))
 
     def consumed(self):
         return [e["data"]["approval_id"] for e in self.events() if e["type"] == "approval.consumed"]
@@ -1613,7 +1620,7 @@ class HeldCalls(unittest.TestCase):
         aid = self.held(self.UPLOAD, "t1", description="Upload the build")
         self.assertNotEqual(self.held(self.UPLOAD, "t2", description="Upload it again"), aid)
         self.approvals("approve", aid)
-        self.assertEqual(self.pre(self.UPLOAD, "t3", description="Retry the upload"), (0, "", ""))
+        self.ran(self.pre(self.UPLOAD, "t3", description="Retry the upload"))
         self.assertEqual(self.consumed(), [aid])
 
     def test_a_reworded_retry_after_a_yes_and_a_no_runs_under_neither_and_says_both(self):
@@ -1637,7 +1644,7 @@ class HeldCalls(unittest.TestCase):
                               f"approved (with another description) as {yes}; ask them before trying again; ", err)
                 self.assertEqual(self.consumed(), used)
                 exact = "Upload the build" if first == "approve" else "Upload it again"
-                self.assertEqual(self.pre(upload, f"{first}-4", description=exact), (0, "", ""))
+                self.ran(self.pre(upload, f"{first}-4", description=exact))
                 self.assertEqual(self.consumed(), used + [yes])
 
     def test_a_planted_state_entry_lets_no_other_command_use_an_approval(self):
@@ -1653,7 +1660,7 @@ class HeldCalls(unittest.TestCase):
             json.dump(st, f)
         self.assertNotEqual(self.held(other, "t2", description="Back it up"), aid)
         self.assertEqual(self.consumed(), [])
-        self.assertEqual(self.pre(self.UPLOAD, "t3", description="Retry the upload"), (0, "", ""))
+        self.ran(self.pre(self.UPLOAD, "t3", description="Retry the upload"))
         self.assertEqual(self.consumed(), [aid])
 
     def test_parallel_reworded_retries_run_once(self):
