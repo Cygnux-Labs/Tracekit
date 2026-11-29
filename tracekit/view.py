@@ -90,7 +90,7 @@ from .signer.service import data_dir_at, dev_data_dir, dev_witnesses, load_confi
 from .storage.base import StorageChanged, StorageCorrupt, StorageUnavailable
 from .storage.file import NOTE
 from .usage import Prices
-from .verify import anchoring, cosignature_failure, v2
+from .verify import anchoring, cosignature_failure, same_user, v2
 from .why.server import Store
 
 POLL_S = 1.0
@@ -903,7 +903,8 @@ def review(records, rep, verdict, outcomes=None):
     used that call's approval, is that call: its use is the held call's outcome, counted once (`retries` counts them). Counts keep each snapshot
     small whatever the run's size."""
     out = {"verdict": verdict, "integrity": rep.integrity, "assurance": rep.assurance.split(";")[0],
-           "anchoring": anchoring(rep), "label": OPERATOR_SIDE, "agent": None, "records": len(records),
+           "anchoring": anchoring(rep), "same_user": same_user(rep), "label": OPERATOR_SIDE, "agent": None,
+           "records": len(records),
            "first_ts": None, "last_ts": None,
            "decisions": collections.Counter(), "approvals": [], "gaps": collections.Counter(), "coverage": None,
            "incidents": [], "constraints": [], "constraint_holds": 0, "retries": 0,
@@ -1887,7 +1888,8 @@ class Runs:
                     finally:
                         os.unlink(out)
                     v = {"verdict": "failed" if code else "verified", "integrity": rep.integrity,
-                         "assurance": rep.assurance.split(";")[0], "label": OPERATOR_SIDE, "report": text}
+                         "assurance": rep.assurance.split(";")[0], "same_user": same_user(rep), "label": OPERATOR_SIDE,
+                         "report": text}
                     with self._lock:
                         if self._verdicts.get(key, (None, 0))[1] <= at:
                             self._verdicts[key] = v, at

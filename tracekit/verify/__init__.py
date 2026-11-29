@@ -184,6 +184,15 @@ def anchoring(rep, reachable=False):
             + f" ({wiki_url('docs/witnesses.md')}).")
 
 
+def same_user(rep):
+    """Whether a v2 report's key could be reached by the agent and nothing outside the log vouches for it: a run's
+    signer ran as the agent's user and no pinned witness or anchor cosigned the log. What the viewer's green chip
+    waits on."""
+    isolation = getattr(rep, "isolation", None)
+    weakest = min(isolation if isinstance(isolation, dict) and isolation else ("unknown",), key=lambda v: REACH.get(v, 1))
+    return REACH.get(weakest, 1) == 0 and not str(anchoring(rep)).startswith("ANCHORED")
+
+
 def protection(rep, assurance, unanchored):
     """Whether the record is proof against the agent: from the isolation the signer recorded for each run (v2) or that
     v1's assurance names, the weakest of them, and only when something outside the bundle vouches for its key (v1: the

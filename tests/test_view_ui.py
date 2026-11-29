@@ -144,6 +144,15 @@ class Panels(unittest.TestCase):
         self.assertEqual(view.review(recs, mock.Mock(integrity="VERIFIED", assurance="dev"), "verified")["parent"], "orch")
         self.assertNotIn("parent", view.review(recs[:0], mock.Mock(integrity="VERIFIED", assurance="dev"), "verified"))
 
+    def test_a_run_is_same_user_unless_its_signer_was_apart_or_a_witness_anchored_it(self):
+        """The green VERIFIED chip said a run was proof when the agent could have rewritten it: the review says whether its
+        signer ran as the agent's user with no anchoring witness."""
+        for isolation, anchored, want in [({"same-user": 2}, None, True), ({"same-user": 1, "separate-user": 1}, None, True),
+                                          ({"separate-user": 1}, None, False), ({"same-user": 1}, (["w1"], 1, 9), False),
+                                          ({"same-user": 1}, (["w1"], 2, 9), True), ({}, None, False)]:
+            rep = mock.Mock(integrity="VERIFIED", assurance="dev", isolation=isolation, anchoring=anchored)
+            self.assertIs(view.review([], rep, "verified")["same_user"], want, (isolation, anchored))
+
     def test_the_tree_puts_each_after_its_parent_and_keeps_orphans_and_loops(self):
         """Panel 1 listed runs by time and sub-agents one level under main: who started whom was not shown."""
         needs_node(self)
@@ -977,7 +986,7 @@ class Evidence(unittest.TestCase):
                 page_rec(8, "PostToolUse", "tool.result", tool_use_id="c1"),
                 {"event": "tk_alert", "session_id": "r1", "tk_seq": None, "analysis": True, "title": "RUN r1"},
                 page_rec(9, "tk_model", "model.exchange")]
-        out = json.loads(page_js(["tuid", "WALK_MAX", "evidenceOf"], f"""
+        out = json.loads(page_js(["tuid", "WALK_MAX", "sameSigner", "SAME_USER", "evidenceOf"], f"""
             const recs = {json.dumps(recs)}, S = {{ actions: new Map([["r1|c1", {{ tool: "send_email", target: "to a@b", pre: recs[1] }}]]) }}, STOPPED = "";
             const of = r => {{ const e = evidenceOf(r, recs); return [e.ok, e.stamp, e.total, e.rows.map(x => [x.seq, x.what, x.type, x.hash.slice(-2)]),
                                                                    e.checks.map(c => [c.status, c.check, c.detail, c.problems])]; }};
@@ -1008,7 +1017,7 @@ class Evidence(unittest.TestCase):
     def test_the_view_draws_the_walk_stamp_commands_tip_and_review(self):
         needs_node(self)
         recs = [page_rec(5, "SessionStart", "run.registered"), page_rec(6, "tk_note", "input.observed", title="INPUT · task")]
-        out = json.loads(page_js(["esc", "cp", "tuid", "WALK_MAX", "evidenceOf", "evidenceView"], f"""
+        out = json.loads(page_js(["esc", "cp", "tuid", "WALK_MAX", "sameSigner", "SAME_USER", "evidenceOf", "evidenceView"], f"""
             const S = {{ recs: {json.dumps(recs)}, actions: new Map() }}, RUNS = new Map(), el = {{}}, html = {{}};
             const $ = id => el[id] ??= {{}}, put = (id, h) => {{ html[id] = h; }};
             const cmdLines = r => `<CMDS ${{r.id}}>`, reviewHtml = (r, cmds) => `<REVIEW cmds=${{cmds}}>`;
@@ -1340,7 +1349,7 @@ class WaterfallHonesty(unittest.TestCase):
     def test_the_seal_is_for_a_final_run_that_verified_and_a_file_or_a_replay_is_never_live(self):
         """M3: 'Verified' for a closing run, for a replay page that checked no signature, and 'Live' for a bundle."""
         needs_node(self)
-        out = json.loads(page_js(["esc", "WFI", "wfSvg", "wfSeal", "wfLive", "ended"], """
+        out = json.loads(page_js(["esc", "WFI", "wfSvg", "sameSigner", "SAME_USER", "wfSeal", "wfLive", "ended"], """
             let V2, scope, RUNS, STOPPED, chainState, mode, ENDED, SOURCE, BOOT, url;
             const document = { get URL() { return url; } };
             const seal = h => (/class="seal (\\w*)"[^>]*>(?:<svg.*?<\\/svg>)?(?:<i><\\/i>)?([^<]*)/.exec(h) || [, "none", ""]).slice(1).join(": ").trim();
@@ -1350,11 +1359,11 @@ class WaterfallHonesty(unittest.TestCase):
             process.stdout.write(JSON.stringify({
               final: v2({ state: "final", verdict: "verified" }), closing: v2({ state: "closing", verdict: "verified" }), pending: v2({ state: "final", verdict: "pending" }),
               error: v2({ state: "final", verdict: "error" }), failed: v2({ state: "final", verdict: "failed", label: "x" }), open: v2({ state: "open", verdict: "verified" }),
-              stopped: v2({ state: "final", verdict: "verified" }, { STOPPED: "stopped" }), ended: v2({ state: "final", verdict: "verified" }, { ENDED: "restarted" }), nostate: v2({ verdict: "verified" }),
+              stopped: v2({ state: "final", verdict: "verified" }, { STOPPED: "stopped" }), sameUser: v2({ state: "final", verdict: "verified", same_user: true }), ended: v2({ state: "final", verdict: "verified" }, { ENDED: "restarted" }), nostate: v2({ verdict: "verified" }),
               replay: run({ mode: "replay", BOOT: { x: 1 }, chainState: ok }), replayBroken: run({ mode: "replay", BOOT: { x: 1 }, chainState: { ok: false, n: 3 } }), ledgerBroken: run({ chainState: { ok: false, n: 3 } }), ledger: run({ chainState: ok }), ledgerEnded: run({ ENDED: "restarted", chainState: ok }),
               bundle: run({ SOURCE: "bundle", chainState: ok }), file: run({ url: "file:///x/report.html", chainState: ok }) }));"""))
         self.assertEqual(out, {"final": "ok: Verified", "closing": ": Closing", "pending": ": Checking…", "error": ": Not checked", "failed": "bad: Run failed its check", "open": "live: Live",
-                               "stopped": ": Verified earlier · checks stopped", "ended": "none:", "nostate": "none:", "replay": ": Chain ✓ (signatures not checked)", "replayBroken": "bad: Chain ✗", "ledgerBroken": "bad: Chain ✗", "ledger": "live: Live",
+                               "stopped": ": Verified earlier · checks stopped", "sameUser": "warn: Verified · same-user signer", "ended": "none:", "nostate": "none:", "replay": ": Chain ✓ (signatures not checked)", "replayBroken": "bad: Chain ✗", "ledgerBroken": "bad: Chain ✗", "ledger": "live: Live",
                                "ledgerEnded": "none:", "bundle": "ok: Verified", "file": ": Chain ✓ (signatures not checked)"})
 
     def test_a_crafted_window_cannot_hang_the_tab_or_leave_the_run_and_a_left_edge_drag_links_back(self):
@@ -4095,7 +4104,7 @@ class RunChip(unittest.TestCase):
         """While the viewer's checks were stopped (VERIFICATION STOPPED), a selected run's chip still read a green
         RUN VERIFIED: no later edit of it would have shown."""
         needs_node(self)
-        out = json.loads(page_js(["renderTop", "filterChips"], """
+        out = json.loads(page_js(["renderTop", "filterChips", "sameSigner", "SAME_USER"], """
             const el = {}, $ = id => el[id] ??= { classList: { toggle() {} } };
             const document = { URL: "http://127.0.0.1/", body: { classList: { toggle() {} } } };
             let mode = "live", liveOk = true, liveErr = "", SOURCE = "", STOPPED = "", ENDED = "";
@@ -4105,10 +4114,29 @@ class RunChip(unittest.TestCase):
             for (const s of ["", "verification stopped: the store can't be checked"]) {
               STOPPED = s; renderTop(); seen.push([el.chain.className, el.chain.textContent, el.chain.title]);
             }
+            STOPPED = ""; RUNS.get("r1").same_user = true; renderTop(); seen.push([el.chain.className, el.chain.textContent, el.chain.title]);
             process.stdout.write(JSON.stringify(seen));"""))
         self.assertEqual(out, [["chain ok", "RUN \u2713 VERIFIED", "VERIFIED \u00b7 operator-side"],
                                ["chain", "RUN \u2713 VERIFIED \u00b7 CHECKS STOPPED",
-                                "VERIFIED \u00b7 operator-side \u00b7 verification stopped: the store can't be checked"]])
+                                "VERIFIED \u00b7 operator-side \u00b7 verification stopped: the store can't be checked"],
+                               ["chain warn", "RUN \u2713 VERIFIED \u00b7 SAME-USER SIGNER",
+                                "VERIFIED \u00b7 operator-side \u00b7 Nothing changed after signing. The agent runs as you, so it could "
+                                "have rewritten the record."]])
+
+    def test_a_verified_run_with_a_same_user_signer_reads_amber_and_says_why_wherever_its_chip_is_explained(self):
+        needs_node(self)
+        out = json.loads(page_js(["esc", "sameSigner", "SAME_USER", "vchip", "tuid", "WALK_MAX", "evidenceOf"], """
+            let STOPPED = "";
+            const run = { verdict: "verified", same_user: true };
+            process.stdout.write(JSON.stringify([vchip(run), vchip({ verdict: "verified" }), vchip({ verdict: "failed", same_user: true }),
+              evidenceOf(run, []).stamp, (STOPPED = "x", vchip(run))]));"""))
+        self.assertEqual(out[0], '<span class="vchip samesigner" title="Nothing changed after signing. The agent runs as you, so it '
+                                 'could have rewritten the record.">VERIFIED \u00b7 SAME-USER SIGNER</span>')
+        self.assertEqual(out[1], '<span class="vchip verified" title="">VERIFIED</span>')
+        self.assertEqual(out[2], '<span class="vchip failed" title="">FAILED</span>')
+        self.assertEqual(out[3], ["wait", "VERIFIED \u00b7 SAME-USER SIGNER"])
+        self.assertIn("CHECKS STOPPED", out[4])
+        self.assertEqual(PAGE.count("esc(SAME_USER)"), 3)   # verdictLine, the run review, EVIDENCE: the line wherever it is explained
 
     def test_a_run_being_checked_again_says_so_in_its_review_not_that_no_checkpoint_covers_it(self):
         """A run waiting for its re-check after the store's bytes changed read "Pending: no checkpoint covers this run's
@@ -4139,13 +4167,13 @@ class RunChip(unittest.TestCase):
         """The run chip said checks stopped, but the verdict chips (run header, RUNS, panel 1, a call's detail, the run
         review), EVIDENCE's stamp, HORIZON's HUD, ALL RUNS' count and the review's summary still read VERIFIED."""
         needs_node(self)
-        out = json.loads(page_js(["esc", "vchip", "tuid", "WALK_MAX", "evidenceOf", "hzChain", "plural", "verifiedCount",
+        out = json.loads(page_js(["esc", "sameSigner", "SAME_USER", "vchip", "tuid", "WALK_MAX", "evidenceOf", "hzChain", "plural", "verifiedCount",
                                   "heldCall", "runSentence"], """
             const S = { actions: new Map(), actList: [], recs: [] }, seen = [];
             let STOPPED = "";
             for (const s of ["", "verification stopped: the store can't be checked"]) {
               STOPPED = s;
-              seen.push([vchip("verified", "VERIFIED"), vchip("failed"), evidenceOf({ verdict: "verified" }, []).stamp,
+              seen.push([vchip({ verdict: "verified" }, "VERIFIED"), vchip({ verdict: "failed" }), evidenceOf({ verdict: "verified" }, []).stamp,
                          hzChain([{ gr: "signed" }]), verifiedCount(3), runSentence({ verdict: "verified" })]);
             }
             process.stdout.write(JSON.stringify(seen));"""))
@@ -4160,7 +4188,7 @@ class RunChip(unittest.TestCase):
                                   'checks stopped</span>', "Verified \u00b7 checks stopped. 0 calls."])
         # every verdict chip the page draws is vchip's: none builds its own from the verdict
         self.assertEqual(PAGE.count('class="vchip ${esc('), 1)
-        self.assertEqual(len(re.findall(r"\bvchip\(\w+\.verdict", PAGE)), 5)
+        self.assertEqual(len(re.findall(r"(?<!function )\bvchip\(\w+[,)]", PAGE)), 5)
 
 
 class NothingLost(unittest.TestCase):
