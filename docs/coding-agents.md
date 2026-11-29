@@ -792,6 +792,53 @@ signer it can't reach, content the signer didn't keep, or an identity without th
 signer in clear: its vault holds the file's path, hashes and tensor names
 ([limits](limits.md#model-receipts-tracekit-verify-model)).
 
+## OpenClaw
+
+OpenClaw support is experimental: recorded and tested against OpenClaw 2026.11.10 (6ea542f) on Linux with the free
+Gemini model, on one machine ([limits](limits.md)).
+
+```bash
+tracekit init --dev --v2 --agent openclaw    # ~/.openclaw/extensions/tracekit/ (OpenClaw has no project scope)
+tracekit uninstall --agent openclaw          # removes Tracekit's plugin folder
+```
+
+Init writes a plugin folder (`index.js` with Tracekit's marker, `openclaw.plugin.json`, `package.json`) and refuses a
+folder that isn't Tracekit's. It does not change OpenClaw's config or registry yet. On the machine tested, OpenClaw
+did not list the plugin until its registry was refreshed, which is offline-only (the Gateway stopped), and its hook
+timeout is a separate setting:
+
+```bash
+systemctl --user stop openclaw-gateway.service       # or however your Gateway runs
+openclaw plugins registry --refresh
+systemctl --user start openclaw-gateway.service
+openclaw config set plugins.entries.tracekit.hooks.timeouts.before_tool_call 600000 --strict-json
+tracekit doctor                                      # checks the plugin and that timeout
+```
+
+The plugin handles OpenClaw's `before_tool_call` without blocking the Gateway: it runs
+`python -I -m tracekit.integrations.harness_hooks openclaw tool.execute.before`, returns
+`{block: true, blockReason}` unless the hook exits 0, and blocks on any error or after 600 s. OpenClaw runs that
+handler fail-closed and stops it after 15 s unless the plugin's `hooks.timeouts.before_tool_call` is raised (up to
+600000 ms), which is why the setting above matters. The plugin tells the hook to wait for a held call's approval
+(`TRACEKIT_APPROVAL_WAIT`); answer it with `tracekit approvals approve`. `after_tool_call` is observed only.
+
+**What is recorded.** `sessionId` is the run (`runId` is one turn, and `/new` keeps the same `sessionId`). `exec` is
+`Bash`; `read`, `write` and `edit` are `Read`, `Write` and `Edit` on their `path`; `apply_patch` is an `Edit` of every
+file its patch names; `web_fetch` is `WebFetch`; other tools keep their names. `process` `write` and `paste` are `Bash`
+with their text as the command; `send-keys` and `submit` are `Bash` marked typed, which the v2 engine holds for a
+person; `kill`, `list`, `poll`, `log`, `clear` and `remove` stay `process`. A call that names no path, URL or command is
+denied in the hook.
+
+**Code Mode.** OpenClaw wraps each tool call in a Code Mode `exec` (a `code` field, and a `command` equal to it): the
+wrapper is recorded as `code_mode`, class `app` in the dev policy, and each inner call fires its own hook and is
+decided as it comes. A held call waits only within Code Mode's own call budget, `tools.codeMode.timeoutMs` (default
+10000, 100 to 60000): longer, OpenClaw aborts the call while the hook is still waiting. Raising it applies to every
+Code Mode run on the Gateway. An authored `tools.codeMode` object without `enabled` leaves Code Mode off, so set it too:
+
+```bash
+echo '{ tools: { codeMode: { enabled: "auto", timeoutMs: 60000 } } }' | openclaw config patch --stdin
+```
+
 ## Antigravity CLI
 
 Antigravity CLI (`agy`) support is experimental: tested through agy's documented hook payloads
