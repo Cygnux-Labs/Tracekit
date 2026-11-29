@@ -4082,6 +4082,25 @@ class SignerService:
             self._retain(key, written[0], data["output"]["hash"], value)
         return res
 
+    def _observe_workspace(self, identity, req):
+        """ext workspace.effect: what the hook saw change on disk around a call, its paths and file contents as
+        commitments under a salt of this record's own. The hook's word (`source: hook`): the signer commits to what it
+        was sent and checks none of it against the disk."""
+        key = self._authorize(identity, req)
+        self.quotas.take_event(identity)
+        sid = secrets.token_hex(16)
+        label = salt_label({"type": "ext", "data": {"salt_id": sid}})
+        changes = [{"op": c["op"], "path_commitment": self._commit(label, c["path_digest"]), "size": c["size"],
+                    **({"digest_commitment": self._commit(label, c["digest"])} if "digest" in c else {})}
+                   for c in req["changes"]]
+        data = {"name": "workspace.effect", "tool_call_id": req["tool_call_id"], "source": "hook", "scan": req["scan"],
+                "changes": changes, "more": req.get("more", 0), "truncated": req.get("truncated", False),
+                "elapsed_ms": req.get("elapsed_ms", 0), "salt_id": sid}
+
+        def fn(tx, run):
+            return {"run_seq": tx.event(run, req, "ext", data, source="signer", tool_call_id=req["tool_call_id"])}
+        return self.log.submit(identity, "observe_workspace", req, fn, key, late=True)
+
     def _state_write(self, identity, req):
         key, sk = self._authorize(identity, req), req["key"]
         self.quotas.take_event(identity)

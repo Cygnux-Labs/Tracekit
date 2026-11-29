@@ -1,6 +1,7 @@
-"""The signer RPC contract, version 29: one JSON Schema per request and response, the error shape, and `SignerAPI`.
+"""The signer RPC contract, version 30: one JSON Schema per request and response, the error shape, and `SignerAPI`.
 
-Frozen: a change to any schema here is a new RPC_VERSION. Version 29 adds the AI approver (docs/approvals.md#the-ai-
+Frozen: a change to any schema here is a new RPC_VERSION. Version 30 adds `observe_workspace` (the hook's report of what
+changed on disk around a tool call, which the signer commits to as an `ext` record `workspace.effect`). Version 29 adds the AI approver (docs/approvals.md#the-ai-
 approver): approval_request's `project` (the folder the agent works in, as its client names it), approval_decide's
 `ai` (an agent approver's answers, each with its model's identity where the model's server gave one) and
 `view_digest` (the approval_review it answers, required for an approval
@@ -60,11 +61,12 @@ from typing import Protocol
 from tracekit.format.canon import MAX_SAFE_INT
 from tracekit.schema import _check
 
-RPC_VERSION = 29
+RPC_VERSION = 30
 RPC_MIN = 15   # the oldest client version a signer serves
 MAX_RAW_ARGS = 1 << 20   # characters of a raw arguments string
 MAX_EXTERNAL_RECORD = 1 << 16   # characters of an external system's own decision record
 MAX_RESULTS_SENT = 1024
+MAX_WORKSPACE_CHANGES = 200   # the changes one observe_workspace lists
 MAX_CALLERS = 256   # identities a kernel sensor's import maps processes to
 
 ERROR_CODES = [
@@ -369,6 +371,15 @@ REQUESTS = {
     # commitment and indexed for provenance; `trust` is the caller's claim, about content it supplies itself
     "observe": _obj(_EVENT_REQ + ["source", "trust", "value"], **_EVENT, caller=IDENTITY, source=_str(256, minLength=1),
                     trust={"enum": ["trusted", "untrusted"]}, value=ANY),
+    # the hook's report of the files that changed around a tool call (the signer writes ext workspace.effect): each
+    # change's path and, when the file was read, its content as sha256 digests the signer commits to under a salt of
+    # its own; `more` counts the changes past the list, `truncated` that the scan hit its time or file cap
+    "observe_workspace": _obj(_EVENT_REQ + ["tool_call_id", "scan", "changes"], **_EVENT, tool_call_id=ID,
+                              scan={"enum": ["git", "walk"]},
+                              changes={"type": "array", "maxItems": MAX_WORKSPACE_CHANGES, "items": _obj(
+                                  ["op", "path_digest", "size"], op={"enum": ["created", "modified", "deleted"]},
+                                  path_digest=DIGEST, size=SEQ, digest=DIGEST)},
+                              more=SEQ, truncated={"type": "boolean"}, elapsed_ms=SEQ),
     "state_write": _obj(_EVENT_REQ + ["key", "value_digest"], **_EVENT, key=_str(256, minLength=1), value_digest=DIGEST,
                         prev_digest={"oneOf": [DIGEST, {"type": "null"}]}),   # the state the write started from
     # agent-reported (L3): what the model asked to run, and the tool results the request sent back
@@ -592,6 +603,7 @@ RESPONSES = {
                    incident_id=ID),   # the call is held (ask: a person answers) or quarantined (deny) by this incident
     "complete": _SEQ_ONLY,
     "observe": _SEQ_ONLY,
+    "observe_workspace": _SEQ_ONLY,
     "state_write": _SEQ_ONLY,
     # to a gateway: fail_modes; check_results: whether the signer checks tool_results (verify_tool_results), so the
     # gateway sends none when it doesn't; refused: a tool result the request sends is not the one recorded and
@@ -770,6 +782,7 @@ class SignerAPI(Protocol):
     def decide(self, req: dict) -> dict: ...
     def complete(self, req: dict) -> dict: ...
     def observe(self, req: dict) -> dict: ...
+    def observe_workspace(self, req: dict) -> dict: ...
     def state_write(self, req: dict) -> dict: ...
     def model_event(self, req: dict) -> dict: ...
     def approval_request(self, req: dict) -> dict: ...

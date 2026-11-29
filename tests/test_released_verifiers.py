@@ -169,6 +169,16 @@ class Released(Signed):
         self.call(AGENT, "close_run", **run)
         return run
 
+    def workspace_run(self):
+        """A run with what the hook saw change around a call (ext workspace.effect, 1.9.0): a verifier before 1.9.0
+        verifies it and says it did not interpret the name."""
+        run = self.register(ME)
+        self.call(ME, "observe_workspace", **run, stream="s", client_seq=0, tool_call_id="tc-1", scan="git",
+                  changes=[{"op": "modified", "path_digest": "sha256:" + "ab" * 32, "size": 3,
+                            "digest": "sha256:" + "cd" * 32}])
+        self.call(ME, "close_run", **run)
+        return run
+
     def test_released_verifiers_read_todays_bundles(self):
         run = self.agent_run()
         cases = {"an agent run": (self.export(run), "1.2.0")}
@@ -189,8 +199,11 @@ class Released(Signed):
         # its assurance is dev in 1.6 (approvals: self): an older verifier says it can't verify it, never witnessed
         cases["a grant the run's own user issued"] = (self.export(self.self_grant_run()), "1.6.0")
         cases["an approved call's retry"] = (self.export(self.approve_then_retry_run()), "1.4.0")
+        cases["what the hook saw change around a call"] = (self.export(self.workspace_run()), "1.4.0")
         # a release older than the row of an ext name reports that name on a `not interpreted` warning in its line's place
-        read_from = {"approval decision": next(v for v, row in VERSIONS.items() if "approval.decision" in row.get("ext", ()))}
+        read_from = {name: next(v for v, row in VERSIONS.items() if ext in row.get("ext", ()))
+                     for name, ext in (("approval decision", "approval.decision"),
+                                       ("workspace effects", "workspace.effect"))}
         log = Log(os.path.join(self.dir, "ext"))
         self.addCleanup(log.store.close)
         cases["an ext field and record"] = ((ext_bundle(log, os.path.join(self.dir, "ext.tkb")),
