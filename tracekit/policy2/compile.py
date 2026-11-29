@@ -511,9 +511,9 @@ def tools(path):
         raise ValueError(f"{path}: {e}") from None
 
 
-def build(path, seen=()):
+def build(path, seen=(), posture=True):
     """Return (effective_policy, errors). `extends` names a relative file, or a list of them merged in order; the
-    result records each parent's policy_hash."""
+    result records each parent's policy_hash. `posture=False` ignores `asked`: every rule applies as written."""
     try:
         pol = _read(path)
     except Exception as e:   # OSError, JSON or YAML syntax: all reported as lint errors
@@ -554,7 +554,7 @@ def build(path, seen=()):
         elif os.path.realpath(os.path.join(os.path.dirname(path), b)) in seen + (os.path.realpath(path),):
             errors.append(f"{path}: extends loop at {b}")
         else:
-            parent, perr = build(os.path.join(os.path.dirname(path), b), seen + (os.path.realpath(path),))
+            parent, perr = build(os.path.join(os.path.dirname(path), b), seen + (os.path.realpath(path),), posture)
             errors += perr
             parents.append(parent)
     if parents:
@@ -584,15 +584,16 @@ def build(path, seen=()):
         merged["extends"] = [policy_hash(p) for p in parents] if isinstance(base, list) else policy_hash(parents[0])
         pol = merged
     if "asked" in pol:
-        errors += _asked(pol, path)
+        errors += _asked(pol, path) if posture else []
     return pol, errors + _lint(pol, path)
 
 
 def _asked(pol, path):
     """`asked: [rule ids]`: these deny and ask rules hold the call for a person (a deny among them becomes an ask), and
     every other deny and ask rule applies in shadow: the call runs and the decision records the rule. A rule that sets
-    its own `mode` keeps it (`mode: enforce` stays the deny it is). Rewrites `pol`'s deny and ask sections; its own
-    rules, and a policy that extends it, apply as they are written."""
+    its own `mode` keeps it (`mode: enforce` stays the deny it is). Nothing else stops a call: an unmapped tool is
+    flagged, and a line Tracekit can't read (on_parse_error) or a call over the size it reads (oversize) is flagged.
+    Rewrites `pol`'s deny and ask sections; its own rules, and a policy that extends it, apply as they are written."""
     ids = pol["asked"]
     if not (isinstance(ids, list) and all(isinstance(i, str) for i in ids) and len(set(ids)) == len(ids)):
         pol["asked"] = []
@@ -603,6 +604,9 @@ def _asked(pol, path):
     for sec, r in rules:
         out["ask" if r.get("id") in ids else sec].append(r if r.get("id") in ids or "mode" in r else {**r, "mode": "shadow"})
     pol["deny"], pol["ask"] = out["deny"], out["ask"]
+    pol["on_parse_error"] = pol["oversize"] = "flag"
+    if pol.get("unknown_tools") in ("ask", "deny"):   # (the flag stays: sequences and limits count an unmapped tool's calls)
+        pol["unknown_tools"] = "flag"
     return errors
 
 

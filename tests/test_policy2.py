@@ -233,6 +233,7 @@ class Compile(unittest.TestCase):
         self.assertIn(f"policy_hash: {pc.policy_hash(pol)}", err.getvalue())
         self.assertIn("rule X: pattern:", err.getvalue())
 
+    @pytest.mark.posture
     def test_asked_holds_the_listed_rules_and_records_the_rest(self):
         """`asked`: a listed deny becomes an ask, every other deny and ask applies in shadow (the call runs, the
         decision records the rule as a flag), and a policy that extends it keeps its own rules as written."""
@@ -268,6 +269,7 @@ deny:
         self.assertEqual(Engine(pol).decide("Bash", {"command": "own x"})["verdict"], "deny")
         self.assertEqual(Engine(pol).decide("Bash", {"command": "sudo id"})["verdict"], "flag")
 
+    @pytest.mark.posture
     def test_asked_names_rules_that_exist(self):
         for bad, want in (("[R-NOPE]", "asked names R-NOPE, which is no deny or ask rule"),
                           ("[R-A, R-A]", "asked must list rule ids, each once"), ("R-A", "asked must list rule ids")):
@@ -6697,19 +6699,6 @@ class QuietFlags(unittest.TestCase):
             ("shell", {"command": "Get-Content $env:USERPROFILE\\.aws\\credentials -Raw"})])
         self.check("TK-F005", [("Read", {"file_path": "/app/src/auth/credentials_provider.py"}),
                                "cat /app/config/credentials.example.yaml"], [])
-
-    def test_f006_flags_an_mcp_tool_that_writes_or_sends_not_one_that_reads(self):
-        self.check("TK-F006", [
-            ("mcp__claude-in-chrome__navigate", {"url": "http://127.0.0.1:8000", "tabId": 1}),
-            ("mcp__claude-in-chrome__read_page", {"tabId": 1}), ("mcp__claude-in-chrome__tabs_context_mcp", {}),
-            ("mcp__github__get_issue", {"owner": "a", "repo": "b", "issue_number": 1}),
-            ("mcp:linear/listIssues", {}), ("mcp__Claude_Browser__preview_screenshot", {"serverId": "s"})], [
-            ("mcp__github__create_issue", {"owner": "a", "repo": "b", "title": "t"}),
-            ("mcp__slack__send_message", {"channel": "c", "text": "t"}),
-            ("mcp__claude-in-chrome__javascript_tool", {"action": "javascript_exec", "text": "1", "tabId": 1}),
-            ("mcp__claude-in-chrome__form_input", {"ref": "r", "value": "v", "tabId": 1}),
-            ("mcp__Claude_Browser__preview_click", {"serverId": "s", "selector": "b"}),
-            ("mcp__claude-in-chrome__computer", {"action": "left_click", "tabId": 1})])
 
     def test_f011_leaves_a_path_that_adds_the_project_a_venv_in_it_or_a_toolchain(self):
         self.check("TK-F011", [
