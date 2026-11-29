@@ -60,7 +60,7 @@ class Tell(unittest.TestCase):
 
     def test_a_secret_read_that_ran_is_told_with_what_the_agent_did(self):
         self.assertEqual(self.pre("Bash", {"command": "cat ~/.npmrc"}, rule_ids=["TK-F034"])[0], 0)
-        self.assertEqual(claude_code.TOLD, ["[tracekit] the agent read a secret: cat ~/.npmrc."])
+        self.assertEqual(claude_code.TOLD, ["[tracekit] Your agent is reading a secret: cat ~/.npmrc."])
 
     def test_a_rule_that_is_no_secret_rule_tells_nothing(self):
         self.pre("Bash", {"command": "curl https://example.com"}, rule_ids=["TK-F013"])   # egress
@@ -68,24 +68,37 @@ class Tell(unittest.TestCase):
 
     def test_a_held_call_a_person_approved_is_told_when_it_runs(self):
         self.pre("Bash", {"command": "git push --force"}, decision="ask", rule_ids=["TK-A003"], answer="approved")
-        self.assertEqual(claude_code.TOLD, ["[tracekit] the agent ran git push --force (force push); you approved it."])
+        self.assertEqual(claude_code.TOLD, ["[tracekit] Your agent is running git push --force (force push); you approved it."])
 
     def test_a_held_call_goes_to_claude_codes_prompt_with_the_reason_in_plain_words(self):
         code, out = self.pre("Bash", {"command": "git push --force"}, decision="ask", rule_ids=["TK-A003"])
         self.assertEqual(code, 0)
         said = json.loads(out)["hookSpecificOutput"]
         self.assertEqual((said["hookEventName"], said["permissionDecision"]), ("PreToolUse", "ask"))
-        self.assertTrue(said["permissionDecisionReason"].startswith("Tracekit holds this call (TK-A003): force push. "),
-                        said)
-        self.assertIn("allowed in Claude Code's prompt (the harness's word), not as approved", said["permissionDecisionReason"])
-        self.assertIn("approvals approve apr-1", said["permissionDecisionReason"])
+        self.assertEqual(said["permissionDecisionReason"], "Your agent wants to run git push --force: force push. Allow?\n"
+                                                           "Allowing records it as allowed by you in Claude Code.")
+        self.assertNotIn("approvals", said["permissionDecisionReason"])   # the route to approve is in the feed and the view
         with open(claude_code._state("s1", "t1")) as f:   # PostToolUse reads this: the call ran if it comes
             self.assertEqual(json.load(f)["prompted"], True)
+
+    def test_no_sentence_says_the_call_ran_before_it_did(self):
+        """A decision is "is running" or "is reading"; "did" and "read" wait for the call's result."""
+        for decision, ids in (("allow", ["TK-F034"]), ("ask", ["TK-A003"])):
+            self.pre("Bash", {"command": "x"}, decision=decision, rule_ids=ids, answer="approved")
+        for said in claude_code.TOLD:
+            self.assertRegex(said, r"Your agent is (running|reading)")
+            self.assertNotRegex(said, r"\b(ran|read|did|just)\b")
 
     def test_a_deny_is_never_put_to_the_prompt(self):
         code, out = self.pre("Bash", {"command": "pkill tracekitd"}, decision="deny", rule_ids=["TK-D007"])
         self.assertEqual(code, 2)
         self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_the_person_never_reads_the_models_guidance(self):
+        deny = "[tracekit] BLOCKED, nothing ran.\nWhy: touching a thing\nInstead: do x\nAgent: tell the person"
+        hold = "[tracekit] HELD, nothing ran: apr-1.\nWhy: y\nPerson: look with `! tracekit approvals show apr-1`.\nAgent: ask"
+        self.assertEqual(claude_code._person_line(deny, "Read a"), "[tracekit] Stopped your agent: Read a. Why: touching a thing.")
+        self.assertEqual(claude_code._person_line(hold, "x"), hold.rsplit("\n", 1)[0])
 
     def test_a_hold_is_blocked_where_the_prompt_is_not_the_persons(self):
         args = ("Bash", {"command": "git push --force"})
@@ -222,16 +235,19 @@ class RealSigner(unittest.TestCase):
             self.assertEqual(self.call(n, tool, args)[0], (0, None), tool)   # ordinary calls: nothing said
         # a secret read the policy lets through (a rule labelled secrets_access), with what it did
         (code, out), _ = self.call(4, "Bash", {"command": "cat ~/.npmrc"})
-        self.assertEqual((code, out), (0, {"systemMessage": "[tracekit] the agent read a secret: cat ~/.npmrc."}))
+        self.assertEqual((code, out), (0, {"systemMessage": "[tracekit] Your agent is reading a secret: cat ~/.npmrc."}))
         # a push to main is held: Claude Code's own prompt, with the reason
         (code, out), post = self.call(5, "Bash", {"command": "git push origin main"})
         said = out["hookSpecificOutput"]
         self.assertEqual((code, said["permissionDecision"]), (0, "ask"))
-        self.assertIn("a push to the default branch or of tags, or a publish or deploy", said["permissionDecisionReason"])
+        self.assertEqual(said["permissionDecisionReason"], "Your agent wants to run git push origin main: a push to the "
+                                                           "default branch or of tags, or a publish or deploy. Allow?\n"
+                                                           "Allowing records it as allowed by you in Claude Code.")
         self.assertEqual(post, (0, None))   # it ran: the person allowed it in the prompt
         # a credentials read is denied, never asked
         (code, out), _ = self.call(6, "Read", {"file_path": os.path.expanduser("~/.aws/credentials")})
         self.assertEqual((code, out["hookSpecificOutput"]["permissionDecision"]), (2, "deny"))
+        self.assertRegex(out["systemMessage"], r"^\[tracekit\] Stopped your agent: Read .*\.aws/credentials\. Why: reading or touching a credentials file\.$")
         code, out = self.hook("Stop")
         self.assertEqual(code, 0)
         said = out["systemMessage"]

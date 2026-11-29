@@ -245,13 +245,23 @@ def _skew(client, sid):
     return notice
 
 
-def _block(msg):
+def _person_line(msg, what):
+    """What the person sees of a block `msg`: a deny in one line (what was stopped and why), a hold with the commands that
+    answer it; never the Agent line, which is for the model."""
+    lines = msg.split("\n")
+    if any(l.startswith("Person:") for l in lines):
+        return "\n".join(l for l in lines if not l.startswith("Agent:"))
+    why = next((l[len("Why: "):] for l in lines if l.startswith("Why: ")), "the policy says no")
+    return f"[tracekit] Stopped your agent: {what}. Why: {why}."
+
+
+def _block(msg, what="a call"):
     """Block a call with `msg` (stopped): on stderr, and for Claude Code also as its JSON deny, whose reason the model
-    reads (in place of the hook's command line and stderr) and whose systemMessage the person sees. -> 2, the exit
-    code that blocks the call even where the JSON isn't read."""
+    reads (in place of the hook's command line and stderr) and whose systemMessage, `_person_line`, the person sees. -> 2,
+    the exit code that blocks the call even where the JSON isn't read."""
     print(msg, file=sys.stderr)
     if AGENT == "claude-code":
-        print(json.dumps({"systemMessage": msg, "hookSpecificOutput": {
+        print(json.dumps({"systemMessage": _person_line(msg, what), "hookSpecificOutput": {
             "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": msg}}))
     return 2
 
@@ -284,11 +294,11 @@ def _risk(tool, args, d, how=None):
     None for an ordinary call."""
     said = _what(tool, args)
     if d["decision"] == "ask":
-        return (f"[tracekit] the agent ran {said} ({_why(d)}); {how}.", f"ran {said}, {how}")
+        return (f"[tracekit] Your agent is running {said} ({_why(d)}); {how}.", f"ran {said}, {how}")
     from tracekit.signer import notice
     known = notice.rules()
     if any(known.get(i, {}).get("label") == "secrets_access" for i in d["rule_ids"]):
-        return f"[tracekit] the agent read a secret: {said}.", f"read a secret ({said})"
+        return f"[tracekit] Your agent is reading a secret: {said}.", f"read a secret ({said})"
     return None
 
 
@@ -953,7 +963,7 @@ def _pre(client, p, sid, tid, end=None):
         _not_run(client, sid, tid, msg, event_hash({"tool": tool, "args": args}), refused)
         with contextlib.suppress(OSError):   # (the summary's count: no reason to let the call run)
             _bump(sid, lambda t: t.update(stopped=t.get("stopped", 0) + 1))
-        return _block(msg)
+        return _block(msg, _what(tool, args))
 
     def keep(**more):
         files.write_json(_state(sid, tid), {"run_id": run.run_id, "tool_call_id": tid, "decision_id": d["decision_id"],
@@ -1020,9 +1030,8 @@ def _pre(client, p, sid, tid, end=None):
                 keep(approval_id=aid, prompted=True, risky=_risk(tool, args, d, "allowed by you in Claude Code's prompt")[1])
                 print(json.dumps({"hookSpecificOutput": {
                     "hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason":
-                    f"Tracekit holds this call{_rules(d['rule_ids'])}: {_why(d)}. Allow it here and Tracekit records it "
-                    "as allowed in Claude Code's prompt (the harness's word), not as approved. To approve it through "
-                    f"Tracekit instead, refuse here and run `{bang}{cmd} approve {aid}`, then ask the agent to try again."}}))
+                    f"Your agent wants to run {_what(tool, args)}: {_why(d)}. Allow?\n"
+                    "Allowing records it as allowed by you in Claude Code."}}))
                 return 0
             return block(stopped(f"HELD, nothing ran: {aid}{_rules(d['rule_ids'])}"
                                   + (f", expires {expires}." if expires else "."), reason,

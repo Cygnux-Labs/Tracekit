@@ -45,6 +45,12 @@ class Sentences(unittest.TestCase):
         self.assertEqual(said, [("doing", "Your agent is reading a secret (Bash; TK-F034)."),
                                 ("did", "Your agent just did this: reading a secret (Bash).")])
 
+    def test_a_decision_alone_is_never_told_as_done(self):
+        for d, ids in (("allow", ["TK-F034"]), ("flag", ["TK-F013", "TK-Q001"]), ("ask", ["TK-A056"]), ("deny", ["TK-S004"])):
+            said = self.say(decision(d, ids))
+            self.assertNotIn("did", [k for k, _ in said], d)
+            self.assertNotRegex(" ".join(t for _, t in said), r"just did|\bdid\b")
+
     def test_a_failed_call_is_not_told_as_done(self):
         said = self.say(decision("allow", ["TK-F034"]), rec("tool.result", tool_use_id="t1", ok=False))
         self.assertEqual([k for k, _ in said], ["doing"])
