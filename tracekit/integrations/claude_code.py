@@ -33,7 +33,7 @@ refusal, a failure while a call waits for its approval, or any other error: bloc
 PostToolUse (declined in the harness's own permission prompt, interrupted, or an unreadable payload) is completed as
 an error at SessionEnd; one that is never completed is the signer's decided_not_completed gap. A held call put to Claude
 Code's prompt that gets none (the person refused it, or never answered) didn't run: its approval is withdrawn (NOT_RUN),
-unless the transcript shows its result went back to the model (_unfinished). In Code Mode (#862)
+unless the transcript holds its result or can't be read (_unfinished). In Code Mode (#862)
 each tool call the code makes is a call of its own here (a `repl_` id), the script its REPL call: a call from code
 another hook refused is completed at its REPL's PostToolUse with the error the code saw, when that call is certain
 (_refused_inner), and a script refused as a whole at SessionEnd with NO_POST_REPL.
@@ -1530,34 +1530,34 @@ def prompted(run, prompt):
     return full
 
 
-def _answered_ok(transcript, tid):
-    """Whether the transcript has a tool result for call `tid` that is not an error: the call ran and its result went
-    back to the model. False when the result is an error (Claude Code's own refusal reads as one) or none is there."""
+def _result_seen(transcript, tid):
+    """Whether the transcript has a tool result for call `tid`, error or not: True if it does, False when the
+    transcript is read and holds none, None when it can't be read (no path, a missing or unreadable file)."""
     try:
         with open(transcript, encoding="utf-8", errors="replace") as f:
             for line in f:
                 if tid in line and '"tool_result"' in line:
                     for b in (json.loads(line).get("message") or {}).get("content") or ():
                         if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") == tid:
-                            return not b.get("is_error")
+                            return True
     except (OSError, TypeError, ValueError, AttributeError):
-        pass
+        return None
     return False
 
 
 def _unfinished(client, sid):
     """Settle the session's calls that never got their PostToolUse at SessionEnd, when none can still be running. One
-    the person was asked about in Claude Code's own prompt (`prompted`) and whose result the transcript doesn't show
-    went back to the model was refused or never answered, so it didn't run: its approval is withdrawn (NOT_RUN) and no
-    gap is written for it. Any other (declined by another hook, interrupted, a payload this hook couldn't read, or a
-    prompted one whose result did go back) is completed as an error, so the signer doesn't write a
-    decided_not_completed gap for each; a prompted one that ran gets the signer's executed_against_policy gap."""
+    the person was asked about in Claude Code's own prompt (`prompted`) and whose result the transcript, when it can be
+    read, doesn't hold was refused or never answered, so it didn't run: its approval is withdrawn (NOT_RUN) and no
+    gap is written for it. Any other (declined by another hook, interrupted, a payload this hook couldn't read, a
+    prompted one whose result did go back, or one whose transcript can't be read) is completed as an error, so
+    the signer doesn't write a decided_not_completed gap for each; a prompted one that ran gets the signer's executed_against_policy gap."""
     for path in glob.glob(glob.escape(_state(sid)[:-len(".json")]) + ".*.json"):
         call, st = _load(path), _load(_state(sid))
         if isinstance(call, dict) and st and call.get("run_id") == st["run_id"] and "tool_call_id" in call:
             try:
-                if call.get("prompted") and call.get("approval_id") and not _answered_ok(
-                        st.get("transcript"), call["tool_call_id"]):
+                if call.get("prompted") and call.get("approval_id") and _result_seen(
+                        st.get("transcript"), call["tool_call_id"]) is False:
                     run, _ = _run(client, sid, register=False)
                     run.call("approval_abandon", approval_id=call["approval_id"], reason=NOT_RUN)
                 else:

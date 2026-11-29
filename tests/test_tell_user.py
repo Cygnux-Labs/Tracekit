@@ -393,6 +393,8 @@ class RealSigner(unittest.TestCase):
         from tracekit.integrations.claude_code import _state
         from tracekit.sdk.client import Client, RunHandle
         with open(_state("s1")) as f:
+            run_id = json.load(f)["run_id"]
+        with open(_state("s1")) as f:
             events = RunHandle(Client(), json.load(f)).call("read")["events"]
         harness = [e["data"] for e in events if e["type"] == "ext" and e["data"]["name"] == "approval.harness"]
         self.assertEqual([(d["tool_call_id"], d["harness"], d["via"], d["in_place_of_gap"]) for d in harness],
@@ -404,7 +406,10 @@ class RealSigner(unittest.TestCase):
                           if e["type"].startswith("approval") and e["type"] != "approval.request"],
                          [("approval.abandoned", APP_RAN)])
         from tracekit import view
-        rev = view.review([{"event": e, "hash": "h"} for e in events], mock.Mock(integrity="VERIFIED", assurance="dev"), "verified")
+        from tracekit.signer import service
+        store = service.reader({"data_dir": service.dev_data_dir()})   # the viewer reads the records as stored: with their source
+        self.addCleanup(store.close)
+        rev = view.review(list(store.iter_run("default", run_id)), mock.Mock(integrity="VERIFIED", assurance="dev"), "verified")
         self.assertEqual(dict(rev["holds"]), {"allowed by you in Claude Code (the app's word)": 1})
         # the signer's own notices of the same session, for any harness: the feed `tracekit watch` prints
         feed = os.path.join(home, notice.FEED)
@@ -453,13 +458,39 @@ class RealSigner(unittest.TestCase):
         self.assertEqual(self.hook("SessionEnd", reason="prompt_input_exit"), (0, None))
         return run.call("read")["events"]
 
+    def transcript(self, *results):
+        """A transcript file holding a tool result for each (tool_use_id, is_error) of `results`."""
+        tx = os.path.join(self.dir, "t.jsonl")
+        with open(tx, "w") as f:
+            f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": []}}) + "\n")
+            for tid, bad in results:
+                f.write(json.dumps({"type": "user", "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": tid, "content": "x", "is_error": bad}]}}) + "\n")
+        return tx
+
     def test_a_push_the_person_refused_in_the_prompt_is_not_recorded_as_run_against_policy(self):
-        events = self.session_end_events()
+        events = self.session_end_events(self.transcript(("another-call", False)))
         self.assertEqual([e["data"]["kind"] for e in events if e["type"] == "capture.gap"], [])
         self.assertEqual([e["type"] for e in events if e["type"].startswith("incident")], [])
         self.assertEqual([e["type"] for e in events if e["type"] == "tool.result"], [])
         self.assertEqual([(e["type"], e["data"]["reason"]) for e in events if e["type"] == "approval.abandoned"],
                          [("approval.abandoned", claude_code.NOT_RUN)])
+
+    def test_a_push_whose_transcript_cannot_be_read_is_completed_as_an_error_and_keeps_its_gap(self):
+        for transcript in (None, os.path.join(self.dir, "missing.jsonl")):
+            with self.subTest(transcript=transcript):
+                self.tearDown()
+                self.setUp()
+                events = self.session_end_events(transcript)
+                self.assertEqual([e["data"]["kind"] for e in events if e["type"] == "capture.gap"],
+                                 ["executed_against_policy"])
+                self.assertEqual([e["type"] for e in events if e["type"] == "approval.abandoned"], [])
+                self.assertEqual([e["data"]["ok"] for e in events if e["type"] == "tool.result"], [False])
+
+    def test_a_push_whose_transcript_holds_an_error_result_for_it_is_completed_as_an_error(self):
+        events = self.session_end_events(self.transcript(("t1", True)))
+        self.assertEqual([e["data"]["kind"] for e in events if e["type"] == "capture.gap"], ["executed_against_policy"])
+        self.assertEqual([e["type"] for e in events if e["type"] == "approval.abandoned"], [])
 
     def test_a_push_the_transcript_shows_ran_without_its_post_tool_use_keeps_its_gap(self):
         tx = os.path.join(self.dir, "t.jsonl")
