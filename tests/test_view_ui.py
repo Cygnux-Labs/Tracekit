@@ -4114,10 +4114,10 @@ class FinalQA(unittest.TestCase):
         self.assertEqual([(c, o, who, re.sub(r"<[^>]+>", "", what), html.unescape(why)) for c, o, who, what, why in rows], [
             ("s-ok", "APPROVED · RAN", "executor · run executor", "send_email · to=c.rao@example.com",
              "by uid:501 · not self-approved"),
-            ("dim", "EXPIRED", "coder · run coder", "Bash · command not recorded", "expired before anyone answered"),
+            ("dim", "EXPIRED", "coder · run coder", "Bash · command not recorded", "not answered in Tracekit before it expired: this approval ran no call"),
             # its last column was empty without the adapter's reason
             ("dim", "ABANDONED", "planner · run planner", "Bash · command not recorded",
-             "withdrawn by the agent's adapter before anyone answered: the call did not run · no answer; moved on")])
+             "withdrawn by the agent's adapter, not answered in Tracekit: the call did not run · no answer; moved on")])
         self.assertIn("ANSWERED OR ENDED", page)
         self.assertNotIn("ANSWERED<", page)
         # it said "1 waiting" and WAITING: nothing waits on a held call, which the agent's retry needs answered

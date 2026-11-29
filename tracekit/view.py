@@ -560,7 +560,7 @@ class Translator(observe.Translator):
                          f"{about or '?'}", "FINDING",
                          finding=v, cites=d.get("cites") or [], about=about)
         if t == "run.closing":
-            return [{**self._base(e, rec, "SessionEnd"), "reason": {"close_run": "closed by the agent",
+            return [{**self._base(e, rec, "SessionEnd"), "reason": {"close_run": "the session ended",
                                                                     "idle_timeout": "closed after the idle timeout"}
                      .get(d.get("reason"), d.get("reason"))}]
         if t == "model.exchange":
@@ -680,8 +680,8 @@ class Translator(observe.Translator):
             text = {"approval.consumed": f"the agent's retry of {asked} ran with the approved arguments" if retry
                     else "the approved call ran with the approved arguments",
                     "approval.expired": f"approved by {self.approvers.get(aid, '?')}, not used before it expired"
-                    if aid in self.approvers else "expired before anyone answered",
-                    "approval.abandoned": "withdrawn by the agent's adapter before anyone answered: the call did not "
+                    if aid in self.approvers else "not answered in Tracekit before it expired: this approval ran no call",
+                    "approval.abandoned": "withdrawn by the agent's adapter, not answered in Tracekit: the call did not "
                     "run" + (f" · {d['reason']}" if d.get("reason") else ""),
                     "approval.binding_mismatch": "the call's arguments differ from the approved ones: refused"}.get(
                 t, d.get("reason") or "")

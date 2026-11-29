@@ -351,6 +351,11 @@ class Translate(unittest.TestCase):
         self.assertEqual((stop["tape"], stop["title"]), ("SIGNER", "TURN ENDED · claude-code"))
         self.assertNotIn("content the run read", stop["text"])
 
+    def test_a_session_end_says_the_session_ended_not_that_the_agent_closed_it(self):
+        """A person who ends the session closes the run through the hook: "closed by the agent" was false."""
+        end, = self.feed(v2rec(9, "run.closing", {"reason": "close_run"}))
+        self.assertEqual(end["reason"], "the session ended")
+
     def test_a_run_writer_is_a_row_in_words(self):
         rows = self.feed(v2rec(1, "run.writer", {"identity": "uid:990777", "stream": "s2", "gateway": True}))
         self.assertEqual([(r["tape"], r["severity"], r["title"], r["text"]) for r in rows],
@@ -549,12 +554,12 @@ class Translate(unittest.TestCase):
         words = [(r["title"], r["text"], r["v2"]["approval"]) for r in rows if r["v2"].get("approval")
                  and r["v2"]["approval"] != "requested"]
         self.assertEqual(words, [
-            ("APPROVAL ABANDONED · Bash", "withdrawn by the agent's adapter before anyone answered: the call did not run · "
+            ("APPROVAL ABANDONED · Bash", "withdrawn by the agent's adapter, not answered in Tracekit: the call did not run · "
              "no answer; moved on", "abandoned"),
             ("APPROVAL ALREADY ENDED · Bash", "abandoned before the call tried to run: the call did not run", "ended"),
             ("APPROVAL NOT ANSWERED YET · Bash", "not answered yet when the call tried to run: the call did not run",
              "unanswered"),
-            ("APPROVAL EXPIRED · Bash", "expired before anyone answered", "expired")])
+            ("APPROVAL EXPIRED · Bash", "not answered in Tracekit before it expired: this approval ran no call", "expired")])
 
     def test_a_use_refused_because_a_person_revoked_it_reads_revoked(self):
         """A person revoked an agent's approval and the call came to use it: the signer refuses it as rejected (the
