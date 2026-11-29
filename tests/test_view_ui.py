@@ -4727,5 +4727,18 @@ class Truthful(unittest.TestCase):
         self.assertEqual(out[2][0], "s-ok")
 
 
+    def test_a_push_the_apps_own_prompt_allowed_has_a_wait_then_an_ok_bar_not_a_red_one(self):
+        needs_node(self)
+        out = json.loads(page_js(["wfBars"], """
+            const ANSWER = { reject: 1, approve: 1 }, wfOpen = () => false, wfStop = () => 0;
+            const a = { denied: false, error: false, flags: [], start: 10, end: 16, post: { ts: 16 }, retryOf: null, appAllowed: "allowed by you in Claude Code (the app's word)",
+                        appAllowedAt: 14, v2: { decision: "ask" }, approvals: [] };
+            process.stdout.write(JSON.stringify([wfBars(a), wfBars({ ...a, appAllowed: null })]));"""))
+        self.assertEqual(out[0], [["wait", 10, 14], ["ok", 14, 16]])
+        self.assertEqual(out[1][0][0], "deny")   # no word from anyone, and it ran: that stays red
+        # WHO ANSWERS names the app's own prompt when that is how the call was answered
+        self.assertIn("if (a.appAllowed) who = `you, in the app's own prompt: ", PAGE)
+
+
 if __name__ == "__main__":
     unittest.main()
