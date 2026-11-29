@@ -56,9 +56,17 @@ def rules():
 
 
 def _why(ids):
+    """What the first of rules `ids` says in words: a pack rule's reason, else a reserved id's (the engine's and the
+    signer's own), else that it is a rule of the person's own policy."""
+    from tracekit.policy2.compile import reserved_reason
     known = rules()
-    said = [known[i]["reason"] for i in ids if i in known and known[i].get("reason")]
-    return (said[0] if said else "something the policy watches").rstrip(".")
+    said = [known[i]["reason"] if i in known and known[i].get("reason") else reserved_reason(i) for i in ids]
+    return next((x for x in said if x), "a rule in your own policy").rstrip(".")
+
+
+def _ids(ids):
+    """The rule ids, last in a sentence: for a person who looks a rule up, never what the sentence is about."""
+    return f" Rules: {', '.join(ids)}." if ids else ""
 
 
 def call_frag(e):
@@ -175,7 +183,7 @@ APPS = {"claude-code": "Claude Code"}   # approval.harness's `harness`, as a per
 
 
 def _where(d):
-    return f"{d.get('tool', 'a tool')}; {', '.join(d.get('rule_ids') or ())}".rstrip("; ")
+    return d.get("tool", "a tool")
 
 
 class Words:
@@ -196,7 +204,7 @@ class Words:
         if t == "policy.decision":
             ids, tool = d.get("rule_ids") or [], d.get("tool", "a tool")
             if d["decision"] == "deny":
-                return ("deny", f"Your agent tried this and Tracekit stopped it: {_why(ids)} ({_where(d)}).",
+                return ("deny", f"Your agent tried this and Tracekit stopped it: {_why(ids)} ({_where(d)}).{_ids(ids)}",
                         call_frag(e))
             if d["decision"] == "ask":
                 self._keep(self.decisions, d.get("decision_id"), (tool, ids))
@@ -208,13 +216,13 @@ class Words:
             if risky:
                 what = "reading a secret" if secret else _why([i for i in ids if known.get(i, {}).get("when")])
                 self._keep(self.calls, d.get("tool_use_id"), [tool, what, True])
-                return ("doing", f"Your agent is {what if secret else 'doing something risky: ' + what} ({_where(d)}).",
+                return ("doing", f"Your agent is {what if secret else 'doing something risky: ' + what} ({_where(d)}).{_ids(ids)}",
                         call_frag(e))
             return None
         if t == "approval.request":
             tool, ids = self.decisions.get(d.get("decision_id"), ("a tool", d.get("rule_ids") or []))
-            return "ask", (f"Your agent is trying this and waits for you: {_why(ids)} ({tool}; {', '.join(ids)}). Are you sure? "
-                           f"`tracekit approvals show {d['approval_id']}`"), f"#approval={d['approval_id']}"
+            return "ask", (f"Your agent is trying this and waits for you: {_why(ids)} ({tool}). Are you sure? "
+                           f"`tracekit approvals show {d['approval_id']}`.{_ids(ids)}"), f"#approval={d['approval_id']}"
         if t == "approval.consumed" and d.get("tool_use_id") in self.calls:
             self.calls[d["tool_use_id"]][2] = True
             return None
@@ -234,7 +242,7 @@ class Words:
             return "gap", f"The record has a gap: {d.get('reason') or d.get('kind', 'unknown')}.", call_frag(e)
         if t in INCIDENT:
             return "incident", (f"Tracekit {t.replace('.', ' ')}: {d.get('trigger') or d.get('state') or 'see the viewer'}"
-                                f"{' (' + ', '.join(d['rule_ids']) + ')' if d.get('rule_ids') else ''}."), run_frag(e.get("run_id", ""))
+                                f".{_ids(d.get('rule_ids'))}"), run_frag(e.get("run_id", ""))
         return None
 
 

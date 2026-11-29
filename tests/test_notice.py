@@ -31,18 +31,34 @@ class Sentences(unittest.TestCase):
 
     def test_a_deny_says_what_was_tried_and_stopped(self):
         self.assertEqual(self.say(decision("deny", ["TK-S004"], tool="Read")), [(
-            "deny", "Your agent tried this and Tracekit stopped it: reading or touching a credentials file (Read; TK-S004).")])
+            "deny", "Your agent tried this and Tracekit stopped it: reading or touching a credentials file (Read). Rules: TK-S004.")])
+
+    def test_every_reserved_rule_id_has_a_plain_reason_in_a_notice(self):
+        """The TK-SHELL-PARSE hold said "something the policy watches": the engine's and signer's own ids had no reason
+        in the packs the notices read."""
+        from tracekit.policy2 import compile as policy_compile
+        for rid in sorted(policy_compile.RESERVED_IDS):
+            self.assertTrue(policy_compile.reserved_reason(rid), rid)
+            [(_, text)] = self.say(decision("deny", [rid], tool="Bash"))
+            self.assertNotIn("policy watches", text, rid)
+            self.assertIn(policy_compile.reserved_reason(rid).rstrip("."), text)
+        self.assertIn("a rule in your own policy", self.say(decision("deny", ["TK-MINE-1"]))[0][1])
+
+    def test_the_rule_ids_come_last_never_first(self):
+        text = self.say(decision("deny", ["TK-S004", "TK-F005"], tool="Read"))[0][1]
+        self.assertTrue(text.endswith("Rules: TK-S004, TK-F005."), text)
+        self.assertNotIn("TK-", text.split("Rules:")[0])
 
     def test_a_hold_asks_the_person_with_the_command_to_answer_it(self):
         said = self.say(decision("ask", ["TK-A056"]), rec("approval.request", approval_id="apr-1", decision_id="d1",
                                                           rule_ids=["TK-A056"]))
         self.assertEqual(said, [("ask", "Your agent is trying this and waits for you: a push to the default branch or of "
-                                        "tags, or a publish or deploy (Bash; TK-A056). Are you sure? "
-                                        "`tracekit approvals show apr-1`")])
+                                        "tags, or a publish or deploy (Bash). Are you sure? "
+                                        "`tracekit approvals show apr-1`. Rules: TK-A056.")])
 
     def test_a_secret_read_is_told_while_it_runs_and_when_it_is_done(self):
         said = self.say(decision("allow", ["TK-F034"]), rec("tool.result", tool_use_id="t1", ok=True))
-        self.assertEqual(said, [("doing", "Your agent is reading a secret (Bash; TK-F034)."),
+        self.assertEqual(said, [("doing", "Your agent is reading a secret (Bash). Rules: TK-F034."),
                                 ("did", "Your agent just did this: reading a secret (Bash).")])
 
     def test_a_decision_alone_is_never_told_as_done(self):
@@ -90,7 +106,7 @@ class Sentences(unittest.TestCase):
                          [("gap", "The record has a gap: the tailer stopped.")])
         self.assertEqual(self.say(rec("capture.gap", kind="tailer_lost")), [("gap", "The record has a gap: tailer_lost.")])
         self.assertEqual(self.say(rec("incident.opened", trigger="executed_against_policy", rule_ids=["TK-X"])),
-                         [("incident", "Tracekit incident opened: executed_against_policy (TK-X).")])
+                         [("incident", "Tracekit incident opened: executed_against_policy. Rules: TK-X.")])
 
     def test_the_call_arguments_are_never_in_a_sentence(self):
         said = self.say(rec("policy.decision", decision="allow", rule_ids=["TK-F034"], tool="Bash", tool_use_id="t1",
@@ -126,7 +142,7 @@ class Channels(unittest.TestCase):
         out = io.StringIO()
         notice.watch(path, out, follow=False)
         self.assertRegex(out.getvalue(), r"^\d\d:\d\d:\d\d Your agent tried this and Tracekit stopped it: reading or "
-                                         r"touching a credentials file \(Read; TK-S004\)\. \[see it: run `tracekit view --dev`\]\n$")
+                                         r"touching a credentials file \(Read\)\. Rules: TK-S004\. \[see it: run `tracekit view --dev`\]\n$")
 
     def test_watch_follows_and_tells_only_what_comes_after_it_started(self):
         path = os.path.join(self.dir, notice.FEED)

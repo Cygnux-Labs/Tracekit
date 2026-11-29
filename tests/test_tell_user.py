@@ -311,15 +311,15 @@ class RealSigner(unittest.TestCase):
         self.assertEqual(len(told), 5, told)
         link = lambda frag: r" " + see % frag   # noqa: E731
         seq = r"run=[0-9a-f]+&seq=\d+"
-        self.assertRegex(told[0], r"^Your agent is reading a secret \(Bash; TK-F034\)\." + link(seq) + "$")
+        self.assertRegex(told[0], r"^Your agent is reading a secret \(Bash\)\. Rules: TK-F034\." + link(seq) + "$")
         self.assertRegex(told[1], r"^Your agent just did this: reading a secret \(Bash\)\." + link(seq) + "$")
         self.assertRegex(told[2], r"^Your agent is trying this and waits for you: a push to the default branch or of tags, "
-                                  r"or a publish or deploy \(Bash; TK-A056.*\)\. Are you sure\? `tracekit approvals show "
-                                  r"apr-[0-9a-f]+`" + link("approval=apr-[0-9a-f]+") + "$")
+                                  r"or a publish or deploy \(Bash\)\. Are you sure\? `tracekit approvals show "
+                                  r"apr-[0-9a-f]+`\. Rules: TK-A056.*\." + link("approval=apr-[0-9a-f]+") + "$")
         self.assertRegex(told[3], r"^Your agent just did this after you allowed it in Claude Code: a push to the default "
                                   r"branch or of tags, or a publish or deploy \(Bash\)\." + link(seq) + "$")
         self.assertRegex(told[4], r"^Your agent tried this and Tracekit stopped it: reading or touching a credentials file "
-                                  r"\(Read; TK-S004, TK-F005, TK-F033\)\." + link(seq) + "$")
+                                  r"\(Read\)\. Rules: TK-S004, TK-F005, TK-F033\." + link(seq) + "$")
 
     def test_a_hold_with_the_prompt_off_is_blocked_and_nothing_is_said_of_an_app_allowing_it(self):
         with mock.patch.dict(os.environ, {claude_code.ASK_ENV: "0"}):
