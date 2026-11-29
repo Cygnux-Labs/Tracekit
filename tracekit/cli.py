@@ -379,6 +379,7 @@ def _parser():
     sub.add_parser("down", help="stop the local signer (dev mode)")
     p = sub.add_parser("doctor", help=f"check this setup (v1/v2 system mode, the dev signer); {wiki_url('docs/doctor.md')}")
     p.add_argument("--json", action="store_true", help="print [{id, status, detail, fix}]")
+    p.add_argument("--verbose", action="store_true", help="list every check, not only the warnings and failures")
     p.add_argument("--config", help="check the v2 signer of this signer.yaml")
     p.add_argument("--k8s", action="store_true", help="check the Kubernetes pod doctor runs in (or --manifests)")
     p.add_argument("--manifests", metavar="DIR", help="with --k8s: check these rendered manifests instead")
@@ -988,7 +989,7 @@ def _run(a):
         return 0
     if a.cmd == "doctor":
         from . import doctor
-        return doctor.main(a.config, a.json, a.k8s, a.manifests, a.issuer_key, a.reviewer)
+        return doctor.main(a.config, a.json, a.k8s, a.manifests, a.issuer_key, a.reviewer, a.verbose)
     if a.cmd == "uninstall" and (a.v2 or a.system or a.purge or a.user):
         from . import install
         if a.system:

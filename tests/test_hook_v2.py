@@ -2106,14 +2106,14 @@ class InitV2(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "Windows has no POSIX key modes: D-KEYS-MODE warns there")
     def test_doctor_right_after_init_ends_with_dev_setup_ok(self):
-        """Review of #628: the Claude Code quickstart says doctor ends with `dev setup OK` once init has run, but before
+        """Review of #628: the Claude Code quickstart says doctor reads `dev setup OK` once init has run, but before
         the dev signer's first start it warned "start the signer once" three times."""
         from tracekit import client, doctor
         self.assertEqual(self.init("--dev", "--v2")[0], 0)
         with mock.patch.object(client, "system_config", return_value=None), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(doctor.main(), 0)
-        self.assertEqual(out.getvalue().splitlines()[-1], "dev setup OK: every call is decided and recorded, but the "
+        self.assertEqual(out.getvalue().splitlines()[0], "dev setup OK: every call is decided and recorded, but the "
                                                           "agent runs as you and could switch Tracekit off; system "
                                                           "mode or Tracekit Box close that (D-PROCESS-BOUNDARY)",
                          out.getvalue())
