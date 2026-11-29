@@ -709,6 +709,8 @@ tracekit report --json > week.json                      # the same report as one
 tracekit report --share                                 # its counts alone, to post as a field report
 ```
 
+When a hook kept what the agent did while the signer was down, the report says so under the gaps: `Signer outages: 2, 9 events in the hooks' accounts (1 failed its integrity check)` (`outages` in `--json`).
+
 It takes the viewer's store options (`--dev`, the default; `--config`; `--data-dir`; `--log-vkey`) and needs the same
 access to the store. A `--since` that isn't before `--until` (by default, now), or a time no date can
 name, exits 2 before any run is read. The HORIZON demo's four agents (a planner and the coder, researcher and reviewer it starts), every

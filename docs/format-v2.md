@@ -352,6 +352,43 @@ record's `salt_id` like `args_commitment`, so neither a path nor a file's conten
 bytes. `paths_commitment` (`"hmac-sha256:"` + hex over the list of paths, under the same salt) is what the content vault's copy of the paths opens, which a local viewer reads like a call's arguments. `more` counts the changes beyond the 200 listed and `truncated` says the scan hit its time or file cap. The hook looks at the folder before and after each call, not between calls, so a person's edit between two calls is no call's change; the look costs time ([limits](limits.md)). The
 signer commits what the hook sends: it does not check the hook saw all, or any, of what changed.
 
+### Spool
+
+`ext.spool.window` and `ext.spool.event` (format 1.9, [limits](limits.md)): the hook's account of what the agent did while
+the signer was down, which the hook kept and sent to the signer's `spool` call when the signer answered again. The signer
+writes them in one transaction, in this order: the `client_counter_gap` the missing client_seq values make (with `from_ts`,
+the time of the stream's last record, and `to_ts`, now), one `spool.window`, and one `spool.event` for each line, in line
+order. They are `ext` records of source `signer` whose data says `source: hook`: the hook's word, never a decision or a
+result, so no run label, provenance index or detector reads them and they close no gap.
+
+`{name: spool.window, source: hook, agent, spooled_under, first, lines, next, sealed, last, from_ts, to_ts, gap_seq,
+missed_events, integrity, duplicates, outside_bound, dropped, signer_up_since}`. `spooled_under` is the run the lines were
+kept for (the sending run's own, or an earlier run of the same owner, when an outage outlived an idle close); `first` and
+`lines` are the first index and the number of lines written; `next` is the index the spool goes on at, and `sealed` the
+line count its seal states; `gap_seq` is the run_seq of the gap it came with; `missed_events` is that gap's count when this
+window is the first of it; `dropped` counts events the hook left undescribed past its caps. `integrity` is `ok`, `edited at
+i` (a line's MAC failed), `truncated at i` (an index is missing, or the seal counts more lines than came) or `seal bad`.
+`duplicates` counts lines the run already had (a send that timed out after it was written, or a spool sent twice),
+`outside_bound` lines timed outside the window the signer's own records bound, and `signer_up_since` is when this signer
+process started: before `from_ts` it was already running when the window began, so the hook couldn't reach it or the
+account isn't what it says.
+
+`{name: spool.event, source: hook, window_seq, i, ts, event: pre|post|observe, mac: ok|bad, salt_id, tool?, tool_call_id?,
+decision?: allowed|blocked|asked, why?, status?, client_seq?, events?, input_source?, trust?, prompted?, differs?,
+args_commitment?, result_commitment?, value_commitment?}`. `i` and `ts` are the hook's; each line's MAC is HMAC-SHA-256 over
+its JCS bytes without `mac`, under a key that moves on one step for each line (`k[i+1] = SHA-256("next" || k[i])`) from a root
+key the signer derives from its run-token secret, the tenant and the run (`register_run`'s `spool_key`); an agent that takes
+the key after line j can write lines from j on, never alter an earlier one. The seal is a MAC of the line count and
+`dropped` under the key the next line would take. The commitments are salted under the record's `salt_id`, like
+`args_commitment`; the content vault holds the command or the prompt. `events` is how many client_seq values the line's failed
+sends took, and `differs` that the line's arguments aren't those of a call the run recorded under the same id.
+
+A verifier from 1.9 (`signer outages`) checks the shapes, that each window names a `client_counter_gap` of its run before it,
+that its lines are the ones it counts and, where it is the first window of its gap, that they number what the gap counted
+missed, and says `the hook's account of signer outages: W window(s), N event(s)`. It warns on an integrity that isn't `ok`, a
+line whose MAC failed, `outside_bound`, a signer that was already running, and a spool whose seal counts more lines than
+the windows hold. A verifier before 1.9 verifies the records and says it did not interpret the names.
+
 `ext.approval.harness` (format 1.9, [approvals](approvals.md)): the app's word that its own prompt allowed a call the
 policy held, an `ext` record the signer writes from `complete`'s `app_allowed` field, before the call's `tool.result`:
 `{name: approval.harness, tool_call_id, source: hook, harness, via: prompt, in_place_of_gap}`. `harness` names the app
@@ -721,6 +758,8 @@ a new critical row, so a verifier from 1.4.0 on keeps verifying later bundles:
 - `workspace.effect` is non-critical: it is the hook's report of files that changed around a call, beside every record
   a verifier reads; without it every line stays true, and a verifier that reads it adds a `workspace effects` line
   (`the hook saw n file(s) change around n call(s)`, a warning when a record is not as the signer writes it).
+- `spool.window` and `spool.event` are non-critical: they are the hook's account of an outage, beside the gap that stays
+  true without them; a verifier that reads them adds a `signer outages` line (a warning when the account doesn't add up).
 - `approval.harness` is non-critical: it is the app's report beside records that stay true without it (the call ran
   after a hold; a verifier before 1.9 reads no gap for it, which is what the signer wrote); a verifier that reads it adds an
   `app approvals` line (`n held call(s) ran after the person allowed them in the app's own prompt`, a warning when a
