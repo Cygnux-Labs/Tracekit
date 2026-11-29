@@ -452,6 +452,10 @@
       color: var(--green)
     }
 
+    .chain.warn {
+      color: var(--yellow)
+    }
+
     .chain.bad {
       color: var(--red);
       font-weight: 600
@@ -1057,7 +1061,8 @@
       border-color: var(--red)
     }
 
-    .vchip.pending {
+    .vchip.pending,
+    .vchip.samesigner {
       color: var(--yellow)
     }
 
@@ -1108,6 +1113,12 @@
 
     .tgt {
       color: var(--text)
+    }
+
+    .c-st .rid {
+      display: block;
+      color: var(--faint);
+      font-size: 10px
     }
 
     .dim {
@@ -1168,6 +1179,11 @@
     .sev.info {
       background: var(--blue);
       color: var(--ink);
+    }
+
+    .sev.stopped {
+      border: 1px solid var(--green);
+      color: var(--green)
     }
 
     .al .tx {
@@ -1677,7 +1693,8 @@
     }
 
     #wf .nm b {
-      flex: 0 1 auto;
+      flex: 0 0 auto;
+      max-width: 12ch;
       min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -1685,8 +1702,8 @@
     }
 
     #wf .ar {
-      flex: 1 1 0;
-      min-width: 0;
+      flex: 1 1 auto;
+      min-width: 14ch;
       overflow: hidden;
       text-overflow: ellipsis;
       color: var(--muted)
@@ -1920,6 +1937,11 @@
     #wf .seal.ok {
       background: color-mix(in srgb, var(--green) 14%, transparent);
       color: var(--green)
+    }
+
+    #wf .seal.warn {
+      background: color-mix(in srgb, var(--yellow) 14%, transparent);
+      color: var(--yellow)
     }
 
     #wf .seal.bad {
@@ -5652,6 +5674,31 @@
       return ended(a) ? ["dim", "NO RESULT"] : ["s-run", "RUNNING"];
     }
 
+    // a call in plain words: "Ran pytest -q", "Tried cat ~/.aws/credentials: stopped", "git push origin main: held for you".
+    // It is made of the tool, the arguments the signer kept (none kept: said so) and the call's state (callState's words);
+    // its rule ids go to the end of the row (callRules)
+    const VERBS = Object.assign(Object.create(null), { Bash: ["Ran", ""], Read: ["Read", "to read"], Edit: ["Edited", "to edit"], MultiEdit: ["Edited", "to edit"], Write: ["Wrote", "to write"], NotebookEdit: ["Edited", "to edit"], WebFetch: ["Fetched", "to fetch"], WebSearch: ["Searched for", "to search for"], Grep: ["Searched for", "to search for"], Glob: ["Listed", "to list"] });
+    const callSubject = a => a.input && Object.keys(a.input).length ? rel(subject(a.tool, a.input), a.pre?.cwd).replace(/\s+/g, " ").trim() : (a.tool === "Bash" ? "command" : "arguments") + " not recorded";
+    const callRules = a => (a.v2 ? (a.v2.rules || []).map(x => x.id) : a.reasons || []).join(" ");
+    function callSentence(a) {
+      const what = callSubject(a), lost = / not recorded$/.test(what), [past, inf] = VERBS[a.tool] || [a.tool, ""];
+      const named = lost ? (a.tool === "Bash" ? "a Bash call (" + what + ")" : "(" + what + ")") : what;
+      const bare = a.tool === "Bash" ? named : a.tool + " " + named, did = VERBS[a.tool] ? past + " " + named : bare, tried = "Tried " + (inf ? inf + " " : a.tool === "Bash" ? "" : a.tool + " ") + named;
+      const w = callState(a)[1];
+      if (/^BLOCKED · RAN ANYWAY/.test(w)) return did + ": the policy blocked it, but it ran";
+      if (w === "BLOCKED") return tried + ": stopped";
+      if (w === "FAILED") return did + ": failed";
+      if (w === "TO ANSWER") return bare + ": held for you";
+      if (/RAN ANYWAY/.test(w)) return did + ": held, but it ran without an answer";
+      if (w === "NOT ANSWERED") return bare + ": held, nobody answered";
+      if (/^APPROVED/.test(w)) return (/RAN/.test(w) ? did : bare) + ": held, then approved";
+      if (w === "OK") return did;
+      if (w === "⚑ OK") return did + " (flagged)";
+      if (w === "RUNNING") return did + " (running)";
+      if (w === "NO RESULT") return did + ": no result";
+      return bare + ": held, then " + w.toLowerCase();
+    }
+
     // a model turn, for the TIMELINE: from the agent's previous record to this one (a turn records no start of its own)
     const llmTurn = (a, r, tin, tout) => ({ ts: r.ts, from: a.before, agent: a, model: r.model, tin, tout, cr: r.usage?.cache_read_input_tokens || 0, cw: r.usage?.cache_creation_input_tokens || 0, started: r.started, rec: r });
     function ingest(r) {
@@ -5719,7 +5766,7 @@
           f.last = a; f.acts.push(act); S.files.set(p, f);
         }
         if (act.tool === "Agent" || act.tool === "Task") S.spawnQ.push(act);
-        if (act.denied) { a.blocked++; alert("high", `BLOCKED ${act.tool}: ${act.target}`, act.reasons.join("; "), act, r.ts, a, "BLOCKED · " + (act.reasons.join(" ") || act.tool)); }
+        if (act.denied) { a.blocked++; alert("stopped", `BLOCKED ${act.tool}: ${act.target}`, act.reasons.join("; "), act, r.ts, a, "BLOCKED · " + (act.reasons.join(" ") || act.tool)); }
         for (const f of act.flags) {
           if (f === "denied" || (act.v2 && f === "held_for_approval")) continue;  // v2: its approval.request is the alert
           a.flags++;
@@ -5733,6 +5780,7 @@
         const act = r.v2 ? (r.v2.decision_id ? S.did?.get(didKey(r)) : latestAct(r, a => couldRun(a.v2, a.approvals))) : S.actions.get(r.tool_use_id) || S.actList.slice().reverse().find(x => !x.post && x.tool === r.tool_name && JSON.stringify(x.input) === JSON.stringify(r.tool_input || {}));
         if (!act) return;
         act.post = r; act.end = r.ts; act.ms = r.duration_ms ?? Math.round((r.ts - act.start) * 1000);
+        for (const al of S.alerts) if (al.ref === act && al.sev === "stopped") al.sev = "high";   // it ran anyway: that got through
         const resp = r.tool_response;
         act.error = !!(r.failed || (resp && typeof resp === "object" && (resp.is_error || resp.error || resp.interrupted)));
         if (act.error) { act.flags.push("error"); act.agent.errors++; alert("med", `FAILED ${act.tool}`, act.target, act, r.ts, act.agent); }
@@ -5897,7 +5945,9 @@
     // RV "waterfall" is the run's TIMELINE (an old link's view=timeline was the why log's events: CALLS shows them)
     const PAGES = ["desk", "runs", "live", "approvals", "permissions", "horizon", "influence", "tips", "fleet"];
     const RVIEWS = ["overview", "calls", "waterfall", "graph", "why", "agents", "evidence"], RVNAME = { waterfall: "TIMELINE" };
-    let PAGE = "desk", RV = "calls", CALLSLOG = false;
+    // a run opens on its story, the calls in the order they happened (TIMELINE); OVERVIEW lists tools, not calls
+    const STORY = "waterfall";
+    let PAGE = "desk", RV = STORY, CALLSLOG = false;
     // a view by any of its names, old (links, the why views' own buttons) or new; MAP was HORIZON's first name
     function show(v) {
       if (v === "live") return goLive();
@@ -5910,7 +5960,7 @@
       const by = [...RUNS.values()].sort((x, y) => (y.state === "open") - (x.state === "open") || String(y.first_ts || "").localeCompare(String(x.first_ts || "")));
       if (!by.length) { PAGE = "runs"; return; }
       if (by[0].id !== scope) setScope(by[0].id);
-      PAGE = "run"; RV = "calls"; CALLSLOG = false;
+      PAGE = "run"; RV = STORY; CALLSLOG = false;
     }
     // the why panel's view for this page: a run's why views, PERMISSIONS and INFLUENCE; "desk" is none
     const centre = () => PAGE === "run" ? ({ calls: CALLSLOG ? "timeline" : "desk", waterfall: "desk" }[RV] ?? RV)
@@ -5931,7 +5981,7 @@
       const d = r.decisions || {}, gaps = Object.values(r.gaps || {}).reduce((x, y) => x + y, 0), calls = Object.values(d).reduce((x, y) => x + y, 0);
       const t0 = Date.parse(r.first_ts) / 1000, t1 = Date.parse(r.last_ts) / 1000, [exp, trust, ver] = runCmds(r);
       put("runhead", crumb + `<h1>${esc(r.agent || "run")}</h1><div class="meta">${esc([r.id, r.tenant && r.tenant !== "default" ? "tenant " + r.tenant : "", t0 ? `started ${fmtD(t0)} ${fmtT(t0)} ${TZ}` : "", t1 ? runLength(r) : "", r.state, r.records != null ? plural(r.records, "record") : ""].filter(Boolean).join(" · "))}</div>`
-        + `<div class="cnt">` + vchip(r.verdict) + `<span class="tag">${esc(plural(calls, "call"))}</span>${d.deny ? `<span class="tag deny">${esc(d.deny)} blocked</span>` : ""}${runHeld(r) ? `<span class="tag held">${esc(runHeld(r))} held</span>` : ""}${d.flag ? `<span class="tag flag">${esc(d.flag)} flagged</span>` : ""}${gaps ? `<span class="tag deny">${esc(plural(gaps, "gap"))}</span>` : ""}</div>`
+        + `<div class="cnt">` + vchip(r) + `<span class="tag">${esc(plural(calls, "call"))}</span>${d.deny ? `<span class="tag deny">${esc(d.deny)} blocked</span>` : ""}${runHeld(r) ? `<span class="tag held">${esc(runHeld(r))} held</span>` : ""}${d.flag ? `<span class="tag flag">${esc(d.flag)} flagged</span>` : ""}${gaps ? `<span class="tag deny">${esc(plural(gaps, "gap"))}</span>` : ""}</div>`
         + (r.decisions ? `<div class="acts"><span>EXPORT <code class="shell">${esc(exp)}</code>` + cp(exp) + `</span><span>TRUST <code class="shell">${esc(trust)}</code>` + cp(trust) + `</span><span>VERIFY <code class="shell">${esc(ver)}</code>` + cp(ver) + `</span></div>` : ""));
     }
     // RUNS: every run with its counts and verdict, newest first, each opening its page; then the why logs' runs
@@ -5942,7 +5992,7 @@
         + list.map(r => {
           const d = r.decisions || {}, gaps = Object.values(r.gaps || {}).reduce((x, y) => x + y, 0), t0 = Date.parse(r.first_ts) / 1000, t1 = Date.parse(r.last_ts) / 1000;
           return `<tr class="row" data-openrun="${esc(r.id)}" tabindex="0"><td title="${esc(r.id)}">${esc(r.id.slice(0, 8))}${r.tenant && r.tenant !== "default" ? `<br><span class="dim">tenant ${esc(r.tenant)}</span>` : ""}</td><td class="s-flag">${esc(r.agent || "run")}</td><td class="dim">${esc(t0 ? fmtD(t0) + " " + fmtT(t0) : "")}</td><td class="dim">${esc(t1 ? runLength(r) : "")}</td><td>${esc(r.state || "")}</td>`
-            + `<td data-h="CALLS">${esc(Object.values(d).reduce((x, y) => x + y, 0))}</td><td data-h="BLOCKED" class="${d.deny ? "s-deny" : "dim"}">${esc(d.deny || 0)}</td><td data-h="HELD" class="${runHeld(r) ? "s-flag" : "dim"}">${esc(runHeld(r))}</td><td data-h="FLAGGED" class="${d.flag ? "s-flag" : "dim"}">${esc(d.flag || 0)}</td><td data-h="GAPS" class="${gaps ? "s-err" : "dim"}">${esc(gaps)}</td><td>` + vchip(r.verdict, r.label) + `</td></tr>`;
+            + `<td data-h="CALLS">${esc(Object.values(d).reduce((x, y) => x + y, 0))}</td><td data-h="BLOCKED" class="${d.deny ? "s-deny" : "dim"}">${esc(d.deny || 0)}</td><td data-h="HELD" class="${runHeld(r) ? "s-flag" : "dim"}">${esc(runHeld(r))}</td><td data-h="FLAGGED" class="${d.flag ? "s-flag" : "dim"}">${esc(d.flag || 0)}</td><td data-h="GAPS" class="${gaps ? "s-err" : "dim"}">${esc(gaps)}</td><td>` + vchip(r, r.label) + `</td></tr>`;
         }).join("") + `</tbody></table>` + (list.length ? "" : `<div class="empty">No runs yet.</div>`)
         + (DROPPED ? `<p class="dim" style="padding:0 8px">${esc(`The live view keeps the newest ${MAXREC} records; ${DROPPED} older ones left it. Every run stays in this list with its verdict.`)}</p>` : "")
         + (document.querySelector('.nav a[href="/runs"]') ? `<p style="padding:0 8px">Every log of this deployment, searchable: the <a href="/runs">runs page</a>.</p>` : ""));
@@ -6305,7 +6355,7 @@
         + `<div class="sec">ANSWERED OR ENDED</div><table class="wt"><tbody>` + (done.slice(0, 100).map(r => {
           const kept = r.rec.tool_input && Object.keys(r.rec.tool_input).length, ans = r.ans || r.answers.filter(x => x.v2.approval !== "requested").pop();
           return `<tr class="row" data-orun="${esc(r.rec.session_id)}" data-oseq="${esc(r.rec.tk_seq)}"><td class="dim">${esc(fmtT(r.rec.ts))}</td><td class="${esc(r.out[0])}">${esc(r.out[1])}</td><td>${esc(`${r.rec.agent} · run ${String(r.rec.session_id).slice(0, 8)}`)}</td>`
-            + `<td>${esc(r.rec.tool_name)} · <span class="${kept ? "" : "dim"}">${esc(kept ? subject(r.rec.tool_name, r.rec.tool_input).slice(0, 200) : "arguments not kept")}</span></td><td class="dim">${esc((ans ? ans.text : "nobody answered before the run ended") + (r.ranBy ? ` · its retry ${r.ranBy.rec.v2.tool_use_id} ran with the approved arguments` : ""))}</td></tr>`;
+            + `<td>${esc(r.rec.tool_name)} · <span class="${kept ? "" : "dim"}">${esc(kept ? subject(r.rec.tool_name, r.rec.tool_input).slice(0, 200) : r.rec.tool_name === "Bash" ? "command not recorded" : "arguments not recorded")}</span></td><td class="dim">${esc((ans ? ans.text : "nobody answered before the run ended") + (r.ranBy ? ` · its retry ${r.ranBy.rec.v2.tool_use_id} ran with the approved arguments` : ""))}</td></tr>`;
         }).join("") || `<tr><td class="empty">None in the live view.</td></tr>`) + `</tbody></table>`);
       $("apprsum").textContent = [`${waitingCount()} ${OPENHOLD}`, ...[...by].map(([o, n]) => `${n} ${o}`)].join(" · ");
     }
@@ -6322,7 +6372,7 @@
         else if (/^\s+\S/.test(l) && checks.length) checks[checks.length - 1].problems.push(l.trim());
       }
       const fail = checks.find(c => c.status === "fail"), ok = r.verdict === "verified";
-      const stamp = ok ? (STOPPED ? ["wait", "VERIFIED · CHECKS STOPPED"] : ["ok", "VERIFIED"]) : r.verdict === "failed" ? ["bad", "FAILED" + (fail ? " · " + fail.check.toUpperCase() : "")]
+      const stamp = ok ? (STOPPED ? ["wait", "VERIFIED · CHECKS STOPPED"] : sameSigner(r) ? ["wait", "VERIFIED · SAME-USER SIGNER"] : ["ok", "VERIFIED"]) : r.verdict === "failed" ? ["bad", "FAILED" + (fail ? " · " + fail.check.toUpperCase() : "")]
         : r.verdict === "pending" ? ["wait", "PENDING"] : ["bad", "NOT CHECKED"];
       return { ok, checks, stamp, total: Math.max(r.records || 0, all.length), rows: rows.map(x => {
         const a = (x.event === "PreToolUse" || x.event === "PostToolUse") && S.actions.get(tuid(x));   // a call: its tool and target
@@ -7134,7 +7184,7 @@
       const left = e.total - e.rows.length;
       // the verdict and its checks first; the chain walk (up to WALK_MAX rows) after them
       put("whyv", `<div class="evid"><div><div class="sec">CHECKS · THE VIEWER'S VERIFIER REPORT</div>`
-        + `<div class="stamp ${esc(e.stamp[0])}">${esc(e.stamp[1])}</div><div class="dim pad">THE VIEWER'S CHECK, OPERATOR-SIDE: tracekit view exported this run's bundle and ran the verifier on it. This is its result; the page itself checks nothing.</div>`
+        + `<div class="stamp ${esc(e.stamp[0])}">${esc(e.stamp[1])}</div>${sameSigner(r) ? `<div class="dim pad">${esc(SAME_USER)}</div>` : ""}<div class="dim pad">THE VIEWER'S CHECK, OPERATOR-SIDE: tracekit view exported this run's bundle and ran the verifier on it. This is its result; the page itself checks nothing.</div>`
         + `<ul class="checks">` + e.checks.map(c => {
           const [cls, m] = MARK[c.status] || ["dim", "·"];
           return `<li><span class="${esc(cls)}">${esc(m)}</span><span><span class="${esc(c.status === "pass" ? "" : cls)}">${esc(c.check)}</span>${c.detail ? `<span class="dim"> — ${esc(c.detail)}</span>` : ""}` + c.problems.map(p => `<div class="${esc(cls)}">${esc(p)}</div>`).join("") + `</span></li>`;
@@ -7184,7 +7234,7 @@
       if (V2 && run !== scope && (!run || RUNS.has(run))) setScope(run);
       // a page by name; else a view by its old or new name; else a run's page for a run, DESK without one
       if ([...PAGES, "map"].includes(p.get("page"))) show(p.get("page")); else if (p.get("view")) show(p.get("view")); else PAGE = scope ? "run" : "desk";
-      if (PAGE === "run" && !p.get("view")) { RV = "calls"; CALLSLOG = false; }
+      if (PAGE === "run" && !p.get("view")) { RV = STORY; CALLSLOG = false; }
       wvKey = "";
       selected = null;
       const rg = (p.get("range") || "").split("-").map(Number);
@@ -7210,9 +7260,10 @@
       if (run) {
         // a run that verified while checks have stopped since: its last check passed, no later edit would show
         const stale = run.verdict === "verified" && !!STOPPED;
-        c.className = "chain" + (stale || run.verdict === "pending" ? "" : run.verdict === "verified" ? " ok" : " bad");
-        c.textContent = run.verdict === "verified" ? "RUN ✓ VERIFIED" + (stale ? " · CHECKS STOPPED" : "") : run.verdict === "failed" ? "RUN ✗ FAILED" : run.verdict === "error" ? "RUN ✗ NOT CHECKED" : "RUN … PENDING";
-        c.title = (run.integrity || "") + " · " + (run.label || "") + (stale ? " · " + STOPPED : "");
+        const same = sameSigner(run);
+        c.className = "chain" + (stale || run.verdict === "pending" ? "" : same ? " warn" : run.verdict === "verified" ? " ok" : " bad");
+        c.textContent = run.verdict === "verified" ? "RUN ✓ VERIFIED" + (stale ? " · CHECKS STOPPED" : same ? " · SAME-USER SIGNER" : "") : run.verdict === "failed" ? "RUN ✗ FAILED" : run.verdict === "error" ? "RUN ✗ NOT CHECKED" : "RUN … PENDING";
+        c.title = (run.integrity || "") + " · " + (run.label || "") + (stale ? " · " + STOPPED : "") + (same ? " · " + SAME_USER : "");
       } else if (again && !failed && !STOPPED) {
         c.className = "chain";
         c.textContent = `CHAIN … ${again} OF ${RUNS.size} RUNS RE-CHECKING`;
@@ -7276,6 +7327,8 @@
     }
     // high alerts: the ticker's and the ALERTS panel's count are one number
     const highCount = () => S.alerts.filter(a => a.sev === "high").length + whyAlerts().filter(a => a.severity === "high").length;
+    // what the policy stopped never ran: it is "stopped", not high (HIGH is what got through)
+    const stoppedCount = () => S.alerts.filter(a => a.sev === "stopped").length + whyAlerts().filter(a => a.severity === "stopped").length;
     // the count of verified runs: muted, and saying so, while the viewer checks nothing (STOPPED)
     const verifiedCount = k => `<span class="${esc(STOPPED ? "dim" : "s-ok")}" title="${esc(STOPPED)}">${esc(k + " verified" + (STOPPED ? " · checks stopped" : ""))}</span>`;
     function renderRuns() {
@@ -7287,7 +7340,7 @@
       for (const [r, depth] of treeOrder(list, r => r.id, r => r.parent)) {
         const d = r.decisions || {}, t0 = Date.parse(r.first_ts) / 1000;
         const gaps = Object.values(r.gaps || {}).reduce((x, y) => x + y, 0), calls = Object.values(d).reduce((x, y) => x + y, 0);
-        html += `<div class="run${scope === r.id ? " sel" : ""}" data-run="${esc(r.id)}" tabindex="0" style="${esc(indent(depth))}"><span class="nm">${depth ? `<span class="dim">└ </span>` : ""}${esc(r.agent || "run")}</span>` + vchip(r.verdict, (r.integrity || "") + " · " + r.label) + `
+        html += `<div class="run${scope === r.id ? " sel" : ""}" data-run="${esc(r.id)}" tabindex="0" style="${esc(indent(depth))}"><span class="nm">${depth ? `<span class="dim">└ </span>` : ""}${esc(r.agent || "run")}</span>` + vchip(r, (r.integrity || "") + " · " + r.label) + `
           <span class="meta"><span>${esc(r.id.slice(0, 8))}</span>${t0 ? `<span>${esc(fmtD(t0))} ${esc(fmtT(t0))}</span><span>${esc(runLength(r))}</span>` : ""}${r.state ? `<span>${esc(r.state)}</span>` : ""}${r.tenant && r.tenant !== "default" ? `<span>tenant ${esc(r.tenant)}</span>` : ""}</span>
           ${r.decisions ? `<span class="meta"><span>${esc(plural(calls, "call"))}</span><span class="${d.deny ? "s-deny" : ""}">${esc(d.deny || 0)} blocked</span><span class="${runHeld(r) ? "s-flag" : ""}">${esc(runHeld(r))} held</span><span class="${d.flag ? "s-flag" : ""}">${esc(d.flag || 0)} flagged</span><span class="${gaps ? "s-err" : ""}">${esc(plural(gaps, "gap"))}</span></span>` : ""}</div>`;
       }
@@ -7344,9 +7397,9 @@
     const reader = r => r.rec?.event === "tk_note" && r.rec.v2?.purpose !== undefined ? JSON.stringify([r.rec.v2.principal, r.rec.v2.purpose]) : null;
     function tapeRow(row, isNew, n = 1) {
       const a = row.act, sel = selected && (selected === a || selected === row.rec) ? " sel" : "";
-      let tool = "", text = "", st = "", ms = "";
+      let tool = "", text = "", st = "", ms = "", tip = "", rules = "";
       if (a) {
-        tool = a.tool; text = a.target;
+        tool = a.tool; text = callSentence(a); tip = a.target; rules = callRules(a);
         if (a.child) text += `  → ${label(a.child)}`;
         st = callState(a);   // the call's final state; its approvals are the rows folded under it
         ms = a.ms != null ? a.ms : "";
@@ -7358,7 +7411,7 @@
       }
       // a row that is no signed record says where it comes from; a gap's code is in its tooltip
       const src = srcOf(row.rec), tag = src === "ANALYSIS" || (src === "WHY" && V2) ? src : "", code = row.rec?.v2?.kind;
-      return `<tr class="row${esc(isNew)}${esc(sel)}${row.under ? " sub" : ""}" data-i="${esc(row.i)}" tabindex="0"><td class="c-time">${esc(fmtT(row.ts))}</td><td class="c-agent" title="${esc(label(row.agent))}">${esc(label(row.agent))}</td><td class="c-ev ev-${esc(row.ev)}">${esc(EVWORD[row.ev] || row.ev)}</td><td class="c-tool">${esc(tool)}</td><td class="tgt${a ? "" : " dim"}" title="${esc((code ? code + ": " : "") + text.slice(0, 400))}">${tool ? `<span class="ptool">${esc(tool)} </span>` : ""}${tag ? `<span class="src">${esc(tag)}</span>` : ""}${n > 1 ? `<span class="n">×${esc(n)} </span>` : ""}${esc(text.slice(0, 300))}</td><td class="c-st">${st ? `<span class="${esc(st[0])}">${esc(st[1])}</span>` : ""}</td><td class="c-ms">${esc(ms)}</td></tr>`;
+      return `<tr class="row${esc(isNew)}${esc(sel)}${row.under ? " sub" : ""}" data-i="${esc(row.i)}" tabindex="0"><td class="c-time">${esc(fmtT(row.ts))}</td><td class="c-agent" title="${esc(label(row.agent))}">${esc(label(row.agent))}</td><td class="c-ev ev-${esc(row.ev)}">${esc(EVWORD[row.ev] || row.ev)}</td><td class="c-tool">${esc(tool)}</td><td class="tgt${a ? "" : " dim"}" title="${esc((code ? code + ": " : "") + (tip || text).slice(0, 400))}">${tool ? `<span class="ptool">${esc(tool)} </span>` : ""}${tag ? `<span class="src">${esc(tag)}</span>` : ""}${n > 1 ? `<span class="n">×${esc(n)} </span>` : ""}${esc(text.slice(0, 300))}</td><td class="c-st">${st ? `<span class="${esc(st[0])}">${esc(st[1])}</span>` : ""}${rules ? `<span class="rid">${esc(rules)}</span>` : ""}</td><td class="c-ms">${esc(ms)}</td></tr>`;
     }
     // the tape's kind chips (v2 runs); with why logs, a way to the why log's own events (agents, types, search): on a
     // run's page, and on every page when no v2 runs are on the tape (tracekit view --why DIR, the why report)
@@ -7373,7 +7426,10 @@
       if (key.every((x, i) => x === tapeKey[i])) return;
       tapeKey = key;
       // by time, as the rows of several runs arrive run by run
-      const rows = S.tape.filter(r => !r.under && rowMatch(r)).sort((x, y) => x.ts - y.ts || x.i - y.i), shown = rows.slice(-tapeMax).reverse();
+      const rows = S.tape.filter(r => !r.under && rowMatch(r)).sort((x, y) => x.ts - y.ts || x.i - y.i), shown = rows.slice(-tapeMax);
+      // a run's page reads oldest first, what happened in order; DESK's feed keeps the newest on top
+      const asc = PAGE === "run";
+      if (!asc) shown.reverse();
       const fresh = rows.length - tapeShown; tapeShown = rows.length;
       // the same signer note in a row is one line ×N, and so are content reads in a row by one principal for one
       // purpose (tracekit view's, tracekit report's), of any run (a hundred records a read): the line shows the newest.
@@ -7382,20 +7438,21 @@
       for (const row of shown) {
         const last = items[items.length - 1];
         if (row.rec?.event === "tk_note" && last?.row.rec?.event === "tk_note" && last.row.agent === row.agent
-            && (last.row.text === row.text || reader(row) && reader(row) === reader(last.row))) last.n++;
+            && (last.row.text === row.text || reader(row) && reader(row) === reader(last.row))) { last.n++; if (asc) last.row = row; }
         else items.push({ row, n: 1 });
       }
       let html = "";
       items.forEach(({ row, n }, i) => {
-        html += tapeRow(row, i < fresh && fresh < 20 ? " new" : "", n);
+        html += tapeRow(row, (asc ? i >= items.length - fresh : i < fresh) && fresh < 20 ? " new" : "", n);
         for (const sub of row.act?.subs || []) html += tapeRow(sub, "");
       });
       const older = rows.length - shown.length;
-      if (older) html += `<tr><td colspan="7" class="more"><button type="button" data-older="1">SHOW ${esc(Math.min(TAPE_PAGE, older))} OLDER · ${esc(older)} NOT SHOWN</button></td></tr>`;
-      else if (DROPPED) html += `<tr><td colspan="7" class="more dim">${esc(DROPPED)} older rows left the live view (it keeps the newest ${esc(MAXREC)}); each run's verdict stays under RUNS, and a run's bundle has all its records</td></tr>`;
+      const more = older ? `<tr><td colspan="7" class="more"><button type="button" data-older="1">SHOW ${esc(Math.min(TAPE_PAGE, older))} OLDER · ${esc(older)} NOT SHOWN</button></td></tr>`
+        : DROPPED ? `<tr><td colspan="7" class="more dim">${esc(DROPPED)} older rows left the live view (it keeps the newest ${esc(MAXREC)}); each run's verdict stays under RUNS, and a run's bundle has all its records</td></tr>` : "";
+      html = asc ? more + html : html + more;
       put("tape", html || `<tr><td colspan="7" class="empty">${anyFilter() ? "Nothing matches the filter." : "Waiting for events…"}</td></tr>`);
       const own = anyFilter() || !V2 ? 0 : S.tape.filter(r => r.agent?.signer).length;   // under Tracekit's own
-      $("tapesum").textContent = (anyFilter() ? `${rows.length} of ${S.tape.length} events` : `${S.tape.length - own} events · newest first`) + (older ? ` · newest ${shown.length} shown` : "") + (DROPPED ? ` · ${DROPPED} older rows left the live view` : "");
+      $("tapesum").textContent = (anyFilter() ? `${rows.length} of ${S.tape.length} events` : `${S.tape.length - own} events · ${asc ? "oldest" : "newest"} first`) + (older ? ` · newest ${shown.length} shown` : "") + (DROPPED ? ` · ${DROPPED} older rows left the live view` : "");
     }
     function renderAlerts() {
       if (PAGE !== "desk") return;   // DESK's only, as the ticker
@@ -7407,7 +7464,7 @@
         + why.map((a, i) => `<div class="al" data-wal="${esc(i)}"><span class="sev ${esc(a.severity === "review" ? "med" : a.severity)}">${esc(String(a.severity).toUpperCase())}</span><span class="tx"><span class="src">WHY</span>${esc(a.title)}</span><span class="sub">${esc(a.run_id)} · ${esc(a.agent || "")} · ${esc(String(a.detail || "").slice(0, 200))}</span></div>`).join("")
         + list.map(g => g.all.length === 1 ? row(g.al, 1) : `<div class="al grp${OPENGRP.has(g.key) ? " on" : ""}" data-grp="${esc(g.key)}" tabindex="0"><span class="sev ${esc(g.al.sev)}">${esc(String(g.al.sev).toUpperCase())}</span><span class="tx">${src(g.al) ? `<span class="src">${esc(src(g.al))}</span>` : ""}${esc(g.al.text)}<span class="n">× ${esc(g.all.length)}</span> in ${esc(plural(g.runs, "run"))}</span><span class="sub">${esc(String(g.al.sub || "").slice(0, 160))} · newest ${esc(fmtT(g.al.ts))} · ${esc(OPENGRP.has(g.key) ? "▾ listed below" : "▸ click to list")}</span></div>`
           + (OPENGRP.has(g.key) ? g.all.slice(-GRP_PAGE * (OPENGRP.get(g.key))).reverse().map(al => row(al, 1, " in")).join("") + (g.all.length > GRP_PAGE * OPENGRP.get(g.key) ? `<div class="al in" data-grpmore="${esc(g.key)}">SHOW ${esc(Math.min(GRP_PAGE, g.all.length - GRP_PAGE * OPENGRP.get(g.key)))} MORE · ${esc(g.all.length - GRP_PAGE * OPENGRP.get(g.key))} NOT SHOWN</div>` : "") : "")).join("") || `<div class="empty">No alerts. Blocked, flagged and failed actions appear here.</div>`);
-      $("alsum").textContent = (wait.length ? `${wait.length} ${OPENHOLD} · ` : "") + `${S.alerts.length + why.length} total · ${highCount()} high`;
+      $("alsum").textContent = (wait.length ? `${wait.length} ${OPENHOLD} · ` : "") + `${S.alerts.length + why.length} total · ${highCount()} high · ${stoppedCount()} stopped`;
     }
     // the calls a person must answer, in every run the page has: a hold (ask) no answer has ended, in a run still open;
     // [{rec: its decision, req: its approval request or null, link}], oldest first
@@ -7474,7 +7531,8 @@
     function renderNeeds() {
       const el = $("needs"), list = V2 ? needsYou() : [];
       el.hidden = !V2;
-      el.classList.toggle("clear", !list.length);
+      const high = highCount();
+      el.classList.toggle("clear", !list.length && !high);
       const working = [...RUNS.values()].filter(r => r.state === "open").length;
       // runs not read yet (on start): said beside the list too, which can't hold what they need
       const unread = CHECKING ? `CHECKING · ${plural(CHECKING, "run")} of the store not read yet: what needs you there shows once each is` : "";
@@ -7482,6 +7540,7 @@
         + n.cmds.map(c => `<code class="shell">${esc(c)}</code>` + cp(c)).join(" ") + (n.open ? ` <button type="button" class="cp" data-orun="${esc(n.open[0])}" data-oseq="${esc(n.open[1])}">OPEN</button>` : "") + `</span></div>`).join("")
           + (unread ? `<div class="dim" style="padding:3px 8px">${esc(unread)}</div>` : "")
         : unread ? `<span class="dim">${esc(unread)}</span>`
+        : high ? `NOTHING WAITING FOR YOU · ${esc(plural(high, "high alert"))} got through: see ALERTS · ${esc(plural(working, "agent"))} working`
         : `ALL CLEAR · ${esc(plural(working, "agent"))} working · nothing needs you`) + `</div>`);
     }
     // PERMISSIONS: every decision that was not a plain allow (deny, hold, flag) and what came of it, in the selected run
@@ -7605,7 +7664,7 @@
     }
     // ALERTS as groups of one kind (a rule, a gap's kind) and source: "GAP · signer_unavailable ×812 in 3 runs";
     // ranked by severity, then by their newest; a group opens to list every alert in it (GRP_PAGE at a time)
-    const SEV_RANK = { high: 0, med: 1, review: 1, low: 2, info: 3 }, GRP_PAGE = 100, OPENGRP = new Map();
+    const SEV_RANK = { high: 0, med: 1, review: 1, stopped: 2, low: 2, info: 3 }, GRP_PAGE = 100, OPENGRP = new Map();
     function alertGroups(alerts) {
       const groups = new Map();
       for (const al of alerts) {
@@ -7781,7 +7840,7 @@
       else if (attempts > 1) badges.push(["retry", "×" + attempts, attempts + " attempts under this call's id"]);
       if (flags.length) badges.push(["flag", "⚑ " + flags[0].replace(/_/g, " ") + (flags.length > 1 ? " +" + (flags.length - 1) : ""), "flagged: " + flags.join(", ")]);
       const failed = a.denied || a.error || cls === "s-deny" || anyway, running = bars.some(b => b[2] == null), noResult = !a.post && a.end == null && !held && !a.denied && !running;
-      return { key: "a" + i, kind: "tool", x: a, i, agent: a.agent, start: a.start, end, bars, name: a.tool, arg: a.target, badges, held: !!held, denied: !!a.denied, failed: !!a.error || anyway,
+      return { key: "a" + i, kind: "tool", x: a, i, agent: a.agent, start: a.start, end, bars, name: a.tool, arg: callSubject(a), badges, held: !!held, denied: !!a.denied, failed: !!a.error || anyway,
         retry: !!(a.retryOf || attempts > 1), running, noResult, state: failed ? "fail" : running ? "run" : held || a.retryOf || attempts > 1 ? "retry" : "done", words: [cls, words],
         size, sizeText: size == null ? "–" : wfBytes(size),
         dur: running || noResult ? null : run ? run[2] - run[1] : wait && waitDur != null ? waitDur - wait[1] : a.denied ? null : end - a.start, durFrom: running ? (run || wait)[1] : null, bad: failed };
@@ -7909,7 +7968,7 @@
         if (run.state !== "final") return run.state === "closing" ? seal("", "Closing") : "";
         if (ENDED) return "";
         if (run.verdict === "failed") return seal("bad", wfSvg("fail", 13) + "Run failed its check", run.label);
-        if (run.verdict === "verified") return STOPPED ? seal("", "Verified earlier · checks stopped", STOPPED) : seal("ok", "Verified " + tick, "the viewer's verifier passed this run's bundle");
+        if (run.verdict === "verified") return STOPPED ? seal("", "Verified earlier · checks stopped", STOPPED) : sameSigner(run) ? seal("warn", "Verified · same-user signer", SAME_USER) : seal("ok", "Verified " + tick, "the viewer's verifier passed this run's bundle");
         return seal("", run.verdict === "pending" ? "Checking…" : "Not checked", run.label);
       }
       if (V2 || ENDED) return "";
@@ -8208,16 +8267,20 @@
     const short = h => h ? String(h).slice(0, String(h).indexOf(":") + 13) + "…" : "";
     // said before call `pre`, which the record `asked` (its message x, its run_seq) asked for: in an earlier record of that message, or in that record before the call (k: how many of its calls came first)
     const saidBefore = (r, asked, pre) => r.x === asked.x && r.rec.session_id === pre.session_id && (r.seq < asked.seq || r.seq === asked.seq && !(r.k > (r.calls || []).indexOf(pre.tool_use_id)));
-    // a verdict as a chip; a verified run while the viewer checks nothing (STOPPED) reads CHECKS STOPPED, muted: its
-    // last check passed, and an edit of its records since would not show. `title`: what the chip's title says too
-    function vchip(v, title) {
-      const s = v === "verified" && !!STOPPED;
-      return `<span class="vchip ${esc(s ? "stopped" : v)}" title="${esc([title, s && STOPPED].filter(Boolean).join(" · "))}">${esc(s ? "VERIFIED · CHECKS STOPPED" : String(v).toUpperCase())}</span>`;
+    // a run's verdict as a chip; a verified run while the viewer checks nothing (STOPPED) reads CHECKS STOPPED, muted: its
+    // last check passed, and an edit of its records since would not show. A verified run whose signer ran as the agent's
+    // user, with no witness cosigning, reads SAME-USER SIGNER in amber: nothing changed after signing, but the agent could
+    // have rewritten the record. `title`: what the chip's title says too
+    const SAME_USER = "Nothing changed after signing. The agent runs as you, so it could have rewritten the record.";
+    const sameSigner = run => run.verdict === "verified" && !STOPPED && !!run.same_user;
+    function vchip(run, title) {
+      const v = run.verdict, s = v === "verified" && !!STOPPED, same = sameSigner(run);
+      return `<span class="vchip ${esc(s ? "stopped" : same ? "samesigner" : v)}" title="${esc([title, s && STOPPED, same && SAME_USER].filter(Boolean).join(" · "))}">${esc(s ? "VERIFIED · CHECKS STOPPED" : same ? "VERIFIED · SAME-USER SIGNER" : String(v).toUpperCase())}</span>`;
     }
     // a run's verdict; its integrity is said once (VERIFIED, not "VERIFIED Integrity VERIFIED")
     function verdictLine(id) {
       const v = RUNS.get(id);
-      return v ? `<dt>VERDICT</dt><dd>` + vchip(v.verdict) + ` ${esc((v.integrity && v.integrity.toLowerCase() !== String(v.verdict) ? "Integrity " + v.integrity + " · " : "") + (v.assurance ? "Assurance " + v.assurance : ""))}<div class="dim">${esc(v.label)}</div></dd>` : "";
+      return v ? `<dt>VERDICT</dt><dd>` + vchip(v) + ` ${esc((v.integrity && v.integrity.toLowerCase() !== String(v.verdict) ? "Integrity " + v.integrity + " · " : "") + (v.assurance ? "Assurance " + v.assurance : ""))}${sameSigner(v) ? `<div class="dim">${esc(SAME_USER)}</div>` : ""}<div class="dim">${esc(v.label)}</div></dd>` : "";
     }
     function rulesHtml(rules) {
       return (rules || []).map(x => `<div><span class="s-flag">${esc(x.id)}</span> ${esc(x.reason || "(not in a policy this viewer has)")}</div>` + (x.remedy ? `<div style="color:var(--muted)">what to do: ${esc(x.remedy)}</div>` : "")).join("") || "none matched";
@@ -8433,7 +8496,7 @@
     function reviewHtml(r, cmds = true) {
       const d = r.decisions || {}, f = r.first || {};
       const line = (seq, k, text, cls, tip) => `<dt>${esc(k)}</dt><dd class="${esc(cls || "")}${seq != null ? " go" : ""}" data-tkseq="${esc(seq ?? "")}" title="${esc(tip || "")}">${esc(text)}</dd>`;
-      let left = `<div class="summary">${esc(runSentence(r))}</div><div class="sec">RUN REVIEW</div><dl class="kv"><dt>RUN` + cp(r.id) + `</dt><dd>${esc(r.agent || "run")} · ${esc(r.id)}</dd><dt>INTEGRITY</dt><dd>` + vchip(r.verdict) + `${esc(r.integrity && r.integrity.toLowerCase() !== String(r.verdict) ? " " + r.integrity : "")}</dd>${r.assurance ? `<dt>ASSURANCE</dt><dd>${esc(r.assurance)}</dd>` : ""}${r.anchoring ? `<dt>ANCHORING</dt><dd class="${/^ANCHORED/.test(r.anchoring) ? "s-ok" : "s-flag"}">${esc(r.anchoring)}</dd>` : ""}<dt></dt><dd class="dim">${esc(r.label)}</dd>`, right = "";
+      let left = `<div class="summary">${esc(runSentence(r))}</div><div class="sec">RUN REVIEW</div><dl class="kv"><dt>RUN` + cp(r.id) + `</dt><dd>${esc(r.agent || "run")} · ${esc(r.id)}</dd><dt>INTEGRITY</dt><dd>` + vchip(r) + `${esc(r.integrity && r.integrity.toLowerCase() !== String(r.verdict) ? " " + r.integrity : "")}${sameSigner(r) ? `<div class="dim">${esc(SAME_USER)}</div>` : ""}</dd>${r.assurance ? `<dt>ASSURANCE</dt><dd>${esc(r.assurance)}</dd>` : ""}${r.anchoring ? `<dt>ANCHORING</dt><dd class="${/^ANCHORED/.test(r.anchoring) ? "s-ok" : "s-flag"}">${esc(r.anchoring)}</dd>` : ""}<dt></dt><dd class="dim">${esc(r.label)}</dd>`, right = "";
       if (r.analyzes) left += `<dt>FINDINGS ABOUT</dt><dd class="go" data-run="${esc(r.analyzes)}">${esc("run " + r.analyzes + ": its signed findings are the rows of this run")}</dd>`;
       // live constraints: what the person's request said not to do; a call that breaks one waits for a person
       if (r.constraints?.length) left += line(r.constraints[0].seq, "CONSTRAINTS", r.constraints.map(c => c.kind).join(" · ") + ` · held ${plural(r.constraint_holds, "call")} for approval`, "s-flag");
@@ -8838,21 +8901,29 @@
     const WD = new Map(), WTARGET = {}, WJOINT = new Set(), GV = { inferred: false, ruled: false, focus: null, fit: true };
     const taskText = v => v && typeof v === "object" ? (v.content === COMMITTED ? "task text not kept: only its hash is in the log" : JSON.stringify(v)) : String(v || "");
     const COMMITTED = "content committed, not in the log";   // a signed run's imported content: no value (why.core)
-    const WTYPE = { input: "input", decision: "model call", action: "tool call", message: "message" };
+    const WTYPE = { input: "input", decision: "model call", action: "tool call", held: "held call", message: "message" };
     const WSTATUS = { confirmed: "PRIMARY CAUSE", contributing: "CONTRIBUTING FACTOR", suppressive: "SUPPRESSES IT", inconclusive: "INCONCLUSIVE", untested: "NOT TESTED", "no-effect-seen": "NO EFFECT SEEN", "ruled-out": "RULED OUT" };
     const PSTATE = { unavailable: "unavailable (signer restarted: the run's untrusted-value index is kept in memory only)", truncated: "truncated (past 20000 untrusted values in the run, later ones are not tracked)" };
     // a test result tests.jsonl's chain does not cover (written outside the chain, or edited since): marked wherever shown
     const CHAIN = { unchained: "UNCHAINED", broken: "FAILED CHECK" }, chainMark = t => t && CHAIN[t.chain] ? ` [${CHAIN[t.chain]}]` : "";
     const pct = x => x == null ? "–" : Math.round(x * 100) + "%", sgn = x => (x > 0 ? "+" : "") + (Math.round(x * 100) / 100).toFixed(2);
+    // a why alert for a call the policy stopped (it never ran) reads "stopped", and the counts keep HIGH for what got through;
+    // the server rates both high. stopCounts: {high, review, info} -> {high, stopped, ...} over the alerts counted
+    const stopSev = al => al.map(a => a.blocked && a.severity === "high" ? { ...a, severity: "stopped" } : a).sort((x, y) => (SEV_RANK[x.severity] ?? 4) - (SEV_RANK[y.severity] ?? 4));
+    const stopCounts = (c, al) => { const high = al.filter(a => a.severity === "high" && !a.blocked).length; return { ...c, high, stopped: (c.high || 0) - high }; };
     async function loadWhy() {
-      try { WHY = await getJSON("api/why/workspace"); } catch { return; }   // no why logs: 204, no JSON (404 from an older server)
+      try {
+        const W = await getJSON("api/why/workspace");   // no why logs: 204, no JSON (404 from an older server)
+        for (const r of W.runs) r.alerts = stopCounts(r.alerts, W.alerts.filter(a => a.run_id === r.run_id));
+        W.alerts = stopSev(W.alerts); WHY = W;
+      } catch { return; }
       $("wtabwhy").hidden = false; wvKey = ""; schedule();
     }
     function whyChanged(m) { WD.delete(m.run_id); clearTimeout(whyT); whyT = setTimeout(loadWhy, 400); }
     function whyDetail(id) {
       if (!WD.has(id)) {
         WD.set(id, null);
-        getJSON("api/why/runs/" + encodeURIComponent(id)).then(d => WD.set(id, d), e => WD.set(id, { error: e.message })).then(() => { wvKey = ""; schedule(); });
+        getJSON("api/why/runs/" + encodeURIComponent(id)).then(d => { if (d.alerts) { d.summary.alerts = stopCounts(d.summary.alerts, d.alerts); d.alerts = stopSev(d.alerts); } WD.set(id, d); }, e => WD.set(id, { error: e.message })).then(() => { wvKey = ""; schedule(); });
       }
       return WD.get(id);
     }
@@ -8989,14 +9060,14 @@
           + `<div class="sec">WHAT IT SAW (${esc(n.context.length)})</div><div class="wflow">` + (n.context.map(c => (c.node && by[c.node] ? link(c.node) : esc(c.source)) + (c.trust === "untrusted" ? ` <span class="s-deny">untrusted</span>` : "")).join("<br>") || `<span class="dim">nothing</span>`) + `</div>`
           + (n.ablated && n.ablated.length ? `<p class="dim">removed by the replay's intervention: ${esc(n.ablated.length)}</p>` : "")
           + `<div class="sec">WHAT IT PRODUCED</div><pre>${esc(n.output)}</pre>`;
-      } else if (n.type === "action") {
+      } else if (n.type === "action" || n.type === "held") {
         const dc = decided(n.policy, n.mode === "live"), pr = n.policy && n.policy.rule_ids || [];
         const pol = dc && `${dc[0]} (${n.policy.decision})` + (pr.length ? " · " + pr.map((r, i) => (r + " " + ((n.policy.reasons || [])[i] || "")).trim()).join("; ") : "");
         const ap = n.policy && n.policy.approval;
         const g = n.guard ? n.guard.verdict + (n.guard.alerts && n.guard.alerts.length ? ": " + n.guard.alerts.map(a => a.title).join("; ") : "") : null;
         body = kv([["tool", n.tool], ["took", ms(n.duration_ms)], ["status", n.status], ["executed", n.mode], ["sensitive", n.sensitive ? "yes" : null], ["signed decision", pol],
           ["approval", ap ? `${ap.decision} by ${ap.approver}${ap.self_approved ? " (self-approved)" : ""}` + (ap.ran_by ? ` · its retry ${ap.ran_by} ran with the approved arguments` : ap.retry_of ? ` · the agent's retry of ${ap.retry_of}, under that call's approval` : "") : null], ["guard", g]])
-          + `<div class="sec">ARGUMENTS</div><pre>${esc(JSON.stringify(n.args, null, 2))}</pre><div class="sec">RESULT</div><pre>${esc(n.result)}</pre>`
+          + `<div class="sec">ARGUMENTS</div><pre>${esc(JSON.stringify(n.args, null, 2))}</pre>${n.type === "held" ? `<p class="dim">held for approval: no result yet</p>` : `<div class="sec">RESULT</div><pre>${esc(n.result)}</pre>`}`
           + (d.actions[n.id] ? `<p><button type="button" data-wwhy="${esc(n.id)}">WHY DID THIS HAPPEN? →</button></p>` : "");
       } else {
         body = kv([[n.type === "message" ? "channel" : "source", n.type === "message" ? `${n.agent} → ${n.to}` : n.source || n.label], ["trust", n.trust]])
@@ -9051,12 +9122,13 @@
       $("wrun").hidden = VIEW === "influence" || VIEW === "runs";
       // a run by its agents and short id (a signed run's import is tk-<run id>-<hash>)
       $("wrun").innerHTML = (WRUN ? "" : `<option value="" selected>no why run</option>`) + WHY.runs.map(r => `<option value="${esc(r.run_id)}"${r.run_id === WRUN ? " selected" : ""} title="${esc(r.run_id)}">${esc(r.run_id.startsWith("tk-") ? (r.agents.join(", ") || "run") + " · " + r.run_id.slice(3, 11) : r.run_id)}</option>`).join("");
-      if (VIEW === "influence") return influenceView(el);
-      const d = WRUN && whyDetail(WRUN);
+      if (VIEW === "influence" && !run) return influenceView(el);   // no signed run selected: every run's
+      // INFLUENCE of a selected signed run is its own import's, whichever why run another view picked
+      const w = VIEW === "influence" ? whyRunOf(scope) : WRUN, d = w && whyDetail(w);
       if (!d || d.error) {
         // SIGNER.why: the viewer reads why logs, so it imports no signed run ("--why", else the data dir whose why/ it reads)
         const calls = run && Object.values(run.decisions || {}).reduce((x, y) => x + y, 0);
-        el.innerHTML = `<div class="empty">${esc(d ? d.error : WRUN ? "loading…" : !run ? "No why logs yet."
+        el.innerHTML = `<div class="empty">${esc(d ? d.error : w ? "loading…" : !run ? "No why logs yet."
           : run.verdict === "failed" ? "This run failed verification: no graph or why view is built from records that don't verify. Its review in DETAIL says which check failed."
           : run.verdict !== "verified" && !SIGNER?.why ? "This run's graph is built once a checkpoint covers its records." : !calls ? "This run has no tool calls, so it has no graph."
           : !SIGNER?.why ? "This run's graph is being built…"
@@ -9064,6 +9136,8 @@
           : `This viewer reads why logs, so it draws graphs from those only, and none is this run's. To see this run's graph, import it into a new folder and open that, keeping the viewer's other options: tracekit why import --store ${word(SIGNER.why)} --run ${word(run.id)} --out NEWDIR, then tracekit view${signerArg()} --why NEWDIR`)}</div>`;
         $("wvsum").textContent = ""; return;
       }
+      // a selected signed run: its own influence (from its detail), never the other runs' sources and calls
+      if (VIEW === "influence") return influenceView(el, d.influence, "run " + String(scope).slice(0, 8));
       ({ graph: graphView, agents: agentsView, overview: overviewView, timeline: timelineView, why: whyView }[VIEW] || graphView)(el, d);
     }
     const fms = v => v == null ? "–" : v < 1 ? `${Math.round(v * 1000)} µs` : `${(+v).toFixed(1)} ms`;
@@ -9082,7 +9156,7 @@
         // a signed run's import is tk-<run id>-<hash>: shown by the run's own short id, as everywhere else
         + R.map(r => `<tr class="row" data-wgo="${esc(r.run_id)}"><td title="${esc(r.run_id)}">${esc(r.run_id.startsWith("tk-") ? r.run_id.slice(3, 11) : r.run_id)}${r.finished === false ? ` <span class="s-run">running</span>` : ""}${r.guard ? ` <span class="dim">${esc("guard: " + r.guard)}</span>` : ""}<br><span class="dim">${esc(taskText(r.task).slice(0, 90))}</span></td>
           <td class="dim">${esc(r.started ? fmtD(Date.parse(r.started) / 1000) + " " + fmtT(Date.parse(r.started) / 1000) : "")}</td><td data-h="AGENTS">${esc(r.agents.length)}</td><td data-h="MODEL CALLS">${esc(r.decisions)}</td><td data-h="TOOL CALLS">${esc(r.actions)}</td>
-          <td data-h="WHY ALERTS">${r.alerts.high ? `<span class="s-deny">${esc(r.alerts.high + " high")}</span> ` : ""}${r.alerts.review ? `<span class="s-flag">${esc(r.alerts.review + " review")}</span>` : ""}${!r.alerts.high && !r.alerts.review ? `<span class="dim">none</span>` : ""}</td>
+          <td data-h="WHY ALERTS">${r.alerts.high ? `<span class="s-deny">${esc(r.alerts.high + " high")}</span> ` : ""}${r.alerts.review ? `<span class="s-flag">${esc(r.alerts.review + " review")}</span>` : ""}${r.alerts.stopped ? `<span class="s-ok">${esc(r.alerts.stopped + " stopped")}</span> ` : ""}${!r.alerts.high && !r.alerts.review && !r.alerts.stopped ? `<span class="dim">none</span>` : ""}</td>
           <td data-h="TESTS">${esc(r.tests)}${r.confirmed_causes ? ` <span class="dim">${esc(`(${r.confirmed_causes} causal)`)}</span>` : ""}</td><td data-h="LOG">${r.integrity === "ok" ? `<span class="s-ok">intact</span>` : `<span class="s-deny">failed</span>`}</td></tr>`).join("") + `</tbody></table>`;
       $("wvsum").textContent = `${R.length} runs`;
     }
@@ -9103,7 +9177,7 @@
         // a time no event recorded is unknown, not zero
         + tiles([["UNTRUSTED INPUTS", s.untrusted_inputs, "of " + s.inputs], ["MODEL TIME", d.nodes.some(n => n.type === "decision" && n.duration_ms != null) ? fms(s.model_ms) : "–"], ["TOOL TIME", acts.some(n => n.duration_ms != null) ? fms(s.tool_ms) : "–"], ["TOKENS", tok || "–", d.nodes.some(n => n.usage && n.usage.estimated) ? "estimated" : ""], ["ERRORS", s.errors, "", s.errors > 0], ["CAUSAL TESTS", s.tests, s.confirmed_causes + " confirmed"]])
         + `<div class="sec">HOW TO READ THE EVIDENCE</div><dl class="kv"><dt>Reached</dt><dd>Content was in the context of a decision that led to the action. Recorded, not guessed. Says nothing about whether it mattered.</dd><dt>Confirmed cause</dt><dd>Replaying the run without it changed how often the action happens, with a 95% interval that excludes zero.</dd><dt>Ruled out</dt><dd>Replays without it changed nothing detectable. The interval shows how large an effect could still hide.</dd></dl>`;
-      $("wvsum").textContent = `${s.alerts.high} high · ${s.alerts.review} review`;
+      $("wvsum").textContent = `${s.alerts.high} high · ${s.alerts.review} review · ${s.alerts.stopped} stopped`;
     }
     // TIMELINE: every event of the run, filtered by agent, type, flagged and text; a row opens its NODE
     function timelineView(el, d) {
@@ -9128,11 +9202,11 @@
     function whyView(el, d) {
       const acts = d.nodes.filter(n => n.type === "action");
       if (!acts.length) { el.innerHTML = runHead(d) + `<div class="empty">${esc(noCalls("This run has no tool calls to investigate."))}</div>`; return; }
-      const sev = dict(), rank = { high: 0, review: 1, info: 2 };
+      const sev = dict(), rank = { high: 0, review: 1, stopped: 2, info: 3 };
       d.alerts.forEach(a => { if (a.node && !(a.node in sev)) sev[a.node] = a.severity; });
       const ordered = [...acts].sort((a, b) => (rank[sev[a.id]] ?? 3) - (rank[sev[b.id]] ?? 3) || a.seq - b.seq);
       const pick = WPICK && d.actions[WPICK] ? WPICK : ordered.find(a => d.actions[a.id])?.id, A = pick && d.actions[pick];
-      const picker = `<div class="sec">TOOL CALLS</div>` + ordered.map(a => `<div class="al${a.id === pick ? " on" : ""}" data-wpick="${esc(a.id)}"><span class="sev ${esc(sev[a.id] === "high" ? "high" : sev[a.id] === "review" ? "med" : "low")}">${esc(sev[a.id] ? String(sev[a.id]).toUpperCase() : "·")}</span><span class="tx">${esc(a.label)}</span><span class="sub">${esc(`${a.agent} · #${a.seq} ` + (a.args?.content === COMMITTED ? "" : Object.values(a.args || {}).join(", ").slice(0, 26)))}</span></div>`).join("");
+      const picker = `<div class="sec">TOOL CALLS</div>` + ordered.map(a => `<div class="al${a.id === pick ? " on" : ""}" data-wpick="${esc(a.id)}"><span class="sev ${esc(sev[a.id] === "high" ? "high" : sev[a.id] === "review" ? "med" : sev[a.id] === "stopped" ? "stopped" : "low")}">${esc(sev[a.id] ? String(sev[a.id]).toUpperCase() : "·")}</span><span class="tx">${esc(a.label)}</span><span class="sub">${esc(`${a.agent} · #${a.seq} ` + (a.args?.content === COMMITTED ? "" : Object.values(a.args || {}).join(", ").slice(0, 26)))}</span></div>`).join("");
       if (!A) { el.innerHTML = runHead(d) + picker; return; }
       const [left, right] = whyBody({ run: d.run_id, node: pick }, d, A);
       el.innerHTML = runHead(d) + `<div class="wsplit"><div>` + picker + `</div><div>` + left + right + `</div></div>`;
@@ -9152,7 +9226,7 @@
       const ap = p.approval && p.approval.decision;   // a held call whose retry ran under its approval: RETRY RAN
       return ap === "approve" ? [p.approval.ran_by ? "APPROVED · RETRY RAN" : ran ? "APPROVED · RAN" : "APPROVED", "--green"] : ap ? [ANSWER[ap] || String(ap).toUpperCase(), "--red"] : DECIDED[p.decision] || [String(p.decision).toUpperCase(), "--muted"];
     }
-    const GTYPE = { input: "Input", decision: "Model call", action: "Tool call", message: "Message" };
+    const GTYPE = { input: "Input", decision: "Model call", action: "Tool call", held: "Held call", message: "Message" };
     // an edge's proof, as GRAPH draws it: tested, inferred, observed (a kernel or egress sensor saw it), blocked (into a call
     // its signed decision stopped: decided's red), signed (a recorded flow between two signed records), else recorded
     const signedNode = n => !!(n && (n.evidence?.length || n.tracekit));
@@ -9231,7 +9305,7 @@
       // the legend names only what this graph shows
       const types = new Set(N.map(n => n.type)), marks = new Map(N.map(n => n.type === "action" && decided(n.policy, n.mode === "live")).filter(Boolean));
       const swatch = (style, text) => `<span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" style="${esc(style)}"/></svg> ${esc(text)}</span>`;
-      const legend = `<span class="legend">` + [["input", "--cyan", "input"], ["decision", "--magenta", "model call"], ["action", "--green", "tool call"], ["message", "--amber", "message"]].filter(([k]) => types.has(k)).map(([, c, l]) => `<span style="${esc(`--c:var(${c})`)}">${esc(l)}</span>`).join("") + `</span>`
+      const legend = `<span class="legend">` + [["input", "--cyan", "input"], ["decision", "--magenta", "model call"], ["action", "--green", "tool call"], ["held", "--amber", "held call"], ["message", "--amber", "message"]].filter(([k]) => types.has(k)).map(([, c, l]) => `<span style="${esc(`--c:var(${c})`)}">${esc(l)}</span>`).join("") + `</span>`
         + Object.entries(GRADE).filter(([g]) => G.includes(g)).map(([, [k, dash, text]]) => swatch(`stroke:var(--${k});stroke-width:1.5` + (dash ? ";stroke-dasharray:" + dash : ""), text)).join("")
         + (E.some(e => e.evidence === "tested" && e.verdict === "causal") ? swatch("stroke:var(--red);stroke-width:3", "confirmed cause") : "") + (E.some(e => e.evidence === "tested" && e.verdict === "suppressive") ? swatch("stroke:var(--blue);stroke-width:3", "suppresses it") : "")
         + (N.some(n => n.trust === "untrusted" && n.type === "input") ? `<span class="gunt">untrusted</span>` : "") + [...marks].map(([w, c]) => `<span style="${esc(`color:var(${c})`)}">${esc(w)}</span>`).join("");
@@ -9544,8 +9618,9 @@
       while (n < most && new Set(u.map(x => x.slice(0, n))).size < u.length) n++;
       return n;
     }
-    function influenceView(el) {
-      const I = WHY.influence, S2 = I.sources, T = I.outcomes, bySrc = new Map();
+    // `I`: the influence to draw (every run's by default); `own`: its run, named in the summary, when it is one run's
+    function influenceView(el, I = WHY.influence, own = "") {
+      const S2 = I.sources, T = I.outcomes, bySrc = new Map();
       for (const e of I.edges) bySrc.set(e.source, [...bySrc.get(e.source) || [], e]);
       const link = e => ({ tool: e.tool, runs: e.reach_runs, confirmed: !!e.confirmed, tested: e.max_effect != null || !!e.ruled_out, ruled_out: !!e.ruled_out, effect: e.max_effect, ended: e.ended || {} });
       const groups = (I.groups || []).map(g => {
@@ -9582,7 +9657,7 @@
       const flow = S2.length && el.clientWidth >= 600 ? inflFlow(groups, tools, el.clientWidth - 16, I.calls || []) : "";
       const sw = cls => flow ? `<svg class="ifl" width="22" height="8"><g class="${esc(cls ? "ln " + cls : "ln")}"><path class="v" d="M0,4H22" stroke-width="${esc(cls === "deny" ? 3.5 : 2)}"/></g></svg>` : "";
       const answers = S2.length || I.calls_total ? inflCalls(I, el.clientWidth) : "";
-      put("whyv", !S2.length ? answers || `<div class="empty">Nothing yet: no model call in these runs had content the agents read in front of it, so there is nothing to show. Runs that record their model calls show here what the agents read before each tool call.</div>`
+      put("whyv", !S2.length ? answers || `<div class="empty">Nothing yet: no model call in ${own ? "this run" : "these runs"} had content the agents read in front of it, so there is nothing to show. Runs that record their model calls show here what the agents read before each tool call.</div>`
         : answers + `<p class="dim" style="padding:0 8px">What the agents read, and the calls that followed. Red lines led to a stopped call.</p>`
           + flow + (!IFL.hint ? "" : `<div class="wbar glegend"><span>` + sw("") + `<span class="tag">tool N</span> came before its calls in N runs${flow ? ", the more the thicker" : ""}</span><span>` + sw("blk") + `<span class="tag blk">tool N blocked</span> calls blocked</span>`
           + `<span>` + sw("held") + `<span class="tag held">tool N held</span> held for a person</span><span>` + sw("flag") + `<span class="tag flag">tool N flagged</span> flagged</span>`
@@ -9596,7 +9671,7 @@
           + `</tbody></table>`);
       // content, a line or an answer clicked: its row at the top of the panel, once
       if (IFL.go != null) { const k = groups.findIndex(g => g.key === IFL.go); IFL.go = null; el.querySelectorAll("tr.ingrp")[k]?.scrollIntoView({ block: "start" }); }
-      $("wvsum").textContent = [many(groups.length, "kind") + " of content", many(S2.length, "source"), many(T.length, "tool")].join(" · ");
+      $("wvsum").textContent = [many(groups.length, "kind") + " of content", many(S2.length, "source"), many(T.length, "tool"), ...own ? [own] : []].join(" · ");
     }
     document.addEventListener("click", e => {
       const t = e.target.closest("[data-wtab],[data-wfby],[data-wfs],[data-wfc],[data-wft],[data-wfx],[data-wfclr],[data-wfnew],[data-page],[data-rv],[data-openrun],[data-rseq],[data-wal],[data-wtest],[data-wfind],[data-wnode],[data-wopen],[data-wwhy],[data-wreach],[data-gfit],[data-wgo],[data-wpick],[data-tlk],[data-ptab],[data-ppage],[data-ingrp],[data-inmore],[data-inhint],[data-icard],[data-iquiet],[data-ifk],[data-ift],[data-ifl],[data-tipsre],[data-fr],[data-fl],[data-flclear],[data-lrec]"); if (!t) return;
@@ -9626,7 +9701,7 @@
         return schedule();
       }
       if (t.dataset.rv) { show(t.dataset.rv); wvKey = ""; return schedule(); }
-      if (t.dataset.openrun) { setScope(t.dataset.openrun); show("calls"); return schedule(); }
+      if (t.dataset.openrun) { setScope(t.dataset.openrun); show(STORY); return schedule(); }
       if (t.dataset.ptab) { PERM.tab = t.dataset.ptab; PERM.page = 0; return schedule(); }
       if (t.dataset.ppage) { PERM.page = Math.max(0, PERM.page + +t.dataset.ppage); return schedule(); }
       if (t.dataset.wtab) { WTAB = t.dataset.wtab; return schedule(); }

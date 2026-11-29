@@ -53,6 +53,12 @@ class Help(unittest.TestCase):
     def test_bare_tracekit_prints_the_overview(self):
         self.assertEqual(run([]), run(["help"]))
 
+    def test_dash_dash_help_prints_the_overview_not_a_bare_list(self):
+        for flag in ("--help", "-h"):
+            with self.subTest(flag=flag):
+                self.assertEqual(run([flag]), run(["help"]))
+        self.assertIn("usage: tracekit verify", run(["verify", "--help"])[1])   # a command's own --help is unchanged
+
     def test_help_command_is_the_commands_own_help(self):
         for name in COMMANDS:
             with self.subTest(name=name):

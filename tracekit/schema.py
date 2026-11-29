@@ -41,9 +41,8 @@ def _is_type(v, t):
 
 
 def _check(v, s, root, path, errs, warns=None, strict=False):
-    unknown = s.keys() - KEYWORDS
-    if unknown:
-        raise ValueError(f"unknown schema keyword(s) {sorted(unknown)} at {path}")
+    if not KEYWORDS.issuperset(s):
+        raise ValueError(f"unknown schema keyword(s) {sorted(s.keys() - KEYWORDS)} at {path}")
     if "$ref" in s:
         ref = s["$ref"]
         assert ref.startswith("#/$defs/"), ref
@@ -60,7 +59,8 @@ def _check(v, s, root, path, errs, warns=None, strict=False):
         errs.append(f"{path}: {shown} not in {s['enum']}")
     if isinstance(v, str):
         if "pattern" in s:
-            full = re.fullmatch(s["pattern"], v, re.ASCII)
+            read = strict or warns is not None   # (only these read the full match)
+            full = re.fullmatch(s["pattern"], v, re.ASCII) if read else None
             if not (full if strict else re.search(s["pattern"], v)):
                 errs.append(f"{path}: does not match {s['pattern']}")
             elif not full and warns is not None:
@@ -69,9 +69,9 @@ def _check(v, s, root, path, errs, warns=None, strict=False):
             errs.append(f"{path}: shorter than {s['minLength']}")
         if "maxLength" in s and len(v) > s["maxLength"]:
             errs.append(f"{path}: longer than {s['maxLength']}")
-    if _is_type(v, "number") and "minimum" in s and v < s["minimum"]:
+    if "minimum" in s and _is_type(v, "number") and v < s["minimum"]:
         errs.append(f"{path}: below {s['minimum']}")
-    if _is_type(v, "number") and "maximum" in s and v > s["maximum"]:
+    if "maximum" in s and _is_type(v, "number") and v > s["maximum"]:
         errs.append(f"{path}: above {s['maximum']}")
     if isinstance(v, list) and "maxItems" in s and len(v) > s["maxItems"]:
         errs.append(f"{path}: more than {s['maxItems']} items")

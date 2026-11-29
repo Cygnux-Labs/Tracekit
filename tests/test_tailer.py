@@ -2,6 +2,7 @@
 transcript, each way of losing the transcript (a signer-written tailer_lost gap), the delegated token the system-mode
 tailer calls with, and the hook starting it at SessionStart."""
 import contextlib
+import glob
 import io
 import json
 import os
@@ -998,6 +999,29 @@ class HookStartsTheTailer(unittest.TestCase):
         handle = json.loads(popen.return_value.stdin.write.call_args.args[0])
         self.assertEqual(handle["offsets"], {path: os.path.getsize(path)})
 
+    def test_session_end_marker_with_a_bad_subagent_offset_starts_at_registration(self):
+        path = self.transcript(PROMPT, TOOL_USE)
+        sub = os.path.join(self.d, "t", "subagents", "agent-a1.jsonl")
+        os.makedirs(os.path.dirname(sub))
+        with open(sub, "wb") as f:
+            f.write(line(PROMPT))
+        for bad in ("7", -1, 1.5, True):
+            with self.subTest(bad=bad):
+                files.write_json(self.cc._state("s1", self.cc.ENDED), {path: 0, sub: bad})
+                popen = self.popen()
+                self.assertEqual(self.prompt(path, popen), 0)
+                handle = json.loads(popen.return_value.stdin.write.call_args.args[0])
+                self.assertEqual(handle["offsets"], {path: os.path.getsize(path), sub: len(line(PROMPT))})
+                for f in glob.glob(glob.escape(self.cc._state("s1")[:-len(".json")]) + ".*"):
+                    os.remove(f)   # the run's state and tailer files; the marker is written again
+
+    def test_session_with_no_state_and_no_end_marker_starts_at_registration(self):
+        path = self.transcript(PROMPT, TOOL_USE)
+        popen = self.popen()
+        self.assertEqual(self.prompt(path, popen), 0)
+        handle = json.loads(popen.return_value.stdin.write.call_args.args[0])
+        self.assertEqual(handle["offsets"], {path: os.path.getsize(path)})
+
     def test_session_with_a_different_transcript_starts_at_registration(self):
         path = self.transcript(PROMPT, TOOL_USE)
         files.write_json(self.cc._state("s1", self.cc.ENDED), {os.path.join(self.d, "other.jsonl"): len(line(PROMPT))})
@@ -1249,7 +1273,9 @@ class HookRestartsTheTailer(unittest.TestCase):
         found, lost, _ = self.finish()
         self.assertEqual(len(lost), 2)
         self.assertIn("a line already read changed in place while no tailer ran", lost[1])
-        self.assertEqual(found, [("reconcile.fabricated", "toolu_2")])   # its line came after the change: not read
+        # its line came after the change, so the transcript wasn't read there: the signed gap says so, and the call is
+        # left unchecked rather than called fabricated
+        self.assertEqual(found, [])
 
     def test_a_tailer_started_again_signs_no_usage_the_stopped_one_signed(self):
         """#865: a turn is signed once across a run's tailers. The tailer read a message's first tool use, signed
@@ -1303,6 +1329,65 @@ class HookRestartsTheTailer(unittest.TestCase):
         self.tailer()
         found, lost, exchanges = self.finish()
         self.assertEqual((found, lost, exchanges), ([], [], ["u-3", "msg_1"]))
+
+    def test_a_restart_says_whether_anything_was_lost(self):
+        """Every restart was one alarming gap, though the new tailer reads on from the stopped one's progress and the
+        lines written meanwhile are recorded late: the gap now says "nothing lost" and how far the tailer had read, and
+        "lost" where the transcript is shorter than that, the progress log is gone or the restarts are used up."""
+        self.write(PROMPT, TOOL_USE)
+        self.hook(start="startup")
+        self.decide("toolu_1", "Bash", ARGS)
+        self.tailer(then=Killed)
+        read = os.path.getsize(self.path)
+        self.write(NEXT)
+        self.decide("toolu_2", "Read", {"file_path": "a.txt"})
+        reason = self.finish()[1][0]
+        self.assertTrue(reason.startswith("nothing lost: the transcript tailer stopped"), reason)
+        self.assertIn(f"it had read {read} of {os.path.getsize(self.path)} bytes of the transcripts)", reason)
+
+    def test_a_restart_over_a_shorter_transcript_says_lost(self):
+        self.write(PROMPT, TOOL_USE, RESULT)
+        self.hook(start="startup")
+        self.decide("toolu_1", "Bash", ARGS)
+        self.tailer(then=Killed)
+        with open(self.path, "wb") as f:
+            f.write(line(PROMPT))
+        self.decide("toolu_2", "Read", {"file_path": "a.txt"})
+        reason = self.finish()[1][0]
+        self.assertTrue(reason.startswith("lost: "), reason)
+        self.assertIn("the transcript is shorter than the", reason)
+
+    def test_a_restart_with_no_progress_log_says_lost(self):
+        self.write(PROMPT, TOOL_USE)
+        self.hook(start="startup")
+        self.decide("toolu_1", "Bash", ARGS)
+        self.tailer(then=Killed)
+        os.remove(self.started[-1][0]["progress"])
+        self.decide("toolu_2", "Read", {"file_path": "a.txt"})
+        reason = self.finish()[1][0]
+        self.assertTrue(reason.startswith("lost: "), reason)
+        self.assertIn("its progress log is gone", reason)
+
+    def test_the_restart_that_is_not_started_says_lost(self):
+        self.write(PROMPT, TOOL_USE)
+        self.hook(start="startup")
+        with mock.patch.object(self.cc, "RESTARTS", 0):
+            self.tailer(then=Killed)
+            self.decide("toolu_1", "Bash", ARGS)
+        self.assertTrue(self.finish()[1][0].startswith("lost: "))
+
+    def test_a_tailer_killed_before_stop_is_started_again_at_stop(self):
+        """Stop runs the tailer check like any event: the final text written before it is read, with a gap."""
+        self.write(PROMPT, TOOL_USE)
+        self.hook(start="startup")
+        self.tailer(then=Killed)
+        self.write(NEXT)
+        self.hook(send="observe", source="claude-code:Stop", trust="trusted", value="")
+        self.assertEqual(len(self.started), 2)
+        self.tailer()
+        found, lost, exchanges = self.finish()
+        self.assertEqual(len(lost), 1)
+        self.assertIn("msg_2", exchanges)
 
 
 if __name__ == "__main__":

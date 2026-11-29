@@ -211,10 +211,10 @@ def _published(d):
     return ep if isinstance(ep, dict) else {}
 
 
-def _pid(d):
-    """endpoint.json's pid; None while it names none, or one no signal may go to: 0 and a negative pid signal a
-    process group or every process of the user, and 1 is init."""
-    pid = _published(d).get("pid")
+def _pid(d, published=None):
+    """endpoint.json's pid (of `published`, a read of it, when given); None while it names none, or one no signal may
+    go to: 0 and a negative pid signal a process group or every process of the user, and 1 is init."""
+    pid = (_published(d) if published is None else published).get("pid")
     return pid if type(pid) is int and pid > 1 else None
 
 
@@ -349,10 +349,10 @@ def down(timeout=10, d=None, show_log=True):
     # one still starting (`tracekit up` without --wait) publishes its pid once started: given as long as ensure() gives it
     # while endpoint.json isn't there yet; one that published a pid no signal may go to gets `timeout`
     begun = time.monotonic()
-    while (pid := _pid(d)) is None:
+    while (pid := _pid(d, published := _published(d))) is None:
         if not _held(lock):
             return None
-        if time.monotonic() > begun + (timeout if _published(d) else max(timeout, START_WAIT_S)):
+        if time.monotonic() > begun + (timeout if published else max(timeout, START_WAIT_S)):
             raise Hung(f"a dev signer holds {lock} but never published {ENDPOINT}; see {os.path.join(d, LOG)}")
         time.sleep(0.05)
     if not _held(lock):   # the endpoint of a signer that has exited

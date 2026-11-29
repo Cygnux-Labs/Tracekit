@@ -241,7 +241,8 @@ class TestHelpRequests(unittest.TestCase):
                 raise Built(self, method)
             return fn
         out = {}
-        mains = {None: lambda: cli.main(["--help"]), "migrate": lambda: migrate.main(["--help"]),
+        # a bare `tracekit --help` prints the grouped help without argparse; a subcommand's reaches the CLI's own parser
+        mains = {None: lambda: cli.main(["doctor", "--help"]), "migrate": lambda: migrate.main(["--help"]),
                  **{n: lambda n=n: cli.main([n, "--help"]) for n in cli._DELEGATED}}
         for name, main in mains.items():
             with mock.patch.object(argparse.ArgumentParser, "parse_args", capture("parse_args")), \

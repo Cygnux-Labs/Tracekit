@@ -1,5 +1,6 @@
 """Policy v2: compiler and lint, engine conformance (RE2 vs regex) and the structural shell parser."""
 import functools
+import gc
 import glob
 import importlib.util
 import builtins
@@ -885,9 +886,11 @@ class Speed(unittest.TestCase):
     # (nondeterministic). RE2, the default engine, is linear; they are held to the generic fillers here. Upgrade:
     # structural pipeline and argv rules
     RESCAN = {"TK-D002", "TK-D004", "TK-D006", "TK-D007", "TK-D011", "TK-DB003", "TK-C010", "TK-A032"}
-    # TK-M003 reads a recipient list forward to a whole-company address: ~12 ms on an M-series Mac. Read greedily and
-    # backed off over, 64 KiB of a list took 78 ms there and 152-221 ms on CI's macOS runners (#481)
-    RULE_BUDGET_S = {"TK-M003": 0.06}   # every budget here is scaled by machine_scale (tests/factories.py)
+    # TK-M003 reads a recipient list forward to a whole-company address. Read greedily and backed off over, 64 KiB of a
+    # list took 78 ms on an M-series Mac and 152-221 ms on CI's macOS runners (#481); read a character at a time and
+    # from every repeated key, ~37 ms there and 104 ms on CI (#1127); a string read in runs and the list stopped at one
+    # not followed by `,`, `:` or `}`, 0.4x that side by side (~15 ms there; `"to":",,,,…` is now the slowest filler)
+    RULE_BUDGET_S = {"TK-M003": 0.03}   # every budget here is scaled by machine_scale (tests/factories.py)
 
     def fillers(self, rid, pattern):
         n = MAX_SUBJECT - 4
@@ -1274,8 +1277,12 @@ class Speed(unittest.TestCase):
     def test_a_gh_api_call_of_many_words_is_read_in_linear_time(self):
         """The 1.8 parsing review: _gh_api copied its list of routes for each word of the call, so 64 KiB of words
         took time quadratic in their count (1.2 s for 30,000). Four times the words now take about four times as long,
-        not sixteen (each the best of three, so a busy moment doesn't decide it)."""
+        not sixteen (each the best of three, so a busy moment doesn't decide it). Collection is off while it times: a full
+        pass over the process's heap lands in one run of the two and not the other, and 4x the words was 9x the time
+        under Python 3.9 on CI."""
         e = Engine(pc.build(os.path.join(PACKS, "dev.yaml"))[0], "re2" if "re2" in BACKENDS else BACKENDS[0])
+        gc.disable()
+        self.addCleanup(gc.enable)
 
         def took(n):
             cmd = "gh api repos/o/r/a" + " b" * n
@@ -6726,6 +6733,14 @@ class Classes(unittest.TestCase):
         self.assertEqual(classes.fs_forms("/Users/u/.SSH/x"), ["/Users/u/.SSH/x", "/users/u/.ssh/x"])
         self.assertEqual(classes.fs_forms("C:\\p\\..\\.ENV"), [".ENV", "C:/.ENV", ".env", "c:/.env"])
 
+    def test_kept_path_forms_are_as_computed_and_each_caller_gets_its_own_list(self):
+        for raw in ("a/b", "/x/../y", "C:\\p\\..\\.ENV", "p/" * 200, "q" * 300):
+            computed = list(classes._forms(raw))
+            for _ in range(2):   # the second call is the kept one
+                got = classes.fs_forms(raw)
+                self.assertEqual(got, computed)
+                got.append("changed by the caller")
+
 
 class ReadOnce(unittest.TestCase):
     """A decision reads each part of a call once: a line whose second readings read nothing more is not parsed again
@@ -6776,6 +6791,32 @@ class AwsExportCredentials(unittest.TestCase):
                     with self.subTest(pack=pack, backend=backend, command=command):
                         result = evaluator.decide("Bash", {"command": command})
                         self.assertNotIn("TK-A021", result["rule_ids"])
+
+
+    def test_the_help_forms_print_no_credentials_and_are_not_held(self):
+        # aws takes `help` only as export-credentials' whole remaining arguments, and `--help` as a global option
+        # (awscli/argparser.py, awscli/customizations/commands.py)
+        help_forms = ("aws configure export-credentials help", "aws configure export-credentials --help",
+                      "aws --profile prod configure export-credentials help",
+                      "aws configure export-credentials --profile prod --help",
+                      "aws configure export-credentials --profile --help")
+        held = ("aws configure export-credentials --profile help", "aws --profile help configure export-credentials",
+                "aws configure export-credentials --format help", "aws configure export-credentials --profile=--help",
+                "aws configure export-credentials -- --help", "aws configure export-credentials --help --format env",
+                "aws configure export-credentials help --format env", "aws configure export-credentials --profile prod",
+                "echo hi | xargs aws configure export-credentials --help",
+                # a word the shell expands may become any words, a `--` among them
+                "aws configure export-credentials $(cat f) --help", "aws configure export-credentials `cat f` --help",
+                "aws configure export-credentials $X --help", "aws configure export-credentials * --help",
+                "aws configure export-credentials {--,x} --help", "aws --profile $(cat f) configure export-credentials --help")
+        for pack in ("coding", "dev", "server", "strict"):
+            policy, errors = pc.build(os.path.join(PACKS, pack + ".yaml"))
+            self.assertEqual(errors, [])
+            for backend in BACKENDS:
+                evaluator = Engine(policy, backend)
+                for command, want in [(c, False) for c in help_forms] + [(c, True) for c in held]:
+                    with self.subTest(pack=pack, backend=backend, command=command):
+                        self.assertEqual("TK-A021" in evaluator.decide("Bash", {"command": command})["rule_ids"], want)
 
 
 class QuietFlags(unittest.TestCase):

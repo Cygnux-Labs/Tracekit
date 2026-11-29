@@ -1814,8 +1814,8 @@ class FirstDay(unittest.TestCase):
         got = rows()
         self.assertEqual([got[i]["status"] for i in first], ["warn"] * 3)
 
-    def test_a_healthy_dev_run_ends_with_one_ok_line(self):
-        ok = [doctor.result("D-PROCESS-BOUNDARY", doctor.WARN, install.DEV_MODE_LINE, "system mode"),
+    def test_a_healthy_dev_run_is_one_verdict_line_and_verbose_lists_every_check(self):
+        ok = [doctor.result("D-PROCESS-BOUNDARY", doctor.WARN, install.DEV_MODE_POINTER, "system mode"),
               doctor.result("D-WITNESS-CONFIGURED", doctor.INFO, "no witnesses", "a signer.yaml"),
               doctor.result("D-KEYS-MODE", doctor.OK, "8 keys")]
 
@@ -1825,12 +1825,16 @@ class FirstDay(unittest.TestCase):
                 self.assertEqual(doctor.main(*argv), 0)
             return out.getvalue().splitlines()
         lines = run(ok)
-        self.assertEqual(lines[-1], "dev setup OK: every call is decided and recorded, but the agent runs as you and "
-                                    "could switch Tracekit off; system mode or Tracekit Box close that "
-                                    "(D-PROCESS-BOUNDARY)")
-        self.assertIn("info  no witnesses  (D-WITNESS-CONFIGURED)", lines)
-        self.assertFalse(any(x.startswith("dev setup OK") for x in run(
-            ok + [doctor.result("D-HOOKS-EVENT", doctor.WARN, "unwrapped", "re-run init")])))
+        self.assertEqual(lines, ["dev setup OK: every call is decided and recorded, but the agent runs as you and "
+                                 "could switch Tracekit off; system mode or Tracekit Box close that "
+                                 "(D-PROCESS-BOUNDARY)", "(3 more checks not listed: tracekit doctor --verbose)"])
+        every = run(ok, None, False, False, None, None, None, True)
+        self.assertEqual(every[0], lines[0])
+        self.assertIn("info  no witnesses  (D-WITNESS-CONFIGURED)", every)
+        self.assertIn("ok    8 keys  (D-KEYS-MODE)", every)
+        other = run(ok + [doctor.result("D-HOOKS-EVENT", doctor.WARN, "unwrapped", "re-run init")])
+        self.assertEqual(other[0], "OK with 2 warnings of 4 checks")   # another warning: no dev verdict, each listed
+        self.assertTrue(any(x.startswith("WARN  unwrapped") for x in other) and any("(D-PROCESS-BOUNDARY)" in x for x in other))
         self.assertIsInstance(json.loads("\n".join(run(ok, None, True))), list)   # --json: the rows alone
 
 
@@ -2174,6 +2178,16 @@ class Report(unittest.TestCase):
                                  as_json)
         return code, out.getvalue()
 
+    def test_the_verdict_comes_first_then_only_the_warnings_and_failures(self):
+        code, out = self.run_report(["ok", "info", "warn", "ok", "fail"])
+        self.assertEqual((code, out.splitlines()[0]), (1, "FAIL: 1 of 5 checks failed, 1 warned"))
+        self.assertEqual([x.split()[0] for x in out.splitlines() if x[:1] not in " ("][1:], ["WARN", "FAIL"])
+        self.assertTrue(out.rstrip().endswith("(3 more checks not listed: tracekit doctor --verbose)"), out)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            doctor.report([doctor.result("D-0", "ok", "fine", ""), doctor.result("D-1", "warn", "hm", "")], verbose=True)
+        self.assertEqual(out.getvalue().splitlines(), ["OK with 1 warning of 2 checks", "ok    fine  (D-0)", "WARN  hm  (D-1)"])
+
     def test_exit_codes(self):
         """Warnings alone exited 2, so a dev setup, which warns that it is one, always looked broken."""
         self.assertEqual(self.run_report(["ok", "ok"])[0], 0)
@@ -2189,10 +2203,10 @@ class Report(unittest.TestCase):
         with mock.patch.object(doctor, "main", return_value=2) as main:
             self.assertEqual(cli.main(["doctor", "--json", "--config", "/etc/x.yaml"]), 2)
             cli.main(["doctor", "--k8s", "--manifests", "/m", "--issuer-key", "alias/ca"])
-            cli.main(["doctor", "--reviewer", "/r/reviewer.yaml"])
-        self.assertEqual(main.call_args_list, [mock.call("/etc/x.yaml", True, False, None, None, None),
-                                               mock.call(None, False, True, "/m", "alias/ca", None),
-                                               mock.call(None, False, False, None, None, "/r/reviewer.yaml")])
+            cli.main(["doctor", "--reviewer", "/r/reviewer.yaml", "--verbose"])
+        self.assertEqual(main.call_args_list, [mock.call("/etc/x.yaml", True, False, None, None, None, False),
+                                               mock.call(None, False, True, "/m", "alias/ca", None, False),
+                                               mock.call(None, False, False, None, None, "/r/reviewer.yaml", True)])
 
 
 class Detect(unittest.TestCase):
@@ -3147,9 +3161,18 @@ class Versions(unittest.TestCase):
         flood = self.script(os.path.join(bin_, "flood"), "exec yes 1.5.0")
         self.signer("\x1b[2J1.5.0")
         self.hooks(self.command(tree, python=escapes), self.command(tree, python=flood))
-        start = time.monotonic()
-        rows = self.rows()
-        self.assertLess(time.monotonic() - start, doctor.PROBE_S)
+        probed, probe = [], doctor._hook_tracekit
+
+        def timed(*args):
+            start = time.monotonic()
+            try:
+                return probe(*args)
+            finally:
+                probed.append(time.monotonic() - start)
+        with mock.patch.object(doctor, "_hook_tracekit", timed):
+            rows = self.rows()
+        self.assertEqual(len(probed), 2)
+        self.assertLess(max(probed), doctor.PROBE_S)   # one that isn't stopped takes PROBE_S
         self.assertEqual([r["status"] for r in rows], ["warn"] * 3, rows)
         self.assertIn("(its answer is unreadable)", rows[0]["detail"])
         self.assertIn(f"(it wrote more than {doctor.PROBE_BYTES} bytes)", rows[1]["detail"])

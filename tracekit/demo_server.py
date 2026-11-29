@@ -144,7 +144,7 @@ def main(keep=False, detail=False):
         print("  policy: server pack")
         witness = Witness()
         service = SignerService(os.path.join(d, "data"), witnesses=[witness], isolation="same-user", grace_s=0.5,
-                                fsck_every_s=0,
+                                fsck_every_s=0, content={"retain": True},
                                 policy=load_policy(os.path.join(os.path.dirname(DEFAULT_POLICY), "server.yaml")))
         path, srv = _serve(d, service)
         client = Client(path)
@@ -175,7 +175,7 @@ def main(keep=False, detail=False):
         if keep:
             print(f"\nkept {d}" + (f"\n  verify the bundle again: tracekit verify {_quote(out)} --trust {_quote(trust)}"
                                    if os.path.exists(trust) else "")
-                  + f"\n  see the run: tracekit view --data-dir {_quote(os.path.join(d, 'data'))}")
+                  + f"\n  see the run: tracekit view --content --data-dir {_quote(os.path.join(d, 'data'))}")
         else:
             shutil.rmtree(d, ignore_errors=True)
             print(f"\ndeleted {d} (--keep keeps it)")

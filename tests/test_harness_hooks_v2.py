@@ -2699,6 +2699,72 @@ class WhatTheModelSaid(HarnessCase):
         self.assertIn("run.final", recs)
         self.assertEqual([t for t in recs if t.startswith("reconcile.")], [])
 
+    def test_codex_returning_to_a_rollout_reads_only_new_messages(self):
+        """A path-switch regression for linked Codex call IDs; the native sub-agent recording is Open Interpreter."""
+        self.serve()
+        parent = os.path.join(self.d, "parent.jsonl")
+        child = os.path.join(self.d, "child.jsonl")
+        sid = "cx-switch"
+        messages = []
+        for path, call_id, text in ((parent, "call_1", "Parent first."),
+                                    (child, "call_2", "Child."),
+                                    (parent, "call_3", "Parent again.")):
+            msg = dict(SAID, content=[{"type": "output_text", "text": text}])
+            messages.append(msg)
+            with open(path, "ab") as f:
+                entries = [{"type": "response_item", "payload": item} for item in (msg, dict(CALL, call_id=call_id))]
+                f.write(b"".join(map(line, entries)))
+            pre = {"session_id": sid, "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": call_id,
+                   "tool_input": {"command": "echo safe"}, "transcript_path": path, "model": "gpt-5-codex"}
+            result = self.hook("codex", pre)
+            self.assertEqual(result[0], 0, (pre, result))
+            with open(path, "ab") as f:
+                f.write(line({"type": "response_item", "payload": {"type": "function_call_output",
+                                                                        "call_id": call_id, "output": "safe"}}))
+            self.assertEqual(self.hook("codex", dict(pre, hook_event_name="PostToolUse", tool_response="safe"))[0], 0)
+        st, _, events = self.events(sid)
+        self.assertEqual([item for frame in self.frames for item in frame["body"]["output"]
+                          if item.get("role") == "assistant"], messages)
+        self.assertEqual([u["id"] for e in events if e["type"] == "model.exchange"
+                          for u in e["data"]["tool_uses"]], ["call_1", "call_2", "call_3"])
+        self.assertEqual(self.hook("codex", dict(pre, hook_event_name="SessionEnd", reason="exit"))[0], 0)
+        self.service.sweep()
+        recs = [r["event"]["type"] for r in self.service.log.storage.iter_run("default", st["run_id"])]
+        self.assertIn("run.final", recs)
+        self.assertEqual([t for t in recs if t.startswith("reconcile.")], [])
+
+    def test_a_legacy_said_cursor_migrates_without_replaying_its_rollout(self):
+        self.serve()
+        sid = "cx-legacy-cursor"
+        path = self.transcript(*ROLLOUT)
+        state = claude_code._state(sid, "said")
+        os.makedirs(os.path.dirname(state), mode=0o700, exist_ok=True)
+        with open(state, "w", encoding="utf-8") as f:
+            json.dump({"path": path, "offset": os.path.getsize(path), "seen": [], "vault": 0}, f)
+        next_message = dict(SAID, content=[{"type": "output_text", "text": "Only the appended response."}])
+        with open(path, "ab") as f:
+            f.write(line({"type": "response_item", "payload": {"type": "function_call_output",
+                                                                      "call_id": "call_1", "output": "safe"}}))
+            entries = [{"type": "response_item", "payload": item}
+                       for item in (next_message, dict(CALL, call_id="call_2"))]
+            f.write(b"".join(map(line, entries)))
+        pre = {"session_id": sid, "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "call_2",
+               "tool_input": {"command": "echo safe"}, "transcript_path": path, "model": "gpt-5-codex"}
+        self.assertEqual(self.hook("codex", pre)[0], 0)
+        self.assertEqual([x["text"] for f in self.frames for x in parsers.said("openai:responses", f["body"])],
+                         ["Only the appended response."])
+        migrated = claude_code._load(state)
+        self.assertNotIn("path", migrated)
+        self.assertNotIn("offset", migrated)
+        self.assertIn(path, migrated["paths"])
+        self.assertEqual(migrated["paths"][path]["offset"], os.path.getsize(path))
+        st, _, _ = self.events(sid)
+        self.assertEqual(self.hook("codex", dict(pre, hook_event_name="SessionEnd", reason="exit"))[0], 0)
+        self.service.sweep()
+        recs = [r["event"]["type"] for r in self.service.log.storage.iter_run("default", st["run_id"])]
+        self.assertIn("run.final", recs)
+        self.assertEqual([t for t in recs if t.startswith("reconcile.")], [])
+
     def test_a_resumed_codex_session_records_only_what_its_model_says_from_then_on(self):
         self.serve()
         path = self.transcript(*ROLLOUT)
@@ -2903,6 +2969,47 @@ class WhatTheModelSaid(HarnessCase):
         with open(path, "wb") as f:
             f.write(b"".join(map(line, case["rollout"])))
         return [dict(p, transcript_path=path) for p in case["hooks"]], case["rollout"]
+
+    def test_interpreter_subagent_return_does_not_replay_parent_or_child_messages(self):
+        """A real Open Interpreter 0.0.61 path switch: parent, spawned child, then parent after child completion."""
+        self.serve()
+        case = cases("interpreter_subagent_return")
+        paths = {}
+        payloads = []
+        for hook in case["hooks"]:
+            path = paths.setdefault(hook["rollout"], os.path.join(self.d, f"interpreter-subagent-{hook['rollout']}.jsonl"))
+            with open(path, "ab") as f:
+                f.write(b"".join(map(line, hook["append"])))
+            p = dict(hook["payload"], transcript_path=path)
+            payloads.append(p)
+            result = self.hook("interpreter", p, p["hook_event_name"])
+            self.assertEqual(result[0], 0, (p, result))
+
+        self.assertEqual([hook["capture_n"] for hook in case["hooks"]], [2, 4, 5, 9, 10, 12, 14, 22])
+        self.assertEqual({p["session_id"] for p in payloads}, {"oi1183-session"})
+        self.assertEqual([os.path.basename(p["transcript_path"]) for p in payloads], [
+            "interpreter-subagent-1.jsonl", "interpreter-subagent-1.jsonl", "interpreter-subagent-2.jsonl",
+            "interpreter-subagent-2.jsonl", "interpreter-subagent-1.jsonl", "interpreter-subagent-2.jsonl",
+            "interpreter-subagent-1.jsonl", "interpreter-subagent-1.jsonl",
+        ])
+        self.assertEqual((payloads[1]["tool_name"], payloads[1]["tool_use_id"]),
+                         ("spawn_agent", "tk1183_parent_spawn_8"))
+        self.assertEqual(payloads[2]["agent_id"], payloads[3]["agent_id"])
+        self.assertEqual(payloads[6]["agent_id"], payloads[3]["agent_id"])
+        self.assertEqual(payloads[6]["last_assistant_message"], "Child finished.")
+        self.assertIn("not_found", payloads[4]["tool_response"])
+        self.assertEqual(payloads[7]["tool_input"], {"command": "echo tk1183-after"})
+        self.assertEqual([x["text"] for f in self.frames for x in parsers.said("openai:responses", f["body"])],
+                         case["expected_messages"])
+        self.assertTrue(all(f.get("said_only") and "tool_uses" not in f for f in self.frames))
+        st, _, events = self.events("oi1183-session")
+        recs = [e["type"] for e in events]
+        self.assertEqual(recs.count("model.exchange"), len(self.frames))
+        self.hook("interpreter", dict(payloads[-1], hook_event_name="SessionEnd", reason="exit"), "SessionEnd")
+        self.service.sweep()
+        recs = [r["event"]["type"] for r in self.service.log.storage.iter_run("default", st["run_id"])]
+        self.assertIn("run.final", recs)
+        self.assertEqual([t for t in recs if t.startswith("reconcile.")], [])
 
     def test_interpreter_text_and_reasoning_are_recorded_from_its_rollout(self):
         self.serve()
@@ -3210,7 +3317,7 @@ class VersionNotice(HarnessCase):
         code, out, err = self.pre("t1")
         self.assertEqual(code, 2)
         self.assertTrue(err.startswith("[tracekit] BLOCKED, nothing ran"), err)
-        self.assertEqual(json.loads(out)["systemMessage"], err.strip())   # the block's own JSON (#587), no notice
+        self.assertTrue(json.loads(out)["systemMessage"].startswith("[tracekit] Stopped your agent: "))   # the block's own JSON (#587), no notice
         self.assertNotIn("older than", err + out)
         self.decision = "allow"
         self.assertIn("older than this hook's", json.loads(self.pre("t2")[1])["systemMessage"])

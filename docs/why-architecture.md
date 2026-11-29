@@ -79,7 +79,7 @@ Trust propagates at record time: a decision whose context holds any untrusted it
 
 ## The graph and its evidence grades
 
-Nodes are `input`, `decision`, `action` and `message` events. Edges:
+Nodes are `input`, `decision`, `action`, `held` (a call held for a person, not answered yet) and `message` events. Edges:
 
 | Edge kind | Grade | Rule |
 |---|---|---|

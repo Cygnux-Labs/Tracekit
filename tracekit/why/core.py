@@ -29,7 +29,7 @@ COMMITTED = "content committed, not in the log"   # a signed run's content: only
 OWNER = "ingest-owner"   # in a run folder: the digest of the ingest token that created the run
 
 TRUST_LEVELS = ("trusted", "untrusted")
-EVENT_TYPES = ("run.start", "agent.start", "input", "decision", "action", "message", "run.end")
+EVENT_TYPES = ("run.start", "agent.start", "input", "decision", "action", "held", "message", "run.end")
 
 
 # --------------------------------------------------------------------------- hashing
@@ -178,6 +178,7 @@ TS = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?Z")
 # fields each event type must carry for the analysis to read it, and the string fields among them
 REQUIRED = {"run.start": (), "agent.start": (), "run.end": (), "input": ("ref", "source", "trust"),
             "decision": ("model", "context", "output"), "action": ("tool", "args_ref", "result_ref"),
+            "held": ("tool", "args_ref"),
             "message": ("to", "ref")}
 _STRINGS = ("source", "model", "tool", "to")
 _REFS = ("ref", "output", "args_ref", "result_ref")

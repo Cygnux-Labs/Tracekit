@@ -1,6 +1,6 @@
 """The single writer of a record log (04-design §2.4, decision S1).
 
-Handlers enqueue a function with a Future and wait. One writer thread drains up to BATCH queued items (no linger) and
+Handlers enqueue a function with a Reply and wait. One writer thread drains up to BATCH queued items (no linger) and
 runs each against the cached run state: the request_id check, lifecycle and client counters here, then the item's own
 checks and writes. A refused item is rolled back through the batch's undo log, so it leaves no state anywhere. The
 writer assigns seq/prev_hash and run_seq/run_prev_hash, signs with the cached key and hands the whole batch to one
@@ -10,6 +10,7 @@ When the storage refuses a write (EIO, ENOSPC) the whole batch is rolled back an
 after RECOVER_S reopens the storage, rebuilds the run state from it and writes a signed `signer_unavailable` gap first.
 """
 import base64
+import collections
 import copy
 import hashlib
 import json
@@ -20,7 +21,6 @@ import threading
 import time
 import types
 from collections import OrderedDict, deque
-from concurrent.futures import Future
 
 from tracekit.core import now_ts
 from tracekit.format import registry
@@ -104,6 +104,13 @@ def final_run(run):
 def _monotonic(t):
     """The monotonic time of wall-clock time `t` (never in the future)."""
     return time.monotonic() - max(0.0, time.time() - t)
+
+
+def _digest(identity, method, req):
+    """A request's payload digest, which the request_id cache (RecordLog.done) keeps with its response. The tenant the
+    identity acts in is part of it: a viewer answers as a person whose cache key has no tenant, and another tenant's
+    request under the same id is a conflict, never the first one's answer."""
+    return hashlib.sha256(_payload_json([method, req, identity.claims.get("tenant")]).encode()).hexdigest()
 
 
 def since(ts):
@@ -577,6 +584,7 @@ class Tx:
         for label in sorted(new):
             self.emit(run, "run.label", {"label": label, "action": "add", "by": "signer", "source": e["run_seq"]},
                       source="signer")
+            labels.unseen(log, run, e, label)
         for t, d in incidents:   # first, as detect.backtest feeds them; an enforced incident is the responder's to write
             if t == "incident.opened" and d["mode"] == "enforce" and log.respond:
                 log.respond(self, run, e, d)
@@ -647,6 +655,34 @@ class Tx:
                          source="signer")
 
 
+class Reply:
+    """The writer's answer to one queued item: set once, by the writer; result() waits for it (a Future's condition
+    variable and callbacks cost more per item than the item's own handler)."""
+    __slots__ = ("_ready", "_value", "_error")
+
+    def __init__(self):
+        self._ready = threading.Lock()
+        self._ready.acquire()
+        self._value = self._error = None
+
+    def set_result(self, value):
+        self._value = value
+        self._ready.release()
+
+    def set_exception(self, error):
+        self._error = error
+        self._ready.release()
+
+    def result(self):
+        self._ready.acquire()
+        if self._error is not None:
+            raise self._error
+        return self._value
+
+
+_payload_json = json.JSONEncoder(sort_keys=True, default=repr).encode   # not built per request
+
+
 class RecordLog:
     def __init__(self, storage, open_storage, sign, quotas, salt, metrics, bridge=None, certify=None, detector=None,
                  labels=None):
@@ -660,6 +696,7 @@ class RecordLog:
         `respond(tx, run, e, incident)`, set by the service: writes an enforced incident.opened that record `e` fired
         and acts on it, or (incident None) acts on a decision `e` whose detection state is unavailable."""
         self.detector, self.labels, self.respond = detector, labels, None
+        self.said = collections.OrderedDict()   # (run_id, label) -> what set it, for a person (labels.what, labels.unseen)
         self.storage, self.open_storage, self.sign, self.quotas, self.salt = storage, open_storage, sign, quotas, salt
         self.metrics = metrics
         self.observers = []   # f(records), called on the writer once storage has taken a batch: must not block
@@ -1012,18 +1049,32 @@ class RecordLog:
         `late`: also accepted while the run is closing (a late record), not only while it is open."""
         if self.refuse_writes:
             raise RPCError("unavailable", self.refuse_writes)
-        digest = hashlib.sha256(json.dumps([method, req], sort_keys=True, default=repr).encode()).hexdigest()
+        digest = _digest(identity, method, req)
         start = time.monotonic()
         out = self._wait(lambda tx: self._item(tx, identity, method, req, digest, fn, run_key, late))
         self.metrics.ack_seconds.observe(time.monotonic() - start)
         return out
+
+    def cached(self, identity, method, req):
+        """(True, the response) when `identity` already sent `req`'s request id with this payload, else (False, None); a
+        conflict for another payload. A retry gets its answer here even once its run is final, which submit refuses."""
+        digest, rid = _digest(identity, method, req), (identity.scheme, identity.subject, req["request_id"])
+
+        def fn(tx):
+            item = self.done.get(rid)
+            if item is None:
+                return False, None
+            if item[0] != digest:
+                raise RPCError("conflict", f"request_id {rid[2]} was used with another payload")
+            return True, copy.deepcopy(item[1])
+        return self.write(fn)
 
     def write(self, fn):
         """Run `fn(tx)` on the writer: the signer's own records, which no refuse_writes holds back."""
         return self._wait(fn)
 
     def _wait(self, fn):
-        fut = Future()
+        fut = Reply()
         with self._closing:   # nothing is queued behind close()'s None, which the writer never reads past
             if self._closed:
                 raise RPCError("unavailable", "the signer is shutting down")
@@ -1191,7 +1242,7 @@ class RecordLog:
                                 "failed, so the index never read them")
         since, err = self.down
         self.down = None
-        fut = Future()
+        fut = Reply()
         self._commit([(lambda tx: (tx.gap("signer_unavailable", f"storage refused writes: {err}", from_ts=since,
                                           to_ts=now_ts()), self._startup_records(tx)), fut)])
         return self.down is None

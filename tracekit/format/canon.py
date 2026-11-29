@@ -78,8 +78,20 @@ def _plain(v):
     if t is int:
         return -MAX_SAFE_INT <= v <= MAX_SAFE_INT
     if t is dict:
-        return all(type(k) is str and k.isascii() for k in v) and all(map(_plain, v.values()))
-    return (t is list or t is tuple) and all(map(_plain, v))
+        for k, x in v.items():
+            if type(k) is not str or not k.isascii():
+                return False
+            tx = type(x)
+            if not (tx is str or tx is bool or x is None or _plain(x)):   # (most values are strings: no call)
+                return False
+        return True
+    if t is list or t is tuple:
+        for x in v:
+            tx = type(x)
+            if not (tx is str or tx is bool or x is None or _plain(x)):
+                return False
+        return True
+    return False
 
 
 def canonical(obj):
@@ -141,7 +153,7 @@ def _check_strings(v):
             stack.extend((x, depth + 1) for x in [*v, *v.values()])
         elif isinstance(v, list):
             stack.extend((x, depth + 1) for x in v)
-        elif isinstance(v, str):
+        elif isinstance(v, str) and not v.isascii():   # (an ASCII string holds no surrogate)
             try:
                 v.encode("utf-8")
             except UnicodeEncodeError:
