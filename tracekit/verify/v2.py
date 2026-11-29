@@ -343,6 +343,7 @@ def _approval_harness(rep, events):
               warn=True)
 
 
+SPOOL_MAX_LINES, SPOOL_MAX_BYTES = 1000, 8 << 20   # the hook's caps on a spool (tracekit.spool): a drop below both is a hide
 _SP_INTEGRITY = re.compile(r"ok|seal bad|dropped below its caps|(?:truncated|edited) at \d+")
 _SP_COMMIT = re.compile(r"hmac-sha256:[0-9a-f]{64}")
 _SP_TS = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z")
@@ -366,9 +367,9 @@ def _spool_shape(e):
     if d["name"] == "spool.window":
         ok = (isinstance(d.get("agent"), str) and isinstance(d.get("spooled_under"), str)
               and _WS_ID.fullmatch(d["spooled_under"]) and (d.get("first") is None or _sp_int(d["first"]))
-              and all(_sp_int(d.get(k)) for k in ("lines", "next", "epoch", "sealed", "missed_events", "duplicates",
+              and all(_sp_int(d.get(k)) for k in ("lines", "next", "epoch", "held", "held_bytes", "sealed", "missed_events", "duplicates",
                                                    "outside_bound", "dropped"))
-              and type(d.get("last")) is bool and _sp_ts(d.get("from_ts")) and _sp_ts(d.get("to_ts"))
+              and _sp_int(d.get("base"), -1) and type(d.get("last")) is bool and _sp_ts(d.get("from_ts")) and _sp_ts(d.get("to_ts"))
               and (d.get("gap_seq") is None or _sp_int(d["gap_seq"])) and isinstance(d.get("integrity"), str)
               and bool(_SP_INTEGRITY.fullmatch(d["integrity"])) and _sp_ts(d.get("signer_up_since")))
     elif d["name"] == "spool.event":
@@ -430,6 +431,9 @@ def _spool_records(rep, events):
             problems.append(f"{at}: the window has no client_counter_gap before it")
         else:
             by_gap.setdefault((run, d["gap_seq"]), []).append((at, d, mine))
+        if d["dropped"] and d["held"] < SPOOL_MAX_LINES and d["held_bytes"] < SPOOL_MAX_BYTES:
+            problems.append(f"{at}: {d['dropped']} event(s) were left undescribed with {d['held']} line(s) kept: "
+                            "neither of the hook's caps was reached")
         if len(mine) != d["lines"]:
             problems.append(f"{at}: the window says {d['lines']} line(s), the run holds {len(mine)}")
         if d["signer_up_since"] and d["from_ts"] and d["signer_up_since"] <= d["from_ts"]:
@@ -442,6 +446,8 @@ def _spool_records(rep, events):
         held = sum(weight(x) for _, _, mine in ws for x in mine) + sum(d["dropped"] for _, d, _ in ws)
         if counted != held:
             problems.append(f"{ws[0][0]}: the gap counts {counted} missed event(s), the account {held}")
+    problems += [f"seq {e.get('seq')}: a line differs from the event the run recorded at its client_seq"
+                 for e, d in lines if d.get("differs")]
     problems += [f"seq {e.get('seq')}: a line's MAC failed: the line was edited after the hook wrote it"
                  for e, d in lines if d["mac"] == "bad"]
     problems += [f"run {k[0]}: the spool for {k[1]} holds {n} of {sealed[k]} line(s) its seal counts"

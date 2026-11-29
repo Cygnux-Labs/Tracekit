@@ -853,9 +853,10 @@ class RecordLog:
             if e["type"] == "ext" and e["data"].get("name") == "spool.window":
                 run["spooled"][e["data"]["spooled_under"]] = {
                     "next": e["data"]["next"], "from": e["data"]["from_ts"], "to": e["data"]["to_ts"],
-                    "gap": e["data"]["gap_seq"], "last": e["data"]["last"], "epoch": e["data"]["epoch"]}
+                    "gap": e["data"]["gap_seq"], "last": e["data"]["last"], "epoch": e["data"]["epoch"],
+                    "held": e["data"]["held"], "bytes": e["data"]["held_bytes"], "base": e["data"]["base"]}
             if e["type"] == "ext" and e["data"].get("name") == "spool.event" and e["data"].get("event") == "pre":
-                run["spool_calls"][e["data"]["tool_call_id"]] = True
+                run["spool_calls"][e["data"]["tool_call_id"]] = e["data"]["decision"]
                 if len(run["spool_calls"]) > SPOOL_CALLS:
                     del run["spool_calls"][next(iter(run["spool_calls"]))]
             elif e["type"] == "capture.gap" and e["data"].get("kind") == "client_counter_gap" and "stream" in e:

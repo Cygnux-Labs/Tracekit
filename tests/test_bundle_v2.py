@@ -237,7 +237,7 @@ def spool_records(window=None, events=None, gap=True, late=None, gap_data=None):
     (type, data, fields). `window`, `events` (one dict for the second line): what to change; `gap` False: no gap."""
     base = "2026-10-09T"
     w = {"name": "spool.window", "source": "hook", "agent": "claude-code", "spooled_under": "run-a", "first": 0, "lines": 2,
-         "next": 2, "epoch": 0, "sealed": 2, "last": True, "from_ts": base + "11:59:00.000000Z", "to_ts": base + "12:00:00.000000Z",
+         "next": 2, "epoch": 0, "base": -1, "held": 2, "held_bytes": 400, "sealed": 2, "last": True, "from_ts": base + "11:59:00.000000Z", "to_ts": base + "12:00:00.000000Z",
          "gap_seq": 1 if gap else None, "missed_events": 2, "integrity": "ok", "duplicates": 0, "outside_bound": 0,
          "dropped": 0, "signer_up_since": base + "11:59:59.000000Z", **(window or {})}
     e = [{"name": "spool.event", "source": "hook", "window_seq": 2, "i": i, "ts": base + "11:59:30.000000Z",
@@ -249,7 +249,7 @@ def spool_records(window=None, events=None, gap=True, late=None, gap_data=None):
                              **(gap_data or {})}, {})] if gap else []
     extra = []
     if late is not None:   # a result after the return, of a call the spool holds: a window of its own, with no gap
-        extra = [("ext", {**w, "first": 2, "lines": 1, "next": 3, "epoch": 2, "sealed": 3, "gap_seq": None,
+        extra = [("ext", {**w, "first": 2, "lines": 1, "next": 3, "epoch": 2, "base": 1, "held": 1, "held_bytes": 200, "sealed": 3, "gap_seq": None,
                           "missed_events": 0, "dropped": 0}, {}),
                  ("ext", {"name": "spool.event", "source": "hook", "window_seq": 5, "i": 2, "ts": base + "11:59:40.000000Z",
                           "event": "post", "mac": "ok", "salt_id": "ab" * 16, "tool_call_id": "t0", "status": "ok",
@@ -270,8 +270,11 @@ def spool_bundle(log, out, **over):
 
 
 # the signer outages line of spool_bundle's: passes as the signer writes it, else a warning
-SPOOL_PASSES = ("as the signer writes it", "a result after the return")
+SPOOL_PASSES = ("as the signer writes it", "a result after the return", "events dropped with the cap reached")
 SPOOLS = {"as the signer writes it": {}, "a result after the return": {"late": {}},
+          "a line that differs from the event at its seq": {"events": {"differs": True}},
+          "events dropped with neither cap reached": {"window": {"dropped": 3}, "gap_data": {"missed_events": 5}},
+          "events dropped with the cap reached": {"window": {"dropped": 3, "held": 1000}, "gap_data": {"missed_events": 5}},
           "a result after the return that isn't marked late": {"late": {"late": None}},
           "an edited line": {"events": {"mac": "bad"}},
           "a truncated spool": {"window": {"integrity": "truncated at 1"}},

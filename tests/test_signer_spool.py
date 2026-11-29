@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 from test_reviews import AGENT, ME, Signed
-from tracekit.format.canon import canonical
+from tracekit.format.canon import canonical, event_hash
 from tracekit.signer import service as svc
 from tracekit.signer.rpc_schema import RPCError
 from tracekit.spool import Spool, key_at as spool_key_at, mac as line_mac, seal as spool_seal, step
@@ -399,6 +399,162 @@ class Reviewed(SpoolCalls):
         with mock.patch.object(svc.spool, "MAX_LINES", 1):
             self.send(lines, {"n": n, "dropped": 3, "mac": spool_seal(k, n, 3), "last": True})
         self.assertEqual(self.windows()[0]["integrity"], "ok")
+
+
+class Round2(Reviewed):
+    """The adversarial re-check's probes (11-29, head fc4bd67b9b), each a regression."""
+
+    def live_call(self, name, seq, command, result=None):
+        d = self.call(ME, "decide", **self.run, stream="s", client_seq=seq, tool_call_id=name, tool="Bash",
+                      args_source="parsed", args={"command": command})
+        if result is not None:
+            self.call(ME, "complete", **self.run, stream="s", client_seq=seq + 1, tool_call_id=name, status="ok",
+                      args_digest=event_hash({"tool": "Bash", "args": {"command": command}}),
+                      decision_id=d["decision_id"], result=result)
+        return d
+
+    def post(self, name, seq, result):
+        return self.sp.append(self.run["run_id"], self.key, {"event": "post", "tool_call_id": name, "status": "ok",
+                                                             "result": result}, 1, seq)
+
+    def test_a_blocked_line_is_not_a_duplicate_of_a_live_allow(self):
+        """R1: the hook blocked t0; the agent's own process decided it live at the same seq, and it was allowed."""
+        self.live()
+        self.pre("t0", 1, decision="blocked", why="fail-closed")
+        self.assertEqual(self.live_call("t0", 1, "t0")["decision"], "allow")
+        out = self.send(seq=3)
+        self.assertEqual((out["signed"], out["duplicates"]), (1, 0))
+        [e] = self.ext("spool.event")
+        self.assertEqual((e["data"]["decision"], e["data"]["differs"]), ("blocked", True))
+
+    def test_a_result_line_is_not_a_duplicate_of_a_backfilled_result(self):
+        """R2: the hook's line said one result; a backfilled complete at its seq said another."""
+        self.live()
+        self.pre("t0", 1)
+        self.post("t0", 2, {"stdout": "the real output"})
+        self.live_call("t0", 1, "t0", {"stdout": "something else"})
+        out = self.send(seq=3)
+        self.assertEqual((out["signed"], out["duplicates"]), (1, 1))   # the decision is the same event; the result isn't
+        [e] = self.ext("spool.event")
+        self.assertEqual((e["data"]["event"], e["data"]["differs"]), ("post", True))
+
+    def test_a_result_line_the_run_recorded_is_still_a_duplicate(self):
+        self.live()
+        self.pre("t0", 1)
+        self.post("t0", 2, {"stdout": "out"})
+        self.live_call("t0", 1, "t0", {"stdout": "out"})
+        out = self.send(seq=3)
+        self.assertEqual((out["signed"], out["duplicates"]), (0, 2))
+
+    def test_a_partly_backfilled_outage_is_not_an_accounted_gap(self):
+        """R2b: the lines' count matched the gap, so the viewer read it as accounted."""
+        from tracekit import spool as sp
+        self.live()
+        self.pre("t0", 1)
+        self.post("t0", 2, {"stdout": "the real output"})
+        self.pre("t1", 3)
+        self.live_call("t0", 1, "t0", {"stdout": "something else"})
+        self.send(seq=4)
+        accounted, notes = sp.read(list(self.s.log.storage.iter_run("default", self.run["run_id"])))
+        self.assertEqual(accounted, set())
+        self.assertTrue(any("differ from the event the run recorded" in n for ns in notes.values() for n in ns))
+        status, problems = self.outages()
+        self.assertEqual(status, "warn")
+        self.assertTrue(any("differs from the event the run recorded" in p for p in problems), problems)
+
+    def test_blank_lines_pad_nothing(self):
+        """R3: one big line and a thousand newlines made the next calls only counted, with integrity ok."""
+        self.live()
+        self.sp.append(self.run["run_id"], self.key, {"event": "pre", "tool_call_id": "w0", "tool": "Write",
+                                                      "args": {"content": "x" * 40000}, "decision": "allowed"}, 1, 1)
+        with open(self.sp.lines_path, "ab") as f:
+            f.write(b"\n" * spool_cap() + b"junk\n" * 5)
+        for k in range(3):
+            self.pre(f"h{k}", 2 + k)
+        self.send(seq=5)
+        w = self.windows()[0]
+        self.assertEqual((w["lines"], w["dropped"], w["integrity"]), (4, 0, "ok"))
+
+    def test_events_past_the_caps_are_counted_once_by_the_call_that_ends_the_flush_and_the_cap_is_the_epochs(self):
+        with mock.patch.object(self.s.quotas, "take_lines"):
+            self.live()
+            for k in range(svc.spool.MAX_LINES + 50):
+                self.pre(f"t{k}", 1 + k)
+            self.flush(svc.spool.MAX_LINES + 51)
+        ws = self.windows()
+        self.assertEqual([(w["lines"], w["dropped"], w["integrity"]) for w in ws], [(100, 0, "ok")] * 9
+                         + [(100, 50, "ok")])
+        self.maxDiff = None
+        self.assertEqual(self.outages(), ("pass", []))
+
+    def test_a_drop_with_neither_cap_reached_in_the_epoch_is_flagged_whatever_a_batch_looks_like(self):
+        with mock.patch.object(svc.spool, "BATCH", 40):
+            self.live()
+            for k in range(100):
+                self.pre(f"t{k}", 1 + k)
+            [(a, sealed, _), (b, _, _), (c, _, _)] = self.sp.batches()
+            k = bytes.fromhex(self.sp.state()["key"])
+            sealed = {"n": sealed["n"], "dropped": 5, "mac": spool_seal(k, sealed["n"], 5)}
+            seq = 101
+            for lines, last in ((a, False), (b, False), (c, True)):
+                self.call(ME, "spool", **self.run, stream="s", client_seq=seq, spooled_under=self.run["run_id"],
+                          lines=lines, seal=dict(sealed, last=last))
+                seq += 1
+        self.assertEqual([w["integrity"] for w in self.windows()], ["ok", "ok", "dropped below its caps"])
+
+    def test_a_call_naming_an_index_far_past_the_signers_is_refused_before_a_key_is_stepped(self):
+        """R4: a line at index 0 and a seal at MAX_INDEX made every call step 131,072 keys from the root."""
+        self.live()
+        self.kept(1)
+        [(lines, sealed, skip)] = self.sp.batches()
+        steps = []
+        with mock.patch.object(svc.spool, "step", lambda k: steps.append(1)):
+            for n in (svc.spool.MAX_INDEX, svc.spool.MAX_LINES + 2):
+                with self.assertRaises(RPCError) as cm:
+                    self.call(ME, "spool", **self.run, stream="s", client_seq=2, spooled_under=self.run["run_id"],
+                              lines=lines, seal=dict(sealed, n=n, last=False))
+                self.assertEqual(cm.exception.code, "invalid_request")
+        self.assertEqual(steps, [])
+
+    def test_a_replay_steps_no_key_and_one_call_steps_a_bounded_number(self):
+        self.live()
+        for k in range(60):
+            self.pre(f"t{k}", 1 + k)
+        [(lines, sealed, _)] = self.sp.batches()
+        self.send(lines, sealed, seq=61)
+        steps = []
+        real = svc.spool.step
+        with mock.patch.object(svc.spool, "step", lambda k: steps.append(1) or real(k)):
+            self.call(ME, "spool", **self.run, stream="s", client_seq=62, spooled_under=self.run["run_id"],
+                      lines=lines, seal=sealed)   # the same spool again
+        self.assertEqual(steps, [])
+        self.assertEqual(self.windows()[1]["duplicates"], 60)
+        far = {"i": 59 + svc.spool.MAX_LINES, "ts": "2026-01-01T00:00:00.000000Z", "event": "observe", "source": "a",
+               "trust": "trusted", "value": "x"}
+        far["mac"] = line_mac(spool_key_at(bytes.fromhex(self.key), far["i"]), far)
+        n = far["i"] + 1
+        seal = {"n": n, "dropped": 0, "mac": spool_seal(spool_key_at(bytes.fromhex(self.key), n), n, 0), "last": True}
+        steps.clear()
+        with mock.patch.object(svc.spool, "step", lambda k: steps.append(1) or real(k)):
+            self.call(ME, "spool", **self.run, stream="s", client_seq=63, spooled_under=self.run["run_id"], lines=[far],
+                      seal=seal)
+        self.assertLessEqual(len(steps), svc.spool.MAX_LINES + 1)
+
+    def test_prompted_comes_from_the_spools_own_line_for_the_call(self):
+        self.live()
+        self.pre("a0", 1, decision="asked")
+        self.pre("b0", 2)
+        self.sp.append(self.run["run_id"], self.key, {"event": "post", "tool_call_id": "a0", "status": "ok",
+                                                      "result": "x"}, 1, 3)
+        self.sp.append(self.run["run_id"], self.key, {"event": "post", "tool_call_id": "b0", "status": "ok",
+                                                      "result": "x", "prompted": True}, 1, 4)
+        self.send(seq=5)
+        events = [e["data"] for e in self.ext("spool.event") if e["data"]["event"] == "post"]
+        self.assertEqual([e.get("prompted") for e in events], [True, None])
+
+
+def spool_cap():
+    return svc.spool.MAX_LINES
 
 
 class Shown(SpoolCalls):

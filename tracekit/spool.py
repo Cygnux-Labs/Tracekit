@@ -123,11 +123,16 @@ def read(records):
         under = (run, d.get("spooled_under"))
         if seq == newest[under] and nxt[under] < sealed[under]:   # (the spool's latest window: what is still missing)
             notes[(run, seq)].append(f"the seal counts {sealed[under]} lines, the windows hold {nxt[under]}")
+    for (run, seq), d in wins.items():
+        n = sum(1 for x in lines.get((run, seq), []) if x.get("differs"))
+        if n:
+            notes[(run, seq)].append(f"{n} line(s) differ from the event the run recorded at their client_seq")
     accounted = set()
     for g, ws in by_gap.items():
         held = sum(0 if x.get("late") or x.get("differs") else x.get("events", 1) for _, mine in ws for x in mine) \
             + sum(d.get("dropped") or 0 for d, _ in ws)
-        clean = all(d.get("integrity") == "ok" and not d.get("outside_bound") and not (
+        clean = not any(x.get("differs") for _, mine in ws for x in mine) and all(
+            d.get("integrity") == "ok" and not d.get("outside_bound") and not d.get("dropped") and not (
             d.get("signer_up_since") and d.get("from_ts") and d["signer_up_since"] <= d["from_ts"]) for d, _ in ws)
         ours = [k for k, d in wins.items() if (k[0], d.get("gap_seq")) == g]
         if clean and held == gaps[g] and not any(notes.get(k) for k in ours):
@@ -168,14 +173,21 @@ class Spool:
             self._write(self._empty(under, root))
 
     def held(self):
-        """(lines, bytes) of the lines file: what the caps are counted from, never the state's counters, which the
-        agent's user can edit."""
+        """(lines, bytes) of the lines file that parse as lines, as `read` takes them: what the caps are counted from,
+        never the state's counters nor blank or junk lines, which the agent's user can write."""
+        n = size = 0
         try:
             with open(self.lines_path, "rb") as f:
-                body = f.read()
+                for raw in f:
+                    try:
+                        x = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if isinstance(x, dict) and type(x.get("i")) is int:
+                        n, size = n + 1, size + len(raw)
         except OSError:
-            return 0, 0
-        return body.count(b"\n"), len(body)
+            pass
+        return n, size
 
     def append(self, under, root, fields, used=0, seq=None, counted=True):
         """Keep one event as a line of the spool of run `under` (root: its root key, hex); `fields`: the line's own

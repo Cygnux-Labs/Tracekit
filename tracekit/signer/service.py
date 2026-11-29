@@ -4152,18 +4152,30 @@ class SignerService:
             self._retain(key, written[0], data["paths_commitment"], {"paths": paths})
         return res
 
-    def _same_event(self, x, e):
+    def _same_event(self, x, e, run):
         """Whether record `e`, the one the run holds at the (stream, client_seq) of spool line `x`, is the event the line
-        stands for: its kind, call id and, where a commitment can say, its arguments or value (a result's digest is
-        salted under the decision's id and is not compared: its call and its status are)."""
+        stands for, down to what the hook decided or saw: a decision of the same call and arguments whose verdict is the
+        hook's (it let the call run: allow or flag; it blocked it: deny or ask; it left it to the app's prompt: ask), a
+        result of the same call and status whose commitment opens the line's result (redacted as `complete` redacts it),
+        an input of the same source whose commitment opens the line's value."""
         d = e.get("data") or {}
         if x["event"] == "pre":
+            ok = {"allowed": ("allow", "flag"), "blocked": ("deny", "ask"), "asked": ("ask",)}[x["decision"]]
             return e["type"] == "policy.decision" and e.get("tool_call_id") == x["tool_call_id"] and d.get("tool") == x["tool"] \
-                and self._opens(d.get("args_commitment"), d.get("decision_id"),
-                                event_hash({"tool": x["tool"], "args": x["args"]}))
+                and d.get("decision") in ok and self._opens(d.get("args_commitment"), d.get("decision_id"),
+                                                            event_hash({"tool": x["tool"], "args": x["args"]}))
         if x["event"] == "post":
-            return e["type"] == "tool.result" and d.get("tool_use_id") == x["tool_call_id"] \
-                and d.get("ok") is (x["status"] == "ok")
+            if not (e["type"] == "tool.result" and d.get("tool_use_id") == x["tool_call_id"]
+                    and d.get("ok") is (x["status"] == "ok")):
+                return False
+            did = d.get("decision_id")
+            try:
+                value = _redact({"result": x["result"]} if "result" in x else {},
+                                (run.get("decisions", {}).get(did) or {}).get("dotenv", True))[0]
+                digest = "sha256:" + hashlib.sha256(canonical(value)).hexdigest()
+            except rfc8785.CanonicalizationError:
+                return False
+            return self._opens((d.get("output") or {}).get("hash"), "result:" + str(did), digest)
         if e["type"] != "input.observed" or (d.get("source"), d.get("trust")) != (x["source"], x["trust"]):
             return False
         try:
@@ -4202,18 +4214,27 @@ class SignerService:
         idx = [x["i"] for x in lines]
         if any(i > spool.MAX_INDEX for i in [*idx, seal["n"]]) or idx != sorted(set(idx)):
             raise RPCError("invalid_request", f"a spool's lines are in order, one each, at indexes up to {spool.MAX_INDEX}")
+        known = max(((r.get("spooled") or {}).get(under) or {}).get("next", 0) for r in (self.log.runs[key], other))
+        if any(i > known + spool.MAX_LINES for i in [*idx, seal["n"]]):   # (a call steps at most this many keys)
+            raise RPCError("invalid_request", f"a spool call names indexes at most {spool.MAX_LINES} past the {known} "
+                                              "this run's signer holds for it")
         self.quotas.take_event(identity)   # (before any key is stepped: a refused call costs the signer nothing)
         if lines:
             self.quotas.take_lines(identity, len(lines))
-        at, k = self._spool_key(tenant, under, idx[0] if idx else seal["n"])
+        at, k = self._spool_key(tenant, under, max(known, idx[0]) if idx else known)
         macs = {}
         for x in lines:   # the key of each line, stepped on from where the signer last was
+            if x["i"] < known:   # an index the signer took already: a replay, written no more, its MAC not checked
+                macs[x["i"]] = True
+                continue
             while at < x["i"]:
                 k, at = spool.step(k), at + 1
             macs[x["i"]] = hmac.compare_digest(x["mac"], spool.mac(k, x))
         while at < seal["n"]:
             k, at = spool.step(k), at + 1
-        sealed = at == seal["n"] and hmac.compare_digest(seal["mac"], spool.seal(k, seal["n"], seal["dropped"]))
+        # a seal at or below the index the signer holds is a replay's, which writes no line: nothing to check it for
+        sealed = seal["n"] <= known or at == seal["n"] and hmac.compare_digest(
+            seal["mac"], spool.seal(k, seal["n"], seal["dropped"]))
         self._spool_keys[(tenant, under)] = (at, k)
         self._spool_keys.move_to_end((tenant, under))
         while len(self._spool_keys) > 256:
@@ -4244,10 +4265,11 @@ class SignerService:
             problems.sort()
             integrity = f"{problems[0][1]} {problems[0][0]}" if problems else "seal bad" if not sealed else \
                 f"truncated at {expect}" if seal.get("last") and expect < seal["n"] else "ok"
+            base = known["base"] if cont else last_seq(run, stream)   # the stream's last value before the flush's first call
             dups, differs, late, todo = 0, set(), set(), []
             for x in fresh:
-                held = same_run and "client_seq" in x and x["client_seq"] <= run["streams"].get(stream, -1)
-                if held and (x["client_seq"] in recorded and self._same_event(x, recorded[x["client_seq"]])):
+                held = same_run and "client_seq" in x and x["client_seq"] <= base
+                if held and (x["client_seq"] in recorded and self._same_event(x, recorded[x["client_seq"]], run)):
                     dups += 1
                     continue
                 if held:
@@ -4257,6 +4279,8 @@ class SignerService:
                 todo.append(x)
             dups += len(lines) - len(fresh)
             weight = lambda x: 0 if x["i"] in late or x["i"] in differs else x.get("events", 1)   # noqa: E731
+            size = sum(len(json.dumps(x, separators=(",", ":"), ensure_ascii=False).encode()) + 1 for x in todo)
+            held, held_bytes = (known["held"] + len(todo), known["bytes"] + size) if cont else (len(todo), size)
             if cont:
                 epoch, new, gap_seq, missed = known["epoch"], False, known["gap"], 0
                 bound = {"from": known["from"], "to": known["to"]}
@@ -4276,22 +4300,24 @@ class SignerService:
                         "from_ts": bound["from"], "to_ts": now,
                         "reason": f"run {under[:128]} ended before its hook could send {missed} event(s); the hook kept "
                                   "them (spool), and this run signs its account"}, source="signer", ts=now)
-            dropped = 0 if cont else seal["dropped"]
-            held_lines = seal["n"] - epoch
-            if integrity == "ok" and dropped and held_lines < spool.MAX_LINES and (
-                    sum(len(canonical(x)) for x in lines) / max(len(lines), 1) < spool.MAX_BYTES // spool.MAX_LINES):
+            # the events past the hook's caps are counted once, by the call that ends the flush (which holds the epoch's
+            # whole count of lines and bytes); a drop with neither cap reached is the hook's account of what it hid
+            dropped = seal["dropped"] if seal.get("last") and (todo or gap or not known) else 0
+            if integrity == "ok" and dropped and held < spool.MAX_LINES and held_bytes < spool.MAX_BYTES:
                 integrity = "dropped below its caps"
             outside = sum(1 for x in todo if x["i"] not in late and not bound["from"] <= x["ts"] <= bound["to"]) \
                 if bound["from"] else 0
             window = {"name": "spool.window", "source": "hook", "agent": run.get("agent", "agent"), "spooled_under": under,
                       "first": todo[0]["i"] if todo else None, "lines": len(todo), "next": max(nxt, expect),
-                      "epoch": epoch, "sealed": seal["n"], "last": seal.get("last") is True, "from_ts": bound["from"],
+                      "epoch": epoch, "base": base, "held": held, "held_bytes": held_bytes,
+                      "sealed": seal["n"], "last": seal.get("last") is True, "from_ts": bound["from"],
                       "to_ts": bound["to"], "gap_seq": gap_seq, "missed_events": missed, "integrity": integrity,
                       "duplicates": dups, "outside_bound": outside, "dropped": dropped, "signer_up_since": self._up_since}
             wseq = tx.event(run, req, "ext", window, source="signer",
                             gap_ts=bound["to"] if gap and same_run else None)
             tx.set(run["spooled"], under, {"next": window["next"], "from": bound["from"], "to": bound["to"],
-                                           "gap": gap_seq, "last": window["last"], "epoch": epoch})
+                                           "gap": gap_seq, "last": window["last"], "epoch": epoch, "base": base, "held": held,
+                                           "bytes": held_bytes})
             for x in todo:
                 sid = secrets.token_hex(16)
                 label = salt_label({"type": "ext", "data": {"salt_id": sid}})
@@ -4304,13 +4330,14 @@ class SignerService:
                         "event": x["event"], "mac": "ok" if macs[x["i"]] else "bad", "salt_id": sid,
                         **{k: x[k] for k in ("tool", "tool_call_id", "decision", "why", "status", "client_seq", "events")
                            if k in x}, **({"input_source": x["source"], "trust": x["trust"]} if x["event"] == "observe"
-                                          else {}), **({"prompted": True} if x.get("prompted") else {}),
+                                          else {}), **({"prompted": True} if x["event"] == "post" and run["spool_calls"].get(x["tool_call_id"]) == "asked"
+                           else {}),   # (from the spool's own line for the call, never the line's claim)
                         **({"late": True} if x["i"] in late else {}),
                         **({"differs": True} if x["i"] in differs else {}), **({what[1]: commit} if commit else {})}
                 seq = tx.emit(run, "ext", data, source="signer",
                               **({"tool_call_id": x["tool_call_id"]} if "tool_call_id" in x else {}))
                 if x["event"] == "pre":
-                    tx.set(run["spool_calls"], x["tool_call_id"], True)
+                    tx.set(run["spool_calls"], x["tool_call_id"], x["decision"])
                     if len(run["spool_calls"]) > SPOOL_CALLS:
                         tx.pop(run["spool_calls"], next(iter(run["spool_calls"])))
                 if commit:

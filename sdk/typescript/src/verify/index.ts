@@ -839,8 +839,8 @@ function spoolShape(e: J): J | null {
   if (!(get(e, "type") === "ext" && get(e, "source") === "signer" && isObj(d) && get(d, "source") === "hook")) return null;
   if (get(d, "name") === "spool.window") {
     return typeof get(d, "agent") === "string" && typeof get(d, "spooled_under") === "string" && WS_ID.test(d.spooled_under)
-      && (!spHas(d, "first") || spInt(d.first)) && ["lines", "next", "epoch", "sealed", "missed_events", "duplicates", "outside_bound",
-        "dropped"].every((k) => spInt(get(d, k))) && typeof get(d, "last") === "boolean" && spTs(get(d, "from_ts"))
+      && (!spHas(d, "first") || spInt(d.first)) && ["lines", "next", "epoch", "held", "held_bytes", "sealed", "missed_events", "duplicates", "outside_bound",
+        "dropped"].every((k) => spInt(get(d, k))) && spInt(get(d, "base"), -1) && typeof get(d, "last") === "boolean" && spTs(get(d, "from_ts"))
       && spTs(get(d, "to_ts")) && (!spHas(d, "gap_seq") || spInt(d.gap_seq)) && typeof get(d, "integrity") === "string"
       && SP_INTEGRITY.test(d.integrity) && spTs(get(d, "signer_up_since")) ? d : null;
   }
@@ -902,6 +902,10 @@ function checkSpoolRecords(rep: Report, events: J[]) {
       const k = `${run}/${str(d.gap_seq)}`;
       byGap.set(k, [...byGap.get(k) ?? [], [where, d, mine]]);
     }
+    if ((d.dropped as number) > 0 && (d.held as number) < 1000 && (d.held_bytes as number) < (8 << 20)) {
+      problems.push(`${where}: ${d.dropped as number} event(s) were left undescribed with ${d.held as number} line(s) kept: `
+        + "neither of the hook's caps was reached");
+    }
     if (mine.length !== d.lines) problems.push(`${where}: the window says ${d.lines as number} line(s), the run holds ${mine.length}`);
     if (typeof d.signer_up_since === "string" && typeof d.from_ts === "string" && d.signer_up_since <= d.from_ts) {
       problems.push(`${where}: the signer was already running when the window began: the hook couldn't reach it, or this `
@@ -916,6 +920,9 @@ function checkSpoolRecords(rep: Report, events: J[]) {
     const held = ws.reduce((t, [, , mine]) => t + mine.reduce((u, x) => u + weight(x), 0), 0)
       + ws.reduce((t, [, d]) => t + (d.dropped as number), 0);
     if (counted !== held) problems.push(`${ws[0][0]}: the gap counts ${str(counted)} missed event(s), the account ${held}`);
+  }
+  for (const [e, d] of lines) {
+    if (d.differs === true) problems.push(`seq ${str(get(e, "seq"))}: a line differs from the event the run recorded at its client_seq`);
   }
   for (const [e, d] of lines) {
     if (d.mac === "bad") problems.push(`seq ${str(get(e, "seq"))}: a line's MAC failed: the line was edited after the hook wrote it`);

@@ -361,7 +361,7 @@ the time of the stream's last record, and `to_ts`, now), one `spool.window`, and
 order. They are `ext` records of source `signer` whose data says `source: hook`: the hook's word, never a decision or a
 result, so no run label, provenance index or detector reads them and they close no gap.
 
-`{name: spool.window, source: hook, agent, spooled_under, first, lines, next, epoch, sealed, last, from_ts, to_ts, gap_seq,
+`{name: spool.window, source: hook, agent, spooled_under, first, lines, next, epoch, base, held, held_bytes, sealed, last, from_ts, to_ts, gap_seq,
 missed_events, integrity, duplicates, outside_bound, dropped, signer_up_since}`. `spooled_under` is the run the lines were
 kept for (the sending run's own, or an earlier run of the same owner, when an outage outlived an idle close); `first` and
 `lines` are the first index and the number of lines written; `next` is the index the spool goes on at, and `sealed` the
@@ -370,9 +370,10 @@ window is the first of it; `dropped` counts events the hook left undescribed pas
 gap: a later call of the same flush (the previous window said `last: false`) goes on under it; a spool kept for another
 run (one the signer closed idle) comes with a gap this run writes for that run (`run_id`, counted from the lines); a result
 that came after the signer was back, of a call already in the spool, is a `late` line in a window with no gap. `epoch` is
-the index the flush began at. `integrity` is `ok`, `edited at i` (a line's MAC failed), `truncated at i` (an index is
+the index the flush began at, `base` the stream's last client_seq before its first call, `held` and `held_bytes` the lines and
+bytes the epoch has held so far; the call that ends the flush counts `dropped`. `integrity` is `ok`, `edited at i` (a line's MAC failed), `truncated at i` (an index is
 missing, or the seal counts more lines than came), `seal bad`, or `dropped below its caps` (events were left
-undescribed with fewer lines than the caps hold).
+undescribed with neither of the hook's caps, 1,000 lines and 8 MiB, reached).
 `duplicates` counts lines the run already had (a send that timed out after it was written, or a spool sent twice),
 `outside_bound` lines timed outside the window the signer's own records bound, and `signer_up_since` is when this signer
 process started: before `from_ts` it was already running when the window began, so the hook couldn't reach it or the
@@ -386,7 +387,8 @@ key the signer derives from its run-token secret, the tenant and the run (`regis
 the key after line j can write lines from j on, never alter an earlier one. The seal is a MAC of the line count and
 `dropped` under the key the next line would take. The commitments are salted under the record's `salt_id`, like
 `args_commitment`; the content vault holds the command or the prompt. `events` is how many client_seq values the line's failed
-sends took, and `differs` that the line's arguments aren't those of a call the run recorded under the same id.
+sends took, and `differs` that the run holds another event at the line's client_seq: not the same call, the same verdict (allowed or
+blocked) or the same result. A `differs` line is written, never counted toward a gap, and both verifiers warn on it.
 
 A verifier from 1.9 (`signer outages`) checks the shapes, that each window names a `client_counter_gap` of its run before it,
 that its lines are the ones it counts and, where it is the first window of its gap, that they number what the gap counted

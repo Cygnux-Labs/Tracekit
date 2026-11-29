@@ -538,7 +538,8 @@ class Translator(observe.Translator):
         kept = self.content.pop((e["run_id"], e.get("run_seq")), None)
         edited = d.get("mac") == "bad" or str(w.get("integrity", "")).startswith("edited")
         up = w.get("signer_up_since") and w.get("from_ts") and w["signer_up_since"] <= w["from_ts"]
-        flag = "EDITED AFTER IT WAS WRITTEN" if edited else "THE SIGNER WAS RUNNING THEN" if up else None
+        flag = "EDITED AFTER IT WAS WRITTEN" if edited else "NOT WHAT THE SIGNER RECORDED AT THAT SEQ" if d.get("differs") \
+            else "THE SIGNER WAS RUNNING THEN" if up else None
         what = (kept.get("args") if isinstance(kept, dict) else None)
         shown = (what.get("command") or what.get("file_path") or what.get("path") or what.get("pattern")
                  if isinstance(what, dict) else None)

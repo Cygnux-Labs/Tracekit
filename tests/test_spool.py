@@ -118,6 +118,16 @@ class SpoolEngine(unittest.TestCase):
             self.assertIsNone(self.keep()[0])
         self.assertEqual(self.sp.state()["dropped"], 1)
 
+    def test_only_lines_that_parse_are_held(self):
+        """R3: a thousand newlines made the next calls only counted."""
+        self.keep(1)
+        held = self.sp.held()
+        with open(self.sp.lines_path, "ab") as f:
+            f.write(b"\n" * 2000 + b"junk junk junk\n" * 50 + b'{"no": "index"}\n')
+        self.assertEqual(self.sp.held(), held)
+        self.assertIsNotNone(self.keep()[0])
+        self.assertEqual(self.sp.state()["dropped"], 0)
+
     def test_a_line_over_the_cap_keeps_its_digest_not_its_text(self):
         line = self.sp.append("run-a", ROOT, dict(PRE, args={"command": "x" * (spool.MAX_LINE_BYTES + 1)}))
         self.assertEqual(set(line["args"]), {"too_large", "size"})
