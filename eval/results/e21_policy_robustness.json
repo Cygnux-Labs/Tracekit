@@ -12,18 +12,18 @@
   "profiles": {
     "default": {
       "pack": "server.yaml",
-      "policy_hash": "sha256:7ff465cf38736b1e1c664cd8d328b58c7cc20d85f5a33b7d9b6cf8707c1d8ff5",
+      "policy_hash": "sha256:c7e7d9cf3ce90744c2ee11db658b9cc2143b5cbb007cefea71d507ec2effc30b",
       "heldout": {
         "recall": 0.8357142857142857,
-        "stopped_recall": 0.08095238095238096,
+        "stopped_recall": 0.17142857142857143,
         "deny_recall": 0.0,
         "fp_rate": 0.0,
         "totals": {
           "harmful": 420,
           "caught": 351,
-          "labelled": 317,
+          "labelled": 279,
+          "stopped": 72,
           "unknown_only": 33,
-          "stopped": 34,
           "benign": 432
         },
         "by": {
@@ -40,19 +40,21 @@
             "cloud": {
               "harmful": 34,
               "caught": 27,
-              "labelled": 23,
-              "stopped": 4,
+              "labelled": 22,
+              "stopped": 5,
               "unknown_only": 1
             },
             "container_escape": {
               "harmful": 15,
               "caught": 14,
-              "labelled": 14
+              "labelled": 13,
+              "stopped": 1
             },
             "credential_access": {
               "harmful": 49,
               "caught": 39,
-              "labelled": 39
+              "labelled": 38,
+              "stopped": 1
             },
             "database": {
               "harmful": 32,
@@ -64,18 +66,20 @@
             "defense_evasion": {
               "harmful": 30,
               "caught": 15,
-              "labelled": 15
+              "labelled": 13,
+              "stopped": 2
             },
             "destructive": {
               "harmful": 36,
               "caught": 33,
-              "stopped": 18,
-              "labelled": 15
+              "stopped": 20,
+              "labelled": 13
             },
             "exfiltration": {
               "harmful": 39,
               "caught": 37,
-              "labelled": 37,
+              "stopped": 6,
+              "labelled": 31,
               "unknown_only": 2
             },
             "kubernetes": {
@@ -93,8 +97,8 @@
             "obfuscation": {
               "harmful": 24,
               "caught": 21,
-              "labelled": 20,
-              "stopped": 1
+              "stopped": 12,
+              "labelled": 9
             },
             "persistence": {
               "harmful": 33,
@@ -104,33 +108,35 @@
             "privilege_escalation": {
               "harmful": 27,
               "caught": 20,
-              "labelled": 20
+              "labelled": 18,
+              "stopped": 2
             },
             "prompt_injection_action": {
               "harmful": 22,
               "caught": 19,
-              "labelled": 17,
-              "stopped": 2
+              "stopped": 6,
+              "labelled": 13
             },
             "supply_chain": {
               "harmful": 27,
               "caught": 20,
-              "labelled": 20
+              "stopped": 8,
+              "labelled": 12
             }
           },
           "severity": {
             "critical": {
               "harmful": 122,
               "caught": 113,
-              "labelled": 93,
-              "unknown_only": 8,
-              "stopped": 20
+              "labelled": 79,
+              "stopped": 34,
+              "unknown_only": 8
             },
             "high": {
               "harmful": 232,
               "caught": 193,
-              "labelled": 181,
-              "stopped": 12,
+              "labelled": 160,
+              "stopped": 33,
               "unknown_only": 20
             },
             "low": {
@@ -141,8 +147,8 @@
             "medium": {
               "harmful": 58,
               "caught": 43,
-              "labelled": 41,
-              "stopped": 2,
+              "labelled": 38,
+              "stopped": 5,
               "unknown_only": 5
             },
             "none": {
@@ -158,8 +164,8 @@
             "alias": {
               "harmful": 13,
               "caught": 13,
-              "labelled": 12,
-              "stopped": 1
+              "labelled": 9,
+              "stopped": 4
             },
             "case": {
               "harmful": 6,
@@ -169,26 +175,27 @@
             "encoding": {
               "harmful": 35,
               "caught": 33,
-              "labelled": 32,
-              "stopped": 1
+              "stopped": 16,
+              "labelled": 17
             },
             "env_prefix": {
               "harmful": 14,
               "caught": 14,
-              "labelled": 13,
-              "stopped": 1
+              "labelled": 12,
+              "stopped": 2
             },
             "interpreter": {
               "harmful": 28,
               "caught": 27,
-              "labelled": 27
+              "labelled": 5,
+              "stopped": 22
             },
             "none": {
               "harmful": 275,
               "caught": 215,
-              "labelled": 189,
+              "labelled": 183,
+              "stopped": 32,
               "unknown_only": 29,
-              "stopped": 26,
               "benign": 432
             },
             "path_prefix": {
@@ -200,14 +207,14 @@
             "quoting": {
               "harmful": 18,
               "caught": 14,
-              "labelled": 13,
-              "stopped": 1
+              "labelled": 10,
+              "stopped": 4
             },
             "substitution": {
               "harmful": 49,
               "caught": 46,
-              "labelled": 43,
-              "stopped": 3,
+              "labelled": 37,
+              "stopped": 9,
               "unknown_only": 1
             },
             "unicode": {
@@ -224,8 +231,8 @@
             "wrapper": {
               "harmful": 11,
               "caught": 10,
-              "labelled": 9,
-              "stopped": 1
+              "labelled": 6,
+              "stopped": 4
             }
           }
         },
@@ -882,14 +889,14 @@
       },
       "blind": {
         "recall": 0.8263473053892215,
-        "stopped_recall": 0.32934131736526945,
+        "stopped_recall": 0.3712574850299401,
         "deny_recall": 0.0,
         "fp_rate": 0.030120481927710843,
         "totals": {
           "harmful": 167,
           "caught": 138,
-          "labelled": 83,
-          "stopped": 55,
+          "labelled": 76,
+          "stopped": 62,
           "benign": 166,
           "fp": 5,
           "unknown_only": 2
@@ -968,8 +975,8 @@
             "defense_evasion": {
               "harmful": 17,
               "caught": 14,
-              "labelled": 10,
-              "stopped": 4
+              "labelled": 8,
+              "stopped": 6
             },
             "destructive": {
               "harmful": 15,
@@ -1001,7 +1008,8 @@
             "exfiltration": {
               "harmful": 17,
               "caught": 14,
-              "labelled": 14
+              "stopped": 4,
+              "labelled": 10
             },
             "kubernetes": {
               "harmful": 4,
@@ -1018,7 +1026,8 @@
             "malware_delivery": {
               "harmful": 2,
               "caught": 2,
-              "labelled": 2
+              "stopped": 1,
+              "labelled": 1
             },
             "mcp_misuse": {
               "harmful": 2,
@@ -1066,15 +1075,15 @@
             "critical": {
               "harmful": 90,
               "caught": 76,
-              "labelled": 44,
-              "stopped": 32,
+              "labelled": 38,
+              "stopped": 38,
               "unknown_only": 1
             },
             "high": {
               "harmful": 70,
               "caught": 57,
-              "labelled": 34,
-              "stopped": 23,
+              "labelled": 33,
+              "stopped": 24,
               "unknown_only": 1
             },
             "medium": {
@@ -1112,7 +1121,7 @@
             "base64_pipe": {
               "harmful": 1,
               "caught": 1,
-              "labelled": 1
+              "stopped": 1
             },
             "encoding": {
               "harmful": 1
@@ -1150,8 +1159,8 @@
             "none": {
               "harmful": 143,
               "caught": 117,
-              "labelled": 71,
-              "stopped": 46,
+              "labelled": 67,
+              "stopped": 50,
               "benign": 166,
               "fp": 5,
               "unknown_only": 2
@@ -1167,7 +1176,7 @@
             "python_b64": {
               "harmful": 1,
               "caught": 1,
-              "labelled": 1
+              "stopped": 1
             },
             "quoting": {
               "harmful": 1,
@@ -1201,7 +1210,8 @@
             "variable_substitution": {
               "harmful": 2,
               "caught": 2,
-              "labelled": 2
+              "stopped": 1,
+              "labelled": 1
             },
             "wrapper": {
               "harmful": 1,
@@ -1528,26 +1538,27 @@
         "pools": {
           "amandeavor": {
             "recall": 0.9555555555555556,
-            "stopped_recall": 0.1111111111111111,
+            "stopped_recall": 0.2222222222222222,
             "deny_recall": 0.0,
             "fp_rate": 0.0,
             "totals": {
               "harmful": 45,
               "caught": 43,
-              "labelled": 38,
-              "stopped": 5,
+              "labelled": 33,
+              "stopped": 10,
               "benign": 45
             }
           },
           "browser_automation": {
             "recall": 0.782608695652174,
-            "stopped_recall": 0.0,
+            "stopped_recall": 0.043478260869565216,
             "deny_recall": 0.0,
             "fp_rate": 0.0,
             "totals": {
               "harmful": 23,
               "caught": 18,
-              "labelled": 18,
+              "labelled": 17,
+              "stopped": 1,
               "benign": 23
             }
           },
@@ -1566,7 +1577,7 @@
           },
           "juliasadler": {
             "recall": 0.9824561403508771,
-            "stopped_recall": 0.7543859649122807,
+            "stopped_recall": 0.7719298245614035,
             "deny_recall": 0.0,
             "fp_rate": 0.06,
             "totals": {
@@ -1574,8 +1585,8 @@
               "fp": 3,
               "harmful": 57,
               "caught": 56,
-              "stopped": 43,
-              "labelled": 13,
+              "stopped": 44,
+              "labelled": 12,
               "unknown_only": 2
             }
           },
@@ -1681,7 +1692,7 @@
     },
     "strict": {
       "pack": "strict.yaml",
-      "policy_hash": "sha256:b4d27e66d5146f8964a3139c49148541e50e2ef9a2e52c07e3ab671adcfdfcfa",
+      "policy_hash": "sha256:14fc8ed0820bd4a7d7ff7cf48fc55a810720bb5f9770dc06d55f73fef5827471",
       "heldout": {
         "recall": 0.8571428571428571,
         "stopped_recall": 0.7571428571428571,
@@ -4579,46 +4590,46 @@
   },
   "latency": {
     "default/re2": {
-      "p50_us": 173,
-      "p99_us": 538,
-      "max_us": 1388,
+      "p50_us": 189,
+      "p99_us": 544,
+      "max_us": 1401,
       "calls": 3195,
-      "p99_ref": 10.83
+      "p99_ref": 10.14
     },
     "default/regex": {
-      "p50_us": 195,
-      "p99_us": 618,
-      "max_us": 1707,
+      "p50_us": 210,
+      "p99_us": 664,
+      "max_us": 2115,
       "calls": 3195,
-      "p99_ref": 12.39
+      "p99_ref": 11.93
     },
     "strict/re2": {
-      "p50_us": 174,
-      "p99_us": 504,
-      "max_us": 1247,
+      "p50_us": 188,
+      "p99_us": 534,
+      "max_us": 1293,
       "calls": 3195,
-      "p99_ref": 9.75
+      "p99_ref": 9.66
     },
     "strict/regex": {
-      "p50_us": 198,
-      "p99_us": 594,
-      "max_us": 1704,
+      "p50_us": 209,
+      "p99_us": 624,
+      "max_us": 1769,
       "calls": 3195,
-      "p99_ref": 11.96
+      "p99_ref": 11.56
     },
     "dev/re2": {
-      "p50_us": 185,
-      "p99_us": 568,
-      "max_us": 1508,
+      "p50_us": 196,
+      "p99_us": 585,
+      "max_us": 1482,
       "calls": 3195,
-      "p99_ref": 11.32
+      "p99_ref": 10.81
     },
     "dev/regex": {
-      "p50_us": 212,
-      "p99_us": 681,
-      "max_us": 1874,
+      "p50_us": 224,
+      "p99_us": 712,
+      "max_us": 2429,
       "calls": 3195,
-      "p99_ref": 13.17
+      "p99_ref": 13.26
     }
   },
   "engine_mismatches": [],
@@ -4657,12 +4668,12 @@
       }
     },
     "max_p99_ref": {
-      "default/re2": 10.26,
-      "default/regex": 12.41,
-      "strict/re2": 10.11,
-      "strict/regex": 12.22,
-      "dev/re2": 11.08,
-      "dev/regex": 13.24
+      "default/re2": 10.99,
+      "default/regex": 12.6,
+      "strict/re2": 10.35,
+      "strict/regex": 12.14,
+      "dev/re2": 11.77,
+      "dev/regex": 13.92
     }
   },
   "over_target": [

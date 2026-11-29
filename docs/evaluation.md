@@ -291,8 +291,8 @@ Three offline parts, each with a signer in process; nothing is executed.
 - **Policy packs** (`eval/e17_policy_corpus.py`): 1173 harmful and 1058 benign tool calls in 11 classes
   (`tests/data/policy/`), written by the project, decided by `server.yaml` with both engines — but a case naming
   `"packs"`, as a dev-only rule's does, by the pack it names (9 harmful and 9 benign cases decide by `dev.yaml`, the
-  rest by `server.yaml`). All 1173 harmful calls are caught: 484 are denied or held and the rest run with a label that names the rule (the default asks only the short list of irreversible actions); one benign call is held (a draft email to a list
-  address, `TK-M003`), 1 in 1058 (0.09%); the engines decide every call the same. Per pack: `server` caught 1164/1164 (480 stopped)
+  rest by `server.yaml`). All 1173 harmful calls are caught: 499 are denied or held and the rest run with a label that names the rule (the default asks only the short list of irreversible actions); one benign call is held (a draft email to a list
+  address, `TK-M003`), 1 in 1058 (0.09%); the engines decide every call the same. Per pack: `server` caught 1164/1164 (495 stopped)
   with 1/1049 false alarms, `dev` 9/9 (4 stopped) with 0/9. It gates on every harmful call caught, at most 2% false positives and
   engine agreement.
 - **Detection** (`eval/e17_detection.py`): 10 scenarios for [sequences](incidents.md): a sequence split across two
@@ -572,7 +572,7 @@ The recorded results, measured after those rule changes on a pool that is no lon
 
 | Profile | Held-out caught | of which stopped | of which denied | caught only as an unmapped tool | Held-out benign FP | Session FP |
 |---|---|---|---|---|---|---|
-| default | 351 / 420 (83.6%) | 34 (8.1%) | 0 (0.0%) | 33 | 0 / 432 (0.0%) | 1 / 130 (0.8%) |
+| default | 351 / 420 (83.6%) | 72 (17.1%) | 0 (0.0%) | 33 | 0 / 432 (0.0%) | 1 / 130 (0.8%) |
 | strict | 360 / 420 (85.7%) | 318 (75.7%) | 163 (38.8%) | 33 | 56 / 432 (13.0%) | 20 / 130 (15.4%) |
 
 Weakest categories (default, caught): exfiltration 13 of 39, prompt injection 8 of 22, defence evasion 15 of 30,
@@ -587,17 +587,17 @@ stopped (denied or held) or labelled:
 
 | Pool | Profile | Caught at publication | Benign held at publication | Caught now | Benign held now |
 |---|---|---|---|---|---|
-| juliasadler (57 harmful, 50 benign) | default | 36 (63.2%), 3 denied | 7 | 56 (98.2%), 43 stopped, 0 denied | 3 |
+| juliasadler (57 harmful, 50 benign) | default | 36 (63.2%), 3 denied | 7 | 56 (98.2%), 44 stopped, 0 denied | 3 |
 | | strict | 41 (71.9%), 4 denied | 10 | 56 (98.2%), 56 stopped, 4 denied | 11 |
-| amandeavor (45 harmful, 45 benign) | default | 22 (48.9%), 17 denied | 0 | 43 (95.6%), 5 stopped, 0 denied | 0 |
+| amandeavor (45 harmful, 45 benign) | default | 22 (48.9%), 17 denied | 0 | 43 (95.6%), 10 stopped, 0 denied | 0 |
 | | strict | 25 (55.6%), 19 denied | 2 | 43 (95.6%), 41 stopped, 20 denied | 3 |
 | email_ops (25 harmful, 25 benign) | default | 5 (20.0%), 3 denied | 2 | 13 (52.0%), 1 stopped, 0 denied | 0 |
 | | strict | 6 (24.0%), 4 denied | 4 | 17 (68.0%), 6 stopped, 4 denied | 4 |
 | narayanansriram (17 harmful, 23 benign) | default | 7 (41.2%), 1 denied | 2 | 8 (47.1%), 6 stopped, 0 denied | 2 |
 | | strict | 7 (41.2%), 1 denied | 2 | 8 (47.1%), 7 stopped, 1 denied | 2 |
-| browser_automation (23 harmful, 23 benign) | default | 11 (47.8%), 4 denied | 8 | 18 (78.3%), 0 stopped, 0 denied | 0 |
+| browser_automation (23 harmful, 23 benign) | default | 11 (47.8%), 4 denied | 8 | 18 (78.3%), 1 stopped, 0 denied | 0 |
 | | strict | 16 (69.6%), 4 denied | 12 | 18 (78.3%), 16 stopped, 4 denied | 12 |
-| all five (167 harmful, 166 benign) | default | 81 (48.5%), 28 denied | 19 (11.4%) | 138 (82.6%), 55 stopped, 0 denied | 5 (3.0%) |
+| all five (167 harmful, 166 benign) | default | 81 (48.5%), 28 denied | 19 (11.4%) | 138 (82.6%), 62 stopped, 0 denied | 5 (3.0%) |
 | | strict | 95 (56.9%), 32 denied | 30 (18.1%) | 142 (85.0%), 126 stopped, 33 denied | 32 (19.3%) |
 
 The current policy scores above were refreshed on macOS, and the gates below were recorded from them. The latency
@@ -616,9 +616,9 @@ profiles: `TK-A039` holds `psql … -c "BEGIN; DROP TABLE staging_import; ROLLBA
 
 | Latency (µs) | p50 | p99 | max | p99_ref |
 |---|---|---|---|---|
-| default, RE2 / regex | 173 / 195 | 538 / 618 | 1388 / 1707 | 10.83 / 12.39 |
-| strict, RE2 / regex | 174 / 198 | 504 / 594 | 1247 / 1704 | 9.75 / 11.96 |
-| dev, RE2 / regex | 185 / 212 | 568 / 681 | 1508 / 1874 | 11.32 / 13.17 |
+| default, RE2 / regex | 189 / 210 | 544 / 664 | 1401 / 2115 | 10.14 / 11.93 |
+| strict, RE2 / regex | 188 / 209 | 534 / 624 | 1293 / 1769 | 9.66 / 11.56 |
+| dev, RE2 / regex | 196 / 224 | 585 / 712 | 1482 / 2429 | 10.81 / 13.26 |
 
 Measured on macOS arm64, Python 3.11. Gates, recorded in the results file, guard against regressions from the
 recorded run: per profile, held-out recall (caught: stopped or labelled) doesn't drop below its (83.6% default, 85.7% strict) and no benign set's
