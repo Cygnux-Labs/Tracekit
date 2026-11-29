@@ -16,6 +16,7 @@ from unittest import mock
 
 import pytest
 
+from tracekit.core import local_time
 from tracekit.integrations import claude_code
 from tracekit.sdk import autospawn
 from tracekit.signer.pipeline import APP_RAN
@@ -70,6 +71,14 @@ class Tell(unittest.TestCase):
         self.assertTrue(said.startswith("Read /private/tmp/claude-501/") and said.endswith("/.aws/credentials"), said)
         self.assertEqual(len(said), len("Read ") + 80)
         self.assertEqual(claude_code._what("Bash", {"command": "ls"}), "ls")
+
+    def test_a_hold_says_when_it_expires_on_the_persons_clock(self):
+        for zone, want in (("Asia/Kolkata", "17:33 IST"), ("UTC", "12:03 UTC")):
+            with self.subTest(zone=zone), mock.patch.dict(os.environ, {"TZ": zone}):
+                time.tzset()
+                self.addCleanup(time.tzset)
+                self.assertEqual(local_time("2026-11-22T12:03:00Z"), want)
+        self.assertIsNone(local_time("later"))
 
     def test_an_ordinary_call_tells_the_person_nothing(self):
         for tool, args in (("Read", {"file_path": "a.py"}), ("Edit", {"file_path": "a.py"}), ("Bash", {"command": "pytest -q"})):

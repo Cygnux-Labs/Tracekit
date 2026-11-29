@@ -431,16 +431,20 @@ class HookV2(unittest.TestCase):
     def test_a_read_only_tool_takes_no_look_at_the_folder(self):
         repo = self.repo()
         self.start(cwd=repo)
-        with mock.patch.object(claude_code.workspace, "snapshot") as snapshot:
+        with mock.patch.object(claude_code.workspace, "begin") as begin:
             self.assertIsNone(claude_code._look_start("Read", repo))
-        snapshot.assert_not_called()
+        begin.assert_not_called()
 
-    def test_a_look_at_the_folder_runs_beside_the_signer_call_it_overlaps_and_a_failed_one_is_no_report(self):
-        started = threading.Event()   # the look waits for the caller, which only goes on once it has been started
-        join = claude_code._beside(lambda: started.wait(5) and "looked")
-        started.set()
-        self.assertEqual(join(), "looked")
-        self.assertIsNone(claude_code._beside(lambda: 1 / 0)())
+    def test_a_look_at_the_folder_begins_at_once_and_a_failed_one_is_no_report(self):
+        repo = self.repo()
+        with mock.patch.object(claude_code.workspace, "begin", wraps=claude_code.workspace.begin) as begin:
+            look = claude_code._beside(repo)
+        begin.assert_called_once_with(repo)   # git started before the hook goes on to its signer calls
+        self.assertEqual(look()["scan"], "git")
+        with mock.patch.object(claude_code.workspace, "begin", side_effect=OSError):
+            self.assertIsNone(claude_code._beside(repo)())
+        with mock.patch.object(claude_code.workspace, "begin", return_value=lambda: 1 / 0):
+            self.assertIsNone(claude_code._beside(repo)())
         self.assertIsNone(claude_code._look_start("Read", self.dir))
 
     @pytest.mark.serial
@@ -1549,7 +1553,7 @@ class HeldCalls(unittest.TestCase):
         # #519, #587: why, what to do instead, the person's commands ready to paste in Claude Code (`!` runs them as
         # the person), and what the agent does
         head, why, instead, person, agent = err.strip().split("\n")
-        self.assertRegex(head, rf"^\[tracekit\] HELD, nothing ran: {aid} \(TK-A032\), expires \d\d:\d\d UTC\.$")
+        self.assertRegex(head, rf"^\[tracekit\] HELD, nothing ran: {aid} \(TK-A032\), expires \d\d:\d\d [A-Z]{{2,5}}\.$")
         self.assertTrue(why.startswith("Why: ") and why.endswith("uploading to cloud storage"), why)
         self.assertTrue(instead.startswith("Instead: Have a person approve the held call"), instead)
         self.assertEqual(person, f"Person: look with `! tracekit approvals show {aid}`; allow once with "

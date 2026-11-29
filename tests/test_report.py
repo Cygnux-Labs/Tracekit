@@ -179,6 +179,13 @@ class WeeklyReport(unittest.TestCase):
             f.write("\n".join(lines) + "\n")
         return seqs
 
+    def test_the_window_is_on_this_machines_clock_with_its_zone(self):
+        for zone, want in (("Asia/Kolkata", "2026-11-22 17:33 IST"), ("UTC", "2026-11-22 12:03 UTC")):
+            with self.subTest(zone=zone), mock.patch.dict(os.environ, {"TZ": zone}):
+                time.tzset()
+                self.addCleanup(time.tzset)
+                self.assertEqual(weekly._when("2026-11-22T12:03:00Z"), want)
+
     def test_a_long_call_is_cut_from_its_middle_and_keeps_its_file_name(self):
         path = "/private/tmp/claude-501/-Users-bravishghosh-Tracekit/78758913-4eef-46f5-9989-b9e44a3397d6/home/.aws/credentials"
         got = weekly.call_text("Read", {"file_path": path})

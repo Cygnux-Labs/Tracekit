@@ -696,7 +696,7 @@ the same way and prints one page you can read in two minutes, in a terminal or p
 
 ```bash
 tracekit report                                         # the dev signer's store, the last 7 days
-tracekit report --since 24h                             # 7d, 24h, 30m, or an ISO date or time (UTC unless it says)
+tracekit report --since 24h                             # 7d, 24h, 30m, or an ISO date or time (UTC unless it says); the report names its window on this machine's clock, with its zone
 tracekit report --since 2026-10-19 --until 2026-10-26   # --until is not included
 tracekit report --config signer.yaml --tenant acme      # a configured signer's store, one tenant
 tracekit report --json > week.json                      # the same report as one JSON object, for scripts
@@ -709,7 +709,7 @@ name, exits 2 before any run is read. The HORIZON demo's four agents (a planner 
 call decided by a real dev signer (the store's path shortened):
 
 ```text
-Tracekit report: 2026-10-22 08:34 UTC to 2026-10-29 08:34 UTC
+Tracekit report: 2026-10-22 09:34 CET to 2026-10-29 09:34 CET
 Source: ~/Library/Application Support/tracekit/data/store
 
 Runs: 4   by agent: researcher 1, planner 1, coder 1, reviewer 1

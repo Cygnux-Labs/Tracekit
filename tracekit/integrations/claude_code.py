@@ -116,7 +116,7 @@ from collections import deque
 
 from tracekit import __version__, model_receipt, privacy, workspace
 from tracekit.client import SystemConfigError, system_config
-from tracekit.core import middle, subagent_id
+from tracekit.core import local_time, middle, subagent_id
 from tracekit.deploy import files
 from tracekit.format.canon import event_hash
 from tracekit.locking import lock_file
@@ -448,12 +448,6 @@ def approvals_cmd(signer, use_interpreter=False):
     """`tracekit approvals`, for a person to run, as person_cmd says to run it against `signer`."""
     program, named = person_cmd(signer, use_interpreter)
     return f"{program} approvals{named}"
-
-
-def _utc(ts):
-    """An RFC 3339 UTC time as `HH:MM UTC`, else None."""
-    m = re.fullmatch(r"\d{4}-\d\d-\d\dT(\d\d:\d\d):\d\d(\.\d+)?Z", ts or "")
-    return m and f"{m.group(1)} UTC"
 
 
 def approval_wait_s():
@@ -1078,7 +1072,7 @@ def _pre(client, p, sid, tid, end=None):
             # Claude Code's `! `, and Gemini CLI's and Codex's `!`, command run as the person's OS user;
             # with a named signer, that user is the agent's, whom the signer refuses.
             bang = _approval_command_prefix(AGENT, client.signer)
-            expires, see_it = _utc(asked.get("expires_at")), f"look with `{bang}{cmd} show {aid}`"
+            expires, see_it = local_time(asked.get("expires_at")), f"look with `{bang}{cmd} show {aid}`"
             if waited.get("reason"):   # an agent approver's approval in its veto delay: approved, it may run after it
                 return block(stopped(f"HELD, nothing ran: {aid}{_rules(d['rule_ids'])} is {waited['reason']}, then "
                                       "make the identical call again.", reason,

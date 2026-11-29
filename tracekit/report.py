@@ -37,7 +37,7 @@ import time
 
 from . import __version__, view
 from .agent_hooks import AGENT_NAMES
-from .core import middle
+from .core import local_time, middle
 from .format import canon, checkpoint
 from .merkle import leaf_hash
 from .merkle.tiles import MemoryTileStore, Tree
@@ -406,7 +406,7 @@ def _iso(secs):
 
 
 def _when(iso):
-    return iso[:10] + " " + iso[11:16] + " UTC"
+    return local_time(iso, True) or iso[:10] + " " + iso[11:16] + " UTC"
 
 
 def _wait(s):

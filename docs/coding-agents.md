@@ -461,7 +461,7 @@ Code also a `systemMessage`, which it shows you, and the deny reason, which the 
 plan, accept-edits and auto modes, Claude Code instead asks you in its own prompt, unless `TRACEKIT_ASK=0`; what you answer there is recorded as the app's word, not as a Tracekit approval, [notices](notices.md#claude-codes-own-lines); a stopped call is one line to you, and the session ends with a one-line summary, [notices](notices.md#claude-codes-own-lines)):
 
 ```text
-[tracekit] HELD, nothing ran: apr-… (TK-A032), expires 09:27 UTC.
+[tracekit] HELD, nothing ran: apr-… (TK-A032), expires 09:27 CET.
 Why: uploading to cloud storage
 Instead: Have a person approve the held call, or write the files locally and let a person upload them.
 Person: look with `! tracekit approvals show apr-…`; allow once with `! tracekit approvals approve apr-…`; refuse with `! tracekit approvals reject apr-…`.
@@ -576,7 +576,7 @@ The v2 coding pack holds these calls for a person whatever the key:
 The hold says what to check:
 
 ```text
-[tracekit] HELD, nothing ran: apr-… (TK-A043), expires 09:27 UTC.
+[tracekit] HELD, nothing ran: apr-… (TK-A043), expires 09:27 CET.
 Why: moving money (a Stripe, PayPal or Square charge, payout, transfer or refund), or a GET to one that curl's config file can turn into a POST (no -q first)
 Instead: Run a GET as `curl -q -G …` (no config file read); check a payment's amount, currency and payee before approving (no amount refunds in full; confirm, capture or pay moves the amount set earlier).
 Person: look with `! tracekit approvals show apr-…`; allow once with `! tracekit approvals approve apr-…`; refuse with `! tracekit approvals reject apr-…`.
@@ -646,7 +646,7 @@ in a sentence is live, though the text from that name on is recorded as untruste
 held for your approval ([held calls](#held-calls-approve-then-retry)), and you and the agent read why:
 
 ```text
-[tracekit] HELD, nothing ran: apr-… (TK-CONSTRAINT), expires 09:27 UTC.
+[tracekit] HELD, nothing ran: apr-… (TK-CONSTRAINT), expires 09:27 CET.
 Why: the person's request in this run said not to modify "billing.py"; ask the person
 Person: look with `! tracekit approvals show apr-…`; allow once with `! tracekit approvals approve apr-…`; refuse with `! tracekit approvals reject apr-…`.
 Agent: …
