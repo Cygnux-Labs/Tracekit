@@ -3317,7 +3317,7 @@ class VersionNotice(HarnessCase):
         code, out, err = self.pre("t1")
         self.assertEqual(code, 2)
         self.assertTrue(err.startswith("[tracekit] BLOCKED, nothing ran"), err)
-        self.assertEqual(json.loads(out)["systemMessage"], err.strip())   # the block's own JSON (#587), no notice
+        self.assertTrue(json.loads(out)["systemMessage"].startswith("[tracekit] Stopped your agent: "))   # the block's own JSON (#587), no notice
         self.assertNotIn("older than", err + out)
         self.decision = "allow"
         self.assertIn("older than this hook's", json.loads(self.pre("t2")[1])["systemMessage"])

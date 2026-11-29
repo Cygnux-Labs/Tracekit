@@ -1506,8 +1506,16 @@ class HeldCalls(unittest.TestCase):
         self.assertEqual(agent, f"Agent: {HELD_AGENT}")
         reply = json.loads(out)   # Claude Code shows the person the systemMessage and the model the deny's reason
         self.assertEqual((reply["systemMessage"], reply["hookSpecificOutput"]["permissionDecisionReason"],
-                          reply["hookSpecificOutput"]["permissionDecision"]), (err.strip(), err.strip(), "deny"))
+                          reply["hookSpecificOutput"]["permissionDecision"]),
+                         ("\n".join([head, why, instead, person, "[see it: run `tracekit view --dev`]"]), err.strip(), "deny"))   # no Agent line for the person
         return aid
+
+    def ran(self, answer):
+        """A call that runs under its approval: nothing on stderr, and the one line that tells the person so."""
+        code, out, err = answer
+        self.assertEqual((code, err), (0, ""))
+        said = json.loads(out)["systemMessage"]
+        self.assertRegex(said, r"^\[tracekit\] Your agent is running .* \(uploading to cloud storage\); you approved it\. \[see it: run `tracekit view --dev`\]$")
 
     def approvals(self, *args):
         """`tracekit approvals ARGS` as the person, from another terminal."""
@@ -1523,8 +1531,10 @@ class HeldCalls(unittest.TestCase):
         code, out, err = self.pre("pkill tracekitd", "t1")
         self.assertEqual(code, 2)
         reply = json.loads(out)
-        self.assertEqual((reply["systemMessage"], reply["hookSpecificOutput"]["permissionDecisionReason"],
-                          reply["hookSpecificOutput"]["permissionDecision"]), (err.strip(), err.strip(), "deny"))
+        self.assertEqual((reply["hookSpecificOutput"]["permissionDecisionReason"],
+                          reply["hookSpecificOutput"]["permissionDecision"]), (err.strip(), "deny"))
+        self.assertRegex(reply["systemMessage"], r"^\[tracekit\] Stopped your agent: pkill tracekitd\. Why: .+\. \[see it: run `tracekit view --dev`\]$")
+        self.assertNotIn("\n", reply["systemMessage"])   # one line for the person; the Agent guidance is the model's
         self.assertTrue(err.startswith("[tracekit] BLOCKED, nothing ran, and no one can approve it (TK-D007).\nWhy: "),
                         err)
         self.assertNotIn("Person:", err)   # nothing for a person to answer
@@ -1540,7 +1550,7 @@ class HeldCalls(unittest.TestCase):
                          "your own user and can't tell you from your agent, so it records this as self-approved, and "
                          "the run's assurance stays dev. A signer started from signer.yaml refuses an approval from "
                          "the call's own requester unless that file sets approvals: {self_approval: allow}.")
-        self.assertEqual(self.pre(self.UPLOAD, "t3"), (0, "", ""))   # the same call again: it runs
+        self.ran(self.pre(self.UPLOAD, "t3"))   # the same call again: it runs
         self.assertEqual(self.post(self.UPLOAD, "t3"), (0, ""))
         self.assertNotIn(self.held(self.UPLOAD, "t4"), (aid, early))   # once: the next one is held again
         self.assertNotIn(self.held(self.UPLOAD.replace("releases", "backups"), "t5"), (aid, early))   # other args
@@ -1582,7 +1592,7 @@ class HeldCalls(unittest.TestCase):
                 self.assertEqual(code, 2, err)
                 self.assertTrue(err.startswith("[tracekit] HELD, nothing ran: "), err)
                 self.assertNotEqual(err.split()[4], aid)
-        self.assertEqual(self.pre(tid="t2", **dict(asked, description="Retry the upload to S3")), (0, "", ""))
+        self.ran(self.pre(tid="t2", **dict(asked, description="Retry the upload to S3")))
         self.assertEqual(self.post(self.UPLOAD, "t2"), (0, ""))
         # the signer consumed the approval (for t2, the only call that ran): it does only for a decision of the
         # approved arguments
@@ -1591,7 +1601,7 @@ class HeldCalls(unittest.TestCase):
         self.assertNotEqual(again, aid)
         self.approvals("approve", again)
         # exactly the same arguments: the signer matches them itself, as before; nothing to hand back
-        self.assertEqual(self.pre(tid="t4", **dict(asked, description="Upload once more")), (0, "", ""))
+        self.ran(self.pre(tid="t4", **dict(asked, description="Upload once more")))
 
     def consumed(self):
         return [e["data"]["approval_id"] for e in self.events() if e["type"] == "approval.consumed"]
@@ -1630,7 +1640,7 @@ class HeldCalls(unittest.TestCase):
         aid = self.held(self.UPLOAD, "t1", description="Upload the build")
         self.assertNotEqual(self.held(self.UPLOAD, "t2", description="Upload it again"), aid)
         self.approvals("approve", aid)
-        self.assertEqual(self.pre(self.UPLOAD, "t3", description="Retry the upload"), (0, "", ""))
+        self.ran(self.pre(self.UPLOAD, "t3", description="Retry the upload"))
         self.assertEqual(self.consumed(), [aid])
 
     def test_a_reworded_retry_after_a_yes_and_a_no_runs_under_neither_and_says_both(self):
@@ -1654,7 +1664,7 @@ class HeldCalls(unittest.TestCase):
                               f"approved (with another description) as {yes}; ask them before trying again; ", err)
                 self.assertEqual(self.consumed(), used)
                 exact = "Upload the build" if first == "approve" else "Upload it again"
-                self.assertEqual(self.pre(upload, f"{first}-4", description=exact), (0, "", ""))
+                self.ran(self.pre(upload, f"{first}-4", description=exact))
                 self.assertEqual(self.consumed(), used + [yes])
 
     def test_a_planted_state_entry_lets_no_other_command_use_an_approval(self):
@@ -1670,7 +1680,7 @@ class HeldCalls(unittest.TestCase):
             json.dump(st, f)
         self.assertNotEqual(self.held(other, "t2", description="Back it up"), aid)
         self.assertEqual(self.consumed(), [])
-        self.assertEqual(self.pre(self.UPLOAD, "t3", description="Retry the upload"), (0, "", ""))
+        self.ran(self.pre(self.UPLOAD, "t3", description="Retry the upload"))
         self.assertEqual(self.consumed(), [aid])
 
     def test_parallel_reworded_retries_run_once(self):
@@ -2325,7 +2335,8 @@ class HoldLine(unittest.TestCase):
         err, out = io.StringIO(), io.StringIO()
         with mock.patch.object(claude_code, "_run", decide), contextlib.redirect_stderr(err), \
                 contextlib.redirect_stdout(out), mock.patch.dict(os.environ, {claude_code.WAIT_ENV: wait}), \
-                mock.patch.object(claude_code, "AGENT", "claude-code"):   # an in-process harness hook sets another
+                mock.patch.object(claude_code, "AGENT", "claude-code"), \
+                mock.patch.object(claude_code, "_see", lambda frag: "[see it: run `tracekit view --dev`]"):   # an in-process harness hook sets another
             code = claude_code._pre(client, {"tool_name": "Bash", "tool_input": {"command": "x"}}, "s1", "t1")
         return code, err.getvalue().splitlines(), out.getvalue()
 
@@ -2361,7 +2372,7 @@ class HoldLine(unittest.TestCase):
                                   f"Agent: {HELD_AGENT}"])
                 self.assertEqual(lines, held.split("\n"))   # no waiting line: nothing waited
                 self.assertEqual(self.waits, [0])   # one look, to see whether an agent approved it already
-                self.assertEqual(json.loads(out), {"systemMessage": held, "hookSpecificOutput": {
+                self.assertEqual(json.loads(out), {"systemMessage": held.rsplit("\n", 1)[0] + "\n[see it: run `tracekit view --dev`]", "hookSpecificOutput": {
                     "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": held}})
 
     def test_a_held_call_asks_the_person_approve_or_skip(self):
