@@ -459,9 +459,9 @@ class HeldCopies(ApproverCopy, unittest.TestCase):
     def test_a_env_files_contents_in_a_result_are_redacted_line_by_line(self):
         self.register()
         self.complete(*self.decide("read_file", {"path": "/w/.env"}),
-                      result={"stdout": "DB_PASS=Zq8 one;two && three\nexport API=Zq8abc\n"})
+                      result={"stdout": "DB_PASS=Zq8! one;two && three\nexport API=Zq8!abc\n"})
         self.signer.close()
-        self.assertNotIn(b"Zq8", SignerPrivacy.stored(self))
+        self.assertNotIn(b"Zq8!", SignerPrivacy.stored(self))   # `!` isn't base64: "Zq8" turns up in a key or signature now and then
 
     def test_what_runs_after_a_secret_stays_in_view(self):
         """A secret pattern's match ran on past the shell's end of its word (no .env file named), and with one named, a

@@ -192,6 +192,25 @@ class DevSignerEndToEnd(unittest.TestCase):
         self.assertIn("dev signer stopped (pid ", self.cli("down"))
         self.assertFalse(self.held())
 
+    def test_down_tells_a_signer_that_publishes_as_it_looks_from_one_that_never_does(self):
+        """A signer that published endpoint.json just after down read it, once down's own `timeout` was over, was called
+        Hung for never publishing: the wait is chosen from the read that found no pid."""
+        p = self.serving("import json, os, sys, time; from tracekit.locking import lock_file; d = sys.argv[1]; "
+                         "f = open(os.path.join(d, 'signer.lock'), 'a'); lock_file(f); "
+                         "json.dump({'pid': os.getpid()}, open(os.path.join(d, 'endpoint.json'), 'w')); time.sleep(30)")
+        reads = []
+
+        def published(d):
+            reads.append(d)
+            if len(reads) == 1:
+                time.sleep(0.3)
+                return {}
+            return real(d)
+
+        real = autospawn._published
+        with mock.patch.object(autospawn, "_published", published):
+            self.assertEqual(autospawn.down(timeout=0.2, d=self.run_dir), p.pid)
+
     @pytest.mark.serial
     def test_down_waits_for_a_signer_slow_to_start(self):
         """A signer can take longer to start than down's 10 s to stop one (1.8's packs on a loaded runner: `down`
