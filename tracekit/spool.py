@@ -98,17 +98,18 @@ class Spool:
     def _write(self, s):
         files.write_json(self.state_path, s)
 
-    def append(self, under, root, fields, used=0, seq=None):
+    def append(self, under, root, fields, used=0, seq=None, counted=True):
         """Keep one event as a line of the spool of run `under` (root: its root key, hex); `fields`: the line's own
         (`event` and what the live call would have sent); `used`: how many client_seq values the event's failed send
-        took, `seq`: the first of them. -> the line, or None when the spool is full: the event is then only counted.
+        took, `seq`: the first of them, `counted` false for an event the signer is not missing (a result that came after it
+        was back). -> the line, or None when the spool is full: the event is then only counted.
         The line's key replaces the one before it in the state file first, so a crash between the two leaves a line
         missing, never a key reused."""
         s = self.state() or {"under": under, "key": root, "n": 0, "unused": 0, "dropped": 0, "lines": 0, "bytes": 0,
                              "tids": {}}
         if s["lines"] >= MAX_LINES or s["bytes"] >= MAX_BYTES:
             s["dropped"] += max(used, 1)
-            s["unused"] += used == 0
+            s["unused"] += used == 0 and counted
             self._write(s)
             return None
         line = _fit({"i": s["n"], "ts": now_ts(), **fields, **({"client_seq": seq} if used and seq is not None else {}),
@@ -117,7 +118,7 @@ class Spool:
         data = (json.dumps(line, separators=(",", ":"), ensure_ascii=False) + "\n").encode()
         tids = {**s["tids"], **({line["tool_call_id"]: line.get("decision", "result")} if "tool_call_id" in line
                                 else {})}
-        s.update(key=step(bytes.fromhex(s["key"])).hex(), n=s["n"] + 1, unused=s["unused"] + (used == 0),
+        s.update(key=step(bytes.fromhex(s["key"])).hex(), n=s["n"] + 1, unused=s["unused"] + (used == 0 and counted),
                  lines=s["lines"] + 1, bytes=s["bytes"] + len(data), tids=dict(list(tids.items())[-TIDS:]))
         self._write(s)
         fd = os.open(self.lines_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
@@ -125,11 +126,11 @@ class Spool:
             f.write(data)
         return line
 
-    def drop(self, n):
-        """Count `n` events of the failed sends that took a client_seq each, which no line describes."""
-        s = self.state()
-        if s and n:
-            self._write(dict(s, dropped=s["dropped"] + n))
+    def drop(self, under, root, used):
+        """Count `used` events of failed sends that took a client_seq each, which no line describes."""
+        s = self.state() or {"under": under, "key": root, "n": 0, "unused": 0, "dropped": 0, "lines": 0, "bytes": 0,
+                             "tids": {}}
+        self._write(dict(s, dropped=s["dropped"] + used))
 
     def read(self):
         """The unsent lines, as written: a line that doesn't parse (torn by a crash) is skipped, and the signer reads
@@ -149,9 +150,15 @@ class Spool:
         return out
 
     def pending(self):
-        """Whether there is anything the signer has not been sent: lines, or events counted past the caps."""
+        """Whether there is anything to send the signer: lines, or events counted past the caps; not a spool it refused."""
         s = self.state()
-        return bool(s and (s["lines"] or s["dropped"]))
+        return bool(s and not s.get("refused") and (s["lines"] or s["dropped"]))
+
+    def refuse(self, why):
+        """The signer refused the spool for good (a call it will refuse again): it is kept, for doctor, and not sent."""
+        s = self.state()
+        if s:
+            self._write(dict(s, refused=why[:300]))
 
     def batches(self):
         """The calls that send the spool: [(`spool`'s `lines`, its `seal`, the client_seq values the call
