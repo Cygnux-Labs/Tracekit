@@ -135,7 +135,8 @@ BOUND_TYPES = {"integer": int, "string": str, "boolean": bool}
 # the AI approver (docs/approvals.md#the-ai-approver): the rules an operator's `approval_agent` may list, reviewed like
 # any policy change. An allowlist: each has its precedent target in engine.Engine.target, and people answer every other
 APPROVER_RULES = ("TK-SHELL-PARSE", "TK-A062", "TK-A025")
-APPROVER_KEYS, APPROVER_LABELS = {"mode", "rules", "run", "veto_s"}, ("untrusted_content", "secrets_access")
+APPROVER_KEYS, APPROVER_LABELS = {"mode", "rules", "run", "veto_s", "allow_alias"}, (
+    "untrusted_content", "secrets_access")
 # rules Tracekit fixes as never an AI approver's, by what they guard (lint names it)
 NEVER_APPROVER = {**dict.fromkeys(("TK-A020", "TK-A021", "TK-A035", "TK-A036", "TK-A037", "TK-A038", "TK-A052",
                                    "TK-A053"), "a credential or secret read"),
@@ -665,8 +666,10 @@ def _lint(pol, path):
 
 
 def _lint_approver(pol, path):
-    """The errors of `approval_agent: {mode, rules, run: {clean}, veto_s?}`: the operator's opt-in to the AI approver,
-    rule by rule from APPROVER_RULES, each an ask rule here that nothing else makes a person's (_never_approver)."""
+    """The errors of `approval_agent: {mode, rules, run: {clean}, veto_s?, allow_alias?}`: the operator's opt-in to the
+    AI approver, rule by rule from APPROVER_RULES, each an ask rule here that nothing else makes a person's
+    (_never_approver). `allow_alias` true: an answer that echoes an unpinned model name may decide (default: it only
+    suggests)."""
     a = pol.get("approval_agent")
     if a is None:
         return []
@@ -676,6 +679,7 @@ def _lint_approver(pol, path):
     errors = [f"{where}: {e}" for bad, e in (
         (a.get("mode") not in ("shadow", "enforce"), "mode must be shadow or enforce"),
         ("veto_s" in a and not _int(a["veto_s"], 1), "veto_s must be a positive integer (seconds)"),
+        ("allow_alias" in a and not isinstance(a["allow_alias"], bool), "allow_alias must be true or false"),
         (not (isinstance(a.get("run"), dict) and set(a["run"]) == {"clean"} and isinstance(a["run"]["clean"], list)
               and a["run"]["clean"] and len(set(map(str, a["run"]["clean"]))) == len(a["run"]["clean"])
               and set(a["run"]["clean"]) <= set(APPROVER_LABELS)),

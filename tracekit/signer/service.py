@@ -4513,8 +4513,9 @@ class SignerService:
     def _agent_answer(self, identity, req):
         """Agent approver `identity` answers an agent-eligible approval: approve (within its rules' budgets, else the
         signer escalates it), reject, or escalate (people answer it from then on). In shadow mode its answer is an
-        approval.suggested that changes nothing. Never a self-approval: an agent that is the requester, the run's
-        owner or its attested principal is refused."""
+        approval.suggested that changes nothing, and so is an enforce-mode answer whose hosted model name is not a
+        fixed snapshot, unless the policy sets approval_agent.allow_alias (reviewer.hold_alias). Never a
+        self-approval: an agent that is the requester, the run's owner or its attested principal is refused."""
         aid, sub, decision = req["approval_id"], subject(identity), req["decision"]
         a = self._visible(identity, aid)
         run = self.log.runs[a["run_key"]]
@@ -4522,9 +4523,12 @@ class SignerService:
                 person(identity) in (a.get("requester_person"), *run.get("people", (None, None))):
             raise RPCError("forbidden", f"{sub[:256]} may not answer its own run's approval")
         rules = self._agent_rules(a["agent"]["rules"])
-        shadow = any(r["approval"]["agent"]["mode"] == "shadow" for r in rules)
-        veto_s = max((r["approval"]["agent"].get("veto_s", 0) for r in rules), default=0)
         given = dict(req.get("ai") or {})
+        from tracekit.reviewer import hold_alias
+        aa = self.policy.policy.get("approval_agent") or {}
+        shadow = any(r["approval"]["agent"]["mode"] == "shadow" for r in rules) or hold_alias(
+            given.get("answers"), aa.get("allow_alias") is True)
+        veto_s = max((r["approval"]["agent"].get("veto_s", 0) for r in rules), default=0)
         copy = self._unseal(aid) if decision == "approve" else {}
         if copy is None:   # its sum budget's spend is in the copy: an approval without one can't be counted
             raise RPCError("approval_not_pending",

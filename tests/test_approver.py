@@ -2134,14 +2134,15 @@ class TestYourKey(unittest.TestCase):
         path = os.path.join(self.d, "reviewer.yaml")
         with open(path, "w") as f:
             f.write(f"signer: /s.sock\nurl: {url}\n")
-        self.assertEqual([r["status"] for r in doctor.reviewer_checks(path)], ["ok", "ok"])
+        self.assertEqual([r["status"] for r in doctor.reviewer_checks(path)], ["ok", "ok", "ok"])
         with mock.patch.object(reviewer, "listeners", lambda port: [os.geteuid() + 1]):
             with contextlib.redirect_stderr(io.StringIO()) as err, \
                     mock.patch.object(reviewer.time, "sleep", side_effect=AssertionError("it served")):
                 self.assertEqual(reviewer.main(["serve", "--config", path]), 2)
             self.assertIn("not the reviewer's user", err.getvalue())
             rows = doctor.reviewer_checks(path)
-        self.assertEqual([(r["id"], r["status"]) for r in rows], [("D-REVIEWER-CONFIG", "ok"), ("D-REVIEWER-MODEL", "fail")])
+        self.assertEqual([(r["id"], r["status"]) for r in rows], [("D-REVIEWER-CONFIG", "ok"), ("D-REVIEWER-MODEL", "fail"),
+                                                                  ("D-REVIEWER-ALIAS", "ok")])
         os.chmod(path, 0o666)
         [row] = doctor.reviewer_checks(path)
         self.assertEqual((row["id"], row["status"]), ("D-REVIEWER-CONFIG", "fail"))

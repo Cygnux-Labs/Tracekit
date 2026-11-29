@@ -51,7 +51,8 @@ refuses them); a model server on this machine's loopback must listen as that use
 at start and before each call (endpoint_problem). Each answer carries the model's identity as its server gives it
 (identity: an Ollama model's /api/show digest, else the answer's `model` and `system_fingerprint`), which the signer's
 circuit breaker pins with the model's name: a model recreated under the same name answers in shadow until a person
-enables its rules again.
+enables its rules again. A hosted answer whose model name is not a fixed snapshot (pinned) only suggests in enforce
+mode, unless the policy sets approval_agent.allow_alias.
 """
 import argparse
 import datetime
@@ -60,6 +61,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import shlex
 import stat
 import statistics
@@ -273,6 +275,85 @@ def identity(resp):
     said = " ".join(v for v in (resp.get("model"), resp.get("system_fingerprint")) if isinstance(v, str) and v) \
         if isinstance(resp, dict) else ""
     return "".join(c for c in said if c.isprintable())[:256] or None
+
+
+_DATED = re.compile(r"-(?:\d{4}-\d{2}-\d{2}|\d{8})$")
+_NUMBERED = re.compile(r"-\d{3}$")
+
+
+def pinned(name):
+    """Whether a hosted model name is a fixed snapshot: a `-YYYY-MM-DD` or `-YYYYMMDD` suffix, or, on a Gemini model,
+    a `-NNN` numbered suffix (`gemini-1.5-pro-002`, `gemini-2.0-flash-001`). `-latest`, a bare name and any shape this
+    doesn't know are unpinned. An Ollama model is pinned by its `/api/show` digest, not by this."""
+    if not isinstance(name, str) or not name:
+        return False
+    if _DATED.search(name):
+        return True
+    return name.rsplit("/", 1)[-1].lower().startswith("gemini") and _NUMBERED.search(name) is not None
+
+
+def hosted_name(ident):
+    """The model name a hosted answer's identity leads with, or None: no identity, an Ollama `/api/show` digest, or a
+    fingerprint with no model name."""
+    if not isinstance(ident, str) or not ident or "ollama:" in ident:
+        return None
+    name, _, rest = ident.partition(" ")
+    return None if not name or (not rest and name.startswith("fp_")) else name
+
+
+def hold_alias(answers, allow_alias=False):
+    """Whether an enforce-mode answer only suggests: a hosted answer named a model `pinned` doesn't call a snapshot,
+    and `allow_alias` is not set. An Ollama digest, and an answer that names no model, are not held."""
+    if allow_alias:
+        return False
+    for a in answers or ():
+        name = hosted_name(a.get("identity") if isinstance(a, dict) else None)
+        if name and not pinned(name):
+            return True
+    return False
+
+
+def policy_allow_alias(config=None):
+    """Whether the policy the signer loads sets approval_agent.allow_alias (an echoed alias may decide). True or
+    False when that policy loads; None when it can't be read, so a check doesn't report the opposite of what the
+    signer enforces. `config` is a signer.yaml, as `tracekit doctor --config`. With none, the system signer's when
+    client.json names one, else the dev pack: the policy doctor.collect and v2_checks load."""
+    from tracekit import client
+    from tracekit.install import V2_CONFIG
+    from tracekit.signer.service import DEFAULT_POLICY, load_config, load_policy
+    try:
+        if config is None:
+            sc = client.system_config()
+            config = V2_CONFIG if sc and sc.get("signer") else None
+        path = (load_config(config).get("policy") or DEFAULT_POLICY) if isinstance(config, str) else DEFAULT_POLICY
+        return (load_policy(path).policy.get("approval_agent") or {}).get("allow_alias") is True
+    except (OSError, ValueError, ImportError, client.SystemConfigError):
+        return None
+
+
+def alias_check(cfg, config=None):
+    """(status, detail, fix) for doctor and `reviewer status --config`: an unpinned hosted model name, and whether
+    the policy's approval_agent.allow_alias is on (policy_allow_alias). reviewer.yaml has no such key. A loopback
+    `url` is a local server (Ollama is pinned by its digest)."""
+    names = list(dict.fromkeys(cfg.get("models") or ()))
+    if "url" in cfg and loopback(cfg["url"]):
+        return "ok", "the model is on this machine: an Ollama model is pinned by its digest, not by this name", ""
+    loose = [m for m in names if not pinned(m)]
+    if not loose:
+        return "ok", f"{', '.join(names)} is a fixed snapshot", ""
+    shown = ", ".join(loose)
+    allow = policy_allow_alias(config)
+    if allow is None:
+        return "warn", (f"{shown} is an alias, not a fixed snapshot, and the policy couldn't be loaded, so this "
+                        "doesn't say whether an answer that echoes it decides"), (
+            "fix the policy the signer loads (tracekit policy lint POLICY) and set approval_agent.allow_alias there")
+    if allow:
+        return "info", (f"{shown} is an alias, not a fixed snapshot; allow_alias is on, so an answer that echoes it "
+                        "decides"), ""
+    return "warn", (f"{shown} is an alias, not a fixed snapshot: in enforce mode an answer that echoes it only "
+                    "suggests"), (
+        "name a dated snapshot (gpt-4o-2024-08-06) or a Gemini numbered version (gemini-2.0-flash-001), or set "
+        "approval_agent.allow_alias: true in the policy")
 
 
 def judge(ask, tenant, view, eligible, models=(DEFAULT_MODEL, DEFAULT_MODEL)):
@@ -662,7 +743,15 @@ def lesson_lines(out):
 def people(a):
     """`tracekit reviewer status | lessons | on | off | accept | drop | retire | revoke | enable`: the AI approver for
     people, over the signer RPC `approver` (an approver of the tenant only, with no agent session of its own open;
-    `lessons` is status's lessons part)."""
+    `lessons` is status's lessons part). `status --config` also says whether reviewer.yaml's model name is an alias,
+    and whether the policy's approval_agent.allow_alias is on (policy_allow_alias: the policy the signer loads)."""
+    if a.cmd == "status" and not a.json and getattr(a, "config", None):
+        try:
+            _, detail, _ = alias_check(load(a.config))
+        except (OSError, ValueError) as e:
+            print(f"tracekit reviewer status: {e}", file=sys.stderr)
+            return 2
+        print(detail, flush=True)
     from tracekit.sdk.client import Client, Incompatible
     c = Client(a.signer)
     try:
@@ -730,6 +819,9 @@ def main(argv=None):
         p.add_argument("--signer", help="the signer: its Unix socket, tcp://host:port or https://host:port")
         if name in ("status", "lessons"):
             p.add_argument("--json", action="store_true", help="print the signer's answer as JSON")
+            if name == "status":
+                p.add_argument("--config", help="reviewer.yaml: say whether its model name is an alias; "
+                               "allow_alias is the policy's approval_agent.allow_alias")
         elif name == "enable":
             p.add_argument("rules", nargs="+", help="rule ids, from `tracekit reviewer status`")
         elif name == "on":
