@@ -155,7 +155,8 @@ def reviewer_checks(path, config=None):
     approvals.md#the-ai-approver): D-REVIEWER-CONFIG, it loads, and it, its folder, `state_file` and `key_file` are that
     user's or root's and not writable by group or others (reviewer.load); D-REVIEWER-MODEL, a model server on this
     machine's loopback listens as that user or root (reviewer.endpoint_problem); D-REVIEWER-ALIAS, a hosted model name
-    that isn't a fixed snapshot, and whether the policy's approval_agent.allow_alias is on (reviewer.alias_check).
+    that isn't a fixed snapshot (a Claude id that does not end in -latest is fixed; an OpenAI alias such as gpt-4o is
+    not a warning), and whether the policy's approval_agent.allow_alias is on (reviewer.alias_check).
     `config` is a signer.yaml, as `tracekit doctor --config`; the alias check reads that policy, else the one
     doctor.collect loads."""
     from . import reviewer

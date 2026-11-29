@@ -358,8 +358,8 @@ from tracekit.signer import detect, labels, logkey, metrics, notice, reconcile, 
 from tracekit.signer import otel as signer_otel
 from tracekit.signer.pipeline import (AGREEMENT_MIN, CHANGED, EXPIRED, LOST, PRECEDENT_S, RESULTS_PER_CALL, SIGNER_RUN,
                                       RecordLog, approval, constraint_state, cooldown_key, degrade, epoch, final_run, owner,
-                                      person_only_keys, pinned, prune_ended, ran, repinned, salt_label, skipped,
-                                      subject, writer)
+                                      hold_alias, person_only_keys, pinned, prune_ended, ran, repinned, salt_label,
+                                      skipped, subject, writer)
 from tracekit.signer.quotas import MAX_LINE, Limits, Quotas, key as quota_key
 from tracekit.signer.rpc_schema import INSTEAD, REQUESTS, RPCError
 from tracekit.signer.runtoken import RunTokens
@@ -4537,9 +4537,11 @@ class SignerService:
     def _agent_answer(self, identity, req):
         """Agent approver `identity` answers an agent-eligible approval: approve (within its rules' budgets, else the
         signer escalates it), reject, or escalate (people answer it from then on). In shadow mode its answer is an
-        approval.suggested that changes nothing, and so is an enforce-mode answer whose hosted model name is not a
-        fixed snapshot, unless the policy sets approval_agent.allow_alias (reviewer.hold_alias). Never a
-        self-approval: an agent that is the requester, the run's owner or its attested principal is refused."""
+        approval.suggested that changes nothing. An enforce-mode AI-approver answer whose model is not a fixed
+        snapshot, or that names no model, is escalated at once (pipeline.hold_alias), unless the policy sets
+        approval_agent.allow_alias (a present name may then decide). A per-rule approval.agent approver is not held:
+        it has no allow_alias. Never a self-approval: an agent that is the requester, the run's owner or its attested
+        principal is refused."""
         found, out = self._retried(identity, "approval_decide", req)
         if found:
             return out
@@ -4551,10 +4553,10 @@ class SignerService:
             raise RPCError("forbidden", f"{sub[:256]} may not answer its own run's approval")
         rules = self._agent_rules(a["agent"]["rules"])
         given = dict(req.get("ai") or {})
-        from tracekit.reviewer import hold_alias
         aa = self.policy.policy.get("approval_agent") or {}
-        shadow = any(r["approval"]["agent"]["mode"] == "shadow" for r in rules) or hold_alias(
-            given.get("answers"), aa.get("allow_alias") is True)
+        # per-rule approval.agent approvers have no allow_alias: the hold is the AI approver's only (a.get("ai"))
+        alias = hold_alias(given.get("answers"), aa.get("allow_alias") is True) if a.get("ai") else None
+        shadow = any(r["approval"]["agent"]["mode"] == "shadow" for r in rules)
         veto_s = max((r["approval"]["agent"].get("veto_s", 0) for r in rules), default=0)
         copy = self._unseal(aid) if decision == "approve" else {}
         if copy is None:   # its sum budget's spend is in the copy: an approval without one can't be counted
@@ -4601,6 +4603,13 @@ class SignerService:
                     "the person's approval it matched no longer counts: a person decides"
                     if not prec["approve"] else
                     "a person rejected a call like this one: a person decides" if prec["reject"] else None)
+            if alias is not None and not shadow and not demoted:
+                # the answer arrived: a person decides now, not after agent_timeout_s ("no agent answered")
+                shown = alias or "nothing"
+                reason = (f"the answer named {shown}, not a fixed model: a person decides; name a fixed model or set "
+                          "`approval_agent.allow_alias`")
+                tx.emit(run, "approval.escalated", {"approval_id": aid, "by": "signer", "reason": reason, **ext}, **top)
+                return {"approval_id": aid, "state": "requested", "self_approved": False, "escalated": True}
             if shadow or demoted:
                 tx.emit(run, "approval.suggested", {**data, **ext}, **top)
                 return {"approval_id": aid, "state": "requested", "self_approved": False, "suggested": True}

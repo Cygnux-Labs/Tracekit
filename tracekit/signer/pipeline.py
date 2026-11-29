@@ -16,6 +16,7 @@ import hashlib
 import json
 import logging
 import queue
+import re
 import secrets
 import threading
 import time
@@ -409,6 +410,68 @@ def repinned(old, new):
     if old[:3] != new[:3] or any(m in ids and ids[m] != i for m, i in new[4].items()):
         return new, True
     return new[:4] + [{**ids, **new[4]}], False
+
+
+# a hosted answer's model name. [0-9] and \Z: \d matches fullwidth digits, and $ a trailing newline.
+_DATED = re.compile(r"-(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{8})\Z")
+_NUMBERED = re.compile(r"-[0-9]{3}\Z")
+_CLAUDE = re.compile(r"claude-.+\Z", re.IGNORECASE)
+# identity() joins the answer's model and system_fingerprint with one space. Direct.show's digest is
+# "ollama:sha256:" and 64 hex digits, and that digest is also recorded on its own. Only those two strings.
+_OLLAMA_IDENT = re.compile(r"(?:\S+ )?ollama:sha256:[0-9a-f]{64}\Z")
+# OpenAI answers these with a dated snapshot (gpt-4o -> gpt-4o-2024-08-06). -latest is not one of them.
+_OPENAI_ALIAS = re.compile(r"(?:gpt-4o|gpt-4\.1|gpt-5|o[1-9])(?:-(?:mini|nano|pro))?\Z")
+
+
+def fixed_model(name):
+    """Whether a hosted model name is a fixed snapshot: a `-YYYY-MM-DD` or `-YYYYMMDD` suffix, a `-NNN` suffix on a
+    Gemini model, or a Claude id that does not end in `-latest` (Anthropic publishes no dated id; the API answers
+    `claude-opus-5-5`). `-latest`, a bare name and any shape this doesn't know are not. An Ollama model is pinned by
+    its `/api/show` digest, not by this."""
+    if not isinstance(name, str) or not name:
+        return False
+    if _DATED.search(name):
+        return True
+    base = name.rsplit("/", 1)[-1]
+    if _CLAUDE.fullmatch(base) and not base.lower().endswith("-latest"):
+        return True
+    return base.lower().startswith("gemini") and _NUMBERED.search(name) is not None
+
+
+def openai_alias(name):
+    """Whether `name` is an OpenAI alias the API answers with a dated snapshot (`gpt-4o` answers
+    `gpt-4o-2024-08-06`), so configuring it is not an alias warning. `-latest` is a moving alias the answer may echo."""
+    if not isinstance(name, str) or name.lower().endswith("-latest"):
+        return False
+    return _OPENAI_ALIAS.fullmatch(name.rsplit("/", 1)[-1]) is not None
+
+
+def hosted_name(ident):
+    """The model name a hosted answer's identity leads with, or None: no identity, an Ollama `/api/show` digest
+    (the digest alone, or `model` then that digest, as identity() records it), a fingerprint with no model name, or
+    a leading space. `ollama:` elsewhere in a fingerprint is still a hosted name."""
+    if not isinstance(ident, str) or not ident or _OLLAMA_IDENT.fullmatch(ident):
+        return None
+    name, _, rest = ident.partition(" ")
+    return None if not name or (not rest and name.startswith("fp_")) else name
+
+
+def hold_alias(answers, allow_alias=False):
+    """None when an AI-approver answer may decide, else the model name that isn't a fixed snapshot (`""` when an
+    answer named no model). Every answer must lead with a fixed model, or be exactly the Ollama digest form. A missing
+    identity, a fingerprint alone and a leading space hold. No answers is not this hold (a yes still needs two).
+    `allow_alias`: a name that is present may decide; a missing name still holds."""
+    if not answers:
+        return None
+    for a in answers:
+        ident = a.get("identity") if isinstance(a, dict) else None
+        if isinstance(ident, str) and _OLLAMA_IDENT.fullmatch(ident):
+            continue
+        name = hosted_name(ident)
+        if name and (allow_alias or fixed_model(name)):
+            continue
+        return name or ""
+    return None
 
 
 def new_contain():

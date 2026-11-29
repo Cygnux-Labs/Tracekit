@@ -51,8 +51,9 @@ refuses them); a model server on this machine's loopback must listen as that use
 at start and before each call (endpoint_problem). Each answer carries the model's identity as its server gives it
 (identity: an Ollama model's /api/show digest, else the answer's `model` and `system_fingerprint`), which the signer's
 circuit breaker pins with the model's name: a model recreated under the same name answers in shadow until a person
-enables its rules again. A hosted answer whose model name is not a fixed snapshot (pinned) only suggests in enforce
-mode, unless the policy sets approval_agent.allow_alias.
+enables its rules again. A hosted AI-approver answer whose model name is not a fixed snapshot (pinned), or that names
+no model, is handed to a person at once in enforce mode, unless the policy sets approval_agent.allow_alias (a present
+name may then decide; a missing name still goes to a person).
 """
 import argparse
 import datetime
@@ -61,7 +62,6 @@ import ipaddress
 import json
 import logging
 import os
-import re
 import shlex
 import stat
 import statistics
@@ -76,6 +76,7 @@ from tracekit.client import no_redirect_opener, remote_url_error
 from tracekit.deploy import files
 from tracekit.sdk.client import SignerUnavailable
 from tracekit.signer import rpc_schema
+from tracekit.signer.pipeline import fixed_model as pinned, openai_alias
 from tracekit.signer.rpc_schema import RPCError
 
 DEFAULT_MODEL = "claude-opus-5-5"
@@ -277,44 +278,10 @@ def identity(resp):
     return "".join(c for c in said if c.isprintable())[:256] or None
 
 
-_DATED = re.compile(r"-(?:\d{4}-\d{2}-\d{2}|\d{8})$")
-_NUMBERED = re.compile(r"-\d{3}$")
-# identity() joins the answer's model and system_fingerprint with one space. Direct.show's digest is
-# "ollama:sha256:" and 64 hex digits, and that digest is also recorded on its own. Only those two strings.
-_OLLAMA_IDENT = re.compile(r"(?:\S+ )?ollama:sha256:[0-9a-f]{64}\Z")
-
-
-def pinned(name):
-    """Whether a hosted model name is a fixed snapshot: a `-YYYY-MM-DD` or `-YYYYMMDD` suffix, or, on a Gemini model,
-    a `-NNN` numbered suffix (`gemini-1.5-pro-002`, `gemini-2.0-flash-001`). `-latest`, a bare name and any shape this
-    doesn't know are unpinned. An Ollama model is pinned by its `/api/show` digest, not by this."""
-    if not isinstance(name, str) or not name:
-        return False
-    if _DATED.search(name):
-        return True
-    return name.rsplit("/", 1)[-1].lower().startswith("gemini") and _NUMBERED.search(name) is not None
-
-
-def hosted_name(ident):
-    """The model name a hosted answer's identity leads with, or None: no identity, an Ollama `/api/show` digest
-    (the digest alone, or `model` then that digest, as identity() records it), or a fingerprint with no model name.
-    `ollama:` elsewhere in a fingerprint is still a hosted name."""
-    if not isinstance(ident, str) or not ident or _OLLAMA_IDENT.fullmatch(ident):
-        return None
-    name, _, rest = ident.partition(" ")
-    return None if not name or (not rest and name.startswith("fp_")) else name
-
-
-def hold_alias(answers, allow_alias=False):
-    """Whether an enforce-mode answer only suggests: a hosted answer named a model `pinned` doesn't call a snapshot,
-    and `allow_alias` is not set. An Ollama digest, and an answer that names no model, are not held."""
-    if allow_alias:
-        return False
-    for a in answers or ():
-        name = hosted_name(a.get("identity") if isinstance(a, dict) else None)
-        if name and not pinned(name):
-            return True
-    return False
+# what doctor tells a person whose configured name, echoed, would not decide. A Claude id has no dated form.
+_ALIAS_FIX = ("name a dated snapshot (gpt-4o-2024-08-06), a Gemini numbered version (gemini-2.0-flash-001), or a "
+              "Claude id that does not end in -latest (claude-opus-5-5: Anthropic publishes no dated id), or set "
+              "approval_agent.allow_alias: true in the policy")
 
 
 def policy_allow_alias(config=None):
@@ -341,10 +308,15 @@ def alias_check(cfg, config=None):
     `url` is ok only when `/api/show` returns the digest the signer pins (show_digest); another local server is the
     same warning as a hosted alias."""
     names = list(dict.fromkeys(cfg.get("models") or ()))
-    loose = [m for m in names if not pinned(m)]
+    # a loopback server echoes the name, so an OpenAI alias is loose there until /api/show shows a digest. Off this
+    # machine OpenAI answers gpt-4o with the dated snapshot, which then decides: that name is not a warning.
+    local = "url" in cfg and loopback(cfg["url"])
+    loose = [m for m in names if not pinned(m) and (local or not openai_alias(m))]
     if not loose:
-        return "ok", f"{', '.join(names)} is a fixed snapshot", ""
-    if "url" in cfg and loopback(cfg["url"]):
+        detail = (f"{', '.join(names)} is a fixed snapshot" if all(pinned(m) for m in names) else
+                  f"{', '.join(names)} is an OpenAI alias the API answers with a dated snapshot, which decides")
+        return "ok", detail, ""
+    if local:
         digest, quiet = [], []
         for model in loose:
             got, answered = show_digest(cfg["url"], model, 5)
@@ -356,9 +328,7 @@ def alias_check(cfg, config=None):
         if quiet and not loose:
             shown = ", ".join(quiet)
             return "warn", (f"{shown} is on this machine, and /api/show didn't answer, so this doesn't say whether "
-                            "an answer that echoes it decides"), (
-                "start the model server, or name a dated snapshot (gpt-4o-2024-08-06) or a Gemini numbered version "
-                "(gemini-2.0-flash-001)")
+                            "an answer that echoes it decides"), "start the model server, or " + _ALIAS_FIX
         if not loose:
             return "ok", "Ollama pins this model by its /api/show digest, not by this name", ""
     shown = ", ".join(loose)
@@ -370,10 +340,8 @@ def alias_check(cfg, config=None):
     if allow:
         return "info", (f"{shown} is an alias, not a fixed snapshot; allow_alias is on, so an answer that echoes it "
                         "decides"), ""
-    return "warn", (f"{shown} is an alias, not a fixed snapshot: in enforce mode an answer that echoes it only "
-                    "suggests"), (
-        "name a dated snapshot (gpt-4o-2024-08-06) or a Gemini numbered version (gemini-2.0-flash-001), or set "
-        "approval_agent.allow_alias: true in the policy")
+    return "warn", (f"{shown} is an alias, not a fixed snapshot: in enforce mode an answer that echoes it goes to a "
+                    "person at once"), _ALIAS_FIX
 
 
 def judge(ask, tenant, view, eligible, models=(DEFAULT_MODEL, DEFAULT_MODEL)):
