@@ -246,24 +246,23 @@ def _email_address(value):
                 and value.count("@") == 1 and all(domain.split(".")))
 
 
-def _smtp_host(server, scheme):
-    """An URL used only to apply client.remote_url_error's host and loopback rules to an SMTP server name."""
+def _smtp_host(server):
+    """Whether `server` is one SMTP host name or IP address."""
     if not (isinstance(server, str) and server and server == server.strip()
             and not any(c.isspace() or c in "/@?#[]" for c in server)):
-        return None
+        return False
     if ":" in server:
         try:
             ipaddress.ip_address(server)
         except ValueError:
-            return None
-        server = f"[{server}]"
+            return False
     else:
         try:
             if any(not label or len(label.encode("idna")) > 63 for label in server.split(".")):
-                return None
+                return False
         except UnicodeError:
-            return None
-    return f"{scheme}://{server}"
+            return False
+    return True
 
 
 def load(section, base, path):
@@ -293,8 +292,7 @@ def load(section, base, path):
             unknown = sorted((str(key) for key in set(email) - allowed))
             raise ValueError(f"{path}: notices.email has unknown keys: {', '.join(unknown)}")
         server, security = email.get("server"), email.get("security", "starttls")
-        smtp_url = _smtp_host(server, "https")
-        if not smtp_url or remote_url_error(smtp_url):
+        if not _smtp_host(server):
             raise ValueError(f"{path}: notices.email.server is one SMTP host name or IP address")
         if security not in ("starttls", "tls", "none"):
             raise ValueError(f"{path}: notices.email.security is starttls, tls or none")
@@ -304,7 +302,7 @@ def load(section, base, path):
         for key in ("from", "to"):
             if not _email_address(email.get(key)):
                 raise ValueError(f"{path}: notices.email.{key} is one non-empty email address without newlines")
-        if security == "none" and remote_url_error(_smtp_host(server, "http")):
+        if security == "none" and server.lower() not in ("localhost", "127.0.0.1", "::1"):
             raise ValueError(f"{path}: notices.email.security none is allowed only for a loopback server")
         credentials = None
         if "secret_file" in email:
@@ -312,6 +310,8 @@ def load(section, base, path):
             if not isinstance(secret_file, str) or not secret_file:
                 raise ValueError(f"{path}: notices.email.secret_file is a non-empty file name")
             with open(os.path.join(base, secret_file), encoding="utf-8") as f:
+                if os.name != "nt" and os.fstat(f.fileno()).st_mode & 0o077:
+                    raise ValueError(f"{path}: {secret_file} is readable by other users; chmod 600 {secret_file}")
                 credentials = f.read().splitlines()
             if len(credentials) != 2 or not all(credentials) or not all(value.isascii() for value in credentials):
                 raise ValueError(f"{path}: {secret_file} must hold a username and password, one per line")

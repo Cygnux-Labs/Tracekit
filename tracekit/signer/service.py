@@ -111,7 +111,7 @@ signer.yaml:
     notices: {events: [ask, deny, doing, did, gap, incident], desktop: true, feed: true,
               slack: {secret_file: slack.url},
               email: {server: smtp.example.org, port: 587, from: tracekit@example.org, to: ops@example.org,
-                      security: starttls, secret_file: smtp.secret}}   # username and password on separate lines
+                      security: starttls, secret_file: smtp.secret}}   # chmod 600; username and password, one per line
     suspensions: /shared/suspensions.json    # the operator-managed suspension list, shared by replicas (default
                                              # data_dir/suspensions.json); read again whenever it changes
     content: {retain: false, retention_days: 30, max_record_bytes: 1048576}   # the content vault (below)

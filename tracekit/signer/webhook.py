@@ -44,6 +44,7 @@ EVENTS = ("decision", "deny", "approval", "gap", "tamper", "incident")
 INCIDENT = ("incident.opened", "incident.updated", "incident.capped", "incident.resolved", "incident.response",
             "run.held", "run.resumed", "run.quarantined", "identity.suspension")
 QUEUE, BATCH, RETRIES, BACKOFF_S, TIMEOUT_S = 10000, 100, 5, (0.5, 30.0), 10
+EMAIL_BATCH_GAP_S = 30
 OCSF_VERSION = "1.3.0"
 EMAIL_SUBJECT = "Tracekit notice"
 # what of a record's data leaves: ids, verdicts, identities, digests and commitments, never free text
@@ -135,7 +136,7 @@ def post(url, body, secret=None):
         return 0
 
 
-def email(config, texts):
+def email(config, texts, failed=lambda failure: None):
     """Send `texts` as one plain-text email; 5xx is permanent and every other failure is retryable."""
     smtp = None
     try:
@@ -143,7 +144,8 @@ def email(config, texts):
         message["Subject"], message["From"], message["To"] = EMAIL_SUBJECT, config["from"], config["to"]
         message["Date"] = formatdate(localtime=True)
         message["Message-ID"] = make_msgid(domain=config["from"].rsplit("@", 1)[1])
-        message.set_content("\n".join(texts))
+        body = "\n".join(texts).encode("utf-8", "backslashreplace").decode("utf-8")
+        message.set_content(body)
         context = ssl.create_default_context()
         smtp = smtplib.SMTP_SSL(config["server"], config["port"], timeout=TIMEOUT_S, context=context) if (
             config["security"] == "tls") else smtplib.SMTP(config["server"], config["port"], timeout=TIMEOUT_S)
@@ -155,12 +157,13 @@ def email(config, texts):
         return 250
     except smtplib.SMTPRecipientsRefused as e:
         code = next(iter(e.recipients.values()))[0]
+        failed(f"SMTP code {code}")
         return code if code >= 500 else 0
     except smtplib.SMTPResponseException as e:
+        failed(f"SMTP code {e.smtp_code}")
         return e.smtp_code if e.smtp_code >= 500 else 0
-    except ValueError:
-        return 550
-    except (OSError, smtplib.SMTPException):
+    except (OSError, smtplib.SMTPException) as e:
+        failed(type(e).__name__)
         return 0
     finally:
         if smtp is not None:
@@ -214,6 +217,7 @@ class Sender:
         self.url, self.events, self.secret, self.dropped, self.fmt = url, set(events), secret, dropped, fmt
         self.home = home   # the data dir whose viewer a notice links to (notice.see)
         self.words = notice.Words() if fmt != "ocsf" else None
+        self._email_warned = False
         self._q, self._stop = queue.Queue(QUEUE), threading.Event()
         self._thread = threading.Thread(target=self._loop, name="tracekit-signer-webhook", daemon=True)
         self._thread.start()
@@ -261,6 +265,8 @@ class Sender:
             for attempt in range(RETRIES):
                 status = self._send(body)
                 if 200 <= status < 300:
+                    if self.fmt == "email":
+                        self._email_warned = False
                     break
                 if self.fmt == "email" and 500 <= status < 600:
                     self.dropped.inc("refused", len(batch))
@@ -273,6 +279,8 @@ class Sender:
                 elif self._stop.wait(min(BACKOFF_S[0] * 2 ** attempt, BACKOFF_S[1])):
                     self.dropped.inc("shutdown", len(batch))
                     return
+            if self.fmt == "email" and self._stop.wait(EMAIL_BATCH_GAP_S):
+                return
 
     def _body(self, batch):
         if self.fmt == "ocsf":
@@ -289,12 +297,17 @@ class Sender:
         if self.fmt == "slack":
             return post(self.url, json.dumps({"text": "\n".join(_slack(t) for t in texts)}).encode())
         if self.fmt == "email":
-            return email(self.url, texts)
+            return email(self.url, texts, self._email_failure)
         try:
             notice.desktop(texts) if self.fmt == "desktop" else notice.feed(self.url, texts)
         except OSError:
             return 500
         return 200
+
+    def _email_failure(self, failure):
+        if not self._email_warned:
+            logging.getLogger(__name__).warning("tracekit signer: email notice delivery failed (%s)", failure)
+            self._email_warned = True
 
     def close(self):
         # lean: events still queued at shutdown are dropped (counted); persist the queue if they must survive restarts

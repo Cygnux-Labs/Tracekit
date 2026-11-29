@@ -82,10 +82,13 @@ notices:
     from: tracekit@example.org
     to: ops@example.org
     security: starttls                    # starttls (default), tls or none (loopback only)
-    secret_file: smtp.secret              # username then password, one per line; omit if unauthenticated
+    secret_file: smtp.secret              # chmod 600; username then password, one per line
 ```
 
-Paths are relative to `signer.yaml`. SMTP credentials are accepted only from `secret_file`, never inline. Email uses
-verified TLS by default and contains one plain-text sentence per line; like Slack it leaves the viewer token out.
-Notices use the same non-blocking queue, retry and drop counter as ordinary webhooks. SMTP 5xx refusal is permanent;
-4xx, connection and timeout failures are retried.
+Paths are relative to `signer.yaml`. SMTP credentials are accepted only from `secret_file`, never inline; on Unix it
+must not be readable by group or other users (`chmod 600 smtp.secret`). Email uses verified TLS by default;
+`security: none` accepts only `localhost`, `127.0.0.1` or `::1`. A message contains one plain-text sentence per line,
+and after every batch it waits 30 seconds before taking the next, so up to 100 waiting notices can share it. Like Slack it leaves the
+viewer token out. Notices use the same non-blocking queue, retry and drop counter as ordinary webhooks. SMTP 5xx refusal is
+permanent; 4xx, connection and TLS failures are retried. The signer warns once when delivery starts failing and again
+only after a successful delivery has cleared the failure.
