@@ -343,6 +343,108 @@ def _approval_harness(rep, events):
               warn=True)
 
 
+_SP_INTEGRITY = re.compile(r"ok|seal bad|(?:truncated|edited) at \d+")
+_SP_COMMIT = re.compile(r"hmac-sha256:[0-9a-f]{64}")
+_SP_TS = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z")
+
+
+def _sp_int(v, low=0):
+    return type(v) is int and v >= low
+
+
+def _sp_ts(v):
+    return v is None or isinstance(v, str) and bool(_SP_TS.fullmatch(v))
+
+
+def _spool_shape(e):
+    """`e`'s data when it is a spool.window or spool.event record as the signer writes it (SignerService._spool): an `ext`
+    record, source signer, the hook's word (`source: hook`) and the fields of its kind; else None."""
+    d = e.get("data")
+    if not (e.get("type") == "ext" and e.get("source") == "signer" and isinstance(d, dict) and d.get("source") == "hook"
+            and isinstance(d.get("salt_id") if d.get("name") == "spool.event" else "", str)):
+        return None
+    if d["name"] == "spool.window":
+        ok = (isinstance(d.get("agent"), str) and isinstance(d.get("spooled_under"), str)
+              and _WS_ID.fullmatch(d["spooled_under"]) and (d.get("first") is None or _sp_int(d["first"]))
+              and all(_sp_int(d.get(k)) for k in ("lines", "next", "sealed", "missed_events", "duplicates",
+                                                   "outside_bound", "dropped"))
+              and type(d.get("last")) is bool and _sp_ts(d.get("from_ts")) and _sp_ts(d.get("to_ts"))
+              and (d.get("gap_seq") is None or _sp_int(d["gap_seq"])) and isinstance(d.get("integrity"), str)
+              and bool(_SP_INTEGRITY.fullmatch(d["integrity"])) and _sp_ts(d.get("signer_up_since")))
+    elif d["name"] == "spool.event":
+        ok = (_sp_int(d.get("window_seq")) and _sp_int(d.get("i")) and _sp_ts(d.get("ts")) and d.get("event") in
+              ("pre", "post", "observe") and d.get("mac") in ("ok", "bad")
+              and ("tool_call_id" not in d or isinstance(d["tool_call_id"], str) and _WS_ID.fullmatch(d["tool_call_id"]))
+              and d.get("decision", "allowed") in ("allowed", "blocked", "asked")
+              and d.get("status", "ok") in ("ok", "error") and all(
+                  d.get(k) is None or _sp_int(d[k]) for k in ("client_seq",)) and (d.get("events") is None
+                                                                                       or _sp_int(d["events"], 2))
+              and all(k not in d or isinstance(d[k], str) and _SP_COMMIT.fullmatch(d[k])
+                      for k in ("args_commitment", "result_commitment", "value_commitment"))
+              and all(d.get(k) in (None, True) for k in ("prompted", "differs"))
+              and (d["event"] != "pre" or "decision" in d and "tool_call_id" in d)
+              and (d["event"] != "post" or "status" in d and "tool_call_id" in d)
+              and (d["event"] != "observe" or isinstance(d.get("input_source"), str)))
+    else:
+        ok = False
+    return d if ok else None
+
+
+def _spool_records(rep, events):
+    """ext.spool.window and ext.spool.event (1.9.0): the hook's account of the calls it kept while the signer was down,
+    which the signer wrote after the client_counter_gap the missing client_seq values made. The agent's own process can
+    influence it (source `hook`), so it is the hook's word, never a decision or a result. Each window names the gap it
+    comes with (a capture.gap earlier in its run, `events` holds them too), and its lines number the window's events;
+    the first window of a gap counts, with the events past the hook's caps, what the gap counted missed. A warning for a
+    record in another shape, an integrity that isn't ok, a line whose MAC failed, a time outside the window's bound, a
+    window with no gap, one that disagrees with its gap's count, a signer that was running when the window began, and a
+    spool whose seal counts more lines than the windows hold."""
+    windows, lines, bad, problems = [], [], [], []
+    for e in events:
+        if e.get("type") == "ext" and isinstance((e.get("data") or {}).get("name"), str) \
+                and e["data"]["name"].startswith("spool."):
+            d = _spool_shape(e)
+            if d is None:
+                bad.append(e)
+            else:
+                (windows if d["name"] == "spool.window" else lines).append((e, d))
+    gaps = {(g.get("run_id"), g.get("run_seq")): g for g in events
+            if g.get("type") == "capture.gap" and (g.get("data") or {}).get("kind") == "client_counter_gap"}
+    own = {}
+    for e, d in lines:
+        own.setdefault((e.get("run_id"), d["window_seq"]), []).append(d)
+    sealed, nxt = {}, {}
+    for e, d in windows:
+        at, run = f"seq {e.get('seq')}", e.get("run_id")
+        mine = own.get((run, e.get("run_seq")), [])
+        gap = gaps.get((run, d["gap_seq"])) if d["gap_seq"] is not None else None
+        if d["integrity"] != "ok":
+            problems.append(f"{at}: the hook's account says {d['integrity']}")
+        if d["outside_bound"]:
+            problems.append(f"{at}: {d['outside_bound']} line(s) are timed outside the window the signer's own records bound")
+        if d["gap_seq"] is None or gap is None or gap["run_seq"] >= e.get("run_seq", 0):
+            problems.append(f"{at}: the window has no client_counter_gap before it")
+        elif d["missed_events"] and d["missed_events"] != sum(
+                x.get("events", 1) for x in mine if not x.get("differs")) + d["dropped"]:
+            problems.append(f"{at}: the gap counts {d['missed_events']} missed event(s), the account {len(mine)} line(s)")
+        if len(mine) != d["lines"]:
+            problems.append(f"{at}: the window says {d['lines']} line(s), the run holds {len(mine)}")
+        if d["signer_up_since"] and d["from_ts"] and d["signer_up_since"] <= d["from_ts"]:
+            problems.append(f"{at}: the signer was already running when the window began: the hook couldn't reach it, "
+                            "or this account isn't what it says")
+        key = (run, d["spooled_under"])
+        sealed[key], nxt[key] = max(sealed.get(key, 0), d["sealed"]), max(nxt.get(key, 0), d["next"])
+    problems += [f"seq {e.get('seq')}: a line's MAC failed: the line was edited after the hook wrote it"
+                 for e, d in lines if d["mac"] == "bad"]
+    problems += [f"run {k[0]}: the spool for {k[1]} holds {n} of {sealed[k]} line(s) its seal counts"
+                 for k, n in nxt.items() if n < sealed[k]]
+    problems += [f"seq {e.get('seq')}: ext.{e['data']['name']} is not a record the signer writes" for e in bad]
+    rep.check("signer outages", not problems,
+              f"the hook's account of signer outages: {len(windows)} window(s), "
+              f"{sum(x.get('events', 1) for _, x in lines)} event(s); the signer signed them after the gap, the hook's "
+              "word and not a decision or a result", problems[:20], warn=True)
+
+
 # a Tracekit Box engine, as verify names what its box is (tracekit.signer.service.ENGINES)
 ENGINES = {"firecracker": "micro-VM"}
 BOXED = "PROOF AGAINST THE BOXED AGENT"
@@ -568,7 +670,8 @@ def _approval_decision(rep, events):
 # share a check are read together, once: a grant, its revocation and the calls it released
 EXT_CHECKS = {"amended": _amended, "openshell.policy": _openshell_policy, "box": _box, "approval.decision":
               _approval_decision, "intent.grant": _grants, "intent.revoked": _grants, "grant": _grants,
-              "workspace.effect": _workspace_effect, "approval.harness": _approval_harness}
+              "workspace.effect": _workspace_effect, "approval.harness": _approval_harness,
+              "spool.window": _spool_records, "spool.event": _spool_records}
 MAX_UNREAD = 20   # `not interpreted` lines, one per ext name; the rest on one line
 RUN_PROBLEMS = 20   # a run's problems past which its later records go unchecked: forged records cost a verifier little
 
@@ -840,6 +943,8 @@ def _ext(rep, events, full):
         and _version(full) > _version(READS) else ""
     shown, more, done = 0, 0, set()
     also = {_grants: [e for e in events if _tk_grant(e)],   # records a check reads beside its names' own
+            _spool_records: [e for e in events if e.get("type") == "capture.gap"] if carry.keys() & {
+                "spool.window", "spool.event"} else [],
             _approval_decision: [e for e in events if e.get("type") == "policy.decision"]}
 
     def run(f):   # once, over the records of every name it reads and what it reads beside them

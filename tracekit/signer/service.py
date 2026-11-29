@@ -4216,7 +4216,8 @@ class SignerService:
                       "sealed": seal["n"], "last": seal.get("last") is True, "from_ts": bound["from"],
                       "to_ts": bound["to"], "gap_seq": bound["gap"],
                       "missed_events": req["client_seq"] - last_seq(run, stream) - 1 if gap else 0, "integrity": integrity, "duplicates": dups,
-                      "outside_bound": outside, "dropped": seal["dropped"], "signer_up_since": self._up_since}
+                      "outside_bound": outside, "dropped": seal["dropped"] if gap or not known else 0,   # (once for a flush)
+                      "signer_up_since": self._up_since}
             wseq = tx.event(run, req, "ext", window, source="signer", ts=bound["to"] if not known else now_ts())
             tx.set(run["spooled"], under, {"next": window["next"], "from": bound["from"], "to": bound["to"],
                                            "gap": bound["gap"]})
