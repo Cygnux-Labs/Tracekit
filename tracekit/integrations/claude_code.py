@@ -31,7 +31,9 @@ signer unreachable: the run's fail mode for the tool's class, from register_run 
 rate limit (quota_exceeded with retry_after_ms) is waited out within the client's timeout (HookClient). A signer
 refusal, a failure while a call waits for its approval, or any other error: blocked. A call allowed here that gets no
 PostToolUse (declined in the harness's own permission prompt, interrupted, or an unreadable payload) is completed as
-an error at SessionEnd; one that is never completed is the signer's decided_not_completed gap. In Code Mode (#862)
+an error at SessionEnd; one that is never completed is the signer's decided_not_completed gap. A held call put to Claude
+Code's prompt that gets none (the person refused it, or never answered) didn't run: its approval is withdrawn (NOT_RUN),
+unless the transcript shows its result went back to the model (_unfinished). In Code Mode (#862)
 each tool call the code makes is a call of its own here (a `repl_` id), the script its REPL call: a call from code
 another hook refused is completed at its REPL's PostToolUse with the error the code saw, when that call is certain
 (_refused_inner), and a script refused as a whole at SessionEnd with NO_POST_REPL.
@@ -130,6 +132,9 @@ TOOL_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
 # the error a call that got no PostToolUse is completed with (_unfinished)
 NO_POST = ("no PostToolUse came by the end of the session: declined (the harness's permission prompt, another hook), "
            "interrupted, or its payload was unreadable")
+# the reason a held call's approval is withdrawn when the person's answer in Claude Code's prompt never came back
+NOT_RUN = ("the call did not run: Claude Code's prompt was refused or never answered, and no PostToolUse came by the "
+           "end of the session")
 # the same for a Code Mode script (Claude Code 2.1.325+: its REPL tool), refused as a whole or unfinished (#862)
 NO_POST_REPL = ("no PostToolUse came by the end of the session for this Code Mode script: refused as a whole (another "
                 "hook, the harness), interrupted, or it didn't finish")
@@ -1500,20 +1505,43 @@ def prompted(run, prompt):
     return full
 
 
+def _answered_ok(transcript, tid):
+    """Whether the transcript has a tool result for call `tid` that is not an error: the call ran and its result went
+    back to the model. False when the result is an error (Claude Code's own refusal reads as one) or none is there."""
+    try:
+        with open(transcript, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if tid in line and '"tool_result"' in line:
+                    for b in (json.loads(line).get("message") or {}).get("content") or ():
+                        if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") == tid:
+                            return not b.get("is_error")
+    except (OSError, TypeError, ValueError, AttributeError):
+        pass
+    return False
+
+
 def _unfinished(client, sid):
-    """Complete the session's calls that never got their PostToolUse (declined in the harness's own permission prompt
-    or by another hook, interrupted, or a payload this hook couldn't read) as errors at SessionEnd, when none can still
-    be running, so the signer doesn't write a decided_not_completed gap for each."""
+    """Settle the session's calls that never got their PostToolUse at SessionEnd, when none can still be running. One
+    the person was asked about in Claude Code's own prompt (`prompted`) and whose result the transcript doesn't show
+    went back to the model was refused or never answered, so it didn't run: its approval is withdrawn (NOT_RUN) and no
+    gap is written for it. Any other (declined by another hook, interrupted, a payload this hook couldn't read, or a
+    prompted one whose result did go back) is completed as an error, so the signer doesn't write a
+    decided_not_completed gap for each; a prompted one that ran gets the signer's executed_against_policy gap."""
     for path in glob.glob(glob.escape(_state(sid)[:-len(".json")]) + ".*.json"):
         call, st = _load(path), _load(_state(sid))
         if call and st and call.get("run_id") == st["run_id"] and "tool_call_id" in call:
             try:
-                _run(client, sid, register=False, send="complete", tool_call_id=call["tool_call_id"],
-                     decision_id=call["decision_id"], args_digest=call["args_digest"], status="error",
-                     error=NO_POST_REPL if call.get("tool") == REPL else NO_POST)
+                if call.get("prompted") and call.get("approval_id") and not _answered_ok(
+                        st.get("transcript"), call["tool_call_id"]):
+                    run, _ = _run(client, sid, register=False)
+                    run.call("approval_abandon", approval_id=call["approval_id"], reason=NOT_RUN)
+                else:
+                    _run(client, sid, register=False, send="complete", tool_call_id=call["tool_call_id"],
+                         decision_id=call["decision_id"], args_digest=call["args_digest"], status="error",
+                         error=NO_POST_REPL if call.get("tool") == REPL else NO_POST)
             except SignerUnavailable:   # the next of these events tries again
                 return
-            except RPCError:   # its run ended, or its PostToolUse came meanwhile
+            except RPCError:   # its run ended, its approval was answered meanwhile, or its PostToolUse came
                 pass
         try:
             os.remove(path)

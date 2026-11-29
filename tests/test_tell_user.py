@@ -333,6 +333,37 @@ class RealSigner(unittest.TestCase):
         self.assertEqual([e["data"].get("name") or e["data"].get("kind") for e in events if e["type"] in ("ext", "capture.gap")], [])
         self.assertIn("approval.request", [e["type"] for e in events])   # held for a Tracekit approval, as before
 
+    def session_end_events(self, transcript=None):
+        """The events of a session whose push the hook put to Claude Code's prompt and that got no PostToolUse, read
+        after its SessionEnd."""
+        from tracekit.integrations.claude_code import _state
+        from tracekit.sdk.client import Client, RunHandle
+        self.assertEqual(self.hook("SessionStart", source="startup", **({"transcript_path": transcript} if transcript else {})), (0, None))
+        push = {"command": "git push origin main"}
+        pre = self.hook("PreToolUse", tool_name="Bash", tool_input=push, tool_use_id="t1")
+        self.assertEqual(pre[1]["hookSpecificOutput"]["permissionDecision"], "ask")
+        with open(_state("s1")) as f:
+            run = RunHandle(Client(), json.load(f))
+        self.assertEqual(self.hook("SessionEnd", reason="prompt_input_exit"), (0, None))
+        return run.call("read")["events"]
+
+    def test_a_push_the_person_refused_in_the_prompt_is_not_recorded_as_run_against_policy(self):
+        events = self.session_end_events()
+        self.assertEqual([e["data"]["kind"] for e in events if e["type"] == "capture.gap"], [])
+        self.assertEqual([e["type"] for e in events if e["type"].startswith("incident")], [])
+        self.assertEqual([e["type"] for e in events if e["type"] == "tool.result"], [])
+        self.assertEqual([(e["type"], e["data"]["reason"]) for e in events if e["type"] == "approval.abandoned"],
+                         [("approval.abandoned", claude_code.NOT_RUN)])
+
+    def test_a_push_the_transcript_shows_ran_without_its_post_tool_use_keeps_its_gap(self):
+        tx = os.path.join(self.dir, "t.jsonl")
+        with open(tx, "w") as f:
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "pushed"}]}}) + "\n")
+        events = self.session_end_events(tx)
+        self.assertEqual([e["data"]["kind"] for e in events if e["type"] == "capture.gap"], ["executed_against_policy"])
+        self.assertEqual([e["type"] for e in events if e["type"] == "approval.abandoned"], [])
+
     def test_the_viewer_the_link_opens_wants_its_token_and_listens_on_loopback_only(self):
         from tracekit.signer import notice
         self.assertEqual(self.hook("SessionStart", source="startup"), (0, None))

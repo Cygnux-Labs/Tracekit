@@ -737,7 +737,10 @@ Without anything else installed, the signer turns what it saw and then never hea
 - a call the policy allowed, or whose approval was consumed, and that never completed (`decided_not_completed`, at the
   end of the run). A call you decline in the harness's own permission prompt runs no post-call hook, nor does one you
   interrupt: the hook completes such calls as errors ("no PostToolUse came") when the session ends, so they get no
-  gap (a session that never ends, such as a killed harness, leaves them as gaps). In Claude Code's Code Mode, a call
+  gap (a session that never ends, such as a killed harness, leaves them as gaps). A held call Claude Code's own prompt
+  asked you about and that gets no post-call hook was refused or never answered, so it didn't run: the hook withdraws
+  its approval (`approval.abandoned`, "the call did not run") and writes no gap, unless the transcript shows its result
+  went back to the model, which keeps its `executed_against_policy` gap. In Claude Code's Code Mode, a call
   the script's code made that another hook refused is completed as soon as the script's `REPL` call ends, with the
   error the code saw, when that call is certain, and a script refused as a whole at the session's end, with an error
   that names Code Mode ([limits](limits.md#signer-and-capture));
