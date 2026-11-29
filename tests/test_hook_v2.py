@@ -432,8 +432,16 @@ class HookV2(unittest.TestCase):
         repo = self.repo()
         self.start(cwd=repo)
         with mock.patch.object(claude_code.workspace, "snapshot") as snapshot:
-            claude_code._look("s1", "t1", "Read", repo)
+            self.assertIsNone(claude_code._look_start("Read", repo))
         snapshot.assert_not_called()
+
+    def test_a_look_at_the_folder_runs_beside_the_signer_call_it_overlaps_and_a_failed_one_is_no_report(self):
+        started = threading.Event()   # the look waits for the caller, which only goes on once it has been started
+        join = claude_code._beside(lambda: started.wait(5) and "looked")
+        started.set()
+        self.assertEqual(join(), "looked")
+        self.assertIsNone(claude_code._beside(lambda: 1 / 0)())
+        self.assertIsNone(claude_code._look_start("Read", self.dir))
 
     @pytest.mark.serial
     def test_prompt_parts_is_linear_and_bounds_observations(self):
