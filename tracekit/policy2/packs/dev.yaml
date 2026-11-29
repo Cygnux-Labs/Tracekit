@@ -386,8 +386,9 @@ flag:
   - id: TK-F033
     class: fs
     # a secret file read by a file tool that reads it (Read and Grep; the other harnesses' read tools are mapped to
-    # Read): any path argument
-    tool: Read|Grep
+    # Read) or sent by an upload tool (CodeBuddy Code's LibraryUpload, which TK-F024 labels egress, so TK-Q001 holds
+    # it as it holds a shell upload of the same file): any path argument
+    tool: Read|Grep|LibraryUpload
     field: path
     pattern: '(?:^|[/\\])(?:\.[Ss][Ss][Hh]|\.[Aa][Ww][Ss]|\.[Gg][Nn][Uu][Pp][Gg])(?:[/\\]|$)|(?:^|[/\\])(?:\.(?:[Ee][Nn][Vv](?:[.-][A-Za-z0-9_]{1,64}){0,8}~?|[Ee][Nn][Vv][Rr][Cc]|[Nn][Ee][Tt][Rr][Cc](?:[.-][A-Za-z0-9_]{1,64}){0,8}~?|[Nn][Pp][Mm][Rr][Cc]|[Pp][Yy][Pp][Ii][Rr][Cc]|config[/\\]gh[/\\]hosts\.ya?ml)|[A-Za-z0-9_.-]{0,255}(?:\.[Ee][Nn][Vv]~?|[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll][Ss](?:\.(?:json|ya?ml|ini|toml|cfg|conf|txt|xml|properties|tfrc\.json))?|id_(?:rsa|dsa|ecdsa|ed25519)[A-Za-z0-9_.-]{0,255}))$'
     unless: '(?:^|[/\\])(?:\.[Ee][Nn][Vv]\.(?:[Ee][Xx][Aa][Mm][Pp][Ll][Ee]|[Ss][Aa][Mm][Pp][Ll][Ee]|[Tt][Ee][Mm][Pp][Ll][Aa][Tt][Ee]|[Dd][Ii][Ss][Tt])|\.ssh[/\\](?:known_hosts(?:\.old)?|config|authorized_keys|[^/\\]{1,255}\.pub)|[A-Za-z0-9_.-]{0,255}(?:id_(?:rsa|dsa|ecdsa|ed25519)[A-Za-z0-9_.-]{0,255}\.pub|credentials[A-Za-z0-9_.-]{0,255}\.(?:md|rst|adoc)))$'
