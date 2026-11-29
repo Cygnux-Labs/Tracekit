@@ -225,7 +225,25 @@ WRAPPERS = {"command": ((), 0), "env": (("-u", "-C", "-P", "-a", "--unset", "--c
             # npm's environment setters: cross-env's NAME=value words, env-cmd's file of them, envchain's keychain
             # namespace, before the command they run
             "cross-env": ((), 0), "env-cmd": (("-f", "--file", "-e", "--environments", "-r", "--rc-file"), 0),
-            "envchain": ((), 1)}
+            "envchain": ((), 1),
+            # more programs that run the command after their options unchanged: BSD script's (`script -q file cmd`;
+            # util-linux's -c is read as a shell string), terminal emulators' (-e, --), process and resource tools,
+            # a job queue, a screen session
+            "script": (("-t", "-F"), 1), "chronic": ((), 0), "dbus-launch": (("--autolaunch", "--config-file"), 0),
+            "eatmydata": ((), 0), "fakechroot": ((), 0), "linux32": ((), 0), "linux64": ((), 0), "toybox": ((), 0),
+            "proot": (("-r", "--rootfs", "-b", "--bind", "-B", "-w", "--cwd", "-q", "--qemu", "-R", "-S", "-k", "-i"), 0),
+            "numactl": (("-C", "--physcpubind", "-N", "--cpunodebind", "-m", "--membind", "-i", "--interleave", "-p",
+                         "--preferred", "-s", "--show"), 0),
+            "cpulimit": (("-l", "--limit", "-p", "--pid", "-e", "--exe"), 0), "tsp": (("-N", "-L", "-D", "-U", "-W"), 0),
+            "rlwrap": (("-a", "-b", "-c", "-C", "-D", "-f", "-H", "-m", "-M", "-s", "-S", "-z", "-e", "-g", "-N"), 0),
+            "prlimit": ((), 0), "setarch": ((), 1), "trickle": (("-d", "-u", "-w", "-t", "-l", "-n", "-L", "-P"), 0),
+            "cgexec": (("-g",), 0), "sshpass": (("-p", "-f", "-d", "-P"), 0),
+            "setpriv": (("--reuid", "--regid", "--ruid", "--euid", "--rgid", "--egid", "--groups", "--inh-caps",
+                         "--ambient-caps", "--bounding-set", "--securebits", "--pdeathsig", "--selinux-label",
+                         "--apparmor-profile"), 0),
+            "gnome-terminal": ((), 0), "xterm": ((), 0), "konsole": ((), 0), "alacritty": ((), 0), "kitty": ((), 0),
+            "urxvt": ((), 0), "x-terminal-emulator": ((), 0),
+            "screen": (("-S", "-t", "-p", "-s", "-T", "-c", "-e", "-h", "-L", "-Logfile"), 0)}
 WRAPPERS["gxargs"] = WRAPPERS["xargs"]   # GNU xargs as Homebrew installs it beside macOS's own
 # wrapper or runner -> options known to take no value (_unwrap reads an option neither table names both ways), a
 # short-option cluster of them too (`caffeinate -dims`, `sudo -Eu root`)
@@ -251,6 +269,7 @@ WRAPPER_FLAGS = {"caffeinate": ("-d", "-i", "-m", "-s", "-u"),
                  "flock": ("-s", "-x", "-u", "-n", "-o", "-F", "--shared", "--exclusive", "--unlock", "--nonblock",
                            "--close", "--no-fork", "--verbose"),
                  "setsid": ("-c", "-f", "-w", "--ctty", "--fork", "--wait"),
+                 "script": ("-q", "-a", "-d", "-e", "-k", "-p", "-r", "-f"), "chronic": ("-e", "-v"),
                  "npx": ("-y", "--yes", "-q", "--quiet"), "uvx": _UV_FLAGS, "uv": _UV_FLAGS,
                  "entr": ("-a", "-c", "-cc", "-d", "-n", "-p", "-r", "-s", "-z"),
                  # yarn's before its subcommand, workspaces foreach's (berry: -p there is --parallel; after dlx, the
@@ -340,6 +359,12 @@ PARALLEL_OPTS = {"-a", "-d", "-E", "-I", "-j", "-n", "-N", "-L", "-P", "-S", "-s
                  "--env", "--tag-string", "--transfer-file", "--return", "--basefile", "--bf"}
 # commands that run a string through a shell: -c anywhere in their arguments (getopt permutes)
 DASH_C = {"su", "script"}
+# hyperfine's options that take a value (-L takes two)
+_HYPERFINE_VALUED = {"-w", "--warmup", "-r", "--runs", "-m", "--min-runs", "-M", "--max-runs", "-s", "--setup", "-p",
+                     "--prepare", "-c", "--cleanup", "-C", "--conclude", "-S", "--shell", "-n", "--command-name", "-u",
+                     "--time-unit", "-i", "--input", "--output", "--export-json", "--export-csv", "--export-markdown",
+                     "--export-asciidoc", "--export-orgmode", "--sort", "--reference", "-D", "--parameter-step-size",
+                     "-P", "--parameter-scan", "--style"}
 _STREAM = re.compile(r"/dev/(?:stdin|fd/)|/proc/[^/]+/(?:task/[^/]+/)?fd/")
 
 
@@ -5021,10 +5046,18 @@ class _Parser:
             self.ctx["stdin_moved"] = True   # what reads the shell's stdin after it reads that (_reads_only)
             self.ctx["stdin_made"] |= fed
         shell = _stdin_shell(cmds)
+        # the text an echo or printf right before it in its pipeline prints, when the parser knows it: the shell runs
+        # that text as `sh -c` would (a printf's escapes are decoded as printf decodes them)
+        # (not xargs', which hands its input to the shell as an argument; a heredoc's text is read later)
+        printed = self.said.get((pid, stage - 1)) if shell and shell["argv"][0] in SHELLS and piped and not (
+            strings or docs or stdin_redirect) and all(v in WRAPPERS and v not in ("xargs", "gxargs") for v in shell["via"]
+                                                       ) else None
+        if printed and not all(isinstance(t, str) for t in printed):
+            printed = None
         # its script comes from a pipe, a file or inherited stdin; one only a second reading makes (`bash $f` read as
         # `bash`) from a pipe or a file: the script file of an ordinary `bash $f` isn't held; `bash --version` and
         # `--help` print and exit
-        if shell and not docs and not strings and shell["argv"][0] in SHELLS and (
+        if shell and not docs and not strings and not printed and shell["argv"][0] in SHELLS and (
                 piped or stdin_redirect or shell is _stdin_shell(as_written)) and (
                 piped or stdin_redirect or not set(shell["argv"][1:] or ["-"]) <= {"--version", "--help"}):
             shell["opaque"] = True
@@ -5034,6 +5067,9 @@ class _Parser:
             shell["opaque"] = True
         for text in strings if shell else ():
             self.nested(text, shell["via"] + [shell["argv"][0] + " <<<"])
+        for text in printed or ():
+            shell["printed"] = True   # what it runs is known: the commands above are what it runs
+            self.nested(text, shell["via"] + [shell["argv"][0] + " |"])
         interp = None if shell else _stdin_interpreter(cmds)
         if interp and not docs and not strings and (piped or stdin_redirect):
             interp["opaque"] = True   # its program comes from a pipe or a file
@@ -5534,7 +5570,7 @@ class _Parser:
             if name in ("infisical", "doppler") and args[:1] == ["run"] or name == "nodemon":
                 for _, words in _runs_of(name, args):   # the line --command or --exec runs in a shell
                     self.nested(self.code(cmd, words), via + [name + " sh -c"])
-            if name in DASH_C:
+            if name in DASH_C and not (name == "script" and _dash_c(args) is None and next(_unwrap(name, args), [])):
                 if _dash_c(args) is None:
                     cmd["opaque"] = True   # an interactive shell: it runs whatever its stdin holds
                 else:
@@ -5548,6 +5584,17 @@ class _Parser:
                         self.nested(self.code(cmd, words), via + [name + " sh -c"])
                     else:
                         cmds += self.emit(words, pid, via + [name])
+            elif name == "hyperfine":   # each word that is no option, and --prepare's and --cleanup's, is a shell line
+                i = 0
+                while i < len(args):
+                    a = args[i]
+                    if a in ("-p", "--prepare", "-C", "--conclude", "-c", "--cleanup") and i + 1 < len(args):
+                        self.nested(self.code(cmd, [args[i + 1]]), via + ["hyperfine sh -c"])
+                    if a.startswith("-"):
+                        i += 3 if a in ("-L", "--parameter-list") else 2 if a in _HYPERFINE_VALUED else 1
+                    else:
+                        self.nested(self.code(cmd, [a]), via + ["hyperfine sh -c"])
+                        i += 1
             elif name == "watch":
                 i = 0
                 while i < len(args) and args[i].startswith("-"):

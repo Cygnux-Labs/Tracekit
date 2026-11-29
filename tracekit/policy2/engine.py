@@ -1347,10 +1347,11 @@ def _hides_code(commands):
     fed = any(maker(c) and _SUBSTITUTIONS.intersection(c["via"]) for c in commands)
     for c in commands:
         argv, name = c["argv"], _program(c["argv"])
-        if not (_runs_text(argv) or "/" in argv[0] or c["opaque"]) or _SCHEDULED.intersection(c["via"]):
+        if not (_runs_text(argv) or "/" in argv[0] or c["opaque"]):
             continue
-        if _runs_text(argv) and _may_run_input(argv) and (name in shell.SHELLS or shell._kind(name) not in (None, "awk", "sed")) and any(
-                maker(e) and e["pipeline"] == c["pipeline"] and e.get("stage", 0) < c.get("stage", 0)
+        if _runs_text(argv) and not c.get("printed") and _may_run_input(argv) and (name in shell.SHELLS or shell._kind(name) not in (None, "awk", "sed")) and any(
+                maker(e) and (e["pipeline"] == c["pipeline"] and e.get("stage", 0) < c.get("stage", 0) or any(
+                    p == c["pipeline"] and k < c.get("stage", 0) for p, k in e.get("reaches", ())))
                 for e in commands):
             return True
         if fed and _runs_text(argv) and (c["opaque"] or name == "eval" or any(

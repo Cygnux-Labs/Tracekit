@@ -2116,7 +2116,8 @@ class CodingPack(unittest.TestCase):
 
     def test_unreadable_command_names_and_stdin_scripts_ask(self):
         self.verdicts([("{sudo,id}", "TK-SHELL-PARSE"), ("/usr/bin/sud? id", "TK-SHELL-PARSE"), ("r? -rf /", "TK-SHELL-PARSE"),
-                       ("echo 'sudo id' | bash", "TK-SHELL-PARSE"), (". /dev/stdin <<< x", "TK-SHELL-PARSE"),
+                       ("echo $X | bash", "TK-SHELL-PARSE"), ("echo 'sudo id' | bash", "TK-D001"),
+                       (". /dev/stdin <<< x", "TK-SHELL-PARSE"),
                        ("source <(echo x)", "TK-SHELL-PARSE"), ("bash /dev/stdin <<< 'sudo id'", "TK-D001"),
                        ("bash -c -- 'sudo id'", "TK-D001")])
 
