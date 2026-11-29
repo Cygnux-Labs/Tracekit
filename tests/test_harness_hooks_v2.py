@@ -1770,6 +1770,7 @@ class Installer(unittest.TestCase):
                     'await hooks.prompt(draft);   // a concurrent submission of the same id runs the hook again\n'
                     'fail = true;\n'
                     'await hooks.prompt({ ...draft, messageID: "msg_2" });   // resolves: the prompt goes in\n'
+                    'await hooks.prompt({ sessionID: "oc2-s", messageID: "msg_3" });   // the hook throws: resolves too\n'
                     'cleanup();\n'
                     'await new Promise((done) => setTimeout(done, 50));\n'
                     'process.stdout.write(JSON.stringify({ hooks: Object.keys(hooks).sort(), subscribed, aborted, sent,\n'
@@ -1785,6 +1786,7 @@ class Installer(unittest.TestCase):
                                 "prompt": "keep away from prod"})])
         self.assertEqual(got["v1"], ["tool.execute.after", "tool.execute.before"])   # 1.x: tool hooks only, as before
         self.assertIn("[tracekit] hook error (Error: no python)", p.stderr)
+        self.assertIn("[tracekit] the prompt was not recorded (TypeError", p.stderr)
 
     def test_init_dev_v2_replaces_v1_and_uninstall_removes_it(self):
         d = ac.tmpdir(self)
@@ -2742,6 +2744,72 @@ class WhatTheModelSaid(HarnessCase):
         self.assertIn("run.final", recs)
         self.assertEqual([t for t in recs if t.startswith("reconcile.")], [])
 
+    def test_codex_returning_to_a_rollout_reads_only_new_messages(self):
+        """A path-switch regression for linked Codex call IDs; the native sub-agent recording is Open Interpreter."""
+        self.serve()
+        parent = os.path.join(self.d, "parent.jsonl")
+        child = os.path.join(self.d, "child.jsonl")
+        sid = "cx-switch"
+        messages = []
+        for path, call_id, text in ((parent, "call_1", "Parent first."),
+                                    (child, "call_2", "Child."),
+                                    (parent, "call_3", "Parent again.")):
+            msg = dict(SAID, content=[{"type": "output_text", "text": text}])
+            messages.append(msg)
+            with open(path, "ab") as f:
+                entries = [{"type": "response_item", "payload": item} for item in (msg, dict(CALL, call_id=call_id))]
+                f.write(b"".join(map(line, entries)))
+            pre = {"session_id": sid, "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": call_id,
+                   "tool_input": {"command": "echo safe"}, "transcript_path": path, "model": "gpt-5-codex"}
+            result = self.hook("codex", pre)
+            self.assertEqual(result[0], 0, (pre, result))
+            with open(path, "ab") as f:
+                f.write(line({"type": "response_item", "payload": {"type": "function_call_output",
+                                                                        "call_id": call_id, "output": "safe"}}))
+            self.assertEqual(self.hook("codex", dict(pre, hook_event_name="PostToolUse", tool_response="safe"))[0], 0)
+        st, _, events = self.events(sid)
+        self.assertEqual([item for frame in self.frames for item in frame["body"]["output"]
+                          if item.get("role") == "assistant"], messages)
+        self.assertEqual([u["id"] for e in events if e["type"] == "model.exchange"
+                          for u in e["data"]["tool_uses"]], ["call_1", "call_2", "call_3"])
+        self.assertEqual(self.hook("codex", dict(pre, hook_event_name="SessionEnd", reason="exit"))[0], 0)
+        self.service.sweep()
+        recs = [r["event"]["type"] for r in self.service.log.storage.iter_run("default", st["run_id"])]
+        self.assertIn("run.final", recs)
+        self.assertEqual([t for t in recs if t.startswith("reconcile.")], [])
+
+    def test_a_legacy_said_cursor_migrates_without_replaying_its_rollout(self):
+        self.serve()
+        sid = "cx-legacy-cursor"
+        path = self.transcript(*ROLLOUT)
+        state = claude_code._state(sid, "said")
+        os.makedirs(os.path.dirname(state), mode=0o700, exist_ok=True)
+        with open(state, "w", encoding="utf-8") as f:
+            json.dump({"path": path, "offset": os.path.getsize(path), "seen": [], "vault": 0}, f)
+        next_message = dict(SAID, content=[{"type": "output_text", "text": "Only the appended response."}])
+        with open(path, "ab") as f:
+            f.write(line({"type": "response_item", "payload": {"type": "function_call_output",
+                                                                      "call_id": "call_1", "output": "safe"}}))
+            entries = [{"type": "response_item", "payload": item}
+                       for item in (next_message, dict(CALL, call_id="call_2"))]
+            f.write(b"".join(map(line, entries)))
+        pre = {"session_id": sid, "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "call_2",
+               "tool_input": {"command": "echo safe"}, "transcript_path": path, "model": "gpt-5-codex"}
+        self.assertEqual(self.hook("codex", pre)[0], 0)
+        self.assertEqual([x["text"] for f in self.frames for x in parsers.said("openai:responses", f["body"])],
+                         ["Only the appended response."])
+        migrated = claude_code._load(state)
+        self.assertNotIn("path", migrated)
+        self.assertNotIn("offset", migrated)
+        self.assertIn(path, migrated["paths"])
+        self.assertEqual(migrated["paths"][path]["offset"], os.path.getsize(path))
+        st, _, _ = self.events(sid)
+        self.assertEqual(self.hook("codex", dict(pre, hook_event_name="SessionEnd", reason="exit"))[0], 0)
+        self.service.sweep()
+        recs = [r["event"]["type"] for r in self.service.log.storage.iter_run("default", st["run_id"])]
+        self.assertIn("run.final", recs)
+        self.assertEqual([t for t in recs if t.startswith("reconcile.")], [])
+
     def test_a_resumed_codex_session_records_only_what_its_model_says_from_then_on(self):
         self.serve()
         path = self.transcript(*ROLLOUT)
@@ -2936,6 +3004,129 @@ class WhatTheModelSaid(HarnessCase):
         _, _, events = self.events("cx-f")
         self.assertEqual([e["data"]["decision"] for e in events if e["type"] == "policy.decision"], ["allow", "allow"])
 
+    # #954: Open Interpreter, a Codex fork, writes Codex's rollout; tests/data/harness/interpreter_rollouts.json holds
+    # three sessions recorded from 0.0.61 with a scripted model: the native surface, Code Mode, harness = "claude-code"
+
+    def interpreter(self, i):
+        """Recorded Open Interpreter session `i`'s hook payloads, naming a copy of its rollout, and the rollout."""
+        case = cases("interpreter_rollouts")[i]
+        path = os.path.join(self.d, f"interpreter-{i}.jsonl")
+        with open(path, "wb") as f:
+            f.write(b"".join(map(line, case["rollout"])))
+        return [dict(p, transcript_path=path) for p in case["hooks"]], case["rollout"]
+
+    def test_interpreter_subagent_return_does_not_replay_parent_or_child_messages(self):
+        """A real Open Interpreter 0.0.61 path switch: parent, spawned child, then parent after child completion."""
+        self.serve()
+        case = cases("interpreter_subagent_return")
+        paths = {}
+        payloads = []
+        for hook in case["hooks"]:
+            path = paths.setdefault(hook["rollout"], os.path.join(self.d, f"interpreter-subagent-{hook['rollout']}.jsonl"))
+            with open(path, "ab") as f:
+                f.write(b"".join(map(line, hook["append"])))
+            p = dict(hook["payload"], transcript_path=path)
+            payloads.append(p)
+            result = self.hook("interpreter", p, p["hook_event_name"])
+            self.assertEqual(result[0], 0, (p, result))
+
+        self.assertEqual([hook["capture_n"] for hook in case["hooks"]], [2, 4, 5, 9, 10, 12, 14, 22])
+        self.assertEqual({p["session_id"] for p in payloads}, {"oi1183-session"})
+        self.assertEqual([os.path.basename(p["transcript_path"]) for p in payloads], [
+            "interpreter-subagent-1.jsonl", "interpreter-subagent-1.jsonl", "interpreter-subagent-2.jsonl",
+            "interpreter-subagent-2.jsonl", "interpreter-subagent-1.jsonl", "interpreter-subagent-2.jsonl",
+            "interpreter-subagent-1.jsonl", "interpreter-subagent-1.jsonl",
+        ])
+        self.assertEqual((payloads[1]["tool_name"], payloads[1]["tool_use_id"]),
+                         ("spawn_agent", "tk1183_parent_spawn_8"))
+        self.assertEqual(payloads[2]["agent_id"], payloads[3]["agent_id"])
+        self.assertEqual(payloads[6]["agent_id"], payloads[3]["agent_id"])
+        self.assertEqual(payloads[6]["last_assistant_message"], "Child finished.")
+        self.assertIn("not_found", payloads[4]["tool_response"])
+        self.assertEqual(payloads[7]["tool_input"], {"command": "echo tk1183-after"})
+        self.assertEqual([x["text"] for f in self.frames for x in parsers.said("openai:responses", f["body"])],
+                         case["expected_messages"])
+        self.assertTrue(all(f.get("said_only") and "tool_uses" not in f for f in self.frames))
+        st, _, events = self.events("oi1183-session")
+        recs = [e["type"] for e in events]
+        self.assertEqual(recs.count("model.exchange"), len(self.frames))
+        self.hook("interpreter", dict(payloads[-1], hook_event_name="SessionEnd", reason="exit"), "SessionEnd")
+        self.service.sweep()
+        recs = [r["event"]["type"] for r in self.service.log.storage.iter_run("default", st["run_id"])]
+        self.assertIn("run.final", recs)
+        self.assertEqual([t for t in recs if t.startswith("reconcile.")], [])
+
+    def test_interpreter_text_and_reasoning_are_recorded_from_its_rollout(self):
+        self.serve()
+        summary = ("reasoning", "summary", "**Checking** run one command first")
+        text = ("text", "full", "I'll run one command.")
+        done = [("text", "full", "Done: the command printed its output.")]
+        said = [[[summary, text], done], [[summary, text], done],
+                [[("reasoning", "full", "run one command first"), text], done]]   # claude-code: its thinking, in full
+        for i, want in enumerate(said):
+            del self.frames[:]
+            hooks, rollout = self.interpreter(i)
+            pre = next(p for p in hooks if p["hook_event_name"] == "PreToolUse")
+            self.assertEqual(self.hook("interpreter", pre, "PreToolUse")[0], 0)
+            _, _, events = self.events(pre["session_id"])
+            kinds = [e["type"] for e in events]
+            self.assertLess(kinds.index("model.exchange"), kinds.index("policy.decision"))
+            for p in hooks:   # the session's other hooks find nothing new
+                self.assertEqual(self.hook("interpreter", p, p["hook_event_name"])[0], 0)
+            self.assertEqual([[(x["kind"], x["form"], x["text"]) for x in parsers.said("openai:responses", f["body"])]
+                              for f in self.frames], want, i)
+            items = [e["payload"] for e in rollout if e["type"] == "response_item"]
+            self.assertEqual([x for f in self.frames for x in f["body"]["output"]], [   # as they are, as Codex's
+                x for x in items if x["type"] in ("reasoning", "function_call", "custom_tool_call")
+                or x.get("role") == "assistant"], i)
+            self.assertEqual({f["body"]["source"] for f in self.frames}, {"interpreter rollout"})
+            self.assertEqual({(f["provider"], f["model"]) for f in self.frames}, {("unknown", pre["model"])})
+        # the claude-code harness's reasoning keeps its signature, sealed, as Codex's encrypted_content
+        self.assertEqual(self.frames[0]["body"]["output"][0]["encrypted_content"], "sig")
+
+    def test_interpreter_messages_name_no_call_so_reconciliation_finds_no_gap(self):
+        """Open Interpreter's messages are sent said_only: in Code Mode its hook decides the call exec's JavaScript
+        makes under an exec-<uuid> id the rollout never names (it names only exec), so a linked message would leave
+        that decide as reconcile.fabricated."""
+        self.serve()
+        runs = {}
+        for i in range(3):
+            hooks, rollout = self.interpreter(i)
+            for p in hooks:
+                if p["hook_event_name"] == "SessionEnd":
+                    runs[i] = self.events(p["session_id"])[0]["run_id"]
+                self.assertEqual(self.hook("interpreter", p, p["hook_event_name"])[0], 0)
+            pre = next(p for p in hooks if p["hook_event_name"] == "PreToolUse")
+            named = [e["payload"].get("call_id") for e in rollout if e["type"] == "response_item"]
+            self.assertEqual(pre["tool_use_id"] in named, i != 1, i)   # Code Mode's exec-<uuid>: in no message
+        self.assertEqual(len(self.frames), 6)
+        self.assertTrue(all(f.get("said_only") and "tool_uses" not in f for f in self.frames))
+        self.service.sweep()   # grace 0: each session's run.final
+        for i, run_id in runs.items():
+            recs = [r["event"]["type"] for r in self.service.log.storage.iter_run("default", run_id)]
+            self.assertIn("run.final", recs)
+            self.assertEqual((recs.count("model.exchange"), recs.count("policy.decision")), (2, 1), i)
+            self.assertEqual([t for t in recs if t.startswith("reconcile.")], [], i)
+
+    def test_interpreter_rollout_lines_of_another_kind_are_skipped(self):
+        self.serve()
+        hooks, rollout = self.interpreter(0)
+        pre = next(p for p in hooks if p["hook_event_name"] == "PreToolUse")
+        at = next(n for n, e in enumerate(rollout) if (e.get("payload") or {}).get("type") == "reasoning") + 1
+        odd = [{"timestamp": "t", "type": "future_kind", "payload": {"type": "message", "role": "assistant"}},
+               {"timestamp": "t", "type": "response_item", "payload": "not an object"},
+               {"timestamp": "t", "type": "response_item"}, ["not", "an", "object"]]
+        path = pre["transcript_path"]
+        with open(path, "wb") as f:   # between the reasoning and the text it led to, and a line that isn't JSON
+            f.write(b"".join(map(line, rollout[:at] + odd)) + b"not JSON\n" + b"".join(map(line, rollout[at:])))
+        code, out, _ = self.hook("interpreter", pre, "PreToolUse")
+        self.assertEqual([[(x["kind"], x["text"]) for x in parsers.said("openai:responses", f["body"])]
+                          for f in self.frames],
+                         [[("reasoning", "**Checking** run one command first"), ("text", "I'll run one command.")],
+                          [("text", "Done: the command printed its output.")]])
+        unread = dict(pre, session_id="oi-unread", transcript_path="")
+        self.assertEqual((code, out), self.hook("interpreter", unread, "PreToolUse")[:2])
+
 
 class SlowSignerStart(HarnessCase):
     """A dev signer slow to start (it rebuilds its open runs' provenance indexes first): a hook waits for it only as long
@@ -3023,9 +3214,10 @@ class SlowSignerStart(HarnessCase):
 
     @pytest.mark.serial
     def test_a_cline_hook_that_waits_for_its_signer_and_an_approval_answers_before_cline_runs_the_call(self):
-        """One deadline for the whole hook: a start that takes 15 s leaves the held call's approval wait (20 s here)
-        nothing, and the hook blocks the call before Cline's 30 s."""
-        self.slow_signer(15)
+        """One deadline for the whole hook: a start that takes 10 s leaves the held call's approval wait (20 s here) less
+        than it asks for, and the hook blocks the call before Cline's 30 s. (15 s left a slow runner's real start,
+        1.8's larger packs among it, past the 25 s the hook has.)"""
+        self.slow_signer(10)
         os.environ["TRACEKIT_APPROVAL_WAIT"] = "20"
         agent_hooks.cline_cap_wait()
         begun = time.monotonic()
@@ -3061,6 +3253,7 @@ class SlowSignerStart(HarnessCase):
         self.assertLess(time.monotonic() - begun, 14, err)
         self.assertEqual(code, CODEX_DENY)
 
+    @pytest.mark.serial   # waits on a deadline: in the parallel run a busy runner's signer start passed its 15 s
     def test_a_cline_hook_still_waits_for_an_approval_within_its_deadline(self):
         """Each signer call takes at most a quarter of what the hook has left, so a Cline hook's approval wait has the
         rest: a person who approves within it lets the call run."""

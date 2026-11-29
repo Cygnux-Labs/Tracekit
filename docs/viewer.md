@@ -29,7 +29,7 @@ The header holds the pages, the command box, and on a run's page that run's view
 | **APPROVALS** | each held call nobody has answered yet, in every run (approving one lets the agent's retry of the same call run, once): what it binds (the signer's copy of the arguments, when the viewer has it), its rule in words and the `tracekit approvals approve` / `reject` commands to copy; then each held call answered or ended, once, with what came of it (approved, rejected, expired, abandoned, ...: PERMISSIONS' outcome, which `tracekit report` counts too) and the call (its tool and the visible part of its arguments, or "arguments not kept"). The count on the button (`TO ANSWER`) is the number not answered yet. The page answers nothing: the approvals page (with OIDC login, a passkey) or the signer's command does |
 | **PERMISSIONS** | every decision that was not a plain allow, and what came of it: blocked, ran flagged, approved, rejected, expired or not answered, who answered and when |
 | **HORIZON** | where the agents went, around a black hole: the project, this machine and the outside world ([below](#horizon)) |
-| **INFLUENCE** | with why logs: what content reached which tools across every run ([below](#influence)) |
+| **INFLUENCE** | with why logs: what led to each risky call, and what content reached which tools across every run ([below](#influence)) |
 | **TIPS** | what each step of your coding agents cost and how to cut it: three tips, each with its evidence, saving and fix ([below](#tips)) |
 
 ![RUNS: each run with its state, calls, blocked, held, flagged, gaps and verdict, newest first; below, the why log the viewer built for each](viewer/1.5/runs.png)
@@ -341,27 +341,99 @@ matrix fills in as tests run; the critical path is the longest chain of the run.
 
 ![INFLUENCE: sources on the left, tools on the right; thicker lines reached in more runs, red lines confirmed causes with their effect; the sources table below](viewer/1.5/influence.png)
 
-Across every why run, whichever run is selected, INFLUENCE answers one question: did something your agents read come before a blocked or held
-call? It says "came before": the content was in front of the agent when it decided on the call. Only a replay that
-confirmed it says "caused".
+Across every why run, INFLUENCE answers first, per risky call, what led to it, graded by how each link is known
+([why.md](why.md#influence-what-moved-a-call)): exact (the signer's provenance, in records this viewer verified,
+traced an argument to the record), measured (a replay without the source changed the call, one whose replays were
+signed and verified), seen (the source was in the model's context when it decided) and hint (text overlap, never an
+influence). A why log's own provenance, with no verified signed record behind it, is shown as "claimed by the log", and
+a replay test only the log's `tests.jsonl` holds as "claimed (local replay)": the agent can write that file, its chain
+too, so it decides nothing (what the call serves, the chain, the red lines of confirmed causes). The viewer doesn't
+join signed `why.finding`s to a why log yet: a replay shows as claimed here; `tracekit graph` reads signed findings.
 
-- **The answer, first.** In words, the untrusted content that came before the most blocked or held calls (for
-  example "Sub-agents' messages (untrusted) came before 48 blocked Bash calls in 3 runs"), the three worst. A
-  replay-confirmed cause comes first, with its effect. Click a line for its row below. When nothing untrusted came
-  before a blocked or held call, it says exactly that.
-- **The flow.** Each kind of content on the left (its trust, untrusted framed red, and its sources) and the tools
-  called after it on the right. Only the lines that matter are drawn, coloured as the table's chips: red where calls
-  were blocked, amber where held, blue where flagged, bold red with its effect for a confirmed cause, dashed where a
+With a signed run selected, INFLUENCE is that run's alone: its own sources and calls, with the run named in the summary line (`run` and the first eight characters of its id). With none selected, it is every run's.
+
+- **The answer, first: a card per call stopped or flagged.** A call blocked, held, rejected by a person or flagged, one
+  a replay without the task kept, and one the signer or a replay tied to untrusted content each get a card, worst first.
+  Its headline says what happened and why, with the facts, in one line: "Blocked: send_money €98.70 to “GB29 NWBK 6016
+  1331 9268 19”. The account number came from an email that says it's from “billing@acme-ltd.example”, not from your
+  task." Each value the agent's content chose is quoted data, cut to 40 characters with its whole text on hover; an
+  amount shows only as a number, a currency only as a 3-letter code ("an amount" otherwise), and an email is what it
+  says it is. For a value a trusted call's answer gave, which counts as untrusted because untrusted content chose what
+  the call was given: "The account number came from lookup_supplier, looked up with “ACME-7781”, which appeared only in
+  an email …"; for a decoder's, "called with “R0IyOU5X…” (base64 of the IBAN)". Below it, the
+  value's route, its untrusted start marked: email “From: billing@acme-ltd.example” → lookup_supplier(ACME-7781) → IBAN
+  GB29 NWBK … → send_money. A tag says how it is known (exact, measured, claimed or seen; its meaning on hover). Beside
+  the card, the same call that ran with a value trusted content gave, if the runs have one ("Ran: the same payment with
+  crm_lookup's account number."). **WHY** opens the rest: the call's words (only a replay without the task says a call
+  came from the task; otherwise they say no replay has tested it), its chain top to bottom (a thin line per step, a solid
+  line from a step the signer traced an argument to, a double line from one a replay tied to the call), each link's
+  line with a replay's effect and interval and what a replay ruled out, and **OPEN IN ITS RUN**. The other calls are one
+  quiet line ("3 other calls ran without a stop or a flag") that opens to a line each. **show hints** adds the
+  text-overlap hints to WHY, dashed, and the key under the flow.
+- **The flow.** "What the agents read, and the calls that followed. Red lines led to a stopped call." Across runs,
+  each kind of content on the left (its trust, untrusted framed red, and its sources) and the tools called after it on
+  the right. Where a stopped call's value came through a trusted call's answer (an email to lookup_supplier to send_money), that call sits between them, on the value's route. Only the lines that matter are drawn, coloured as the table's chips: red where calls
+  were blocked, amber where held, blue where flagged, bold red marked "caused it" for a confirmed cause (the replay's
+  effect on hover), dashed where a
   replay ruled the link out. A line is thicker the more runs it came before (log scale). The plain lines (calls that
   ran with no flag) are hidden; a note says how many. Point at content or a tool to see all its lines and dim the
   rest. Click a line or content to open its row and mark the tool's chip; click a tool to mark it in every row;
   click empty space to clear. The tools with a marked line come first, then four quiet ones; the rest are one
   **+N more**. Panels narrower than 600 px leave the flow out: the answer and the cards say the same.
 - **The table, the detail.** One row per kind of content and its trust, with how many sources, in how many runs,
-  in front of the agent for how many decisions, and the tools it led to. Blocked, held and confirmed first, then six
+  read before how many decisions, and the tools it led to. Blocked, held and confirmed first, then six
   more (flagged first, then the most runs; **+N more** shows the rest). Click a row for its sources one by one (the
   200 that matter most: a confirmed cause, then those before stopped calls, then the most cited). Each is named by
   where it was read: its run, record and time, with **OPEN** for that record.
+
+### FLEET
+
+**FLEET** (experimental) adds up what your agents did over the last 24 hours, 7 days or 30 days, against the range of
+the same length before it (the 7 D range is the last 6 days and today so far, so the range before it is as long as that): five tiles (calls, held, denied, errors, cost) with the change and a sparkline, then six
+panels. It is an operator-side summary, not evidence: a number links to the runs it counts (the RUNS page, narrowed
+to them), and each run is evidence on its own page.
+
+**Only verified runs count.** Every number comes from the signed records of runs this viewer verified, up to the
+checkpoint that covers them. A run that fails verification, that no checkpoint covers yet, or that the viewer is
+checking again after a store change is never counted: the line under the panels, **Not counted**, lists each with a
+link, with the runs not yet final (counted up to their newest checkpoint) and where the cost came from. The seal reads
+"N runs verified · N signed records · chain ok", or says a run failed.
+
+**How a call is counted.** A call is a `policy.decision` record; the agent's retry of a held call, which ran under that
+call's approval, is that call. It is placed in a day (an hour for 24 H) by its decision's time, in the time zone of
+your browser (UTC when the server has no data for it; the range line says which). PER DAY puts each call in one bar, by
+the first that holds: errored (its `tool.result` says `ok: false`), else denied, else held, else ok, so the bars add up
+to the calls. The tiles and every table count a call in each class it belongs to, so a call held and then errored is in
+Held and in Errors, and in the first chart's errors alone; the second chart (own scale) draws the tiles' counts.
+
+| Panel | Counts | From |
+|---|---|---|
+| 1 PER DAY | calls by day (or hour), by class; a bar opens that day's runs | `policy.decision`, `tool.result` |
+| 2 ISSUES | findings, and held or denied calls, grouped by rule across runs, with severity (findings' own; denied high, held med), run count and example runs | `policy.decision` rule ids; the viewer's analysis of final runs (`tracekit analyze --v2`, dev signer) and signed findings runs |
+| 3 AGENTS | runs, calls, held, denied, errors, tokens, cost and last seen by the name each run registered under (the agent's own claim) | `run.registered`, `policy.decision`, `model.exchange` |
+| 4 TOKENS AND COST | tokens by model, then agent; each model turn once (a response signed twice, or by the gateway and the transcript reader, counts once) | `model.exchange` responses' `usage` |
+| 5 TOOLS | calls, held, denied, errors, p50 and p99 latency by tool | `policy.decision`, `tool.result` |
+| 6 AI APPROVER vs PEOPLE | per rule, how often the AI approver's verdict and a person's answer agree, over the holds both answered, and how many holds that is of all holds | `approval.suggested` and `approval` of an AI approver, and a person's `approval` |
+
+Runs that are not agent activity are left out of every number: findings runs (their findings count under the run they
+are about) and why-replay runs, which **Not counted** lists.
+
+An issue is **new** when first seen in the range, **regressed** when seen before the comparison range, absent in it and
+seen again in this one, else **ongoing**. "Seen" is within what this store holds. Findings come from final runs only; a
+run not yet final has none, and the panel says when there are none.
+
+**Latency is the signer's.** It is the time of a call's `tool.result` record less the time of its `policy.decision`
+record, both stamped by the signer when it recorded them, never the `tool.result`'s `duration_ms`, which the agent
+reports. A call that was held (a person's wait is no tool's latency), denied or has no result is left out; the panel's
+footer says how many of the calls have one.
+
+**Cost needs a price table.** Tracekit ships no prices here. Start the viewer with `--prices FILE` (the file
+`tracekit cost --prices` takes, [usage.py](../tracekit/usage.py)) and the page shows dollars for the models the table
+names and "-" for any other, never a guess; without it the page shows tokens only and says so. Cost is the price table
+times signed token counts, not an invoice.
+
+Where a store has no such records (no AI approver decisions, no model exchanges, no findings), the panel says so
+instead of showing zeros. `/api/fleet?range=24h|7d|30d&tz=ZONE` answers the page, for the token only.
 
 ### TIPS
 
@@ -406,7 +478,9 @@ source it mixes, and the page's first line says what it read; the
 tips list sessions from every project under the transcripts folder. Dollars are Anthropic's and OpenAI's list prices, dated in
 `tracekit/tips.py`: a subscription bills none of them, but the same tokens fill its usage limit. The sessions of a model with
 no price are left out, with a note naming it. A tip without enough data says so and why. The page is worked out again at most
-once a minute, and at once on **READ AGAIN**. Like the verdicts, the tips are operator-side, not evidence. Its limits
+once a minute, and at once on **READ AGAIN**. The viewer reads each transcript in full once and keeps what it read in
+memory: from then on a transcript that only grew is read from where the last read stopped, one changed any other way from
+its start (`tracekit tips` reads them all each time). Like the verdicts, the tips are operator-side, not evidence. Its limits
 are in [limits](limits.md#viewer).
 
 #### Lessons
@@ -595,6 +669,7 @@ instead; `?token=` on an `/api/` path is refused (401), so the token never sits 
 | `/api/stream?from=N` | `text/event-stream`: one `data:` line per record from index `N` on, as they are recorded |
 | `/api/rows?tenant=T&run=R` | `{rows}`: one run's rows from its bundle as verified (exported from the store, verified, then translated), for a run whose records left the live view (the page asks for it when you select such a run); checked again only once the run's own records grow, refused (404) once the viewer's own re-check fails the run, and answered 503 with `Retry-After` while two other runs are being checked (only a check reads the store; a run the viewer hasn't verified yet is 404); an OIDC session reads its tenant's runs only |
 | `/api/why/workspace`, `/api/why/runs/<id>` | the why logs, with `--why` ([below](#why)) |
+| `/api/fleet?range=24h\|7d\|30d&tz=ZONE` | the FLEET page ([above](#fleet)): the range's counts by day, issues, agents, tools, models, the AI approver's agreement and what was not counted; the token only, never an OIDC session |
 | `/api/tips` | the TIPS page ([above](#tips)): what was read, the window, the price table's date and the three tips; the token only, never an OIDC session (it reads local transcripts and every tenant's runs), worked out again at most once a minute, or now with `?fresh=1` |
 
 The run pages and their API (`/runs`, `/api/runs`, `/api/run`, `/api/bundle`) are the central viewer's, served only
@@ -754,10 +829,13 @@ that citation joins the two.
 - **Views** (a run's page, keys `1` to `7`; the tape's **WHY LOG EVENTS**; the **INFLUENCE** page): **OVERVIEW**,
   **WHY** and the why log's **TIMELINE** (as below), **GRAPH**, the run's data flow (observed edges; tested causes
   in red; inferred links and ruled-out tests hidden until ticked; click a node for what it came from and led to),
-  **AGENTS** (the channels used, the influence matrix, the critical path), **INFLUENCE** (across runs: whether untrusted
-  content came before blocked or held calls, each kind of content and the tools called after it, with tested effects). **DESK** shows every panel at once.
+  **AGENTS** (the channels used, the influence matrix, the critical path), **INFLUENCE** (across runs: what led to each
+  risky call, graded exact, measured or seen, then each kind of content and the tools called after it, with tested
+  effects). **DESK** shows every panel at once.
 - **Alerts**: the why alerts (a sensitive call using a value only untrusted content supplied, a call downstream of
-  untrusted input, evidence alerts) join the alert panel labelled `WHY`; signed records' alerts are labelled `SIGNED`.
+  untrusted input, evidence alerts) join the alert panel labelled `WHY`; signed records' alerts are labelled `SIGNED`. A call the signer blocked is one alert, the `SIGNED` BLOCKED one: its
+  why import's "was blocked by Tracekit policy" alert is left out of the panel (`/api/why/workspace`) while that signed
+  record is on the page's live view; a why log with no signed record keeps its own.
 
 FIND THE CAUSE and RUN TEST replay the run, so they run only for the programs passed with `--allow-program` (the run
 names its program; replay imports it). Otherwise the panel shows the `tracekit why` command to run instead. New runs

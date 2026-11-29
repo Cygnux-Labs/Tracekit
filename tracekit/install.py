@@ -499,6 +499,50 @@ def record_hooks_settings(path):
     _write_client_dir(d, {**cfg, **({"hooks_settings": os.path.abspath(path)} if path else {"no_hooks": True})})
 
 
+def tool_venvs():
+    """The folders a uv tool or pipx install of tracekit-ai lives in, where uv (UV_TOOL_DIR) and pipx (PIPX_HOME) put it
+    as this process sees them, else by default: the plugin's hooks (plugin/scripts/tracekit-hook, and tracekit-hook.ps1
+    on Windows) read the same. On Windows uv keeps its tools in %APPDATA%\\uv\\data\\tools where %APPDATA%\\uv\\data is,
+    else %APPDATA%\\uv\\tools (uv-state's StateStore), and pipx its venvs in platformdirs' %LOCALAPPDATA%\\pipx\\pipx, or
+    ~\\pipx where that is (pipx's paths.py); each is a folder the policy keeps the agent from writing (TK-D007, TK-D013,
+    TK-A096)."""
+    home, share = os.path.expanduser("~"), os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    uv, pipx = os.environ.get("UV_TOOL_DIR"), os.environ.get("PIPX_HOME")
+    folders = [uv or os.path.join(share, "uv", "tools"), os.path.join(pipx or os.path.join(share, "pipx"), "venvs"),
+               os.path.join(home, ".local", "pipx", "venvs"), os.path.join(home, "Library", "Application Support", "pipx", "venvs")]
+    if os.name == "nt":
+        roaming = os.environ.get("APPDATA") or os.path.join(home, "AppData", "Roaming")
+        local = os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
+        folders += [] if uv else [os.path.join(roaming, "uv", "tools"), os.path.join(roaming, "uv", "data", "tools")]
+        folders += ([] if pipx else [os.path.join(local, "pipx", "pipx", "venvs")]) + [os.path.join(home, "pipx", "venvs")]
+    return [os.path.join(v, "tracekit-ai") for v in folders]
+
+
+def record_hook_python(allow=False):
+    """Record the Python init runs with as hook_python in the client config (its other keys stay): the only Python the
+    plugin's hook runs in once there is one. Only that of a uv tool or pipx install of tracekit-ai is recorded, unless
+    `allow` (init's --allow-hook-python, which a person gives): a Python anywhere else is one an agent can put code in.
+    Returns None when it is recorded, else the line that says what to run."""
+    from . import __version__
+    python = sys.executable
+    inside = any(python.startswith(v + os.sep) for v in tool_venvs())
+    if not allow and not inside:
+        return (f"hook Python not recorded: {python} is not the Python of a uv tool or pipx install of tracekit-ai, the only "
+                f"kind the plugin's hook runs. Run: uv tool install tracekit-ai=={__version__} && tracekit init --dev "
+                f"--v2 --no-hooks (or pass --allow-hook-python to record {python}, which any program that can write "
+                f"its site-packages then controls)")
+    d = client.client_dir()
+    fd = files.open_dir(d)
+    try:
+        cfg = _read_config(fd)
+    finally:
+        files.close(fd)
+    cfg.pop("hook_python_allowed", None)
+    # hook_python_allowed: a person gave --allow-hook-python, which the hook then honours for a Python outside a tool install
+    _write_client_dir(d, {**cfg, "hook_python": python, **({} if inside else {"hook_python_allowed": True})})
+    return None
+
+
 AGENT_FILE_MAX = 4 << 20   # bytes of an agent's settings file doctor and init read at most
 
 
@@ -855,7 +899,7 @@ def _write_client_dir(path, cfg):
         files.close(parent)
     try:
         files.close(files.subdir(d, "runs", 0o755, _my_uid()))
-        files.write(d, "config.json", files.json_bytes(cfg))
+        files.write(d, "config.json", files.json_bytes(cfg, ensure_ascii=False))   # (the plugin's hook reads hook_python as it is)
     finally:
         files.close(d)
     return os.path.join(path, "config.json")
@@ -1256,7 +1300,7 @@ def _v2_client_keys():
         sc = client.system_config() or {}
     except client.SystemConfigError:
         sc = {}
-    return {k: sc[k] for k in ("signer", "hooks", "tailer") if k in sc}
+    return {k: sc[k] for k in ("signer", "hooks", "tailer", "replaced_approvers") if k in sc}
 
 
 def _write_root_file(path, data):
@@ -1739,6 +1783,7 @@ def merge_shared_keys(config, old, agent_uid, approver_uid):
         names.append(f"authorize.{k}")
     for r in replaced:
         keeps = [n for n, hit in (("break_glass", _covers(approvals.get("break_glass") or [], r)),
+                                  ("agents", _covers(approvals.get("agents") or [], r)),
                                   ("persons", r in (approvals.get("persons") or {})),
                                   ("authorize", r in authorize)) if hit]
         if keeps:
@@ -1752,6 +1797,19 @@ def merge_shared_keys(config, old, agent_uid, approver_uid):
         if back.get(key) != merged:
             raise ValueError(f"{key} would not be written back as it is")
     return config, names, notes
+
+
+def replaced_approvers(old, merged, recorded, approver_uid):
+    """What client.json records as `replaced_approvers`: those an earlier init recorded (`recorded`) and the approvers
+    in signer.yaml text `old` that init replaced, less the approver now and any that keeps no break_glass or agents
+    entry in the merged text `merged`."""
+    was = ((yamlmini.loads(old) or {}).get("approvals") or {}).get("approvers") or [] if old else []
+    former = [r for r in dict.fromkeys([*recorded, *(a for a in was if isinstance(a, str))])
+              if r != f"uid:{approver_uid}"]
+    if not former:
+        return []
+    kept = (yamlmini.loads(merged) or {}).get("approvals") or {}
+    return [r for r in former if _covers(kept.get("break_glass") or [], r) or _covers(kept.get("agents") or [], r)]
 
 
 CHECK_CONFIG = (
@@ -2054,7 +2112,10 @@ def init_system_v2(target_user, approver=None, policy=None, project=None, no_ser
     _remove_v2_hooks(sc, was, settings, owner if managed else None)
     # after the hooks, so a failed init leaves the config recording the file that still has them;
     # no `tailer` key: the hook has the signer record a tailer_lost gap for each run instead of starting one
-    _write_system_client_config(dict(sc, mode="system", signer=sock, fail_mode=sc.get("fail_mode", "closed"),
+    former = replaced_approvers(old_text, config, sc.get("replaced_approvers") or [], approver.pw_uid)
+    _write_system_client_config(dict({k: v for k, v in sc.items() if k != "replaced_approvers"}, mode="system",
+                                     signer=sock, fail_mode=sc.get("fail_mode", "closed"),
+                                     **({"replaced_approvers": former} if former else {}),
                                      hooks={"user": target_user, "settings": settings, "agent": agent,
                                             **({"env": proxy} if proxy else {}),
                                             **({} if hooks else {"no_hooks": True}),   # doctor: the choice it is

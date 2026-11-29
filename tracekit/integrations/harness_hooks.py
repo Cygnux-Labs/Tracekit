@@ -24,14 +24,18 @@ before it is linked to the decision and reconciliation pairs the two; Gemini CLI
 call id in what they send here, so theirs is not linked, and their messages are sent `said_only`: the signer reads no
 call from them, so it never takes the calls their hooks decide for calls no model asked for. Recording never changes a
 hook's answer: a failure prints a line and the hook goes on.
+Open Interpreter writes Codex's rollout, read the same way, but its messages are sent `said_only`: in Code
+Mode its hooks decide calls under exec-<uuid> ids that no message in its rollout names.
 """
 import contextlib
 import json
 import os
 import re
+import shlex
 import stat
 import sys
 import time
+import urllib.parse
 import warnings
 
 from tracekit import agent_hooks, parsers
@@ -83,6 +87,8 @@ def run(harness, raw, stdout=None, stderr=None, event=None):
         typed = agent_hooks.typed_line(harness, p, q) if q is not None and is_pre else None
         if typed and typed[1] != typed[2]:   # also decided as the line a shell there would read it into
             q["tool_input"]["typed_line"] = typed[1]
+        if typed:   # (typed into a terminal: with no signer answering, a fragment doesn't run; claude_code._event)
+            q["typed_text"] = typed[2]
         reason = agent_hooks._blocked(harness, p, raw, typed and typed[1]) if q is not None and is_pre else None
         if q is None:   # an event Tracekit does not record
             code = 0
@@ -110,8 +116,7 @@ def said_since(harness, p, stderr, end=None):
     """Record what the model said since the session's last hook (see the module docstring), by the hook's deadline
     `end` (claude_code.deadline). Never raises."""
     if harness in ("droid", "antigravity", "devin", "cline", "gptme", "openhands", "copilot",
-                   "codebuddy", "jcode", "kiro", "interpreter"):   # lean: their transcript formats are not read; model
-        # text goes unrecorded (Open Interpreter writes Codex's rollout, untried here with Code Mode's exec and claude-code)
+                   "codebuddy", "jcode", "kiro"):   # lean: their transcript formats are not read; model text unrecorded
         return
     sid = (p.get("conversation_id") or p.get("session_id") if harness == "cursor" else
            p.get("session_id") or (os.environ.get("GEMINI_SESSION_ID") if harness == "gemini" else None))
@@ -134,14 +139,21 @@ def said_since(harness, p, stderr, end=None):
                 said_items = [(said.text(p["last_assistant_message"]), model, "unknown", "crush hook")]
             else:
                 resumed = ev == "SessionStart" and p.get("source") in claude_code.RESUMED
-                if st.get("path") != path or resumed:   # the session's first transcript, or a new one: from its
-                    # start; a resumed (or forked) session's holds its earlier history, which earlier runs recorded
-                    st = {"path": path, "offset": claude_code._end(path) if resumed else 0, "seen": []}
-                lines = _read(path, st)
+                if resumed:   # earlier history belongs to the earlier run
+                    st = {"paths": {path: {"offset": claude_code._end(path), "seen": []}}}
+                elif "paths" not in st:   # keep the read position of a session running before the upgrade
+                    previous = st.pop("path", None)
+                    cursor = {"offset": st.pop("offset", 0), "seen": st.pop("seen", [])}
+                    st["paths"] = {previous: cursor} if previous else {}
+                cursor = st["paths"].setdefault(path, {"offset": 0, "seen": []})
+                lines = _read(path, cursor)
                 said_items = ([(items, model) for items in _responses(lines)] if harness == "codex" else
-                              [(items, m.get("model"), "unknown", "qwen chat") for m, items in _qwen(lines, st["seen"])]
+                              # Open Interpreter's, Codex's format (0.0.61: native, Code Mode, claude-code)
+                              [(items, model, "unknown", "interpreter rollout") for items in _responses(lines)]
+                              if harness == "interpreter" else
+                              [(items, m.get("model"), "unknown", "qwen chat") for m, items in _qwen(lines, cursor["seen"])]
                               if harness == "qwen" else
-                              [(items, m.get("model"), "google", "gemini chat") for m, items in _gemini(lines, st["seen"])])
+                              [(items, m.get("model"), "google", "gemini chat") for m, items in _gemini(lines, cursor["seen"])])
             if said_items:
                 client = claude_code.HookClient(answer_by=end)   # the hook's deadline: the event's own wait follows
                 try:
@@ -152,7 +164,9 @@ def said_since(harness, p, stderr, end=None):
                     for args in said_items:
                         if harness == "codex":
                             _send(s, *args, stderr)
-                        else:   # their messages name no call the hooks decide: none to reconcile against
+                        else:   # their messages name no call the hooks decide: none to reconcile against. Open
+                            # Interpreter's do, but in Code Mode its hooks decide each call exec's JavaScript makes
+                            # under an exec-<uuid> id no message names (0.0.61, recorded): it would read as fabricated
                             s(*args, said_only=True)
                     st["vault"] = s.vault.limit
                 finally:
@@ -243,6 +257,85 @@ def _codex_tool(item):
     else:
         return None
     return agent_hooks.tool("codex", hook, ti)
+
+
+# A Codex rollout's `event_msg` line of type `item_completed` holds a TurnItem (codex-rs/protocol/src/protocol.rs
+# ItemCompletedEvent, items.rs TurnItem: `type` is the variant's name). Code Mode's nested tool calls are recorded only
+# so, never as a response_item. Read from rust-v0.171.0's source, not from a recorded session. The kinds that are no
+# tool call; every other (Extension, a dynamic or collaborating agent's call, a kind a later Codex adds) can't be read
+_CODEX_NOT_CALLS = frozenset((
+    "UserMessage", "FunctionCallOutput", "HookPrompt", "AgentMessage", "Plan", "Reasoning", "WebSearch", "ImageGeneration",
+    "EnteredReviewMode", "ExitedReviewMode", "SubAgentActivity", "ContextCompaction"))
+_CODEX_SHELLS = frozenset(("bash", "sh", "zsh", "dash", "ksh", "fish"))
+
+
+def _uri_path(uri):
+    """The path of a PathUri (Codex serialises one as a `file:` URI string), or None."""
+    parts = urllib.parse.urlsplit(uri) if isinstance(uri, str) else None
+    if parts is None or parts.scheme != "file" or not parts.path:
+        return None
+    path = urllib.parse.unquote(parts.path)
+    return path[1:] if re.match(r"/[A-Za-z]:/", path) else path
+
+
+def _patch_text(changes):
+    """The apply_patch text a FileChangeItem's `changes` ({path: {type: add|delete|update, ...}}) amounts to, or None."""
+    out = ["*** Begin Patch"]
+    for path, change in changes.items():
+        kind = change.get("type") if isinstance(change, dict) else None
+        if kind == "add" and isinstance(change.get("content"), str):
+            out += [f"*** Add File: {path}", *("+" + ln for ln in change["content"].split("\n"))]
+        elif kind == "delete":
+            out.append(f"*** Delete File: {path}")
+        elif kind == "update" and isinstance(change.get("unified_diff"), str):
+            out.append(f"*** Update File: {path}")
+            if isinstance(change.get("move_path"), str) and change["move_path"]:
+                out.append(f"*** Move to: {change['move_path']}")
+            out += change["unified_diff"].split("\n")
+        else:
+            return None
+    return "\n".join([*out, "*** End Patch"])
+
+
+def _codex_nested(item):
+    """Map one TurnItem of a rollout's `item_completed` event to the tool and arguments Codex's PreToolUse hook decided
+    for it, as `_codex_tool` maps a response_item call: a CommandExecution as exec_command (Bash), a FileChange as
+    apply_patch (Edit, every path), a McpToolCall as mcp__<server>__<tool>, an ImageView as view_image (Read). None for
+    an item that is no call the hook sees (a user's own shell command, input typed into a running one, a message);
+    False for one that may be and can't be read (Extension, a kind this reader doesn't know, a shape that isn't
+    Codex's). A call that failed or was declined is still decided: the hook decided it before it ran."""
+    kind = item.get("type")
+    if kind in _CODEX_NOT_CALLS:
+        return None
+    if kind == "CommandExecution":
+        if item.get("source") in ("user_shell", "unified_exec_interaction"):
+            return None
+        argv = item.get("command")
+        if not isinstance(argv, list) or not argv or not all(isinstance(w, str) for w in argv):
+            return False
+        text = argv[2] if len(argv) == 3 and os.path.basename(argv[0]) in _CODEX_SHELLS and re.fullmatch(
+            r"-\w*c\w*", argv[1]) else shlex.join(argv)
+        call = {"type": "function_call", "name": "exec_command", "arguments": json.dumps({"cmd": text})}
+    elif kind == "FileChange":
+        changes = item.get("changes")
+        patch = _patch_text(changes) if isinstance(changes, dict) and changes else None
+        if patch is None:
+            return False
+        call = {"type": "custom_tool_call", "name": "apply_patch", "input": patch}
+    elif kind == "McpToolCall":
+        server, name = item.get("server"), item.get("tool")
+        if not isinstance(server, str) or not isinstance(name, str) or not server or not name:
+            return False
+        call = {"type": "function_call", "name": name, "namespace": "mcp__" + re.sub(r"[^A-Za-z0-9_-]", "_", server) + "__",
+                "arguments": json.dumps(item.get("arguments"), default=str)}
+    elif kind == "ImageView":
+        path = _uri_path(item.get("path"))
+        if path is None:
+            return False
+        call = {"type": "function_call", "name": "view_image", "arguments": json.dumps({"path": path})}
+    else:
+        return False
+    return _codex_tool(call) or False
 
 
 def _use(item):

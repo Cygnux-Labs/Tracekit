@@ -38,10 +38,12 @@ bundle once it verifies (what `tracekit observe` runs), on this server, token an
     tracekit view [--dev | --config signer.yaml | --data-dir DIR | --ledger [HOME] | --bundle FILE] [--log-vkey VKEY]
                   [--host H] [--port N] [--tls-cert FILE --tls-key FILE | --insecure-http] [--why DIR]
                   [--allow-program SPEC] [--ingest-token TOKEN] [--webhook URL] [--approval ID] [--transcripts DIR]
+                  [--prices FILE]
 
 `--approval ID` adds `#approval=ID` to the printed link: the page opens the call that approval held. The TIPS page
 (tracekit/tips.py) reads the store's rows and, with the dev store or `--transcripts DIR`, Claude Code's transcripts,
-read-only, for the token only.
+read-only, for the token only. The FLEET page (tracekit/fleet.py, experimental) adds up the runs that verified over 24 hours,
+7 days or 30 days against the range before; `--prices FILE` prices its tokens.
 """
 import argparse
 import atexit
@@ -71,7 +73,7 @@ from http.client import HTTPException
 from urllib.parse import urlencode, urlsplit
 
 from . import observe
-from . import findings_text, findings_v2, grants, lessons, parsers
+from . import findings_text, findings_v2, fleet, grants, lessons, parsers
 from .bundle_v2 import bundle, export
 from .format import checkpoint
 from .format.records import RecordSigner
@@ -81,11 +83,13 @@ from .netserver import Server
 from .policy2 import compile as policy_compile
 from .policy2.engine import Engine
 from .sdk.client import Client, Incompatible, SignerUnavailable
+from .signer.labels import NOTE_TAIL
 from .signer.pipeline import SIGNER_RUN
 from .signer.rpc_schema import RPCError
 from .signer.service import data_dir_at, dev_data_dir, dev_witnesses, load_config, lookup, read_vkeys, reader
 from .storage.base import StorageChanged, StorageCorrupt, StorageUnavailable
 from .storage.file import NOTE
+from .usage import Prices
 from .verify import anchoring, cosignature_failure, v2
 from .why.server import Store
 
@@ -373,10 +377,16 @@ def policy_reasons(paths=(), kept=None):
             out.policies["sha256:" + os.path.basename(p)[:-5]] = json.loads(data)
     for h, pol in out.policies.items():
         # a rule with no reason gives its label as words: side_effect reads "side effect"
-        out[h] = {r["id"]: {"reason": r.get("reason") or (r.get("label") or "").replace("_", " "),
+        # and a rule in shadow as the hook says it (labels.noted): noted, nothing blocked
+        out[h] = {r["id"]: {"reason": _noted(r, r.get("reason") or (r.get("label") or "").replace("_", " ")),
                             **{k: r[k] for k in ("remedy",) if k in r}}
                   for sec in policy_compile.SECTIONS for r in pol.get(sec, [])}
     return out
+
+
+def _noted(rule, reason):
+    """A rule's reason as the page and the report say it: a rule in shadow's as a note (labels.NOTE_TAIL)."""
+    return f"noted: {reason}. {NOTE_TAIL}" if rule.get("mode") == "shadow" and reason else reason
 
 
 def _who(i):
@@ -412,6 +422,7 @@ class Translator(observe.Translator):
         # a findings run -> (the run its findings are about, its author: the identity the signer measured)
         self.analyzes = observe._Bounded(observe.MAX_RUNS_KEPT)
         self.grants = observe._Bounded(observe.MAX_RUNS_KEPT)   # grant id -> its intent.grant record's data
+        self.isolation = observe._Bounded(observe.MAX_RUNS_KEPT)   # run id -> its run.registered signer_isolation
 
     def _base(self, e, rec, event):   # tk_tier: T2 a gateway or executor wrote it for its client (said vs did)
         return {**super()._base(e, rec, event), "agent": self.agent_names.get(e["run_id"], "agent"),
@@ -439,6 +450,12 @@ class Translator(observe.Translator):
         known = self.reasons.get(d.get("policy_hash"), {})
         return [{"id": i, "reason": known.get(i, {}).get("reason") or ENGINE_RULES.get(i, ""),
                  **{k: v for k, v in known.get(i, {}).items() if k == "remedy"}} for i in d.get("rule_ids") or []]
+
+    def verdicts(self, d):
+        """rules(d), each with its `section` in the policy the decision was made under (deny, ask or flag; a rule in
+        shadow is a flag), None for an engine check or when the viewer doesn't have that policy."""
+        secs = self.reads(d).get("secs") or {}
+        return [{**r, "section": secs.get(r["id"])} for r in self.rules(d)]
 
     def feed(self, rec):
         e = rec["event"]
@@ -485,6 +502,7 @@ class Translator(observe.Translator):
             return [{**self._base(e, rec, "tk_note"), "title": title, "text": text, "tape": tape, "v2": v2}]
         if t == "run.registered":
             self.agent_names[e["run_id"]] = (d.get("agent") or {}).get("name") or "agent"
+            self.isolation[e["run_id"]] = d.get("signer_isolation")
             if d.get("analyzes"):
                 self.analyzes[e["run_id"]] = d["analyzes"], _who(d.get("identity"))
             return [{**self._base(e, rec, "SessionStart"),
@@ -492,6 +510,19 @@ class Translator(observe.Translator):
                                + (f" · findings about run {d['analyzes']}" if d.get("analyzes") else "")}]
         if t == "input.observed":   # with its kept content when it was read (wanted): what TIPS' lessons read
             kept = self.content.pop((e["run_id"], e.get("run_seq")), None)
+            agent, _, rest = str(d.get("source")).partition(":hook-decided:")
+            if rest and d.get("trust") == "untrusted":   # (claude_code._flush_decided: the hook's account; a trusted
+                # one is no hook's, and reads as any input). A hook decides a call itself only in dev mode, where the
+                # signer runs as the agent's user: under another signer it is unexpected
+                decision, _, tool = rest.partition(":")
+                odd = self.isolation.get(e["run_id"]) not in (None, "same-user")
+                return note(f"{'UNEXPECTED: ' if odd else ''}THE AGENT-SIDE HOOK REPORTS · {decision} {tool} while "
+                            "the signer was down",
+                            f"{agent}'s hook says it {decision} this call itself, with no signer answering: the agent's "
+                            "own account, no signed decision" + (
+                                "; a hook under this signer fails closed and decides no call itself" if odd else ""),
+                            "INPUT", trust=d.get("trust"), source=d.get("source"),
+                            **({"value": kept} if kept is not None else {}))
             return note(f"INPUT · {d.get('source')}", f"{d.get('trust')} content the run read; the record holds "
                                                        "only its commitment", "INPUT", trust=d.get("trust"),
                         source=d.get("source"), **({"value": kept} if kept is not None else {}))
@@ -701,6 +732,25 @@ class Translator(observe.Translator):
                          "a later call that breaks it waits for a person's approval (TK-CONSTRAINT)"
                          + (": the file is committed, not named" if d.get("object_commitment") else ""), "HOLD",
                          constraint=d.get("kind"))
+        if t == "run.label":   # a run label (docs/policy-v2.md#run-conditions): what the run's conditions read
+            if d.get("action") == "clear" and d.get("self_cleared"):   # a dev signer's own user: maybe the agent
+                return alert("med", f"RUN LABEL SELF-CLEARED · {d.get('label')}"
+                             + (f" · of run {d['run_id']}" if d.get("run_id") else ""),
+                             f"by {d.get('identity')}, the run's own user on a dev signer, whom the agent runs as"
+                             + (f" · {json.dumps(d['reason'])}" if d.get("reason") else ""), "HOLD")
+            if d.get("action") == "clear":
+                return alert("info", f"RUN LABEL CLEARED · {d.get('label')}"
+                             + (f" · of run {d['run_id']}" if d.get("run_id") else ""),
+                             f"by {d.get('person') or d.get('identity')}"
+                             + (f" · {json.dumps(d['reason'])}" if d.get("reason") else ""), "HOLD")
+            how = f"inherited from run {(d.get('inherited') or {}).get('run_id')}, of the same requester" \
+                if "inherited" in d else f"set by this run's record {d.get('source')}"
+            return alert("med", f"RUN LABEL · {d.get('label')}", f"{how}: a later call a run condition reads it "
+                         "for is held for a person (recorded only, under a rule in shadow)", "HOLD")
+        if t == "run.writer":   # a requester of the run besides its owner: the run's labels are its too
+            return alert("info", f"RUN WRITER · {d.get('identity')}",
+                         f"writes stream {d.get('stream')}{' through a gateway' if d.get('gateway') else ''}: the "
+                         "labels this run carries are its as well", "SIGNER")
         if t == "run.child":
             return alert("info", "CHILD RUN", f"run {d.get('run_id')} registered from this run's harness process with "
                                               "this run as its parent", "SIGNER")
@@ -1055,6 +1105,11 @@ class StoreFeed:
         self.store = store_name(cfg)
         self.vkeys, self.note = store_trust(cfg, log_vkey)
         self.records, self.base, self.lock = [], 0, threading.Condition()
+        # (tenant, run_id) -> a client run's records as they verified, while its rows are on the live view: the why
+        # server joins why logs to them (why.server.Store._verify); signed_version counts each change, under self.lock
+        # lean: holds each live run's records in memory once more; read them from the store when the join needs them if
+        # a store's live runs outgrow memory
+        self.signed_runs, self.signed_version = {}, 0
         # past it the oldest records leave the live view (base counts them), as observe.Feed's
         self.max_records = int(os.environ.get("TRACEKIT_OBSERVE_MAX_RECORDS", "50000") or 50000)
         # (tenant, run_id) -> {"count": records verified, "shown": records translated, "failed": report, "checked": when
@@ -1075,8 +1130,14 @@ class StoreFeed:
         # snapshot serves before the records so the run list keeps every run's verdict, failed ones longest
         self.latest, self.kept = {}, collections.OrderedDict()
         self.rowcache = collections.OrderedDict()   # (tenant, run_id, its covered records) -> rows: the newest ROWCACHE_MAX
+        # (tenant, run_id) -> fleet.summarize of the run as it verified: what the FLEET page adds up
+        # lean: one tuple per call and model turn of every run verified, in memory; a store of millions of calls needs
+        # them summed per day instead
+        self.fleet_runs = {}
+        self.fleet_found = {}   # (tenant, run_id) -> the viewer's own findings of the run, kept across its re-summaries
         self.verifying = threading.BoundedSemaphore(2)   # /api/rows checks at once
-        self.tr = Translator(policy_reasons([cfg["policy"]] if cfg.get("policy") else []))
+        self.tr = Translator(policy_reasons([cfg["policy"]] if cfg.get("policy") else [],
+                                            cfg.get("data_dir") and os.path.join(cfg["data_dir"], "policies")))
         # why runs are not checked (the watch thread ended, or the store can't be checked): the page then says
         # verification stopped
         self.stopped = None
@@ -1296,7 +1357,9 @@ class StoreFeed:
         with self.lock:   # _again drops a run's off this thread too (rows())
             kept = self.bundles.pop(key, {})
         rep, code, text, verified = check(reader, tenant, run_id, note, self.trust, None, self.memo,
-                                          **({} if self.pg else {"kept": kept}))
+                                          **({} if self.pg else {"kept": kept}),
+                                          policy_dir=os.path.join(self.cfg["data_dir"], "policies")
+                                          if self.cfg.get("data_dir") else None)
         # the runs checked last keep theirs, BUNDLES_MAX bytes in all: one past them is read whole next time, and so is a
         # run bigger than that alone, which keeping would only empty the others' (the signer's own run, never final)
         if kept and len(kept["data"]) <= BUNDLES_MAX:
@@ -1348,6 +1411,10 @@ class StoreFeed:
             rows = [x for r in records[state["shown"]:] for x in self.tr.feed(r)]   # translated: later rows need it
             new += [] if hidden else rows
             rv = review(records, rep, "verified")
+            try:
+                fleet_run = key[1] != SIGNER_RUN[1] and fleet.summarize(records, self.tr.verdicts)
+            except (KeyError, TypeError, ValueError):   # a record FLEET can't read: the run shows, and is listed there
+                fleet_run = None
             summary = (f"tenant {tenant} · the signer's own records" if run_id == SIGNER_RUN[1] else
                        f"tenant {tenant} · agent {rv['agent'] or '?'} · {rv['state']} · decisions "
                        + (", ".join(f"{v} {n}" for v, n in sorted(rv["decisions"].items())) or "none")
@@ -1368,6 +1435,11 @@ class StoreFeed:
             new[-1].update(signer=True, agent="signer")
         with self.lock:
             self.runs[key] = state
+            if code or not fleet_run:
+                self.fleet_runs.pop(key, None)
+                self.fleet_found.pop(key, None)   # it is analysed again if it verifies again
+            else:
+                self.fleet_runs[key] = fleet_run
             if code:   # its records, and the reports and findings of when it verified
                 for i, x in enumerate(self.records):
                     if x is not observe.RETRACTED and (x.get("tenant"), x.get("session_id")) == key:
@@ -1375,6 +1447,12 @@ class StoreFeed:
                 for k in [k for k in self.rowcache if k[:2] == key]:   # and /api/rows' answers
                     del self.rowcache[k]
             self._append([dict(x, tenant=tenant) for x in new], key)
+            if key[1] != SIGNER_RUN[1]:   # what the why server joins why logs to (signed_runs)
+                if code:
+                    self.signed_runs.pop(key, None)
+                else:
+                    self.signed_runs[key] = records
+                self.signed_version += 1
         if self.on_run and key[1] != SIGNER_RUN[1] and not hidden:   # after the tape has the records
             with self._mlock:   # a file store's run as the bytes that verified: an import waiting holds no records
                 self._mirror[key] = kept.get("data") or records
@@ -1387,6 +1465,8 @@ class StoreFeed:
             row = {**self.tr._base(e, {}, "tk_run"), "analysis": True,
                    "review": dict(rv, findings=found[-1].pop("summary"))}
             with self.lock:
+                if key in self.fleet_runs:
+                    self.fleet_found[key] = fleet.findings(found, records)
                 self._append([dict(x, tenant=tenant) for x in found + [row]], key)
 
     def _mirrors(self):
@@ -1478,6 +1558,8 @@ class StoreFeed:
                 if key and self.latest.get(key) is x:
                     del self.latest[key]
                     self.kept[key] = x
+                    if self.signed_runs.pop(key, None) is not None:
+                        self.signed_version += 1
                     if self.on_run and key[1] != SIGNER_RUN[1]:
                         with self._mlock:
                             self._mirror[key] = None
@@ -1527,7 +1609,8 @@ class StoreFeed:
                     count = bisect.bisect_left(run["seqs"], note[0]) if run and note else 0
                     if not count:
                         return None
-                    export(r, tenant, run_id, note[1], out)
+                    export(r, tenant, run_id, note[1], out, policy_dir=os.path.join(self.cfg["data_dir"], "policies")
+                           if self.cfg.get("data_dir") else None)
                     verified, _, code = bundle_records(out, self.trust, self.memo)   # the watcher's: checked once
                 # the store does not match its own checkpoint, or holds a record of a shape export can't read
                 except (ValueError, KeyError, TypeError, AttributeError, IndexError):
@@ -1555,6 +1638,21 @@ class StoreFeed:
             while len(self.rowcache) > ROWCACHE_MAX:
                 self.rowcache.popitem(last=False)
         return body
+
+    def fleet_state(self):
+        """(the summaries of the runs that verified and are not waiting for a re-check, what FLEET leaves out): the
+        runs that failed, the runs no checkpoint covers yet, how many the viewer has not checked, and the chain."""
+        with self.lock:
+            ok = {k: dict(s, findings=s["findings"] + self.fleet_found.get(k, []))
+                  for k, s in self.fleet_runs.items() if (self.runs.get(k) or {}).get("count") == s["count"]
+                  and not self.runs[k]["failed"] and not self.runs[k].get("again")}
+            runs = {k: st for k, st in self.runs.items() if k[1] != SIGNER_RUN[1]}
+            failed = [{"tenant": k[0], "id": k[1], "why": st["failed"]} for k, st in runs.items() if st["failed"]]
+            pending = [{"tenant": k[0], "id": k[1]} for k, st in runs.items() if not st["count"] and not st["failed"]]
+            unread = [{"tenant": k[0], "id": k[1]} for k, st in runs.items()
+                      if st["count"] and not st["failed"] and not st.get("again") and k not in ok]
+        _, problems, _ = self.verify()
+        return ok, {"failed": failed, "pending": pending, "unread": unread, "unchecked": self.checking(), "chain": not problems}
 
     def checking(self, tenant=None):
         """How many of the store's runs (of `tenant`, else of all) this viewer has not checked yet (on start it checks
@@ -1676,20 +1774,21 @@ def write_trust(path, vkeys, witnesses=()):
     return path
 
 
-def check(reader, tenant, run_id, note, trust, out=None, memo=None, kept=None):
+def check(reader, tenant, run_id, note, trust, out=None, memo=None, kept=None, policy_dir=None):
     """(report, exit code, printed report, records) of verify.v2 on the run's bundle from `reader` with `note`, exported
     to `out`, else checked as bundle_v2.bundle builds it (not zipped); `records`: the run's records as verify.v2 read
     them ([] unless it verifies), so what is shown is what was checked, never a second read of the store; `memo`:
     verify.v2's, kept across checks; `kept`: a dict that holds bundle's `kept` of the run's last bundle that verified
-    (none once one does not), so a run that grew is read from there, from a reader that still holds those records."""
+    (none once one does not), so a run that grew is read from there, from a reader that still holds those records;
+    `policy_dir`: the signer's compiled policies (a file store's own beside it by default: bundle_v2.bundle)."""
     from .why.import_v2 import bundle_records
     records, now = [], {}
     try:
         if out:
-            export(reader, tenant, run_id, note, out)
+            export(reader, tenant, run_id, note, out, policy_dir=policy_dir)
             verified, rep, code = bundle_records(out, trust, memo)
         else:
-            files, info = bundle(reader, tenant, run_id, note, kept=kept)
+            files, info = bundle(reader, tenant, run_id, note, kept=kept, policy_dir=policy_dir)
             verified, rep, code = bundle_records(files, trust, memo)
             now = {} if code else info.get("kept", {})
         records = verified.get(run_id, [])
@@ -1939,6 +2038,9 @@ def main(argv=None):
     ap.add_argument("--transcripts", metavar="DIR", help="Claude Code transcripts the TIPS page reads, read-only "
                                                          "(default with the dev store: $CLAUDE_CONFIG_DIR/projects or "
                                                          "~/.claude/projects)")
+    ap.add_argument("--prices", metavar="FILE", help="a JSON price table (as `tracekit cost --prices` takes it): the "
+                                                     "FLEET page then shows dollars for the models it names; with "
+                                                     "none it shows tokens only")
     a = ap.parse_args(argv)
     if a.approval and not re.fullmatch(r"([a-z0-9-]+\.)?apr-[0-9a-f]{32}", a.approval):
         print(f"tracekit view: --approval takes an approval id (apr- and 32 hex digits), not {a.approval!r}",
@@ -1948,6 +2050,19 @@ def main(argv=None):
     if transcripts and not os.path.isdir(transcripts):
         print(f"tracekit view: --transcripts {transcripts}: no such folder (Claude Code keeps its transcripts in "
               "$CLAUDE_CONFIG_DIR/projects when it is set, else ~/.claude/projects)", file=sys.stderr)
+        return 2
+    if a.prices and (a.ledger is not None or a.bundle):
+        print("tracekit view: --prices is for a signer's store; `tracekit observe --prices FILE` prices the v1 ledger",
+              file=sys.stderr)
+        return 2
+    try:
+        prices = a.prices and Prices.load(a.prices)
+        for model in prices.models if prices else ():   # each entry is priced once now: a bad table fails here
+            if not math.isfinite(prices.cost(model, {"input_tokens": 1, "output_tokens": 1, "cache_read_tokens": 1,
+                                                     "cache_write_tokens": 1})):   # NaN would reach the page's JSON
+                raise ValueError(f"{model}: a price that isn't a finite number")
+    except (OSError, ValueError, TypeError, AttributeError, ArithmeticError) as e:   # "per": 0 divides by zero
+        print(f"tracekit view: --prices {a.prices}: {e}", file=sys.stderr)
         return 2
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))   # a stop runs atexit too: the temp dirs go
     from .cli import experimental
@@ -2009,6 +2124,8 @@ def main(argv=None):
                     if os.path.isdir(os.path.join(cfg["data_dir"], WHY_DIR)) else "--why"
             feed = None if runs or alone else StoreFeed(cfg, a.log_vkey, mirror, dev_content_source() if dev else None,
                                                         dev_analysis() if dev else None, signer)
+            if feed:   # FLEET: the verified runs' summaries
+                feed.fleet = fleet.Page(feed, prices, a.prices and os.path.basename(a.prices))
             if feed:   # TIPS: the store's rows, and Claude Code's transcripts read as tracekit audit reads them;
                 # Codex's sessions too in dev mode, from $CODEX_HOME (else ~/.codex) plus sessions
                 from . import audit, tips

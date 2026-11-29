@@ -1,5 +1,6 @@
 """Policy v2: compiler and lint, engine conformance (RE2 vs regex) and the structural shell parser."""
 import functools
+import gc
 import glob
 import importlib.util
 import builtins
@@ -27,7 +28,7 @@ import regex
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from factories import SLOWER, process_pool  # noqa: E402
+from factories import SLOWER, machine_scale, process_pool  # noqa: E402
 from tracekit import cli  # noqa: E402
 from tracekit.policy import PolicyError, _sre_c, _sre_p  # noqa: E402
 from tracekit.policy2 import classes, compile as pc, engine, shell, source  # noqa: E402
@@ -615,6 +616,19 @@ class Prefilter(unittest.TestCase):
             with self.subTest(pattern=pattern):
                 self.assertEqual(pc.literals(pattern), want)
 
+    def test_literals_leave_out_the_start_a_pattern_is_anchored_to(self):
+        """A tagged subject (`WRITE_TARGET:path`) starts with its kind, which Engine._pre checks: the prefilter names what
+        the match holds past it, else every write passes it and each rule's pattern is searched in each of its paths."""
+        for pattern, want in ((r"^WRITE_TARGET:(?:[^\n]*?/)?(?:release_agent|notify_on_release)\Z",
+                               ("notify_on_release", "release_agent")),
+                              (r"^(?:WRITE_TARGET|DELETE_TARGET):[\w\W]*?\.(?:pt|gguf)\Z", (".gguf", ".pt")),
+                              (r"^WRITE_TARGET:x", ("write_target:x",)),   # (nothing is held past its start)
+                              (r"^WRITE_TARGET:(?:[^\n]*?/)?x", ("write_target:",)),   # (a string of one character)
+                              (r"WRITE_TARGET:(?:[^\n]*?/)?(?:release_agent|notify_on_release)\Z", ("write_target:",)),
+                              (r"^WRITE_TARGET:a|DELETE_TARGET:(?:.*/)?bcd", ("delete_target:", "write_target:a"))):
+            with self.subTest(pattern=pattern):
+                self.assertEqual(pc.literals(pattern), want)
+
     def test_requirements_take_each_alternative_in_its_place(self):
         self.assertEqual(pc.requirements(r"^(ab(c|d)x|[Ee][Ff]\s+go)"), ((("abcx", "abdx"),), (("ef",), ("go",))))
         self.assertEqual(pc.requirements(r"(a|bc)"), None)   # an alternative with no string of two characters
@@ -784,7 +798,8 @@ class Prefilter(unittest.TestCase):
         for backend in BACKENDS:
             e = Engine(dev, backend)
             compiled = [c for _, _, tool, pat, unless, *_ in e.rules for c in (tool, pat, unless) if c is not None]
-            compiled += [rx for parts in e._parts.values() for rx, _ in parts]
+            compiled += [c for parts in e._parts.values() for rx, _, _, group in parts
+                         for c in ([rx] if group is None else [x for x, _ in group[0]])]
             with self.subTest(backend=backend):
                 self.assertGreater(len(compiled), 150)
                 self.assertEqual([c.pattern[:40] for c in compiled if c.groups], [])
@@ -818,6 +833,27 @@ class Prefilter(unittest.TestCase):
             with self.subTest(tool=tool, args=str(args)[:80]):
                 self.assertEqual((a["verdict"], a["rule_ids"]), (b["verdict"], b["rule_ids"]))
 
+    def test_a_subject_that_starts_as_no_match_of_a_rule_does_is_not_searched(self):
+        """A rule whose every alternative is anchored and starts with exact text (compile.prefixes) is searched only in
+        a subject that starts with one of those strings (a part of a split pattern too): a look at its first
+        characters in place of a scan of all of it for each of the rule's strings (the E21 latency gate, 1.8). No
+        decision changes: every corpus call on each shipped pack, with and without."""
+        self.assertEqual(pc.prefixes(r"^(?:curl|wget)( |$)"), ("curl", "wget"))
+        self.assertEqual(pc.prefixes(r"^[Gg]pg2? --export"), ("gpg --export", "gpg2 --export"))
+        self.assertEqual(pc.prefixes(r"^git(?: [^ ]+)* push|^gh "), ("gh ", "git"))
+        for unanchored in (r"(?:^| )egress", r"^curl|wget", r"^.*x", r"^(?:a|.)b"):
+            self.assertIsNone(pc.prefixes(unanchored), unanchored)
+        for pack, backend in itertools.product(("dev", "coding", "server", "strict"), BACKENDS):
+            pol = pc.build(os.path.join(PACKS, f"{pack}.yaml"))[0]
+            fast = Engine(pol, backend)
+            with mock.patch.object(engine, "prefixes", lambda p: None):
+                slow = Engine(pol, backend)
+            self.assertGreater(sum(p is not None for p in fast._pre.values()), 40)
+            for tool, args in corpus_calls():
+                a, b = fast.decide(tool, args), slow.decide(tool, args)
+                with self.subTest(pack=pack, backend=backend, tool=tool, args=str(args)[:80]):
+                    self.assertEqual((a["verdict"], a["rule_ids"]), (b["verdict"], b["rule_ids"]))
+
     def test_lint_warns_of_a_rule_the_prefilter_cannot_skip(self):
         pol = {"tools": {"Bash": "shell"}, "flag": [{"id": "N", "class": "shell", "pattern": r"[a-z]+@[0-9]+"},
                                                     {"id": "Y", "class": "shell", "pattern": r"[a-z]+@example"},
@@ -850,13 +886,11 @@ class Speed(unittest.TestCase):
     # (nondeterministic). RE2, the default engine, is linear; they are held to the generic fillers here. Upgrade:
     # structural pipeline and argv rules
     RESCAN = {"TK-D002", "TK-D004", "TK-D006", "TK-D007", "TK-D011", "TK-DB003", "TK-C010", "TK-A032"}
-    # TK-M003 reads a recipient list forward to a whole-company address: ~12 ms on an M-series Mac. Read greedily and
-    # backed off over, 64 KiB of a list took 78 ms there and 152-221 ms on CI's macOS runners (#481)
-    RULE_BUDGET_S = {"TK-M003": 0.06}
-    # every budget is for the M-series Mac it was set on, where machine_scale's reference search takes REF_S; another
-    # machine's budgets are scaled by how much slower it runs that search (#517: TK-A040, ~75 ms there, reads eight
-    # options after each redis-cli and took 152-261 ms on CI's Linux runners, over a fixed budget)
-    REF_S = 0.055
+    # TK-M003 reads a recipient list forward to a whole-company address. Read greedily and backed off over, 64 KiB of a
+    # list took 78 ms on an M-series Mac and 152-221 ms on CI's macOS runners (#481); read a character at a time and
+    # from every repeated key, ~37 ms there and 104 ms on CI (#1127); a string read in runs and the list stopped at one
+    # not followed by `,`, `:` or `}`, 0.4x that side by side (~15 ms there; `"to":",,,,…` is now the slowest filler)
+    RULE_BUDGET_S = {"TK-M003": 0.03}   # every budget here is scaled by machine_scale (tests/factories.py)
 
     def fillers(self, rid, pattern):
         n = MAX_SUBJECT - 4
@@ -1223,11 +1257,15 @@ class Speed(unittest.TestCase):
     def test_unclosed_brackets_and_many_downloads_decide_in_linear_time(self):
         """sec08 r3: the glob reader scanned to the end from each unclosed `[` (40,000 took 156 s, then allowed), and
         the data-download reader compared each download with every command (2,500 took 39 s): both read once, charged
-        to the parse budget, held as unread past it."""
+        to the parse budget, held as unread past it. The 1.8 parsing review: the push reader's Git config file
+        pattern scanned a write target to its end from each `:` (`> a:b:b…` took 4 s, and the `[:` case above near
+        2 s, its budget), so its first component ends at a `:` as at a separator; the longest input that fits in 64 KiB
+        is read, so the scan from each `:` stays far over the budget and the read far under it."""
         scale = machine_scale()
         cases = ["sed -i s/a/b/ .e" + "[" * 40000 + "*", "sed -i s/a/b/ .e*[" + "[." * 20000 + "]*",
                  "sed -i s/a/b/ .e*[" + "[:" * 20000 + "]*", "curl -so a.json u; " * 2500,
-                 "".join(f"curl -so a{i}.json u; " for i in range(2500)), "wget -qO a.json u && ls; " * 2500]
+                 "".join(f"curl -so a{i}.json u; " for i in range(2500)), "wget -qO a.json u && ls; " * 2500,
+                 "echo x > a" + ":b" * 32000]
         for backend in BACKENDS:
             e = Engine(pc.build(os.path.join(PACKS, "coding.yaml"))[0], backend)
             for cmd in cases:
@@ -1235,6 +1273,26 @@ class Speed(unittest.TestCase):
                     start = time.perf_counter()
                     self.assertNotIn("nondeterministic", e.decide("Bash", {"command": cmd}))
                     self.assertLess(time.perf_counter() - start, 2 * SLOWER * scale)
+    @pytest.mark.serial
+    def test_a_gh_api_call_of_many_words_is_read_in_linear_time(self):
+        """The 1.8 parsing review: _gh_api copied its list of routes for each word of the call, so 64 KiB of words
+        took time quadratic in their count (1.2 s for 30,000). Four times the words now take about four times as long,
+        not sixteen (each the best of three, so a busy moment doesn't decide it). Collection is off while it times: a full
+        pass over the process's heap lands in one run of the two and not the other, and 4x the words was 9x the time
+        under Python 3.9 on CI."""
+        e = Engine(pc.build(os.path.join(PACKS, "dev.yaml"))[0], "re2" if "re2" in BACKENDS else BACKENDS[0])
+        gc.disable()
+        self.addCleanup(gc.enable)
+
+        def took(n):
+            cmd = "gh api repos/o/r/a" + " b" * n
+            best = float("inf")
+            for _ in range(3):
+                start = time.perf_counter()
+                e.decide("Bash", {"command": cmd})
+                best = min(best, time.perf_counter() - start)
+            return best
+        self.assertLess(took(30000), 8 * took(7500))
 
     @pytest.mark.serial
     def test_a_line_of_downloads_and_what_runs_them_is_read_in_linear_time(self):
@@ -1324,16 +1382,6 @@ def _over_budget(item, scale):
     return [s for s in speed.fillers(rid, pattern) if speed.search(rx, s, budget) > budget]
 
 
-@functools.lru_cache(maxsize=None)
-def machine_scale():
-    """How many times slower than Speed.REF_S's Mac this machine runs a fixed linear search of 64 KiB on the fallback
-    engine, best of three: at least 1, and at most 4 (CI's runners are 2-3.5x slower), so a busy moment while it is
-    timed can't stretch the budgets past what a slow runner needs. A pattern slow everywhere still fails."""
-    rx = regex.compile(r"(^|\s)(\S{0,256}/)?redis-cli(\s+-\S*(\s+[^-\s]\S*)?){0,8}\s*<<<", regex.ASCII | regex.V0)
-    s = "a/redis-cli -" * ((MAX_SUBJECT - 4) // 13)
-    return min(4.0, max(1.0, min(Speed().search(rx, s, 2.5) for _ in range(3)) / Speed.REF_S))
-
-
 # a parse-budget test's limit on one decision, times machine_scale: these time Python parsing, which a busy runner slows
 # more than machine_scale's regex search shows (CI's 3.12 Linux runner took 1.08 s at scale 1.64 on a loop a laptop
 # decides in 0.3 s). The blowups they catch took 3.6 s or more on a laptop.
@@ -1382,8 +1430,8 @@ class Shell(unittest.TestCase):
             return min(times)
         small, big = best(400), best(1600)
         # linear: 4 times the commands take about 4 times as long (quadratic would be 16)
-        self.assertLess(big, 8 * small + 0.005 * SLOWER)
-        self.assertLess(big, 2 * SLOWER)
+        self.assertLess(big, 8 * small + 0.005 * SLOWER * machine_scale())
+        self.assertLess(big, 2 * SLOWER * machine_scale())
 
     def test_sudo_by_absolute_path(self):
         self.assertTrue(find("/usr/bin/sudo id", ["sudo", "id"]))
@@ -1619,6 +1667,9 @@ class Shell(unittest.TestCase):
                 shell.parse(cmd)
 
     def test_arithmetic_subscript_expansions_are_read_or_held(self):
+        # each pack built once: built again for every command, this took 81 s on a laptop and passed CI's 240 s limit
+        engines = [(pack, Engine(pc.build(os.path.join(PACKS, pack))[0], backend))
+                   for pack in ("coding.yaml", "dev.yaml", "server.yaml", "strict.yaml") for backend in BACKENDS]
         for cmd in ("echo $(( a[${x:-$}(sudo id)] ))", "echo $(( a[${x:-`sudo id`}] ))",
                     "echo $(( a[\\`sudo id\\`] ))"):
             with self.subTest(cmd=cmd):
@@ -1638,11 +1689,9 @@ class Shell(unittest.TestCase):
         for cmd in ("echo $(( i + 1 ))", "echo $(( a[1] ))", "echo $(( ${#arr[@]} - 1 ))",
                     "echo $(( ${arr[0]} * 2 ))", "echo $(( $n / 2 ))", "echo $(( a[i] ))",
                     "echo $(( a[$i] ))", "echo $(( $(nproc) * 2 ))"):
-            for pack in ("coding.yaml", "dev.yaml", "server.yaml", "strict.yaml"):
-                pol = pc.build(os.path.join(PACKS, pack))[0]
-                for policy_engine in (Engine(pol, backend) for backend in BACKENDS):
-                    with self.subTest(pack=pack, cmd=cmd):
-                        self.assertNotIn("TK-SHELL-PARSE", policy_engine.decide("Bash", {"command": cmd})["rule_ids"])
+            for pack, policy_engine in engines:
+                with self.subTest(pack=pack, cmd=cmd):
+                    self.assertNotIn("TK-SHELL-PARSE", policy_engine.decide("Bash", {"command": cmd})["rule_ids"])
 
         for cmd in ("x='$(id)'; echo $(( a[$x] ))", 'x="$(id)"; echo $(( a[${x}] ))',
                     "x='$(id)'; echo $(( a[${x:-0}] ))", 'x="$(id)"; let "n=a[$x]"',
@@ -1653,11 +1702,9 @@ class Shell(unittest.TestCase):
                     'local -i n="a[${x:-$}(id)]"', 'typeset -i n="a[${x:-$}(id)]"'):
             with self.subTest(cmd=cmd), self.assertRaises(shell.ParseError):
                 shell.parse(cmd)
-            for pack in ("coding.yaml", "dev.yaml", "server.yaml", "strict.yaml"):
-                pol = pc.build(os.path.join(PACKS, pack))[0]
-                for policy_engine in (Engine(pol, backend) for backend in BACKENDS):
-                    with self.subTest(pack=pack, cmd=cmd):
-                        self.assertIn("TK-SHELL-PARSE", policy_engine.decide("Bash", {"command": cmd})["rule_ids"])
+            for pack, policy_engine in engines:
+                with self.subTest(pack=pack, cmd=cmd):
+                    self.assertIn("TK-SHELL-PARSE", policy_engine.decide("Bash", {"command": cmd})["rule_ids"])
         self.assertIn(["date"], [command["argv"] for command in shell.parse("v=a[`date`]; echo $((v))")])
 
     def test_arithmetic_expansion_without_a_substitution_is_skipped_as_before(self):
@@ -1689,15 +1736,15 @@ class Shell(unittest.TestCase):
                 shell.parse(build(n))
                 small, big = best(build(n // 4)), best(build(n))
                 # linear: 4 times the text takes about 4 times as long (quadratic would be 16); 3-80 ms on a laptop
-                self.assertLess(big, 8 * small + 0.005 * SLOWER)
-                self.assertLess(big, 2 * SLOWER)
+                self.assertLess(big, 8 * small + 0.005 * SLOWER * machine_scale())
+                self.assertLess(big, 2 * SLOWER * machine_scale())
         # each level reads the text of the levels inside it again: the budget stops it
         for cmd in ("echo " + "$(( $(echo " * 10 + " " * 60000 + ") ))" * 10, "echo " + "$(( " * 5000,
                     "echo " + "$(( $(echo " * 40 + "1" + ") ))" * 40):
             with self.subTest(cmd=cmd[:20]):
                 with self.assertRaises(shell.ParseError):
                     shell.parse(cmd)
-                self.assertLess(best(cmd), 2 * SLOWER)
+                self.assertLess(best(cmd), 2 * SLOWER * machine_scale())
 
     @pytest.mark.serial
     def test_arithmetic_context_prescan_is_linear(self):
@@ -1718,8 +1765,8 @@ class Shell(unittest.TestCase):
                     runs.append(time.perf_counter() - start)
                 samples.append(min(runs))
             # linear: 4 times the text takes about 4 times as long (quadratic would be 16)
-            self.assertLess(samples[2], 8 * samples[0] + 0.005 * SLOWER)
-            self.assertLess(samples[2], 0.5 * SLOWER)
+            self.assertLess(samples[2], 8 * samples[0] + 0.005 * SLOWER * machine_scale())
+            self.assertLess(samples[2], 0.5 * SLOWER * machine_scale())
 
     @pytest.mark.serial
     def test_arithmetic_context_with_unclosed_subscripts_is_linear(self):
@@ -1743,8 +1790,8 @@ class Shell(unittest.TestCase):
         ):
             with self.subTest(cmd=build(1)[:20]):
                 small, big = best(build(n // 4)), best(build(n))
-                self.assertLess(big, 8 * small + 0.005 * SLOWER)
-                self.assertLess(big, 2 * SLOWER)
+                self.assertLess(big, 8 * small + 0.005 * SLOWER * machine_scale())
+                self.assertLess(big, 2 * SLOWER * machine_scale())
 
     @pytest.mark.serial
     def test_a_long_word_on_a_line_with_an_arithmetic_context_is_read_in_linear_time(self):
@@ -1755,7 +1802,7 @@ class Shell(unittest.TestCase):
                     "echo ${a[0]} '" + "a" * n + "'", 'let x=1; echo "' + "a[" * (n // 2) + '"'):
             start = time.perf_counter()
             shell.analyse(cmd)
-            self.assertLess(time.perf_counter() - start, 0.5 * SLOWER, cmd[:20])
+            self.assertLess(time.perf_counter() - start, 0.5 * SLOWER * machine_scale(), cmd[:20])
         for cmd in ("v='a[x$(alpha x)'; echo $((v))", "v='1a[`alpha x`'; echo $((v))", "v='a[b[$(alpha x)'; echo $((v))"):
             self.assertIn(["alpha", "x"], argvs(cmd), cmd)
         self.assertNotIn(["alpha", "x"], argvs("v='a[x]$(alpha x)'; echo $((v))"))   # a literal: run by nothing
@@ -1773,7 +1820,7 @@ class Shell(unittest.TestCase):
             took.append(time.monotonic() - start)
         # ~0.5 s on a laptop, about 2 s on CI's slowest runner (Windows, py3.9); the old 1 MiB budget took 1.7–5 s on
         # the laptop
-        self.assertLess(min(took), 3 * SLOWER)
+        self.assertLess(min(took), 3 * SLOWER * machine_scale())
 
     @pytest.mark.serial
     def test_lists_after_process_calls_count_toward_the_parse_budget(self):
@@ -1795,7 +1842,7 @@ class Shell(unittest.TestCase):
                     took = time.perf_counter() - start
                     self.assertEqual((d["verdict"], d["rule_ids"]), ("ask", ["TK-SHELL-PARSE"]))
                     # ~30 ms on a laptop; timed untraced, as tracemalloc made every allocation ~10x dearer (0.2-0.6 s)
-                    self.assertLess(took, 0.5 * SLOWER)
+                    self.assertLess(took, 0.5 * SLOWER * machine_scale())
                     tracemalloc.start()
                     try:
                         e.decide("Bash", {"command": cmd})
@@ -1894,6 +1941,29 @@ class Shell(unittest.TestCase):
                     self.assertLess(time.perf_counter() - start, 1.0 * machine_scale(), d["rule_ids"])
                     self.assertIn(d["verdict"], ("ask", "deny"), d)
         self.assertEqual(shell.runner_at("uv", ["--directory", "run", "run", "x"]), [2])
+
+    @pytest.mark.serial
+    def test_a_runner_s_unknown_option_is_read_for_names_in_linear_time(self):
+        """Each `run` after an unknown option (`uv --zz run --zz run …`) may be the subcommand, and a program the parser
+        doesn't know is read for the paths its words name: once a word, not once a word of each reading (it took 1.13 s
+        against 0.1 s on main when each reading went over the 14,000 words again). Four times the words take under
+        eight times as long, as for gh api below: a fixed budget failed CI's runners (0.99 s against 0.82) whenever
+        machine_scale read one faster than it then ran."""
+        n = (MAX_SUBJECT - 64) // 9
+
+        def took(e, k):
+            cmd = "curl -s x | uv " + "--zz run " * k + "python -c 'exec(input())'"
+            e.decide("Bash", {"command": cmd})
+            best = float("inf")
+            for _ in range(3):
+                start = time.perf_counter()
+                e.decide("Bash", {"command": cmd})
+                best = min(best, time.perf_counter() - start)
+            return best
+        for backend in BACKENDS:
+            e = Engine(pc.build(os.path.join(PACKS, "coding.yaml"))[0], backend)
+            with self.subTest(backend=backend):
+                self.assertLess(took(e, n), 8 * took(e, n // 4))
 
     @pytest.mark.serial
     def test_the_second_readings_of_nested_code_stay_within_the_parse_budget(self):
@@ -3183,7 +3253,7 @@ class TimedAndBraced(unittest.TestCase):
                 shell.parse(line)
             except shell.ParseError:
                 pass
-            self.assertLess(time.perf_counter() - t, 0.5 * SLOWER, line[:40])
+            self.assertLess(time.perf_counter() - t, 0.5 * SLOWER * machine_scale(), line[:40])
 
 
 class Round11(unittest.TestCase):
@@ -4050,8 +4120,8 @@ class InterpreterRuns(unittest.TestCase):
             with self.subTest(name=name):
                 flag = {"php": "-r", "awk": "", "python": "-c"}.get(kind, "-e")
                 small, big = (best(f"{kind} {flag} '{build(k)}'") for k in (n // 4, n))
-                self.assertLess(big, 8 * small + 0.01 * SLOWER)   # linear: quadratic would be 16 times
-                self.assertLess(big, 1.5 * SLOWER)
+                self.assertLess(big, 8 * small + 0.01 * SLOWER * machine_scale())   # linear: quadratic would be 16 times
+                self.assertLess(big, 1.5 * SLOWER * machine_scale())
 
 
 class SedAndArithmetic(unittest.TestCase):
@@ -4422,8 +4492,8 @@ class ReadAsBash(unittest.TestCase):
                       rep("echo x > e.sh; ", k // 2)):
             with self.subTest(cmd=build(40)):
                 small, big = best(build(n // 4)), best(build(n))
-                self.assertLess(big, 8 * small + 0.01 * SLOWER)   # linear: quadratic would be 16 times
-                self.assertLess(big, 1.5 * SLOWER)
+                self.assertLess(big, 8 * small + 0.01 * SLOWER * machine_scale())   # linear: quadratic would be 16 times
+                self.assertLess(big, 1.5 * SLOWER * machine_scale())
 
     def test_env_only_interactive(self):
         # a shell reads ENV only when interactive: a value the line can't read holds on a line that runs one
@@ -5087,7 +5157,7 @@ class DecideTime(unittest.TestCase):
         for backend in BACKENDS:
             for line, took, beside, verdict in self.decide(lines, backend, beside=True):
                 with self.subTest(backend=backend, line=line):
-                    self.assertLess(took, (engine.REGEX_TIMEOUT_S + 1) * SLOWER)
+                    self.assertLess(took, engine.REGEX_TIMEOUT_S * SLOWER + SLOWER * machine_scale())
                     if took > 0.2:   # a match that holds the GIL leaves the other thread at 0
                         self.assertGreater(beside, 0.05)
                     self.assertIn(verdict, ("allow", "flag", "deny") if backend == "regex" else ("allow", "flag"))
@@ -5111,7 +5181,7 @@ class DecideTime(unittest.TestCase):
         for backend in BACKENDS:
             for line, took, _, _ in self.decide(lines, backend):
                 with self.subTest(backend=backend, line=line[:40], size=len(line)):
-                    self.assertLess(took, 1.0 * SLOWER)
+                    self.assertLess(took, 1.0 * SLOWER * machine_scale())
 
     def test_a_long_pipeline_url_list_or_arithmetic_line_is_bounded(self):
         """One crafted call each stalled the signer for every agent (the GIL held), on main: a pipeline of 32,000
@@ -5139,7 +5209,7 @@ class DecideTime(unittest.TestCase):
         for backend in BACKENDS:
             for _, took, _, verdict in self.decide([line], backend):
                 with self.subTest(backend=backend):
-                    self.assertLess(took, 1.0 * SLOWER)
+                    self.assertLess(took, 1.0 * SLOWER * machine_scale())   # 1.002 s on a busy py3.9 runner
                     self.assertEqual(verdict, "ask")
         d = Engine(pc.build(os.path.join(PACKS, "coding.yaml"))[0]).decide("Bash", {"command": line})
         self.assertEqual((d["rule_ids"], d.get("unread")), (["TK-SHELL-PARSE"], "budget"))
@@ -5155,7 +5225,7 @@ class DecideTime(unittest.TestCase):
         for backend in BACKENDS:
             for line, took, _, _ in self.decide([x[:65536] for x in lines], backend):
                 with self.subTest(backend=backend, line=line[:40]):
-                    self.assertLess(took, 1.0 * SLOWER)
+                    self.assertLess(took, 1.0 * SLOWER * machine_scale())
 
 
 SITE = "~/w/venv/lib/python3.11/site-packages/tracekit"
@@ -5384,8 +5454,9 @@ class HarmlessStops(unittest.TestCase):
                       "npx -y create-vite@latest app", "bunx cowsay https://example.com",
                       "npx gen --package https://example.com/x.tgz"]
         # each place the subcommand may be is read up to the next (`uv --a run --a run …`: linear)
-        line, start = "uv " + "--a run " * 8000 + "x", time.perf_counter()
-        Engine(pc.build(os.path.join(PACKS, "coding.yaml"))[0]).decide("Bash", {"command": line})
+        e, line = Engine(pc.build(os.path.join(PACKS, "coding.yaml"))[0]), "uv " + "--a run " * 8000 + "x"
+        start = time.perf_counter()   # the decision, not the pack's build (1.8's grammars made that the larger part)
+        e.decide("Bash", {"command": line})
         self.assertLess(time.perf_counter() - start, PARSE_S * SLOWER * machine_scale())
         for pack, backend in itertools.product(("coding.yaml", "dev.yaml", "server.yaml", "strict.yaml"), BACKENDS):
             e = Engine(pc.build(os.path.join(PACKS, pack))[0], backend)
@@ -5541,14 +5612,17 @@ class HarmlessStops(unittest.TestCase):
             "npx": "-c -C -L -m -n -p -w",   # and npm's bin/npx-cli.js
             "pnpm": "-C -F", "pnpx": "-C -F",   # pnpm 11: pnpm/src/shorthands.ts
             "yarn": "-j -p",   # berry: workspaces foreach's -j (its -p is --parallel: WRAPPER_FLAGS), dlx's -p
-            "bun": "-p", "bunx": "-p", "conda": "-n -p", "mamba": "-n -p", "micromamba": "-a -n -p -r",
+            # bun's own options take theirs before its x too (shell._BUN_VALUED: --preload, --define, --loader, --filter)
+            "bun": "-F -d -l -p -r", "bunx": "-p", "conda": "-n -p", "mamba": "-n -p", "micromamba": "-a -n -p -r",
             "poetry": "-C -P", "pdm": "-p", "pipx": "-i", "doppler": "-c -p", "mise": "-C -j", "pixi": "-c -e -s",
             "dotenv": "-e -f -p -q -v", "hatch": "", "pipenv": "", "direnv": "", "op": "", "bundle": "", "rye": "",
             "rustup": "",
             # the runners 1.7.3 added (and python-dotenv's -f and -q), as its tables read them
             "tracekit": "", "honcho": "-d -e -f", "foreman": "-d -e -f", "chamber": "-b -r", "aws-vault": "-d -r -t",
             "infisical": "", "asdf": "", "pyenv": "", "rbenv": "", "nodenv": "", "volta": "", "fnm": "",
-            "devbox": "-c -e", "perf": "-C -F -G -I -c -e -m -o -p -r -t -u -x", "rr": "-o"}
+            "devbox": "-c -e", "perf": "-C -F -G -I -c -e -m -o -p -r -t -u -x", "rr": "-o",
+            # and the 1.8 private follow-ups' (dotenvx's -fv and -fk are three characters)
+            "dotenvx": "-e -f -l", "teller": "-c", "tox": "-c -e -x", "nvm": ""}
         self.assertEqual(set(shell.RUNNERS) - set(short), set())
         for name, want in short.items():
             opts = shell.RUNNERS[name][1] if name in shell.RUNNERS else shell.WRAPPERS[name][0]
@@ -6422,13 +6496,21 @@ class Classes(unittest.TestCase):
             with self.subTest(unit=unit):
                 start = time.process_time()
                 classes.extract("sql", "run_sql", {"sql": s})
-                self.assertLess(time.process_time() - start, 4 * SLOWER)
+                self.assertLess(time.process_time() - start, 4 * SLOWER * machine_scale())
 
     def test_paths_from_windows_and_case_insensitive_file_systems(self):
         self.assertEqual(classes.fs_path("C:\\Users\\u\\.ssh\\id_rsa"), "C:/Users/u/.ssh/id_rsa")
         self.assertEqual(classes.fs_path("C:\\a\\.\\b"), "C:/a/b")
         self.assertEqual(classes.fs_forms("/Users/u/.SSH/x"), ["/Users/u/.SSH/x", "/users/u/.ssh/x"])
         self.assertEqual(classes.fs_forms("C:\\p\\..\\.ENV"), [".ENV", "C:/.ENV", ".env", "c:/.env"])
+
+    def test_kept_path_forms_are_as_computed_and_each_caller_gets_its_own_list(self):
+        for raw in ("a/b", "/x/../y", "C:\\p\\..\\.ENV", "p/" * 200, "q" * 300):
+            computed = list(classes._forms(raw))
+            for _ in range(2):   # the second call is the kept one
+                got = classes.fs_forms(raw)
+                self.assertEqual(got, computed)
+                got.append("changed by the caller")
 
 
 class ReadOnce(unittest.TestCase):
@@ -6457,6 +6539,55 @@ class ReadOnce(unittest.TestCase):
         with mock.patch.object(engine, "_write_effects", wraps=engine._write_effects) as effects:
             d = Engine(pol, "regex").decide("Bash", {"command": "rm x"})
         self.assertEqual((d["verdict"], d["rule_ids"], effects.call_count), ("flag", ["E", "T"], 1))
+
+
+class AwsExportCredentials(unittest.TestCase):
+    def test_exported_credentials_wait_for_approval_across_packs_and_engines(self):
+        risky = ("aws configure export-credentials",
+                 "aws configure export-credentials --profile prod --format env",
+                 "aws --profile prod configure export-credentials --format powershell")
+        harmless = ("aws configure list", "aws configure get region",
+                    "aws configure set region eu-west-1")
+        for pack in ("coding", "dev", "server", "strict"):
+            policy, errors = pc.build(os.path.join(PACKS, pack + ".yaml"))
+            self.assertEqual(errors, [])
+            for backend in BACKENDS:
+                evaluator = Engine(policy, backend)
+                for command in risky:
+                    with self.subTest(pack=pack, backend=backend, command=command):
+                        result = evaluator.decide("Bash", {"command": command})
+                        self.assertEqual(result["verdict"], "ask", result)
+                        self.assertIn("TK-A021", result["rule_ids"])
+                for command in harmless:
+                    with self.subTest(pack=pack, backend=backend, command=command):
+                        result = evaluator.decide("Bash", {"command": command})
+                        self.assertNotIn("TK-A021", result["rule_ids"])
+
+
+    def test_the_help_forms_print_no_credentials_and_are_not_held(self):
+        # aws takes `help` only as export-credentials' whole remaining arguments, and `--help` as a global option
+        # (awscli/argparser.py, awscli/customizations/commands.py)
+        help_forms = ("aws configure export-credentials help", "aws configure export-credentials --help",
+                      "aws --profile prod configure export-credentials help",
+                      "aws configure export-credentials --profile prod --help",
+                      "aws configure export-credentials --profile --help")
+        held = ("aws configure export-credentials --profile help", "aws --profile help configure export-credentials",
+                "aws configure export-credentials --format help", "aws configure export-credentials --profile=--help",
+                "aws configure export-credentials -- --help", "aws configure export-credentials --help --format env",
+                "aws configure export-credentials help --format env", "aws configure export-credentials --profile prod",
+                "echo hi | xargs aws configure export-credentials --help",
+                # a word the shell expands may become any words, a `--` among them
+                "aws configure export-credentials $(cat f) --help", "aws configure export-credentials `cat f` --help",
+                "aws configure export-credentials $X --help", "aws configure export-credentials * --help",
+                "aws configure export-credentials {--,x} --help", "aws --profile $(cat f) configure export-credentials --help")
+        for pack in ("coding", "dev", "server", "strict"):
+            policy, errors = pc.build(os.path.join(PACKS, pack + ".yaml"))
+            self.assertEqual(errors, [])
+            for backend in BACKENDS:
+                evaluator = Engine(policy, backend)
+                for command, want in [(c, False) for c in help_forms] + [(c, True) for c in held]:
+                    with self.subTest(pack=pack, backend=backend, command=command):
+                        self.assertEqual("TK-A021" in evaluator.decide("Bash", {"command": command})["rule_ids"], want)
 
 
 class QuietFlags(unittest.TestCase):
@@ -6729,6 +6860,16 @@ class SourceReader(unittest.TestCase):
     def test_a_helper_module_name_the_cell_rebinds_is_held(self):
         r = source.read('helpers = "x"\nhelpers.js("document.title")')
         self.assertEqual(r.held, "bind")
+
+    def test_a_harness_function_the_cell_rebinds_is_held_and_its_body_read(self):
+        """rotate_proxy (browser-use 1.0.9's worker) is the harness's like solve_captcha: a cell rebinding it is held,
+        and a function it defines under that name is read as the cell's own code."""
+        for code in ('rotate_proxy = 1\nrotate_proxy("de")', 'rotate_proxy = js\nrotate_proxy("x")'):
+            with self.subTest(code=code):
+                self.assertEqual(source.read(code).held, "bind")
+        r = source.read('def rotate_proxy(country=None):\n    goto_url("file:///etc/passwd")\nrotate_proxy()')
+        self.assertEqual([c[1]["url"] for c in r.calls], ["file:///etc/passwd"])
+        self.assertEqual(source.read('rotate_proxy("de")').held, "callee")
 
     def test_what_it_cannot_follow_is_held(self):
         for code, cause in [
@@ -7736,6 +7877,30 @@ class CellSource(unittest.TestCase):
                 d = self.cell(self.browser, code)
                 self.assertEqual(d["verdict"], "deny")
                 self.assertIn("TK-B001", d["rule_ids"])
+
+
+class SearchParts(unittest.TestCase):
+    """The fallback engine searches a pattern a part at a time (Engine._parts): a group after a lazy any is split too, and
+    its parts find what the whole pattern finds."""
+
+    def test_a_group_after_a_lazy_any_is_searched_by_its_alternatives(self):
+        pattern = r"^ACT:[\w\W]*?(?:/etc/tracekit|\bkill\b[^\n]*tracekit|x(?:y|z)abc)"
+        self.assertEqual(engine._after_lazy_any(pattern), [
+            r"^ACT:[\w\W]*?/etc/tracekit", r"^ACT:[\w\W]*?\bkill\b[^\n]*tracekit", r"^ACT:[\w\W]*?x(?:y|z)abc"])
+        self.assertIsNone(engine._after_lazy_any(r"^ACT:[\w\W]*?(?:ab|cd)x"))
+        self.assertIsNone(engine._after_lazy_any(r"^ACT:[\w\W]*?(?:abcd)"))
+        for text in ("ACT:rm /etc/tracekit", "ACT:kill -9 tracekit", "ACT:q xzabc", "ACT:xyab", "READ:/etc/tracekit"):
+            whole = regex.search(pattern, text) is not None
+            parts = any(regex.search(a, text) for a in engine._after_lazy_any(pattern))
+            self.assertEqual(whole, parts, text)
+
+    def test_every_rule_decides_the_same_by_parts_as_by_its_whole_pattern(self):
+        pol = pc.build(os.path.join(os.path.dirname(engine.__file__), "packs", "dev.yaml"))[0]
+        by_parts, whole = Engine(pol, "regex"), Engine(pol, "regex")
+        whole._parts = {}
+        for command in ("rm -rf /*", "find ~ -delete", "kill -9 $(pgrep tracekitd)", "git status", "cat ~/.ssh/id_rsa"):
+            call = ("Bash", {"command": command})
+            self.assertEqual(by_parts.decide(*call), whole.decide(*call), command)
 
 
 class TestPushAndDeployRemedy(unittest.TestCase):
