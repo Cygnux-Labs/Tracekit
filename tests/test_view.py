@@ -1979,6 +1979,8 @@ class View(unittest.TestCase):
             feed.records[:] = [r for r in feed.records if r.get("v2", {}).get("decision") != "deny"]
         self.assertEqual([a["title"] for a in store.workspace()["alerts"] if "blocked" in a["title"]],
                          ["rm was blocked by Tracekit policy"])
+        # the page reads a stopped call apart from what got through: the alert says it never ran
+        self.assertEqual([a["blocked"] for a in store.workspace()["alerts"] if "blocked" in a["title"]], [True])
 
     def test_a_store_with_no_why_logs_still_gets_a_graph_of_each_run_with_its_decisions(self):
         run_id = self.finished_run()
@@ -3326,6 +3328,29 @@ class BoundedState(unittest.TestCase):
             login._keep("new", {"until": 9000})
             login._keep("newer", {"until": 9000})
         self.assertEqual(list(login._sessions), ["live", "new", "newer"])
+
+
+@unittest.skipUnless(hasattr(socket, "AF_UNIX"), "the store's signer is served on a Unix socket")
+class DemoStoreContent(unittest.TestCase):
+    def test_a_kept_demo_store_shows_a_blocked_calls_command_through_a_signed_read(self):
+        """`tracekit view --data-dir` of a demo store read no content, so every call read "command not recorded"; with
+        --content a same-user signer opened over the store serves content_get, and each read is a signed record."""
+        from tracekit import demo_server
+        from tracekit.storage.file import FileReader
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            demo_server.main(keep=True)
+        data = os.path.join(re.search(r"^kept (\S+)", out.getvalue(), re.M)[1], "data")
+        self.addCleanup(shutil.rmtree, os.path.dirname(data), True)
+        def records(kind):
+            reader = FileReader(os.path.join(data, "store"))
+            return [r for tenant, rid in reader.runs for r in reader.iter_run(tenant, rid) if r["event"]["type"] == kind]
+        denied = [r for r in records("policy.decision") if r["event"]["data"]["decision"] == "deny"]
+        self.assertTrue(denied)
+        got = view.store_content_source(data)(denied[0]["event"]["run_id"], denied)
+        self.assertIn("cat ~/.aws/credentials", [c.get("command") for c in got.values()])
+        read = records("content.accessed")
+        self.assertTrue(read)   # the read is a signed record in the store
 
 
 if __name__ == "__main__":

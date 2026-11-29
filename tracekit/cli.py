@@ -210,6 +210,8 @@ def main(argv=None):
         finally:
             experimental(_EXPERIMENTAL[args[0]], help=True)
     ap, sub = _parser()
+    if args in (["-h"], ["--help"]):   # the grouped help a bare `tracekit` and `tracekit help` print, not a bare list
+        return _help(ap, sub, None)
     if args and not args[0].startswith("-") and args[0] not in sub.choices:   # argparse would list every command
         import difflib
         near = difflib.get_close_matches(args[0], sub.choices, 1)
@@ -379,6 +381,7 @@ def _parser():
     sub.add_parser("down", help="stop the local signer (dev mode)")
     p = sub.add_parser("doctor", help=f"check this setup (v1/v2 system mode, the dev signer); {wiki_url('docs/doctor.md')}")
     p.add_argument("--json", action="store_true", help="print [{id, status, detail, fix}]")
+    p.add_argument("--verbose", action="store_true", help="list every check, not only the warnings and failures")
     p.add_argument("--config", help="check the v2 signer of this signer.yaml")
     p.add_argument("--k8s", action="store_true", help="check the Kubernetes pod doctor runs in (or --manifests)")
     p.add_argument("--manifests", metavar="DIR", help="with --k8s: check these rendered manifests instead")
@@ -615,6 +618,8 @@ def _parser():
                    help="format v2: record-key revocations, JSON lines (an issuer's issuance.jsonl)")
     p.add_argument("--detail", action="store_true", help="print every check, then the Integrity and Assurance lines "
                    "(the full report; scripts that read the text use it, or --json)")
+    p.add_argument("--verbose", action="store_true", help="the short result in full: a v1 bundle of a same-user signer "
+                   "that nothing outside vouches for is two lines by default")
     p.add_argument("--json", action="store_true", help="print the report as JSON")
 
     p = sub.add_parser("policy", help="check a v2 policy and try it on past runs: `policy compile FILE` prints "
@@ -950,7 +955,7 @@ def _run(a):
             return 0
         cfg = st["client_config"] or {}   # system mode's: its hooks section
         chosen = (cfg.get("hooks") or {}).get("no_hooks") if system else cfg.get("no_hooks")
-        print(*_status_lines(st, v2, install.plugin_enabled(), chosen), *([install.DEV_MODE_LINE] if dev else []),
+        print(*_status_lines(st, v2, install.plugin_enabled(), chosen), *([install.DEV_MODE_POINTER] if dev else []),
               "(tracekit status --json prints all of it)", sep="\n")
         return 0
     if a.cmd == "up":
@@ -964,6 +969,7 @@ def _run(a):
             set_dev_witness(True)
         if a.replace or a.no_witness:
             autospawn.down()
+        running = autospawn.status().get("running")
         conn = autospawn.ensure(wait=a.wait or a.json)
         hello = conn and conn[2]
         if conn:
@@ -972,7 +978,7 @@ def _run(a):
             print(json.dumps(hello))
         else:
             print(f"dev signer {hello['version']} running (pid {hello['pid']})" if hello else "dev signer starting")
-            print(install.DEV_MODE_LINE)
+            print(install.DEV_MODE_POINTER if running else install.DEV_MODE_LINE)   # in full when up starts the signer
             if a.wait:   # the data dir a client takes the signer's from (its hello's): read, nothing made there
                 print(*_dev_anchoring(autospawn.data_dir(), make=False), sep="\n")
             elif a.no_witness:
@@ -985,7 +991,7 @@ def _run(a):
         return 0
     if a.cmd == "doctor":
         from . import doctor
-        return doctor.main(a.config, a.json, a.k8s, a.manifests, a.issuer_key, a.reviewer)
+        return doctor.main(a.config, a.json, a.k8s, a.manifests, a.issuer_key, a.reviewer, a.verbose)
     if a.cmd == "uninstall" and (a.v2 or a.system or a.purge or a.user):
         from . import install
         if a.system:
@@ -1154,7 +1160,7 @@ def _run(a):
             mod.print_report(rep, code)
         else:
             from .verify import summary
-            summary(rep, code, integrity, assurance)
+            summary(rep, code, integrity, assurance, verbose=a.verbose)
         return code
     if a.cmd == "policy":
         from .policy2 import compile as policy_compile

@@ -63,6 +63,7 @@ import re
 import secrets
 import shutil
 import signal
+import socket
 import ssl
 import subprocess
 import sys
@@ -90,7 +91,7 @@ from .signer.service import data_dir_at, dev_data_dir, dev_witnesses, load_confi
 from .storage.base import StorageChanged, StorageCorrupt, StorageUnavailable
 from .storage.file import NOTE
 from .usage import Prices
-from .verify import anchoring, cosignature_failure, v2
+from .verify import anchoring, cosignature_failure, same_user, v2
 from .why.server import Store
 
 POLL_S = 1.0
@@ -903,7 +904,8 @@ def review(records, rep, verdict, outcomes=None):
     used that call's approval, is that call: its use is the held call's outcome, counted once (`retries` counts them). Counts keep each snapshot
     small whatever the run's size."""
     out = {"verdict": verdict, "integrity": rep.integrity, "assurance": rep.assurance.split(";")[0],
-           "anchoring": anchoring(rep), "label": OPERATOR_SIDE, "agent": None, "records": len(records),
+           "anchoring": anchoring(rep), "same_user": same_user(rep), "label": OPERATOR_SIDE, "agent": None,
+           "records": len(records),
            "first_ts": None, "last_ts": None,
            "decisions": collections.Counter(), "approvals": [], "gaps": collections.Counter(), "coverage": None,
            "incidents": [], "constraints": [], "constraint_holds": 0, "retries": 0,
@@ -1068,6 +1070,30 @@ def dev_content_source(purpose="tracekit view", connect=None, say=None, chunk=No
             state["client"] = None
         return out
     return read
+
+
+def store_content_source(data_dir):
+    """dev_content_source for a signer data dir that is not the dev signer's (a `tracekit demo --keep` store): a
+    same-user signer opened over it, which grants this user content_read and serves content_get on a socket in a temp
+    dir, so each read is still one signed content.accessed record in that store. None where there are no Unix sockets."""
+    if not hasattr(socket, "AF_UNIX"):   # lean: the dev signer's TCP endpoint (tcp_dev) is not wired here; add it for Windows
+        return None
+    from .signer import service as svc
+    from .transport import answering_hello, hello
+    from .transport.unix import UnixServer
+    d = tempfile.mkdtemp(prefix="tk-view-", dir="/tmp" if os.path.isdir("/tmp") else None)   # macOS caps socket paths
+    service = svc.SignerService(data_dir, isolation="same-user", fsck_every_s=0, content={"retain": True},
+                                authorize={svc._dev_identity(): sorted(svc.DEFAULT_GRANTS | {svc.CONTENT_READ})})
+    srv = UnixServer(os.path.join(d, "signer.sock"), answering_hello(service.handle_frame, hello()))
+    threading.Thread(target=srv.serve_forever, args=(0.2,), daemon=True).start()
+
+    def close():
+        srv.shutdown()
+        srv.server_close()
+        service.close()
+        shutil.rmtree(d, ignore_errors=True)
+    atexit.register(close)
+    return dev_content_source(connect=lambda: Client(os.path.join(d, "signer.sock")))
 
 
 def dev_analysis():
@@ -1887,7 +1913,8 @@ class Runs:
                     finally:
                         os.unlink(out)
                     v = {"verdict": "failed" if code else "verified", "integrity": rep.integrity,
-                         "assurance": rep.assurance.split(";")[0], "label": OPERATOR_SIDE, "report": text}
+                         "assurance": rep.assurance.split(";")[0], "same_user": same_user(rep), "label": OPERATOR_SIDE,
+                         "report": text}
                     with self._lock:
                         if self._verdicts.get(key, (None, 0))[1] <= at:
                             self._verdicts[key] = v, at
@@ -2015,6 +2042,8 @@ def main(argv=None):
     g.add_argument("--dev", action="store_true", help="the same-user dev signer's data dir (the default)")
     g.add_argument("--config", help="signer.yaml: view its data_dir")
     g.add_argument("--data-dir", help="a signer data dir (holds store/ and log.vkey)")
+    ap.add_argument("--content", action="store_true", help="with --data-dir: show each call's kept arguments, read through "
+                   "a same-user signer opened over the store (a signed content.accessed record each), as --dev does")
     g.add_argument("--ledger", nargs="?", const="", metavar="HOME",
                    help="the v1 signer's ledger (tracekitd; HOME default: the client config's signer home)")
     g.add_argument("--bundle", help="a v1 .tkb bundle, verified first (refused when it fails)")
@@ -2122,7 +2151,9 @@ def main(argv=None):
                 # exported bundle); name the bundle route on the page if Postgres signers keep why logs there
                 signer["why"] = os.path.abspath(cfg["data_dir"]) \
                     if os.path.isdir(os.path.join(cfg["data_dir"], WHY_DIR)) else "--why"
-            feed = None if runs or alone else StoreFeed(cfg, a.log_vkey, mirror, dev_content_source() if dev else None,
+            feed = None if runs or alone else StoreFeed(cfg, a.log_vkey, mirror,
+                                                        dev_content_source() if dev else
+                                                        store_content_source(cfg["data_dir"]) if a.content and a.data_dir else None,
                                                         dev_analysis() if dev else None, signer)
             if feed:   # FLEET: the verified runs' summaries
                 feed.fleet = fleet.Page(feed, prices, a.prices and os.path.basename(a.prices))
