@@ -362,8 +362,9 @@ absent. The hold's `approval.request`, if one was written, is ended by a signer-
 for a call that already ran. The signer writes it only for a call it held (an `ask` decision with no consumed approval); a claim for any
 other call is ignored and nothing is recorded. `in_place_of_gap` is true when the signer wrote no
 `capture.gap executed_against_policy` for the call because of it, which a same-user (dev) signer does for a call whose
-rules set no run label; any other signer, and a call whose rules set a label (the label comes from the gap's record),
-writes the record with `in_place_of_gap: false` and the gap beside it.
+rules set no run label, with no incident on it, and whose hold is still waiting (not answered, revoked, withdrawn or past
+its expiry); any other signer or call (for a label, the label comes from the gap's record) writes the record with
+`in_place_of_gap: false` and the gap beside it.
 
 ## 4. Records and the signature message
 

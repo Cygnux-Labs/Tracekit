@@ -189,6 +189,16 @@ class AppApproval(Signed):
         self.assertFalse(e["data"]["in_place_of_gap"])
         self.assertEqual([k for t, k in self.shape(events) if t == "capture.gap"], ["executed_against_policy"])
 
+    def test_a_hold_past_its_expiry_keeps_its_gap_before_the_sweep_marks_it(self):
+        # the final review: a hold past expires_at is still "requested" until the sweep runs, and a swept one keeps its gap
+        run, d, aid = self.asked()
+        later = svc.time.time() + 30 * 86400
+        with mock.patch.object(svc.time, "time", return_value=later):
+            events = self.ran_in_app(ME, run, d)
+        [e] = [e for e in events if e["type"] == "ext"]
+        self.assertFalse(e["data"]["in_place_of_gap"])
+        self.assertEqual([k for t, k in self.shape(events) if t == "capture.gap"], ["executed_against_policy"])
+
     def test_a_hold_rejected_in_tracekit_keeps_its_gap_whatever_the_app_says(self):
         run, d, aid = self.asked()
         self.call(ME, "approval_decide", approval_id=aid, decision="reject")

@@ -4012,6 +4012,7 @@ class SignerService:
             appr = self.log.approvals.get(self.log.approval_index.get((*key, tcid, attempt))) or {}
             instead = allowed and (self.isolation or self._isolation(identity)) == "same-user" \
                 and not call.get("incident") and appr.get("state", "requested") == "requested" \
+                and appr.get("expires_at", "~") > _iso(time.time()) \
                 and not (appr.get("answered") or appr.get("revoked")) \
                 and not (self.log.labels and self.log.labels.of_call(call["tool"], call["rule_ids"]))
             if allowed:

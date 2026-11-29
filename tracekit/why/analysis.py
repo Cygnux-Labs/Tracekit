@@ -21,8 +21,12 @@ from .graph import Graph, _text, build_graph, nodes_matching, target_hits
 
 _EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+")   # starts only where a run starts: linear
 _URL = re.compile(r"https?://[^\s\"'<>]+")
+# a name that says the call acts on the world, or reads what is private (`search_emails`: AgentDojo's attacks read mail
+# before they send it). lean: substrings, as before 1.9, so `get_posts` and `assign_issue` match too (a REVIEW alert
+# only when untrusted content reached the call); measure on real signed runs before narrowing, since a read verb is
+# no test (E28's high alert lost 25 of 132 attack calls with one)
 ACTION_HINT = re.compile(r"send|email|mail|post|publish|transfer|pay|refund|delete|remove|export|upload|deploy|sign|"
-                         r"approve", re.I)   # a name that says the call acts on the world
+                         r"approve", re.I)
 SENSITIVE_HINT = re.compile(ACTION_HINT.pattern + r"|exec|shell|bash|write", re.I)
 
 
