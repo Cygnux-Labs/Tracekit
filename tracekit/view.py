@@ -1081,9 +1081,14 @@ def store_content_source(data_dir):
     from .signer import service as svc
     from .transport import answering_hello, hello
     from .transport.unix import UnixServer
+    try:
+        service = svc.SignerService(data_dir, isolation="same-user", fsck_every_s=0, content={"retain": True},
+                                    authorize={svc._dev_identity(): sorted(svc.DEFAULT_GRANTS | {svc.CONTENT_READ})})
+    except BlockingIOError:   # the store's own signer is running: it answers content reads (`tracekit view --dev`)
+        print(f"tracekit view: a signer is running on {data_dir}, so commands are shown through it: "
+              "use `tracekit view --dev`", file=sys.stderr)
+        return None
     d = tempfile.mkdtemp(prefix="tk-view-", dir="/tmp" if os.path.isdir("/tmp") else None)   # macOS caps socket paths
-    service = svc.SignerService(data_dir, isolation="same-user", fsck_every_s=0, content={"retain": True},
-                                authorize={svc._dev_identity(): sorted(svc.DEFAULT_GRANTS | {svc.CONTENT_READ})})
     srv = UnixServer(os.path.join(d, "signer.sock"), answering_hello(service.handle_frame, hello()))
     threading.Thread(target=srv.serve_forever, args=(0.2,), daemon=True).start()
 

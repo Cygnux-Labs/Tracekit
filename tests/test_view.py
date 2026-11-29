@@ -3352,6 +3352,19 @@ class DemoStoreContent(unittest.TestCase):
         read = records("content.accessed")
         self.assertTrue(read)   # the read is a signed record in the store
 
+    def test_a_store_whose_signer_runs_is_never_opened_by_a_second_one(self):
+        """The store's lock refuses a second signer: --content then shows no command and says how to see them."""
+        import tempfile
+        from tracekit.signer import service as svc
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        running = svc.SignerService(d, isolation="same-user", fsck_every_s=0)
+        self.addCleanup(running.close)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertIsNone(view.store_content_source(d))
+        self.assertIn("tracekit view --dev", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
