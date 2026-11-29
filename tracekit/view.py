@@ -1490,11 +1490,13 @@ class StoreFeed:
                        + (", ".join(f"{v} {n}" for v, n in sorted(rv["decisions"].items())) or "none")
                        + f" · approvals {len(rv['approvals'])} · gaps {sum(rv['gaps'].values())}")
             # the verifier's report is a row when the run is first shown and when it is final; as a run still being
-            # written grows to each checkpoint, only its review (the run list's verdict and counts) is updated
+            # written grows to each checkpoint, only its review (the run list's verdict and counts) is updated, and
+            # the row that carries it also carries the report of that checkpoint, so EVIDENCE never shows an older head's
+            report = f"{summary}\n{self.note}\n{OPERATOR_SIDE}\n\n{text}"
             new.append(self._own(e, "info", f"RUN {run_id} · Integrity {rep.integrity} · Assurance {rv['assurance']}",
-                                 f"{summary}\n{self.note}\n{OPERATOR_SIDE}\n\n{text}", "VERIFY")
+                                 report, "VERIFY")
                        if not state["shown"] or rv["state"] == "final" or state.get("failed") else
-                       {**self.tr._base(e, {}, "tk_run"), "analysis": True})
+                       {**self.tr._base(e, {}, "tk_run"), "analysis": True, "text": report})
             # a findings run is the analysis of another run: its signed findings are shown, never analysed again
             analyze = bool(self.analyze) and rv["state"] == "final" and not rv.get("analyzes") \
                 and not state.get("analyzed")

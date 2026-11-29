@@ -1530,7 +1530,7 @@ class View(unittest.TestCase):
         fake = mock.Mock(runs={("default", "r1"): {"seqs": list(range(6))}}, tree=mock.Mock(size=6), **UNCHANGED)
         fake.iter_run.side_effect = lambda tenant, rid: iter(recs)
         def verified(reader, tenant, rid, note, *a, **k):   # what the note covers, as the check read it
-            return mock.Mock(integrity="VERIFIED", assurance="dev"), 0, "Integrity: VERIFIED.", recs[:int(note[-1])]
+            return mock.Mock(integrity="VERIFIED", assurance="dev"), 0, f"Integrity: VERIFIED to {note}.", recs[:int(note[-1])]
 
         def rows():
             with feed.lock:
@@ -1553,6 +1553,10 @@ class View(unittest.TestCase):
         self.assertEqual([c.args[3] for c in check.call_args_list], ["note at 3", "note at 5", "note at 6"])
         with feed.lock:
             self.assertEqual([r["review"]["records"] for r in feed.records if r.get("review")], [3, 5, 6])
+            # the review's report is the one of its own checkpoint: EVIDENCE's header names that head
+            self.assertEqual([r["text"].rsplit("\n", 1)[-1] for r in feed.records if r.get("review")],
+                             ["Integrity: VERIFIED to note at 3.", "Integrity: VERIFIED to note at 5.",
+                              "Integrity: VERIFIED to note at 6."])
 
     def test_a_tenants_signer_run_is_the_signer_never_an_agent_run(self):
         signer = ("acme", view.SIGNER_RUN[1])   # content.accessed and content.erased go in each tenant's own
