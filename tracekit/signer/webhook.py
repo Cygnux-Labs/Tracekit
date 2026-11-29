@@ -31,6 +31,7 @@ from tracekit import __version__
 from tracekit.deploy import files
 from tracekit.client import no_redirect_opener, remote_url_error
 from tracekit.otel import _ns
+from tracekit.signer import notice
 
 EVENTS = ("decision", "deny", "approval", "gap", "tamper", "incident")
 INCIDENT = ("incident.opened", "incident.updated", "incident.capped", "incident.resolved", "incident.response",
@@ -161,8 +162,12 @@ class Sender:
     """POSTs the OCSF events of the records given to `put` that fall under `events` to `url`. `dropped`: a metrics
     Counter by reason (queue_full, failed, shutdown)."""
 
-    def __init__(self, url, events, secret, dropped):
-        self.url, self.events, self.secret, self.dropped = url, set(events), secret, dropped
+    def __init__(self, url, events, secret, dropped, fmt="ocsf", home=None):
+        """`fmt`: ocsf, or a channel of notice.py's notices (desktop, feed, slack): `events` are then notice kinds, and
+        `url` the channel's address (a file for feed, the Slack URL)."""
+        self.url, self.events, self.secret, self.dropped, self.fmt = url, set(events), secret, dropped, fmt
+        self.home = home   # the data dir whose viewer a notice links to (notice.see)
+        self.words = notice.Words() if fmt != "ocsf" else None
         self._q, self._stop = queue.Queue(QUEUE), threading.Event()
         self._thread = threading.Thread(target=self._loop, name="tracekit-signer-webhook", daemon=True)
         self._thread.start()
@@ -170,11 +175,21 @@ class Sender:
     def put(self, records):
         """Queue `records` (on the writer: never blocks)."""
         for r in records:
-            if kinds(r["event"]) & self.events:
+            if self.words:
                 try:
-                    self._q.put_nowait(r)
-                except queue.Full:
-                    self.dropped.inc("queue_full")
+                    said = self.words(r["event"])
+                except Exception:   # a record this wording does not know: counted, the rest still told
+                    self.dropped.inc("failed")
+                    continue
+                if not (said and said[0] in self.events):
+                    continue
+                r = dict(r, said=said[1:])
+            elif not kinds(r["event"]) & self.events:
+                continue
+            try:
+                self._q.put_nowait(r)
+            except queue.Full:
+                self.dropped.inc("queue_full")
 
     def _loop(self):
         last = False
@@ -193,12 +208,12 @@ class Sender:
                     break
                 batch.append(r)
             try:
-                body = json.dumps([ocsf(r) for r in batch]).encode()
+                body = self._body(batch)
             except Exception:   # a record this mapping does not know: count it, keep going
                 self.dropped.inc("failed", len(batch))
                 continue
             for attempt in range(RETRIES):
-                status = post(self.url, body, self.secret)
+                status = self._send(body)
                 if 200 <= status < 300:
                     break
                 if 400 <= status < 500 and status not in (408, 429):   # refused: sending it again won't help
@@ -209,6 +224,26 @@ class Sender:
                 elif self._stop.wait(min(BACKOFF_S[0] * 2 ** attempt, BACKOFF_S[1])):
                     self.dropped.inc("shutdown", len(batch))
                     return
+
+    def _body(self, batch):
+        if self.fmt == "ocsf":
+            return json.dumps([ocsf(r) for r in batch]).encode()
+        return json.dumps([r["said"] for r in batch]).encode()   # [sentence, viewer fragment]
+
+    def _send(self, body):
+        """The status of delivering `body`: a POST, or 200 once a local channel has it (a failure there is 500: retried)."""
+        if self.fmt == "ocsf":
+            return post(self.url, body, self.secret)
+        said = json.loads(body)
+        # Slack's link has no token: the viewer's token is the person's, and Slack is not where it belongs
+        texts = [f"{t} {notice.see(self.home, frag, token=self.fmt != 'slack')}" for t, frag in said]
+        if self.fmt == "slack":
+            return post(self.url, json.dumps({"text": "\n".join(_slack(t) for t in texts)}).encode())
+        try:
+            notice.desktop(texts) if self.fmt == "desktop" else notice.feed(self.url, texts)
+        except OSError:
+            return 500
+        return 200
 
     def close(self):
         # lean: events still queued at shutdown are dropped (counted); persist the queue if they must survive restarts

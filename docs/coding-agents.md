@@ -457,7 +457,8 @@ to verify it as it stands, `tracekit last --open`.
 
 A call the policy holds (`ask`) is blocked at once, in Claude Code and every harness above, with the approval's id, why,
 what to do instead, the commands that answer it and what the agent does, as the harness's block message (in Claude
-Code also a `systemMessage`, which it shows you, and the deny reason, which the model reads):
+Code also a `systemMessage`, which it shows you, and the deny reason, which the model reads; in dev mode, in its default,
+plan, accept-edits and auto modes, Claude Code instead asks you in its own prompt, unless `TRACEKIT_ASK=0`):
 
 ```text
 [tracekit] HELD, nothing ran: apr-… (TK-A032), expires 09:27 UTC.

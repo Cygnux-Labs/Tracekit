@@ -70,14 +70,38 @@ def result(id, status, detail, fix=""):
     return {"id": id, "status": status, "detail": detail, "fix": fix if status != OK else ""}
 
 
-def report(results, as_json=False):
-    """Print the results; returns the exit code (1 any fail, else 0)."""
+DEV_OK = ("dev setup OK: every call is decided and recorded, but the agent runs as you and could switch Tracekit off; "
+          "system mode or Tracekit Box close that (D-PROCESS-BOUNDARY)")
+
+
+def verdict(results):
+    """The line a person reads first: what the checks add up to. A dev profile's own warning (D-PROCESS-BOUNDARY: it
+    runs as you) and nothing else says the dev setup is healthy."""
+    fails = [r for r in results if r["status"] == FAIL]
+    warns = [r for r in results if r["status"] == WARN]
+    if fails:
+        return f"FAIL: {len(fails)} of {len(results)} checks failed" + (f", {len(warns)} warned" if warns else "")
+    if warns and all(r["id"] == "D-PROCESS-BOUNDARY" and r["detail"] == install.DEV_MODE_POINTER for r in warns):
+        return DEV_OK
+    if warns:
+        return f"OK with {len(warns)} warning{'s' * (len(warns) != 1)} of {len(results)} checks"
+    return f"OK: all {len(results)} checks pass"
+
+
+def report(results, as_json=False, verbose=False):
+    """Print the verdict, then the warnings and failures (every check with `verbose`); returns the exit code (1 any
+    fail, else 0). The dev profile's own warning is the verdict when it is the only one."""
     if as_json:
         print(json.dumps(results, indent=2))
     else:
-        for r in results:
+        head = verdict(results)
+        shown = results if verbose else [] if head == DEV_OK else [r for r in results if r["status"] in (WARN, FAIL)]
+        print(head)
+        for r in shown:
             print(f"{r['status'] if r['status'] in (OK, INFO) else r['status'].upper():<6}{r['detail']}  ({r['id']})"
                   + (f"\n      fix: {r['fix']}" if r["fix"] else ""))
+        if len(shown) < len(results):
+            print(f"({len(results) - len(shown)} more checks not listed: tracekit doctor --verbose)")
     return 1 if any(r["status"] == FAIL for r in results) else 0
 
 
@@ -154,20 +178,13 @@ def reviewer_checks(path, config=None):
             result("D-REVIEWER-ALIAS", alias[0], alias[1], alias[2])]
 
 
-def main(config=None, as_json=False, k8s=False, manifests=None, issuer_key=None, reviewer=None):
+def main(config=None, as_json=False, k8s=False, manifests=None, issuer_key=None, reviewer=None, verbose=False):
     if reviewer:
-        return report(reviewer_checks(reviewer, config), as_json)
+        return report(reviewer_checks(reviewer, config), as_json, verbose)
     if not (k8s or manifests):
-        rows = collect(config, issuer_key)
-        code = report(rows, as_json)
-        # the dev profile's own warning (D-PROCESS-BOUNDARY: it runs as you) and nothing else: say it is healthy
-        if not as_json and any(r["detail"] == install.DEV_MODE_LINE for r in rows) and \
-                all(r["status"] in (OK, INFO) or r["id"] == "D-PROCESS-BOUNDARY" for r in rows):
-            print("dev setup OK: every call is decided and recorded, but the agent runs as you and could switch "
-                  "Tracekit off; system mode or Tracekit Box close that (D-PROCESS-BOUNDARY)")
-        return code
+        return report(collect(config, issuer_key), as_json, verbose)
     out = k8s_checks(*load_manifests(manifests)) if manifests else in_pod()
-    return report(out + (v2_checks(config, issuer_key=issuer_key) if config else []), as_json)
+    return report(out + (v2_checks(config, issuer_key=issuer_key) if config else []), as_json, verbose)
 
 
 def collect(config=None, issuer_key=None):
@@ -1761,7 +1778,7 @@ def v2_checks(config, profile="production", agent=None, settings=None, signer=No
         add("D-PROCESS-BOUNDARY", owner is not None and not why, why or f"{data} belongs to uid {owner}, not the agent",
             "run the signer as its own user: " + REINIT)
     else:
-        add("D-PROCESS-BOUNDARY", False, install.DEV_MODE_LINE,
+        add("D-PROCESS-BOUNDARY", False, install.DEV_MODE_POINTER,
             "use system mode where the agent must not reach the signer: " + REINIT, bad=WARN)
     agents = (cfg.get("approvals") or {}).get("agents") or ()
     if owner is not None and any(str(a).startswith("uid:") for a in agents):   # an AI approver on this machine

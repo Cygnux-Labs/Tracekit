@@ -26,7 +26,7 @@ The header holds the pages, the command box, and on a run's page that run's view
 | **DESK** | every run at once: the stats strip, the tape across runs, alerts, tool mix, one lane per agent, reasoning, files and the detail panel (the panels below) |
 | **RUNS** | every run with its counts (calls, blocked, held, flagged, gaps) and verdict, newest first; click one for its page. With why logs, their runs follow; on a central deployment, a link to its searchable runs page |
 | **LIVE** | the page of the newest run still open |
-| **APPROVALS** | each held call nobody has answered yet, in every run (approving one lets the agent's retry of the same call run, once): what it binds (the signer's copy of the arguments, when the viewer has it), its rule in words and the `tracekit approvals approve` / `reject` commands to copy; then each held call answered or ended, once, with what came of it (approved, rejected, expired, abandoned, ...: PERMISSIONS' outcome, which `tracekit report` counts too) and the call (its tool and the visible part of its arguments, or "arguments not kept"). The count on the button (`TO ANSWER`) is the number not answered yet. The page answers nothing: the approvals page (with OIDC login, a passkey) or the signer's command does |
+| **APPROVALS** | each held call nobody has answered yet, in every run (approving one lets the agent's retry of the same call run, once): what it binds (the signer's copy of the arguments, when the viewer has it), its rule in words and the `tracekit approvals approve` / `reject` commands to copy; then each held call answered or ended, once, with what came of it (approved, rejected, expired, abandoned, ...: PERMISSIONS' outcome, which `tracekit report` counts too) and the call (its tool and the visible part of its arguments, or "command not recorded"). The count on the button (`TO ANSWER`) is the number not answered yet. The page answers nothing: the approvals page (with OIDC login, a passkey) or the signer's command does |
 | **PERMISSIONS** | every decision that was not a plain allow, and what came of it: blocked, ran flagged, approved, rejected, expired or not answered, who answered and when |
 | **HORIZON** | where the agents went, around a black hole: the project, this machine and the outside world ([below](#horizon)) |
 | **INFLUENCE** | with why logs: what led to each risky call, and what content reached which tools across every run ([below](#influence)) |
@@ -54,7 +54,7 @@ answered yet (oldest first: the call, its rule and why, then "approve it to let 
 coding agent's hook blocks the call at once and the agent goes on), then runs an incident holds, runs that failed
 verification or weren't checked, and a viewer that stopped checking; each with the command that acts on it and **OPEN**. A run whose held calls left the live view (it keeps
 the newest 50,000 records) is one line with its count, from its review: OPEN it, and its PERMISSIONS lists each call
-with the command that answers it. With nothing to do it reads `ALL CLEAR · N agents working`; while the viewer is still
+with the command that answers it. With nothing to do it reads `ALL CLEAR · N agents working`, unless a high alert got through (a call the policy stopped is a **stopped** alert, not a high one); while the viewer is still
 reading the store's runs (on start, one at a time) it says how many are left instead, since it can't know yet. The
 stats strip's **SPAN** on DESK runs from the first record of the earliest run to the last of the latest; on a run's
 page, over that run's records. A new hold or high alert also shows for a few seconds in the corner. **THEME** (or `T`) picks auto (this
@@ -320,9 +320,11 @@ in run order (few or no links between them) wraps them into lines as wide as the
 at full size with FIT too (`scroll ↓` when it is taller). With ACTUAL SIZE another flowchart wider than its panel
 scrolls sideways (`scroll →` in the panel's title), and a clicked node is scrolled into view. A held call's node says how its approval ended
 (**APPROVED**, **REJECTED**, **EXPIRED**). The why views follow the run whose page is open; a run that failed
-verification has no graph, and GRAPH says why. A call held for a person and not answered yet has no result, so
-the why log leaves it out: a run whose only call is held shows an empty log, OVERVIEW and WHY say its held calls are in
-CALLS, and INFLUENCE does not count it.
+verification has no graph, and GRAPH says why. A call held for a person and not answered yet, in a run still open,
+is a **held call** node: it has the arguments and the signed decision it cites, and the edges a tool call has from what
+was read before it, but no result, and it is not a call that ran. INFLUENCE lists it as held. WHY asks of calls that
+ran or were stopped, so a run whose only call is held has nothing to investigate there, and OVERVIEW and WHY say its held
+calls are in CALLS. When the person answers, or the run ends, the held call is replaced by the call it became.
 
 With why logs (`--why DIR`, or a `why/` folder in the data dir) the viewer imports no signed run, so a run without a
 why log has no graph. GRAPH says so and names what shows it: `tracekit view` without `--why`, or, when the data dir

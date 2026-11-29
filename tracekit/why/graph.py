@@ -155,7 +155,7 @@ def _label(ev: Dict[str, Any], run: Run) -> str:
         return ev.get("source", "input")
     if t == "decision":
         return ev.get("purpose") or ev.get("model", "decision")
-    if t == "action":
+    if t in ("action", "held"):
         return ev["tool"]
     if t == "message":
         return f"{ev['agent']} → {ev['to']}"
@@ -171,8 +171,8 @@ def _node_text(ev: Dict[str, Any], run: Run) -> str:
         return text(ev["ref"])
     if t == "decision":
         return text(ev["output"])
-    if t == "action":
-        return text(ev["args_ref"]) + " " + text(ev["result_ref"])
+    if t in ("action", "held"):
+        return text(ev["args_ref"]) + " " + text(ev.get("result_ref"))
     return ""
 
 
@@ -181,7 +181,7 @@ def build_graph(run: Run, *, infer: bool = True, infer_threshold: float = 0.3, m
     # nodes
     producer: Dict[str, str] = {}  # first event that brought each ref into the run
     for ev in run.events:
-        if ev["type"] not in ("input", "decision", "action", "message"):
+        if ev["type"] not in ("input", "decision", "action", "held", "message"):
             continue
         nid = "ev:" + ev["id"]
         g.nodes[nid] = {
@@ -202,9 +202,9 @@ def build_graph(run: Run, *, infer: bool = True, infer_threshold: float = 0.3, m
                 src = ("ev:" + c["from_event"]) if c.get("from_event") else producer.get(c["ref"])
                 if src:
                     g.add_edge(src, nid, "context:" + c.get("kind", "?"), "observed", ref=c["ref"])
-        elif t in ("action", "message"):
+        elif t in ("action", "held", "message"):
             if ev.get("decision"):
-                g.add_edge("ev:" + ev["decision"], nid, "invoked" if t == "action" else "sent", "observed")
+                g.add_edge("ev:" + ev["decision"], nid, "sent" if t == "message" else "invoked", "observed")
             for p in ev.get("provenance") or []:  # the signer's: that record holds the value, nothing trusted does
                 if p.get("from_event"):
                     g.add_edge("ev:" + p["from_event"], nid, f"argument {p['field']} ({p['kind']}), untrusted",

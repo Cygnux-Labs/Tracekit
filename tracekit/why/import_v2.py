@@ -228,7 +228,7 @@ def signed(run: Run, records: Dict[str, List[Dict[str, Any]]]):
     edges = frozenset(e for e in signed_edges(run, decision_of, record) if _logged(run, by_id, *e))
     calls = {e[0] for e in edges}
     return edges, {"ev:" + ev["id"]: (ev["tracekit"]["run_id"], decision(ev["tracekit"]["run_id"], ev["tracekit"]["run_seq"]))
-                   for ev in run.of_type("action") if "ev:" + ev["id"] in calls}, []
+                   for ev in run.of_type("action") + run.of_type("held") if "ev:" + ev["id"] in calls}, []
 
 
 def _logged(run: Run, by_id: Dict[str, Dict[str, Any]], call: str, field: Any, kind: Any, _seq: Any, src: str) -> bool:
@@ -419,6 +419,14 @@ def convert(recs: List[Dict[str, Any]], out_dir: str, reasons: Dict[str, Dict[st
             refused = dd["decision"] == "deny" or (dd["decision"] == "ask" and (ap or final)
                                                    and (ap.get("decision") != "approve" or "ran_by" in ap))
             if not (ran or refused or final):   # still running, or its result not yet recorded: shown once it is
+                if dd["decision"] == "ask" and t == "policy.decision":
+                    # a hold nobody has answered, in an open run: marked, not a call that ran; the call it becomes
+                    # (answered, or the run's end) replaces the marker on the next import
+                    ev = w.emit(agent, "held", e["ts"], r, {"tool_call_id": d["tool_use_id"]}, tool=dd["tool"],
+                                args_ref=w.blob({"content": COMMITTED, "commitment": dd.get("args_commitment")}),
+                                decision=decision_of.get(d["tool_use_id"]), sensitive=True, policy=pol,
+                                provenance=_provenance(call, lambda _, seq: by_seq.get(seq)))
+                    by_seq[e["run_seq"]] = ev["id"]
                 continue
             res = {"content": COMMITTED, **d["output"]} if ran else _blocked(pol) if refused else {"error": NO_OUTCOME}
             extra = {} if ran or not refused else {"guard": {"verdict": "block", "alerts": [],
@@ -445,7 +453,7 @@ def convert(recs: List[Dict[str, Any]], out_dir: str, reasons: Dict[str, Dict[st
 
 # --------------------------------------------------------------------------- a why log against its records
 
-_CITING = ("agent.start", "input", "decision", "action", "message")   # the events the runtime gives a citation
+_CITING = ("agent.start", "input", "decision", "action", "held", "message")   # the events the runtime gives a citation
 
 
 def _agent(recs: List[Dict[str, Any]]) -> str:
@@ -508,6 +516,14 @@ def _mismatch(ev: Dict[str, Any], t: Dict[str, Any], index: Dict[tuple, Dict[str
         return f"the record's source is {d['source']!r}"
     if ev["type"] == "decision" and d["model"] != ev["model"][:128]:
         return f"the record's model is {d['model']!r}"
+    if ev["type"] == "held":
+        call = at.get(t["run_seq"])
+        if call is None or d.get("tool_use_id") != (t.get("tool_call_id") or ""):
+            return f"the record is not about tool call {t.get('tool_call_id') or ''}"
+        if e["type"] != "policy.decision" or d["decision"] != "ask" or call.get("approval") or "result" in call:
+            return "the record says the call was answered or ran"
+        if d["tool"] != ev["tool"]:
+            return f"the record's tool is {d['tool']!r}"
     if ev["type"] == "action":
         tcid = t.get("tool_call_id") or ""
         call = at.get(t["run_seq"])
@@ -613,7 +629,7 @@ def merge(run: Run, records: Dict[str, List[Dict[str, Any]]], out_dir: str,
         elif t:
             rec = index[(t["run_id"], t["run_seq"])]
             ev["tracekit"] = {**cite(rec), **{k: t[k] for k in ("tool_call_id", "error") if k in t}}
-            if ev["type"] == "action":
+            if ev["type"] in ("action", "held"):
                 call = at[t["run_id"]][t["run_seq"]]
                 if rec["event"]["type"] == "tool.result":
                     ev["tracekit"]["decision"] = cite(call["decision"])
