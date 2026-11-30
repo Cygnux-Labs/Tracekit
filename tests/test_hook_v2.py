@@ -1847,9 +1847,10 @@ class HeldCalls(unittest.TestCase):
         self.assertGreater(len(err), 500)
         # whole lines only: the first line, the reasons and the person's commands, which the longest hold's Instead
         # line gives way to; the agent's line is the one dropped
-        head, why, instead, commands, agent = err.split("\n")
+        head, why, instead, commands, agent, link = err.split("\n")
         self.assertEqual(commands, person(aid))
-        self.assertEqual(msg, "\n".join([head, why, commands]))
+        # the link that ends it does the look's work, so its Person line has the other two commands
+        self.assertEqual(msg, "\n".join([head, why, commands.replace(f"look with `tracekit approvals show {aid}`; ", ""), link]))
         self.assertLessEqual(len(msg), 500)
         self.assertTrue(msg.startswith(f"[tracekit] HELD, nothing ran: {aid} (TK-A043), expires "), msg)
         self.assertIn("\nWhy: moving money", msg)
@@ -1859,7 +1860,8 @@ class HeldCalls(unittest.TestCase):
         self.assertLessEqual(len(msg), 500)
         self.assertTrue(lines[1].startswith(f"Why: a person rejected this exact call ({aid}, by uid:{os.getuid()}); ask "
                                             "them before trying again; moving money"), msg)
-        self.assertTrue(lines[-1].startswith("Person: ") and f"approve {again}`" in lines[-1], msg)   # whole commands
+        self.assertTrue(lines[-2].startswith("Person: ") and f"approve {again}`" in lines[-2], msg)   # whole commands
+        self.assertTrue(lines[-1].startswith("[see it: "), msg)
         self.assertTrue(all(x.count("`") % 2 == 0 for x in lines), msg)
         msg, err, waited = pre("m3", wait="1")   # nobody answers within the wait
         self.assertTrue(err.startswith(f"[tracekit] waiting for approval {waited} (TK-A043): a person approves it "
@@ -1869,7 +1871,7 @@ class HeldCalls(unittest.TestCase):
         with self.subTest("unanswered: the held line first"):
             self.assertTrue(msg.startswith(f"[tracekit] HELD, nothing ran: {waited} (TK-A043), expires "), msg)
             self.assertIn("\nWhy: a person rejected this exact call", msg)
-            self.assertTrue(msg.split("\n")[-1].startswith("Person: ") and f"approve {waited}`" in msg, msg)
+            self.assertTrue(msg.split("\n")[-2].startswith("Person: ") and f"approve {waited}`" in msg, msg)
             self.assertTrue(all(x.count("`") % 2 == 0 for x in msg.split("\n")), msg)
         p = subprocess.Popen(cursor, shell=True, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, env=dict(os.environ, **{claude_code.WAIT_ENV: "30"}))
