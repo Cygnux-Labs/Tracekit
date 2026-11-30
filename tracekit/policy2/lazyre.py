@@ -10,6 +10,9 @@ _USED = ("search", "match", "fullmatch", "sub", "subn", "split", "findall", "fin
 
 
 class Pattern:
+    """lean: not an re.Pattern: an `re` function given one (re.sub(p, ...)) raises, == is identity, and one that was
+    used can't be pickled or deep-copied; nothing does any of these today (its methods are called); pass `.pattern`
+    if one ever must."""
     def __init__(self, pattern, flags):
         self._compile = (pattern, flags)
 
@@ -18,7 +21,8 @@ class Pattern:
             raise AttributeError(name)
         real = _re.compile(*self._compile)
         for used in _USED:
-            setattr(self, used, getattr(real, used))
+            if hasattr(real, used):   # (scanner isn't documented: a Python without it still compiles the rest)
+                setattr(self, used, getattr(real, used))
         return getattr(real, name)
 
 

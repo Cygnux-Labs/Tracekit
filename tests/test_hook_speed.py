@@ -126,6 +126,24 @@ class ContentCapture(unittest.TestCase):
         with mock.patch.object(policy, "load", side_effect=AssertionError("policy loaded in full")):
             self.assertEqual(policy.content_capture(), want)
 
+    def test_an_edited_default_reads_as_a_full_load_does(self):
+        with open(policy.DEFAULT_POLICY, encoding="utf-8") as f:
+            shipped = f.read()
+        line = policy._CAPTURE.search(shipped)[0]
+        for edit in ("content_capture: full\n", "content_capture: hashed\n", "content_capture:full\n",
+                     "content_capture:\tfull\n", "content_capture: full#x\n", "...\ncontent_capture: full\n",
+                     "---\ncontent_capture: full\n"):
+            for text in (shipped + edit, shipped.replace(line, edit.rstrip("\n")), edit + shipped):
+                with self.subTest(edit=edit, at=text.index(edit) if edit in text else -1), \
+                        mock.patch.object(policy, "DEFAULT_POLICY", self.policy_file(text)):
+                    try:
+                        want = policy.load()[0].get("content_capture", "hashed")
+                    except policy.PolicyError:
+                        with self.assertRaises(policy.PolicyError):
+                            policy.content_capture()
+                        continue
+                    self.assertEqual(policy.content_capture(), want)
+
     def test_default_policy_names_its_mode_on_a_line_of_its_own(self):
         with open(policy.DEFAULT_POLICY, encoding="utf-8") as f:
             self.assertRegex(f.read(), policy._CAPTURE)
