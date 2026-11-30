@@ -990,7 +990,14 @@ def _run(a):
                 print(public_witness.LOST)
         return 0
     if a.cmd == "down":
+        from .integrations import hook_helper
         from .sdk import autospawn
+        try:
+            helper = hook_helper.stop(autospawn.runtime_dir(create=False))
+        except (OSError, autospawn.SignerUnavailable):   # no runtime dir: none runs
+            helper = None
+        if helper:
+            print(f"hook helper stopped (pid {helper})")
         pid = autospawn.down()
         print(f"dev signer stopped (pid {pid})" if pid else "no dev signer running")
         return 0
