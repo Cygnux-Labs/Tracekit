@@ -1250,6 +1250,32 @@ class View(unittest.TestCase):
         plain = store_feed(self, {"data_dir": self.d})
         self.assertFalse({"content", "prompt"} & set(self.report(plain, named)[-1]["review"]))
 
+    def test_a_growing_run_keeps_the_first_prompt_it_was_named_by(self):
+        """#1205: a run still being written is read again at each checkpoint, its prompt maybe in a later read than its
+        first. A run with no prompt yet is named by the first one that comes, and keeps that name when another comes."""
+        bodies, storage = {}, self.service.log.storage
+        feed = store_feed(self, {"data_dir": self.d}, content=lambda rid, recs: {
+            r["event"]["run_seq"]: bodies[(rid, r["event"]["run_seq"])] for r in recs
+            if (rid, r["event"]["run_seq"]) in bodies})
+        run = self.client.run(agent="claude-code")
+
+        def grow(call, prompt=None):   # the run's review once the feed has read its newest records
+            if prompt:
+                bodies[(run.run_id, run.observe(prompt, "claude-code:UserPromptSubmit", trust="trusted")["run_seq"])] = \
+                    prompt
+            run.decide(call, "Bash", {"command": "ls"})
+            self.client.call("checkpoint_nudge", {})
+            size = len(list(storage.iter_run("default", run.run_id)))
+
+            def latest():
+                rvs = [r["review"] for r in self.rows(feed, run.run_id) if r.get("review")]
+                return rvs and rvs[-1].get("records") == size and rvs[-1]
+            self.assertTrue(wait_for(latest, 15))
+            return latest()
+        self.assertEqual((grow("c1")["content"], "prompt" in grow("c2")), (True, False))
+        self.assertEqual(grow("c3", "fix the login test")["prompt"], "fix the login test")
+        self.assertEqual(grow("c4", "now the docs")["prompt"], "fix the login test")
+
     def test_asked_and_said_show_beside_the_call_and_findings_beside_the_integrity(self):
         """#309: a transcript's prompt and thinking (their retained content) show as what was asked and said, the
         thinking labelled by its form; the run's findings are FINDING alerts and review lines, never in the integrity

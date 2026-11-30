@@ -628,10 +628,12 @@ run with the code `tracekit verify` runs. The page is the observer's terminal, f
   `PENDING` until a checkpoint covers the run's last record; every verdict is operator-side, see below), start time,
   duration, and its calls, blocked, held and gaps. Clicking a run scopes the tape, timeline, tool mix and header to it;
   **All runs** restores the full view. A run that fails shows only its verifier report. Where the viewer shows
-  content (`--dev`, or `--content` with `--data-dir`), a run is named by the first prompt a person typed, the first
-  line of an app's prompt hook's typed part (`<agent>:UserPromptSubmit`; not a prompt a program sent through an SDK),
-  cut to 120 characters, with its id under it; a run with no prompt is named by its app, start time and calls
-  (`claude-code · 10:43 · 8 calls`). Elsewhere a run keeps its agent's name and id: a prompt is the person's text.
+  content (`--dev`, or `--content` with `--data-dir`), a run is named by the first prompt a person typed (an app's
+  prompt hook's typed part, `<agent>:UserPromptSubmit`; not a prompt a program sent through an SDK), with its id under
+  it. The name is the prompt's first line, cut to 120 characters, with "…" when it was cut or the prompt has more
+  lines, even when that first line is short. A run keeps that name as it grows and other prompts come. A run with no
+  prompt is named by its app, start time and calls (`claude-code · 10:43 · 8 calls`). Elsewhere a run keeps its
+  agent's name and id: a prompt is the person's text.
 - **Tape** filters: All, Decisions, Approvals, Gaps & alerts. A held call's approvals are rows (`HOLD`, `APPROVE`,
   `REJECT`) folded under the call's row, in words: who asked, which rules, who answered (attested, or vouched for by a
   bridge), the reason, self-approval (an approval only) and break-glass. The signer's own records (`signer.epoch`, `refusal.summary`, key records) are
