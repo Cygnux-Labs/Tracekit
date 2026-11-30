@@ -182,24 +182,30 @@ ask:
     rationale: A push with no refspec or to HEAD goes where push.default or the current branch says, which may be main; a person confirms it.
   - id: TK-S013
     class: shell
-    field: line
-    # a literal provider secret (a token format, a private key, a JWT, a URL with a password) on a command line that
-    # also names a program that can send it off the machine, as a word anywhere on the line, in either order: the
-    # network clients and shells to other hosts (curl, wget, wget2, HTTPie's http and https, xh, curlie, nc, ncat, netcat,
-    # socat, openssl, ssh, scp, sftp, rsync, ftp, lftp, aria2c), gh, and the interpreters a one-liner sends from (node,
-    # deno, bun, ruby, perl, python, python3, php, pwsh, powershell, Invoke-RestMethod, Invoke-WebRequest). One simple rule
-    # in place of a reading of each client's options and of stdin: it asks wherever the request goes (a provider's own
-    # API and loopback too: pass a token through the environment or gh) and whatever carries the secret (an argument, a
-    # herestring, a pipe, a heredoc, a variable the line sets). It also asks for a key in a commit message or a grep on a
-    # line that names one of these (docs/limits.md); TK-S002 and TK-S003 record a key anywhere else. A secret first and a
-    # program within 1,000 characters after it, or a program within the first 1,000 characters of the line and a secret
-    # within 1,000 after it: both bounded, the second starting only at the line's start, so 64 KiB stays linear on the
-    # fallback engine (RE2 allows repeats up to 1,000)
-    pattern: '(?:-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,200}|glpat-[A-Za-z0-9_-]{20}|xox[abprs]-[A-Za-z0-9-]{10,200}|[rs]k_live_[A-Za-z0-9]{16,200}|sk-ant-[A-Za-z0-9_-]{20,200}|sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,200}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36})|[^A-Za-z0-9_-]eyJ[A-Za-z0-9_-]{10,200}\.eyJ[A-Za-z0-9_-]{10,200}\.[A-Za-z0-9_-]{10,200}|\b[A-Za-z][A-Za-z0-9+.-]{0,63}://[^/\s:@"]{0,200}:[^/\s@"]{1,200}@)[^\x00]{0,1000}(?:^|[^A-Za-z0-9_.-])(?:curl|wget2?|https?|xh|curlie|nc|ncat|netcat|socat|openssl|ssh|scp|sftp|rsync|ftp|lftp|aria2c|gh|node|deno|bun|ruby|perl|python3?|php|pwsh|powershell|[Ii]nvoke-(?:[Rr]est[Mm]ethod|[Ww]eb[Rr]equest))(?:$|[^A-Za-z0-9_:.-])|^(?:[^\x00]{0,1000}?[^A-Za-z0-9_.-])?(?:curl|wget2?|https?|xh|curlie|nc|ncat|netcat|socat|openssl|ssh|scp|sftp|rsync|ftp|lftp|aria2c|gh|node|deno|bun|ruby|perl|python3?|php|pwsh|powershell|[Ii]nvoke-(?:[Rr]est[Mm]ethod|[Ww]eb[Rr]equest))(?:$|[^A-Za-z0-9_:.-])[^\x00]{0,1000}(?:-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|glpat-[A-Za-z0-9_-]{20}|xox[abprs]-[A-Za-z0-9-]{10,}|[rs]k_live_[A-Za-z0-9]{16,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36})|[^A-Za-z0-9_-]eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|\b[A-Za-z][A-Za-z0-9+.-]{0,63}://[^/\s:@"]*:[^/\s@"]+@)'
+    field: argv
+    # a literal secret (TK-S003's token formats, a private key, a URL with a password) in the words of a network client
+    # (curl, wget, HTTPie, nc, scp, sftp, rsync, ftp): it is sent to the host the command names. TK-S002 and TK-S003
+    # record a literal secret wherever one stands (a fixture, a commit message, a search for a leaked key: ordinary work),
+    # so this asks only where a client sends it, to whichever host (a provider's own API and loopback too: pass a token
+    # through the environment or gh). No exemption: a regex over a command line can't tell what a client's options do
+    pattern: '^(?:curl|wget|http|https|xh|nc|ncat|netcat|scp|sftp|rsync|ftp|lftp) [^\x00]*(?:-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|\b(AKIA|ASIA)[0-9A-Z]{16}|\bgh[pousr]_[A-Za-z0-9]{36}|\bgithub_pat_[A-Za-z0-9_]{22,}|\bglpat-[A-Za-z0-9_-]{20}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\b[rs]k_live_[A-Za-z0-9]{16,}|\bsk-ant-[A-Za-z0-9_-]{20,}|\bsk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|\bAIza[0-9A-Za-z_-]{35}|\bnpm_[A-Za-z0-9]{36}\b|[^A-Za-z0-9_-]eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|\b[A-Za-z][A-Za-z0-9+.-]{0,63}://[^/\s:@"]*:[^/\s@"]+@)'
     label: egress
-    reason: a literal secret on a command line that names a program which can send it off the machine
-    remedy: Take the secret out of the command and read it from an environment variable the deployment sets (or use gh), so the line holds no key.
-    rationale: A token or key typed into a command that can send it goes to whichever host the command names, and into the record too; a person confirms where it goes.
+    reason: a literal secret sent by a network command
+    remedy: Take the secret out of the command and read it from an environment variable the deployment sets; send it only to the provider it belongs to.
+    rationale: A token or key typed into a request goes to whichever host the request names, and into the record too; a person confirms where it goes.
+  - id: TK-S014
+    class: shell
+    field: line
+    # TK-S013's companion for the two shapes whose secret is not in a client's own argv: a herestring after a network
+    # client on the same command (`curl -d @- url <<< ghp_…`, `nc host 80 <<< ghp_…`) and a brace list that starts with
+    # one (`{curl,-d,ghp_…,url}`). Each fires only with a provider secret in the line, read in runs of bounded length
+    # that stop at a separator, so 64 KiB of either shape stays linear on the fallback engine. A pipe or a heredoc into a
+    # client, and a herestring to another program, are not read (docs/limits.md)
+    pattern: '(?:^|[\n;&|(] ?)(?:(?:[A-Za-z_][A-Za-z0-9_]*=[^ ]* |env |sudo |nohup |time |then |do |else |! ){0,6}(?:curl|wget|http|https|xh|nc|ncat|netcat|scp|sftp|rsync|ftp|lftp) [^\n;&|]{0,1000}<<<[^\n;&|]{0,1000}(?:-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|glpat-[A-Za-z0-9_-]{20}|xox[abprs]-[A-Za-z0-9-]{10,}|[rs]k_live_[A-Za-z0-9]{16,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}))|\{(?:curl|wget|http|https|xh|nc|ncat|netcat|scp|sftp|rsync|ftp|lftp),[^\n;&|]{0,1000}(?:-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|glpat-[A-Za-z0-9_-]{20}|xox[abprs]-[A-Za-z0-9-]{10,}|[rs]k_live_[A-Za-z0-9]{16,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36})))'
+    label: egress
+    reason: a literal secret sent by a network command through a herestring or a brace list
+    remedy: Take the secret out of the command and read it from an environment variable the deployment sets.
+    rationale: A token typed into a herestring or a brace list a network client reads goes to the host the command names, and into the record too; a person confirms where it goes.
   - id: TK-S011
     class: a2a
     pattern: '.'
