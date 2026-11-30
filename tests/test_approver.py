@@ -26,7 +26,7 @@ from tracekit.bundle_v2 import export
 from tracekit.identity.base import CallerIdentity
 from tracekit.policy2 import compile as pc
 from tracekit.policy2.engine import Engine
-from tracekit.signer import labels, pipeline
+from tracekit.signer import labels, notice, pipeline
 from tracekit.signer import service as svc
 from tracekit.signer.rpc_schema import RESPONSES, RPCError, validate
 from tracekit.verify import v2
@@ -325,6 +325,19 @@ class TestPrecedent(Case):
         self.assertTrue(a2["agent"]["eligible"], a2["agent"])
         self.assertEqual(a2["ai"]["precedents"], {"approve": [aid], "reject": []})
         self.assertEqual(self.ai(aid2)["state"], "approved")
+
+    def test_a_persons_own_earlier_approval_covers_it_at_once_and_the_notice_names_it(self):
+        self.assertEqual(self.s.person_wait_s, svc.PERSON_WAIT_S)   # the default wait: a precedent is not held to it
+        p = self.precedent()
+        aid, a = self.ask()
+        self.assertTrue(a["agent"]["eligible"])
+        self.assertEqual(self.s.call(REVIEWER, "approval_list", {"for": "agent"})["approvals"][0]["approval_id"], aid)
+        self.assertEqual(self.ai(aid)["state"], "approved")
+        words = notice.Words()
+        said = [x[:2] for e in self.events() if (x := words(e))]
+        self.assertEqual([k for k, _ in said], ["ask", "ask", "doing"])
+        self.assertIn("lets the AI approver decide it at once", said[1][1])
+        self.assertIn(f"It relied on your earlier approval {p}.", said[2][1])
 
     def test_a_precedent_matches_the_same_target_project_and_requester_only(self):
         p = self.precedent()

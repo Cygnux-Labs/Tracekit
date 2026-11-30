@@ -418,11 +418,14 @@ CHANNEL_METHODS = frozenset({"register_run", "decide", "complete", "observe", "m
                              "approval_request", "approval_wait", "approval_consume", "approval_get",
                              "approval_abandon", "constraint_add", "close_run", "tailer_lost", "status"})
 APPROVAL_KEYS = {"self_approval", "approvers", "break_glass", "persons", "webauthn", "agents", "ttl_s",
-                 "agent_consume_s", "agent_timeout_s"}
+                 "agent_consume_s", "agent_timeout_s", "person_wait_s"}
 # agent approvers (docs/approvals.md#agent-approvers): what an identity in approvals.agents may call, given an authorize
 # entry (never by default); how long its approval may wait to be consumed, and an eligible approval for its answer
 AGENT_METHODS = frozenset({"approval_list", "approval_review", "approval_decide", "status"})
 AGENT_CONSUME_S, AGENT_TIMEOUT_S = 300, 600
+# a hold an agent approver may answer is a person's first: the agent may answer after this many seconds with no person's
+# answer (0: at once); 5 minutes is time to see a notice and answer, well inside ttl_s and agent_timeout_s
+PERSON_WAIT_S = 300
 # anti-shopping: approvals routed to agents per run, and per tenant per window; past them, people answer
 # lean: fixed caps; make them approvals.* keys if deployments need others
 AGENT_REVIEWS_PER_RUN, AGENT_REVIEWS_PER_TENANT, AGENT_REVIEWS_WINDOW_S = 10, 1000, 3600
@@ -1256,10 +1259,11 @@ class SignerService:
                 and all(isinstance(v, str) for v in approvals.get("persons", {}).values())
                 and isinstance(approvals.get("agents", []), list)
                 and all(type(approvals.get(k, 1)) is int and approvals.get(k, 1) > 0
-                        for k in ("ttl_s", "agent_consume_s", "agent_timeout_s"))):
+                        for k in ("ttl_s", "agent_consume_s", "agent_timeout_s"))
+                and type(approvals.get("person_wait_s", 0)) is int and approvals.get("person_wait_s", 0) >= 0):
             raise ValueError("approvals takes self_approval (allow|deny), approvers, break_glass and agents (identity "
-                             "lists), persons (identity -> person id) and ttl_s, agent_consume_s, agent_timeout_s "
-                             "(seconds)")
+                             "lists), persons (identity -> person id) and ttl_s, agent_consume_s, agent_timeout_s, "
+                             "person_wait_s (seconds; person_wait_s 0 or more)")
         required = harness_binding.get("required", ()) if isinstance(harness_binding, dict) else ()
         self._agents = check_identities(approvals, authorize, multi_tenant_apps, required if isinstance(
             required, list) else (), tenants)
@@ -1438,9 +1442,10 @@ class SignerService:
         # SAID_KEPT: after a restart, or for an approved call, a note says "read a secret"; keep it in the run's state
         # if notes of older labels matter
         self._said = self.log.said
-        self.ttl_s, self.agent_consume_s, self.agent_timeout_s = (
+        self.ttl_s, self.agent_consume_s, self.agent_timeout_s, self.person_wait_s = (
             (approvals or {}).get(k, d) for k, d in (("ttl_s", APPROVAL_TTL_S), ("agent_consume_s", AGENT_CONSUME_S),
-                                                     ("agent_timeout_s", AGENT_TIMEOUT_S)))
+                                                     ("agent_timeout_s", AGENT_TIMEOUT_S),
+                                                     ("person_wait_s", PERSON_WAIT_S)))
         veto = max([r["approval"]["agent"].get("veto_s", 0) for _, r, *_ in policy.rules
                     if "agent" in (r.get("approval") or {})] + [policy.policy.get("approval_agent", {}).get("veto_s", 0)])
         if veto >= self.ttl_s:
@@ -2183,10 +2188,11 @@ class SignerService:
                     elif a.get("consume_by", "~") <= deadline:
                         expired.append(self._expire(tx, run, aid, "consume_window"))
                     elif a["state"] == "requested" and (a.get("agent") or {}).get("eligible") and \
-                            not a.get("escalated") and epoch(a["requested_at"]) + self.agent_timeout_s <= w:
+                            not a.get("escalated") and epoch(a["requested_at"]) + self._wait_s(a) \
+                            + self.agent_timeout_s <= w:
                         tx.emit(run, "approval.escalated", {
                             "approval_id": aid, "by": "signer",
-                            "reason": f"no agent answered within {self.agent_timeout_s} s (agent_timeout_s)"},
+                            "reason": f"no agent answered within {self.agent_timeout_s} s (agent_timeout_s) of its turn"},
                                 source="signer", tool_call_id=a["tool_call_id"])
                 if run["closed"]:
                     continue
@@ -2461,6 +2467,20 @@ class SignerService:
         return {"approval_id": pid, "by": _escaped(p.get("by", "a person"))[:256], "at": _iso(p["at"]),
                 **({"target": target[:1024]} if target else {})}
 
+    def _wait_s(self, a):
+        """How long a person answers approval `a` before an agent may: `person_wait_s` for an approval an agent's
+        bounds make answerable (approval.agent), none for one a person's own earlier approval covers (a precedent: it
+        has an `ai`), which the AI approver answers at once."""
+        return 0 if a.get("ai") or not (a.get("agent") or {}).get("eligible") else self.person_wait_s
+
+    def _person_first(self, a):
+        """Why an agent may not answer approval `a` yet, or None: a person was told when it was asked and answers
+        first; the agent's turn comes `person_wait_s` after the request."""
+        wait = self._wait_s(a)
+        return wait and time.time() < epoch(a["requested_at"]) + wait and (
+            f"a person answers first: an agent approver may answer after {wait} s with no person's answer "
+            "(person_wait_s)") or None
+
     def _agent_refusal(self, a):
         """Why an agent's answer to approval `a` is refused now (people answer it), or None."""
         return ("agent approvals are switched off: people answer it" if self.log.agent["off"] else
@@ -2473,7 +2493,7 @@ class SignerService:
                 f"{self._unclean_words(self.log.runs[a['run_key']], a['requester'], unclean)} since it was asked: a "
                 "person decides" if a.get("ai") and (unclean := self._unclean(self.log.runs[a["run_key"]],
                                                                               a["requester"])) else
-                self._switched_off(a))
+                self._switched_off(a) or self._person_first(a))
 
     def _bound_by_lesson(self, tenant, key):
         """Why an accepted lesson keeps the AI reviewer from a call of `tenant` whose precedent key's digests are `key`'s
@@ -4698,6 +4718,8 @@ class SignerService:
         copy = self._unseal(aid)
         if a["state"] != "requested" or a["escalated"] or copy is None:
             raise RPCError("approval_not_pending", "escalated" if a["escalated"] else a["state"])
+        if why := self._person_first(a):
+            raise RPCError("forbidden", why)
         real = loads_strict(copy["exec_args"]) if copy["args_source"] == "raw" else copy["exec_args"]
         shown = loads_strict(copy["args"]) if copy["args_source"] == "raw" else copy["args"]
         rules = self._agent_rules(a["agent"]["rules"])

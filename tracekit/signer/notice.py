@@ -201,6 +201,7 @@ class Words:
     def __init__(self):
         self.calls = collections.OrderedDict()   # tool_use_id -> [tool, what it is, whether it ran under an approval or the app's allow, the app]
         self.decisions = {}                      # decision_id -> (tool, rule_ids), until its approval request
+        self.asked = collections.OrderedDict()   # approval_id -> (tool, why it is held), for what happens to it after
 
     def _keep(self, table, key, value):
         table[key] = value
@@ -224,6 +225,10 @@ class Words:
                 self._keep(self.decisions, d.get("decision_id"), (tool, ids))
                 self._keep(self.calls, d.get("tool_use_id"), [tool, _why(ids), False])
                 return None
+            grant = (e.get("ext") or {}).get("grant")
+            if "TK-GRANT" in ids and isinstance(grant, dict) and grant.get("id"):
+                return ("doing", f"Your agent is doing this without a stop: your grant {grant['id']} covers it "
+                                 f"({tool}).{_ids(ids)}", call_frag(e))
             known = rules()
             secret = any(known.get(i, {}).get("label") == "secrets_access" for i in ids)
             risky = secret or any(known.get(i, {}).get("when") for i in ids)
@@ -235,8 +240,34 @@ class Words:
             return None
         if t == "approval.request":
             tool, ids = self.decisions.get(d.get("decision_id"), ("a tool", d.get("rule_ids") or []))
+            self._keep(self.asked, d["approval_id"], (tool, _why(ids)))
+            eligible = (d.get("agent") or {}).get("eligible")
+            then = (" Your earlier approval of a call like this lets the AI approver decide it at once; you will be told."
+                    if eligible and d.get("ai") else
+                    " If you haven't answered soon, an agent approver may decide it and you will be told." if eligible
+                    else "")
             return "ask", (f"Your agent is trying this and waits for you: {_why(ids)} ({tool}). Are you sure? "
-                           f"`tracekit approvals show {d['approval_id']}`.{_ids(ids)}"), f"#approval={d['approval_id']}"
+                           f"`tracekit approvals show {d['approval_id']}`.{then}{_ids(ids)}"), f"#approval={d['approval_id']}"
+        if t in ("approval", "approval.escalated", "approval.expired") and d.get("approval_id") in self.asked:
+            tool, why = self.asked[d["approval_id"]]
+            frag, aid = f"#approval={d['approval_id']}", d["approval_id"]
+            if t == "approval.expired":
+                return "deny", (f"Nobody answered in time, so this call did not run: {why} ({tool}). "
+                                f"`tracekit approvals show {aid}`."), frag
+            if t == "approval.escalated":
+                by = "The AI approver handed this to you" if d.get("by") == "agent" else \
+                    "No AI approver decided this, so it is yours"
+                return "ask", f"{by}: {why} ({tool}). Are you sure? `tracekit approvals show {aid}`.", frag
+            if d.get("approver_kind") != "agent":
+                return None
+            said = f' It said: "{d["reason"][:200]}" (model output).' if d.get("reason") else ""
+            relied = ", ".join(((d.get("relied_on") or {}).get("precedents") or {}).get("approve", ())[:3])
+            basis = f" It relied on your earlier approval {relied}." if relied else ""
+            if d["decision"] == "approve":
+                return "doing", (f"The AI approver allowed this: {why} ({tool}).{basis}{said} "
+                                 f"`tracekit approvals show {aid}`."), frag
+            return "deny", (f"The AI approver rejected this and it did not run: {why} ({tool}).{said} "
+                            f"`tracekit approvals show {aid}`."), frag
         if t == "approval.consumed" and d.get("tool_use_id") in self.calls:
             self.calls[d["tool_use_id"]][2] = True
             return None

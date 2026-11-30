@@ -22,6 +22,7 @@ from tracekit.format.canon import canonical, loads_strict
 from tracekit.identity.base import CallerIdentity
 from tracekit.policy2 import compile as policy_compile
 from tracekit.policy2.engine import Engine
+from tracekit.signer import notice
 from tracekit.signer import service as svc
 from tracekit.signer.rpc_schema import RESPONSES, RPCError, validate
 from tracekit.verify import v2
@@ -31,7 +32,8 @@ from factories import rewrite_bundle   # noqa: E402  (tests/ is on the path, as 
 AGENT = CallerIdentity("token", "reviewer", True)
 ALICE = CallerIdentity("uid", "990001", True)
 OPS = CallerIdentity("token", "ops", True)
-APPROVALS = {"approvers": ["uid:990001"], "persons": {"uid:990001": "alice"}, "agents": ["token:reviewer"]}
+APPROVALS = {"approvers": ["uid:990001"], "persons": {"uid:990001": "alice"}, "agents": ["token:reviewer"],
+             "person_wait_s": 0}   # the agent answers at once here; TestPersonFirst has the wait
 AUTHORIZE = {"token:reviewer": sorted(svc.AGENT_METHODS), "token:ops": ["approval_agents"]}
 FIELDS = {"amount": {"type": "integer", "min": 1, "max": 100}, "payee": {"type": "string", "enum": ["acct-1", "acct-2"]},
           "memo": {"type": "string", "pattern": "[A-Za-z ]{0,64}"}}
@@ -153,6 +155,7 @@ class TestConfig(unittest.TestCase):
 
 class Case(unittest.TestCase):
     agent = {}   # approval.agent overrides of the case's policy
+    approvals = APPROVALS
 
     def setUp(self):
         self.dir = ts.tmpdir(self)
@@ -161,7 +164,7 @@ class Case(unittest.TestCase):
         self.run = self.register()
 
     def open(self, **kw):
-        s = svc.SignerService(self.dir, policy=Engine(policy(**self.agent)), approvals=APPROVALS, authorize=AUTHORIZE,
+        s = svc.SignerService(self.dir, policy=Engine(policy(**self.agent)), approvals=self.approvals, authorize=AUTHORIZE,
                               analyzers=[f"uid:{ts.ME.subject}"], **kw)
         self.addCleanup(s.close)
         return s
@@ -408,6 +411,74 @@ class TestAgentApprovals(Case):
         self.assertTrue(self.s.log.approvals[aid]["escalated"])
         [esc] = [e for e in self.events() if e["type"] == "approval.escalated"]
         self.assertEqual(esc["data"]["by"], "signer")
+
+
+class TestPersonFirst(Case):
+    """A hold an agent approver may answer is a person's first: person_wait_s, then the agent, then agent_timeout_s."""
+    WAIT = 2
+    approvals = dict(APPROVALS, person_wait_s=WAIT)
+
+    def told(self):
+        """The notices the signer's records say, in order: (kind, sentence)."""
+        words = notice.Words()
+        return [x[:2] for e in self.events() if (x := words(e))]
+
+    def test_the_agent_may_not_answer_before_person_wait_s_and_the_person_is_told_at_once(self):
+        aid, _ = self.ask()
+        self.assertIn("person_wait_s", self.refused("forbidden", AGENT, "approval_decide", {
+            "request_id": rid(), "approval_id": aid, "decision": "approve"}))
+        self.refused("forbidden", AGENT, "approval_review", {"approval_id": aid})
+        self.assertEqual(self.s.call(AGENT, "approval_list", {"for": "agent"})["approvals"], [])
+        [row] = self.s.call(ALICE, "approval_list", {})["approvals"]
+        self.assertNotIn("agent", row)   # the Slack bridge posts what an agent can't answer yet: at once
+        self.assertEqual(self.s.log.approvals[aid]["state"], "requested")
+        [(kind, said)] = self.told()
+        self.assertEqual(kind, "ask")
+        self.assertIn(f"`tracekit approvals show {aid}`", said)
+        self.assertIn("If you haven't answered soon, an agent approver may decide it and you will be told", said)
+
+    def test_a_persons_answer_within_the_wait_decides_and_the_agent_never_answers(self):
+        aid, _ = self.ask()
+        self.assertEqual(self.answer(ALICE, aid)["state"], "approved")
+        self.refused("approval_not_pending", AGENT, "approval_decide", {"request_id": rid(), "approval_id": aid,
+                                                                       "decision": "approve"})
+        self.assertTrue(self.consume()["ok"])
+        self.assertEqual([e["data"].get("approver_kind") for e in self.events() if e["type"] == "approval"], [None])
+
+    def test_with_no_person_answer_the_agent_answers_after_the_wait_and_the_person_is_told(self):
+        aid, _ = self.ask()
+        time.sleep(self.WAIT + 0.1)
+        [row] = self.s.call(AGENT, "approval_list", {"for": "agent"})["approvals"]
+        self.assertEqual(row["approval_id"], aid)
+        self.assertEqual(self.answer(AGENT, aid, reason="within the bounds")["state"], "approved")
+        kinds = [k for k, _ in self.told()]
+        self.assertEqual(kinds, ["ask", "doing"])
+        said = self.told()[1][1]
+        self.assertTrue(said.startswith("The AI approver allowed this"), said)
+        self.assertIn('"within the bounds" (model output)', said)
+
+    def test_no_agent_answer_expires_the_hold_and_both_are_told(self):
+        aid, _ = self.ask()
+        self.s.sweep(wall=time.time() + svc.APPROVAL_TTL_S + 1)
+        self.assertEqual(self.s.approval_wait({**self.run, "approval_id": aid})["state"], "expired")
+        kinds = self.told()
+        self.assertEqual([k for k, _ in kinds], ["ask", "deny"])
+        self.assertIn("this call did not run", kinds[1][1])
+
+    def test_agent_timeout_s_counts_from_the_agents_turn_and_hands_it_back_to_people(self):
+        aid, _ = self.ask()
+        now = time.time()
+        self.s.sweep(wall=now + self.WAIT + svc.AGENT_TIMEOUT_S - 5)
+        self.assertFalse(self.s.log.approvals[aid]["escalated"])
+        self.s.sweep(wall=now + self.WAIT + svc.AGENT_TIMEOUT_S + 2)
+        self.assertTrue(self.s.log.approvals[aid]["escalated"])
+        self.assertEqual([k for k, _ in self.told()], ["ask", "ask"])
+
+    def test_person_wait_s_takes_zero_or_more_whole_seconds(self):
+        for bad in (-1, 1.5, True, "5"):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                svc.SignerService(ts.tmpdir(self), policy=Engine(policy()), approvals=dict(APPROVALS, person_wait_s=bad),
+                                  authorize=AUTHORIZE)
 
 
 class TestShopping(Case):
