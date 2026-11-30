@@ -119,7 +119,9 @@ class Notices(unittest.TestCase):
                 return real(name, *args, **kw)
             with mock.patch("builtins.__import__", spy):
                 self.hook(harness, payload(harness, "pytest -q", sid))
-            return set(names)
+            # Tracekit's own modules: a standard library function's inner import (time, re) depends on what earlier
+            # tests in the same worker left loaded, which flaked on CI; the notice code is what must stay unloaded
+            return {n for n in names if n == "tracekit" or n.startswith(("tracekit.", "."))}
         imported("codex", "w1")   # (the first call of a process loads the lazy modules both paths share)
         self.assertEqual(imported("codex", "c1"), imported("crush", "c2"))
 
