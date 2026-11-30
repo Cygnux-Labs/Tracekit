@@ -753,6 +753,11 @@ jobs:
             echo "::endgroup::"
           done
           python eval/e14_outage.py --quick
+      - name: E21, relative to main on this runner (exits 1 when a decision's p99 is over 5% slower than main's)
+        run: |
+          git fetch --no-tags --depth=1 origin main
+          git worktree add --detach "$RUNNER_TEMP/main-tree" FETCH_HEAD
+          python eval/e21_relative.py "$RUNNER_TEMP/main-tree"
       - name: Run E28 on the AgentDojo runs in eval/e28_agentdojo (exits 1 when a promise its docs make breaks)
         run: python eval/e28_influence.py
       - name: E28's results equal the committed file (it holds no timing, platform or path)

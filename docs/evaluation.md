@@ -633,6 +633,16 @@ times and `p99_ref` at most 14%. 60 literal-free rules added to `dev.yaml` doubl
 (default 4.2%, strict 13.0%), the blind pools (default 13.3%, strict 19.3%), strict's sessions (15.4%) and strict's
 E17 benign calls (5.0%).
 
+Relative to main: a fixed multiple of a reference job still moves with the runner, so CI also runs
+`eval/e21_relative.py <main checkout>`. It decides the same latency calls (E17's server cases, the held-out pool and the
+sessions) with this tree and main's in separate processes on the same machine, interleaved over three rounds, for dev,
+server and strict on both engines, and compares the p99 of each call's fastest time. A pack and engine more than 5%
+slower than main fails. Five runs of main against main spread from 0.984 to 1.017 (one more run reached 1.023) on a
+laptop; 5% sits well outside that. Setting `E21_RELATIVE_SLOW_US=40` (40 µs added to each of this tree's decisions,
+about 7%) makes every row fail. Anyone changing the policy engine, compiler or packs and meaning decisions to stay as
+they were can check it with `eval/policy_identity.py`: it decides a fixed corpus on every pack and both engines and
+writes the decisions as sorted JSON, so the files of two trees are compared with `cmp` (usage in its docstring).
+
 How the held-out numbers moved, the pool unchanged: the first run, the only blind one, caught 211 of 420 (50.2%) by
 default and 246 (58.6%) strict; `TK-A010` to `TK-A013` (autostart locations and Git hooks) raised that to 215 (51.2%)
 and 250 (59.5%); the credential-store, container, package-source and history rules (`TK-D020`, `TK-D021`, `TK-A020` to
