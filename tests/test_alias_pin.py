@@ -10,7 +10,7 @@ from unittest import mock
 
 import test_agent_approvers as agents
 import test_approver as ta
-from tracekit import doctor, reviewer, slack_approvals
+from tracekit import cli, doctor, reviewer, slack_approvals
 from tracekit.policy2 import compile as pc
 from tracekit.signer import pipeline
 from tracekit.signer.rpc_schema import RESPONSES, validate
@@ -20,6 +20,14 @@ def chat(model, fp="fp_1"):
     """An OpenAI chat answer that names `model`."""
     return {"choices": [{"message": {"content": json.dumps({"decision": "approve", "reason": "ok"})}}],
             "model": model, "system_fingerprint": fp}
+
+
+def judge_fp():
+    """A yes whose response names no model and whose fingerprint looks dated."""
+    bare = {"choices": [{"message": {"content": json.dumps({"decision": "approve", "reason": "ok"})}}],
+            "system_fingerprint": "x-20250101"}
+    _, _, ai = reviewer.judge(lambda *a: bare, "", {"approval_id": "a"}, True, ("m", "m"))
+    return ai["answers"]
 
 
 def judge(model, fp="fp_1", asked="gpt-4o"):
@@ -69,6 +77,18 @@ class TestPinned(unittest.TestCase):
         self.assertIsNone(pipeline.hosted_name(None))
         self.assertIsNone(pipeline.hosted_name("fp_abc"))
         self.assertIsNone(pipeline.hosted_name(" claude-opus-5-5"))
+        # a fingerprint is not a model name, even one that looks dated. The model field still is.
+        bare = {"system_fingerprint": "x-20250101"}
+        self.assertIsNone(reviewer.identity(bare))
+        self.assertIsNone(reviewer.identity({"model": "", "system_fingerprint": "x-20250101"}))
+        self.assertEqual(reviewer.identity({"model": "gpt-4o-2024-08-06", "system_fingerprint": "x-20250101"}),
+                         "gpt-4o-2024-08-06 x-20250101")
+        self.assertEqual(pipeline.hosted_name("gpt-4o-2024-08-06 x-20250101"), "gpt-4o-2024-08-06")
+        self.assertEqual(pipeline.hold_alias(judge_fp()), "")
+        reason = pipeline.alias_hold_reason("gpt-4o")
+        self.assertEqual((pipeline.alias_held(reason), pipeline.alias_name(reason)), (True, "gpt-4o"))
+        self.assertFalse(pipeline.alias_held(pipeline.CHANGED))
+        self.assertEqual(pipeline.alias_name(pipeline.alias_hold_reason("")), "nothing")
 
     def test_allow_alias_must_be_a_boolean(self):
         self.assertFalse([e for e in pc._lint(ta.laptop(allow_alias=True), "p") if "allow_alias" in e])
@@ -212,6 +232,20 @@ class TestLocalServer(unittest.TestCase):
         self.assertEqual(row["status"], "warn")
         self.assertIn("person at once", row["detail"])
 
+    def test_a_loopback_name_that_looks_fixed_warns_without_an_ollama_digest(self):
+        """vLLM or LM Studio can serve a dated name or a Claude id. Doctor warns unless /api/show returns a digest."""
+        digest = "ollama:sha256:" + "ab" * 32
+        for model in ("claude-opus-5-5", "gpt-4o-2024-08-06"):
+            path = local_yaml(self, model)
+            with mock.patch.object(reviewer, "show_digest", return_value=(None, True)):
+                row = {r["id"]: r for r in doctor.reviewer_checks(path)}["D-REVIEWER-ALIAS"]
+            self.assertEqual(row["status"], "warn", (model, row["detail"]))
+            self.assertIn("person at once", row["detail"])
+            with mock.patch.object(reviewer, "show_digest", return_value=(digest, True)):
+                row = {r["id"]: r for r in doctor.reviewer_checks(path)}["D-REVIEWER-ALIAS"]
+            self.assertEqual(row["status"], "ok", model)
+            self.assertIn("/api/show digest", row["detail"])
+
 
 def answer(case, model, fp="fp_1"):
     """The reviewer's two yeses, the answer's model in the identity, as judge records a mocked chat answer."""
@@ -351,6 +385,51 @@ class TestAllowAlias(ta.Case):
         out = self.ai(aid, ai={"answers": [one, dict(one, model="n")]})
         self.assertEqual((out["state"], out.get("escalated")), ("requested", True))
         self.assertIn("named nothing", self.s.log.approvals[aid]["escalation"]["reason"])
+
+
+class TestHeldRecord(ta.Case):
+    def test_a_held_suggestion_is_shadow_names_the_model_and_leaves_the_rule_unpinned(self):
+        """The signed suggestion is mode shadow, demoted names the model, and the rule is not pinned. show says a
+        person decides because of the name, not that the rule went to shadow."""
+        self.precedent()
+        aid, _ = self.ask()
+        ident = "gpt-4o fp_1"
+        ai = {"answers": [{"model": "gpt-4o", "decision": "approve", "identity": ident},
+                          {"model": "gpt-4o", "decision": "approve", "identity": ident}]}
+        out = self.ai(aid, ai=ai)
+        self.assertEqual((out["state"], out.get("escalated")), ("requested", True))
+        [sug] = [e["data"] for e in (r["event"] for r in ta.ts.records(self.dir))
+                 if e["data"].get("approval_id") == aid and e["type"] == "approval.suggested"]
+        self.assertEqual(sug["relied_on"]["mode"], "shadow")
+        self.assertEqual(sug["relied_on"]["demoted"], pipeline.alias_hold_reason("gpt-4o"))
+        self.assertIn("gpt-4o", sug["relied_on"]["demoted"])
+        self.assertNotIn("default\0TK-A025", self.s.log.agent["pins"])
+        self.assertEqual(self.s.log.agent["demoted"], {})
+        self.assertEqual(self.s.log.approvals[aid].get("suggestion_mode"), "enforce")
+        text = "\n".join(cli._ai_lines(self.s.call(ta.ALICE, "approval_get", {"approval_id": aid})))
+        self.assertIn("the AI reviewer suggested approving it; its answer named gpt-4o, not a fixed model, "
+                      "so a person decides", text)
+        self.assertNotIn("it only suggests for this rule now", text)
+
+    def test_a_yes_that_names_only_a_fingerprint_goes_to_a_person(self):
+        self.precedent()
+        aid, _ = self.ask()
+        out = self.ai(aid, ai={"answers": judge_fp()})
+        self.assertEqual((out["state"], out.get("escalated")), ("requested", True))
+        self.assertIn("named nothing", self.s.log.approvals[aid]["escalation"]["reason"])
+        self.assertNotIn("default\0TK-A025", self.s.log.agent["pins"])
+        self.assertEqual(self.s.log.agent["demoted"], {})
+
+    def test_a_reject_that_names_no_model_decides(self):
+        """A no fails closed: a fingerprint with no model does not hold it for a person."""
+        no = {"choices": [{"message": {"content": json.dumps({"decision": "reject", "reason": "no"})}}],
+              "system_fingerprint": "x-20250101"}
+        _, _, ai = reviewer.judge(lambda *a: no, "", {"approval_id": "a"}, True, ("m", "m"))
+        self.assertNotIn("identity", ai["answers"][0])
+        self.precedent()
+        aid, _ = self.ask()
+        out = self.ai(aid, "reject", ai=ai)
+        self.assertEqual((out["state"], out.get("escalated")), ("rejected", None))
 
 
 class TestPerRule(agents.Case):

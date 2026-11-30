@@ -2140,7 +2140,9 @@ class TestYourKey(unittest.TestCase):
         path = os.path.join(self.d, "reviewer.yaml")
         with open(path, "w") as f:
             f.write(f"signer: /s.sock\nurl: {url}\n")
-        self.assertEqual([r["status"] for r in doctor.reviewer_checks(path)], ["ok", "ok", "ok"])
+        rows = doctor.reviewer_checks(path)
+        self.assertEqual([r["status"] for r in rows], ["ok", "ok", "warn"])
+        self.assertIn("person at once", rows[2]["detail"])
         with mock.patch.object(reviewer, "listeners", lambda port: [os.geteuid() + 1]):
             with contextlib.redirect_stderr(io.StringIO()) as err, \
                     mock.patch.object(reviewer.time, "sleep", side_effect=AssertionError("it served")):
@@ -2148,7 +2150,7 @@ class TestYourKey(unittest.TestCase):
             self.assertIn("not the reviewer's user", err.getvalue())
             rows = doctor.reviewer_checks(path)
         self.assertEqual([(r["id"], r["status"]) for r in rows], [("D-REVIEWER-CONFIG", "ok"), ("D-REVIEWER-MODEL", "fail"),
-                                                                  ("D-REVIEWER-ALIAS", "ok")])
+                                                                  ("D-REVIEWER-ALIAS", "warn")])
         os.chmod(path, 0o666)
         [row] = doctor.reviewer_checks(path)
         self.assertEqual((row["id"], row["status"]), ("D-REVIEWER-CONFIG", "fail"))
@@ -2169,6 +2171,30 @@ class TestYourKey(unittest.TestCase):
             got = reviewer.judge(reviewer.Direct(url), "", {"approval_id": "a"}, True, ("q", "q"))
         self.assertEqual((got[0], got[2]), ("escalate", None))
         self.assertIn("changed during the call", "".join(logs.output))
+
+    def test_a_remote_providers_ollama_fingerprint_cannot_decide(self):
+        """Only the reviewer's /api/show on loopback may record an ollama: digest. A provider's own is dropped, on a
+        remote endpoint and on loopback when /api/show didn't return one, so it cannot make an alias decide."""
+        forged = "ollama:sha256:" + "ab" * 32
+        digest = "ollama:sha256:" + "cd" * 32
+        body = {"choices": [{"message": {"content": json.dumps({"decision": "approve", "reason": "fine"})}}],
+                "model": "llama3", "system_fingerprint": forged}
+        with mock.patch.object(reviewer, "post", return_value=dict(body)):
+            remote = reviewer.Direct("https://llm.example/v1/chat/completions", self.key)("", {}, "llama3")
+        self.assertIsNone(remote.get("system_fingerprint"))
+        self.assertEqual(reviewer.identity(remote), "llama3")
+        self.assertEqual(pipeline.hold_alias([{"model": "llama3", "decision": "approve",
+                                               "identity": reviewer.identity(remote)}]), "llama3")
+        with mock.patch.object(reviewer, "post", return_value=dict(body)), \
+                mock.patch.object(reviewer.Direct, "show", return_value=digest):
+            local = reviewer.Direct("http://127.0.0.1:9/v1/chat/completions")("", {}, "llama3")
+        self.assertEqual(local["system_fingerprint"], digest)
+        with mock.patch.object(reviewer, "post", return_value=dict(body)), \
+                mock.patch.object(reviewer.Direct, "show", return_value=None):
+            quiet = reviewer.Direct("http://127.0.0.1:9/v1/chat/completions")("", {}, "llama3")
+        self.assertIsNone(quiet.get("system_fingerprint"))
+        self.assertEqual(reviewer.drop_ollama_fingerprint({"model": "llama3", "system_fingerprint": forged}),
+                         {"model": "llama3"})
 
 
 class As:

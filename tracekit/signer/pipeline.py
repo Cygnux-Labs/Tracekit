@@ -123,7 +123,8 @@ def approval(tenant, run_id, data, ts):
     """The signer's state for the approval an `approval.request` record (`data`, written at `ts`) opened. `agent`: the
     record's agent eligibility; `ai`: its `ai`, when the policy's approval_agent lists every rule it was held by (its
     precedent key); `via`: the gateway whose call it is; `escalated`: only people answer it now
-    (`escalation`: by whom and why); a suggestion records `suggestion_mode` (enforce: the answer was held); an answer
+    (`escalation`: by whom and why); a suggestion records `suggestion_mode` (enforce: the answer was held for an
+    unfixed model, including one the record marks shadow because of that); an answer
     adds `answered` (by, kind) and `answer` (its self_approved and person,
     when the record has them); an agent approver's latest answer, deciding or not, `agent_answer` (decision, mode,
     by, its reason, an AI answer's `view`: the commitment to the view it answered, `precedent`: the first
@@ -295,13 +296,16 @@ def approver_state(set_, log, run, e, a, pop):
     # labels_of's inputs): when, last
     if typ == "run.label" or log.labels and log.labels.tried(e):
         set_(ag, "label_seqs", {**ag.get("label_seqs", {}), **dict.fromkeys(labels.requesters(run), e["seq"])})
-    # a suggestion whose mode is still enforce was held (an unfixed model): status lists it from that, and it
-    # does not pin or drop the rule. A shadow suggestion's mode is shadow, and that one does pin.
-    mode = (d.get("relied_on") or {}).get("mode") if typ == "approval.suggested" else None
+    # a held answer (no fixed model) is mode shadow with demoted naming why (alias_held): status still lists it
+    # from suggestion_mode enforce, and it does not pin or drop the rule. A circuit-breaker suggestion is mode
+    # shadow with another demoted, or none, and that one does pin.
+    relied = d.get("relied_on") or {}
+    mode = relied.get("mode") if typ == "approval.suggested" else None
+    held = typ == "approval.suggested" and alias_held(relied.get("demoted"))
     if mode and a is not None:
-        set_(a, "suggestion_mode", mode)
+        set_(a, "suggestion_mode", "enforce" if held else mode)
     if typ in ("approval", "approval.suggested") and ap and d.get("approver_kind") == "agent" and "relied_on" in d \
-            and mode != "enforce":
+            and mode != "enforce" and not held:
         for r in ap["key"]["rules"]:   # what answered: a change of it runs in shadow until a person enables the rule
             k = f"{tenant}\0{r}"
             pin, changed = repinned(ag["pins"].get(k), pinned(d))
@@ -464,11 +468,38 @@ def openai_alias(name):
 def hosted_name(ident):
     """The model name a hosted answer's identity leads with, or None: no identity, an Ollama `/api/show` digest
     (the digest alone, or `model` then that digest, as identity() records it), a fingerprint with no model name, or
-    a leading space. `ollama:` elsewhere in a fingerprint is still a hosted name."""
+    a leading space. A fingerprint is never a model name: identity() returns None when the response has no model, so
+    one such as `x-20250101` is not this string, and an `fp_` fingerprint that is the whole identity is not a name
+    either. `ollama:` elsewhere in a fingerprint is still a hosted name."""
     if not isinstance(ident, str) or not ident or _OLLAMA_IDENT.fullmatch(ident):
         return None
     name, _, rest = ident.partition(" ")
+    # no model half, and the whole string is a fingerprint (OpenAI's fp_ prefix). Any other fingerprint is not a
+    # name either: identity() does not put it here when the response named no model.
     return None if not name or (not rest and name.startswith("fp_")) else name
+
+
+# the escalation's reason and relied_on.demoted when a yes named no fixed model. Not a circuit-breaker sentence.
+_HELD_FOR = (", not a fixed model: a person decides; name a fixed model or set "
+             "`approval_agent.allow_alias`")
+
+
+def alias_hold_reason(name):
+    """Why a yes that named `name` ("" when it named no model) does not decide: the escalation's reason and
+    `relied_on.demoted`. The circuit breaker's demoted text does not match (alias_held)."""
+    return f"the answer named {name or 'nothing'}{_HELD_FOR}"
+
+
+def alias_held(demoted):
+    """Whether `demoted` is alias_hold_reason: the answer was held, so the rule stays unpinned."""
+    return isinstance(demoted, str) and demoted.startswith("the answer named ") and demoted.endswith(_HELD_FOR)
+
+
+def alias_name(demoted):
+    """The model alias_hold_reason names, or None when `demoted` is not that sentence."""
+    if not alias_held(demoted):
+        return None
+    return demoted[len("the answer named "):-len(_HELD_FOR)] or None
 
 
 def hold_alias(answers, allow_alias=False):

@@ -272,10 +272,26 @@ def answer(resp):
 
 def identity(resp):
     """What a model's answer says the model is, as its server gives it: its `model` and `system_fingerprint` (OpenAI;
-    Direct puts an Ollama model's /api/show digest there), printable characters only, or None without either."""
-    said = " ".join(v for v in (resp.get("model"), resp.get("system_fingerprint")) if isinstance(v, str) and v) \
-        if isinstance(resp, dict) else ""
+    Direct puts an Ollama model's /api/show digest there), printable characters only, or None without a model.
+    A fingerprint is never a model name: a response that names no model has no identity, whatever
+    `system_fingerprint` says (`x-20250101` looks dated and is still not a name)."""
+    if not isinstance(resp, dict):
+        return None
+    model = resp.get("model") if isinstance(resp.get("model"), str) else ""
+    fp = resp.get("system_fingerprint") if isinstance(resp.get("system_fingerprint"), str) else ""
+    if not model:
+        return None
+    said = f"{model} {fp}" if fp else model
     return "".join(c for c in said if c.isprintable())[:256] or None
+
+
+def drop_ollama_fingerprint(resp):
+    """`resp` without a provider's own `ollama:` system_fingerprint. Only Direct's `/api/show` on loopback may set
+    one; a remote server that sends that string would otherwise make any name decide."""
+    fp = resp.get("system_fingerprint") if isinstance(resp, dict) else None
+    if isinstance(fp, str) and fp.startswith("ollama:"):
+        return {k: v for k, v in resp.items() if k != "system_fingerprint"}
+    return resp
 
 
 # what doctor tells a person whose configured name, echoed, would not decide. A dateless Claude id from the 4.6
@@ -309,10 +325,10 @@ def alias_check(cfg, config=None):
     when `/api/show` returns the digest the signer pins (show_digest); another local server is the same warning as a
     hosted alias. `tracekit reviewer status` reads the switch and the answers the signer held from the signer."""
     names = list(dict.fromkeys(cfg.get("models") or ()))
-    # a loopback server echoes the name, so an OpenAI alias is loose there until /api/show shows a digest. Off this
-    # machine OpenAI answers gpt-4o with the dated snapshot, which then decides: that name is not a warning.
+    # a loopback server echoes whatever name it was given, dated or like a Claude id, so every name is loose until
+    # /api/show shows a digest. Off this machine OpenAI answers gpt-4o with the dated snapshot, which then decides.
     local = "url" in cfg and loopback(cfg["url"])
-    loose = [m for m in names if not fixed_model(m) and (local or not openai_alias(m))]
+    loose = list(names) if local else [m for m in names if not fixed_model(m) and not openai_alias(m)]
     if not loose:
         detail = (f"{', '.join(names)} is a fixed snapshot" if all(fixed_model(m) for m in names) else
                   f"{', '.join(names)} is an OpenAI alias the API answers with a dated snapshot, which decides")
@@ -396,9 +412,9 @@ class Gateway:
         with client.run({"name": "tracekit-reviewer", "version": __version__}) as run:
             run.observe({"approval_id": view["approval_id"], "view_digest": view.get("view_digest")},
                         "tracekit-reviewer:approval", trust="trusted")
-            return post(self.url, body(self.api, model, view), {
+            return drop_ollama_fingerprint(post(self.url, body(self.api, model, view), {
                 **({"anthropic-version": "2023-06-01"} if self.api == "messages" else {}),
-                "Authorization": f"Bearer {token}", "X-Tracekit-Run": f"{run.run_id}.{run.run_token}"}, self.timeout)
+                "Authorization": f"Bearer {token}", "X-Tracekit-Run": f"{run.run_id}.{run.run_token}"}, self.timeout))
 
 
 class Direct:
@@ -428,7 +444,10 @@ class Direct:
         resp = post(self.url, body(self.api, model, view), headers, self.timeout)
         if local and self.show(model) != before:
             raise ValueError(f"the model {model} at {self.url} changed during the call")
-        return dict(resp, system_fingerprint=before) if before and isinstance(resp, dict) else resp
+        # the reviewer's own /api/show digest, on loopback only. A provider's ollama: fingerprint is not one.
+        if before and isinstance(resp, dict):
+            return dict(resp, system_fingerprint=before)
+        return drop_ollama_fingerprint(resp)
 
 
 def show_digest(url, model, timeout):

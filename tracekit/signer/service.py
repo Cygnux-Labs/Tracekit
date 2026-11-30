@@ -358,7 +358,7 @@ from tracekit.signer import detect, labels, logkey, metrics, notice, reconcile, 
 from tracekit.signer import otel as signer_otel
 from tracekit.signer.pipeline import (AGREEMENT_MIN, APP_RAN, CHANGED, EXPIRED, LOST, PRECEDENT_S, RESULTS_PER_CALL, SIGNER_RUN,
                                       RecordLog, approval, constraint_state, cooldown_key, degrade, epoch, final_run, owner,
-                                      hold_alias, person_only_keys, pinned, prune_ended, ran, repinned, salt_label,
+                                      alias_hold_reason, hold_alias, person_only_keys, pinned, prune_ended, ran, repinned, salt_label,
                                       skipped, subject, writer)
 from tracekit.signer.quotas import MAX_LINE, Limits, Quotas, key as quota_key
 from tracekit.signer.rpc_schema import INSTEAD, REQUESTS, RPCError
@@ -4601,11 +4601,11 @@ class SignerService:
     def _agent_answer(self, identity, req):
         """Agent approver `identity` answers an agent-eligible approval: approve (within its rules' budgets, else the
         signer escalates it), reject, or escalate (people answer it from then on). In shadow mode its answer is an
-        approval.suggested that changes nothing. An enforce-mode AI-approver answer whose model is not a fixed
+        approval.suggested that changes nothing. An enforce-mode AI-approver yes whose model is not a fixed
         snapshot, or that names no model, is escalated at once (pipeline.hold_alias), unless the policy sets
-        approval_agent.allow_alias (a present name may then decide). A per-rule approval.agent approver is not held:
-        it has no allow_alias. Never a self-approval: an agent that is the requester, the run's owner or its attested
-        principal is refused."""
+        approval_agent.allow_alias (a present name may then decide). A reject that names no model still decides: it
+        fails closed. A per-rule approval.agent approver is not held: it has no allow_alias. Never a self-approval:
+        an agent that is the requester, the run's owner or its attested principal is refused."""
         found, out = self._retried(identity, "approval_decide", req)
         if found:
             return out
@@ -4620,6 +4620,8 @@ class SignerService:
         aa = self.policy.policy.get("approval_agent") or {}
         # per-rule approval.agent approvers have no allow_alias: the hold is the AI approver's only (a.get("ai"))
         alias = hold_alias(given.get("answers"), aa.get("allow_alias") is True) if a.get("ai") else None
+        if decision == "reject" and alias == "":
+            alias = None   # a no that names no model decides: it fails closed
         shadow = any(r["approval"]["agent"]["mode"] == "shadow" for r in rules)
         veto_s = max((r["approval"]["agent"].get("veto_s", 0) for r in rules), default=0)
         copy = self._unseal(aid) if decision == "approve" else {}
@@ -4672,10 +4674,11 @@ class SignerService:
                     "a person rejected a call like this one: a person decides" if prec["reject"] else None)
             if alias is not None and not shadow and not demoted:
                 # the answer arrived: a person decides now, not after agent_timeout_s ("no agent answered").
-                # the suggestion keeps who answered and what they said, and the agreement count (approver_state)
-                shown = alias or "nothing"
-                reason = (f"the answer named {shown}, not a fixed model: a person decides; name a fixed model or set "
-                          "`approval_agent.allow_alias`")
+                # the suggestion keeps who answered and what they said, and the agreement count (approver_state).
+                # mode is shadow: it did not decide. demoted names why, and the pipeline leaves the rule unpinned.
+                reason = alias_hold_reason(alias)
+                if ext.get("relied_on"):
+                    ext = {"relied_on": {**ext["relied_on"], "mode": "shadow", "demoted": reason}}
                 tx.emit(run, "approval.suggested", {**data, **ext}, **top)
                 tx.emit(run, "approval.escalated", {"approval_id": aid, "by": "signer", "reason": reason, **ext}, **top)
                 return {"approval_id": aid, "state": "requested", "self_approved": False, "escalated": True}
