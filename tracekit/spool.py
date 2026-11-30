@@ -91,8 +91,9 @@ def read(records):
     the same way, as the verifier checks them): `accounted`, the (run_id, run_seq) of each client_counter_gap whose spool
     windows and lines, together, add up to the events it counted missed, with nothing flagged (integrity ok, no line
     outside the bound, a signer that came up after the outage began, no note); `notes`, for each window's (run_id,
-    run_seq), what its account lacks: no gap before it, a seal that counts more lines than the windows hold, a gap that
-    counts what the lines don't."""
+    run_seq), what its account lacks: no gap before it, a seal that counts fewer lines than the spool had reached or more
+    than the windows hold, events the hook left undescribed (any, whatever caps it says it reached), a gap that counts
+    what the lines don't."""
     from tracekit.verify.v2 import _sp_int   # (here, not above: the hook imports this module and needs none of the verifier)
     gaps, wins, lines, sealed, nxt, notes = {}, {}, {}, {}, {}, {}
     for r in records:
@@ -116,6 +117,9 @@ def read(records):
             by_epoch.setdefault((run, d.get("spooled_under"), d.get("epoch")), []).append((g, d, mine))
         if (d.get("sealed") or 0) < (d.get("next") or 0):
             note.append(f"the seal counts {d.get('sealed') or 0} lines, fewer than the {d['next']} the spool had reached")
+        if d.get("dropped"):
+            note.append(f"{d['dropped']} event(s) of this outage aren't in the record: the hook left them undescribed (it "
+                        "keeps at most 1,000 lines or 8 MiB unsent; that a cap was reached is the hook's word)")
         under = (run, d.get("spooled_under"))
         sealed[under], nxt[under] = max(sealed.get(under, 0), d.get("sealed") or 0), max(nxt.get(under, 0), d.get("next") or 0)
         notes[(run, seq)] = note

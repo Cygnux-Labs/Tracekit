@@ -361,26 +361,26 @@ the time of the stream's last record, and `to_ts`, now), one `spool.window`, and
 order. They are `ext` records of source `signer` whose data says `source: hook`: the hook's word, never a decision or a
 result, so no run label, provenance index or detector reads them and they close no gap.
 
-`{name: spool.window, source: hook, agent, spooled_under, first, lines, next, epoch, base, held, held_bytes, sealed, last, from_ts, to_ts, gap_seq,
+`{name: spool.window, source: hook, agent, spooled_under, first, lines, next, epoch, base, sealed, last, from_ts, to_ts, gap_seq,
 missed_events, integrity, duplicates, outside_bound, dropped, signer_up_since}`. `spooled_under` is the run the lines were
 kept for (the sending run's own, or an earlier run of the same owner, when an outage outlived an idle close); `first` and
 `lines` are the first index and the number of lines written; `next` is the index the spool goes on at, and `sealed` the
 line count its seal states; `gap_seq` is the run_seq of the gap it came with; `missed_events` is that gap's count when this
-window is the first of it; `dropped` counts events the hook left undescribed past its caps. A window is bound by its own
-gap: a later call of the same flush (the previous window said `last: false`) goes on under it; a spool kept for another
+window is the first of it; `dropped` counts events the hook says it left undescribed past its caps (1,000 lines or 8 MiB
+unsent): whether a cap was reached is the hook's word, so any `dropped` is one warning. A window is bound by its own
+gap: a later call of the same flush (the previous window's seal counts lines past its `next`) goes on under it; a spool kept for another
 run (one the signer closed idle) comes with a gap this run writes for that run (`run_id`, counted from the lines); a result
 that came after the signer was back, of a call already in the spool, is a `late` line in a window with no gap, and so is a
 spool sent again that wrote and counted nothing (`lines` and `dropped` 0). `epoch` is the index the flush began at, which
 a second outage that cuts the flush short does not change (its later calls come under the new gap, carrying the first
-outage's remaining lines too), `base` the stream's last client_seq before its first call, `held` and `held_bytes` the most
-lines and bytes the spool held at once in the epoch (a call whose seal differs from the last call's opens an outage's
-account: its lines are the seal's count past the index the signer was at; the bytes are those of the flush's calls, which
-carry one seal); the call that ends the flush (`last: true`) counts `dropped`, and the hook keeps that count until that
-call is taken. `last` is the hook's word and is not under the seal's MAC, so no check rests on it. `integrity` is `ok`,
-`edited at i` (a line's MAC failed), `truncated at i` (an index is missing, or the seal counts more lines than came),
-`seal bad`, or `dropped below its caps` (events were left undescribed with neither of the hook's caps, 1,000 lines and
-8 MiB, reached at once). The signer refuses a call whose seal doesn't count past its last line (`invalid_request`): such a
-seal needs no key, and would pass a cut tail.
+outage's remaining lines too), `base` the stream's last client_seq before its first call; the call that delivers the
+spool's last line counts `dropped` (the hook keeps that count until its flush is taken). `last` is the hook's word and is
+not under the seal's MAC: the signer stores it and reads it for nothing (a flush is still going while a window's seal counts
+lines past its `next`, and `dropped` goes with the call that delivers the last line), so no warning, no epoch and no
+account turns on it. `integrity` is `ok`, `edited at i` (a line's MAC failed), `truncated at i` (an index is missing
+before a line) or `seal bad`; a tail the seal counts and no call brought is said by the verifiers, from the windows. The
+signer refuses a call whose seal doesn't count past its last line (`invalid_request`): such a seal needs no key, and
+would pass a cut tail.
 `duplicates` counts lines the run already had (a send that timed out after it was written, or a spool sent twice),
 `outside_bound` lines timed outside the window the signer's own records bound, and `signer_up_since` is when this signer
 process started: before `from_ts` it was already running when the window began, so the hook couldn't reach it or the
@@ -404,9 +404,10 @@ an epoch's windows together, with their `dropped`, hold what the gaps they name 
 counts for none; the gaps of one epoch are added, since a flush a second outage cut files its first outage's remaining
 lines under the later gap). It says `the hook's account of signer outages:
 W window(s), N event(s)`. It warns on an integrity that isn't `ok`, a line whose MAC failed, a line that `differs`,
-`outside_bound`, events left undescribed with neither of the hook's caps reached, a signer that was already running, a
-window whose seal counts fewer lines than the spool had reached (`sealed` under `next`), and a spool whose seal counts
-more lines than the windows hold.
+`outside_bound`, any `dropped` (`N event(s) of this outage aren't in the record: the hook left them undescribed (it keeps
+at most 1,000 lines or 8 MiB unsent; that a cap was reached is the hook's word)`, once for each window that carries
+some, and such an outage is never accounted), a signer that was already running, a window whose seal counts fewer lines
+than the spool had reached (`sealed` under `next`), and a spool whose seal counts more lines than the windows hold.
 A verifier before 1.9 verifies the records and says it did not interpret the names.
 
 `ext.approval.harness` (format 1.9, [approvals](approvals.md)): the app's word that its own prompt allowed a call the

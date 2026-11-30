@@ -14,6 +14,9 @@ from tracekit.signer import service as svc
 from tracekit.signer.rpc_schema import RPCError
 from tracekit.spool import Spool, key_at as spool_key_at, mac as line_mac, seal as spool_seal, step
 
+DROP = ("{} event(s) of this outage aren't in the record: the hook left them undescribed (it keeps at most 1,000 lines or "
+        "8 MiB unsent; that a cap was reached is the hook's word)")
+
 
 class SpoolCalls(Signed):
     def setUp(self):
@@ -108,7 +111,10 @@ class Taken(SpoolCalls):
         self.kept(3)
         [(lines, seal, _)] = self.sp.batches()
         self.send(lines[:2])
-        self.assertEqual(self.window()["integrity"], "truncated at 2")
+        self.assertEqual(self.window()["integrity"], "ok")   # (the window can't tell a cut tail from a call that isn't the last)
+        from tracekit import spool as sp   # (the windows together can: the viewer's reading, and the verifiers' below)
+        notes = sp.read(list(self.s.log.storage.iter_run("default", self.run["run_id"])))[1]
+        self.assertEqual([n for ns in notes.values() for n in ns][0], "the seal counts 3 lines, the windows hold 2")
 
     def test_a_seal_that_does_not_verify_is_said(self):
         self.live()
@@ -384,26 +390,25 @@ class Reviewed(Flows):
             self.send(seq=62)
         self.assertLessEqual(len(steps), 2)
 
-    def test_events_past_the_caps_with_few_lines_are_flagged(self):
-        """P5: a state counter set to the cap made the next calls only counted, with integrity ok."""
-        self.live()
-        self.kept(1)
-        [(lines, sealed, _)] = self.sp.batches()
-        k = bytes.fromhex(self.sp.state()["key"])
-        sealed = {"n": sealed["n"], "dropped": 3, "mac": spool_seal(k, sealed["n"], 3), "last": True}
-        self.send(lines, sealed)
-        self.assertEqual(self.windows()[0]["integrity"], "dropped below its caps")
-        self.assertEqual(self.outages()[0], "warn")
-
-    def test_events_past_the_caps_with_the_caps_reached_are_not(self):
-        self.live()
-        self.kept(1)
-        [(lines, sealed, _)] = self.sp.batches()
-        k = bytes.fromhex(self.sp.state()["key"])
-        n = sealed["n"]
-        with mock.patch.object(svc.spool, "MAX_LINES", 1):
-            self.send(lines, {"n": n, "dropped": 3, "mac": spool_seal(k, n, 3), "last": True})
-        self.assertEqual(self.windows()[0]["integrity"], "ok")
+    def test_events_past_the_caps_are_one_warning_whether_or_not_a_cap_was_reached(self):
+        """P5, and the redesign: whether a cap was reached is the hook's word, so any drop warns, the same line each time,
+        and none is accounted."""
+        for capped in (False, True):
+            with self.subTest(capped=capped):
+                self.setUp()
+                self.live()
+                self.kept(1)
+                [(lines, sealed, _)] = self.sp.batches()
+                k = bytes.fromhex(self.sp.state()["key"])
+                n = sealed["n"]
+                with mock.patch.object(svc.spool, "MAX_LINES", 1 if capped else 1000):
+                    self.send(lines, {"n": n, "dropped": 3, "mac": spool_seal(k, n, 3), "last": True})
+                self.assertEqual((self.windows()[0]["integrity"], self.windows()[0]["dropped"]), ("ok", 3))
+                status, problems = self.outages()
+                self.assertEqual((status, [p.split(": ", 1)[1] for p in problems][:1]), ("warn", [DROP.format(3)]))
+                from tracekit import spool as sp   # (and the viewer says it the same way, and accounts for nothing)
+                accounted, notes = sp.read(list(self.s.log.storage.iter_run("default", self.run["run_id"])))
+                self.assertEqual((accounted, [n for ns in notes.values() for n in ns][:1]), (set(), [DROP.format(3)]))
 
 
 class Round2(Flows):
@@ -489,10 +494,10 @@ class Round2(Flows):
         ws = self.windows()
         self.assertEqual([(w["lines"], w["dropped"], w["integrity"]) for w in ws], [(100, 0, "ok")] * 9
                          + [(100, 50, "ok")])
-        self.maxDiff = None
-        self.assertEqual(self.outages(), ("pass", []))
+        status, problems = self.outages()   # (the drop is the one thing: the gap's count and the lines' add up)
+        self.assertEqual((status, [p.split(": ", 1)[1] for p in problems]), ("warn", [DROP.format(50)]))
 
-    def test_a_drop_with_neither_cap_reached_in_the_epoch_is_flagged_whatever_a_batch_looks_like(self):
+    def test_a_drop_is_counted_once_by_the_call_that_delivers_the_last_line_whatever_a_batch_looks_like(self):
         with mock.patch.object(svc.spool, "BATCH", 40):
             self.live()
             for k in range(100):
@@ -505,7 +510,8 @@ class Round2(Flows):
                 self.call(ME, "spool", **self.run, stream="s", client_seq=seq, spooled_under=self.run["run_id"],
                           lines=lines, seal=dict(sealed, last=last))
                 seq += 1
-        self.assertEqual([w["integrity"] for w in self.windows()], ["ok", "ok", "dropped below its caps"])
+        self.assertEqual([(w["integrity"], w["dropped"]) for w in self.windows()], [("ok", 0), ("ok", 0), ("ok", 5)])
+        self.assertEqual(self.outages()[0], "warn")
 
     def test_a_call_naming_an_index_far_past_the_signers_is_refused_before_a_key_is_stepped(self):
         """R4: a line at index 0 and a seal at MAX_INDEX made every call step 131,072 keys from the root."""
@@ -762,8 +768,8 @@ class Round3(Outages):
                       seal={"n": 20, "dropped": 0, "mac": "0" * 64, "last": False})
         self.assertLessEqual(len(steps), 15)   # from the cache at 6 to 20, not from the root
 
-    def test_a_duplicate_counts_toward_the_epochs_held_lines(self):
-        """H1: a spool at its cap with one duplicate read `dropped below its caps` (held counted written lines only)."""
+    def test_a_spool_at_its_cap_with_one_duplicate_counts_its_dropped_events_once(self):
+        """H1: a duplicate among the lines is no reason for the call that delivers the last one not to count the drops."""
         self.live()
         self.call(ME, "decide", **self.run, stream="s", client_seq=1, tool_call_id="t0", tool="Bash",
                   args_source="parsed", args={"command": "t0"})
@@ -774,7 +780,8 @@ class Round3(Outages):
             self.assertIsNone(self.pre(f"x{k}", 1 + svc.spool.MAX_LINES + k))
         self.flush(3 + svc.spool.MAX_LINES)
         last = self.windows()[-1]
-        self.assertEqual((last["integrity"], last["dropped"], last["held"]), ("ok", 2, svc.spool.MAX_LINES))
+        self.assertEqual((last["integrity"], last["dropped"]), ("ok", 2))
+        self.assertEqual(sum(w["dropped"] for w in self.windows()), 2)
         self.assertEqual(sum(w["duplicates"] for w in self.windows()), 1)
 
     def test_a_spool_for_a_run_the_signer_no_longer_holds_is_refused_plainly(self):
@@ -853,7 +860,8 @@ class Round4(Outages):
         self.flush(seq + skip + 1)   # ... the signer goes away, and the next event flushes the rest
         self.assertEqual([w["dropped"] for w in self.windows()], [0] * 9 + [2])
         self.assertEqual([g["data"]["missed_events"] for g in self.gaps(a)], [1002])
-        self.assertEqual(self.outages(), ("pass", []))
+        status, problems = self.outages()   # (the two events are counted: the one warning, no count that doesn't add up)
+        self.assertEqual((status, [p.split(": ", 1)[1] for p in problems]), ("warn", [DROP.format(2)]))
 
     def test_the_dropped_events_of_another_runs_spool_cut_after_its_first_call_are_counted_once(self):
         """P2b: through a closed run, the two events were counted nowhere and both verifiers passed."""
@@ -867,7 +875,8 @@ class Round4(Outages):
         self.flush(2)
         self.assertEqual(sum(g["data"]["missed_events"] for g in self.gaps() if g["data"].get("run_id")),
                          svc.spool.MAX_LINES + 2)
-        self.assertEqual(self.outages(), ("pass", []))
+        status, problems = self.outages()
+        self.assertEqual((status, [p.split(": ", 1)[1] for p in problems]), ("warn", [DROP.format(2)]))
 
     def test_a_flush_cut_by_a_second_outage_is_one_epoch_under_both_gaps(self):
         """P8: call 1 taken, the signer down again for five calls, the next flush carries the first outage's other 50
@@ -883,8 +892,8 @@ class Round4(Outages):
         for k in range(5):
             self.pre(f"b{k}", 152 + k)
         self.flush(157)
-        self.assertEqual([(w["lines"], w["missed_events"], w["epoch"], w["held"], w["outside_bound"], w["integrity"])
-                          for w in self.windows()], [(100, 150, 0, 150, 0, "ok"), (55, 5, 0, 150, 0, "ok")])   # (held: the most at once)
+        self.assertEqual([(w["lines"], w["missed_events"], w["epoch"], w["outside_bound"], w["integrity"])
+                          for w in self.windows()], [(100, 150, 0, 0, "ok"), (55, 5, 0, 0, "ok")])
         self.assertEqual(len({w["gap_seq"] for w in self.windows()}), 2)
         self.assertFalse([e for e in self.ext("spool.event") if e["data"].get("differs")])
         self.assertEqual(self.outages(), ("pass", []))
@@ -941,8 +950,10 @@ class Round5(Outages):
         lines, sealed = self.kept4()
         self.send_batch(self.run, lines[:3], {"n": 3, "dropped": 0, "mac": "0" * 64, "last": True}, 4, self.run["run_id"])
         self.send_batch(self.run, lines[:3], sealed, 5, self.run["run_id"])   # (the true seal counts 4: the lines are replays)
-        self.assertEqual([w["integrity"] for w in self.wins()], ["seal bad", "truncated at 3"])
-        self.assertEqual(self.outages()[0], "warn")
+        self.assertEqual([w["integrity"] for w in self.wins()], ["seal bad", "ok"])
+        status, problems = self.outages()   # (the cut tail: the spool holds 3 of the 4 lines its seal counts)
+        self.assertEqual(status, "warn")
+        self.assertIn("holds 3 of 4 line(s) its seal counts", problems[-1])
 
     def test_a_cut_tail_in_a_later_outage_is_refused_too(self):
         """B1b: the same, with the seal naming the index the signer was already at."""
@@ -958,9 +969,10 @@ class Round5(Outages):
                             self.run["run_id"])
         self.assertEqual(raised.exception.code, "invalid_request")
         self.send_batch(self.run, lines[:2], sealed, seq + 3, self.run["run_id"])
-        self.assertEqual(self.wins()[-1]["integrity"], "truncated at 7")
+        self.assertEqual(self.wins()[-1]["integrity"], "ok")
+        self.assertIn("holds 7 of 8 line(s) its seal counts", self.outages()[1][-1])
 
-    def test_events_dropped_past_caps_the_spool_never_reached_are_flagged_however_its_outages_are_chained(self):
+    def test_a_drop_warns_however_its_outages_are_chained_by_a_forged_last(self):
         """E1: outages of 600 and 400 lines, each flush's `last` forced false (the seal's MAC doesn't cover it), then one
         line and one dropped event: the epoch's running total reached 1,001 and the drop read ok in both verifiers."""
         a = self.run
@@ -981,34 +993,53 @@ class Round5(Outages):
         for lines, sealed, skip in self.sp.batches():
             self.send_batch(a, lines, sealed, seq + 2 + skip, a["run_id"])
         last = self.wins()[-1]
-        self.assertEqual((last["held"], last["dropped"], last["integrity"]), (600, 1, "dropped below its caps"))
-        self.assertEqual(self.outages()[0], "warn")
+        self.assertEqual((last["dropped"], last["integrity"]), (1, "ok"))
+        status, problems = self.outages()
+        self.assertEqual((status, DROP.format(1) in [p.split(": ", 1)[1] for p in problems]), ("warn", True))
 
-    def test_the_byte_cap_is_the_most_bytes_the_spool_held_at_once_however_its_outages_are_chained(self):
-        """E1 for bytes: three outages of about 2.9 MB each, flushed with `last` forced false, add up to over 8 MiB."""
+    def test_a_drop_behind_one_genuine_cap_warns_when_every_call_has_its_last_forced_false(self):
+        """P3: held 1000, dropped 7, ok and pass; and a forged `last` on every call of a spool sent through a closed
+        run's successor left the dropped events counted nowhere."""
+        a = self.run
+        self.cap_spool(extra=7)
+        self.idle_close_all()
+        self.after_return()
+        first = 1
+        for lines, sealed, skip in self.sp.batches():
+            self.send_batch(self.run, lines, dict(sealed, last=False), first, a["run_id"])
+            first += 1
+        gaps = [g["data"]["missed_events"] for g in self.gaps() if g["data"].get("run_id")]
+        self.assertEqual(sum(gaps), svc.spool.MAX_LINES + 7)
+        self.assertEqual(sum(w["dropped"] for w in self.wins()), 7)
+        status, problems = self.outages()
+        self.assertEqual((status, DROP.format(7) in [p.split(": ", 1)[1] for p in problems]), ("warn", True))
+
+    def test_a_forged_last_decides_no_epoch(self):
+        """A cut flush whose first call says `last` true is still the epoch its lines say: one flush, both gaps added."""
         a = self.run
         self.live()
-        seq = 1
-        for outage in range(3):
-            for k in range(24):
-                self.sp.append(a["run_id"], self.key, {"event": "pre", "tool_call_id": f"o{outage}-{k}", "tool": "Bash",
-                                                       "args": {"command": "x" * 120_000}, "decision": "allowed"}, 1, seq + k)
-            seq += 24
-            for lines, sealed, skip in self.sp.batches():
-                self.send_batch(a, lines, dict(sealed, last=False), seq + skip, a["run_id"])
-                seq += skip + 1
-                self.sp.ack(lines)
-            self.call(ME, "observe", **a, stream="s", client_seq=seq, source="a", trust="trusted", value="up")
-            seq += 1
-        self.pre("shown", seq)
-        self.sp.drop(a["run_id"], None, 1)
-        for lines, sealed, skip in self.sp.batches():
-            self.send_batch(a, lines, sealed, seq + 2 + skip, a["run_id"])
-        last = self.wins()[-1]
-        self.assertEqual((last["dropped"], last["integrity"]), (1, "dropped below its caps"))
-        self.assertLess(last["held_bytes"], svc.spool.MAX_BYTES)
+        for k in range(150):
+            self.pre(f"a{k}", 1 + k)
+        lines, sealed, skip = self.sp.batches()[0]
+        self.send_batch(a, lines, dict(sealed, last=True), 151 + skip, a["run_id"])
+        self.sp.ack(lines, False)
+        for k in range(5):
+            self.pre(f"b{k}", 152 + k)
+        self.flush(157)
+        self.assertEqual({w["epoch"] for w in self.windows()}, {0})
+        self.assertEqual(self.outages(), ("pass", []))
 
-    def test_events_dropped_at_the_byte_cap_are_not_flagged(self):
+    def test_a_call_with_no_line_and_a_seal_it_cannot_sign_that_names_dropped_events_warns(self):
+        """P2: it read ok in both verifiers: the seal's MAC is never checked for an index the signer already holds."""
+        lines, sealed = self.kept4()
+        self.send_batch(self.run, lines, sealed, 5, self.run["run_id"])
+        self.send_batch(self.run, [], {"n": 4, "dropped": 3, "mac": "0" * 64, "last": True}, 7, self.run["run_id"])
+        self.assertEqual([w["dropped"] for w in self.wins()], [0, 3])
+        status, problems = self.outages()
+        self.assertEqual((status, DROP.format(3) in [p.split(": ", 1)[1] for p in problems]), ("warn", True))
+
+    def test_an_honest_outage_that_hit_the_byte_cap_warns_too(self):
+        """P0: its dropped events really are missing from the record."""
         a = self.run
         self.live()
         seq, kept = 1, 0
@@ -1022,6 +1053,8 @@ class Round5(Outages):
             seq += skip + 1
         last = self.wins()[-1]
         self.assertEqual((last["dropped"], last["integrity"]), (1, "ok"))
+        status, problems = self.outages()
+        self.assertEqual((status, DROP.format(1) in [p.split(": ", 1)[1] for p in problems]), ("warn", True))
 
     def test_a_cut_flush_whose_first_outage_hit_the_cap_still_counts_its_dropped_events(self):
         a = self.run
@@ -1033,8 +1066,9 @@ class Round5(Outages):
             self.pre(f"b{k}", seq + 1 + k)
         self.flush(seq + 6)
         last = self.wins()[-1]
-        self.assertEqual((last["held"], last["dropped"], last["integrity"]), (svc.spool.MAX_LINES, 2, "ok"))
-        self.assertEqual(self.outages(), ("pass", []))
+        self.assertEqual((last["dropped"], last["integrity"]), (2, "ok"))
+        status, problems = self.outages()
+        self.assertEqual((status, [p.split(": ", 1)[1] for p in problems]), ("warn", [DROP.format(2)]))
 
     def test_a_second_outage_event_whose_send_was_written_and_its_answer_lost_is_a_duplicate(self):
         """N3: the cut flush's second outage: the first event's send at 152 was written, the signer died, the hook kept the

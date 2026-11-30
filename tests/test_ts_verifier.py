@@ -989,7 +989,7 @@ class Agreement(SignerBundles):
 
         def respell(files, manifest):
             k = next(x for x in files if x.startswith("runs/"))
-            files[k] = files[k].replace(b'"held":2', b'"held":2.0', 1).replace(b'"epoch":0', b'"epoch":0.0', 1)
+            files[k] = files[k].replace(b'"next":2', b'"next":2.0', 1).replace(b'"epoch":0', b'"epoch":0.0', 1)
         rewrite_bundle(plain, floaty, respell)
         _, rep = self.agree(floaty, trust)
         [line] = [c for c in rep.checks if c["check"] == "signer outages"]
@@ -1009,7 +1009,7 @@ class Agreement(SignerBundles):
 
         def respell(files, manifest):
             k = next(x for x in files if x.startswith("runs/"))
-            files[k] = files[k].replace(b'"dropped":3', b'"dropped":3.0', 1).replace(b'"held":2', b'"held":2e0', 1)
+            files[k] = files[k].replace(b'"dropped":3', b'"dropped":3.0', 1)
         rewrite_bundle(plain, floaty, respell)
         _, rep = self.agree(floaty, trust)
         [line] = [c for c in rep.checks if c["check"] == "signer outages"]

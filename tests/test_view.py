@@ -311,7 +311,7 @@ class Translate(unittest.TestCase):
 
     def window_rec(self, seq, **over):
         w = {"name": "spool.window", "source": "hook", "agent": "claude-code", "spooled_under": "r1", "first": 0, "lines": 1,
-             "next": 1, "epoch": 0, "base": -1, "held": 1, "held_bytes": 100, "sealed": 1, "last": True, "from_ts": "2026-10-10T16:59:00.000000Z",
+             "next": 1, "epoch": 0, "base": -1, "sealed": 1, "last": True, "from_ts": "2026-10-10T16:59:00.000000Z",
              "to_ts": "2026-10-10T17:00:03.000000Z", "gap_seq": 1, "missed_events": 1, "integrity": "ok", "duplicates": 0,
              "outside_bound": 0, "dropped": 0, "signer_up_since": "2026-10-10T16:59:59.000000Z", **over}
         return v2rec(seq, "ext", w, source="signer")

@@ -239,7 +239,7 @@ def spool_records(window=None, events=None, gap=True, late=None, gap_data=None, 
     second line coming in the window of the later gap, with a call the second outage kept."""
     base = "2026-10-09T"
     w = {"name": "spool.window", "source": "hook", "agent": "claude-code", "spooled_under": "run-a", "first": 0, "lines": 2,
-         "next": 2, "epoch": 0, "base": -1, "held": 2, "held_bytes": 400, "sealed": 2, "last": True, "from_ts": base + "11:59:00.000000Z", "to_ts": base + "12:00:00.000000Z",
+         "next": 2, "epoch": 0, "base": -1, "sealed": 2, "last": True, "from_ts": base + "11:59:00.000000Z", "to_ts": base + "12:00:00.000000Z",
          "gap_seq": 1 if gap else None, "missed_events": 2, "integrity": "ok", "duplicates": 0, "outside_bound": 0,
          "dropped": 0, "signer_up_since": base + "11:59:59.000000Z", **(window or {})}
     e = [{"name": "spool.event", "source": "hook", "window_seq": 2, "i": i, "ts": base + "11:59:30.000000Z",
@@ -251,7 +251,7 @@ def spool_records(window=None, events=None, gap=True, late=None, gap_data=None, 
                              **(gap_data or {})}, {})] if gap else []
     extra = []
     if late is not None:   # a result after the return, of a call the spool holds: a window of its own, with no gap
-        extra = [("ext", {**w, "first": 2, "lines": 1, "next": 3, "epoch": 2, "base": 1, "held": 1, "held_bytes": 200, "sealed": 3, "gap_seq": None,
+        extra = [("ext", {**w, "first": 2, "lines": 1, "next": 3, "epoch": 2, "base": 1, "sealed": 3, "gap_seq": None,
                           "missed_events": 0, "dropped": 0}, {}),
                  ("ext", {"name": "spool.event", "source": "hook", "window_seq": 5, "i": 2, "ts": base + "11:59:40.000000Z",
                           "event": "post", "mac": "ok", "salt_id": "ab" * 16, "tool_call_id": "t0", "status": "ok",
@@ -260,8 +260,8 @@ def spool_records(window=None, events=None, gap=True, late=None, gap_data=None, 
     rec = lambda x: ("ext", x, {"tool_call_id": x["tool_call_id"]})   # noqa: E731
     if cut is not None:   # records at run_seq 1 (gap), 2 (window), 3 (line), 4 (gap), 5 (window), 6 and 7 (lines)
         second = ("capture.gap", {**gaps[0][1], "reason": "stream s skipped client_seq 3..3", "missed_events": 1, **cut}, {})
-        w1 = {**w, "lines": 1, "next": 1, "held": 1, "last": False}
-        w2 = {**w, "first": 1, "lines": 2, "next": 3, "held": 3, "sealed": 3, "gap_seq": 4, "missed_events": 1}
+        w1 = {**w, "lines": 1, "next": 1, "last": False}
+        w2 = {**w, "first": 1, "lines": 2, "next": 3, "sealed": 3, "gap_seq": 4, "missed_events": 1}
         return [gaps[0], ("ext", w1, {}), rec(e[0]), second, ("ext", w2, {}),
                 rec({**e[1], "window_seq": 5}), rec({**e[0], "window_seq": 5, "i": 2, "tool_call_id": "t2"})]
     return [*gaps, ("ext", w, {}), *(rec(x) for x in e if kept), *extra]
@@ -294,8 +294,11 @@ def float_gap_bundle(log, out, spelled=b"2.0", **over):
     return out
 
 
+DROP_WARNING = ("{} event(s) of this outage aren't in the record: the hook left them undescribed (it keeps at most 1,000 "
+                "lines or 8 MiB unsent; that a cap was reached is the hook's word)")
+
 # the signer outages line of spool_bundle's: passes as the signer writes it, else a warning
-SPOOL_PASSES = ("as the signer writes it", "a result after the return", "events dropped with the cap reached",
+SPOOL_PASSES = ("as the signer writes it", "a result after the return",
                 "a flush a second outage cut", "a spool sent again that wrote and counted nothing")
 SPOOLS = {"as the signer writes it": {}, "a result after the return": {"late": {}},
           "a flush a second outage cut": {"cut": {}},
@@ -304,11 +307,12 @@ SPOOLS = {"as the signer writes it": {}, "a result after the return": {"late": {
               "gap": False, "kept": False, "window": {"first": None, "lines": 0, "duplicates": 2, "missed_events": 0}},
           "a spool sent again that counts events it didn't write": {
               "gap": False, "kept": False, "window": {"first": None, "lines": 0, "duplicates": 2, "missed_events": 0,
-                                                       "dropped": 2, "held": 1000}},
+                                                       "dropped": 2}},
           "a line that differs from the event at its seq": {"events": {"differs": True},
                                                             "gap_data": {"missed_events": 1}},
-          "events dropped with neither cap reached": {"window": {"dropped": 3}, "gap_data": {"missed_events": 5}},
-          "events dropped with the cap reached": {"window": {"dropped": 3, "held": 1000}, "gap_data": {"missed_events": 5}},
+          "events the hook left undescribed": {"window": {"dropped": 3}, "gap_data": {"missed_events": 5}},
+          "events the hook left undescribed and says its cap was reached": {
+              "window": {"dropped": 3, "sealed": 1000, "next": 2}, "gap_data": {"missed_events": 5}},
           "a result after the return that isn't marked late": {"late": {"late": None}},
           "a seal that counts fewer lines than the spool had reached": {"window": {"sealed": 1}},
           "an edited line": {"events": {"mac": "bad"}},
@@ -1925,33 +1929,32 @@ class TestExt(Case):
                 self.assertEqual((manifest["verifier_min_version"], manifest["verifier_version"]), ("1.4.0", "1.9.0"))
 
     def test_a_whole_number_a_spool_window_spells_as_a_float_is_read_as_that_number(self):
-        """`"held":2.0` signs the same canonical bytes as 2 and the TypeScript verifier can't tell them apart: neither may
+        """`"next":2.0` signs the same canonical bytes as 2 and the TypeScript verifier can't tell them apart: neither may
         warn on it (the shape check once took only an int)."""
         out = spool_bundle(self.log(f"fl-{random.random()}"), os.path.join(self.d, "plain.tkb"))
         floaty = os.path.join(self.d, "floaty.tkb")
 
         def respell(files, manifest):
             k = next(x for x in files if x.startswith("runs/"))
-            files[k] = files[k].replace(b'"held":2', b'"held":2.0', 1).replace(b'"epoch":0', b'"epoch":0.0', 1)
+            files[k] = files[k].replace(b'"next":2', b'"next":2.0', 1).replace(b'"epoch":0', b'"epoch":0.0', 1)
         rewrite_bundle(out, floaty, respell)
         rep, code = self.verify(floaty)
         [line] = [c for c in rep.checks if c["check"] == "signer outages"]
         self.assertEqual((code, line["status"]), (0, "pass"), line)
 
     def test_a_whole_number_spelled_as_a_float_is_said_as_that_number(self):
-        """P6: the warning for `"held":2e0` said `2.0 line(s)`, the TypeScript verifier's `2`."""
+        """P6: the warning for `"dropped":3.0` said `3.0 event(s)`, the TypeScript verifier's `3`."""
         out = spool_bundle(self.log(f"fs-{random.random()}"), os.path.join(self.d, "plain.tkb"), window={"dropped": 3},
                            gap_data={"missed_events": 5})
         floaty = os.path.join(self.d, "floaty.tkb")
 
         def respell(files, manifest):
             k = next(x for x in files if x.startswith("runs/"))
-            files[k] = files[k].replace(b'"dropped":3', b'"dropped":3.0', 1).replace(b'"held":2', b'"held":2e0', 1)
+            files[k] = files[k].replace(b'"dropped":3', b'"dropped":3.0', 1)
         rewrite_bundle(out, floaty, respell)
         [line] = [c for c in self.verify(floaty)[0].checks if c["check"] == "signer outages"]
         self.assertEqual(line["status"], "warn")
-        self.assertEqual([p.split(": ", 1)[1] for p in line["problems"]],
-                         ["3 event(s) were left undescribed with 2 line(s) kept: neither of the hook's caps was reached"])
+        self.assertEqual([p.split(": ", 1)[1] for p in line["problems"]], [DROP_WARNING.format(3)])
 
     def test_a_gap_count_spelled_as_a_whole_float_is_the_same_count(self):
         """F1: the Python verifier took a gap's `missed_events` only as an int, the TypeScript one as any number."""

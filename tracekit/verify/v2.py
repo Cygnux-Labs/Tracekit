@@ -344,8 +344,7 @@ def _approval_harness(rep, events):
               warn=True)
 
 
-SPOOL_MAX_LINES, SPOOL_MAX_BYTES = 1000, 8 << 20   # the hook's caps on a spool (tracekit.spool): a drop below both is a hide
-_SP_INTEGRITY = re.compile(r"ok|seal bad|dropped below its caps|(?:truncated|edited) at \d+")
+_SP_INTEGRITY = re.compile(r"ok|seal bad|(?:truncated|edited) at \d+")
 _SP_COMMIT = re.compile(r"hmac-sha256:[0-9a-f]{64}")
 _SP_TS = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z")
 
@@ -370,7 +369,7 @@ def _spool_shape(e):
     if d["name"] == "spool.window":
         ok = (isinstance(d.get("agent"), str) and isinstance(d.get("spooled_under"), str)
               and _WS_ID.fullmatch(d["spooled_under"]) and (d.get("first") is None or _sp_int(d["first"]))
-              and all(_sp_int(d.get(k)) for k in ("lines", "next", "epoch", "held", "held_bytes", "sealed", "missed_events", "duplicates",
+              and all(_sp_int(d.get(k)) for k in ("lines", "next", "epoch", "sealed", "missed_events", "duplicates",
                                                    "outside_bound", "dropped"))
               and _sp_int(d.get("base"), -1) and type(d.get("last")) is bool and _sp_ts(d.get("from_ts")) and _sp_ts(d.get("to_ts"))
               and (d.get("gap_seq") is None or _sp_int(d["gap_seq"])) and isinstance(d.get("integrity"), str)
@@ -404,9 +403,10 @@ def _spool_records(rep, events):
     record in another shape, an integrity that isn't ok, a line whose MAC failed or that differs from the event the run
     recorded at its client_seq, a time outside the window's bound, a window with no gap (but a late result's, or a
     spool sent again that wrote and counted nothing), a window
-    whose lines aren't the number it says, gaps whose windows don't add up to their count, events left undescribed with
-    neither of the hook's caps reached, a signer that was running when the window began, and a spool whose seal counts
-    more lines than the windows hold."""
+    whose lines aren't the number it says, gaps whose windows don't add up to their count, any events the hook left
+    undescribed (whether a cap was reached is the hook's word, so each such window warns), a signer that was running
+    when the window began, a window whose seal counts fewer lines than the spool had reached, and a spool whose seal
+    counts more lines than the windows hold."""
     windows, lines, bad, problems = [], [], [], []
     for e in events:
         if e.get("type") == "ext" and isinstance((e.get("data") or {}).get("name"), str) \
@@ -439,9 +439,10 @@ def _spool_records(rep, events):
             problems.append(f"{at}: the window has no client_counter_gap before it")
         else:
             by_epoch.setdefault((run, d["spooled_under"], d["epoch"]), []).append((at, d, mine))
-        if d["dropped"] and d["held"] < SPOOL_MAX_LINES and d["held_bytes"] < SPOOL_MAX_BYTES:
-            problems.append(f"{at}: {d['dropped']} event(s) were left undescribed with {d['held']} line(s) kept: "
-                            "neither of the hook's caps was reached")
+        if d["dropped"]:
+            problems.append(f"{at}: {d['dropped']} event(s) of this outage aren't in the record: the hook left them "
+                            "undescribed (it keeps at most 1,000 lines or 8 MiB unsent; that a cap was reached is the "
+                            "hook's word)")
         if d["sealed"] < d["next"]:
             problems.append(f"{at}: the seal counts {d['sealed']} line(s), fewer than the {d['next']} the spool had reached")
         if len(mine) != d["lines"]:

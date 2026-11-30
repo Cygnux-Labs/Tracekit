@@ -825,7 +825,7 @@ function checkApprovalHarness(rep: Report, events: J[]) {
     .slice(0, 20), true);
 }
 
-const SP_INTEGRITY = /^(ok|seal bad|dropped below its caps|(truncated|edited) at \d+)$/u, SP_TS = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/u;
+const SP_INTEGRITY = /^(ok|seal bad|(truncated|edited) at \d+)$/u, SP_TS = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/u;
 const spInt = (v: J, low = 0): boolean => typeof v === "number" && Number.isInteger(v) && v >= low;
 const spTs = (v: J): boolean => v === null || v === undefined || typeof v === "string" && SP_TS.test(v);
 const spHas = (d: J, k: string): boolean => d[k] !== undefined && d[k] !== null;
@@ -839,7 +839,7 @@ function spoolShape(e: J): J | null {
   if (!(get(e, "type") === "ext" && get(e, "source") === "signer" && isObj(d) && get(d, "source") === "hook")) return null;
   if (get(d, "name") === "spool.window") {
     return typeof get(d, "agent") === "string" && typeof get(d, "spooled_under") === "string" && WS_ID.test(d.spooled_under)
-      && (!spHas(d, "first") || spInt(d.first)) && ["lines", "next", "epoch", "held", "held_bytes", "sealed", "missed_events", "duplicates", "outside_bound",
+      && (!spHas(d, "first") || spInt(d.first)) && ["lines", "next", "epoch", "sealed", "missed_events", "duplicates", "outside_bound",
         "dropped"].every((k) => spInt(get(d, k))) && spInt(get(d, "base"), -1) && typeof get(d, "last") === "boolean" && spTs(get(d, "from_ts"))
       && spTs(get(d, "to_ts")) && (!spHas(d, "gap_seq") || spInt(d.gap_seq)) && typeof get(d, "integrity") === "string"
       && SP_INTEGRITY.test(d.integrity) && spTs(get(d, "signer_up_since")) ? d : null;
@@ -864,9 +864,10 @@ function spoolShape(e: J): J | null {
  * ext.spool.window and ext.spool.event (1.9.0): the hook's account of the calls it kept while the signer was down, which the
  * signer wrote after the client_counter_gap the missing client_seq values made: the hook's word, never a decision or a
  * result. A warning for a record in another shape, an integrity that isn't ok, a line whose MAC failed, a time outside the
- * window's bound, a window with no gap before it or one that disagrees with its gap's count, a signer that was already
- * running when the window began, and a spool whose seal counts more lines than the windows hold. `events` holds the
- * run's gaps too.
+ * window's bound, a window with no gap before it or one that disagrees with its gap's count, any events the hook left
+ * undescribed (whether a cap was reached is its word), a signer that was already running when the window began, a window
+ * whose seal counts fewer lines than the spool had reached, and a spool whose seal counts more lines than the windows
+ * hold. `events` holds the run's gaps too.
  */
 function checkSpoolRecords(rep: Report, events: J[]) {
   const windows: [J, J][] = [], lines: [J, J][] = [], bad: J[] = [], problems: string[] = [];
@@ -905,9 +906,9 @@ function checkSpoolRecords(rep: Report, events: J[]) {
       const k = `${run}/${d.spooled_under as string}/${str(d.epoch)}`;
       byEpoch.set(k, [...byEpoch.get(k) ?? [], [where, d, mine]]);
     }
-    if ((d.dropped as number) > 0 && (d.held as number) < 1000 && (d.held_bytes as number) < (8 << 20)) {
-      problems.push(`${where}: ${d.dropped as number} event(s) were left undescribed with ${d.held as number} line(s) kept: `
-        + "neither of the hook's caps was reached");
+    if ((d.dropped as number) > 0) {
+      problems.push(`${where}: ${d.dropped as number} event(s) of this outage aren't in the record: the hook left them `
+        + "undescribed (it keeps at most 1,000 lines or 8 MiB unsent; that a cap was reached is the hook's word)");
     }
     if ((d.sealed as number) < (d.next as number)) {
       problems.push(`${where}: the seal counts ${d.sealed as number} line(s), fewer than the ${d.next as number} the spool had reached`);

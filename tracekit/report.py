@@ -35,7 +35,7 @@ import sys
 import tempfile
 import time
 
-from . import __version__, view
+from . import __version__, spool, view
 from .agent_hooks import AGENT_NAMES
 from .core import local_time, middle, one_line
 from .format import canon, checkpoint
@@ -352,10 +352,13 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
                 totals["answered"].update(_answer(a) for a in rv["approvals"]
                                           if a["decision"] in ("approve", "reject") and a["tool_use_id"] in held)
                 totals["gaps"].update(rv["gaps"])
+                lacks = spool.read(mine)[1]
                 for x in mine:
                     d = x["event"].get("data") or {}
                     if x["event"]["type"] == "ext" and d.get("name") == "spool.window" and type(d.get("lines")) is int:
-                        outages.update(windows=1, events=d["lines"], failed=d.get("integrity") != "ok")
+                        cut = any(n.startswith("the seal counts")
+                                  for n in lacks.get((x["event"]["run_id"], x["event"].get("run_seq")), []))
+                        outages.update(windows=1, events=d["lines"], failed=d.get("integrity") != "ok" or cut)
                 words.update(rv.get("gap_words", {}))
         finally:
             r.close()

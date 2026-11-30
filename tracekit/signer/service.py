@@ -4265,7 +4265,9 @@ class SignerService:
             known, own = run["spooled"].get(under), self.log.runs.get((tenant, under)) or {}
             nxt = max(known["next"] if known else 0, own.get("spool_next", 0))   # (what counts as new: the spool's own)
             gap, same_run, now = skipped(run, req), under == run["run_id"], now_ts()
-            cont_epoch = bool(known) and known.get("last") is False   # a later call of the flush, a second outage's gap or not
+            # a flush still going (its last window left lines its seal counts: a fact of the lines, never the hook's `last`),
+            # a second outage's gap or not
+            cont_epoch = bool(known) and known["sealed"] > known["next"]
             cont = cont_epoch and same_run and not gap   # (a gap's own: another run's spool, each call; a flush a second
             # outage cut, the new gap)
             fresh = [x for x in lines if x["i"] >= nxt]
@@ -4277,8 +4279,9 @@ class SignerService:
                     problems.append((x["i"], "edited at"))
                 expect = x["i"] + 1
             problems.sort()
-            integrity = f"{problems[0][1]} {problems[0][0]}" if problems else "seal bad" if not sealed else \
-                f"truncated at {expect}" if seal.get("last") and expect < seal["n"] else "ok"
+            # (a tail the seal counts and no call brought is the verifiers' to say, from the windows: a call that isn't the
+            # last holds fewer lines than its seal counts)
+            integrity = f"{problems[0][1]} {problems[0][0]}" if problems else "seal bad" if not sealed else "ok"
             base = known["base"] if cont_epoch else last_seq(run, stream)   # the stream's last value before the flush's first call
             dups, differs, late, todo = 0, set(), set(), []
             for x in fresh:
@@ -4293,15 +4296,9 @@ class SignerService:
                 todo.append(x)
             dups += len(lines) - len(fresh)
             weight = lambda x: 0 if x["i"] in late or x["i"] in differs else x.get("events", 1)   # noqa: E731
-            size = sum(len(json.dumps(x, separators=(",", ":"), ensure_ascii=False).encode()) + 1 for x in fresh)
-            # the most lines and bytes the spool held at once (what its caps are about): a flush's calls carry one seal, so
-            # a call with another opens an outage's account, its lines the seal counts past the index the signer is at; a
-            # hook's `last` is not the seal's (an agent can flip it), so the epoch's total is no measure of the spool
-            flush = bool(known) and known.get("n") == seal["n"]
-            flush_bytes = known.get("fb", 0) + size if flush else size
-            held = max(known["held"] if cont_epoch else 0, 0 if flush else seal["n"] - nxt)
-            held_bytes = max(known["bytes"] if cont_epoch else 0, flush_bytes)
-            dropped = seal["dropped"] if seal.get("last") and (todo or gap or not (known or dups)) else 0   # (not a resend's)
+            # the events past the hook's caps are counted once, by the call that delivers the spool's last line (or, with no
+            # line left to send, the one that carries the seal); never by a resend, and never because of a `last` flag
+            dropped = seal["dropped"] if max(nxt, expect) >= seal["n"] and (todo or gap or not (known or dups)) else 0
             if cont:
                 epoch, new, gap_seq, missed = known["epoch"], False, known["gap"], 0
                 bound = {"from": known["from"], "to": known["to"]}
@@ -4322,23 +4319,17 @@ class SignerService:
                         "from_ts": bound["from"], "to_ts": now,
                         "reason": f"run {under[:128]} ended before its hook could send {missed} event(s); the hook kept "
                                   "them (spool), and this run signs its account"}, source="signer", ts=now)
-            # the events past the hook's caps are counted once, by the call that ends the flush; a drop with neither cap
-            # reached at once is the hook's account of what it hid
-            if integrity == "ok" and dropped and held < spool.MAX_LINES and held_bytes < spool.MAX_BYTES:
-                integrity = "dropped below its caps"
             outside = sum(1 for x in todo if x["i"] not in late and not bound["from"] <= x["ts"] <= bound["to"]) \
                 if bound["from"] else 0
             window = {"name": "spool.window", "source": "hook", "agent": run.get("agent", "agent"), "spooled_under": under,
                       "first": todo[0]["i"] if todo else None, "lines": len(todo), "next": max(nxt, expect),
-                      "epoch": epoch, "base": base, "held": held, "held_bytes": held_bytes,
-                      "sealed": seal["n"], "last": seal.get("last") is True, "from_ts": bound["from"],
+                      "epoch": epoch, "base": base, "sealed": seal["n"], "last": seal.get("last") is True, "from_ts": bound["from"],
                       "to_ts": bound["to"], "gap_seq": gap_seq, "missed_events": missed, "integrity": integrity,
                       "duplicates": dups, "outside_bound": outside, "dropped": dropped, "signer_up_since": self._up_since}
             wseq = tx.event(run, req, "ext", window, source="signer",
                             gap_ts=bound["to"] if gap and same_run else None)
             tx.set(run["spooled"], under, {"next": window["next"], "from": bound["from"], "to": bound["to"],
-                                           "gap": gap_seq, "last": window["last"], "epoch": epoch, "base": base, "held": held,
-                                           "bytes": held_bytes, "n": seal["n"], "fb": flush_bytes})
+                                           "gap": gap_seq, "epoch": epoch, "base": base, "sealed": seal["n"]})
             if own:
                 tx.set(own, "spool_next", max(own.get("spool_next", 0), window["next"]))
             for x in todo:
