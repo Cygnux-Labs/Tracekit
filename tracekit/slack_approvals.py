@@ -17,8 +17,8 @@ The signer authorizes the bridge's identity for approval_list, approval_get and 
 approver is `slack:<team>/<user>`, and the signer checks it (or one of `groups` the user is in) against its approvers
 and its self-approval rule. A callback is answered only with a valid v0 signature, a timestamp within WINDOW_S of now,
 and a signature not seen before. What the agent chose (tool, arguments, reason) is posted as plain text, never mrkdwn.
-An approval an agent approver's answer can still decide (its summary's `agent`) is not posted; it is once people must
-answer it: escalated, in shadow mode, or with agent approvals switched off (docs/approvals.md).
+Every approval waiting for a person is posted at once, also one an agent approver may answer after `person_wait_s`
+(its summary's `agent`): a person is asked first (docs/approvals.md).
 """
 import hashlib
 import hmac
@@ -172,8 +172,8 @@ class Bridge:
                     p["state"] = before   # the next poll tries again
 
     def poll(self):
-        """Post the approvals waiting for a person's answer that are not posted yet (never one an agent approver's
-        answer can still decide); update the posted ones whose state moved."""
+        """Post the approvals waiting for a person's answer that are not posted yet (also one an agent approver may
+        answer once its wait is over); update the posted ones whose state moved."""
         live, page = {}, {"next_cursor": None}
         while True:
             page = self.signer.approval_list({"cursor": page["next_cursor"]} if page["next_cursor"] else {})
@@ -183,7 +183,7 @@ class Bridge:
         # lean: what was posted is kept in memory, so a restart posts the pending approvals again; persist the
         # message ids if duplicates after a restart matter
         for aid, x in live.items():
-            if x["state"] == "requested" and aid not in self.posted and not x.get("agent"):
+            if x["state"] == "requested" and aid not in self.posted:
                 try:   # one approval that can't be posted doesn't hold back the others
                     a = self.signer.approval_get({"approval_id": aid})
                     ts = self.slack("chat.postMessage", channel=self.cfg["channel"], text="Tracekit approval requested",

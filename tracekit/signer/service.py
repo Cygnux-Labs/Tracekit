@@ -1402,7 +1402,8 @@ class SignerService:
             lambda lo, hi: self.log.storage.iter_range(lo, hi), self._cited, start, self.metrics.outbox_failures)
             for w in webhooks if "incident" in w["events"]]
         self._webhooks += [webhook.Sender(address, events, None, self.metrics.webhook_dropped, fmt=fmt, home=data_dir,
-                                           person_wait_s=(approvals or {}).get("person_wait_s", PERSON_WAIT_S))
+                                           person_wait_s=(approvals or {}).get("person_wait_s", PERSON_WAIT_S),
+                                           holds=self._notice_info)
                            for fmt, address, events in notice.targets(notices, data_dir)]   # what the person is told
         # before the startup checks, so their records go out too; then the containment's own follow-up
         self.log.observers += [w.put for w in self._webhooks] + [self._after_write]
@@ -1453,6 +1454,14 @@ class SignerService:
         if veto >= self.ttl_s:
             raise ValueError(f"an approval.agent veto_s of {veto} s is not under approvals.ttl_s ({self.ttl_s} s): "
                              "every agent approval would expire before it may run")
+        if self._agents and self.person_wait_s >= self.ttl_s:
+            raise ValueError(f"approvals.person_wait_s ({self.person_wait_s} s) is not under approvals.ttl_s "
+                             f"({self.ttl_s} s): every approval would expire before an agent approver may answer it")
+        if self._agents and self.person_wait_s + self.agent_timeout_s > self.ttl_s:
+            logging.getLogger(__name__).warning(
+                "tracekit signer: approvals.person_wait_s + agent_timeout_s (%s s) is over approvals.ttl_s (%s s): an "
+                "approval no agent answers expires before it is handed back to people", self.person_wait_s +
+                self.agent_timeout_s, self.ttl_s)
         self._swept = self._noted = time.monotonic()
         self._args_dir = os.path.join(data_dir, "approvals")   # approval_id -> the encrypted args of a live approval
         # lean: passkeys live in this signer's data_dir; one store shared by replicas once a central signer has several
@@ -2468,6 +2477,19 @@ class SignerService:
         target = _escaped("; ".join(" ".join(v) for v in p["key"]["target"].values()))   # the agent's own words
         return {"approval_id": pid, "by": _escaped(p.get("by", "a person"))[:256], "at": _iso(p["at"]),
                 **({"target": target[:1024]} if target else {})}
+
+    def _notice_info(self, aid):
+        """What the person's notices say of approval `aid` (notice.Words): from the signer's own record of it, live or
+        ended, so a hold asked before a restart is still told. None when the signer holds no such approval."""
+        a = self.log.approvals.get(aid) or self.log.ended.get(aid)
+        if a is None:
+            return None
+        agent = a.get("agent") or {}
+        live = aid in self.log.approvals and agent.get("eligible")
+        return {"tool": a["tool"], "rule_ids": a["rule_ids"], "ai": bool(a.get("ai")), "eligible": bool(live),
+                "shadow": bool(live and (self._demoted(a) or any(r["approval"]["agent"]["mode"] == "shadow"
+                                                                 for r in self._agent_rules(agent["rules"])))),
+                "answered": (a.get("answered") or {}).get("kind")}
 
     def _wait_s(self, a):
         """How long a person answers approval `a` before an agent may: `person_wait_s` for any approval an agent
@@ -4375,6 +4397,21 @@ class SignerService:
         found.sort(key=lambda aid: self.log.approvals[aid].get("not_before", "") > now)   # stable: oldest first
         return prefer if prefer in found else found[0] if found else None
 
+    def _pending_twin(self, key, call, digest):
+        """(on the writer) The approval of run `key` still waiting for an answer to exactly the call `call` (decided
+        `ask`, args digest `digest`): the agent's retry of it, under a new tool call id, joins that hold instead of
+        opening another (one notice, one agent review). The same tool, arguments (the commitment opens with the digest),
+        rules and policy, never an incident's hold; a different argument is a new hold."""
+        if not (call and call["decision"] == "ask" and digest and self._same(call, digest)):
+            return None
+        now = _iso(time.time())
+        return next((aid for aid, a in self.log.approvals.items()
+                     if a["run_key"] == key and a["state"] == "requested" and not a.get("incident_id")
+                     and (a.get("agent") or {}).get("eligible")   # lean: holds an agent may answer only (the review cap)
+                     and a["tool"] == call["tool"] and a.get("via") == call.get("via")
+                     and a["policy_hash"] == self.policy.policy_hash and set(call["rule_ids"]) <= set(a["rule_ids"])
+                     and a["expires_at"] > now and self._opens(a["commitment"], a["label"], digest)), None)
+
     def _said_no(self, key, tool, via, digest):
         """(on the writer) What an `ask` for `tool` with args digest `digest` in run `key` tells the agent and the
         person when the latest answer to the same call (an approval of it, as _reusable matches it) was a no, rejected
@@ -4422,6 +4459,9 @@ class SignerService:
                 a = self.log.approvals[reuse]   # an agent's veto delay has passed (_waiting)
                 return {"approval_id": reuse, "state": "requested" if _waiting(a, time.time()) else "approved",
                         "expires_at": a["expires_at"]}
+            if pending := self._pending_twin(key, call, digest):   # the same call retried while it waits: one hold,
+                return {"approval_id": pending, "state": "requested",   # one notice, one agent review
+                        "expires_at": self.log.approvals[pending]["expires_at"]}
             # a held run's approvals: answered by people only, on a budget of the run's own, not its owner's
             held = run.get("held") or []   # the hold a call was decided under, while it still holds the run
             iid = call.get("incident") if call.get("incident") in held else held[0] if held else None
