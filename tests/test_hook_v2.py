@@ -1350,8 +1350,9 @@ class HookV2(unittest.TestCase):
             "codex": ("PLUGIN_ROOT", "PreToolUse", lambda g: g["hooks"][0]["command"],
                       lambda tid, c: {"session_id": "cx", "turn_id": "1", "hook_event_name": "PreToolUse",
                                       "tool_name": "Bash", "tool_use_id": tid, "tool_input": {"command": c}},
-                      lambda out: set(out) == {"hookSpecificOutput"} and
-                      out["hookSpecificOutput"]["permissionDecision"] == "deny"),
+                      lambda out: set(out) <= {"hookSpecificOutput", "systemMessage"} and   # (the link: the person's)
+                      out["hookSpecificOutput"]["permissionDecision"] == "deny" and
+                      "token=" not in out["hookSpecificOutput"]["permissionDecisionReason"]),
             "copilot": ("COPILOT_PLUGIN_ROOT", "preToolUse", lambda g: g["bash"],
                         lambda tid, c: {"sessionId": "cp", "toolCallId": tid, "toolName": "bash",
                                         "toolArgs": {"command": c}},
