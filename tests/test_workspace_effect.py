@@ -140,10 +140,10 @@ class Look(unittest.TestCase):
         for cmd in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
             subprocess.run(["git", "-C", self.root, *cmd], check=True, capture_output=True)
 
-    def between(self, act):
-        before = workspace.snapshot(self.root)
+    def between(self, act, budget_s=workspace.BUDGET_S):
+        before = workspace.snapshot(self.root, budget_s)
         act()
-        return workspace.changes(before, workspace.snapshot(self.root))
+        return workspace.changes(before, workspace.snapshot(self.root, budget_s))
 
     def ops(self, report):
         return {(c["op"], c["path"]): c for c in report["changes"]}
@@ -178,7 +178,7 @@ class Look(unittest.TestCase):
 
     def test_a_call_that_changes_nothing_is_no_report(self):
         self.git_repo()
-        self.assertIsNone(self.between(lambda: None))
+        self.assertIsNone(self.between(lambda: None, budget_s=5))   # a loaded runner's git can miss the 100 ms cut, and an empty look cut is a true record
 
     def test_an_edit_between_two_calls_is_not_a_change_of_either(self):
         self.git_repo()
@@ -304,13 +304,16 @@ class Look(unittest.TestCase):
             start = time.perf_counter()
             subprocess.run([*workspace.GIT, "-C", self.root, *workspace.STATUS], capture_output=True, check=True)
             return time.perf_counter() - start
+        def look(n):
+            start = time.perf_counter()
+            before = workspace.snapshot(self.root)
+            write(self.root, "d0/f0.txt", f"edited {n}")
+            report = workspace.changes(before, workspace.snapshot(self.root))
+            took = time.perf_counter() - start
+            self.assertEqual((len(report["changes"]), report["truncated"]), (1, False))
+            return took
         bare = min(bare_status() for _ in range(5))
-        start = time.perf_counter()
-        before = workspace.snapshot(self.root)
-        write(self.root, "d0/f0.txt", "edited")
-        report = workspace.changes(before, workspace.snapshot(self.root))
-        took = time.perf_counter() - start
-        self.assertEqual((len(report["changes"]), report["truncated"]), (1, False))
+        took = min(look(n) for n in range(10))   # the fastest of 10, as the bare status is the fastest of 5: a busy machine slows both
         self.assertLess(took, 2 * (bare + 0.004))
 
 

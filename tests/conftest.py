@@ -168,6 +168,23 @@ def _isolated_env():
                     "(urllib.request.build_opener) or run it in a child process")
 
 
+@pytest.fixture(autouse=True)
+def _empty_client_home():
+    """The session's client home carries config.json and runs/ from one test to the next unless it is emptied."""
+    yield
+    home = os.environ.get("TRACEKIT_CLIENT_HOME")
+    if home and os.path.isdir(home) and os.path.basename(home).startswith("tk-client-"):
+        for name in os.listdir(home):
+            path = os.path.join(home, name)
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+
+
 # The real home's Tracekit folders, each with what places it, as the session starts. A test that makes one wrote outside
 # its temp dirs, and the dev data dir also turns the plugin's hook from warning to blocking (#515). Silent where they
 # already exist; a folder made outside any test (setUpClass, a module fixture) fails the session at its end.
