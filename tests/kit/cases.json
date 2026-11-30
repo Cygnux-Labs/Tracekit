@@ -117,6 +117,8 @@
   "kit/vectors/retire-self-signed.tkb": "c33f9ed5549c282c2f5fddb0ac8177497e44b4621890371a1f1e735a77db89f5",
   "kit/vectors/review-outside-findings-run.tkb": "ce516ebc20da616e35560775bbf86a1cac8ef16cad20e82e67b8ae3d553a2d8e",
   "kit/vectors/rotated.tkb": "d2c0a1877a943d67206f753e1cfd0f33e4698699602450681df002ae88a37a7c",
+  "kit/vectors/run-label-app-allowed-non-harness.tkb": "1d2d4ba4f482a9f8b30ed83059bc844038999c0244401f182093befba73bb8fb",
+  "kit/vectors/run-label-approval-harness-missing-app-allowed.tkb": "1826b4daa967f8fd8f141a8a25fe166249752d61af3af937a803a4086471e2b4",
   "kit/vectors/run-label-approval-harness-not-in-place.tkb": "f1bcde27ee096314fa849d17c28672e126305f99a71ef0b82a4454072345a273",
   "kit/vectors/run-label-approval-harness-not-signer.tkb": "b4f246b604039dcedf36eaf9d67f4552c594c166242b5dcbd46971ff23d049ed",
   "kit/vectors/run-label-approval-harness.tkb": "da8bf7a4502206a7a3e5396d5f71fa6ac8651eb0cf7a71d203c927ba85af0026",
@@ -1338,6 +1340,34 @@
     "run labels"
    ],
    "decided_by": "§3 (run labels: only a signer-written approval.harness sets labels), §11 step 9",
+   "addon": "run labels",
+   "needs": "1.9.0"
+  },
+  {
+   "name": "a label citing an approval.harness without app_allowed",
+   "input": "kit/vectors/run-label-approval-harness-missing-app-allowed.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 1,
+   "verdict": "FAILED",
+   "level": null,
+   "failed_check": [
+    "run labels"
+   ],
+   "decided_by": "§3 (run labels: citing approval.harness requires app_allowed: true), §11 step 9",
+   "addon": "run labels",
+   "needs": "1.8.0"
+  },
+  {
+   "name": "a label with app_allowed true citing a flag decision",
+   "input": "kit/vectors/run-label-app-allowed-non-harness.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 1,
+   "verdict": "FAILED",
+   "level": null,
+   "failed_check": [
+    "run labels"
+   ],
+   "decided_by": "§3 (run labels: app_allowed requires an in-place approval.harness source), §11 step 9",
    "addon": "run labels",
    "needs": "1.9.0"
   },
