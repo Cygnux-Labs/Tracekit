@@ -198,7 +198,8 @@ def _where(d):
 class Words:
     """Records to sentences, one signer's stream at a time: it remembers a call between its decision and its result."""
 
-    def __init__(self):
+    def __init__(self, person_wait_s=None):
+        self.person_wait_s = person_wait_s   # the signer's approvals.person_wait_s: how long the person has before an agent may answer
         self.calls = collections.OrderedDict()   # tool_use_id -> [tool, what it is, whether it ran under an approval or the app's allow, the app]
         self.decisions = {}                      # decision_id -> (tool, rule_ids), until its approval request
         self.asked = collections.OrderedDict()   # approval_id -> (tool, why it is held), for what happens to it after
@@ -242,10 +243,11 @@ class Words:
             tool, ids = self.decisions.get(d.get("decision_id"), ("a tool", d.get("rule_ids") or []))
             self._keep(self.asked, d["approval_id"], (tool, _why(ids)))
             eligible = (d.get("agent") or {}).get("eligible")
-            then = (" Your earlier approval of a call like this lets the AI approver decide it at once; you will be told."
-                    if eligible and d.get("ai") else
-                    " If you haven't answered soon, an agent approver may decide it and you will be told." if eligible
-                    else "")
+            wait = f"within {self.person_wait_s} s" if self.person_wait_s else "soon"
+            prec = ", ".join(((d.get("ai") or {}).get("precedents") or {}).get("approve", ())[:3])
+            then = (f" If you don't answer {wait}, the AI approver may decide, relying on your approval of {prec}; "
+                    "you will be told." if eligible and prec else
+                    f" If you don't answer {wait}, an agent approver may decide; you will be told." if eligible else "")
             return "ask", (f"Your agent is trying this and waits for you: {_why(ids)} ({tool}). Are you sure? "
                            f"`tracekit approvals show {d['approval_id']}`.{then}{_ids(ids)}"), f"#approval={d['approval_id']}"
         if t in ("approval", "approval.escalated", "approval.expired") and d.get("approval_id") in self.asked:

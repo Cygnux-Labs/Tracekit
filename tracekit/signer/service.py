@@ -424,8 +424,9 @@ APPROVAL_KEYS = {"self_approval", "approvers", "break_glass", "persons", "webaut
 AGENT_METHODS = frozenset({"approval_list", "approval_review", "approval_decide", "status"})
 AGENT_CONSUME_S, AGENT_TIMEOUT_S = 300, 600
 # a hold an agent approver may answer is a person's first: the agent may answer after this many seconds with no person's
-# answer (0: at once); 5 minutes is time to see a notice and answer, well inside ttl_s and agent_timeout_s
-PERSON_WAIT_S = 300
+# answer (0: at once); a minute is time to see a notice where the person works and answer it, and a working agent
+# doesn't stall long when they are away
+PERSON_WAIT_S = 60
 # anti-shopping: approvals routed to agents per run, and per tenant per window; past them, people answer
 # lean: fixed caps; make them approvals.* keys if deployments need others
 AGENT_REVIEWS_PER_RUN, AGENT_REVIEWS_PER_TENANT, AGENT_REVIEWS_WINDOW_S = 10, 1000, 3600
@@ -1400,7 +1401,8 @@ class SignerService:
             os.path.join(data_dir, f"outbox-{hashlib.sha256(w['url'].encode()).hexdigest()[:16]}.json"),
             lambda lo, hi: self.log.storage.iter_range(lo, hi), self._cited, start, self.metrics.outbox_failures)
             for w in webhooks if "incident" in w["events"]]
-        self._webhooks += [webhook.Sender(address, events, None, self.metrics.webhook_dropped, fmt=fmt, home=data_dir)
+        self._webhooks += [webhook.Sender(address, events, None, self.metrics.webhook_dropped, fmt=fmt, home=data_dir,
+                                           person_wait_s=(approvals or {}).get("person_wait_s", PERSON_WAIT_S))
                            for fmt, address, events in notice.targets(notices, data_dir)]   # what the person is told
         # before the startup checks, so their records go out too; then the containment's own follow-up
         self.log.observers += [w.put for w in self._webhooks] + [self._after_write]
@@ -2468,10 +2470,9 @@ class SignerService:
                 **({"target": target[:1024]} if target else {})}
 
     def _wait_s(self, a):
-        """How long a person answers approval `a` before an agent may: `person_wait_s` for an approval an agent's
-        bounds make answerable (approval.agent), none for one a person's own earlier approval covers (a precedent: it
-        has an `ai`), which the AI approver answers at once."""
-        return 0 if a.get("ai") or not (a.get("agent") or {}).get("eligible") else self.person_wait_s
+        """How long a person answers approval `a` before an agent may: `person_wait_s` for any approval an agent
+        may answer, the AI approver's precedent ones too."""
+        return self.person_wait_s if (a.get("agent") or {}).get("eligible") else 0
 
     def _person_first(self, a):
         """Why an agent may not answer approval `a` yet, or None: a person was told when it was asked and answers

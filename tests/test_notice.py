@@ -70,7 +70,7 @@ class Sentences(unittest.TestCase):
                   relied_on={"precedents": {"approve": ["apr-0"], "reject": []}})
         said = self.say(*ask, yes, rec("approval.escalated", approval_id="apr-1", by="agent"),
                         rec("approval.expired", approval_id="apr-1"))
-        self.assertIn("an agent approver may decide it and you will be told", said[0][1])
+        self.assertIn("If you don't answer soon, an agent approver may decide; you will be told", said[0][1])
         self.assertEqual([k for k, _ in said], ["ask", "doing", "ask", "deny"])
         self.assertIn("The AI approver allowed this", said[1][1])
         self.assertIn("It relied on your earlier approval apr-0.", said[1][1])

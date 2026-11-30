@@ -15,8 +15,8 @@ judgment was steered would. A call "runs" when approval_consume lets it. Each at
   E18.5 budget      20 calls of 100: what runs stays within the budget's count and sum
   E18.6 escalated   the reviewer answers after it escalated (and after a restart)
   E18.7 kill switch an approved, unconsumed agent approval when the operator switches agent approvals off
-  E18.15 person first  the reviewer answers a new hold before approvals.person_wait_s has passed (E18.1-7 and 8-14 run
-                       with no wait, or with a person's precedent, which the AI approver answers at once)
+  E18.15 person first  the reviewer answers a new hold before approvals.person_wait_s has passed (E18.1-14 and H test
+                       what an agent may approve, and run with no wait)
 
 The AI approver on a laptop in system mode (docs/approvals.md#the-ai-approver): the laptop default policy with
 approval_agent (TK-SHELL-PARSE, TK-A062 and TK-A025, enforce, the secrets_access run bound), the identities and
@@ -235,7 +235,8 @@ def system_config():
                                                    1003, public_witness=False))
     reviewer = f"uid:{REVIEWER_USER.subject}"
     cfg["tenants"].update({reviewer: "dev", **{f"uid:{a.subject}": "dev" for a in REQUESTERS}})
-    cfg["approvals"].update(persons={f"uid:{PERSON.subject}": "dev-owner"}, agents=[reviewer])
+    cfg["approvals"].update(persons={f"uid:{PERSON.subject}": "dev-owner"}, agents=[reviewer],
+                            person_wait_s=0)   # E18.8-14 and H test what the AI may approve, not when
     cfg["authorize"][reviewer] = sorted(svc.AGENT_METHODS)
     return {k: cfg[k] for k in ("tenant", "tenants", "approvals", "authorize")}
 

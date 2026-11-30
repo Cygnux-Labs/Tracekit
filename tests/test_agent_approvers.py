@@ -420,7 +420,7 @@ class TestPersonFirst(Case):
 
     def told(self):
         """The notices the signer's records say, in order: (kind, sentence)."""
-        words = notice.Words()
+        words = notice.Words(self.WAIT)
         return [x[:2] for e in self.events() if (x := words(e))]
 
     def test_the_agent_may_not_answer_before_person_wait_s_and_the_person_is_told_at_once(self):
@@ -435,7 +435,7 @@ class TestPersonFirst(Case):
         [(kind, said)] = self.told()
         self.assertEqual(kind, "ask")
         self.assertIn(f"`tracekit approvals show {aid}`", said)
-        self.assertIn("If you haven't answered soon, an agent approver may decide it and you will be told", said)
+        self.assertIn(f"If you don't answer within {self.WAIT} s, an agent approver may decide; you will be told", said)
 
     def test_a_persons_answer_within_the_wait_decides_and_the_agent_never_answers(self):
         aid, _ = self.ask()

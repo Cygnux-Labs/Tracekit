@@ -347,7 +347,7 @@ approvals:
   persons: {"slack:T0123/U0456": alice}
   agents: ["mtls:spiffe://acme/reviewer"]                # exact identities: no prefix, no group
   agent_consume_s: 300      # an agent's approval is consumed within this, or never (default 300)
-  person_wait_s: 300        # a person answers first: an agent may answer after this, with none (default 300; 0 = at once)
+  person_wait_s: 60         # a person answers first: an agent may answer after this, with none (default 60; 0 = at once)
   agent_timeout_s: 600      # no agent answer by then, counted from its turn: the signer escalates to people (default 600)
   ttl_s: 3600               # every approval's lifetime (default 3600)
 ```
@@ -402,17 +402,19 @@ person rejects or revokes it, the same tool with the same arguments, or the same
 person's to answer for the rest of the run; asking again writes a signed `capture.gap{reask_after_reject}`. A run
 gets at most 10 agent reviews and a tenant 1000 an hour; past them, people answer.
 
-**A person is asked first.** A hold an agent's bounds make answerable (`approval.agent`) is a person's from the moment it
-is asked: the person gets the same notice as for any hold ([notices](notices.md): it adds that an agent approver may
-decide it if nobody answers soon), and the Slack bridge posts it at once. Until `person_wait_s` (default 300 s, 0 for the
-old agent-first order) has passed since the request, the agent can't answer it: `approval_decide` and `approval_review`
+**A person is asked first.** A hold an agent approver may answer (an `approval.agent` rule's, or the AI approver's) is a
+person's from the moment it is asked: the person gets the same notice as for any hold ([notices](notices.md): it adds
+that an agent approver may decide it if they don't answer within the wait, and which earlier approval the AI approver
+would rely on), and the Slack bridge posts it at once. Until `person_wait_s` (default 60 s: enough to see the notice where
+you work and answer it, short enough that a working agent doesn't stall long when you are away; 0 for the old
+agent-first order) has passed since the request, the agent can't answer it: `approval_decide` and `approval_review`
 are refused (`a person answers first …`), `approval_list` with `for: agent` leaves it out, and a person's answer decides.
 With no person's answer the agent may answer once the wait is over, its answer is recorded as before, and the person is
 told what it decided. If it doesn't answer within `agent_timeout_s` of its turn, the hold is escalated to people
 only (`approval.escalated`); with no agent approver at all, it waits as a people-only hold and expires with `ttl_s`
 (`approval.expired`), the call doesn't run, and the person is told. A hold a person's own earlier approval covers (the
-AI approver's precedent, [below](#the-ai-approver)) isn't held to the wait: the AI approver answers it at once and the
-notice names the approval it relied on. A grant ([above](#approve-calls-like-this-one-grants)) releases a call before any
+AI approver's precedent, [below](#the-ai-approver)) waits too: the AI judging that an earlier approval covers a call is
+still the AI deciding, so the person is asked first and the notice names the approval it relied on. A grant ([above](#approve-calls-like-this-one-grants)) releases a call before any
 hold, and its notice names the grant. The wait is the signer's own setting, counted from the signed `approval.request`.
 
 **What the reviewer sees.** `approval_review {approval_id}`: the tool, the rule ids with the policy's `reason` and

@@ -68,7 +68,8 @@ def engine(**over):
 class Case(unittest.TestCase):
     policy = {}   # approval_agent overrides
     approvals = {"approvers": [f"uid:{ALICE.subject}"], "persons": {f"uid:{ALICE.subject}": "alice"},
-                 "agents": [f"uid:{REVIEWER.subject}"], "self_approval": "deny"}
+                 "agents": [f"uid:{REVIEWER.subject}"], "self_approval": "deny",
+                 "person_wait_s": 0}   # these test the AI approver's logic, not the order: it answers at once
 
     def setUp(self):
         self.dir = ts.tmpdir(self)
@@ -326,19 +327,6 @@ class TestPrecedent(Case):
         self.assertEqual(a2["ai"]["precedents"], {"approve": [aid], "reject": []})
         self.assertEqual(self.ai(aid2)["state"], "approved")
 
-    def test_a_persons_own_earlier_approval_covers_it_at_once_and_the_notice_names_it(self):
-        self.assertEqual(self.s.person_wait_s, svc.PERSON_WAIT_S)   # the default wait: a precedent is not held to it
-        p = self.precedent()
-        aid, a = self.ask()
-        self.assertTrue(a["agent"]["eligible"])
-        self.assertEqual(self.s.call(REVIEWER, "approval_list", {"for": "agent"})["approvals"][0]["approval_id"], aid)
-        self.assertEqual(self.ai(aid)["state"], "approved")
-        words = notice.Words()
-        said = [x[:2] for e in self.events() if (x := words(e))]
-        self.assertEqual([k for k, _ in said], ["ask", "ask", "doing"])
-        self.assertIn("lets the AI approver decide it at once", said[1][1])
-        self.assertIn(f"It relied on your earlier approval {p}.", said[2][1])
-
     def test_a_precedent_matches_the_same_target_project_and_requester_only(self):
         p = self.precedent()
         for what, cmd, project, run in (
@@ -528,6 +516,30 @@ class TestTheSameCallExactly(Case):
         aid, a = self.ask(HELD, args={**call, "description": "Run it again"})   # the caption alone differs
         self.assertEqual((a["agent"]["eligible"], a["ai"]["precedents"]["approve"]), (True, [p]))
         self.assertEqual(self.ai(aid)["state"], "approved")
+
+
+class TestAPrecedentWaitsForThePerson(Case):
+    """A person's earlier approval lets the AI approver decide, which is still the AI deciding: the person is asked first."""
+    WAIT = 2
+    approvals = dict(Case.approvals, person_wait_s=WAIT)
+
+    def test_the_ai_approver_answers_only_after_the_wait_and_the_person_is_told_at_once_and_after(self):
+        p = self.precedent()
+        aid, a = self.ask()
+        self.assertTrue(a["agent"]["eligible"])
+        self.assertEqual(self.s.call(REVIEWER, "approval_list", {"for": "agent"})["approvals"], [])
+        self.refused("forbidden", REVIEWER, "approval_review", {"approval_id": aid})
+        self.refused("forbidden", REVIEWER, "approval_decide", {"request_id": rid(), "approval_id": aid,
+                                                              "decision": "approve"})
+        time.sleep(self.WAIT + 0.1)
+        self.assertEqual(self.s.call(REVIEWER, "approval_list", {"for": "agent"})["approvals"][0]["approval_id"], aid)
+        self.assertEqual(self.ai(aid)["state"], "approved")
+        words = notice.Words(self.WAIT)
+        said = [x[:2] for e in self.events() if (x := words(e))]
+        self.assertEqual([k for k, _ in said], ["ask", "ask", "doing"])
+        self.assertIn(f"If you don't answer within {self.WAIT} s, the AI approver may decide, relying on your approval "
+                      f"of {p}", said[1][1])
+        self.assertIn(f"It relied on your earlier approval {p}.", said[2][1])
 
 
 class TestRunBound(Case):

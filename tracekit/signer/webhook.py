@@ -162,12 +162,12 @@ class Sender:
     """POSTs the OCSF events of the records given to `put` that fall under `events` to `url`. `dropped`: a metrics
     Counter by reason (queue_full, failed, shutdown)."""
 
-    def __init__(self, url, events, secret, dropped, fmt="ocsf", home=None):
+    def __init__(self, url, events, secret, dropped, fmt="ocsf", home=None, person_wait_s=None):
         """`fmt`: ocsf, or a channel of notice.py's notices (desktop, feed, slack): `events` are then notice kinds, and
         `url` the channel's address (a file for feed, the Slack URL)."""
         self.url, self.events, self.secret, self.dropped, self.fmt = url, set(events), secret, dropped, fmt
         self.home = home   # the data dir whose viewer a notice links to (notice.see)
-        self.words = notice.Words() if fmt != "ocsf" else None
+        self.words = notice.Words(person_wait_s) if fmt != "ocsf" else None
         self._q, self._stop = queue.Queue(QUEUE), threading.Event()
         self._thread = threading.Thread(target=self._loop, name="tracekit-signer-webhook", daemon=True)
         self._thread.start()
