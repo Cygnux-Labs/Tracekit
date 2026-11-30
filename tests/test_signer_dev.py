@@ -449,6 +449,37 @@ class DevSignerEndToEnd(unittest.TestCase):
         info = json.loads(self.cli("export", "--v2", "--run", run.run_id, "-o", "again.tkb", "--json"))
         self.assertEqual((info["bundle"], info["verifier_min_version"] in said), ("again.tkb", True))
 
+    def test_export_of_a_run_with_no_run_final_says_so_in_text_and_json(self):
+        """#956: a run's export ended wherever its last record was, and nothing said that the bundle would verify only
+        as open."""
+        c = Client()
+        self.addCleanup(c.close)
+        with c.run("e2e") as run:
+            run.decide("c1", "Bash", '{"command": "ls"}')
+            run.complete("c1")
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(self.dir)
+            said = self.cli("export", "--v2", "--run", run.run_id, "-o", "open.tkb")
+            info = json.loads(self.cli("export", "--v2", "--run", run.run_id, "-o", "open2.tkb", "--json"))
+        self.assertIn(f"\nrun {run.run_id} has no run.final yet, so the bundle verifies as open, not VERIFIED: export "
+                      "again once the run is final.\n", said)
+        self.assertIs(info["final"], False)
+
+    def test_export_waits_for_a_run_that_is_closing_and_says_final(self):
+        with mock.patch.dict(os.environ, {"TRACEKIT_DEV_GRACE": "2"}):
+            c = Client()   # starts the dev signer, with a grace window the export has to wait out
+        self.addCleanup(c.close)
+        with c.run("e2e") as run:
+            run.decide("c1", "Bash", '{"command": "ls"}')
+            run.complete("c1")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.dir)
+        info = json.loads(self.cli("export", "--v2", "--run", run.run_id, "-o", "closed.tkb", "--json"))
+        self.assertIs(info["final"], True)
+        self.cli("signer", "trust", "--dev", "-o", "trust.json")
+        self.assertIn("Integrity: VERIFIED.", self.cli("verify", "closed.tkb", "--trust", "trust.json", "--detail"))
+        self.assertNotIn("has no run.final", self.cli("export", "--v2", "--run", run.run_id, "-o", "again.tkb"))
+
     def test_the_dev_user_signs_findings_about_its_runs_and_they_read_self_asserted(self):
         """The dev signer lists its user in analyzers (#309): a findings run about the user's own run signs a finding,
         which the verifier labels self-asserted, the dev user being the agent too."""

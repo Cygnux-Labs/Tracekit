@@ -1400,6 +1400,12 @@ def _export_v2(a, show=print):
         run = reader.runs.get((tenant, a.run))
         if run is None:
             raise ValueError(f"no run {a.run!r} of tenant {tenant!r} in the store")
+        deadline = time.monotonic() + LAST_WAIT_S
+        while "run.final" not in (kinds := _run_state(reader, (tenant, a.run))[0]):
+            if a.data_dir or "run.closing" not in kinds or time.monotonic() >= deadline:
+                break
+            time.sleep(0.25)   # the signer finalises a closed run once its grace window has passed
+            reopen()
         about = about_run(reader, tenant, a.run) if a.with_findings else []
         last = max(reader.runs[(tenant, r)]["seqs"][-1] for r in [a.run, *about])
         note = covering(reader, last)
@@ -1427,6 +1433,7 @@ def _export_v2(a, show=print):
         reopen()   # opened after the note: holds its records
         info = export(reader, tenant, a.run, note[1], a.out, with_runs=about,
                       policy_dir=os.path.join(cfg["data_dir"], "policies"))
+        info["final"] = "run.final" in kinds
         if a.otel or a.otel_endpoint:
             info["otel"] = _otel_v2(a, info["bundle"])
     except (OSError, ValueError, SignerUnavailable, StorageCorrupt, StorageUnavailable) as e:
@@ -1476,7 +1483,10 @@ def _exported(a, info, what):
     where = f" --config {_quote(a.config)}" if a.config else f" --data-dir {_quote(a.data_dir)}" if a.data_dir else ""
     out = _quote(info["bundle"])
     return (f"wrote {info['bundle']}: {what}, {info['records']} records; a verifier needs tracekit "
-            f"{info['verifier_min_version']} or newer\n" + (f"spans: {info['otel']}\n" if info.get("otel") else "")
+            f"{info['verifier_min_version']} or newer\n"
+            + (f"run {a.run} has no run.final yet, so the bundle verifies as open, not VERIFIED: export again once the "
+               "run is final.\n" if info.get("final") is False else "")
+            + (f"spans: {info['otel']}\n" if info.get("otel") else "")
             + "next, pin the signer's log key and verify the bundle against it:\n"
               f"  tracekit signer trust{where} -o trust.json\n  tracekit verify {out} --trust trust.json")
 
@@ -1486,6 +1496,24 @@ def _quote(path):
     import shlex
     import subprocess
     return subprocess.list2cmdline([path]) if os.name == "nt" else shlex.quote(path)
+
+
+def _run_state(r, key):
+    """(kinds, first, asked) of the run `key` in reader `r`: the event types it holds, its first event, and the
+    approvals of it not ended yet ({approval_id: decision or None})."""
+    kinds, asked = set(), {}
+    for x in r.iter_run(*key):
+        e = x["event"]
+        if not kinds:
+            first = e
+        kinds.add(e["type"])
+        if e["type"] == "approval.request":
+            asked[e["data"]["approval_id"]] = None
+        elif e["type"] == "approval" and e["data"].get("approval_id") in asked:
+            asked[e["data"]["approval_id"]] = e["data"].get("decision")
+        elif e["type"] in ("approval.consumed", "approval.expired", "approval.abandoned", "approval.revoked"):
+            asked.pop(e["data"].get("approval_id"), None)
+    return kinds, first, asked
 
 
 def _last(a):
@@ -1519,19 +1547,7 @@ def _last(a):
                 runs = []
                 for _, key in sorted(((run["seqs"][-1], key) for key, run in r.runs.items() if key[1] != SIGNER_RUN[1]),
                                      reverse=True):
-                    kinds, asked = set(), {}   # asked: an approval not ended yet
-                    for x in r.iter_run(*key):
-                        e = x["event"]
-                        if not kinds:
-                            first = e
-                        kinds.add(e["type"])
-                        if e["type"] == "approval.request":
-                            asked[e["data"]["approval_id"]] = None
-                        elif e["type"] == "approval" and e["data"].get("approval_id") in asked:
-                            asked[e["data"]["approval_id"]] = e["data"].get("decision")
-                        elif e["type"] in ("approval.consumed", "approval.expired", "approval.abandoned",
-                                           "approval.revoked"):
-                            asked.pop(e["data"].get("approval_id"), None)
+                    kinds, first, asked = _run_state(r, key)
                     held[key[1]] = asked
                     runs.append((key, next((k for k in ("run.final", "run.closing") if k in kinds), "open"),
                                  ((first.get("data") or {}).get("agent") or {}).get("name") or "?"))
