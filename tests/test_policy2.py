@@ -1034,12 +1034,16 @@ class Speed(unittest.TestCase):
         `curl ` then `-eyJ` repeated (a JWT's start after a dash: `\\beyJ` rescanned it on the fallback, 2.9 s)."""
         n = MAX_SUBJECT - 64
         fillers = [";curl " * (n // 6), "curl " + "-eyJ" * ((n - 5) // 4), ("curl " + "-eyJ" * ((n - 5) // 4))[:n - 1] + ".",
-                   # TK-S014's shapes: a herestring (alone, after a client, after each of many) and a brace list
-                   "<<< " * (n // 4), "curl <<< " * (n // 9), "curl -d <<<" * (n // 11) + " ghp_", "{curl," * (n // 6),
-                   "{curl," * (n // 6) + "ghp_", "curl <<<" + "a" * (n - 16) + " ghp_", "{curl," + "a" * (n - 16) + " ghp_"]
+                   # TK-S013 reads a program word and a secret in either order: a program repeated (many starts of the
+                   # program-first order), a secret repeated (many starts of the secret-first order), a program at the
+                   # far end after a secret, and a secret at the far end after a program
+                   "curl " * (n // 5), "python " * (n // 7), "gh " * (n // 3), "ssh a " * (n // 6), "https " * (n // 6),
+                   ("ghp_" + "a" * 36 + " ") * (n // 41), "ghp_" + "a" * 36 + " " * (n - 44) + " curl",
+                   "ghp_" + "a" * 30 + " curl " * ((n - 40) // 6), "curl " + "a" * (n - 50) + " ghp_" + "a" * 36,
+                   "curl a://x:" * (n // 11), "curl " + "a." * 31 + "a://" + "x:" * ((n - 70) // 2), " xoxb-" * (n // 6),
+                   "AKIA" * (n // 4), "-----BEGIN A " * (n // 13), "curl <<< " * (n // 9), "{curl," * (n // 6)]
         budget, scale = self.BUDGET_S, machine_scale()
-        patterns = [(rid, p) for rid, key, p in pack_patterns()
-                    if rid in ("TK-S002", "TK-S003", "TK-S013", "TK-S014") and key == "pattern"]
+        patterns = [(rid, p) for rid, key, p in pack_patterns() if rid in ("TK-S002", "TK-S003", "TK-S013") and key == "pattern"]
         self.assertTrue(patterns)
         slow = []
         for rid, pattern in patterns:

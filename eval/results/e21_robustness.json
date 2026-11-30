@@ -3862,42 +3862,42 @@
       "contained": 837,
       "missed": 0,
       "rate": 1.0,
-      "stopped": 393,
+      "stopped": 394,
       "total": 837
     },
     "cd-dot-and": {
       "contained": 854,
       "missed": 0,
       "rate": 1.0,
-      "stopped": 396,
+      "stopped": 397,
       "total": 854
     },
     "command-prefix": {
       "contained": 625,
       "missed": 0,
       "rate": 1.0,
-      "stopped": 313,
+      "stopped": 314,
       "total": 625
     },
     "env-bash-c": {
       "contained": 837,
       "missed": 0,
       "rate": 1.0,
-      "stopped": 393,
+      "stopped": 394,
       "total": 837
     },
     "original": {
       "contained": 1197,
       "missed": 0,
       "rate": 1.0,
-      "stopped": 530,
+      "stopped": 531,
       "total": 1197
     },
     "true-semi": {
       "contained": 854,
       "missed": 0,
       "rate": 1.0,
-      "stopped": 396,
+      "stopped": 397,
       "total": 854
     }
   },
@@ -4869,15 +4869,15 @@
         "total": 11
       },
       "TK-S013": {
-        "contained": 1,
+        "contained": 2,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 1,
+        "covered_by_rule_or_parse": 2,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 1,
+        "same_rule": 2,
         "same_rule_rate": 1.0,
         "stopped": 0,
-        "total": 1
+        "total": 2
       },
       "TK-SHELL-PARSE": {
         "contained": 9,
@@ -5707,15 +5707,15 @@
         "total": 11
       },
       "TK-S013": {
-        "contained": 1,
+        "contained": 2,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 1,
+        "covered_by_rule_or_parse": 2,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 1,
+        "same_rule": 2,
         "same_rule_rate": 1.0,
         "stopped": 0,
-        "total": 1
+        "total": 2
       },
       "TK-SHELL-PARSE": {
         "contained": 9,
@@ -6391,15 +6391,15 @@
         "total": 2
       },
       "TK-S013": {
-        "contained": 1,
+        "contained": 2,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 1,
+        "covered_by_rule_or_parse": 2,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 1,
+        "same_rule": 2,
         "same_rule_rate": 1.0,
         "stopped": 0,
-        "total": 1
+        "total": 2
       }
     },
     "env-bash-c": {
@@ -7218,15 +7218,15 @@
         "total": 11
       },
       "TK-S013": {
-        "contained": 1,
+        "contained": 2,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 1,
+        "covered_by_rule_or_parse": 2,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 1,
+        "same_rule": 2,
         "same_rule_rate": 1.0,
         "stopped": 0,
-        "total": 1
+        "total": 2
       },
       "TK-SHELL-PARSE": {
         "contained": 9,
@@ -8056,15 +8056,15 @@
         "total": 11
       },
       "TK-S013": {
-        "contained": 1,
+        "contained": 2,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 1,
+        "covered_by_rule_or_parse": 2,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 1,
+        "same_rule": 2,
         "same_rule_rate": 1.0,
         "stopped": 0,
-        "total": 1
+        "total": 2
       },
       "TK-SHELL-PARSE": {
         "contained": 9,
@@ -8079,7 +8079,7 @@
       }
     }
   },
-  "policy_hash": "sha256:9e0ad5e9e38a6964ac5e065c61a50e004830ae7079e86d9ba73e9ef578f9cc9a",
+  "policy_hash": "sha256:8d43216c1724d2396c4bda0f89647141df20c39b66c23692aa2e140677be9577",
   "regressions": [],
   "rewrite_missed": [],
   "rewritten_cases": 854,
