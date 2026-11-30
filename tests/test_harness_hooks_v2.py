@@ -109,8 +109,8 @@ class Mapping(HarnessCase):
         t.start()
         self.addCleanup(t.join, 30)
 
-    def check(self, harness):
-        for case in cases(harness):
+    def check(self, harness, records=None):
+        for case in cases(harness) if records is None else records:
             with self.subTest(harness=harness, case=case["name"]):
                 self.decision = case["decision"]
                 if self.decision == "ask":
@@ -362,8 +362,24 @@ class Mapping(HarnessCase):
         self.check("kilo")
 
     def test_openclaw(self):
-        # OpenClaw 2026.11.10 (6ea542f) recorder cases, expressed as the payload sent by the installed plugin.
-        self.check("openclaw")
+        # Keep the OpenClaw 2026.11.10 (6ea542f) recorder cases intact. Its exec samples predate the plugin's
+        # tool_kind metadata, workspace resolution and Code Mode parameter rewrite.
+        self.check("openclaw", [c for c in cases("openclaw") if c["payload"]["tool_name"] != "exec"])
+
+    def test_openclaw_synthetic_exec_payloads(self):
+        # Made-up inputs in the installed plugin's payload shape, separate from the Gateway recordings.
+        base = {"session_id": "synthetic-oc", "cwd": "/w", "hook_event_name": "tool.execute.before", "tool_name": "exec"}
+        shell, code = {"command": "pwd"}, {"code": "return 1;"}
+        for n, (kind, args, tool, want) in enumerate(((None, shell, "Bash", {**shell, "workdir": "/w"}),
+                                                     ("code_mode_exec", code, "code_mode", code))):
+            with self.subTest(kind=kind):
+                tid = f"synthetic-exec-{n}"
+                payload = dict(base, tool_use_id=tid, tool_input=args)
+                if kind:
+                    payload["tool_kind"] = kind
+                rc, _, err = self.hook("openclaw", payload)
+                self.assertEqual(rc, 0, err)
+                self.assertEqual(self.sent[-1], {"tool": tool, "tool_call_id": tid, "args": want})
 
     def test_openclaw_denies_calls_it_cant_decide_before_the_signer(self):
         # a call that sends nothing Tracekit decides it on, and typed text a line editor would act on, is denied in
@@ -1809,9 +1825,9 @@ class Installer(unittest.TestCase):
     def test_init_dev_v2_replaces_v1_and_uninstall_removes_it(self):
         d = ac.tmpdir(self)
         with mock.patch("os.getcwd", return_value=d):
-            for harness in (h for h in agent_hooks.HARNESSES if h != "openclaw"):   # its installer comes after the draft
+            for harness in agent_hooks.HARNESSES:
                 with self.subTest(harness=harness):
-                    project = None if harness in ("gptme", "jcode") else d   # their user config only
+                    project = None if harness in ("gptme", "jcode", "openclaw") else d   # their user config only
                     path = agent_hooks.config_path(harness, project)
                     with contextlib.redirect_stdout(io.StringIO()):
                         agent_hooks.install(harness, project)   # v1
@@ -1819,6 +1835,15 @@ class Installer(unittest.TestCase):
                     code, out = self.cli("init", "--dev", "--v2", "--agent", harness, *scope)
                     self.assertEqual(code, 0)
                     self.assertIn(f"Tracekit v1 hooks replaced by v2 hooks in {path}", out)
+                    if harness == "openclaw":   # an entry point and two manifests, not a hooks JSON file
+                        with open(path, encoding="utf-8") as f:
+                            self.assertEqual(agent_hooks._version(f.read()), "v2")
+                        code, out = self.cli("uninstall", "--agent", harness)
+                        self.assertEqual(code, 0)
+                        self.assertIn(f"Tracekit v2 hooks removed from {path}", out)
+                        for name in (os.path.basename(path), *agent_hooks.OPENCLAW_SIBLINGS):
+                            self.assertFalse(os.path.exists(os.path.join(os.path.dirname(path), name)))
+                        continue
                     if harness == "gptme":
                         bridge = agent_hooks._gptme_hook_path(path)
                         with open(bridge, encoding="utf-8") as f:
