@@ -535,18 +535,23 @@ class CodingAgentHooks(unittest.TestCase):
         def later():
             rows = []
             with mock.patch("os.getcwd", return_value=proj):
-                doctor._harness_hook_checks(lambda rid, ok, detail, fix, bad=None: rows.append((rid, ok, detail)),
-                                            {"codebuddy": user}, False, home)
+                doctor._harness_hook_checks(
+                    lambda rid, ok, detail, fix, bad=None: rows.append((rid, ok, detail, fix)),
+                    {"codebuddy": user}, False, home)
             (row,) = [r for r in rows if "after Tracekit's" in r[2]]
             return row
 
-        rid, ok, detail = later()
+        rid, ok, detail, fix = later()
         self.assertEqual((rid, ok), ("D-HOOKS-ORDER", False))
         self.assertIn(os.path.join(on, "hooks", "hooks.json"), detail)
         self.assertNotIn(off, detail, "a plugin installed but not enabled runs no hook")
         # the wording says only what doctor knows: the bundle doesn't give a plugin's place in the order
         self.assertIn("may answer after Tracekit's", detail)
         self.assertIn("their order isn't known", detail)
+        self.assertNotIn(": its allow runs a call Tracekit denied", detail,
+                         "a plugin's hook may run before Tracekit's, where Tracekit's deny is the last decision")
+        self.assertIn("only where its hook answers last", detail)
+        self.assertIn("plugin", fix, "the advice names the hook it is about")
         # a plugin registering nothing is not named: an enabled plugin with no hooks file gets no warning
         bare = os.path.join(self.d, "plug-bare")
         os.makedirs(bare)
@@ -556,7 +561,7 @@ class CodingAgentHooks(unittest.TestCase):
         # a registry that is a map of records, not a list, is read too: its shape isn't declared in the package
         with open(registry, "w") as out:
             json.dump({"guard@market": {"name": "guard", "installedPath": on, "status": "enabled"}}, out)
-        rid, ok, detail = later()
+        rid, ok, detail, fix = later()
         self.assertEqual((rid, ok), ("D-HOOKS-ORDER", False))
         self.assertIn(os.path.join(on, "hooks", "hooks.json"), detail)
         # a hooks file declaring the event it answers is named for that event

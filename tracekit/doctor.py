@@ -1286,17 +1286,21 @@ def _harness_hook_checks(add, harnesses, prod, home=None):
                     "with that variable reads another settings file, so these hooks don't run",
                     f"unset CODEBUDDY_CONFIG_DIR, or re-run init where it names {here}", bad=WARN)
             later, plugins = _codebuddy_later(home)
-            said = []
+            said, known = [], []
             if later:
                 said.append(f"a CodeBuddy Code PreToolUse hook in {' and '.join(later)} runs after Tracekit's")
+                known.append("its allow runs a call Tracekit denied")   # this one's place in the order is known
             if plugins:   # their place in the order isn't in the bundle: say only what doctor knows
                 said.append("a plugin's hooks, which may answer after Tracekit's (their order isn't known): "
                             + " and ".join(dict.fromkeys(h for h, _ in plugins)))
+                known.append("a plugin's allow runs a call Tracekit denied only where its hook answers last")
             add("D-HOOKS-ORDER", not said,
-                ("; ".join(said) + ", and CodeBuddy takes the last hook's permissionDecision: its allow runs a "
-                 "call Tracekit denied") if said else
+                ("; ".join(said) + ", and CodeBuddy takes the last hook's permissionDecision: "
+                 + ", and ".join(known)) if said else
                 "no other CodeBuddy Code PreToolUse hook runs after Tracekit's",
-                "have no hook that runs after Tracekit's answer permissionDecision allow, or remove it", bad=WARN)
+                ("have no hook that runs after Tracekit's answer permissionDecision allow, or remove it"
+                 + (", and no plugin hook that answers allow" if plugins else "")) if later else
+                "have no plugin hook that answers permissionDecision allow, or remove the plugin", bad=WARN)
         if harness == "jcode":   # jcode runs its gates in order, and one's updatedInput replaces the input the next
             # gates get and the tool runs with. Find the first Tracekit module even under another interpreter;
             # any later gate but an exact command init writes may rewrite the call, as for CodeBuddy Code
