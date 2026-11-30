@@ -203,7 +203,8 @@ def _who(hold):
 def _ended(reason, hold):
     """What happened to an approval that expired (approval.expired's `reason`, and who allowed it before), as a
     sentence start that ends with what did not happen: the call did not run."""
-    by = {"person": "You", "agent": _who(hold)}.get(hold.get("answered"))
+    person = f"{'A break-glass approver' if hold.get('break_glass') else 'A person'} ({str(hold.get('by') or '?')[:64]})"
+    by = {"person": person, "agent": _who(hold)}.get(hold.get("answered"))
     if reason in ("hold", "quarantine"):
         return "An incident hold ended this approval, so this call did not run"
     if reason == "run_final":

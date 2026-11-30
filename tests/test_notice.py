@@ -94,11 +94,13 @@ class Sentences(unittest.TestCase):
         self.assertTrue(end("consume_window", answered="agent").startswith(
             "An agent approver allowed this, but the agent didn't run it in time, so it did not run"))
         self.assertTrue(end("consume_window", answered="agent", ai=True).startswith("The AI approver allowed this, but"))
-        self.assertTrue(end(None, answered="person").startswith(
-            "You allowed this, but the agent didn't run it in time, so it did not run"))
+        self.assertTrue(end(None, answered="person", by="uid:7").startswith(
+            "A person (uid:7) allowed this, but the agent didn't run it in time, so it did not run"))
+        self.assertTrue(end("ttl", answered="person", by="uid:7", break_glass=True).startswith(
+            "A break-glass approver (uid:7) allowed this, but"))
         self.assertTrue(end("run_final").startswith("The run ended before anyone answered, so this call did not run"))
-        self.assertTrue(end("run_final", answered="person").startswith(
-            "You allowed this, but the run ended before the agent ran it"))
+        self.assertTrue(end("run_final", answered="person", by="uid:7").startswith(
+            "A person (uid:7) allowed this, but the run ended before the agent ran it"))
         self.assertTrue(end("hold").startswith("An incident hold ended this approval, so this call did not run"))
 
     def test_an_escalation_gives_its_own_reason_and_a_shadow_hold_says_it_is_yours(self):

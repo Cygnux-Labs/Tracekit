@@ -18,7 +18,7 @@ import test_signer_service as ts
 from tracekit import schema
 from tracekit.bundle_v2 import export
 from tracekit.integrations import claude_code
-from tracekit.format.canon import canonical, loads_strict
+from tracekit.format.canon import canonical, event_hash, loads_strict
 from tracekit.identity.base import CallerIdentity
 from tracekit.policy2 import compile as policy_compile
 from tracekit.policy2.engine import Engine
@@ -528,7 +528,7 @@ class TestToldTruthfully(Told):
         aid, _ = self.ask()
         self.answer(ALICE, aid)
         self.s.sweep(wall=time.time() + svc.APPROVAL_TTL_S + 1)
-        self.assertEqual(len(self.said("You allowed this, but the agent didn't run it in time")), 1)
+        self.assertEqual(len(self.said("A person (uid:990001) allowed this, but the agent didn't run it in time")), 1)
         self.assertEqual(self.said("Nobody answered"), [])
 
     def test_an_expiry_after_an_agents_yes_says_the_agent_did_not_run_it(self):
@@ -594,6 +594,53 @@ class TestRetriesJoinTheHold(Told):
         out = self.s.approval_consume({"request_id": rid(), **self.run, "tool_call_id": "tc-2", "attempt": 0,
                                        "tool": "pay", "args_source": "parsed", "args": OK, "approval_id_hint": a})
         self.assertTrue(out["ok"])
+
+
+class TestTheJoinKeepsTheRecordsGuards(Told):
+    def test_a_retry_does_not_join_a_hold_whose_own_call_already_ran(self):
+        a, _ = self.ask(OK, "tc-1")
+        did = self.s.log.runs[("default", self.run["run_id"])]["calls"]["tc-1"]["decision_id"]
+        self.s.complete({"request_id": rid(), **self.run, "stream": "s", "client_seq": self.next(),
+                         "tool_call_id": "tc-1", "decision_id": did, "status": "ok", "result": "x",
+                         "args_digest": event_hash({"tool": "pay", "args": OK})})
+        b, _ = self.ask(OK, "tc-2")
+        self.assertNotEqual(a, b)
+
+    def test_a_retry_does_not_join_when_a_person_rejected_the_same_call(self):
+        self.s.call(OPS, "approval_agents", {"request_id": rid(), "enabled": False})
+        b, _ = self.ask(OK, "tc-1")   # hold B: agents are off
+        self.s.call(OPS, "approval_agents", {"request_id": rid(), "enabled": True})
+        a, agent = self.ask(OK, "tc-2")   # hold A: an agent may answer it
+        self.assertTrue(agent["eligible"])
+        self.answer(ALICE, b, "reject")
+        c, _ = self.ask(OK, "tc-3")
+        self.assertNotEqual(c, a)
+        gaps = [e for e in self.events() if e["type"] == "capture.gap" and e["data"]["kind"] == "reask_after_reject"]
+        self.assertEqual(len(gaps), 1)
+
+
+class TestAnExpiryOnAPolicyWithoutAgentRules(Told):
+    """A hold with no `agent` field: its expiry still says why, so the person is told what happened."""
+    def open(self, **kw):
+        pol = {"tools": {"pay": "payment"}, "unknown_tools": "ask",
+               "ask": [{"id": "PAY", "class": "payment", "pattern": "^", "reason": "money moves"}]}
+        kw.setdefault("notices", {"events": list(notice.KINDS), "desktop": False, "feed": True, "slack": None})
+        s = svc.SignerService(self.dir, policy=Engine(pol), approvals=APPROVALS, authorize=AUTHORIZE,
+                              analyzers=[f"uid:{ts.ME.subject}"], **kw)
+        self.addCleanup(s.close)
+        return s
+
+    def test_a_run_that_ends_with_a_waiting_hold_and_an_approved_unused_one_says_so(self):
+        self.ask(OK, "tc-1")
+        a2, _ = self.ask(dict(OK, amount=2), "tc-2")
+        self.answer(ALICE, a2)   # approved, never run
+        self.s.close_run({"request_id": rid(), **self.run})
+        self.s.sweep(now=time.monotonic() + svc.GRACE_S + 1)
+        self.assertEqual(len(self.said("The run ended before anyone answered, so this call did not run")), 1)
+        self.assertEqual(len(self.said("A person (uid:990001) allowed this, but the run ended before the agent ran it")), 1)
+        self.assertEqual(self.said("Nobody answered"), [])
+        self.assertEqual([e["data"]["reason"] for e in self.events() if e["type"] == "approval.expired"],
+                         ["run_final", "run_final"])
 
 
 class TestTheWaitFitsTheLifetime(unittest.TestCase):

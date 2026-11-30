@@ -2062,12 +2062,11 @@ class SignerService:
         return mine
 
     def _expire(self, tx, run, aid, reason="ttl"):
-        """approval.expired; with why (`reason`) on an approval agents may answer or for a hold or quarantine, so a
-        person-only one that expired otherwise stays readable by a 1.1 verifier."""
+        """approval.expired, with why (`reason`: ttl, consume_window, run_final, hold or quarantine), so the person is
+        told what happened."""
         a = self.log.approvals[aid]
         tx.set(a, "state", "expired")
-        tx.emit(run, "approval.expired", {"approval_id": aid, **({"reason": reason} if a.get("agent") or reason in (
-            "hold", "quarantine") else {})}, source="signer")
+        tx.emit(run, "approval.expired", {"approval_id": aid, "reason": reason}, source="signer")
         return aid
 
     def _held_open(self, key, run):
@@ -2489,7 +2488,8 @@ class SignerService:
         return {"tool": a["tool"], "rule_ids": a["rule_ids"], "ai": bool(a.get("ai")), "eligible": bool(live),
                 "shadow": bool(live and (self._demoted(a) or any(r["approval"]["agent"]["mode"] == "shadow"
                                                                  for r in self._agent_rules(agent["rules"])))),
-                "answered": (a.get("answered") or {}).get("kind")}
+                "answered": (a.get("answered") or {}).get("kind"), "by": (a.get("answered") or {}).get("by"),
+                "break_glass": bool(a.get("break_glass"))}
 
     def _wait_s(self, a):
         """How long a person answers approval `a` before an agent may: `person_wait_s` for any approval an agent
@@ -4401,16 +4401,20 @@ class SignerService:
         """(on the writer) The approval of run `key` still waiting for an answer to exactly the call `call` (decided
         `ask`, args digest `digest`): the agent's retry of it, under a new tool call id, joins that hold instead of
         opening another (one notice, one agent review). The same tool, arguments (the commitment opens with the digest),
-        rules and policy, never an incident's hold; a different argument is a new hold."""
-        if not (call and call["decision"] == "ask" and digest and self._same(call, digest)):
+        rules and policy, never an incident's hold, one whose own call already ran, or any when a person or an agent
+        said no to the same call (_said_no: its retry asks again, and records the gap); a different argument is a new
+        hold."""
+        if not (call and call["decision"] == "ask" and digest and self._same(call, digest)) \
+                or self._said_no(key, call["tool"], call.get("via"), digest):
             return None
-        now = _iso(time.time())
+        now, ran = _iso(time.time()), self.log.runs[key]["results"]
         return next((aid for aid, a in self.log.approvals.items()
                      if a["run_key"] == key and a["state"] == "requested" and not a.get("incident_id")
                      and (a.get("agent") or {}).get("eligible")   # lean: holds an agent may answer only (the review cap)
                      and a["tool"] == call["tool"] and a.get("via") == call.get("via")
                      and a["policy_hash"] == self.policy.policy_hash and set(call["rule_ids"]) <= set(a["rule_ids"])
-                     and a["expires_at"] > now and self._opens(a["commitment"], a["label"], digest)), None)
+                     and a["expires_at"] > now and a["tool_call_id"] not in ran
+                     and self._opens(a["commitment"], a["label"], digest)), None)
 
     def _said_no(self, key, tool, via, digest):
         """(on the writer) What an `ask` for `tool` with args digest `digest` in run `key` tells the agent and the
