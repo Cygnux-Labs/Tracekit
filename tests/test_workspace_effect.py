@@ -12,7 +12,6 @@ from unittest import mock
 
 import pytest
 
-from factories import machine_scale
 from test_reviews import AGENT, ME, Signed
 from tracekit import workspace
 from tracekit.identity.base import CallerIdentity
@@ -295,16 +294,24 @@ class Look(unittest.TestCase):
     @pytest.mark.serial
     def test_a_look_at_a_work_tree_of_thousands_of_files_fits_its_budget(self):
         """The hook's cost per call (a look before and one after) on a 3,000-file repository: 12 ms a look on a laptop
-        (27 ms at 10,000 files), counted with the process spawns."""
+        (27 ms at 10,000 files), counted with the process spawns. A look is one git status and little else (a few
+        config reads, one file hashed: under 1 ms a look on a laptop), and starting git costs a runner more than its
+        CPU score says, so the budget is a bare status of the same tree per look plus 4 ms a look."""
         self.git_repo([f"d{i // 100}/f{i}.txt" for i in range(3000)])
         workspace.snapshot(self.root)   # warm
+
+        def bare_status():
+            start = time.perf_counter()
+            subprocess.run([*workspace.GIT, "-C", self.root, *workspace.STATUS], capture_output=True, check=True)
+            return time.perf_counter() - start
+        bare = min(bare_status() for _ in range(5))
         start = time.perf_counter()
         before = workspace.snapshot(self.root)
         write(self.root, "d0/f0.txt", "edited")
         report = workspace.changes(before, workspace.snapshot(self.root))
         took = time.perf_counter() - start
         self.assertEqual((len(report["changes"]), report["truncated"]), (1, False))
-        self.assertLess(took, 0.06 * machine_scale())
+        self.assertLess(took, 2 * (bare + 0.004))
 
 
 class Monitor(unittest.TestCase):
