@@ -129,13 +129,16 @@ def _no_shell_env():
     # and a runtime dir of the session's own: the per-user one is a developer's own dev signer's (a test that set none
     # recorded into its store) and, on Windows, inside the dev data dir (#516's CI)
     run = tempfile.mkdtemp(prefix="tk-run-", dir="/tmp" if os.name == "posix" else None)   # short: socket paths
+    client = tempfile.mkdtemp(prefix="tk-client-")   # a hook run in process without its own client home wrote the developer's real ~/.tracekit-client
     with pytest.MonkeyPatch.context() as mp:
         for k in SHELL_ENV:
             mp.delenv(k, raising=False)
         mp.setenv("TRACEKIT_RUNTIME_DIR", run)
+        mp.setenv("TRACEKIT_CLIENT_HOME", client)
         mp.setenv("TRACEKIT_NOTIFY", "0")   # a held call in a test must not pop a notification on a developer's desktop
         mp.setenv("TRACEKIT_VIEW_LINKS", "0")   # a dev signer in a test starts no viewer
         yield
+    shutil.rmtree(client, ignore_errors=True)
     for d in [run, *glob.glob(run + "-*")]:   # and the side dirs (autospawn._side) of other HOMEs' signers
         try:   # a dev signer a test started there and left running
             from tracekit.sdk import autospawn
