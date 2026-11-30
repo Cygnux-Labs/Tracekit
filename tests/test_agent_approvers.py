@@ -18,10 +18,11 @@ import test_signer_service as ts
 from tracekit import schema
 from tracekit.bundle_v2 import export
 from tracekit.integrations import claude_code
-from tracekit.format.canon import canonical, loads_strict
+from tracekit.format.canon import canonical, event_hash, loads_strict
 from tracekit.identity.base import CallerIdentity
 from tracekit.policy2 import compile as policy_compile
 from tracekit.policy2.engine import Engine
+from tracekit.signer import notice
 from tracekit.signer import service as svc
 from tracekit.signer.rpc_schema import RESPONSES, RPCError, validate
 from tracekit.verify import v2
@@ -31,7 +32,8 @@ from factories import rewrite_bundle   # noqa: E402  (tests/ is on the path, as 
 AGENT = CallerIdentity("token", "reviewer", True)
 ALICE = CallerIdentity("uid", "990001", True)
 OPS = CallerIdentity("token", "ops", True)
-APPROVALS = {"approvers": ["uid:990001"], "persons": {"uid:990001": "alice"}, "agents": ["token:reviewer"]}
+APPROVALS = {"approvers": ["uid:990001"], "persons": {"uid:990001": "alice"}, "agents": ["token:reviewer"],
+             "person_wait_s": 0}   # the agent answers at once here; TestPersonFirst has the wait
 AUTHORIZE = {"token:reviewer": sorted(svc.AGENT_METHODS), "token:ops": ["approval_agents"]}
 FIELDS = {"amount": {"type": "integer", "min": 1, "max": 100}, "payee": {"type": "string", "enum": ["acct-1", "acct-2"]},
           "memo": {"type": "string", "pattern": "[A-Za-z ]{0,64}"}}
@@ -153,6 +155,7 @@ class TestConfig(unittest.TestCase):
 
 class Case(unittest.TestCase):
     agent = {}   # approval.agent overrides of the case's policy
+    approvals = APPROVALS
 
     def setUp(self):
         self.dir = ts.tmpdir(self)
@@ -161,7 +164,7 @@ class Case(unittest.TestCase):
         self.run = self.register()
 
     def open(self, **kw):
-        s = svc.SignerService(self.dir, policy=Engine(policy(**self.agent)), approvals=APPROVALS, authorize=AUTHORIZE,
+        s = svc.SignerService(self.dir, policy=Engine(policy(**self.agent)), approvals=self.approvals, authorize=AUTHORIZE,
                               analyzers=[f"uid:{ts.ME.subject}"], **kw)
         self.addCleanup(s.close)
         return s
@@ -410,6 +413,252 @@ class TestAgentApprovals(Case):
         self.assertEqual(esc["data"]["by"], "signer")
 
 
+class TestPersonFirst(Case):
+    """A hold an agent approver may answer is a person's first: person_wait_s, then the agent, then agent_timeout_s."""
+    WAIT = 2
+    approvals = dict(APPROVALS, person_wait_s=WAIT)
+
+    def told(self):
+        """The notices the signer's records say, in order: (kind, sentence)."""
+        words = notice.Words(self.WAIT)
+        return [x[:2] for e in self.events() if (x := words(e))]
+
+    def test_the_agent_may_not_answer_before_person_wait_s_and_the_person_is_told_at_once(self):
+        aid, _ = self.ask()
+        self.assertIn("person_wait_s", self.refused("forbidden", AGENT, "approval_decide", {
+            "request_id": rid(), "approval_id": aid, "decision": "approve"}))
+        self.refused("forbidden", AGENT, "approval_review", {"approval_id": aid})
+        self.assertEqual(self.s.call(AGENT, "approval_list", {"for": "agent"})["approvals"], [])
+        [row] = self.s.call(ALICE, "approval_list", {})["approvals"]
+        self.assertNotIn("agent", row)   # the Slack bridge posts what an agent can't answer yet: at once
+        self.assertEqual(self.s.log.approvals[aid]["state"], "requested")
+        [(kind, said)] = self.told()
+        self.assertEqual(kind, "ask")
+        self.assertIn(f"`tracekit approvals show {aid}`", said)
+        self.assertIn(f"If you don't answer within {self.WAIT} s, an agent approver may decide; you will be told", said)
+
+    def test_a_persons_answer_within_the_wait_decides_and_the_agent_never_answers(self):
+        aid, _ = self.ask()
+        self.assertEqual(self.answer(ALICE, aid)["state"], "approved")
+        self.refused("approval_not_pending", AGENT, "approval_decide", {"request_id": rid(), "approval_id": aid,
+                                                                       "decision": "approve"})
+        self.assertTrue(self.consume()["ok"])
+        self.assertEqual([e["data"].get("approver_kind") for e in self.events() if e["type"] == "approval"], [None])
+
+    def test_with_no_person_answer_the_agent_answers_after_the_wait_and_the_person_is_told(self):
+        aid, _ = self.ask()
+        time.sleep(self.WAIT + 0.1)
+        [row] = self.s.call(AGENT, "approval_list", {"for": "agent"})["approvals"]
+        self.assertEqual(row["approval_id"], aid)
+        self.assertEqual(self.answer(AGENT, aid, reason="within the bounds")["state"], "approved")
+        kinds = [k for k, _ in self.told()]
+        self.assertEqual(kinds, ["ask", "doing"])
+        said = self.told()[1][1]
+        self.assertTrue(said.startswith("An agent approver allowed this"), said)   # a rule's agent, not the AI approver
+        self.assertIn('"within the bounds" (model output)', said)
+
+    def test_no_agent_answer_expires_the_hold_and_both_are_told(self):
+        aid, _ = self.ask()
+        self.s.sweep(wall=time.time() + svc.APPROVAL_TTL_S + 1)
+        self.assertEqual(self.s.approval_wait({**self.run, "approval_id": aid})["state"], "expired")
+        kinds = self.told()
+        self.assertEqual([k for k, _ in kinds], ["ask", "deny"])
+        self.assertIn("this call did not run", kinds[1][1])
+
+    def test_agent_timeout_s_counts_from_the_agents_turn_and_hands_it_back_to_people(self):
+        aid, _ = self.ask()
+        now = time.time()
+        self.s.sweep(wall=now + self.WAIT + svc.AGENT_TIMEOUT_S - 5)
+        self.assertFalse(self.s.log.approvals[aid]["escalated"])
+        self.s.sweep(wall=now + self.WAIT + svc.AGENT_TIMEOUT_S + 2)
+        self.assertTrue(self.s.log.approvals[aid]["escalated"])
+        self.assertEqual([k for k, _ in self.told()], ["ask", "ask"])
+
+    def test_person_wait_s_takes_zero_or_more_whole_seconds(self):
+        for bad in (-1, 1.5, True, "5"):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                svc.SignerService(ts.tmpdir(self), policy=Engine(policy()), approvals=dict(APPROVALS, person_wait_s=bad),
+                                  authorize=AUTHORIZE)
+
+
+class Told(Case):
+    """What the person is told, read from the signer's feed (the channel `tracekit watch` prints)."""
+    WAIT = 2
+    approvals = dict(APPROVALS, person_wait_s=WAIT)
+
+    def open(self, **kw):
+        kw.setdefault("notices", {"events": list(notice.KINDS), "desktop": False, "feed": True, "slack": None})
+        return super().open(**kw)
+
+    def feed(self):
+        time.sleep(0.6)   # the feed's sender runs off the writer; close() drops what is still queued
+        with open(os.path.join(self.dir, notice.FEED), encoding="utf-8") as f:
+            return [json.loads(x)["text"].split(" [see it")[0] for x in f]
+
+    def said(self, start):
+        return [x for x in self.feed() if x.startswith(start)]
+
+
+class TestToldAfterARestart(Told):
+    def asked_then_restarted(self):
+        aid, _ = self.ask()
+        self.feed()
+        self.restart()
+        return aid
+
+    def test_the_agents_answer_to_a_hold_asked_before_the_restart_is_told(self):
+        aid = self.asked_then_restarted()
+        time.sleep(self.WAIT + 0.1)
+        self.answer(AGENT, aid, reason="within bounds")
+        self.assertEqual(len(self.said("An agent approver allowed this")), 1)
+
+    def test_an_escalation_of_a_hold_asked_before_the_restart_is_told(self):
+        self.asked_then_restarted()
+        self.s.sweep(wall=time.time() + self.WAIT + svc.AGENT_TIMEOUT_S + 2)
+        self.assertEqual(len(self.said("This is yours to decide (no agent answered within")), 1)
+
+    def test_the_expiry_of_a_hold_asked_before_the_restart_is_told(self):
+        self.asked_then_restarted()
+        self.s.sweep(wall=time.time() + svc.APPROVAL_TTL_S + 1)
+        self.assertEqual(len(self.said("Nobody answered in time")), 1)
+
+
+class TestToldTruthfully(Told):
+    def test_an_expiry_after_a_persons_yes_says_the_agent_did_not_run_it(self):
+        aid, _ = self.ask()
+        self.answer(ALICE, aid)
+        self.s.sweep(wall=time.time() + svc.APPROVAL_TTL_S + 1)
+        self.assertEqual(len(self.said("A person (uid:990001) allowed this, but the agent didn't run it in time")), 1)
+        self.assertEqual(self.said("Nobody answered"), [])
+
+    def test_an_expiry_after_an_agents_yes_says_the_agent_did_not_run_it(self):
+        aid, _ = self.ask()
+        time.sleep(self.WAIT + 0.1)
+        self.answer(AGENT, aid)
+        self.s.sweep(wall=time.time() + svc.AGENT_CONSUME_S + 1)
+        self.assertEqual(len(self.said("An agent approver allowed this, but the agent didn't run it in time")), 1)
+        self.assertEqual(self.said("Nobody answered"), [])
+
+    def test_the_agents_yes_names_the_undo_command_while_it_is_unused(self):
+        aid, _ = self.ask()
+        time.sleep(self.WAIT + 0.1)
+        self.answer(AGENT, aid)
+        [line] = self.said("An agent approver allowed this:")
+        self.assertIn(f"`tracekit approvals revoke {aid}`", line)
+
+class TestToldABudgetEscalation(Told):
+    agent = {"budget": {"count": 1, "window": 3600, "scope": "tenant"}}
+
+    def test_a_signers_escalation_gives_its_own_reason(self):
+        a1, _ = self.ask(OK, "tc-1")
+        a2, _ = self.ask(dict(OK, amount=41), "tc-2")
+        time.sleep(self.WAIT + 0.1)
+        self.answer(AGENT, a1)
+        self.answer(AGENT, a2)
+        [line] = self.said("This is yours to decide")
+        self.assertIn("the budget of rule PAY is used up", line)
+        self.assertNotIn("No AI approver", line)
+
+class TestToldAShadowHold(Told):
+    agent = {"mode": "shadow"}
+
+    def test_a_shadow_hold_says_the_agent_only_suggests_and_the_suggestion_is_told(self):
+        aid, _ = self.ask()
+        [line] = self.said("Your agent is trying this")
+        self.assertIn("An agent approver will only suggest what to do; you decide.", line)
+        self.assertNotIn("may decide", line)
+        time.sleep(self.WAIT + 0.1)
+        self.answer(AGENT, aid, reason="looks fine")
+        [line] = self.said("An agent approver suggests you approve this")
+        self.assertIn('"looks fine" (model output)', line)
+
+
+class TestRetriesJoinTheHold(Told):
+    def test_identical_retries_in_the_wait_make_one_hold_one_notice_and_one_review(self):
+        aids = {self.ask(OK, f"tc-{i}")[0] for i in range(11)}
+        self.assertEqual(len(aids), 1)
+        [aid] = aids
+        self.assertTrue(self.s.log.approvals[aid]["agent"]["eligible"])
+        self.assertEqual(self.s.log.runs[("default", self.run["run_id"])].get("agent_reviews"), 1)
+        self.assertEqual(len(self.said("Your agent is trying this")), 1)
+
+    def test_a_different_argument_is_a_new_hold(self):
+        a, _ = self.ask(OK, "tc-1")
+        b, _ = self.ask(dict(OK, amount=41), "tc-2")
+        self.assertNotEqual(a, b)
+
+    def test_a_retry_runs_once_the_person_approves_the_one_hold(self):
+        a, _ = self.ask(OK, "tc-1")
+        self.assertEqual(self.ask(OK, "tc-2")[0], a)
+        self.answer(ALICE, a)
+        out = self.s.approval_consume({"request_id": rid(), **self.run, "tool_call_id": "tc-2", "attempt": 0,
+                                       "tool": "pay", "args_source": "parsed", "args": OK, "approval_id_hint": a})
+        self.assertTrue(out["ok"])
+
+
+class TestTheJoinKeepsTheRecordsGuards(Told):
+    def test_a_retry_does_not_join_a_hold_whose_own_call_already_ran(self):
+        a, _ = self.ask(OK, "tc-1")
+        did = self.s.log.runs[("default", self.run["run_id"])]["calls"]["tc-1"]["decision_id"]
+        self.s.complete({"request_id": rid(), **self.run, "stream": "s", "client_seq": self.next(),
+                         "tool_call_id": "tc-1", "decision_id": did, "status": "ok", "result": "x",
+                         "args_digest": event_hash({"tool": "pay", "args": OK})})
+        b, _ = self.ask(OK, "tc-2")
+        self.assertNotEqual(a, b)
+
+    def test_a_retry_does_not_join_when_a_person_rejected_the_same_call(self):
+        self.s.call(OPS, "approval_agents", {"request_id": rid(), "enabled": False})
+        b, _ = self.ask(OK, "tc-1")   # hold B: agents are off
+        self.s.call(OPS, "approval_agents", {"request_id": rid(), "enabled": True})
+        a, agent = self.ask(OK, "tc-2")   # hold A: an agent may answer it
+        self.assertTrue(agent["eligible"])
+        self.answer(ALICE, b, "reject")
+        c, _ = self.ask(OK, "tc-3")
+        self.assertNotEqual(c, a)
+        gaps = [e for e in self.events() if e["type"] == "capture.gap" and e["data"]["kind"] == "reask_after_reject"]
+        self.assertEqual(len(gaps), 1)
+
+
+class TestAnExpiryOnAPolicyWithoutAgentRules(Told):
+    """A hold with no `agent` field: its expiry still says why, so the person is told what happened."""
+    def open(self, **kw):
+        pol = {"tools": {"pay": "payment"}, "unknown_tools": "ask",
+               "ask": [{"id": "PAY", "class": "payment", "pattern": "^", "reason": "money moves"}]}
+        kw.setdefault("notices", {"events": list(notice.KINDS), "desktop": False, "feed": True, "slack": None})
+        s = svc.SignerService(self.dir, policy=Engine(pol), approvals=APPROVALS, authorize=AUTHORIZE,
+                              analyzers=[f"uid:{ts.ME.subject}"], **kw)
+        self.addCleanup(s.close)
+        return s
+
+    def test_a_run_that_ends_with_a_waiting_hold_and_an_approved_unused_one_says_so(self):
+        self.ask(OK, "tc-1")
+        a2, _ = self.ask(dict(OK, amount=2), "tc-2")
+        self.answer(ALICE, a2)   # approved, never run
+        self.s.close_run({"request_id": rid(), **self.run})
+        self.s.sweep(now=time.monotonic() + svc.GRACE_S + 1)
+        self.assertEqual(len(self.said("The run ended before anyone answered, so this call did not run")), 1)
+        self.assertEqual(len(self.said("A person (uid:990001) allowed this, but the run ended before the agent ran it")), 1)
+        self.assertEqual(self.said("Nobody answered"), [])
+        self.assertEqual([e["data"]["reason"] for e in self.events() if e["type"] == "approval.expired"],
+                         ["run_final", "run_final"])
+
+
+class TestTheWaitFitsTheLifetime(unittest.TestCase):
+    def open(self, **approvals):
+        s = svc.SignerService(ts.tmpdir(self), policy=Engine(policy()), authorize=AUTHORIZE,
+                              approvals=dict(APPROVALS, **approvals))
+        self.addCleanup(s.close)
+
+    def test_a_wait_that_is_not_under_ttl_s_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "person_wait_s .* is not under approvals.ttl_s"):
+            self.open(person_wait_s=100, ttl_s=100)
+
+    def test_a_wait_and_timeout_over_ttl_s_start_with_a_warning(self):
+        with self.assertLogs("tracekit.signer.service", "WARNING") as logged:
+            self.open(person_wait_s=60, agent_timeout_s=600, ttl_s=300)
+        self.assertIn("is over approvals.ttl_s", logged.output[0])
+
+
 class TestShopping(Case):
     def rejected(self, args=OK, tcid="tc-1"):
         aid, _ = self.ask(args, tcid)
@@ -518,7 +767,7 @@ class TestBudget(Case):
 
     def test_an_answer_past_the_budget_is_escalated_on_the_writer(self):
         a1, _ = self.ask(dict(OK, amount=40), "tc-1")
-        a2, _ = self.ask(dict(OK, amount=40), "tc-2")   # both eligible when asked
+        a2, _ = self.ask(dict(OK, amount=41), "tc-2")   # both eligible when asked
         self.answer(AGENT, a1)
         out = self.answer(AGENT, a2)
         self.assertEqual((out["state"], out["escalated"]), ("requested", True))
@@ -678,7 +927,7 @@ class TestKillSwitch(Case):
         self.run = self.register()
         self.assertEqual(self.ask(tcid="tc-3")[1]["reason"], "agent approvals are switched off")
         self.s.call(OPS, "approval_agents", {"request_id": rid(), "enabled": True})
-        self.assertTrue(self.ask(tcid="tc-4")[1]["eligible"])
+        self.assertTrue(self.ask(dict(OK, amount=42), tcid="tc-4")[1]["eligible"])   # not tc-3's retry: its own hold
 
 
 class TestShadow(Case):

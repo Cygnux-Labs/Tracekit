@@ -418,11 +418,15 @@ CHANNEL_METHODS = frozenset({"register_run", "decide", "complete", "observe", "m
                              "approval_request", "approval_wait", "approval_consume", "approval_get",
                              "approval_abandon", "constraint_add", "close_run", "tailer_lost", "status"})
 APPROVAL_KEYS = {"self_approval", "approvers", "break_glass", "persons", "webauthn", "agents", "ttl_s",
-                 "agent_consume_s", "agent_timeout_s"}
+                 "agent_consume_s", "agent_timeout_s", "person_wait_s"}
 # agent approvers (docs/approvals.md#agent-approvers): what an identity in approvals.agents may call, given an authorize
 # entry (never by default); how long its approval may wait to be consumed, and an eligible approval for its answer
 AGENT_METHODS = frozenset({"approval_list", "approval_review", "approval_decide", "status"})
 AGENT_CONSUME_S, AGENT_TIMEOUT_S = 300, 600
+# a hold an agent approver may answer is a person's first: the agent may answer after this many seconds with no person's
+# answer (0: at once); a minute is time to see a notice where the person works and answer it, and a working agent
+# doesn't stall long when they are away
+PERSON_WAIT_S = 60
 # anti-shopping: approvals routed to agents per run, and per tenant per window; past them, people answer
 # lean: fixed caps; make them approvals.* keys if deployments need others
 AGENT_REVIEWS_PER_RUN, AGENT_REVIEWS_PER_TENANT, AGENT_REVIEWS_WINDOW_S = 10, 1000, 3600
@@ -1256,10 +1260,11 @@ class SignerService:
                 and all(isinstance(v, str) for v in approvals.get("persons", {}).values())
                 and isinstance(approvals.get("agents", []), list)
                 and all(type(approvals.get(k, 1)) is int and approvals.get(k, 1) > 0
-                        for k in ("ttl_s", "agent_consume_s", "agent_timeout_s"))):
+                        for k in ("ttl_s", "agent_consume_s", "agent_timeout_s"))
+                and type(approvals.get("person_wait_s", 0)) is int and approvals.get("person_wait_s", 0) >= 0):
             raise ValueError("approvals takes self_approval (allow|deny), approvers, break_glass and agents (identity "
-                             "lists), persons (identity -> person id) and ttl_s, agent_consume_s, agent_timeout_s "
-                             "(seconds)")
+                             "lists), persons (identity -> person id) and ttl_s, agent_consume_s, agent_timeout_s, "
+                             "person_wait_s (seconds; person_wait_s 0 or more)")
         required = harness_binding.get("required", ()) if isinstance(harness_binding, dict) else ()
         self._agents = check_identities(approvals, authorize, multi_tenant_apps, required if isinstance(
             required, list) else (), tenants)
@@ -1396,7 +1401,9 @@ class SignerService:
             os.path.join(data_dir, f"outbox-{hashlib.sha256(w['url'].encode()).hexdigest()[:16]}.json"),
             lambda lo, hi: self.log.storage.iter_range(lo, hi), self._cited, start, self.metrics.outbox_failures)
             for w in webhooks if "incident" in w["events"]]
-        self._webhooks += [webhook.Sender(address, events, None, self.metrics.webhook_dropped, fmt=fmt, home=data_dir)
+        self._webhooks += [webhook.Sender(address, events, None, self.metrics.webhook_dropped, fmt=fmt, home=data_dir,
+                                           person_wait_s=(approvals or {}).get("person_wait_s", PERSON_WAIT_S),
+                                           holds=self._notice_info)
                            for fmt, address, events in notice.targets(notices, data_dir)]   # what the person is told
         # before the startup checks, so their records go out too; then the containment's own follow-up
         self.log.observers += [w.put for w in self._webhooks] + [self._after_write]
@@ -1438,14 +1445,23 @@ class SignerService:
         # SAID_KEPT: after a restart, or for an approved call, a note says "read a secret"; keep it in the run's state
         # if notes of older labels matter
         self._said = self.log.said
-        self.ttl_s, self.agent_consume_s, self.agent_timeout_s = (
+        self.ttl_s, self.agent_consume_s, self.agent_timeout_s, self.person_wait_s = (
             (approvals or {}).get(k, d) for k, d in (("ttl_s", APPROVAL_TTL_S), ("agent_consume_s", AGENT_CONSUME_S),
-                                                     ("agent_timeout_s", AGENT_TIMEOUT_S)))
+                                                     ("agent_timeout_s", AGENT_TIMEOUT_S),
+                                                     ("person_wait_s", PERSON_WAIT_S)))
         veto = max([r["approval"]["agent"].get("veto_s", 0) for _, r, *_ in policy.rules
                     if "agent" in (r.get("approval") or {})] + [policy.policy.get("approval_agent", {}).get("veto_s", 0)])
         if veto >= self.ttl_s:
             raise ValueError(f"an approval.agent veto_s of {veto} s is not under approvals.ttl_s ({self.ttl_s} s): "
                              "every agent approval would expire before it may run")
+        if self._agents and self.person_wait_s >= self.ttl_s:
+            raise ValueError(f"approvals.person_wait_s ({self.person_wait_s} s) is not under approvals.ttl_s "
+                             f"({self.ttl_s} s): every approval would expire before an agent approver may answer it")
+        if self._agents and self.person_wait_s + self.agent_timeout_s > self.ttl_s:
+            logging.getLogger(__name__).warning(
+                "tracekit signer: approvals.person_wait_s + agent_timeout_s (%s s) is over approvals.ttl_s (%s s): an "
+                "approval no agent answers expires before it is handed back to people", self.person_wait_s +
+                self.agent_timeout_s, self.ttl_s)
         self._swept = self._noted = time.monotonic()
         self._args_dir = os.path.join(data_dir, "approvals")   # approval_id -> the encrypted args of a live approval
         # lean: passkeys live in this signer's data_dir; one store shared by replicas once a central signer has several
@@ -2046,12 +2062,11 @@ class SignerService:
         return mine
 
     def _expire(self, tx, run, aid, reason="ttl"):
-        """approval.expired; with why (`reason`) on an approval agents may answer or for a hold or quarantine, so a
-        person-only one that expired otherwise stays readable by a 1.1 verifier."""
+        """approval.expired, with why (`reason`: ttl, consume_window, run_final, hold or quarantine), so the person is
+        told what happened."""
         a = self.log.approvals[aid]
         tx.set(a, "state", "expired")
-        tx.emit(run, "approval.expired", {"approval_id": aid, **({"reason": reason} if a.get("agent") or reason in (
-            "hold", "quarantine") else {})}, source="signer")
+        tx.emit(run, "approval.expired", {"approval_id": aid, "reason": reason}, source="signer")
         return aid
 
     def _held_open(self, key, run):
@@ -2183,10 +2198,11 @@ class SignerService:
                     elif a.get("consume_by", "~") <= deadline:
                         expired.append(self._expire(tx, run, aid, "consume_window"))
                     elif a["state"] == "requested" and (a.get("agent") or {}).get("eligible") and \
-                            not a.get("escalated") and epoch(a["requested_at"]) + self.agent_timeout_s <= w:
+                            not a.get("escalated") and epoch(a["requested_at"]) + self._wait_s(a) \
+                            + self.agent_timeout_s <= w:
                         tx.emit(run, "approval.escalated", {
                             "approval_id": aid, "by": "signer",
-                            "reason": f"no agent answered within {self.agent_timeout_s} s (agent_timeout_s)"},
+                            "reason": f"no agent answered within {self.agent_timeout_s} s (agent_timeout_s) of its turn"},
                                 source="signer", tool_call_id=a["tool_call_id"])
                 if run["closed"]:
                     continue
@@ -2461,6 +2477,33 @@ class SignerService:
         return {"approval_id": pid, "by": _escaped(p.get("by", "a person"))[:256], "at": _iso(p["at"]),
                 **({"target": target[:1024]} if target else {})}
 
+    def _notice_info(self, aid):
+        """What the person's notices say of approval `aid` (notice.Words): from the signer's own record of it, live or
+        ended, so a hold asked before a restart is still told. None when the signer holds no such approval."""
+        a = self.log.approvals.get(aid) or self.log.ended.get(aid)
+        if a is None:
+            return None
+        agent = a.get("agent") or {}
+        live = aid in self.log.approvals and agent.get("eligible")
+        return {"tool": a["tool"], "rule_ids": a["rule_ids"], "ai": bool(a.get("ai")), "eligible": bool(live),
+                "shadow": bool(live and (self._demoted(a) or any(r["approval"]["agent"]["mode"] == "shadow"
+                                                                 for r in self._agent_rules(agent["rules"])))),
+                "answered": (a.get("answered") or {}).get("kind"), "by": (a.get("answered") or {}).get("by"),
+                "break_glass": bool(a.get("break_glass"))}
+
+    def _wait_s(self, a):
+        """How long a person answers approval `a` before an agent may: `person_wait_s` for any approval an agent
+        may answer, the AI approver's precedent ones too."""
+        return self.person_wait_s if (a.get("agent") or {}).get("eligible") else 0
+
+    def _person_first(self, a):
+        """Why an agent may not answer approval `a` yet, or None: a person was told when it was asked and answers
+        first; the agent's turn comes `person_wait_s` after the request."""
+        wait = self._wait_s(a)
+        return wait and time.time() < epoch(a["requested_at"]) + wait and (
+            f"a person answers first: an agent approver may answer after {wait} s with no person's answer "
+            "(person_wait_s)") or None
+
     def _agent_refusal(self, a):
         """Why an agent's answer to approval `a` is refused now (people answer it), or None."""
         return ("agent approvals are switched off: people answer it" if self.log.agent["off"] else
@@ -2473,7 +2516,7 @@ class SignerService:
                 f"{self._unclean_words(self.log.runs[a['run_key']], a['requester'], unclean)} since it was asked: a "
                 "person decides" if a.get("ai") and (unclean := self._unclean(self.log.runs[a["run_key"]],
                                                                               a["requester"])) else
-                self._switched_off(a))
+                self._switched_off(a) or self._person_first(a))
 
     def _bound_by_lesson(self, tenant, key):
         """Why an accepted lesson keeps the AI reviewer from a call of `tenant` whose precedent key's digests are `key`'s
@@ -4352,6 +4395,25 @@ class SignerService:
         found.sort(key=lambda aid: self.log.approvals[aid].get("not_before", "") > now)   # stable: oldest first
         return prefer if prefer in found else found[0] if found else None
 
+    def _pending_twin(self, key, call, digest):
+        """(on the writer) The approval of run `key` still waiting for an answer to exactly the call `call` (decided
+        `ask`, args digest `digest`): the agent's retry of it, under a new tool call id, joins that hold instead of
+        opening another (one notice, one agent review). The same tool, arguments (the commitment opens with the digest),
+        rules and policy, never an incident's hold, one whose own call already ran, or any when a person or an agent
+        said no to the same call (_said_no: its retry asks again, and records the gap); a different argument is a new
+        hold."""
+        if not (call and call["decision"] == "ask" and digest and self._same(call, digest)) \
+                or self._said_no(key, call["tool"], call.get("via"), digest):
+            return None
+        now, ran = _iso(time.time()), self.log.runs[key]["results"]
+        return next((aid for aid, a in self.log.approvals.items()
+                     if a["run_key"] == key and a["state"] == "requested" and not a.get("incident_id")
+                     and (a.get("agent") or {}).get("eligible")   # lean: holds an agent may answer only (the review cap)
+                     and a["tool"] == call["tool"] and a.get("via") == call.get("via")
+                     and a["policy_hash"] == self.policy.policy_hash and set(call["rule_ids"]) <= set(a["rule_ids"])
+                     and a["expires_at"] > now and a["tool_call_id"] not in ran
+                     and self._opens(a["commitment"], a["label"], digest)), None)
+
     def _said_no(self, key, tool, via, digest):
         """(on the writer) What an `ask` for `tool` with args digest `digest` in run `key` tells the agent and the
         person when the latest answer to the same call (an approval of it, as _reusable matches it) was a no, rejected
@@ -4399,6 +4461,9 @@ class SignerService:
                 a = self.log.approvals[reuse]   # an agent's veto delay has passed (_waiting)
                 return {"approval_id": reuse, "state": "requested" if _waiting(a, time.time()) else "approved",
                         "expires_at": a["expires_at"]}
+            if pending := self._pending_twin(key, call, digest):   # the same call retried while it waits: one hold,
+                return {"approval_id": pending, "state": "requested",   # one notice, one agent review
+                        "expires_at": self.log.approvals[pending]["expires_at"]}
             # a held run's approvals: answered by people only, on a budget of the run's own, not its owner's
             held = run.get("held") or []   # the hold a call was decided under, while it still holds the run
             iid = call.get("incident") if call.get("incident") in held else held[0] if held else None
@@ -4696,6 +4761,8 @@ class SignerService:
         copy = self._unseal(aid)
         if a["state"] != "requested" or a["escalated"] or copy is None:
             raise RPCError("approval_not_pending", "escalated" if a["escalated"] else a["state"])
+        if why := self._person_first(a):
+            raise RPCError("forbidden", why)
         real = loads_strict(copy["exec_args"]) if copy["args_source"] == "raw" else copy["exec_args"]
         shown = loads_strict(copy["args"]) if copy["args_source"] == "raw" else copy["args"]
         rules = self._agent_rules(a["agent"]["rules"])
