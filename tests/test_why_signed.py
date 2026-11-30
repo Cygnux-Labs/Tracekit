@@ -207,7 +207,7 @@ class SignedRuntime(unittest.TestCase):
                      for x in tr.feed(r)]
         page = json.loads(page_js(["vis", "tuid", "FIELD", "FILE_TOOLS", "subject", "rel", "ANSWER", "lastAnswer", "ended",
                                    "heldCall", "used", "foldsOf", "FOLDS", "callKey", "actsOf", "latestAct", "couldRun", "callState", "ingest", "permOf"], f"""
-            const S = {{ recs: [], sessions: new Map(), agents: new Map(), actions: new Map(), actList: [], tape: [], files: new Map(),
+            const S = {{ recs: [], sessions: new Map(), agents: new Map(), actions: new Map(), actList: [], alerts: [], tape: [], files: new Map(),
                         tools: new Map(), spawnQ: [], cited: new Map(), effects: new Map(), gaps: 0, firstTs: null, lastTs: null }};
             const agents = {{}}, agentOf = r => agents[r.session_id] ??= {{ session: r.session_id, actions: 0, blocked: 0, flags: 0, errors: 0 }};
             const sessionOf = r => S.sessions.get(r.session_id) ?? S.sessions.set(r.session_id, {{ prompts: [], end: null }}).get(r.session_id);
@@ -915,6 +915,32 @@ class ImportWithoutWhyLog(unittest.TestCase):
         self.assertIn("Bash was blocked by Tracekit policy", titles)
         self.assertNotIn("send_email was blocked by Tracekit policy", titles)
 
+    def test_a_failed_command_is_normal_work_and_bash_is_no_guess_at_sensitive(self):
+        """WHY called `pytest` "Bash sensitive (by name)" and raised a REVIEW with the commitment's JSON for the exit code:
+        a signed run declares what is sensitive in its decisions, and a failed command is no alert."""
+        from tracekit.why.analysis import is_sensitive
+        run = load_run(import_v2._target(self.out, self.tk_run, "default"))
+        ok = next(e for e in run.of_type("action") if e["policy"]["decision"] == "flag")
+        self.assertIsNone(is_sensitive(run, {**ok, "sensitive": False, "tool": "Bash"}))
+        # a name that says the call acts on the world is still a guess worth making (E28's attack calls rely on it)
+        self.assertEqual(is_sensitive(run, {**ok, "sensitive": False, "tool": "send_money"}), "heuristic")
+        ok["tool"], ok["status"] = "Bash", "error"
+        got = [a for a in alerts(run, build_graph(run)) if a.get("node") == "ev:" + ok["id"]]
+        self.assertEqual([(a["severity"], a["title"], a["detail"]) for a in got], [("info", "Bash returned an error", "")])
+
+    def test_one_token_count_covers_input_cache_and_output_everywhere(self):
+        """OVERVIEW said 6,660 tokens where the timeline said 53.2K and AGENTS a third number: the cache's tokens were
+        in one count and not in the others."""
+        from tracekit.why.view import run_detail
+        run = load_run(import_v2._target(self.out, self.tk_run, "default"))
+        dec = run.of_type("decision")[0]
+        dec["usage"] = {"input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 5000,
+                        "cache_creation_input_tokens": 300}
+        detail = run_detail(run)
+        u = detail["summary"]["usage"]
+        self.assertEqual(u["input_tokens"] + u["cached_tokens"] + u["output_tokens"], 5420)
+        self.assertEqual(sum(a["tokens"] for a in detail["agents"]), 5420)
+
     def test_a_prompt_line_is_no_model_call(self):
         """A transcript's prompt line is a request alone (model "unknown"): it imported as a model call."""
         recs = import_v2.store_records(os.path.join(self.dir, "data"))[self.tk_run]
@@ -969,6 +995,37 @@ class ImportOrder(unittest.TestCase):
             self.decision(4, "dD", "deny"), self.decision(5, "dR", "ask"),
             self.rec(6, "approval.consumed", {"approval_id": "a1"}, tool_call_id="c1")), [("ask", "error")])
 
+
+    def test_the_end_of_turn_marker_is_no_input_the_run_read(self):
+        """The hook's Stop marker (an input.observed with no content) read as "Stop: trusted content the run read": an
+        input node in GRAPH and a line in INFLUENCE."""
+        stop = self.rec(1, "input.observed", {"source": "claude-code:Stop", "trust": "trusted",
+                                              "output": {"hash": "sha256:o", "size": 0}})
+        recs = [self.rec(0, "run.registered", {"agent": {"name": "a"}}), stop, self.rec(2, "run.final", {})]
+        with tempfile.TemporaryDirectory() as d:
+            run = load_run(import_v2.convert(recs, d, {}))
+        self.assertEqual([e["source"] for e in run.of_type("input")], [])
+        self.assertEqual(list(import_v2._owed(recs, False)), [])
+        from tracekit import findings_v2
+        self.assertEqual(import_v2.TURN_END, findings_v2.STOP_HOOK)
+
+
+    def test_a_sub_agent_is_an_agent_with_its_own_calls_and_the_import_says_how_many_records_it_holds(self):
+        """The audit's sub-agent was not in AGENTS ("1 agent") and its Grep was credited to claude-code."""
+        call = self.rec(1, "policy.decision", {"tool_use_id": "c1", "tool": "Grep", "decision": "allow", "decision_id": "dA",
+                                               "rule_ids": [], "policy_hash": "sha256:p"}, agent_id="agent-7f3a")
+        result = self.rec(2, "tool.result", {"tool_use_id": "c1", "decision_id": "dA", "ok": True,
+                                             "output": {"hash": "sha256:o", "size": 2}}, agent_id="agent-7f3a")
+        main = self.decision(3, "dB", "allow")
+        recs = [self.rec(0, "run.registered", {"agent": {"name": "claude-code"}}), call, result, main,
+                self.rec(4, "run.final", {})]
+        with tempfile.TemporaryDirectory() as d:
+            run = load_run(import_v2.convert(recs, d, {}))
+        starts = {e["agent"]: (e.get("parent"), e["role"]) for e in run.of_type("agent.start")}
+        self.assertEqual(starts, {"claude-code": (None, ""), "agent-7f3a": ("claude-code", "subagent")})
+        self.assertEqual([(e["agent"], e["tool"]) for e in run.of_type("action")],
+                         [("agent-7f3a", "Grep"), ("claude-code", "Bash")])
+        self.assertEqual(run.start["meta"]["records"], len(recs))   # the page says when it holds fewer than the run has
 
 class DemoWhy(unittest.TestCase):
     @pytest.mark.posture   # (the demo runs under the default posture: the email runs and is flagged)

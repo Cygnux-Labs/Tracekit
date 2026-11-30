@@ -45,7 +45,7 @@ import weakref
 import rfc8785
 
 from tracekit import __version__, provenance
-from tracekit.core import jsonable
+from tracekit.core import jsonable, one_line
 from tracekit.format.canon import StrictJSONError, canonical, event_hash, loads_strict
 from tracekit.signer import rpc_schema
 from tracekit.signer.quotas import MAX_LINE
@@ -791,6 +791,7 @@ def stopped(head, reason=None, person=None, agent=None):
     approved, make the identical call again; without, tell the person). An Instead step may be the person's (check the
     payee before approving): the agent takes only its own."""
     why, _, instead = (reason or "").partition(rpc_schema.INSTEAD)
+    head, why, instead, person = one_line(head), one_line(why), one_line(instead), person and one_line(person)
     own = " If the Instead line is a step you can take yourself, you may take it and say so." if instead else ""
     if agent is None and person:   # the Instead step is in the rule itself, inside _reply's 500 characters (#816 review)
         agent = ("ask the person: approve or skip? Don't reword around the hold, but do take an Instead step that's "

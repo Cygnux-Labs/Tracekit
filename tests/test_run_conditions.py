@@ -538,6 +538,23 @@ class TestRequester(Case):
                          f"incidents clear-label {nxt['run_id']} --label secrets_access." + tail)
         self.assertEqual(s.decide(nxt, ("shell", {"command": "deploy prod"}))["decision"], "allow")   # nothing noted
 
+    def test_a_note_says_a_secret_may_have_been_read_when_only_a_gap_set_the_label(self):
+        # calls the signer never saw (a counter gap) set the label: nothing says one read a secret. A call that was
+        # denied sets none (the run's real read is the test above)
+        shadow = {**POL, "ask": [POL["ask"][0], {**POL["ask"][1], "mode": "shadow"}, *POL["ask"][2:]]}
+        s = self.signer(shadow)
+        run = s.register()
+        s.seqs[run["run_id"]] = s.seqs.get(run["run_id"], -1) + 1
+        out = s.decide(run, EGRESS)
+        self.assertEqual(out["noted"].split(" Nothing")[0], "noted: this sends data to example.org after the session may have "
+                                                     "read a secret (client_counter_gap gap).")
+        denied = {**shadow, "deny": [{**POL["deny"][0], "label": "secrets_access"}]}
+        s = self.signer(denied)
+        run = s.register()
+        self.assertEqual(s.decide(run, ("read_file", {"path": "/forbidden/.env"}))["decision"], "deny")
+        out = s.decide(run, EGRESS)
+        self.assertEqual((s.labels(run), out["decision"], "noted" in out), ([], "allow", False))
+
     def test_a_clear_leaves_an_open_run_that_carries_it_passing_it_on(self):
         # the run that read the secret stays open and reads again; a person clears the copy another run inherited:
         # a new run inherits from the first still, after a crash too

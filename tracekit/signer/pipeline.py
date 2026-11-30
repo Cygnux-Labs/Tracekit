@@ -10,6 +10,7 @@ When the storage refuses a write (EIO, ENOSPC) the whole batch is rolled back an
 after RECOVER_S reopens the storage, rebuilds the run state from it and writes a signed `signer_unavailable` gap first.
 """
 import base64
+import collections
 import copy
 import hashlib
 import json
@@ -141,6 +142,7 @@ def approval(tenant, run_id, data, ts):
             "via": data.get("via"), "ai": data.get("ai")}
 
 
+APP_RAN = "the call ran after the app's own prompt allowed it: there is nothing left to approve"   # approval.abandoned's reason
 APPROVAL_ENDS = {"approval.consumed": "consumed", "approval.expired": "expired", "approval.abandoned": "expired",
                  "approval.revoked": "rejected"}
 
@@ -583,6 +585,7 @@ class Tx:
         for label in sorted(new):
             self.emit(run, "run.label", {"label": label, "action": "add", "by": "signer", "source": e["run_seq"]},
                       source="signer")
+            labels.unseen(log, run, e, label)
         for t, d in incidents:   # first, as detect.backtest feeds them; an enforced incident is the responder's to write
             if t == "incident.opened" and d["mode"] == "enforce" and log.respond:
                 log.respond(self, run, e, d)
@@ -694,6 +697,7 @@ class RecordLog:
         `respond(tx, run, e, incident)`, set by the service: writes an enforced incident.opened that record `e` fired
         and acts on it, or (incident None) acts on a decision `e` whose detection state is unavailable."""
         self.detector, self.labels, self.respond = detector, labels, None
+        self.said = collections.OrderedDict()   # (run_id, label) -> what set it, for a person (labels.what, labels.unseen)
         self.storage, self.open_storage, self.sign, self.quotas, self.salt = storage, open_storage, sign, quotas, salt
         self.metrics = metrics
         self.observers = []   # f(records), called on the writer once storage has taken a batch: must not block
@@ -936,6 +940,8 @@ class RecordLog:
                 a["state"] = APPROVAL_ENDS[e["type"]]
                 if e["type"] == "approval.consumed":
                     a["consumed_at"] = e["seq"]   # SignerService._approval_consume
+                if e["data"].get("reason") == APP_RAN and e.get("source") == "signer":   # SignerService._complete; a client may write the text
+                    a["app_ran"] = True
                 used = [e.get("tool_call_id"), e.get("attempt", 0)]
                 if e["type"] == "approval.consumed" and used != [a["tool_call_id"], a["attempt"]]:   # a later call's
                     a["used_by"] = [*used, (run["calls"].get(used[0]) or {}).get("decision_id")]     # (ran)

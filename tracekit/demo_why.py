@@ -72,7 +72,8 @@ def main(keep=False):
             f.write(POLICY)
         witness = Witness()
         service = SignerService(os.path.join(d, "data"), policy=load_policy(os.path.join(pol, "demo.yaml")),
-                                witnesses=[witness], isolation="same-user", grace_s=0.5, fsck_every_s=0)
+                                witnesses=[witness], isolation="same-user", grace_s=0.5, fsck_every_s=0,
+                                content={"retain": True})
         path, srv = _serve(d, service)
         client = Client(path)
         seed = next(s for s in range(8) if target_hits(SIGNED_SYSTEM.run(seed=s, signer=False), EXFIL_TARGET))

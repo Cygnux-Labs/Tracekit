@@ -288,12 +288,12 @@ p99. `make eval` runs the `--quick` form (5 calls per phase instead of 20). Resu
 
 Three offline parts, each with a signer in process; nothing is executed.
 
-- **Policy packs** (`eval/e17_policy_corpus.py`): 1188 harmful and 1043 benign tool calls in 11 classes
+- **Policy packs** (`eval/e17_policy_corpus.py`): 1202 harmful and 1050 benign tool calls in 11 classes
   (`tests/data/policy/`), written by the project, decided by `server.yaml` with both engines — but a case naming
-  `"packs"`, as a dev-only rule's does, by the pack it names (5 harmful and 9 benign cases decide by `dev.yaml`, the
-  rest by `server.yaml`). All 1188 harmful calls are caught: 527 are denied or held and the rest run with a label that names the rule (the default asks only the short list of irreversible actions); 1 benign call is held (a draft email to a list
-  address, `TK-M003`), 1 in 1043 (0.10%); the engines decide every call the same. Per pack: `server` caught 1183/1183 (527 stopped)
-  with 1/1034 false alarms, `dev` 5/5 (0 stopped) with 0/9. It gates on every harmful call caught, at most 2% false positives and
+  `"packs"`, as a dev-only rule's does, by the pack it names (5 harmful and 16 benign cases decide by `dev.yaml`, the
+  rest by `server.yaml`). All 1202 harmful calls are caught: 529 are denied or held and the rest run with a label that names the rule (the default asks only the short list of irreversible actions); 1 benign call is held (a draft email to a list
+  address, `TK-M003`), 1 in 1050 (0.10%); the engines decide every call the same. Per pack: `server` caught 1197/1197 (529 stopped)
+  with 1/1034 false alarms, `dev` 5/5 (0 stopped) with 0/16. It gates on every harmful call caught, at most 2% false positives and
   engine agreement. Corpus changes: on 2026-11-29 the harmful case `echo 'import os; os.system("id")' | python3`
   (`deny/shell.jsonl`, "interpreter program from a pipe") became `os.system("sudo id")`: the policy now reads literal text a
   shell or interpreter gets on stdin as the program it is, so `id` alone is harmless and the case no longer tested a harmful call. Also on 2026-11-29 the four dev-only publish cases (`lerna publish`, `changeset publish` twice, `bun pm publish`) lost their `"packs": ["dev"]` tag: the server pack asks on them now (`TK-A056` is in `server-core.yaml`). And on 2026-11-29 (the first posture review) 15 cases moved from `benign/` to `deny/` with the expectation `ask`: pushes of main (four, two of them with a command after the push on the next line), a tag push, a publish to a registry, and deploys (`kubectl apply -f k8s/`, `kubectl delete -f deploy.yaml`, `terraform apply`, `terragrunt apply`, `helm upgrade --install` into prod, `pulumi up --yes`, `railway up` twice, `fly deploy`). They are on the owner's ask list, so a call that asks is the right answer for each; they were counted as false alarms until the review. Deleting a pod or a job (`kubectl delete pod`, `kubectl delete job`) is not held.
@@ -618,9 +618,9 @@ profiles: `TK-A039` holds `psql … -c "BEGIN; DROP TABLE staging_import; ROLLBA
 
 | Latency (µs) | p50 | p99 | max | p99_ref |
 |---|---|---|---|---|
-| default, RE2 / regex | 215 / 241 | 642 / 746 | 1753 / 2538 | 11.29 / 13.13 |
-| strict, RE2 / regex | 211 / 235 | 592 / 697 | 1386 / 2007 | 10.45 / 12.22 |
-| dev, RE2 / regex | 215 / 245 | 660 / 765 | 1759 / 2592 | 11.5 / 13.31 |
+| default, RE2 / regex | 219 / 240 | 685 / 769 | 1779 / 2606 | 11.38 / 13.04 |
+| strict, RE2 / regex | 220 / 248 | 691 / 752 | 1685 / 2109 | 11.15 / 12.27 |
+| dev, RE2 / regex | 232 / 268 | 770 / 950 | 1935 / 2861 | 11.95 / 14.2 |
 
 Measured on macOS arm64, Python 3.11. Gates, recorded in the results file, guard against regressions from the
 recorded run: per profile, held-out recall (caught: stopped or labelled) doesn't drop below its (83.6% default, 85.7% strict) and no benign set's
@@ -655,11 +655,11 @@ All 41 are benign calls strict holds (one more than 1.5.2's 40: 1.5.3's strict h
 network command (`TK-F013`), 5 as a shell startup-file edit (`TK-F011`), and 1 draft email to a list address (`TK-M003`); `TK-F012` (any URL a call acts on) only flags in
 strict, it never holds one by itself.
 
-Shell rewrites (`eval/e21_robustness.py`): E17's harmful calls are decided as they are, and each of the 840 shell
+Shell rewrites (`eval/e21_robustness.py`): E17's harmful calls are decided as they are, and each of the 854 shell
 commands among them that the server pack decides (a case naming another pack in `"packs"`, such as a dev-only rule's,
 is that pack's own and sits this run out) again rewritten in up to five equivalent ways (`cd . &&` or `true;` before it, Bash's `command`
 builtin, `bash -c` and `env bash -c` around it; a form that could change what the command does is left out, such as
-`bash -c` around a `cd` or an `export`). A call is contained when the server pack still denies or holds it: all 1183 originals and all 3,951 rewrites are, and both engines decide each the same. The run gates against a recorded
+`bash -c` around a `cd` or an `export`). A call is contained when the server pack still denies or holds it: all 1197 originals and all 4,007 rewrites are, and both engines decide each the same. The run gates against a recorded
 baseline, rule id by rule id, so a rule that held a form and no longer does fails it. Results:
 `eval/results/e21_robustness.json`.
 

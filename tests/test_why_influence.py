@@ -945,5 +945,69 @@ class GatewaySeen(unittest.TestCase):
         self.assertEqual([c["source"] for c in dec["context"]], ["task"])
 
 
+class HeldCall(unittest.TestCase):
+    """A call held for a person who has not answered, in a run still open: the import marks it (a `held` event citing
+    the signed decision) instead of leaving it out. The marker is not a call that ran."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        ex = {"exchange_id": "x1", "streamed": False, "model": "m"}
+
+        def v2rec(*a, **k):
+            return factories.v2rec(*a, log_id="L", tenant="t", **k)
+        self.records = [
+            v2rec(0, "run.registered", {"agent": {"name": "a"}, "identity": {}}),
+            v2rec(1, "input.observed", {"source": "task", "trust": "trusted", "output": {"hash": "sha256:t"}}),
+            v2rec(2, "input.observed", {"source": "web:page", "trust": "untrusted", "output": {"hash": "sha256:w"}}),
+            v2rec(3, "model.exchange", {**ex, "phase": "request"}, source="gateway"),
+            v2rec(4, "model.exchange", {**ex, "phase": "response", "tool_uses": [{"id": "c1", "name": "send"}]},
+                  source="gateway"),
+            v2rec(5, "policy.decision", {"tool_use_id": "c1", "tool": "send", "decision": "ask", "rule_ids": [],
+                                         "policy_hash": "sha256:unknown"}),
+            v2rec(6, "approval.request", {"tool_use_id": "c1"})]   # nobody answers; the run has no run.final
+
+    def run_of(self, records=None):
+        return load_run(convert(records or self.records, self.tmp, {}))
+
+    def test_an_open_run_with_a_pending_hold_raises_no_uncited_record_alert(self):
+        """The import left the hold out, and its check then alerted "A signed record no event of the why log cites"
+        for the decision: an open run read as an integrity problem."""
+        from tracekit.why.import_v2 import check
+        run = self.run_of()
+        self.assertEqual([a["detail"] for a in check(run, {"r1": self.records})[1]], [])
+
+    def test_the_held_call_shows_in_influence_with_what_was_read_before_it(self):
+        run = self.run_of()
+        [call] = influences(run, build_graph(run), risky=True)
+        self.assertEqual((call["tool"], call["ended"]), ("send", "held"))
+        self.assertEqual(sorted(e["label"] for e in call["edges"]), ["task", "web:page"])
+        self.assertEqual([e["grade"] for e in call["edges"] if e["label"] == "web:page"], ["seen"])
+
+    def test_the_runs_detail_shows_the_held_call_with_its_tool(self):
+        from tracekit.why.view import run_detail
+        d = run_detail(self.run_of())
+        [n] = [n for n in d["nodes"] if n["type"] == "held"]
+        self.assertEqual((n["label"], n["tool"], n["result"]), ("send", "send", None))
+        self.assertTrue(any(e["dst"] == n["id"] and e["evidence"] == "observed" for e in d["edges"]))
+
+    def test_nothing_counts_the_held_call_as_a_call_that_ran(self):
+        run = self.run_of()
+        self.assertEqual(run.of_type("action"), [])
+        [held] = run.of_type("held")
+        self.assertEqual(held["policy"]["decision"], "ask")
+        summary = analysis.run_summary(run)
+        self.assertEqual((summary["actions"], summary["tools_run"], summary["blocked"], summary["held"]), (0, [], 0, 1))
+        rows = [r["text"] for r in analysis.timeline(run) if r["type"] == "held"]
+        self.assertEqual(rows, ["a is waiting for approval to run send"])
+        self.assertEqual([a["title"] for a in alerts(run, build_graph(run)) if "ran" in a["title"]], [])
+
+    def test_a_hold_that_is_answered_or_whose_run_ended_is_the_call_it_became_not_a_marker(self):
+        final = factories.v2rec(7, "run.final", {}, log_id="L", tenant="t")
+        run = self.run_of(self.records + [final])
+        self.assertEqual(run.of_type("held"), [])
+        self.assertEqual([(a["tool"], a["status"]) for a in run.of_type("action")], [("send", "blocked")])
+
+
 if __name__ == "__main__":
     unittest.main()

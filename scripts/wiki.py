@@ -43,7 +43,7 @@ SECTIONS = [
                       "concepts/security-model.md", "architecture.md", "why-architecture.md"]),
     ("Integrations", ["integrations.md", "adapters.md", "api.md", "otel.md", "remote-ingest.md", "integrations/*.md"]),
     ("Policy and approvals", ["policy-guide.md", "policy-v2.md", "approvals.md", "intent-grants.md", "pcm.md", "findings.md", "audit.md", "reasoning.md",
-                              "incidents.md", "webhooks.md"]),
+                              "incidents.md", "webhooks.md", "notices.md"]),
     ("Deploy and operate", ["deploy.md", "deploy-container.md", "deploy-kubernetes.md", "deploy-compose.md",
                             "identity.md", "executor.md", "a2a.md", "c2c.md", "mcp-gateway.md", "gateway.md", "egress.md", "witnesses.md",
                             "monitor.md", "issuer.md", "observability.md", "viewer.md", "horizon.md", "viewer-1.4.md",

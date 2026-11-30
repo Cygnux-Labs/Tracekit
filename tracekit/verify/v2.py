@@ -268,6 +268,81 @@ def _openshell_policy(rep, events):
                for e in bad][:20], warn=True)
 
 
+_WS_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+_WS_COMMIT = re.compile(r"hmac-sha256:[0-9a-f]{64}")
+_WS_OPS = ("created", "modified", "deleted")
+MAX_WORKSPACE_CHANGES = 200   # the changes one workspace.effect record lists; `more` counts the rest
+
+
+def _workspace_shape(e):
+    """The changes of `e` when it is a workspace.effect record as the signer writes it (SignerService._observe_workspace):
+    an `ext` record, source signer, with the hook's tool_call_id, source `hook`, scan git or walk, up to
+    MAX_WORKSPACE_CHANGES changes {op, path_commitment, size, digest_commitment?}, more, truncated, elapsed_ms and the
+    salt_id; else None."""
+    d = e.get("data")
+    if not (e.get("type") == "ext" and e.get("source") == "signer" and isinstance(d, dict)
+            and d.get("name") == "workspace.effect" and isinstance(d.get("tool_call_id"), str)
+            and _WS_ID.fullmatch(d["tool_call_id"]) and d.get("source") == "hook" and d.get("scan") in ("git", "walk")
+            and isinstance(d.get("changes"), list) and len(d["changes"]) <= MAX_WORKSPACE_CHANGES
+            and isinstance(d.get("salt_id"), str) and type(d.get("truncated")) is bool
+            and all(type(d.get(k)) is int and d[k] >= 0 for k in ("more", "elapsed_ms"))):
+        return None
+    for c in d["changes"]:
+        if not (isinstance(c, dict) and set(c) <= {"op", "path_commitment", "size", "digest_commitment"}
+                and c.get("op") in _WS_OPS and isinstance(c.get("path_commitment"), str)
+                and _WS_COMMIT.fullmatch(c["path_commitment"]) and type(c.get("size")) is int and c["size"] >= 0
+                and ("digest_commitment" not in c or isinstance(c["digest_commitment"], str)
+                     and _WS_COMMIT.fullmatch(c["digest_commitment"]))):
+            return None
+    return d["changes"]
+
+
+def _workspace_effect(rep, events):
+    """ext.workspace.effect (1.9.0): what the hook saw change on disk around a tool call, the paths and file contents as
+    salted commitments. It is the hook's report, which the agent's own process can influence (source `hook`), signed
+    into the run by the signer: a record in any other shape is a warning."""
+    good = [(e, _workspace_shape(e)) for e in events]
+    bad = [e for e, c in good if c is None]
+    good = [(e, c) for e, c in good if c is not None]
+    n = sum(len(c) + e["data"]["more"] for e, c in good)
+    def line(e, c):
+        d, by_op = e["data"], collections.Counter(x["op"] for x in c)
+        return (f"{len(c) + d['more']} file(s) around call {d['tool_call_id']} (" + ", ".join(
+            f"{by_op[o]} {o}" for o in _WS_OPS) + ("; scan cut short" if d["truncated"] else "") + ")")
+    rep.check("workspace effects", not bad,
+              f"the hook saw {n} file(s) change around {len(good)} call(s): " + "; ".join(line(e, c) for e, c in good[:3])
+              + ("; ..." if len(good) > 3 else "") + ". Paths and files are salted commitments; this is the hook's report",
+              [f"seq {e.get('seq')}: ext.workspace.effect is not a workspace effect the signer writes"
+               for e in bad][:20], warn=True)
+
+
+def _harness_shape(e):
+    """The record `e` as the signer writes approval.harness (SignerService._complete): an `ext` record, source signer,
+    with the call's tool_call_id, source `hook`, the app's name, via `prompt` and whether the record stands in place of
+    the call's executed_against_policy gap; its data, else None."""
+    d = e.get("data")
+    if e.get("type") == "ext" and e.get("source") == "signer" and isinstance(d, dict) and d.get("name") == "approval.harness" \
+            and isinstance(d.get("tool_call_id"), str) and _WS_ID.fullmatch(d["tool_call_id"]) and d.get("source") == "hook" \
+            and isinstance(d.get("harness"), str) and 1 <= len(d["harness"]) <= 64 and d.get("via") == "prompt" \
+            and type(d.get("in_place_of_gap")) is bool:
+        return d
+
+
+def _approval_harness(rep, events):
+    """ext.approval.harness (1.9.0): the app's word that its own prompt allowed a call the policy held. It is never a
+    Tracekit approval: no approval accounting reads it. Where `in_place_of_gap` is true the signer wrote it instead of the
+    call's executed_against_policy gap (a same-user signer); a record in any other shape is a warning."""
+    good = [d for d in map(_harness_shape, events) if d]
+    bad = [e for e in events if not _harness_shape(e)]
+    apps = ", ".join(sorted({d["harness"] for d in good}))
+    rep.check("app approvals", not bad,
+              f"{len(good)} held call(s) ran after the person allowed them in the app's own prompt ({apps or 'none'}); "
+              f"{sum(d['in_place_of_gap'] for d in good)} of them without a gap record. The app's word, not a Tracekit "
+              "approval",
+              [f"seq {e.get('seq')}: ext.approval.harness is not an app approval the signer writes" for e in bad][:20],
+              warn=True)
+
+
 # a Tracekit Box engine, as verify names what its box is (tracekit.signer.service.ENGINES)
 ENGINES = {"firecracker": "micro-VM"}
 BOXED = "PROOF AGAINST THE BOXED AGENT"
@@ -492,7 +567,8 @@ def _approval_decision(rep, events):
 # whose lines are its own: every other line of the report reads the same without them (format-v2.md §9). Names that
 # share a check are read together, once: a grant, its revocation and the calls it released
 EXT_CHECKS = {"amended": _amended, "openshell.policy": _openshell_policy, "box": _box, "approval.decision":
-              _approval_decision, "intent.grant": _grants, "intent.revoked": _grants, "grant": _grants}
+              _approval_decision, "intent.grant": _grants, "intent.revoked": _grants, "grant": _grants,
+              "workspace.effect": _workspace_effect, "approval.harness": _approval_harness}
 MAX_UNREAD = 20   # `not interpreted` lines, one per ext name; the rest on one line
 RUN_PROBLEMS = 20   # a run's problems past which its later records go unchecked: forged records cost a verifier little
 

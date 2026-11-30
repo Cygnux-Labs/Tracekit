@@ -70,7 +70,7 @@ def claims():
                 f"({pct(p['heldout']['fp_rate'], 1)}) | {s.get('fp', 0)} / {s['benign']} ({pct(p['sessions']['fp_rate'], 1)}) |")
 
     readme = [
-        f"{caught} of {harm}</h3>harmful calls caught",
+        f"{caught} of {harm}</h3>harmful calls caught: {stopped} stopped, {caught - stopped} run with a label",
         f"{len(e17['classes'])} classes</a>, {fp} false alarm in {benign} (E17)",
         f"{wit} of {len(m)}</h3>tamper attacks caught",
         f"{len(m) * trials} trials</a>, with a witness (E1)",
@@ -83,7 +83,7 @@ def claims():
         f"**{round(e9['ack_on_write']['p50_ms'], 2)} ms p50, {e9['ack_on_write']['p99_ms']} ms p99** per call; "
         f"{e9['throughput']['events_per_s']:,} events/s",
         f"(E17): {harm} harmful, {benign} benign calls",
-        f"{caught} caught ({stopped} stopped, the rest run with a label naming the rule), {fp} false alarm",
+        f"{caught} caught: {stopped} stopped, {caught - stopped} run with a label naming the rule; {fp} false alarm",
         f"(E21): {h['harmful']} harmful, {h['benign']} benign",
         f"({h['caught']} caught now, stopped or labelled, with rules added after reading the pool); {h.get('fp', 0)} benign held",
         f"{approvers} of {len(e18['cases'])} abuse cases against agent approvers caught (E18)",

@@ -354,9 +354,9 @@ from tracekit.policy2 import classes, compile as policy_compile, engine
 from tracekit.policy2.engine import Engine
 from tracekit.signer import config_keys
 from tracekit.signer.config_keys import CONFIG_KEYS, DECISION_IMPORT, ON_BEHALF, OPERATOR
-from tracekit.signer import detect, labels, logkey, metrics, reconcile, rpc_schema, webhook
+from tracekit.signer import detect, labels, logkey, metrics, notice, reconcile, rpc_schema, webhook
 from tracekit.signer import otel as signer_otel
-from tracekit.signer.pipeline import (AGREEMENT_MIN, CHANGED, EXPIRED, LOST, PRECEDENT_S, RESULTS_PER_CALL, SIGNER_RUN,
+from tracekit.signer.pipeline import (AGREEMENT_MIN, APP_RAN, CHANGED, EXPIRED, LOST, PRECEDENT_S, RESULTS_PER_CALL, SIGNER_RUN,
                                       RecordLog, approval, constraint_state, cooldown_key, degrade, epoch, final_run, owner,
                                       person_only_keys, pinned, prune_ended, ran, repinned, salt_label, skipped,
                                       subject, writer)
@@ -409,7 +409,7 @@ TLOG_PATH = re.compile(r"/(?:registry/([0-9a-f]{32})/)?(?:(checkpoint)|tile/(ent
                        r"((?:x[0-9]{3}/)*[0-9]{3})(?:\.p/([1-9][0-9]?|1[0-9][0-9]|2[0-4][0-9]|25[0-5]))?)")
 # signer.yaml sections whose features are experimental (docs/support.md)
 EXPERIMENTAL_KEYS = ("http", "storage", "tenants", "multi_tenant_apps", "gateways", "witnesses", "anchors", "record_key",
-                     "log_key", "webhook", "otlp", "otel_out", "harness_binding", "suspensions", "verify_tool_results",
+                     "log_key", "webhook", "notices", "otlp", "otel_out", "harness_binding", "suspensions", "verify_tool_results",
                      "importers", "box_daemons")
 # lean: Box's one engine; add the next one here and in the verifiers' ENGINES when Box has it
 ENGINES = ("firecracker",)
@@ -476,7 +476,6 @@ ANSWER_RUN = frozenset(("run.registered", "run.closing", "run.final"))   # what 
 ANSWERS_KEPT = 64
 CONTENT_SWEEP_S = 3600.0
 ERASED = object()   # _data_key of a run whose content was erased
-SAID_KEPT = 10_000   # labels' setting calls a signer keeps for its notes (SignerService._said)
 QUARANTINE_DENIES = 100   # TK-QUARANTINE decisions a quarantined run records; later calls are refused unrecorded
 MAX_CONSTRAINTS = 32   # live file constraints a run takes (constraint_add); past it every write is held
 MAX_NAMES = 256   # distinct files of one call checked against a run's file constraints; past it, the call is held
@@ -709,7 +708,7 @@ def _committed(e):
     d = e["data"]
     return {"policy.decision": d.get("args_commitment"), "tool.result": (d.get("output") or {}).get("hash"),
             "input.observed": (d.get("output") or {}).get("hash"),
-            "model.exchange": d.get("content_digest")}.get(e["type"])
+            "model.exchange": d.get("content_digest"), "ext": d.get("paths_commitment")}.get(e["type"])
 
 
 def _redact(value, dotenv, claim=None):
@@ -1212,7 +1211,7 @@ class SignerService:
                  lock_timeout_s=0, fsck_every_s=FSCK_S, clock_skew_s=CLOCK_SKEW_S, rekor=None, otlp=None, otel_out=None,
                  storage_config=None, gateways=(), gateway_mandatory=False, log_key=None, slh_dsa_file=None,
                  harness_binding=None, record_key=None, route=None, oidc=None, decision_keys=None, webhooks=(),
-                 content=None, gateway_wait_s=GATEWAY_WAIT_S, suspensions=None, posture=None,
+                 notices=None, content=None, gateway_wait_s=GATEWAY_WAIT_S, suspensions=None, posture=None,
                  observe_grace_s=OBSERVE_GRACE_S, verify_tool_results=None, box_daemons=None,
                  witness_start_s=None, grants=None):
         """`identity` answers the in-process SignerAPI calls (default: this process's uid); transports call
@@ -1397,6 +1396,8 @@ class SignerService:
             os.path.join(data_dir, f"outbox-{hashlib.sha256(w['url'].encode()).hexdigest()[:16]}.json"),
             lambda lo, hi: self.log.storage.iter_range(lo, hi), self._cited, start, self.metrics.outbox_failures)
             for w in webhooks if "incident" in w["events"]]
+        self._webhooks += [webhook.Sender(address, events, None, self.metrics.webhook_dropped, fmt=fmt, home=data_dir)
+                           for fmt, address, events in notice.targets(notices, data_dir)]   # what the person is told
         # before the startup checks, so their records go out too; then the containment's own follow-up
         self.log.observers += [w.put for w in self._webhooks] + [self._after_write]
         self.policy, self.isolation = policy, isolation
@@ -1433,10 +1434,10 @@ class SignerService:
         self._approvers, self._break_glass = ({k: True for k in (approvals or {}).get(name, ())}
                                               for name in ("approvers", "break_glass"))
         self._persons = dict((approvals or {}).get("persons", {}))
-        # (run_id, label) -> the call that set it, for a person (labels.what; decide's `noted`). lean: memory, the
-        # newest SAID_KEPT: after a restart, or for an approved call, a note says "read a secret"; keep it in the run's
-        # state if notes of older labels matter
-        self._said = collections.OrderedDict()
+        # the call that set each label, for a person (labels.what; decide's `noted`): log.said. lean: memory, the newest
+        # SAID_KEPT: after a restart, or for an approved call, a note says "read a secret"; keep it in the run's state
+        # if notes of older labels matter
+        self._said = self.log.said
         self.ttl_s, self.agent_consume_s, self.agent_timeout_s = (
             (approvals or {}).get(k, d) for k, d in (("ttl_s", APPROVAL_TTL_S), ("agent_consume_s", AGENT_CONSUME_S),
                                                      ("agent_timeout_s", AGENT_TIMEOUT_S)))
@@ -2094,10 +2095,13 @@ class SignerService:
             tx.emit(run, "capture.gap", {
                 "kind": "decided_not_completed", "tool_use_id": tcid,
                 "reason": f"{tcid} ({str(c.get('tool') or '?')[:200]}) was "
-                          f"{'approved' if c['decision'] == 'ask' else 'allowed'} and never completed: no result "
-                          "reached the signer (the agent stopped or was interrupted, its post-call hook did not run, "
-                          "or a client dropped the result); read the harness's transcript or the app's log for "
-                          "whether it ran, and run `tracekit doctor` to check the hooks"},
+                          f"{'approved' if c['decision'] == 'ask' else 'allowed'} and never completed: " + (
+                              "the transcript shows its result went back to the model, so it ran; the hook never "
+                              "sent its result (its post-call hook did not run, or a client dropped the result); run "
+                              "`tracekit doctor` to check the hooks" if tcid in (run.get("rec") or {}).get("sent", ())
+                              else "no result reached the signer (the agent stopped or was interrupted, its post-call "
+                                   "hook did not run, or a client dropped the result); read the harness's transcript "
+                                   "or the app's log for whether it ran, and run `tracekit doctor` to check the hooks")},
                     source="signer", tool_call_id=tcid, attempt=c["attempt"])
         if len(open_calls) > DECIDED_GAPS_MAX:
             n = len(open_calls) - DECIDED_GAPS_MAX
@@ -2625,14 +2629,20 @@ class SignerService:
         instead = " ".join(dict.fromkeys(r["remedy"] for r in rules if "remedy" in r))
         return (why + INSTEAD * bool(why and instead) + instead)[:1024]
 
-    def _joined(self, rule_ids, engine_ids, run_labels):
+    def _label_words(self, run, label):
+        """What the session did to set `label`: LABEL_WORDS, or that it may have (labels.unseen) when only calls the
+        signer never saw could have."""
+        said = self._said.get((run["run_id"], label)) or ""
+        return f"the session {said}" if said.startswith("may have") else LABEL_WORDS.get(label, f"the session carries {label}")
+
+    def _joined(self, run, rule_ids, engine_ids, run_labels):
         """Why no agent approver answers an ask whose rule ids `rule_ids` differ on the writer from those of the reading
         its eligibility was weighed for (`engine_ids`): the run conditions the run's labels made apply (`run_labels`:
         those labels; TK-Q001 after a secret read, the first to join) or an operator's limit joined it. Its eligibility
         reason, for people and the record."""
         added = [i for i in rule_ids if i not in engine_ids]
         rule = next((r for _, r, *_ in self.policy.rules if r["id"] in added[:1]), {})
-        return ("".join(f"{LABEL_WORDS.get(x, f'the session carries {x}')}, and " for x in run_labels or ())
+        return ("".join(f"{self._label_words(run, x)}, and " for x in run_labels or ())
                 + (f"{added[0]} also matched this call" + (f" ({rule['reason']})" if rule.get("reason") else "")
                    if added else "the rules that held this call differ from those its eligibility was weighed for")
                 + ": a person decides")[:1024]
@@ -2737,7 +2747,7 @@ class SignerService:
         """What people read of the first label of `unclean` (_unclean): what the session did (LABEL_WORDS), or what it
         tried to do when only a call that didn't run set it (TRIED_WORDS)."""
         did = unclean[0] in self._run_labels(run, requester, tried=False)
-        return (LABEL_WORDS if did else TRIED_WORDS)[unclean[0]]
+        return self._label_words(run, unclean[0]) if did else TRIED_WORDS[unclean[0]]
 
     def _precedents(self, tenant, requester, digest):
         """{approve, reject}: the approval ids of people's answers that count as precedents for a call of `requester`
@@ -3853,7 +3863,7 @@ class SignerService:
                         call["agent"] = agent
                     elif agent:   # a rule the writer applied joined the ask: people answer it, and it says why
                         call["agent"] = {**{k: v for k, v in agent.items() if k not in ("target", "untrusted")},
-                                         "eligible": False, "reason": self._joined(rule_ids, ruled[0]["rule_ids"],
+                                         "eligible": False, "reason": self._joined(run, rule_ids, ruled[0]["rule_ids"],
                                                                                    data.get("run_labels"))}
                 tx.set(run["calls"], tcid, call)
                 tx.set(run["decisions"], did, call)
@@ -3907,7 +3917,7 @@ class SignerService:
                 for label in self.log.labels.of_call(tool, d["rule_ids"]):
                     self._said[(run["run_id"], label)] = privacy.redact_text(labels.what(tool, args))[0]
                     self._said.move_to_end((run["run_id"], label))
-                while len(self._said) > SAID_KEPT:
+                while len(self._said) > labels.SAID_KEPT:
                     self._said.popitem(last=False)
             if "incident_id" in d:
                 out.update(incident_id=d["incident_id"], reason=self._why_contained(run))
@@ -3975,7 +3985,7 @@ class SignerService:
         open_call = self.log.runs[key].get("decisions", {}).get(did)
         if not (gw and open_call and (open_call.get("via"), open_call.get("caller")) == holder):
             self.quotas.take_event(identity, gw)   # a gateway's result for its own decision: its decide paid
-        written = []
+        written, closed = [], []
 
         def fn(tx, run):
             call = run["decisions"].get(did)
@@ -3985,6 +3995,37 @@ class SignerService:
             if not self._same(call, req["args_digest"]):
                 raise RPCError("args_mismatch", f"{tcid} ran with other arguments than decision {did}")
             tx.pop(run["decisions"], did)
+            # approved: this call consumed the approval (pipeline.ran), not the attempt whose approval a retry consumed,
+            # and only once: under the decision that consumed it, or a later one while that is still open
+            a = self.log.approvals.get(self.log.approval_index.get((*key, tcid, attempt)), {})
+            approved = a.get("state") == "consumed" and ran(a)[:2] == (tcid, attempt) \
+                and (ran(a)[2] == did or ran(a)[2] in run["decisions"]) \
+                and self._opens(a["commitment"], a["label"], req["args_digest"])
+            held = call["decision"] == "ask" and not approved
+            allowed = held and not gw and req.get("app_allowed")   # the hook's claim, for a call this signer held
+            # the app's word stands in for the gap only in a same-user signer, where nothing is proof against the agent
+            # anyway. lean: a call whose rules set a run label keeps its gap, the record that sets the label for a
+            # verifier before 1.9; give this record a label of its own once no such verifier is in use
+            # and only for a hold still waiting, nobody having answered it in Tracekit, and no incident put on the call:
+            # a rejection, a revoke, an approval, an expiry or a withdrawal (abandoned reads as expired), or an
+            # operator's or detector's hold keeps its gap, and the incident's approval its own end
+            appr = self.log.approvals.get(self.log.approval_index.get((*key, tcid, attempt))) or {}
+            instead = allowed and (self.isolation or self._isolation(identity)) == "same-user" \
+                and not call.get("incident") and appr.get("state", "requested") == "requested" \
+                and appr.get("expires_at", "~") > _iso(time.time()) \
+                and not (appr.get("answered") or appr.get("revoked")) \
+                and not (self.log.labels and self.log.labels.of_call(call["tool"], call["rule_ids"]))
+            if allowed:
+                tx.emit(run, "ext", {"name": "approval.harness", "tool_call_id": tcid, "source": "hook",
+                                     "harness": allowed["harness"], "via": allowed["via"], "in_place_of_gap": bool(instead)},
+                        source="signer", tool_call_id=tcid)
+            aid = instead and self.log.approval_index.get((*key, tcid, attempt))
+            if aid and self.log.approvals[aid]["state"] in LIVE:   # the call ran: its hold is closed, as approving it
+                tx.set(self.log.approvals[aid], "state", "expired")   # now would run it a second time
+                tx.set(self.log.approvals[aid], "app_ran", True)
+                tx.emit(run, "approval.abandoned", {"approval_id": aid, "reason": APP_RAN}, source="signer",
+                        tool_call_id=tcid, attempt=attempt)
+                closed.append(aid)
             seq = tx.event(run, req, "tool.result", {"tool_use_id": tcid, "ok": req["status"] == "ok", "output": output,
                                                      "decision_id": did, "redaction": manifest,
                                                      **({"via": holder[0]} if gw else {})},
@@ -4008,15 +4049,9 @@ class SignerService:
                 degrade(tx, run.get("prov"), "partial", f"the policy {tcid} was decided under is not in the signer's "
                                                           f"policies directory: whether {tool[:64]}'s results are "
                                                           "untrusted is unknown")
-            # approved: this call consumed the approval (pipeline.ran), not the attempt whose approval a retry consumed,
-            # and only once: under the decision that consumed it, or a later one while that is still open
-            a = self.log.approvals.get(self.log.approval_index.get((*key, tcid, attempt)), {})
-            approved = a.get("state") == "consumed" and ran(a)[:2] == (tcid, attempt) \
-                and (ran(a)[2] == did or ran(a)[2] in run["decisions"]) \
-                and self._opens(a["commitment"], a["label"], req["args_digest"])
             if approved and ran(a)[2] in run["decisions"]:   # the approved call completed under a later decision
                 tx.pop(run["decisions"], ran(a)[2])
-            if call["decision"] == "deny" or (call["decision"] == "ask" and not approved):
+            if (call["decision"] == "deny" or held) and not instead:
                 tx.emit(run, "capture.gap", {"kind": "executed_against_policy", "tool_use_id": tcid,
                                              "reason": f"{tcid} ran after a {call['decision']} decision"
                                                        + (" without consuming an approval of these arguments"
@@ -4024,6 +4059,11 @@ class SignerService:
                         source="signer", tool_call_id=tcid)
             return {"run_seq": seq}
         res = self.log.submit(identity, "complete", req, fn, key, late=True)
+        for aid in closed:
+            self._drop_args(aid)
+        if closed:
+            with self._cond:
+                self._cond.notify_all()
         if written:
             self._retain(key, written[0], output["hash"], value)
         return res
@@ -4070,6 +4110,38 @@ class SignerService:
         res = self.log.submit(identity, "observe", req, fn, key)
         if written:
             self._retain(key, written[0], data["output"]["hash"], value)
+        return res
+
+    def _observe_workspace(self, identity, req):
+        """ext workspace.effect: what the hook saw change on disk around a call, its paths and file contents as
+        commitments under a salt of this record's own. The hook's word (`source: hook`): the signer commits to what it
+        was sent and checks none of it against the disk."""
+        key = self._authorize(identity, req)
+        self.quotas.take_event(identity)
+        sid = secrets.token_hex(16)
+        label = salt_label({"type": "ext", "data": {"salt_id": sid}})
+        paths = [c["path"] for c in req["changes"]]
+        changes = [{"op": c["op"], "path_commitment": self._commit(label, "sha256:" + hashlib.sha256(
+            c["path"].encode("utf-8")).hexdigest()), "size": c["size"],
+                    **({"digest_commitment": self._commit(label, c["digest"])} if "digest" in c else {})}
+                   for c in req["changes"]]
+        data = {"name": "workspace.effect", "tool_call_id": req["tool_call_id"], "source": "hook", "scan": req["scan"],
+                "changes": changes, "more": req.get("more", 0), "truncated": req.get("truncated", False),
+                "elapsed_ms": req.get("elapsed_ms", 0), "salt_id": sid,
+                "paths_commitment": self._commit(label, "sha256:" + hashlib.sha256(
+                    canonical({"paths": paths})).hexdigest())}
+        written = []
+
+        def fn(tx, run):
+            call = run["calls"].get(req["tool_call_id"])
+            if call is None:   # the hook reports on a call this client decided in this run, not on any id
+                raise RPCError("unknown_decision", f"{req['tool_call_id'][:128]} is not a call decided in this run")
+            self._hold(call, (None, None), req["tool_call_id"])
+            written.append(tx.event(run, req, "ext", data, source="signer", tool_call_id=req["tool_call_id"]))
+            return {"run_seq": written[0]}
+        res = self.log.submit(identity, "observe_workspace", req, fn, key, late=True)
+        if written:   # the paths, for the local viewer: what the vault keeps of a call's arguments
+            self._retain(key, written[0], data["paths_commitment"], {"paths": paths})
         return res
 
     def _state_write(self, identity, req):
@@ -4483,6 +4555,8 @@ class SignerService:
 
         def fn(tx, run):
             a = self.log.approvals[aid]
+            if a.get("app_ran"):
+                raise RPCError("approval_not_pending", APP_RAN)
             if a["state"] != "requested":
                 raise RPCError("approval_not_pending", a["state"])
             if a["expires_at"] <= _iso(time.time()):
@@ -6540,6 +6614,8 @@ def load_config(path):
         issuer.check_signer_section(cfg["record_key"], path)
     if "webhook" in cfg:
         cfg["webhook"] = webhook.load(cfg["webhook"], base, path)
+    if "notices" in cfg:
+        cfg["notices"] = notice.load(cfg["notices"], base, path)
     approvals = cfg.get("approvals") if isinstance(cfg.get("approvals"), dict) else {}
     if any(len(str(k)) > 256 for k in cfg.get("gateways") or ()):   # each record names its gateway in full (`via`)
         raise ValueError(f"{path}: gateways: an identity is at most 256 characters")
@@ -6618,7 +6694,7 @@ def open_dev():
     data_dir = dev_data_dir()
     return SignerService(data_dir, isolation="same-user", fsck_every_s=0, analyzers=[_dev_identity()],
                          witnesses=[TlogWitness(w["url"], w["vkey"]) for w in dev_witnesses(data_dir)],
-                         witness_start_s=DEV_WITNESS_START_S,
+                         witness_start_s=DEV_WITNESS_START_S, notices=notice.dev(),
                          grace_s=float(os.environ.get("TRACEKIT_DEV_GRACE", GRACE_S)), **dev_content())
 
 
@@ -6695,6 +6771,7 @@ def open_service(cfg, **kw):
                          gateway_mandatory=cfg.get("gateway_mandatory") is True,
                          harness_binding=cfg.get("harness_binding"), record_key=cfg.get("record_key"),
                          route=cfg.get("route"), decision_keys=cfg.get("decision_keys"), webhooks=cfg.get("webhook", ()),
+                         notices=cfg.get("notices"),
                          content=cfg.get("content"), gateway_wait_s=float(cfg.get("gateway_wait_s", GATEWAY_WAIT_S)),
                          posture=cfg.get("posture"), observe_grace_s=float(cfg.get("observe_grace_s", OBSERVE_GRACE_S)),
                          verify_tool_results=cfg.get("verify_tool_results"), box_daemons=cfg.get("box_daemons"),
@@ -6855,7 +6932,9 @@ def _serve_dev():
 
     def open_handler():   # the user may sign findings about their own runs: they read self-asserted (docs/verdicts.md)
         service = open_dev()
-        return service.handle_frame, service.close
+        viewer = notice.Viewer(dev_data_dir())   # the links in the notices open in it
+        viewer.start()
+        return service.handle_frame, lambda: (service.close(), viewer.stop())
     stacks = None
     if hasattr(signal, "SIGUSR1"):
         try:   # faulthandler writes them from C, so it does even with the main thread stuck (#517)

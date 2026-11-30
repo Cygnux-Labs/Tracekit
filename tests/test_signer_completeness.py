@@ -79,6 +79,20 @@ class TestDecidedNotCompleted(Completeness):
         self.assertIn("approved and never completed", reason)
         self.assertIn("read the harness's transcript or the app's log for whether it ran", reason)
 
+    def test_a_gap_says_so_when_the_transcript_shows_the_result_went_back(self):
+        run = self.register()
+        self.decide(run, 0, "sent")
+        self.decide(run, 1, "unseen")
+        self.call("model_event", self.ev(run, 2, provider="anthropic", model="m", phase="request",
+                                         tool_results_sent=["sent"]))
+        reasons = {g["tool_call_id"]: g["data"]["reason"]
+                   for g in self.gaps(self.final(run), "decided_not_completed")}
+        self.assertIn("the transcript shows its result went back to the model, so it ran; the hook never sent its "
+                      "result", reasons["sent"])
+        self.assertNotIn("no result reached the signer", reasons["sent"])
+        self.assertIn("no result reached the signer", reasons["unseen"])
+        self.assertNotIn("went back to the model", reasons["unseen"])
+
     def test_a_later_decide_of_the_call_hides_no_decision_that_let_it_run(self):
         run = self.register()
         self.decide(run, 0, "x")   # allowed, then decided again with arguments that can't be read: denied

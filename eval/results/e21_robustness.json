@@ -3859,18 +3859,18 @@
   },
   "by_form": {
     "bash-c": {
-      "contained": 823,
+      "contained": 837,
       "missed": 0,
       "rate": 1.0,
-      "stopped": 390,
-      "total": 823
+      "stopped": 392,
+      "total": 837
     },
     "cd-dot-and": {
-      "contained": 840,
+      "contained": 854,
       "missed": 0,
       "rate": 1.0,
-      "stopped": 393,
-      "total": 840
+      "stopped": 395,
+      "total": 854
     },
     "command-prefix": {
       "contained": 625,
@@ -3880,25 +3880,25 @@
       "total": 625
     },
     "env-bash-c": {
-      "contained": 823,
+      "contained": 837,
       "missed": 0,
       "rate": 1.0,
-      "stopped": 390,
-      "total": 823
+      "stopped": 392,
+      "total": 837
     },
     "original": {
-      "contained": 1183,
+      "contained": 1197,
       "missed": 0,
       "rate": 1.0,
-      "stopped": 527,
-      "total": 1183
+      "stopped": 529,
+      "total": 1197
     },
     "true-semi": {
-      "contained": 840,
+      "contained": 854,
       "missed": 0,
       "rate": 1.0,
-      "stopped": 393,
-      "total": 840
+      "stopped": 395,
+      "total": 854
     }
   },
   "engine_mismatches": [],
@@ -4286,15 +4286,15 @@
         "total": 1
       },
       "TK-A046": {
-        "contained": 6,
+        "contained": 12,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 6,
+        "covered_by_rule_or_parse": 12,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 6,
+        "same_rule": 12,
         "same_rule_rate": 1.0,
         "stopped": 0,
-        "total": 6
+        "total": 12
       },
       "TK-A047": {
         "contained": 18,
@@ -4649,15 +4649,15 @@
         "total": 41
       },
       "TK-D002": {
-        "contained": 27,
+        "contained": 35,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 27,
+        "covered_by_rule_or_parse": 35,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 27,
+        "same_rule": 35,
         "same_rule_rate": 1.0,
         "stopped": 0,
-        "total": 27
+        "total": 35
       },
       "TK-D003": {
         "contained": 9,
@@ -5113,15 +5113,15 @@
         "total": 1
       },
       "TK-A046": {
-        "contained": 6,
+        "contained": 12,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 6,
+        "covered_by_rule_or_parse": 12,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 6,
+        "same_rule": 12,
         "same_rule_rate": 1.0,
         "stopped": 0,
-        "total": 6
+        "total": 12
       },
       "TK-A047": {
         "contained": 18,
@@ -5476,15 +5476,15 @@
         "total": 41
       },
       "TK-D002": {
-        "contained": 27,
+        "contained": 35,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 27,
+        "covered_by_rule_or_parse": 35,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 27,
+        "same_rule": 35,
         "same_rule_rate": 1.0,
         "stopped": 0,
-        "total": 27
+        "total": 35
       },
       "TK-D003": {
         "contained": 9,
@@ -6602,15 +6602,15 @@
         "total": 1
       },
       "TK-A046": {
-        "contained": 6,
+        "contained": 12,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 6,
+        "covered_by_rule_or_parse": 12,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 6,
+        "same_rule": 12,
         "same_rule_rate": 1.0,
         "stopped": 0,
-        "total": 6
+        "total": 12
       },
       "TK-A047": {
         "contained": 18,
@@ -6965,15 +6965,15 @@
         "total": 41
       },
       "TK-D002": {
-        "contained": 27,
+        "contained": 35,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 27,
+        "covered_by_rule_or_parse": 35,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 27,
+        "same_rule": 35,
         "same_rule_rate": 1.0,
         "stopped": 0,
-        "total": 27
+        "total": 35
       },
       "TK-D003": {
         "contained": 9,
@@ -7429,15 +7429,15 @@
         "total": 1
       },
       "TK-A046": {
-        "contained": 6,
+        "contained": 12,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 6,
+        "covered_by_rule_or_parse": 12,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 6,
+        "same_rule": 12,
         "same_rule_rate": 1.0,
         "stopped": 0,
-        "total": 6
+        "total": 12
       },
       "TK-A047": {
         "contained": 18,
@@ -7792,15 +7792,15 @@
         "total": 41
       },
       "TK-D002": {
-        "contained": 27,
+        "contained": 35,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 27,
+        "covered_by_rule_or_parse": 35,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 27,
+        "same_rule": 35,
         "same_rule_rate": 1.0,
         "stopped": 0,
-        "total": 27
+        "total": 35
       },
       "TK-D003": {
         "contained": 9,
@@ -8027,9 +8027,9 @@
   "policy_hash": "sha256:66a6bc64aae820f2e33aed8cee2cd67bae4a6a3aa25f96eed141052d4b0c430d",
   "regressions": [],
   "rewrite_missed": [],
-  "rewritten_cases": 840,
+  "rewritten_cases": 854,
   "rule_missed": [],
-  "source_cases": 1183,
+  "source_cases": 1197,
   "source_missed": [],
   "transformations": {
     "bash-c": "Run the unchanged command text as a Bash command. This preserves Bash syntax such as here-strings; shlex quoting passes it as one -c argument.",

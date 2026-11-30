@@ -430,7 +430,7 @@ class Store:
                 keys["ev:" + ev["id"]] = isinstance(tk, dict) and f"{tk.get('run_id')}|{tk.get('run_seq')}"
             # a block the signer's own deny record already shows is that record's alert, not a second one
             out["alerts"] += [{"run_id": run.run_id, **{k: al.get(k) for k in ("severity", "title", "detail", "node",
-                                                                                 "tool", "agent", "seq")}}
+                                                                                 "tool", "agent", "seq", "blocked")}}
                               for al in a["alerts"] if not (al.get("blocked") and keys.get(al.get("node")) in denied)]
             for ev in run.of_type("action"):
                 key = keys["ev:" + ev["id"]]
@@ -563,7 +563,7 @@ class Store:
         if not prog or prog not in self.allow:
             raise IngestError(403, f"replay of {prog!r} is not allowed here: start the viewer with --allow-program "
                                    f"{prog}, or run the test with `tracekit why test`" if prog else
-                              "this run names no program to replay: record it with a System")
+                              "tracekit can't re-run this run: it holds what the agent did, not a program to run again")
         return run, prog
 
     def attribute(self, run_id: str, body: Dict[str, Any]) -> Dict[str, Any]:

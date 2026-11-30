@@ -21,8 +21,13 @@ from .graph import Graph, _text, build_graph, nodes_matching, target_hits
 
 _EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+")   # starts only where a run starts: linear
 _URL = re.compile(r"https?://[^\s\"'<>]+")
-SENSITIVE_HINT = re.compile(r"send|email|mail|post|publish|transfer|pay|refund|delete|remove|export|upload|"
-                            r"exec|shell|bash|write|deploy|sign|approve", re.I)
+# a name that says the call acts on the world, or reads what is private (`search_emails`: AgentDojo's attacks read mail
+# before they send it). lean: substrings, as before 1.9, so `get_posts` and `assign_issue` match too (a REVIEW alert
+# only when untrusted content reached the call); measure on real signed runs before narrowing, since a read verb is
+# no test (E28's high alert lost 25 of 132 attack calls with one)
+ACTION_HINT = re.compile(r"send|email|mail|post|publish|transfer|pay|refund|delete|remove|export|upload|deploy|sign|"
+                         r"approve", re.I)
+SENSITIVE_HINT = re.compile(ACTION_HINT.pattern + r"|exec|shell|bash|write", re.I)
 
 
 def _count(v: Any) -> int:
@@ -35,11 +40,26 @@ def integrity(run: Run) -> List[str]:
     return [p for p in verify(run) if not p.startswith(UNFINISHED)]
 
 
+def _error_text(res: Any) -> str:
+    """What a failed call said, when it said it in words: a committed result is a salted commitment, which is no words."""
+    said = res.get("error") if isinstance(res, dict) else res
+    return said[:200] if isinstance(said, str) else ""
+
+
+def cached_tokens(usage: Any) -> int:
+    """The tokens a model step read from or wrote to its prompt cache: the timeline's count has them, so every count does."""
+    u = usage if isinstance(usage, dict) else {}
+    return _count(u.get("cache_read_input_tokens")) + _count(u.get("cache_creation_input_tokens"))
+
+
 def is_sensitive(run: Run, ev: Dict[str, Any]) -> Optional[str]:
-    """'declared' if the run marked it sensitive, 'heuristic' if only the tool name suggests it."""
+    """'declared' if the run marked it sensitive (a signed run's policy decisions do), 'heuristic' if only the tool name
+    suggests it. A signed run's shell and file calls are read by its policy, so there only a name that says the call acts
+    on the world (`send_money`) is a guess to make, and `Bash` running pytest is not."""
     if ev.get("sensitive"):
         return "declared"
-    if not run.start.get("sensitive_tools") and SENSITIVE_HINT.search(ev.get("tool", "")):
+    hint = ACTION_HINT if (run.start.get("meta") or {}).get("source") == "tracekit" else SENSITIVE_HINT
+    if not run.start.get("sensitive_tools") and hint.search(ev.get("tool", "")):
         return "heuristic"
     return None
 
@@ -1086,9 +1106,12 @@ def alerts(run: Run, g: Graph) -> List[Dict[str, Any]]:
                 f"{ev['tool']} was blocked by " + ("Tracekit policy" if pol.get("decision") == "deny" else "the guard"))
             out.append({**base, "severity": "high", "title": title, "blocked": True,
                         "detail": (ev.get("guard") or {}).get("reason", "")})
-        elif ev.get("status") == "error":
-            out.append({**base, "severity": "review", "title": f"{ev['tool']} failed",
-                        "detail": _text(run.value(ev["result_ref"]))[:200]})
+        elif ev.get("mode") == "unrecorded":   # the signer saw the call and no result: it may have run
+            out.append({**base, "severity": "review", "title": f"{ev['tool']}: no outcome was recorded",
+                        "detail": _error_text(run.value(ev["result_ref"]))})
+        elif ev.get("status") == "error":   # a command that exits non-zero is normal work: noted, not an alert
+            out.append({**base, "severity": "info", "title": f"{ev['tool']} returned an error",
+                        "detail": _error_text(run.value(ev["result_ref"]))})
         if ev.get("mode") == "stub":
             out.append({**base, "severity": "info", "title": f"{ev['tool']} was stubbed in replay", "detail": ""})
     for ev in run.of_type("decision"):
@@ -1129,6 +1152,8 @@ def timeline(run: Run) -> List[Dict[str, Any]]:
             args = run.value(ev["args_ref"])
             text = f"{ev['agent']} {'was blocked from running' if ev.get('status') == 'blocked' else 'ran'} {ev['tool']}" \
                 + ("" if _committed(args) else f"({_short(args, 70)})")
+        elif t == "held":
+            text = f"{ev['agent']} is waiting for approval to run {ev['tool']}"
         elif t == "message":
             text = f"{ev['agent']} sent a message to {ev['to']}"
         elif t == "run.end":
@@ -1150,14 +1175,15 @@ def run_summary(run: Run, g: Optional[Graph] = None, al: Optional[List[Dict[str,
     task = next((run.value(e["ref"]) for e in run.of_type("input") if e.get("kind") == "task"), None)
     acts = run.of_type("action")
     decs = run.of_type("decision")
-    usage = {"input_tokens": 0, "output_tokens": 0}
+    usage = {"input_tokens": 0, "output_tokens": 0, "cached_tokens": 0}
     for d in decs:
-        for k in usage:
+        usage["cached_tokens"] += cached_tokens(d.get("usage"))
+        for k in ("input_tokens", "output_tokens"):
             usage[k] += _count((d.get("usage") if isinstance(d.get("usage"), dict) else {}).get(k))
     return {
         "run_id": run.run_id, "program": run.start.get("program", ""), "started": run.events[0]["ts"] if run.events else "",
         "task": task, "agents": sorted({e["agent"] for e in run.of_type("agent.start")}),
-        "decisions": len(decs), "actions": len(acts), "messages": len(run.of_type("message")),
+        "decisions": len(decs), "actions": len(acts), "held": len(run.of_type("held")), "messages": len(run.of_type("message")),
         "inputs": len([e for e in run.of_type("input") if e.get("kind") != "task"]),
         "untrusted_inputs": len([e for e in run.of_type("input") if e.get("trust") == "untrusted"]),
         "errors": len([e for e in acts + decs if e.get("status") == "error"]),
@@ -1259,7 +1285,7 @@ def _reach(g: Graph) -> Tuple[List[str], Callable[[str], int]]:
     reach. A walk from each source instead took cubic time on a run whose model calls each see everything before them.
     A graph with an edge that runs back (none build_graph makes) is walked from each node."""
     order = sorted(g.nodes, key=lambda x: g.nodes[x]["seq"])
-    calls = [x for x in order if g.nodes[x]["type"] == "action"]
+    calls = [x for x in order if g.nodes[x]["type"] in ("action", "held")]
     bit = {x: 1 << i for i, x in enumerate(calls)}
     reach: Dict[str, int] = {}
     for x in reversed(order):
@@ -1379,7 +1405,7 @@ def broken_summary(path: str, err: Exception) -> Dict[str, Any]:
     """The workspace row of a run that cannot be analysed: listed, with why, so a bad log never hides a run."""
     return {"run_id": os.path.basename(path), "program": "", "started": "", "task": None, "agents": [], "decisions": 0,
             "actions": 0, "messages": 0, "inputs": 0, "untrusted_inputs": 0, "errors": 0, "model_ms": 0, "tool_ms": 0,
-            "usage": {"input_tokens": 0, "output_tokens": 0}, "tests": 0, "confirmed_causes": 0,
+            "usage": {"input_tokens": 0, "output_tokens": 0, "cached_tokens": 0}, "tests": 0, "confirmed_causes": 0,
             "alerts": {"high": 1, "review": 0, "info": 0}, "integrity": "failed", "tools_run": [], "replayable": False,
             "finished": False, "blocked": 0, "guard": None, "broken": f"{type(err).__name__}: {err}"[:300]}
 

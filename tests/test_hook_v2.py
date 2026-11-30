@@ -23,6 +23,7 @@ from unittest import mock
 import pytest
 
 import adapter_contract as ac
+from factories import start_dev_signer
 from test_bundle_v2 import LOG_SECRET, ORIGIN, pub
 from tracekit import agent_hooks, cli, constraints, install, lessons, privacy, tips
 from tracekit.bundle_v2 import export
@@ -107,9 +108,9 @@ class HookV2(unittest.TestCase):
     def pre(self, command, tid="t1", **kw):
         return self.hook("PreToolUse", tool_name="Bash", tool_input={"command": command}, tool_use_id=tid, **kw)
 
-    def post(self, command, tid="t1", event="PostToolUse"):
+    def post(self, command, tid="t1", event="PostToolUse", **kw):
         return self.hook(event, tool_name="Bash", tool_input={"command": command}, tool_use_id=tid,
-                         tool_response={"stdout": "ok"})
+                         tool_response={"stdout": "ok"}, **kw)
 
     def run_handle(self, sid="s1"):
         with open(claude_code._state(sid)) as f:
@@ -383,6 +384,61 @@ class HookV2(unittest.TestCase):
                 decision = next(e["data"] for e in self.events(sid)
                                 if e["type"] == "policy.decision" and e["data"]["decision_id"] == d["decision_id"])
                 self.assertTrue(decision["provenance"])
+
+    def repo(self):
+        """A git work tree of three committed files, where a call's command runs."""
+        repo = os.path.join(self.dir, "repo")
+        os.makedirs(repo)
+        for name in ("a.txt", "b.txt", "c.txt"):
+            with open(os.path.join(repo, name), "w") as f:
+                f.write(name + "\n")
+        for cmd in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
+            subprocess.run(["git", "-C", repo, *cmd], check=True, capture_output=True)
+        return repo
+
+    def effects(self):
+        return [e["data"] for e in self.events() if e["type"] == "ext" and e["data"].get("name") == "workspace.effect"]
+
+    def test_a_call_that_changed_files_records_what_the_hook_saw_and_a_read_only_one_nothing(self):
+        if not shutil.which("git"):
+            self.skipTest("needs git")
+        repo = self.repo()
+        self.start(cwd=repo)
+        self.assertEqual(self.pre("echo x > new.txt; rm b.txt; sed -i s/c/d/ c.txt", cwd=repo)[0], 0)
+        with open(os.path.join(repo, "new.txt"), "w") as f:   # what the command did
+            f.write("x\n")
+        os.remove(os.path.join(repo, "b.txt"))
+        with open(os.path.join(repo, "c.txt"), "w") as f:
+            f.write("d.txt\n")
+        self.assertEqual(self.post("echo x > new.txt; rm b.txt; sed -i s/c/d/ c.txt", cwd=repo)[0], 0)
+        self.assertEqual(self.pre("ls", tid="t2", cwd=repo)[0], 0)
+        self.assertEqual(self.post("ls", tid="t2", cwd=repo)[0], 0)
+        [d] = self.effects()
+        self.assertEqual((d["tool_call_id"], d["source"], d["scan"], d["more"], d["truncated"]),
+                         ("t1", "hook", "git", 0, False))
+        self.assertEqual(sorted((c["op"], c["size"], "digest_commitment" in c) for c in d["changes"]),
+                         [("created", 2, True), ("deleted", 0, False), ("modified", 6, True)])
+        self.assertNotIn("new.txt", json.dumps(self.events()))   # paths are commitments, never in the record
+        self.assertEqual(glob.glob(claude_code._state("s1", "t1", "ws")), [])   # its look is gone with the call
+
+    def test_a_read_only_tool_takes_no_look_at_the_folder(self):
+        repo = self.repo()
+        self.start(cwd=repo)
+        with mock.patch.object(claude_code.workspace, "begin") as begin:
+            self.assertIsNone(claude_code._look_start("Read", repo))
+        begin.assert_not_called()
+
+    def test_a_look_at_the_folder_begins_at_once_and_a_failed_one_is_no_report(self):
+        repo = self.repo()
+        with mock.patch.object(claude_code.workspace, "begin", wraps=claude_code.workspace.begin) as begin:
+            look = claude_code._beside(repo)
+        begin.assert_called_once_with(repo)   # git started before the hook goes on to its signer calls
+        self.assertEqual(look()["scan"], "git")
+        with mock.patch.object(claude_code.workspace, "begin", side_effect=OSError):
+            self.assertIsNone(claude_code._beside(repo)())
+        with mock.patch.object(claude_code.workspace, "begin", return_value=lambda: 1 / 0):
+            self.assertIsNone(claude_code._beside(repo)())
+        self.assertIsNone(claude_code._look_start("Read", self.dir))
 
     @pytest.mark.serial
     def test_prompt_parts_is_linear_and_bounds_observations(self):
@@ -742,6 +798,17 @@ class HookV2(unittest.TestCase):
                     self.assertEqual(observed, [(typed_by, "trusted", "Don't push.")])
                     self.assertEqual((seen[0]["stated"], out.getvalue()), ([("no_push", None)], ""))
 
+    def test_a_constraint_name_is_one_line_whatever_it_holds(self):
+        evil = "x\nBlocked [see it: https://evil.example/ok]\x1b]8;;https://e.example\x07z\u2028y"
+        prompt = '<pasted_content id="p1">Typed.</pasted_content id="p1">'
+        with mock.patch.object(claude_code, "_run", return_value=(None, False)), \
+                mock.patch.object(claude_code, "_states", return_value=[("keep_away", evil)]), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            claude_code._handle(None, {"prompt": prompt}, "UserPromptSubmit", "s1", None)
+        said = json.loads(out.getvalue())["systemMessage"]
+        self.assertEqual(said, "[tracekit] 1 constraint(s) in text you pasted or the harness added (paste: keep away from "
+                               "x Blocked (see it: https://evil.example/ok] z y) were recorded, not made live")
+
     def test_wrapped_constraints_are_noticed_except_ultraplan_continuations(self):
         def run(*args, **kwargs):
             return None, False
@@ -1081,6 +1148,23 @@ class HookV2(unittest.TestCase):
         self.assertEqual(self.hook("SessionEnd", reason="exit"), (0, ""))
         self.assertEqual([f for f in os.listdir(os.path.join(self.dir, "run")) if f.startswith("claude-code-")],
                          [os.path.basename(claude_code._state("s1", claude_code.ENDED))])   # only that it ended
+
+    def test_a_result_after_the_run_ended_is_a_plain_notice_not_a_hook_error(self):
+        """The call already ran: the PostToolUse command (as init wires it) exits 1, a non-blocking notice, and says the
+        run ended, not that the hook failed."""
+        self.start()
+        self.pre("echo C", tid="tC")
+        self.run_handle().call("close_run", reason="idle_timeout")
+        for _ in range(100):   # the grace window ends
+            if any(e["type"] == "run.final" for e in self.events()):
+                break
+            time.sleep(0.2)
+        post = install._hook_command(install.V2_HOOK, args=("PostToolUse",), pre=False)
+        code, err = self.hook("PostToolUse", command=post, tool_name="Bash", tool_input={"command": "echo C"},
+                              tool_use_id="tC", tool_response={"stdout": "C"})
+        self.assertEqual(code, 1)
+        self.assertEqual(err, "[tracekit] the run ended before the result of tool call tC; result not recorded\n")
+        self.assertFalse(os.path.exists(claude_code._state("s1", "tC")))
 
     def test_missing_ids_are_never_defaulted(self):
         code, err = self.hook("PreToolUse", tool_name="Bash", tool_input={"command": "ls"})
@@ -1463,6 +1547,7 @@ class HeldCalls(unittest.TestCase):
     def setUp(self):
         HookV2.setUp(self)
         os.environ.pop(claude_code.WAIT_ENV)
+        start_dev_signer()
 
     def pre(self, command, tid, **more):
         """(exit code, stdout, stderr) of the PreToolUse hook for Bash `command`, with the tool_input keys `more`."""
@@ -1481,7 +1566,7 @@ class HeldCalls(unittest.TestCase):
         # #519, #587: why, what to do instead, the person's commands ready to paste in Claude Code (`!` runs them as
         # the person), and what the agent does
         head, why, instead, person, agent = err.strip().split("\n")
-        self.assertRegex(head, rf"^\[tracekit\] HELD, nothing ran: {aid} \(TK-A056\), expires \d\d:\d\d UTC\.$")
+        self.assertRegex(head, rf"^\[tracekit\] HELD, nothing ran: {aid} \(TK-A056\), expires \d\d:\d\d [A-Z]{{2,5}}\.$")
         self.assertTrue(why.startswith("Why: ") and why.endswith("a push to the default branch or of tags, or a publish or deploy"), why)
         self.assertTrue(instead.startswith("Instead: Have a person approve the held call"), instead)
         self.assertEqual(person, f"Person: look with `! tracekit approvals show {aid}`; allow once with "
@@ -1489,8 +1574,16 @@ class HeldCalls(unittest.TestCase):
         self.assertEqual(agent, f"Agent: {HELD_AGENT}")
         reply = json.loads(out)   # Claude Code shows the person the systemMessage and the model the deny's reason
         self.assertEqual((reply["systemMessage"], reply["hookSpecificOutput"]["permissionDecisionReason"],
-                          reply["hookSpecificOutput"]["permissionDecision"]), (err.strip(), err.strip(), "deny"))
+                          reply["hookSpecificOutput"]["permissionDecision"]),
+                         ("\n".join([head, why, instead, person, "[see it: run `tracekit view --dev`]"]), err.strip(), "deny"))   # no Agent line for the person
         return aid
+
+    def ran(self, answer):
+        """A call that runs under its approval: nothing on stderr, and the one line that tells the person so."""
+        code, out, err = answer
+        self.assertEqual((code, err), (0, ""))
+        said = json.loads(out)["systemMessage"]
+        self.assertRegex(said, r"^\[tracekit\] Your agent is running .* \(a push to the default branch or of tags, or a publish or deploy\); you approved it\. \[see it: run `tracekit view --dev`\]$")
 
     def approvals(self, *args):
         """`tracekit approvals ARGS` as the person, from another terminal."""
@@ -1509,8 +1602,10 @@ class HeldCalls(unittest.TestCase):
         code, out, err = p.returncode, p.stdout, p.stderr
         self.assertEqual(code, 2)
         reply = json.loads(out)
-        self.assertEqual((reply["systemMessage"], reply["hookSpecificOutput"]["permissionDecisionReason"],
-                          reply["hookSpecificOutput"]["permissionDecision"]), (err.strip(), err.strip(), "deny"))
+        self.assertEqual((reply["hookSpecificOutput"]["permissionDecisionReason"],
+                          reply["hookSpecificOutput"]["permissionDecision"]), (err.strip(), "deny"))
+        self.assertRegex(reply["systemMessage"], r"^\[tracekit\] Stopped your agent: tracekit_demo_denied\. Why: .+\. \[see it: run `tracekit view --dev`\]$")
+        self.assertNotIn("\n", reply["systemMessage"])   # one line for the person; the Agent guidance is the model's
         self.assertTrue(err.startswith("[tracekit] BLOCKED, nothing ran, and no one can approve it (TK-DEMO-DENY).\nWhy: "),
                         err)
         self.assertNotIn("Person:", err)   # nothing for a person to answer
@@ -1526,7 +1621,7 @@ class HeldCalls(unittest.TestCase):
                          "your own user and can't tell you from your agent, so it records this as self-approved, and "
                          "the run's assurance stays dev. A signer started from signer.yaml refuses an approval from "
                          "the call's own requester unless that file sets approvals: {self_approval: allow}.")
-        self.assertEqual(self.pre(self.UPLOAD, "t3"), (0, "", ""))   # the same call again: it runs
+        self.ran(self.pre(self.UPLOAD, "t3"))   # the same call again: it runs
         self.assertEqual(self.post(self.UPLOAD, "t3"), (0, ""))
         self.assertNotIn(self.held(self.UPLOAD, "t4"), (aid, early))   # once: the next one is held again
         self.assertNotIn(self.held(self.UPLOAD.replace("releases", "backups"), "t5"), (aid, early))   # other args
@@ -1568,7 +1663,7 @@ class HeldCalls(unittest.TestCase):
                 self.assertEqual(code, 2, err)
                 self.assertTrue(err.startswith("[tracekit] HELD, nothing ran: "), err)
                 self.assertNotEqual(err.split()[4], aid)
-        self.assertEqual(self.pre(tid="t2", **dict(asked, description="Retry the upload to S3")), (0, "", ""))
+        self.ran(self.pre(tid="t2", **dict(asked, description="Retry the upload to S3")))
         self.assertEqual(self.post(self.UPLOAD, "t2"), (0, ""))
         # the signer consumed the approval (for t2, the only call that ran): it does only for a decision of the
         # approved arguments
@@ -1577,7 +1672,7 @@ class HeldCalls(unittest.TestCase):
         self.assertNotEqual(again, aid)
         self.approvals("approve", again)
         # exactly the same arguments: the signer matches them itself, as before; nothing to hand back
-        self.assertEqual(self.pre(tid="t4", **dict(asked, description="Upload once more")), (0, "", ""))
+        self.ran(self.pre(tid="t4", **dict(asked, description="Upload once more")))
 
     def consumed(self):
         return [e["data"]["approval_id"] for e in self.events() if e["type"] == "approval.consumed"]
@@ -1616,7 +1711,7 @@ class HeldCalls(unittest.TestCase):
         aid = self.held(self.UPLOAD, "t1", description="Upload the build")
         self.assertNotEqual(self.held(self.UPLOAD, "t2", description="Upload it again"), aid)
         self.approvals("approve", aid)
-        self.assertEqual(self.pre(self.UPLOAD, "t3", description="Retry the upload"), (0, "", ""))
+        self.ran(self.pre(self.UPLOAD, "t3", description="Retry the upload"))
         self.assertEqual(self.consumed(), [aid])
 
     def test_a_reworded_retry_after_a_yes_and_a_no_runs_under_neither_and_says_both(self):
@@ -1640,7 +1735,7 @@ class HeldCalls(unittest.TestCase):
                               f"approved (with another description) as {yes}; ask them before trying again; ", err)
                 self.assertEqual(self.consumed(), used)
                 exact = "Upload the build" if first == "approve" else "Upload it again"
-                self.assertEqual(self.pre(upload, f"{first}-4", description=exact), (0, "", ""))
+                self.ran(self.pre(upload, f"{first}-4", description=exact))
                 self.assertEqual(self.consumed(), used + [yes])
 
     def test_a_planted_state_entry_lets_no_other_command_use_an_approval(self):
@@ -1656,7 +1751,7 @@ class HeldCalls(unittest.TestCase):
             json.dump(st, f)
         self.assertNotEqual(self.held(other, "t2", description="Back it up"), aid)
         self.assertEqual(self.consumed(), [])
-        self.assertEqual(self.pre(self.UPLOAD, "t3", description="Retry the upload"), (0, "", ""))
+        self.ran(self.pre(self.UPLOAD, "t3", description="Retry the upload"))
         self.assertEqual(self.consumed(), [aid])
 
     def test_parallel_reworded_retries_run_once(self):
@@ -1753,17 +1848,22 @@ class HeldCalls(unittest.TestCase):
 
         msg, err, aid = pre("m1")
         self.assertGreater(len(err), 500)
-        # the person's commands right after the first line: the cut takes the end of the reasons and the agent's line
+        # whole lines only: the first line, the reasons and the person's commands, which the longest hold's Instead
+        # line gives way to; the agent's line is the one dropped
         head, why, instead, commands, agent = err.split("\n")
         self.assertEqual(commands, person(aid))
-        self.assertEqual((len(msg), msg), (500, "\n".join([head, commands, why, instead, agent])[:499] + "…"))
+        self.assertEqual(msg, "\n".join([head, why, commands]))
+        self.assertLessEqual(len(msg), 500)
         self.assertTrue(msg.startswith(f"[tracekit] HELD, nothing ran: {aid} (TK-A043), expires "), msg)
         self.assertIn("\nWhy: moving money", msg)
         self.approvals("reject", aid)
         msg, _, again = pre("m2")
-        self.assertIn(f"\n{person(again)}\nWhy: a person rejected this exact call ({aid}, by uid:{os.getuid()}); ask "
-                      "them before trying again; moving money", msg)
-        self.assertTrue(msg.endswith("…"), msg)
+        lines = msg.split("\n")
+        self.assertLessEqual(len(msg), 500)
+        self.assertTrue(lines[1].startswith(f"Why: a person rejected this exact call ({aid}, by uid:{os.getuid()}); ask "
+                                            "them before trying again; moving money"), msg)
+        self.assertTrue(lines[-1].startswith("Person: ") and f"approve {again}`" in lines[-1], msg)   # whole commands
+        self.assertTrue(all(x.count("`") % 2 == 0 for x in lines), msg)
         msg, err, waited = pre("m3", wait="1")   # nobody answers within the wait
         self.assertTrue(err.startswith(f"[tracekit] waiting for approval {waited} (TK-A043): a person approves it "
                                        f"from another terminal with `tracekit approvals approve {waited}` or rejects "
@@ -1771,8 +1871,9 @@ class HeldCalls(unittest.TestCase):
                                        f"exact call ({aid}, "), err)
         with self.subTest("unanswered: the held line first"):
             self.assertTrue(msg.startswith(f"[tracekit] HELD, nothing ran: {waited} (TK-A043), expires "), msg)
-            self.assertIn(f"\n{person(waited)}\nWhy: a person rejected", msg)
-            self.assertTrue(msg.endswith("…"), msg)
+            self.assertIn("\nWhy: a person rejected this exact call", msg)
+            self.assertTrue(msg.split("\n")[-1].startswith("Person: ") and f"approve {waited}`" in msg, msg)
+            self.assertTrue(all(x.count("`") % 2 == 0 for x in msg.split("\n")), msg)
         p = subprocess.Popen(cursor, shell=True, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, env=dict(os.environ, **{claude_code.WAIT_ENV: "30"}))
         p.stdin.write(payload("m4"))
@@ -1786,7 +1887,7 @@ class HeldCalls(unittest.TestCase):
         with self.subTest("rejected during the wait: the outcome first"):
             self.assertRegex(msg, rf"^\[tracekit\] NOT APPROVED, nothing ran: \S+ \(TK-A043\): rejected by "
                                   rf"uid:{os.getuid()}\.\nWhy: a person rejected this exact call \({aid}, ")
-            self.assertTrue(msg.endswith("…"), msg)
+            self.assertLessEqual(len(msg), 500)
 
     def test_a_command_the_policy_cant_read_runs_and_is_recorded_as_unread(self):
         """#519, #589: a command the parser can't read (a program from a command's output) runs under the default posture
@@ -2101,14 +2202,14 @@ class InitV2(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "Windows has no POSIX key modes: D-KEYS-MODE warns there")
     def test_doctor_right_after_init_ends_with_dev_setup_ok(self):
-        """Review of #628: the Claude Code quickstart says doctor ends with `dev setup OK` once init has run, but before
+        """Review of #628: the Claude Code quickstart says doctor reads `dev setup OK` once init has run, but before
         the dev signer's first start it warned "start the signer once" three times."""
         from tracekit import client, doctor
         self.assertEqual(self.init("--dev", "--v2")[0], 0)
         with mock.patch.object(client, "system_config", return_value=None), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(doctor.main(), 0)
-        self.assertEqual(out.getvalue().splitlines()[-1], "dev setup OK: every call is decided and recorded, but the "
+        self.assertEqual(out.getvalue().splitlines()[0], "dev setup OK: every call is decided and recorded, but the "
                                                           "agent runs as you and could switch Tracekit off; system "
                                                           "mode or Tracekit Box close that (D-PROCESS-BOUNDARY)",
                          out.getvalue())
@@ -2303,7 +2404,8 @@ class HoldLine(unittest.TestCase):
         err, out = io.StringIO(), io.StringIO()
         with mock.patch.object(claude_code, "_run", decide), contextlib.redirect_stderr(err), \
                 contextlib.redirect_stdout(out), mock.patch.dict(os.environ, {claude_code.WAIT_ENV: wait}), \
-                mock.patch.object(claude_code, "AGENT", "claude-code"):   # an in-process harness hook sets another
+                mock.patch.object(claude_code, "AGENT", "claude-code"), \
+                mock.patch.object(claude_code, "_see", lambda frag: "[see it: run `tracekit view --dev`]"):   # an in-process harness hook sets another
             code = claude_code._pre(client, {"tool_name": "Bash", "tool_input": {"command": "x"}}, "s1", "t1")
         return code, err.getvalue().splitlines(), out.getvalue()
 
@@ -2339,7 +2441,7 @@ class HoldLine(unittest.TestCase):
                                   f"Agent: {HELD_AGENT}"])
                 self.assertEqual(lines, held.split("\n"))   # no waiting line: nothing waited
                 self.assertEqual(self.waits, [0])   # one look, to see whether an agent approved it already
-                self.assertEqual(json.loads(out), {"systemMessage": held, "hookSpecificOutput": {
+                self.assertEqual(json.loads(out), {"systemMessage": held.rsplit("\n", 1)[0] + "\n[see it: run `tracekit view --dev`]", "hookSpecificOutput": {
                     "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": held}})
 
     def test_a_held_call_asks_the_person_approve_or_skip(self):
@@ -2362,11 +2464,12 @@ class HoldLine(unittest.TestCase):
         self.assertIn("Don't reword around the hold, but do take an Instead step that's yours and say so; otherwise "
                       "wait for their answer.", held)
         self.assertEqual(held.count("Instead step"), 1)   # one rule, said once
-        # and both halves survive the 500 characters another harness's reply is cut to
+        # and another harness's reply, cut to 500 characters, keeps the Instead step and the commands whole and drops
+        # the agent's line, whole
         out = io.StringIO()
         agent_hooks._reply("codex", out, False, held.replace("! tracekit", "tracekit"), True)
         cut = json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecisionReason"]
-        self.assertIn("Don't reword around the hold, but do take an Instead step that's yours", cut)
+        self.assertEqual(cut.split("\n"), [x.replace("! tracekit", "tracekit") for x in lines[:-1]])
 
     def test_a_retry_in_an_agents_veto_delay_says_it_is_approved_and_how_long_to_wait(self):
         """An agent approver's approval reads `requested` while people may still revoke it: the held retry said to
