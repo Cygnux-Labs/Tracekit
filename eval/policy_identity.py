@@ -12,6 +12,7 @@ a refactor) must leave these bytes as they were.
 The corpus is E17's cases, the held-out and blind pools, the sessions, E17's ordinary commands and both lines of each
 hostile twin (tests/test_hostile_twins.py). The output is sorted and holds no timing, path or engine name, so equal
 decisions are equal bytes. Each run takes the tree it sits in."""
+import argparse
 import glob
 import json
 import os
@@ -47,8 +48,11 @@ def corpus():
     return calls
 
 
-def decisions():
+def decisions(sample=None):
+    """`sample`: about that many calls, every k-th of the corpus (the tool's test uses it; people run the whole)."""
     calls = corpus()
+    if sample:
+        calls = dict(list(calls.items())[::max(1, len(calls) // sample)])
     out = {}
     for name in sorted(os.listdir(e.PACKS)):
         pol = pc.build(os.path.join(e.PACKS, name))[0]
@@ -59,14 +63,16 @@ def decisions():
     return {"calls": list(calls), "decisions": out}
 
 
-def main(path):
-    result = decisions()
+def main(path, sample=None):
+    result = decisions(sample)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(result, f, sort_keys=True)
     print(f"calls {len(result['calls'])}, packs x engines {len(result['decisions'])}")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit(__doc__)
-    main(sys.argv[1])
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("out")
+    ap.add_argument("--sample", type=int, help="decide about this many calls (every k-th), not the whole corpus")
+    args = ap.parse_args()
+    main(args.out, args.sample)

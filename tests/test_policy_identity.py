@@ -12,14 +12,16 @@ TOOL = os.path.join(ROOT, "eval", "policy_identity.py")
 
 class PolicyIdentity(unittest.TestCase):
     def test_two_runs_write_the_same_bytes(self):
+        """On a sample of 200 calls (the whole corpus takes minutes), under two hash seeds."""
         with tempfile.TemporaryDirectory() as tmp:
             paths = [os.path.join(tmp, f"{n}.json") for n in "ab"]
-            for p in paths:
-                subprocess.run([sys.executable, TOOL, p], check=True, capture_output=True, env={**os.environ, "PYTHONPATH": ROOT})
+            for seed, p in enumerate(paths):
+                subprocess.run([sys.executable, TOOL, p, "--sample", "200"], check=True, capture_output=True,
+                               env={**os.environ, "PYTHONPATH": ROOT, "PYTHONHASHSEED": str(seed)})
             first, second = (open(p, "rb").read() for p in paths)
         self.assertEqual(first, second)
         out = json.loads(first)
-        self.assertGreater(len(out["calls"]), 1000)
+        self.assertTrue(150 <= len(out["calls"]) <= 400)
         self.assertEqual({len(v) for v in out["decisions"].values()}, {len(out["calls"])})
         self.assertIn("server.yaml/re2", out["decisions"])
         self.assertIn("server.yaml/regex", out["decisions"])

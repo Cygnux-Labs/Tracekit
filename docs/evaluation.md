@@ -635,11 +635,18 @@ E17 benign calls (5.0%).
 
 Relative to main: a fixed multiple of a reference job still moves with the runner, so CI also runs
 `eval/e21_relative.py <main checkout>`. It decides the same latency calls (E17's server cases, the held-out pool and the
-sessions) with this tree and main's in separate processes on the same machine, interleaved over three rounds, for dev,
-server and strict on both engines, and compares the p99 of each call's fastest time. A pack and engine more than 5%
-slower than main fails. Five runs of main against main spread from 0.984 to 1.017 (one more run reached 1.023) on a
-laptop; 5% sits well outside that. Setting `E21_RELATIVE_SLOW_US=40` (40 µs added to each of this tree's decisions,
-about 7%) makes every row fail. Anyone changing the policy engine, compiler or packs and meaning decisions to stay as
+sessions) with this tree and main's in separate processes on the same machine, for dev, server and strict on both
+engines. Three rounds interleave, and the tree that goes first alternates (main, this, this, main, ...), so neither
+gains from running first. Each round decides the calls in five whole passes, never one call five times in a row, and a
+call's time is its fastest pass over the rounds. The p50 and p99 of those times are compared, and a pack and engine
+more than 5% slower than main at either fails. In a pull request the base is main; in a merge queue
+(`merge_group`) it is the queue's base commit, read from the event; on a push to main, or a scheduled run, the code
+would be compared with itself, so the script says so and passes. Main against main spread from 0.974 to 1.015 over
+three runs on a laptop, and one run reached 1.046 at p50 and p99 (an earlier, stopped run may still have been
+working then); 5% is the line, and a run that comes close should be repeated. `E21_RELATIVE_SLOW_PCT=7` makes each
+of this tree's decisions 7% slower than its own time, which makes every row fail. A nightly job (`nightly-evals.yml`)
+anchors the drift across many pull requests: it compares the tree with the last release tag at 10% and uploads
+the ratio table as an artifact. Anyone changing the policy engine, compiler or packs and meaning decisions to stay as
 they were can check it with `eval/policy_identity.py`: it decides a fixed corpus on every pack and both engines and
 writes the decisions as sorted JSON, so the files of two trees are compared with `cmp` (usage in its docstring).
 
