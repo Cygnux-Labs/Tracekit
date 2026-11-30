@@ -207,6 +207,24 @@ class Notices(unittest.TestCase):
                     # is the line a 500-character message gives up, test_hook_v2)
                     self.assertIn("reject" if decision == "ask" else "\nAgent: ", reason)
 
+    def test_cursors_message_with_the_link_keeps_500_characters_and_the_approve_command(self):
+        """Cursor's user_message is the block plus the person's link: the link was added after the 500-character fit, so
+        a long hold with a real link came to 626 characters (limits.md promises 500)."""
+        from tracekit.sdk.client import stopped
+        aid = "apr-" + "0" * 32
+        msg = stopped(f"HELD, nothing ran: {aid} (TK-A043), expires 09:27 CET.",
+                      "moving money (a Stripe, PayPal or Square charge, payout, transfer or refund), or a GET to one "
+                      "that has a side effect, through the provider's API or CLI",
+                      f"look with `tracekit approvals show {aid}`; allow once with `tracekit approvals approve {aid}`; "
+                      f"refuse with `tracekit approvals reject {aid}`.")
+        link = "[see it: http://127.0.0.1:7778/?token=" + "x" * 43 + f"#approval={aid}]"
+        out = io.StringIO()
+        agent_hooks._reply("cursor", out, False, msg, True, {"link": link})
+        user = json.loads(out.getvalue())["user_message"]
+        self.assertLessEqual(len(user), 500)
+        self.assertTrue(user.endswith(link))
+        self.assertIn(f"approve {aid}", user)
+
     def test_an_app_that_shows_no_block_carries_no_link(self):
         self.decision, self.ids = "deny", ["TK-D007"]
         for harness in ("qwen", "codebuddy", "droid"):

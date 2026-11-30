@@ -134,7 +134,7 @@ but Claude Code's is **from the app's docs, to be confirmed with a screenshot**:
 | App | (a) a held call | (b) a block | (c) a call that runs | (d) the summary |
 |---|---|---|---|---|
 | Claude Code | its own prompt: `ask` | one line to you, the reason to the model | `systemMessage` | `systemMessage` at Stop |
-| Codex CLI | a block with the approval's commands | the reason (`permissionDecisionReason`, "Blocked") to the model; the link in `systemMessage` | `systemMessage` | `systemMessage` at SessionEnd, if Codex shows it: its docs list SessionEnd, but document `systemMessage` for Stop, not SessionEnd |
+| Codex CLI | a block with the approval's commands | the reason to the model (stderr at exit 2 on macOS and Linux; `permissionDecisionReason`, "Blocked", on Windows); the link in `systemMessage` on Windows only, since at exit 2 Codex reads only stderr (on macOS and Linux the link is in `tracekit watch`) | `systemMessage` | `systemMessage` at SessionEnd, if Codex shows it: its docs list SessionEnd, but document `systemMessage` for Stop, not SessionEnd |
 | Gemini CLI | a block, as Codex | the `reason`, and stderr, to the model; the link in `systemMessage` | `systemMessage` ("shown immediately") | `systemMessage` at SessionEnd, best effort: Gemini CLI doesn't wait for SessionEnd |
 | Qwen Code | a block, as Codex | the stderr reason, to the model; no link | `systemMessage` | `systemMessage` at SessionEnd |
 | Factory Droid | a block | to the model, which is told to pass it on; no link | `systemMessage` ("a hook warning") | `systemMessage` at SessionEnd |
@@ -156,8 +156,10 @@ Copilot CLI and Antigravity CLI send no permission mode, so Tracekit can't tell 
 Only a hold you answered in Claude Code's prompt is recorded as the app's word.
 
 A block's link carries the viewer's token, which opens everything the viewer shows. It goes only in a field the person
-sees and the model doesn't (`systemMessage` for Codex and Gemini CLI, `user_message` for Cursor); where an app has no
-such field (Copilot CLI, Cline) the model-visible reason carries the `tracekit view --dev` pointer instead.
+sees and the model doesn't (`systemMessage` for Gemini CLI and for Codex on Windows, `user_message` for Cursor); where
+an app has no such field (Copilot CLI, Cline), or doesn't read it for a block (Codex on macOS and Linux, which reads only
+stderr at exit 2), the person finds the link in `tracekit watch`, and a model-visible reason carries at most the
+`tracekit view --dev` pointer.
 
 Where the table says nothing, the app has no field for it: **`tracekit watch`** in any terminal prints each sentence with
 its link, and the viewer has the record ([limits](limits.md#signer-and-capture)).

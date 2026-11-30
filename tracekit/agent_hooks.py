@@ -2186,10 +2186,11 @@ def _reply(harness, stdout, allowed, msg, is_pre, shown=None):
     head = msg.split("\n")[0]
     apart = {"systemMessage": f"{head} {shown['link']}"} if shown.get("link") else {}
     if harness == "cursor":
-        if is_pre:
+        if is_pre:   # the person's message keeps its 500 with the link: the lines are fitted to what the link leaves
+            user = (_fit([*lines[start:], *lines[:start]], 500 - len(shown["link"]) - 1) + f"\n{shown['link']}"
+                    if shown.get("link") else msg)
             stdout.write(json.dumps({"permission": "allow"} if allowed else
-                                    {"permission": "deny", "user_message": f"{msg}\n{shown['link']}" if shown.get("link") else msg,
-                                     "agent_message": msg}))
+                                    {"permission": "deny", "user_message": user, "agent_message": msg}))
         else:
             stdout.write("{}")
     elif harness == "gemini":
