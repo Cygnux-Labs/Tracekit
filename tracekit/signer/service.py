@@ -4232,11 +4232,14 @@ class SignerService:
         def remember(entry):   # (index, key) at an index the records hold, kept when it is past the one cached
             if entry[0] > (self._spool_keys.get((tenant, under)) or (-1,))[0]:
                 self._spool_keys[(tenant, under)] = entry
-        # The most keys a call steps: the indexes it names past the record's next (at most MAX_LINES), and, once for a
-        # spool the signer hasn't stepped since it started, the steps from the root to that next, which fill the cache at
-        # once, before anything the call comes to (a refusal included) can change the answer. The cache is never evicted.
-        # lean: after a restart each spool's first such call steps from the root once, at most MAX_INDEX keys (about 36 ms
-        # measured on an M4 Pro); upgrade by keeping the key in the snapshot if restarts turn out to be frequent.
+        # The most keys a call steps: the indexes it names past the record's next (at most MAX_LINES), and, for a spool the
+        # signer hasn't stepped since it started, the steps from the root to that next, which fill the cache at once, before
+        # anything the call comes to (a refusal included) can change the answer. The cache is never evicted.
+        # lean: after a restart, each call that reaches a spool before its first walk from the root has filled the cache
+        # walks too (one call alone: once), at most MAX_INDEX keys each (about 36 ms measured on an M4 Pro); the event
+        # bucket bounds those calls, as it bounds first calls to many spools, at about its rate x 36 ms of the signer's
+        # time per identity until each spool is warm; upgrade by keeping the key in the snapshot if restarts turn out to be
+        # frequent.
         if at < known and (seal["n"] > known or seal["n"] == known and newer):
             while at < known:
                 k, at = spool.step(k), at + 1
