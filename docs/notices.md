@@ -50,7 +50,7 @@ the gap's record).
 
 ## Where it goes
 
-By default the dev signer tells you in two places, both with the link: **the agent's own window** (Claude Code's chat lines, its own permission prompt, the stop line and the session summary, [below](#claude-codes-own-lines); other apps show their hook's messages) and **`tracekit watch`** in any terminal. A terminal or Claude Code opens a link on Cmd-click (Ctrl-click on Linux and Windows terminals). The desktop is there as an opt-in.
+By default the dev signer tells you in two places, both with the link: **the agent's own window** (Claude Code's chat lines, its own permission prompt, the stop line and the session summary, [below](#claude-codes-own-lines); every other app shows what its hook API lets a hook show, [per app](#what-each-app-shows), and for most of them that is a block's reason alone) and **`tracekit watch`** in any terminal. A terminal or Claude Code opens a link on Cmd-click (Ctrl-click on Linux and Windows terminals). The desktop is there as an opt-in.
 
 | Channel | What you get | Turn it on | Turn it off |
 |---|---|---|---|
@@ -122,3 +122,44 @@ Besides the signer's notices, Claude Code's hook tells you in Claude Code's wind
   actions (…) · recording complete, no gaps [see it: …]`. It counts what did not go well too: test runs and other calls that failed (`ran tests 2 times, 1 failed`), calls Claude Code's own prompt asked about that were refused or never answered and so did not run, and calls blocked or allowed while the signer was down. It says nothing when nothing happened since the last one.
 
 More in [coding agents](coding-agents.md#held-calls-approve-then-retry).
+
+## What each app shows
+
+The four things you should see where you already work: **(a)** a hold, **(b)** a block, **(c)** a notable call that runs
+(a read of a secret, a held call you allowed) and **(d)** the session summary, each with its `[see it: …]` link. The
+hook of each app writes them in the field that app's hook API names; `claude_code.SHOWS` is the one table. Every row
+but Claude Code's is **from the app's docs, to be confirmed with a screenshot**: none of these apps was run to write it
+([#1223](https://github.com/Cygnux-Labs/Tracekit/issues/1223) asks contributors to confirm one app each).
+
+| App | (a) a held call | (b) a block | (c) a call that runs | (d) the summary |
+|---|---|---|---|---|
+| Claude Code | its own prompt: `ask` | one line to you, the reason to the model | `systemMessage` | `systemMessage` at Stop |
+| Codex CLI | a block with the approval's commands | the reason to the model (stderr at exit 2 on macOS and Linux; `permissionDecisionReason`, "Blocked", on Windows); the link in `systemMessage` on Windows only, since at exit 2 Codex reads only stderr (on macOS and Linux the link is in `tracekit watch`) | `systemMessage` | `systemMessage` at SessionEnd, if Codex shows it: its docs list SessionEnd, but document `systemMessage` for Stop, not SessionEnd |
+| Gemini CLI | a block, as Codex | the `reason`, and stderr, to the model; the link in `systemMessage` | `systemMessage` ("shown immediately") | `systemMessage` at SessionEnd, best effort: Gemini CLI doesn't wait for SessionEnd |
+| Qwen Code | a block, as Codex | the stderr reason, to the model; no link | `systemMessage` | `systemMessage` at SessionEnd |
+| Factory Droid | a block | to the model, which is told to pass it on; no link | `systemMessage` ("a hook warning") | `systemMessage` at SessionEnd |
+| CodeBuddy Code | a block, as Codex | to the model; no link | `systemMessage` | `systemMessage` at SessionEnd |
+| Cursor | a block | `user_message` with the link; `agent_message` to the model without it | nothing | nothing |
+| Copilot CLI | a block | `permissionDecisionReason`, with the `tracekit view --dev` pointer | nothing | nothing |
+| Cline | a block (it cancels the whole task) | `errorMessage`, with the `tracekit view --dev` pointer | nothing | nothing |
+| Antigravity CLI, OpenCode, Kilo Code, goose, Crush, Devin, gptme, OpenHands, jcode, Kiro CLI, Open Interpreter, Hermes Agent | a block | to the model, or not documented; no link | nothing | nothing |
+
+What a hold looks like where it stays a block: `HELD, nothing ran: apr-…`, why, and the commands that answer it
+(`tracekit approvals approve apr-…`). Run them in a terminal of yours, or answer in the viewer's approvals page; a `!`
+prefix is Claude Code's, Gemini CLI's and Codex's own shell escape and is added only there.
+
+Why an app's hold is still a block: Qwen Code and CodeBuddy Code have a prompt of their own, but the record can't tell a
+refusal from a run in these apps yet (a refused call sends no result, and their headless mode and subagents answer an
+`ask` without you), so a hold there is a block, and the record never says a call ran that did not;
+Copilot CLI and Antigravity CLI send no permission mode, so Tracekit can't tell whether their prompt is yours; Cursor's
+`ask` works in its shell hook, which Tracekit doesn't install; Hermes Agent's `approve` waits inside its own plugin.
+Only a hold you answered in Claude Code's prompt is recorded as the app's word.
+
+A block's link carries the viewer's token, which opens everything the viewer shows. It goes only in a field the person
+sees and the model doesn't (`systemMessage` for Gemini CLI and for Codex on Windows, `user_message` for Cursor); where
+an app has no such field (Copilot CLI, Cline), or doesn't read it for a block (Codex on macOS and Linux, which reads only
+stderr at exit 2), the person finds the link in `tracekit watch`, and a model-visible reason carries at most the
+`tracekit view --dev` pointer.
+
+Where the table says nothing, the app has no field for it: **`tracekit watch`** in any terminal prints each sentence with
+its link, and the viewer has the record ([limits](limits.md#signer-and-capture)).

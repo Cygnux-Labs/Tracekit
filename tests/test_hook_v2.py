@@ -1350,8 +1350,9 @@ class HookV2(unittest.TestCase):
             "codex": ("PLUGIN_ROOT", "PreToolUse", lambda g: g["hooks"][0]["command"],
                       lambda tid, c: {"session_id": "cx", "turn_id": "1", "hook_event_name": "PreToolUse",
                                       "tool_name": "Bash", "tool_use_id": tid, "tool_input": {"command": c}},
-                      lambda out: set(out) == {"hookSpecificOutput"} and
-                      out["hookSpecificOutput"]["permissionDecision"] == "deny"),
+                      lambda out: set(out) <= {"hookSpecificOutput", "systemMessage"} and   # (the link: the person's)
+                      out["hookSpecificOutput"]["permissionDecision"] == "deny" and
+                      "token=" not in out["hookSpecificOutput"]["permissionDecisionReason"]),
             "copilot": ("COPILOT_PLUGIN_ROOT", "preToolUse", lambda g: g["bash"],
                         lambda tid, c: {"sessionId": "cp", "toolCallId": tid, "toolName": "bash",
                                         "toolArgs": {"command": c}},
@@ -1836,7 +1837,11 @@ class HeldCalls(unittest.TestCase):
             p = subprocess.run(cursor, shell=True, cwd=self.cwd, capture_output=True, text=True, timeout=60,
                                input=payload(tid), env=dict(os.environ, **{claude_code.WAIT_ENV: wait}))
             reply, err = json.loads(p.stdout), p.stderr.strip()
-            self.assertEqual((reply["permission"], reply["user_message"]), ("deny", reply["agent_message"]))
+            # the person's message ends with the link, which the model's doesn't have (it carries the viewer's token),
+            # and keeps its 500 with it: its lines are fitted to what the link leaves, so it opens as the model's does
+            body, _, link = reply["user_message"].rpartition("\n[see it: ")
+            self.assertEqual((reply["permission"], body.split("\n")[0]), ("deny", reply["agent_message"].split("\n")[0]))
+            self.assertTrue(link and len(reply["user_message"]) <= 500 and "token=" not in reply["agent_message"])
             return reply["agent_message"], err, err.split()[4]
 
         def person(aid):   # #587: in another harness than Claude Code, with no `!`
