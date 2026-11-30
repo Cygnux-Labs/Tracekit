@@ -364,6 +364,20 @@ NOTE_TAIL = "Nothing is blocked in 1.8; it's in the record."
 _HOST = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://(?:[^/\s'\"@]*@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)")
 _DETACHED = re.compile(r"(?:^|[\s;&|(])(nohup|setsid|disown|daemonize|screen|tmux|launchctl submit)(?=\s|$)")
 _DONE = {"secrets_access": "read a secret", UNTRUSTED: "took in untrusted content"}
+# what a person reads of a label that calls the signer never saw set: it may have been set, nothing says it was
+_MAYBE = {"secrets_access": "may have read a secret", UNTRUSTED: "may have taken in untrusted content"}
+SAID_KEPT = 10_000   # labels' setting calls a signer keeps for its notes (RecordLog.said)
+
+
+def unseen(log, run, e, label):
+    """Record in `log.said` that label `label` was set by record `e`, a gap or a result for calls the signer never saw,
+    so a note says the session may have done it (not that it did)."""
+    if e["type"] == "capture.gap" and e["data"].get("kind") in LOST or e["type"] == "reconcile.hook_missing":
+        how = "a call the signer never decided" if e["type"] != "capture.gap" else f"{e['data']['kind']} gap"
+        log.said[(run["run_id"], label)] = f"{_MAYBE.get(label, f'may have set {label}')} ({how})"
+        log.said.move_to_end((run["run_id"], label))
+        while len(log.said) > SAID_KEPT:
+            log.said.popitem(last=False)
 
 
 def what(tool, args):

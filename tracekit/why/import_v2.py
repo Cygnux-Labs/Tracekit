@@ -93,7 +93,8 @@ def cite(rec: Dict[str, Any]) -> Dict[str, Any]:
          "hash": rec["hash"]}
     commitment = ((d.get("output") or {}).get("hash") if e["type"] in ("input.observed", "tool.result")
                   else d.get("args_commitment") if e["type"] == "policy.decision"
-                  else d.get("content_digest") if e["type"] == "model.exchange" else None)
+                  else d.get("content_digest") if e["type"] == "model.exchange"
+                  else d.get("paths_commitment") if e["type"] == "ext" else None)
     if commitment:
         c["commitment"] = commitment
     return c
@@ -228,7 +229,7 @@ def signed(run: Run, records: Dict[str, List[Dict[str, Any]]]):
     edges = frozenset(e for e in signed_edges(run, decision_of, record) if _logged(run, by_id, *e))
     calls = {e[0] for e in edges}
     return edges, {"ev:" + ev["id"]: (ev["tracekit"]["run_id"], decision(ev["tracekit"]["run_id"], ev["tracekit"]["run_seq"]))
-                   for ev in run.of_type("action") if "ev:" + ev["id"] in calls}, []
+                   for ev in run.of_type("action") + run.of_type("held") if "ev:" + ev["id"] in calls}, []
 
 
 def _logged(run: Run, by_id: Dict[str, Dict[str, Any]], call: str, field: Any, kind: Any, _seq: Any, src: str) -> bool:
@@ -366,6 +367,18 @@ def convert(recs: List[Dict[str, Any]], out_dir: str, reasons: Dict[str, Dict[st
     agent = (first["data"].get("agent") or {}).get("name") if first["type"] == "run.registered" else None
     agent = agent or "main"
     at = _at(_calls(recs))
+    started = {agent}
+
+    def who(e: Dict[str, Any], r: Dict[str, Any]) -> str:
+        """The agent of record `e`: a sub-agent by its agent_id (the hook records no more of it), started once, the
+        main agent otherwise; its calls are its own, not the main agent's."""
+        sub = e.get("agent_id")
+        if sub in (None, "main"):
+            return agent
+        if sub not in started:
+            started.add(sub)
+            w.emit(sub, "agent.start", e["ts"], r, parent=agent, role="subagent")
+        return sub
     exchanges: Dict[str, List[Dict[str, Any]]] = {}
     for r in recs:
         if r["event"]["type"] == "model.exchange":
@@ -373,7 +386,7 @@ def convert(recs: List[Dict[str, Any]], out_dir: str, reasons: Dict[str, Dict[st
     w.emit("run", "run.start", first["ts"], program="", seed=0, interventions=[], models=[], tools=[],
            sensitive_tools=[], untrusted_tools=[],
            meta={"source": "tracekit", "tracekit_runs": [first["run_id"]], "tenant": first["tenant"],
-                 "agent": agent, "evidence_alerts": _evidence(recs)})
+                 "records": len(recs), "agent": agent, "evidence_alerts": _evidence(recs)})
     by_seq: Dict[int, str] = {}
     final = recs[-1]["event"]["type"] == "run.final"   # an open run's newest calls may still be running
     seen: List[Dict[str, Any]] = []        # what the run had observed so far: a model exchange's context
@@ -385,7 +398,7 @@ def convert(recs: List[Dict[str, Any]], out_dir: str, reasons: Dict[str, Dict[st
         ev = None
         if t == "run.registered":
             ev = w.emit(agent, "agent.start", e["ts"], r, parent=None, role="")
-        elif t == "input.observed":
+        elif t == "input.observed" and not _turn_end(r):
             kind = "task" if d["source"] == "task" and d["trust"] == "trusted" else "input"   # the run's own task only
             ev = w.emit(agent, "input", e["ts"], r, ref=w.blob({"content": COMMITTED, **d["output"]}),
                         source=d["source"], trust=d["trust"], kind=kind)
@@ -401,7 +414,7 @@ def convert(recs: List[Dict[str, Any]], out_dir: str, reasons: Dict[str, Dict[st
             # own record, where the rest of the context is reconstructed
             sent = {i: results[i] for x in exchanges[d["exchange_id"]] if x["event"].get("source") == "gateway"
                     for i in x["event"]["data"].get("tool_results_sent") or () if i in results}
-            ev = w.emit(agent, "decision", e["ts"], r, model=d["model"], purpose="", params={}, seed=None,
+            ev = w.emit(who(e, r), "decision", e["ts"], r, model=d["model"], purpose="", params={}, seed=None,
                         context=list(seen) + list(sent.values()), ablated=[],
                         output=w.blob({"content": COMMITTED, "tool_uses": uses}),
                         usage=next((x["usage"] for x in ex if x.get("usage")), {}),
@@ -419,11 +432,19 @@ def convert(recs: List[Dict[str, Any]], out_dir: str, reasons: Dict[str, Dict[st
             refused = dd["decision"] == "deny" or (dd["decision"] == "ask" and (ap or final)
                                                    and (ap.get("decision") != "approve" or "ran_by" in ap))
             if not (ran or refused or final):   # still running, or its result not yet recorded: shown once it is
+                if dd["decision"] == "ask" and t == "policy.decision":
+                    # a hold nobody has answered, in an open run: marked, not a call that ran; the call it becomes
+                    # (answered, or the run's end) replaces the marker on the next import
+                    ev = w.emit(who(call["decision"]["event"], r), "held", e["ts"], r, {"tool_call_id": d["tool_use_id"]}, tool=dd["tool"],
+                                args_ref=w.blob({"content": COMMITTED, "commitment": dd.get("args_commitment")}),
+                                decision=decision_of.get(d["tool_use_id"]), sensitive=True, policy=pol,
+                                provenance=_provenance(call, lambda _, seq: by_seq.get(seq)))
+                    by_seq[e["run_seq"]] = ev["id"]
                 continue
             res = {"content": COMMITTED, **d["output"]} if ran else _blocked(pol) if refused else {"error": NO_OUTCOME}
             extra = {} if ran or not refused else {"guard": {"verdict": "block", "alerts": [],
                                                              "reason": "Tracekit policy " + ", ".join(dd["rule_ids"])}}
-            ev = w.emit(agent, "action", e["ts"], r, {"tool_call_id": d["tool_use_id"],
+            ev = w.emit(who(call["decision"]["event"], r), "action", e["ts"], r, {"tool_call_id": d["tool_use_id"],
                                                       **({"decision": cite(call["decision"])} if ran else {})},
                         tool=dd["tool"], args_ref=w.blob({"content": COMMITTED, "commitment": dd.get("args_commitment")}),
                         result_ref=w.blob(res), decision=decision_of.get(d["tool_use_id"]),
@@ -445,7 +466,7 @@ def convert(recs: List[Dict[str, Any]], out_dir: str, reasons: Dict[str, Dict[st
 
 # --------------------------------------------------------------------------- a why log against its records
 
-_CITING = ("agent.start", "input", "decision", "action", "message")   # the events the runtime gives a citation
+_CITING = ("agent.start", "input", "decision", "action", "held", "message")   # the events the runtime gives a citation
 
 
 def _agent(recs: List[Dict[str, Any]]) -> str:
@@ -459,6 +480,15 @@ def _is_task(ev: Dict[str, Any]) -> bool:
     return ev["type"] == "input" and ev["agent"] == "run" and ev.get("kind") == "task"
 
 
+TURN_END = ":Stop"   # an input.observed source: <agent>:Stop, the hook's end-of-turn marker (findings_v2.STOP_HOOK)
+
+
+def _turn_end(r: Dict[str, Any]) -> bool:
+    """The hook's end-of-turn marker: an event of the session, with no content, not an input the run read."""
+    d = r["event"]["data"]
+    return r["event"]["type"] == "input.observed" and d["trust"] == "trusted" and str(d["source"]).endswith(TURN_END)
+
+
 def _task_rec(r: Dict[str, Any]) -> bool:
     d = r["event"]["data"]
     return r["event"]["type"] == "input.observed" and d["source"] == "task" and d["trust"] == "trusted"
@@ -470,7 +500,7 @@ def _owed(recs: List[Dict[str, Any]], has_task: bool):
     exchanges = set()
     for r in recs:
         t, d = r["event"]["type"], r["event"]["data"]
-        if t in ("policy.decision", "tool.result") or (t == "input.observed" and not (has_task and _task_rec(r))):
+        if t in ("policy.decision", "tool.result") or (t == "input.observed" and not (has_task and _task_rec(r)) and not _turn_end(r)):
             yield r
         elif t == "model.exchange" and d.get("upstream") == "tracekit-why" and d["exchange_id"] not in exchanges:
             exchanges.add(d["exchange_id"])
@@ -508,6 +538,14 @@ def _mismatch(ev: Dict[str, Any], t: Dict[str, Any], index: Dict[tuple, Dict[str
         return f"the record's source is {d['source']!r}"
     if ev["type"] == "decision" and d["model"] != ev["model"][:128]:
         return f"the record's model is {d['model']!r}"
+    if ev["type"] == "held":
+        call = at.get(t["run_seq"])
+        if call is None or d.get("tool_use_id") != (t.get("tool_call_id") or ""):
+            return f"the record is not about tool call {t.get('tool_call_id') or ''}"
+        if e["type"] != "policy.decision" or d["decision"] != "ask" or call.get("approval") or "result" in call:
+            return "the record says the call was answered or ran"
+        if d["tool"] != ev["tool"]:
+            return f"the record's tool is {d['tool']!r}"
     if ev["type"] == "action":
         tcid = t.get("tool_call_id") or ""
         call = at.get(t["run_seq"])
@@ -613,7 +651,7 @@ def merge(run: Run, records: Dict[str, List[Dict[str, Any]]], out_dir: str,
         elif t:
             rec = index[(t["run_id"], t["run_seq"])]
             ev["tracekit"] = {**cite(rec), **{k: t[k] for k in ("tool_call_id", "error") if k in t}}
-            if ev["type"] == "action":
+            if ev["type"] in ("action", "held"):
                 call = at[t["run_id"]][t["run_seq"]]
                 if rec["event"]["type"] == "tool.result":
                     ev["tracekit"]["decision"] = cite(call["decision"])

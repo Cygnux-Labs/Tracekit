@@ -43,7 +43,7 @@ the text stays in the transcript. A rate limit (quota_exceeded with retry_after_
 passed.
 It exits once the signer says the run is over, or (dev mode) once `until` is gone. A transcript that never
 appears (by SessionEnd) or cannot be reached, and a tailer with no progress log (system mode) that stops after
-IDLE_TAILER_S without a new line, are a tailer_lost too. Every HEARTBEAT_S it sends `tailer_heartbeat` (another
+IDLE_TAILER_S without a new line, are a tailer_lost too. Every HEARTBEAT_S a system mode tailer sends `tailer_heartbeat` (a dev one, which holds its lock, sends none; another
 refusal, e.g. a quota, is tried again at the next); a tailer that is killed stops them, and the signer writes the
 tailer_lost gap itself (a signer that does not know the call, or a token not granted it, just gets none).
 The session's subagents' transcripts (<session>/subagents/agent-*.jsonl, next to the session's, and a workflow's agents'
@@ -378,7 +378,9 @@ def tail(run, path, uid, until=None, wait=None, status=None, offsets=None, diges
     lost (reported). `status()`: the signer's status answer, which says whether it keeps content (VaultBody);
     `offsets` {path: offset}: where to start each, and `digests` {path: hex sha256} what the bytes before must hash
     to; `progress`, `lock`: dev mode's progress log and the run's tailer lock (module docstring)."""
-    wait, grew, beat = wait or _waiter(path), time.monotonic(), -HEARTBEAT_S
+    # a dev tailer (`lock`) is watched by its lock, which a hook checks; heartbeats are for the signer to watch a system
+    # mode tailer, which the dev signer does not grant
+    wait, grew, beat = wait or _waiter(path), time.monotonic(), -HEARTBEAT_S if lock is None else None
     send = _Sender(run, status, resume(progress)[3] if progress else ())   # a stopped tailer's usage stays signed
     # lean: keeps one file open per subagent transcript; close quiet ones and reopen them by (dev, inode) if sessions
     # run more subagents than the tailer's file limit

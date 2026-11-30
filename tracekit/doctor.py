@@ -70,14 +70,52 @@ def result(id, status, detail, fix=""):
     return {"id": id, "status": status, "detail": detail, "fix": fix if status != OK else ""}
 
 
-def report(results, as_json=False):
-    """Print the results; returns the exit code (1 any fail, else 0)."""
+DEV_OK = ("dev setup OK: every call is decided and recorded, but the agent runs as you and could switch Tracekit off; "
+          "system mode or Tracekit Box close that (D-PROCESS-BOUNDARY)")
+
+
+NO_HOOKS = ("dev setup: no coding-agent hooks are installed, so only agents that use the Tracekit SDK "
+            "(tracekit.instrument()) are recorded; a coding agent's calls (Claude Code, Codex, ...) are neither decided "
+            "nor recorded")
+
+
+def _no_hooks(results):
+    """The fix of a setup with no coding-agent hooks (D-HOOKS-PRESENT says so, as info or as init --no-hooks chose), else None."""
+    for r in results:
+        if r["id"] == "D-HOOKS-PRESENT" and (r["status"] == INFO or r["detail"].startswith("no Claude Code hooks")):
+            return r["fix"] or "to record Claude Code too: tracekit init --dev --v2"
+
+
+def verdict(results):
+    """The line a person reads first: what the checks add up to. A dev profile's own warning (D-PROCESS-BOUNDARY: it
+    runs as you) and nothing else says the dev setup is healthy, and only when hooks record the coding agent."""
+    fails = [r for r in results if r["status"] == FAIL]
+    warns = [r for r in results if r["status"] == WARN]
+    if fails:
+        return f"FAIL: {len(fails)} of {len(results)} checks failed" + (f", {len(warns)} warned" if warns else "")
+    if _no_hooks(results):
+        return f"{NO_HOOKS}; {_no_hooks(results)}"
+    if warns and all(r["id"] == "D-PROCESS-BOUNDARY" and r["detail"] == install.DEV_MODE_POINTER for r in warns):
+        return DEV_OK
+    if warns:
+        return f"OK with {len(warns)} warning{'s' * (len(warns) != 1)} of {len(results)} checks"
+    return f"OK: all {len(results)} checks pass"
+
+
+def report(results, as_json=False, verbose=False):
+    """Print the verdict, then the warnings and failures (every check with `verbose`); returns the exit code (1 any
+    fail, else 0). The dev profile's own warning is the verdict when it is the only one."""
     if as_json:
         print(json.dumps(results, indent=2))
     else:
-        for r in results:
+        head = verdict(results)
+        shown = results if verbose else [] if head == DEV_OK else [r for r in results if r["status"] in (WARN, FAIL)]
+        print(head)
+        for r in shown:
             print(f"{r['status'] if r['status'] in (OK, INFO) else r['status'].upper():<6}{r['detail']}  ({r['id']})"
                   + (f"\n      fix: {r['fix']}" if r["fix"] else ""))
+        if len(shown) < len(results):
+            print(f"({len(results) - len(shown)} more checks not listed: tracekit doctor --verbose)")
     return 1 if any(r["status"] == FAIL for r in results) else 0
 
 
@@ -149,20 +187,13 @@ def reviewer_checks(path):
                 "off this machine with a key")]
 
 
-def main(config=None, as_json=False, k8s=False, manifests=None, issuer_key=None, reviewer=None):
+def main(config=None, as_json=False, k8s=False, manifests=None, issuer_key=None, reviewer=None, verbose=False):
     if reviewer:
-        return report(reviewer_checks(reviewer), as_json)
+        return report(reviewer_checks(reviewer), as_json, verbose)
     if not (k8s or manifests):
-        rows = collect(config, issuer_key)
-        code = report(rows, as_json)
-        # the dev profile's own warning (D-PROCESS-BOUNDARY: it runs as you) and nothing else: say it is healthy
-        if not as_json and any(r["detail"] == install.DEV_MODE_LINE for r in rows) and \
-                all(r["status"] in (OK, INFO) or r["id"] == "D-PROCESS-BOUNDARY" for r in rows):
-            print("dev setup OK: every call is decided and recorded, but the agent runs as you and could switch "
-                  "Tracekit off; system mode or Tracekit Box close that (D-PROCESS-BOUNDARY)")
-        return code
+        return report(collect(config, issuer_key), as_json, verbose)
     out = k8s_checks(*load_manifests(manifests)) if manifests else in_pod()
-    return report(out + (v2_checks(config, issuer_key=issuer_key) if config else []), as_json)
+    return report(out + (v2_checks(config, issuer_key=issuer_key) if config else []), as_json, verbose)
 
 
 def collect(config=None, issuer_key=None):
@@ -1254,10 +1285,16 @@ def _harness_hook_checks(add, harnesses, prod, home=None):
                     f"CODEBUDDY_CONFIG_DIR names {moved}, but Tracekit's hooks are in {path}: a CodeBuddy Code started "
                     "with that variable reads another settings file, so these hooks don't run",
                     f"unset CODEBUDDY_CONFIG_DIR, or re-run init where it names {here}", bad=WARN)
-            later = _codebuddy_later(home)
-            add("D-HOOKS-ORDER", not later,
-                f"a CodeBuddy Code PreToolUse hook in {' and '.join(later)} runs after Tracekit's, and CodeBuddy takes "
-                "the last hook's permissionDecision: its allow runs a call Tracekit denied" if later else
+            later, plugins = _codebuddy_later(home)
+            said = []
+            if later:
+                said.append(f"a CodeBuddy Code PreToolUse hook in {' and '.join(later)} runs after Tracekit's")
+            if plugins:   # their place in the order isn't in the bundle: say only what doctor knows
+                said.append("a plugin's hooks, which may answer after Tracekit's (their order isn't known): "
+                            + " and ".join(dict.fromkeys(h for h, _ in plugins)))
+            add("D-HOOKS-ORDER", not said,
+                ("; ".join(said) + ", and CodeBuddy takes the last hook's permissionDecision: its allow runs a "
+                 "call Tracekit denied") if said else
                 "no other CodeBuddy Code PreToolUse hook runs after Tracekit's",
                 "have no hook that runs after Tracekit's answer permissionDecision allow, or remove it", bad=WARN)
         if harness == "jcode":   # jcode runs its gates in order, and one's updatedInput replaces the input the next
@@ -1361,13 +1398,18 @@ def _codebuddy_off(home=None):
 
 
 def _codebuddy_plugins(home=None):
-    """The `hooks/hooks.json` of each plugin CodeBuddy Code has installed and enabled. The registry is
-    `<configDir>/plugins/installed_plugins.json`, beside `known_marketplaces.json` (`@tencent-ai/codebuddy-code`
-    2.187.0, `dist/codebuddy.js`: the constants `installed_plugins.json`, `known_marketplaces.json`, `marketplace.json`,
-    `plugin.json` and the folder `plugins`), and each record carries `status` and `installedPath`
-    (`dist-server/types/vendor/cbc-plugins/node/plugins/plugin-protocol.d.ts`: `PluginInfo`, whose
-    `status?: PluginStatus` is `installed`, `enabled` or `disabled`, and `installedPath?: string`). A plugin's hooks are
-    `hooks/hooks.json` under that path, whose `modules` are paths relative to `hooks/`.
+    """Each enabled CodeBuddy Code plugin whose own hooks can answer a call, as (its `hooks/hooks.json`, what that file
+    says). The registry is `<configDir>/plugins/installed_plugins.json`, beside `known_marketplaces.json`
+    (`@tencent-ai/codebuddy-code` 2.187.0, `dist/codebuddy.js`: the constants `installed_plugins.json`,
+    `known_marketplaces.json`, `marketplace.json`, `plugin.json` and the folder `plugins`), and each record carries
+    `status` and `installedPath` (`dist-server/types/vendor/cbc-plugins/node/plugins/plugin-protocol.d.ts`:
+    `PluginInfo`, whose `status?: PluginStatus` is `installed`, `enabled` or `disabled`, and `installedPath?: string`).
+    A plugin's hooks are `hooks/hooks.json` under that path.
+    The file is read with doctor's own reader, so a FIFO or a device where it should be can't hang doctor. What it says
+    is a `PreToolUse` or a `PermissionRequest` key it declares at its top ("hooks.json declares
+    PreToolUse/PermissionRequest at its top"), or, when it only lists `modules`, that its events are in those modules and
+    it may answer at all: `("declares", event)` or `("may", None)`. A file with neither, or none at all, names no plugin:
+    an enabled plugin that registers nothing gets no warning it doesn't deserve.
     lean: the registry's serialized shape is not declared in the package, so this reads a list of records and a map of
     them (a map's values, and a `plugins` list in either) and nothing else: a shape it doesn't recognise reads no
     plugin, which is the behavior before this check, rather than a guess that could report a plugin it did not read"""
@@ -1392,8 +1434,16 @@ def _codebuddy_plugins(home=None):
         if not isinstance(path, str) or not path:
             continue
         hooks = os.path.join(path, "hooks", "hooks.json")
-        if hooks not in found:
-            found.append(hooks)
+        try:
+            said = _json(hooks)
+        except (OSError, ValueError):   # no file, or not JSON: the plugin registers nothing doctor can read
+            continue
+        if not isinstance(said, dict):
+            continue
+        declares = next((e for e in ("PreToolUse", "PermissionRequest") if e in said), None)
+        what = ("declares", declares) if declares else ("may", None) if said.get("modules") else None
+        if what and (hooks, what) not in found:
+            found.append((hooks, what))
     return found
 
 
@@ -1427,11 +1477,9 @@ def _codebuddy_later(home=None):
             if ours and not (isinstance(cmd, str) and cmd in mine) and f not in later:
                 later.append(f)
             ours = ours or agent_hooks._version(cmd) is not None
-    if ours:   # a plugin's own hooks can answer a call Tracekit's decided; only later than Tracekit's counts
-        for f in _codebuddy_plugins(home):
-            if f not in later:
-                later.append(f)
-    return later
+    # a plugin's own hooks can answer a call Tracekit's decided, and where they sit in the order isn't in the
+    # bundle, so they are their own list: the caller words them as ones that may answer
+    return later, (_codebuddy_plugins(home) if ours else [])
 
 
 def _text(path):
@@ -1800,7 +1848,7 @@ def v2_checks(config, profile="production", agent=None, settings=None, signer=No
         add("D-PROCESS-BOUNDARY", owner is not None and not why, why or f"{data} belongs to uid {owner}, not the agent",
             "run the signer as its own user: " + REINIT)
     else:
-        add("D-PROCESS-BOUNDARY", False, install.DEV_MODE_LINE,
+        add("D-PROCESS-BOUNDARY", False, install.DEV_MODE_POINTER,
             "use system mode where the agent must not reach the signer: " + REINIT, bad=WARN)
     agents = (cfg.get("approvals") or {}).get("agents") or ()
     if owner is not None and any(str(a).startswith("uid:") for a in agents):   # an AI approver on this machine

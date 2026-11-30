@@ -82,7 +82,7 @@ REASONS = {
                   "harness's hook settings"),
     "call_unfinished": ("only a call with no recorded result could explain it, so when that call ended is unknown",
                         "make sure the agent's hook reports each call's result (PostToolUse)"),
-    "no_sensor": ("run.final's coverage matrix doesn't say a kernel sensor observed the run's processes throughout, or "
+    "no_sensor": ("the run's final record doesn't say a kernel sensor observed the run's processes throughout, or "
                   "the run is still open",
                   f"run `tracekit sensor import` for this run ({wiki_url('docs/integrations/tetragon.md')})"),
     "sensor_paths": ("which files the sensor's policy selects is not in the run",

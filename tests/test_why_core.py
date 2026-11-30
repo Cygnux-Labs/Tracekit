@@ -14,6 +14,7 @@ import unittest
 from unittest import mock
 
 import pytest
+from factories import SLOWER, machine_scale
 
 from tracekit.why import System, build_graph, counterfactual, load_run, taint, target_hits, verify
 from tracekit.why.analysis import LINEAGE_CHAINS, _ended, influence_graph, investigation, lineage
@@ -211,7 +212,7 @@ class LongRuns(Tmp):
         run = rt.finish()
         start = time.monotonic()
         g = build_graph(run, infer=False)
-        self.assertLess(time.monotonic() - start, 1.5)   # 3 s before
+        self.assertLess(time.monotonic() - start, 1.5 * SLOWER * machine_scale())   # 3 s before
         self.assertEqual(len(g.edges), 800 * 801 // 2)
 
     def test_ingest_takes_only_what_the_detail_can_read(self):

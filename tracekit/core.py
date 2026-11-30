@@ -13,6 +13,7 @@ import hashlib
 import json
 import re
 import os
+import unicodedata
 
 GENESIS = "0" * 64
 SCHEMA_VERSION = "tracekit.event.v1"
@@ -99,6 +100,48 @@ def subagent_id(value):
     except UnicodeEncodeError:
         return None
     return value
+
+
+def local_time(ts, date=False):
+    """An RFC 3339 UTC time (`...Z`) as the clock on this machine reads it, with its zone: `HH:MM ZONE` (`date`:
+    `YYYY-MM-DD HH:MM ZONE`); None when `ts` is no such time. Records keep UTC; this is for what a person reads."""
+    m = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z", ts or "")
+    try:
+        t = m and _dt.datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=_dt.timezone.utc).astimezone()
+        return t and t.strftime("%Y-%m-%d %H:%M %Z" if date else "%H:%M %Z")
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+TERMINAL_CODE = re.compile(
+    "\x1b\\][^\x07\x1b\x9c]*(?:\x07|\x1b\\\\|\x9c)?|\x9d[^\x07\x1b\x9c]*(?:\x07|\x1b\\\\|\x9c)?"
+    "|\x1b[P^_X][^\x1b]*(?:\x1b\\\\)?|(?:\x1b\\[|\x9b)[0-?]*[ -/]*[@-~]?|\x1b[ -/]*[0-~]?")
+
+
+SEE_IT = re.compile(r"\[\s*see\s+it\s*:", re.I)   # the marker of Tracekit's own link: only the signer's may look like it
+# the letters, brackets and colons that read as "[see it:" (NFKC already folds fullwidth forms). lean: a list, not
+# Unicode's whole confusables table (stdlib has none); the signer's link stays last in every line, so a missed form
+# can only add a second, earlier lookalike; add each form found here, with a test
+LOOKALIKES = str.maketrans("ѕеіειτтєТЕІЅΕΙΤ꞉∶⟦【〔", "seieitteTEISEIT::[[[")
+
+
+def one_line(text):
+    """`text`, what an agent chose, as one printable line for a person: a terminal escape sequence (CSI, OSC with its
+    hyperlinks) goes whole, every other control, separator or unprintable character (newline, tab, U+2028, a bidi
+    override) becomes a space, and runs of spaces collapse; a `[see it:` becomes `(see it:`, so the one a line ends with is the signer's. Display only: the record keeps the raw text."""
+    text = TERMINAL_CODE.sub(" ", str(text))
+    text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    folded = unicodedata.normalize("NFKC", text).translate(LOOKALIKES)
+    return SEE_IT.sub("(see it:", folded) if SEE_IT.search(folded) else text
+
+
+def middle(text, width, mark="..."):
+    """`text` of at most `width` characters, cut from its middle with `mark` so that its beginning and its end stay (a
+    path keeps its file name)."""
+    if len(text) <= width:
+        return text
+    keep = width - len(mark)
+    return text[:keep - keep // 2] + mark + text[len(text) - keep // 2:]
 
 
 def b64e(b):

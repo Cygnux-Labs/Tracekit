@@ -72,7 +72,8 @@ to the exact arguments and used once. The whole flow, and who may answer: [appro
 After the tool runs, the client sends `complete` with the `decision_id`, the digest of the arguments it ran, and the
 result or error. The signer checks the digest opens the decision's commitment (otherwise `args_mismatch`), redacts the
 result, commits to it, and writes `tool.result`. If the call ran against a deny, or after an ask with no consumed
-approval, the signer also writes `capture.gap{executed_against_policy}`.
+approval, the signer also writes `capture.gap{executed_against_policy}`; when the client says the app's own prompt allowed
+the held call (`app_allowed`), a same-user signer writes `ext approval.harness` instead, the app's word and no approval.
 
 Other events a client can record: `observe` (content the agent read, such as a page or a ticket), `state_write`
 (digests of saved agent state, to detect tampering with it), `model_event` (model calls, when no gateway records

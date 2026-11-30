@@ -48,8 +48,11 @@ def parse_frame(data):
     return frame
 
 
+_frame_json = json.JSONEncoder(separators=(",", ":"), ensure_ascii=False).encode   # not built per frame
+
+
 def write_frame(conn, obj):
-    conn.sendall(json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode() + b"\n")
+    conn.sendall(_frame_json(obj).encode() + b"\n")
 
 
 class Bound(dict):

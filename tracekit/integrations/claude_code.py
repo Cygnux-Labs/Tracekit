@@ -14,7 +14,10 @@ Exit 0 lets the call proceed, exit 2 blocks it (reason on stderr); only a PreToo
 hook fails exits 1, an error the harness shows without blocking. A call the policy denies or holds (`ask`) is blocked
 at once with one message (stopped): why, what to do instead, for a hold its approval's id and the commands that answer
 it, and what the agent does (Claude Code: also the deny reason the model reads and a systemMessage the person sees,
-_block); once a person approves a held call, the agent's retry of the same call (the same tool and
+_block); in Claude Code's dev mode a hold goes to Claude Code's own prompt instead (`ask`, _may_ask): the person's
+answer there reaches the signer only as the harness's word, `app_allowed` on the call's result (PostToolUse): the
+signer records it as an `approval.harness` ext record, and a same-user signer then writes no executed_against_policy gap;
+once a person approves a held call, the agent's retry of the same call (the same tool and
 exactly the same arguments) runs under that approval, which approval_request returns for it. A Claude Code Bash call's
 free-text `description`, which a model rewords on almost every retry, is the exception: a retry that differs only there
 from a held call of the same command a person approved (none of them rejected) is decided and consumed with
@@ -28,10 +31,17 @@ signer unreachable: the run's fail mode for the tool's class, from register_run 
 rate limit (quota_exceeded with retry_after_ms) is waited out within the client's timeout (HookClient). A signer
 refusal, a failure while a call waits for its approval, or any other error: blocked. A call allowed here that gets no
 PostToolUse (declined in the harness's own permission prompt, interrupted, or an unreadable payload) is completed as
-an error at SessionEnd; one that is never completed is the signer's decided_not_completed gap. In Code Mode (#862)
+an error at SessionEnd; one that is never completed is the signer's decided_not_completed gap. A held call put to Claude
+Code's prompt that gets none (the person refused it, or never answered) didn't run: its approval is withdrawn (NOT_RUN),
+unless the transcript holds a result for it other than Claude Code's refusal, or can't be read (_unfinished). In Code Mode (#862)
 each tool call the code makes is a call of its own here (a `repl_` id), the script its REPL call: a call from code
 another hook refused is completed at its REPL's PostToolUse with the error the code saw, when that call is certain
 (_refused_inner), and a script refused as a whole at SessionEnd with NO_POST_REPL.
+
+A call that may change files (any tool but a read-only one, READ_ONLY) gets a look at its folder before it runs (_look_start)
+and after it (_changed, tracekit.workspace): what differs is sent as `observe_workspace`, which the signer records as
+ext workspace.effect, the hook's word. A call that changed nothing sends nothing; a look that can't be sent is only
+missing.
 
 Each run of a session gets one transcript tailer (tracekit.tailer) on the transcript the hook payloads name, from the
 run's first event: it records the model's tool uses, thinking and text, and the user's prompts (as commitments, with
@@ -70,6 +80,11 @@ additionalContext, after a signed observe (source tracekit:lessons) that names t
 their text (_lessons): only those whose note names a record the signer keeps as the person's answer for that id and
 text (lessons.verified). TRACEKIT_LESSONS=0 turns it off; a failure gives nothing and never blocks the prompt.
 
+Claude Code's person is told what the policy's decisions don't say by themselves, one systemMessage line per call (the
+first of TOLD): a read of a secret that ran, a held call that ran after a person approved it, the signer not answering
+and answering again; at Stop, the session's summary (_summary). Every harness's person is told by the signer's own
+notices as well (tracekit.signer.notice: a desktop notification, `tracekit watch`, Slack).
+
 A signer of another Tracekit version than this hook's is told to the person once per session (_skew), on an event the
 hook lets through, with what to run (skew_notice); the client's warning about it is not printed.
 
@@ -99,9 +114,9 @@ import uuid
 import warnings
 from collections import deque
 
-from tracekit import __version__, model_receipt, privacy
+from tracekit import __version__, model_receipt, privacy, workspace
 from tracekit.client import SystemConfigError, system_config
-from tracekit.core import subagent_id
+from tracekit.core import local_time, middle, one_line, subagent_id
 from tracekit.deploy import files
 from tracekit.format.canon import event_hash
 from tracekit.locking import lock_file
@@ -116,9 +131,17 @@ TOOL_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
 # the error a call that got no PostToolUse is completed with (_unfinished)
 NO_POST = ("no PostToolUse came by the end of the session: declined (the harness's permission prompt, another hook), "
            "interrupted, or its payload was unreadable")
+# the reason a held call's approval is withdrawn when the person's answer in Claude Code's prompt never came back
+NOT_RUN = "not run, refused or unanswered: no result for the call is in Claude Code's transcript"
+NOT_RUN_REFUSED = "not run: refused in Claude Code's prompt"   # its transcript holds Claude Code's refusal as the result
+# lean: Claude Code's refusal texts as of 2026-11; a new wording falls back to the gap, which is the safe side; update
+# when Claude Code changes them
+REFUSALS = ("The user doesn't want to proceed with this tool use.",
+            "The user doesn't want to take this action right now.")
 # the same for a Code Mode script (Claude Code 2.1.325+: its REPL tool), refused as a whole or unfinished (#862)
 NO_POST_REPL = ("no PostToolUse came by the end of the session for this Code Mode script: refused as a whole (another "
                 "hook, the harness), interrupted, or it didn't finish")
+READ_ONLY = frozenset({"Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "TodoWrite"})   # no look at the folder
 REPL = "REPL"   # Claude Code's Code Mode tool: its code's own tool calls reach the hooks as calls of their own
 # a call Code Mode refused while its script ran, one line of the REPL's tool_response.refusedCalls (2.1.325):
 # - "Bash", refused: "<the error the code saw, JSON-quoted>"
@@ -130,6 +153,13 @@ ENDED = "ended"   # _state(sid, ENDED): a SessionEnd of the session came; kept a
 # run as an untrusted observation once the signer answers again (_flush_decided) and kept, marked sent, for doctor
 HOOK_DECIDED = "hook-decided"
 HOOK_DECIDED_MAX = 100
+TALLY = "tally"   # _state(sid, TALLY): what the session's calls did, for the summary at Stop (_summary)
+ASK_ENV = "TRACEKIT_ASK"   # 0: a held call is blocked with its approval's commands, never put to Claude Code's prompt
+ASK_MODES = ("default", "acceptEdits", "plan", "auto")   # permission modes whose prompt a hook's `ask` reaches
+EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+TESTS = re.compile(r"(?:^|[\s;&|(])(?:pytest|py\.test|tox|jest|vitest|rspec|phpunit|(?:npm|yarn|pnpm|bun)(?: run)? test|"
+                   r"(?:go|cargo|dotnet|mvn|gradle|make|swift|deno|flutter) test)\b")
+TOLD = []   # what this hook process tells the person about the call (_tell): handle() prints the first
 FULL = ("[tracekit] the run has the most file constraints the signer takes: what this prompt says not to change was "
         "not added, so every write of the run is now held for your approval")
 APPROVAL_WAIT_S = 540   # a PreToolUse hook, approval wait included, answers within this: below its timeout (install.HOOK_TIMEOUT)
@@ -231,15 +261,156 @@ def _skew(client, sid):
     return notice
 
 
-def _block(msg):
+def _at(run, d):
+    """The viewer's link fragment that opens the call decision `d` of `run` made."""
+    return f"#call={run.run_id}:{d.get('run_seq', 0)}"
+
+
+def _see(frag):
+    """`[see it: URL]`, the link that opens `frag` in the viewer (tracekit.signer.notice.see), or the command that opens it."""
+    from tracekit.signer import notice
+    return notice.see(autospawn.data_dir(), frag)
+
+
+def _person_line(msg, what, frag=""):
+    """What the person sees of a block `msg`: a deny in one line (what was stopped and why), a hold with the commands that
+    answer it; never the Agent line, which is for the model."""
+    lines = msg.split("\n")
+    if any(l.startswith("Person:") for l in lines):
+        return "\n".join(l for l in lines if not l.startswith("Agent:")) + f"\n{_see(frag)}"
+    why = next((l[len("Why: "):] for l in lines if l.startswith("Why: ")), "the policy says no")
+    return f"[tracekit] Stopped your agent: {what}. Why: {why}. {_see(frag)}"
+
+
+def _block(msg, what="a call", frag=""):
     """Block a call with `msg` (stopped): on stderr, and for Claude Code also as its JSON deny, whose reason the model
-    reads (in place of the hook's command line and stderr) and whose systemMessage the person sees. -> 2, the exit
-    code that blocks the call even where the JSON isn't read."""
+    reads (in place of the hook's command line and stderr) and whose systemMessage, `_person_line`, the person sees. -> 2,
+    the exit code that blocks the call even where the JSON isn't read."""
     print(msg, file=sys.stderr)
     if AGENT == "claude-code":
-        print(json.dumps({"systemMessage": msg, "hookSpecificOutput": {
+        print(json.dumps({"systemMessage": _person_line(msg, what, frag), "hookSpecificOutput": {
             "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": msg}}))
     return 2
+
+
+def _what(tool, args):
+    """One short, printable line for what a call does, for the person: a Bash call's command, another tool's name and the
+    file or pattern it names."""
+    a = args if isinstance(args, dict) else {}
+    named = a.get("command") if tool == "Bash" else a.get("file_path") or a.get("path") or a.get("pattern")
+    text = middle(one_line(named or ""), 80)
+    return text if tool == "Bash" and text else one_line(f"{tool} {text}")
+
+
+def _tell(text):
+    """Tell the person one line about this call, in Claude Code's systemMessage (handle): the first one wins."""
+    if AGENT == "claude-code":
+        TOLD.append(text)
+
+
+def _why(d):
+    """The reason a decision gave, without its remedy and cut short: what a held call is, in the rule's words."""
+    return one_line((d.get("reason") or "a rule held it").split(". Instead:")[0])[:160].rstrip(".")
+
+
+def _risk(tool, args, d, how=None):
+    """(the line for the person, the phrase for the session summary) of a call about to run that is worth one: a call
+    the policy held that a person allowed (`how`: where), or a read of a secret (a rule labelled secrets_access).
+    None for an ordinary call."""
+    said = _what(tool, args)
+    if d["decision"] == "ask":
+        return (f"[tracekit] Your agent is running {said} ({_why(d)}); {how}.", f"ran {said}, {how}")
+    from tracekit.signer import notice
+    known = notice.rules()
+    if any(known.get(i, {}).get("label") == "secrets_access" for i in d["rule_ids"]):
+        return f"[tracekit] Your agent is reading a secret: {said}.", f"read a secret ({said})"
+    return None
+
+
+def _may_ask(client, p):
+    """Whether a held call goes to Claude Code's own prompt (`ask`) instead of being blocked: in dev mode, in a
+    permission mode whose prompt a hook's ask reaches (not bypassPermissions or dontAsk, which answer it themselves),
+    unless TRACEKIT_ASK=0. System mode keeps the block: there an approval is the signer's, from another identity."""
+    return AGENT == "claude-code" and os.environ.get(ASK_ENV) != "0" and p.get("permission_mode") in ASK_MODES \
+        and not system_signer(client.signer)
+
+
+def _bump(sid, change):
+    """Change the session's tally (TALLY) under the session lock, as _run sends under it."""
+    with open(_state(sid)[:-len(".json")] + ".lock", "a") as lk:
+        lock_file(lk)
+        path = _state(sid, TALLY)
+        t = _load(path) or {}
+        change(t)
+        files.write_json(path, t)
+
+
+def _count(t, tool, args, risky, ok=True):
+    """Add one call that ran to the tally `t`: the files it edited, a test run, a risky action, whether it failed."""
+    a = args if isinstance(args, dict) else {}
+    t["calls"] = t.get("calls", 0) + 1
+    t["failed"] = t.get("failed", 0) + (not ok)
+    edited = a.get("file_path") or a.get("notebook_path")
+    if tool in EDIT_TOOLS and isinstance(edited, str):
+        t["edited"] = sorted({*t.get("edited", ()), edited})[:1000]
+    if tool == "Bash" and TESTS.search(str(a.get("command"))):
+        t["tests"] = t.get("tests", 0) + 1
+        t["tests_failed"] = t.get("tests_failed", 0) + (not ok)
+    if risky:
+        t["risky"] = [*t.get("risky", ()), risky][-20:]
+
+
+def _open_calls(sid):
+    """[(state file, call)] of the session's tool calls that have a decision and no result yet (state files of its
+    current run that name a tool call: not its tally, nor the calls the hook decided with no signer, a list)."""
+    st = _load(_state(sid))
+    if not st:
+        return []
+    calls = [(path, _load(path)) for path in glob.glob(glob.escape(_state(sid)[:-len(".json")]) + ".*.json")]
+    return [(path, c) for path, c in calls if isinstance(c, dict) and c.get("run_id") == st["run_id"]
+            and "tool_call_id" in c]
+
+
+def _unanswered(sid):
+    """What each call Claude Code's own prompt asked the person about (`prompted`) and that has no result yet reads as
+    (_what): at a turn's end, calls that were refused or never answered, which did not run."""
+    return [str(c.get("said") or c.get("tool") or "a call") for _, c in _open_calls(sid) if c.get("prompted")]
+
+
+def _summary(client, run, sid):
+    """The line the person sees when a turn ends: what the session's calls did so far, whether the recording has gaps,
+    and how to open the run; None when nothing happened since the last one."""
+    path = _state(sid, TALLY)
+    t = _load(path) or {}
+    unanswered, down = _unanswered(sid), _load(_state(sid, HOOK_DECIDED)) or []
+    down = [x.get("decision") for x in down if isinstance(x, dict)]
+    now = [t.get("calls", 0), t.get("stopped", 0), t.get("failed", 0), len(unanswered), len(down)]
+    if not any(now) or t.get("shown") == now:
+        return None
+    seq = t.get("scanned", 0)   # lean: the signer reads the run from its start for each page; index by run_seq if runs grow long
+    while seq is not None:
+        page = run.call("read", from_seq=seq, limit=1000)
+        t["gaps"] = t.get("gaps", 0) + sum(e["type"] == "capture.gap" and e["data"].get("kind") != "executed_against_policy"
+                                           for e in page["events"])
+        t["scanned"] = page["events"][-1]["run_seq"] + 1 if page["events"] else seq
+        seq = page["next_seq"]
+    _bump(sid, lambda kept: kept.update(gaps=t["gaps"], scanned=t["scanned"], shown=now))
+    n, edited, tests, stopped, risky = (t.get("calls", 0), len(t.get("edited", ())), t.get("tests", 0),
+                                        t.get("stopped", 0), t.get("risky", ()))
+    parts = [f"{n} call{'s' * (n != 1)}"]
+    parts += [f"edited {edited} file{'s' * (edited != 1)}"] * bool(edited)
+    broke = t.get("tests_failed", 0)
+    parts += [f"ran tests {'once' if tests == 1 else f'{tests} times'}" + (f", {broke} failed" if broke else "")] * bool(tests)
+    other = t.get("failed", 0) - broke
+    parts += [f"{other} other call{'s' * (other != 1)} failed"] * (other > 0)
+    parts += [f"{stopped} stopped"] * bool(stopped)
+    parts += [f"{len(unanswered)} not run, refused or unanswered in Claude Code's prompt ({'; '.join(unanswered[-3:])})"
+              ] * bool(unanswered)
+    parts += [f"{down.count(kind)} {kind} while the signer was down" for kind in ("blocked", "allowed") if kind in down]
+    parts += [f"{len(risky)} risky action{'s' * (len(risky) != 1)} ({'; '.join(risky[-3:])})"] * bool(risky)
+    parts.append("recording complete, no gaps" if not t["gaps"] else
+                 f"{t['gaps']} recording gap{'s' * (t['gaps'] != 1)}")
+    return one_line("[tracekit] This session: " + " · ".join(parts)) + f" {_see(f'#run={run.run_id}')}"
 
 
 def system_signer(signer):
@@ -279,12 +450,6 @@ def approvals_cmd(signer, use_interpreter=False):
     """`tracekit approvals`, for a person to run, as person_cmd says to run it against `signer`."""
     program, named = person_cmd(signer, use_interpreter)
     return f"{program} approvals{named}"
-
-
-def _utc(ts):
-    """An RFC 3339 UTC time as `HH:MM UTC`, else None."""
-    m = re.fullmatch(r"\d{4}-\d\d-\d\dT(\d\d:\d\d):\d\d(\.\d+)?Z", ts or "")
-    return m and f"{m.group(1)} UTC"
 
 
 def approval_wait_s():
@@ -477,6 +642,8 @@ def _flush_decided(client, path, st, sid):
     shows no call). -> the session state, its client_seq past them. Called under the session lock (_run)."""
     queue = _state(sid, HOOK_DECIDED)
     kept = _load(queue) or []
+    if any(isinstance(x, dict) and not x.get("sent") for x in kept):
+        _tell("[tracekit] the signer answers again: the calls made while it was down are recorded as a gap.")
     for x in kept:
         if not isinstance(x, dict) or x.get("sent"):
             continue
@@ -571,13 +738,14 @@ def _end(path):
 
 
 def _ended_offsets(marker, transcript):
-    """Read the matching SessionEnd offsets. The marker belongs to the agent's user, like the session state."""
+    """Read the matching SessionEnd offsets, only a marker of string paths with non-negative int offsets (None: use
+    _seen). The marker belongs to the agent's user, like the session state."""
     if AGENT != "claude-code" or not transcript or os.name == "nt":
         return None
     with contextlib.suppress(OSError, ValueError):
         seen = _load(marker)
-        offset = seen.get(transcript) if isinstance(seen, dict) else None
-        if type(offset) is int and offset >= 0:
+        if isinstance(seen, dict) and transcript in seen and all(
+                isinstance(p, str) and type(o) is int and o >= 0 for p, o in seen.items()):
             return seen
     return None
 
@@ -662,12 +830,19 @@ def _restart(client, path, st):
     again = why is None
     try:
         if not parked:
+            ends = _seen(st["transcript"]) or {}
+            cut = next((p for p in ends if ends[p] < handle["offsets"].get(p, 0)), None)
+            lost = why or (f"the transcript is shorter than the {handle['offsets'][cut]} bytes the tailer had read"
+                           if cut else None if offsets else "its progress log is gone: where it got is not known")
             RunHandle(client, st).call("tailer_lost", offset=handle["offsets"].get(st["transcript"], 0), reason=(
-                "the transcript tailer stopped without a word (killed, or it failed before it could say why); " + (
+                f"{'lost' if lost else 'nothing lost'}: the transcript tailer stopped without a word (killed, or it "
+                "failed before it could say why); " + (
                     f"a new one reads on from where it stopped (restart {n + 1} of at most {RESTARTS}): the lines "
                     "written meanwhile are recorded late" if again else
                     f"it is not started again ({why}): what the transcript says after that is not recorded: read "
-                    "the transcript itself for it")))
+                    "the transcript itself for it") +
+                f" (it had read {sum(handle['offsets'].get(p, 0) for p in ends)} of {sum(ends.values())} bytes of the "
+                f"transcripts{'; ' + lost if lost and not why else ''})"))
     except RPCError as e:
         if e.code not in GONE:
             held.close()
@@ -817,10 +992,13 @@ def _approval_command_prefix(agent, signer):
 
 def _agent(p):
     """decide's `agent_id`: the sub-agent the payload says made the call (Claude Code's `agent_id`, on a Task-tool
-    subagent's tool events only), signed as the harness reported it; its result's comes from the decision.
+    subagent's tool events only), signed as the harness reported it, `<agent_type>:<agent_id>` when the payload names
+    its type too (the id has no colon, so the last one splits them); its result's comes from the decision.
     lean: an id the event format can't hold (``core.subagent_id``) is recorded as the main agent's rather than
-    blocking the call"""
-    a = subagent_id(p.get("agent_id"))
+    blocking the call, and one that holds only without the type is recorded without it"""
+    a, kind = subagent_id(p.get("agent_id")), p.get("agent_type")
+    if a and isinstance(kind, str) and kind and kind.isprintable():
+        a = subagent_id(f"{kind}:{a}") or a
     return {"agent_id": a} if a else {}
 
 
@@ -836,9 +1014,18 @@ def _pre(client, p, sid, tid, end=None):
     def block(msg, refused=None):
         cap()
         _not_run(client, sid, tid, msg, event_hash({"tool": tool, "args": args}), refused)
-        return _block(msg)
+        with contextlib.suppress(OSError):   # (the summary's count: no reason to let the call run)
+            _bump(sid, lambda t: t.update(stopped=t.get("stopped", 0) + 1))
+        return _block(msg, _what(tool, args), _at(run, d))
+
+    def keep(**more):
+        files.write_json(_state(sid, tid), {"run_id": run.run_id, "tool_call_id": tid, "decision_id": d["decision_id"],
+                                            "args_digest": event_hash({"tool": tool, "args": args}), "tool": tool,
+                                            "send_result": d.get("send_result", False), **more})
+        _look_keep(sid, tid, look)
 
     tool, args = p.get("tool_name") or "?", p.get("tool_input")
+    look = _look_start(tool, p.get("cwd"))   # beside the decide below: git's time overlaps the signer's
     cap()
     approved, said_no = _reworded(client, sid, args, cap) if _bash(tool, args) else (None, None)
     if approved is not None:
@@ -887,16 +1074,23 @@ def _pre(client, p, sid, tid, end=None):
             # Claude Code's `! `, and Gemini CLI's and Codex's `!`, command run as the person's OS user;
             # with a named signer, that user is the agent's, whom the signer refuses.
             bang = _approval_command_prefix(AGENT, client.signer)
-            expires, look = _utc(asked.get("expires_at")), f"look with `{bang}{cmd} show {aid}`"
+            expires, see_it = local_time(asked.get("expires_at")), f"look with `{bang}{cmd} show {aid}`"
             if waited.get("reason"):   # an agent approver's approval in its veto delay: approved, it may run after it
                 return block(stopped(f"HELD, nothing ran: {aid}{_rules(d['rule_ids'])} is {waited['reason']}, then "
                                       "make the identical call again.", reason,
-                                      f"{look}; take it back before it runs with `{bang}{cmd} revoke {aid}`.",
+                                      f"{see_it}; take it back before it runs with `{bang}{cmd} revoke {aid}`.",
                                       "wait as the first line says, then make the identical call again; if it is "
                                       "held again, tell the person and pass on what it says."))
+            if _may_ask(client, p):   # Claude Code's own prompt; the person's answer reaches the signer only as _post says
+                keep(approval_id=aid, prompted=True, said=_what(tool, args), risky=_risk(tool, args, d, "allowed by you in Claude Code's prompt")[1])
+                print(json.dumps({"hookSpecificOutput": {
+                    "hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason":
+                    f"Your agent wants to run {_what(tool, args)}: {_why(d)}. Allow?\n"
+                    f"Allowing records it as allowed by you in Claude Code. {_see(f'#approval={aid}')}"}}))
+                return 0
             return block(stopped(f"HELD, nothing ran: {aid}{_rules(d['rule_ids'])}"
                                   + (f", expires {expires}." if expires else "."), reason,
-                                  f"{look}; allow once with `{bang}{cmd} approve {aid}`; refuse with "
+                                  f"{see_it}; allow once with `{bang}{cmd} approve {aid}`; refuse with "
                                   f"`{bang}{cmd} reject {aid}`."))
         if c is None:   # rejected (and by whom), expired, or the wait failed
             outcome = (state == "rejected" and waited.get("reason")) or state
@@ -908,8 +1102,8 @@ def _pre(client, p, sid, tid, end=None):
     if not c["ok"]:
         return block(stopped(f"BLOCKED, nothing ran{_rules(c['rule_ids'])}.", c.get("reason")))
     # a rule in shadow that would hold the call (decide's `recorded`): one quiet line for the person, the call runs
-    note = d.get("recorded") and "[tracekit] " + (d.get("noted") or f"noted: {d.get('reason') or 'a rule in shadow'} "
-                                                  f"({', '.join(d['recorded'])}). Nothing is blocked; it's in the record.")
+    note = d.get("recorded") and one_line("[tracekit] " + (d.get("noted") or f"noted: {d.get('reason') or 'a rule in shadow'} "
+                                          f"({', '.join(d['recorded'])}). Nothing is blocked; it's in the record."))
     if "args" in c and AGENT == "claude-code":   # T2: the signer's copy is what runs
         args = c["args"]
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": args},
@@ -918,11 +1112,58 @@ def _pre(client, p, sid, tid, end=None):
         print(json.dumps({"systemMessage": note}))
     elif note:
         print(note, file=sys.stderr)
-    files.write_json(_state(sid, tid), {"run_id": run.run_id, "tool_call_id": tid, "decision_id": d["decision_id"],
-                                        "args_digest": event_hash({"tool": tool, "args": args}), "tool": tool,
-                                        "send_result": d.get("send_result", False),
-                                        **({"approval_id": aid} if d["decision"] == "ask" else {})})
+    risk = _risk(tool, args, d, "you approved it")
+    if risk and not note:
+        _tell(f"{risk[0]} {_see(_at(run, d))}")
+    keep(**{"approval_id": aid} if d["decision"] == "ask" else {}, **{"risky": risk[1]} if risk else {})
     return 0
+
+
+def _beside(cwd):
+    """The look at the folder `cwd` (workspace.begin), begun now: git runs in a process of its own beside the signer
+    calls that follow, and the function returned waits for it at most workspace.BUDGET_S from its call (a look at the
+    folder is git's time, not ours; this process's own work doesn't count against it): the look, None when it failed."""
+    try:
+        finish = workspace.begin(cwd)
+    except Exception:
+        return lambda: None
+
+    def look():
+        try:
+            return finish()
+        except Exception:
+            return None
+    return look
+
+
+def _look_start(tool, cwd):
+    """Begin the session's folder look before a call that may change it, beside its decide; None for a tool that
+    only reads (READ_ONLY)."""
+    return None if AGENT != "claude-code" or tool in READ_ONLY else _beside(cwd)
+
+
+def _look_keep(sid, tid, look):
+    """Keep the look for the call's PostToolUse (_changed); a look that failed only means no report."""
+    snap = look and look()
+    if snap:
+        with contextlib.suppress(OSError):
+            files.write_json(_state(sid, tid, "ws"), snap)
+
+
+def _changed(client, sid, tid, after):
+    """What the call changed in the folder `_look_keep` kept, sent as observe_workspace; nothing when it changed
+    nothing. `after`: the folder's look begun beside the call's result (_beside). The call ran and its result is
+    recorded: a report that can't be sent is only missing."""
+    path = _state(sid, tid, "ws")
+    before = _load(path)
+    if before is None:
+        return
+    os.remove(path)
+    with contextlib.suppress(Exception):
+        after = after()
+        report = after and workspace.changes(before, after)
+        if report:
+            _run(client, sid, register=False, send="observe_workspace", tool_call_id=tid, **report)
 
 
 def _not_run(client, sid, tid, msg, digest, refused=None):
@@ -1025,9 +1266,24 @@ def _post(client, p, sid, tid):
                 break
     elif p.get("tool_name") in model_receipt.TOOLS and isinstance(value, dict):   # their key is the hook's alone
         value = {k: v for k, v in value.items() if k != "model_receipts"}
-    _run(client, sid, register=False, send="complete", tool_call_id=tid, decision_id=call["decision_id"],
-         args_digest=call["args_digest"], status="ok" if ok else "error", result=value)
+    after = _beside(p.get("cwd")) if os.path.exists(_state(sid, tid, "ws")) else None
+    try:
+        _run(client, sid, register=False, send="complete", tool_call_id=tid, decision_id=call["decision_id"],
+             args_digest=call["args_digest"], status="ok" if ok else "error", result=value,
+             **({"app_allowed": {"harness": AGENT, "via": "prompt"}} if call.get("prompted") else {}))   # it ran
+    except RPCError as e:
+        if e.code not in GONE:
+            raise
+        # the call already ran, so nothing here blocks: the run ended first (a result the signer was sent after that is
+        # its late_activity; nothing of it is kept)
+        os.remove(path)
+        print(f"[tracekit] the run ended before the result of tool call {tid}; result not recorded", file=sys.stderr)
+        return 1
     os.remove(path)
+    if after:
+        _changed(client, sid, tid, after)
+    with contextlib.suppress(OSError):   # (the summary's count: no reason to fail the result)
+        _bump(sid, lambda t: _count(t, p.get("tool_name"), ti, call.get("risky"), ok))
     return 0
 
 
@@ -1278,20 +1534,60 @@ def prompted(run, prompt):
     return full
 
 
+def _result(transcript, tid):
+    """The transcript's tool_result block for call `tid`: the block, False when the transcript is read and holds none,
+    None when it can't be read (no path, a missing or unreadable file)."""
+    try:
+        with open(transcript, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if tid in line and '"tool_result"' in line:
+                    for b in (json.loads(line).get("message") or {}).get("content") or ():
+                        if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") == tid:
+                            return b
+    except (OSError, TypeError, ValueError, AttributeError):
+        return None
+    return False
+
+
+def _refused(block):
+    """Whether tool_result `block` is Claude Code's own record of a refused permission prompt."""
+    text = block.get("content")
+    if isinstance(text, list):
+        text = " ".join(x.get("text", "") for x in text if isinstance(x, dict))
+    return block.get("is_error") is True and isinstance(text, str) and text.strip().startswith(REFUSALS)
+
+
+def _unrun_reason(transcript, tid):
+    """The reason a prompted call that got no PostToolUse did not run, or None when it may have: no result for it in a
+    transcript that is read, or Claude Code's refusal as its result. An unreadable transcript and any other result
+    (an error that is not the refusal included) mean it may have run."""
+    found = _result(transcript, tid)
+    return NOT_RUN if found is False else NOT_RUN_REFUSED if found and _refused(found) else None
+
+
 def _unfinished(client, sid):
-    """Complete the session's calls that never got their PostToolUse (declined in the harness's own permission prompt
-    or by another hook, interrupted, or a payload this hook couldn't read) as errors at SessionEnd, when none can still
-    be running, so the signer doesn't write a decided_not_completed gap for each."""
+    """Settle the session's calls that never got their PostToolUse at SessionEnd, when none can still be running. One
+    the person was asked about in Claude Code's own prompt (`prompted`) that didn't run (_unrun_reason: Claude Code's refusal
+    is its result, or a readable transcript has none) has its approval withdrawn and no gap written for it. Any other
+    (declined by another hook, interrupted, a payload this hook couldn't read, a prompted one with a result of its own,
+    or whose transcript can't be read) is completed as an error, so the signer doesn't write a decided_not_completed
+    gap for each; a prompted one that ran gets the signer's executed_against_policy gap."""
     for path in glob.glob(glob.escape(_state(sid)[:-len(".json")]) + ".*.json"):
         call, st = _load(path), _load(_state(sid))
-        if call and st and call.get("run_id") == st["run_id"] and "tool_call_id" in call:
+        if isinstance(call, dict) and st and call.get("run_id") == st["run_id"] and "tool_call_id" in call:
             try:
-                _run(client, sid, register=False, send="complete", tool_call_id=call["tool_call_id"],
-                     decision_id=call["decision_id"], args_digest=call["args_digest"], status="error",
-                     error=NO_POST_REPL if call.get("tool") == REPL else NO_POST)
+                why = call.get("prompted") and call.get("approval_id") and _unrun_reason(
+                    st.get("transcript"), call["tool_call_id"])
+                if why:
+                    run, _ = _run(client, sid, register=False)
+                    run.call("approval_abandon", approval_id=call["approval_id"], reason=why)
+                else:
+                    _run(client, sid, register=False, send="complete", tool_call_id=call["tool_call_id"],
+                         decision_id=call["decision_id"], args_digest=call["args_digest"], status="error",
+                         error=NO_POST_REPL if call.get("tool") == REPL else NO_POST)
             except SignerUnavailable:   # the next of these events tries again
                 return
-            except RPCError:   # its run ended, or its PostToolUse came meanwhile
+            except RPCError:   # its run ended, its approval was answered meanwhile, or its PostToolUse came
                 pass
         try:
             os.remove(path)
@@ -1376,10 +1672,19 @@ def _handle(client, p, event, sid, tid, end=None):
     transcript, prompt = _transcript(p), p.get("prompt") if event == "UserPromptSubmit" else None
     if event == "Stop":   # the harness says the model ended its turn: a signed end-of-turn marker (not SubagentStop)
         try:
-            _run(client, sid, send="observe", transcript=transcript, source=f"{AGENT}:Stop", trust="trusted", value="")
-            return 0
+            run, _ = _run(client, sid, send="observe", transcript=transcript, source=f"{AGENT}:Stop", trust="trusted",
+                          value="")
         except Exception:   # a Stop it can't record is just missing: the event goes on as any other below
             pass
+        else:
+            if AGENT == "claude-code":
+                try:
+                    said = _summary(client, run, sid)
+                except Exception:   # advice only: the turn ends without it
+                    said = None
+                if said:
+                    print(json.dumps({"systemMessage": said}))
+            return 0
     if event == "SessionStart":
         _prune()
     if isinstance(prompt, str) and prompt:   # the harness's submitted prompt, including harness wrappers
@@ -1434,7 +1739,7 @@ def _handle(client, p, event, sid, tid, end=None):
         messages = []
         if unexpected and AGENT == "claude-code":
             sources = ", ".join(sorted(set(unexpected.values())))
-            names = sorted(f"keep away from {obj}" if kind == "keep_away" else
+            names = sorted(f"keep away from {one_line(obj)}" if kind == "keep_away" else
                            {"read_only": "read-only", "no_push": "don't push", "no_network": "no network"}[kind]
                            for kind, obj in unexpected)
             shown, more = names[:3], len(names) - 3
@@ -1523,6 +1828,7 @@ def handle(p, begun=None):
     may also tell the person, once per session, that the signer runs another Tracekit version (_skew): in Claude Code's
     systemMessage, joined to the one JSON object it reads from stdout; for the other harnesses on stderr."""
     out, notice = io.StringIO(), None
+    TOLD.clear()
     with contextlib.redirect_stdout(out), warnings.catch_warnings():
         warnings.filterwarnings("ignore", SKEW)
         code, client = _event(p, deadline(p.get("hook_event_name"), begun or time.monotonic()))
@@ -1532,13 +1838,14 @@ def handle(p, begun=None):
             except Exception:   # advice only: the call's answer stands without it
                 pass
     text = out.getvalue()
-    if notice and AGENT == "claude-code":
+    told = TOLD[0] if TOLD else None
+    if (notice or told) and AGENT == "claude-code":
         try:
             answer = json.loads(text) if text.strip() else {}
         except ValueError:   # not the one object Claude Code reads: the notice goes to stderr
             answer = None
         if isinstance(answer, dict):
-            said = "\n".join(m for m in (notice, answer.get("systemMessage")) if isinstance(m, str))
+            said = "\n".join(m for m in (notice, told, answer.get("systemMessage")) if isinstance(m, str))
             text, notice = json.dumps({**answer, "systemMessage": said}) + "\n", None
     sys.stdout.write(text)
     if notice:
@@ -1596,6 +1903,10 @@ def _event(p, end=None):
             failed, code = (f"blocking (fail-closed{': ' + why if why else ''}){local}", 2) if closed else \
                 (f"allowing (fail-open){local}", 0)
         print(f"[tracekit] signer unreachable ({e}); {failed}{fix}", file=sys.stderr)
+        if pre:
+            _tell("[tracekit] the signer isn't answering, so this call is not being recorded: "
+                  f"{_what(p.get('tool_name') or '?', p.get('tool_input'))} was {'blocked' if code == 2 else 'allowed'}"
+                  f" ({'fail-closed' if code == 2 else 'fail-open'}); the gap is recorded once it answers again.")
         return code, client
     except Exception as e:   # a signer refusal or a crash: never a reason to let the call run
         print(f"[tracekit] hook error ({type(e).__name__}: {e}); {failed}", file=sys.stderr)

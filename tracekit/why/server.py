@@ -33,7 +33,7 @@ import threading
 import time
 from typing import Any, Collection, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
-from .analysis import analyse, analysed_run, workspace
+from .analysis import analyse, analysed_run, influence_graph, workspace
 from .core import (GENESIS, OWNER, REF, SCHEMA, content_hash, event_hash, event_problem, load_run, referenced_refs,
                    ts_seconds)
 from .evals import list_runs
@@ -430,7 +430,7 @@ class Store:
                 keys["ev:" + ev["id"]] = isinstance(tk, dict) and f"{tk.get('run_id')}|{tk.get('run_seq')}"
             # a block the signer's own deny record already shows is that record's alert, not a second one
             out["alerts"] += [{"run_id": run.run_id, **{k: al.get(k) for k in ("severity", "title", "detail", "node",
-                                                                                 "tool", "agent", "seq")}}
+                                                                                 "tool", "agent", "seq", "blocked")}}
                               for al in a["alerts"] if not (al.get("blocked") and keys.get(al.get("node")) in denied)]
             for ev in run.of_type("action"):
                 key = keys["ev:" + ev["id"]]
@@ -439,7 +439,8 @@ class Store:
         return out
 
     def detail(self, run_id: str) -> Dict[str, Any]:
-        """run_detail() of one run, plus `replay`: its program and whether this server may replay it."""
+        """run_detail() of one run, plus `influence`: the influence graph of this run alone (the workspace's is across
+        every run), and `replay`: its program and whether this server may replay it."""
         path = self.run_path(run_id)
         if not os.path.exists(os.path.join(path, "events.jsonl")):
             raise IngestError(404, "no such run")
@@ -448,7 +449,8 @@ class Store:
             raise IngestError(422, "this run cannot be analysed: " + a["summary"]["broken"])
         run = a["run"]
         prog = run.start.get("program")
-        return {**run_detail(run), "replay": {"program": prog, "allowed": bool(prog) and prog in self.allow}}
+        return {**run_detail(run), "influence": influence_graph([(run, a["graph"])]),
+                "replay": {"program": prog, "allowed": bool(prog) and prog in self.allow}}
 
     # -- ingest
     def _head(self, path: str) -> Dict[str, Any]:
@@ -561,7 +563,7 @@ class Store:
         if not prog or prog not in self.allow:
             raise IngestError(403, f"replay of {prog!r} is not allowed here: start the viewer with --allow-program "
                                    f"{prog}, or run the test with `tracekit why test`" if prog else
-                              "this run names no program to replay: record it with a System")
+                              "tracekit can't re-run this run: it holds what the agent did, not a program to run again")
         return run, prog
 
     def attribute(self, run_id: str, body: Dict[str, Any]) -> Dict[str, Any]:

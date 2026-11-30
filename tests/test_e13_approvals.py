@@ -573,13 +573,30 @@ class TestWeb(Signer):
         first = self.s.call(BRIDGE, "approval_decide", req)
         self.assertEqual(self.s.call(BRIDGE, "approval_decide", dict(req)), first)
 
-    def test_a_viewer_answer_retried_after_its_run_ends_is_refused(self):
-        """The cache holds a viewer's answer under the person it names, with no tenant: only _visible checks that."""
+    def test_a_viewer_answer_retried_after_its_run_ends_gets_its_first_answer(self):
         aid = self.pending("wire")
         req = {"request_id": "web-1", "approval_id": aid, "on_behalf": ALICE, "decision": "reject"}
+        first = self.s.call(BRIDGE, "approval_decide", req)
+        self.final(aid)
+        self.assertEqual(self.s.call(BRIDGE, "approval_decide", dict(req)), first)
+        self.refused("conflict", self.s.call, BRIDGE, "approval_decide", {**req, "decision": "approve"})
+        with mock.patch.object(self.s.quotas, "limits", svc.Limits(events_per_s=1e-6, burst=1)):
+            self.assertEqual(self.s.call(BRIDGE, "approval_decide", dict(req)), first)
+            self.refused("quota_exceeded", self.s.call, BRIDGE, "approval_decide", dict(req))
+        self.assertEqual(len(self.records("approval")), 1)
+
+    def test_another_tenants_viewer_with_the_same_request_id_gets_no_cached_answer(self):
+        """The cache key is the person's, with no tenant: a second bridge (tenant acme) naming the same person without a
+        tenant sends the very payload the first (default) did, and must not be handed its answer."""
+        aid = self.pending("wire")
+        alice = {k: v for k, v in ALICE.items() if k != "tenant"}   # no tenant named: the bridge's
+        req = {"request_id": "web-1", "approval_id": aid, "on_behalf": alice, "decision": "reject"}
         self.s.call(BRIDGE, "approval_decide", req)
         self.final(aid)
-        self.refused("unknown_approval", self.s.call, BRIDGE, "approval_decide", dict(req))
+        other = CallerIdentity("mtls", "spiffe://acme/viewer-2", True)
+        self.s.authorize[f"mtls:{other.subject}"] = ["approval_decide", svc.ON_BEHALF]
+        self.s.tenants[f"mtls:{other.subject}"] = "acme"
+        self.refused("conflict", self.s.call, other, "approval_decide", dict(req))
 
     def test_a_retry_evicted_from_the_cache_still_needs_its_passkey(self):
         self.register()

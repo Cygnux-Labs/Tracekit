@@ -1,10 +1,13 @@
 """Frame transports: newline-delimited JSON with a line limit, per-frame identity and read timeouts
 (tracekit/transport/), over a Unix socket and over loopback TCP with mutual HMAC (tcp_dev.py)."""
+import importlib
 import io
 import json
 import os
+import re
 import shutil
 import socket
+import socketserver
 import stat
 import tempfile
 import threading
@@ -63,6 +66,42 @@ class Frames(unittest.TestCase):
     def test_end_of_stream(self):
         self.assertIsNone(read_frame(io.BytesIO(b"")))
         self.assertIsNone(read_frame(io.BytesIO(b'{"a":1}')))   # cut mid-line
+
+
+@unittest.skipUnless(hasattr(socket, "AF_UNIX"), "no Unix sockets (the Unix servers' modules don't import)")
+class ListenBacklog(unittest.TestCase):
+    """socketserver listens with a backlog of 5, and the rest of a burst of connects at once is refused (EAGAIN on
+    Linux, ECONNREFUSED on macOS): a harness's parallel tool calls each start a hook that connects at once."""
+
+    def test_every_server_tracekit_runs_takes_a_burst_of_connects(self):
+        root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tracekit")
+        for folder, _, names in os.walk(root):
+            for name in names:
+                path = os.path.join(folder, name)
+                if name.endswith(".py") and re.search(r"socketserver|HTTPServer", open(path, encoding="utf-8").read()):
+                    module = os.path.relpath(path, os.path.dirname(root))[:-len(".py")].replace(os.sep, ".")
+                    importlib.import_module(module.removesuffix(".__init__"))
+
+        def leaves(cls):   # the classes a server is made of; a base only lends them its parts
+            subs = cls.__subclasses__()
+            return [c for s in subs for c in leaves(s)] if subs else [cls]
+        servers = {c for c in leaves(socketserver.BaseServer) if c.__module__.startswith("tracekit.")}
+        self.assertTrue({"UnixServer", "TcpDevServer", "ThreadingTCPServer"} <= {c.__name__ for c in servers}, servers)
+        for c in servers:
+            with self.subTest(server=f"{c.__module__}.{c.__qualname__}"):
+                self.assertGreaterEqual(c.request_queue_size, 128)
+
+    def test_the_signers_socket_queues_a_burst_it_has_not_accepted_yet(self):
+        from tracekit.transport.unix import UnixServer
+        d = tempfile.mkdtemp(dir="/tmp")   # short path: macOS caps socket paths at 104 bytes
+        self.addCleanup(shutil.rmtree, d)
+        server = UnixServer(os.path.join(d, "s.sock"), echo)   # bound and listening, accepting nothing yet
+        self.addCleanup(server.server_close)
+        for _ in range(40):
+            s = socket.socket(socket.AF_UNIX)
+            self.addCleanup(s.close)
+            s.settimeout(5)   # as the client connects: a full queue refuses at once instead of waiting
+            s.connect(server.server_address)
 
 
 @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "no Unix sockets")
