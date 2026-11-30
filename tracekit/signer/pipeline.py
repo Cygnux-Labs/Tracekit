@@ -248,6 +248,8 @@ def agent_state(set_, log, run, e, pop=lambda d, k: d.pop(k, None)):
     if typ == "approval":   # who answered, for the bridges; and as whom, for a root grant (SignerService._pcm_grant)
         set_(a, "answered", {"by": d["approver"], "kind": d.get("approver_kind", "person")})
         set_(a, "answer", {k: d[k] for k in ("self_approved", "person") if k in d})
+        if d.get("break_glass"):   # for the person's notices: it was not an approver's ordinary answer
+            set_(a, "break_glass", True)
     if typ in ("approval", "approval.revoked"):   # when, in its run: a call's latest answer is what counts (_said_no)
         set_(a, "answer_seq", e["run_seq"])
     if typ in ("approval.escalated", "approval.revoked") or typ == "approval" and d["decision"] != "approve":

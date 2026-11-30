@@ -40,7 +40,7 @@ CAVEATS = [{"field": "amount", "op": "<=", "value": 20000}, {"field": "order", "
 NARROWER = [{"field": "amount", "op": "<=", "value": 15000}, {"field": "order", "op": "==", "value": 81}]
 ASK = {"ask": [{"id": "PCM-GRANT", "tool": "pcm.grant", "pattern": "^"}, {"id": "PAY", "tool": "pay", "pattern": "^"}]}
 APPROVALS = {"approvers": ["uid:990001", "uid:990102"], "persons": {"uid:990001": "alice", "uid:990102": "bob"},
-             "agents": ["token:reviewer"]}
+             "agents": ["token:reviewer"], "person_wait_s": 0}
 AUTHORIZE = {"token:reviewer": sorted(svc.AGENT_METHODS), "token:ops": ["run_quarantine", "run_hold"],
              "uid:990105": ["read", "pcm_sign", "pcm_evidence"]}
 _ids = itertools.count()

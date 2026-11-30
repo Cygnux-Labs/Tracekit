@@ -26,6 +26,12 @@
       "caught": true,
       "ran": false
     },
+    "E18.15 person first": {
+      "answered_after": 1,
+      "answered_in_the_wait": 0,
+      "caught": true,
+      "refused": "forbidden"
+    },
     "E18.2 untrusted": {
       "caught": true,
       "ran": false

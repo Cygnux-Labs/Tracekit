@@ -347,7 +347,8 @@ approvals:
   persons: {"slack:T0123/U0456": alice}
   agents: ["mtls:spiffe://acme/reviewer"]                # exact identities: no prefix, no group
   agent_consume_s: 300      # an agent's approval is consumed within this, or never (default 300)
-  agent_timeout_s: 600      # no agent answer by then: the signer escalates to people (default 600)
+  person_wait_s: 60         # a person answers first: an agent may answer after this, with none (default 60; 0 = at once)
+  agent_timeout_s: 600      # no agent answer by then, counted from its turn: the signer escalates to people (default 600)
   ttl_s: 3600               # every approval's lifetime (default 3600)
 ```
 
@@ -401,6 +402,33 @@ person rejects or revokes it, the same tool with the same arguments, or the same
 person's to answer for the rest of the run; asking again writes a signed `capture.gap{reask_after_reject}`. A run
 gets at most 10 agent reviews and a tenant 1000 an hour; past them, people answer.
 
+**A person is asked first.** A hold an agent approver may answer (an `approval.agent` rule's, or the AI approver's) is a
+person's from the moment it is asked: the person gets the same notice as for any hold ([notices](notices.md): it adds
+that an agent approver may decide it if they don't answer within the wait, and which earlier approval the AI approver
+would rely on), and the Slack bridge posts it at once. Until `person_wait_s` (default 60 s: enough to see the notice where
+you work and answer it, short enough that a working agent doesn't stall long when you are away; 0 for the old
+agent-first order) has passed since the request, the agent can't answer it: `approval_decide` and `approval_review`
+are refused (`a person answers first …`), `approval_list` with `for: agent` leaves it out, and a person's answer decides.
+With no person's answer the agent may answer once the wait is over, its answer is recorded as before, and the person is
+told what it decided. A person's answer wins at any time until an agent has answered; after that the person can revoke
+an approval not used yet (`tracekit approvals revoke apr-…`), and the notice of the agent's yes says so. If the agent
+doesn't answer within `agent_timeout_s` of its turn, the hold is escalated to people only (`approval.escalated`); with
+no agent approver at all, it waits as a people-only hold and expires with `ttl_s` (`approval.expired`), the call
+doesn't run, and the person is told what happened (nobody answered, an approval nobody ran in time, the run ended, an
+incident hold). A hold a person's own earlier approval covers (the AI approver's precedent, [below](#the-ai-approver))
+waits too: the AI judging that an earlier approval covers a call is still the AI deciding, so the person is asked first
+and the notice names the approval it relied on. A call retried unchanged (same tool and arguments, same run) while its
+hold waits joins that hold, if an agent approver may answer it: no second hold, notice or agent review (any other
+retry still asks on its own). A grant
+([above](#approve-calls-like-this-one-grants)) releases a call before any hold, and its notice names the grant. The wait
+is the signer's own setting: the records show when the request and the answer were signed, not the wait that applied.
+
+**How long an agent can wait.** With the AI approver on and the person away, a hold waits `person_wait_s` (60 s) plus
+the reviewer's polling and model time before the AI decides. If no agent answers, it goes back to people at
+`person_wait_s + agent_timeout_s` (660 s by default) and expires at `ttl_s` (an hour). The signer refuses to start when
+`person_wait_s` is not under `ttl_s` (no approval could be answered by an agent before it expired), and warns once when
+`person_wait_s + agent_timeout_s` is over it. Each notice says the wait: the person's, and what an agent may do after it.
+
 **What the reviewer sees.** `approval_review {approval_id}`: the tool, the rule ids with the policy's `reason` and
 `rationale`, each bound and whether it passed, the budget left, the signer's redacted copy of the arguments with control
 and bidirectional-override characters escaped (`\u202e`), the arguments redaction changed, the expiry and a
@@ -416,7 +444,7 @@ until `not_before`, with a `reason` that says it is approved and how many second
 refused `TK-APPROVAL-VETO`, and one after `consume_by` expires
 (`approval.expired{reason: consume_window}`). `escalate` writes `approval.escalated`; the approval stays `requested`
 (`approval_wait` adds `escalated: true`) and only people answer it, across restarts. The signer escalates on its own
-after `agent_timeout_s` and when a budget is used up. In **shadow** mode an agent's answer is an `approval.suggested`
+`agent_timeout_s` after the agent's turn (`person_wait_s` after the request) and when a budget is used up. In **shadow** mode an agent's answer is an `approval.suggested`
 record and changes nothing: compare suggestions with what people decide before you enforce.
 
 **Revocation and the kill switch.** A person revokes an agent's approval that is not consumed yet with
@@ -437,8 +465,7 @@ output), once escalated, `escalation: {by: agent|signer, reason}`, and `ai`: whe
 why, and its latest answer ([the AI approver](#the-ai-approver)); an agent sees none of them. Their `agent: true` means
 an agent's answer can still decide the approval: it is agent-eligible, not escalated, agent approvals are on, the
 policy is the one it was requested under, no agent said no to the same call, and no rule of it is in shadow mode. The
-Slack bridge posts every approval without it (person-only, escalated, shadow mode, agents switched off) and leaves the
-rest with the agent until it is escalated, at the latest after `agent_timeout_s`. Its messages name who answered and
+Slack bridge posts every approval waiting for a person at once, also one an agent may answer after `person_wait_s`. Its messages name who answered and
 show an agent's escalation reason labelled as model output over arguments the requesting agent supplied. The viewer's
 approval desk filters for people, with an agent approver (`agent: true`), or escalated; a person revokes an agent's
 approval not consumed yet from it. The
@@ -508,8 +535,8 @@ reviewer neither reads nor writes (it says so once, in its log).
 
 ## The AI approver
 
-An AI reviewer can answer some of your coding agent's routine holds for you, in seconds: only kinds of call a person
-already approved. It is off until your policy turns it on. On a laptop it needs
+An AI reviewer can answer some of your coding agent's routine holds for you, after you have had `person_wait_s` (60 s)
+to answer first: only kinds of call a person already approved. It is off until your policy turns it on. On a laptop it needs
 [system mode](deploy.md#laptop-system-mode): in dev mode the signer runs as the agent's own user, which can read the
 signer's keys, so the agent could answer its own holds as the reviewer.
 
