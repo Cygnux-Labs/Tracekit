@@ -132,7 +132,9 @@ Under each run: calls, **blocked** (red: the policy
 denied them), held for a person, and signed gaps. Panel 2, the tape, has one row per signed record: `BLOCK` a denied
 call (red), `TOOL` an allowed one (`⚑` flagged by a rule), `HOLD` a call held for a person, with its approvals folded
 under it and its final state (`APPROVED · RAN`, `REJECTED`, `EXPIRED`, `TO ANSWER`) in STATUS, `RUN` the run's start and
-end, `NOTE` a record of something else the run did (a state write, a message sent). A denied call, or a hold nobody
+end, `NOTE` a record of something else the run did (a state write, a message sent). Under a call's STATUS, its rules
+in words ("force push · side effect"), their ids in that line's tooltip; a hold's APPROVAL REQUESTED row says what it
+was held for the same way, and `CALL NOT RUN` is a call that tried to run after its approval had ended. A denied call, or a hold nobody
 approved, whose result the signer signed under that decision ran anyway: its STATUS and PERMISSIONS row say so in red
 (`BLOCKED · RAN ANYWAY`, `NOT ANSWERED · RAN ANYWAY`, `REJECTED · RAN ANYWAY`, ...), and the run review counts it so.
 The signer's own records (`LOG`:

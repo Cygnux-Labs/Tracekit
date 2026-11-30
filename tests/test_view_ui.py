@@ -783,7 +783,9 @@ class FullPass(unittest.TestCase):
         self.assertEqual(self.tape("own")[0], ["50 LOG"])   # a filter of their own
 
     def test_a_runs_tape_is_oldest_first_and_a_calls_row_is_a_sentence_with_its_rules_at_the_end(self):
-        """The tape listed a run's calls newest first, as rule text ("HOLD Bash TK-A056 a push to the default branch ...")."""
+        """The tape listed a run's calls newest first, as rule text ("HOLD Bash TK-A056 a push to the default branch ..."),
+        and then ended each row with its rule ids ("TK-S004 TK-F005"), which say nothing to a person: the row ends with
+        what the rules are about, their ids in that line's tooltip."""
         needs_node(self)
         out = json.loads(page_js(self.TAPE + ["ANSWER", "lastAnswer", "ended", "used", "callState", "FIELD", "subject", "VERBS",
                                               "callSubject", "callRules", "callSentence"], """
@@ -794,8 +796,8 @@ class FullPass(unittest.TestCase):
             const S = { recs: [], effects: new Map(), sessions: new Map() };
             const act = (tool, input, o = {}) => ({ tool, input, agent: ag, approvals: [], flags: [], reasons: [], v2: { rules: [] }, ...o });
             const said = [act("Bash", { command: "pytest  -q" }, { post: {} }), act("Edit", { file_path: "app.py" }, { post: {} }), act("Read", { file_path: "app.py" }, { post: {} }),
-              act("Bash", { command: "cat ~/.aws/credentials" }, { denied: true, v2: { rules: [{ id: "TK-S004" }, { id: "TK-F005" }] } }),
-              act("Bash", { command: "git push origin main" }, { v2: { decision: "ask", rules: [{ id: "TK-A056" }] } }),
+              act("Bash", { command: "cat ~/.aws/credentials" }, { denied: true, v2: { rules: [{ id: "TK-S004", reason: "reading or touching a credentials file" }, { id: "TK-F005", reason: "secrets access" }] } }),
+              act("Bash", { command: "git push origin main" }, { v2: { decision: "ask", rules: [{ id: "TK-A056", reason: "a push to the default branch" }, { id: "TK-F012", reason: "egress" }, { id: "TK-F013", reason: "egress" }] } }),
               act("Bash", {}, { denied: true, v2: { rules: [{ id: "TK-D003" }] } }), act("WebFetch", {}, { v2: { decision: "ask", rules: [] } }),
               act("Bash", { command: "ls" }, { error: true }), act("Read", { file_path: "x" }, { denied: true }),
               act("Bash", { command: "git push origin main" }, { v2: { decision: "ask" }, approvals: [{ v2: { approval: "reject" } }] }),
@@ -809,8 +811,9 @@ class FullPass(unittest.TestCase):
             S.tape = said.map((act, i) => ({ ts: 10 + i, i, agent: ag, ev: "TOOL", act, text: act.tool, rec: { event: "PreToolUse" } }));
             renderTape();
             const cells = [...$("tape").innerHTML.matchAll(/<td class="c-time">(.*?)<\\/td>.*?<span class="ptool">.*? <\\/span>(.*?)<\\/td><td class="c-st">(.*?)<\\/td>/g)].map(m => [m[1], m[2], m[3].replace(/<[^>]+>/g, "|")]);
-            process.stdout.write(JSON.stringify([cells, $("tapesum").textContent, said.map(callSentence)]));"""))
-        cells, summary, said = out
+            const tips = [...$("tape").innerHTML.matchAll(/<span class="rid"(?: title="(.*?)")?>/g)].map(m => m[1] ?? null);
+            process.stdout.write(JSON.stringify([cells, $("tapesum").textContent, said.map(callSentence), tips]));"""))
+        cells, summary, said, tips = out
         self.assertEqual([c[0] for c in cells], [str(n) for n in range(10, 27)])   # oldest first
         self.assertEqual(summary, "17 events · oldest first")
         self.assertEqual(said, ["Ran pytest -q", "Edited app.py", "Read app.py", "Tried cat ~/.aws/credentials: stopped",
@@ -818,8 +821,13 @@ class FullPass(unittest.TestCase):
                                 "WebFetch (arguments not recorded): held for you", "Ran ls: failed", "Tried to read x: stopped",
                                 "git push origin main: held, then rejected",
                                 "Ran echo x > a.txt · created 1 file, changed 2 files, deleted 3 files and 4 more", "Ran ls", "Ran rm b.txt · deleted b.txt, edited app.py, created tests/test_x.py and 2 more", "Edited app.py", "Edited app.py · edited app.py, created notes.md", "Edited app.py · edited other.py", "Edited app.py"])
-        self.assertEqual(cells[3][1:], ["Tried cat ~/.aws/credentials: stopped", "|BLOCKED||TK-S004 TK-F005|"])   # the rule ids, muted, last
-        self.assertEqual(cells[4][1:], ["git push origin main: held for you", "|TO ANSWER||TK-A056|"])
+        # the rules in words, muted, last; a reason two rules share is said once
+        self.assertEqual(cells[3][1:], ["Tried cat ~/.aws/credentials: stopped",
+                                        "|BLOCKED||reading or touching a credentials file · secrets access|"])
+        self.assertEqual(cells[4][1:], ["git push origin main: held for you", "|TO ANSWER||a push to the default branch · egress|"])
+        self.assertEqual(cells[5][2], "|BLOCKED||TK-D003|")   # a rule with no reason in this policy keeps its id, no tooltip
+        self.assertEqual(tips[:3], ["reading or touching a credentials file · secrets access · rule ids TK-S004 TK-F005",
+                                    "a push to the default branch · egress · rule ids TK-A056 TK-F012 TK-F013", None])
         # TIMELINE's row keeps room for the command beside the HELD and rejected badges (it read "Bash g.")
         self.assertRegex(PAGE, r"#wf \.ar \{\s*flex: 1 1 auto;\s*min-width: 14ch;")
         self.assertRegex(PAGE, r"#wf \.nm b \{\s*flex: 0 0 auto;\s*max-width: 12ch;")
@@ -1907,6 +1915,18 @@ class GraphGrades(unittest.TestCase):
         self.assertIn("TIME MATCH", out[0])
         self.assertIn("RUN TOTAL", out[1])
         self.assertNotIn("NOT JOINED YET", "".join(out))
+
+    def test_an_approval_requests_row_says_why_in_words_and_keeps_the_rule_ids_in_its_tooltip(self):
+        """It read "requested by uid:501 · rules TK-P003 sending data ..., TK-F002 network": the ids led the reasons."""
+        needs_node(self)
+        out = page_js(["esc", "EVWORD", "reader", "tapeRow"], """
+            const label = a => a.name, fmtT = String, rel = s => s, srcOf = () => "SIGNED", selected = null, V2 = true, S = { effects: new Map() };
+            process.stdout.write(tapeRow({ ts: 1, i: 0, agent: { name: "a1" }, ev: "HOLD", under: true,
+              text: "APPROVAL REQUESTED · WebFetch · requested by uid:501 · held for network, egress",
+              rec: { session_id: "r1", v2: { approval: "requested", rules: [{ id: "TK-F002", reason: "network" }, { id: "TK-F012", reason: "egress" }] } } }, ""));""")
+        self.assertIn('title="APPROVAL REQUESTED · WebFetch · requested by uid:501 · held for network, egress · rule ids TK-F002 '
+                      'TK-F012">', out)
+        self.assertIn(">APPROVAL REQUESTED · WebFetch · requested by uid:501 · held for network, egress</td>", out)
 
     def test_graph_redraws_when_eviction_replaces_a_linked_egress_total(self):
         needs_node(self)

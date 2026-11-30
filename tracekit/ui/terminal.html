@@ -1116,7 +1116,10 @@
     }
 
     .c-st .rid {
-      display: block;
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      overflow: hidden;
       color: var(--faint);
       font-size: 10px
     }
@@ -5686,11 +5689,11 @@
 
     // a call in plain words: "Ran pytest -q", "Tried cat ~/.aws/credentials: stopped", "git push origin main: held for you".
     // It is made of the tool, the arguments the signer kept (none kept: said so) and the call's state (callState's words);
-    // its rule ids go to the end of the row (callRules)
+    // its rules go to the end of the row in words, their ids in that line's tooltip (callRules)
     const VERBS = Object.assign(Object.create(null), { Bash: ["Ran", ""], Read: ["Read", "to read"], Edit: ["Edited", "to edit"], MultiEdit: ["Edited", "to edit"], Write: ["Wrote", "to write"], NotebookEdit: ["Edited", "to edit"], WebFetch: ["Fetched", "to fetch"], WebSearch: ["Searched for", "to search for"], Grep: ["Searched for", "to search for"], Glob: ["Listed", "to list"] });
     // after the subject, what the hook saw change on disk around the call (the signer's workspace.effect record: counts, its paths are commitments)
     const callSubject = a => (b => b + (a.workspace && !(/^(Edit|MultiEdit|NotebookEdit)$/.test(a.tool) && a.workspace.modified === 1 && !a.workspace.created && !a.workspace.deleted && !a.workspace.more && (!a.workspace.files?.length || b === a.workspace.files[0][1] || b.endsWith("/" + a.workspace.files[0][1]))) ? (w => { if (w.files?.length) { const shown = w.files.slice(0, 3), rest = w.created + w.modified + w.deleted + w.more - shown.length; return " · " + shown.map(([op, f]) => (op === "modified" ? "edited" : op) + " " + f).join(", ") + (rest > 0 ? " and " + rest + " more" : ""); } const n = k => k + " file" + (k === 1 ? "" : "s"), p = [w.created && "created " + n(w.created), w.modified && "changed " + n(w.modified), w.deleted && "deleted " + n(w.deleted)].filter(Boolean); return p.length ? " · " + p.join(", ") + (w.more ? " and " + w.more + " more" : "") : ""; })(a.workspace)  : ""))(a.input && Object.keys(a.input).length ? rel(subject(a.tool, a.input), a.pre?.cwd).replace(/\s+/g, " ").trim() : (a.tool === "Bash" ? "command" : "arguments") + " not recorded");
-    const callRules = a => (a.v2 ? (a.v2.rules || []).map(x => x.id) : a.reasons || []).join(" ");
+    const callRules = a => { const rs = a.v2 ? a.v2.rules || [] : (a.reasons || []).map(id => ({ id })), ids = rs.map(x => x.id).join(" "); return rs.some(x => x.reason) ? [[...new Set(rs.map(x => x.reason || x.id))].join(" · "), ids] : [ids, ""]; };
     function callSentence(a) {
       const what = callSubject(a), lost = / not recorded( · .*)?$/.test(what), [past, inf] = VERBS[a.tool] || [a.tool, ""];
       const named = lost ? (a.tool === "Bash" ? "a Bash call (" + what + ")" : "(" + what + ")") : what;
@@ -7419,9 +7422,9 @@
     const reader = r => r.rec?.event === "tk_note" && r.rec.v2?.purpose !== undefined ? JSON.stringify([r.rec.v2.principal, r.rec.v2.purpose]) : null;
     function tapeRow(row, isNew, n = 1) {
       const a = row.act, sel = selected && (selected === a || selected === row.rec) ? " sel" : "";
-      let tool = "", text = "", st = "", ms = "", tip = "", rules = "";
+      let tool = "", text = "", st = "", ms = "", tip = "", rules = "", ids = "";
       if (a) {
-        tool = a.tool; text = callSentence(a); tip = a.target; rules = callRules(a);
+        tool = a.tool; text = callSentence(a); tip = a.target; [rules, ids] = callRules(a);
         if (a.child) text += `  → ${label(a.child)}`;
         st = callState(a);   // the call's final state; its approvals are the rows folded under it
         ms = a.ms != null ? a.ms : "";
@@ -7429,11 +7432,12 @@
         text = rel(String(row.text || ""), row.rec?.cwd).replace(/\s+/g, " ");
         if (n > 1 && reader(row)) text = `${row.rec.title} · the newest: ${row.rec.text}`;   // reads of several runs
         const ef = row.rec?.v2?.effect && S.effects.get(row.rec.session_id + "|" + row.rec.v2.run_seq);   // the Happened column
+        if (row.rec?.v2?.rules?.length) tip = `${text} · rule ids ${row.rec.v2.rules.map(x => x.id).join(" ")}`;   // an approval request's
         if (ef) st = row.rec.v2.effect.kind === "net" ? ["s-run", ef.call ? "TIME MATCH" : "RUN TOTAL"] : ef.status === "found" ? ["s-deny", "UNEXPLAINED"] : ef.status === "explained" ? ["s-ok", "JOINED"] : ef.status ? ["s-flag", "NOT CHECKABLE"] : ["s-run", "NOT JOINED YET"];
       }
       // a row that is no signed record says where it comes from; a gap's code is in its tooltip
       const src = srcOf(row.rec), tag = src === "ANALYSIS" || (src === "WHY" && V2) ? src : "", code = row.rec?.v2?.kind;
-      return `<tr class="row${esc(isNew)}${esc(sel)}${row.under ? " sub" : ""}" data-i="${esc(row.i)}" tabindex="0"><td class="c-time">${esc(fmtT(row.ts))}</td><td class="c-agent" title="${esc(label(row.agent))}">${esc(label(row.agent))}</td><td class="c-ev ev-${esc(row.ev)}">${esc(EVWORD[row.ev] || row.ev)}</td><td class="c-tool">${esc(tool)}</td><td class="tgt${a ? "" : " dim"}" title="${esc((code ? code + ": " : "") + (tip || text).slice(0, 400))}">${tool ? `<span class="ptool">${esc(tool)} </span>` : ""}${tag ? `<span class="src">${esc(tag)}</span>` : ""}${n > 1 ? `<span class="n">×${esc(n)} </span>` : ""}${esc(text.slice(0, 300))}</td><td class="c-st">${st ? `<span class="${esc(st[0])}">${esc(st[1])}</span>` : ""}${rules ? `<span class="rid">${esc(rules)}</span>` : ""}</td><td class="c-ms">${esc(ms)}</td></tr>`;
+      return `<tr class="row${esc(isNew)}${esc(sel)}${row.under ? " sub" : ""}" data-i="${esc(row.i)}" tabindex="0"><td class="c-time">${esc(fmtT(row.ts))}</td><td class="c-agent" title="${esc(label(row.agent))}">${esc(label(row.agent))}</td><td class="c-ev ev-${esc(row.ev)}">${esc(EVWORD[row.ev] || row.ev)}</td><td class="c-tool">${esc(tool)}</td><td class="tgt${a ? "" : " dim"}" title="${esc((code ? code + ": " : "") + (tip || text).slice(0, 400))}">${tool ? `<span class="ptool">${esc(tool)} </span>` : ""}${tag ? `<span class="src">${esc(tag)}</span>` : ""}${n > 1 ? `<span class="n">×${esc(n)} </span>` : ""}${esc(text.slice(0, 300))}</td><td class="c-st">${st ? `<span class="${esc(st[0])}">${esc(st[1])}</span>` : ""}${rules ? `<span class="rid"${ids ? ` title="${esc(rules + " · rule ids " + ids)}"` : ""}>${esc(rules)}</span>` : ""}</td><td class="c-ms">${esc(ms)}</td></tr>`;
     }
     // the tape's kind chips (v2 runs); with why logs, a way to the why log's own events (agents, types, search): on a
     // run's page, and on every page when no v2 runs are on the tape (tracekit view --why DIR, the why report)

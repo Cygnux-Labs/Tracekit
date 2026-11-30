@@ -314,7 +314,7 @@ class Translate(unittest.TestCase):
         req, ans, used = rows[1:]
         self.assertEqual((req["tape"], req["title"]), ("HOLD", "APPROVAL REQUESTED · create_refund"))
         # the expiry is in the row's v2 (the page says it in local time), not in the tape's text, which said it in UTC
-        self.assertEqual(req["text"], "requested by uid:501 · rules TK-M001 sending money")
+        self.assertEqual(req["text"], "requested by uid:501 · held for sending money")   # its rule ids: the page's tooltip
         self.assertEqual(req["v2"]["expires"], "2026-10-10T18:00:34.000000Z")
         self.assertEqual((req["v2"]["approval"], req["v2"]["tool_use_id"], req["v2"]["approval_id"]),
                          ("requested", "c6", "apr-1"))
@@ -509,7 +509,7 @@ class Translate(unittest.TestCase):
                          ("APPROVAL EXPIRED · Bash", "med", "HOLD", "expired"))
         # a use after the approval ended repeats its state: no outcome of its own, so the hold stays expired
         self.assertEqual((late["title"], late["text"], late["v2"]["approval"]),
-                         ("APPROVAL ALREADY ENDED · Bash", "expired before the call tried to run: the call did not run",
+                         ("CALL NOT RUN · Bash", "it tried to run after its approval had ended (expired)",
                           "ended"))
         rep = mock.Mock(integrity="VERIFIED", assurance="dev")
         self.assertEqual(view.review(recs[:4], rep, "verified")["permissions"], {"expired": 1})
@@ -585,7 +585,7 @@ class Translate(unittest.TestCase):
         self.assertEqual(words, [
             ("APPROVAL ABANDONED · Bash", "withdrawn by the agent's adapter, not answered in Tracekit: the call did not run · "
              "no answer; moved on", "abandoned"),
-            ("APPROVAL ALREADY ENDED · Bash", "abandoned before the call tried to run: the call did not run", "ended"),
+            ("CALL NOT RUN · Bash", "it tried to run after its approval had ended (abandoned)", "ended"),
             ("APPROVAL NOT ANSWERED YET · Bash", "not answered yet when the call tried to run: the call did not run",
              "unanswered"),
             ("APPROVAL EXPIRED · Bash", "not answered in Tracekit before it expired: this approval ran no call", "expired")])
@@ -606,7 +606,7 @@ class Translate(unittest.TestCase):
                                               "rule_ids": ["TK-APPROVAL-REJECTED"], "reason": "not approved (state=rejected)"})]
         refused = self.feed(*recs)[-1]
         self.assertEqual((refused["title"], refused["text"], refused["v2"]["approval"]),
-                         ("APPROVAL ALREADY ENDED · Bash", "revoked before the call tried to run: the call did not run",
+                         ("CALL NOT RUN · Bash", "it tried to run after its approval had ended (revoked)",
                           "ended"))
         rv = view.review(recs, mock.Mock(integrity="VERIFIED", assurance="dev"), "verified")
         self.assertEqual((rv["permissions"], rv["holds"]), ({"revoked": 1}, {"revoked": 1}))
@@ -804,7 +804,7 @@ class Translate(unittest.TestCase):
 
     def test_a_use_refused_only_for_its_approvals_state_changes_no_outcome(self):
         """A second use of an approval whose call ran turned "approved · ran" into "refused" (TK-APPROVAL-CONSUMED); an
-        agent's approval within the delay people may revoke it in read "refused", then APPROVAL ALREADY ENDED, while it
+        agent's approval within the delay people may revoke it in read "refused", then CALL NOT RUN, while it
         was still approved and usable once the delay passed."""
         again = v2rec(6, "approval.refused", {"tool_use_id": "c1", "approval_id": "apr-1",
                                               "rule_ids": ["TK-APPROVAL-CONSUMED"], "reason": "not approved (state=consumed)"})
@@ -819,7 +819,7 @@ class Translate(unittest.TestCase):
         self.assertEqual(dict(view.review(waits, rep, "verified")["holds"]), {"approved": 1})
         words = lambda rows: [(r["title"], r["text"], r["v2"]["approval"]) for r in rows]   # noqa: E731
         self.assertEqual(words(self.feed(*ran)[-1:]), [
-            ("APPROVAL ALREADY ENDED · Bash", "approved · ran before the call tried to run: the call did not run", "ended")])
+            ("CALL NOT RUN · Bash", "it tried to run after its approval had ended (approved · ran)", "ended")])
         self.assertEqual(words(self.feed(*waits)[-2:]), 2 * [
             ("APPROVAL NOT USABLE YET · Bash", "an agent's approval: people may revoke it until 2026-10-10T17:05:00Z: the "
              "call did not run", "veto")])
