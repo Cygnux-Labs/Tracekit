@@ -931,6 +931,14 @@ def _hook_helper(add):
     except (OSError, autospawn.SignerUnavailable):
         return
     pid = hook_helper.pid(d)
+    other = hook_helper.foreign(d)
+    if other is not None:
+        add("D-HOOK-HELPER", False, f"a process that isn't Tracekit's helper (pid {other}) listens on "
+            f"{os.path.join(d, hook_client.SOCK)}: the hook's thin client refuses it and runs the full hook, but what it "
+            "answers to a client that doesn't check is not decided or recorded by the signer (a program of yours took "
+            "the socket's path)", f"`tracekit down` removes its socket (it leaves the process running); find out what "
+            f"pid {other} is, and stop it if it is not yours", bad=FAIL)
+        return
     notes = []
     for name in (hook_client.FALLBACK_NOTE, hook_client.LOG):
         try:

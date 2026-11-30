@@ -993,9 +993,14 @@ def _run(a):
         from .integrations import hook_helper
         from .sdk import autospawn
         try:
-            helper = hook_helper.stop(autospawn.runtime_dir(create=False))
+            run = autospawn.runtime_dir(create=False)
+            other = hook_helper.evict(run)
+            helper = hook_helper.stop(run)
         except (OSError, autospawn.SignerUnavailable):   # no runtime dir: none runs
-            helper = None
+            other = helper = None
+        if other:
+            print(f"a process that isn't Tracekit's helper (pid {other}) answered on its socket: the socket is removed, "
+                  "the process is left running (check what it is)")
         if helper:
             print(f"hook helper stopped (pid {helper})")
         pid = autospawn.down()

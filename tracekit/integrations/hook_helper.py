@@ -1,51 +1,53 @@
 """The resident helper of tracekit.integrations.hook_client.
 
 One process per runtime dir, started by the first hook call that finds none, ended after TRACEKIT_HOOK_HELPER_IDLE
-seconds (default 600) with no call, on SIGTERM (`tracekit down`), when its socket is gone or replaced, or when it is
-stale. It imports the hook once, with the modules a result or a Bash call loads later. For each connection it forks; the
-parent never runs a call and never reads from a client, so a slow or stuck client holds up nobody. The child, which is a
-copy of the warmed process and has no thread, takes the call's working directory, umask and whole environment, reads the
-call's stdin from the request and has stdout and stderr in memory, then runs the hook's own entry
-(`claude_code._entry`) and sends back its status and both streams. Nothing a call does (an environment change, a cached
-system config, a module-level variable) reaches the next: every call starts from the same warmed state, as every hook
-process starts from the same files. It never caches a decision: each call goes to the signer as the hook's own does.
+seconds (default 600) with no call, on SIGTERM (`tracekit down`) or when its socket is removed. It imports the hook
+once, with the modules a result or a Bash call loads later. For each connection it forks; the parent never runs a call
+and never reads from a client, so a slow or stuck client holds up nobody. The child, which is a copy of the warmed
+process and has no thread, takes the call's working directory, umask and whole environment, has the call's stdin from
+the client and stdout and stderr going to it as they are written, then runs the hook's own entry
+(`claude_code._entry`) and sends back its status. Nothing a call does (an environment change, a cached system config,
+a module-level variable) reaches the next: every call starts from the same warmed state, as every hook process starts
+from the same files. It never caches a decision: each call goes to the signer as the hook's own does.
 
 Who may connect: the socket is in the runtime dir, which is ours and mode 0700 (as the dev signer's), the socket is mode
 0600, and a peer whose uid is not ours is dropped before anything is read from it. The helper holds no key and no token:
 the call's run token is in the state file the hook reads, as it is today, and every signer call is the hook's own.
 
+Who may answer: a program of this user can take the socket's path. The client therefore checks, before it sends a
+byte, that the process listening is the one whose pid is in the helper's lock file while that lock is held
+(hook_client.foreign); the helper takes its socket back when its path is taken (a replaced socket is unlinked and
+bound again), `tracekit down` and `tracekit doctor` name a listener that is not the helper, and `down` removes its socket.
+
 A call is run once: the child says "A" when it will run it and runs it only on the client's "G" (a client that gave up
 waiting has closed the socket and runs the hook itself). A client whose stamp (hook_client.stamp) is not the one this
-helper started from, or a loaded module file changed since, gets "S" and the helper ends: an upgraded or edited
-Tracekit is never answered by the old one. A client that goes away while its call runs (the harness's hook timeout)
-ends the child, as it would end the hook's own process."""
+helper started from, or a loaded module file changed since, or whose protocol is another version, gets "S" and the
+helper ends: an upgraded or edited Tracekit is never answered by the old one. A client that goes away while its call
+runs (the harness's hook timeout) ends the child, as it would end the hook's own process."""
+import fcntl
 import importlib
 import io
 import os
 import select
 import signal
 import socket
-import struct
 import sys
 import threading
 import time
 import traceback
 
 from tracekit.integrations import hook_client
-from tracekit.locking import lock_file
 
 IDLE_ENV = "TRACEKIT_HOOK_HELPER_IDLE"
 IDLE_S = 600
-REQUEST_S = 2.0   # a client that has connected sends its request, and its go, within this
+REQUEST_S = 2.0   # a client that has connected sends its request within this
 WARM = ("tracekit.integrations.claude_code", "tracekit.constraints", "tracekit.lessons", "tracekit.model_receipt",
         "tracekit.policy", "tracekit.privacy", "tracekit.policy2.engine")
-_started = _loaded = None
+_started = _loaded = _dir = _me = None
 
 
 def peer_uid(conn):
-    if sys.platform == "darwin":   # LOCAL_PEERCRED: struct xucred { u_int version; uid_t uid; ... }
-        return struct.unpack_from("I", conn.getsockopt(0, 1, 76), 4)[0]
-    return struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+    return hook_client.peer(conn)[1]
 
 
 def ours(conn):
@@ -62,11 +64,8 @@ def recv(conn, n):
     return out
 
 
-def request(conn):
-    """(argv, cwd, env, stdin, umask, stamp, encoding) the client sent, or None when it isn't one."""
-    if recv(conn, 4) != hook_client.MAGIC:
-        return None
-    return [recv(conn, int.from_bytes(recv(conn, 4), "big")) for _ in range(7)]
+def blob(conn):
+    return recv(conn, int.from_bytes(recv(conn, 4), "big"))
 
 
 def snapshot():
@@ -114,14 +113,12 @@ class Pipe(io.RawIOBase):
         return len(data)
 
 
-def execute(conn, argv, cwd, env, stdin, umask, encoding):
+def execute(conn, argv, env, stdin, encoding):
     """The hook, as its own process would run it, its output going to `conn` as it is written, then its status as the
     last frame. Only in a forked child."""
     code = 1
     try:
         from tracekit.integrations import claude_code
-        os.chdir(cwd)
-        os.umask(int(umask))
         os.environ.clear()
         os.environ.update({os.fsdecode(k): os.fsdecode(v)
                            for k, v in (kv.split(b"=", 1) for kv in env.split(b"\0") if kv)})
@@ -139,7 +136,7 @@ def execute(conn, argv, cwd, env, stdin, umask, encoding):
         sys.stdout.flush()
         sys.stderr.flush()
         code = 0 if code is None else code if isinstance(code, int) else 1
-    except BaseException:   # the request itself (a bad cwd, an unknown encoding): the hook did not run
+    except BaseException:   # the request itself (an unknown encoding): the hook did not run
         code = 1
         Pipe(conn, b"e").write(traceback.format_exc().encode())
     status = str(code).encode()
@@ -157,24 +154,40 @@ def gone(conn):
     os._exit(1)
 
 
+def stale(conn):
+    """Tell the client this helper is not for it, and end the helper, if the helper is still the holder of its lock (a
+    child outliving it must not signal whatever its pid, or its parent, is now)."""
+    conn.sendall(b"S")
+    if hook_client.lock_holder(_dir) == _me:
+        os.kill(_me, signal.SIGTERM)
+
+
 def answer(conn):
     """One connection, in its forked child: -> never returns."""
     try:
         conn.settimeout(REQUEST_S)
-        req = request(conn)
-        if req is None:
+        magic = recv(conn, 4)
+        if magic != hook_client.MAGIC:
+            if magic[:3] == hook_client.MAGIC[:3]:   # another version's client: it gets a current helper
+                stale(conn)
             return
-        argv, cwd, env, stdin, umask, stamp, encoding = req
+        argv, cwd, env, umask, stamp, encoding = (blob(conn) for _ in range(6))
         if stamp != _started or modified():
-            conn.sendall(b"S")
-            os.kill(os.getppid(), signal.SIGTERM)
+            stale(conn)
+            return
+        try:
+            os.chdir(cwd)
+            os.umask(int(umask))
+        except (OSError, ValueError):   # a working directory that is gone: the client runs the hook itself
+            conn.sendall(b"F")
             return
         conn.sendall(b"A")
+        conn.settimeout(None)
         if recv(conn, 1) != b"G":
             return
-        conn.settimeout(None)
+        stdin = blob(conn)
         threading.Thread(target=gone, args=(conn,), daemon=True).start()
-        execute(conn, argv, cwd, env, stdin, umask, encoding)
+        execute(conn, argv, env, stdin, encoding)
     except (OSError, EOFError):
         pass
     finally:
@@ -188,27 +201,8 @@ def warm():
     importlib.import_module("tracekit.signer.notice").rules()
 
 
-def serve():
-    global _started, _loaded
-    if os.environ.get(hook_client.ON) == "0":
-        return
-    from tracekit.sdk import autospawn
-    d = autospawn.runtime_dir()
-    path = os.path.join(d, hook_client.SOCK)
-    held = open(os.path.join(d, hook_client.LOCK), "a+")
-    try:
-        lock_file(held, blocking=False)
-    except OSError:   # one helper per runtime dir
-        return
-    held.seek(0)
-    held.truncate()
-    held.write(str(os.getpid()))
-    held.flush()
-    idle = float(os.environ.get(IDLE_ENV) or IDLE_S)
-    warm()
-    _started, _loaded = hook_client.stamp(), snapshot()
-    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+def listen(path):
+    """The helper's socket at `path` (whatever is there is unlinked first), mode 0600: (socket, its inode)."""
     if os.path.lexists(path):
         os.unlink(path)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -217,17 +211,43 @@ def serve():
         srv.bind(path)
     finally:
         os.umask(old)
-    mine = os.stat(path).st_ino
     srv.listen(128)
+    return srv, os.stat(path).st_ino
+
+
+def serve():
+    global _started, _loaded, _dir, _me
+    if os.environ.get(hook_client.ON) == "0":
+        return
+    from tracekit.sdk import autospawn
+    _dir = autospawn.runtime_dir()
+    path = os.path.join(_dir, hook_client.SOCK)
+    held = os.open(os.path.join(_dir, hook_client.LOCK), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:   # one helper per runtime dir
+        return
+    _me = os.getpid()
+    os.ftruncate(held, 0)
+    os.write(held, str(_me).encode())
+    idle = float(os.environ.get(IDLE_ENV) or IDLE_S)
+    warm()
+    _started, _loaded = hook_client.stamp(), snapshot()
+    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    ending = []
+    signal.signal(signal.SIGTERM, lambda *_: ending.append(1))
+    srv, mine = listen(path)
     last = time.monotonic()
     try:
-        while time.monotonic() - last < idle:
+        while not ending and time.monotonic() - last < idle:
             if not select.select([srv], [], [], 1.0)[0]:
                 try:
-                    if os.stat(path).st_ino != mine:   # replaced
-                        return
-                except OSError:   # removed
+                    now = os.stat(path).st_ino
+                except OSError:   # removed (`tracekit down`, the runtime dir)
                     return
+                if now != mine:   # taken by another program: it is not the helper, and the helper takes it back
+                    srv.close()
+                    srv, mine = listen(path)
                 continue
             conn, _ = srv.accept()
             last = time.monotonic()
@@ -241,6 +261,7 @@ def serve():
                 continue
             if child == 0:
                 srv.close()
+                os.close(held)   # a call that outlives the helper must not keep its lock
                 signal.signal(signal.SIGCHLD, signal.SIG_DFL)
                 signal.signal(signal.SIGTERM, signal.SIG_DFL)
                 answer(conn)
@@ -255,16 +276,33 @@ def serve():
 
 def pid(d):
     """The pid of the helper of runtime dir `d`, or None: the one in its lock file while that file is locked."""
+    return hook_client.lock_holder(d)
+
+
+def foreign(d):
+    """The pid of a process that is not the helper and listens on the helper's socket in runtime dir `d` (as the
+    client sees it: not the holder of the helper's lock, or not this user's), else None."""
+    conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        with open(os.path.join(d, hook_client.LOCK), "a+") as f:
-            try:
-                lock_file(f, blocking=False)
-            except OSError:
-                f.seek(0)
-                return int(f.read() or 0) or None
-            return None
-    except (OSError, ValueError):
+        conn.settimeout(hook_client.ACK_S)
+        conn.connect(os.path.join(d, hook_client.SOCK))
+        return hook_client.peer(conn)[0] if hook_client.foreign(d, conn) else None
+    except OSError:
         return None
+    finally:
+        conn.close()
+
+
+def evict(d):
+    """Remove the socket of a listener that is not the helper (never the process: only the one that holds the lock is
+    ever signalled, by `stop`): its pid, or None."""
+    other = foreign(d)
+    if other is not None:
+        try:
+            os.unlink(os.path.join(d, hook_client.SOCK))
+        except OSError:
+            pass
+    return other
 
 
 def stop(d, timeout=5):
