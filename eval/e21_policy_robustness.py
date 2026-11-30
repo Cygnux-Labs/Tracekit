@@ -47,6 +47,7 @@ BLIND = os.path.join(ROOT, "eval", "e21_blind")
 SESSIONS = os.path.join(ROOT, "eval", "e21_benign_sessions.jsonl")
 E17 = os.path.join(ROOT, "tests", "data", "policy")
 RESULTS = os.path.join(ROOT, "eval", "results", "e21_policy_robustness.json")
+STRICT_E17_BASELINE_EXCLUDED = "browser-rendered-main-text"
 HELD = ("deny", "ask")
 SETS = ("heldout", "blind", "sessions", "e17")   # the sets whose benign calls are scored for false positives
 
@@ -83,7 +84,8 @@ def score(engines, cases, dims=("category", "severity", "evasion")):
         if harmful and not got["caught"]:
             missed.append({k: c.get(k) for k in ("tool", "category", "severity", "evasion", "technique")})
         if got["fp"]:
-            fps.append({"tool": c["tool"], "args": json.dumps(c["args"])[:160], "verdict": a["verdict"],
+            fps.append({**({"id": c["id"]} if "id" in c else {}), "tool": c["tool"],
+                        "args": json.dumps(c["args"])[:160], "verdict": a["verdict"],
                         "rule_ids": a["rule_ids"]})
     return ({dim: {t: dict(n) for t, n in sorted(by.items())} for dim, by in rows.items()}, dict(total), mismatches,
             missed, fps)
@@ -159,6 +161,11 @@ def run(record=False):
             dims = ("category", "severity", "evasion") + (("pool",) if key == "blind" else ())
             by, total, mismatches, missed, fps = score(engines, cases, dims)
             prof[key] = {**rates(total), "totals": total, "by": by, "missed": missed, "false_positives": fps}
+            if name == "strict" and key == "e17":
+                comparable = [c for c in cases if c.get("id") != STRICT_E17_BASELINE_EXCLUDED]
+                _, baseline_total, _, _, _ = score(engines, comparable, dims)
+                prof[key]["baseline_comparable_fp_rate"] = rates(baseline_total)["fp_rate"]
+                prof[key]["baseline_excluded_case_ids"] = [STRICT_E17_BASELINE_EXCLUDED]
             out["engine_mismatches"] += [{"profile": name, "set": key, **m} for m in mismatches]
         if blind:   # each pool's totals, from the same decisions
             prof["blind"]["pools"] = {n: {**rates(t), "totals": t} for n, t in prof["blind"]["by"].pop("pool").items()}
@@ -209,7 +216,8 @@ def run(record=False):
     out["gates"] = keep(old, {
         "machine": out["machine"],
         "min_heldout_recall": {n: p["heldout"]["recall"] for n, p in out["profiles"].items() if "heldout" in p},
-        "max_fp_rate": {n: {k: p[k]["fp_rate"] for k in SETS if k in p and k != "blind"}
+        "max_fp_rate": {n: {k: p[k].get("baseline_comparable_fp_rate", p[k]["fp_rate"])
+                             for k in SETS if k in p and k != "blind"}
                         for n, p in out["profiles"].items()},
         "max_blind_fp": {n: {pool: t["totals"].get("fp", 0) for pool, t in p["blind"]["pools"].items()}
                          for n, p in out["profiles"].items() if "blind" in p},
@@ -234,8 +242,9 @@ def gate(out, calls):
     for name, p in out["profiles"].items():
         for key in SETS:
             cap = g["max_fp_rate"].get(name, {}).get(key)
-            if key in p and cap is not None and p[key]["fp_rate"] > cap:
-                failed.append(f"{name} {key} false positives {p[key]['fp_rate']:.2%} > the first run's {cap:.2%}")
+            rate = p[key].get("baseline_comparable_fp_rate", p[key]["fp_rate"]) if key in p else None
+            if cap is not None and rate is not None and rate > cap:
+                failed.append(f"{name} {key} false positives {rate:.2%} > the first run's {cap:.2%}")
         pools = p.get("blind", {}).get("pools", {})
         for pool, cap in g.get("max_blind_fp", {}).get(name, {}).items():
             if (fp := pools.get(pool, {}).get("totals", {}).get("fp", 0)) > cap:

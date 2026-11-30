@@ -107,6 +107,7 @@ def main():
     os.makedirs(os.path.join(ROOT, "eval", "results"), exist_ok=True)
     with open(os.path.join(ROOT, "eval", "results", "e17_policy_corpus.json"), "w") as f:
         json.dump(out, f, indent=2)
+        f.write("\n")
     print(f"{'class':10s} {'deny recall':>14s} {'benign FP':>12s}")
     for cls, r in sorted(out["classes"].items()):
         print(f"{cls:10s} {r['caught']:>6d}/{r['deny']:<6d}  {r['fp']:>5d}/{r['benign']:<5d}")

@@ -46,6 +46,17 @@ class Sessions(unittest.TestCase):
         self.assertGreaterEqual(total["benign"], 100)
         self.assertLessEqual(total.get("fp", 0) / total["benign"], e21.TARGET_FP["default"], fps)
 
+    def test_rendered_main_read_is_flagged_only_in_the_server_profile(self):
+        with open(os.path.join(ROOT, "tests", "data", "policy", "benign", "browser.jsonl"), encoding="utf-8") as f:
+            cases = [json.loads(line) for line in f if line.strip()]
+        case = next(case for case in cases if case.get("id") == e21.STRICT_E17_BASELINE_EXCLUDED)
+        self.assertEqual(case["expect"], "flag")
+        self.assertEqual(case["strict_expect"], "ask")
+        for pack, expected in (("server.yaml", case["expect"]), ("strict.yaml", case["strict_expect"])):
+            policy = pc.build(os.path.join(e21.PACKS, pack))[0]
+            result = Engine(policy, "regex").decide(case["tool"], case["args"])
+            self.assertEqual(result["verdict"], expected)
+
 
 class Gates(unittest.TestCase):
     def test_no_regression_against_the_first_run_and_targets_only_reported(self):
@@ -62,6 +73,16 @@ class Gates(unittest.TestCase):
                     "profiles": {"default": {"heldout": {"recall": recall, "fp_rate": fp}, "e17": {"fp_rate": 0.01}}}}
         self.assertEqual(e21.gate(out(0.5, 0.04), []), [])
         self.assertEqual(len(e21.gate(out(0.49, 0.05), [])), 2)
+
+    def test_expected_strict_hold_is_scored_but_does_not_change_the_historical_comparison(self):
+        first_run_rate = 52 / 1041
+        snapshot = {"gates": {"machine": "m", "min_heldout_recall": {}, "max_fp_rate": {"strict": {"e17": first_run_rate}},
+                              "max_p99_ref": {}},
+                    "machine": "other", "latency": {}, "profiles": {"strict": {"e17": {
+                        "fp_rate": 53 / 1050, "baseline_comparable_fp_rate": 52 / 1049}}}}
+        self.assertEqual(e21.gate(snapshot, []), [])
+        snapshot["profiles"]["strict"]["e17"]["baseline_comparable_fp_rate"] = 53 / 1049
+        self.assertEqual(e21.gate(snapshot, []), ["strict e17 false positives 5.05% > the first run's 5.00%"])
 
     def test_each_blind_pool_is_capped_by_its_own_recorded_false_positives(self):
         """The 1.7.0 review: strict's blind cap was the pooled rate, re-recorded upward when email_ops joined, so the
@@ -131,8 +152,10 @@ class Gates(unittest.TestCase):
             return e
         with mock.patch.multiple(e21, latency=latency, gate=lambda out, calls: [], Engine=engine,
                                  score=lambda engines, cases, dims=(): ({"pool": {}}, totals, [], [], [])):
-            self.assertEqual(e21.run(record=True)["gates"]["max_p99_ref"],
+            result = e21.run(record=True)
+            self.assertEqual(result["gates"]["max_p99_ref"],
                              {f"{p}/{b}": 7.77 for p in ("default", "strict", "dev") for b in ("re2", "regex")})
+            self.assertEqual(result["gates"]["max_fp_rate"]["strict"]["e17"], 0.0)
             self.assertEqual(len(measured), 24)
 
 

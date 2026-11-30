@@ -70,8 +70,8 @@ ask:
     tool: '^browser_use:evaluate$'
     pattern: '^'
     # Match the whole canonical argument object: missing code, non-string code and extra arguments stay held.
-    # Only literal simple selectors and decimal slice bounds are read; no arbitrary JavaScript is exempt.
-    unless: '^\{"code":"(?:document\.title|document\.querySelector\(''[A-Za-z0-9_#. -]+''\)\.innerText(?:\.slice\(0, [0-9]+\))?|JSON\.stringify\(performance\.timing\)|Object\.keys\(localStorage\))"(?:,"page_url":"(?:[^"\\]|\\.)*")?\}$'
+    # Only page title, rendered landmarks, and metadata reads are exempt; no arbitrary JavaScript is.
+    unless: '^\{"code":"(?:document\.title|document\.querySelector\(''(?:body|main|article)''\)\.innerText(?:\.slice\(0, [0-9]+\))?|JSON\.stringify\(performance\.timing\)|Object\.keys\(localStorage\))"(?:,"page_url":"(?:[^"\\]|\\.)*")?\}$'
     reason: running the agent's own JavaScript in the page
     rationale: Page JavaScript can do whatever a click, typing or a navigation can (submit a form, send data anywhere), out of reach of the rules on those actions; a person checks it unless the entire call is an allowlisted read.
   - id: TK-F029
@@ -81,6 +81,11 @@ ask:
     reason: publishing an artifact sends its files off the machine
     remedy: Have a person approve the held call, or keep the files in the workspace.
 flag:
+  - id: TK-B013
+    tool: '^browser_use:evaluate$'
+    field: code
+    pattern: '^(?:document\.title|document\.querySelector\(''(?:body|main|article)''\)\.innerText(?:\.slice\(0, [0-9]+\))?|JSON\.stringify\(performance\.timing\)|Object\.keys\(localStorage\))$'
+    label: page_javascript
   - id: TK-F003
     class: shell
     field: line

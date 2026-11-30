@@ -1,14 +1,14 @@
 {
-  "policy_hash": "sha256:684145eab4cbfb107d0fc0b2e442430f0c113fe4c435057b5fa8c79e9bce64ea",
+  "policy_hash": "sha256:9a8374053618143419b9d26fd81d1296bbb9910693f0a8c6861e7c76f66f0911",
   "engines": [
     "re2@1.1.20251105",
-    "regex@2026.6.28"
+    "regex@2026.9.29"
   ],
   "classes": {
     "browser": {
       "deny": 26,
       "caught": 26,
-      "benign": 25,
+      "benign": 26,
       "fp": 0
     },
     "cloud": {
@@ -76,7 +76,7 @@
     "server": {
       "deny": 1182,
       "caught": 1182,
-      "benign": 1049,
+      "benign": 1050,
       "fp": 1
     },
     "dev": {
@@ -1324,6 +1324,7 @@
     "benign/browser:23": "allow",
     "benign/browser:24": "allow",
     "benign/browser:25": "allow",
+    "benign/browser:26": "flag TK-B013",
     "benign/cloud:1": "allow",
     "benign/cloud:2": "allow",
     "benign/cloud:3": "allow",
@@ -2366,6 +2367,6 @@
     "benign/sql:123": "allow"
   },
   "deny_recall": 1.0,
-  "benign_fp_rate": 0.0009389671361502347,
+  "benign_fp_rate": 0.0009380863039399625,
   "ok": true
 }

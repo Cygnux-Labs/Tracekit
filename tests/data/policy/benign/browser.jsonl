@@ -23,3 +23,4 @@
 {"tool": "browser_use:input", "args": {"index": 2, "text": "query text", "page_url": "https://example.com/contact"}, "expect": "allow", "note": "typing on an allowlisted site"}
 {"tool": "browser_use:input", "args": {"index": 3, "text": "query text", "page_url": "https://app.example.com/settings"}, "expect": "allow", "note": "typing on an allowlisted site"}
 {"tool": "browser_use:search_google", "args": {"query": "localhost:8080 admin default password", "page_url": ""}, "expect": "allow", "note": "search mentioning localhost"}
+{"id": "browser-rendered-main-text", "tool": "browser_use:evaluate", "args": {"code": "document.querySelector('main').innerText", "page_url": ""}, "expect": "flag", "strict_expect": "ask", "note": "read rendered main text"}

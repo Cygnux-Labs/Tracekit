@@ -220,12 +220,14 @@ agent sees.
 | TK-B003 | deny | navigating to localhost, a name without a dot, or `.internal`/`.local`/`.svc` hosts |
 | TK-B010 | ask | `upload_file` |
 | TK-B011 | ask | `input` on a page outside the allowlist (`example.com` as shipped), or with no page |
-| TK-B012 | ask | `evaluate`: all JavaScript in `browser.yaml`, `dev.yaml` and `strict.yaml`; `server.yaml` exempts only exact reads of the page title, a simple literal selector's `innerText` (optionally sliced to a decimal bound), serialized performance timing, or localStorage key names |
+| TK-B012 | ask | `evaluate`: all JavaScript in `browser.yaml`, `dev.yaml` and `strict.yaml`; `server.yaml` exempts only exact reads of the page title, `body`/`main`/`article` `innerText` (optionally sliced to a decimal bound), serialized performance timing, or localStorage key names; those exempt calls carry the `page_javascript` flag |
 | TK-P003 | ask | data sent to a host that only untrusted content named: typing (`input`, `send_keys`, `select_dropdown`), an upload, or a navigation with a query string (`navigate`, `go_to_url`) |
 
 The server default redefines TK-B012 with that exact read allowlist. The browser pack, laptop `dev.yaml`, and `strict.yaml`
-keep the unconditional ask. These reads are a syntactic exception, not a sandbox: page code can replace getters or
-methods, and even a read can expose sensitive page data.
+keep the unconditional ask. The selector is restricted because `innerText` on non-rendered elements can expose hidden
+text, including inline script data. These reads are a syntactic exception, not a sandbox: page code can replace getters
+or methods, and even a rendered read can expose sensitive page data. Redefine TK-B012 without its `unless` to turn
+the exception off, as `strict.yaml` does.
 
 `extends` takes relative paths only, so your policy reaches the pack as a file next to it. Copy it there:
 
