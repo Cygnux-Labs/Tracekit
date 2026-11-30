@@ -165,6 +165,10 @@ def stale(conn):
 def answer(conn):
     """One connection, in its forked child: -> never returns."""
     try:
+        # macOS reports as a socket's peer the last process to use it: this child touches it only once the client has
+        # sent, which it does after checking who listens (hook_client.foreign), so the client sees the helper
+        if not select.select([conn], [], [], REQUEST_S)[0]:
+            return
         conn.settimeout(REQUEST_S)
         magic = recv(conn, 4)
         if magic != hook_client.MAGIC:
@@ -181,11 +185,11 @@ def answer(conn):
         except (OSError, ValueError):   # a working directory that is gone: the client runs the hook itself
             conn.sendall(b"F")
             return
-        conn.sendall(b"A")
-        conn.settimeout(None)
+        conn.sendall(b"A")   # a client that takes it and never says go ends this child, and runs the hook itself
         if recv(conn, 1) != b"G":
             return
         stdin = blob(conn)
+        conn.settimeout(None)
         threading.Thread(target=gone, args=(conn,), daemon=True).start()
         execute(conn, argv, env, stdin, encoding)
     except (OSError, EOFError):
@@ -306,7 +310,8 @@ def evict(d):
 
 
 def stop(d, timeout=5):
-    """Stop the helper of runtime dir `d` (SIGTERM to the pid in its lock file while it holds it): its pid, or None."""
+    """Stop the helper of runtime dir `d` (SIGTERM to the pid in its lock file while it holds it): its pid once it has
+    released the lock, None when none runs, Hung when it still holds it after `timeout`."""
     helper = pid(d)
     if helper is None:
         return None
@@ -317,4 +322,23 @@ def stop(d, timeout=5):
     end = time.monotonic() + timeout
     while pid(d) is not None and time.monotonic() < end:
         time.sleep(0.05)
+    if pid(d) is not None:
+        raise Hung(f"the hook helper (pid {helper}) did not stop within {timeout} s: it still holds its lock")
     return helper
+
+
+class Hung(Exception):
+    """The helper was signalled and still holds its lock."""
+
+
+def listening(d):
+    """Whether anything accepts a connection on the helper's socket in runtime dir `d`."""
+    conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        conn.settimeout(hook_client.ACK_S)
+        conn.connect(os.path.join(d, hook_client.SOCK))
+        return True
+    except OSError:
+        return False
+    finally:
+        conn.close()

@@ -949,7 +949,12 @@ def _hook_helper(add):
     fell, log = (notes[0] or [""])[-1], notes[1]
     when, _, why = fell.partition(" ")
     last = f"; the last call that ran its own hook was {_ago(when)} ago: {why[:200]}" if when.isdigit() else ""
-    if pid:
+    if pid and not hook_helper.listening(d):
+        add("D-HOOK-HELPER", False, f"pid {pid} holds the resident hook helper's lock but nothing listens on "
+            f"{os.path.join(d, hook_client.SOCK)} (a helper that has just started binds within a second): every hook "
+            "call runs its own hook, and no helper can start while it holds the lock",
+            f"`tracekit down` stops it (kill {pid} if it won't stop); {fix}", bad=WARN)
+    elif pid:
         add("D-HOOK-HELPER", True, f"the resident hook helper runs (pid {pid}): a hook call costs a socket round trip, "
             f"not a Python start{last}", fix)
     elif log:

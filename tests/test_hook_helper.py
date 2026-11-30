@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -27,6 +28,12 @@ CLIENT = os.path.join(ROOT, "tracekit", "integrations", "hook_client.py")
 RANDOM = ((re.compile(r"apr-[0-9a-f]{32}"), "APPROVAL"), (re.compile(r"expires \d\d:\d\d \w+"), "expires TIME"))
 START = ("import sys; sys.path.insert(0, sys.argv[1]); "
          "from tracekit.integrations.hook_helper import serve; serve()")
+# a helper that ignores SIGTERM, and a program that holds the helper's lock and listens on nothing
+STUBBORN = ("import signal; real = signal.signal; "
+            "signal.signal = lambda s, h: real(s, signal.SIG_IGN) if s == signal.SIGTERM else real(s, h); " + START)
+LOCK_ONLY = ("import fcntl, os, sys, time; fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600); "
+             "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); os.write(fd, str(os.getpid()).encode()); "
+             "print('held', flush=True); time.sleep(120)")
 
 
 FAKE = """
@@ -91,7 +98,7 @@ class Helper(unittest.TestCase):
         for k in ("TRACEKIT_SIGNER", "TRACEKIT_FAIL_CLOSED", "TRACEKIT_POLICY", hook_client.ON):
             os.environ.pop(k, None)
         self.addCleanup(autospawn.down)
-        self.addCleanup(hook_helper.stop, self.run_dir)
+        self.addCleanup(self.stop_helper)
         self.cwd = os.path.join(self.dir, "cwd")
         os.makedirs(self.cwd)
         self.transcript = os.path.join(self.dir, "t.jsonl")
@@ -109,8 +116,14 @@ class Helper(unittest.TestCase):
     def call(self, payload, args=(), pre=True, **env):
         return self.run_command(json.dumps(payload).encode(), args, pre, **env)
 
-    def start_helper(self, **env):
-        subprocess.Popen([sys.executable, "-I", "-c", START, ROOT], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    def stop_helper(self):
+        try:
+            hook_helper.stop(self.run_dir, timeout=2)
+        except hook_helper.Hung:
+            pass
+
+    def start_helper(self, code=START, **env):
+        subprocess.Popen([sys.executable, "-I", "-c", code, ROOT], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True, env={**os.environ, **env})
         wait(lambda: os.path.exists(self.sock), "the helper did not start")
 
@@ -329,6 +342,55 @@ class Helper(unittest.TestCase):
         self.assertEqual(kind, b"e")
         self.assertIn(b"waiting for approval", data)
         conn.close()
+
+    def test_the_real_helper_is_not_refused_whatever_the_delay_between_connect_and_check(self):
+        """macOS reports a socket's peer as the last process to use it: the helper's child, once it has read, so the
+        child reads only after the client has checked."""
+        self.start_helper()
+        for delay in (0, 0.005, 0.02, 0.1):
+            for _ in range(5):
+                conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                conn.connect(self.sock)
+                time.sleep(delay)
+                self.assertIsNone(hook_client.foreign(self.run_dir, conn), f"refused after {delay} s")
+                conn.close()
+
+    def test_down_says_so_when_the_helper_does_not_stop(self):
+        self.start_helper(STUBBORN)
+        helper = hook_helper.pid(self.run_dir)
+
+        def kill():
+            try:
+                os.kill(helper, signal.SIGKILL)
+            except OSError:
+                pass
+        self.addCleanup(kill)
+        with self.assertRaises(hook_helper.Hung) as hung:
+            hook_helper.stop(self.run_dir, timeout=1)
+        self.assertIn(f"pid {helper}", str(hung.exception))
+        down = subprocess.run([sys.executable, "-m", "tracekit", "down"], capture_output=True, text=True,
+                              env=dict(os.environ), timeout=120)
+        self.assertEqual(down.returncode, 1, down.stdout)
+        self.assertIn("did not stop within 5 s: it still holds its lock", down.stderr)
+        self.assertNotIn("hook helper stopped", down.stdout)
+
+    def test_a_child_whose_client_took_the_yes_and_never_said_go_ends(self):
+        self.start_helper()
+        helper = hook_helper.pid(self.run_dir)
+        conn = self.raw({}, os.environ, False)   # took the A, says nothing, stays connected
+        self.assertEqual(len(children(helper)), 1)
+        wait(lambda: not children(helper), "the child waits for go forever", 8)
+        conn.close()
+
+    def test_doctor_says_when_a_helpers_lock_is_held_and_nothing_listens(self):
+        holder = subprocess.Popen([sys.executable, "-I", "-c", LOCK_ONLY, os.path.join(self.run_dir, hook_client.LOCK)],
+                                  stdout=subprocess.PIPE, text=True)
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        self.assertEqual(holder.stdout.readline().strip(), "held")
+        row = self.doctor_row()
+        self.assertFalse(row[1])
+        self.assertIn(f"pid {holder.pid} holds the resident hook helper's lock but nothing listens", row[2])
 
     def test_a_call_the_client_never_said_go_to_is_not_run(self):
         self.start_helper()
