@@ -4228,6 +4228,23 @@ class SignerService:
         if lines:
             self.quotas.take_lines(identity, len(lines))
         at, k = self._spool_key(tenant, under, max(known, idx[0]) if idx else known)
+        newer = seal["dropped"] > other.get("spool_dropped", 0)
+
+        def remember(entry=None):   # (index, key) at an index the records hold: never ahead of the record's next
+            if entry and entry[0] >= (self._spool_keys.get((tenant, under)) or (0,))[0]:
+                self._spool_keys[(tenant, under)] = entry
+            if (tenant, under) in self._spool_keys:
+                self._spool_keys.move_to_end((tenant, under))
+            while len(self._spool_keys) > 256:
+                self._spool_keys.popitem(last=False)
+        # The most keys a call steps: the indexes it names past the record's next (at most MAX_LINES), and, once for a
+        # spool whose cache is cold (after a restart, or when 256 other spools evicted it), the steps from the root to that
+        # next, which fill the cache at once, before anything the call comes to (a refusal included) can change the answer.
+        # lean: that one warm-up is up to the spool's next (at most MAX_INDEX); upgrade by keeping the key in the snapshot.
+        if at < known and (seal["n"] > known or seal["n"] == known and newer):
+            while at < known:
+                k, at = spool.step(k), at + 1
+            remember((at, k))
         macs, cache = {}, None
         for x in lines:   # the key of each line, stepped on from where the signer last was
             if x["i"] < known:   # an index the signer took already: a replay, written no more, its MAC not checked
@@ -4244,23 +4261,14 @@ class SignerService:
             k, at = spool.step(k), at + 1
         # a seal at or below the index the signer holds is a replay's, which writes no line: nothing to check it for, unless
         # it names events past the caps the signer hasn't counted (the seal says the total ever: each is counted once)
-        newer = seal["dropped"] > other.get("spool_dropped", 0)
-        if seal["n"] == known and newer:   # checked with the key at the record's next: the cache's, no step
-            while at < known:   # lean: a cold cache (after a restart, or 256 other spools) steps from the root once and is
-                k, at = spool.step(k), at + 1   # filled by the check below, whatever its answer; upgrade by keeping it in a snapshot
-            cache = (at, k)
+        if seal["n"] == known and newer:   # checked with the key at the record's next (the cache's, above): no step
             sealed = hmac.compare_digest(seal["mac"], spool.seal(k, seal["n"], seal["dropped"]))
         elif seal["n"] < known and newer:   # an honest hook's total never grows below its own count: never stepped for
             sealed = False
         else:
             sealed = seal["n"] <= known or at == seal["n"] and hmac.compare_digest(
                 seal["mac"], spool.seal(k, seal["n"], seal["dropped"]))
-        if cache and cache[0] >= (self._spool_keys.get((tenant, under)) or (0,))[0]:
-            self._spool_keys[(tenant, under)] = cache
-        if (tenant, under) in self._spool_keys:
-            self._spool_keys.move_to_end((tenant, under))
-        while len(self._spool_keys) > 256:
-            self._spool_keys.popitem(last=False)
+        remember()
         stream, recorded = req["stream"], {}
         wanted = {x["client_seq"] for x in lines if "client_seq" in x} if under == key[1] else set()
         wanted = {s for s in wanted if s <= self.log.runs[key]["streams"].get(stream, -1)}
@@ -4372,6 +4380,8 @@ class SignerService:
             return {"run_seq": wseq, "signed": len(todo), "duplicates": dups, "from_ts": bound["from"] or window["to_ts"],
                     "to_ts": bound["to"]}
         res = self.log.submit(identity, "spool", req, fn, key)
+        if cache:   # the key at the next the record now holds (a refused call leaves the cache where the record is)
+            remember(cache)
         for seq, commit, body in written:   # what the viewer shows of a call: its command, a prompt (the vault, as observe's)
             self._retain(key, seq, commit, body)
         return res
