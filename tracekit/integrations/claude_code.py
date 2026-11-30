@@ -710,7 +710,7 @@ def _flush_spool(client, path, st, sid):
                     raise RPCError("client_seq_reused", f"{st['stream']}/{seq}")
                 st = dict(st, seq=seq + 1)
                 files.write_json(path, st)
-                sp.ack(lines, sealed["last"])
+                sp.ack(lines)
                 window = window or (out, lines)
                 for k, v in spool.counts(lines).items():
                     tally[k] += v

@@ -1346,7 +1346,8 @@ class HookV2(unittest.TestCase):
         self.assertEqual(doctor._unsent_spools(), [])
 
     def test_the_events_past_the_hooks_caps_are_counted_by_the_flush_and_not_sent_again(self):
-        """The flush's last call carries the count and, once the signer has it, the hook forgets it."""
+        """The seal carries the total ever; once the signer has taken it the hook sends no more for it, and keeps the total
+        (a later outage's drops add to it)."""
         self.go_down()
         self.pre("ls")
         [sp] = claude_code._spools("s1")
@@ -1355,7 +1356,11 @@ class HookV2(unittest.TestCase):
         self.assertEqual(self.pre("ls", tid="t2")[0], 0)
         self.assertEqual([w["data"]["dropped"] for w in self.events() if w["type"] == "ext"
                           and w["data"]["name"] == "spool.window"], [3])
-        self.assertEqual((sp.state()["dropped"], sp.pending()), (0, False))
+        self.assertEqual((sp.state()["dropped"], sp.state()["taken"], sp.pending()), (3, 3, False))
+        from tracekit import doctor
+        self.assertEqual(doctor._unsent_spools(), [])   # (a total the signer has is not a spool waiting)
+        self.assertEqual(self.pre("ls", tid="t3")[0], 0)   # (the next event sends it nothing more)
+        self.assertEqual(len([w for w in self.events() if w["type"] == "ext" and w["data"]["name"] == "spool.window"]), 1)
 
     def test_a_spool_the_signer_holds_no_run_for_is_kept_for_doctor_and_not_sent_again(self):
         """After a signer reset the run a spool was kept for is unknown: no later event can change that, so the hook stops

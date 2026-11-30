@@ -1615,7 +1615,7 @@ def _unsent_spools():
         except (OSError, ValueError, TypeError):
             continue
         if isinstance(s, dict) and type(s.get("lines")) is int and type(s.get("dropped")) is int \
-                and (s["lines"] or s["dropped"]):
+                and type(s.get("taken", 0)) is int and (s["lines"] or s["dropped"] > s.get("taken", 0)):
             out.append(s)
     return out
 
@@ -2186,7 +2186,7 @@ def v2_checks(config, profile="production", agent=None, settings=None, signer=No
     if not prod:   # (a system-mode hook fails closed with no signer answering: it decides nothing itself)
         unsent = _unsent_spools()
         refused = [s for s in unsent if s.get("refused")]
-        n = sum(s["lines"] + s["dropped"] for s in unsent)
+        n = sum(s["lines"] + s["dropped"] - s.get("taken", 0) for s in unsent)
         add("D-SPOOL", not unsent, "no account of an outage waits to be sent to the signer" if not unsent else
             f"the hook kept {n} event(s) while the signer was down that the signer hasn't taken yet ({len(unsent)} "
             f"spool(s)): it signs them, as the hook's account, when a session's next hook event reaches it"

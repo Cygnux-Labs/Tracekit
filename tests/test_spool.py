@@ -163,18 +163,20 @@ class SpoolEngine(unittest.TestCase):
                                          rec(3, "ext", {"name": "spool.event", "window_seq": 2})])
                 self.assertEqual(got, {("r", 1)} if accounted else set())
 
-    def test_events_past_the_caps_stay_in_the_state_until_the_flushs_last_call_is_taken(self):
-        """P2: a call that wasn't the flush's last cleared them, and the call that ends the flush, which alone counts
-        them, said none."""
+    def test_the_events_past_the_caps_are_a_total_the_hook_never_resets_and_the_signer_takes_once(self):
+        """D: a call's ack cleared the count, so a cut tail, a lost answer or a call of duplicates lost or doubled it. The
+        state keeps the total ever (every seal says it) and how many of them the signer has taken."""
         with mock.patch.object(spool, "MAX_LINES", 3):
             self.keep(5)
-        self.assertEqual(self.sp.state()["dropped"], 2)
+        self.assertEqual((self.sp.state()["dropped"], self.sp.state()["taken"]), (2, 0))
         lines = self.sp.read()
         self.sp.ack(lines[:2])
-        self.assertEqual((self.sp.state()["dropped"], self.sp.pending()), (2, True))
-        self.assertEqual(self.sp.batches()[-1][1]["dropped"], 2)   # (the seal the last call carries)
-        self.sp.ack(lines[2:], True)
-        self.assertEqual((self.sp.state()["dropped"], self.sp.pending()), (0, False))
+        self.assertEqual((self.sp.state()["dropped"], self.sp.state()["taken"], self.sp.pending()), (2, 2, True))   # (a line waits)
+        self.assertEqual(self.sp.batches()[-1][1]["dropped"], 2)   # (every seal says the total)
+        self.sp.ack(lines[2:])
+        self.assertEqual((self.sp.state()["dropped"], self.sp.pending()), (2, False))
+        self.sp.drop("run-a", ROOT, 1)   # a second outage's drop adds to the total
+        self.assertEqual((self.sp.state()["dropped"], self.sp.pending()), (3, True))
 
     def test_files_are_private_and_not_followed_through_a_link(self):
         self.keep()

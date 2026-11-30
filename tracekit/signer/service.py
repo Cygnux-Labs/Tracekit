@@ -4242,9 +4242,14 @@ class SignerService:
             cache = (at, k)
         while at < seal["n"] and seal["n"] > known:
             k, at = spool.step(k), at + 1
-        # a seal at or below the index the signer holds is a replay's, which writes no line: nothing to check it for
+        # a seal at or below the index the signer holds is a replay's, which writes no line: nothing to check it for, unless
+        # it names events past the caps the signer hasn't counted (the seal says the total ever: each is counted once)
         sealed = seal["n"] <= known or at == seal["n"] and hmac.compare_digest(
             seal["mac"], spool.seal(k, seal["n"], seal["dropped"]))
+        if seal["n"] <= known and seal["dropped"] > other.get("spool_dropped", 0):
+            # lean: the key is stepped from the root (at most MAX_INDEX steps) once per call that names uncounted events
+            sealed = hmac.compare_digest(seal["mac"], spool.seal(
+                spool.key_at(spool.root_key(self.tokens.secret, tenant, under), seal["n"]), seal["n"], seal["dropped"]))
         if cache and cache[0] >= (self._spool_keys.get((tenant, under)) or (0,))[0]:
             self._spool_keys[(tenant, under)] = cache
         if (tenant, under) in self._spool_keys:
@@ -4296,9 +4301,11 @@ class SignerService:
                 todo.append(x)
             dups += len(lines) - len(fresh)
             weight = lambda x: 0 if x["i"] in late or x["i"] in differs else x.get("events", 1)   # noqa: E731
-            # the events past the hook's caps are counted once, by the call that delivers the spool's last line (or, with no
-            # line left to send, the one that carries the seal); never by a resend, and never because of a `last` flag
-            dropped = seal["dropped"] if max(nxt, expect) >= seal["n"] and (todo or gap or not (known or dups)) else 0
+            # the events past the hook's caps: the seal says the total ever and the spool's own run keeps what was counted,
+            # so each is counted once, by the first call whose seal verifies, whatever lines it carries (none, duplicates, a
+            # cut tail) and whatever its `last` says
+            taken = own.get("spool_dropped", 0)
+            dropped = max(0, seal["dropped"] - taken) if sealed else 0
             if cont:
                 epoch, new, gap_seq, missed = known["epoch"], False, known["gap"], 0
                 bound = {"from": known["from"], "to": known["to"]}
@@ -4311,7 +4318,7 @@ class SignerService:
                     gap_seq, missed = run["run_seq"], req["client_seq"] - last_seq(run, stream) - 1
                 elif not new and known and not todo:   # a spool sent again: it writes no line, and says which gap it was
                     epoch, gap_seq, bound = known["epoch"], known["gap"], {"from": known["from"], "to": known["to"]}
-                elif new and not same_run:   # the run it was kept for is closed: this run records its gap
+                elif (new or dropped) and not same_run:   # the run it was kept for is closed: this run records its gap
                     missed = sum(weight(x) for x in todo) + dropped
                     bound["from"] = max(other.get("stream_ts", {}).values(), default=None)
                     gap_seq = tx.emit(run, "capture.gap", {
@@ -4332,6 +4339,7 @@ class SignerService:
                                            "gap": gap_seq, "epoch": epoch, "base": base, "sealed": seal["n"]})
             if own:
                 tx.set(own, "spool_next", max(own.get("spool_next", 0), window["next"]))
+                tx.set(own, "spool_dropped", taken + dropped)
             for x in todo:
                 sid = secrets.token_hex(16)
                 label = salt_label({"type": "ext", "data": {"salt_id": sid}})

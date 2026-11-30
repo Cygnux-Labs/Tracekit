@@ -860,8 +860,6 @@ class Translator(observe.Translator):
                         f"kept by the hook while the signer was down ({_hms(d.get('from_ts'))}–{_hms(d.get('to_ts'))}), "
                         "signed by the signer when it came back: the hook's word, not a decision or a result"
                         + (f" · {d['duplicates']} already recorded" if d.get("duplicates") else "")
-                        + (f" · {d['dropped']} event(s) aren't in the record: the hook left them undescribed"
-                           if d.get("dropped") else "")
                         + (f" · {d['outside_bound']} timed outside the window" if d.get("outside_bound") else "")
                         + (" · the signer was already running when it began: the hook couldn't reach it, or this "
                            "account isn't what it says" if d.get("signer_up_since") and d.get("from_ts")

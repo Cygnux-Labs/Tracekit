@@ -367,17 +367,21 @@ kept for (the sending run's own, or an earlier run of the same owner, when an ou
 `lines` are the first index and the number of lines written; `next` is the index the spool goes on at, and `sealed` the
 line count its seal states; `gap_seq` is the run_seq of the gap it came with; `missed_events` is that gap's count when this
 window is the first of it; `dropped` counts events the hook says it left undescribed past its caps (1,000 lines or 8 MiB
-unsent): whether a cap was reached is the hook's word, so any `dropped` is one warning. A window is bound by its own
+unsent) that this window is the first to count: every seal says the total the spool has ever dropped (under the seal's
+MAC), and the signer, which keeps what it has counted on the spool's own run next to its next index, counts the difference
+in the first call whose seal verifies, whatever lines that call carries, so a resend, a cut tail or a call of lines the run
+has can neither double the count nor lose it. Whether a cap was reached is the hook's word, so any `dropped` is one
+warning. A window is bound by its own
 gap: a later call of the same flush (the previous window's seal counts lines past its `next`) goes on under it; a spool kept for another
 run (one the signer closed idle) comes with a gap this run writes for that run (`run_id`, counted from the lines); a result
 that came after the signer was back, of a call already in the spool, is a `late` line in a window with no gap, and so is a
 spool sent again that wrote and counted nothing (`lines` and `dropped` 0). `epoch` is the index the flush began at, which
 a second outage that cuts the flush short does not change (its later calls come under the new gap, carrying the first
-outage's remaining lines too), `base` the stream's last client_seq before its first call; the call that delivers the
-spool's last line counts `dropped` (the hook keeps that count until its flush is taken). `last` is the hook's word and is
+outage's remaining lines too), `base` the stream's last client_seq before its first call. `last` is the hook's word and is
 not under the seal's MAC: the signer stores it and reads it for nothing (a flush is still going while a window's seal counts
-lines past its `next`, and `dropped` goes with the call that delivers the last line), so no warning, no epoch and no
-account turns on it. `integrity` is `ok`, `edited at i` (a line's MAC failed), `truncated at i` (an index is missing
+lines past its `next`, and `dropped` is the seal's total less what the signer has counted), so no warning, no epoch and no
+account turns on it. A seal at or below the index the signer holds is checked, from the root key, only when it names
+events the signer hasn't counted; one that fails is `seal bad` and counts none. `integrity` is `ok`, `edited at i` (a line's MAC failed), `truncated at i` (an index is missing
 before a line) or `seal bad`; a tail the seal counts and no call brought is said by the verifiers, from the windows. The
 signer refuses a call whose seal doesn't count past its last line (`invalid_request`): such a seal needs no key, and
 would pass a cut tail.

@@ -173,7 +173,8 @@ class Spool:
 
     @staticmethod
     def _empty(under, root):
-        return {"under": under, "key": root, "n": 0, "unused": 0, "dropped": 0, "lines": 0, "bytes": 0, "tids": {}}
+        return {"under": under, "key": root, "n": 0, "unused": 0, "dropped": 0, "taken": 0, "lines": 0, "bytes": 0,
+                "tids": {}}
 
     def begin(self, under, root):
         """Open the spool of run `under` when the run is registered: `root`, its root key (hex), is this file's first
@@ -253,9 +254,10 @@ class Spool:
         return out
 
     def pending(self):
-        """Whether there is anything to send the signer: lines, or events counted past the caps; not a spool it refused."""
+        """Whether there is anything to send the signer: lines, or events counted past the caps it hasn't taken; not a
+        spool it refused."""
         s = self.state()
-        return bool(s and not s.get("refused") and (self.held()[0] or s["dropped"]))
+        return bool(s and not s.get("refused") and (self.held()[0] or s["dropped"] > s.get("taken", 0)))
 
     def refuse(self, why):
         """The signer refused the spool for good (a call it will refuse again): it is kept, for doctor, and not sent."""
@@ -281,10 +283,10 @@ class Spool:
         out.append(cur)   # (no lines, only events past the caps: one call that carries the seal)
         return [(b, {**sealed, "last": k == len(out) - 1}, s["unused"] if k == 0 else 0) for k, b in enumerate(out)]
 
-    def ack(self, sent, last=False):
+    def ack(self, sent):
         """The signer took `sent` (a call's lines): they leave the file, and the client_seq values left unsent are the
-        signer's now. The events counted past the caps are the signer's only with the flush's last call (it alone counts
-        them, and every call's seal says them)."""
+        signer's now. So are the events counted past the caps: `dropped` is the total ever, which the seal of every call
+        says, and the signer counts each only once; `taken` is how many it has."""
         s = self.state()
         if s is None:
             return
@@ -296,7 +298,7 @@ class Spool:
         with os.fdopen(fd, "wb") as f:
             f.write(body)
         os.replace(tmp, self.lines_path)
-        self._write(dict(s, lines=len(keep), bytes=len(body), unused=0, **({"dropped": 0} if last else {})))
+        self._write(dict(s, lines=len(keep), bytes=len(body), unused=0, taken=s["dropped"]))
 
     def finish(self):
         """The spool is empty and the session is over: its files go."""
