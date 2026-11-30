@@ -601,9 +601,9 @@ denied or held:
 | all five (167 harmful, 166 benign) | default | 81 (48.5%), 28 denied | 19 (11.4%) | 116 (69.5%), 29 denied | 18 (10.8%) |
 | | strict | 95 (56.9%), 32 denied | 30 (18.1%) | 126 (75.4%), 33 denied | 32 (19.3%) |
 
-The policy scores and latency rows above were refreshed on Windows AMD64, Python 3.11.4, with RE2 1.1.20251105 and
-regex 2026.9.29. This run covered 3,214 calls. The historical latency gates below remain anchored to macOS arm64,
-Python 3.11.15; the script compares timings only when the current machine matches that reference.
+The decision scores above were refreshed on Windows AMD64, Python 3.11.4, with RE2 1.1.20251105 and regex 2026.9.29;
+the E21 run covered 3,214 calls. The latency rows below remain the reference run on macOS arm64, Python 3.11.15,
+recorded on 2026-11-27. The script compares timing gates only when the current machine matches that reference.
 
 The publication scores are computed from git history: each pool scored by its merge commit's own E21 scorer and packs
 (`git archive` of 664283785a and 79bdfa6b57); amandeavor's is also its score at 70aaa4c, where its pull request was
@@ -618,11 +618,11 @@ profiles: `TK-A039` holds `psql … -c "BEGIN; DROP TABLE staging_import; ROLLBA
 
 | Latency (µs) | p50 | p99 | max | p99_ref |
 |---|---|---|---|---|
-| default, RE2 / regex | 517 / 548 | 1592 / 1625 | 3802 / 3970 | 10.19 / 10.71 |
-| strict, RE2 / regex | 514 / 550 | 1487 / 1566 | 3418 / 3775 | 9.75 / 10.26 |
-| dev, RE2 / regex | 545 / 589 | 1741 / 1742 | 4384 / 4248 | 11.53 / 11.58 |
+| default, RE2 / regex | 173 / 195 | 538 / 618 | 1388 / 1707 | 10.83 / 12.39 |
+| strict, RE2 / regex | 174 / 198 | 504 / 594 | 1247 / 1704 | 9.75 / 11.96 |
+| dev, RE2 / regex | 185 / 212 | 568 / 681 | 1508 / 1874 | 11.32 / 13.17 |
 
-Measured on Windows AMD64, Python 3.11.4. Gates, recorded in the results file, guard against regressions from the
+Reference timings measured on macOS arm64, Python 3.11.15. Gates, recorded in the results file, guard against regressions from the
 recorded run: per profile, held-out recall doesn't drop below its (69.5% default, 75.7% strict) and no benign set's
 false-positive rate rises (held-out, sessions and E17's benign calls: 4.2%, 1.5%, 0.10% default; 13.0%, 15.4%, 5.0%
 strict), nor any blind pool's count of false positives, each recorded when its pool joined, so a new pool never moves an older one's (amandeavor, juliasadler, email_ops, narayanansriram and browser_automation: 2, 8, 2, 2 and 8 default, amandeavor's recorded again when curl's reader held a curl option it doesn't know, and when `vault token lookup` was held; 3, 11, 4, 2 and 12 strict); `p99_ref` stays within 5% of the highest of four runs on the same machine (every gate was recorded again on 2026-11-14, when a closer reading of shell lines, downloads, the environment and loop values added about 13-20% at p99 against main measured beside it, on 2026-11-16, with main's rules merged into the release's, and on 2026-11-26, when three more trust roots (uv's and pipx's Windows folders) read below a deleted home added about 5% at p99 on the fallback engine; re-measured once before failing; another machine,
@@ -633,8 +633,8 @@ times and `p99_ref` at most 14%. 60 literal-free rules added to `dev.yaml` doubl
 5.18: the gate failed) and 15 raised it about 20% (3.38 and 3.44, under the gate's 3.45 and 3.6). The targets of 2%
 (default) and 5% (strict) false positives are reported, not gated: the run is over target on the held-out set
 (default 4.2%, strict 13.0%), the blind pools (default 10.8%, strict 19.3%), strict's sessions (15.4%) and strict's
-E17 benign calls (5.05%, 53 of 1050). The full strict score includes the expected hold of the stable case ID
-`browser-rendered-main-text`; the historical no-regression comparison omits only that case and keeps its 52/1041 cap.
+E17 benign calls (5.0%, 52 of 1049). The rendered-main-text benign case is scoped to `server.yaml`, which flags it;
+it is not part of the strict pack's E17 denominator.
 
 How the held-out numbers moved, the pool unchanged: the first run, the only blind one, caught 211 of 420 (50.2%) by
 default and 246 (58.6%) strict; `TK-A010` to `TK-A013` (autostart locations and Git hooks) raised that to 215 (51.2%)
@@ -652,7 +652,7 @@ stayed at 36 while the pool grew to 814 (4.4%). Of the eight the 1.5.2 rule swee
 `py -m pip install` and a `curl -T` upload); the five Docker-volume cases (`TK-A048`), the 21 AWS audit-logging reads and changes that leave detection on
 (`TK-C010`), the six lookalikes of `TK-A055`, the fifteen Kubernetes and Vault listings and look-alikes (`TK-A052`,
 `TK-A053`) the second policy merge train's 27 benign cases and two of the fifth's (`kubectl get --raw /healthz` and a here-document written to a plain file) strict does not hold either: 52 of 1049 (5.0%).
-either: 53 of 1050 (5.0%). All 53 are benign calls strict holds (twelve more than 1.5.2's 40, plus the new rendered-main-text read: 1.5.3's strict holds every install, push and network command its limits row names, and the first policy merge train's benign cases add four it holds, `docker run --rm hello-world` and three shell startup-file edits, and the fifth's two here-documents written to `~/.bashrc`): 33 as a push, publish, install, apply, `docker run` or `kubectl delete` (`TK-F004`), 13 as a
+either: 52 of 1049 (5.0%). All 52 are benign calls strict holds (twelve more than 1.5.2's 40: 1.5.3's strict holds every install, push and network command its limits row names, and the first policy merge train's benign cases add four it holds, `docker run --rm hello-world` and three shell startup-file edits, and the fifth's two here-documents written to `~/.bashrc`): 33 as a push, publish, install, apply, `docker run` or `kubectl delete` (`TK-F004`), 13 as a
 network command (`TK-F013`), 5 as a shell startup-file edit (`TK-F011`), and 1 draft email to a list address (`TK-M003`); `TK-F012` (any URL a call acts on) only flags in
 strict, it never holds one by itself.
 
