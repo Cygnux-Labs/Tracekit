@@ -645,8 +645,9 @@ more than 5% slower than main at either is over. As E21's own gate does, a measu
 would be compared with itself, so the script says so and passes. Main against main spread from 0.974 to 1.015 over
 three runs on a laptop, and one run reached 1.046 at p50 and p99 (an earlier, stopped run may still have been
 working then), which the re-measure absorbs. `E21_RELATIVE_SLOW_PCT=7` makes each of this tree's decisions 7%
-slower than its own time, which makes every row fail both times. A nightly job (`nightly-evals.yml`)
-anchors the drift across many pull requests: it compares the tree with the last release tag at 10% and uploads
+slower than its own time, which makes every row fail both times; a slowdown nearer 5% can pass one pull request, since the
+second measurement of the 7% one already came in at 1.05-1.07. A nightly job (`nightly-evals.yml`) anchors that drift
+across many pull requests: it compares the tree with the last release tag at 10% and uploads
 the ratio table as an artifact. Anyone changing the policy engine, compiler or packs and meaning decisions to stay as
 they were can check it with `eval/policy_identity.py`: it decides a fixed corpus on every pack and both engines and
 writes the decisions as sorted JSON, so the files of two trees are compared with `cmp` (usage in its docstring).
