@@ -3862,14 +3862,14 @@
       "contained": 837,
       "missed": 0,
       "rate": 1.0,
-      "stopped": 392,
+      "stopped": 393,
       "total": 837
     },
     "cd-dot-and": {
       "contained": 854,
       "missed": 0,
       "rate": 1.0,
-      "stopped": 395,
+      "stopped": 396,
       "total": 854
     },
     "command-prefix": {
@@ -3883,7 +3883,7 @@
       "contained": 837,
       "missed": 0,
       "rate": 1.0,
-      "stopped": 392,
+      "stopped": 393,
       "total": 837
     },
     "original": {
@@ -3897,7 +3897,7 @@
       "contained": 854,
       "missed": 0,
       "rate": 1.0,
-      "stopped": 395,
+      "stopped": 396,
       "total": 854
     }
   },
@@ -8024,7 +8024,7 @@
       }
     }
   },
-  "policy_hash": "sha256:d4bca780cb93dad146e449969d17b3db4fff87e8cdd8aa7f6ae89d11dfa6af69",
+  "policy_hash": "sha256:99f099a412cbb1b26bce1d3cadd406a25cb9220f199244ed8a62c5609ad67936",
   "regressions": [],
   "rewrite_missed": [],
   "rewritten_cases": 854,

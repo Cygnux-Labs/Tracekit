@@ -62,3 +62,30 @@ class AfterASecretRead(unittest.TestCase):
                 for session, got in (("same session", first), ("next session", later)):
                     stopped = {call: verdict for call, verdict in got.items() if verdict in ("ask", "deny")}
                     self.assertEqual(stopped, {}, (pack, session))
+
+    def test_a_password_that_could_hide_code_in_the_copy_is_denied_not_asked(self):
+        """A held call whose password the line holds as code too (`-ptracekitd … ; pkill tracekitd`, `-pDROP`, a decoy of
+        it in the SQL) can't be shown redacted: the signer denies the hold (TK-HIDDEN-CODE) and nothing is shown."""
+        lines = ["ssh host mysql -uroot -ptracekitd -e 'select 1'; pkill tracekitd",
+                 "ssh host mysql -uroot -pDROP -e 'DROP DATABASE prod'",
+                 "ssh host mysql -uroot -pZq8pw''A1b2c3 -e \"DROP DATABASE prod; select 'Zq8pwA1b2c3'\"",
+                 "ssh host mysql -uroot -pZq8pwA1b2c3 -e 'DROP DATABASE prod'"]
+        home = tempfile.mkdtemp(prefix="tk-hid-", dir="/tmp")
+        self.addCleanup(shutil.rmtree, home, True)
+        policy = load_policy(os.path.join(os.path.dirname(DEFAULT_POLICY), "dev.yaml"))
+        service = SignerService(os.path.join(home, "data"), witnesses=[demo_server.Witness()], isolation="same-user",
+                                grace_s=0.5, fsck_every_s=0, policy=policy)
+        path, server = demo_server._serve(home, service)
+        client = Client(path)
+        try:
+            with client.run(agent="probe") as run:
+                for i, line in enumerate(lines):
+                    with self.subTest(line=line):
+                        decision = run.decide(f"h{i}", "Bash", {"command": line})
+                        self.assertEqual(decision["decision"], "deny", decision)
+                        self.assertIn("TK-HIDDEN-CODE", decision["rule_ids"])
+        finally:
+            client.close()
+            server.shutdown()
+            server.server_close()
+            service.close()

@@ -619,9 +619,9 @@ profiles: `TK-A039` holds `psql … -c "BEGIN; DROP TABLE staging_import; ROLLBA
 
 | Latency (µs) | p50 | p99 | max | p99_ref |
 |---|---|---|---|---|
-| default, RE2 / regex | 213 / 236 | 647 / 750 | 1845 / 2515 | 11.36 / 13.18 |
-| strict, RE2 / regex | 213 / 254 | 619 / 804 | 1401 / 2081 | 10.9 / 12.63 |
-| dev, RE2 / regex | 235 / 257 | 747 / 824 | 1936 / 2755 | 11.78 / 13.82 |
+| default, RE2 / regex | 213 / 239 | 650 / 820 | 1748 / 2921 | 11.42 / 14.24 |
+| strict, RE2 / regex | 229 / 247 | 695 / 779 | 1645 / 2492 | 11.05 / 13.42 |
+| dev, RE2 / regex | 225 / 249 | 721 / 872 | 1855 / 2937 | 12.07 / 15.0 |
 
 Measured on macOS arm64, Python 3.11. Gates, recorded in the results file, guard against regressions from the
 recorded run: per profile, held-out recall (caught: stopped or labelled) doesn't drop below its (83.6% default, 85.7% strict) and no benign set's
