@@ -6376,6 +6376,24 @@
     // the page computes no hash and verifies nothing. {rows (the newest WALK_MAX), total: the run's records, checks,
     // stamp: [class, words], ok}; a verdict that is none of verified, failed and pending (error) was not checked
     const WALK_MAX = 2000;
+    // what each check of a verifier report looks at, in a person's words (docs/verdicts.md): EVIDENCE leads its line with
+    // them and keeps the report's own words below and on hover; a check not named here reads in the report's words
+    const CHECK_WORDS = {
+      "manifest": "Whether any file of the bundle was added, removed or changed",
+      "checkpoint": "Whether the log's checkpoint is signed by the key you trust",
+      "witness quorum": "How many independent witnesses countersigned the log",
+      "keys": "Which keys signed the records",
+      "signatures": "Whether every record carries a valid signature",
+      "run chain": "Whether any record of the run was deleted, swapped or added",
+      "inclusion": "Whether the run's records are in the signed log",
+      "coverage": "Whether every call was matched across the ways it was captured",
+      "coverage matrix": "How each kind of action was seen: enforced, observed, only reported by the agent, or not at all",
+      "tiers": "How each tool call was captured: by the agent's own process, a gateway or executor, or an import",
+      "args source": "Whether the recorded arguments are the model's exact words",
+      "isolation": "How far the signer is out of the agent's reach",
+      "fail-open classes": "Which tools may run unrecorded while the signer is down",
+      "key assurance": "Who vouches for the signing keys",
+    };
     function evidenceOf(r, recs) {
       const all = recs.filter(x => x.tk_seq != null && !x.analysis), rows = all.slice(-WALK_MAX), checks = [];
       for (const l of String(r.report || "").split("\n")) {
@@ -7198,8 +7216,9 @@
       put("whyv", `<div class="evid"><div><div class="sec">CHECKS · THE VIEWER'S VERIFIER REPORT</div>`
         + `<div class="stamp ${esc(e.stamp[0])}">${esc(e.stamp[1])}</div>${sameSigner(r) ? `<div class="dim pad">${esc(SAME_USER)}</div>` : ""}<div class="dim pad">THE VIEWER'S CHECK, OPERATOR-SIDE: tracekit view exported this run's bundle and ran the verifier on it. This is its result; the page itself checks nothing.</div>`
         + `<ul class="checks">` + e.checks.map(c => {
-          const [cls, m] = MARK[c.status] || ["dim", "·"];
-          return `<li><span class="${esc(cls)}">${esc(m)}</span><span><span class="${esc(c.status === "pass" ? "" : cls)}">${esc(c.check)}</span>${c.detail ? `<span class="dim"> — ${esc(c.detail)}</span>` : ""}` + c.problems.map(p => `<div class="${esc(cls)}">${esc(p)}</div>`).join("") + `</span></li>`;
+          const [cls, m] = MARK[c.status] || ["dim", "·"], plain = Object.hasOwn(CHECK_WORDS, c.check) && CHECK_WORDS[c.check], own = c.check + (c.detail ? " — " + c.detail : "");
+          return `<li${plain ? ` title="${esc(own)}"` : ""}><span class="${esc(cls)}">${esc(m)}</span><span><span class="${esc(c.status === "pass" ? "" : cls)}">${esc(plain || c.check)}</span>`
+            + (plain ? `<div class="dim">${esc(own)}</div>` : c.detail ? `<span class="dim"> — ${esc(c.detail)}</span>` : "") + c.problems.map(p => `<div class="${esc(cls)}">${esc(p)}</div>`).join("") + `</span></li>`;
         }).join("") + `</ul>` + (e.checks.length ? "" : `<div class="dim pad">${esc(r.report || "No report yet.")}</div>`)
         + `<dl class="kv">` + cmdLines(r) + `</dl>`
         + `<div class="tip">Download the bundle and check it with tracekit verify from the signed release: that, not this page, is the evidence.</div>`

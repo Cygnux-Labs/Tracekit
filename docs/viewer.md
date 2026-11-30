@@ -268,7 +268,9 @@ The selected call, its tab and the window are in the URL (`seq=`, `tab=`, `range
 record), so a link shares them.
 
 **EVIDENCE** (key `7`) walks the run's signed records in order,
-each marked as covered when the viewer's check verified the run, lists the checks of its verifier report, stamps the
+each marked as covered when the viewer's check verified the run, lists the checks of its verifier report (each led by
+what it looks at in plain words, such as "Whether the recorded arguments are the model's exact words" for
+`args source`, with the report's own line below it and on hover; [verdicts](verdicts.md) has every check), stamps the
 result (VERIFIED, FAILED with the first failing check, PENDING or NOT CHECKED) and gives the export and verify
 commands: that check is the viewer's, operator-side, and the bundle checked with `tracekit verify` from the signed
 release is the evidence. A call's inspector shows, after WHY THIS DECISION, **SAID VS DID**: what the model said

@@ -1119,7 +1119,8 @@ class Evidence(unittest.TestCase):
     def test_the_view_draws_the_walk_stamp_commands_tip_and_review(self):
         needs_node(self)
         recs = [page_rec(5, "SessionStart", "run.registered"), page_rec(6, "tk_note", "input.observed", title="INPUT · task")]
-        out = json.loads(page_js(["esc", "cp", "tuid", "WALK_MAX", "sameSigner", "SAME_USER", "evidenceOf", "evidenceView"], f"""
+        out = json.loads(page_js(["esc", "cp", "tuid", "WALK_MAX", "CHECK_WORDS", "sameSigner", "SAME_USER", "evidenceOf",
+                                  "evidenceView"], f"""
             const S = {{ recs: {json.dumps(recs)}, actions: new Map() }}, RUNS = new Map(), el = {{}}, html = {{}};
             const $ = id => el[id] ??= {{}}, put = (id, h) => {{ html[id] = h; }};
             const cmdLines = r => `<CMDS ${{r.id}}>`, reviewHtml = (r, cmds) => `<REVIEW cmds=${{cmds}}>`;
@@ -1142,6 +1143,17 @@ class Evidence(unittest.TestCase):
                      "page, is the evidence.", "VERIFIER REPORT · AS THE VIEWER PRINTED IT"):
             self.assertIn(text, ok)
         self.assertNotIn("sha256:", re.sub(r'title="[^"]*"', "", ok))   # a short hash, the whole one on hover
+        # each check leads with what it looks at in plain words; the report's own words stay below it and on hover
+        checks = re.findall(r'<li( title="[^"]*")?><span class="[^"]*">.</span><span><span class="[^"]*">([^<]*)</span>'
+                            r'(<div class="dim">[^<]*</div>)?', ok)
+        self.assertEqual(checks, [
+            (' title="keys — 1 record key(s) from 1 key record(s)"', "Which keys signed the records",
+             '<div class="dim">keys — 1 record key(s) from 1 key record(s)</div>'),
+            (' title="witness quorum — 0 pinned cosignature(s), 0 required"',
+             "How many independent witnesses countersigned the log",
+             '<div class="dim">witness quorum — 0 pinned cosignature(s), 0 required</div>'),
+            (' title="run chain — contiguous from run_seq 0"',
+             "Whether any record of the run was deleted, swapped or added", '<div class="dim">run chain — contiguous from run_seq 0</div>')])
         self.assertEqual(re.findall(r'<div class="rec( ok)?"', bad), ["", ""])   # a failed run's walk covers nothing
         self.assertIn('<div class="stamp bad">FAILED</div>', bad)
         self.assertIn("Select a run", none)
