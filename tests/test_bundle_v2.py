@@ -317,6 +317,7 @@ SPOOLS = {"as the signer writes it": {}, "a result after the return": {"late": {
           "a seal that counts fewer lines than the spool had reached": {"window": {"sealed": 1}},
           "an edited line": {"events": {"mac": "bad"}},
           "a truncated spool": {"window": {"integrity": "truncated at 1"}},
+          "a seal the signer could not check (one that names drops below its next)": {"window": {"integrity": "seal bad"}},
           "a window with no gap before it": {"gap": False},
           "a count the gap doesn't share": {"gap_data": {"missed_events": 5}},
           "a signer running when the window began": {"window": {"signer_up_since": "2026-10-09T11:00:00.000000Z"}},

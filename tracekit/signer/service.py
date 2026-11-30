@@ -4244,12 +4244,17 @@ class SignerService:
             k, at = spool.step(k), at + 1
         # a seal at or below the index the signer holds is a replay's, which writes no line: nothing to check it for, unless
         # it names events past the caps the signer hasn't counted (the seal says the total ever: each is counted once)
-        sealed = seal["n"] <= known or at == seal["n"] and hmac.compare_digest(
-            seal["mac"], spool.seal(k, seal["n"], seal["dropped"]))
-        if seal["n"] <= known and seal["dropped"] > other.get("spool_dropped", 0):
-            # lean: the key is stepped from the root (at most MAX_INDEX steps) once per call that names uncounted events
-            sealed = hmac.compare_digest(seal["mac"], spool.seal(
-                spool.key_at(spool.root_key(self.tokens.secret, tenant, under), seal["n"]), seal["n"], seal["dropped"]))
+        newer = seal["dropped"] > other.get("spool_dropped", 0)
+        if seal["n"] == known and newer:   # checked with the key at the record's next: the cache's, no step
+            while at < known:   # lean: a cold cache (after a restart, or 256 other spools) steps from the root once and is
+                k, at = spool.step(k), at + 1   # filled by the check below, whatever its answer; upgrade by keeping it in a snapshot
+            cache = (at, k)
+            sealed = hmac.compare_digest(seal["mac"], spool.seal(k, seal["n"], seal["dropped"]))
+        elif seal["n"] < known and newer:   # an honest hook's total never grows below its own count: never stepped for
+            sealed = False
+        else:
+            sealed = seal["n"] <= known or at == seal["n"] and hmac.compare_digest(
+                seal["mac"], spool.seal(k, seal["n"], seal["dropped"]))
         if cache and cache[0] >= (self._spool_keys.get((tenant, under)) or (0,))[0]:
             self._spool_keys[(tenant, under)] = cache
         if (tenant, under) in self._spool_keys:

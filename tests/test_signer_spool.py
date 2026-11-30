@@ -1213,6 +1213,62 @@ class Round6(Outages):
         self.flush(seq + 3)
         self.assertEqual(self.dropped(), [2, 1])
 
+    def steps(self):
+        """A list that counts each key the signer steps or derives from the root while the test runs."""
+        counted, real_step, real_at = [], svc.spool.step, svc.spool.key_at
+        self.enterContext(mock.patch.object(svc.spool, "step", lambda k: counted.append(1) or real_step(k)))
+        self.enterContext(mock.patch.object(svc.spool, "key_at", lambda *a: counted.append(1) or real_at(*a)))
+        return counted
+
+    def after_a_flush(self):
+        """Five lines flushed: the signer's next is 5 and its key cache holds the key there."""
+        self.live()
+        for k in range(5):
+            self.pre(f"a{k}", 1 + k)
+        return self.flush(6)
+
+    def test_a_low_seal_with_made_up_drops_steps_no_key_however_many_calls_send_it(self):
+        """The C1 cost class: a seal at or below the signer's next that names more drops than it has counted was checked
+        from the root key, up to 131,072 steps a call; the drops are the agent's word."""
+        a = self.run
+        seq = self.after_a_flush()
+        counted = self.steps()
+        for j in range(50):   # below the signer's next: an honest hook's total never grows there, so no key is stepped for it
+            self.send_batch(a, [], {"n": 2, "dropped": 100 + j, "mac": "0" * 64, "last": True}, seq + j, a["run_id"])
+        for j in range(50, 100):   # at its next, the cache holds the key: no step either
+            self.send_batch(a, [], {"n": 5, "dropped": 100 + j, "mac": "0" * 64, "last": True}, seq + j, a["run_id"])
+        self.assertEqual(counted, [])
+        claims = self.wins()[1:]
+        self.assertEqual(({w["integrity"] for w in claims}, sum(w["dropped"] for w in claims)), ({"seal bad"}, 0))
+        self.assertEqual(self.outages()[0], "warn")
+
+    def test_a_last_call_of_lines_the_run_has_counts_its_drops_once_with_the_cache_warm_and_steps_nothing(self):
+        """D2 with the cost bounded: the seal at the signer's next is checked with the cached key."""
+        a = self.run
+        seq = self.after_a_flush()
+        self.sp.drop(a["run_id"], None, 2)
+        [(lines, sealed, skip)] = self.sp.batches()
+        counted = self.steps()
+        self.send_batch(a, lines, sealed, seq + skip, a["run_id"])
+        self.send_batch(a, lines, sealed, seq + skip + 1, a["run_id"])
+        self.assertEqual((counted, self.dropped()[1:]), ([], [2, 0]))
+        self.assertEqual(self.wins()[1]["integrity"], "ok")
+
+    def test_after_a_restart_that_check_steps_from_the_root_once_and_the_next_call_steps_nothing(self):
+        a = self.run
+        seq = self.after_a_flush()
+        self.sp.drop(a["run_id"], None, 2)
+        [(lines, sealed, skip)] = self.sp.batches()
+        self.restart(snapshots=False)
+        counted = self.steps()
+        self.send_batch(a, lines, sealed, seq + skip, a["run_id"])
+        self.assertEqual(len(counted), 5)   # (to the signer's next, once)
+        self.send_batch(a, lines, sealed, seq + skip + 1, a["run_id"])
+        for j in range(5):   # a made-up claim at its next, again and again: the cache was filled
+            self.send_batch(a, [], {"n": 5, "dropped": 9 + j, "mac": "0" * 64, "last": True}, seq + skip + 2 + j, a["run_id"])
+        self.assertEqual(len(counted), 5)
+        self.assertEqual(self.dropped()[1:3], [2, 0])
+
     def test_the_drops_a_closed_run_counted_are_not_counted_again_by_the_next_runs_account(self):
         """spool_dropped is kept past run.final (final_run), as spool_next is."""
         a = self.run

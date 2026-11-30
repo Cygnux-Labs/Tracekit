@@ -380,8 +380,11 @@ a second outage that cuts the flush short does not change (its later calls come 
 outage's remaining lines too), `base` the stream's last client_seq before its first call. `last` is the hook's word and is
 not under the seal's MAC: the signer stores it and reads it for nothing (a flush is still going while a window's seal counts
 lines past its `next`, and `dropped` is the seal's total less what the signer has counted), so no warning, no epoch and no
-account turns on it. A seal at or below the index the signer holds is checked, from the root key, only when it names
-events the signer hasn't counted; one that fails is `seal bad` and counts none. `integrity` is `ok`, `edited at i` (a line's MAC failed), `truncated at i` (an index is missing
+account turns on it. A seal at the index the signer holds that names events the signer hasn't counted is checked with
+the key the signer cached there (stepped from the root once for a spool whose cache is cold, which the check fills); one
+that fails is `seal bad` and counts none. A seal below that index naming more events than the signer has counted can't
+come from an honest hook, whose total grows only with its line count: it is `seal bad` with no key stepped, and counts
+none. A seal below it naming no new events is a replay, and nothing is said. `integrity` is `ok`, `edited at i` (a line's MAC failed), `truncated at i` (an index is missing
 before a line) or `seal bad`; a tail the seal counts and no call brought is said by the verifiers, from the windows. The
 signer refuses a call whose seal doesn't count past its last line (`invalid_request`): such a seal needs no key, and
 would pass a cut tail.
