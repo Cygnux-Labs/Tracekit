@@ -1,17 +1,22 @@
 """What each coding agent's own window shows of Tracekit (claude_code.SHOWS): a notable call that ran and the session's
-summary in the app's message field, a held call in the app's own prompt, a block's reason with its `[see it: …]` link.
-Each case runs the app's hook (harness_hooks.run) on a payload of its documented shape and pins the JSON it writes."""
+summary in the app's message field, a block's `[see it: …]` link (with the viewer's token only where the model can't read
+it). Each case runs the app's hook (harness_hooks.run) on a payload of its documented shape and pins the JSON it writes."""
 import io
 import json
 import os
 import sys
 import threading
+import time
 import unittest
 from unittest import mock
 
 import adapter_contract as ac
 from tracekit import agent_hooks
 from tracekit.integrations import claude_code, harness_hooks
+from tracekit.policy2.engine import Engine
+from tracekit.sdk import autospawn
+from tracekit.signer import notice
+from tracekit.signer.service import SignerService
 from tracekit.testing import FakeSigner
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "harness")
@@ -35,10 +40,12 @@ SAYS = {"codex": lambda cmd: payload("codex", cmd), "gemini": lambda cmd: payloa
         "qwen": lambda cmd: payload("qwen", cmd), "codebuddy": lambda cmd: payload("codebuddy", cmd),
         "droid": lambda cmd: {"session_id": "n-1", "hook_event_name": "PreToolUse", "tool_name": "Execute",
                               "tool_input": {"command": cmd}}}
-# an app whose window shows a block's reason, and the field it is in
+# an app whose window shows a block, the field the model reads it in, and the one only the person sees (if there is one)
 BLOCKS = {"codex": lambda out: out["hookSpecificOutput"]["permissionDecisionReason"], "gemini": lambda out: out["reason"],
-          "cursor": lambda out: out["user_message"], "cline": lambda out: out["errorMessage"],
+          "cursor": lambda out: out["agent_message"], "cline": lambda out: out["errorMessage"],
           "copilot": lambda out: out["permissionDecisionReason"]}
+PERSON = {"codex": lambda out: out["systemMessage"], "gemini": lambda out: out["systemMessage"],
+          "cursor": lambda out: out["user_message"]}
 
 
 class Notices(unittest.TestCase):
@@ -56,11 +63,12 @@ class Notices(unittest.TestCase):
         agent = mock.patch.object(claude_code, "AGENT", claude_code.AGENT)
         agent.start()
         self.addCleanup(agent.stop)
-        self.decision, self.ids, self.sent, self.completed, mutex = "allow", [], [], [], threading.Lock()
+        self.decision, self.ids, self.sent, self.completed, self.methods, mutex = "allow", [], [], [], [], threading.Lock()
         self.signer = FakeSigner(lambda tool, args: (self.decision, self.ids))
 
         def handle(identity, frame):
             with mutex:
+                self.methods.append(frame["method"])
                 if frame["method"] == "decide":
                     self.sent.append(frame["tool"])
                 if frame["method"] == "complete":
@@ -132,62 +140,74 @@ class Notices(unittest.TestCase):
         end = {"conversation_id": "n-1", "hook_event_name": "sessionEnd", "reason": "exit"}
         self.assertEqual(self.hook("cursor", end)[1], "{}")
 
-    def asks(self, harness, mode, build):
+    def test_the_summary_is_built_after_the_run_is_closed(self):
+        self.hook("codex", payload("codex", "pytest -q"))
+        self.hook("codex", dict(payload("codex", "pytest -q"), hook_event_name="PostToolUse", tool_response={"output": "ok"}))
+        self.hook("codex", {"session_id": "n-1", "hook_event_name": "SessionEnd", "reason": "exit", "cwd": "/w"})
+        self.assertIn("read", self.methods)
+        self.assertLess(self.methods.index("close_run"), self.methods.index("read"))
+
+    def test_a_hold_is_a_block_in_every_app_and_mode(self):
         self.decision, self.ids = "ask", ["TK-A003"]
-        return self.hook(harness, dict(build("git push --force"), permission_mode=mode))
+        for harness in SAYS:
+            for mode in ("default", "yolo", "auto-edit", "bypassPermissions", None):
+                with self.subTest(harness=harness, mode=mode):
+                    p = dict(SAYS[harness]("git push --force"), permission_mode=mode)
+                    if mode is None:
+                        del p["permission_mode"]
+                    code, out, err = self.hook(harness, p)
+                    self.assertNotEqual(code, 0)
+                    self.assertNotIn('"ask"', out)
+                    self.assertIn("HELD, nothing ran", out + err)
 
-    def test_qwen_and_codebuddy_put_a_held_call_to_their_own_prompt(self):
-        for harness in ("qwen", "codebuddy"):
-            with self.subTest(harness=harness):
-                code, out, err = self.asks(harness, "default", SAYS[harness])
-                self.assertEqual((code, err), (0, ""))
-                said = json.loads(out)["hookSpecificOutput"]
-                self.assertEqual((said["hookEventName"], said["permissionDecision"]), ("PreToolUse", "ask"))
-                self.assertRegex(said["permissionDecisionReason"], rf"^Your agent wants to run git push --force: .*\. Allow\?\n"
-                                                                   rf"Allowing records it as allowed by you in "
-                                                                   rf"{'Qwen Code' if harness == 'qwen' else 'CodeBuddy Code'}\. "
-                                                                   rf"\[see it: ")
-                self.assertEqual(set(json.loads(out)), {"hookSpecificOutput"})
+    def blocked(self, harness, p, event=None):
+        code, out, err = self.hook(harness, p, event)
+        return json.loads(out), err
 
-    def test_a_held_call_the_app_ran_after_asking_is_recorded_as_the_apps_word(self):
-        self.asks("qwen", "default", SAYS["qwen"])
-        done = dict(SAYS["qwen"]("git push --force"), hook_event_name="PostToolUse", tool_response={"output": "ok"})
-        self.assertEqual(self.hook("qwen", done)[0], 0)
-        self.assertEqual([c.get("app_allowed") for c in self.completed], [{"harness": "qwen-code", "via": "prompt"}])
-
-    def test_a_hold_stays_a_block_where_the_apps_prompt_may_not_be_the_persons(self):
-        for harness, mode in (("qwen", "yolo"), ("qwen", "auto-edit"), ("qwen", None), ("codebuddy", "bypassPermissions"),
-                              ("codebuddy", None), ("codex", "default"), ("gemini", "default"), ("droid", "default")):
-            with self.subTest(harness=harness, mode=mode):
-                p = dict(SAYS[harness]("git push --force"), permission_mode=mode)
-                if mode is None:
-                    del p["permission_mode"]
-                self.decision, self.ids = "ask", ["TK-A003"]
-                code, out, err = self.hook(harness, p)
-                self.assertNotEqual(code, 0)
-                self.assertNotIn('"ask"', out)
-                self.assertIn("HELD, nothing ran", out + err)
-        with mock.patch.dict(os.environ, {claude_code.ASK_ENV: "0"}):
-            code, out, _ = self.asks("qwen", "default", SAYS["qwen"])
-        self.assertEqual(code, 2)
-
-    def test_a_block_the_app_shows_ends_with_the_link(self):
-        self.decision, self.ids = "deny", ["TK-D007"]
-        cases = {"codex": payload("codex", "rm -rf ~"), "gemini": payload("gemini", "rm -rf ~"),
-                 "cursor": payload("cursor", "rm -rf ~"),
-                 "copilot": {"sessionId": "n-1", "toolCallId": "c1", "toolName": "bash", "toolArgs": {"command": "rm -rf ~"}}}
+    def cases(self, command):
+        cases = {"codex": payload("codex", command), "gemini": payload("gemini", command),
+                 "cursor": payload("cursor", command),
+                 "copilot": {"sessionId": "n-1", "toolCallId": "c1", "toolName": "bash", "toolArgs": {"command": command}}}
         with open(os.path.join(DATA, "cline.json"), encoding="utf-8") as f:
             cline = json.load(f)[0]
         cases["cline"] = cline["payload"]
-        for harness, p in cases.items():
-            with self.subTest(harness=harness):
-                code, out, err = self.hook(harness, p, "preToolUse" if harness == "copilot" else cline.get("event") if harness == "cline" else None)
-                reason = BLOCKS[harness](json.loads(out))
-                self.assertTrue(reason.startswith("[tracekit] BLOCKED, nothing ran"), reason)
-                self.assertTrue(reason.endswith(f"\n{SEE}"), reason)
-                self.assertLessEqual(len(reason), 500)
+        events = {"copilot": "preToolUse", "cline": cline.get("event")}
+        return [(h, p, events.get(h)) for h, p in cases.items()]
 
-    def test_a_block_the_app_does_not_show_carries_no_link(self):
+    def test_a_block_the_app_shows_ends_with_the_link_where_the_model_cannot_read_it(self):
+        self.decision, self.ids = "deny", ["TK-D007"]
+        for harness, p, event in self.cases("rm -rf ~"):
+            with self.subTest(harness=harness):
+                out, err = self.blocked(harness, p, event)
+                reason = BLOCKS[harness](out)
+                self.assertTrue(reason.startswith("[tracekit] BLOCKED, nothing ran"), reason)
+                self.assertLessEqual(len(reason), 500)
+                if harness in PERSON:   # a field only the person sees; the model's reason has no link
+                    self.assertNotIn("[see it:", reason + err)
+                    self.assertTrue(PERSON[harness](out).endswith(SEE), out)
+                else:
+                    self.assertTrue(reason.endswith(f"\n{SEE}"), reason)
+
+    def test_the_viewer_token_never_reaches_a_field_the_model_reads(self):
+        os.makedirs(autospawn.data_dir(), exist_ok=True)
+        with open(os.path.join(autospawn.data_dir(), notice.URL_FILE), "w", encoding="utf-8") as f:
+            f.write("http://127.0.0.1:59999/?token=SECRETTOKEN")
+        for decision, ids in (("deny", ["TK-D007"]), ("ask", ["TK-A003"])):
+            self.decision, self.ids = decision, ids
+            for harness, p, event in self.cases("git push --force"):
+                with self.subTest(harness=harness, decision=decision):
+                    out, err = self.blocked(harness, p, event)
+                    model = json.dumps({k: v for k, v in out.items() if k not in ("systemMessage", "user_message")})
+                    self.assertNotIn("token=", model + err)
+                    if harness in PERSON:   # the person still gets the link that opens the call
+                        self.assertIn("token=SECRETTOKEN", PERSON[harness](out))
+                    reason = BLOCKS[harness](out)
+                    self.assertLessEqual(len(reason), 500)
+                    # the fit keeps the refuse command of a hold and the Agent line of a stop (a hold's longer Agent line
+                    # is the line a 500-character message gives up, test_hook_v2)
+                    self.assertIn("reject" if decision == "ask" else "\nAgent: ", reason)
+
+    def test_an_app_that_shows_no_block_carries_no_link(self):
         self.decision, self.ids = "deny", ["TK-D007"]
         for harness in ("qwen", "codebuddy", "droid"):
             with self.subTest(harness=harness):
@@ -198,7 +218,59 @@ class Notices(unittest.TestCase):
     def test_every_app_in_the_table_is_one_the_hooks_know(self):
         self.assertLessEqual(set(claude_code.SHOWS), set(agent_hooks.AGENT_NAMES.values()) | {"claude-code"})
         for agent, shows in claude_code.SHOWS.items():
-            self.assertTrue(shows.say or shows.ask or shows.block, agent)   # (an app that shows nothing is not listed)
+            self.assertTrue(shows.say or shows.block, agent)   # (an app that shows nothing is not listed)
+
+
+class RefusedHold(unittest.TestCase):
+    """Qwen Code and CodeBuddy Code send no PostToolUse for a call the person refuses in their own prompt (and Qwen's
+    headless mode and subagents turn an ask into a deny under the same payload), so a hold there is a block: the record
+    can't tell a refusal from a run, and would write an executed_against_policy gap for a call that never ran."""
+
+    def setUp(self):
+        d = ac.tmpdir(self)
+        env = mock.patch.dict(os.environ, {"TRACEKIT_RUNTIME_DIR": os.path.join(d, "run"), "HOME": os.path.join(d, "home"),
+                                           "USERPROFILE": os.path.join(d, "home"),
+                                           "LOCALAPPDATA": os.path.join(d, "home", "local"),
+                                           "XDG_DATA_HOME": os.path.join(d, "home", "data"),
+                                           "TRACEKIT_CLIENT_HOME": os.path.join(d, "client"),
+                                           "TRACEKIT_NOTIFY": "0", "TRACEKIT_VIEW_LINKS": "0"})
+        env.start()
+        self.addCleanup(env.stop)
+        for k in ("TRACEKIT_FAIL_CLOSED", "TRACEKIT_POLICY", claude_code.WAIT_ENV, claude_code.ASK_ENV):
+            os.environ.pop(k, None)
+        agent = mock.patch.object(claude_code, "AGENT", claude_code.AGENT)
+        agent.start()
+        self.addCleanup(agent.stop)
+        self.dir = ac.tmpdir(self)
+        self.service = SignerService(self.dir, policy=Engine({"ask": [{"id": "R-PUSH", "tool": "^Bash$", "pattern": "push"}]}),
+                                     grace_s=0)
+        self.addCleanup(self.service.close)
+        os.environ["TRACEKIT_SIGNER"] = ac._serve(self, self.service.handle_frame)
+
+    def hook(self, harness, p):
+        out, err = io.StringIO(), io.StringIO()
+        return harness_hooks.run(harness, json.dumps(p), out, err), out.getvalue(), err.getvalue()
+
+    def test_a_held_call_in_default_mode_is_blocked_and_leaves_no_false_gap(self):
+        for harness, tool in (("qwen", "run_shell_command"), ("codebuddy", "Bash")):
+            with self.subTest(harness=harness):
+                sid = f"{harness}-refused"
+                base = {"session_id": sid, "transcript_path": None, "cwd": "/w"}
+                self.hook(harness, {**base, "hook_event_name": "SessionStart", "source": "startup"})
+                code, out, err = self.hook(harness, {**base, "hook_event_name": "PreToolUse", "tool_name": tool,
+                                                     "tool_input": {"command": "git push origin main"},
+                                                     "tool_use_id": "t1", "permission_mode": "default"})
+                self.assertEqual(code, 2)
+                self.assertNotIn('"ask"', out)
+                self.assertIn("HELD, nothing ran: apr-", err)
+                run_id = claude_code._load(claude_code._state(sid))["run_id"]
+                self.hook(harness, {**base, "hook_event_name": "SessionEnd", "reason": "other"})   # no PostToolUse came
+                self.service.sweep(time.monotonic() + 1)
+                with open(os.path.join(self.dir, "store", "records.jsonl"), "rb") as f:
+                    events = [e for e in (json.loads(line)["event"] for line in f.read().splitlines())
+                              if e["run_id"] == run_id]
+                self.assertEqual([e["data"] for e in events if e["type"] == "capture.gap"
+                                  and e["data"].get("kind") == "executed_against_policy"], [])
 
 
 if __name__ == "__main__":

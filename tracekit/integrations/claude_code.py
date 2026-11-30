@@ -15,8 +15,7 @@ hook fails exits 1, an error the harness shows without blocking. A call the poli
 at once with one message (stopped): why, what to do instead, for a hold its approval's id and the commands that answer
 it, and what the agent does (Claude Code: also the deny reason the model reads and a systemMessage the person sees,
 _block; the other apps SHOWS names get a line in their own message field, harness_hooks writing OUT in their JSON); in
-Claude Code's dev mode (and Qwen Code's and CodeBuddy Code's `default` mode) a hold goes to the app's own prompt
-instead (`ask`, _may_ask): the person's
+Claude Code's dev mode a hold goes to Claude Code's own prompt instead (`ask`, _may_ask): the person's
 answer there reaches the signer only as the harness's word, `app_allowed` on the call's result (PostToolUse): the
 signer records it as an `approval.harness` ext record, and a same-user signer then writes no executed_against_policy gap;
 once a person approves a held call, the agent's retry of the same call (the same tool and
@@ -159,17 +158,19 @@ TALLY = "tally"   # _state(sid, TALLY): what the session's calls did, for the su
 ASK_ENV = "TRACEKIT_ASK"   # 0: a held call is blocked with its approval's commands, never put to Claude Code's prompt
 ASK_MODES = ("default", "acceptEdits", "plan", "auto")   # permission modes whose prompt a hook's `ask` reaches
 # What an app shows the person in its own window: its name; `say`: a call that runs can carry a message (a
-# systemMessage, which handle and the SessionEnd summary fill); `ask`: the permission modes in which a hook's `ask` is the
-# person's own prompt (none: a hold stays a block); `block`: a block's reason reaches the person, so it ends with the
-# `[see it: ...]` link. From the apps' hook docs; docs/notices.md says which are confirmed on a screen.
+# systemMessage, which handle and the SessionEnd summary fill); `block`: where a block's `[see it: ...]` link goes:
+# "apart", a field only the person sees (the link carries the viewer's token, which the model must never read), or
+# "inline", the reason the model reads too (the link is then only the `tracekit view --dev` pointer). A hold stays a
+# block in every app but Claude Code, which has its own prompt (_may_ask). From the apps' hook docs; docs/notices.md says
+# which are confirmed on a screen.
 # lean: an app not named shows nothing in its window (`tracekit watch` does); add it when its docs name a field
-Shows = namedtuple("Shows", "app say ask block", defaults=(False, (), False))
-SHOWS = {"claude-code": Shows("Claude Code", True, ASK_MODES, True), "codex": Shows("Codex", True, (), True),
-         "gemini-cli": Shows("Gemini CLI", True, (), True), "qwen-code": Shows("Qwen Code", True, ("default",)),
-         "droid": Shows("Factory Droid", True), "codebuddy-code": Shows("CodeBuddy Code", True, ("default",)),
-         "cursor": Shows("Cursor", block=True), "copilot": Shows("Copilot CLI", block=True),
-         "cline": Shows("Cline", block=True)}
-OUT = {}   # what handle leaves for harness_hooks to write in the app's own JSON (agent_hooks._reply): say, ask
+Shows = namedtuple("Shows", "app say block", defaults=(False, ""))
+SHOWS = {"claude-code": Shows("Claude Code", True), "codex": Shows("Codex", True, "apart"),
+         "gemini-cli": Shows("Gemini CLI", True, "apart"), "qwen-code": Shows("Qwen Code", True),
+         "droid": Shows("Factory Droid", True), "codebuddy-code": Shows("CodeBuddy Code", True),
+         "cursor": Shows("Cursor", block="apart"), "copilot": Shows("Copilot CLI", block="inline"),
+         "cline": Shows("Cline", block="inline")}
+OUT = {}   # what handle leaves for harness_hooks to write in the app's own JSON (agent_hooks._reply): say, link
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 TESTS = re.compile(r"(?:^|[\s;&|(])(?:pytest|py\.test|tox|jest|vitest|rspec|phpunit|(?:npm|yarn|pnpm|bun)(?: run)? test|"
                    r"(?:go|cargo|dotnet|mvn|gradle|make|swift|deno|flutter) test)\b")
@@ -280,10 +281,11 @@ def _at(run, d):
     return f"#call={run.run_id}:{d.get('run_seq', 0)}"
 
 
-def _see(frag):
-    """`[see it: URL]`, the link that opens `frag` in the viewer (tracekit.signer.notice.see), or the command that opens it."""
+def _see(frag, token=True):
+    """`[see it: URL]`, the link that opens `frag` in the viewer (tracekit.signer.notice.see), or the command that opens it.
+    Not `token`: only the command, for text the model reads (the viewer's token opens everything it shows)."""
     from tracekit.signer import notice
-    return notice.see(autospawn.data_dir(), frag)
+    return notice.see(autospawn.data_dir() if token else None, frag)
 
 
 def _person_line(msg, what, frag=""):
@@ -304,8 +306,10 @@ def _block(msg, what="a call", frag=""):
     if AGENT == "claude-code":
         print(json.dumps({"systemMessage": _person_line(msg, what, frag), "hookSpecificOutput": {
             "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": msg}}))
-    elif _shows().block:   # the app shows the reason: its last line is the link (agent_hooks._reply keeps it whole)
-        print(_see(frag), file=sys.stderr)
+    elif (block := _shows().block) == "apart":   # the person-only field gets the link (agent_hooks._reply)
+        OUT["link"] = _see(frag)
+    elif block:   # the model reads the reason too: its last line is the pointer, never the token (agent_hooks._reply keeps it whole)
+        print(_see(frag, token=False), file=sys.stderr)
     return 2
 
 
@@ -348,11 +352,10 @@ def _risk(tool, args, d, how=None):
 
 
 def _may_ask(client, p):
-    """Whether a held call goes to the app's own prompt (`ask`) instead of being blocked: in dev mode, in a
-    permission mode whose prompt a hook's ask reaches (not bypassPermissions or dontAsk, which answer it themselves; an
-    app that names no mode is never asked), unless TRACEKIT_ASK=0. System mode keeps the block: there an approval is
-    the signer's, from another identity."""
-    return os.environ.get(ASK_ENV) != "0" and p.get("permission_mode") in _shows().ask \
+    """Whether a held call goes to Claude Code's own prompt (`ask`) instead of being blocked: in dev mode, in a
+    permission mode whose prompt a hook's ask reaches (not bypassPermissions or dontAsk, which answer it themselves),
+    unless TRACEKIT_ASK=0. System mode keeps the block: there an approval is the signer's, from another identity."""
+    return AGENT == "claude-code" and os.environ.get(ASK_ENV) != "0" and p.get("permission_mode") in ASK_MODES \
         and not system_signer(client.signer)
 
 
@@ -398,13 +401,18 @@ def _unanswered(sid):
     return [str(c.get("said") or c.get("tool") or "a call") for _, c in _open_calls(sid) if c.get("prompted")]
 
 
-def _summary(client, run, sid):
+def _so_far(sid):
+    """What `_summary` reads from the session's own state files: its tally, the calls its prompt left unanswered, and the
+    calls decided while the signer was down."""
+    down = _load(_state(sid, HOOK_DECIDED)) or []
+    return _load(_state(sid, TALLY)) or {}, _unanswered(sid), [x.get("decision") for x in down if isinstance(x, dict)]
+
+
+def _summary(client, run, sid, so_far=None):
     """The line the person sees when a turn ends: what the session's calls did so far, whether the recording has gaps,
-    and how to open the run; None when nothing happened since the last one."""
-    path = _state(sid, TALLY)
-    t = _load(path) or {}
-    unanswered, down = _unanswered(sid), _load(_state(sid, HOOK_DECIDED)) or []
-    down = [x.get("decision") for x in down if isinstance(x, dict)]
+    and how to open the run; None when nothing happened since the last one. `so_far`: `_so_far(sid)` taken earlier, as
+    _unfinished removes the state it reads."""
+    t, unanswered, down = so_far or _so_far(sid)
     now = [t.get("calls", 0), t.get("stopped", 0), t.get("failed", 0), len(unanswered), len(down)]
     if not any(now) or t.get("shown") == now:
         return None
@@ -425,7 +433,7 @@ def _summary(client, run, sid):
     other = t.get("failed", 0) - broke
     parts += [f"{other} other call{'s' * (other != 1)} failed"] * (other > 0)
     parts += [f"{stopped} stopped"] * bool(stopped)
-    parts += [f"{len(unanswered)} not run, refused or unanswered in {_shows().app}'s prompt ({'; '.join(unanswered[-3:])})"
+    parts += [f"{len(unanswered)} not run, refused or unanswered in Claude Code's prompt ({'; '.join(unanswered[-3:])})"
               ] * bool(unanswered)
     parts += [f"{down.count(kind)} {kind} while the signer was down" for kind in ("blocked", "allowed") if kind in down]
     parts += [f"{len(risky)} risky action{'s' * (len(risky) != 1)} ({'; '.join(risky[-3:])})"] * bool(risky)
@@ -1102,16 +1110,12 @@ def _pre(client, p, sid, tid, end=None):
                                       f"{see_it}; take it back before it runs with `{bang}{cmd} revoke {aid}`.",
                                       "wait as the first line says, then make the identical call again; if it is "
                                       "held again, tell the person and pass on what it says."))
-            if _may_ask(client, p):   # the app's own prompt; the person's answer reaches the signer only as _post says
-                app = _shows().app
-                keep(approval_id=aid, prompted=True, said=_what(tool, args), risky=_risk(tool, args, d, f"allowed by you in {app}'s prompt")[1])
-                reason = (f"Your agent wants to run {_what(tool, args)}: {_why(d)}. Allow?\n"
-                          f"Allowing records it as allowed by you in {app}. {_see(f'#approval={aid}')}")
-                if AGENT == "claude-code":
-                    print(json.dumps({"hookSpecificOutput": {
-                        "hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": reason}}))
-                else:
-                    OUT["ask"] = reason   # agent_hooks._reply writes it as the app's ask
+            if _may_ask(client, p):   # Claude Code's own prompt; the person's answer reaches the signer only as _post says
+                keep(approval_id=aid, prompted=True, said=_what(tool, args), risky=_risk(tool, args, d, "allowed by you in Claude Code's prompt")[1])
+                print(json.dumps({"hookSpecificOutput": {
+                    "hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason":
+                    f"Your agent wants to run {_what(tool, args)}: {_why(d)}. Allow?\n"
+                    f"Allowing records it as allowed by you in Claude Code. {_see(f'#approval={aid}')}"}}))
                 return 0
             return block(stopped(f"HELD, nothing ran: {aid}{_rules(d['rule_ids'])}"
                                   + (f", expires {expires}." if expires else "."), reason,
@@ -1603,7 +1607,7 @@ def _unfinished(client, sid):
         call, st = _load(path), _load(_state(sid))
         if isinstance(call, dict) and st and call.get("run_id") == st["run_id"] and "tool_call_id" in call:
             try:
-                why = AGENT == "claude-code" and call.get("prompted") and call.get("approval_id") and _unrun_reason(
+                why = call.get("prompted") and call.get("approval_id") and _unrun_reason(
                     st.get("transcript"), call["tool_call_id"])
                 if why:
                     run, _ = _run(client, sid, register=False)
@@ -1677,13 +1681,8 @@ def _handle(client, p, event, sid, tid, end=None):
         _run(client, sid, send="observe", source=f"gptme:tool-undecided:{name}"[:256], trust="untrusted", value=value)
         return 0
     if event == "SessionEnd":   # not at Stop: a background subagent's call may still be running then
-        if AGENT != "claude-code" and _shows().say:   # the app has no Stop hook here: its summary is the session's, before
-            try:                                         # _unfinished clears the tally and the calls it counts
-                run, _ = _run(client, sid, register=False)
-                if said := run and _summary(client, run, sid):
-                    OUT["say"] = [said]
-            except Exception:   # advice only: the session ends without it
-                pass
+        summing = AGENT != "claude-code" and _shows().say   # the app has no Stop hook here: its summary is the session's
+        so_far = _so_far(sid) if summing else None   # (_unfinished removes the state it reads)
         _unfinished(client, sid)
         run, _ = _run(client, sid, register=False)
         try:
@@ -1695,6 +1694,12 @@ def _handle(client, p, event, sid, tid, end=None):
         except RPCError as e:
             if e.code not in GONE:   # closed already (idle), or a signer reset: only the state is left
                 raise
+        if run and summing:   # the session's summary, after the run is closed: it reads the whole run, and a hook has 1 s
+            try:
+                if said := _summary(client, run, sid, so_far):
+                    OUT["say"] = [said]
+            except Exception:   # advice only: the session ends without it
+                pass
         transcript = (run.registered.get("transcript") if run else None) or _transcript(p)
         marker = _state(sid, ENDED)
         files.write_json(marker, _seen(transcript) or {})  # the next hook can see the marker as soon as state is gone

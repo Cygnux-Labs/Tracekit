@@ -1343,8 +1343,6 @@ def normalise(harness, p):
         if ev in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
             out["tool_name"], out["tool_input"] = tool(harness, p.get("tool_name") or "?", p.get("tool_input"))
             out["tool_use_id"] = p.get("tool_use_id")
-            if harness in ("qwen", "codebuddy") and "permission_mode" in p:   # claude_code._may_ask: the prompt a hook's ask reaches
-                out["permission_mode"] = p["permission_mode"]
             # a sub-agent's call, under Claude Code's field name; an id the event format can't hold stays the main
             # agent's rather than costing the call's signed records on the v1 hook
             if aid := subagent_id(p.get("agent_id")):
@@ -2173,10 +2171,11 @@ def _fit(lines, limit=500):
 def _reply(harness, stdout, allowed, msg, is_pre, shown=None):
     # a block message in at most 500 characters, whole lines only (_fit). The hook's outcome, its last line and the lines
     # that go on from it (sdk.client.stopped's: Why, Instead, Person, Agent), goes first (before a waiting line); a
-    # longer one loses its last lines, never half of one. A `[see it: …]` last line (claude_code._block, for an app that
-    # shows a block's reason) is kept whole after them.
-    # `shown`: what claude_code.handle left for the person (OUT): `say`, lines for the app's message field, and `ask`, the
-    # prompt a held call goes to; built only when there is something to say, so an ordinary call writes what it did
+    # longer one loses its last lines, never half of one. A `[see it: …]` last line (claude_code._block, for an app whose
+    # block reason the model reads too) is the `tracekit view --dev` pointer, kept whole after them.
+    # `shown`: what claude_code.handle left for the person (OUT): `say`, lines for the app's message field, and `link`,
+    # a block's link with the viewer's token, which goes only in a field the model doesn't read; built only when there is
+    # something to say, so an ordinary call writes what it did
     shown = shown or {}
     lines = msg.split("\n")
     link = lines.pop() if len(lines) > 1 and lines[-1].startswith("[see it: ") else ""   # (one_line would defuse it)
@@ -2184,16 +2183,19 @@ def _reply(harness, stdout, allowed, msg, is_pre, shown=None):
     start = max((i for i, x in enumerate(lines) if not x.startswith(STOPPED_LINES)), default=0)
     msg = _fit([*lines[start:], *lines[:start]], 500 - len(link) - bool(link)) + (f"\n{link}" if link else "")
     say = " ".join(shown.get("say", ()))   # each already one line, its link the signer's (one_line would defuse it)
+    head = msg.split("\n")[0]
+    apart = {"systemMessage": f"{head} {shown['link']}"} if shown.get("link") else {}
     if harness == "cursor":
         if is_pre:
             stdout.write(json.dumps({"permission": "allow"} if allowed else
-                                    {"permission": "deny", "user_message": msg, "agent_message": msg}))
+                                    {"permission": "deny", "user_message": f"{msg}\n{shown['link']}" if shown.get("link") else msg,
+                                     "agent_message": msg}))
         else:
             stdout.write("{}")
     elif harness == "gemini":
         # stdout must be JSON only; a deny only for a tool call
         stdout.write(json.dumps({"systemMessage": say} if allowed and say else {} if allowed or not is_pre else
-                                {"decision": "deny", "reason": msg}))
+                                {"decision": "deny", "reason": msg, **apart}))
     elif harness == "antigravity":
         # agy reads stdout as its hook result message: only documented fields (another fails the hook), on every event.
         # `allow` leaves the call to agy's own permissions, as the other hooks' exit 0 does
@@ -2208,13 +2210,9 @@ def _reply(harness, stdout, allowed, msg, is_pre, shown=None):
         stdout.write(json.dumps({"permissionDecision": "deny", "permissionDecisionReason": msg or "Blocked by Tracekit"}))
     elif harness in ("codex", "interpreter", "droid", "codebuddy") and not allowed and is_pre:
         stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                        "permissionDecisionReason": msg or "Blocked by tracekit"}}))
-    elif allowed and (say or shown.get("ask")):   # a message on a call that runs, or the app's own prompt for a held one
-        out = {"systemMessage": say} if say else {}
-        if shown.get("ask") and is_pre:
-            out["hookSpecificOutput"] = {"hookEventName": "PreToolUse", "permissionDecision": "ask",
-                                         "permissionDecisionReason": shown["ask"]}
-        stdout.write(json.dumps(out))
+                                                        "permissionDecisionReason": msg or "Blocked by tracekit"}, **apart}))
+    elif allowed and say:   # a message on a call that runs
+        stdout.write(json.dumps({"systemMessage": say}))
     stdout.flush()
 
 

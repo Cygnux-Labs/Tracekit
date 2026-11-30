@@ -134,25 +134,30 @@ but Claude Code's is **from the app's docs, to be confirmed with a screenshot**:
 | App | (a) a held call | (b) a block | (c) a call that runs | (d) the summary |
 |---|---|---|---|---|
 | Claude Code | its own prompt: `ask` | one line to you, the reason to the model | `systemMessage` | `systemMessage` at Stop |
-| Codex CLI | a block with the approval's commands | the reason (`permissionDecisionReason`, "Blocked"), with the link | `systemMessage` | `systemMessage` at SessionEnd, if Codex runs it (its docs list Stop only) |
-| Gemini CLI | a block, as Codex | the `reason`, and stderr, with the link | `systemMessage` ("shown immediately") | `systemMessage` at SessionEnd |
-| Qwen Code | its own prompt: `permissionDecision: "ask"`, only in its `default` permission mode | the stderr reason, to the model; no link | `systemMessage` | `systemMessage` at SessionEnd |
+| Codex CLI | a block with the approval's commands | the reason (`permissionDecisionReason`, "Blocked") to the model; the link in `systemMessage` | `systemMessage` | `systemMessage` at SessionEnd, if Codex shows it: its docs list SessionEnd, but document `systemMessage` for Stop, not SessionEnd |
+| Gemini CLI | a block, as Codex | the `reason`, and stderr, to the model; the link in `systemMessage` | `systemMessage` ("shown immediately") | `systemMessage` at SessionEnd, best effort: Gemini CLI doesn't wait for SessionEnd |
+| Qwen Code | a block, as Codex | the stderr reason, to the model; no link | `systemMessage` | `systemMessage` at SessionEnd |
 | Factory Droid | a block | to the model, which is told to pass it on; no link | `systemMessage` ("a hook warning") | `systemMessage` at SessionEnd |
-| CodeBuddy Code | its own prompt: `ask`, only in its `default` permission mode | to the model; no link | `systemMessage` | `systemMessage` at SessionEnd |
-| Cursor | a block | `user_message`, with the link | nothing | nothing |
-| Copilot CLI | a block | `permissionDecisionReason`, with the link | nothing | nothing |
-| Cline | a block (it cancels the whole task) | `errorMessage`, with the link | nothing | nothing |
+| CodeBuddy Code | a block, as Codex | to the model; no link | `systemMessage` | `systemMessage` at SessionEnd |
+| Cursor | a block | `user_message` with the link; `agent_message` to the model without it | nothing | nothing |
+| Copilot CLI | a block | `permissionDecisionReason`, with the `tracekit view --dev` pointer | nothing | nothing |
+| Cline | a block (it cancels the whole task) | `errorMessage`, with the `tracekit view --dev` pointer | nothing | nothing |
 | Antigravity CLI, OpenCode, Kilo Code, goose, Crush, Devin, gptme, OpenHands, jcode, Kiro CLI, Open Interpreter, Hermes Agent | a block | to the model, or not documented; no link | nothing | nothing |
 
 What a hold looks like where it stays a block: `HELD, nothing ran: apr-…`, why, and the commands that answer it
 (`tracekit approvals approve apr-…`). Run them in a terminal of yours, or answer in the viewer's approvals page; a `!`
 prefix is Claude Code's, Gemini CLI's and Codex's own shell escape and is added only there.
 
-Why an app's hold is still a block: Qwen Code and CodeBuddy Code put their own prompt up only in the `default`
-permission mode (in another mode their `ask` might be answered without you, which the record would then call yours);
+Why an app's hold is still a block: Qwen Code and CodeBuddy Code have a prompt of their own, but the record can't tell a
+refusal from a run in these apps yet (a refused call sends no result, and their headless mode and subagents answer an
+`ask` without you), so a hold there is a block, and the record never says a call ran that did not;
 Copilot CLI and Antigravity CLI send no permission mode, so Tracekit can't tell whether their prompt is yours; Cursor's
 `ask` works in its shell hook, which Tracekit doesn't install; Hermes Agent's `approve` waits inside its own plugin.
-A hold you answered in an app's prompt is recorded as that app's word, as Claude Code's is, with the app's name.
+Only a hold you answered in Claude Code's prompt is recorded as the app's word.
+
+A block's link carries the viewer's token, which opens everything the viewer shows. It goes only in a field the person
+sees and the model doesn't (`systemMessage` for Codex and Gemini CLI, `user_message` for Cursor); where an app has no
+such field (Copilot CLI, Cline) the model-visible reason carries the `tracekit view --dev` pointer instead.
 
 Where the table says nothing, the app has no field for it: **`tracekit watch`** in any terminal prints each sentence with
 its link, and the viewer has the record ([limits](limits.md#signer-and-capture)).
