@@ -39,6 +39,25 @@ RESERVED_IDS = {"TK-UNKNOWN-TOOL", "TK-SQL-PARSE", "TK-SHELL-PARSE", "TK-SOURCE-
                 "TK-GRANT",
                 "TK-HOOK-BLOCKED",   # tracekit audit's id for a call an agent's hook denies before the policy
                 privacy.HIDDEN_CODE}
+# a plain reason for each reserved id the engine or signer gives itself that ENGINE_REASONS has none for: what a notice
+# or a viewer tells a person when its rule id names one (a test keeps every reserved id worded)
+RESERVED_REASONS = {
+    "TK-UNKNOWN-TOOL": "a tool the policy does not map", "TK-OVERSIZE": "arguments too large to check",
+    "TK-ENGINE-ERROR": "the policy engine failed on these arguments, so the call was denied",
+    "TK-ARGS-INVALID": "arguments the signer could not read, so it refused the call",
+    "TK-LIMIT-SUM": "a sum limit counts this call and its amount could not be read",
+    "TK-CONSTRAINT": "your request in this run said not to do this, so a person must approve it",
+    "TK-HOLD": "the run is held by an incident: every call waits for a person",
+    "TK-QUARANTINE": "the run is quarantined by an incident: its calls are refused",
+    "TK-APPROVED": "a person approved this call", "TK-GRANT": "a payment grant a person gave covers this call",
+    "TK-HOOK-BLOCKED": "the agent's Tracekit hook denied this call before the policy decided it"}
+
+
+def reserved_reason(rule_id):
+    """The plain reason of a reserved rule id, or None for any other id."""
+    return (ENGINE_REASONS.get(rule_id) or {}).get("reason") or RESERVED_REASONS.get(rule_id)
+
+
 # the reason and remedy the signer gives with an id the engine gives itself, as with a rule's own: fixed text, never
 # the call's
 ENGINE_REASONS = {"TK-A2A-NAME": {

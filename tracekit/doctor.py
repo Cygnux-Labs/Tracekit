@@ -74,13 +74,27 @@ DEV_OK = ("dev setup OK: every call is decided and recorded, but the agent runs 
           "system mode or Tracekit Box close that (D-PROCESS-BOUNDARY)")
 
 
+NO_HOOKS = ("dev setup: no coding-agent hooks are installed, so only agents that use the Tracekit SDK "
+            "(tracekit.instrument()) are recorded; a coding agent's calls (Claude Code, Codex, ...) are neither decided "
+            "nor recorded")
+
+
+def _no_hooks(results):
+    """The fix of a setup with no coding-agent hooks (D-HOOKS-PRESENT says so, as info or as init --no-hooks chose), else None."""
+    for r in results:
+        if r["id"] == "D-HOOKS-PRESENT" and (r["status"] == INFO or r["detail"].startswith("no Claude Code hooks")):
+            return r["fix"] or "to record Claude Code too: tracekit init --dev --v2"
+
+
 def verdict(results):
     """The line a person reads first: what the checks add up to. A dev profile's own warning (D-PROCESS-BOUNDARY: it
-    runs as you) and nothing else says the dev setup is healthy."""
+    runs as you) and nothing else says the dev setup is healthy, and only when hooks record the coding agent."""
     fails = [r for r in results if r["status"] == FAIL]
     warns = [r for r in results if r["status"] == WARN]
     if fails:
         return f"FAIL: {len(fails)} of {len(results)} checks failed" + (f", {len(warns)} warned" if warns else "")
+    if _no_hooks(results):
+        return f"{NO_HOOKS}; {_no_hooks(results)}"
     if warns and all(r["id"] == "D-PROCESS-BOUNDARY" and r["detail"] == install.DEV_MODE_POINTER for r in warns):
         return DEV_OK
     if warns:

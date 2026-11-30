@@ -233,8 +233,19 @@ class TestHookOnRealSigner(ac.OnReal, unittest.TestCase):
                if e["type"] in ("policy.decision", "tool.result")]
         self.assertEqual(got, [("policy.decision", "main-call", "main", None),
                                ("tool.result", "main-call", "main", None),
-                               ("policy.decision", "sub-call", sub["agent_id"], "main"),
-                               ("tool.result", "sub-call", sub["agent_id"], "main")])
+                               ("policy.decision", "sub-call", "general-purpose:" + sub["agent_id"], "main"),
+                               ("tool.result", "sub-call", "general-purpose:" + sub["agent_id"], "main")])
+
+    def test_a_subagents_type_is_kept_beside_its_id_when_the_event_format_holds_both(self):
+        """The payload's agent_type names what kind of sub-agent made the call (a viewer shows it); one that would push
+        the id past the format's 200 characters, or isn't text, leaves the id alone."""
+        for i, (kind, signed) in enumerate((("Explore", "Explore:a1"), ("x" * 200, "a1"), (7, "a1"), ("", "a1"))):
+            tcid, args = f"sub-{i}", {"command": f"echo {i}", "description": "Print"}
+            with self.subTest(agent_type=kind):
+                self.assertEqual(self.d.hook("PreToolUse", tcid, "Bash", args, agent_id="a1", agent_type=kind), (0, ""))
+                got = [e["agent_id"] for e in self.events(self.d.run()) if e["type"] == "policy.decision"
+                       and e["data"]["tool_use_id"] == tcid]
+                self.assertEqual(got, [signed])
 
     def test_a_subagent_id_the_event_format_cannot_hold_is_signed_as_the_main_agents(self):
         """An agent_id the signer would refuse (not a string of 1 to 200 characters) or the client could not send (a
