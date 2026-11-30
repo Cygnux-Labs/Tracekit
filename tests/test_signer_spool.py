@@ -1216,8 +1216,11 @@ class Round6(Outages):
     def steps(self):
         """A list that counts each key the signer steps or derives from the root while the test runs."""
         counted, real_step, real_at = [], svc.spool.step, svc.spool.key_at
-        self.enterContext(mock.patch.object(svc.spool, "step", lambda k: counted.append(1) or real_step(k)))
-        self.enterContext(mock.patch.object(svc.spool, "key_at", lambda *a: counted.append(1) or real_at(*a)))
+        for name, wrapper in (("step", lambda k: counted.append(1) or real_step(k)),
+                              ("key_at", lambda *a: counted.append(1) or real_at(*a))):
+            patcher = mock.patch.object(svc.spool, name, wrapper)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         return counted
 
     def after_a_flush(self):

@@ -27,7 +27,9 @@ class Steps(Outages):
         def step(k):
             self.taken += self.counting
             return real_step(k)
-        self.enterContext(mock.patch.object(spool, "step", step))
+        patcher = mock.patch.object(spool, "step", step)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def quiet(self):
         self.s.quotas.take_event = lambda *a, **k: None   # (the buckets pace real time: not the point here)
