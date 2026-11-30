@@ -213,6 +213,51 @@ class Translate(unittest.TestCase):
         self.assertEqual((policy["tape"], policy["title"]), ("STATE", "OPENSHELL POLICY · approved"))
         self.assertIn("by user:dev@example.com · policy 3f3f3f3f3f3f3f3f", policy["text"])
 
+    def test_the_hooks_workspace_effect_is_a_row_with_counts_for_its_call(self):
+        change = {"path_commitment": "hmac-sha256:" + "a1" * 32, "size": 2}
+        [row] = self.feed(v2rec(4, "ext", {
+            "name": "workspace.effect", "tool_call_id": "t1", "source": "hook", "scan": "git", "more": 2,
+            "truncated": False, "elapsed_ms": 5, "salt_id": "ab" * 16, "changes": [
+                {**change, "op": "created"}, {**change, "op": "modified"}, {**change, "op": "deleted"},
+                {**change, "op": "deleted"}]}, source="signer", tool_call_id="t1"))
+        self.assertEqual((row["tape"], row["title"]), ("EFFECT", "WORKSPACE · 6 file(s) changed"))
+        self.assertIn("file names are kept privately", row["text"])
+        self.assertNotIn("committed", row["text"])
+        self.assertEqual((row["v2"]["workspace"], row["v2"]["tool_use_id"]),
+                         ({"created": 1, "modified": 1, "deleted": 2, "more": 2, "truncated": False}, "t1"))
+        self.assertNotIn("effect", row["v2"])   # the hook's word about files: no kernel sensor's effect, never joined
+
+    def test_a_cut_look_says_it_could_not_finish_only_when_it_was_cut(self):
+        """"The hook saw 0 file(s) change · the scan was cut short" sat on a plain `ls`: it read as an alarm, and as
+        saying nothing changed."""
+        def row(truncated, changes):
+            [r] = self.feed(v2rec(4, "ext", {"name": "workspace.effect", "tool_call_id": "t1", "source": "hook",
+                                             "scan": "git", "more": 0, "truncated": truncated, "elapsed_ms": 5,
+                                             "salt_id": "ab" * 16, "changes": changes}, source="signer",
+                                  tool_call_id="t1"))
+            return r
+        change = {"path_commitment": "hmac-sha256:" + "a1" * 32, "size": 2, "op": "created"}
+        cut = row(True, [])
+        self.assertEqual(cut["title"], "WORKSPACE · the hook could not finish looking for file changes")
+        self.assertIn("can't say none changed", cut["text"])
+        self.assertNotIn("cut short", row(False, [change])["text"])
+        self.assertIn("may have missed some", row(True, [change])["text"])
+
+    def test_the_workspace_row_names_the_files_when_the_vault_gave_their_paths(self):
+        change = {"path_commitment": "hmac-sha256:" + "a1" * 32, "size": 2}
+        rec = v2rec(4, "ext", {"name": "workspace.effect", "tool_call_id": "t1", "source": "hook", "scan": "git",
+                               "more": 0, "truncated": False, "elapsed_ms": 5, "salt_id": "ab" * 16,
+                               "paths_commitment": "hmac-sha256:" + "c3" * 32,
+                               "changes": [{**change, "op": "modified"}, {**change, "op": "created"}]},
+                    source="signer", tool_call_id="t1")
+        self.assertTrue(view.wanted(rec))
+        tr = view.Translator(SERVER)
+        tr.content[("r1", 4)] = {"paths": ["app.py", "tests/test_x.py"]}
+        [row] = tr.feed(rec)
+        self.assertEqual(row["v2"]["workspace"]["files"], [["modified", "app.py"], ["created", "tests/test_x.py"]])
+        [bare] = self.feed(rec)   # a viewer that can't read the vault: the counts
+        self.assertNotIn("files", bare["v2"]["workspace"])
+
     def test_egress_network_totals_are_structured_effects_without_a_call_claim(self):
         [row] = self.feed(v2rec(7, "effect.observed", {
             "observer": "mtls:spiffe://acme/egress", "kind": "net", "host": "example.com", "port": 443,
@@ -291,23 +336,53 @@ class Translate(unittest.TestCase):
                          v2rec(3, "run.label", {"label": "secrets_access", "action": "add", "by": "signer",
                                                 "inherited": {"run_id": "r0", "run_seq": 4}}))
         self.assertEqual([(r["tape"], r["severity"], r["title"]) for r in rows],
-                         [("HOLD", "med", "RUN LABEL · secrets_access"),
-                          ("HOLD", "info", "RUN LABEL CLEARED · secrets_access"),
-                          ("HOLD", "med", "RUN LABEL · secrets_access")])
+                         [("HOLD", "med", "RUN MARKED · may have read a secret"),
+                          ("HOLD", "info", "RUN MARK CLEARED · may have read a secret"),
+                          ("HOLD", "med", "RUN MARKED · may have read a secret")])
+        tail = (". A later call that a run-condition rule reads this for is held for a person, unless that rule "
+                "only records.")
         self.assertEqual([r["text"] for r in rows], [
-            "set by this run's record 0: a later call a run condition reads it for is held for a person (recorded "
-            "only, under a rule in shadow)",
-            'by alice · "test values"',
-            "inherited from run r0, of the same requester: a later call a run condition reads it for is held for a "
-            "person (recorded only, under a rule in shadow)"])
+            "set by this run's record 0" + tail, 'by alice · "test values"',
+            "inherited from run r0, of the same requester" + tail])
+
+    def test_a_label_a_gap_set_is_a_low_note_not_a_med_alert_on_normal_use(self):
+        """A client gap marks the run as maybe having read a secret; no secret was touched, and the row said so twice."""
+        gap, label = self.feed(v2rec(7, "capture.gap", {"kind": "client_counter_gap"}),
+                               v2rec(8, "run.label", {"label": "secrets_access", "action": "add", "by": "signer",
+                                                      "source": 7}))
+        self.assertEqual((label["severity"], label["title"]), ("low", "RUN MARKED · may have read a secret"))
+        self.assertIn("the run's record has a gap (record 7), so Tracekit can't rule that out", label["text"])
+        self.assertNotIn("shadow", label["text"])
 
     def test_a_self_cleared_label_is_a_warning(self):
         # a dev signer's own user cleared it: whom the agent runs as, so it may have been the agent
         rows = self.feed(v2rec(1, "run.label", {"label": "secrets_access", "action": "clear", "by": "person",
                                                 "identity": "uid:501", "person": "uid:501", "self_cleared": True}))
         self.assertEqual([(r["tape"], r["severity"], r["title"]) for r in rows],
-                         [("HOLD", "med", "RUN LABEL SELF-CLEARED · secrets_access")])
+                         [("HOLD", "med", "RUN MARK SELF-CLEARED · may have read a secret")])
         self.assertIn("the run's own user on a dev signer", rows[0]["text"])
+
+    def test_the_end_of_turn_marker_is_an_event_not_an_input_the_run_read(self):
+        reg, stop = self.feed(v2rec(0, "run.registered", {"agent": {"name": "claude-code"}}),
+                              v2rec(1, "input.observed", {"source": "claude-code:Stop", "trust": "trusted",
+                                                          "output": {"hash": "sha256:o", "size": 0}}))
+        self.assertEqual((stop["tape"], stop["title"]), ("SIGNER", "TURN ENDED · claude-code"))
+        self.assertNotIn("content the run read", stop["text"])
+
+    def test_a_session_end_says_the_agents_app_closed_it_not_that_the_session_ended(self):
+        """Any client can call close_run (the hook at a person's session end, the agent's own code): "the session ended" was a guess, "closed by the agent's app" is true either way."""
+        end, = self.feed(v2rec(9, "run.closing", {"reason": "close_run"}))
+        self.assertEqual(end["reason"], "closed by the agent's app")
+
+    def test_a_times_in_a_row_are_the_persons_clock_with_its_zone_not_utc(self):
+        with mock.patch.dict(os.environ, {"TZ": "Asia/Kolkata"}):
+            time.tzset()
+            try:
+                self.assertEqual(view._hms("2026-10-10T17:00:34.1Z"), "22:30:34 IST")
+            finally:
+                os.environ.pop("TZ", None)
+        time.tzset()
+        self.assertEqual(view._hms(None), "?")
 
     def test_a_run_writer_is_a_row_in_words(self):
         rows = self.feed(v2rec(1, "run.writer", {"identity": "uid:990777", "stream": "s2", "gateway": True}))
@@ -330,7 +405,7 @@ class Translate(unittest.TestCase):
         added = self.feed(*recs)[:2]
         self.assertEqual([(r["tape"], r["title"]) for r in added],
                          [("HOLD", "CONSTRAINT · keep a file unchanged"), ("HOLD", "CONSTRAINT · don't push")])
-        self.assertIn("the file is committed, not named", added[0]["text"])
+        self.assertIn("the file is kept privately, not named", added[0]["text"])
         rv = view.review(recs, mock.Mock(integrity="VERIFIED", assurance="dev; records ed25519"), "verified")
         self.assertEqual((rv["constraints"], rv["constraint_holds"]),
                          ([{"kind": "keep a file unchanged", "seq": 1}, {"kind": "don't push", "seq": 2}], 1))
@@ -349,8 +424,8 @@ class Translate(unittest.TestCase):
         self.assertEqual((gap["tape"], gap["title"], gap["text"], gap["v2"]["kind"]),
                          ("GAP", "GAP · events the client sent never arrived", "stream s skipped · 3 events missed",
                           "client_counter_gap"))
-        self.assertEqual(final["reason"], "final · head run_seq 2 · coverage L2 · reconciled 0 · unreconciled "
-                                          "hook_missing 1 · provider-run tools 2")
+        self.assertEqual(final["reason"], "the run ended after 2 records · calls seen through the signer's decisions · 0 matched "
+                                          "between them · 1 not matched (a call the model asked for was never decided) · 2 run by the model provider")
         signer = view.SIGNER_RUN[1]
         epoch, refused = self.feed(
             v2rec(0, "signer.epoch", {"keys": [{"kid": "sha256:6cb1e807d62770b7", "alg": "ed25519"}]}, run=signer),
@@ -361,7 +436,8 @@ class Translate(unittest.TestCase):
             self.assertEqual((r["signer"], r["agent"], r["tape"]), (True, "signer", "SIGNER"))
         self.assertEqual(epoch["text"], "1 signing key(s): ed25519 6cb1e807d627")
         self.assertEqual((refused["title"], refused["text"]),
-                         ("SIGNER REFUSED 2 · forbidden", "from uid:501 · 17:00:34 UTC–17:00:35 UTC"))
+                         ("SIGNER REFUSED 2 · forbidden", f"from uid:501 · {view._hms('2026-10-10T17:00:34.1Z')}–{view._hms('2026-10-10T17:00:35.1Z')}"))
+        self.assertNotIn("UTC", refused["text"] if time.tzname[0] != "UTC" else "")
 
     def test_inputs_reads_and_signed_findings_are_rows_in_words(self):
         """An observed input, the viewer's own content reads and a findings run's signed findings were ALERT rows of
@@ -439,6 +515,48 @@ class Translate(unittest.TestCase):
         self.assertEqual(view.review(recs[:4], rep, "verified")["permissions"], {"expired": 1})
         self.assertEqual(view.review(recs, rep, "verified")["permissions"], {"expired": 1})
 
+    def test_a_hold_the_apps_prompt_allowed_comes_to_allowed_in_the_app_and_a_gap_that_stands_ran_anyway(self):
+        """The signer's approval.harness record, written in place of the call's executed_against_policy gap, makes the held
+        call "allowed by you in Claude Code (the app's word)": no approval, and not a call that ran anyway. One written
+        beside its gap (a signer that is not same-user) is not that: the call still ran anyway."""
+        def run(in_place):
+            return [v2rec(1, "policy.decision", {"tool_use_id": "c1", "tool": "Bash", "decision": "ask", "decision_id": "d1",
+                                                 "rule_ids": ["TK-A056"]}),
+                    v2rec(2, "approval.request", {"approval_id": "apr-1", "binding": {"tool_call_id": "c1", "tool": "Bash"},
+                                                  "rule_ids": ["TK-A056"]}, tool_call_id="c1"),
+                    v2rec(3, "ext", {"name": "approval.harness", "tool_call_id": "c1", "source": "hook",
+                                     "harness": "claude-code", "via": "prompt", "in_place_of_gap": in_place},
+                          tool_call_id="c1", source="signer"),
+                    v2rec(4, "tool.result", {"tool_use_id": "c1", "ok": True, "decision_id": "d1"}, tool_call_id="c1")]
+        rep = mock.Mock(integrity="VERIFIED", assurance="dev")
+        word = "allowed by you in Claude Code (the app's word)"
+        self.assertEqual(dict(view.review(run(True), rep, "verified")["permissions"]), {word: 1})
+        self.assertEqual(dict(view.review(run(False), rep, "verified")["permissions"]),
+                         {"not answered · ran anyway": 1})
+        [note] = self.feed(*run(True))[-2:-1]
+        self.assertEqual((note["title"], note["v2"]["app_allowed"]), ("HELD CALL ALLOWED IN CLAUDE CODE", word))
+        [odd] = self.feed(*run(False))[-2:-1]
+        self.assertNotIn("app_allowed", odd["v2"])
+
+    def test_the_hold_the_signer_closed_when_the_call_ran_in_place_is_no_wait_and_no_abandon(self):
+        """The signer closes the hold of a call the app's prompt allowed (approval.abandoned, APP_RAN): the tape says the
+        hold is closed, not that the adapter withdrew it, and the call's outcome stays the app's word."""
+        from tracekit.signer.pipeline import APP_RAN
+        recs = [v2rec(1, "policy.decision", {"tool_use_id": "c1", "tool": "Bash", "decision": "ask", "decision_id": "d1",
+                                             "rule_ids": ["TK-A056"]}),
+                v2rec(2, "approval.request", {"approval_id": "apr-1", "binding": {"tool_call_id": "c1", "tool": "Bash"},
+                                              "rule_ids": ["TK-A056"]}, tool_call_id="c1"),
+                v2rec(3, "ext", {"name": "approval.harness", "tool_call_id": "c1", "source": "hook",
+                                 "harness": "claude-code", "via": "prompt", "in_place_of_gap": True},
+                      tool_call_id="c1", source="signer"),
+                v2rec(4, "approval.abandoned", {"approval_id": "apr-1", "reason": APP_RAN}, tool_call_id="c1", source="signer"),
+                v2rec(5, "tool.result", {"tool_use_id": "c1", "ok": True, "decision_id": "d1"}, tool_call_id="c1")]
+        rep = mock.Mock(integrity="VERIFIED", assurance="dev")
+        self.assertEqual(dict(view.review(recs, rep, "verified")["permissions"]),
+                         {"allowed by you in Claude Code (the app's word)": 1})
+        closed = self.feed(*recs)[-2]
+        self.assertEqual((closed["title"], closed["text"], closed["v2"]["approval"]), ("HOLD CLOSED · Bash", APP_RAN, "app_ran"))
+
     def test_each_held_call_comes_to_one_outcome_and_a_use_nobody_answered_is_no_refusal(self):
         """Three holds nobody answered read "0 waiting · 6 answered": an abandoned one read expired (the use refused
         after it repeats the signer's state, expired), and the SDK's use of an approval nobody had answered yet read
@@ -465,12 +583,12 @@ class Translate(unittest.TestCase):
         words = [(r["title"], r["text"], r["v2"]["approval"]) for r in rows if r["v2"].get("approval")
                  and r["v2"]["approval"] != "requested"]
         self.assertEqual(words, [
-            ("APPROVAL ABANDONED · Bash", "withdrawn by the agent's adapter before anyone answered: the call did not run · "
+            ("APPROVAL ABANDONED · Bash", "withdrawn by the agent's adapter, not answered in Tracekit: the call did not run · "
              "no answer; moved on", "abandoned"),
             ("APPROVAL ALREADY ENDED · Bash", "abandoned before the call tried to run: the call did not run", "ended"),
             ("APPROVAL NOT ANSWERED YET · Bash", "not answered yet when the call tried to run: the call did not run",
              "unanswered"),
-            ("APPROVAL EXPIRED · Bash", "expired before anyone answered", "expired")])
+            ("APPROVAL EXPIRED · Bash", "not answered in Tracekit before it expired: this approval ran no call", "expired")])
 
     def test_a_use_refused_because_a_person_revoked_it_reads_revoked(self):
         """A person revoked an agent's approval and the call came to use it: the signer refuses it as rejected (the
@@ -771,7 +889,8 @@ class Translate(unittest.TestCase):
                                             "via": None, "self_approved": True, "break_glass": False, "seq": 6}])
         self.assertEqual(rv["gaps"], {"signer_unavailable": 1, "reconcile.hook_missing": 1})
         self.assertEqual(rv["coverage"], {"layers": ["L2", "L3"], "reconciled": 4, "unreconciled": {},
-                                          "provider_executed": 0})
+                                          "provider_executed": 0, "words": "calls seen through the signer's decisions "
+                                          "and the model's own tool requests · 4 matched between them"})
         self.assertEqual(rv["first"], {"allow": 2, "deny": 3, "ask": 5, "approval": 6, "gap:signer_unavailable": 7,
                                        "gap:reconcile.hook_missing": 8})
         self.assertEqual((rv["first_ts"], rv["last_ts"]), ("2026-10-10T17:00:01.000000Z", "2026-10-10T17:00:10.000000Z"))
@@ -919,6 +1038,7 @@ class View(unittest.TestCase):
         run_id = self.finished_run()
         feed = store_feed(self, {"data_dir": self.d})
         self.report(feed, run_id)
+        feed.close()   # the watcher writes a run's state back from a copy it took before: it would undo what this sets
         key = ("default", run_id)
         self.assertIsNotNone(feed.rows(observe.ALL, *key))
         with feed.lock:   # the watcher failed it; the cached answer stays (the same covered count)
@@ -948,12 +1068,8 @@ class View(unittest.TestCase):
             def __getattr__(self, name):
                 return getattr(self.r, name)
 
-        me = threading.current_thread()
-
         def reader(cfg, **kw):
             r = real_reader(cfg, **kw)
-            if threading.current_thread() is not me:   # the feed's own threads open readers too: not this request's
-                return r
             opened.append(1)
             return Behind(r) if len(opened) == 1 else r
         with mock.patch.object(view, "reader", side_effect=reader):
@@ -1217,6 +1333,65 @@ class View(unittest.TestCase):
         self.assertEqual([r["title"] for r in rows if r.get("title") == "CONTENT NOT SHOWN"], ["CONTENT NOT SHOWN"])
         self.assertNotIn("tampered", json.dumps([r.get("tool_input") for r in rows]))
 
+    def test_a_run_is_named_by_the_first_prompt_a_person_typed_only_where_content_is_shown(self):
+        """#1205: a run was named by its agent and id. Where the viewer shows content its review carries the first
+        prompt a person typed (not one a program sent through an SDK), cut to one line; a viewer without content
+        carries none."""
+        bodies, storage = {}, self.service.log.storage
+
+        def a_run(*prompts):
+            run = self.client.run(agent="claude-code")
+            for source, text in prompts:
+                bodies[(run.run_id, run.observe(text, source, trust="trusted")["run_seq"])] = text
+            run.decide("c1", "Bash", {"command": "ls"})
+            run.complete("c1")
+            run.close()
+            self.assertTrue(wait_for(lambda: list(storage.iter_run("default", run.run_id))[-1]["event"]["type"] ==
+                                     "run.final" and (storage.checkpoint_latest() or (0,))[0] == storage.tree.size, 20))
+            return run.run_id
+        named = a_run(("claude-code:sdk:UserPromptSubmit", "a program's request"),
+                      ("claude-code:UserPromptSubmit", "  fix the failing test in app.py and push\n"),
+                      ("claude-code:UserPromptSubmit", "then the docs"))
+        long = a_run(("codex:UserPromptSubmit", "rename the billing module " * 10))
+        lines = a_run(("claude-code:UserPromptSubmit", "fix the login test\nit fails on CI only"))
+        quiet = a_run()
+        feed = store_feed(self, {"data_dir": self.d}, content=lambda rid, recs: {
+            r["event"]["run_seq"]: bodies[(rid, r["event"]["run_seq"])] for r in recs
+            if (rid, r["event"]["run_seq"]) in bodies})
+        rv = {run_id: self.report(feed, run_id)[-1]["review"] for run_id in (named, long, lines, quiet)}
+        self.assertEqual(rv[named]["prompt"], "fix the failing test in app.py and push")
+        self.assertEqual((len(rv[long]["prompt"]), rv[long]["prompt"][-1]), (view.PROMPT_MAX, "…"))
+        self.assertEqual(rv[lines]["prompt"], "fix the login test…")
+        self.assertEqual((rv[quiet]["content"], "prompt" in rv[quiet]), (True, False))   # the page's fallback name
+        plain = store_feed(self, {"data_dir": self.d})
+        self.assertFalse({"content", "prompt"} & set(self.report(plain, named)[-1]["review"]))
+
+    def test_a_growing_run_keeps_the_first_prompt_it_was_named_by(self):
+        """#1205: a run still being written is read again at each checkpoint, its prompt maybe in a later read than its
+        first. A run with no prompt yet is named by the first one that comes, and keeps that name when another comes."""
+        bodies, storage = {}, self.service.log.storage
+        feed = store_feed(self, {"data_dir": self.d}, content=lambda rid, recs: {
+            r["event"]["run_seq"]: bodies[(rid, r["event"]["run_seq"])] for r in recs
+            if (rid, r["event"]["run_seq"]) in bodies})
+        run = self.client.run(agent="claude-code")
+
+        def grow(call, prompt=None):   # the run's review once the feed has read its newest records
+            if prompt:
+                bodies[(run.run_id, run.observe(prompt, "claude-code:UserPromptSubmit", trust="trusted")["run_seq"])] = \
+                    prompt
+            run.decide(call, "Bash", {"command": "ls"})
+            self.client.call("checkpoint_nudge", {})
+            size = len(list(storage.iter_run("default", run.run_id)))
+
+            def latest():
+                rvs = [r["review"] for r in self.rows(feed, run.run_id) if r.get("review")]
+                return rvs and rvs[-1].get("records") == size and rvs[-1]
+            self.assertTrue(wait_for(latest, 15))
+            return latest()
+        self.assertEqual((grow("c1")["content"], "prompt" in grow("c2")), (True, False))
+        self.assertEqual(grow("c3", "fix the login test")["prompt"], "fix the login test")
+        self.assertEqual(grow("c4", "now the docs")["prompt"], "fix the login test")
+
     def test_asked_and_said_show_beside_the_call_and_findings_beside_the_integrity(self):
         """#309: a transcript's prompt and thinking (their retained content) show as what was asked and said, the
         thinking labelled by its form; the run's findings are FINDING alerts and review lines, never in the integrity
@@ -1453,7 +1628,7 @@ class View(unittest.TestCase):
         fake = mock.Mock(runs={("default", "r1"): {"seqs": list(range(6))}}, tree=mock.Mock(size=6), **UNCHANGED)
         fake.iter_run.side_effect = lambda tenant, rid: iter(recs)
         def verified(reader, tenant, rid, note, *a, **k):   # what the note covers, as the check read it
-            return mock.Mock(integrity="VERIFIED", assurance="dev"), 0, "Integrity: VERIFIED.", recs[:int(note[-1])]
+            return mock.Mock(integrity="VERIFIED", assurance="dev"), 0, f"Integrity: VERIFIED to {note}.", recs[:int(note[-1])]
 
         def rows():
             with feed.lock:
@@ -1476,6 +1651,10 @@ class View(unittest.TestCase):
         self.assertEqual([c.args[3] for c in check.call_args_list], ["note at 3", "note at 5", "note at 6"])
         with feed.lock:
             self.assertEqual([r["review"]["records"] for r in feed.records if r.get("review")], [3, 5, 6])
+            # the review's report is the one of its own checkpoint: EVIDENCE's header names that head
+            self.assertEqual([r["text"].rsplit("\n", 1)[-1] for r in feed.records if r.get("review")],
+                             ["Integrity: VERIFIED to note at 3.", "Integrity: VERIFIED to note at 5.",
+                              "Integrity: VERIFIED to note at 6."])
 
     def test_a_tenants_signer_run_is_the_signer_never_an_agent_run(self):
         signer = ("acme", view.SIGNER_RUN[1])   # content.accessed and content.erased go in each tenant's own
@@ -1971,7 +2150,8 @@ class View(unittest.TestCase):
         why_dir = ts.tmpdir(self)
         feed = store_feed(self, {"data_dir": self.d}, on_run=functools.partial(view.mirror_run, why_dir))
         self.report(feed, run_id)
-        wait_for(lambda: len(os.listdir(why_dir)) == 1, 15)
+        why_id = os.path.basename(_target(why_dir, run_id, "default"))
+        wait_for(lambda: os.listdir(why_dir) == [why_id], 15)   # renamed in, its .import-* staging folder gone
         store = Store(why_dir, out=feed)
         self.assertTrue([r for r in self.rows(feed, run_id) if r.get("v2", {}).get("decision") == "deny"])
         self.assertEqual([a["title"] for a in store.workspace()["alerts"] if "blocked" in a["title"]], [])

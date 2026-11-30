@@ -22,7 +22,7 @@ MCP tools for a person (rule `TK-A044` of the coding pack).
 **1. The first payment is held.** The agent pays the first contractor 120 USDC:
 
 ```text
-[tracekit] HELD, nothing ran: apr-99c7fe5d7ff4ef1014c764c787b56c4f (TK-A044, TK-F006), expires 07:19 UTC.
+[tracekit] HELD, nothing ran: apr-99c7fe5d7ff4ef1014c764c787b56c4f (TK-A044, TK-F006), expires 07:19 CET.
 Why: moving money through an MCP tool (sending, transferring or converting money, or a refund)
 Instead: Check the amount, currency and recipient in the call's arguments before approving it; a refund with no amount refunds in full.
 Person: look with `! tracekit approvals show apr-99c7fe5d7ff4ef1014c764c787b56c4f`; allow once with `! tracekit approvals approve apr-99c7fe5d7ff4ef1014c764c787b56c4f`; refuse with `! tracekit approvals reject apr-99c7fe5d7ff4ef1014c764c787b56c4f`.

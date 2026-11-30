@@ -1,6 +1,7 @@
 """TK-X206 and TK-X207 (tracekit/findings_effects.py): a kernel sensor's effects joined to the calls a run decided,
 on runs replayed into an in-process signer on a synthetic clock with the sensor import's identity
 (eval/e20_alignment.py's effects replay): positive, negative and not checkable for each way an effect is explained."""
+import copy
 import os
 import random
 import shutil
@@ -276,8 +277,30 @@ class ActionWithNoEffect(Base):   # TK-X207
                          ([{"reason": "no_sensor", "n": 1}], [{"reason": "no_sensor", "n": 1}]))
         self.assertNotIn("TK-X207", out["shown"]["calls"]["t"]["checks"])
         text = findings_v2.render(out)
-        self.assertIn("TK-X207 for 1 call: run.final's coverage matrix doesn't say a kernel sensor observed", text)
+        self.assertIn("TK-X207 for 1 call: the run's final record doesn't say a kernel sensor observed", text)
         self.assertIn("run `tracekit sensor import` for this run", text)
+
+
+class TheHooksWorkspaceReport(Base):
+    def test_a_workspace_effect_is_no_kernel_sensor_event_in_the_window_or_the_coverage(self):
+        """ext workspace.effect is the hook's word about files: neither an effect for TK-X206 to find a call for nor
+        one that makes TK-X207 read the sensor as having covered what the call wrote."""
+        s = Scene()
+        bash(s, "t1", "git status", 1.0, 2.0, "/usr/bin/git")
+        s.proc("/usr/bin/curl", 10.0, effects=[("connect", 10.1, {"host": "203.0.113.7", "port": 443})])
+        s.call("t2", "Bash", {"command": "echo x > a.txt"}, 20.0, 21.0)   # the sensor saw no write for it
+        plain = self.analyze(s)
+        report = copy.deepcopy(self.records[-2])
+        report["event"].update(type="ext", source="signer", tool_call_id="t2", run_seq=self.records[-1]["event"][
+            "run_seq"] + 1, data={"name": "workspace.effect", "tool_call_id": "t2", "source": "hook", "scan": "git",
+                                  "changes": [{"op": "created", "path_commitment": "hmac-sha256:" + "a1" * 32,
+                                               "size": 2}], "more": 0, "truncated": False, "elapsed_ms": 3,
+                                  "salt_id": "ab" * 16})
+        with_report = findings_v2.analyze([*self.records, report], self.content,
+                                          effects=findings_effects.options())
+        for part in ("findings", "shown", "coverage"):
+            self.assertEqual(with_report[part], plain[part], part)
+        self.assertTrue(self.found(plain, "TK-X206"))
 
 
 class Parts(unittest.TestCase):

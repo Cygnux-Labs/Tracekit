@@ -481,8 +481,8 @@ class TestTimeline(Case):
         shown = [x for r in ts.records(self.dir) for x in tr.feed(r)]
         self.assertIn("AGENT SUGGESTED APPROVE · pay", [x.get("title") for x in shown])
         texts = [x.get("text", "") for x in shown if x.get("title", "").startswith(("APPROVED", "REJECTED"))]
-        self.assertIn("shadow agent agreed · agreement PAY 1/1", texts[0])
-        self.assertIn("shadow agent disagreed · agreement PAY 1/2", texts[1])
+        self.assertIn("the recording-only agent approver agreed · agreement PAY 1/1", texts[0])
+        self.assertIn("the recording-only agent approver disagreed · agreement PAY 1/2", texts[1])
 
 
 class TestAgentLabels(Case):

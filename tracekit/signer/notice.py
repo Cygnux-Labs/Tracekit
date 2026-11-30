@@ -18,6 +18,7 @@ import functools
 import glob
 import json
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -26,16 +27,24 @@ import threading
 import time
 
 from tracekit.client import remote_url_error
+from tracekit.core import one_line
 
 KINDS = ("ask", "deny", "doing", "did", "gap", "incident")
-OFF_ENV = "TRACEKIT_NOTIFY"   # 0, off, false or no: no desktop notification, whatever signer.yaml says
+OFF_ENV = "TRACEKIT_NOTIFY"   # 0, off, false or no: no desktop notification, whatever signer.yaml says; 1, on, true or yes: the dev signer shows them
 FEED = "notices.jsonl"
-DEV = {"events": list(KINDS), "desktop": True, "feed": True, "slack": None}   # the dev signer's: on a laptop the person is there
 KEPT = 4096   # calls remembered between a decision and its result
 VIEW_ENV, PORT_ENV = "TRACEKIT_VIEW_LINKS", "TRACEKIT_VIEW_PORT"   # VIEW_ENV=0: the dev signer starts no viewer
 URL_FILE, TOKEN_FILE, VIEW_PORT = "view.url", "view.token", 7778
 LOG_FILE, VIEW_START_S = "view.log", 60   # the viewer's own output; how long a slow machine may take to start it
 INCIDENT = ("incident.opened", "run.held", "run.quarantined", "identity.suspension")
+
+
+def dev():
+    """The dev signer's notices: the feed (`tracekit watch`) always, and the desktop only when asked for with
+    $TRACEKIT_NOTIFY=1: a desktop notification can't be clicked open, so the links live in the agent's window and the
+    feed."""
+    on = os.environ.get(OFF_ENV, "").strip().lower() in ("1", "on", "true", "yes")
+    return {"events": list(KINDS), "desktop": on, "feed": True, "slack": None}
 
 
 @functools.lru_cache(maxsize=1)
@@ -56,14 +65,22 @@ def rules():
 
 
 def _why(ids):
+    """What the first of rules `ids` says in words: a pack rule's reason, else a reserved id's (the engine's and the
+    signer's own), else that it is a rule of the person's own policy."""
+    from tracekit.policy2.compile import reserved_reason
     known = rules()
-    said = [known[i]["reason"] for i in ids if i in known and known[i].get("reason")]
-    return (said[0] if said else "something the policy watches").rstrip(".")
+    said = [known[i]["reason"] if i in known and known[i].get("reason") else reserved_reason(i) for i in ids]
+    return next((x for x in said if x), "a rule in your own policy").rstrip(".")
+
+
+def _ids(ids):
+    """The rule ids, last in a sentence: for a person who looks a rule up, never what the sentence is about."""
+    return f" Rules: {', '.join(ids)}." if ids else ""
 
 
 def call_frag(e):
     """The viewer's link fragment that opens the call of record `e`: its run and the record's seq."""
-    return f"#run={e.get('run_id', '')}&seq={e.get('run_seq', 0)}"
+    return f"#call={e.get('run_id', '')}:{e.get('run_seq', 0)}"
 
 
 def run_frag(run_id):
@@ -135,7 +152,7 @@ class Viewer:
                 if not (view_base(self.home) or "").startswith(url):   # not the one an earlier start wrote
                     self._forget()
                 return
-            env = {k: os.environ[k] for k in autospawn._ENV if k in os.environ}
+            env = autospawn.environ()   # the runtime dir too: the viewer reads the signer's content on its socket
             with open(os.path.join(self.home, LOG_FILE), "ab") as log:   # why a viewer didn't start is kept
                 self.proc = subprocess.Popen(
                     [*autospawn.PYTHON, "-m", "tracekit", "view", "--dev", "--host", "127.0.0.1", "--port", str(port)],
@@ -171,15 +188,18 @@ class Viewer:
             self._forget()
 
 
+APPS = {"claude-code": "Claude Code"}   # approval.harness's `harness`, as a person names the app
+
+
 def _where(d):
-    return f"{d.get('tool', 'a tool')}; {', '.join(d.get('rule_ids') or ())}".rstrip("; ")
+    return d.get("tool", "a tool")
 
 
 class Words:
     """Records to sentences, one signer's stream at a time: it remembers a call between its decision and its result."""
 
     def __init__(self):
-        self.calls = collections.OrderedDict()   # tool_use_id -> [tool, what it is, whether it ran under an approval]
+        self.calls = collections.OrderedDict()   # tool_use_id -> [tool, what it is, whether it ran under an approval or the app's allow, the app]
         self.decisions = {}                      # decision_id -> (tool, rule_ids), until its approval request
 
     def _keep(self, table, key, value):
@@ -188,12 +208,17 @@ class Words:
             table.pop(next(iter(table)))
 
     def __call__(self, e):
-        """(kind, sentence, viewer link fragment) of record event `e`, or None when it is none to tell."""
+        """(kind, sentence, viewer link fragment) of record event `e`, or None when it is none to tell. The sentence is
+        one line whatever the agent put in the tool name or any other field it chose (one_line)."""
+        said = self._say(e)
+        return said and (said[0], one_line(said[1]), said[2])
+
+    def _say(self, e):
         t, d = e["type"], e["data"]
         if t == "policy.decision":
             ids, tool = d.get("rule_ids") or [], d.get("tool", "a tool")
             if d["decision"] == "deny":
-                return ("deny", f"Your agent tried this and Tracekit stopped it: {_why(ids)} ({_where(d)}).",
+                return ("deny", f"Your agent tried this and Tracekit stopped it: {_why(ids)} ({_where(d)}).{_ids(ids)}",
                         call_frag(e))
             if d["decision"] == "ask":
                 self._keep(self.decisions, d.get("decision_id"), (tool, ids))
@@ -205,20 +230,24 @@ class Words:
             if risky:
                 what = "reading a secret" if secret else _why([i for i in ids if known.get(i, {}).get("when")])
                 self._keep(self.calls, d.get("tool_use_id"), [tool, what, True])
-                return ("doing", f"Your agent is {what if secret else 'doing something risky: ' + what} ({_where(d)}).",
+                return ("doing", f"Your agent is {what if secret else 'doing something risky: ' + what} ({_where(d)}).{_ids(ids)}",
                         call_frag(e))
             return None
         if t == "approval.request":
             tool, ids = self.decisions.get(d.get("decision_id"), ("a tool", d.get("rule_ids") or []))
-            return "ask", (f"Your agent is trying this and waits for you: {_why(ids)} ({tool}; {', '.join(ids)}). Are you sure? "
-                           f"`tracekit approvals show {d['approval_id']}`"), f"#approval={d['approval_id']}"
+            return "ask", (f"Your agent is trying this and waits for you: {_why(ids)} ({tool}). Are you sure? "
+                           f"`tracekit approvals show {d['approval_id']}`.{_ids(ids)}"), f"#approval={d['approval_id']}"
         if t == "approval.consumed" and d.get("tool_use_id") in self.calls:
             self.calls[d["tool_use_id"]][2] = True
+            return None
+        if t == "ext" and d.get("name") == "approval.harness" and d.get("in_place_of_gap") and d.get("tool_call_id") in self.calls:
+            self.calls[d["tool_call_id"]][2:] = [True, APPS.get(d.get("harness"), "the app")]
             return None
         if t == "tool.result":
             call = self.calls.pop(d.get("tool_use_id"), None)
             if call and call[2] and d.get("ok"):
-                return "did", f"Your agent just did this: {call[1]} ({call[0]}).", call_frag(e)
+                after = f" after you allowed it in {call[3]}" if len(call) > 3 else ""
+                return "did", f"Your agent just did this{after}: {call[1]} ({call[0]}).", call_frag(e)
             return None
         if t == "capture.gap":
             if d.get("kind") == "executed_against_policy":
@@ -227,7 +256,7 @@ class Words:
             return "gap", f"The record has a gap: {d.get('reason') or d.get('kind', 'unknown')}.", call_frag(e)
         if t in INCIDENT:
             return "incident", (f"Tracekit {t.replace('.', ' ')}: {d.get('trigger') or d.get('state') or 'see the viewer'}"
-                                f"{' (' + ', '.join(d['rule_ids']) + ')' if d.get('rule_ids') else ''}."), run_frag(e.get("run_id", ""))
+                                f".{_ids(d.get('rule_ids'))}"), run_frag(e.get("run_id", ""))
         return None
 
 
@@ -263,12 +292,28 @@ def targets(notices, data_dir):
         ("slack", notices["slack"]) if notices["slack"] else (None, None)) if fmt]
 
 
+SEE = re.compile(r"\s*\[see it: [^\]]*\]\s*$")
+OPEN_IT = "Open it: tracekit view --dev"
+SHORT = 200   # characters of a sentence on the desktop
+
+
+def shorten(text, limit=SHORT):
+    """`text` on one line, cut at a space (never inside a word or a link) with an ellipsis when it is over `limit`."""
+    text = one_line(text)
+    if len(text) <= limit:
+        return text
+    return text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:") + "\u2026"
+
+
 def command(text):
     """The command that shows `text` as a desktop notification (osascript on macOS, notify-send on Linux where it is
-    installed), or None. lean: no Windows toast; PowerShell's needs a registered app id, add it if Windows signers
-    matter"""
+    installed), or None. A desktop notification can't be clicked open (osascript's belongs to Script Editor), so the
+    text has no link: the sentence cut at a word, then the command that opens the viewer (an ask already has its own).
+    lean: no Windows toast; PowerShell's needs a registered app id, add it if Windows signers matter"""
     import shutil
-    text = "".join(c for c in " ".join(text.split()) if c.isprintable())[:200]
+    text = shorten(SEE.sub("", text))
+    if "`tracekit " not in text:
+        text = f"{text} {OPEN_IT}"
     if sys.platform == "darwin":
         quoted = '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
         return ["osascript", "-e", f'display notification {quoted} with title "Tracekit"']
@@ -298,6 +343,22 @@ def feed(path, texts):
             f.write(json.dumps({"ts": time.strftime("%H:%M:%S"), "text": text}) + "\n")
 
 
+def told(text):
+    """A feed line on one line: the sentence through one_line, the signer's own closing `[see it: ...]` as it is."""
+    m = SEE.search(text)
+    return f"{one_line(text[:m.start()])} {m.group().strip()}" if m else one_line(text)
+
+
+LINK = re.compile(r"\[see it: (https?://[^\s\]]+)\]$")
+
+
+def links(text):
+    """`text` on one line, its closing `[see it: URL]` (the signer's own, appended after the sentence) a terminal
+    hyperlink (OSC 8), so a link that wraps over lines still opens whole on a click; a URL in the sentence is only text."""
+    text = told(text)
+    return LINK.sub(lambda m: f"[see it: \x1b]8;;{m[1]}\x1b\\{m[1]}\x1b]8;;\x1b\\]", text)
+
+
 def watch(path, out, follow=True, poll_s=0.5, stop=lambda: False):
     """Print the sentences of the feed at `path` as `HH:MM:SS sentence`; with `follow`, the new ones as they come, until
     `stop()` (from the end of the file: what was told before is not told again)."""
@@ -314,7 +375,7 @@ def watch(path, out, follow=True, poll_s=0.5, stop=lambda: False):
         for line in lines.decode("utf-8", "replace").splitlines():
             try:
                 x = json.loads(line)
-                print(f"{x['ts']} {x['text']}", file=out, flush=True)
+                print(f"{x['ts']} {links(x['text']) if out.isatty() else told(x['text'])}", file=out, flush=True)
             except (ValueError, KeyError, TypeError):
                 continue
         if not follow or stop():
