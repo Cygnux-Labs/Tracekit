@@ -114,7 +114,7 @@ import uuid
 import warnings
 from collections import deque
 
-from tracekit import __version__, model_receipt, privacy, workspace
+from tracekit import __version__, workspace
 from tracekit.client import SystemConfigError, system_config
 from tracekit.core import local_time, middle, one_line, subagent_id
 from tracekit.deploy import files
@@ -320,6 +320,8 @@ def _risk(tool, args, d, how=None):
     said = _what(tool, args)
     if d["decision"] == "ask":
         return (f"[tracekit] Your agent is running {said} ({_why(d)}); {how}.", f"ran {said}, {how}")
+    if not d["rule_ids"]:   # no rule to read the label of: the shipped packs are not parsed
+        return None
     from tracekit.signer import notice
     known = notice.rules()
     if any(known.get(i, {}).get("label") == "secrets_access" for i in d["rule_ids"]):
@@ -1246,8 +1248,8 @@ def _post(client, p, sid, tid):
     if not call or not st or call["run_id"] != st["run_id"]:
         print(f"[tracekit] no decision for tool call {tid}; result not recorded", file=sys.stderr)
         return 0
-    from tracekit import policy as policy_mod
-    cc = policy_mod.load()[0].get("content_capture", "hashed")
+    from tracekit import model_receipt, policy as policy_mod, privacy   # a PreToolUse never pays for them
+    cc = policy_mod.content_capture()
     failed = p["hook_event_name"] == "PostToolUseFailure"
     resp = p.get("tool_response") if not failed else {"error": p.get("error"), "response": p.get("tool_response")}
     ok = not failed and not (isinstance(resp, dict) and (resp.get("is_error") or resp.get("interrupted")))
@@ -1641,7 +1643,7 @@ def _handle(client, p, event, sid, tid, end=None):
                 _run(client, sid, send="observe", source="gptme:prompt", trust="untrusted", value=value)
         return 0
     if AGENT == "gptme" and event == "ToolObserved":
-        from tracekit import agent_hooks, policy as policy_mod
+        from tracekit import agent_hooks, policy as policy_mod, privacy
         name = p["tool_name"]
         args = p["tool_input"]
         capture = policy_mod.load()[0].get("content_capture", "hashed")

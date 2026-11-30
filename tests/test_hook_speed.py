@@ -1,0 +1,86 @@
+"""What a Claude Code hook process does not pay for on the calls that don't need it (the person waits for the hook at
+every tool call): modules a PreToolUse never uses stay unimported, the shipped packs' words and the policy are not
+parsed for a call that names no rule, and the result's capture mode comes from one line of the default policy."""
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from tracekit import client, policy
+from tracekit.integrations import claude_code
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+class Imports(unittest.TestCase):
+    def test_hook_module_leaves_result_only_modules_unimported(self):
+        code = (f"import sys; sys.path.insert(0, {ROOT!r}); import tracekit.integrations.claude_code as c; "
+                "print(sorted(m for m in ('tracekit.privacy', 'tracekit.model_receipt', 'tracekit.policy', 'yaml', "
+                "'tracekit.constraints', 'tracekit.signer.notice') if m in sys.modules))")
+        out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(out.strip(), "[]")
+
+
+class Risk(unittest.TestCase):
+    def test_a_call_that_names_no_rule_reads_no_pack(self):
+        with mock.patch("tracekit.signer.notice.rules", side_effect=AssertionError("packs parsed")):
+            self.assertIsNone(claude_code._risk("Read", {"file_path": "/x"}, {"decision": "allow", "rule_ids": []}))
+
+    def test_a_secret_read_still_says_so(self):
+        known = {"TK-SECRET": {"label": "secrets_access"}}
+        with mock.patch("tracekit.signer.notice.rules", return_value=known):
+            line, summary = claude_code._risk("Read", {"file_path": "/x"}, {"decision": "allow", "rule_ids": ["TK-SECRET"]})
+        self.assertIn("reading a secret", line)
+        self.assertIn("read a secret", summary)
+
+
+class ContentCapture(unittest.TestCase):
+    def setUp(self):
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("TRACEKIT_POLICY", None)
+        patch = mock.patch.object(client, "system_config", return_value=None)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def policy_file(self, text):
+        f = tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False)
+        self.addCleanup(os.unlink, f.name)
+        f.write(text)
+        f.close()
+        return f.name
+
+    def test_default_policy_is_read_for_its_line_and_agrees_with_a_full_load(self):
+        want = policy.load()[0].get("content_capture", "hashed")
+        with mock.patch.object(policy, "load", side_effect=AssertionError("policy loaded in full")):
+            self.assertEqual(policy.content_capture(), want)
+
+    def test_default_policy_names_its_mode_on_a_line_of_its_own(self):
+        with open(policy.DEFAULT_POLICY, encoding="utf-8") as f:
+            self.assertRegex(f.read(), policy._CAPTURE)
+
+    def test_own_policy_is_loaded_in_full(self):
+        os.environ["TRACEKIT_POLICY"] = self.policy_file("extends: default\ncontent_capture: full\n")
+        self.assertEqual(policy.content_capture(), "full")
+
+    def test_own_policy_that_is_unusable_still_raises(self):
+        os.environ["TRACEKIT_POLICY"] = self.policy_file("content_capture: sometimes\n")
+        with self.assertRaises(policy.PolicyError):
+            policy.content_capture()
+
+    def test_system_mode_loads_its_policy_in_full(self):
+        system = {"policy": self.policy_file("extends: default\ncontent_capture: full\n"), "fail_mode": "closed"}
+        with mock.patch.object(client, "system_config", return_value=system):
+            self.assertEqual(policy.content_capture(), "full")
+
+    def test_an_unreadable_system_config_raises_as_load_does(self):
+        with mock.patch.object(client, "system_config", side_effect=client.SystemConfigError("unreadable")):
+            with self.assertRaises(policy.PolicyError):
+                policy.content_capture()
+
+
+if __name__ == "__main__":
+    unittest.main()
