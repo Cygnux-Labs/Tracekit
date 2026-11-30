@@ -181,6 +181,14 @@ class Look(unittest.TestCase):
         self.git_repo()
         self.assertIsNone(self.between(lambda: None))
 
+    def test_an_edit_between_two_calls_is_not_a_change_of_either(self):
+        self.git_repo()
+        self.assertIsNone(self.between(lambda: None))   # the first call, changing nothing
+        write(self.root, "b.txt", "the person's edit\n")   # the person, between the two calls
+        self.assertIsNone(self.between(lambda: None))   # the second call, changing nothing
+        report = self.between(lambda: write(self.root, "b.txt", "the agent's edit\n"))
+        self.assertEqual(set(self.ops(report)), {("modified", "b.txt")})
+
     def test_a_file_dirty_before_the_call_is_not_its_change_unless_the_call_changed_it_again(self):
         self.git_repo()
         write(self.root, "c.txt", "dirty\n")
@@ -254,6 +262,36 @@ class Look(unittest.TestCase):
         self.assertNotIn("sekrit", str(report))
         self.assertEqual(report["changes"][0]["digest"], sha("TOKEN=sekrit-value\n"))
 
+    def test_a_repository_with_the_builtin_monitor_on_still_sees_its_changes(self):
+        self.git_repo()
+        subprocess.run(["git", "-C", self.root, "config", "core.fsmonitor", "true"], check=True, capture_output=True)
+        report = self.between(lambda: write(self.root, "n.txt", "x\n"))
+        self.assertEqual((report["scan"], set(self.ops(report))), ("git", {("created", "n.txt")}))
+
+    def test_the_monitor_the_folder_asks_for_is_repeated_on_gits_command_line(self):
+        self.git_repo()
+        for value, on in (("true", True), ("/a/hook", False), ("false", False)):
+            with self.subTest(value=value):
+                subprocess.run(["git", "-C", self.root, "config", "core.fsmonitor", value], check=True,
+                               capture_output=True)
+                with mock.patch.object(workspace, "_git", return_value=None) as started:
+                    workspace.begin(self.root)
+                self.assertEqual(started.call_args.args[1], on)
+
+    def test_a_monitor_this_git_cannot_use_still_gives_a_look(self):
+        self.git_repo()
+        subprocess.run(["git", "-C", self.root, "config", "core.fsmonitor", "true"], check=True, capture_output=True)
+        real = workspace._git
+
+        def git(cwd, fsmonitor, *args):
+            if fsmonitor:   # a git that can't use the monitor here
+                return subprocess.Popen(["git", "-C", cwd, "status", "--no-such-option"], stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL)
+            return real(cwd, fsmonitor, *args)
+        with mock.patch.object(workspace, "_git", side_effect=git):
+            got = workspace.snapshot(self.root)
+        self.assertEqual((got["scan"], got["cut"]), ("git", False))
+
     @pytest.mark.serial
     def test_a_look_at_a_work_tree_of_thousands_of_files_fits_its_budget(self):
         """The hook's cost per call (a look before and one after) on a 3,000-file repository: 12 ms a look on a laptop
@@ -267,3 +305,66 @@ class Look(unittest.TestCase):
         took = time.perf_counter() - start
         self.assertEqual((len(report["changes"]), report["truncated"]), (1, False))
         self.assertLess(took, 0.06 * machine_scale())
+
+
+class Monitor(unittest.TestCase):
+    """Which repositories keep git's built-in file system monitor on for the look: a boolean true in the folder's own
+    config; a value that names a program, an include, or the environment's GIT_CONFIG_* leaves it off."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, True)
+        os.makedirs(os.path.join(self.root, ".git"))
+        self.cfg("")
+
+    def cfg(self, text, name="config"):
+        with open(os.path.join(self.root, ".git", name), "w") as f:
+            f.write(text)
+
+    def test_a_boolean_true_is_the_builtin_monitor(self):
+        for value in ("true", "TRUE", "Yes", "on", "1", '"true"', "true # on", "true;on"):
+            with self.subTest(value=value):
+                self.cfg(f"[core]\n\tfsmonitor = {value}\n")
+                self.assertTrue(workspace._fsmonitor_on(self.root))
+
+    def test_a_bare_key_is_git_boolean_true(self):
+        self.cfg("[core]\n\tfsmonitor\n")
+        self.assertTrue(workspace._fsmonitor_on(self.root))
+
+    def test_false_and_a_value_that_names_a_program_leave_it_off(self):
+        for text in ("[core]\n\tfsmonitor = false\n", "[core]\n\tfsmonitor = no\n", "[core]\n\tfsmonitor = 0\n",
+                     "[core]\n\tfsmonitor = off\n", "[core]\n\tfsmonitor =\n",
+                     "[core]\n\tfsmonitor = C:/tools/fsmonitor-hook.exe\n", "[core]\n\tfsmonitor = ../run-me\n",
+                     "[other]\n\tfsmonitor = true\n", '[core "x"]\n\tfsmonitor = true\n'):
+            with self.subTest(text=text):
+                self.cfg(text)
+                self.assertFalse(workspace._fsmonitor_on(self.root))
+
+    def test_the_last_value_wins_and_the_section_name_is_case_insensitive(self):
+        self.cfg("[CORE]\n\tFsmonitor = True\n\tfsmonitor = false\n\tfsmonitor = TRUE\n")
+        self.assertTrue(workspace._fsmonitor_on(self.root))
+        self.cfg("[core]\n\tfsmonitor = true\n[core]\n\tfsmonitor = no\n")
+        self.assertFalse(workspace._fsmonitor_on(self.root))
+
+    def test_an_include_is_not_followed(self):
+        write(self.root, "inc.cfg", "[core]\n\tfsmonitor = true\n")
+        self.cfg("[include]\n\tpath = ../inc.cfg\n")
+        self.assertFalse(workspace._fsmonitor_on(self.root))
+
+    def test_a_linked_worktree_reads_the_common_config_and_its_own_override(self):
+        if not shutil.which("git"):
+            self.skipTest("needs git")
+        repo = os.path.join(self.root, "repo")
+        os.makedirs(repo)
+        write(repo, "f.txt", "f\n")
+        for cmd in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
+            subprocess.run(["git", "-C", repo, *cmd], check=True, capture_output=True)
+        wt = os.path.join(self.root, "wt")
+        subprocess.run(["git", "-C", repo, "worktree", "add", "-q", wt], check=True, capture_output=True)
+        subprocess.run(["git", "-C", repo, "config", "core.fsmonitor", "true"], check=True, capture_output=True)
+        self.assertTrue(workspace._fsmonitor_on(wt))
+        subprocess.run(["git", "-C", repo, "config", "extensions.worktreeConfig", "true"], check=True,
+                       capture_output=True)
+        subprocess.run(["git", "-C", wt, "config", "--worktree", "core.fsmonitor", "false"], check=True,
+                       capture_output=True)
+        self.assertFalse(workspace._fsmonitor_on(wt))
