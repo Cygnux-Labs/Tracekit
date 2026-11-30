@@ -381,16 +381,16 @@ class RealSigner(unittest.TestCase):
                          r"Allow\?\nAllowing records it as allowed by you in Claude Code\. "
                          + see % "approval=apr-[0-9a-f]+")
         self.assertEqual(post, (0, None))   # it ran: the person allowed it in the prompt
-        # a credentials read is denied, never asked
+        # a credentials read runs under the default posture, and the person is told what it is doing
         (code, out), _ = self.call(6, "Read", {"file_path": os.path.expanduser("~/.aws/credentials")})
-        self.assertEqual((code, out["hookSpecificOutput"]["permissionDecision"]), (2, "deny"))
-        self.assertRegex(out["systemMessage"], r"^\[tracekit\] Stopped your agent: Read .*\.aws/credentials\. Why: reading "
-                         r"or touching a credentials file\. " + see % r"call=[0-9a-f]+:\d+")
+        self.assertEqual(code, 0)
+        self.assertEqual(out["systemMessage"], "[tracekit] noted: reading or touching a credentials file. Nothing is blocked "
+                                               "in 1.8; it's in the record.")
         code, out = self.hook("Stop")
         self.assertEqual(code, 0)
-        self.assertRegex(out["systemMessage"], r"^\[tracekit\] This session: 5 calls · edited 1 file · ran tests once · 1 "
-                         r"stopped · 2 risky actions \(read a secret \(cat ~/\.npmrc\); ran git push origin main, allowed by "
-                         r"you in Claude Code's prompt\) · recording complete, no gaps " + see % "run=[0-9a-f]+" + "$")
+        self.assertRegex(out["systemMessage"], r"^\[tracekit\] This session: 6 calls · edited 1 file · ran tests once · 3 "
+                         r"risky actions \(read a secret \(cat ~/\.npmrc\); ran git push origin main, allowed by "
+                         r"you in Claude Code's prompt; read a secret \(Read [^)]*\.aws/credentials\)\) · recording complete, no gaps " + see % "run=[0-9a-f]+" + "$")
         self.assertEqual(self.hook("Stop"), (0, None))   # nothing new since: not said again
         # the record: the harness's word that the person allowed the call, beside its result, and no gap
         from tracekit.integrations.claude_code import _state
@@ -417,12 +417,12 @@ class RealSigner(unittest.TestCase):
         # the signer's own notices of the same session, for any harness: the feed `tracekit watch` prints
         feed = os.path.join(home, notice.FEED)
         for _ in range(100):
-            if os.path.exists(feed) and len(open(feed).read().splitlines()) >= 5:
+            if os.path.exists(feed) and len(open(feed).read().splitlines()) >= 6:
                 break
             time.sleep(0.05)
         with open(feed) as f:
             told = [json.loads(line)["text"] for line in f]
-        self.assertEqual(len(told), 5, told)
+        self.assertEqual(len(told), 6, told)
         link = lambda frag: r" " + see % frag   # noqa: E731
         seq = r"call=[0-9a-f]+:\d+"
         self.assertRegex(told[0], r"^Your agent is reading a secret \(Bash\)\. Rules: TK-F034\." + link(seq) + "$")
@@ -432,8 +432,9 @@ class RealSigner(unittest.TestCase):
                                   r"apr-[0-9a-f]+`\. Rules: TK-A056.*\." + link("approval=apr-[0-9a-f]+") + "$")
         self.assertRegex(told[3], r"^Your agent just did this after you allowed it in Claude Code: a push to the default "
                                   r"branch or of tags, or a publish or deploy \(Bash\)\." + link(seq) + "$")
-        self.assertRegex(told[4], r"^Your agent tried this and Tracekit stopped it: reading or touching a credentials file "
-                                  r"\(Read\)\. Rules: TK-S004, TK-F005, TK-F033\." + link(seq) + "$")
+        self.assertRegex(told[4], r"^Your agent is reading a secret \(Read\)\. Rules: TK-S004, TK-F005, TK-F033\."
+                         + link(seq) + "$")
+        self.assertRegex(told[5], r"^Your agent just did this: reading a secret \(Read\)\." + link(seq) + "$")
 
     def test_a_hold_with_the_prompt_off_is_blocked_and_nothing_is_said_of_an_app_allowing_it(self):
         with mock.patch.dict(os.environ, {claude_code.ASK_ENV: "0"}):
