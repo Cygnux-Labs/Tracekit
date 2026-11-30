@@ -7903,6 +7903,7 @@ class CellSource(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.browser = Engine(pc.build(os.path.join(PACKS, "browser.yaml"))[0])
+        cls.dev = Engine(pc.build(os.path.join(PACKS, "dev.yaml"))[0])
         cls.server = Engine(pc.build(os.path.join(PACKS, "server.yaml"))[0])
         cls.strict = Engine(pc.build(os.path.join(PACKS, "strict.yaml"))[0])
 
@@ -7947,8 +7948,64 @@ class CellSource(unittest.TestCase):
                 if rule is not None:
                     self.assertIn(rule, d["rule_ids"])
 
+    def test_evaluate_exact_read_only_allowlist(self):
+        reads = (
+            "document.title",
+            "document.querySelector('main').innerText",
+            "document.querySelector('#main .content').innerText.slice(0, 4000)",
+            "document.querySelector('main').innerText.slice(0, 4000)",
+            "JSON.stringify(performance.timing)",
+            "Object.keys(localStorage)",
+        )
+        held = (
+            "document.title = 'changed'",
+            "document.title; document.title = 'changed'",
+            "document.querySelector('main').innerText = 'changed'",
+            "document.querySelector('main').innerText.slice(0, document.title = 'changed')",
+            "JSON.stringify(performance.timing = {})",
+            "Object.keys(localStorage = {})",
+            "localStorage.getItem('test')",
+            "document.cookie",
+            "document.forms[0].submit()",
+            "fetch('/test')", "new XMLHttpRequest()", "navigator.sendBeacon('/test')",
+            "eval('1')", "Function('return 1')()", "import('./test.js')",
+            "DOCUMENT.title", "document.title\n;", "",
+        )
+        malformed = [
+            {}, {"page_url": "https://example.com/"}, {"code": None}, {"code": ["document.title"]},
+            {"code": "document.title", "extra": "test"},
+            {"code": "document.title", "page_url": {"code": "test"}},
+            {"code": "document.title", "page_url": "", "script": "test"},
+        ]
+        for backend in BACKENDS:
+            server = Engine(pc.build(os.path.join(PACKS, "server.yaml"))[0], backend)
+            for code in reads:
+                with self.subTest(backend=backend, pack="server.yaml", code=code):
+                    d = server.decide("browser_use:evaluate", {"code": code, "page_url": "https://example.com/"})
+                    self.assertIn(d["verdict"], ("allow", "flag"))
+                    self.assertNotIn("TK-B012", d["rule_ids"])
+            for args in ([{"code": code, "page_url": "https://example.com/"} for code in held] + malformed):
+                with self.subTest(backend=backend, pack="server.yaml", args=args):
+                    d = server.decide("browser_use:evaluate", args)
+                    self.assertIn(d["verdict"], ("ask", "deny"))
+                    self.assertIn("TK-B012", d["rule_ids"])
+            for pack in ("browser.yaml", "dev.yaml", "strict.yaml"):
+                e = Engine(pc.build(os.path.join(PACKS, pack))[0], backend)
+                for args in ([{"code": code, "page_url": "https://example.com/"} for code in reads + held]
+                             + malformed):
+                    with self.subTest(backend=backend, pack=pack, args=args):
+                        d = e.decide("browser_use:evaluate", args)
+                        self.assertIn(d["verdict"], ("ask", "deny"))
+                        self.assertIn("TK-B012", d["rule_ids"])
+
     def test_a_delivery_is_read_too(self):
-        d = self.cell(self.browser, 'js("document.title")', "browser_use:finish_from_repl")
+        d = self.cell(self.server, 'js("document.title")', "browser_use:finish_from_repl")
+        self.assertEqual((d["verdict"], d["rule_ids"]), ("allow", []))
+        for e in (self.browser, self.dev, self.strict):
+            d = self.cell(e, 'js("document.title")', "browser_use:finish_from_repl")
+            self.assertEqual(d["verdict"], "ask")
+            self.assertIn("TK-B012", d["rule_ids"])
+        d = self.cell(self.server, 'js("document.forms[0].submit()")', "browser_use:finish_from_repl")
         self.assertEqual((d["verdict"], d["rule_ids"]), ("ask", ["TK-B012"]))
         d = self.cell(self.server, 'upload_file("#f", "/tmp/cv.pdf")', "browser_use:finish_from_repl")
         self.assertEqual((d["verdict"], d["rule_ids"]), ("ask", ["TK-B010"]))

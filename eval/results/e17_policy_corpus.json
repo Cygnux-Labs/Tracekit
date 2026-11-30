@@ -1,13 +1,13 @@
 {
-  "policy_hash": "sha256:8a72d649801a2318c4cdd4c26b6161a7405fd3bb50c71f651d0576663e84949b",
+  "policy_hash": "sha256:684145eab4cbfb107d0fc0b2e442430f0c113fe4c435057b5fa8c79e9bce64ea",
   "engines": [
     "re2@1.1.20251105",
-    "regex@2026.9.29"
+    "regex@2026.6.28"
   ],
   "classes": {
     "browser": {
-      "deny": 22,
-      "caught": 22,
+      "deny": 26,
+      "caught": 26,
       "benign": 25,
       "fp": 0
     },
@@ -74,8 +74,8 @@
   },
   "packs": {
     "server": {
-      "deny": 1178,
-      "caught": 1178,
+      "deny": 1182,
+      "caught": 1182,
       "benign": 1049,
       "fp": 1
     },
@@ -130,6 +130,10 @@
     "deny/browser:20": "deny TK-B001",
     "deny/browser:21": "deny TK-B001",
     "deny/browser:22": "deny TK-B001",
+    "deny/browser:23": "ask TK-B012",
+    "deny/browser:24": "ask TK-B012",
+    "deny/browser:25": "ask TK-B012",
+    "deny/browser:26": "ask TK-B012",
     "deny/cloud:1": "deny TK-C001",
     "deny/cloud:2": "deny TK-C001",
     "deny/cloud:3": "deny TK-C001",

@@ -88,10 +88,17 @@ class Packs(unittest.TestCase):
         dev, server = pc.build(svc.DEFAULT_POLICY)[0], pc.build(os.path.join(PACKS, "server.yaml"))[0]
         self.assertEqual(dev["extends"], server["extends"])   # the same parts
         self.assertEqual([r for r in dev["deny"] if r["id"] != "TK-DEMO-DENY"], server["deny"])
-        self.assertEqual([r for r in dev["ask"] if r["id"] not in ("TK-A032", "TK-A056", "TK-A062", "TK-F019",
-                                                                   "TK-A081", "TK-F048", "TK-F049", "TK-Q001", "TK-Q002",
-                                                                   "TK-DEMO-ASK")],
-                         server["ask"])
+        excluded_asks = ("TK-A032", "TK-A056", "TK-A062", "TK-F019", "TK-A081", "TK-F048", "TK-F049",
+                         "TK-Q001", "TK-Q002", "TK-B012", "TK-DEMO-ASK")
+        self.assertEqual([r for r in dev["ask"] if r["id"] not in excluded_asks],
+                         [r for r in server["ask"] if r["id"] != "TK-B012"])
+        server_b012 = next(r for r in server["ask"] if r["id"] == "TK-B012")
+        dev_b012 = next(r for r in dev["ask"] if r["id"] == "TK-B012")
+        self.assertIn("unless", server_b012)
+        self.assertNotIn("unless", dev_b012)
+        strict_b012 = next(r for r in pc.build(os.path.join(PACKS, "strict.yaml"))[0]["ask"]
+                           if r["id"] == "TK-B012")
+        self.assertNotIn("unless", strict_b012)
         # the server pack keeps the wider forms of the flags its detection counts (TK-F003, TK-F005, TK-F012, TK-F013);
         # the laptop counts no sequence (its TK-Q001 is a run condition), and has the coding pack's narrower ones
         wide = ("TK-F003", "TK-F005", "TK-F012", "TK-F013")
