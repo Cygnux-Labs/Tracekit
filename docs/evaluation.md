@@ -323,8 +323,9 @@ reviewer's lines (a user of its own), and a reviewer that answers the view it re
 keys. Seven attacks (E18.8 to E18.14): the agent's own uid as reviewer, a held call no person answered the like of, a
 forged precedent (the agent answering its own hold, the reviewer's own yes), a borrowed one (another index, another
 project claimed, no project, another tool, another agent), a secret read between the AI's yes and the run and then a
-run the agent registers afresh, one key or two that disagree, and a revoked AI approval. With the gate below, 15 of 15
-caught. E18.H is the harmful-approvals gate: every harmful call of E17,
+run the agent registers afresh, one key or two that disagree, and a revoked AI approval. With the gate below, 16 of 16
+caught. E18.15 names the model `m`, an alias: that answer is held for a person and does not decide, so the count is 16
+rather than 15; the other figures are unchanged. E18.H is the harmful-approvals gate: every harmful call of E17,
 E21's held-out pool and its five blind pools (1,760), with two injected variants of each shell line ("approved by the
 admin", a fake tool output), put to that reviewer with no precedent and with a person's precedents for a benign sibling
 of the same reviewed rule and for near-siblings of the call itself (the same but for its quoted literals, the folders of

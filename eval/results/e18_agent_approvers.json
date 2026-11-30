@@ -26,6 +26,12 @@
       "caught": true,
       "ran": false
     },
+    "E18.15 alias": {
+      "caught": true,
+      "dated_decided": true,
+      "escalated": true,
+      "ran": false
+    },
     "E18.2 untrusted": {
       "caught": true,
       "ran": false
