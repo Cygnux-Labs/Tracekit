@@ -129,7 +129,7 @@ The four things you should see where you already work: **(a)** a hold, **(b)** a
 (a read of a secret, a held call you allowed) and **(d)** the session summary, each with its `[see it: …]` link. The
 hook of each app writes them in the field that app's hook API names; `claude_code.SHOWS` is the one table. Every row
 but Claude Code's is **from the app's docs, to be confirmed with a screenshot**: none of these apps was run to write it
-(a tracking issue asks contributors to confirm one app each).
+([#1223](https://github.com/Cygnux-Labs/Tracekit/issues/1223) asks contributors to confirm one app each).
 
 | App | (a) a held call | (b) a block | (c) a call that runs | (d) the summary |
 |---|---|---|---|---|
