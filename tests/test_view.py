@@ -2091,7 +2091,8 @@ class View(unittest.TestCase):
         why_dir = ts.tmpdir(self)
         feed = store_feed(self, {"data_dir": self.d}, on_run=functools.partial(view.mirror_run, why_dir))
         self.report(feed, run_id)
-        wait_for(lambda: len(os.listdir(why_dir)) == 1, 15)
+        why_id = os.path.basename(_target(why_dir, run_id, "default"))
+        wait_for(lambda: os.listdir(why_dir) == [why_id], 15)   # renamed in, its .import-* staging folder gone
         store = Store(why_dir, out=feed)
         self.assertTrue([r for r in self.rows(feed, run_id) if r.get("v2", {}).get("decision") == "deny"])
         self.assertEqual([a["title"] for a in store.workspace()["alerts"] if "blocked" in a["title"]], [])

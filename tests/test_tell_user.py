@@ -16,6 +16,7 @@ from unittest import mock
 
 import pytest
 
+from factories import start_dev_signer
 from tracekit.core import local_time
 from tracekit.integrations import claude_code
 from tracekit.sdk import autospawn
@@ -336,6 +337,7 @@ class RealSigner(unittest.TestCase):
         self.addCleanup(autospawn.down)
         self.cwd = os.path.join(self.dir, "cwd")
         os.makedirs(self.cwd)
+        start_dev_signer()
 
     def hook(self, event, **fields):
         from tracekit import install

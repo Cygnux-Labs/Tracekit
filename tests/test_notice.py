@@ -135,10 +135,13 @@ class Channels(unittest.TestCase):
             time.sleep(0.05)
         return False
 
+    def fed(self, path):   # the file exists as soon as the feed opens it, before its first line is written
+        return self.wait(lambda: os.path.exists(path) and os.path.getsize(path) > 0)
+
     def test_the_feed_gets_one_line_per_sentence_and_watch_prints_them(self):
         path = os.path.join(self.dir, notice.FEED)
         self.sender("feed", path).put([decision("deny", ["TK-S004"], tool="Read")])
-        self.assertTrue(self.wait(lambda: os.path.exists(path)))
+        self.assertTrue(self.fed(path))
         out = io.StringIO()
         notice.watch(path, out, follow=False)
         self.assertRegex(out.getvalue(), r"^\d\d:\d\d:\d\d Your agent tried this and Tracekit stopped it: reading or "
@@ -177,7 +180,7 @@ class Channels(unittest.TestCase):
         s = self.sender("feed", path, events=["gap"])
         s.put([decision("deny", ["TK-S004"])])   # a deny: not subscribed
         s.put([rec("capture.gap", kind="k")])
-        self.assertTrue(self.wait(lambda: os.path.exists(path)))
+        self.assertTrue(self.fed(path))
         with open(path) as f:
             self.assertEqual([json.loads(l)["text"] for l in f], ["The record has a gap: k. " + "[see it: run `tracekit view --dev`]"])
 

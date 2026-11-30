@@ -23,6 +23,7 @@ from unittest import mock
 import pytest
 
 import adapter_contract as ac
+from factories import start_dev_signer
 from test_bundle_v2 import LOG_SECRET, ORIGIN, pub
 from tracekit import agent_hooks, cli, constraints, install, lessons, privacy, tips
 from tracekit.bundle_v2 import export
@@ -1546,6 +1547,7 @@ class HeldCalls(unittest.TestCase):
     def setUp(self):
         HookV2.setUp(self)
         os.environ.pop(claude_code.WAIT_ENV)
+        start_dev_signer()
 
     def pre(self, command, tid, **more):
         """(exit code, stdout, stderr) of the PreToolUse hook for Bash `command`, with the tool_input keys `more`."""
