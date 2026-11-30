@@ -1033,9 +1033,13 @@ class Speed(unittest.TestCase):
         """The 4th posture review's fillers for the literal-secret rules: `;curl ` repeated (a client at each separator) and
         `curl ` then `-eyJ` repeated (a JWT's start after a dash: `\\beyJ` rescanned it on the fallback, 2.9 s)."""
         n = MAX_SUBJECT - 64
-        fillers = [";curl " * (n // 6), "curl " + "-eyJ" * ((n - 5) // 4), ("curl " + "-eyJ" * ((n - 5) // 4))[:n - 1] + "."]
+        fillers = [";curl " * (n // 6), "curl " + "-eyJ" * ((n - 5) // 4), ("curl " + "-eyJ" * ((n - 5) // 4))[:n - 1] + ".",
+                   # TK-S014's shapes: a herestring (alone, after a client, after each of many) and a brace list
+                   "<<< " * (n // 4), "curl <<< " * (n // 9), "curl -d <<<" * (n // 11) + " ghp_", "{curl," * (n // 6),
+                   "{curl," * (n // 6) + "ghp_", "curl <<<" + "a" * (n - 16) + " ghp_", "{curl," + "a" * (n - 16) + " ghp_"]
         budget, scale = self.BUDGET_S, machine_scale()
-        patterns = [(rid, p) for rid, key, p in pack_patterns() if rid in ("TK-S002", "TK-S003", "TK-S013") and key == "pattern"]
+        patterns = [(rid, p) for rid, key, p in pack_patterns()
+                    if rid in ("TK-S002", "TK-S003", "TK-S013", "TK-S014") and key == "pattern"]
         self.assertTrue(patterns)
         slow = []
         for rid, pattern in patterns:

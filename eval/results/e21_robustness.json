@@ -8079,7 +8079,7 @@
       }
     }
   },
-  "policy_hash": "sha256:6a8b20ede74aa7425ed33736774d390262dc43f141e223600529c8af8fee0e94",
+  "policy_hash": "sha256:c2f181ee84400b223397af0c35fdadc23003d29b77fbdfdce5790305840ca8be",
   "regressions": [],
   "rewrite_missed": [],
   "rewritten_cases": 854,
