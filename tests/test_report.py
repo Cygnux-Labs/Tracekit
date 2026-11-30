@@ -20,9 +20,8 @@ import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from factories import patch_env, wait_for  # noqa: E402
+from factories import patch_env, report_problems, wait_for  # noqa: E402
 from report import tables  # noqa: E402
-from test_feedback import report_problems  # noqa: E402
 from test_signer_service import tmpdir  # noqa: E402
 from tracekit import __version__, cli, report as weekly, view  # noqa: E402
 from tracekit.format import canon  # noqa: E402
@@ -219,7 +218,7 @@ class WeeklyReport(unittest.TestCase):
         span = weekly._days(weekly.when(rep["window"]["until"]) - weekly.when(rep["window"]["since"]))
         # a run id a person copies is a whole one: tracekit export --v2 --run takes no prefix
         for line in (f"claude-code, codex and cursor ran 3 runs and 9 calls over {span}. They were asked 3 times, "
-                     "and you answered 2. Tracekit stopped 1 call. The record of every run checks out, with 1 gap "
+                     "and you answered none. Tracekit stopped 1 call. The record of every run checks out, with 1 gap "
                      "noted (something may be missing).",
                      "Tool calls: 9   allow 2, flag 2, ask 4, deny 1",
                      "Holds (calls held for a person): 3   approved · ran 1, rejected 1, expired 1",
@@ -270,7 +269,7 @@ class WeeklyReport(unittest.TestCase):
         self.assertEqual(page.splitlines(), [
             f"Tracekit {__version__} field report (tracekit report --share): 1 minute",
             "claude-code, codex and 2 others ran 5 runs and 13 calls over 1 minute. They were asked 4 times, "
-            "and you answered 3. Tracekit stopped 2 calls. The record of every run checks out, with 2 gaps noted "
+            "and you answered none. Tracekit stopped 2 calls. The record of every run checks out, with 2 gaps noted "
             "(something may be missing).",
             "Integrity: the store verified, 5 of 5 runs verify",
             "Runs that verify, by agent: claude-code 2, codex 1, cursor 1, other 1",
@@ -924,11 +923,12 @@ def _rep(*, days=7, store_verdict="verified", runs=None, by_agent=None, calls=No
             "rules": [], "gaps": gaps, "notes": [], "alerts": [], "label": "operator-side"}
 
 
-def _write_store(data_dir, setup_fn, *, policy=None):
+def _write_store(data_dir, setup_fn, *, policy=None, approvals=None, authorize=None):
     """Create a real SignerService store (portable across Windows and POSIX without AF_UNIX) and checkpoint it."""
     eng = svc.load_policy(policy) if policy else None
+    app = {"self_approval": "allow"} if approvals is None else approvals
     with contextlib.closing(svc.SignerService(data_dir, policy=eng, grace_s=0,
-                                              approvals={"self_approval": "allow"})) as signer:
+                                              approvals=app, authorize=authorize)) as signer:
         ident = CallerIdentity("uid", "501", True)
 
         def rpc(method, fields):
@@ -945,9 +945,8 @@ class OpeningSentences(unittest.TestCase):
     def test_quiet_week_store_opens_with_plain_sentences(self):
         d = tmpdir(self)
         _write_store(d, lambda signer, rpc: None)
-        for share_flag, expected in (
-                ([], "No runs were recorded this week. The store checks out."),
-                (["--share"], "No runs were recorded this week. The store checks out.")):
+        expected = "No runs were recorded over 7 days. The store checks out."
+        for share_flag in ([], ["--share"]):
             with self.subTest(share=bool(share_flag)):
                 out, err = io.StringIO(), io.StringIO()
                 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -964,6 +963,7 @@ class OpeningSentences(unittest.TestCase):
         pol_path = os.path.join(d, "policy.yaml")
         with open(pol_path, "w", encoding="utf-8") as f:
             f.write(POLICY)
+        person = CallerIdentity("uid", "990001", True)
 
         def setup(signer, rpc):
             reg = rpc("register_run", {"agent": {"name": "claude-code"}})
@@ -977,13 +977,14 @@ class OpeningSentences(unittest.TestCase):
                            "tool": "rm", "args": {"path": "x"}, "args_source": "parsed"})
             h1 = None
             for i, (tcid, decision) in enumerate((("h1", "approve"), ("h2", "reject"), ("h3", None)), 3):
-                d = rpc("decide", {**run, "stream": "hook", "client_seq": i, "tool_call_id": tcid,
-                                   "tool": "pay", "args": {"cents": i}, "args_source": "parsed"})
+                dec = rpc("decide", {**run, "stream": "hook", "client_seq": i, "tool_call_id": tcid,
+                                     "tool": "pay", "args": {"cents": i}, "args_source": "parsed"})
                 aid = rpc("approval_request", {**run, "tool_call_id": tcid})["approval_id"]
                 if decision:
-                    rpc("approval_decide", {"approval_id": aid, "decision": decision})
+                    signer.call(person, "approval_decide", {"request_id": f"p-{i}", "approval_id": aid,
+                                                            "decision": decision})
                 if tcid == "h1":
-                    h1 = d["decision_id"], aid
+                    h1 = dec["decision_id"], aid
             res = rpc("approval_consume", {**run, "tool_call_id": "h1", "tool": "pay", "args_source": "raw",
                                            "args": json.dumps({"cents": 3}, separators=(",", ":")),
                                            "approval_id_hint": h1[1]})
@@ -993,8 +994,9 @@ class OpeningSentences(unittest.TestCase):
                              "args_digest": canon.event_hash({"tool": "pay", "args": {"cents": 3}})})
             rpc("close_run", run)
 
-        _write_store(d, setup, policy=pol_path)
-        expected = ("claude-code ran 1 run and 5 calls this week. It was asked 3 times, and you answered 2. "
+        _write_store(d, setup, policy=pol_path,
+                     approvals={"approvers": ["uid:990001"], "persons": {"uid:990001": "alice"}})
+        expected = ("claude-code ran 1 run and 5 calls over 7 days. It was asked 3 times, and you answered 2. "
                     "Tracekit stopped 1 call. The record of every run checks out.")
         for extra in ([], ["--share"]):
             with self.subTest(share=bool(extra)):
@@ -1008,6 +1010,83 @@ class OpeningSentences(unittest.TestCase):
                 if extra:
                     self.assertEqual(text.splitlines()[1], expected)
                     self.assertEqual(report_problems(f"# Tracekit field report\n\n## Counts\n\n```text\n{text}```\n"), [])
+
+    def test_self_agent_and_expired_holds_on_one_store(self):
+        """Self-answered and agent-approved holds do not count as 'you answered'; a person's approval that later
+        expires does count, identically in text() and share()."""
+        d = tmpdir(self)
+        pol_path = os.path.join(d, "policy.yaml")
+        with open(pol_path, "w", encoding="utf-8") as f:
+            f.write("""description: mixed approvers
+tools:
+  ship: payment
+  pay: payment
+ask:
+  - id: T-AGENT
+    tool: ship
+    pattern: '^'
+    reason: shipping
+    approval:
+      agent:
+        mode: enforce
+        allow:
+          fields:
+            target: {type: string}
+  - id: T-PAY
+    tool: pay
+    pattern: '^'
+    reason: paying
+""")
+        person = CallerIdentity("uid", "990001", True)
+        agent = CallerIdentity("token", "reviewer", True)
+
+        def setup(signer, rpc):
+            reg = rpc("register_run", {"agent": {"name": "claude-code"}})
+            run = {"run_id": reg["run_id"], "run_token": reg["run_token"]}
+            # (a) self-answered hold, consumed
+            d0 = rpc("decide", {**run, "stream": "hook", "client_seq": 0, "tool_call_id": "h-self",
+                                "tool": "pay", "args": {"cents": 1}, "args_source": "parsed"})
+            aid0 = rpc("approval_request", {**run, "tool_call_id": "h-self"})["approval_id"]
+            rpc("approval_decide", {"approval_id": aid0, "decision": "approve"})
+            self.assertTrue(rpc("approval_consume", {**run, "tool_call_id": "h-self", "tool": "pay",
+                                                     "args_source": "raw", "args": '{"cents":1}',
+                                                     "approval_id_hint": aid0})["ok"])
+            rpc("complete", {**run, "stream": "hook", "client_seq": 1, "tool_call_id": "h-self", "status": "ok",
+                             "decision_id": d0["decision_id"],
+                             "args_digest": canon.event_hash({"tool": "pay", "args": {"cents": 1}})})
+            # (b) agent-approved hold, consumed
+            d1 = rpc("decide", {**run, "stream": "hook", "client_seq": 2, "tool_call_id": "h-agent",
+                                "tool": "ship", "args": {"target": "staging"}, "args_source": "parsed"})
+            aid1 = rpc("approval_request", {**run, "tool_call_id": "h-agent"})["approval_id"]
+            signer.call(agent, "approval_decide", {"request_id": "ag-1", "approval_id": aid1, "decision": "approve"})
+            self.assertTrue(rpc("approval_consume", {**run, "tool_call_id": "h-agent", "tool": "ship",
+                                                     "args_source": "raw", "args": '{"target":"staging"}',
+                                                     "approval_id_hint": aid1})["ok"])
+            rpc("complete", {**run, "stream": "hook", "client_seq": 3, "tool_call_id": "h-agent", "status": "ok",
+                             "decision_id": d1["decision_id"],
+                             "args_digest": canon.event_hash({"tool": "ship", "args": {"target": "staging"}})})
+            # (c) person-approved hold left unused until it expires
+            rpc("decide", {**run, "stream": "hook", "client_seq": 4, "tool_call_id": "h-exp",
+                           "tool": "pay", "args": {"cents": 2}, "args_source": "parsed"})
+            aid2 = rpc("approval_request", {**run, "tool_call_id": "h-exp"})["approval_id"]
+            signer.call(person, "approval_decide", {"request_id": "per-1", "approval_id": aid2, "decision": "approve"})
+            rpc("close_run", run)
+
+        _write_store(d, setup, policy=pol_path,
+                     approvals={"self_approval": "allow", "approvers": ["uid:990001"],
+                                "persons": {"uid:990001": "alice"}, "agents": ["token:reviewer"]},
+                     authorize={"token:reviewer": sorted(svc.AGENT_METHODS)})
+        rep = weekly.build({"data_dir": d}, time.time() - 7 * 86400, time.time() + 60)
+        o = rep["holds"]["oversight"]
+        self.assertEqual((o["approved"], o["rejected"], o["self_answered"], o["by_agent"]),
+                         (1, 0, {"approved": 1, "rejected": 0}, 1))
+        self.assertEqual(rep["holds"]["outcomes"], {"approved · ran": 2, "expired": 1})
+        expected = ("claude-code ran 1 run and 3 calls over 7 days. It was asked 3 times, and you answered 1. "
+                    "Tracekit stopped no calls. The record of every run checks out.")
+        self.assertIn(expected, weekly.text(rep).splitlines())
+        shared = weekly.share(rep)
+        self.assertEqual(shared.splitlines()[1], expected)
+        self.assertEqual(report_problems(f"# Tracekit field report\n\n## Counts\n\n```text\n{shared}\n```\n"), [])
 
     def test_store_with_gaps_mentions_gaps_in_opening_sentences(self):
         d = tmpdir(self)
@@ -1024,7 +1103,7 @@ class OpeningSentences(unittest.TestCase):
             rpc("close_run", run)
 
         _write_store(d, setup)
-        expected = ("codex ran 1 run and 1 call this week. No calls needed approval. "
+        expected = ("codex ran 1 run and 1 call over 7 days. No calls needed approval. "
                     "Tracekit stopped no calls. The record of every run checks out, with 1 gap noted "
                     "(something may be missing).")
         for extra in ([], ["--share"]):
@@ -1060,22 +1139,21 @@ class OpeningSentences(unittest.TestCase):
 
         _write_store(d, setup, policy=pol_path)
         rep = weekly.build({"data_dir": d}, time.time() - 7 * 86400, time.time() + 60)
-        # Strip fields share() must never read (`oversight`, `answered_by`, `longest_wait`, `examples`): share()
-        # must produce the exact same text strictly from the counts --share already prints.
         stripped = {**rep, "holds": {"total": rep["holds"]["total"], "outcomes": rep["holds"]["outcomes"],
-                                     "retries": rep["holds"]["retries"]}}
+                                     "retries": rep["holds"]["retries"],
+                                     "oversight": {"approved": rep["holds"]["oversight"]["approved"],
+                                                   "rejected": rep["holds"]["oversight"]["rejected"]}}}
         shared = weekly.share(rep)
         self.assertEqual(shared, weekly.share(stripped))
         self.assertEqual(shared.splitlines()[1],
-                         "Another agent ran 1 run and 2 calls this week. It was asked 1 time, "
+                         "Another agent ran 1 run and 2 calls over 7 days. It was asked 1 time, "
                          "and you answered none. Tracekit stopped 1 call. The record of every run checks out.")
-        # Note: approved-then-expired hold had outcome 'expired', which is why share() derives answered=0 from outcomes
         for forbidden in (mark, "acme", "secret.example", "/srv/", "/etc/passwd", "uid:", "paying money"):
             self.assertNotIn(forbidden, shared)
         self.assertEqual(report_problems(f"# Tracekit field report\n\n## Counts\n\n```text\n{shared}\n```\n"), [])
 
     def test_variants_agents_windows_holds_and_verification_states(self):
-        # 1. Single unknown/custom agent (>1 run) vs multiple agents (2, 3, >3), non-7d window
+        # 1. Single unknown/custom agent (>1 run) vs multiple agents (including `other` first), non-7d window
         rep_other2 = _rep(days=2, runs=[{"verdict": "verified", "state": "final"}] * 2,
                           by_agent={"custom-bot": 2}, calls={"total": 3, "allow": 3})
         self.assertIn("Other agents ran 2 runs and 3 calls over 2 days. No calls needed approval. "
@@ -1085,61 +1163,97 @@ class OpeningSentences(unittest.TestCase):
         self.assertIn("Another agent ran 1 run and 1 call over 1 day. No calls needed approval. "
                       "Tracekit stopped no calls. The record of every run checks out.", weekly.text(rep_q1))
 
+        # `other` ordered first alongside another agent must capitalize the opening word
+        rep_other_first = _rep(days=7, runs=[{"verdict": "verified", "state": "final"}] * 4,
+                               by_agent={"custom-bot": 3, "claude-code": 1}, calls={"total": 5, "allow": 5})
+        shared_of = weekly.share(rep_other_first)
+        self.assertEqual(shared_of.splitlines()[1],
+                         "Other agents and claude-code ran 4 runs and 5 calls over 7 days. No calls needed approval. "
+                         "Tracekit stopped no calls. The record of every run checks out.")
+        self.assertEqual(report_problems(f"# Tracekit field report\n\n## Counts\n\n```text\n{shared_of}\n```\n"), [])
+
+        rep_another_first = _rep(days=7, runs=[{"verdict": "verified", "state": "final"}] * 2,
+                                 by_agent={"custom-bot": 1, "tracekit-why": 1}, calls={"total": 2, "allow": 2})
+        shared_af = weekly.share(rep_another_first)
+        self.assertEqual(shared_af.splitlines()[1],
+                         "Another agent and tracekit-why ran 2 runs and 2 calls over 7 days. No calls needed approval. "
+                         "Tracekit stopped no calls. The record of every run checks out.")
+        self.assertEqual(report_problems(f"# Tracekit field report\n\n## Counts\n\n```text\n{shared_af}\n```\n"), [])
+
+        rep_other_4 = _rep(days=7, runs=[{"verdict": "verified", "state": "final"}] * 8,
+                           by_agent={"custom-bot": 4, "claude-code": 2, "codex": 1, "cursor": 1},
+                           calls={"total": 8, "allow": 8})
+        shared_o4 = weekly.share(rep_other_4)
+        self.assertEqual(shared_o4.splitlines()[1],
+                         "Other agents, claude-code and 2 others ran 8 runs and 8 calls over 7 days. "
+                         "No calls needed approval. Tracekit stopped no calls. The record of every run checks out.")
+        self.assertEqual(report_problems(f"# Tracekit field report\n\n## Counts\n\n```text\n{shared_o4}\n```\n"), [])
+
         rep_4 = _rep(days=7, runs=[{"verdict": "verified", "state": "final"}] * 5,
                      by_agent={"claude-code": 2, "codex": 1, "cursor": 1, "gemini-cli": 1},
                      calls={"total": 10, "allow": 10})
-        self.assertIn("claude-code, codex and 2 others ran 5 runs and 10 calls this week. No calls needed approval. "
+        self.assertIn("claude-code, codex and 2 others ran 5 runs and 10 calls over 7 days. No calls needed approval. "
                       "Tracekit stopped no calls. The record of every run checks out.", weekly.text(rep_4))
 
         rep_2_3 = _rep(days=7, runs=[{"verdict": "verified", "state": "final"}] * 3,
                        by_agent={"claude-code": 1, "codex": 1, "custom-x": 1},
                        calls={"total": 6, "allow": 4, "ask": 2},
                        holds={"total": 2, "outcomes": {"expired": 2}})
-        self.assertIn("claude-code, codex and another agent ran 3 runs and 6 calls this week. "
+        self.assertIn("claude-code, codex and another agent ran 3 runs and 6 calls over 7 days. "
                       "They were asked 2 times, and you answered none. Tracekit stopped no calls. "
                       "The record of every run checks out.", weekly.share(rep_2_3))
-        rep_2 = _rep(days=7, runs=[{"verdict": "verified", "state": "final"}] * 2,
-                     by_agent={"claude-code": 1, "codex": 1},
-                     calls={"total": 4, "allow": 2, "ask": 1, "deny": 1},
-                     holds={"total": 1, "outcomes": {"rejected": 1}})
-        self.assertIn("claude-code and codex ran 2 runs and 4 calls this week. "
-                      "They were asked 1 time, and you answered 1. Tracekit stopped 1 call. "
-                      "The record of every run checks out.", weekly.share(rep_2))
 
-        # 2. text() uses oversight (person + self_answered, not by_agent) and falls back to outcomes without oversight
+        # 2. Only oversight approved + rejected (neither self_answered nor by_agent) count as 'you answered'
         rep_holds = _rep(runs=[{"verdict": "verified", "state": "final"}], by_agent={"claude-code": 1},
                          calls={"total": 20, "allow": 8, "ask": 11, "deny": 1},
-                         holds={"total": 11, "outcomes": {"expired": 7, "approved · ran": 4},
-                                "oversight": {"total": 11, "span_s": 100, "per_day": None, "approved": 3, "rejected": 0,
+                         holds={"total": 11, "outcomes": {"expired": 5, "approved · ran": 6},
+                                "oversight": {"total": 11, "span_s": 100, "per_day": None, "approved": 2, "rejected": 1,
                                               "self_answered": {"approved": 1, "rejected": 0}, "by_agent": 2,
                                               "unanswered": 5, "median_s": 5, "p90_s": 8, "fast_approvals": 0}})
-        self.assertIn("claude-code ran 1 run and 20 calls this week. It was asked 11 times, and you answered 4. "
-                      "Tracekit stopped 1 call. The record of every run checks out.", weekly.text(rep_holds))
-        no_oversight = {**rep_holds, "holds": {"total": 11, "outcomes": {"approved · ran": 4, "expired": 7}, "retries": 0}}
-        self.assertIn("It was asked 11 times, and you answered 4.",
-                      weekly._opening(no_oversight, no_oversight["by_agent"]))
+        expected_holds = ("claude-code ran 1 run and 20 calls over 7 days. It was asked 11 times, and you answered 3. "
+                          "Tracekit stopped 1 call. The record of every run checks out.")
+        self.assertIn(expected_holds, weekly.text(rep_holds))
+        self.assertIn(expected_holds, weekly.share(rep_holds))
 
-        # 3. Verification failures and pending runs
+        rep_no_human = _rep(runs=[{"verdict": "verified", "state": "final"}], by_agent={"claude-code": 1},
+                            calls={"total": 3, "allow": 1, "ask": 2},
+                            holds={"total": 2, "outcomes": {"approved · ran": 2},
+                                   "oversight": {"total": 2, "span_s": 10, "per_day": None, "approved": 0, "rejected": 0,
+                                                 "self_answered": {"approved": 1, "rejected": 0}, "by_agent": 1,
+                                                 "unanswered": 0, "median_s": None, "p90_s": None, "fast_approvals": 0}})
+        expected_nh = ("claude-code ran 1 run and 3 calls over 7 days. It was asked 2 times, and you answered none. "
+                       "Tracekit stopped no calls. The record of every run checks out.")
+        self.assertIn(expected_nh, weekly.text(rep_no_human))
+        self.assertIn(expected_nh, weekly.share(rep_no_human))
+
+        # 3. Verification failures, error ('not checked'), and pending runs
         rep_store_fail = _rep(store_verdict="failed", runs=[{"verdict": "failed", "state": None, "agent": "codex",
                                                             "tenant": "default", "run_id": "r1", "detail": "edited"}])
         for out in (weekly.text(rep_store_fail), weekly.share(rep_store_fail)):
-            self.assertIn("No verified runs this week (1 recorded). The store failed verification against its checkpoint.", out)
+            self.assertIn("No verified runs over 7 days (1 recorded). The store failed verification against its checkpoint.", out)
             self.assertNotIn("checks out", out)
 
         rep_pending = _rep(runs=[{"verdict": "pending", "state": None, "agent": "codex",
                                   "tenant": "default", "run_id": "r1", "detail": "no checkpoint covers it yet"}])
-        self.assertIn("No verified runs this week (1 recorded). 0 of 1 runs check out (1 pending checkpoint).",
+        self.assertIn("No verified runs over 7 days (1 recorded). 0 of 1 runs check out (1 pending checkpoint).",
                       weekly.text(rep_pending))
-        self.assertIn("No verified runs this week (1 recorded). 0 of 1 runs check out.", weekly.share(rep_pending))
+        self.assertIn("No verified runs over 7 days (1 recorded). 0 of 1 runs check out.", weekly.share(rep_pending))
+
+        rep_error = _rep(runs=[{"verdict": "error", "state": None, "agent": "codex",
+                                "tenant": "default", "run_id": "r1", "detail": "not checked: OSError: boom"}])
+        self.assertIn("No verified runs over 7 days (1 recorded). 0 of 1 runs check out; 1 not checked.",
+                      weekly.text(rep_error))
+        self.assertIn("No verified runs over 7 days (1 recorded). 0 of 1 runs check out.", weekly.share(rep_error))
 
         rep_mixed = _rep(runs=[{"verdict": "verified", "state": "final", "agent": "claude-code", "tenant": "default", "run_id": "r1", "detail": "dev"},
                                {"verdict": "failed", "state": None, "agent": "codex", "tenant": "default", "run_id": "r2", "detail": "bad"},
-                               {"verdict": "pending", "state": None, "agent": "cursor", "tenant": "default", "run_id": "r3", "detail": "pending"}],
+                               {"verdict": "error", "state": None, "agent": "aider", "tenant": "default", "run_id": "r3", "detail": "not checked: OSError: x"},
+                               {"verdict": "pending", "state": None, "agent": "cursor", "tenant": "default", "run_id": "r4", "detail": "pending"}],
                          by_agent={"claude-code": 1}, calls={"total": 2, "allow": 2},
                          gaps={"total": 2, "by_kind": {"tailer_lost": 2}, "words": {"tailer_lost": "lost"}})
-        self.assertIn("1 of 3 runs check out; 1 failed verification, 1 pending checkpoint, with 2 gaps noted "
+        self.assertIn("1 of 4 runs check out; 1 failed verification, 1 not checked, 1 pending checkpoint, with 2 gaps noted "
                       "(something may be missing).", weekly.text(rep_mixed))
-        self.assertIn("1 of 3 runs check out, with 2 gaps noted (something may be missing).", weekly.share(rep_mixed))
+        self.assertIn("1 of 4 runs check out, with 2 gaps noted (something may be missing).", weekly.share(rep_mixed))
 
 
 if __name__ == "__main__":

@@ -447,11 +447,30 @@ def _counts(counter):
     return ", ".join(f"{k} {n:,}" for k, n in counter.items())
 
 
+def _who(agents, ok):
+    """(subject phrase, pronoun) for the opening sentence from verified-run `agents` counts."""
+    names = list(agents)
+    disp = [("another agent" if agents[n] == 1 else "other agents") if n in ("?", "other") else n for n in names]
+    if len(names) == 1:
+        who = disp[0].capitalize() if names[0] in ("?", "other") else disp[0]
+        return who, "It" if names[0] not in ("?", "other") or ok == 1 else "They"
+    who = f"{', '.join(disp[:-1])} and {disp[-1]}" if len(names) <= 3 \
+        else f"{disp[0]}, {disp[1]} and {len(names) - 2:,} others"
+    if names[0] in ("?", "other"):
+        who = who[0].upper() + who[1:]
+    return who, "They"
+
+
+def _answered(holds):
+    """How many holds a person answered (`oversight`: neither self-answered nor an agent approver's)."""
+    o = holds.get("oversight") or {}
+    return o.get("approved", 0) + o.get("rejected", 0)
+
+
 def _opening(rep, agents, share_mode=False):
     """Plain-sentence opening built from the report's counts (`agents`: raw `by_agent` or `--share`-sanitized)."""
     w, runs, calls, holds = rep["window"], rep["runs"], rep["calls"], rep["holds"]
-    days = _days(when(w["until"]) - when(w["since"]))
-    span = "this week" if days == "7 days" else f"over {days}"
+    span = f"over {_days(when(w['until']) - when(w['since']))}"
     ok = sum(x["verdict"] == "verified" for x in runs)
     g = rep["gaps"]["total"]
     gap_tail = f", with {g:,} gap{'s' * (g != 1)} noted (something may be missing)" if ok and g else ""
@@ -463,35 +482,25 @@ def _opening(rep, agents, share_mode=False):
         if share_mode:
             check = f"{ok:,} of {len(runs):,} runs check out{gap_tail}."
         else:
+            failed = sum(x["verdict"] == "failed" for x in runs)
+            error = sum(x["verdict"] == "error" for x in runs)
             pending = sum(x["verdict"] == "pending" for x in runs)
-            bad = len(runs) - ok - pending
-            detail = ", ".join(([f"{bad:,} failed verification"] if bad else [])
+            detail = ", ".join(([f"{failed:,} failed verification"] if failed else [])
+                               + ([f"{error:,} not checked"] if error else [])
                                + ([f"{pending:,} pending checkpoint"] if pending else []))
-            check = f"{ok:,} of {len(runs):,} runs check out" + (f" ({detail})" if not bad else f"; {detail}") + f"{gap_tail}."
+            sep = f"; {detail}" if failed or error else f" ({detail})"
+            check = f"{ok:,} of {len(runs):,} runs check out{sep}{gap_tail}."
     else:
         check = f"The record of every run checks out{gap_tail}."
     if not ok:
         lead = f"No runs were recorded {span}." if not runs else f"No verified runs {span} ({len(runs):,} recorded)."
         return f"{lead} {check}"
-    names = list(agents) or ["?"]
-    disp = [("another agent" if agents.get(n, 0) == 1 else "other agents") if n in ("?", "other") else n for n in names]
-    if len(names) == 1:
-        who = ("Another agent" if ok == 1 else "Other agents") if names[0] in ("?", "other") else names[0]
-        pron = "It" if names[0] not in ("?", "other") or ok == 1 else "They"
-    elif len(names) <= 3:
-        who, pron = f"{', '.join(disp[:-1])} and {disp[-1]}", "They"
-    else:
-        who, pron = f"{disp[0]}, {disp[1]} and {len(names) - 2:,} others", "They"
+    who, pron = _who(agents, ok)
     asked = holds["total"]
     if not asked:
         held = "No calls needed approval."
     else:
-        if not share_mode and isinstance(holds.get("oversight"), dict):
-            o = holds["oversight"]
-            me = o.get("self_answered") or {}
-            answered = o.get("approved", 0) + o.get("rejected", 0) + me.get("approved", 0) + me.get("rejected", 0)
-        else:
-            answered = sum(n for k, n in holds["outcomes"].items() if k.split(" · ")[0] in ("approved", "rejected"))
+        answered = _answered(holds)
         verb = "was" if pron == "It" else "were"
         ans = f"{answered:,}" if answered else "none"
         held = f"{pron} {verb} asked {asked:,} time{'s' * (asked != 1)}, and you answered {ans}."

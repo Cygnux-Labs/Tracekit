@@ -9,6 +9,7 @@ import hashlib
 import json
 import multiprocessing
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -505,3 +506,83 @@ class VersionCheckCases:
         for i, entry in enumerate(self.entries(integration)):
             with self.subTest(entry=i):
                 self.assertEqual([], self.warnings_for(self.inside, entry))
+
+
+COUNTS_CAP, LINE_CAP = 4000, 300   # the counts block's characters; any other line's
+_FIELD_VALUES = {"Tracekit": r"[\w.+-]+", "OS": r"[A-Za-z]+(?:-[\w.]+)*", "Python": r"[\w.+-]+",
+                 "Hooks installed": r"none|[\w-]+(?:, [\w-]+)*"}
+_FIELD_PRIVATE = [(re.compile(x), what) for x, what in (
+    (r"\b[a-zA-Z][\w+.-]*://\S*", "the URL"), (r"`[^`\n]+`", "the command in backticks"),
+    # lean: strict, so a note's "Node.js" is refused too: privacy over a name that has a dot
+    (r"\b[\w-]+(?:\.[\w-]+)*\.[a-zA-Z]{2,}\b", "(write names without dots, e.g. Node) the host or file name"),
+    (r"[\w.~-]*(?:/[\w.-]+)+", "the path"), (r"\b[A-Za-z]:\\\S*|\$HOME\b|%USERPROFILE%", "the path"),
+    (r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", "the email address"))]
+
+
+@functools.lru_cache(maxsize=1)
+def _share_patterns():
+    """Regexes for every line `tracekit report --share` and `tracekit audit --share` may print."""
+    from tracekit import view
+    from tracekit.report import AGENTS, APPROVAL_RULES, DECISIONS, HOLDS_BY_RULE, tracekit_rules
+    n = r"[\d,]+"
+    one = lambda words: "(?:" + "|".join(map(re.escape, sorted(words, key=len, reverse=True))) + ")"   # noqa: E731
+    counts = lambda words: rf"{one(words)} {n}(?:, {one(words)} {n})*"   # noqa: E731
+    rule = one(tracekit_rules() | APPROVAL_RULES | {"custom rule", "no rule"})
+    outcomes = {*view.OUTCOMES.values(), *view.ANSWERS.values(), view.OPEN, "not answered"}
+    span = r"over [\d.]+ (?:day|hour|minute|second)s?"
+    who_head = rf"(?:{one(AGENTS)}|Another agent|Other agents)"
+    who_tail = rf"(?:{one(AGENTS)}|another agent|other agents)"
+    who = rf"{who_head}(?:, {who_tail})?(?: and (?:{who_tail}|{n} others))?"
+    gap_tail = rf"(?:, with {n} gaps? noted \(something may be missing\))?"
+    check = (rf"(?:The store failed verification against its checkpoint|The store checks out"
+             rf"|{n} of {n} runs check out{gap_tail}|The record of every run checks out{gap_tail})\.")
+    return [re.compile(x) for x in (
+        r"Tracekit [\w.+-]+ field report \(tracekit (?:report|audit) --share\): "
+        r"(?:[\d.]+ (?:day|hour|minute|second)s?|every transcript)",
+        rf"No (?:runs were recorded|verified runs) {span}(?: \({n} recorded\))?\. {check}",
+        rf"{who} ran {n} runs? and {n} calls? {span}\. (?:(?:It was|They were) asked {n} times?, and you answered "
+        rf"(?:{n}|none)|No calls needed approval)\. Tracekit stopped (?:no calls|{n} calls?)\. {check}",
+        rf"a replay against today's policy, not a signed record: {n} (?:Claude Code|coding-agent) sessions?",
+        r"Integrity: the store \w+, \d+ of \d+ runs verify",
+        rf"Runs that verify, by agent: (?:{counts(AGENTS | {'other'})}|none)",
+        rf"Tool calls: {n}   {counts(DECISIONS)}",
+        r"Calls by decision and (?:day \(24 hours each, day 1|week \(7 days each, week 1) from the window's start\):",
+        rf"  (?:(?:Day|Week) {n}|No time): {counts(DECISIONS)}",
+        rf"Holds: {n}(?:   {counts(outcomes)})?(?:   \({n} of the agent's retries of a held call, counted with it\))?",
+        rf"Gaps \(signed records that something may be missing\): {n}(?:   {counts(set(view.GAP_WORDS) | {'other'})})?",
+        r"(?:Denied and flagged calls, by rule|Calls by decision and rule) \(one call can match several rules\):(?: none)?",
+        rf"  {one(DECISIONS)} {rule} {n}(?: \((?:also matched, not why|not placed)\))?",
+        re.escape(HOLDS_BY_RULE) + "(?: none)?", rf"  {rule} {n}, {n}, {n}")]
+
+
+def report_problems(text):
+    """What to remove from a field report file (docs/field-reports/README.md) so that it holds only a report's lines
+    (feedback.KEYS) and the counts tracekit report --share or audit --share prints, under the caps, and nothing
+    private."""
+    from tracekit import feedback
+    from tracekit.privacy import redact_text
+    # lean: the free text (Run by, the note) is checked only for these patterns, which can't catch every private word
+    # (a customer's or a project's name); the pull request's review is the backstop
+    share = _share_patterns()
+    out, block, counts = [], False, 0
+    for n, line in enumerate(text.splitlines(), 1):
+        key, _, value = line.partition(": ")
+        if line.startswith("```"):
+            block = not block
+        elif block:
+            counts += len(line) + 1
+            if not any(x.fullmatch(line) for x in share):
+                out.append(f"line {n} ({line[:40]!r}): the counts hold only what tracekit report --share prints")
+        elif line.strip() and line not in ("# Tracekit field report", "## Counts") \
+                and line.rstrip(":") not in feedback.KEYS and key not in feedback.KEYS:
+            out.append(f"line {n} ({line[:40]!r}): a report holds only its counts and the lines "
+                       + ", ".join(f"{k}:" for k in feedback.KEYS) + " (each one's text on its line)")
+        elif key in _FIELD_VALUES and not re.fullmatch(_FIELD_VALUES[key], value):
+            out.append(f"line {n} ({line[:40]!r}): what tracekit feedback --file wrote there")
+        elif len(line) > LINE_CAP:
+            out.append(f"{len(line) - LINE_CAP} characters of line {n}: a line holds at most {LINE_CAP}")
+    if counts > COUNTS_CAP:
+        out.append(f"{counts - COUNTS_CAP} characters of the counts: they hold at most {COUNTS_CAP}")
+    out += [f"{what} {m.group()!r}" for x, what in _FIELD_PRIVATE for m in x.finditer(text)]
+    out += ["a secret-looking string (one tracekit.privacy.redact_text redacts)"] * redact_text(text)[1]
+    return out

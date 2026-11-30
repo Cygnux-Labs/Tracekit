@@ -700,9 +700,9 @@ call decided by a real dev signer (the store's path shortened):
 Tracekit report: 2026-10-22 08:34 UTC to 2026-10-29 08:34 UTC
 Source: ~/Library/Application Support/tracekit/data/store
 
-researcher, planner and 2 others ran 4 runs and 460 calls this week. They were asked 3 times, and you answered 2. Tracekit stopped 6 calls. The record of every run checks out.
+coder, planner and 2 others ran 4 runs and 460 calls over 7 days. They were asked 3 times, and you answered none. Tracekit stopped 6 calls. The record of every run checks out.
 
-Runs: 4   by agent: researcher 1, planner 1, coder 1, reviewer 1
+Runs: 4   by agent: coder 1, planner 1, researcher 1, reviewer 1
   by identity: uid:501 (attested) 4
 
 Tool calls: 460   allow 413, flag 38, ask 3, deny 6

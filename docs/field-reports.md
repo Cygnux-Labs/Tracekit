@@ -21,7 +21,7 @@ tracekit report --share --since 7d     # the week's counts, to post
 
 ```text
 Tracekit 1.8.1 field report (tracekit report --share): 7 days
-claude-code, codex and other agents ran 31 runs and 18,204 calls this week. They were asked 58 times, and you answered 17. Tracekit stopped 92 calls. The record of every run checks out, with 14 gaps noted (something may be missing).
+claude-code, codex and other agents ran 31 runs and 18,204 calls over 7 days. They were asked 58 times, and you answered none. Tracekit stopped 92 calls. The record of every run checks out, with 14 gaps noted (something may be missing).
 Integrity: the store verified, 31 of 31 runs verify
 Runs that verify, by agent: claude-code 27, codex 2, other 2
 Tool calls: 18,204   allow 15,733, flag 2,318, ask 61, deny 92
