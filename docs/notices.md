@@ -13,7 +13,7 @@ Each sentence is one of six kinds. Most calls are none of them: an ordinary allo
 | `ask` | a call is held and waits for you | `Your agent is trying this and waits for you: <why> (<tool>). Are you sure? tracekit approvals show apr-…. Rules: <rule ids>.` |
 | `deny` | the policy stopped a call | `Your agent tried this and Tracekit stopped it: <why> (<tool>). Rules: <rule ids>.` |
 | `doing` | a call that reads a secret, or that a run-condition rule names, is allowed to run | `Your agent is reading a secret (<tool>). Rules: <rule ids>.` or `Your agent is doing something risky: <why> (<tool>). Rules: <rule ids>.` |
-| `did` | that call, or a held call you approved, came back ok | `Your agent just did this: <what> (<tool>).` |
+| `did` | that call, or a held call you approved, came back ok (or a held call you allowed in the app came back, ok or failed) | `Your agent just did this: <what> (<tool>).` (or `Your agent ran this after you allowed it in <app>, and it failed: <what> (<tool>).`) |
 | `gap` | the record has a gap | `The record has a gap: <reason>.` A call that ran against a hold or a deny says so. |
 | `incident` | an incident opened, a run held or quarantined, or an identity suspended ([incidents](incidents.md)) | `Tracekit incident opened: <trigger>. Rules: <rule ids>.` |
 

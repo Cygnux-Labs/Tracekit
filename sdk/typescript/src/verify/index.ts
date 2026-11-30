@@ -1240,36 +1240,14 @@ function entries(e: J, row: Row): string[] {
     ...extNames(e).filter((n) => (row.ext ?? []).includes(n as string)).map((n) => EXT_NAME + str(n))];
 }
 
-/** Seqs of signer-written ext.approval.harness (in_place_of_gap) records cited by a non-inherited run.label add. */
-function harnessLabelSeqs(events: J[]): J[] {
-  const harness = new Map<string, J>();
-  for (const e of events) {
-    const d = isObj(get(e, "data")) ? e.data : null;
-    if (get(e, "type") === "ext" && get(e, "source") === "signer" && d && get(d, "name") === "approval.harness"
-      && get(d, "in_place_of_gap") === true && Number.isInteger(get(e, "run_seq")))
-      harness.set(`${str(get(e, "tenant"))}\0${str(get(e, "run_id"))}\0${str(get(e, "run_seq"))}`, get(e, "seq"));
-  }
-  if (!harness.size) return [];
-  const cited = new Set<J>();
-  for (const e of events) {
-    const d = isObj(get(e, "data")) ? e.data : null;
-    if (get(e, "type") === "run.label" && d && get(d, "action") === "add" && !Object.hasOwn(d, "inherited")) {
-      const s = harness.get(`${str(get(e, "tenant"))}\0${str(get(e, "run_id"))}\0${str(get(d, "source"))}`);
-      if (s !== undefined) cited.add(s);
-    }
-  }
-  return [...cited].sort((a, b) => Number(a) - Number(b));
-}
-
 /** The verifier_min_version records `events` in `layout` need: the newest row whose entries other than ext names they
- * use, EXT_SLOT at least when one uses the slot, or 1.9.0 when a run.label cites ext.approval.harness in place of a gap. */
+ * use, and EXT_SLOT at least when one uses the slot. */
 function needs(events: J[], layout: string[]): string {
   const order = ["1.0.0", ...Object.keys(ROWS)];
   let need = "1.0.0";
   for (const [version, row] of Object.entries(ROWS))
     if (layout.some((x) => (row.layout ?? []).includes(x))
       || events.some((e) => entries(e, row).some((x) => !x.startsWith(EXT_NAME)))) need = version;
-  if (harnessLabelSeqs(events).length && order.indexOf(need) < order.indexOf("1.9.0")) need = "1.9.0";
   return events.some(usesSlot) && order.indexOf(need) < order.indexOf(EXT_SLOT) ? EXT_SLOT : need;
 }
 
@@ -1282,10 +1260,6 @@ function raisedBy(events: J[], version: string, layout: string[]): string[] {
       if (!seqs.has(x)) seqs.set(x, []);
       seqs.get(x)!.push(get(e, "seq"));
     }
-  if (version === "1.9.0") {
-    const hs = harnessLabelSeqs(events);
-    if (hs.length) seqs.set("ext.approval.harness (run.label)", hs);
-  }
   return [...[...seqs].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([x, s]) => `${x}: seq ${s.slice(0, 5).map(str)
     .join(", ")}` + (s.length > 5 ? ` and ${s.length - 5} more` : "")),
   ...layout.filter((x) => (ROWS[version]?.layout ?? []).includes(x))];

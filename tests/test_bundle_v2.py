@@ -1615,6 +1615,11 @@ ENTRIES = {
     "approver.enabled": [registered(), ("approver.enabled", {"rules": ["TK-A025"], "by": "uid:502"}, "run-a")],
     "approver.switched": [registered(), ("approver.switched", {"on": False, "by": "uid:502", "reason": "a week off"},
                                          "run-a")],
+    "run.label.app_allowed": [registered(), ("policy.decision", {
+        "tool_use_id": "t1", "decision": "ask", "rule_ids": [], "tool": "read_file"}, "run-a"),
+                              ("ext", harness_data(), "run-a"),
+                              ("run.label", {"label": "secrets_access", "action": "add", "by": "signer", "source": 2,
+                                             "app_allowed": True}, "run-a")],
 }
 
 
@@ -1841,6 +1846,55 @@ class TestExt(Case):
                 self.assertEqual([c for c in on[0].checks if not any(c is o for o in own)],
                                  [c for c in off[0].checks if c["detail"].split(":")[0] != f"2 record(s) carry ext.{name}"])
                 self.assertEqual((on[1], on[0].integrity, on[0].assurance), (off[1], off[0].integrity, off[0].assurance))
+
+    def test_an_ext_interpretation_adds_only_its_own_lines_when_labelled(self):
+        """When approval.harness sets a run label, run.label.app_allowed keeps 1.9.0 critical while approval.harness
+        stays non-critical: turning off its interpretation drops only `app approvals` and keeps `run labels` passing."""
+        from tracekit.policy2 import compile as pc
+        from tracekit.policy2.engine import Engine
+        pol_path = os.path.join(self.d, "pol.json")
+        with open(pol_path, "w") as f:
+            json.dump({"tools": {"read_file": "fs"},
+                       "ask": [{"id": "SECRET", "tool": "read_file", "pattern": "^", "label": "secrets_access"},
+                               {"id": "SEND", "field": "labels", "pattern": "(?:^| )egress(?: |$)",
+                                "when": {"run_has": ["secrets_access"]}}]}, f)
+        compiled, errors = pc.build(pol_path)
+        self.assertEqual(errors, [])
+        policies = os.path.join(self.d, "policies")
+        os.makedirs(policies)
+        phash = Engine(compiled).policy_hash
+        with open(os.path.join(policies, phash.removeprefix("sha256:") + ".json"), "wb") as f:
+            f.write(canonical(compiled))
+        log = self.log("s-harness-labelled")
+        log.epoch(KEY1)
+        log.register()
+        log.add("policy.decision", {"tool_use_id": "t1", "decision": "ask", "rule_ids": ["SECRET"],
+                                    "tool": "read_file", "policy_hash": phash}, tool_call_id="t1")
+        log.add("ext", harness_data(), source="signer", tool_call_id="t1")
+        log.add("run.label", {"label": "secrets_access", "action": "add", "by": "signer", "source": 2,
+                              "app_allowed": True})
+        log.final()
+        out = os.path.join(self.d, "harness_labelled.tkb")
+        export(log.store, "acme", "run-a", log.note(), out, policy_dir=policies)
+        self.assertEqual(json.loads(v2.read_zip(out)["manifest.json"])["verifier_min_version"], "1.9.0")
+        own = []
+        check = v2.EXT_CHECKS["approval.harness"]
+
+        def tracked(rep, events, check=check, own=own):
+            n = len(rep.checks)
+            check(rep, events)
+            own.extend(rep.checks[n:])
+
+        with mock.patch.dict(v2.EXT_CHECKS, {"approval.harness": tracked}):
+            on = self.verify(out)
+        with mock.patch.dict(v2.EXT_CHECKS):
+            v2.EXT_CHECKS.pop("approval.harness", None)
+            off = self.verify(out)
+        self.assertTrue(own)
+        self.assertEqual([c for c in on[0].checks if not any(c is o for o in own)],
+                         [c for c in off[0].checks if c["detail"].split(":")[0] != "1 record(s) carry ext.approval.harness"])
+        self.assertEqual((on[1], on[0].integrity, on[0].assurance), (off[1], off[0].integrity, off[0].assurance))
+        self.assertEqual(next(c["status"] for c in off[0].checks if c["check"] == "run labels"), "pass")
 
 
 if __name__ == "__main__":

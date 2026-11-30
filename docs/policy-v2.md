@@ -777,7 +777,9 @@ principal.
 
 **Triggers and incidents.** A sequence completing and a limit going past `max` open an incident (`mode: off` in
 `respond` silences one). These triggers fire only with a `respond` entry: `executed_against_policy` (a call ran after a
-deny or an unapproved ask), `denied_calls` (more than `max` distinct denied calls, per tool call and attempt, in
+deny or an unapproved ask; on a same-user signer, a held call allowed in Claude Code's or the app's own prompt writes
+`approval.harness` with `in_place_of_gap: true` and no `executed_against_policy` gap, so an `enforce: quarantine` or
+other `respond` rule on this trigger does not fire for those calls), `denied_calls` (more than `max` distinct denied calls, per tool call and attempt, in
 `window`, at most 1000; nondeterministic denies, and denies that only `TK-ARGS-INVALID` or `TK-OVERSIZE` caused,
 don't count), `provenance` (a `from: untrusted` rule held a call whose decision names its provenance and whose index is
 complete), and the notify-only `class_mismatch`, `refusal_burst` (a `refusal.summary` over `max`) and `tamper`, which
@@ -851,7 +853,9 @@ ask:
 | every label the policy reads | is a call the policy couldn't read (`TK-OVERSIZE`, over 64 KiB); and calls the signer never decided: events it never got (a `client_counter_gap`, whose labels the call that shows it meets), a signer, tailer or observer that went down (`signer_unavailable`, `tailer_lost`, `observer_lost`), a tool result with no decide (`reconcile.hook_missing`) | a person's approval of one, which says nothing of what it did; calls a client lost or held back |
 
 A call runs when its decision allows or flags it, when the approval of its ask is consumed, or when it ran against its
-decision (an `executed_against_policy` gap); a call that didn't run sets no label, though the AI approver's run bound
+decision (an `executed_against_policy` gap, or on a same-user signer an allow in Claude Code's or the app's own prompt,
+which writes an `ext` record `approval.harness` with `in_place_of_gap: true` and no gap and sets the call's labels with
+`run.label{app_allowed: true}`); a call that didn't run sets no label, though the AI approver's run bound
 counts a read of a secret the policy denied or held ([approvals](approvals.md#the-ai-approver)). The signer alone sets a label: a `run.label` record right after the
 record that set it, naming that record ([format](format-v2.md#3-events)). Nothing a client sends sets or clears one,
 but an input it observes as untrusted, which can only hold more. A run carries only the labels its policy reads:

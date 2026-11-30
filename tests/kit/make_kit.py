@@ -485,10 +485,23 @@ def vectors():
     held_secret = ("policy.decision", {"tool_use_id": "t1", "decision": "ask", "rule_ids": ["SECRET"],
                                        "tool": "read_file", "policy_hash": LABELLED_HASH}, {"tool_call_id": "t1"})
     harness_secret = ("ext", tb.harness_data(), {"source": "signer", "tool_call_id": "t1"})
+    harness_add = (added[0], {**added[1], "source": 2, "app_allowed": True}, {})
     case("a label an app approval in place of a gap sets", closed(
-        "run-label-approval-harness", held_secret, harness_secret, (added[0], {**added[1], "source": 2}, {}), sent,
+        "run-label-approval-harness", held_secret, harness_secret, harness_add, sent,
         policy_dir=policies), t, 0, "VERIFIED", "witnessed", addon="run labels", needs="1.9.0",
          decided_by="§3 (run labels: approval.harness in place of a gap sets the call's labels), §11 step 9")
+    case("a label citing an approval.harness not written in place of a gap", closed(
+        "run-label-approval-harness-not-in-place", held_secret,
+        ("ext", tb.harness_data(in_place_of_gap=False), {"source": "signer", "tool_call_id": "t1"}),
+        harness_add, policy_dir=policies), t, 1, "FAILED", failed_check=["run labels"], addon="run labels",
+         needs="1.9.0",
+         decided_by="§3 (run labels: only an approval.harness with in_place_of_gap true sets labels), §11 step 9")
+    case("a label citing an approval.harness not written by the signer", closed(
+        "run-label-approval-harness-not-signer", held_secret,
+        ("ext", tb.harness_data(), {"source": "hook", "tool_call_id": "t1"}),
+        harness_add, policy_dir=policies), t, 1, "FAILED", failed_check=["run labels"], addon="run labels",
+         needs="1.9.0",
+         decided_by="§3 (run labels: only a signer-written approval.harness sets labels), §11 step 9")
     unsent = (sent[0], {**{k: v for k, v in sent[1].items() if k != "run_labels"}, "decision": "flag",
                         "rule_ids": ["EGRESS"]}, sent[2])
     case("a send after a lost call that doesn't name its run condition", closed(

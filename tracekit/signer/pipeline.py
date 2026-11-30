@@ -582,9 +582,13 @@ class Tx:
         # final run's state keeps no calls: nothing it records runs a call)
         new = log.labels.sets(e, log.approvals.get, run["calls"].get) - set(run.get("labels") or ()) \
             if log.labels and "calls" in run else ()
+        is_harness = typ == "ext" and e.get("source") == "signer" and data.get("name") == "approval.harness" \
+            and data.get("in_place_of_gap") is True
         for label in sorted(new):
-            self.emit(run, "run.label", {"label": label, "action": "add", "by": "signer", "source": e["run_seq"]},
-                      source="signer")
+            ld = {"label": label, "action": "add", "by": "signer", "source": e["run_seq"]}
+            if is_harness:
+                ld["app_allowed"] = True
+            self.emit(run, "run.label", ld, source="signer")
             labels.unseen(log, run, e, label)
         for t, d in incidents:   # first, as detect.backtest feeds them; an enforced incident is the responder's to write
             if t == "incident.opened" and d["mode"] == "enforce" and log.respond:

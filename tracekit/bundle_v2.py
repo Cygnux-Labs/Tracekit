@@ -98,10 +98,11 @@ VERSIONS = {
               "ext": ["approval.decision"]},
     # 1.9: what the agent changed on disk around a call, in the non-critical slot: workspace.effect, the hook's report
     # (the signer writes it from the hook's observe_workspace); an older verifier verifies it and says it did not
-    # interpret the name; approval.harness, the app's word that its own prompt allowed a call the policy held (when a
-    # run.label cites it in place of an executed_against_policy gap, verifier_min_version rises to 1.9.0 because older
-    # verifiers do not read ext.approval.harness as a label source; a signer that is not same-user still writes the gap)
-    "1.9.0": {"types": [], "fields": {}, "values": {}, "ext": ["workspace.effect", "approval.harness"]},
+    # interpret the name; approval.harness, the app's word that its own prompt allowed a call the policy held, and
+    # run.label.app_allowed, when a run.label cites it in place of an executed_against_policy gap (older verifiers do
+    # not read ext.approval.harness as a label source; a signer that is not same-user still writes the gap)
+    "1.9.0": {"types": [], "fields": {"run.label": ["app_allowed"]}, "values": {},
+              "ext": ["workspace.effect", "approval.harness"]},
 }
 # the version that added the non-critical slot: an `ext` field on any record, and the `ext` record type. A record that
 # uses it needs that version (an older one fails its schema); a verifier from it on checks the record's signature, chain
@@ -163,31 +164,11 @@ def _entries(event, added):
         + [EXT_NAME + n for n in ext_names(event) if n in added.get("ext", ())]
 
 
-def _harness_label_seqs(events):
-    """Seqs of signer-written ext.approval.harness (in_place_of_gap) records cited by a non-inherited run.label add."""
-    harness = {(e.get("tenant"), e.get("run_id"), e.get("run_seq")): e["seq"]
-               for e in events
-               if e.get("type") == "ext" and e.get("source") == "signer"
-               and isinstance(e.get("data"), dict) and e["data"].get("name") == "approval.harness"
-               and e["data"].get("in_place_of_gap") is True and "run_seq" in e}
-    if not harness:
-        return []
-    cited = set()
-    for e in events:
-        d = e.get("data")
-        if e.get("type") == "run.label" and isinstance(d, dict) and d.get("action") == "add" and "inherited" not in d:
-            k = (e.get("tenant"), e.get("run_id"), d.get("source"))
-            if k in harness:
-                cited.add(harness[k])
-    return sorted(cited)
-
-
 def needs(events, layout=()):
     """(critical, full) verifier versions of a bundle of `events` in `layout` (VERSIONS rows' "layout" names). critical,
     its verifier_min_version: the newest whose VERSIONS entries other than ext names one of them or the layout uses, EXT
-    at least when one uses the ext slot, or 1.9.0 when a run.label cites ext.approval.harness in place of a gap. full,
-    its verifier_version: the newest whose entries, ext names among them, they use. A verifier between the two verifies
-    the bundle and says which ext names it did not interpret."""
+    at least when one uses the ext slot. full, its verifier_version: the newest whose entries, ext names among them, they
+    use. A verifier between the two verifies the bundle and says which ext names it did not interpret."""
     order = [VERIFIER_MIN_VERSION, *VERSIONS]
     critical = full = VERIFIER_MIN_VERSION
     for version, added in VERSIONS.items():
@@ -196,8 +177,6 @@ def needs(events, layout=()):
             critical = version
         if used:
             full = version
-    if _harness_label_seqs(events):
-        critical = max(critical, "1.9.0", key=order.index)
     if any("ext" in e or e["type"] == "ext" for e in events):
         critical = max(critical, EXT, key=order.index)
     return critical, max(critical, full, key=order.index)
@@ -213,10 +192,6 @@ def raised_by(events, version, layout=()):
         for x in [x for x in used if not x.startswith(EXT_NAME)] + (
                 ["ext"] if version == EXT and ("ext" in e or e["type"] == "ext") else []):
             seqs.setdefault(x, []).append(e["seq"])
-    if version == "1.9.0":
-        hs = _harness_label_seqs(events)
-        if hs:
-            seqs["ext.approval.harness (run.label)"] = hs
     return [f"{x}: seq {', '.join(map(str, s[:5]))}" + (f" and {len(s) - 5} more" if len(s) > 5 else "")
             for x, s in sorted(seqs.items())] + [x for x in layout if x in VERSIONS.get(version, {}).get("layout", ())]
 

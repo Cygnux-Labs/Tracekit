@@ -217,10 +217,12 @@ directory's commitment is to its name and a slash (`legacy/`), and a call breaks
 Run labels (format 1.8, [policy](policy-v2.md#run-conditions)): what a run has done that a run condition rule reads,
 of a closed set: `secrets_access` and `untrusted_content`. A run carries only the labels its policy reads: those its
 run conditions name and those its AI approver's run bound names (`approval_agent.run.clean`).
-`run.label{label, action: add, by: signer, source}` (`source: signer`): the signer adds a label right after the
+`run.label{label, action: add, by: signer, source, app_allowed?}` (`source: signer`): the signer adds a label right after the
 record that sets it (`source`, that record's `run_seq`), before the run's next decision. A record sets the labels of a
 call it lets run (a `policy.decision` of `allow` or `flag`; the `approval.consumed` of its approval, for the tool and
-`rule_ids` its `approval.request` names; its `capture.gap{executed_against_policy}`, for its latest decision): the
+`rule_ids` its `approval.request` names; its `capture.gap{executed_against_policy}`, for its latest decision; or on a
+same-user signer, a signer-written `ext` record `approval.harness{in_place_of_gap: true}`, for its latest decision —
+which adds `app_allowed: true`, format 1.9, so `verifier_min_version` rises to `1.9.0` via the version table): the
 `label` of each of its rules that is a run label, and `untrusted_content` when the policy's `untrusted` list names the
 tool (as the provenance index reads it); a call the policy couldn't read (`TK-OVERSIZE`) sets every label the policy
 reads. An `input.observed` with `trust: untrusted` sets `untrusted_content`, and a call the signer never decided
@@ -364,8 +366,9 @@ other call is ignored and nothing is recorded. `in_place_of_gap` is true when th
 `capture.gap executed_against_policy` for the call because of it, which a same-user (dev) signer does for a held call
 with no incident on it whose hold is still waiting (not answered, revoked, withdrawn or past its expiry); any other
 signer or call writes the record with `in_place_of_gap: false` and the gap beside it. When `in_place_of_gap` is true,
-the `approval.harness` record sets the call's run labels itself (when a `run.label` cites it, `verifier_min_version`
-rises to `1.9.0` because older verifiers do not read `ext.approval.harness` as a label source).
+the `approval.harness` record sets the call's run labels itself, and the `run.label` record citing it sets
+`app_allowed: true` (a format 1.9 field, which raises `verifier_min_version` to `1.9.0` through the version table
+because older verifiers do not read `ext.approval.harness` as a label source).
 
 ## 4. Records and the signature message
 
@@ -723,11 +726,11 @@ a new critical row, so a verifier from 1.4.0 on keeps verifying later bundles:
   a verifier reads; without it every line stays true, and a verifier that reads it adds a `workspace effects` line
   (`the hook saw n file(s) change around n call(s)`, a warning when a record is not as the signer writes it).
 - `approval.harness` is non-critical: it is the app's report beside records that stay true without it (the call ran
-  after a hold; a verifier before 1.9 reads no gap for it, which is what the signer wrote; when a `run.label` cites
-  `approval.harness` in place of a gap, `verifier_min_version` rises to `1.9.0` so older verifiers report
-  `UNVERIFIABLE` instead of rejecting the label source); a verifier that reads it adds an `app approvals` line (`n held
-  call(s) ran after the person allowed them in the app's own prompt`, a warning when a record is not as the signer
-  writes it).
+  after a hold; a verifier before 1.9 reads no gap for it, which is what the signer wrote; when the call's rules set a
+  run label, the signed `run.label` record carries `app_allowed: true` so the version table gates
+  `verifier_min_version` on `1.9.0` and older verifiers report `UNVERIFIABLE`, keeping `ext` non-critical); a verifier
+  that reads it adds an `app approvals` line (`n held call(s) ran after the person allowed them in the app's own
+  prompt`, a warning when a record is not as the signer writes it).
 - `box` is non-critical: a box channel's run records `signer_isolation: unknown`, so a verifier that doesn't read the
   label claims nothing for it; one that reads it adds a `boxed agent` line, which narrows what the run proves (against
   the boxed agent only) and never widens it.

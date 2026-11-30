@@ -152,8 +152,8 @@ class AppApproval(Signed):
         [e] = [e for e in events if e["type"] == "ext"]
         self.assertTrue(e["data"]["in_place_of_gap"])
         [lbl] = [ev for ev in events if ev["type"] == "run.label"]
-        self.assertEqual((lbl["data"]["label"], lbl["data"]["action"], lbl["data"]["source"]),
-                         ("secrets_access", "add", e["run_seq"]))
+        self.assertEqual((lbl["data"]["label"], lbl["data"]["action"], lbl["data"]["source"], lbl["data"].get("app_allowed")),
+                         ("secrets_access", "add", e["run_seq"], True))
         out, trust = self.export(run)
         manifest = json.loads(v2.read_zip(out)["manifest.json"])
         self.assertEqual(manifest["verifier_min_version"], "1.9.0")
