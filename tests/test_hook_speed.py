@@ -18,7 +18,8 @@ class Imports(unittest.TestCase):
     def test_hook_module_leaves_result_only_modules_unimported(self):
         code = (f"import sys; sys.path.insert(0, {ROOT!r}); import tracekit.integrations.claude_code as c; "
                 "print(sorted(m for m in ('tracekit.privacy', 'tracekit.model_receipt', 'tracekit.policy', 'yaml', "
-                "'tracekit.constraints', 'tracekit.signer.notice') if m in sys.modules))")
+                "'tracekit.constraints', 'tracekit.signer.notice', 'tracekit.provenance', 'tracekit.policy2.classes') "
+                "if m in sys.modules))")
         out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True).stdout
         self.assertEqual(out.strip(), "[]")
 
