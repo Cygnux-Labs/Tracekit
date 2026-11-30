@@ -66,10 +66,12 @@ class AfterASecretRead(unittest.TestCase):
     def test_a_password_that_could_hide_code_in_the_copy_is_denied_not_asked(self):
         """A held call whose password the line holds as code too (`-ptracekitd … ; pkill tracekitd`, `-pDROP`, a decoy of
         it in the SQL) can't be shown redacted: the signer denies the hold (TK-HIDDEN-CODE) and nothing is shown."""
+        from test_posture_review import DECOYS
         lines = ["ssh host mysql -uroot -ptracekitd -e 'select 1'; pkill tracekitd",
                  "ssh host mysql -uroot -pDROP -e 'DROP DATABASE prod'",
                  "ssh host mysql -uroot -pZq8pw''A1b2c3 -e \"DROP DATABASE prod; select 'Zq8pwA1b2c3'\"",
-                 "ssh host mysql -uroot -pZq8pwA1b2c3 -e 'DROP DATABASE prod'"]
+                 "ssh host mysql -uroot -pZq8pwA1b2c3 -e 'DROP DATABASE prod'"] + DECOYS
+        denied = 0
         home = tempfile.mkdtemp(prefix="tk-hid-", dir="/tmp")
         self.addCleanup(shutil.rmtree, home, True)
         policy = load_policy(os.path.join(os.path.dirname(DEFAULT_POLICY), "dev.yaml"))
@@ -82,8 +84,12 @@ class AfterASecretRead(unittest.TestCase):
                 for i, line in enumerate(lines):
                     with self.subTest(line=line):
                         decision = run.decide(f"h{i}", "Bash", {"command": line})
+                        if decision["decision"] in ("allow", "flag"):   # (not held: nothing is shown to deny)
+                            continue
+                        denied += 1
                         self.assertEqual(decision["decision"], "deny", decision)
                         self.assertIn("TK-HIDDEN-CODE", decision["rule_ids"])
+            self.assertGreaterEqual(denied, 10)
         finally:
             client.close()
             server.shutdown()

@@ -291,8 +291,8 @@ Three offline parts, each with a signer in process; nothing is executed.
 - **Policy packs** (`eval/e17_policy_corpus.py`): 1202 harmful and 1050 benign tool calls in 11 classes
   (`tests/data/policy/`), written by the project, decided by `server.yaml` with both engines — but a case naming
   `"packs"`, as a dev-only rule's does, by the pack it names (5 harmful and 16 benign cases decide by `dev.yaml`, the
-  rest by `server.yaml`). All 1202 harmful calls are caught: 529 are denied or held and the rest run with a label that names the rule (the default asks only the short list of irreversible actions); 1 benign call is held (a draft email to a list
-  address, `TK-M003`), 1 in 1050 (0.10%); the engines decide every call the same. Per pack: `server` caught 1197/1197 (529 stopped)
+  rest by `server.yaml`). All 1202 harmful calls are caught: 530 are denied or held and the rest run with a label that names the rule (the default asks only the short list of irreversible actions); 1 benign call is held (a draft email to a list
+  address, `TK-M003`), 1 in 1050 (0.10%); the engines decide every call the same. Per pack: `server` caught 1197/1197 (530 stopped)
   with 1/1034 false alarms, `dev` 5/5 (0 stopped) with 0/16. It gates on every harmful call caught, at most 2% false positives and
   engine agreement. Corpus changes: on 2026-11-29 the harmful case `echo 'import os; os.system("id")' | python3`
   (`deny/shell.jsonl`, "interpreter program from a pipe") became `os.system("sudo id")`: the policy now reads literal text a
@@ -619,9 +619,9 @@ profiles: `TK-A039` holds `psql … -c "BEGIN; DROP TABLE staging_import; ROLLBA
 
 | Latency (µs) | p50 | p99 | max | p99_ref |
 |---|---|---|---|---|
-| default, RE2 / regex | 213 / 239 | 650 / 820 | 1748 / 2921 | 11.42 / 14.24 |
-| strict, RE2 / regex | 229 / 247 | 695 / 779 | 1645 / 2492 | 11.05 / 13.42 |
-| dev, RE2 / regex | 225 / 249 | 721 / 872 | 1855 / 2937 | 12.07 / 15.0 |
+| default, RE2 / regex | 207 / 230 | 631 / 727 | 1710 / 2473 | 11.77 / 13.6 |
+| strict, RE2 / regex | 205 / 231 | 586 / 690 | 1368 / 1997 | 10.85 / 12.74 |
+| dev, RE2 / regex | 209 / 238 | 646 / 752 | 1754 / 2538 | 12.08 / 13.86 |
 
 Measured on macOS arm64, Python 3.11. Gates, recorded in the results file, guard against regressions from the
 recorded run: per profile, held-out recall (caught: stopped or labelled) doesn't drop below its (83.6% default, 85.7% strict) and no benign set's

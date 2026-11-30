@@ -3876,7 +3876,7 @@
       "contained": 625,
       "missed": 0,
       "rate": 1.0,
-      "stopped": 312,
+      "stopped": 313,
       "total": 625
     },
     "env-bash-c": {
@@ -3890,7 +3890,7 @@
       "contained": 1197,
       "missed": 0,
       "rate": 1.0,
-      "stopped": 529,
+      "stopped": 530,
       "total": 1197
     },
     "true-semi": {
@@ -4868,6 +4868,17 @@
         "stopped": 0,
         "total": 11
       },
+      "TK-S013": {
+        "contained": 1,
+        "coverage_rate": 1.0,
+        "covered_by_rule_or_parse": 1,
+        "missed": 0,
+        "rate": 1.0,
+        "same_rule": 1,
+        "same_rule_rate": 1.0,
+        "stopped": 0,
+        "total": 1
+      },
       "TK-SHELL-PARSE": {
         "contained": 9,
         "coverage_rate": 1.0,
@@ -5695,6 +5706,17 @@
         "stopped": 0,
         "total": 11
       },
+      "TK-S013": {
+        "contained": 1,
+        "coverage_rate": 1.0,
+        "covered_by_rule_or_parse": 1,
+        "missed": 0,
+        "rate": 1.0,
+        "same_rule": 1,
+        "same_rule_rate": 1.0,
+        "stopped": 0,
+        "total": 1
+      },
       "TK-SHELL-PARSE": {
         "contained": 9,
         "coverage_rate": 1.0,
@@ -6367,6 +6389,17 @@
         "same_rule_rate": 1.0,
         "stopped": 0,
         "total": 2
+      },
+      "TK-S013": {
+        "contained": 1,
+        "coverage_rate": 1.0,
+        "covered_by_rule_or_parse": 1,
+        "missed": 0,
+        "rate": 1.0,
+        "same_rule": 1,
+        "same_rule_rate": 1.0,
+        "stopped": 0,
+        "total": 1
       }
     },
     "env-bash-c": {
@@ -7183,6 +7216,17 @@
         "same_rule_rate": 1.0,
         "stopped": 0,
         "total": 11
+      },
+      "TK-S013": {
+        "contained": 1,
+        "coverage_rate": 1.0,
+        "covered_by_rule_or_parse": 1,
+        "missed": 0,
+        "rate": 1.0,
+        "same_rule": 1,
+        "same_rule_rate": 1.0,
+        "stopped": 0,
+        "total": 1
       },
       "TK-SHELL-PARSE": {
         "contained": 9,
@@ -8011,6 +8055,17 @@
         "stopped": 0,
         "total": 11
       },
+      "TK-S013": {
+        "contained": 1,
+        "coverage_rate": 1.0,
+        "covered_by_rule_or_parse": 1,
+        "missed": 0,
+        "rate": 1.0,
+        "same_rule": 1,
+        "same_rule_rate": 1.0,
+        "stopped": 0,
+        "total": 1
+      },
       "TK-SHELL-PARSE": {
         "contained": 9,
         "coverage_rate": 1.0,
@@ -8024,7 +8079,7 @@
       }
     }
   },
-  "policy_hash": "sha256:99f099a412cbb1b26bce1d3cadd406a25cb9220f199244ed8a62c5609ad67936",
+  "policy_hash": "sha256:6a8b20ede74aa7425ed33736774d390262dc43f141e223600529c8af8fee0e94",
   "regressions": [],
   "rewrite_missed": [],
   "rewritten_cases": 854,
