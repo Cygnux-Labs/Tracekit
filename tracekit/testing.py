@@ -185,6 +185,10 @@ class FakeSigner:
     def observe(self, req):
         return self._event("observe", "input.observed", ("source", "trust"), req)
 
+    def observe_workspace(self, req):
+        return self._event("observe_workspace", "ext", ("tool_call_id", "scan", "changes", "more", "truncated",
+                                                         "elapsed_ms"), req)
+
     def model_event(self, req):
         return self._event("model_event", "model.event", ("provider", "model", "phase", "content_digest", "usage",
                                                           "exchange_id", "streamed", "stop_reason", "error", "tool_uses",

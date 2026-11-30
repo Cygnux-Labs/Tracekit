@@ -563,7 +563,7 @@ class Store:
         if not prog or prog not in self.allow:
             raise IngestError(403, f"replay of {prog!r} is not allowed here: start the viewer with --allow-program "
                                    f"{prog}, or run the test with `tracekit why test`" if prog else
-                              "this run names no program to replay: record it with a System")
+                              "tracekit can't re-run this run: it holds what the agent did, not a program to run again")
         return run, prog
 
     def attribute(self, run_id: str, body: Dict[str, Any]) -> Dict[str, Any]:

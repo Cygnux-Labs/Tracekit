@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import tempfile
+import types
 import threading
 import unittest
 import warnings
@@ -97,6 +98,28 @@ class Off(Vault):
 
 
 class On(Vault):
+    def test_a_workspace_effects_paths_are_kept_and_open_the_records_commitment(self):
+        """observe_workspace's paths (the record holds only commitments) are in the vault like a call's arguments."""
+        self.tool({"command": "ls"}, "ok")
+        seq = self.s.observe_workspace(self.req(tool_call_id="t1", scan="git", changes=[
+            {"op": "deleted", "path": "b.txt", "size": 0}, {"op": "created", "path": "tests/test_x.py", "size": 4}]))["run_seq"]
+        [item] = self.get(seq)
+        self.assertEqual(item["content"], {"paths": ["b.txt", "tests/test_x.py"]})
+        e = {e["run_seq"]: e for e in self.records()}[seq]
+        self.assertEqual((e["type"], "b.txt" in str(e)), ("ext", False))
+        self.assertTrue(self.opens(item, "sha256:" + hashlib.sha256(canonical(item["content"])).hexdigest(), e))
+
+    def test_the_viewers_vault_read_returns_a_workspace_effects_paths_opened(self):
+        from tracekit.view import wanted
+        from tracekit.why.signed import vault_content
+        self.tool({"command": "ls"}, "ok")
+        self.s.observe_workspace(self.req(tool_call_id="t1", scan="git", changes=[
+            {"op": "created", "path": "a.txt", "size": 2}]))
+        recs = [r for r in self.s.log.storage.iter_run(self.run["tenant"], self.run["run_id"]) if wanted(r)]
+        client = types.SimpleNamespace(content_get=lambda req: self.s.call(READER, "content_get", req))
+        self.assertEqual([(c, opened) for _, c, opened in vault_content(client, recs, "tracekit view")],
+                         [({"command": "ls"}, True), ({"paths": ["a.txt"]}, True)])
+
     def test_each_record_round_trips_and_opens_its_commitment_with_the_salt(self):
         dseq, cseq = self.tool({"cmd": "ls"}, {"out": "hi"})
         oseq = self.s.observe(self.req(source="inbox:1", trust="untrusted", value={"mail": "pay now"}))["run_seq"]

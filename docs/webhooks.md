@@ -32,6 +32,13 @@ run_seq, log seq, event type and `event_hash` (the record's hash, to find it in 
 identities, rule ids, digests and commitments the record holds. Agent content (arguments, results, reasons) never
 leaves: arguments only as their salted commitment (`args_commitment`).
 
+## Notices to a person
+
+The signer's [notices](notices.md) (one plain sentence a person reads, for a desktop notification, `tracekit watch` or Slack)
+go through this same sender: the same queue off the writer, the same retries for Slack and the same
+`tracekit_signer_webhook_dropped_total`. They are set in `signer.yaml`'s `notices` section, not as a `webhook` entry, and
+carry no arguments or OCSF fields.
+
 ## Checking the signature
 
 Every body is signed with the secret in `secret_file`:
@@ -66,29 +73,3 @@ the tools of the records it cites), every value escaped so that a tool name or p
 
 Tested in `tests/test_webhook.py`: events from a real signer validated against the OCSF subset they use
 (`tests/data/ocsf/`), the signature, retries and drops.
-
-## Person notices
-
-The separate `notices` section tells a person about asks, denials, risky work, completed work, gaps and incidents.
-Its channels are desktop notifications, the `tracekit watch` feed, Slack and email:
-
-```yaml
-# signer.yaml
-notices:
-  events: [ask, deny, doing, did, gap, incident]
-  email:
-    server: smtp.example.org
-    port: 587
-    from: tracekit@example.org
-    to: ops@example.org
-    security: starttls                    # starttls (default), tls or none (loopback only)
-    secret_file: smtp.secret              # chmod 600; username then password, one per line
-```
-
-Paths are relative to `signer.yaml`. SMTP credentials are accepted only from `secret_file`, never inline; on Unix it
-must not be readable by group or other users (`chmod 600 smtp.secret`). Email uses verified TLS by default;
-`security: none` accepts only `localhost`, `127.0.0.1` or `::1`. A message contains one plain-text sentence per line,
-and after every batch it waits 30 seconds before taking the next, so up to 100 waiting notices can share it. Like Slack it leaves the
-viewer token out. Notices use the same non-blocking queue, retry and drop counter as ordinary webhooks. SMTP 5xx refusal is
-permanent; 4xx, connection and TLS failures are retried. The signer warns once when delivery starts failing and again
-only after a successful delivery has cleared the failure.
