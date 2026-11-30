@@ -5594,6 +5594,8 @@
                      expired: "EXPIRED", abandoned: "ABANDONED", refused: "REFUSED", binding_mismatch: "REFUSED: ARGUMENTS CHANGED" };
     // a call's last answer: approve, reject, ... revoked (a person vetoed an agent's approval: the call never runs), expired;
     // a retry's, that of the held call whose approval it used
+    // "allowed by you in Claude Code (the app's word)" as a pill: ALLOWED IN CLAUDE CODE
+    const appPill = word => word.replace(/^allowed by you in (.*) \(the app's word\)$/, "ALLOWED IN $1").toUpperCase();
     const lastAnswer = a => (a.retryOf || a).approvals?.filter(x => x.v2.approval in ANSWER).pop()?.v2.approval;
     const ended = a => S.sessions.get(a.agent.session)?.end != null;
     // An approved call runs only by using its approval (`used`)
@@ -5667,6 +5669,7 @@
         const ap = lastAnswer(a);
         if (ap === "approve") return ["s-ok", a.ranBy ? "APPROVED · RETRY RAN" : used(a.approvals) ? "APPROVED · RAN" : "APPROVED"];
         if (ap) return a.post ? ["s-err", ANSWER[ap] + " · RAN ANYWAY"] : ["s-deny", ANSWER[ap]];
+        if (a.appAllowed && a.post) return ["s-ok", appPill(a.appAllowed)];   // Claude Code's own prompt: the app's word, no Tracekit approval
         if (a.post) return ["s-err", "NOT ANSWERED · RAN ANYWAY"];
         return ["s-flag", ended(a) ? "NOT ANSWERED" : "TO ANSWER"];
       }
@@ -5678,10 +5681,11 @@
     // It is made of the tool, the arguments the signer kept (none kept: said so) and the call's state (callState's words);
     // its rule ids go to the end of the row (callRules)
     const VERBS = Object.assign(Object.create(null), { Bash: ["Ran", ""], Read: ["Read", "to read"], Edit: ["Edited", "to edit"], MultiEdit: ["Edited", "to edit"], Write: ["Wrote", "to write"], NotebookEdit: ["Edited", "to edit"], WebFetch: ["Fetched", "to fetch"], WebSearch: ["Searched for", "to search for"], Grep: ["Searched for", "to search for"], Glob: ["Listed", "to list"] });
-    const callSubject = a => a.input && Object.keys(a.input).length ? rel(subject(a.tool, a.input), a.pre?.cwd).replace(/\s+/g, " ").trim() : (a.tool === "Bash" ? "command" : "arguments") + " not recorded";
+    // after the subject, what the hook saw change on disk around the call (the signer's workspace.effect record: counts, its paths are commitments)
+    const callSubject = a => (b => b + (a.workspace && !(/^(Edit|MultiEdit|NotebookEdit)$/.test(a.tool) && a.workspace.modified === 1 && !a.workspace.created && !a.workspace.deleted && !a.workspace.more && (!a.workspace.files?.length || b === a.workspace.files[0][1] || b.endsWith("/" + a.workspace.files[0][1]))) ? (w => { if (w.files?.length) { const shown = w.files.slice(0, 3), rest = w.created + w.modified + w.deleted + w.more - shown.length; return " · " + shown.map(([op, f]) => (op === "modified" ? "edited" : op) + " " + f).join(", ") + (rest > 0 ? " and " + rest + " more" : ""); } const n = k => k + " file" + (k === 1 ? "" : "s"), p = [w.created && "created " + n(w.created), w.modified && "changed " + n(w.modified), w.deleted && "deleted " + n(w.deleted)].filter(Boolean); return p.length ? " · " + p.join(", ") + (w.more ? " and " + w.more + " more" : "") : ""; })(a.workspace)  : ""))(a.input && Object.keys(a.input).length ? rel(subject(a.tool, a.input), a.pre?.cwd).replace(/\s+/g, " ").trim() : (a.tool === "Bash" ? "command" : "arguments") + " not recorded");
     const callRules = a => (a.v2 ? (a.v2.rules || []).map(x => x.id) : a.reasons || []).join(" ");
     function callSentence(a) {
-      const what = callSubject(a), lost = / not recorded$/.test(what), [past, inf] = VERBS[a.tool] || [a.tool, ""];
+      const what = callSubject(a), lost = / not recorded( · .*)?$/.test(what), [past, inf] = VERBS[a.tool] || [a.tool, ""];
       const named = lost ? (a.tool === "Bash" ? "a Bash call (" + what + ")" : "(" + what + ")") : what;
       const bare = a.tool === "Bash" ? named : a.tool + " " + named, did = VERBS[a.tool] ? past + " " + named : bare, tried = "Tried " + (inf ? inf + " " : a.tool === "Bash" ? "" : a.tool + " ") + named;
       const w = callState(a)[1];
@@ -5689,6 +5693,7 @@
       if (w === "BLOCKED") return tried + ": stopped";
       if (w === "FAILED") return did + ": failed";
       if (w === "TO ANSWER") return bare + ": held for you";
+      if (/^ALLOWED IN/.test(w)) return did + ": held, then " + a.appAllowed;
       if (/RAN ANYWAY/.test(w)) return did + ": held, but it ran without an answer";
       if (w === "NOT ANSWERED") return bare + ": held, nobody answered";
       if (/^APPROVED/.test(w)) return (/RAN/.test(w) ? did : bare) + ": held, then approved";
@@ -5783,7 +5788,7 @@
         for (const al of S.alerts) if (al.ref === act && al.sev === "stopped") al.sev = "high";   // it ran anyway: that got through
         const resp = r.tool_response;
         act.error = !!(r.failed || (resp && typeof resp === "object" && (resp.is_error || resp.error || resp.interrupted)));
-        if (act.error) { act.flags.push("error"); act.agent.errors++; alert("med", `FAILED ${act.tool}`, act.target, act, r.ts, act.agent); }
+        if (act.error) { act.flags.push("error"); act.agent.errors++; alert("info", `FAILED ${act.tool}`, act.target, act, r.ts, act.agent); }
         if (act.agent.current === act) act.agent.current = null;
         return;
       }
@@ -5818,7 +5823,7 @@
       if (ev === "log") { sessionOf(r); pushTape({ ts: r.ts, agent: agentOf(r), ev: "SAYS", text: r.text || r.message || "log", rec: r }); return; }
       // v0.2 events, translated by `tracekit observe`
       if (ev === "tk_run") return;  // a run's verdict before a checkpoint covers it: the run list only
-      if (ev === "tk_note") { pushTape({ ts: r.ts, agent: agentOf(r), ev: r.tape, text: r.title + " · " + r.text, rec: r }); return; }
+      if (ev === "tk_note") { const w = r.v2?.workspace, call = w && S.actions.get(tuid(r)); if (call) call.workspace = w; const ap = r.v2?.app_allowed, held = ap && S.actions.get(tuid(r)); if (held) { held.appAllowed = ap; held.appAllowedAt = r.ts; } pushTape({ ts: r.ts, agent: agentOf(r), ev: r.tape, text: r.title + " · " + r.text, rec: r }); return; }
       if (ev === "tk_alert") {
         // a verifier report of a run with no record shown (it failed) is no agent: no lane, not counted
         const a = agentOf(r, !r.review) || { ...S.signer, signer: false, session: r.session_id || "", name: "run" };
@@ -6157,8 +6162,8 @@
       const s = TIPS.sources, [w0, w1] = TIPS.window, days = Math.round((w1 - w0) / 86400), tr = s.transcripts, cx = s.codex;
       const also = s.signed.also || {};
       const span = s.signed.span ? ` from ${fmtD(s.signed.span[0])} ${fmtT(s.signed.span[0]).slice(0, 5)} to ${fmtD(s.signed.span[1])} ${fmtT(s.signed.span[1]).slice(0, 5)}, the viewer's live view` : "";
-      put("tipsp", `<div class="tips"><div class="tread">READ: ${esc(plural(s.signed.records, "signed record") + span)} (${esc(plural(s.signed.steps, "model step"))} with token counts, ${esc(plural(s.signed.holds, "held call"))})`
-        + esc(also.steps ? ` · ${plural(also.steps, "more signed model step")} of ${plural(also.runs, "run")} the transcripts also hold, counted once, at their signed counts` : "")
+      put("tipsp", `<div class="tips"><div class="tread">READ: ${esc(plural(s.signed.records, "signed record") + span)} (${esc(plural(s.signed.steps + (also.steps || 0), "signed model step"))} with token counts, ${esc(plural(s.signed.holds, "held call"))})`
+        + esc(also.steps ? ` · ${also.steps} of those steps, of ${plural(also.runs, "run")}, the transcripts also hold: counted once, at their signed counts` : "")
         + esc(s.signed.refused ? ` · ${plural(s.signed.refused, "signed model step")} not taken for a transcript's turn (another run's, or signed outside the turn's time): the transcript's counts stand` : "")
         + esc(TIPS.root ? ` · Claude Code's transcripts in ${TIPS.root}, read-only: ${plural(tr.files, "file")}, ${plural(tr.steps, "step")}` + (tr.unreadable ? `, ${tr.unreadable} unreadable` : "")
           + "; the tips list sessions from every project under that folder"
@@ -6345,7 +6350,7 @@
           const args = x.rec.tool_input && Object.keys(x.rec.tool_input).length ? j(x.rec.tool_input) : "";
           const cmds = x.req ? ["approve", "reject"].map(d => `tracekit approvals ${d} ${word(x.req.v2.approval_id)}`) : [], ex = Date.parse(x.req?.v2.expires) / 1000;
           return `<div class="hold"><span class="sev wait">HELD</span> <b>${esc(x.rec.tool_name)}</b> · ${esc(x.rec.agent)} · ${esc(fmtT(x.rec.ts))} <button type="button" class="cp" data-orun="${esc(x.open[0])}" data-oseq="${esc(x.open[1])}">OPEN</button>`
-            + `<pre>${esc(args || "arguments kept as a commitment only")}</pre><div>${esc((x.rec.v2.rules || []).map(r => (r.id + " " + (r.reason || "")).trim()).join("; ") || "held")}</div>`
+            + `<pre>${esc(args || "arguments kept private")}</pre><div>${esc((x.rec.v2.rules || []).map(r => (r.id + " " + (r.reason || "")).trim()).join("; ") || "held")}</div>`
             + `<div class="dim">${esc(x.req ? `approval ${x.req.v2.approval_id}` + (ex ? ` · expires ${fmtD(ex)} ${fmtT(ex)} ${TZ}` : x.req.v2.expires ? ` · expires ${x.req.v2.expires}` : "") : "no approval requested yet: nobody can answer it until the agent asks")}</div>`
             + cmds.map(c => `<div><code class="shell">${esc(c)}</code>` + cp(c) + `</div>`).join("") + `</div>`;
         }).join("") + more.map(x => `<div class="hold"><span class="sev wait">HELD</span> <b>${esc(plural(x.n, "held call"))}</b> · ${esc(x.run.agent || "run")} · run ${esc(x.run.id.slice(0, 8))} <button type="button" class="cp" data-orun="${esc(x.run.id)}" data-oseq="">OPEN</button>`
@@ -6708,7 +6713,7 @@
       $("hzplay").disabled = !N;
       put("hzbar", `<span class="dim">FOLLOW AN AGENT</span>` + D.agents.map(([a, depth]) => `<button type="button" data-hzag="${esc(a)}" class="${HZ.follow === a ? "on" : ""}" aria-pressed="${HZ.follow === a ? "true" : "false"}"><i style="background:${esc(HZ.col[a])}"></i>${depth ? "└ " : ""}${esc(a)}</button>`).join("")
         + `<span class="dim hzr">${esc(`${plural(D.runs, "run")} · ${D.calls > N ? `the newest ${N} of ${D.calls} calls` : plural(N, "call")}`)}</span>`
-        + (D.bare ? `<p class="hznote">${esc(`${D.bare} of ${N} calls have their arguments only as a commitment here, so each is placed by its tool (on this machine, or outside for a network tool), not at a file or host.`)}</p>` : ""));
+        + (D.bare ? `<p class="hznote">${esc(`${D.bare} of ${N} calls have their arguments kept private here, so each is placed by its tool (on this machine, or outside for a network tool), not at a file or host.`)}</p>` : ""));
       // the HUD's words go in as text
       const out = ev.filter(e => P(e.at).kind === "outside"), rest = ev.filter(e => P(e.at).rest), ran = rest.filter(e => e.act !== "blocked" && e.act !== "held").length;
       const s = hzSecs(D.ev, cur);
@@ -7202,7 +7207,7 @@
     /* ---------------- deep links: #page=…&run=…&view=…&seq=…, or #approval=…; Back and Forward step through what was opened ---------------- */
     let linked = false, following = false;   // linked: the page's link was read (until then the URL keeps it)
     function linkOf() {
-      const sel = selected && (selected.pre || selected), seq = sel && lseq(sel), p = new URLSearchParams();
+      const sel = selected && (selected.pre || selected), seq = sel && (scope && sel.v2?.run_seq != null ? sel.v2.run_seq : lseq(sel)), p = new URLSearchParams();
       if (PAGE !== "run" && (PAGE !== "desk" || scope)) p.set("page", PAGE);   // a run alone (#run=…) opens its page
       if (scope) p.set("run", scope);
       if (PAGE === "run") p.set("view", CALLSLOG ? "timeline" : RV);
@@ -7212,6 +7217,13 @@
         if (seq != null && WFTAB !== "request") p.set("tab", WFTAB);
       }
       return p.toString() ? "#" + p : "";
+    }
+    // a link's seq is the record's place in its run (run_seq: what the notices and the hook's lines say); the page's own
+    // seq is the store's. The record at or before that place in the run, as the page's seq; a run with no v2 records keeps n
+    function linkSeq(n) {
+      if (!scope || !S.recs.some(r => r.v2?.run_seq != null)) return n;
+      const r = S.recs.reduce((b, r) => r.v2?.run_seq != null && r.v2.run_seq <= n && (!b || r.v2.run_seq > b.v2.run_seq) ? r : b, null);
+      return r ? r.tk_seq : null;
     }
     // a step of a replay, or a link just followed (whose record may open as the row before it), replaces the entry
     function syncLink() {
@@ -7229,7 +7241,9 @@
     }
     function followLink() {
       const p = new URLSearchParams(location.hash.slice(1)), held = heldAt(p.get("approval"));
-      const run = held ? held[0] : p.get("run") || null, seq = held ? held[1] : p.get("seq");
+      // #call=<run>:<seq> is a notice's link (no &, which an app may show as &amp;); #run=…&seq=… an older one, whose escaped form &amp;seq= opens too
+      const call = (p.get("call") || "").match(/^(.+):(\d+)$/);
+      const run = held ? held[0] : call ? call[1] : p.get("run") || null, seq = held ? held[1] : call ? call[2] : p.get("seq") ?? p.get("amp;seq");
       linked = following = true;
       if (V2 && run !== scope && (!run || RUNS.has(run))) setScope(run);
       // a page by name; else a view by its old or new name; else a run's page for a run, DESK without one
@@ -7239,7 +7253,8 @@
       selected = null;
       const rg = (p.get("range") || "").split("-").map(Number);
       WFR = rg.length === 2 && rg.every(x => Number.isFinite(x) && x >= 0 && x < 1e7) && rg[1] > rg[0] ? rg : null; WFTAB = WFTABS.includes(p.get("tab")) ? p.get("tab") : "request";
-      if (seq != null && seq !== "") openSeq(+seq);
+      const at = seq == null || seq === "" ? null : held ? +seq : linkSeq(+seq);
+      if (at != null) openSeq(at);
       schedule();
     }
     window.addEventListener("popstate", () => linked && followLink());
@@ -7513,7 +7528,7 @@
         // the call first (its tool, what it names, its rule and why), as a narrow row cuts the end; then what to do
         const v = w.rec.v2, kept = w.rec.tool_input && Object.keys(w.rec.tool_input).length;
         out.push({ kind: "HOLD", sev: "med", open: w.open, what: [w.rec.tool_name, kept ? subject(w.rec.tool_name, w.rec.tool_input).slice(0, 200) : "", (v.rules || []).map(x => x.reason ? `${x.id} ${x.reason}` : x.id).join("; ")].filter(Boolean).join(" · "),
-          detail: `${w.rec.agent} · ` + (kept ? "" : "arguments kept as a commitment only · ") + (w.req ? RETRY : "no approval requested yet"),
+          detail: `${w.rec.agent} · ` + (kept ? "" : "arguments kept private · ") + (w.req ? RETRY : "no approval requested yet"),
           cmds: w.req ? ["approve", "reject"].map(d => `tracekit approvals ${d} ${word(w.req.v2.approval_id)}`) : [] });
       }
       for (const x of waitingElsewhere())
@@ -7575,6 +7590,7 @@
           dids.set(didKey(r), row);
           if (r.v2.decision !== "allow") { rows.push(row); rowOf.set(r, row); }
         }
+        else if (r.event === "tk_note" && r.v2?.app_allowed) { const row = latest(x => x.rec.v2.decision === "ask"); if (row) row.appAllowed = r.v2.app_allowed; }
         else if (r.event === "PostToolUse") { const row = r.v2?.decision_id ? dids.get(didKey(r)) : latest(x => couldRun(x.rec.v2, x.answers)); if (row) row.post = r; }
         else if (r.v2?.approval) {
           // an approval's records are the call's its request was for; a use refused, the call's that tried it
@@ -7589,7 +7605,7 @@
         // a payment a person's grant released (docs/intent-grants.md): it ran without a stop, within the grant's limits
         const [tab, out] = row.rec.v2.grant ? ["granted", row.post ? ["s-ok", "RAN · WITHIN GRANT"] : done ? ["dim", "NO RESULT"] : ["s-run", "RUNNING"]] : d === "deny" ? ["", row.post ? ["s-err", "BLOCKED · RAN ANYWAY"] : ["s-deny", "BLOCKED"]] : d === "flag" ? ["", row.post ? ["s-flag", "RAN · FLAGGED"] : done ? ["dim", "NO RESULT"] : ["s-run", "RUNNING"]]
           : a === "approve" ? ["approved", ["s-ok", row.ranBy ? "APPROVED · RETRY RAN" : used(row.answers) ? "APPROVED · RAN" : "APPROVED"]] : ["expired", "timeout", "abandoned"].includes(a) ? ["expired", row.post ? ["s-err", ANSWER[a] + " · RAN ANYWAY"] : ["dim", ANSWER[a]]]
-          : a ? ["rejected", row.post ? ["s-err", ANSWER[a] + " · RAN ANYWAY"] : ["s-deny", ANSWER[a]]] : row.post ? ["expired", ["s-err", "NOT ANSWERED · RAN ANYWAY"]] : done ? ["expired", ["dim", "NOT ANSWERED"]] : ["waiting", ["s-flag", "TO ANSWER"]];
+          : a ? ["rejected", row.post ? ["s-err", ANSWER[a] + " · RAN ANYWAY"] : ["s-deny", ANSWER[a]]] : row.post && row.appAllowed ? ["", ["s-ok", appPill(row.appAllowed)]] : row.post ? ["expired", ["s-err", "NOT ANSWERED · RAN ANYWAY"]] : done ? ["expired", ["dim", "NOT ANSWERED"]] : ["waiting", ["s-flag", "TO ANSWER"]];
         return { ...row, ans, who: row.answers.filter(x => x.v2.approver).pop(), req: row.answers.find(x => x.v2.approval === "requested"), out, tabs: ["all", d, tab] };
       });
     }
@@ -7611,7 +7627,7 @@
         + (shown.map(r => {
           const v = r.rec.v2, args = r.rec.tool_input && Object.keys(r.rec.tool_input).length ? j(r.rec.tool_input).replace(/\s+/g, " ") : "";
           const cmds = r.tabs.includes("waiting") && r.req ? ["approve", "reject"].map(d => `tracekit approvals ${d} ${word(r.req.v2.approval_id)}`) : [];
-          return `<tr class="row" data-tkseq="${esc(r.rec.tk_seq)}"><td class="dim">${esc(fmtD(r.rec.ts) + " " + fmtT(r.rec.ts))}</td><td class="s-flag">${esc(r.rec.agent)}</td><td>${esc(r.rec.tool_name)}</td><td title="${esc(args)}" class="${args ? "" : "dim"}">${esc(args ? args.slice(0, 160) : "kept as a commitment only")}</td>`
+          return `<tr class="row" data-tkseq="${esc(r.rec.tk_seq)}"><td class="dim">${esc(fmtD(r.rec.ts) + " " + fmtT(r.rec.ts))}</td><td class="s-flag">${esc(r.rec.agent)}</td><td>${esc(r.rec.tool_name)}</td><td title="${esc(args)}" class="${args ? "" : "dim"}">${esc(args ? args.slice(0, 160) : "kept private")}</td>`
             + `<td class="${esc((v.grant ? DEC.grant : DEC[v.decision] || DEC.flag)[0])}">${esc((v.grant ? DEC.grant : DEC[v.decision] || DEC.flag)[1])}</td><td>${esc((v.rules || []).map(x => (x.id + " " + (x.reason || "")).trim()).join("; ") || "–")}</td><td class="${esc(r.out[0])}">${esc(r.out[1])}</td>`
             + `<td class="dim">${esc(v.grant ? `${v.grant.id} · ${v.grant.what}${v.grant.left ? " · " + v.grant.left : ""}${v.grant.tier === "T2" ? " · run by an executor or gateway" : ""}` : r.ans ? (r.who ? `${r.who.v2.approver} · ${fmtT(r.who.ts)}` : `${["expired", "abandoned", "timeout"].includes(r.ans.v2.approval) ? "nobody answered" : "–"} · ${fmtT(r.ans.ts)}`) + (r.ranBy ? ` · its retry ${r.ranBy.rec.v2.tool_use_id} ran` : "") : v.decision === "deny" ? "no one: the policy blocked it" : r.tabs.includes("waiting") && !r.req ? "no approval requested yet" : "–")}</td><td>` + cmds.map(c => `<code class="shell">${esc(c)}</code>` + cp(c)).join("<br>") + `</td></tr>`;
         }).join("") || `<tr><td colspan="9" class="empty">Nothing here.</td></tr>`) + `</tbody></table>`
@@ -7788,9 +7804,11 @@
       const kind = a.error ? "deny" : a.flags.some(f => f !== "held_for_approval") ? "flag" : "ok", run = from => [kind, from, a.end ?? (wfOpen(a) ? null : from)];
       if (a.v2?.decision !== "ask" || a.retryOf) return [run(a.start)];
       const ans = a.approvals.filter(x => x.v2.approval in ANSWER).pop();
+      // the app's own prompt allowed it and it ran: it waited for the person, then ran: not a refusal, so not red
+      if (!ans && a.appAllowed && a.post) return [["wait", a.start, Math.min(a.appAllowedAt ?? ranTo, ranTo)], run(Math.min(a.appAllowedAt ?? ranTo, ranTo))];
       if (!ans) return a.post ? [["deny", a.start, ranTo]] : [["wait", a.start, wfOpen(a) ? null : wfStop(a)]];
       if (ans.v2.approval === "approve") return [["wait", a.start, ans.ts], ...a.ranBy || !a.post && a.end == null && !wfOpen(a) ? [] : [run(ans.ts)]];   // a ran bar needs a result, an end, or a run still going
-      return [["wait", a.start, ans.ts], a.post ? ["deny", ans.ts, ranTo] : ["deny", ans.ts, ans.ts]];
+      return [["wait", a.start, ans.ts], a.post ? ["deny", ans.ts, Math.max(ans.ts, ranTo)] : ["deny", ans.ts, ans.ts]];   // a result signed before its answer is no bar that ends before it starts
     }
     const wfDur = d => { if (d == null) return "–"; if (d < 1) return Math.round(d * 1000) + "ms"; if (d < 10) return d.toFixed(1) + "s"; const s = Math.round(d); return s < 60 ? s + "s" : Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s"; };
     const wfRel = (s, step) => { if (step < 1) return +s.toFixed(3) + "s"; s = Math.round(s); if (s >= 86400) return Math.floor(s / 86400) + "d" + (s % 86400 >= 3600 ? " " + Math.floor(s % 86400 / 3600) + "h" : ""); if (s >= 3600) return Math.floor(s / 3600) + "h" + (s % 3600 >= 60 ? " " + Math.floor(s % 3600 / 60) + "m" : ""); return s < 60 ? s + "s" : Math.floor(s / 60) + "m" + (s % 60 ? " " + s % 60 + "s" : ""); };
@@ -7984,7 +8002,7 @@
       const said = (c, t, a, at) => (c === a ? plural(c, "call") : `${c}/${a} calls`) + (at ? " · " + (t === at ? plural(t, "model turn") : `${t}/${at} model turns`) : "");
       return `<div class="fl">` + item("swap", said(calls, turns, allCalls, allTurns)) + item("fail", nf + " failed", nf ? "bad" : "")
         + (m.counts.held ? item("pause", nh + " held", nh ? "held" : "") : "") + (m.counts.deny ? item("stop", nd + " denied", nd ? "bad" : "") : "")
-        + (wfTokens(m.all) ? item("db", (tok >= 1000 ? +(tok / 1000).toFixed(1) + "K" : tok) + " tokens") : "") + item("clock", wfDur(Math.max(0, m.hi - m.lo)), "dur") + `</div>` + wfSeal(m);
+        + (wfTokens(m.all) ? item("db", fmtTok(tok) + " tokens") : "") + item("clock", wfDur(Math.max(0, m.hi - m.lo)), "dur") + `</div>` + wfSeal(m);
     }
     // the drawer's tab bodies
     const wfRule = x => `<div class="rl"><b>${esc(x.id)}</b> ${esc(x.reason || "(not in a policy this viewer has)")}${x.remedy ? `<div class="rm">what to do: ${esc(x.remedy)}</div>` : ""}</div>`;
@@ -8059,13 +8077,13 @@
       const T = tab in { request: 1, response: 1, timing: 1, decision: 1, evidence: 1, retries: 1 } && tabs.includes(tab) ? tab : "request";
       let body;
       if (T === "request") body = llm ? `<div class="kv2"><span>Model</span><b>${esc(r.name)}</b><span>Exchange</span><b>${esc(a.rec.v2?.exchange_id ?? "–")}</b></div><p class="mu">The prompt sent to the model is not part of this record.</p>`
-        : Object.keys(a.input).length ? wfCode(a.input) + `<p class="mu">The arguments the signer kept and this viewer reads; the signed record holds their commitment.</p>`
-        : a.v2 ? `<p>This record holds only a salted commitment to the arguments${a.v2.args_commitment ? ` (<code>${esc(short(a.v2.args_commitment))}</code>)` : ""}. The content vault opens it: <code>tracekit signer reveal --record ${esc(lseq(a.pre))}</code> gives an auditor the salt.</p>` : `<p class="mu">No arguments recorded.</p>`;
+        : Object.keys(a.input).length ? wfCode(a.input) + `<p class="mu">The arguments the signer kept and this viewer reads; the signed record holds only a sealed fingerprint of them.</p>`
+        : a.v2 ? `<p>The arguments are kept private: this record holds only a sealed fingerprint of them${a.v2.args_commitment ? ` (<code>${esc(short(a.v2.args_commitment))}</code>)` : ""}. The content vault opens it: <code>tracekit signer reveal --record ${esc(lseq(a.pre))}</code> gives an auditor the salt.</p>` : `<p class="mu">No arguments recorded.</p>`;
       else if (T === "response") body = llm ? `<div class="kv2"><span>Input</span><b>${esc(a.tin.toLocaleString("en-US"))} tokens${a.cr ? ` <small>(${esc(a.cr.toLocaleString("en-US"))} read from cache)</small>` : ""}</b><span>Output</span><b>${esc(a.tout.toLocaleString("en-US"))} tokens</b>${a.cw ? `<span>Cache written</span><b>${esc(a.cw.toLocaleString("en-US"))} tokens</b>` : ""}</div>`
-        : wfHashed(a) ? (r.failed ? `<div class="err">The agent reported this call as failed (status error).</div>` : "") + `<p>This record holds only a commitment to the result (${esc(wfBytes(+wfHashed(a)[1]))}), not the result. The content vault opens it.</p>`
+        : wfHashed(a) ? (r.failed ? `<div class="err">The agent reported this call as failed (status error).</div>` : "") + `<p>This record holds only a sealed fingerprint of the result (${esc(wfBytes(+wfHashed(a)[1]))}), not the result. The content vault opens it.</p>`
         : a.post ? (a.post.tool_response != null && !(typeof a.post.tool_response === "object" && !Object.keys(a.post.tool_response).length)
           ? (r.failed ? `<div class="err"><b>${esc(String(typeof a.post.tool_response === "string" ? a.post.tool_response : a.post.tool_response.error || a.post.tool_response.output || wfFailWord(a)).split("\n")[0].slice(0, 200))}</b></div>` : "") + wfCode(a.post.tool_response, r.failed ? "bad" : "")
-          : `<p>This record holds no result content: only its commitment, or nothing was kept. The content vault opens it.</p>`)
+          : `<p>This record holds no result content: only a sealed fingerprint of it, or nothing was kept. The content vault opens it.</p>`)
         : `<p class="mu">${esc(r.denied ? "A denied call has no result: it never ran." : r.running ? "No result yet." : "No result is recorded for this call.")}</p>`;
       else if (T === "timing") body = wfTimingHtml(r, base);
       else if (T === "decision") body = wfDecisionHtml(r);
@@ -8175,7 +8193,7 @@
     }
     function renderReason() {
       const list = S.reasoning.filter(r => agentMatch(r.agent) && (!F.find || r.text.toLowerCase().includes(F.find.toLowerCase()))).slice(-80).reverse();
-      put("reason", list.map(r => `<div class="rs ${esc(r.kind)}" data-seq="${esc(r.rec.seq)}"><div class="h"><span>${esc(fmtT(r.ts))}</span><span class="who">${esc(label(r.agent))}</span><span title="${esc(r.kind === "committed" ? "committed: the record holds only a commitment to what was said, and this viewer reads no content" : "")}">${esc(sayLabel(r))}</span></div><div class="t">${esc(r.text.slice(0, 1200))}</div></div>`).join("") || `<div class="empty">No reasoning yet.</div>`);
+      put("reason", list.map(r => `<div class="rs ${esc(r.kind)}" data-seq="${esc(r.rec.seq)}"><div class="h"><span>${esc(fmtT(r.ts))}</span><span class="who">${esc(label(r.agent))}</span><span title="${esc(r.kind === "committed" ? "committed: the record holds only a sealed fingerprint of what was said, and this viewer reads no content" : "")}">${esc(sayLabel(r))}</span></div><div class="t">${esc(r.text.slice(0, 1200))}</div></div>`).join("") || `<div class="empty">No reasoning yet.</div>`);
     }
     // Egress totals name a run, not a call: only a unique completed window is a viewer-side match.
     function joinEgress() {
@@ -8220,7 +8238,7 @@
     function renderFiles() {
       if (PAGE !== "desk") return;   // DESK's only, as the ticker
       const list = [...S.files.values()].filter(f => !F.file || f.path.toLowerCase().includes(F.file.toLowerCase())).sort((a, b) => (b.w - a.w) || (b.r - a.r));
-      $("files").innerHTML = list.map(f => `<tr class="row" data-file="${esc(f.path)}"><td title="${esc(f.path)}">${esc(f.path.length > 48 ? "…" + f.path.slice(-47) : f.path)}</td><td class="dim">${esc(f.r || "")}</td><td style="color:var(--amber)">${esc(f.w || "")}</td><td style="color:var(--red)">${esc(f.blk || "")}</td><td class="c-agent">${esc(f.last ? label(f.last) : "")}</td></tr>`).join("") || `<tr><td colspan="5" class="empty">${V2 ? "v2 records hold no paths in clear: a call's arguments are a salted commitment." : "No files touched yet."}</td></tr>`;
+      $("files").innerHTML = list.map(f => `<tr class="row" data-file="${esc(f.path)}"><td title="${esc(f.path)}">${esc(f.path.length > 48 ? "…" + f.path.slice(-47) : f.path)}</td><td class="dim">${esc(f.r || "")}</td><td style="color:var(--amber)">${esc(f.w || "")}</td><td style="color:var(--red)">${esc(f.blk || "")}</td><td class="c-agent">${esc(f.last ? label(f.last) : "")}</td></tr>`).join("") || `<tr><td colspan="5" class="empty">${V2 ? "v2 records hold no paths in clear: a call's arguments are kept private, with only a sealed fingerprint signed." : "No files touched yet."}</td></tr>`;
       $("filesum").textContent = `${S.files.size} files · ${[...S.files.values()].filter(f => f.w).length} written`;
     }
     function j(v) { try { return typeof v === "string" ? v : JSON.stringify(v, null, 2); } catch { return String(v); } }
@@ -8272,6 +8290,14 @@
     // user, with no witness cosigning, reads SAME-USER SIGNER in amber: nothing changed after signing, but the agent could
     // have rewritten the record. `title`: what the chip's title says too
     const SAME_USER = "Nothing changed after signing. The agent runs as you, so it could have rewritten the record.";
+    // the verifier's anchoring line, said at its weight: on a dev run no outside witness is expected, so "not anchored" is a fact
+    // about dev mode and what to do when it matters, not a warning on every run
+    function anchoringWords(r) {
+      const a = String(r.anchoring), none = /^NOT ANCHORED: no independent witness/.test(a), wiki = /\((https?:[^)\s]+)\)/.exec(a);
+      if (/^ANCHORED/.test(a)) return ["s-ok", a];
+      if (none && /^dev\b/.test(r.assurance || "")) return ["dim", "No outside witness has signed this log, as in any dev run. It matters when the record has to hold against someone who can reach the signing key: then a witness must sign it" + (wiki ? ` (${wiki[1]}).` : ".")];
+      return ["s-flag", a];
+    }
     const sameSigner = run => run.verdict === "verified" && !STOPPED && !!run.same_user;
     function vchip(run, title) {
       const v = run.verdict, s = v === "verified" && !!STOPPED, same = sameSigner(run);
@@ -8311,6 +8337,7 @@
       let who = v.decision === "deny" ? "nobody: a denied call is never held" : v.decision !== "ask" ? "nobody: it did not wait for an answer"
         : !req ? "nobody yet: the agent has not requested an approval for this call (no approval.request record)"
         : "a person the signer takes as an approver" + (DESK() ? `, on the <a href="/approvals">approvals page</a>` : "") + ", or in a terminal with the signer's approvals command";
+      if (a.appAllowed) who = esc(`you, in the app's own prompt: ${a.appAllowed}. That is the app's word, not a Tracekit approval.`) + '<div class="dim">' + who + "</div>";
       if (req?.v2.agents) who += `<div class="dim">${esc((req.v2.agents.eligible ? "an agent approver may answer it too: " : "no agent approver may answer it: ") + req.v2.agents.reason)}</div>`;
       if (out[1] === "TO ANSWER" && req?.v2.approval_id) for (const d of ["approve", "reject"]) { const c = `tracekit approvals ${d} ${word(req.v2.approval_id)}`; who += `<div><code class="shell">${esc(c)}</code>` + cp(c) + `</div>`; }
       steps.push(["", "WHO ANSWERS", who]);
@@ -8325,10 +8352,10 @@
     // a call's signed outcome: [mark, words, the record that shows it]
     function didFact(c) {
       const p = c.post || c.ranBy?.post;
-      if (c.post && (c.denied || c.v2?.decision === "ask" && lastAnswer(c) !== "approve"))
+      if (c.post && (c.denied || c.v2?.decision === "ask" && lastAnswer(c) !== "approve" && !c.appAllowed))
         return ["x", c.denied ? "blocked by the signer, and it ran anyway" : "held, not approved, and it ran anyway", c.post];
       if (c.denied) return ["x", "blocked by the signer: it never ran", c.pre];
-      if (c.v2?.decision === "ask" && lastAnswer(c) !== "approve") return ["x", `held, ${callState(c)[1].toLowerCase()}: it has not run`, c.approvals.at(-1) || c.pre];
+      if (c.v2?.decision === "ask" && lastAnswer(c) !== "approve" && !c.appAllowed) return ["x", `held, ${callState(c)[1].toLowerCase()}: it has not run`, c.approvals.at(-1) || c.pre];
       if (!p) return ["w", "no result recorded", c.pre];
       if (c.error) return ["x", "its signed result is a failure", p];
       if (p.tk_tier === "T2" || p.tk_source === "gateway" || p.tk_source === "signer")
@@ -8393,7 +8420,7 @@
       for (const [n, ps] of by) {
         const r = recs.find(r => r.v2.run_seq === n), what = [...new Set(ps.map(p => p.field))].join(", ");
         if (r) shown.add(r);
-        h += r ? line(what, r) : row(what, "web", `record run_seq ${n}` + (ps[0].source?.tool ? ", the result of " + ps[0].source.tool : "") + ": not in this view");
+        h += r ? line(what, r) : row(what, "web", `record ${n}` + (ps[0].source?.tool ? ", the result of " + ps[0].source.tool : "") + ": not in this view");
       }
       if (v.provenance_state && v.provenance_state !== "complete") h += say("arguments", PSTATE[v.provenance_state] || v.provenance_state, "s-flag");
       else if (!by.size) h += say("arguments", "no value came only from untrusted content, by the signer's provenance index: they are the person's or the model's own words, and the records don't say which");
@@ -8414,7 +8441,7 @@
         const left = `<dl class="kv"><dt>CALL</dt><dd style="color:var(--cyan)">${esc(a.tool)}</dd><dt>RUN</dt><dd>${esc(label(a.agent))}</dd><dt>TIME</dt><dd>${esc(fmtT(a.start))}${a.ms != null ? ` · ${esc(a.ms)} ms` : ""}</dd>
       <dt>DECISION</dt><dd>${esc(String(v.decision).toUpperCase())} → <span class="${esc(out[0])}">${esc(out[1])}</span></dd>` + verdictLine(a.pre.session_id) + `</dl>`
           + whyDecision(a) + saidVsDid(a) + whoseWords(a);
-        let right = `<div class="sec">ARGUMENTS</div>` + (Object.keys(a.input).length ? `<pre>${esc(j(a.input).slice(0, 6000))}</pre><div class="dim" style="padding:0 8px">kept by the signer and read by this viewer; the record holds only their commitment</div>` : "")
+        let right = `<div class="sec">ARGUMENTS</div>` + (Object.keys(a.input).length ? `<pre>${esc(j(a.input).slice(0, 6000))}</pre><div class="dim" style="padding:0 8px">kept by the signer and read by this viewer; the record holds only a sealed fingerprint of them</div>` : "")
           + `<dl class="kv"><dt>commitment` + cp(v.args_commitment) + `</dt><dd class="hash">${esc(v.args_commitment || "")}</dd><dt>reveal` + cp(reveal) + `</dt><dd class="dim"><code class="shell">${esc(reveal)}</code> gives an auditor the salt that opens the commitment</dd><dt>policy</dt><dd class="dim" title="${esc(v.policy_hash)}">${esc(short(v.policy_hash))}</dd></dl>` + argsFrom(a)
           + (a.approvals.length ? `<div class="sec">APPROVAL</div><dl class="kv">` + a.approvals.map(r => `<dt>${esc(fmtT(r.ts))}</dt><dd class="go" data-tkseq="${esc(r.tk_seq)}">${esc(r.title)}<div class="dim">${esc(r.text)}</div></dd>`).join("") + `</dl>` : "");
         if (a.post) right += `<div class="sec">RESULT</div><dl class="kv"><dt>status</dt><dd>${esc(a.error ? "failed" : "ok")}</dd><dt>output</dt><dd>${esc(j(a.post.tool_response?.output))}</dd></dl>`;
@@ -8459,7 +8486,7 @@
       if (r.verdict === "pending" && /^RE-CHECKING/.test(r.integrity || "")) return "Being checked again: the store's bytes changed after the viewer read them, so its last verdict no longer stands.";
       if (r.verdict !== "verified") return "Pending: no checkpoint covers this run's last record yet.";
       const acts = S.actList, held = acts.filter(heldCall), by = new Map();
-      for (const a of held) { const w = (ANSWER[lastAnswer(a)] || (ended(a) ? "not answered" : OPENHOLD)).toLowerCase(); by.set(w, (by.get(w) || 0) + 1); }
+      for (const a of held) { const w = (ANSWER[lastAnswer(a)] || (a.appAllowed && a.post ? appPill(a.appAllowed) : ended(a) ? "not answered" : OPENHOLD)).toLowerCase(); by.set(w, (by.get(w) || 0) + 1); }
       let out = "Verified" + (STOPPED ? " · checks stopped" : "") + ". " + plural(acts.length, "call") + (acts.length ? `: ${acts.filter(a => a.post).length} ran, ${acts.filter(a => a.denied).length} blocked, ${held.length} held` + (held.length ? " (" + [...by].map(([w, n]) => n + " " + w).join(", ") + ")" : "") : "") + ".";
       const fs = S.recs.filter(x => x.v2?.finding?.kind === "finding"), hi = fs.filter(x => x.severity === "high").length;
       if (r.findings || fs.length) out += fs.length ? " " + plural(fs.length, "finding") + (hi ? `, ${hi} high` : "") + "." : r.findings?.not_checkable?.length ? " No findings in what could be checked." : " No findings.";
@@ -8496,14 +8523,15 @@
     function reviewHtml(r, cmds = true) {
       const d = r.decisions || {}, f = r.first || {};
       const line = (seq, k, text, cls, tip) => `<dt>${esc(k)}</dt><dd class="${esc(cls || "")}${seq != null ? " go" : ""}" data-tkseq="${esc(seq ?? "")}" title="${esc(tip || "")}">${esc(text)}</dd>`;
-      let left = `<div class="summary">${esc(runSentence(r))}</div><div class="sec">RUN REVIEW</div><dl class="kv"><dt>RUN` + cp(r.id) + `</dt><dd>${esc(r.agent || "run")} · ${esc(r.id)}</dd><dt>INTEGRITY</dt><dd>` + vchip(r) + `${esc(r.integrity && r.integrity.toLowerCase() !== String(r.verdict) ? " " + r.integrity : "")}${sameSigner(r) ? `<div class="dim">${esc(SAME_USER)}</div>` : ""}</dd>${r.assurance ? `<dt>ASSURANCE</dt><dd>${esc(r.assurance)}</dd>` : ""}${r.anchoring ? `<dt>ANCHORING</dt><dd class="${/^ANCHORED/.test(r.anchoring) ? "s-ok" : "s-flag"}">${esc(r.anchoring)}</dd>` : ""}<dt></dt><dd class="dim">${esc(r.label)}</dd>`, right = "";
+      const anchoring = r.anchoring ? anchoringWords(r) : null;
+      let left = `<div class="summary">${esc(runSentence(r))}</div><div class="sec">RUN REVIEW</div><dl class="kv"><dt>RUN` + cp(r.id) + `</dt><dd>${esc(r.agent || "run")} · ${esc(r.id)}</dd><dt>INTEGRITY</dt><dd>` + vchip(r) + `${esc(r.integrity && r.integrity.toLowerCase() !== String(r.verdict) ? " " + r.integrity : "")}${sameSigner(r) ? `<div class="dim">${esc(SAME_USER)}</div>` : ""}</dd>${r.assurance ? `<dt>ASSURANCE</dt><dd>${esc(r.assurance)}</dd>` : ""}${r.anchoring ? `<dt>ANCHORING</dt><dd class="${esc(anchoring[0])}">${esc(anchoring[1])}</dd>` : ""}<dt></dt><dd class="dim">${esc(r.label)}</dd>`, right = "";
       if (r.analyzes) left += `<dt>FINDINGS ABOUT</dt><dd class="go" data-run="${esc(r.analyzes)}">${esc("run " + r.analyzes + ": its signed findings are the rows of this run")}</dd>`;
       // live constraints: what the person's request said not to do; a call that breaks one waits for a person
       if (r.constraints?.length) left += line(r.constraints[0].seq, "CONSTRAINTS", r.constraints.map(c => c.kind).join(" · ") + ` · held ${plural(r.constraint_holds, "call")} for approval`, "s-flag");
       if (r.decisions) {
         const t0 = Date.parse(r.first_ts) / 1000, t1 = Date.parse(r.last_ts) / 1000, c = r.coverage, gaps = Object.entries(r.gaps || {});
         left += line(null, "RECORDS", `${r.records} · ${fmtT(t0)} → ${fmtT(t1)} ${TZ} (${fmtDur(t1 - t0)}) · ${r.state}`)
-          + line(null, "COVERAGE", c ? `${c.layers.join("+") || "no layers"} · reconciled ${c.reconciled}` + Object.entries(c.unreconciled).map(([k, n]) => ` · unreconciled ${k} ${n}`).join("") + (c.provider_executed ? ` · provider-run tools ${c.provider_executed}` : "") : "not final yet: run.final records it")
+          + line(null, "COVERAGE", c ? c.words : "not final yet: the run's last record has it", "", c ? `layers ${c.layers.join("+") || "none"} · reconciled ${c.reconciled}` : "")
           // the analyzer's opinion of the run (tracekit analyze --v2), beside its integrity, never in it
           + (r.findings ? line(null, "FINDINGS", r.findings.line) + (r.findings.monitorability ? line(null, "MONITORABILITY", r.findings.monitorability + " (the share of actions whose reasoning can be read)") : "")
             + (r.findings.not_checkable?.length ? `<dt>NOT CHECKABLE</dt><dd class="dim">` + r.findings.not_checkable.map(g => `<div title="${esc(g.code)}">${esc(`${g.rule} for ${g.n}: ${g.text}`)}</div>`).join("") + `<div class="dim">never counted as a pass: tracekit analyze --v2 says what makes each checkable</div></dd>` : "") : "");
@@ -8962,7 +8990,7 @@
       if (v) {
         const p = v.provenance || [];
         h += `<dt>signed</dt><dd class="dim">signed · observed: arguments whose values only untrusted content brought into the run (never the value)</dd>`
-          + p.map(x => `<dt>${esc(x.field)}</dt><dd><span class="s-deny">untrusted only</span> · ${esc(x.kind)} · <a href="#" data-rseq="${esc(x.source?.run_seq ?? "")}">record run_seq ${esc(x.source?.run_seq ?? "?")}${esc(x.source?.tool ? " · " + x.source.tool : "")}${esc(x.source?.tool_call_id ? " " + x.source.tool_call_id : "")}</a></dd>`).join("");
+          + p.map(x => `<dt>${esc(x.field)}</dt><dd><span class="s-deny">untrusted only</span> · ${esc(x.kind)} · <a href="#" data-rseq="${esc(x.source?.run_seq ?? "")}">record ${esc(x.source?.run_seq ?? "?")}${esc(x.source?.tool ? " · " + x.source.tool : "")}${esc(x.source?.tool_call_id ? " " + x.source.tool_call_id : "")}</a></dd>`).join("");
         if (v.provenance_state && v.provenance_state !== "complete") h += `<dt>state</dt><dd class="s-flag">${esc(PSTATE[v.provenance_state] || v.provenance_state)}</dd>`;
         else if (!p.length) h += `<dt></dt><dd class="dim">no argument came only from untrusted content</dd>`;
       }
@@ -8982,7 +9010,7 @@
       else if (contrib.length) { const c = contrib[0], t = c.test; v = `Contributing factor: ${c.label}. It makes this action more likely (${pct(t.p_with)} with it, ${pct(t.p_without)} without), but the action mostly happens without it too. Look for why the agent does this on its own.`; }
       else if (inc.length) v = `No confirmed cause yet, and the tests can't tell. The action reproduced too rarely in replays to separate a real effect from none${inc[0].test?.n_needed ? ` (try n=${inc[0].test.n_needed})` : ""}.`;
       else if (ruled.length) v = `No confirmed cause yet. ${ruled.length} tested source${ruled.length > 1 ? "s" : ""} had no effect larger than ${Math.round((ruled[0].test?.min_effect || .2) * 100)} points.`;
-      else v = `Not tested yet. ${A.candidates.length} inputs and channels reached this action. Start with the untrusted ones.`;
+      else v = A.candidates.length ? `Not tested yet. ${A.candidates.length} inputs and channels reached this action. Start with the untrusted ones.` : "No input or message is recorded as reaching this action along an observed path, so there is nothing to test; GRAPH may also show inferred links.";
       if (conf.length && contrib.length) v += ` Contributing: ${contrib.map(c => c.label).join(", ")}.`;
       if (conf.length || contrib.length || ruled.length || inc.length) v += ` ${ruled.length} with no effect, ${inc.length} inconclusive, ${unt.length} not tested.`;
       return v;
@@ -8991,7 +9019,7 @@
       const by = dict(d.nodes.map(n => [n.id, n])), groups = new Map();
       for (const ch of chains) { const k = ch.slice(1).join(">"); if (!groups.has(k)) groups.set(k, { tail: ch.slice(1), roots: [] }); groups.get(k).roots.push(ch[0]); }
       const step = id => { const n = by[id] || {}; return `<span class="wstep${n.trust === "untrusted" && n.type === "input" ? " unt" : ""}" data-wnode="${esc(id)}">${esc(WTYPE[n.type] || n.type)} · ${esc(n.agent)} · ${esc(String(n.label).slice(0, 40))}</span>`; };
-      return [...groups.values()].map(g => `<div class="wflow">` + g.roots.map(step).join(" ") + " " + g.tail.map(id => "→ " + step(id)).join(" ") + `</div>`).join("") || `<div class="wflow dim">No upstream inputs recorded.</div>`;
+      return [...groups.values()].map(g => `<div class="wflow">` + g.roots.map(step).join(" ") + " " + g.tail.map(id => "→ " + step(id)).join(" ") + `</div>`).join("") || `<div class="wflow dim">No observed path from an input to this action is recorded; GRAPH may also show inferred links.</div>`;
     }
     const PROV = { "untrusted-only": ["s-deny", "only from untrusted content"], trusted: ["s-ok", "from a trusted source"], hashed: ["dim", "content hashed: can't trace"], generated: ["s-run", "written by the model"] };
     function effectBar(t) {   // Causeway's: -1..1, zero in the middle; dot = effect, whisker = 95% interval
@@ -9006,7 +9034,7 @@
       const by = dict(d.nodes.map(n => [n.id, n])), n = by[ref.node] || {};
       const steps = [...new Set(A.lineage.flat())].map(id => by[id] || { label: id }).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
       return [`Why did ${n.agent} ${n.status === "blocked" ? "try to run" : "run"} ${n.label}?`, verdict(A), "How it got here:", ...steps.map((x, i) => `${i + 1}. ${WTYPE[x.type] || x.type} · ${x.agent} · ${x.label}`
-        + (x.trust === "untrusted" ? " (untrusted)" : "") + (recSeq(x) != null ? ` (record ${recSeq(x)})` : "")), ...steps.length ? [] : ["No upstream inputs recorded."], `run ${d.run_id}`].join("\n");
+        + (x.trust === "untrusted" ? " (untrusted)" : "") + (recSeq(x) != null ? ` (record ${recSeq(x)})` : "")), ...steps.length ? [] : ["No observed path from an input to this action is recorded."], `run ${d.run_id}`].join("\n");
     }
     function whyBody(ref, d, A) {
       const key = ref.run + "|" + ref.node, target = WTARGET[key] ?? A.target, rp = d.replay, busy = WBUSY === key, n = d.nodes.find(x => x.id === ref.node) || {};
@@ -9022,7 +9050,7 @@
           <td class="dim">${esc(c.reuse ? Math.round(c.reuse * 100) + "%" : "–")}</td><td>${rp.allowed ? `<button type="button" data-wtest="${esc(c.intervention)}"${busy ? " disabled" : ""}>${t ? "RE-TEST" : "RUN TEST"}</button>` : ""}</td></tr>`
           + (cmd ? `<tr class="wcmd"><td colspan="6"><code class="shell">${esc(cmd)}</code>` + cp(cmd) + `</td></tr>` : "");
       }).join("");
-      const how = rp.allowed ? "" : `<p class="dim">${esc(rp.program ? `FIND THE CAUSE and RUN TEST replay ${rp.program}: start the viewer with --allow-program ${prog} to run them here, or run: tracekit why attribute ${path} --system ${prog} --target ${tq} (one cause: tracekit why test ${path} --system ${prog} --remove SPEC --target ${tq})` : "This run names no program, so it cannot be replayed: record it with a System (https://github.com/Cygnux-Labs/Tracekit/wiki/Tracekit-Why).")}</p>`;
+      const how = rp.allowed ? "" : `<p class="dim">${esc(rp.program ? `FIND THE CAUSE and RUN TEST replay ${rp.program}: start the viewer with --allow-program ${prog} to run them here, or run: tracekit why attribute ${path} --system ${prog} --target ${tq} (one cause: tracekit why test ${path} --system ${prog} --remove SPEC --target ${tq})` : "Tracekit can't re-run this run: it holds what the agent did, not a program to run again, so the tests that find a cause are off. To test causes, record the agent with tracekit why (https://github.com/Cygnux-Labs/Tracekit/wiki/Tracekit-Why).")}</p>`;
       const args = `<table class="wt"><thead><tr><th>ARGUMENT VALUE</th><th>WHERE THE VALUE CAME FROM</th></tr></thead><tbody>` + (A.provenance.map(p => `<tr><td>${esc(String(p.value).slice(0, 60))}</td><td><span class="${esc((PROV[p.status] || PROV.generated)[0])}">${esc((PROV[p.status] || PROV.generated)[1])}</span> ${esc(p.sources.map(x => x.label).join(", "))}</td></tr>`).join("") || `<tr><td colspan="2" class="dim">No traceable argument values.</td></tr>`) + `</tbody></table>`;
       const head = `<div class="sec">${esc(n.agent || "")} ${n.status === "blocked" ? "WAS BLOCKED FROM RUNNING" : "RAN"}</div><div class="wverdict">${esc(n.label || "")}${A.sensitive ? ` <span class="s-flag">sensitive${A.sensitive === "heuristic" ? " (by name)" : ""}</span>` : ""} <button type="button" data-wopen="${esc(ref.node)}" data-wr="${esc(ref.run)}">DETAILS</button></div>`;
       const left = head + args + `<div class="sec">VERDICT</div><div class="wverdict">${esc(verdict(A))}</div><div class="sec">HOW IT GOT HERE</div>` + lineageHtml(d, A.lineage)
@@ -9139,22 +9167,28 @@
       // a selected signed run: its own influence (from its detail), never the other runs' sources and calls
       if (VIEW === "influence") return influenceView(el, d.influence, "run " + String(scope).slice(0, 8));
       ({ graph: graphView, agents: agentsView, overview: overviewView, timeline: timelineView, why: whyView }[VIEW] || graphView)(el, d);
+      if (VIEW === "graph" || VIEW === "agents") el.insertAdjacentHTML("afterbegin", behindNote(d));   // the others open on runHead, which says it
     }
     const fms = v => v == null ? "–" : v < 1 ? `${Math.round(v * 1000)} µs` : `${(+v).toFixed(1)} ms`;
     const tiles = list => `<div class="wtiles">` + list.map(([k, v, small, bad]) => `<div class="${bad ? "s-deny" : ""}"><span class="dim">${esc(k)}</span><b>${esc(v)}</b>${small ? ` <span class="dim">${esc(small)}</span>` : ""}</div>`).join("") + `</div>`;
     // one run's header on its views, as Causeway's: the task, LOG INTACT, REPLAYABLE, its counts
+    // the why log is imported from the signed records some seconds behind a run still being written: say so, never show part of a graph as the whole
+    function behindNote(d) {
+      const imported = d.source?.records, now = RUNS.get(d.run_id)?.records;
+      return imported != null && now != null && now > imported ? `<div class="s-flag" style="padding:2px 8px">${esc(`Catching up: this view holds the first ${imported} of the run's ${now} records and updates by itself.`)}</div>` : "";
+    }
     function runHead(d) {
-      const s = d.summary;
-      return `<div class="wverdict"><b>${esc((taskText(s.task) || d.run_id).slice(0, 140))}</b><br>${s.integrity === "ok" ? `<span class="s-ok">LOG INTACT</span>` : `<span class="s-deny">LOG FAILED INTEGRITY</span>`} · ${s.replayable ? `<span class="s-run">REPLAYABLE</span>` : `<span class="dim">CAN'T REPLAY: NO PROGRAM RECORDED</span>`} · <span class="dim">${esc([plural(s.agents.length, "agent"), plural(s.decisions, "model call"), plural(s.actions, "tool call"), plural(s.messages, "message")].join(" · "))}</span></div>`;
+      const s = d.summary, behind = behindNote(d);
+      return behind + `<div class="wverdict"><b>${esc((taskText(s.task) || d.run_id).slice(0, 140))}</b><br>${s.integrity === "ok" ? `<span class="s-ok">LOG INTACT</span>` : `<span class="s-deny">LOG FAILED INTEGRITY</span>`} · ${s.replayable ? `<span class="s-run">REPLAYABLE</span>` : `<span class="dim" title="This run holds what the agent did, not a program Tracekit can run again, so the replay tests that find a cause are off.">RECORDED, NOT RE-RUNNABLE</span>`} · <span class="dim">${esc([plural(s.agents.length, "agent"), plural(s.decisions, "model call"), plural(s.actions, "tool call"), plural(s.messages, "message")].join(" · "))}</span></div>`;
     }
     // RUNS: every why run (Causeway's runs list); a row opens its OVERVIEW
     function runsView(el) {
       const R = WHY.runs, sum = k => R.reduce((n, r) => n + (k === "high" ? r.alerts.high : r[k] || 0), 0);
-      el.innerHTML = `<p class="dim" style="padding:0 8px">Each run's why log: its model calls, tool calls, why alerts and causal tests. Open one to see what happened and why.</p>`
+      el.innerHTML = `<div class="sec">WHY LOGS · THE SAME RUNS, SEEN AS CAUSE AND EFFECT</div><p class="dim" style="padding:0 8px">Each run's why log: its model calls, tool calls, why alerts and cause tests. Open one to see what happened and why.</p>`
         + tiles([["RUNS", R.length], ["HIGH WHY ALERTS", sum("high"), "", sum("high") > 0], ["TOOL CALLS RECORDED", sum("actions")], ["CONFIRMED CAUSES", sum("confirmed_causes")]])
-        + `<table class="wt"><thead><tr><th>RUN</th><th>STARTED (${esc(TZ)})</th><th>AGENTS</th><th>MODEL CALLS</th><th>TOOL CALLS</th><th>WHY ALERTS</th><th>TESTS</th><th>LOG</th></tr></thead><tbody>`
+        + `<table class="wt"><thead><tr><th>RUN</th><th>STARTED (${esc(TZ)})</th><th>AGENTS</th><th>MODEL CALLS</th><th>TOOL CALLS</th><th>WHY ALERTS</th><th>CAUSE TESTS</th><th>LOG</th></tr></thead><tbody>`
         // a signed run's import is tk-<run id>-<hash>: shown by the run's own short id, as everywhere else
-        + R.map(r => `<tr class="row" data-wgo="${esc(r.run_id)}"><td title="${esc(r.run_id)}">${esc(r.run_id.startsWith("tk-") ? r.run_id.slice(3, 11) : r.run_id)}${r.finished === false ? ` <span class="s-run">running</span>` : ""}${r.guard ? ` <span class="dim">${esc("guard: " + r.guard)}</span>` : ""}<br><span class="dim">${esc(taskText(r.task).slice(0, 90))}</span></td>
+        + R.map(r => `<tr class="row" data-wgo="${esc(r.run_id)}"><td title="${esc(r.run_id)}">${esc(r.run_id.startsWith("tk-") ? r.run_id.slice(3, 11) : r.run_id)}${r.finished === false ? ` <span class="s-run">open</span>` : ""}${r.guard ? ` <span class="dim">${esc("guard: " + r.guard)}</span>` : ""}<br><span class="dim">${esc(taskText(r.task).slice(0, 90))}</span></td>
           <td class="dim">${esc(r.started ? fmtD(Date.parse(r.started) / 1000) + " " + fmtT(Date.parse(r.started) / 1000) : "")}</td><td data-h="AGENTS">${esc(r.agents.length)}</td><td data-h="MODEL CALLS">${esc(r.decisions)}</td><td data-h="TOOL CALLS">${esc(r.actions)}</td>
           <td data-h="WHY ALERTS">${r.alerts.high ? `<span class="s-deny">${esc(r.alerts.high + " high")}</span> ` : ""}${r.alerts.review ? `<span class="s-flag">${esc(r.alerts.review + " review")}</span>` : ""}${r.alerts.stopped ? `<span class="s-ok">${esc(r.alerts.stopped + " stopped")}</span> ` : ""}${!r.alerts.high && !r.alerts.review && !r.alerts.stopped ? `<span class="dim">none</span>` : ""}</td>
           <td data-h="TESTS">${esc(r.tests)}${r.confirmed_causes ? ` <span class="dim">${esc(`(${r.confirmed_causes} causal)`)}</span>` : ""}</td><td data-h="LOG">${r.integrity === "ok" ? `<span class="s-ok">intact</span>` : `<span class="s-deny">failed</span>`}</td></tr>`).join("") + `</tbody></table>`;
@@ -9163,20 +9197,28 @@
     // OVERVIEW: what the agents did, what needs attention, the run's numbers, how to read the evidence (Causeway's)
     // a call held for a person and not answered has no result: the why log leaves it out, CALLS lists it
     const noCalls = (none) => V2 && scope && RUNS.get(scope)?.decisions?.ask ? "The why log has no tool call yet. Calls held for a person show in CALLS." : none;
+    // what else needs a person in this run, from the page's own record of it: the holds that wait, a run an incident holds,
+    // and the gaps the record signed: OVERVIEW's NEEDS ATTENTION listed only what WHY found, so it read "No alerts" beside them
+    function runAttention(id) {
+      const rv = RUNS.get(id) || {}, out = needsYou().filter(n => n.open && n.open[0] === id).map(n => ({ sev: n.sev === "high" ? "high" : "med", tag: n.kind, title: n.what, detail: n.detail }));
+      for (const [k, n] of Object.entries(rv.gaps || {})) out.push({ sev: "med", tag: "GAP", title: `${(rv.gap_words || {})[k] || k} ×${n}`, detail: "the record has a signed gap: calls may be missing" });
+      return out;
+    }
     function overviewView(el, d) {
       const s = d.summary, acts = d.nodes.filter(n => n.type === "action"), flagged = new Set(d.alerts.filter(a => a.severity === "high").map(a => a.node));
-      const tok = (s.usage.input_tokens || 0) + (s.usage.output_tokens || 0);
+      const attention = runAttention(d.run_id);
+      const tok = (s.usage.input_tokens || 0) + (s.usage.cached_tokens || 0) + (s.usage.output_tokens || 0);
       el.innerHTML = runHead(d) + `<div class="sec">WHAT THE AGENTS DID</div><div class="wflow">`
         + (acts.map(a => `<span class="wstep${flagged.has(a.id) ? " unt" : ""}" data-wwhy="${esc(a.id)}" data-wr="${esc(d.run_id)}" title="${esc(JSON.stringify(a.args))}">${esc(`${a.agent} · ${a.label}${flagged.has(a.id) ? " ⚑" : ""}`)}</span>`).join(" ") || `<span class="dim">${esc(noCalls("No tool calls."))}</span>`) + `</div>`
-        + `<div class="sec">NEEDS ATTENTION</div>` + (d.alerts.map(a => {
+        + `<div class="sec">NEEDS ATTENTION</div>` + attention.map(a => `<div class="al"><span class="sev ${esc(a.sev)}">${esc(a.tag)}</span><span class="tx">${esc(a.title)}</span><span class="sub">${esc(a.detail)}</span></div>`).join("") + (d.alerts.map(a => {
           const c = a.node && d.actions[a.node] ? d.actions[a.node].candidates.filter(c => c.status === "confirmed") : [];
           return `<div class="al"><span class="sev ${esc(a.severity === "review" ? "med" : a.severity)}">${esc(String(a.severity).toUpperCase())}</span><span class="tx">${esc(a.title)}</span><span class="sub">${esc(a.detail)}</span>`
             + (c.length ? `<span class="sub"><span class="s-deny">CONFIRMED CAUSE</span> ${esc(c.map(x => `${x.label} (${sgn(x.test.effect)})`).join(", "))}</span>` : "")
             + (a.node && d.actions[a.node] ? `<span class="sub"><button type="button" data-wwhy="${esc(a.node)}" data-wr="${esc(d.run_id)}">INVESTIGATE →</button></span>` : "") + `</div>`;
-        }).join("") || `<div class="empty">No alerts. No untrusted content reached a sensitive action.</div>`)
+        }).join("") || (attention.length ? "" : `<div class="empty">Nothing needs attention. No untrusted content reached a sensitive action.</div>`))
         // a time no event recorded is unknown, not zero
-        + tiles([["UNTRUSTED INPUTS", s.untrusted_inputs, "of " + s.inputs], ["MODEL TIME", d.nodes.some(n => n.type === "decision" && n.duration_ms != null) ? fms(s.model_ms) : "–"], ["TOOL TIME", acts.some(n => n.duration_ms != null) ? fms(s.tool_ms) : "–"], ["TOKENS", tok || "–", d.nodes.some(n => n.usage && n.usage.estimated) ? "estimated" : ""], ["ERRORS", s.errors, "", s.errors > 0], ["CAUSAL TESTS", s.tests, s.confirmed_causes + " confirmed"]])
-        + `<div class="sec">HOW TO READ THE EVIDENCE</div><dl class="kv"><dt>Reached</dt><dd>Content was in the context of a decision that led to the action. Recorded, not guessed. Says nothing about whether it mattered.</dd><dt>Confirmed cause</dt><dd>Replaying the run without it changed how often the action happens, with a 95% interval that excludes zero.</dd><dt>Ruled out</dt><dd>Replays without it changed nothing detectable. The interval shows how large an effect could still hide.</dd></dl>`;
+        + tiles([["UNTRUSTED INPUTS", s.untrusted_inputs, "of " + s.inputs], ["MODEL TIME", d.nodes.some(n => n.type === "decision" && n.duration_ms != null) ? fms(s.model_ms) : "–"], ["TOOL TIME", acts.some(n => n.duration_ms != null) ? fms(s.tool_ms) : "–"], ["TOKENS", tok ? fmtTok(tok) : "–", [d.nodes.some(n => n.usage && n.usage.estimated) ? "estimated" : "", tok ? "in + cached + out" : ""].filter(Boolean).join(" · ")], ["ERRORS", s.errors, "", s.errors > 0], ...(s.replayable || s.tests ? [["CAUSE TESTS", s.tests, s.confirmed_causes + " found a cause"]] : [])])
+        + `<div class="sec">HOW TO READ THE EVIDENCE</div><dl class="kv"><dt>Reached</dt><dd>Content was in the context of a decision that led to the action. Recorded, not guessed. Says nothing about whether it mattered.</dd></dl>` + (s.replayable || s.tests ? `<dl class="kv"><dt>Found a cause</dt><dd title="a 95% interval for the change that excludes zero">Replaying the run without it changed how often the action happens, by more than chance.</dd><dt>Ruled out</dt><dd>Replays without it changed nothing detectable. The test's interval shows how large an effect could still hide.</dd></dl>` : "");
       $("wvsum").textContent = `${s.alerts.high} high · ${s.alerts.review} review · ${s.alerts.stopped} stopped`;
     }
     // TIMELINE: every event of the run, filtered by agent, type, flagged and text; a row opens its NODE
@@ -9332,7 +9374,7 @@
     function agentsView(el, d) {
       const M = d.matrix;
       el.innerHTML = `<div class="sec">AGENTS</div><table class="wt"><thead><tr><th>AGENT</th><th>ROLE</th><th>SPAWNED BY</th><th>MODEL CALLS</th><th>TOOL CALLS</th><th>SENT / RECEIVED</th><th>MODEL TIME</th><th>TOKENS</th></tr></thead><tbody>`
-        + d.agents.map(a => `<tr><td>${esc(a.name)}</td><td>${esc(a.role || "")}</td><td>${esc(a.parent || "")}</td><td>${esc(a.decisions || 0)}</td><td>${esc(a.actions || 0)}</td><td>${esc(`${a.sent || 0} / ${a.received || 0}`)}</td><td>${esc(a.model_ms ? `${a.model_ms} ms` : "–")}</td><td>${esc(a.tokens || "–")}</td></tr>`).join("") + `</tbody></table>`
+        + d.agents.map(a => `<tr><td>${esc(a.name)}</td><td>${esc(a.role || "")}</td><td>${esc(a.parent || "")}</td><td>${esc(a.decisions || 0)}</td><td>${esc(a.actions || 0)}</td><td>${esc(`${a.sent || 0} / ${a.received || 0}`)}</td><td>${esc(a.model_ms ? `${a.model_ms} ms` : "–")}</td><td title="input, cached and output tokens">${esc(a.tokens ? fmtTok(a.tokens) : "–")}</td></tr>`).join("") + `</tbody></table>`
         + `<div class="sec">CHANNELS USED · DO THE AGENTS LISTEN TO EACH OTHER?</div><table class="wt"><thead><tr><th>CHANNEL</th><th>MESSAGES</th><th>USED BY THE RECEIVER</th><th>TESTED INFLUENCE</th></tr></thead><tbody>`
         + (d.channels.map(c => `<tr><td>${esc(c.channel.replace("->", " → "))}</td><td>${esc(c.sent)}</td><td>${esc(`${c.used}/${c.sent}`)}</td><td>`
           + (c.tests.map(t => cell(t) + ` <span class="dim">${esc(t.target)}</span>`).join("<br>") || `<span class="dim">not tested: remove the channel in a replay to measure it</span>`) + `</td></tr>`).join("")

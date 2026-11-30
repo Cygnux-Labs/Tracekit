@@ -350,7 +350,7 @@ AgentDojo's published runs.
 | **info** | a tool call was stubbed during replay |
 
 Sensitive tools are the ones a run declares. If it declares none, tool names such as send, pay, delete or export are
-treated as sensitive and labelled "by name". A tool result is untrusted when it was recorded so
+treated as sensitive and labelled "by name" (not for a run the signer recorded: its policy decisions say which calls are sensitive, so `Bash` running `pytest` is not a guess). A failed call is noted at `info`, not as an alert. A tool result is untrusted when it was recorded so
 (`untrusted_tools=[...]`, `act(..., untrusted=True)`, or an adapter), or when the action itself is marked untrusted,
 such as a subagent's answer after it read untrusted content. A whole string argument of 6+ characters that appears
 verbatim in untrusted content counts as coming from it, so short, generic argument strings can produce false positives.

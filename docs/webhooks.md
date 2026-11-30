@@ -32,6 +32,13 @@ run_seq, log seq, event type and `event_hash` (the record's hash, to find it in 
 identities, rule ids, digests and commitments the record holds. Agent content (arguments, results, reasons) never
 leaves: arguments only as their salted commitment (`args_commitment`).
 
+## Notices to a person
+
+The signer's [notices](notices.md) (one plain sentence a person reads, for a desktop notification, `tracekit watch` or Slack)
+go through this same sender: the same queue off the writer, the same retries for Slack and the same
+`tracekit_signer_webhook_dropped_total`. They are set in `signer.yaml`'s `notices` section, not as a `webhook` entry, and
+carry no arguments or OCSF fields.
+
 ## Checking the signature
 
 Every body is signed with the secret in `secret_file`:

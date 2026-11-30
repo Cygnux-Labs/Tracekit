@@ -83,9 +83,9 @@ class DeepLinks(unittest.TestCase):
         """The URL said nothing of what was open: a run could be linked (#run=) but not its view or record, and Back
         left the page."""
         needs_node(self)
-        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink"], """
+        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink", "linkSeq"], """
             let WFR = null, WFTAB = "request"; let scope = null, PAGE = "desk", RV = STORY, CALLSLOG = false, selected = null, R = null, linked = false, following = false, wvKey = "x";
-            const V2 = true, RUNS = new Map([["r 1&x", {}]]), lseq = r => r.tk_seq, schedule = () => {}, seen = [], goLive = () => {};
+            const S = { recs: [] }, V2 = true, RUNS = new Map([["r 1&x", {}]]), lseq = r => r.tk_seq, schedule = () => {}, seen = [], goLive = () => {};
             const location = { hash: "#seq=7&view=graph&run=r+1%26x", pathname: "/" };
             const write = how => (_, __, h) => { seen.push([how, h]); location.hash = h.startsWith("#") ? h : ""; };
             const history = { pushState: write("push"), replaceState: write("replace") };
@@ -117,10 +117,10 @@ class DeepLinks(unittest.TestCase):
         """#587: nothing linked a hold to the page, which had no link by approval id: #approval=apr-… opens the held
         call's run and its hold's record; an approval the page has no record of leaves it on DESK."""
         needs_node(self)
-        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink"], """
+        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink", "linkSeq"], """
             let WFR = null, WFTAB = "request"; let scope = null, PAGE = "desk", RV = STORY, CALLSLOG = false, selected = null, R = null, linked = false, following = false, wvKey = "x";
             const V2 = true, RUNS = new Map([["r1", {}]]), lseq = r => r.tk_seq, schedule = () => {}, seen = [], goLive = () => {};
-            const ALL = [{ session_id: "r1", event: "PreToolUse", tool_use_id: "t1", tk_seq: 5, v2: { decision: "ask" } },
+            const S = { recs: [] }, ALL = [{ session_id: "r1", event: "PreToolUse", tool_use_id: "t1", tk_seq: 5, v2: { decision: "ask" } },
                          { session_id: "r1", event: "tk_alert", tk_seq: 6, v2: { approval: "requested", approval_id: "apr-1", tool_use_id: "t1" } }];
             const location = { hash: "#approval=apr-1", pathname: "/" };
             const history = { pushState() {}, replaceState(_, __, h) { location.hash = h; } };
@@ -131,6 +131,27 @@ class DeepLinks(unittest.TestCase):
             seen.push([scope, PAGE, selected]);
             process.stdout.write(JSON.stringify(seen));"""))
         self.assertEqual(out, [["r1", "run", "waterfall", {"tk_seq": 5}], "#run=r1&view=waterfall&seq=5", [None, "desk", None]])
+
+    def test_a_seq_link_is_the_calls_place_in_its_run_so_a_store_with_another_run_opens_the_right_call(self):
+        """A notice's [see it] link (#call=<run>:<seq>, or the older #run=…&seq=…, escaped or not) carries run_seq; the page read it as the store's seq and opened another run's record."""
+        needs_node(self)
+        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink", "linkSeq"], """
+            let WFR = null, WFTAB = "request"; let scope = null, PAGE = "desk", RV = STORY, CALLSLOG = false, selected = null, R = null, linked = false, following = false, wvKey = "x";
+            const V2 = true, RUNS = new Map([["old", {}], ["new", {}]]), lseq = r => r.tk_seq, schedule = () => {}, seen = [], goLive = () => {};
+            const ALL = [];
+            const rec = (run, tk, rs) => ({ session_id: run, tk_seq: tk, v2: { run_seq: rs } });
+            // run "old" holds store seqs 0-9; run "new" starts at 10, so its run_seq 2 is store seq 11
+            const S = { recs: [rec("new", 10, 1), rec("new", 11, 2), rec("new", 13, 4)] };
+            const location = { hash: "#run=new&seq=2", pathname: "/" }, history = { pushState() {}, replaceState(_, __, h) { location.hash = h; } };
+            const setScope = id => { scope = id; selected = null; };
+            const openSeq = n => { selected = S.recs.find(r => r.tk_seq === n); };
+            followLink(); seen.push(selected.tk_seq);
+            location.hash = "#run=new&seq=3"; followLink(); seen.push(selected.tk_seq);   // no record 3: the one before it
+            location.hash = "#call=new:2"; followLink(); seen.push(selected.tk_seq);
+            location.hash = "#run=new&amp;seq=2"; followLink(); seen.push(selected.tk_seq);   // an escaped old link
+            selected = S.recs[2]; syncLink(); seen.push(location.hash);
+            process.stdout.write(JSON.stringify(seen));"""))
+        self.assertEqual(out, [11, 11, 11, 11, "#run=new&view=waterfall&seq=4"])
 
     def test_back_and_forward_follow_the_link_and_the_seq_command_shares_its_record_lookup(self):
         self.assertIn('window.addEventListener("popstate", () => linked && followLink());', PAGE)
@@ -372,7 +393,7 @@ class WhoseWords(unittest.TestCase):
             "WHOSE WORDS · WHERE THE INSTRUCTION BEHIND IT CAME FROM "
             "to, body RELAYED a message from agent planner to executor (untrusted) · seq 11 "
             "url TOOL/WEB the result of WebFetch c0 · seq 13 "
-            "path TOOL/WEB record run_seq 99, the result of Read: not in this view "
+            "path TOOL/WEB record 99, the result of Read: not in this view "
             "TK-CONSTRAINT TYPED CONSTRAINT · don&#39;t push: from the person&#39;s request, as its client reported it "
             "· seq 14 "
             "run input TYPED task: the person&#39;s request or task, by its client&#39;s word (trusted) · seq 10 "
@@ -572,7 +593,7 @@ class NeedsYou(unittest.TestCase):
         self.assertEqual(out[0]["detail"], "billing · approve it to let the agent's retry run")
         self.assertEqual(out[0]["cmds"], ["tracekit approvals approve apr-1", "tracekit approvals reject apr-1"])
         self.assertEqual((out[1]["what"], out[1]["detail"], out[1]["cmds"]),
-                         ("send_email", "billing · arguments kept as a commitment only · no approval requested yet", []))
+                         ("send_email", "billing · arguments kept private · no approval requested yet", []))
         self.assertEqual(out[2]["what"], "billing · run held by incident inc-1")
         self.assertEqual(out[3]["detail"], "[FAIL] signatures")
 
@@ -777,18 +798,26 @@ class FullPass(unittest.TestCase):
               act("Bash", { command: "git push origin main" }, { v2: { decision: "ask", rules: [{ id: "TK-A056" }] } }),
               act("Bash", {}, { denied: true, v2: { rules: [{ id: "TK-D003" }] } }), act("WebFetch", {}, { v2: { decision: "ask", rules: [] } }),
               act("Bash", { command: "ls" }, { error: true }), act("Read", { file_path: "x" }, { denied: true }),
-              act("Bash", { command: "git push origin main" }, { v2: { decision: "ask" }, approvals: [{ v2: { approval: "reject" } }] })];
+              act("Bash", { command: "git push origin main" }, { v2: { decision: "ask" }, approvals: [{ v2: { approval: "reject" } }] }),
+              act("Bash", { command: "echo x > a.txt" }, { post: {}, workspace: { created: 1, modified: 2, deleted: 3, more: 4 } }),
+              act("Bash", { command: "ls" }, { post: {}, workspace: { created: 0, modified: 0, deleted: 0, more: 0 } }),
+              act("Bash", { command: "rm b.txt" }, { post: {}, workspace: { created: 1, modified: 1, deleted: 1, more: 2, files: [["deleted", "b.txt"], ["modified", "app.py"], ["created", "tests/test_x.py"]] } }),
+              act("Edit", { file_path: "app.py" }, { post: {}, workspace: { created: 0, modified: 1, deleted: 0, more: 0, files: [["modified", "app.py"]] } }),
+              act("Edit", { file_path: "app.py" }, { post: {}, workspace: { created: 1, modified: 1, deleted: 0, more: 0, files: [["modified", "app.py"], ["created", "notes.md"]] } }),
+              act("Edit", { file_path: "app.py" }, { post: {}, workspace: { created: 0, modified: 1, deleted: 0, more: 0, files: [["modified", "other.py"]] } }),
+              act("Edit", { file_path: "app.py" }, { post: {}, workspace: { created: 0, modified: 1, deleted: 0, more: 0 } })];
             S.tape = said.map((act, i) => ({ ts: 10 + i, i, agent: ag, ev: "TOOL", act, text: act.tool, rec: { event: "PreToolUse" } }));
             renderTape();
-            const cells = [...$("tape").innerHTML.matchAll(/<td class="c-time">(.*?)<\/td>.*?<span class="ptool">.*? <\/span>(.*?)<\/td><td class="c-st">(.*?)<\/td>/g)].map(m => [m[1], m[2], m[3].replace(/<[^>]+>/g, "|")]);
+            const cells = [...$("tape").innerHTML.matchAll(/<td class="c-time">(.*?)<\\/td>.*?<span class="ptool">.*? <\\/span>(.*?)<\\/td><td class="c-st">(.*?)<\\/td>/g)].map(m => [m[1], m[2], m[3].replace(/<[^>]+>/g, "|")]);
             process.stdout.write(JSON.stringify([cells, $("tapesum").textContent, said.map(callSentence)]));"""))
         cells, summary, said = out
-        self.assertEqual([c[0] for c in cells], [str(n) for n in range(10, 20)])   # oldest first
-        self.assertEqual(summary, "10 events · oldest first")
+        self.assertEqual([c[0] for c in cells], [str(n) for n in range(10, 27)])   # oldest first
+        self.assertEqual(summary, "17 events · oldest first")
         self.assertEqual(said, ["Ran pytest -q", "Edited app.py", "Read app.py", "Tried cat ~/.aws/credentials: stopped",
                                 "git push origin main: held for you", "Tried a Bash call (command not recorded): stopped",
                                 "WebFetch (arguments not recorded): held for you", "Ran ls: failed", "Tried to read x: stopped",
-                                "git push origin main: held, then rejected"])
+                                "git push origin main: held, then rejected",
+                                "Ran echo x > a.txt · created 1 file, changed 2 files, deleted 3 files and 4 more", "Ran ls", "Ran rm b.txt · deleted b.txt, edited app.py, created tests/test_x.py and 2 more", "Edited app.py", "Edited app.py · edited app.py, created notes.md", "Edited app.py · edited other.py", "Edited app.py"])
         self.assertEqual(cells[3][1:], ["Tried cat ~/.aws/credentials: stopped", "|BLOCKED||TK-S004 TK-F005|"])   # the rule ids, muted, last
         self.assertEqual(cells[4][1:], ["git push origin main: held for you", "|TO ANSWER||TK-A056|"])
         # TIMELINE's row keeps room for the command beside the HELD and rejected badges (it read "Bash g.")
@@ -880,6 +909,42 @@ class Permissions(unittest.TestCase):
                                ["s-err", "BLOCKED · RAN ANYWAY"], ["s-err", "NOT ANSWERED · RAN ANYWAY"],
                                ["s-err", "REJECTED · RAN ANYWAY"], "blocked by the signer, and it ran anyway",
                                "held, not approved, and it ran anyway", "held, not approved, and it ran anyway"])
+
+    def test_a_hold_the_apps_prompt_allowed_reads_allowed_in_the_app_not_ran_anyway(self):
+        """A held call whose person allowed it in Claude Code's own prompt (the signer's approval.harness record, which
+        stands in for the call's gap) is neither an approval nor a call that ran anyway: its row, pill and sentence say
+        allowed by you in the app, the app's word. One whose gap stands is still ran anyway."""
+        needs_node(self)
+        done = lambda seq, call, did: {"event": "PostToolUse", "session_id": "r1", "tool_use_id": call,  # noqa: E731
+                                       "tk_seq": seq, "v2": {"decision_id": did}}
+        word = "allowed by you in Claude Code (the app's word)"
+        note = {"event": "tk_note", "session_id": "r1", "tool_use_id": "c1", "tk_seq": 2, "v2": {"tool_use_id": "c1", "app_allowed": word}}
+        recs = [hold(1, "c1", decision_id="d1"), note, done(3, "c1", "d1"), hold(4, "c2", decision_id="d2"), done(5, "c2", "d2")]
+        out = json.loads(page_js(["ANSWER", "permRows", "used", "foldsOf", "FOLDS", "callKey", "actsOf", "latestAct", "couldRun", "tuid",
+                                  "permOf", "lastAnswer", "ended", "callState", "didFact", "appPill", "FIELD", "subject", "VERBS",
+                                  "callSubject", "callRules", "callSentence"], f"""
+            const rel = s => s;
+            const ALL = {json.dumps(recs)}, LOADED = new Map(), runRows = () => ALL; let scope = null, permKey = [], permList = [];
+            const post = {{ tk_seq: 2, tk_source: "signer" }}, ask = {{ v2: {{ decision: "ask" }}, approvals: [], flags: [], post }}, ok = {{ ...ask, appAllowed: {json.dumps(word)}, tool: "Bash", input: {{ command: "git push origin main" }} }};
+            process.stdout.write(JSON.stringify([permRows().map(x => [x.rec.tool_use_id, x.tabs.filter(Boolean).join(" "), ...x.out]),
+                                                 callState(ok), didFact(ok)[0], callSentence(ok)]));"""))
+        # read as the page reads records as they arrive: the note files the word with its call, before the result
+        read = json.loads(page_js(["tuid", "FIELD", "FILE_TOOLS", "subject", "rel", "ANSWER", "lastAnswer", "ended", "heldCall", "used", "foldsOf",
+                                   "FOLDS", "callKey", "actsOf", "latestAct", "couldRun", "callState", "ingest", "appPill", "OPENHOLD", "plural", "runSentence"], f"""
+            const S = {{ recs: [], sessions: new Map(), agents: new Map(), actions: new Map(), actList: [], alerts: [], tape: [], files: new Map(),
+                        tools: new Map(), spawnQ: [], cited: new Map(), effects: new Map(), gaps: 0, firstTs: null, lastTs: null }};
+            const agents = {{}}, agentOf = r => agents[r.session_id] ??= {{ session: r.session_id, actions: 0, blocked: 0, flags: 0, errors: 0 }};
+            const sessionOf = r => {{ if (!S.sessions.has(r.session_id)) S.sessions.set(r.session_id, {{ prompts: [], end: null }}); return S.sessions.get(r.session_id); }};
+            const pushTape = r => r, alert = () => {{}}, STOPPED = "", ALL = {json.dumps(recs)};
+            for (const r of ALL) {{ sessionOf(r); ingest(r); }}
+            process.stdout.write(JSON.stringify([S.actList.map(a => [a.id, callState(a)]), runSentence({{ verdict: "verified" }})]));"""))
+        self.assertEqual(read[0], [["r1|c1", ["s-ok", "ALLOWED IN CLAUDE CODE"]], ["r1|c2", ["s-err", "NOT ANSWERED · RAN ANYWAY"]]])
+        self.assertEqual(read[1], "Verified. 2 calls: 2 ran, 0 blocked, 2 held (1 allowed in claude code, 1 not answered yet).")
+        self.assertEqual(out[0], [["c2", "all ask expired", "s-err", "NOT ANSWERED · RAN ANYWAY"],
+                                  ["c1", "all ask", "s-ok", "ALLOWED IN CLAUDE CODE"]])
+        self.assertEqual(out[1], ["s-ok", "ALLOWED IN CLAUDE CODE"])
+        self.assertEqual(out[2], "b")
+        self.assertEqual(out[3], "Ran git push origin main: held, then " + word)
 
     def test_a_use_refused_after_a_rejection_or_a_revoke_reads_as_the_run_review_says(self):
         """A use the signer refused because a person rejected the approval read rejected in the run review and the
@@ -1245,10 +1310,10 @@ class Waterfall(unittest.TestCase):
         needs_node(self)
         out = page_js(WF_NAMES, WF_RUN + """
             process.stdout.write(wfDrawerHtml(wfToolRow(S.actList[0], 0), "request", 100) + wfDrawerHtml(wfToolRow(S.actList[0], 0), "response", 100));""")
-        self.assertIn("only a salted commitment to the arguments", out)
+        self.assertIn("The arguments are kept private: this record holds only a sealed fingerprint of them", out)
         self.assertIn("The content vault opens it", out)
         self.assertIn("tracekit signer reveal --record 1", out)
-        self.assertIn("only a commitment to the result (2.0 KB)", out)
+        self.assertIn("only a sealed fingerprint of the result (2.0 KB)", out)
 
     def test_a_model_turn_shows_its_tokens_and_does_not_claim_a_first_token_time(self):
         needs_node(self)
@@ -1284,7 +1349,7 @@ class Waterfall(unittest.TestCase):
         self.assertIn('<span class="ic tool" role="cell"><svg', out[3])  # tools keep their glyphs
 
 
-WF_RENDER = WF_NAMES + ["wfTokens", "wfLabel", "wfMark", "wfBarHtml", "wfRowHtml", "wfSortWord", "wfHeadHtml", "wfChipsHtml", "wfStripHtml",
+WF_RENDER = WF_NAMES + ["fmtInt", "fmtTok", "wfTokens", "wfLabel", "wfMark", "wfBarHtml", "wfRowHtml", "wfSortWord", "wfHeadHtml", "wfChipsHtml", "wfStripHtml",
                         "wfSeal", "wfFoot", "wfSelected", "WF", "wfReset", "renderWaterfall", "llmTurn"]
 # a run that is over (opened days later) with calls that ran when they should not have, waited for nobody, or left no result
 WF_ENDED = """
@@ -1849,12 +1914,12 @@ class GraphGrades(unittest.TestCase):
                                   "used", "foldsOf", "FOLDS", "callKey", "actsOf", "latestAct", "couldRun", "ingest", "accept", "rebuild", "runRows", "inScope", "joinEgress", "renderWhyView",
                                   "whyRef", "netEffects", "effectHow", "dict", "esc", "plural", "ANSWER", "DECIDED",
                                   "decided", "signedNode", "edgeGrade", "GRADE", "reach", "GTYPE", "GRAPH_MAX", "pct",
-                                  "graphView"], """
+                                  "behindNote", "graphView"], """
             let S; reset(); const STOPPED = "", pushTape = r => r, alert = () => {}, toastOf = () => {};
             const ALL = [], RUNS = new Map([["r1", { id: "r1", verdict: "verified" }]]), LOADED = new Map();
             let V2 = true, scope = "r1", R = null, DROPPED = 0, MAXREC = 5, tapeShown = 0;
             const elements = {}, $ = id => id === "gsvg" ? null : elements[id] ??= {
-              clientWidth: 900, clientHeight: 600, querySelector: () => null };
+              clientWidth: 900, clientHeight: 600, querySelector: () => null, insertAdjacentHTML() {} };
             const document = { body: { classList: { toggle() {} } }, activeElement: null }, CSS = { escape: s => s };
             const NEEDWHY = new Set(["graph"]), GV = { inferred: false, ruled: false, focus: null, fit: true };
             let VIEW = "graph", WRUN = "w1", WPICK = null, WBUSY = null, WMSG = "", wvKey = "";
@@ -2204,7 +2269,7 @@ class Horizon(unittest.TestCase):
         self.assertNotIn("Object.fromEntries(d.nodes", script)
 
     def test_calls_without_arguments_are_said_on_the_page(self):
-        self.assertIn("calls have their arguments only as a commitment here, so each is placed by its tool", PAGE)
+        self.assertIn("calls have their arguments kept private here, so each is placed by its tool", PAGE)
         self.assertIn("A TOOL, NO FILE OR HOST RECORDED", PAGE)
 
     def test_reduced_motion_draws_a_still_frame_on_each_change_and_no_loop(self):
@@ -3618,7 +3683,8 @@ class PlainPages(unittest.TestCase):
 
     def test_one_agent_is_one_agent(self):
         needs_node(self)
-        out = json.loads(page_js(["esc", "plural", "COMMITTED", "taskText", "runHead"], """
+        out = json.loads(page_js(["esc", "plural", "COMMITTED", "taskText", "behindNote", "runHead"], """
+            const RUNS = new Map();
             process.stdout.write(JSON.stringify(runHead({ run_id: "w1", summary: { task: null, integrity: "ok", replayable: false,
               agents: ["planner"], decisions: 1, actions: 3, messages: 0 } })));"""))
         self.assertIn("1 agent · 1 model call · 3 tool calls · 0 messages", out)
@@ -4051,10 +4117,10 @@ class FinalQA(unittest.TestCase):
         self.assertEqual([(c, o, who, re.sub(r"<[^>]+>", "", what), html.unescape(why)) for c, o, who, what, why in rows], [
             ("s-ok", "APPROVED · RAN", "executor · run executor", "send_email · to=c.rao@example.com",
              "by uid:501 · not self-approved"),
-            ("dim", "EXPIRED", "coder · run coder", "Bash · command not recorded", "expired before anyone answered"),
+            ("dim", "EXPIRED", "coder · run coder", "Bash · command not recorded", "not answered in Tracekit before it expired: this approval ran no call"),
             # its last column was empty without the adapter's reason
             ("dim", "ABANDONED", "planner · run planner", "Bash · command not recorded",
-             "withdrawn by the agent's adapter before anyone answered: the call did not run · no answer; moved on")])
+             "withdrawn by the agent's adapter, not answered in Tracekit: the call did not run · no answer; moved on")])
         self.assertIn("ANSWERED OR ENDED", page)
         self.assertNotIn("ANSWERED<", page)
         # it said "1 waiting" and WAITING: nothing waits on a held call, which the agent's retry needs answered
@@ -4620,6 +4686,82 @@ class ApprovalsPage(unittest.TestCase):
         self.assertEqual(json.loads(shown), args)
         self.assertIn("command: # [32 characters hidden by redaction]\nbash <<EOF\nA=[REDACTED:dotenv]\nEOF\nxxx", row[3])
         self.assertTrue(row[3].endswith("…"))   # the summary is cut at its end, the note kept
+
+
+class Truthful(unittest.TestCase):
+    """What the page tells a person is true of the run in front of them (the 11-29 truth audit)."""
+
+    def test_overview_lists_the_holds_and_gaps_it_called_no_alerts(self):
+        needs_node(self)
+        out = json.loads(page_js(["runAttention"], """
+            const RUNS = new Map([["r1", { gaps: { client_counter_gap: 1 }, gap_words: { client_counter_gap: "events the client sent never arrived" } }], ["r2", {}]]);
+            const needsYou = () => [{ kind: "HOLD", sev: "med", open: ["r1", 5], what: "Bash · git push", detail: "claude-code · no approval requested yet" },
+                                    { kind: "HOLD", sev: "med", open: ["r2", 5], what: "other run's", detail: "" }];
+            process.stdout.write(JSON.stringify([runAttention("r1"), runAttention("r2"), runAttention("nope")]));"""))
+        self.assertEqual([[a["tag"] for a in x] for x in out], [["HOLD", "GAP"], ["HOLD"], []])
+        self.assertEqual(out[0][1]["title"], "events the client sent never arrived ×1")
+        self.assertIn('(attention.length ? "" : `<div class="empty">Nothing needs attention.', PAGE)
+
+
+    def test_a_call_whose_result_was_signed_before_its_refusal_has_no_negative_bar(self):
+        """The refused push of the audit showed "-5399ms" in the list: its result was signed before the refusal."""
+        needs_node(self)
+        out = json.loads(page_js(["wfBars"], """
+            const ANSWER = { reject: 1, approve: 1 }, wfOpen = () => false, wfStop = () => 0;
+            const a = { denied: false, error: true, flags: [], start: 10, end: 12, post: { ts: 12 }, retryOf: null,
+                        v2: { decision: "ask" }, approvals: [{ ts: 17.4, v2: { approval: "reject" } }] };
+            process.stdout.write(JSON.stringify(wfBars(a)));"""))
+        self.assertEqual(out, [["wait", 10, 17.4], ["deny", 17.4, 17.4]])
+
+
+    def test_not_anchored_is_a_fact_about_dev_mode_not_a_warning_on_every_dev_run(self):
+        needs_node(self)
+        line = "NOT ANCHORED: no independent witness or anchor cosigned the log, so whoever holds the signing key could rewrite it unseen (https://example.test/Witnesses)."
+        out = json.loads(page_js(["anchoringWords"], f"""
+            const line = {json.dumps(line)};
+            process.stdout.write(JSON.stringify([anchoringWords({{ anchoring: line, assurance: "dev" }}),
+                anchoringWords({{ anchoring: line, assurance: "witnessed" }}),
+                anchoringWords({{ anchoring: "ANCHORED: a witness cosigned", assurance: "dev" }})]));"""))
+        self.assertEqual(out[0][0], "dim")
+        self.assertNotIn("unseen", out[0][1])
+        self.assertIn("as in any dev run", out[0][1])
+        self.assertIn("(https://example.test/Witnesses)", out[0][1])
+        self.assertEqual(out[1], ["s-flag", line])
+        self.assertEqual(out[2][0], "s-ok")
+
+
+    def test_a_push_the_apps_own_prompt_allowed_has_a_wait_then_an_ok_bar_not_a_red_one(self):
+        needs_node(self)
+        out = json.loads(page_js(["wfBars"], """
+            const ANSWER = { reject: 1, approve: 1 }, wfOpen = () => false, wfStop = () => 0;
+            const a = { denied: false, error: false, flags: [], start: 10, end: 16, post: { ts: 16 }, retryOf: null, appAllowed: "allowed by you in Claude Code (the app's word)",
+                        appAllowedAt: 14, v2: { decision: "ask" }, approvals: [] };
+            process.stdout.write(JSON.stringify([wfBars(a), wfBars({ ...a, appAllowed: null })]));"""))
+        self.assertEqual(out[0], [["wait", 10, 14], ["ok", 14, 16]])
+        self.assertEqual(out[1][0][0], "deny")   # no word from anyone, and it ran: that stays red
+        # WHO ANSWERS names the app's own prompt when that is how the call was answered
+        self.assertIn("if (a.appAllowed) who = esc(`you, in the app's own prompt: ", PAGE)
+
+
+    def test_a_run_that_cannot_be_re_run_says_so_in_plain_words_and_offers_no_cause_tests(self):
+        """Every Claude Code run read "CAN'T REPLAY: NO PROGRAM RECORDED", "record it with a System" and the legend of tests
+        it could not run; its WHY said "0 inputs" while GRAPH linked the prompt; RUNS listed it twice."""
+        for gone in ("CAN'T REPLAY", "record it with a System", "CAUSAL TESTS", "No upstream inputs recorded", "Confirmed cause</dt>",
+                     "<th>TESTS</th>", ">running</span>"):
+            self.assertNotIn(gone, PAGE)
+        self.assertIn("RECORDED, NOT RE-RUNNABLE", PAGE)
+        self.assertIn("(s.replayable || s.tests ?", PAGE)   # the cause-test tile and its legend wait for a run that can have them
+        self.assertIn("WHY LOGS · THE SAME RUNS, SEEN AS CAUSE AND EFFECT", PAGE)
+
+
+    def test_a_why_log_imported_before_the_run_grew_says_it_is_catching_up(self):
+        needs_node(self)
+        out = json.loads(page_js(["behindNote"], """
+            const RUNS = new Map([["r1", { records: 12 }]]), esc = s => String(s);
+            process.stdout.write(JSON.stringify([behindNote({ run_id: "r1", source: { records: 5 } }), behindNote({ run_id: "r1", source: { records: 12 } }),
+                                                 behindNote({ run_id: "r1", source: null })]));"""))
+        self.assertIn("Catching up: this view holds the first 5 of the run's 12 records and updates by itself.", out[0])
+        self.assertEqual(out[1:], ["", ""])
 
 
 if __name__ == "__main__":

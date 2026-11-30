@@ -1444,7 +1444,8 @@ class Page(unittest.TestCase):
                                            span: [43200, 86400]},
                                   transcripts: {files: 3, steps: 400, unreadable: 0}}};
             renderTipsPage(); process.stdout.write(html);""")
-        self.assertIn("300 more signed model steps of 1 run the transcripts also hold, counted once, at their signed counts", out)
+        self.assertIn("302 signed model steps with token counts", out)
+        self.assertIn("300 of those steps, of 1 run, the transcripts also hold: counted once, at their signed counts", out)
         self.assertIn("4 signed model steps not taken for a transcript&#39;s turn", out)
         self.assertIn("transcripts in ~/.claude/projects, read-only", out)
         self.assertIn("the tips list sessions from every project under that folder", out)

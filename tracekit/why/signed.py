@@ -55,7 +55,7 @@ from .import_v2 import _calls, cite
 from .replay import MIN_EFFECT, Stop, clauses, find_cause, holds, looks, paired, summary
 
 PATHS = {kind: path for path, kind in KINDS.items()}
-VAULTED = ("input.observed", "policy.decision", "tool.result", "model.exchange")
+VAULTED = ("input.observed", "policy.decision", "tool.result", "model.exchange", "ext")
 CHUNK = 100   # records per content_get
 REMOVED = "[removed by tracekit why]"
 STUB = {"error": "not in the recorded run"}

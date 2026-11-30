@@ -56,6 +56,16 @@ def machine_scale():
     return min(4.0, max(1.0, min(took() for _ in range(3)) / REF_S))
 
 
+def start_dev_signer():
+    """Start this HOME's dev signer and return once it answers, however long that takes (autospawn's START_WAIT_S). A
+    hook that starts it itself answers within its harness's 20 s: on a machine busy enough, a start takes longer, and
+    the hook fails closed. Tests of a hook's other behaviour start the signer first."""
+    from tracekit.sdk import autospawn
+    sock, rfile, _ = autospawn.ensure(timeout=autospawn.START_WAIT_S)
+    rfile.close()
+    sock.close()
+
+
 def ev(typ, data, run="r1", agent="main", source="hook"):
     return {"run_id": run, "agent_id": agent, "parent_id": None if agent == "main" else "main", "source": source,
             "type": typ, "ts": now_ts(), "data": data}
