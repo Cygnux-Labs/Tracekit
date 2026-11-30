@@ -9,8 +9,10 @@ server cases, the held-out pool and the sessions) in its own subprocess with PYT
 packages never share a process. A round is one subprocess per tree, and the tree that goes first alternates round by
 round (base, candidate, candidate, base, ...). In a subprocess the calls are decided in five whole passes, so no call
 is decided twice in a row; a call's time is its fastest pass, then its fastest round. The p50 and p99 of those times
-are compared: candidate / base. Exit 1 when any pack/engine is over `--threshold` (default 1.05) at either; a table
-prints either way. A busy or throttled machine slows both trees alike.
+are compared: candidate / base. A pack/engine is over when it is past `--threshold` (default 1.05) at either. When
+any is over, the whole measurement is made once more (as E21's own gate re-measures once before failing), and the
+exit is 1 only when a pack/engine is over both times; the tables print either way. A busy or throttled machine slows
+both trees alike.
 
 The base follows the GitHub event (GITHUB_EVENT_NAME), unless --ignore-event: `merge_group` compares with the queue's
 base commit (merge_group.base_sha in GITHUB_EVENT_PATH) instead of BASE_TREE; `push` and `schedule` run on main itself,
@@ -109,6 +111,30 @@ def compare(base_tree, rounds, threshold, calls_path, slow=""):
     return rows
 
 
+def show(rows, threshold):
+    print(f"{'pack/engine':14} {'base p50':>9} {'this p50':>9} {'ratio':>6} {'base p99':>9} {'this p99':>9} {'ratio':>6}  (us)")
+    for key, r in rows.items():
+        print(f"{key:14} {r['base_p50_us']:>9} {r['candidate_p50_us']:>9} {r['ratio_p50']:>6} "
+              f"{r['base_p99_us']:>9} {r['candidate_p99_us']:>9} {r['ratio_p99']:>6}{'  OVER' if r['over'] else ''}")
+    print(f"threshold {threshold}")
+
+
+def gate(measure_once, threshold):
+    """(the rows of the last measurement, the rows over in it). A noisy runner can push a row over once, as E21's own
+    gate allows, so a measurement with a row over is made again and only a row over both times fails."""
+    rows = measure_once()
+    show(rows, threshold)
+    if not any(r["over"] for r in rows.values()):
+        print("ok")
+        return rows, []
+    print("re-measured once")
+    again = measure_once()
+    show(again, threshold)
+    over = [k for k, r in again.items() if r["over"] and rows[k]["over"]]
+    print(f"FAIL, over both times for {', '.join(over)}" if over else "ok")
+    return again, over
+
+
 def plan(env):
     """What the GitHub event says to compare: ("skip", why), ("sha", the merge queue's base commit) or ("given", None)."""
     event = env.get("GITHUB_EVENT_NAME", "")
@@ -147,7 +173,8 @@ def main():
             calls_path = os.path.join(tmp, "calls.json")
             with open(calls_path, "w", encoding="utf-8") as f:
                 json.dump(calls(), f)
-            rows = compare(base, args.rounds, args.threshold, calls_path, os.environ.get("E21_RELATIVE_SLOW_PCT", ""))
+            slow = os.environ.get("E21_RELATIVE_SLOW_PCT", "")
+            rows, over = gate(lambda: compare(base, args.rounds, args.threshold, calls_path, slow), args.threshold)
         finally:
             if what == "sha":
                 subprocess.run(["git", "worktree", "remove", "--force", base], cwd=ROOT)
@@ -155,12 +182,6 @@ def main():
     if args.out:
         with open(args.out, "w", encoding="utf-8") as f:
             json.dump(rows, f, indent=1, sort_keys=True)
-    print(f"{'pack/engine':14} {'base p50':>9} {'this p50':>9} {'ratio':>6} {'base p99':>9} {'this p99':>9} {'ratio':>6}  (us)")
-    for key, r in rows.items():
-        print(f"{key:14} {r['base_p50_us']:>9} {r['candidate_p50_us']:>9} {r['ratio_p50']:>6} "
-              f"{r['base_p99_us']:>9} {r['candidate_p99_us']:>9} {r['ratio_p99']:>6}{'  OVER' if r['over'] else ''}")
-    over = [k for k, r in rows.items() if r["over"]]
-    print(f"threshold {args.threshold}: " + (f"FAIL, over for {', '.join(over)}" if over else "ok"))
     return 1 if over else 0
 
 

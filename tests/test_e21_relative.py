@@ -1,4 +1,6 @@
 """eval/e21_relative.py: which base the GitHub event says to compare with."""
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -39,6 +41,38 @@ class Plan(unittest.TestCase):
                               env={**os.environ, "GITHUB_EVENT_NAME": "push"}, capture_output=True, text=True)
         self.assertEqual(done.returncode, 0)
         self.assertTrue(done.stdout.startswith("skipped: "))
+
+
+class Gate(unittest.TestCase):
+    """The gate's re-measure, with a fake measurement in place of timing."""
+
+    def run_gate(self, *over_each_time):
+        calls = []
+
+        def measure():
+            calls.append(1)
+            row = {"base_p50_us": 1, "candidate_p50_us": 1, "ratio_p50": 1, "base_p99_us": 1, "candidate_p99_us": 1,
+                   "ratio_p99": 1}
+            return {"dev/re2": {**row, "over": over_each_time[len(calls) - 1]}, "dev/regex": {**row, "over": False}}
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            _, over = rel.gate(measure, 1.05)
+        return over, len(calls), out.getvalue()
+
+    def test_a_pass_is_not_measured_again(self):
+        over, n, out = self.run_gate(False)
+        self.assertEqual((over, n), ([], 1))
+        self.assertNotIn("re-measured once", out)
+
+    def test_over_then_ok_passes_after_one_more_measurement(self):
+        over, n, out = self.run_gate(True, False)
+        self.assertEqual((over, n), ([], 2))
+        self.assertIn("re-measured once", out)
+
+    def test_over_twice_fails(self):
+        over, n, out = self.run_gate(True, True)
+        self.assertEqual((over, n), (["dev/re2"], 2))
+        self.assertIn("FAIL", out)
 
 
 if __name__ == "__main__":
