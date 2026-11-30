@@ -4215,8 +4215,9 @@ class SignerService:
         # the index the spool has reached, kept on the run it was kept for wherever its windows were sent, and past that
         # run's final (pipeline.final_run). lean: a run the signer no longer holds at all is refused above (unknown_run):
         # its owner can't be checked; a spool of such a run is lost, and its hook keeps it for `tracekit doctor`
-        # The cache is read first, once: it is only ever stored after the call it came from was recorded, and the record
-        # only grows, so the copy's index is at or below `known` (read next) and below every index this call steps from.
+        # The cache is read first, once: it only ever holds an index the record had already reached when it was stored (the
+        # warm-up's `known`, or a recorded call's next), and the record only grows, so the copy's index is at or below
+        # `known` (read next) and every index this call steps from.
         cached = self._spool_keys.get((tenant, under))
         known = other.get("spool_next", 0)
         if any(i > known + spool.MAX_LINES for i in [*idx, seal["n"]]):   # (a call steps at most this many keys)
