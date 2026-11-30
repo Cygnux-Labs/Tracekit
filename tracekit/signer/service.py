@@ -1390,7 +1390,10 @@ class SignerService:
         # where the log stood when this process started: a consume before it may have run under a claim this process
         # never saw (_call_claim)
         self._started_at = self.log.head["seq"]
-        self._spool_keys = collections.OrderedDict()   # (tenant, run) -> (index, key) the last spool call stepped to
+        # (tenant, run) -> (index, key): the key at the index a spool's records reached when a call last stepped to it. One
+        # entry for each run the signer holds a spool for, which it never drops from memory (a run's final record replaces
+        # its state, never removes it): no cap and no eviction. Memory only: no record or snapshot holds a key.
+        self._spool_keys = {}
         self._up_since = now_ts()   # a spool window says whether this process was running when it began (_spool)
         self._suspensions = Suspensions(suspensions or os.path.join(data_dir, "suspensions.json"))
         start = storage.tail_state()["tree_size"]
@@ -4184,14 +4187,6 @@ class SignerService:
             return False
         return self._opens((d.get("output") or {}).get("hash"), salt_label(e), digest)
 
-    def _spool_key(self, tenant, under, first):
-        """(index, key) to step line keys from: the run's known next index when the signer has stepped that far (`first` is
-        at or past it), else the root. lean: kept in memory for the last 256 spools; a restart steps from the root once."""
-        cached = self._spool_keys.get((tenant, under))
-        if cached and cached[0] <= first:
-            return cached
-        return 0, spool.root_key(self.tokens.secret, tenant, under)
-
     def _spool(self, identity, req):
         """ext spool.window, then an ext spool.event for each line: the hook's account of the calls it kept while this
         signer was down (tracekit.spool), signed into the run after the client_counter_gap its skipped client_seq values
@@ -4220,6 +4215,9 @@ class SignerService:
         # the index the spool has reached, kept on the run it was kept for wherever its windows were sent, and past that
         # run's final (pipeline.final_run). lean: a run the signer no longer holds at all is refused above (unknown_run):
         # its owner can't be checked; a spool of such a run is lost, and its hook keeps it for `tracekit doctor`
+        # The cache is read first, once: it is only ever stored after the call it came from was recorded, and the record
+        # only grows, so the copy's index is at or below `known` (read next) and below every index this call steps from.
+        cached = self._spool_keys.get((tenant, under))
         known = other.get("spool_next", 0)
         if any(i > known + spool.MAX_LINES for i in [*idx, seal["n"]]):   # (a call steps at most this many keys)
             raise RPCError("invalid_request", f"a spool call names indexes at most {spool.MAX_LINES} past the {known} "
@@ -4227,20 +4225,17 @@ class SignerService:
         self.quotas.take_event(identity)   # (before any key is stepped: a refused call costs the signer nothing)
         if lines:
             self.quotas.take_lines(identity, len(lines))
-        at, k = self._spool_key(tenant, under, max(known, idx[0]) if idx else known)
+        at, k = cached or (0, spool.root_key(self.tokens.secret, tenant, under))
         newer = seal["dropped"] > other.get("spool_dropped", 0)
 
-        def remember(entry=None):   # (index, key) at an index the records hold: never ahead of the record's next
-            if entry and entry[0] >= (self._spool_keys.get((tenant, under)) or (0,))[0]:
+        def remember(entry):   # (index, key) at an index the records hold, kept when it is past the one cached
+            if entry[0] > (self._spool_keys.get((tenant, under)) or (-1,))[0]:
                 self._spool_keys[(tenant, under)] = entry
-            if (tenant, under) in self._spool_keys:
-                self._spool_keys.move_to_end((tenant, under))
-            while len(self._spool_keys) > 256:
-                self._spool_keys.popitem(last=False)
         # The most keys a call steps: the indexes it names past the record's next (at most MAX_LINES), and, once for a
-        # spool whose cache is cold (after a restart, or when 256 other spools evicted it), the steps from the root to that
-        # next, which fill the cache at once, before anything the call comes to (a refusal included) can change the answer.
-        # lean: that one warm-up is up to the spool's next (at most MAX_INDEX); upgrade by keeping the key in the snapshot.
+        # spool the signer hasn't stepped since it started, the steps from the root to that next, which fill the cache at
+        # once, before anything the call comes to (a refusal included) can change the answer. The cache is never evicted.
+        # lean: after a restart each spool's first such call steps from the root once, at most MAX_INDEX keys (about 36 ms
+        # measured on an M4 Pro); upgrade by keeping the key in the snapshot if restarts turn out to be frequent.
         if at < known and (seal["n"] > known or seal["n"] == known and newer):
             while at < known:
                 k, at = spool.step(k), at + 1
@@ -4268,7 +4263,6 @@ class SignerService:
         else:
             sealed = seal["n"] <= known or at == seal["n"] and hmac.compare_digest(
                 seal["mac"], spool.seal(k, seal["n"], seal["dropped"]))
-        remember()
         stream, recorded = req["stream"], {}
         wanted = {x["client_seq"] for x in lines if "client_seq" in x} if under == key[1] else set()
         wanted = {s for s in wanted if s <= self.log.runs[key]["streams"].get(stream, -1)}

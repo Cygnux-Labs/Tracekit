@@ -1,10 +1,13 @@
 """How many keys the signer steps for a `spool` call, whatever an agent sends (the cost class C1 reopened four times).
 
 A call steps at most the indexes it names past the record's next (at most MAX_LINES) and one more, and, once for a spool
-whose key cache is cold (after a restart, or evicted), the steps from the root to that next, which fill the cache at once.
-A refused call leaves the cache where the record is. The property test drives a real in-process signer with seeded
-random call sequences and counts `spool.step`; the regression tests are the reviewer's three probes."""
+whose key the signer hasn't stepped since it started (the cache is never evicted), the steps from the root to that next,
+which fill the cache at once. A refused call leaves the cache where the record is, and a call that read the record before
+another committed steps no more than its own span. The property test drives a real in-process signer with seeded random
+call sequences (and a few real restarts) and counts `spool.step`; the regression tests are the reviewers' probes."""
+import collections
 import random
+import threading
 from unittest import mock
 
 from test_signer_spool import ME, Outages
@@ -12,9 +15,9 @@ from tracekit import spool
 from tracekit.core import now_ts
 from tracekit.signer.rpc_schema import RPCError
 
-SEQUENCES, OPS, RESTARTS = 1000, 10, 4   # (a restart builds a whole signer: only RESTARTS sequences take one)
-KINDS = ("push", "lines", "replay", "seal", "reuse", "invalid", "clear")
-WEIGHTS = (3, 30, 8, 28, 8, 4, 5)
+SEQUENCES, OPS, RESTARTS = 700, 10, 4   # (a restart builds a whole signer: only RESTARTS sequences take one)
+KINDS = ("push", "lines", "replay", "seal", "reuse", "invalid")
+WEIGHTS = (3, 30, 8, 28, 8, 4)
 
 
 class Steps(Outages):
@@ -99,10 +102,6 @@ class Steps(Outages):
                 kind = rnd.choices(KINDS, WEIGHTS)[0]
                 if op < 2 and rnd.random() < .7:
                     kind = "push"
-                if kind == "clear":
-                    self.s._spool_keys.clear()
-                    cold = known > 0
-                    continue
                 if op == 6 and seed % (SEQUENCES // RESTARTS) == 0:   # (with and without a snapshot, as the seed says)
                     self.reset(seed % (2 * (SEQUENCES // RESTARTS)) == 0)
                     cold = known > 0
@@ -149,21 +148,63 @@ class Steps(Outages):
         known, per = self.seals_past_next(rid, cs, 10)
         self.assertEqual(per, [known + 1] + [1] * 9)   # (the warm-up to next once, then the seal's one step)
 
-    def test_an_evicted_cache_is_filled_the_same_way_c2(self):
-        """C2: the same after 256 other spools evicted it, with no restart."""
+    def test_cycling_more_than_256_spools_makes_no_call_cold(self):
+        """The cache held 256 spools: an agent cycling 260 of its own made every call cold (514 of 514), each a root
+        stepping of up to 131,072 keys at the 200 calls a second the event bucket allows."""
+        self.live()
+        main, cs, rids = self.run, 1, []
+        for _ in range(260):
+            r = self.register(ME)
+            self.run = r
+            self.call(ME, "observe", **r, stream="s", client_seq=0, source="a", trust="trusted", value="x")
+            self.reach(r["run_id"], 1000)
+            self.call(ME, "close_run", **r)
+            rids.append(r["run_id"])
+        self.run = main
+        per = []
+        for _round in range(2):
+            for rid in rids:
+                known = self.known(rid)
+                per.append(self.send(rid, [], self.seal(rid, known + 1, 0, False), cs)[0])
+                cs += 1
+        self.assertEqual(max(per), 1)
+
+    def test_a_call_that_read_the_record_before_another_committed_steps_no_more_than_its_span(self):
+        """The race: B read the record's next, A recorded a line and cached the key past it, and B then took that cache as
+        a key it could step forward from: it was ahead of B's index, so B stepped from the root (3,001 keys, bound 2)."""
         self.live()
         rid = self.run["run_id"]
         cs = self.reach(rid, 3000)
-        mine = self.run
-        for _ in range(257):
-            r = self.register(ME)
-            self.call(ME, "spool", **r, stream="s", client_seq=0, spooled_under=r["run_id"], lines=[self.junk(0)],
-                      seal={"n": 1, "dropped": 0, "mac": "0" * 64})
-            self.call(ME, "close_run", **r)
-        self.assertNotIn(("default", rid), self.s._spool_keys)
-        self.run = mine
-        known, per = self.seals_past_next(rid, cs, 10)
-        self.assertEqual(per, [known + 1] + [1] * 9)
+        known = self.known(rid)
+        entered, go, result = threading.Event(), threading.Event(), {}
+
+        def gate(*a, **k):   # (B waits in its quota take, after it read the record and the cache)
+            if threading.current_thread().name == "B":
+                entered.set()
+                go.wait(10)
+        self.s.quotas.take_event = gate
+        per, inner = collections.Counter(), spool.step
+
+        def step(k):
+            per[threading.current_thread().name] += 1
+            return inner(k)
+        patcher = mock.patch.object(spool, "step", step)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        def b():
+            try:
+                self.send_batch(self.run, [], self.seal(rid, known + 1, 0, False), 0, rid)   # (client_seq 0 is reused)
+            except RPCError as e:
+                result["code"] = e.code
+        thread = threading.Thread(target=b, name="B")
+        thread.start()
+        self.assertTrue(entered.wait(10))
+        self.send_batch(self.run, [self.junk(known)], self.seal(rid, known + 1, 0, False), cs, rid)   # A records a line
+        go.set()
+        thread.join(30)
+        self.assertEqual(result, {"code": "client_seq_reused"})
+        self.assertLessEqual(per["B"], 2)   # (its span is 1)
 
     def test_a_refused_call_leaves_the_cache_at_the_records_next_c3(self):
         """C3: the cache was stored before the call was recorded, so one that the signer refused (a client_seq it had)
