@@ -3974,7 +3974,7 @@ class ApproveThenRetry(unittest.TestCase):
     def test_a_runs_held_count_is_its_reviews_held_calls(self):
         """RUNS, panel 1, the run header and the review's POLICY counted HELD by decisions: two for one held call."""
         needs_node(self)
-        out = page_js(["esc", "plural", "runHeld", "runLength", "renderRuns"], """
+        out = page_js(["esc", "plural", "runHeld", "runLength", "runName", "renderRuns"], """
             const RUNS = new Map([["r1", { id: "r1", agent: "claude-code", first_ts: "2026-10-29T08:00:00Z", last_ts: "2026-10-29T08:01:00Z",
                                            state: "final", verdict: "verified", decisions: { ask: 2 }, holds: { "approved · ran": 1 } }]]);
             let PAGE = "desk", scope = null; const el = {}, $ = id => el[id] ??= {}, put = (id, h) => { el[id] = { innerHTML: h }; };
@@ -4274,7 +4274,7 @@ class FinalQA(unittest.TestCase):
 
     def test_a_runs_list_says_1_gap_and_1_call(self):
         needs_node(self)
-        out = page_js(["esc", "plural", "runHeld", "runLength", "renderRuns"], """
+        out = page_js(["esc", "plural", "runHeld", "runLength", "runName", "renderRuns"], """
             const RUNS = new Map([["r1", { id: "r1", agent: "coder", first_ts: "2026-10-29T08:00:00Z", last_ts: "2026-10-29T08:01:00Z",
                                            state: "final", verdict: "verified", decisions: { allow: 1 }, gaps: { signer_unavailable: 1 } }]]);
             let PAGE = "desk", scope = null; const el = {}, $ = id => el[id] ??= {}, put = (id, h) => { el[id] = { innerHTML: h }; };
@@ -4299,6 +4299,19 @@ class FinalQA(unittest.TestCase):
 
 
 class RunChip(unittest.TestCase):
+    def test_a_run_is_named_by_its_prompt_where_the_viewer_shows_content(self):
+        """#1205: the run list, a run's page and the live list named a run by its agent and id. Where the viewer shows
+        content a run is named by the person's first prompt, else by its app, start and calls; elsewhere it keeps its
+        app and id (no name)."""
+        needs_node(self)
+        out = json.loads(page_js(["fmtT", "plural", "runName"], """
+            const run = { agent: "claude-code", first_ts: "2026-11-05T10:43:20Z", decisions: { allow: 7, deny: 1 } };
+            process.stdout.write(JSON.stringify([runName({ ...run, content: true, prompt: "fix the failing test in app.py and push" }),
+              runName({ ...run, content: true }), runName({ ...run, content: true, decisions: {}, first_ts: null }), runName(run),
+              fmtT(Date.parse(run.first_ts) / 1000).slice(0, 5)]));"""))
+        self.assertEqual(out[:4], ["fix the failing test in app.py and push", f"claude-code · {out[4]} · 8 calls",
+                                   "claude-code · 0 calls", None])
+
     def test_a_verified_run_reads_checks_stopped_while_the_viewer_checks_nothing(self):
         """While the viewer's checks were stopped (VERIFICATION STOPPED), a selected run's chip still read a green
         RUN VERIFIED: no later edit of it would have shown."""
