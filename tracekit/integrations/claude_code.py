@@ -1248,6 +1248,7 @@ def _post(client, p, sid, tid):
     if not call or not st or call["run_id"] != st["run_id"]:
         print(f"[tracekit] no decision for tool call {tid}; result not recorded", file=sys.stderr)
         return 0
+    after = _beside(p.get("cwd")) if os.path.exists(_state(sid, tid, "ws")) else None   # git's time overlaps the rest
     from tracekit import model_receipt, policy as policy_mod, privacy   # a PreToolUse never pays for them
     cc = policy_mod.content_capture()
     failed = p["hook_event_name"] == "PostToolUseFailure"
@@ -1268,7 +1269,6 @@ def _post(client, p, sid, tid):
                 break
     elif p.get("tool_name") in model_receipt.TOOLS and isinstance(value, dict):   # their key is the hook's alone
         value = {k: v for k, v in value.items() if k != "model_receipts"}
-    after = _beside(p.get("cwd")) if os.path.exists(_state(sid, tid, "ws")) else None
     try:
         _run(client, sid, register=False, send="complete", tool_call_id=tid, decision_id=call["decision_id"],
              args_digest=call["args_digest"], status="ok" if ok else "error", result=value,

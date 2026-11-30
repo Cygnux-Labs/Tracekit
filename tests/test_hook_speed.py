@@ -37,6 +37,23 @@ class Risk(unittest.TestCase):
         self.assertIn("read a secret", summary)
 
 
+class Result(unittest.TestCase):
+    def test_the_look_at_the_folder_begins_before_the_result_is_digested(self):
+        """git runs beside the digest and the weights receipts, which take longer than a status of a small tree."""
+        order = []
+        call = {"run_id": "r", "decision_id": "d", "args_digest": "a"}
+        with tempfile.NamedTemporaryFile() as kept, \
+                mock.patch.object(claude_code, "_state", return_value=kept.name), \
+                mock.patch.object(claude_code, "_load", return_value=call), \
+                mock.patch.object(client, "system_config", return_value=None), \
+                mock.patch.object(claude_code, "_beside", side_effect=lambda cwd: order.append("look")), \
+                mock.patch("tracekit.privacy.content", side_effect=lambda *a: order.append("digest") or {}), \
+                mock.patch.object(claude_code, "_run", side_effect=RuntimeError("stop")):
+            with self.assertRaises(RuntimeError):
+                claude_code._post(None, {"hook_event_name": "PostToolUse", "tool_name": "Read", "cwd": "/"}, "s", "t")
+        self.assertEqual(order, ["look", "digest"])
+
+
 class ContentCapture(unittest.TestCase):
     def setUp(self):
         env = mock.patch.dict(os.environ)
