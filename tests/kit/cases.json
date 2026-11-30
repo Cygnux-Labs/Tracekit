@@ -95,7 +95,7 @@
   "kit/vectors/ai-approver-lessons.tkb": "5158577002a4e8e1ecd544dea94df3ad1f82a27e0be6b178751aa7f47b22f759",
   "kit/vectors/ai-approver-switched.tkb": "5bb51f5ca28c1cc8d33539555dd6d1bf784748937a8bbf8fbefb6d067ef4a023",
   "kit/vectors/an-inclusion-proof-node-in-non-canonical-base64.tkb": "932fd32cc5fdb9235b0ca83ac4275b03c1193c830931d3658e71711ada79ce49",
-  "kit/vectors/approval-decision.tkb": "605df592bf58b063ea89f2820c1c89e70fedf6e9f080804eb11dca9320e52212",
+  "kit/vectors/approval-decision.tkb": "ad1b7e2e6c842d7dd5685f313f38fa29b91e34dabbbbb4136ed845111c47fc9c",
   "kit/vectors/approval-harness-odd.tkb": "b83ee11113949502f708a8042756da60ec9b0b387f0e14ffc0ecedbe73a29abd",
   "kit/vectors/approval-harness.tkb": "e86ca5807676b2450204d745f537e9eda428f064ff37a3f106c9c34e8e3e0152",
   "kit/vectors/certified-key.tkb": "76c543c7d7cb77357974a451df22802683b29ecd6ab9dbabe6fa8faaa2625858",
@@ -117,6 +117,7 @@
   "kit/vectors/retire-self-signed.tkb": "c33f9ed5549c282c2f5fddb0ac8177497e44b4621890371a1f1e735a77db89f5",
   "kit/vectors/review-outside-findings-run.tkb": "ce516ebc20da616e35560775bbf86a1cac8ef16cad20e82e67b8ae3d553a2d8e",
   "kit/vectors/rotated.tkb": "d2c0a1877a943d67206f753e1cfd0f33e4698699602450681df002ae88a37a7c",
+  "kit/vectors/run-label-approval-harness.tkb": "ff4429763e5ee08d19fcc4cfc0a386abc6556ec51bd8d87f930d1f288815e175",
   "kit/vectors/run-label-caller-cleared.tkb": "7f867d51df182c4a2b1946781160bb9fbd32e20411e802ede5a6825ac5674825",
   "kit/vectors/run-label-ended-cleared.tkb": "4ad22aa6bfc5782ecdc5a96acb89e33f67a42b47a69baf54b2d3484a0c5a18a9",
   "kit/vectors/run-label-inherited-untracked.tkb": "76ccb51e1a19666d7c774a9c259b4656f796260a0cd59e8ffded16181a568225",
@@ -1297,6 +1298,18 @@
    "decided_by": "§3 (run labels: a call the signer never decided sets every label the policy reads), §11 step 9",
    "addon": "run labels",
    "needs": "1.8.0"
+  },
+  {
+   "name": "a label an app approval in place of a gap sets",
+   "input": "kit/vectors/run-label-approval-harness.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 0,
+   "verdict": "VERIFIED",
+   "level": "witnessed",
+   "failed_check": null,
+   "decided_by": "§3 (run labels: approval.harness in place of a gap sets the call's labels), §11 step 9",
+   "addon": "run labels",
+   "needs": "1.9.0"
   },
   {
    "name": "a send after a lost call that doesn't name its run condition",

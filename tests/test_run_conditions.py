@@ -274,6 +274,18 @@ class TestEngine(unittest.TestCase):
         self.assertEqual(src.sets({"type": "reconcile.hook_missing", "data": {}}, none, none), every)
         self.assertEqual(src.sets({"type": "capture.gap", "data": {"kind": "redacted"}}, none, none), set())
 
+    def test_an_app_approval_in_place_of_gap_sets_the_calls_labels(self):
+        src = labels.Sources(engine())
+        calls = {"t1": {"tool": "read_file", "rule_ids": ["T-SECRET"]}}
+        none = lambda _: None   # noqa: E731
+        harness = {"type": "ext", "source": "signer", "tool_call_id": "t1",
+                   "data": {"name": "approval.harness", "tool_call_id": "t1", "source": "hook",
+                            "harness": "claude-code", "via": "prompt", "in_place_of_gap": True}}
+        self.assertEqual(src.sets(harness, none, calls.get), {"secrets_access"})
+        self.assertEqual(src.sets({**harness, "data": {**harness["data"], "in_place_of_gap": False}},
+                                  none, calls.get), set())
+        self.assertEqual(src.sets({**harness, "source": "hook"}, none, calls.get), set())
+
     def test_two_readings_keep_each_others_conditions(self):
         a = {"verdict": "flag", "rule_ids": ["A"], "when": {"T-SEND": "ask"}}
         b = {"verdict": "allow", "rule_ids": ["B"], "run_labels": ["untrusted_content"]}

@@ -4004,17 +4004,15 @@ class SignerService:
             held = call["decision"] == "ask" and not approved
             allowed = held and not gw and req.get("app_allowed")   # the hook's claim, for a call this signer held
             # the app's word stands in for the gap only in a same-user signer, where nothing is proof against the agent
-            # anyway. lean: a call whose rules set a run label keeps its gap, the record that sets the label for a
-            # verifier before 1.9; give this record a label of its own once no such verifier is in use
-            # and only for a hold still waiting, nobody having answered it in Tracekit, and no incident put on the call:
-            # a rejection, a revoke, an approval, an expiry or a withdrawal (abandoned reads as expired), or an
-            # operator's or detector's hold keeps its gap, and the incident's approval its own end
+            # anyway, and only for a hold still waiting, nobody having answered it in Tracekit, and no incident put on
+            # the call: a rejection, a revoke, an approval, an expiry or a withdrawal (abandoned reads as expired), or
+            # an operator's or detector's hold keeps its gap, and the incident's approval its own end. When it stands
+            # in for the gap, the approval.harness record sets the call's run labels itself (format 1.9.0).
             appr = self.log.approvals.get(self.log.approval_index.get((*key, tcid, attempt))) or {}
             instead = allowed and (self.isolation or self._isolation(identity)) == "same-user" \
                 and not call.get("incident") and appr.get("state", "requested") == "requested" \
                 and appr.get("expires_at", "~") > _iso(time.time()) \
-                and not (appr.get("answered") or appr.get("revoked")) \
-                and not (self.log.labels and self.log.labels.of_call(call["tool"], call["rule_ids"]))
+                and not (appr.get("answered") or appr.get("revoked"))
             if allowed:
                 tx.emit(run, "ext", {"name": "approval.harness", "tool_call_id": tcid, "source": "hook",
                                      "harness": allowed["harness"], "via": allowed["via"], "in_place_of_gap": bool(instead)},

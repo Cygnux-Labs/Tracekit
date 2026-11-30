@@ -1,6 +1,7 @@
 """The app's word that its own prompt allowed a held call (ext approval.harness, format 1.9.0): `complete`'s `app_allowed`.
 A same-user signer records it in place of the call's executed_against_policy gap; it is never an approval, and any other
-signer, any other call and a call whose rules set a run label keep the gap."""
+signer or other call keeps the gap."""
+import json
 import os
 import shutil
 import unittest
@@ -140,17 +141,28 @@ class AppApproval(Signed):
         self.assertEqual(self.shape(claimed), self.shape(plain))
         self.assertIn("executed_against_policy", [k for t, k in self.shape(claimed)])
 
-    def test_a_call_whose_rules_set_a_run_label_keeps_its_gap(self):
-        """The label comes from the gap's record, which a verifier before 1.9 reads and cannot read from this one."""
+    def test_a_call_whose_rules_set_a_run_label_drops_its_gap_and_sets_the_label(self):
+        """A labelled held call allowed in-app gets no gap and no incident, and approval.harness sets its run label (#1213)."""
         self.s.close()
         self.s = svc.SignerService(os.path.join(self.dir, "data3"), policy=engine(POL), grace_s=0, fsck_every_s=0)
         self.addCleanup(self.s.close)
-        _, decision, events = self.held_run(tool="vault", args={})
+        run, decision, events = self.held_run(tool="vault", args={})
         self.assertEqual(decision, "ask")
-        self.assertEqual([k for t, k in self.shape(events) if t == "capture.gap"], ["executed_against_policy"])
+        self.assertEqual([t for t, _ in self.shape(events) if t in ("capture.gap", "incident.opened")], [])
         [e] = [e for e in events if e["type"] == "ext"]
-        self.assertFalse(e["data"]["in_place_of_gap"])
-        self.assertIn(("run.label", None), self.shape(events))   # set from the gap, as before
+        self.assertTrue(e["data"]["in_place_of_gap"])
+        [lbl] = [ev for ev in events if ev["type"] == "run.label"]
+        self.assertEqual((lbl["data"]["label"], lbl["data"]["action"], lbl["data"]["source"]),
+                         ("secrets_access", "add", e["run_seq"]))
+        out, trust = self.export(run)
+        manifest = json.loads(v2.read_zip(out)["manifest.json"])
+        self.assertEqual(manifest["verifier_min_version"], "1.9.0")
+        rep, code = v2.verify(out, trust)
+        self.assertEqual(code, 0, rep.checks)
+        lines = {c["check"]: c for c in rep.checks}
+        self.assertEqual(lines["app approvals"]["status"], "pass")
+        self.assertEqual(lines["run labels"]["status"], "pass")
+        self.assertNotIn("policy", lines)
 
     def test_the_claim_is_one_the_schema_knows(self):
         run = self.register(ME)

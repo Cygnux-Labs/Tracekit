@@ -109,8 +109,11 @@ class Sources:
         t, d = e["type"], e["data"]
         if t == "policy.decision" and d.get("decision") in ("allow", "flag"):
             return self.of_call(d.get("tool"), d.get("rule_ids", ()))
-        call = requested(d.get("approval_id")) if t == "approval.consumed" else decided(e.get("tool_call_id")) if (
-            t == "capture.gap" and d.get("kind") == "executed_against_policy") else None
+        call = requested(d.get("approval_id")) if t == "approval.consumed" else decided(
+            e.get("tool_call_id") or d.get("tool_call_id")) if (
+            t == "capture.gap" and d.get("kind") == "executed_against_policy"
+            or t == "ext" and e.get("source") == "signer" and d.get("name") == "approval.harness"
+            and d.get("in_place_of_gap") is True) else None
         if call:
             return self.of_call(call.get("tool"), call.get("rule_ids", ()))
         if t == "input.observed" and d.get("trust") == "untrusted" and UNTRUSTED in self.tracked:

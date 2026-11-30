@@ -109,7 +109,9 @@ export class Sources {
     const t = e.type, d = e.data;
     if (t === "policy.decision" && (d.decision === "allow" || d.decision === "flag")) return this.ofCall(d.tool, d.rule_ids);
     const call = t === "approval.consumed" ? requested(d.approval_id ?? null)
-      : t === "capture.gap" && d.kind === "executed_against_policy" ? decided(e.tool_call_id ?? null) : undefined;
+      : (t === "capture.gap" && d.kind === "executed_against_policy"
+        || t === "ext" && e.source === "signer" && d.name === "approval.harness" && d.in_place_of_gap === true)
+        ? decided(e.tool_call_id ?? d.tool_call_id ?? null) : undefined;
     if (call) return this.ofCall(call.tool, call.rule_ids);
     if (t === "input.observed" && d.trust === "untrusted" && this.tracked.has(UNTRUSTED)) return new Set([UNTRUSTED]);
     if (t === "capture.gap" && LOST.includes(d.kind) || t === "reconcile.hook_missing") return new Set(this.tracked);

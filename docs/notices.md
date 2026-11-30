@@ -45,8 +45,7 @@ word (`approval.harness`, [format](format-v2.md#3-events)), not as an approval: 
 allowed it in Claude Code, and the viewer says "allowed by you in Claude Code (the app's word)". No gap and no incident
 are written for it, and the hold's approval request is closed, so nothing is left to answer. That holds for a same-user signer (the dev signer): there nothing is proof against the agent anyway, and only when no one answered the hold in Tracekit and no incident holds the call; a rejected hold or an incident's keeps its gap and incident.
 A signer that is not same-user (system mode, a server) still writes the call's `executed_against_policy` gap and
-incident, and the record keeps the claim beside them; so does a call whose rules set a run label (the label is set from
-the gap's record).
+incident, and the record keeps the claim beside them.
 
 ## Where it goes
 

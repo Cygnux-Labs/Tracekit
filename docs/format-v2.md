@@ -361,10 +361,11 @@ absent. The hold's `approval.request`, if one was written, is ended by a signer-
 `reason` says the call ran after the app's own prompt allowed it (when `in_place_of_gap` is true), so no approval waits
 for a call that already ran. The signer writes it only for a call it held (an `ask` decision with no consumed approval); a claim for any
 other call is ignored and nothing is recorded. `in_place_of_gap` is true when the signer wrote no
-`capture.gap executed_against_policy` for the call because of it, which a same-user (dev) signer does for a call whose
-rules set no run label, with no incident on it, and whose hold is still waiting (not answered, revoked, withdrawn or past
-its expiry); any other signer or call (for a label, the label comes from the gap's record) writes the record with
-`in_place_of_gap: false` and the gap beside it.
+`capture.gap executed_against_policy` for the call because of it, which a same-user (dev) signer does for a held call
+with no incident on it whose hold is still waiting (not answered, revoked, withdrawn or past its expiry); any other
+signer or call writes the record with `in_place_of_gap: false` and the gap beside it. When `in_place_of_gap` is true,
+the `approval.harness` record sets the call's run labels itself (when a `run.label` cites it, `verifier_min_version`
+rises to `1.9.0` because older verifiers do not read `ext.approval.harness` as a label source).
 
 ## 4. Records and the signature message
 
@@ -722,9 +723,11 @@ a new critical row, so a verifier from 1.4.0 on keeps verifying later bundles:
   a verifier reads; without it every line stays true, and a verifier that reads it adds a `workspace effects` line
   (`the hook saw n file(s) change around n call(s)`, a warning when a record is not as the signer writes it).
 - `approval.harness` is non-critical: it is the app's report beside records that stay true without it (the call ran
-  after a hold; a verifier before 1.9 reads no gap for it, which is what the signer wrote); a verifier that reads it adds an
-  `app approvals` line (`n held call(s) ran after the person allowed them in the app's own prompt`, a warning when a
-  record is not as the signer writes it).
+  after a hold; a verifier before 1.9 reads no gap for it, which is what the signer wrote; when a `run.label` cites
+  `approval.harness` in place of a gap, `verifier_min_version` rises to `1.9.0` so older verifiers report
+  `UNVERIFIABLE` instead of rejecting the label source); a verifier that reads it adds an `app approvals` line (`n held
+  call(s) ran after the person allowed them in the app's own prompt`, a warning when a record is not as the signer
+  writes it).
 - `box` is non-critical: a box channel's run records `signer_isolation: unknown`, so a verifier that doesn't read the
   label claims nothing for it; one that reads it adds a `boxed agent` line, which narrows what the run proves (against
   the boxed agent only) and never widens it.
