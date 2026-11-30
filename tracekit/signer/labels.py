@@ -360,7 +360,7 @@ def _carried(log, whos, now):
 
 
 # what a person reads of a call rules in shadow recorded (decide's `noted`)
-NOTE_TAIL = "Nothing is blocked in 1.8; it's in the record."
+NOTE_TAIL = "It runs and it's in the record; only a short list of irreversible actions waits for a person."
 _HOST = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://(?:[^/\s'\"@]*@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)")
 _DETACHED = re.compile(r"(?:^|[\s;&|(])(nohup|setsid|disown|daemonize|screen|tmux|launchctl submit)(?=\s|$)")
 _DONE = {"secrets_access": "read a secret", UNTRUSTED: "took in untrusted content"}

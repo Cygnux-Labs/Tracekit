@@ -746,8 +746,9 @@ class Engine:
         if cls == "shell" and on_parse_error == "flag" and not _hidden and "TK-D003" in hits["deny"] + hits["ask"] and \
                 _force_push_to_named_branches(parsed[0]):
             # (the default posture) a force push to a feature branch is no push of main: the rule asks for main, master
-            # or a branch the line can't tell
+            # or a branch the line can't tell, and records the rewrite of history as a flag
             hits = {sec: [i for i in ids if i != "TK-D003"] for sec, ids in hits.items()}
+            hits["flag"].append("TK-D003")
         verdict = next((sec for sec in SECTIONS if hits[sec]), "allow")
         out = {"verdict": verdict, "rule_ids": list(dict.fromkeys(hits["deny"] + hits["ask"] + hits["flag"])),
                "policy_hash": self.policy_hash, "engine": self.engine}

@@ -4,8 +4,8 @@ A dev signer (keys and store in the temp dir, policy: the server pack) with an i
 checkpoints. A scripted agent run of hard cases, each decided by the server pack as shipped: `ls`, a delete hidden in
 base64 (held: it is code nobody can read, TK-SHELL-HIDDEN, and a person rejects it), a downloaded script piped to a
 shell (held, a person rejects it), a read of the cloud credentials (runs, and the record carries the rules that matched),
-a web page observed as untrusted that names a collector host and a send of .env to that host (held: the run read a
-secret, TK-Q001, and a person rejects it), and a force-push to main (held: a person rejects it). The run is exported,
+a web page observed as untrusted that names a collector host and a send of .env to that host (held: the page named
+the host, TK-P003 and TK-F012, and the run read a secret, TK-P004; a person rejects it), and a force-push to main (held: a person rejects it). The run is exported,
 verified against a trust config pinning the log key and the witness, then a copy whose first held call
 is rewritten as allowed fails verification.
 """

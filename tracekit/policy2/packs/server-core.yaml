@@ -180,6 +180,20 @@ ask:
     reason: a push whose branch the line can't tell, which may reach the default branch
     remedy: Name the branch (git push origin feature) so the policy can tell it isn't main or master.
     rationale: A push with no refspec or to HEAD goes where push.default or the current branch says, which may be main; a person confirms it.
+  - id: TK-S013
+    class: shell
+    field: argv
+    # a literal secret (TK-S003's token formats, a private key, a URL with a password) in the words of a network client
+    # (curl, wget, HTTPie, nc, scp, sftp, rsync, ftp): it is sent to the host the command names. TK-S002 and TK-S003
+    # record a literal secret wherever one stands (a fixture, a commit message, a search for a leaked key: ordinary work),
+    # so this asks only where a client sends it. `unless`: GitHub's own token sent to GitHub's own API, as the whole of one
+    # curl request (a token used with its provider's API is normal work; a second URL, a body or a file keeps the ask)
+    pattern: '^(?:curl|wget|http|https|xh|nc|ncat|netcat|scp|sftp|rsync|ftp|lftp) .*(?:-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|\b(AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{22,}|\bglpat-[A-Za-z0-9_-]{20}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\b[rs]k_live_[A-Za-z0-9]{16,}|\bsk-ant-[A-Za-z0-9_-]{20,}|\bsk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|\bAIza[0-9A-Za-z_-]{35}|\bnpm_[A-Za-z0-9]{36}\b|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|\b[A-Za-z][A-Za-z0-9+.-]{0,63}://[^/\s:@"]*:[^/\s@"]+@)'
+    unless: '^curl(?: -[A-Za-z]+| -X [A-Z]+| -H (?:Accept|X-GitHub-Api-Version|Content-Type|User-Agent):[ \x7f][^ ]+){0,8} -H Authorization:[ \x7f](?:token|Bearer)[ \x7f](?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,})(?: -[A-Za-z]+| -X [A-Z]+| -H (?:Accept|X-GitHub-Api-Version|Content-Type|User-Agent):[ \x7f][^ ]+){0,8} https://(?:api|uploads)\.github\.com/[A-Za-z0-9_./?=&%-]*(?: -[A-Za-z]+){0,4}$'
+    label: egress
+    reason: a literal secret sent by a network command
+    remedy: Take the secret out of the command and read it from an environment variable the deployment sets; send it only to the provider it belongs to.
+    rationale: A token or key typed into a request goes to whichever host the request names, and into the record too; a person confirms where it goes.
   - id: TK-S011
     class: a2a
     pattern: '.'

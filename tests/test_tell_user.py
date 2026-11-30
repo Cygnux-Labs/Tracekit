@@ -377,15 +377,14 @@ class RealSigner(unittest.TestCase):
         self.assertEqual((code, said["permissionDecision"]), (0, "ask"))
         self.assertRegex(said["permissionDecisionReason"],
                          r"^Your agent wants to run git push origin main: a push to the default branch or of tags, or a "
-                         r"publish or deploy; this sends data off the machine after the session read a secret\. "
-                         r"Allow\?\nAllowing records it as allowed by you in Claude Code\. "
+                         r"publish or deploy\. Allow\?\nAllowing records it as allowed by you in Claude Code\. "
                          + see % "approval=apr-[0-9a-f]+")
         self.assertEqual(post, (0, None))   # it ran: the person allowed it in the prompt
         # a credentials read runs under the default posture, and the person is told what it is doing
         (code, out), _ = self.call(6, "Read", {"file_path": os.path.expanduser("~/.aws/credentials")})
         self.assertEqual(code, 0)
-        self.assertEqual(out["systemMessage"], "[tracekit] noted: reading or touching a credentials file. Nothing is blocked "
-                                               "in 1.8; it's in the record.")
+        self.assertEqual(out["systemMessage"], "[tracekit] noted: reading or touching a credentials file. It runs and it's "
+                                               "in the record; only a short list of irreversible actions waits for a person.")
         code, out = self.hook("Stop")
         self.assertEqual(code, 0)
         self.assertRegex(out["systemMessage"], r"^\[tracekit\] This session: 6 calls · edited 1 file · ran tests once · 3 "

@@ -852,7 +852,7 @@ def _secret_values(line, name, args):
             if not re.sub(r"\$(\{\w+\}|\w+)|:", "", cred):   # (only variables: no secret in it)
                 continue
             hits = [m.start() for m in re.finditer(re.escape(cred), line)] if len(cred) > 2 else []
-            found += [(value, h, h + len(cred), False, False) for h in hits] or [(value, None, None, False, False)]
+            found += [(value, h, h + len(cred), True, False) for h in hits] or [(value, None, None, False, False)]
             continue
         if not at:
             continue
@@ -982,17 +982,19 @@ class _Facts:
         self.programs, self.placed, self.args, self.sure, work = [], [], [], False, [0] if work is None else work
         text = line if line is not None else "\n".join(argv)
         self.runners, self.written, self.runs_file = [], [], bool(_SOURCES_ENV.search(text))
-        self.secrets, self.quoted, self.unplaced = [], set(), False
+        self.secrets, self.quoted, self.unplaced, self.texted = [], set(), False, []   # (texted: found by their text)
         shell, engine = _policy("shell"), _policy("engine")
         if (len(line) if line is not None else sum(map(len, argv))) > engine.MAX_SUBJECT:
             return
         try:
             shell.charge(work, PARSE_COST)
-            cmds, *_, learned = shell.analyse(line, work=work) if line is not None else \
+            cmds, _, refs, *_, learned = shell.analyse(line, work=work) if line is not None else \
                 shell.analyse_argv(argv, work=work)
         except (shell.ParseError, RecursionError):
             return
         renamed, last = bool(_UNSURE.search(text)), {}
+        if line is not None:
+            self.hidden_secrets(line, shell.hidden_commands(cmds, refs), work)
         for c, _, _ in learned["programs"]:   # each pipeline's last stage
             if c.get("stage") is not None:
                 last[c["pipeline"]] = max(last.get(c["pipeline"], 0), c["stage"])
@@ -1007,6 +1009,8 @@ class _Facts:
                     self.unplaced = True
                     continue
                 self.secrets.append((a, b))
+                if k < len(args) and not getattr(args[k], "at", None) and clean:
+                    self.texted.append((a, b))
                 if clean and c.get("word") == name and not renamed:
                     data.add(k)
                     if quoted and not c.get("via"):
@@ -1038,6 +1042,28 @@ class _Facts:
         read = {at for _, at, inner, _ in self.placed if inner}   # (a runner's value the parser reads as code: so read)
         self.runners = [at for at in self.runners if at not in read]
         self.sure = not learned["pieces_cut"] and not any(c.get("opaque") for c in cmds)
+
+    def hidden_secrets(self, line, texts, work):
+        """The credentials in the texts an argument of an unread program may run as a command (shell.hidden_commands:
+        `unknowntool 'redis-cli -a x; …'`, which the policy reads and may hold): each is hidden wherever its text stands
+        in `line`; one the line doesn't hold as written makes the copy unclean."""
+        shell = _policy("shell")
+        for text in texts:
+            try:
+                shell.charge(work, PARSE_COST)
+                learned = shell.analyse(text, work=work)[-1]
+            except (shell.ParseError, RecursionError):
+                continue
+            spans = [(a, b) for c, _, _ in learned["programs"]
+                     for _, a, b, *_ in _secret_values(text, c["argv"][0], c["argv"][1:])]
+            if not spans:
+                continue
+            starts = [m.start() for m in re.finditer(re.escape(text), line)]
+            if not starts or any(a is None for a, _ in spans):
+                self.unplaced = True
+            placed = [(o + a, o + b) for o in starts for a, b in spans if a is not None]
+            self.secrets += placed
+            self.texted += placed
 
     @classmethod
     def of(cls, line=None, argv=None, budget=None):
@@ -1542,6 +1568,9 @@ def redact_command(cmd, dotenv=False, own=True, how="line", unclean=None, budget
             dirty = how != "word" or any(_CODE_LIKE.search(cmd, v, e) or v in crossed for v, e, _ in marks)
         else:
             dirty = not _clean(cmd, r, marks, crossed, facts)
+        if dirty and facts is not None and facts.texted and not facts.unplaced and all(
+                any(a <= v and e <= b for a, b in facts.texted) for v, e, _ in marks):
+            dirty = False   # every value hidden is a credential the line holds in plain view around it
         if dirty:
             unclean.append(True)
     out, last = [], 0

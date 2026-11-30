@@ -7,7 +7,7 @@
 # (mcp:<server>/<name>), which the coding pack only flags.
 #
 # Four things differ from the server pack. Its detection is lighter here: data sent off the machine after the run read
-# a secret is a run condition (TK-Q001, below, held), where the server pack records the pair as a sequence, and a
+# a secret is a run condition (TK-Q001, below, in shadow: recorded, not held), where the server pack records the pair as a sequence, and a
 # runaway loop (TK-L001) and a call that ran against its decision are recorded as shadow incidents. A tool no pack maps
 # is allowed and not labelled: a laptop runs tools and MCP servers no list names; one given a command line or a SQL
 # statement to run is recorded (TK-A062). And a coding agent's messages to its own agents are class
@@ -66,8 +66,8 @@ asked:
   - TK-M002
   - TK-M005
   - TK-M003
-  - TK-Q001
   - TK-P004
+  - TK-S013
   - TK-D006
   - TK-D011
   - TK-D015
@@ -214,10 +214,14 @@ ask:
     # of a secret ran in it or in another run of its requesters, this call included: a command that reads a secret
     # and sends it, or a credential store read with a person's approval; below). The server pack records the same pair
     # as its TK-Q001 sequence. A run that read no secret sends as before.
-    # Held: each such call waits for a person, and is recorded with TK-Q001 and its run_labels
+    # In shadow (1.8, and under the default posture of 1.9): each such call is recorded with TK-Q001 and its
+    # run_labels, as a flag, and runs; a label lasts an hour and carries into the next session, so asking on it would
+    # stop ordinary work (a push to a feature branch, a docs fetch, `gh pr create`) after any read of a .env file. A
+    # secret sent to a host a page named is held by TK-P004, and a secret's own value sent by a network command by TK-S013
     field: labels
     pattern: '(?:^| )egress(?: |$)'
     when: {run_has: [secrets_access]}
+    mode: shadow
     reason: this sends data off the machine after the session read a secret
     remedy: Have a person approve the held call, or send it from a new session that has read no secret.
     rationale: A secret the agent read can leave in any request it sends afterwards; a person confirms each send in such a run.
