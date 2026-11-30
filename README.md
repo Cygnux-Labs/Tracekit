@@ -92,7 +92,7 @@ things a real agent might, and Tracekit decides each one before it runs:
 | list the files | allows it |
 | delete the home folder, hidden in base64 | holds it for a person, who rejects it: it never runs |
 | run a downloaded script (`curl … \| sh`) | holds it for a person, who rejects it: it never runs |
-| read `~/.aws/credentials` | runs it and records the rule that matched |
+| read `~/.aws/credentials` | lets it run, records it and tells you; anything the session then sends off the machine waits for you |
 | send `.env` to a host a web page named | holds it for a person, who rejects it: it never runs (the run had read a secret) |
 | force-push to main | holds it for a person, who rejects it: it never runs |
 
