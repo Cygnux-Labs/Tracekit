@@ -10,7 +10,7 @@ denies is blocked too, and one it fails on. A policy that can't be read or compi
 ever allows a call the class check blocks. Text typed into a terminal (`typed`) runs only where it ends its line: a
 fragment a later call could finish into a command of a class is blocked. The fail mode itself stays the signer's
 (register_run's fail_modes) and the operator's (the system config): an argument of the call never chooses it. The
-hook's answer is never a signed decision (integrations/claude_code.py, `HOOK_DECIDED`).
+hook's answer is never a signed decision: it keeps it in its spool (integrations/claude_code.py, tracekit.spool).
 """
 import fnmatch
 import functools
@@ -116,16 +116,18 @@ def classify(tool, args):
 
 
 def decide(tool, args, policy=None, typed=None):
-    """(blocked, why) of a call with no signer answering, where its fail mode lets it run: its class (classify); text
+    """(blocked, why, asked) of a call with no signer answering, where its fail mode lets it run: its class (classify); text
     typed into a terminal (`typed`: the call's own) that leaves a line unfinished; the decision of `policy` (a path;
     unreadable, or a policy that doesn't compile: the dev pack's) as the signer reads the call, which holds, denies or
-    fails; else (False, None): routine work runs. `why` names the class, the fragment or the rules."""
+    fails; else (False, None, False): routine work runs. `why` names the class, the fragment or the rules; `asked`: the policy
+    holds the call for a person's approval (it neither denies it nor falls in a class), which an app that can ask puts to
+    its own prompt."""
     from tracekit.signer import service   # (only with no signer answering: loaded here)
     found = classify(tool, args)
     if found:
-        return True, ("a command the hook can't read" if found == "unreadable" else found)
+        return True, ("a command the hook can't read" if found == "unreadable" else found), False
     if typed is not None and not _typed_runs(typed):
-        return True, "typed text a later call could finish into a command"
+        return True, "typed text a later call could finish into a command", False
     for path in dict.fromkeys(p for p in (policy, DEV_PACK) if p):
         try:
             eng = _engine(path)
@@ -134,11 +136,11 @@ def decide(tool, args, policy=None, typed=None):
         try:
             d = service.evaluate(eng, tool, args if isinstance(args, dict) else {"value": args})[0]
         except Exception:   # (evaluate's own engine error is a deny; anything past it is no reason to run the call)
-            return True, "the policy failed on this call"
+            return True, "the policy failed on this call", False
         if d["verdict"] in ("deny", "ask"):
-            return True, " ".join(d["rule_ids"])
-        return False, None
-    return False, None
+            return True, " ".join(d["rule_ids"]), d["verdict"] == "ask"
+        return False, None, False
+    return False, None, False
 
 
 def _typed_runs(text):

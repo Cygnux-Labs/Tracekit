@@ -218,8 +218,13 @@ def _pid(d, published=None):
     return pid if type(pid) is int and pid > 1 else None
 
 
+def environ():
+    """What a process this one starts for the dev signer's sake inherits: the few variables it needs and TRACEKIT_*."""
+    return {k: v for k, v in os.environ.items() if k in _ENV or k.startswith(("LC_", "TRACEKIT_"))}
+
+
 def _env(d):
-    env = {k: v for k, v in os.environ.items() if k in _ENV or k.startswith(("LC_", "TRACEKIT_"))}
+    env = environ()
     env["TRACEKIT_RUNTIME_DIR"] = d
     return env
 

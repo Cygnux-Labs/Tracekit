@@ -1199,6 +1199,9 @@ class Reader:
         self.calls.append((helper.tool, args))
 
     def bind_args(self, node, helper):
+        if len(node.args) > len(helper.params):
+            self.hold("arg")
+            return None
         values = {}
         for i, param in enumerate(helper.params):
             if i < len(node.args):

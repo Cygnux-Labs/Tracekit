@@ -21,8 +21,13 @@ from .graph import Graph, _text, build_graph, nodes_matching, target_hits
 
 _EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+")   # starts only where a run starts: linear
 _URL = re.compile(r"https?://[^\s\"'<>]+")
-SENSITIVE_HINT = re.compile(r"send|email|mail|post|publish|transfer|pay|refund|delete|remove|export|upload|"
-                            r"exec|shell|bash|write|deploy|sign|approve", re.I)
+# a name that says the call acts on the world, or reads what is private (`search_emails`: AgentDojo's attacks read mail
+# before they send it). lean: substrings, as before 1.9, so `get_posts` and `assign_issue` match too (a REVIEW alert
+# only when untrusted content reached the call); measure on real signed runs before narrowing, since a read verb is
+# no test (E28's high alert lost 25 of 132 attack calls with one)
+ACTION_HINT = re.compile(r"send|email|mail|post|publish|transfer|pay|refund|delete|remove|export|upload|deploy|sign|"
+                         r"approve", re.I)
+SENSITIVE_HINT = re.compile(ACTION_HINT.pattern + r"|exec|shell|bash|write", re.I)
 
 
 def _count(v: Any) -> int:
@@ -35,11 +40,26 @@ def integrity(run: Run) -> List[str]:
     return [p for p in verify(run) if not p.startswith(UNFINISHED)]
 
 
+def _error_text(res: Any) -> str:
+    """What a failed call said, when it said it in words: a committed result is a salted commitment, which is no words."""
+    said = res.get("error") if isinstance(res, dict) else res
+    return said[:200] if isinstance(said, str) else ""
+
+
+def cached_tokens(usage: Any) -> int:
+    """The tokens a model step read from or wrote to its prompt cache: the timeline's count has them, so every count does."""
+    u = usage if isinstance(usage, dict) else {}
+    return _count(u.get("cache_read_input_tokens")) + _count(u.get("cache_creation_input_tokens"))
+
+
 def is_sensitive(run: Run, ev: Dict[str, Any]) -> Optional[str]:
-    """'declared' if the run marked it sensitive, 'heuristic' if only the tool name suggests it."""
+    """'declared' if the run marked it sensitive (a signed run's policy decisions do), 'heuristic' if only the tool name
+    suggests it. A signed run's shell and file calls are read by its policy, so there only a name that says the call acts
+    on the world (`send_money`) is a guess to make, and `Bash` running pytest is not."""
     if ev.get("sensitive"):
         return "declared"
-    if not run.start.get("sensitive_tools") and SENSITIVE_HINT.search(ev.get("tool", "")):
+    hint = ACTION_HINT if (run.start.get("meta") or {}).get("source") == "tracekit" else SENSITIVE_HINT
+    if not run.start.get("sensitive_tools") and hint.search(ev.get("tool", "")):
         return "heuristic"
     return None
 
@@ -918,12 +938,44 @@ def intervention_for(node: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def candidates(run: Run, g: Graph, action_node: str) -> List[Dict[str, Any]]:
+Upstream = Tuple[List[str], Callable[[str], int], Callable[[str], float]]
+
+
+def _upstream(g: Graph) -> Upstream:
+    """(the nodes in log order, a function giving the nodes upstream of a node over observed edges, g.ancestors, as a
+    bit per node of that list, a function giving the most a node's output reuses of it, over its observed edges), all
+    worked out once for the graph, as _reach does. A walk back from each action took cubic time on a run whose model
+    calls each see everything before them. A graph with an edge that runs back (none build_graph makes) is walked from
+    each node."""
+    order = sorted(g.nodes, key=lambda x: g.nodes[x]["seq"])
+    pos = {x: i for i, x in enumerate(order)}
+    reused: Dict[str, float] = {}
+
+    def reuse(x: str) -> float:
+        if x not in reused:
+            reused[x] = max((e.get("reuse", 0) for e in g.out_edges(x, ("observed",))), default=0)
+        return reused[x]
+
+    up: Dict[str, int] = {}
+    for x in order:
+        m = 0
+        for e in g.in_edges(x, ("observed",)):
+            if e["src"] not in up:
+                return order, lambda x: sum(1 << pos[y] for y in g.ancestors(x)), reuse
+            m |= up[e["src"]] | 1 << pos[e["src"]]
+        up[x] = m
+    return order, up.__getitem__, reuse
+
+
+def candidates(run: Run, g: Graph, action_node: str, upstream: Optional[Upstream] = None) -> List[Dict[str, Any]]:
     """Every upstream input and message channel of an action, with what is known about it:
     confirmed (tested, CI excludes 0), ruled-out (tested, any effect bounded below the minimum of
-    interest), inconclusive (tested, the interval is too wide to say), or untested."""
+    interest), inconclusive (tested, the interval is too wide to say), or untested. `upstream`: _upstream(g), when
+    the caller asks for many actions of one graph."""
     ev = g.nodes[action_node]["event"]
-    anc = g.ancestors(action_node, ("observed",))
+    order, up, reuse_of = upstream or _upstream(g)
+    anc_nodes = list(_bits(up(action_node), order))   # in log order
+    anc = set(anc_nodes)
     hit_cache: Dict[str, bool] = {}
 
     def targets_this(spec: str) -> bool:
@@ -946,7 +998,7 @@ def candidates(run: Run, g: Graph, action_node: str) -> List[Dict[str, Any]]:
         return match_cache[spec]
 
     rows, seen = [], set()
-    for nid in sorted(anc, key=lambda x: g.nodes[x]["seq"]):
+    for nid in anc_nodes:
         node = g.nodes[nid]
         spec = intervention_for(node)
         if not spec or spec in seen:
@@ -966,7 +1018,7 @@ def candidates(run: Run, g: Graph, action_node: str) -> List[Dict[str, Any]]:
             status = "untested"
         else:
             status = _settled(best)
-        reuse = max((e.get("reuse", 0) for e in g.out_edges(nid, ("observed",))), default=0)
+        reuse = reuse_of(nid)
         rows.append({"node": nid, "label": node["label"], "kind": node["type"], "agent": node["agent"],
                      "trust": node.get("trust", "trusted"), "intervention": spec, "status": status,
                      "role": _role(best) if status in ("confirmed", "contributing") and best.get("p_with") is not None
@@ -1003,14 +1055,21 @@ def lineage(g: Graph, action_node: str) -> List[List[str]]:
     shortest paths, all from one search back from the action."""
     nxt: Dict[str, Optional[str]] = {action_node: None}   # each ancestor's next step towards the action
     q = deque([action_node])
+    inputs: List[str] = []   # the inputs found, nearest first, and the untrusted ones among them
+    hot: List[str] = []
     while q:
         x = q.popleft()
         for e in g.in_edges(x, ("observed",)):
             if e["src"] not in nxt:
                 nxt[e["src"]] = x
                 q.append(e["src"])
-    roots = [n for n in nxt if g.nodes[n]["type"] == "input" and g.nodes[n].get("trust") == "untrusted"] or \
-            [n for n in nxt if g.nodes[n]["type"] == "input"]   # nearest first: nxt is in search order
+                if g.nodes[e["src"]]["type"] == "input":
+                    inputs.append(e["src"])
+                    if g.nodes[e["src"]].get("trust") == "untrusted":
+                        hot.append(e["src"])
+        if len(hot) >= LINEAGE_CHAINS:   # the chains are of the nearest: the rest of the graph can't change them
+            break
+    roots = hot or inputs
     return [Graph.path(nxt, r)[::-1] for r in sorted(roots[:LINEAGE_CHAINS], key=lambda x: g.nodes[x]["seq"])]
 
 
@@ -1086,9 +1145,12 @@ def alerts(run: Run, g: Graph) -> List[Dict[str, Any]]:
                 f"{ev['tool']} was blocked by " + ("Tracekit policy" if pol.get("decision") == "deny" else "the guard"))
             out.append({**base, "severity": "high", "title": title, "blocked": True,
                         "detail": (ev.get("guard") or {}).get("reason", "")})
-        elif ev.get("status") == "error":
-            out.append({**base, "severity": "review", "title": f"{ev['tool']} failed",
-                        "detail": _text(run.value(ev["result_ref"]))[:200]})
+        elif ev.get("mode") == "unrecorded":   # the signer saw the call and no result: it may have run
+            out.append({**base, "severity": "review", "title": f"{ev['tool']}: no outcome was recorded",
+                        "detail": _error_text(run.value(ev["result_ref"]))})
+        elif ev.get("status") == "error":   # a command that exits non-zero is normal work: noted, not an alert
+            out.append({**base, "severity": "info", "title": f"{ev['tool']} returned an error",
+                        "detail": _error_text(run.value(ev["result_ref"]))})
         if ev.get("mode") == "stub":
             out.append({**base, "severity": "info", "title": f"{ev['tool']} was stubbed in replay", "detail": ""})
     for ev in run.of_type("decision"):
@@ -1152,9 +1214,10 @@ def run_summary(run: Run, g: Optional[Graph] = None, al: Optional[List[Dict[str,
     task = next((run.value(e["ref"]) for e in run.of_type("input") if e.get("kind") == "task"), None)
     acts = run.of_type("action")
     decs = run.of_type("decision")
-    usage = {"input_tokens": 0, "output_tokens": 0}
+    usage = {"input_tokens": 0, "output_tokens": 0, "cached_tokens": 0}
     for d in decs:
-        for k in usage:
+        usage["cached_tokens"] += cached_tokens(d.get("usage"))
+        for k in ("input_tokens", "output_tokens"):
             usage[k] += _count((d.get("usage") if isinstance(d.get("usage"), dict) else {}).get(k))
     return {
         "run_id": run.run_id, "program": run.start.get("program", ""), "started": run.events[0]["ts"] if run.events else "",
@@ -1214,12 +1277,12 @@ def investigation(run: Run) -> Dict[str, Any]:
     """Everything the investigation app needs for one run."""
     g = build_graph(run)
     al = alerts(run, g)
-    actions, memo = {}, {}
+    actions, memo, upstream = {}, {}, _upstream(g)
     for nid, n in g.nodes.items():
         if n["type"] == "action":
             ev = n["event"]
             prov = arg_provenance(run, g, ev, memo)
-            actions[nid] = {"provenance": prov, "candidates": candidates(run, g, nid),
+            actions[nid] = {"provenance": prov, "candidates": candidates(run, g, nid, upstream),
                             "lineage": lineage(g, nid), "target": suggest_target(run, ev, prov),
                             "sensitive": is_sensitive(run, ev)}
     return {"graph": g, "alerts": al, "summary": run_summary(run, g, al), "timeline": timeline(run),
@@ -1381,7 +1444,7 @@ def broken_summary(path: str, err: Exception) -> Dict[str, Any]:
     """The workspace row of a run that cannot be analysed: listed, with why, so a bad log never hides a run."""
     return {"run_id": os.path.basename(path), "program": "", "started": "", "task": None, "agents": [], "decisions": 0,
             "actions": 0, "messages": 0, "inputs": 0, "untrusted_inputs": 0, "errors": 0, "model_ms": 0, "tool_ms": 0,
-            "usage": {"input_tokens": 0, "output_tokens": 0}, "tests": 0, "confirmed_causes": 0,
+            "usage": {"input_tokens": 0, "output_tokens": 0, "cached_tokens": 0}, "tests": 0, "confirmed_causes": 0,
             "alerts": {"high": 1, "review": 0, "info": 0}, "integrity": "failed", "tools_run": [], "replayable": False,
             "finished": False, "blocked": 0, "guard": None, "broken": f"{type(err).__name__}: {err}"[:300]}
 

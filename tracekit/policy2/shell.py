@@ -36,9 +36,10 @@ import json
 import math
 import operator
 import posixpath
-import re
 import shlex
 import urllib.parse
+
+from .lazyre import re
 
 
 class ParseError(ValueError):
@@ -2303,13 +2304,18 @@ _TEXT_FILTERS = {"cut", "tr", "nl", "fold", "fmt", "column", "tac", "rev", "past
 NO_FILES = {"cd", "mkdir", "echo", "printf", "true", "false", ":", "sleep", "pwd", "test", "[", "[[", "date"}
 
 
-def reads_only(c, filters=False):
-    """Whether a command only reads and prints (PURE_READERS; with `filters`, _TEXT_FILTERS too) or reads no file
-    (NO_FILES), writing nowhere but /dev/null or stderr."""
+def reads_only(c, filters=False, interp=False):
+    """Whether a command only reads and prints (PURE_READERS; with `filters`, _TEXT_FILTERS too; with `interp`,
+    an interpreter with an inline program that reads data without evaluating it) or reads no file (NO_FILES),
+    writing nowhere but /dev/null or stderr."""
     name = c["argv"][0]
-    return (PURE_READERS.fullmatch(name) and not (name in _READER_RUNS and any(
-        _READER_RUNS[name].fullmatch(a) for a in c["argv"][1:])) or name in NO_FILES or filters and
-        name in _TEXT_FILTERS) and all(o in ("/dev/null", "/dev/stderr") for o in c.get("out", ()))
+    if (PURE_READERS.fullmatch(name) and not (name in _READER_RUNS and any(
+            _READER_RUNS[name].fullmatch(a) for a in c["argv"][1:])) or name in NO_FILES or filters and
+            name in _TEXT_FILTERS):
+        return all(o in ("/dev/null", "/dev/stderr") for o in c.get("out", ()))
+    if interp and _is_data_interpreter(c):
+        return all(o in ("/dev/null", "/dev/stderr") for o in c.get("out", ()))
+    return False
 
 
 # what else may run on a line whose text written into a data file stays data: commands that only read and print, or
@@ -3516,6 +3522,115 @@ def _loaded(kind, args):
             yield "module", a[2:] or nxt
         elif kind == "python" and (a == "-X" and nxt.startswith("presite") or a.startswith("-Xpresite")):
             yield "held", nxt
+
+
+# what inline Python that only parses data (a download's, #578) may use: the modules it may import, each with the names
+# it may take from them (a module's attribute may be another module, `json.codecs`, which is how code reaches os)
+_DATA_MODULES = {"json": {"load", "loads", "dump", "dumps"}, "csv": {"reader", "DictReader"},
+                 "sys": {"stdin", "stdout", "stderr", "argv"}}
+_DATA_BUILTINS = frozenset((
+    "len int float str bool list dict tuple set range enumerate min max sum sorted any all zip repr print open "
+    "ValueError KeyError IndexError TypeError").split())
+_DATA_CALLS = frozenset(("json.load", "json.loads", "json.dump", "json.dumps", "csv.reader", "csv.DictReader")) | (
+    _DATA_BUILTINS - {"ValueError", "KeyError", "IndexError", "TypeError"})
+_READ_METHODS = ("read", "readline", "readlines")   # (of stdin, or of the file open() gives)
+# the statements and expressions it is made of: no function, class, lambda, yield, await, walrus, global, raise,
+# delete or starred form; a name it binds can't be used to call anything (_DATA_CALLS names only)
+_DATA_NODES = tuple(getattr(ast, n) for n in (
+    "Module Expr Import ImportFrom alias Assign AugAssign AnnAssign For If With withitem Pass Break Continue Try "
+    "ExceptHandler Call keyword Attribute Name Constant Subscript Slice List Tuple Dict Set ListComp "
+    "DictComp SetComp GeneratorExp comprehension UnaryOp UAdd USub Not Invert BinOp Add Sub Mult Div FloorDiv Mod Pow "
+    "LShift RShift BitOr BitXor BitAnd BoolOp And Or Compare Eq NotEq Lt LtE Gt GtE Is IsNot In NotIn IfExp "
+    "FormattedValue JoinedStr Load Store").split() if hasattr(ast, n))
+
+
+def _opens_argv_for_reading(call, resolve):
+    """Whether an open() call opens a command-line argument (the data file the line names) as text or bytes to read."""
+    args = call.args
+    if not 1 <= len(args) <= 2 or not isinstance(args[0], ast.Subscript) or resolve(args[0].value) != "sys.argv" or \
+            any(k.arg not in ("mode", "encoding", "errors") or not isinstance(k.value, ast.Constant)
+                for k in call.keywords):
+        return False
+    modes = args[1:] + [k.value for k in call.keywords if k.arg == "mode"]
+    return len(modes) <= 1 and all(isinstance(m, ast.Constant) and m.value in ("r", "rb") for m in modes)
+
+
+def _is_safe_python_data_eval(code):
+    """Whether Python `code` only parses data and prints: it imports json, csv and sys and uses only their parsers
+    and readers, stdin, the command-line arguments, the builtins of _DATA_BUILTINS and open of an argument to read,
+    and binds no name that one of those goes by, so nothing in it runs a program, loads code, reaches a private
+    attribute or writes a file. Code it can't parse is not."""
+    if len(code) > 4096:
+        return False
+    try:
+        nodes = list(ast.walk(ast.parse(code)))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    if not nodes or not all(isinstance(n, _DATA_NODES) for n in nodes):
+        return False
+    named = {}   # what each name an import gives is
+    for n in nodes:
+        if isinstance(n, ast.Import) and all(a.name in _DATA_MODULES for a in n.names):
+            named.update((a.asname or a.name, a.name) for a in n.names)
+        elif isinstance(n, ast.ImportFrom) and not n.level and n.module in _DATA_MODULES and all(
+                a.name in _DATA_MODULES[n.module] for a in n.names):
+            named.update((a.asname or a.name, f"{n.module}.{a.name}") for a in n.names)
+        elif isinstance(n, (ast.Import, ast.ImportFrom)):
+            return False
+    modules = {k for k, v in named.items() if v in _DATA_MODULES} | set(_DATA_MODULES)
+    fixed = modules | _DATA_BUILTINS | set(named)   # (the names nothing may bind again)
+
+    def resolve(node):
+        if isinstance(node, ast.Name):
+            return named.get(node.id, node.id)
+        base = resolve(node.value) if isinstance(node, ast.Attribute) else None
+        return base and f"{base}.{node.attr}"
+
+    bound, based = set(), set()
+    for n in nodes:
+        if isinstance(n, ast.Name):
+            if n.id.startswith("__") or isinstance(n.ctx, ast.Store) and n.id in fixed:
+                return False
+            if isinstance(n.ctx, ast.Store):
+                bound.add(n.id)
+        elif isinstance(n, ast.ExceptHandler):
+            if n.name in fixed:
+                return False
+            bound.add(n.name)
+        elif isinstance(n, ast.Attribute):
+            if n.attr.startswith("_") or not isinstance(n.ctx, ast.Load):
+                return False
+            if isinstance(n.value, ast.Name) and n.value.id in modules:
+                if n.attr not in _DATA_MODULES[named.get(n.value.id, n.value.id)]:
+                    return False
+                based.add(id(n.value))
+            elif resolve(n.value) == "sys.stdin" and n.attr not in _READ_METHODS:
+                return False
+        elif isinstance(n, ast.Call):
+            name = resolve(n.func) or ""
+            if not (name in _DATA_CALLS or isinstance(n.func, ast.Attribute) and n.func.attr in _READ_METHODS) or \
+                    name == "open" and not _opens_argv_for_reading(n, resolve) or \
+                    name.partition(".")[0] in ("json", "csv") and not all(
+                    isinstance(k.value, ast.Constant) for k in n.keywords) or any(k.arg is None for k in n.keywords):
+                return False
+    return all(n.id in bound or n.id in fixed and (n.id not in modules or id(n) in based)
+               for n in nodes if isinstance(n, ast.Name))
+
+
+def _is_data_interpreter(c):
+    """Whether command `c` is Python given inline code that only parses data (_is_safe_python_data_eval), as
+    `python3 -c 'import json,sys; print(json.load(sys.stdin))'`: a literal word (no expansion), directly (no wrapper),
+    after no option but flags that take no value."""
+    argv = c["argv"]
+    if c["opaque"] or c["via"] or _kind(argv[0]) != "python" or any(
+            isinstance(a, (_Expanded, _Expansion)) or getattr(a, "unknown", False) for a in argv):
+        return False
+    args = argv[1:]
+    i = next((k for k, a in enumerate(args) if a.startswith("-c")), len(args))
+    if any(_loaded("python", args)) or not all(re.fullmatch(r"-[IBusEqO]+", f) for f in args[:i]):
+        return False
+    code = _code_arg("python", args)
+    return code is not None and not (c["glob"] and re.search(r"[*?\[]", code)) and _is_safe_python_data_eval(code)
 
 
 def _data_url(url):

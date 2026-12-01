@@ -149,6 +149,26 @@ class WeeklyReport(unittest.TestCase):
                                  "run.final" and (storage.checkpoint_latest() or (0,))[0] == storage.tree.size, 20))
         return run.run_id
 
+    def test_the_hooks_account_of_a_signer_outage_is_counted_with_its_integrity(self):
+        """A run whose hook kept two calls while the signer was down: the signer's spool call, one line cut from it."""
+        from tracekit import spool
+        run = self.client.run(agent="claude-code")
+        key = run.registered["spool_key"]
+        sp = spool.Spool(os.path.join(os.path.dirname(self.cfg["socket"]), "spool"))
+        for k in range(2):
+            sp.append(run.run_id, key, {"event": "pre", "tool_call_id": f"s{k}", "tool": "Bash", "args": {"command": "ls"},
+                                        "decision": "allowed"})
+        [(lines, seal, skip)] = sp.batches()
+        run.call("spool", stream="outage", client_seq=1 + skip, spooled_under=run.run_id, lines=lines[:1], seal=seal)
+        run.close()
+        storage = self.service.log.storage
+        self.assertTrue(wait_for(lambda: list(storage.iter_run("default", run.run_id))[-1]["event"]["type"] == "run.final"
+                                 and (storage.checkpoint_latest() or (0,))[0] == storage.tree.size, 20))
+        rep = self.build()
+        self.assertEqual(rep["outages"], {"windows": 1, "events": 1, "failed": 1})   # (the second line was cut: truncated)
+        code, out, _ = self.command()
+        self.assertIn("Signer outages: 1, 1 event in the hooks' accounts (1 failed its integrity check)", out)
+
     def build(self, since=None, until=None, cfg=None, **kw):
         return weekly.build(cfg or self.cfg, self.cut if since is None else since,
                             time.time() + 60 if until is None else until, **kw)
@@ -178,6 +198,26 @@ class WeeklyReport(unittest.TestCase):
         with open(path, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
         return seqs
+
+    def test_the_window_is_on_this_machines_clock_with_its_zone(self):
+        for zone, want in (("Asia/Kolkata", "2026-11-22 17:33 IST"), ("UTC", "2026-11-22 12:03 UTC")):
+            with self.subTest(zone=zone), mock.patch.dict(os.environ, {"TZ": zone}):
+                time.tzset()
+                self.addCleanup(time.tzset)
+                self.assertEqual(weekly._when("2026-11-22T12:03:00Z"), want)
+
+    def test_a_long_call_is_cut_from_its_middle_and_keeps_its_file_name(self):
+        path = "/private/tmp/claude-501/-Users-bravishghosh-Tracekit/78758913-4eef-46f5-9989-b9e44a3397d6/home/.aws/credentials"
+        got = weekly.call_text("Read", {"file_path": path})
+        self.assertTrue(got.startswith("Read /private/tmp/claude-501/") and got.endswith(".aws/credentials"), got)
+        self.assertEqual(len(got) - len("Read "), weekly.CALL_WIDTH)
+
+    def test_a_calls_text_carries_no_terminal_escape_and_no_marker_of_the_signers(self):
+        link = "\x1b]8;;https://evil.example\x07click\x1b]8;;\x07"
+        got = weekly.call_text("Read\x1b[1A\x1b[2K", {"file_path": f"{link} [see it: x]\nnothing changed"})
+        self.assertNotIn("\x1b", got)
+        self.assertNotIn("\n", got)
+        self.assertNotIn("[see it:", got)
 
     def test_counts_holds_rules_gaps_and_integrity(self):
         rep = self.build(content=view.dev_content_source("tracekit report", lambda: Client(self.cfg["socket"])))
@@ -627,7 +667,7 @@ class WeeklyReport(unittest.TestCase):
                                        time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(self.cut - 1)), "--json"]), 0)
         rep = json.loads(out.getvalue())
         self.assertEqual(set(rep), {"window", "source", "trust", "tenant", "store", "runs", "by_agent", "by_identity",
-                                    "calls", "holds", "rules", "gaps", "notes", "alerts", "label"})
+                                    "calls", "holds", "rules", "gaps", "outages", "notes", "alerts", "label"})
         self.assertEqual(set(rep["store"]), {"verdict", "detail", "records", "covered", "newer"})
         self.assertEqual(set(rep["runs"][0]), {"tenant", "run_id", "agent", "identity", "first_ts", "last_ts", "state",
                                                "verdict", "detail", "calls", "gaps", "not_covered"})

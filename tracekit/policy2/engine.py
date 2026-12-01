@@ -11,7 +11,6 @@ import io
 import itertools
 import json
 import posixpath
-import re
 import shlex
 import time
 import tokenize
@@ -20,6 +19,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 from .. import privacy
 from . import classes, grammar, shell, source as source_reader
+from .lazyre import re
 from .compile import (APPROVER_RULES, BOUND_TYPES, CLASSES, LABELS_FIELD, RUN_LABELS, SECTIONS, anycase, canonical,
                       labels_subject, literals, policy_hash, prefixes, requirements, subject_labels, translate)
 
@@ -6792,7 +6792,7 @@ def _inert_downloads(commands, refs, work):
     company = all(re.fullmatch(r"[a-z_][a-z0-9_]*", r.partition("=")[0]) for r in refs if re.match(r"[A-Za-z_]\w*=", r))
     for c in commands:
         shell.charge(work, 1 + len(c["argv"]))
-        reads = shell.reads_only(c)
+        reads = shell.reads_only(c, interp=True)
         if not reads:
             after[c["pipeline"]] = max(after.get(c["pipeline"], -1), (c.get("stage") or 0))
         company = company and (reads or c["argv"][0] in ("curl", "wget") and _download_options(c) is not None)

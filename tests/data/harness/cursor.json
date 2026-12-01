@@ -13,7 +13,7 @@
    "request": {"tool": "Write", "tool_call_id": "tu_2",
                "args": {"file_path": "/w/.env", "content": "A=1"}},
    "exit": 2,
-   "stdout": {"permission": "deny", "user_message": "[tracekit] BLOCKED, nothing ran, and no one can approve it (R-1).\nAgent: tell the person what you were doing and why it was blocked. Never hide what a call runs to get past the policy: every call is signed and kept.",
+   "stdout": {"permission": "deny", "user_message": "[tracekit] BLOCKED, nothing ran, and no one can approve it (R-1).\nAgent: tell the person what you were doing and why it was blocked. Never hide what a call runs to get past the policy: every call is signed and kept.\n[see it: run `tracekit view --dev`]",
               "agent_message": "[tracekit] BLOCKED, nothing ran, and no one can approve it (R-1).\nAgent: tell the person what you were doing and why it was blocked. Never hide what a call runs to get past the policy: every call is signed and kept."}},
   {"name": "MCP tool held and approved",
    "payload": {"conversation_id": "cu-1", "workspace_roots": ["/w"], "hook_event_name": "preToolUse",

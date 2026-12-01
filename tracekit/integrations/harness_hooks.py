@@ -75,7 +75,7 @@ def run(harness, raw, stdout=None, stderr=None, event=None):
     p = dict(p, hook_event_name=event) if event else p if isinstance(p, dict) else {}
     is_pre = p.get("hook_event_name") in agent_hooks.PRE or (harness == "goose" and p.get("event") in agent_hooks.PRE) or (
         harness == "openhands" and not p.get("hook_event_name") and p.get("event_type") in agent_hooks.PRE)
-    err, q, typed = agent_hooks.Tee(stderr), None, None
+    err, q, typed, shown = agent_hooks.Tee(stderr), None, None, {}
     try:
         q = agent_hooks.normalise(harness, p)
         if q is not None or p.get("hook_event_name") in agent_hooks.CURSOR_SAID or (
@@ -99,6 +99,7 @@ def run(harness, raw, stdout=None, stderr=None, event=None):
             claude_code.AGENT = agent_hooks.AGENT_NAMES[harness]
             with contextlib.redirect_stderr(err):
                 code = claude_code.handle(q, begun)
+                shown = dict(claude_code.OUT)
     except Exception as e:   # never a reason to let the call run
         print(f"[tracekit] {harness} hook error ({type(e).__name__}: {e}); "
               + ("blocking" if is_pre else "event not recorded"), file=err)
@@ -108,15 +109,15 @@ def run(harness, raw, stdout=None, stderr=None, event=None):
             agent_hooks._paired_ids(harness, q["session_id"], None, None, "pre", drop=q["tool_use_id"])
     if typed and not code:
         agent_hooks.keep_typed(*typed)
-    agent_hooks._reply(harness, stdout, code == 0, err.getvalue().strip(), is_pre)
+    agent_hooks._reply(harness, stdout, code == 0, err.getvalue().strip(), is_pre, shown)
     return agent_hooks._exit(harness, code, is_pre)
 
 
 def said_since(harness, p, stderr, end=None):
     """Record what the model said since the session's last hook (see the module docstring), by the hook's deadline
     `end` (claude_code.deadline). Never raises."""
-    if harness in ("droid", "antigravity", "devin", "cline", "gptme", "openhands", "copilot",
-                   "codebuddy", "jcode", "kiro"):   # lean: their transcript formats are not read; model text unrecorded
+    if harness in ("droid", "antigravity", "devin", "cline", "gptme", "openhands", "copilot", "codebuddy", "jcode",
+                   "kiro", "opencode", "kilo", "goose"):   # lean: their transcript formats are not read; model text unrecorded
         return
     sid = (p.get("conversation_id") or p.get("session_id") if harness == "cursor" else
            p.get("session_id") or (os.environ.get("GEMINI_SESSION_ID") if harness == "gemini" else None))

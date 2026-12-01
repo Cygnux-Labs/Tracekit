@@ -50,6 +50,7 @@ import atexit
 import base64
 import bisect
 import collections
+import datetime
 import functools
 import glob
 import hashlib
@@ -74,7 +75,9 @@ from http.client import HTTPException
 from urllib.parse import urlencode, urlsplit
 
 from . import observe
-from . import findings_text, findings_v2, fleet, grants, lessons, parsers
+from .core import one_line
+from .signer.notice import APPS
+from . import findings_text, findings_v2, fleet, grants, lessons, parsers, spool
 from .bundle_v2 import bundle, export
 from .format import checkpoint
 from .format.records import RecordSigner
@@ -85,7 +88,7 @@ from .policy2 import compile as policy_compile
 from .policy2.engine import Engine
 from .sdk.client import Client, Incompatible, SignerUnavailable
 from .signer.labels import NOTE_TAIL
-from .signer.pipeline import SIGNER_RUN
+from .signer.pipeline import APP_RAN, SIGNER_RUN
 from .signer.rpc_schema import RPCError
 from .signer.service import data_dir_at, dev_data_dir, dev_witnesses, load_config, lookup, read_vkeys, reader
 from .storage.base import StorageChanged, StorageCorrupt, StorageUnavailable
@@ -119,6 +122,7 @@ OPERATOR_SIDE = "operator-side view — re-verify with the signed release for ev
 LOGIN_KEYS = {"issuer", "client_id", "client_secret_file", "redirect_uri", "roles"}
 ROLES = ("auditor", "approver", "operator-admin")
 RUNS_PAGE, RECORDS_PAGE, VERDICTS_MAX = 50, 500, 4096
+PROMPT_MAX = 120   # characters of a run's first prompt the run list names it by
 SEARCH_KEYS = {"tenant", "run", "agent", "since", "until", "verdict", "gaps", "denies", "approvals", "after", "limit"}
 VERDICTS = ("verified", "failed", "pending")
 LOGIN_S, SESSION_S, SESSIONS_MAX = 600, 8 * 3600, 4096
@@ -312,6 +316,20 @@ ENGINE_RULES = {"TK-UNKNOWN-TOOL": "a tool the policy does not map", "TK-SQL-PAR
                 "TK-SOURCE-PARSE": policy_compile.ENGINE_REASONS["TK-SOURCE-PARSE"]["reason"],
                 "TK-A2A-NAME": policy_compile.ENGINE_REASONS["TK-A2A-NAME"]["reason"]}
 # a signed gap's kind in words (the kind itself stays on the row, for its tooltip and DETAIL)
+# run.final's coverage layers (signer/reconcile.py) as a person names what saw the calls
+LAYER_WORDS = {"L1": "the run's state writes", "L2": "the signer's decisions", "L3": "the model's own tool requests"}
+
+
+def coverage_words(cov, provider_run=None):
+    """What saw this run's calls and how they matched, from run.final's coverage: for a person, the layers and
+    kinds stay on the row for its tooltip."""
+    seen = " and ".join(LAYER_WORDS.get(x, x) for x in cov.get("layers") or []) or "nothing"
+    return (f"calls seen through {seen} · {cov.get('reconciled', 0)} matched between them"
+            + "".join(f" · {n} not matched ({GAP_WORDS.get('reconcile.' + k) or GAP_WORDS.get(k, k)})" for k, n in sorted((cov.get("unreconciled") or {}).items()))
+            + (f" · {provider_run} run by the model provider" if provider_run else ""))
+
+
+LABEL_WORDS = {"secrets_access": "may have read a secret", "untrusted_content": "has read untrusted content"}
 GAP_WORDS = {
     "signer_unavailable": "the signer was unreachable: calls may be missing",
     "client_counter_gap": "events the client sent never arrived",
@@ -399,7 +417,11 @@ def _who(i):
 
 
 def _hms(ts):
-    return ts[11:19] + " UTC" if ts else "?"
+    """A record's ISO time as the person's own clock and zone, as the page's times are."""
+    try:
+        return datetime.datetime.fromisoformat(ts[:19] + "+00:00").astimezone().strftime("%H:%M:%S %Z")
+    except (TypeError, ValueError):
+        return "?"
 
 
 class Translator(observe.Translator):
@@ -424,6 +446,10 @@ class Translator(observe.Translator):
         self.analyzes = observe._Bounded(observe.MAX_RUNS_KEPT)
         self.grants = observe._Bounded(observe.MAX_RUNS_KEPT)   # grant id -> its intent.grant record's data
         self.isolation = observe._Bounded(observe.MAX_RUNS_KEPT)   # run id -> its run.registered signer_isolation
+        self.gap_at = observe._Bounded(observe.MAX_RUNS_KEPT)   # (run id, run_seq) -> the kind of the gap that record is
+        self.windows = observe._Bounded(observe.MAX_RUNS_KEPT)   # (run, run_seq) -> a spool.window's data, for its lines' rows
+        self.accounted = observe._Bounded(observe.MAX_RUNS_KEPT)   # (run, run_seq) of a gap the hook's account fully explains
+        self.notes = observe._Bounded(observe.MAX_RUNS_KEPT)   # (run, run_seq) of a spool.window -> what its account lacks
 
     def _base(self, e, rec, event):   # tk_tier: T2 a gateway or executor wrote it for its client (said vs did)
         return {**super()._base(e, rec, event), "agent": self.agent_names.get(e["run_id"], "agent"),
@@ -495,6 +521,50 @@ class Translator(observe.Translator):
             out["left"] = None
         return out
 
+    def prime(self, records):
+        """Read the hook's accounts among `records` (a run's, in order) before they are translated (tracekit.spool.read):
+        a gap whose windows and lines add up to what it counted missed, with nothing flagged, is a plain fact
+        (`accounted`), not an alert; what a window's account lacks is a note on its row (`notes`), as the verifier warns."""
+        accounted, notes = spool.read(records)
+        for k in accounted:
+            self.accounted[k] = True
+        for k, v in notes.items():
+            self.notes[k] = v
+
+    def _spool_event(self, e, d, note):
+        """A row of what the hook kept while the signer was down (ext spool.event): dashed and tagged HOOK'S WORD, with
+        the hook's time and, for a call, its command when the vault has it. Red when its line was edited after the hook
+        wrote it or the signer was running then."""
+        w = self.windows.get((e["run_id"], d.get("window_seq"))) or {}
+        kept = self.content.pop((e["run_id"], e.get("run_seq")), None)
+        edited = d.get("mac") == "bad" or str(w.get("integrity", "")).startswith("edited")
+        up = w.get("signer_up_since") and w.get("from_ts") and w["signer_up_since"] <= w["from_ts"]
+        flag = "EDITED AFTER IT WAS WRITTEN" if edited else "NOT WHAT THE SIGNER RECORDED AT THAT SEQ" if d.get("differs") \
+            else "THE SIGNER WAS RUNNING THEN" if up else None
+        what = (kept.get("args") if isinstance(kept, dict) else None)
+        shown = (what.get("command") or what.get("file_path") or what.get("path") or what.get("pattern")
+                 if isinstance(what, dict) else None)
+        ev, tool, decision = d.get("event"), d.get("tool"), d.get("decision")
+        app = {"claude-code": "Claude Code"}.get(w.get("agent"), "the app")
+        if ev == "pre":
+            word = {"allowed": "allowed by the hook (fail-open)", "blocked": f"blocked by the hook ({d.get('why') or 'the signer was down'})",
+                    "asked": f"asked in {app}: the app's word"}.get(decision, str(decision))
+            said = " ".join(str(shown or "").split())[:80]   # the row's text is cut to its column: what the hook did first
+            title, text = f"{tool} · {word}{' · ' + said if said else ''}", ""
+        elif ev == "post":
+            title = f"{'RESULT' if d.get('status') == 'ok' else 'FAILED'} · {d.get('tool_call_id')}" \
+                + (f" · allowed in {app}" if d.get("prompted") else "")
+            text = "the result the hook saw; kept as its digest or its content"
+        else:
+            src = str(d.get("input_source") or "").rpartition(":")[2]
+            title = {"UserPromptSubmit": "PROMPT", "Stop": "TURN ENDED"}.get(src, src or "INPUT")
+            said = " ".join(str(kept.get("value") if isinstance(kept, dict) else "").split())[:80]
+            title, text = title + (f" · {said}" if said else ""), ""
+        return note((f"{flag} · " if flag else "") + f"HOOK'S WORD · {title}",
+                    f"{text + ' · ' if text else ''}kept by the hook while the signer was down, at {_hms(d.get('ts'))}",
+                    "STATE", hook_word=True, **({"hook_flag": flag} if flag else {}),
+                    **({"tool": tool, "tool_call_id": d.get("tool_call_id")} if tool else {}))
+
     def _v2(self, e, rec, t, d):
         def alert(sev, title, text, tape, **v2):
             return [{**self.alert(e, rec, sev, title, text, tape), "v2": v2}]
@@ -512,9 +582,9 @@ class Translator(observe.Translator):
         if t == "input.observed":   # with its kept content when it was read (wanted): what TIPS' lessons read
             kept = self.content.pop((e["run_id"], e.get("run_seq")), None)
             agent, _, rest = str(d.get("source")).partition(":hook-decided:")
-            if rest and d.get("trust") == "untrusted":   # (claude_code._flush_decided: the hook's account; a trusted
-                # one is no hook's, and reads as any input). A hook decides a call itself only in dev mode, where the
-                # signer runs as the agent's user: under another signer it is unexpected
+            if rest and d.get("trust") == "untrusted":   # (a store from before the spool: its hook sent these as its
+                # account; a trusted one is no hook's, and reads as any input). A hook decides a call itself only in
+                # dev mode, where the signer runs as the agent's user: under another signer it is unexpected
                 decision, _, tool = rest.partition(":")
                 odd = self.isolation.get(e["run_id"]) not in (None, "same-user")
                 return note(f"{'UNEXPECTED: ' if odd else ''}THE AGENT-SIDE HOOK REPORTS · {decision} {tool} while "
@@ -524,8 +594,11 @@ class Translator(observe.Translator):
                                 "; a hook under this signer fails closed and decides no call itself" if odd else ""),
                             "INPUT", trust=d.get("trust"), source=d.get("source"),
                             **({"value": kept} if kept is not None else {}))
+            if d.get("trust") == "trusted" and str(d.get("source")).endswith(findings_v2.STOP_HOOK):   # an event, not content
+                return note(f"TURN ENDED · {self.agent_names.get(e['run_id'], 'agent')}", "the agent stopped and waits for the person: the hook signed this "
+                            "marker; it holds no content", "SIGNER", trust=d.get("trust"), source=d.get("source"))
             return note(f"INPUT · {d.get('source')}", f"{d.get('trust')} content the run read; the record holds "
-                                                       "only its commitment", "INPUT", trust=d.get("trust"),
+                                                       "only a sealed fingerprint of it", "INPUT", trust=d.get("trust"),
                         source=d.get("source"), **({"value": kept} if kept is not None else {}))
         if t == "content.accessed":   # the tape folds a row of reads by one reader for one purpose
             seqs = d.get("seqs") or []
@@ -554,17 +627,14 @@ class Translator(observe.Translator):
                          f"{about or '?'}", "FINDING",
                          finding=v, cites=d.get("cites") or [], about=about)
         if t == "run.closing":
-            return [{**self._base(e, rec, "SessionEnd"), "reason": {"close_run": "closed by the agent",
+            return [{**self._base(e, rec, "SessionEnd"), "reason": {"close_run": "closed by the agent's app",
                                                                     "idle_timeout": "closed after the idle timeout"}
                      .get(d.get("reason"), d.get("reason"))}]
         if t == "model.exchange":
             return self._exchange(e, rec, d)
         if t == "run.final":
-            cov = d.get("coverage") or {}
-            line = (f"final · head run_seq {d.get('head_run_seq')} · coverage {'+'.join(cov.get('layers') or []) or 'none'}"
-                    f" · reconciled {cov.get('reconciled', 0)}"
-                    + "".join(f" · unreconciled {k} {v}" for k, v in sorted((cov.get("unreconciled") or {}).items()))
-                    + (f" · provider-run tools {d['provider_executed']}" if d.get("provider_executed") else ""))
+            line = f"the run ended after {d.get('head_run_seq')} records · " + coverage_words(
+                d.get("coverage") or {}, d.get("provider_executed"))
             return [{**self._base(e, rec, "SessionEnd"), "reason": line, "v2": {"coverage": line}}]
         if t == "policy.decision":
             dec, rules = d.get("decision"), self.rules(d)
@@ -586,7 +656,7 @@ class Translator(observe.Translator):
         aid = d.get("approval_id")
         tool, rule_ids, asked = self.requests.get(aid, ("", [], None))
         was = self.held.get(aid, OPEN)
-        now = held_outcome(was, t, d) if t == "approval" or t in OUTCOMES else was
+        now = held_outcome(was, t, d, e.get("source")) if t == "approval" or t in OUTCOMES else was
         if aid and now != was:
             self.held[aid] = now
         if t == "approval.refused" and now == was:   # it repeats its approval's state: no outcome of the call's own
@@ -615,7 +685,7 @@ class Translator(observe.Translator):
         if t == "approval.suggested":   # shadow mode: recorded, changes nothing
             self.suggested[aid] = d.get("decision")
             return alert("low", f"AGENT SUGGESTED {str(d.get('decision')).upper()} · {tool}",
-                         f"shadow mode, changes nothing · by agent {d.get('approver')}{model}"
+                         f"recording only, changes nothing · by agent {d.get('approver')}{model}"
                          + (f" · “{d['reason']}”" if d.get("reason") else ""), "HOLD", approval="suggested")
         if t == "approval.escalated":
             by = f"agent {_who(d.get('approver_identity'))} (model output, over arguments the requesting agent " \
@@ -640,7 +710,7 @@ class Translator(observe.Translator):
                 for r in rule_ids:
                     self.shadow[r][0] += hit
                     self.shadow[r][1] += 1
-                shadow = " · shadow agent " + ("agreed" if hit else "disagreed") + " · agreement " + ", ".join(
+                shadow = " · the recording-only agent approver " + ("agreed" if hit else "disagreed") + " · agreement " + ", ".join(
                     f"{r} {self.shadow[r][0]}/{self.shadow[r][1]}" for r in rule_ids)
             text = (f"by {'agent ' if agent else ''}{_who(who) if who else d.get('approver')}{model}"
                     + (f" · vouched for by {_who(d['via'])} via {d.get('channel')}" if d.get("via") else "")
@@ -665,6 +735,8 @@ class Translator(observe.Translator):
             # its rejection (or a revoke, which rejects: signer _revoke) is not on this tape
             return alert("med", f"APPROVAL REJECTED · {tool}", "the approval was rejected when the call came to use "
                          "it: the call did not run", "REJECT", approval="reject")
+        if t == "approval.abandoned" and d.get("reason") == APP_RAN and e.get("source") == "signer":   # signer-written: nothing waits for an answer
+            return alert("info", f"HOLD CLOSED · {tool}", APP_RAN, "HOLD", approval="app_ran")
         if t in ("approval.consumed", "approval.expired", "approval.abandoned", "approval.refused",
                  "approval.binding_mismatch"):
             word = t.split(".")[1]
@@ -672,8 +744,8 @@ class Translator(observe.Translator):
             text = {"approval.consumed": f"the agent's retry of {asked} ran with the approved arguments" if retry
                     else "the approved call ran with the approved arguments",
                     "approval.expired": f"approved by {self.approvers.get(aid, '?')}, not used before it expired"
-                    if aid in self.approvers else "expired before anyone answered",
-                    "approval.abandoned": "withdrawn by the agent's adapter before anyone answered: the call did not "
+                    if aid in self.approvers else "not answered in Tracekit before it expired: this approval ran no call",
+                    "approval.abandoned": "withdrawn by the agent's adapter, not answered in Tracekit: the call did not "
                     "run" + (f" · {d['reason']}" if d.get("reason") else ""),
                     "approval.binding_mismatch": "the call's arguments differ from the approved ones: refused"}.get(
                 t, d.get("reason") or "")
@@ -682,10 +754,14 @@ class Translator(observe.Translator):
                          "APPROVE" if word == "consumed" else "HOLD" if sev != "high" else "ALERT", approval=word)
         if t == "capture.gap" or t.startswith("reconcile."):
             kind = d.get("kind") or t
+            self.gap_at[(e["run_id"], e.get("run_seq"))] = kind
             text = (d.get("reason") or d.get("detail") or "")
             text += f" · {d['missed_events']} events missed" if d.get("missed_events") else ""
             text += f" · {_hms(d.get('from_ts'))}–{_hms(d.get('to_ts'))}" if d.get("from_ts") else ""
             sev = "high" if t.startswith("reconcile.") or kind in SEVERE_GAPS else "med"
+            if (e["run_id"], e.get("run_seq")) in self.accounted:   # the hook's account of that window adds up: a fact
+                sev, text = "info", "kept by the hook while the signer was down: its account of that window follows, and "\
+                                    "adds up" + (f" · {_hms(d['from_ts'])}–{_hms(d['to_ts'])}" if d.get("from_ts") else "")
             return alert(sev, f"GAP · {GAP_WORDS.get(kind, kind)}", text.strip(" ·") or "signed gap: records may be "
                          "missing", "GAP", kind=kind)
         if t == "signer.epoch":
@@ -709,11 +785,11 @@ class Translator(observe.Translator):
         if t == "state.write":
             return alert("info", f"STATE WRITE · {d.get('store')}", f"key {d.get('key')}", "STATE")
         if t == "incident.opened":   # containment (docs/incidents.md): read-only marks on the timeline
-            acts = "+".join(d.get("actions") or []) or ("would " + "+".join(d.get("would") or []) if d.get("would")
+            acts = "+".join(d.get("actions") or []) or ("nothing done; it would have: " + "+".join(d.get("would") or []) if d.get("would")
                                                          else "recorded")
             return alert("high" if d.get("actions") else "med",
                          f"INCIDENT · {d.get('trigger')} {' '.join(d.get('rule_ids') or [])}".strip(),
-                         f"{d.get('incident_id')} · {d.get('mode')} · {acts}"
+                         f"{d.get('incident_id')} · {'recording only' if d.get('mode') == 'shadow' else d.get('mode')} · {acts}"
                          + (f" · {d['reason']}" if d.get("reason") else ""), "ALERT", incident=d.get("incident_id"))
         if t in ("run.held", "run.quarantined", "run.resumed"):
             word = {"run.held": "RUN HELD", "run.quarantined": "RUN QUARANTINED", "run.resumed": "RUN RESUMED"}[t]
@@ -731,23 +807,27 @@ class Translator(observe.Translator):
         if t == "constraint.added":   # a live constraint (#309): the person's request said not to do this
             return alert("info", f"CONSTRAINT · {CONSTRAINTS.get(d.get('kind'), d.get('kind'))}",
                          "a later call that breaks it waits for a person's approval (TK-CONSTRAINT)"
-                         + (": the file is committed, not named" if d.get("object_commitment") else ""), "HOLD",
+                         + (": the file is kept privately, not named" if d.get("object_commitment") else ""), "HOLD",
                          constraint=d.get("kind"))
         if t == "run.label":   # a run label (docs/policy-v2.md#run-conditions): what the run's conditions read
             if d.get("action") == "clear" and d.get("self_cleared"):   # a dev signer's own user: maybe the agent
-                return alert("med", f"RUN LABEL SELF-CLEARED · {d.get('label')}"
+                return alert("med", f"RUN MARK SELF-CLEARED · {LABEL_WORDS.get(d.get('label'), d.get('label'))}"
                              + (f" · of run {d['run_id']}" if d.get("run_id") else ""),
                              f"by {d.get('identity')}, the run's own user on a dev signer, whom the agent runs as"
                              + (f" · {json.dumps(d['reason'])}" if d.get("reason") else ""), "HOLD")
             if d.get("action") == "clear":
-                return alert("info", f"RUN LABEL CLEARED · {d.get('label')}"
+                return alert("info", f"RUN MARK CLEARED · {LABEL_WORDS.get(d.get('label'), d.get('label'))}"
                              + (f" · of run {d['run_id']}" if d.get("run_id") else ""),
                              f"by {d.get('person') or d.get('identity')}"
                              + (f" · {json.dumps(d['reason'])}" if d.get("reason") else ""), "HOLD")
-            how = f"inherited from run {(d.get('inherited') or {}).get('run_id')}, of the same requester" \
-                if "inherited" in d else f"set by this run's record {d.get('source')}"
-            return alert("med", f"RUN LABEL · {d.get('label')}", f"{how}: a later call a run condition reads it "
-                         "for is held for a person (recorded only, under a rule in shadow)", "HOLD")
+            label, gap = d.get("label"), "inherited" not in d and self.gap_at.get((e["run_id"], d.get("source")))
+            how = (f"inherited from run {d['inherited'].get('run_id')}, of the same requester" if "inherited" in d else
+                   f"the run's record has a gap (record {d.get('source')}), so Tracekit can't rule that out" if gap else
+                   f"set by this run's record {d.get('source')}")
+            # a gap is no call known to have done it: a note, not a MED alert on normal use
+            return alert("low" if gap else "med", f"RUN MARKED · {LABEL_WORDS.get(label, label)}",
+                         f"{how}. A later call that a run-condition rule reads this for is held for a person, "
+                         "unless that rule only records.", "HOLD", label=label)
         if t == "run.writer":   # a requester of the run besides its owner: the run's labels are its too
             return alert("info", f"RUN WRITER · {d.get('identity')}",
                          f"writes stream {d.get('stream')}{' through a gateway' if d.get('gateway') else ''}: the "
@@ -772,6 +852,52 @@ class Translator(observe.Translator):
                          + (f" by {d['by']}" if d.get("by") else "")
                          + (f" · policy {str(d['policy_hash'])[:16]}" if d.get("policy_hash") else "")
                          + f" · via {d.get('observer')}; its message is committed, not shown", "STATE")
+        if t == "ext" and d.get("name") == "spool.window" and type(d.get("lines")) is int:
+            self.windows[(e["run_id"], e.get("run_seq"))] = d
+            lacks = self.notes.get((e["run_id"], e.get("run_seq"))) or []
+            odd = d.get("integrity") != "ok" or bool(lacks)
+            return note(f"THE HOOK'S ACCOUNT OF THAT WINDOW · {d['lines']} event{'s' * (d['lines'] != 1)} · integrity "
+                        f"{d.get('integrity')}",
+                        f"kept by the hook while the signer was down ({_hms(d.get('from_ts'))}–{_hms(d.get('to_ts'))}), "
+                        "signed by the signer when it came back: the hook's word, not a decision or a result"
+                        + (f" · {d['duplicates']} already recorded" if d.get("duplicates") else "")
+                        + (f" · {d['outside_bound']} timed outside the window" if d.get("outside_bound") else "")
+                        + (" · the signer was already running when it began: the hook couldn't reach it, or this "
+                           "account isn't what it says" if d.get("signer_up_since") and d.get("from_ts")
+                           and d["signer_up_since"] <= d["from_ts"] else "")
+                        + "".join(f" · {x}" for x in lacks), "STATE", hook_word=True,
+                        **({"hook_flag": d.get("integrity") if d.get("integrity") != "ok" else lacks[0]} if odd else {}),
+                        spool={"lines": d["lines"]})
+        if t == "ext" and d.get("name") == "spool.event":
+            return self._spool_event(e, d, note)
+        if t == "ext" and d.get("name") == "workspace.effect" and isinstance(d.get("changes"), list):
+            # the hook's report of files that changed around a call (its paths are commitments): the counts, for the call
+            n = {op: sum(1 for c in d["changes"] if isinstance(c, dict) and c.get("op") == op)
+                 for op in ("created", "modified", "deleted")}
+            more = d["more"] if type(d.get("more")) is int else 0
+            kept = self.content.pop((e["run_id"], e.get("run_seq")), None)   # the paths, when the vault has them
+            paths = kept.get("paths") if isinstance(kept, dict) else None
+            named = [[c.get("op"), one_line(p)] for c, p in zip(d["changes"], paths)
+                     if isinstance(c, dict) and isinstance(p, str)] if isinstance(paths, list) else []
+            seen, cut = sum(n.values()) + more, d.get("truncated") is True
+            # a cut look with nothing found says it could not finish, not that nothing changed
+            title = (f"WORKSPACE · {seen} file(s) changed" if seen and not cut else
+                     f"WORKSPACE · {seen} file(s) changed, maybe more" if seen else
+                     "WORKSPACE · the hook could not finish looking for file changes")
+            return note(title,
+                        (f"{n['created']} created, {n['modified']} modified, {n['deleted']} deleted"
+                         + (f", {more} more not listed" if more else "") if seen else "it ran out of time, so it can't "
+                         "say none changed") + (" · its look was cut short, so it may have missed some" if cut and seen
+                                                else "")
+                        + (" · the hook's report" if named else " · the hook's report; file names are kept privately"),
+                        "EFFECT", workspace={**n, "more": more, "truncated": cut,
+                                             **({"files": named[:12]} if named else {})})
+        if t == "ext" and d.get("name") == "approval.harness":   # the app's own prompt allowed a held call: its word, no approval
+            app = APPS.get(d.get("harness"), "the app")
+            word = f"allowed by you in {app} (the app's word)"
+            return note(f"HELD CALL ALLOWED IN {app.upper()}", f"{word} · not a Tracekit approval"
+                        + ("" if d.get("in_place_of_gap") else " · its gap record stands"), "STATE",
+                        **({"app_allowed": word} if d.get("in_place_of_gap") else {}))
         if t == "ext" and d.get("name") == "pcm.sent":   # a proof-carrying message the signer signed: a row, not an alert
             return note("PCM · MESSAGE SENT", f"to {d.get('to')} · message {d.get('id')} · intent {d.get('intent')}",
                         "STATE")
@@ -876,7 +1002,7 @@ ANSWERS = {"approve": "approved", "reject": "rejected", "timeout": "timed out",
            "self_approval_refused": "self-approval refused"}
 
 
-def held_outcome(was, t, d):
+def held_outcome(was, t, d, source=None):
     """What a held call came to after its approval's record of type `t` and data `d`, from what it had come to (`was`:
     OPEN, approved, ...): review() counts these, and the page's rows say them. A refused use that only repeats its
     approval's state changes nothing: one nobody had answered yet (TK-APPROVAL-REQUESTED) is still not answered, an
@@ -885,12 +1011,30 @@ def held_outcome(was, t, d):
     that end. A use refused because the approval expired or was rejected, with no record of that end before it, is that
     end."""
     ids = d.get("rule_ids") or ()
+    if t == "approval.abandoned" and d.get("reason") == APP_RAN and source == "signer":
+        return was   # the app's word, recorded before this, is how the call came out; closing its hold changes nothing
     if t == "approval":
         return ANSWERS.get(d.get("decision"), d.get("decision"))
     if t == "approval.refused" and ({"TK-APPROVAL-REQUESTED", "TK-APPROVAL-VETO"} & set(ids)
                                     or was not in (OPEN, "approved")):
         return was
     return "expired" if "TK-APPROVAL-EXPIRED" in ids else "rejected" if "TK-APPROVAL-REJECTED" in ids else OUTCOMES[t]
+
+
+def first_prompt(rows):
+    """The run list's name for a run: the first prompt a person typed among its translated `rows` (an INPUT row of a
+    trusted `<agent>:UserPromptSubmit` observe, with the content the viewer read for it), its first line cut to
+    PROMPT_MAX characters; None without one. A prompt a program sent through an SDK (`<agent>:sdk:UserPromptSubmit`)
+    is no person's."""
+    for x in rows:
+        v = x.get("v2") or {}
+        source, text = str(v.get("source") or ""), v.get("value")
+        if (x.get("tape") == "INPUT" and v.get("trust") == "trusted" and source.endswith(lessons.PROMPT)
+                and ":sdk:" not in source and isinstance(text, str) and text.strip()):
+            lines = text.strip().splitlines()
+            line = lines[0].strip()
+            return line if len(line) <= PROMPT_MAX and len(lines) == 1 else line[:PROMPT_MAX - 1].rstrip() + "…"
+    return None
 
 
 def review(records, rep, verdict, outcomes=None):
@@ -908,6 +1052,7 @@ def review(records, rep, verdict, outcomes=None):
            "records": len(records),
            "first_ts": None, "last_ts": None,
            "decisions": collections.Counter(), "approvals": [], "gaps": collections.Counter(), "coverage": None,
+           "hook": collections.Counter(),
            "incidents": [], "constraints": [], "constraint_holds": 0, "retries": 0,
            "state": "open", "first": {}}
     from .why.import_v2 import _call_id, held_calls
@@ -947,6 +1092,11 @@ def review(records, rep, verdict, outcomes=None):
                 asked.add(seq)
         elif t == "tool.result" and d.get("decision_id") and d["decision_id"] in dids:
             ran.add(dids[d["decision_id"]])
+        elif t == "ext" and d.get("name") == "approval.harness" and d.get("in_place_of_gap") is True \
+                and perms.get(cur.get(d.get("tool_call_id"))) == OPEN:   # the app's word, before the call's result, never over an answer
+            perms[cur[d["tool_call_id"]]] = f"allowed by you in {APPS.get(d.get('harness'), 'the app')} (the app's word)"
+        elif t == "ext" and d.get("name") == "spool.event" and d.get("event") == "pre" and not d.get("differs"):
+            out["hook"][d.get("decision")] += 1   # the calls the hook kept while the signer was down: its word, apart
         elif t == "constraint.added":
             out["constraints"].append({"kind": CONSTRAINTS.get(d.get("kind"), d.get("kind")), "seq": e.get("seq")})
         elif t == "approval":
@@ -976,7 +1126,8 @@ def review(records, rep, verdict, outcomes=None):
             cov = d.get("coverage") or {}
             out["coverage"] = {"layers": cov.get("layers") or [], "reconciled": cov.get("reconciled", 0),
                                "unreconciled": cov.get("unreconciled") or {},
-                               "provider_executed": d.get("provider_executed", 0)}
+                               "provider_executed": d.get("provider_executed", 0),
+                               "words": coverage_words(cov, d.get("provider_executed"))}
             out["state"] = "final"
         elif t == "run.closing" and out["state"] == "open":
             out["state"] = "closing"
@@ -993,19 +1144,19 @@ def review(records, rep, verdict, outcomes=None):
                 asked.discard(mine)   # id: one held call, whose outcome the retry's use is
                 out["retries"] += 1
             if refused and held in perms:   # the call that tried it comes to it, unless it repeats the approval's state
-                now = held_outcome(perms[held], t, d)
+                now = held_outcome(perms[held], t, d, e.get("source"))
                 if now != perms[held] and mine in asked:
                     perms[mine] = now
             else:
                 call = mine if refused or held is None else held
                 if call in asked and (t == "approval" or t in OUTCOMES):   # a held call's: a deny or flag has none
-                    perms[call] = held_outcome(perms[call], t, d)
+                    perms[call] = held_outcome(perms[call], t, d, e.get("source"))
         if key and key not in out["first"]:
             out["first"][key] = e.get("seq")
     # a hold the run ended without an answer to
     ended = {c: "not answered" if o == OPEN and (out["state"] == "final" or c in ran) else o for c, o in perms.items()}
     # one the policy refused, or a hold nobody approved, whose result the signer signed under that decision: it ran
-    ended = {c: f"{o} · ran anyway" if c in ran and (o == "blocked" or c in asked and not o.startswith("approved"))
+    ended = {c: f"{o} · ran anyway" if c in ran and (o == "blocked" or c in asked and not o.startswith(("approved", "allowed by you")))
              else o for c, o in ended.items()}
     out["permissions"] = collections.Counter(ended.values())
     held = {c: o for c, o in ended.items() if c in asked}
@@ -1019,13 +1170,17 @@ def review(records, rep, verdict, outcomes=None):
 
 
 def wanted(r):
-    """Whether the viewer (and tracekit tips) reads record r's kept content: a decision's arguments, a model exchange's
+    """Whether the viewer (and tracekit tips) reads record r's kept content: a decision's arguments, the paths of a
+    workspace.effect, a model exchange's
     content, and the trusted observes TIPS' lessons read: a prompt's typed part and the lessons a session was given
     (the hooks send them), and a person's answer to a lesson (tracekit tips sends it)."""
     e = r["event"]
     d = e.get("data") or {}
     return bool(e["type"] == "policy.decision" and d.get("args_commitment")
                 or e["type"] == "model.exchange" and d.get("content_digest")
+                or e["type"] == "ext" and d.get("name") == "workspace.effect" and d.get("paths_commitment")
+                or e["type"] == "ext" and d.get("name") == "spool.event"
+                and (d.get("args_commitment") or d.get("value_commitment"))
                 or e["type"] == "input.observed" and d.get("trust") == "trusted" and (
                     str(d.get("source")).endswith(lessons.PROMPT)
                     or d.get("source") in (lessons.SOURCE, lessons.PERSON)))
@@ -1419,7 +1574,7 @@ class StoreFeed:
                              "VERIFY")]
             # its rows of when it verified leave the tape (shown again from the start, findings too, if it verifies
             # again)
-            state = dict(state, count=count, shown=0, failed=rep.integrity, analyzed=False)
+            state = dict(state, count=count, shown=0, failed=rep.integrity, analyzed=False, prompt=None)
             records = None   # a mirror of it, from when it verified, goes
         else:
             records = verified   # what the checkpoint covers, as verified: not read again from the store
@@ -1439,9 +1594,13 @@ class StoreFeed:
                     self.tr.content.update({(run_id, s): c for s, c in self.content(run_id, want).items()})
                 except EvidenceAlert as x:   # the vault's content does not open its record: none of it shown
                     new = [self._own(e, "high", "CONTENT NOT SHOWN", str(x)[:1024], "ALERT")]
+            self.tr.prime(records)   # (a gap and the hook's account of it are read together)
             rows = [x for r in records[state["shown"]:] for x in self.tr.feed(r)]   # translated: later rows need it
             new += [] if hidden else rows
             rv = review(records, rep, "verified")
+            prompt = state.get("prompt") or first_prompt(rows)
+            if self.content:   # the run list names a run by its prompt only where the page shows content
+                rv.update(content=True, **({"prompt": prompt} if prompt else {}))
             try:
                 fleet_run = key[1] != SIGNER_RUN[1] and fleet.summarize(records, self.tr.verdicts)
             except (KeyError, TypeError, ValueError):   # a record FLEET can't read: the run shows, and is listed there
@@ -1451,16 +1610,18 @@ class StoreFeed:
                        + (", ".join(f"{v} {n}" for v, n in sorted(rv["decisions"].items())) or "none")
                        + f" · approvals {len(rv['approvals'])} · gaps {sum(rv['gaps'].values())}")
             # the verifier's report is a row when the run is first shown and when it is final; as a run still being
-            # written grows to each checkpoint, only its review (the run list's verdict and counts) is updated
+            # written grows to each checkpoint, only its review (the run list's verdict and counts) is updated, and
+            # the row that carries it also carries the report of that checkpoint, so EVIDENCE never shows an older head's
+            report = f"{summary}\n{self.note}\n{OPERATOR_SIDE}\n\n{text}"
             new.append(self._own(e, "info", f"RUN {run_id} · Integrity {rep.integrity} · Assurance {rv['assurance']}",
-                                 f"{summary}\n{self.note}\n{OPERATOR_SIDE}\n\n{text}", "VERIFY")
+                                 report, "VERIFY")
                        if not state["shown"] or rv["state"] == "final" or state.get("failed") else
-                       {**self.tr._base(e, {}, "tk_run"), "analysis": True})
+                       {**self.tr._base(e, {}, "tk_run"), "analysis": True, "text": report})
             # a findings run is the analysis of another run: its signed findings are shown, never analysed again
             analyze = bool(self.analyze) and rv["state"] == "final" and not rv.get("analyzes") \
                 and not state.get("analyzed")
             state = dict(state, count=count, shown=len(records), failed=None,
-                         analyzed=state.get("analyzed") or analyze)
+                         analyzed=state.get("analyzed") or analyze, prompt=prompt)
         new[-1]["review"] = rv
         if key[1] == SIGNER_RUN[1]:
             new[-1].update(signer=True, agent="signer")
@@ -1658,9 +1819,9 @@ class StoreFeed:
             return None
         # lean: the retained arguments are not read again (each read is a signed content.accessed record); the live
         # view shows them
-        tr = Translator(self.tr.reasons)
-        body = json.dumps({"rows": [dict(x, tenant=tenant) for rec in verified.get(run_id, [])[:self.max_records]
-                                    for x in tr.feed(rec)]}, ensure_ascii=False).encode("utf-8")
+        tr, shown = Translator(self.tr.reasons), verified.get(run_id, [])[:self.max_records]
+        tr.prime(shown)
+        body = json.dumps({"rows": [dict(x, tenant=tenant) for rec in shown for x in tr.feed(rec)]}, ensure_ascii=False).encode("utf-8")
         key = (tenant, run_id, count)   # its own covered records: another run's checkpoint costs it a lookup
         with self.lock:
             if (self.runs.get(key[:2]) or {}).get("failed"):   # the watcher failed it while this checked it

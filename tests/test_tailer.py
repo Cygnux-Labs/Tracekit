@@ -147,6 +147,24 @@ class Tailer(unittest.TestCase):
             steps.pop(0)() if steps else os.remove(until)
         tailer.tail(run or self.run, self.path, os.getuid() if uid is None else uid, until, wait, status, offsets)
 
+    def test_only_a_system_mode_tailer_sends_heartbeats(self):
+        """The dev signer grants no tailer_heartbeat (a hook watches a dev tailer by its lock), so a dev tailer that sent
+        one was refused it in every session with a transcript, and the viewer raised that as an alert."""
+        for lock, sent in ((None, True), (os.path.join(self.d, "lock"), False)):
+            with self.subTest(lock=lock):
+                methods = []
+
+                class Recording(Run):
+                    def call(self_, method, **fields):
+                        methods.append(method)
+                        return super().call(method, **fields)
+                run = Recording(self.signer, self.out)
+                self.write(TOOL_USE, mode="wb")
+                until = os.path.join(self.d, "until")
+                open(until, "w").close()
+                tailer.tail(run, self.path, os.getuid(), until, lambda: os.remove(until), lock=lock)
+                self.assertEqual("tailer_heartbeat" in methods, sent, methods)
+
     def events(self):
         return Run(self.signer, self.out).call("read", limit=1000)["events"]
 

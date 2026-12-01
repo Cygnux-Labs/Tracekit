@@ -18,6 +18,7 @@ import functools
 import glob
 import json
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -25,17 +26,26 @@ import sys
 import threading
 import time
 
+from tracekit import spool
 from tracekit.client import remote_url_error
+from tracekit.core import one_line
 
 KINDS = ("ask", "deny", "doing", "did", "gap", "incident")
-OFF_ENV = "TRACEKIT_NOTIFY"   # 0, off, false or no: no desktop notification, whatever signer.yaml says
+OFF_ENV = "TRACEKIT_NOTIFY"   # 0, off, false or no: no desktop notification, whatever signer.yaml says; 1, on, true or yes: the dev signer shows them
 FEED = "notices.jsonl"
-DEV = {"events": list(KINDS), "desktop": True, "feed": True, "slack": None}   # the dev signer's: on a laptop the person is there
 KEPT = 4096   # calls remembered between a decision and its result
 VIEW_ENV, PORT_ENV = "TRACEKIT_VIEW_LINKS", "TRACEKIT_VIEW_PORT"   # VIEW_ENV=0: the dev signer starts no viewer
 URL_FILE, TOKEN_FILE, VIEW_PORT = "view.url", "view.token", 7778
 LOG_FILE, VIEW_START_S = "view.log", 60   # the viewer's own output; how long a slow machine may take to start it
 INCIDENT = ("incident.opened", "run.held", "run.quarantined", "identity.suspension")
+
+
+def dev():
+    """The dev signer's notices: the feed (`tracekit watch`) always, and the desktop only when asked for with
+    $TRACEKIT_NOTIFY=1: a desktop notification can't be clicked open, so the links live in the agent's window and the
+    feed."""
+    on = os.environ.get(OFF_ENV, "").strip().lower() in ("1", "on", "true", "yes")
+    return {"events": list(KINDS), "desktop": on, "feed": True, "slack": None}
 
 
 @functools.lru_cache(maxsize=1)
@@ -56,14 +66,22 @@ def rules():
 
 
 def _why(ids):
+    """What the first of rules `ids` says in words: a pack rule's reason, else a reserved id's (the engine's and the
+    signer's own), else that it is a rule of the person's own policy."""
+    from tracekit.policy2.compile import reserved_reason
     known = rules()
-    said = [known[i]["reason"] for i in ids if i in known and known[i].get("reason")]
-    return (said[0] if said else "something the policy watches").rstrip(".")
+    said = [known[i]["reason"] if i in known and known[i].get("reason") else reserved_reason(i) for i in ids]
+    return next((x for x in said if x), "a rule in your own policy").rstrip(".")
+
+
+def _ids(ids):
+    """The rule ids, last in a sentence: for a person who looks a rule up, never what the sentence is about."""
+    return f" Rules: {', '.join(ids)}." if ids else ""
 
 
 def call_frag(e):
     """The viewer's link fragment that opens the call of record `e`: its run and the record's seq."""
-    return f"#run={e.get('run_id', '')}&seq={e.get('run_seq', 0)}"
+    return f"#call={e.get('run_id', '')}:{e.get('run_seq', 0)}"
 
 
 def run_frag(run_id):
@@ -135,7 +153,7 @@ class Viewer:
                 if not (view_base(self.home) or "").startswith(url):   # not the one an earlier start wrote
                     self._forget()
                 return
-            env = {k: os.environ[k] for k in autospawn._ENV if k in os.environ}
+            env = autospawn.environ()   # the runtime dir too: the viewer reads the signer's content on its socket
             with open(os.path.join(self.home, LOG_FILE), "ab") as log:   # why a viewer didn't start is kept
                 self.proc = subprocess.Popen(
                     [*autospawn.PYTHON, "-m", "tracekit", "view", "--dev", "--host", "127.0.0.1", "--port", str(port)],
@@ -171,16 +189,51 @@ class Viewer:
             self._forget()
 
 
+APPS = {"claude-code": "Claude Code"}   # approval.harness's `harness`, as a person names the app
+
+
 def _where(d):
-    return f"{d.get('tool', 'a tool')}; {', '.join(d.get('rule_ids') or ())}".rstrip("; ")
+    return d.get("tool", "a tool")
+
+
+def _who(hold):
+    """What a person calls the agent that answers `hold`: the AI approver (approval_agent) or another agent approver."""
+    return "The AI approver" if hold["ai"] else "An agent approver"
+
+
+def _ended(reason, hold):
+    """What happened to an approval that expired (approval.expired's `reason`, and who allowed it before), as a
+    sentence start that ends with what did not happen: the call did not run."""
+    person = f"{'A break-glass approver' if hold.get('break_glass') else 'A person'} ({str(hold.get('by') or '?')[:64]})"
+    by = {"person": person, "agent": _who(hold)}.get(hold.get("answered"))
+    if reason in ("hold", "quarantine"):
+        return "An incident hold ended this approval, so this call did not run"
+    if reason == "run_final":
+        return (f"{by} allowed this, but the run ended before the agent ran it, so it did not run" if by else
+                "The run ended before anyone answered, so this call did not run")
+    if reason == "consume_window" or by:
+        return f"{by or 'It'} allowed this, but the agent didn't run it in time, so it did not run"
+    return "Nobody answered in time, so this call did not run"
 
 
 class Words:
     """Records to sentences, one signer's stream at a time: it remembers a call between its decision and its result."""
 
-    def __init__(self):
-        self.calls = collections.OrderedDict()   # tool_use_id -> [tool, what it is, whether it ran under an approval]
+    def __init__(self, person_wait_s=None, lookup=None):
+        self.person_wait_s = person_wait_s   # the signer's approvals.person_wait_s: how long the person has before an agent may answer
+        self.lookup = lookup   # approval_id -> the signer's own record of that approval (service._notice_info), or None
+        self.calls = collections.OrderedDict()   # tool_use_id -> [tool, what it is, whether it ran under an approval or the app's allow, the app]
         self.decisions = {}                      # decision_id -> (tool, rule_ids), until its approval request
+        self.windows = {}                        # (run, spool.window's run_seq) -> [window, its lines' tally, lines seen]
+        self.asked = collections.OrderedDict()   # approval_id -> what is known of a hold, for what happens to it after
+
+    def _hold(self, aid):
+        """What is known of approval `aid`: from this stream's own request, else the signer's record of it, which
+        outlives a restart. {tool, why, ai (the AI approver's, not a rule's agent approver), eligible, shadow, answered
+        (who allowed it: person or agent)} or None."""
+        if self.lookup and (got := self.lookup(aid)):
+            return {**got, "why": _why(got["rule_ids"])}
+        return self.asked.get(aid)
 
     def _keep(self, table, key, value):
         table[key] = value
@@ -188,37 +241,102 @@ class Words:
             table.pop(next(iter(table)))
 
     def __call__(self, e):
-        """(kind, sentence, viewer link fragment) of record event `e`, or None when it is none to tell."""
+        """(kind, sentence, viewer link fragment) of record event `e`, or None when it is none to tell. The sentence is
+        one line whatever the agent put in the tool name or any other field it chose (one_line)."""
+        said = self._say(e)
+        return said and (said[0], one_line(said[1]), said[2])
+
+    def _say(self, e):
         t, d = e["type"], e["data"]
         if t == "policy.decision":
             ids, tool = d.get("rule_ids") or [], d.get("tool", "a tool")
             if d["decision"] == "deny":
-                return ("deny", f"Your agent tried this and Tracekit stopped it: {_why(ids)} ({_where(d)}).",
+                return ("deny", f"Your agent tried this and Tracekit stopped it: {_why(ids)} ({_where(d)}).{_ids(ids)}",
                         call_frag(e))
             if d["decision"] == "ask":
                 self._keep(self.decisions, d.get("decision_id"), (tool, ids))
                 self._keep(self.calls, d.get("tool_use_id"), [tool, _why(ids), False])
                 return None
+            grant = (e.get("ext") or {}).get("grant")
+            if "TK-GRANT" in ids and isinstance(grant, dict) and grant.get("id"):
+                return ("doing", f"Your agent is doing this without a stop: your grant {grant['id']} covers it "
+                                 f"({tool}).{_ids(ids)}", call_frag(e))
             known = rules()
             secret = any(known.get(i, {}).get("label") == "secrets_access" for i in ids)
             risky = secret or any(known.get(i, {}).get("when") for i in ids)
             if risky:
                 what = "reading a secret" if secret else _why([i for i in ids if known.get(i, {}).get("when")])
                 self._keep(self.calls, d.get("tool_use_id"), [tool, what, True])
-                return ("doing", f"Your agent is {what if secret else 'doing something risky: ' + what} ({_where(d)}).",
+                return ("doing", f"Your agent is {what if secret else 'doing something risky: ' + what} ({_where(d)}).{_ids(ids)}",
                         call_frag(e))
             return None
         if t == "approval.request":
             tool, ids = self.decisions.get(d.get("decision_id"), ("a tool", d.get("rule_ids") or []))
-            return "ask", (f"Your agent is trying this and waits for you: {_why(ids)} ({tool}; {', '.join(ids)}). Are you sure? "
-                           f"`tracekit approvals show {d['approval_id']}`"), f"#approval={d['approval_id']}"
+            aid, agent = d["approval_id"], d.get("agent") or {}
+            self._keep(self.asked, aid, {"tool": tool, "why": _why(ids), "ai": bool(d.get("ai")),
+                                         "eligible": bool(agent.get("eligible")), "shadow": False, "answered": None})
+            hold = {**self.asked[aid], **{k: v for k, v in (self._hold(aid) or {}).items() if k != "tool"}}
+            who = _who(hold)
+            wait = f"within {self.person_wait_s} s" if self.person_wait_s else "soon"
+            prec = ", ".join(((d.get("ai") or {}).get("precedents") or {}).get("approve", ())[:3])
+            then = ("" if not hold["eligible"] else
+                    f" {who} will only suggest what to do; you decide." if hold["shadow"] else
+                    f" If you don't answer {wait}, the AI approver may decide, relying on your approval of {prec}; "
+                    "you will be told." if prec else
+                    f" If you don't answer {wait}, {who[0].lower() + who[1:]} may decide; you will be told.")
+            return "ask", (f"Your agent is trying this and waits for you: {_why(ids)} ({tool}). Are you sure? "
+                           f"`tracekit approvals show {aid}`.{then}{_ids(ids)}"), f"#approval={aid}"
+        if t in ("approval", "approval.escalated", "approval.expired", "approval.suggested") and \
+                (hold := self._hold(d.get("approval_id"))):
+            tool, why, aid = hold["tool"], hold["why"], d["approval_id"]
+            frag, who = f"#approval={aid}", _who(hold)
+            said = f' It said: "{d["reason"][:200]}" (model output).' if t != "approval.expired" and d.get("reason") else ""
+            if t == "approval.expired":
+                return "deny", f"{_ended(d.get('reason'), hold)}: {why} ({tool}). `tracekit approvals show {aid}`.", frag
+            if t == "approval.escalated":
+                by = (f"{who} handed this to you" + (f', saying "{d["reason"][:200]}" (model output)' if d.get("reason")
+                                                     else "") if d.get("by") == "agent" else
+                      f"This is yours to decide ({d.get('reason') or 'no agent approver can answer it now'})")
+                return "ask", f"{by}: {why} ({tool}). Are you sure? `tracekit approvals show {aid}`.", frag
+            if t == "approval.suggested":
+                return "ask", (f"{who} suggests you {'approve' if d.get('decision') == 'approve' else 'reject'} this: "
+                               f"{why} ({tool}).{said} You decide: `tracekit approvals show {aid}`."), frag
+            if d.get("approver_kind") != "agent":
+                if d.get("decision") == "approve" and aid in self.asked:
+                    self.asked[aid]["answered"] = "person"
+                return None
+            if aid in self.asked and d.get("decision") == "approve":
+                self.asked[aid]["answered"] = "agent"
+            relied = ", ".join(((d.get("relied_on") or {}).get("precedents") or {}).get("approve", ())[:3])
+            basis = f" It relied on your earlier approval {relied}." if relied else ""
+            if d["decision"] == "approve":
+                return "doing", (f"{who} allowed this: {why} ({tool}).{basis}{said} Undo it before it runs: "
+                                 f"`tracekit approvals revoke {aid}`."), frag
+            return "deny", f"{who} rejected this and it did not run: {why} ({tool}).{said} `tracekit approvals show {aid}`.", frag
         if t == "approval.consumed" and d.get("tool_use_id") in self.calls:
             self.calls[d["tool_use_id"]][2] = True
+            return None
+        if t == "ext" and d.get("name") == "approval.harness" and d.get("in_place_of_gap") and d.get("tool_call_id") in self.calls:
+            self.calls[d["tool_call_id"]][2:] = [True, APPS.get(d.get("harness"), "the app")]
+            return None
+        if t == "ext" and d.get("name") == "spool.window" and isinstance(d.get("lines"), int):
+            self._keep(self.windows, (e.get("run_id"), e.get("run_seq")), [d, {"allowed": 0, "blocked": 0, "asked": 0}, 0])
+            return self._window(e, (e.get("run_id"), e.get("run_seq"))) if d["lines"] == 0 else None
+        if t == "ext" and d.get("name") == "spool.event":
+            key = (e.get("run_id"), d.get("window_seq"))
+            w = self.windows.get(key)
+            if w:
+                if d.get("decision") in w[1]:
+                    w[1][d["decision"]] += 1
+                w[2] += 1
+                if w[2] >= w[0]["lines"]:
+                    return self._window(e, key)
             return None
         if t == "tool.result":
             call = self.calls.pop(d.get("tool_use_id"), None)
             if call and call[2] and d.get("ok"):
-                return "did", f"Your agent just did this: {call[1]} ({call[0]}).", call_frag(e)
+                after = f" after you allowed it in {call[3]}" if len(call) > 3 else ""
+                return "did", f"Your agent just did this{after}: {call[1]} ({call[0]}).", call_frag(e)
             return None
         if t == "capture.gap":
             if d.get("kind") == "executed_against_policy":
@@ -227,8 +345,19 @@ class Words:
             return "gap", f"The record has a gap: {d.get('reason') or d.get('kind', 'unknown')}.", call_frag(e)
         if t in INCIDENT:
             return "incident", (f"Tracekit {t.replace('.', ' ')}: {d.get('trigger') or d.get('state') or 'see the viewer'}"
-                                f"{' (' + ', '.join(d['rule_ids']) + ')' if d.get('rule_ids') else ''}."), run_frag(e.get("run_id", ""))
+                                f".{_ids(d.get('rule_ids'))}"), run_frag(e.get("run_id", ""))
         return None
+
+
+    def _window(self, e, key):
+        """The `gap` notice of a spool window once its lines have come (spool.sentence), with what its integrity check
+        found; None for a window that carries no call and found nothing."""
+        d, tally, _ = self.windows.pop(key)
+        if not any(tally.values()) and d.get("integrity") == "ok":
+            return None
+        said = spool.sentence(d.get("from_ts"), d.get("to_ts"), tally, APPS.get(d.get("agent"), "the app"))
+        return "gap", said + ("" if d.get("integrity") == "ok" else f" Its integrity check says: {d.get('integrity')}."), \
+            f"#run={e.get('run_id')}&seq={key[1]}"
 
 
 def load(section, base, path):
@@ -263,12 +392,28 @@ def targets(notices, data_dir):
         ("slack", notices["slack"]) if notices["slack"] else (None, None)) if fmt]
 
 
+SEE = re.compile(r"\s*\[see it: [^\]]*\]\s*$")
+OPEN_IT = "Open it: tracekit view --dev"
+SHORT = 200   # characters of a sentence on the desktop
+
+
+def shorten(text, limit=SHORT):
+    """`text` on one line, cut at a space (never inside a word or a link) with an ellipsis when it is over `limit`."""
+    text = one_line(text)
+    if len(text) <= limit:
+        return text
+    return text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:") + "\u2026"
+
+
 def command(text):
     """The command that shows `text` as a desktop notification (osascript on macOS, notify-send on Linux where it is
-    installed), or None. lean: no Windows toast; PowerShell's needs a registered app id, add it if Windows signers
-    matter"""
+    installed), or None. A desktop notification can't be clicked open (osascript's belongs to Script Editor), so the
+    text has no link: the sentence cut at a word, then the command that opens the viewer (an ask already has its own).
+    lean: no Windows toast; PowerShell's needs a registered app id, add it if Windows signers matter"""
     import shutil
-    text = "".join(c for c in " ".join(text.split()) if c.isprintable())[:200]
+    text = shorten(SEE.sub("", text))
+    if "`tracekit " not in text:
+        text = f"{text} {OPEN_IT}"
     if sys.platform == "darwin":
         quoted = '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
         return ["osascript", "-e", f'display notification {quoted} with title "Tracekit"']
@@ -298,6 +443,22 @@ def feed(path, texts):
             f.write(json.dumps({"ts": time.strftime("%H:%M:%S"), "text": text}) + "\n")
 
 
+def told(text):
+    """A feed line on one line: the sentence through one_line, the signer's own closing `[see it: ...]` as it is."""
+    m = SEE.search(text)
+    return f"{one_line(text[:m.start()])} {m.group().strip()}" if m else one_line(text)
+
+
+LINK = re.compile(r"\[see it: (https?://[^\s\]]+)\]$")
+
+
+def links(text):
+    """`text` on one line, its closing `[see it: URL]` (the signer's own, appended after the sentence) a terminal
+    hyperlink (OSC 8), so a link that wraps over lines still opens whole on a click; a URL in the sentence is only text."""
+    text = told(text)
+    return LINK.sub(lambda m: f"[see it: \x1b]8;;{m[1]}\x1b\\{m[1]}\x1b]8;;\x1b\\]", text)
+
+
 def watch(path, out, follow=True, poll_s=0.5, stop=lambda: False):
     """Print the sentences of the feed at `path` as `HH:MM:SS sentence`; with `follow`, the new ones as they come, until
     `stop()` (from the end of the file: what was told before is not told again)."""
@@ -314,7 +475,7 @@ def watch(path, out, follow=True, poll_s=0.5, stop=lambda: False):
         for line in lines.decode("utf-8", "replace").splitlines():
             try:
                 x = json.loads(line)
-                print(f"{x['ts']} {x['text']}", file=out, flush=True)
+                print(f"{x['ts']} {links(x['text']) if out.isatty() else told(x['text'])}", file=out, flush=True)
             except (ValueError, KeyError, TypeError):
                 continue
         if not follow or stop():

@@ -121,8 +121,9 @@ class TestHttps(unittest.TestCase):
         pki = Pki(tmpdir(self))
         url = https_server(self, pki, Refuses)
         def open_sockets():
-            return {id(s) for s in gc.get_objects() if isinstance(s, ssl.SSLSocket) and s.fileno() != -1}
-        before = open_sockets()   # the server's listener
+            return {id(s) for s in gc.get_objects()   # the client's: the server's handler thread closes its own a moment later
+                    if isinstance(s, ssl.SSLSocket) and not s.server_side and s.fileno() != -1}
+        before = open_sockets()
         try:
             k8s_sa._https("GET", url, ssl.create_default_context(cafile=pki.path))
         except ValueError as e:

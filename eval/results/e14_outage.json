@@ -15,7 +15,14 @@
     "a_fail_closed": {
       "blocked": 20,
       "calls_while_down": 20,
-      "ok": true
+      "named_after_recovery": 20,
+      "ok": true,
+      "window": {
+        "after_its_gap": true,
+        "integrity": "ok",
+        "lines": 20,
+        "missed_events": 20
+      }
     },
     "b_fail_open": {
       "calls_while_down": 20,
@@ -25,31 +32,18 @@
       "client_seqs_recorded": [
         0,
         21,
-        22,
-        23,
-        24,
-        25,
-        26,
-        27,
-        28,
-        29,
-        30,
-        31,
-        32,
-        33,
-        34,
-        35,
-        36,
-        37,
-        38,
-        39,
-        40,
-        41
+        22
       ],
       "fsck_problems": [],
       "ok": true,
       "ran": 20,
-      "reported_after_recovery": 20
+      "reported_after_recovery": 20,
+      "window": {
+        "after_its_gap": true,
+        "integrity": "ok",
+        "lines": 20,
+        "missed_events": 20
+      }
     },
     "c_restart": {
       "approval_after_restart": "approved",
