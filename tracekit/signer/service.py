@@ -6953,10 +6953,11 @@ class SignerService:
                 else:
                     seen = [run, self.log.runs.get(top) or {}]   # an orphan sent before its agent span arrived
                     if how == "unseen":   # ... or in the run of the agent it was in when it was first sent
-                        if siblings is None:
-                            siblings = self._agent_runs_of(tenant, tid)
-                        seen += siblings + list(registered.values())
-                    new = [r for r in recs if not any(f"{sid}:{r[0]}" in x.get("spans", ()) for x in seen)]
+                        if siblings is None:   # one pass over the trace's agent runs, then a lookup per record
+                            siblings = set().union(*(x.get("spans", ()) for x in self._agent_runs_of(tenant, tid)))
+                        seen += registered.values()
+                    new = [r for r in recs if not any(f"{sid}:{r[0]}" in x.get("spans", ()) for x in seen)
+                           and not (how == "unseen" and f"{sid}:{r[0]}" in siblings)]
                     out["accepted" if new else "duplicate"] += 1
                     if new and how == "unseen" and agents:
                         self._unplaced(tx, run, sid, pid)
