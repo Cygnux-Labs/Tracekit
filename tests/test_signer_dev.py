@@ -480,6 +480,24 @@ class DevSignerEndToEnd(unittest.TestCase):
         self.assertIn("Integrity: VERIFIED.", self.cli("verify", "closed.tkb", "--trust", "trust.json", "--detail"))
         self.assertNotIn("has no run.final", self.cli("export", "--v2", "--run", run.run_id, "-o", "again.tkb"))
 
+    @pytest.mark.serial
+    def test_an_export_given_a_deadline_that_passed_waits_no_more(self):
+        """#1228's review: `tracekit last` hands the export its own deadline, so the two wait 15 s in all, not 30."""
+        with mock.patch.dict(os.environ, {"TRACEKIT_DEV_GRACE": "60"}):
+            c = Client()   # a grace window longer than any wait: the run stays closing
+        self.addCleanup(c.close)
+        with c.run("e2e") as run:
+            run.decide("c1", "Bash", '{"command": "ls"}')
+            run.complete("c1")
+        a = mock.Mock(run=run.run_id, run_set=False, dev=True, config=None, tenant="default", otel=False,
+                      otel_endpoint=None, with_findings=False, json=True, data_dir=None,
+                      out=os.path.join(self.dir, "late.tkb"), deadline=time.monotonic())
+        start = time.monotonic()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli._export_v2(a), 0)
+        self.assertLess(time.monotonic() - start, cli.LAST_WAIT_S / 2)
+        self.assertIs(json.loads(out.getvalue())["final"], False)
+
     def test_the_dev_user_signs_findings_about_its_runs_and_they_read_self_asserted(self):
         """The dev signer lists its user in analyzers (#309): a findings run about the user's own run signs a finding,
         which the verifier labels self-asserted, the dev user being the agent too."""
