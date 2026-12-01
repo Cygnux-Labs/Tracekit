@@ -581,3 +581,12 @@ class FalseStops(unittest.TestCase):
             "python3 -c \"import os; os.system('pkill -f tracekitd')\"",
             "python3 -c \"import subprocess; subprocess.run(['systemctl', 'stop', 'tracekit'])\"",
             "awk 'BEGIN { system(\"pkill tracekitd\") }'", "git config alias.z '!pkill tracekitd'")
+
+    def test_a_windows_process_stop_that_names_tracekit_is_denied(self):
+        # PowerShell's Stop-Process (and its alias spps) and taskkill stop the signer as pkill does when a word after
+        # them names tracekit, at the command's position as the other process names (418c383dfe dropped them)
+        self.assert_denied("TK-D007", "Stop-Process -Name tracekitd -Force", "stop-process -name tracekitd",
+                           "spps -Name tracekitd", "taskkill /IM tracekit.exe /F", "taskkill.exe /F /IM tracekitd.exe",
+                           "python3 -c \"import os; os.system('taskkill /IM tracekitd.exe /F')\"")
+        self.assert_not("TK-D007", "Stop-Process -Name notepad -Force", "taskkill /IM chrome.exe /F",
+                        "echo 'Stop-Process -Name tracekitd'", 'git commit -m "taskkill tracekit"')
