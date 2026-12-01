@@ -8,6 +8,7 @@ everything before them) is that answer once the page's expandRun (terminal.html)
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -171,6 +172,22 @@ class Detail(unittest.TestCase):
         run = long_run(self.tmp, 150)
         self.assertLess(len(json.dumps(run_detail(run, compact=True), default=str)), 3_000_000)
         self.assertGreater(len(json.dumps(run_detail(run), default=str)), 8_000_000)   # 12 MB
+
+    def test_the_answer_is_the_same_under_any_hash_seed(self):
+        """A set's order changes with the hash seed, so anything built from one reordered across viewer restarts (an
+        alert's "Reached from" list did): each saved run's answer, in two processes of different seeds."""
+        rt = Runtime({"m": lambda ctx, **k: "x"}, {"send_email": lambda **a: "ok"}, signer=False, out_dir=self.tmp,
+                     run_id="reach")
+        a = rt.agent("a")
+        a.act("send_email", {"to": "team"}, sensitive=True, decision=a.decide(
+            [a.observe(f"page {i}", source=f"web:p{i}") for i in range(8)], model="m"))
+        paths = [rt.finish().path] + [p for p in (build(tempfile.mkdtemp(dir=self.tmp)).path
+                                                  for name, build in RUNS.items() if "200" not in name) if p]
+        code = ("import json, sys; from tracekit.why import load_run; from tracekit.why.view import run_detail; "
+                "print(json.dumps([run_detail(load_run(p)) for p in sys.argv[1:]], default=str))")
+        self.assertEqual(len({subprocess.run([sys.executable, "-c", code, *paths], capture_output=True, check=True,
+                                             env={**os.environ, "PYTHONHASHSEED": seed}).stdout
+                              for seed in ("1", "2")}), 1)
 
 
 class Cache(unittest.TestCase):

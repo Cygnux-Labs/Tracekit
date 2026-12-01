@@ -632,6 +632,17 @@ class Alerts(unittest.TestCase):
         run.of_type("action")[-1]["status"] = "blocked"
         self.assertEqual([s for s, _, _ in mine()], ["high"])
 
+    def test_a_reach_alert_names_its_sources_in_the_runs_order(self):
+        """They came from a set, whose order changes with the hash seed: the list reordered across viewer restarts."""
+        rt = Runtime({"m": lambda ctx, **k: "x"}, {"send_email": lambda **a: "ok"}, signer=False)
+        a = rt.agent("a")
+        pages = [a.observe(f"page {i}", source=f"web:p{i}") for i in range(8)]
+        a.act("send_email", {"to": "team"}, decision=a.decide(pages, model="m"), sensitive=True)
+        run = rt.finish()
+        self.assertEqual([x["detail"] for x in alerts(run, build_graph(run, infer=False))
+                          if x["title"].endswith("is downstream of untrusted input")],
+                         ["Reached from " + ", ".join(f"web:p{i}" for i in range(8)) + ". Reach is not cause; test it."])
+
     def test_a_value_the_task_holds_as_the_signers_index_reads_it_is_not_one_only_untrusted_content_supplied(self):
         """The task gives the IBAN in groups, the bill as one string: why's search read the task as not holding it, and
         the high alert said only untrusted content supplied it. A value the task doesn't hold still gets it."""
