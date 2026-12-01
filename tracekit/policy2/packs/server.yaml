@@ -10,7 +10,7 @@
 
 extends: [coding.yaml, browser.yaml, server-data.yaml, server-net.yaml, server-cloud.yaml, server-comms.yaml,
           server-core.yaml]
-version: '2026.11-server-26'
+version: '2026.11-server-27'
 description: server-hosted agents (coding, browser and server packs; irreversible actions ask; the rest, unmapped tools included, runs and is recorded)
 unknown_tools: ask
 
@@ -63,6 +63,9 @@ asked:
   - TK-D012
   - TK-D013
   - TK-A054
+  # code Tracekit can't read, as TK-SHELL-HIDDEN: an IPython cell in gptme, an MCP server gptme loads
+  - TK-A063
+  - TK-A065
 
 # untrusted content: web pages and HTTP responses, browser pages and MCP tools' results (the packs above add WebFetch
 # and WebSearch). The packs map no tool that reads mail, tickets or documents; a deployment lists its own (read_inbox,

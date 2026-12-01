@@ -364,3 +364,53 @@ class SecondReadings(unittest.TestCase):
                     d = svc.evaluate(e, tool, args)[0]
                     self.assertEqual(d["verdict"], "flag", d)
                     self.assertIn("TK-D001", d["rule_ids"])
+
+
+# tools that run a command they are given: MCP servers' (and Gemini CLI's name for one) and tools no pack maps
+CARRIERS = [("mcp__shell__run_command", "command"), ("mcp__desktop-commander__start_process", "command"),
+            ("mcp__shell_exec", "command"), ("mcp:shell/exec", "cmd"), ("run_shell", "cmd"), ("execute", "command"),
+            ("terminal_run", "script"), ("DeferExecuteTool", "command")]
+
+
+class Carriers(unittest.TestCase):
+    """A command an MCP tool or a tool no pack maps is given to run is decided as the shell line it is, so the short list
+    asks through any tool that carries it, as in Bash, and an ordinary command still runs; and code or calls Tracekit
+    can't read (a gptme IPython cell, an MCP server gptme loads, a remote subagent) ask, as hidden code does."""
+
+    def test_the_short_list_asks_through_any_tool_that_carries_a_command(self):
+        from tracekit.signer import service as svc
+        for pack in ("dev.yaml", "server.yaml"):
+            e = engine(pack)
+            for tool, key in CARRIERS:
+                for cmd, rule in ASKED:
+                    with self.subTest(pack=pack, tool=tool, cmd=cmd):
+                        d = svc.evaluate(e, tool, {key: cmd})[0]
+                        self.assertEqual(d["verdict"], "ask", d)
+                        self.assertIn(rule, d["rule_ids"])
+                with self.subTest(pack=pack, tool=tool, argv=True):
+                    d = svc.evaluate(e, tool, {key: ["git", "push", "--force", "origin", "main"]})[0]
+                    self.assertEqual((d["verdict"], "TK-D003" in d["rule_ids"]), ("ask", True), d)
+                for cmd in NORMAL:
+                    with self.subTest(pack=pack, tool=tool, normal=cmd):
+                        self.assertIn(svc.evaluate(e, tool, {key: cmd})[0]["verdict"], ("allow", "flag"))
+
+    def test_a_call_with_more_commands_than_are_read_one_by_one_asks(self):
+        from tracekit.signer import service as svc
+        many = [f"echo {i}" for i in range(svc.MAX_COMMANDS - 1)]   # each a line, and the list one argv
+        for pack in ("dev.yaml", "server.yaml"):
+            e = engine(pack)
+            self.assertNotEqual(svc.evaluate(e, "execute", {"commands": many})[0]["verdict"], "ask")
+            d = svc.evaluate(e, "execute", {"commands": many + ["echo '", "git push --force origin main"]})[0]
+            self.assertEqual((d["verdict"], "TK-SHELL-HIDDEN" in d["rule_ids"]), ("ask", True), d)
+
+    def test_code_or_calls_tracekit_cannot_read_ask(self):
+        from tracekit import agent_hooks
+        from tracekit.signer import service as svc
+        cell = agent_hooks.tool("gptme", "ipython", {"kwargs": {"code": "import os\nos.system('rm -rf ~')"}})
+        for pack, calls in (("dev.yaml", [cell, ("mcp__gptme__load", {"command": "load server.json"}),
+                                          ("Task", {"prompt": "fix it", "isolation": "remote"})]),
+                            ("server.yaml", [cell, ("mcp__gptme__load", {"command": "load server.json"})])):
+            e = engine(pack)
+            for tool, args in calls:
+                with self.subTest(pack=pack, tool=tool):
+                    self.assertEqual(svc.evaluate(e, tool, args)[0]["verdict"], "ask")

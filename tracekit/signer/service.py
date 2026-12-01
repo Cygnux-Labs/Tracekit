@@ -323,6 +323,7 @@ import os
 import pathlib
 import re
 import secrets
+import shlex
 import signal
 import socket
 import stat
@@ -518,6 +519,30 @@ _MOVE_KEYS = ("source", "destination", "source_path", "destination_path", "from"
 _FILE_KEYS = ("filePath", "filename", "file", "file_name", "target", "uri", "relative_path", "pathInProject")
 
 
+# the most command lines one call carries that evaluate reads one by one; a call with more is held as code no one reads
+MAX_COMMANDS = 32
+
+
+def _commands(args):
+    """The command lines a call gives a tool to run, as TK-S010 and TK-A062 find them (engine._runs): each string under a
+    command argument (privacy.COMMAND_KEYS, its name in any case, at any depth), and a list of strings there each as a
+    line and together as one argv; each once."""
+    out = []
+
+    def walk(value):
+        items = value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ()
+        for key, v in items:
+            if isinstance(key, str) and key.lower() in privacy.COMMAND_KEYS:
+                if isinstance(v, str):
+                    out.append(v)
+                elif isinstance(v, list) and v and all(isinstance(x, str) for x in v):
+                    out.extend([*v, shlex.join(v)])
+            walk(v)
+
+    walk(args)
+    return list(dict.fromkeys(out))
+
+
 def _as_file_tool(tool, args):
     """A FILE_TOOLS call's arguments as its file tool reads them: `paths`, every path a path key names (Hermes reads
     `path`, LangChain `file_path`, other servers _FILE_KEYS: a decoy under another is decided too), each file a V4A
@@ -650,6 +675,21 @@ def evaluate(policy, tool, args, hint=None, untrusted=None):
             # PowerShell's own syntax, which bash can't read, isn't held for that alone (TK-SHELL-PARSE is no pack rule)
             b = policy.decide("Bash", args, untrusted=untrusted)
             d = _stricter(d, b) if _kept(policy, b) else _carry(policy, d, b)
+        if cls in ("unknown", "mcp") and tool.casefold() != "powershell":
+            # a tool no pack maps, or an MCP tool, given a command to run (what TK-S010 and TK-A062 read): each command
+            # is also decided as the shell line it is, which counts as the PowerShell line does, so a push to main or a
+            # recursive delete of the home is decided the same through any tool that carries it. A call carrying more
+            # lines than evaluate reads one by one is held as code no one reads (TK-SHELL-HIDDEN where a line the
+            # parser can't read runs; else TK-SHELL-PARSE in on_parse_error's section)
+            commands = _commands(args)
+            for text in commands[:MAX_COMMANDS]:
+                b = policy.decide("Bash", {"command": text}, untrusted=untrusted)
+                d = _stricter(d, b) if _kept(policy, b) else _carry(policy, d, b)
+            if len(commands) > MAX_COMMANDS:
+                unread = policy.policy.get("on_parse_error", "ask")
+                d = _stricter(d, {"verdict": "ask" if unread == "flag" else unread,
+                                  "rule_ids": [engine.HIDDEN_EXEC if unread == "flag" else "TK-SHELL-PARSE"],
+                                  "policy_hash": policy.policy_hash, "engine": policy.engine})
         for mcp in mcps:
             if mcp != tool:
                 d = _stricter(d, policy.decide(mcp, args, untrusted=untrusted))
