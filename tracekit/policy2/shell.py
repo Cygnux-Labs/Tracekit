@@ -5168,8 +5168,8 @@ class _Parser:
         if files or others:
             made = self.ctx["made_files"]
             crafted = text is not None or not words or not (
-                words[0] in _READERS or words[0] in _ECHOERS or words[0] == "git") or "*" in made or globbed and made or \
-                any(base_name(w) in made for w in list(words[1:]) + ins)
+                words[0] in _READERS or words[0] in _ECHOERS or words[0] == "git") or "*" in made or \
+                any(globs) and made or any(base_name(w) in made for w in list(words[1:]) + ins)
             for (name, append), made in [(f, text) for f in files] + [(f, None) for f in others]:
                 if not name.startswith(("/dev/", "/proc/")):   # a device keeps nothing to run
                     key = base_name(name)

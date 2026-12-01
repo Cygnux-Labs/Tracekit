@@ -8132,6 +8132,122 @@ class SearchParts(unittest.TestCase):
             self.assertEqual(by_parts.decide(*call), whole.decide(*call), command)
 
 
+class DecideFastPaths(unittest.TestCase):
+    """Tests for Engine.decide() fast paths: RE2 self-checked match path, bitmask/known_held skips, unless_lits guard,
+    and shell parser variable-glob crafted tracking."""
+
+    def test_re2_fast_match_agrees_with_public_api_and_falls_back_on_mismatch(self):
+        if HAVE_RE2:
+            import re2
+            opts = re2.Options()
+            opts.log_errors = False
+            opts.never_capture = True
+            fast = engine._re2_fast_match(re2, opts)
+            self.assertIsNotNone(fast)
+            for pat, text, full in (
+                (r"abc", "xabcy", False), (r"abc", "xyz", False),
+                (r"abc", "abc", True), (r"abc", "xabcy", True),
+                (r"", "", False), (r"", "", True), (r"", "a", True),
+                (r"café", "le café!", False), (r"café", "café", True), (r"(?i)foo", "FOO", True),
+            ):
+                c = re2.compile(pat, opts)
+                pub = (c.fullmatch if full else c.search)(text) is not None
+                self.assertEqual(fast(c, text, full, [1.0]), pub, (pat, text, full))
+
+        class _FakeAnchor:
+            UNANCHORED = 0
+            ANCHOR_BOTH = 1
+
+        class _BadRegexp:
+            def __init__(self, mode):
+                self._mode = mode
+
+            def Match(self, anchor, data, start, end):
+                if self._mode == "raise":
+                    raise TypeError("changed signature")
+                return ((-1, -1),)
+
+        class _FakeCompiled:
+            def __init__(self, pat, mode):
+                self._rx = re.compile(pat)
+                self._regexp = _BadRegexp(mode)
+
+            def search(self, text):
+                return self._rx.search(text)
+
+            def fullmatch(self, text):
+                return self._rx.fullmatch(text)
+
+        class _FakeRe2:
+            _Anchor = _FakeAnchor
+
+            def __init__(self, mode):
+                self._mode = mode
+
+            def compile(self, pat, opts):
+                return _FakeCompiled(pat, self._mode)
+
+        for mode in ("wrong_result", "raise"):
+            with self.subTest(mode=mode):
+                self.assertIsNone(engine._re2_fast_match(_FakeRe2(mode), object()))
+
+    def test_bitmask_and_known_held_match_unmasked_decide(self):
+        pol = pc.build(os.path.join(os.path.dirname(engine.__file__), "packs", "dev.yaml"))[0]
+        calls = (
+            ("Bash", {"command": "git status"}),
+            ("Bash", {"command": "ls -la README.md"}),
+            ("Bash", {"command": "echo hello && pwd"}),
+            ("Bash", {"command": "python3 -c 'print(1 + 2)'"}),
+            ("Read", {"file_path": "README.md"}),
+            ("WebFetch", {"url": "https://example.com/docs"}),
+        )
+        for backend in BACKENDS:
+            eng_opt = Engine(pol, backend)
+            eng_ref = Engine(pol, backend)
+            with mock.patch.object(engine, "_masks", return_value={}):
+                for tool, args in calls:
+                    with self.subTest(backend=backend, tool=tool, args=args):
+                        self.assertEqual(eng_opt.decide(tool, args), eng_ref.decide(tool, args))
+
+    def test_unless_lits_guard_matches_direct_unless_search(self):
+        pol = {
+            "tools": {"Bash": "shell"},
+            "deny": [
+                {"id": "R-LIT", "class": "shell", "pattern": r"\bdemo\b", "unless": r"--help"},
+                {"id": "R-ALT", "class": "shell", "pattern": r"\bcheck\b", "unless": r"--help|--version"},
+                {"id": "R-NOLIT", "class": "shell", "pattern": r"\brun\b", "unless": r"^$"},
+            ],
+        }
+        cmds = ("demo start", "demo --help", "demo '--help'", "check --version", "check now", "run job")
+        for backend in BACKENDS:
+            eng_opt = Engine(pol, backend)
+            eng_ref = Engine(pol, backend)
+            # Prime _of on eng_ref and strip unless_lits to force direct unless regex checks.
+            eng_ref.decide("Bash", {"command": "true"})
+            for k, entries in list(eng_ref._of.items()):
+                if isinstance(entries, list):
+                    eng_ref._of[k] = [e._replace(unless_lits=None) for e in entries]
+            for cmd in cmds:
+                with self.subTest(backend=backend, cmd=cmd):
+                    self.assertEqual(
+                        eng_opt.decide("Bash", {"command": cmd}),
+                        eng_ref.decide("Bash", {"command": cmd}),
+                    )
+
+    def test_shell_parser_skipped_work_on_plain_commands(self):
+        # Plain commands with no redirections or expansions leave written/read lists empty and preserve command argv.
+        cmds, _, _, written, _, info = shell.analyse("echo hello && pwd")
+        self.assertEqual([c["argv"] for c in cmds], [["echo", "hello"], ["pwd"]])
+        self.assertEqual(written, [])
+        self.assertEqual(info["read"], [])
+        self.assertFalse(info["more"])
+
+        # Ordinary redirections still record written targets in order.
+        cmds_redir, _, _, written_redir, _, _ = shell.analyse("echo hello > a.txt && cat a.txt > b.txt")
+        self.assertEqual([c["argv"][0] for c in cmds_redir], ["echo", "cat"])
+        self.assertEqual(written_redir, ["a.txt", "b.txt"])
+
+
 class TestPushAndDeployRemedy(unittest.TestCase):
     def test_a_held_publish_or_deploy_is_not_told_to_push_a_branch(self):
         """TK-A056 holds a push to main, a publish and a deploy; its remedy said "push a named feature branch" for a

@@ -101,6 +101,64 @@ REQUIREMENTS_FROM = 1024
 # letter: a long s (U+017F) and the Kelvin sign (U+212A); the fallback engine's ASCII mode folds neither
 _ASCII_FOLDS = str.maketrans("ſK", "sk")
 
+# Large compiled RE2 patterns (>40,000 instructions, 9 shipped rules) can exhaust RE2's default 8 MiB DFA cache on
+# long subjects and fall back to NFA; 16 MiB keeps them on the DFA while bounding worst-case DFA memory (~144 MiB across
+# those 9 patterns). lean: raises RE2's per-pattern DFA cap from 8 MiB to 16 MiB for those large rules (docs/limits.md);
+# lower or drop it if a memory-constrained signer cannot hold that ceiling.
+_RE2_BIG_PROGRAM = 40_000
+_RE2_BIG_MEM = 16 << 20
+# On RE2, a rule with at most 12 prefilter literals is faster to check per sub-subject with Python's `str.__contains__`
+# than running and caching another Set.Match() over every individual subject when joined already matched.
+_RE2_SMALL_LITS = 12
+
+_RuleEntry = collections.namedtuple(
+    "_RuleEntry",
+    ("sec", "rule", "tool_re", "pat", "unless", "lits", "req", "tool_lits", "key", "ids",
+     "parts", "pre", "cli", "rid", "fold_ascii", "tag", "raw_field", "unless_lits"),
+)
+
+
+def _re2_fast_match(re2_mod, opts):
+    """Return a fast RE2 match(compiled, text, full, deadline) using google-re2's internal `_regexp.Match` when a
+    one-time self-check confirms it matches the public API (`search` / `fullmatch`) on anchored, unanchored, empty and
+    non-ASCII inputs; else None so `_backend` uses the public API.
+    lean: depends on google-re2's private `_regexp.Match` / `_Anchor` layout; the self-check below falls back to the
+    public API if a future google-re2 version changes the signature or return shape."""
+    if not hasattr(re2_mod, "_Anchor"):
+        return None
+    try:
+        unanchored, both = re2_mod._Anchor.UNANCHORED, re2_mod._Anchor.ANCHOR_BOTH
+        checks = (
+            ("abc", "xabcy", False),
+            ("abc", "xyz", False),
+            ("abc", "abc", True),
+            ("abc", "xabcy", True),
+            ("", "", False),
+            ("", "", True),
+            ("", "a", False),
+            ("", "a", True),
+            ("a*", "", True),
+            ("café", "le café!", False),
+            ("café", "café", True),
+            ("café", "cafe", False),
+            ("(?i)foo", "FOO", True),
+        )
+        for pat, text, full in checks:
+            c = re2_mod.compile(pat, opts)
+            b = text.encode()
+            fast = c._regexp.Match(both if full else unanchored, b, 0, len(b))[0][0] != -1
+            pub = (c.fullmatch if full else c.search)(text) is not None
+            if fast != pub:
+                return None
+    except Exception:
+        return None
+
+    def match_re2(c, s, full, deadline, _both=both, _unanchored=unanchored):
+        b = s.encode()
+        return c._regexp.Match(_both if full else _unanchored, b, 0, len(b))[0][0] != -1
+
+    return match_re2
+
 
 def _backend(name):
     """Return (engine id, compile(pattern, anycase=False, given=False), match(compiled, text, full, deadline)); only the
@@ -121,24 +179,19 @@ def _backend(name):
             opts, bare, bare_big = re2.Options(), re2.Options(), re2.Options()
             opts.log_errors = bare.log_errors = bare_big.log_errors = False
             bare.never_capture = bare_big.never_capture = True
-            bare_big.max_mem = 32 << 20
+            bare_big.max_mem = _RE2_BIG_MEM
             probe = re2.compile("", bare)
             has_prog_size = hasattr(probe, "_regexp") and hasattr(probe._regexp, "ProgramSize")
 
             def compile_re2(p, anycase=False, given=False):
                 pat = "(?i)" * anycase + p
                 c = re2.compile(pat, opts if given else bare)
-                if not given and has_prog_size and c._regexp.ProgramSize() > 40000:
+                if not given and has_prog_size and c._regexp.ProgramSize() > _RE2_BIG_PROGRAM:
                     c = re2.compile(pat, bare_big)
                 return c
 
-            if hasattr(probe, "_regexp") and hasattr(re2, "_Anchor"):
-                unanchored, both = re2._Anchor.UNANCHORED, re2._Anchor.ANCHOR_BOTH
-
-                def match_re2(c, s, full, deadline, _both=both, _unanchored=unanchored):
-                    b = s.encode()
-                    return c._regexp.Match(_both if full else _unanchored, b, 0, len(b))[0][0] != -1
-            else:
+            match_re2 = _re2_fast_match(re2, bare)
+            if match_re2 is None:
                 def match_re2(c, s, full, deadline):
                     return (c.fullmatch if full else c.search)(s) is not None
             return f"re2@{version('google-re2')}", compile_re2, match_re2
@@ -526,14 +579,15 @@ class Engine:
                     field_name = "argv" if raw_field is None and is_shell else raw_field
                     key = (field_name, has_from)
                     rid = rule["id"]
-                    of.append((*x, key, self._ids.get(id(x[5])), self._parts.get(id(x[3])), self._pre[rid],
-                               self._cli.get(rid) if is_shell else None, rid,
-                               (rule.get("class") == "a2a" or raw_field == "tracekit") and not has_from,
-                               _TAGGED.get(field_name, 0), raw_field,
-                               literals(rule["unless"]) if "unless" in rule else None))
-            self._of[cls] = [x for x in of if x[13] not in self.when]
-            self._of[cls, "when"] = [x for x in of if x[13] in self.when]
-            self._of[cls, "deny"] = [x for x in self._of[cls] if x[0] == "deny"]
+                    of.append(_RuleEntry(
+                        *x, key, self._ids.get(id(x[5])), self._parts.get(id(x[3])), self._pre[rid],
+                        self._cli.get(rid) if is_shell else None, rid,
+                        (rule.get("class") == "a2a" or raw_field == "tracekit") and not has_from,
+                        _TAGGED.get(field_name, 0), raw_field,
+                        literals(rule["unless"]) if "unless" in rule else None))
+            self._of[cls] = [x for x in of if x.rid not in self.when]
+            self._of[cls, "when"] = [x for x in of if x.rid in self.when]
+            self._of[cls, "deny"] = [x for x in self._of[cls] if x.sec == "deny"]
 
         gate = self._tracekit_gate
         spent = []   # why the engine's reading of the parse stopped (its budget), if it did
@@ -625,7 +679,7 @@ class Engine:
                         if (pre is None or low.startswith(pre)) and (
                                 lits is None or parts is not None or len(texts) == 1 or (
                                     any(map(low.__contains__, lits)) if ids is None or (
-                                        set_matcher is not None and len(lits) <= 12 and low not in in_set)
+                                        set_matcher is not None and len(lits) <= _RE2_SMALL_LITS and low not in in_set)
                                     else holds(lits, ids, low))) and (
                                 req is None or len(low) < REQUIREMENTS_FROM or
                                 any(all(any(map(low.__contains__, s)) for s in alt) for alt in req)) and (
@@ -656,85 +710,60 @@ class Engine:
         # (_named would refuse the name without a search): kept per class and name, with their _masks
         if (got := self._of.get((cls, bool(_hidden), low_name))) is None:
             rules = [x for x in (self._of[cls, "deny"] if _hidden else self._of[cls])
-                     if x[7] is None or any(map(low_name.__contains__, x[7]))]
+                     if x.tool_lits is None or any(map(low_name.__contains__, x.tool_lits))]
             got = rules, _masks(rules), (1 << len(rules)) - 1
             if len(self._of) < 4096 and len(low_name) <= 256:
                 self._of[cls, bool(_hidden), low_name] = got
         rules, masks, all_bits = got
-        if set_matcher is not None:
-            rem = all_bits
-            known_held = 0
-            while rem:
-                lsb = rem & -rem
-                place = lsb.bit_length() - 1
-                rem ^= lsb
-                entry = rules[place]
-                # a rule with no tool pattern whose subjects, read already, are none or hold none of its strings (and none
-                # is over MAX_SUBJECT) gives nothing: hit() would match nothing (_quoted, they hold no more of them); one
-                # whose subjects hold one, hit() doesn't look for again
-                held = bool(known_held & lsb)
-                key = entry[8]
-                m = memo_get(key)
-                if m is not None and not m[3] and not held and entry[2] is None and (
-                        not m[0] or entry[5] is not None and not (held := holds(entry[5], entry[9], m[2]))):
+        # Each remaining bit in `rem` is a rule still in play. On RE2, once a field is read, its Set match clears every
+        # later rule on that field whose literals didn't appear and marks matching ones in `known_held` so `hit()` skips
+        # re-checking them; on the fallback, an empty field clears all rules on that field at once.
+        rem, known_held = all_bits, 0
+        while rem:
+            lsb = rem & -rem
+            place = lsb.bit_length() - 1
+            rem ^= lsb
+            entry = rules[place]
+            # a rule with no tool pattern whose subjects, read already, are none or hold none of its strings (and none
+            # is over MAX_SUBJECT) gives nothing: hit() would match nothing (_quoted, they hold no more of them); one
+            # whose subjects hold one, hit() doesn't look for again
+            held = bool(known_held & lsb)
+            key = entry.key
+            m = memo_get(key)
+            if m is not None and not m[3] and not held:
+                if set_matcher is None and entry.pre is not None and not (
+                        m[1][0].startswith(entry.pre) if len(m[1]) == 1 else
+                        any(map(str.startswith, m[1], itertools.repeat(entry.pre)))):   # no subject starts so
                     continue
-                fresh = m is None
-                try:
-                    if (found := hit(entry, parsed, memo, oversize, held)) is not None:
-                        hits[entry[0]].append(found)
-                except TimeoutError:   # the time of the whole decision is spent: deny, and leave the other rules out
-                    nondeterministic = True
-                    hits["deny"].append(entry[13])
-                    break
-                # a field just read rules out at once each later rule on it the check above would pass over, by the RE2
-                # Set's ids of what its subjects hold (where the Set finished: `^` among them)
-                if fresh and (m := memo_get(key)) and not m[3] and (mask := masks.get(key)):
-                    on, always, ids, by_id = mask
+                if entry.tool_re is None:
                     if not m[0]:
-                        rem &= ~on
-                    else:
-                        if (have := in_set.get(m[2])) is None:
-                            have = in_set[m[2]] = frozenset(set_matcher.Match(m[2]))
-                        if self_every in have:
-                            matched = 0
-                            for s in have & ids:
-                                matched |= by_id[s]
-                            rem &= ~(on & ~(always | matched))
-                            known_held |= matched
-        else:
-            out = 0   # the rules (a bit each, by place) that a field read already rules out, as the check below would
-            for place, entry in enumerate(rules):
-                if out >> place & 1:
-                    continue
-                held = False
-                key = entry[8]
-                m = memo_get(key)
-                if m is not None and not m[3]:
-                    if entry[11] is not None and not (
-                            m[1][0].startswith(entry[11]) if len(m[1]) == 1 else
-                            any(map(str.startswith, m[1], itertools.repeat(entry[11])))):   # no subject starts so
                         continue
-                    if entry[2] is None:
-                        if not m[0]:
-                            continue
-                        lits = entry[5]
-                        if lits is not None:
-                            if entry[9] is None:
-                                held = (lits[0] in m[2]) if len(lits) == 1 else any(map(m[2].__contains__, lits))
-                            else:
-                                held = holds(lits, entry[9], m[2])
-                            if not held:
-                                continue
-                fresh = m is None
-                try:
-                    if (found := hit(entry, parsed, memo, oversize, held)) is not None:
-                        hits[entry[0]].append(found)
-                except TimeoutError:   # the time of the whole decision is spent: deny, and leave the other rules out
-                    nondeterministic = True
-                    hits["deny"].append(entry[13])
-                    break
-                if fresh and (m := memo_get(key)) and not m[3] and not m[0] and (mask := masks.get(key)):
-                    out |= mask[0]
+                    lits = entry.lits
+                    if lits is not None and not (held := holds(lits, entry.ids, m[2])):
+                        continue
+            fresh = m is None
+            try:
+                if (found := hit(entry, parsed, memo, oversize, held)) is not None:
+                    hits[entry.sec].append(found)
+            except TimeoutError:   # the time of the whole decision is spent: deny, and leave the other rules out
+                nondeterministic = True
+                hits["deny"].append(entry.rid)
+                break
+            # a field just read rules out at once each later rule on it the check above would pass over, by the RE2
+            # Set's ids of what its subjects hold (where the Set finished: `^` among them)
+            if fresh and (m := memo_get(key)) and not m[3] and (mask := masks.get(key)):
+                on, always, ids, by_id = mask
+                if not m[0]:
+                    rem &= ~on
+                elif set_matcher is not None:
+                    if (have := in_set.get(m[2])) is None:
+                        have = in_set[m[2]] = frozenset(set_matcher.Match(m[2]))
+                    if self_every in have:
+                        matched = 0
+                        for s in have & ids:
+                            matched |= by_id[s]
+                        rem &= ~(on & ~(always | matched))
+                        known_held |= matched
         # the run condition rules that match, held aside (`cond`: section, id) until their labels apply them; a subject
         # over MAX_SUBJECT matches none of them (the other rules decide such a call)
         cond = []
@@ -743,11 +772,11 @@ class Engine:
         harness = cls == "harness"
         for entry in () if _hidden or nondeterministic or harness else self._of[cls, "when"]:
             try:
-                if hit(entry, parsed, memo, []) == entry[13]:
-                    cond.append((entry[0], entry[13]))
+                if hit(entry, parsed, memo, []) == entry.rid:
+                    cond.append((entry.sec, entry.rid))
             except TimeoutError:   # as a rule's match above that runs out of time: deny
                 nondeterministic = True
-                hits["deny"].append(entry[13])
+                hits["deny"].append(entry.rid)
                 break
         # a deny that only a second reading of the command makes (an expansion read as empty, a pattern as matching
         # nothing: `rm -rf "$D"/`), and not the command as written, takes on_parse_error's section: the line can't say
@@ -755,17 +784,16 @@ class Engine:
         # no second reading (_SECOND): it reads the same without them, so each of its denies is as written; nor has a
         # line whose second readings read nothing more (shell's `more`: read as written it is the same parse, its
         # rules read the same subjects). A reading the budget cut short moves none
-        written = [x for x in self._of[cls, "deny"] if x[13] in hits["deny"]] if hits["deny"] else []
+        written = [x for x in self._of[cls, "deny"] if x.rid in hits["deny"]] if hits["deny"] else []
         same = len(parsed) > 5 and not parsed[5]["more"]
         if is_shell and on_parse_error == "ask" and written and not nondeterministic and not _hidden and not same \
                 and (not isinstance(command, str) or _SECOND.search(command)):
             parsed, memo = self._parse(args, command, work, readings=False, pieces=_pieces)[0], {}
-            memo_get = memo.get
             for entry in written:
                 try:
                     if hit(entry, parsed, memo, []) is None and work[0] <= shell.MAX_WORK:
-                        hits["deny"].remove(entry[13])
-                        hits["ask"].append(entry[1]["id"])
+                        hits["deny"].remove(entry.rid)
+                        hits["ask"].append(entry.rid)
                 except TimeoutError:   # it stays a deny
                     nondeterministic = True
                     break
@@ -7241,15 +7269,15 @@ def _masks(rules):
     place in `rules` (decide). On the fallback a rule's ids are the number of the set of strings it shares (no Set
     ids): it is never ruled out by them."""
     out = {}
-    for place, (_, _, tool_re, _, _, lits, _, _, key, ids, *_) in enumerate(rules):
-        if tool_re is None:
-            on, always, every, by_id = out.get(key, (0, 0, frozenset(), {}))
-            in_set = lits is not None and isinstance(ids, frozenset)
+    for place, entry in enumerate(rules):
+        if entry.tool_re is None:
+            on, always, every, by_id = out.get(entry.key, (0, 0, frozenset(), {}))
+            in_set = entry.lits is not None and isinstance(entry.ids, frozenset)
             if not in_set:
                 always |= 1 << place
-            for s in ids if in_set else ():
+            for s in entry.ids if in_set else ():
                 by_id[s] = by_id.get(s, 0) | 1 << place
-            out[key] = on | 1 << place, always, every | (ids if in_set else frozenset()), by_id
+            out[entry.key] = on | 1 << place, always, every | (entry.ids if in_set else frozenset()), by_id
     return out
 
 
