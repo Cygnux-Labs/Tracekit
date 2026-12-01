@@ -649,8 +649,10 @@ slower than its own time, which makes every row fail both times; a slowdown near
 second measurement of the 7% one already came in at 1.05-1.07. A nightly job (`nightly-evals.yml`) anchors that drift
 across many pull requests: it compares the tree with the latest release tag at 10% and uploads
 the ratio table as an artifact. Anyone changing the policy engine, compiler or packs and meaning decisions to stay as
-they were can check it with `eval/policy_identity.py`: it decides a fixed corpus on every pack and both engines and
-writes the decisions as sorted JSON, so the files of two trees are compared with `cmp` (usage in its docstring).
+they were can check it with `eval/policy_identity.py`: it decides a fixed corpus on every pack and both engines (on a
+Python without RE2, such as 3.9, the fallback alone; both tools take the engines the Python has) and writes the
+decisions as sorted JSON, so the files of two trees made on one machine are compared with `cmp` (usage in its
+docstring).
 
 How the held-out numbers moved, the pool unchanged: the first run, the only blind one, caught 211 of 420 (50.2%) by
 default and 246 (58.6%) strict; `TK-A010` to `TK-A013` (autostart locations and Git hooks) raised that to 215 (51.2%)
