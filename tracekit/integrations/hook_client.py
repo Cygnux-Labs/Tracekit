@@ -159,18 +159,30 @@ def read_stdin():
         parts.append(got)
 
 
-def fallback(stdin, argv):
-    """FALLBACK in place of this process (exec), on this process's stdin while it is unread (None), else on a pipe a
-    child of this one fills with `stdin`, the payload it read: the hook reads a pipe, as it does from the harness."""
+def fallback(stdin, argv, d=None):
+    """FALLBACK in place of this process (exec), on this process's stdin while it is unread (None), else on `stdin`, the
+    payload it read: from a pipe a child of this one fills, as the harness's pipe, or where no child can be had (a
+    process limit) from an unlinked file of its own in runtime dir `d`."""
     if stdin is not None:
         r, w = os.pipe()
-        if os.fork() == 0:
+        try:
+            child = os.fork()
+        except OSError:
             os.close(r)
-            try:
-                write(w, stdin)
-            finally:
-                os._exit(0)
-        os.close(w)
+            os.close(w)
+            name = os.path.join(d, f"hook-helper.stdin.{os.getpid()}")
+            r = os.open(name, os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            os.unlink(name)
+            write(r, stdin)
+            os.lseek(r, 0, os.SEEK_SET)
+        else:
+            if child == 0:
+                os.close(r)
+                try:
+                    write(w, stdin)
+                finally:
+                    os._exit(0)
+            os.close(w)
         os.dup2(r, 0)
         os.close(r)
     os.execv(argv[0], argv)
@@ -211,11 +223,9 @@ class Fallback(Exception):
     """The call did not reach the helper: its text is why."""
 
 
-def hand(d, args, stdin):
-    """The call, payload `stdin`, handed to the helper of runtime dir `d`: its socket once "go" and the payload are
-    sent (the call is the helper's from there), or Fallback (up to there it isn't)."""
-    if _socket is None:
-        raise Fallback("this Python has no _socket module")
+def hand(d, args, stdin, sock):
+    """The call, payload `stdin`, handed through unconnected socket `sock` to the helper of runtime dir `d`: returns
+    once "go" and the payload are sent (the call is the helper's from there), or Fallback (up to there it isn't)."""
     path = os.path.join(d, SOCK)
     if len(path.encode()) > LIMIT:
         raise Fallback(f"the socket path {path} is longer than {LIMIT} bytes")
@@ -223,7 +233,6 @@ def hand(d, args, stdin):
         cwd = os.getcwdb()
     except OSError as e:
         raise Fallback(f"the working directory can't be read ({e.strerror})")
-    sock = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
     try:
         sock.settimeout(ACK_S)
         sock.connect(path)
@@ -252,7 +261,6 @@ def hand(d, args, stdin):
         sock.sendall(b"G" + blob(stdin))
     except OSError as e:   # not all of it was sent, and the helper runs a call only once it has all of it
         raise Fallback(f"the helper went away before it had the call ({type(e).__name__})")
-    return sock
 
 
 def relay(sock):
@@ -273,12 +281,18 @@ def main(argv):
     if d is None:
         return fallback(None, fall)
     stdin = read_stdin()   # first: the helper waits for "go" only while it is sent, never while the harness writes
+    sock = None
     try:
-        sock = hand(d, args, stdin)
+        if _socket is None:
+            raise Fallback("this Python has no _socket module")
+        sock = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+        hand(d, args, stdin, sock)
     except Exception as e:   # before "go" the call isn't the helper's, whatever stopped it: the full hook runs it
+        if sock is not None:   # let go first: a helper's child that took the call sees at once that it isn't its own
+            sock.close()
         note(d, str(e) if isinstance(e, Fallback) else
              f"the client failed before the helper had the call ({type(e).__name__}: {e})")
-        return fallback(stdin, fall)
+        return fallback(stdin, fall, d)
     code = relay(sock)
     if code is None:
         write(2, b"[tracekit] the hook helper ended before it answered; the hook did not run to its end\n")

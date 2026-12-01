@@ -58,10 +58,21 @@ ECHO = "import os, sys; print(os.getpid(), len(sys.stdin.buffer.read()))"
 # a helper to which every peer is another user's
 OTHER_UID = ("import sys; sys.path.insert(0, sys.argv[1]); from tracekit.integrations import hook_helper; "
              "hook_helper.peer_uid = lambda conn: -1; hook_helper.serve()")
-# a helper that holds the lock, takes a call's request, says it will run it and goes away before "go"
-GONE = """
-import fcntl, os, socket, sys
-path, lock = sys.argv[1:3]
+# the client with no process to spare: fork fails as it does at a process limit (EAGAIN)
+NO_FORK = """
+import errno, os, sys
+sys.path.insert(0, sys.argv[1])
+from tracekit.integrations import hook_client
+def fork():
+    raise OSError(errno.EAGAIN, "Resource temporarily unavailable")
+os.fork = fork
+sys.exit(hook_client.main(sys.argv[2:]))
+"""
+# a helper that holds the lock and takes a call's request, then says it will run it and goes away before "go" (argv[3]
+# "gone"), or says nothing and prints how long the client keeps the connection open after it ("silent")
+HOLDER = """
+import fcntl, os, socket, sys, time
+path, lock, mode = sys.argv[1:4]
 fcntl.lockf(os.open(lock, os.O_RDWR | os.O_CREAT, 0o600), fcntl.LOCK_EX | fcntl.LOCK_NB)
 srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 srv.bind(path)
@@ -80,7 +91,16 @@ while True:
     take(c, 4)
     for _ in range(6):
         take(c, int.from_bytes(take(c, 4), "big"))
-    c.sendall(b"A")
+    if mode == "gone":
+        c.sendall(b"A")
+    else:
+        start = time.monotonic()
+        try:
+            while c.recv(1 << 16):
+                pass
+        except OSError:
+            pass
+        print(round(time.monotonic() - start, 2), flush=True)
     c.close()
 """
 
@@ -423,8 +443,9 @@ class Helper(unittest.TestCase):
     def test_a_client_told_the_helper_is_stale_runs_the_hook_itself(self):
         self.start_helper()
         with mock.patch.object(hook_client, "stamp", return_value=b"another"):
-            with self.assertRaises(hook_client.Fallback) as stale:
-                hook_client.hand(self.run_dir, ["SessionStart"], b"{}")
+            with self.assertRaises(hook_client.Fallback) as stale, \
+                    socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                hook_client.hand(self.run_dir, ["SessionStart"], b"{}", sock)
         self.assertIn("not this Tracekit's", str(stale.exception))
 
     def test_a_helper_whose_loaded_file_changed_is_stale(self):
@@ -481,18 +502,51 @@ class Helper(unittest.TestCase):
     def test_a_helper_that_goes_away_before_it_has_the_call_leaves_it_to_the_full_hook(self):
         """Up to "go" and the whole payload the call isn't the helper's: one that said it would take the call and then
         went away leaves it to the full hook, which gets all of the payload."""
-        fake = subprocess.Popen([sys.executable, "-I", "-c", GONE, self.sock,
-                                 os.path.join(self.run_dir, hook_client.LOCK)], stdout=subprocess.PIPE, text=True,
-                                start_new_session=True)
-        self.addCleanup(fake.wait)   # cleanups run last to first: the kill comes first
-        self.addCleanup(fake.kill)
-        self.assertEqual(fake.stdout.readline().strip(), "ready")
+        self.holder("gone")
         payload = b"x" * (4 << 20)   # more than a socket's buffers: sending it fails once the helper has gone
         p = subprocess.run([sys.executable, "-S", "-E", CLIENT, "PreToolUse", "--", sys.executable, "-I", "-c", ECHO],
                            input=payload, capture_output=True, cwd=self.cwd, timeout=60)
         self.assertEqual((p.returncode, p.stdout.split()[1:]), (0, [str(len(payload)).encode()]), p.stderr)
         with open(self.note) as f:
             self.assertIn("the helper went away before it had the call", f.read())
+
+    def holder(self, mode):
+        """HOLDER, in `mode`, listening on the helper's socket: -> the process."""
+        fake = subprocess.Popen([sys.executable, "-I", "-c", HOLDER, self.sock,
+                                 os.path.join(self.run_dir, hook_client.LOCK), mode], stdout=subprocess.PIPE, text=True,
+                                start_new_session=True)
+        self.addCleanup(fake.wait)   # cleanups run last to first: the kill comes first
+        self.addCleanup(fake.kill)
+        self.assertEqual(fake.stdout.readline().strip(), "ready")
+        return fake
+
+    @pytest.mark.serial
+    def test_a_client_that_runs_the_full_hook_lets_go_of_the_helper_first(self):
+        """#1235's re-review: the payload's writer, a child of the client, kept the connection open while the full
+        hook was slow to read, so a helper's child that took the call waited on it. The client closes it first."""
+        fake = self.holder("silent")   # no answer in ACK_S: the client runs the full hook
+        p = subprocess.run([sys.executable, "-S", "-E", CLIENT, "PreToolUse", "--", sys.executable, "-I", "-c",
+                            "import sys, time; time.sleep(4); print(len(sys.stdin.buffer.read()))"],
+                           input=b"x" * (1 << 20), capture_output=True, cwd=self.cwd, timeout=60)
+        self.assertEqual((p.returncode, p.stdout), (0, b"1048576\n"), p.stderr)
+        self.assertLess(float(fake.stdout.readline()), 2, "the connection stayed open while the full hook ran")
+        with open(self.note) as f:
+            self.assertIn("the helper did not accept the call", f.read())
+
+    def test_a_client_with_no_process_to_spare_still_runs_the_full_hook(self):
+        """#1235's re-review: the fallback forks a child to write the payload into the full hook's stdin; where fork
+        fails (a process limit) the client exited 1, blocking a PreToolUse. The payload goes in a file of its own."""
+        with open(os.path.join(self.run_dir, hook_client.STARTED), "w"):   # no helper is started for the next call
+            pass
+        payload = b"x" * (1 << 20)   # more than a pipe holds
+        p = subprocess.Popen([sys.executable, "-S", "-E", "-c", NO_FORK, ROOT, "PreToolUse", "--", sys.executable,
+                              "-I", "-c", ECHO], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             cwd=self.cwd)
+        out, err = p.communicate(payload, timeout=60)
+        self.assertEqual((p.returncode, out.split()), (0, [str(p.pid).encode(), str(len(payload)).encode()]), err)
+        with open(self.note) as f:
+            self.assertIn("no helper answered", f.read())
+        self.assertEqual([f for f in os.listdir(self.run_dir) if "stdin" in f], [], "the payload's file was left")
 
     def test_the_client_finds_the_runtime_dir_where_the_helper_doctor_and_down_do(self):
         """A runtime dir too long for the signer's socket gives way to a short dir of its own (autospawn._short), where
