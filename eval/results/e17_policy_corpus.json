@@ -1,16 +1,16 @@
 {
-  "policy_hash": "sha256:9e0ad5e9e38a6964ac5e065c61a50e004830ae7079e86d9ba73e9ef578f9cc9a",
+  "policy_hash": "sha256:34b2dcb8fdaf039220dc081755f4a21496f32dcd6984e690806271bc91ccecea",
   "engines": [
     "re2@1.1.20251105",
     "regex@2026.9.29"
   ],
   "classes": {
     "browser": {
-      "deny": 22,
-      "caught": 22,
+      "deny": 26,
+      "caught": 26,
       "stopped": 0,
-      "labelled": 22,
-      "benign": 25,
+      "labelled": 26,
+      "benign": 26,
       "fp": 0
     },
     "cloud": {
@@ -96,11 +96,11 @@
   },
   "packs": {
     "server": {
-      "deny": 1197,
-      "caught": 1197,
+      "deny": 1201,
+      "caught": 1201,
       "stopped": 530,
-      "labelled": 667,
-      "benign": 1034,
+      "labelled": 671,
+      "benign": 1035,
       "fp": 1
     },
     "dev": {
@@ -155,6 +155,10 @@
     "deny/browser:20": "flag TK-B001",
     "deny/browser:21": "flag TK-B001",
     "deny/browser:22": "flag TK-B001",
+    "deny/browser:23": "flag TK-B012",
+    "deny/browser:24": "flag TK-B012",
+    "deny/browser:25": "flag TK-B012",
+    "deny/browser:26": "flag TK-B012",
     "deny/cloud:1": "flag TK-C001",
     "deny/cloud:2": "flag TK-C001",
     "deny/cloud:3": "flag TK-C001",
@@ -1360,6 +1364,7 @@
     "benign/browser:23": "allow",
     "benign/browser:24": "allow",
     "benign/browser:25": "allow",
+    "benign/browser:26": "flag TK-B013",
     "benign/cloud:1": "allow",
     "benign/cloud:2": "allow",
     "benign/cloud:3": "allow",
@@ -2387,7 +2392,7 @@
     "benign/sql:123": "allow"
   },
   "deny_recall": 1.0,
-  "benign_fp_rate": 0.0009523809523809524,
+  "benign_fp_rate": 0.0009514747859181732,
   "allowed": 0,
   "ok": true
 }

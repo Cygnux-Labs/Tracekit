@@ -2437,6 +2437,20 @@
       border-style: dashed
     }
 
+    /* a row of what the hook kept while the signer was down: its own word, drawn dashed; red when its account fails a check */
+    tr.hookword td {
+      border-bottom: 1px dashed var(--line2)
+    }
+
+    .ww.hookw {
+      color: var(--cyan)
+    }
+
+    tr.hookbad td,
+    tr.hookbad .ww.hookw {
+      color: var(--red)
+    }
+
     .mark.b,
     .ww.typed {
       color: var(--green);
@@ -5660,6 +5674,13 @@
     const runHeld = r => Object.values(r.holds || {}).reduce((x, y) => x + y, 0);
     // how long a run has taken: an open run's, up to now (its last record may be a hold that still waits)
     const runLength = r => fmtDur((r.state === "open" ? nowTs() : Date.parse(r.last_ts) / 1000) - Date.parse(r.first_ts) / 1000);
+    // a run's name where the viewer shows content (--dev, --content): the person's first prompt, else its app, start
+    // and calls; null elsewhere, where the run keeps its app and id
+    function runName(r) {
+      if (!r.content) return null;
+      const t0 = Date.parse(r.first_ts) / 1000, calls = Object.values(r.decisions || {}).reduce((x, y) => x + y, 0);
+      return r.prompt || [r.agent || "run", t0 ? fmtT(t0).slice(0, 5) : "", plural(calls, "call")].filter(Boolean).join(" · ");
+    }
     // a call's final state: [class, words]; only a call that may still be running is RUNNING. A held call blocked at once,
     // approved, then sent again by the agent: RETRY RAN, its retry APPROVED · RAN
     function callState(a) {
@@ -5985,7 +6006,7 @@
       if (!r) return put("runhead", crumb + `<h1>${esc(WRUN ? "why log " + WRUN : "no run")}</h1>`);
       const d = r.decisions || {}, gaps = Object.values(r.gaps || {}).reduce((x, y) => x + y, 0), calls = Object.values(d).reduce((x, y) => x + y, 0);
       const t0 = Date.parse(r.first_ts) / 1000, t1 = Date.parse(r.last_ts) / 1000, [exp, trust, ver] = runCmds(r);
-      put("runhead", crumb + `<h1>${esc(r.agent || "run")}</h1><div class="meta">${esc([r.id, r.tenant && r.tenant !== "default" ? "tenant " + r.tenant : "", t0 ? `started ${fmtD(t0)} ${fmtT(t0)} ${TZ}` : "", t1 ? runLength(r) : "", r.state, r.records != null ? plural(r.records, "record") : ""].filter(Boolean).join(" · "))}</div>`
+      put("runhead", crumb + `<h1>${esc(runName(r) || r.agent || "run")}</h1><div class="meta">${esc([r.id, r.tenant && r.tenant !== "default" ? "tenant " + r.tenant : "", t0 ? `started ${fmtD(t0)} ${fmtT(t0)} ${TZ}` : "", t1 ? runLength(r) : "", r.state, r.records != null ? plural(r.records, "record") : ""].filter(Boolean).join(" · "))}</div>`
         + `<div class="cnt">` + vchip(r) + `<span class="tag">${esc(plural(calls, "call"))}</span>${d.deny ? `<span class="tag deny">${esc(d.deny)} blocked</span>` : ""}${runHeld(r) ? `<span class="tag held">${esc(runHeld(r))} held</span>` : ""}${d.flag ? `<span class="tag flag">${esc(d.flag)} flagged</span>` : ""}${gaps ? `<span class="tag deny">${esc(plural(gaps, "gap"))}</span>` : ""}</div>`
         + (r.decisions ? `<div class="acts"><span>EXPORT <code class="shell">${esc(exp)}</code>` + cp(exp) + `</span><span>TRUST <code class="shell">${esc(trust)}</code>` + cp(trust) + `</span><span>VERIFY <code class="shell">${esc(ver)}</code>` + cp(ver) + `</span></div>` : ""));
     }
@@ -5996,7 +6017,7 @@
       put("runsp", (RUNFILTER ? `<p class="dim" style="padding:0 8px">${esc(`Showing ${plural(list.length, "run")} from FLEET: ${RUNFILTER.label}` + (RUNFILTER.n > RUNFILTER.ids.size ? ` (the newest ${RUNFILTER.ids.size} of ${RUNFILTER.n})` : "") + (list.length < RUNFILTER.ids.size ? "; the rest are not in this viewer's list" : ""))} <button type="button" class="cp" data-flclear="">SHOW ALL</button></p>` : "") + `<table class="wt"><thead><tr><th>RUN</th><th>AGENT</th><th>STARTED (${esc(TZ)})</th><th>LENGTH</th><th>STATE</th><th>CALLS</th><th>BLOCKED</th><th>HELD</th><th>FLAGGED</th><th>GAPS</th><th>VERDICT</th></tr></thead><tbody>`
         + list.map(r => {
           const d = r.decisions || {}, gaps = Object.values(r.gaps || {}).reduce((x, y) => x + y, 0), t0 = Date.parse(r.first_ts) / 1000, t1 = Date.parse(r.last_ts) / 1000;
-          return `<tr class="row" data-openrun="${esc(r.id)}" tabindex="0"><td title="${esc(r.id)}">${esc(r.id.slice(0, 8))}${r.tenant && r.tenant !== "default" ? `<br><span class="dim">tenant ${esc(r.tenant)}</span>` : ""}</td><td class="s-flag">${esc(r.agent || "run")}</td><td class="dim">${esc(t0 ? fmtD(t0) + " " + fmtT(t0) : "")}</td><td class="dim">${esc(t1 ? runLength(r) : "")}</td><td>${esc(r.state || "")}</td>`
+          return `<tr class="row" data-openrun="${esc(r.id)}" tabindex="0"><td title="${esc(r.id)}">${esc(runName(r) || r.id.slice(0, 8))}${runName(r) ? `<br><span class="dim">${esc(r.id.slice(0, 8))}</span>` : ""}${r.tenant && r.tenant !== "default" ? `<br><span class="dim">tenant ${esc(r.tenant)}</span>` : ""}</td><td class="s-flag">${esc(r.agent || "run")}</td><td class="dim">${esc(t0 ? fmtD(t0) + " " + fmtT(t0) : "")}</td><td class="dim">${esc(t1 ? runLength(r) : "")}</td><td>${esc(r.state || "")}</td>`
             + `<td data-h="CALLS">${esc(Object.values(d).reduce((x, y) => x + y, 0))}</td><td data-h="BLOCKED" class="${d.deny ? "s-deny" : "dim"}">${esc(d.deny || 0)}</td><td data-h="HELD" class="${runHeld(r) ? "s-flag" : "dim"}">${esc(runHeld(r))}</td><td data-h="FLAGGED" class="${d.flag ? "s-flag" : "dim"}">${esc(d.flag || 0)}</td><td data-h="GAPS" class="${gaps ? "s-err" : "dim"}">${esc(gaps)}</td><td>` + vchip(r, r.label) + `</td></tr>`;
         }).join("") + `</tbody></table>` + (list.length ? "" : `<div class="empty">No runs yet.</div>`)
         + (DROPPED ? `<p class="dim" style="padding:0 8px">${esc(`The live view keeps the newest ${MAXREC} records; ${DROPPED} older ones left it. Every run stays in this list with its verdict.`)}</p>` : "")
@@ -7355,7 +7376,7 @@
       for (const [r, depth] of treeOrder(list, r => r.id, r => r.parent)) {
         const d = r.decisions || {}, t0 = Date.parse(r.first_ts) / 1000;
         const gaps = Object.values(r.gaps || {}).reduce((x, y) => x + y, 0), calls = Object.values(d).reduce((x, y) => x + y, 0);
-        html += `<div class="run${scope === r.id ? " sel" : ""}" data-run="${esc(r.id)}" tabindex="0" style="${esc(indent(depth))}"><span class="nm">${depth ? `<span class="dim">└ </span>` : ""}${esc(r.agent || "run")}</span>` + vchip(r, (r.integrity || "") + " · " + r.label) + `
+        html += `<div class="run${scope === r.id ? " sel" : ""}" data-run="${esc(r.id)}" tabindex="0" style="${esc(indent(depth))}"><span class="nm">${depth ? `<span class="dim">└ </span>` : ""}${esc(runName(r) || r.agent || "run")}</span>` + vchip(r, (r.integrity || "") + " · " + r.label) + `
           <span class="meta"><span>${esc(r.id.slice(0, 8))}</span>${t0 ? `<span>${esc(fmtD(t0))} ${esc(fmtT(t0))}</span><span>${esc(runLength(r))}</span>` : ""}${r.state ? `<span>${esc(r.state)}</span>` : ""}${r.tenant && r.tenant !== "default" ? `<span>tenant ${esc(r.tenant)}</span>` : ""}</span>
           ${r.decisions ? `<span class="meta"><span>${esc(plural(calls, "call"))}</span><span class="${d.deny ? "s-deny" : ""}">${esc(d.deny || 0)} blocked</span><span class="${runHeld(r) ? "s-flag" : ""}">${esc(runHeld(r))} held</span><span class="${d.flag ? "s-flag" : ""}">${esc(d.flag || 0)} flagged</span><span class="${gaps ? "s-err" : ""}">${esc(plural(gaps, "gap"))}</span></span>` : ""}</div>`;
       }
@@ -7426,7 +7447,8 @@
       }
       // a row that is no signed record says where it comes from; a gap's code is in its tooltip
       const src = srcOf(row.rec), tag = src === "ANALYSIS" || (src === "WHY" && V2) ? src : "", code = row.rec?.v2?.kind;
-      return `<tr class="row${esc(isNew)}${esc(sel)}${row.under ? " sub" : ""}" data-i="${esc(row.i)}" tabindex="0"><td class="c-time">${esc(fmtT(row.ts))}</td><td class="c-agent" title="${esc(label(row.agent))}">${esc(label(row.agent))}</td><td class="c-ev ev-${esc(row.ev)}">${esc(EVWORD[row.ev] || row.ev)}</td><td class="c-tool">${esc(tool)}</td><td class="tgt${a ? "" : " dim"}" title="${esc((code ? code + ": " : "") + (tip || text).slice(0, 400))}">${tool ? `<span class="ptool">${esc(tool)} </span>` : ""}${tag ? `<span class="src">${esc(tag)}</span>` : ""}${n > 1 ? `<span class="n">×${esc(n)} </span>` : ""}${esc(text.slice(0, 300))}</td><td class="c-st">${st ? `<span class="${esc(st[0])}">${esc(st[1])}</span>` : ""}${rules ? `<span class="rid">${esc(rules)}</span>` : ""}</td><td class="c-ms">${esc(ms)}</td></tr>`;
+      const hw = row.rec?.v2?.hook_word;   // what the hook kept while the signer was down: dashed, its own word (ext spool.*)
+      return `<tr class="row${esc(isNew)}${esc(sel)}${row.under ? " sub" : ""}${hw ? " hookword" : ""}${hw && row.rec.v2.hook_flag ? " hookbad" : ""}" data-i="${esc(row.i)}" tabindex="0"><td class="c-time">${esc(fmtT(row.ts))}</td><td class="c-agent" title="${esc(label(row.agent))}">${esc(label(row.agent))}</td><td class="c-ev ev-${esc(row.ev)}">${esc(EVWORD[row.ev] || row.ev)}</td><td class="c-tool">${esc(tool)}</td><td class="tgt${a ? "" : " dim"}" title="${esc((code ? code + ": " : "") + (tip || text).slice(0, 400))}">${hw ? `<span class="ww hookw">HOOK'S WORD </span>` : ""}${tool ? `<span class="ptool">${esc(tool)} </span>` : ""}${tag ? `<span class="src">${esc(tag)}</span>` : ""}${n > 1 ? `<span class="n">×${esc(n)} </span>` : ""}${esc(text.slice(0, 300))}</td><td class="c-st">${st ? `<span class="${esc(st[0])}">${esc(st[1])}</span>` : ""}${rules ? `<span class="rid">${esc(rules)}</span>` : ""}</td><td class="c-ms">${esc(ms)}</td></tr>`;
     }
     // the tape's kind chips (v2 runs); with why logs, a way to the why log's own events (agents, types, search): on a
     // run's page, and on every page when no v2 runs are on the tape (tracekit view --why DIR, the why report)
@@ -8488,6 +8510,8 @@
       const acts = S.actList, held = acts.filter(heldCall), by = new Map();
       for (const a of held) { const w = (ANSWER[lastAnswer(a)] || (a.appAllowed && a.post ? appPill(a.appAllowed) : ended(a) ? "not answered" : OPENHOLD)).toLowerCase(); by.set(w, (by.get(w) || 0) + 1); }
       let out = "Verified" + (STOPPED ? " · checks stopped" : "") + ". " + plural(acts.length, "call") + (acts.length ? `: ${acts.filter(a => a.post).length} ran, ${acts.filter(a => a.denied).length} blocked, ${held.length} held` + (held.length ? " (" + [...by].map(([w, n]) => n + " " + w).join(", ") + ")" : "") : "") + ".";
+      const kept = r.hook ? Object.values(r.hook).reduce((s, n) => s + n, 0) : 0;   // the hook's account of an outage: its word, not signed calls
+      if (kept) out += ` The hook also kept ${plural(kept, "call")} while the signer was down (${Object.entries(r.hook).filter(([, n]) => n).map(([k, n]) => n + " " + k).join(", ")}): its account, not signed decisions.`;
       const fs = S.recs.filter(x => x.v2?.finding?.kind === "finding"), hi = fs.filter(x => x.severity === "high").length;
       if (r.findings || fs.length) out += fs.length ? " " + plural(fs.length, "finding") + (hi ? `, ${hi} high` : "") + "." : r.findings?.not_checkable?.length ? " No findings in what could be checked." : " No findings.";
       return out;
@@ -8948,10 +8972,37 @@
       $("wtabwhy").hidden = false; wvKey = ""; schedule();
     }
     function whyChanged(m) { WD.delete(m.run_id); clearTimeout(whyT); whyT = setTimeout(loadWhy, 400); }
+    // The page asks for a run's detail compact (?compact=1), which refers instead of copying: a model call's context is what
+    // follows the first items of an earlier call's (context_base); the edges from its items to it are one {context_of}
+    // where they were, completed by its `reuse`; an action's candidates are indexes into candidate_rows, its tested ones
+    // given in candidate_status. Put back here, the detail is the answer without ?compact, in the same order.
+    function expandRun(d) {
+      if (!d.nodes) return d;
+      const by = dict();
+      for (const n of d.nodes) {
+        by[n.id] = n;
+        if (n.context_base) n.context = by[n.context_base[0]].context.slice(0, n.context_base[1]).concat(n.context);
+      }
+      const edgesOf = n => {
+        const seen = new Set(), out = [];
+        n.context.forEach((c, j) => {
+          const key = JSON.stringify([c.node, c.kind]);
+          if (!c.node || !by[c.node] || c.node === n.id || seen.has(key)) return;
+          seen.add(key);
+          out.push({ src: c.node, dst: n.id, kind: "context:" + c.kind, evidence: "observed", reuse: n.reuse[j] || 0 });
+        });
+        return out;
+      };
+      d.edges = d.edges.flatMap(e => e.context_of ? edgesOf(by[e.context_of]) : [e]);
+      for (const n of d.nodes) { delete n.context_base; delete n.reuse; }
+      if (d.candidate_rows) for (const a of Object.values(d.actions)) { a.candidates = a.candidates.map((k, j) => a.candidate_status[j] ? { ...d.candidate_rows[k], ...a.candidate_status[j] } : d.candidate_rows[k]); delete a.candidate_status; }
+      delete d.candidate_rows;
+      return d;
+    }
     function whyDetail(id) {
       if (!WD.has(id)) {
         WD.set(id, null);
-        getJSON("api/why/runs/" + encodeURIComponent(id)).then(d => { if (d.alerts) { d.summary.alerts = stopCounts(d.summary.alerts, d.alerts); d.alerts = stopSev(d.alerts); } WD.set(id, d); }, e => WD.set(id, { error: e.message })).then(() => { wvKey = ""; schedule(); });
+        getJSON("api/why/runs/" + encodeURIComponent(id) + "?compact=1").then(d => { if (d.alerts) { d.summary.alerts = stopCounts(d.summary.alerts, d.alerts); d.alerts = stopSev(d.alerts); } WD.set(id, expandRun(d)); },e => WD.set(id, { error: e.message })).then(() => { wvKey = ""; schedule(); });
       }
       return WD.get(id);
     }

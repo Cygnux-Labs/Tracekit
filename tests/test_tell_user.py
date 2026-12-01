@@ -277,16 +277,15 @@ class Summary(unittest.TestCase):
             json.dump({"run_id": "r1"}, f)
         with open(claude_code._state("s1", "t2"), "w") as f:   # asked in Claude Code's prompt, no PostToolUse since
             json.dump({"run_id": "r1", "tool_call_id": "t2", "prompted": True, "said": "git push origin main"}, f)
-        claude_code._hook_decided("s1", "t3", "Bash", {"command": "rm -rf x"}, "blocked", "a deletion")
+        claude_code._bump("s1", lambda t: t.update(stopped=1))   # (what the hook blocked while the signer was down)
         said = claude_code._summary(self.client, self.run_, "s1")
-        self.assertIn("1 not run, refused or unanswered in Claude Code's prompt (git push origin main) · 1 blocked while "
-                      "the signer was down · recording", said)
+        self.assertIn("1 stopped · 1 not run, refused or unanswered in Claude Code's prompt (git push origin main) · "
+                      "recording", said)
         self.assertIsNone(claude_code._summary(self.client, self.run_, "s1"))   # not said again
 
-    def test_a_session_end_after_the_signer_was_down_settles_the_calls_and_clears_the_hook_decided_list(self):
+    def test_a_session_end_leaves_no_call_state_behind(self):
         with open(claude_code._state("s1"), "w") as f:
             json.dump({"run_id": "r1"}, f)
-        claude_code._hook_decided("s1", "t3", "Bash", {"command": "rm -rf x"}, "blocked", "a deletion")
         claude_code._unfinished(self.client, "s1")
         self.assertEqual(glob.glob(glob.escape(claude_code._state("s1")[:-len(".json")]) + ".*.json"), [])
 

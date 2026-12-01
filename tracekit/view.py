@@ -77,7 +77,7 @@ from urllib.parse import urlencode, urlsplit
 from . import observe
 from .core import one_line
 from .signer.notice import APPS
-from . import findings_text, findings_v2, fleet, grants, lessons, parsers
+from . import findings_text, findings_v2, fleet, grants, lessons, parsers, spool
 from .bundle_v2 import bundle, export
 from .format import checkpoint
 from .format.records import RecordSigner
@@ -122,6 +122,7 @@ OPERATOR_SIDE = "operator-side view — re-verify with the signed release for ev
 LOGIN_KEYS = {"issuer", "client_id", "client_secret_file", "redirect_uri", "roles"}
 ROLES = ("auditor", "approver", "operator-admin")
 RUNS_PAGE, RECORDS_PAGE, VERDICTS_MAX = 50, 500, 4096
+PROMPT_MAX = 120   # characters of a run's first prompt the run list names it by
 SEARCH_KEYS = {"tenant", "run", "agent", "since", "until", "verdict", "gaps", "denies", "approvals", "after", "limit"}
 VERDICTS = ("verified", "failed", "pending")
 LOGIN_S, SESSION_S, SESSIONS_MAX = 600, 8 * 3600, 4096
@@ -447,6 +448,9 @@ class Translator(observe.Translator):
         self.grants = observe._Bounded(observe.MAX_RUNS_KEPT)   # grant id -> its intent.grant record's data
         self.isolation = observe._Bounded(observe.MAX_RUNS_KEPT)   # run id -> its run.registered signer_isolation
         self.gap_at = observe._Bounded(observe.MAX_RUNS_KEPT)   # (run id, run_seq) -> the kind of the gap that record is
+        self.windows = observe._Bounded(observe.MAX_RUNS_KEPT)   # (run, run_seq) -> a spool.window's data, for its lines' rows
+        self.accounted = observe._Bounded(observe.MAX_RUNS_KEPT)   # (run, run_seq) of a gap the hook's account fully explains
+        self.notes = observe._Bounded(observe.MAX_RUNS_KEPT)   # (run, run_seq) of a spool.window -> what its account lacks
 
     def _base(self, e, rec, event):   # tk_tier: T2 a gateway or executor wrote it for its client (said vs did)
         return {**super()._base(e, rec, event), "agent": self.agent_names.get(e["run_id"], "agent"),
@@ -518,6 +522,50 @@ class Translator(observe.Translator):
             out["left"] = None
         return out
 
+    def prime(self, records):
+        """Read the hook's accounts among `records` (a run's, in order) before they are translated (tracekit.spool.read):
+        a gap whose windows and lines add up to what it counted missed, with nothing flagged, is a plain fact
+        (`accounted`), not an alert; what a window's account lacks is a note on its row (`notes`), as the verifier warns."""
+        accounted, notes = spool.read(records)
+        for k in accounted:
+            self.accounted[k] = True
+        for k, v in notes.items():
+            self.notes[k] = v
+
+    def _spool_event(self, e, d, note):
+        """A row of what the hook kept while the signer was down (ext spool.event): dashed and tagged HOOK'S WORD, with
+        the hook's time and, for a call, its command when the vault has it. Red when its line was edited after the hook
+        wrote it or the signer was running then."""
+        w = self.windows.get((e["run_id"], d.get("window_seq"))) or {}
+        kept = self.content.pop((e["run_id"], e.get("run_seq")), None)
+        edited = d.get("mac") == "bad" or str(w.get("integrity", "")).startswith("edited")
+        up = w.get("signer_up_since") and w.get("from_ts") and w["signer_up_since"] <= w["from_ts"]
+        flag = "EDITED AFTER IT WAS WRITTEN" if edited else "NOT WHAT THE SIGNER RECORDED AT THAT SEQ" if d.get("differs") \
+            else "THE SIGNER WAS RUNNING THEN" if up else None
+        what = (kept.get("args") if isinstance(kept, dict) else None)
+        shown = (what.get("command") or what.get("file_path") or what.get("path") or what.get("pattern")
+                 if isinstance(what, dict) else None)
+        ev, tool, decision = d.get("event"), d.get("tool"), d.get("decision")
+        app = {"claude-code": "Claude Code"}.get(w.get("agent"), "the app")
+        if ev == "pre":
+            word = {"allowed": "allowed by the hook (fail-open)", "blocked": f"blocked by the hook ({d.get('why') or 'the signer was down'})",
+                    "asked": f"asked in {app}: the app's word"}.get(decision, str(decision))
+            said = " ".join(str(shown or "").split())[:80]   # the row's text is cut to its column: what the hook did first
+            title, text = f"{tool} · {word}{' · ' + said if said else ''}", ""
+        elif ev == "post":
+            title = f"{'RESULT' if d.get('status') == 'ok' else 'FAILED'} · {d.get('tool_call_id')}" \
+                + (f" · allowed in {app}" if d.get("prompted") else "")
+            text = "the result the hook saw; kept as its digest or its content"
+        else:
+            src = str(d.get("input_source") or "").rpartition(":")[2]
+            title = {"UserPromptSubmit": "PROMPT", "Stop": "TURN ENDED"}.get(src, src or "INPUT")
+            said = " ".join(str(kept.get("value") if isinstance(kept, dict) else "").split())[:80]
+            title, text = title + (f" · {said}" if said else ""), ""
+        return note((f"{flag} · " if flag else "") + f"HOOK'S WORD · {title}",
+                    f"{text + ' · ' if text else ''}kept by the hook while the signer was down, at {_hms(d.get('ts'))}",
+                    "STATE", hook_word=True, **({"hook_flag": flag} if flag else {}),
+                    **({"tool": tool, "tool_call_id": d.get("tool_call_id")} if tool else {}))
+
     def _v2(self, e, rec, t, d):
         def alert(sev, title, text, tape, **v2):
             return [{**self.alert(e, rec, sev, title, text, tape), "v2": v2}]
@@ -535,9 +583,9 @@ class Translator(observe.Translator):
         if t == "input.observed":   # with its kept content when it was read (wanted): what TIPS' lessons read
             kept = self.content.pop((e["run_id"], e.get("run_seq")), None)
             agent, _, rest = str(d.get("source")).partition(":hook-decided:")
-            if rest and d.get("trust") == "untrusted":   # (claude_code._flush_decided: the hook's account; a trusted
-                # one is no hook's, and reads as any input). A hook decides a call itself only in dev mode, where the
-                # signer runs as the agent's user: under another signer it is unexpected
+            if rest and d.get("trust") == "untrusted":   # (a store from before the spool: its hook sent these as its
+                # account; a trusted one is no hook's, and reads as any input). A hook decides a call itself only in
+                # dev mode, where the signer runs as the agent's user: under another signer it is unexpected
                 decision, _, tool = rest.partition(":")
                 odd = self.isolation.get(e["run_id"]) not in (None, "same-user")
                 return note(f"{'UNEXPECTED: ' if odd else ''}THE AGENT-SIDE HOOK REPORTS · {decision} {tool} while "
@@ -712,6 +760,9 @@ class Translator(observe.Translator):
             text += f" · {d['missed_events']} events missed" if d.get("missed_events") else ""
             text += f" · {_hms(d.get('from_ts'))}–{_hms(d.get('to_ts'))}" if d.get("from_ts") else ""
             sev = "high" if t.startswith("reconcile.") or kind in SEVERE_GAPS else "med"
+            if (e["run_id"], e.get("run_seq")) in self.accounted:   # the hook's account of that window adds up: a fact
+                sev, text = "info", "kept by the hook while the signer was down: its account of that window follows, and "\
+                                    "adds up" + (f" · {_hms(d['from_ts'])}–{_hms(d['to_ts'])}" if d.get("from_ts") else "")
             return alert(sev, f"GAP · {GAP_WORDS.get(kind, kind)}", text.strip(" ·") or "signed gap: records may be "
                          "missing", "GAP", kind=kind)
         if t == "signer.epoch":
@@ -802,6 +853,24 @@ class Translator(observe.Translator):
                          + (f" by {d['by']}" if d.get("by") else "")
                          + (f" · policy {str(d['policy_hash'])[:16]}" if d.get("policy_hash") else "")
                          + f" · via {d.get('observer')}; its message is committed, not shown", "STATE")
+        if t == "ext" and d.get("name") == "spool.window" and type(d.get("lines")) is int:
+            self.windows[(e["run_id"], e.get("run_seq"))] = d
+            lacks = self.notes.get((e["run_id"], e.get("run_seq"))) or []
+            odd = d.get("integrity") != "ok" or bool(lacks)
+            return note(f"THE HOOK'S ACCOUNT OF THAT WINDOW · {d['lines']} event{'s' * (d['lines'] != 1)} · integrity "
+                        f"{d.get('integrity')}",
+                        f"kept by the hook while the signer was down ({_hms(d.get('from_ts'))}–{_hms(d.get('to_ts'))}), "
+                        "signed by the signer when it came back: the hook's word, not a decision or a result"
+                        + (f" · {d['duplicates']} already recorded" if d.get("duplicates") else "")
+                        + (f" · {d['outside_bound']} timed outside the window" if d.get("outside_bound") else "")
+                        + (" · the signer was already running when it began: the hook couldn't reach it, or this "
+                           "account isn't what it says" if d.get("signer_up_since") and d.get("from_ts")
+                           and d["signer_up_since"] <= d["from_ts"] else "")
+                        + "".join(f" · {x}" for x in lacks), "STATE", hook_word=True,
+                        **({"hook_flag": d.get("integrity") if d.get("integrity") != "ok" else lacks[0]} if odd else {}),
+                        spool={"lines": d["lines"]})
+        if t == "ext" and d.get("name") == "spool.event":
+            return self._spool_event(e, d, note)
         if t == "ext" and d.get("name") == "workspace.effect" and isinstance(d.get("changes"), list):
             # the hook's report of files that changed around a call (its paths are commitments): the counts, for the call
             n = {op: sum(1 for c in d["changes"] if isinstance(c, dict) and c.get("op") == op)
@@ -953,6 +1022,22 @@ def held_outcome(was, t, d, source=None):
     return "expired" if "TK-APPROVAL-EXPIRED" in ids else "rejected" if "TK-APPROVAL-REJECTED" in ids else OUTCOMES[t]
 
 
+def first_prompt(rows):
+    """The run list's name for a run: the first prompt a person typed among its translated `rows` (an INPUT row of a
+    trusted `<agent>:UserPromptSubmit` observe, with the content the viewer read for it), its first line cut to
+    PROMPT_MAX characters; None without one. A prompt a program sent through an SDK (`<agent>:sdk:UserPromptSubmit`)
+    is no person's."""
+    for x in rows:
+        v = x.get("v2") or {}
+        source, text = str(v.get("source") or ""), v.get("value")
+        if (x.get("tape") == "INPUT" and v.get("trust") == "trusted" and source.endswith(lessons.PROMPT)
+                and ":sdk:" not in source and isinstance(text, str) and text.strip()):
+            lines = text.strip().splitlines()
+            line = lines[0].strip()
+            return line if len(line) <= PROMPT_MAX and len(lines) == 1 else line[:PROMPT_MAX - 1].rstrip() + "…"
+    return None
+
+
 def review(records, rep, verdict, outcomes=None):
     """The run review of a verified run's records: what the page's run list and review show. `rep` is verify.v2's
     report and `verdict` one of VERDICTS; `first` maps each line to the seq of its first record. `permissions`: how many
@@ -968,6 +1053,7 @@ def review(records, rep, verdict, outcomes=None):
            "records": len(records),
            "first_ts": None, "last_ts": None,
            "decisions": collections.Counter(), "approvals": [], "gaps": collections.Counter(), "coverage": None,
+           "hook": collections.Counter(),
            "incidents": [], "constraints": [], "constraint_holds": 0, "retries": 0,
            "state": "open", "first": {}}
     from .why.import_v2 import _call_id, held_calls
@@ -1010,6 +1096,8 @@ def review(records, rep, verdict, outcomes=None):
         elif t == "ext" and d.get("name") == "approval.harness" and d.get("in_place_of_gap") is True \
                 and perms.get(cur.get(d.get("tool_call_id"))) == OPEN:   # the app's word, before the call's result, never over an answer
             perms[cur[d["tool_call_id"]]] = f"allowed by you in {APPS.get(d.get('harness'), 'the app')} (the app's word)"
+        elif t == "ext" and d.get("name") == "spool.event" and d.get("event") == "pre" and not d.get("differs"):
+            out["hook"][d.get("decision")] += 1   # the calls the hook kept while the signer was down: its word, apart
         elif t == "constraint.added":
             out["constraints"].append({"kind": CONSTRAINTS.get(d.get("kind"), d.get("kind")), "seq": e.get("seq")})
         elif t == "approval":
@@ -1092,6 +1180,8 @@ def wanted(r):
     return bool(e["type"] == "policy.decision" and d.get("args_commitment")
                 or e["type"] == "model.exchange" and d.get("content_digest")
                 or e["type"] == "ext" and d.get("name") == "workspace.effect" and d.get("paths_commitment")
+                or e["type"] == "ext" and d.get("name") == "spool.event"
+                and (d.get("args_commitment") or d.get("value_commitment"))
                 or e["type"] == "input.observed" and d.get("trust") == "trusted" and (
                     str(d.get("source")).endswith(lessons.PROMPT)
                     or d.get("source") in (lessons.SOURCE, lessons.PERSON)))
@@ -1485,7 +1575,7 @@ class StoreFeed:
                              "VERIFY")]
             # its rows of when it verified leave the tape (shown again from the start, findings too, if it verifies
             # again)
-            state = dict(state, count=count, shown=0, failed=rep.integrity, analyzed=False)
+            state = dict(state, count=count, shown=0, failed=rep.integrity, analyzed=False, prompt=None)
             records = None   # a mirror of it, from when it verified, goes
         else:
             records = verified   # what the checkpoint covers, as verified: not read again from the store
@@ -1505,9 +1595,13 @@ class StoreFeed:
                     self.tr.content.update({(run_id, s): c for s, c in self.content(run_id, want).items()})
                 except EvidenceAlert as x:   # the vault's content does not open its record: none of it shown
                     new = [self._own(e, "high", "CONTENT NOT SHOWN", str(x)[:1024], "ALERT")]
+            self.tr.prime(records)   # (a gap and the hook's account of it are read together)
             rows = [x for r in records[state["shown"]:] for x in self.tr.feed(r)]   # translated: later rows need it
             new += [] if hidden else rows
             rv = review(records, rep, "verified")
+            prompt = state.get("prompt") or first_prompt(rows)
+            if self.content:   # the run list names a run by its prompt only where the page shows content
+                rv.update(content=True, **({"prompt": prompt} if prompt else {}))
             try:
                 fleet_run = key[1] != SIGNER_RUN[1] and fleet.summarize(records, self.tr.verdicts)
             except (KeyError, TypeError, ValueError):   # a record FLEET can't read: the run shows, and is listed there
@@ -1528,7 +1622,7 @@ class StoreFeed:
             analyze = bool(self.analyze) and rv["state"] == "final" and not rv.get("analyzes") \
                 and not state.get("analyzed")
             state = dict(state, count=count, shown=len(records), failed=None,
-                         analyzed=state.get("analyzed") or analyze)
+                         analyzed=state.get("analyzed") or analyze, prompt=prompt)
         new[-1]["review"] = rv
         if key[1] == SIGNER_RUN[1]:
             new[-1].update(signer=True, agent="signer")
@@ -1726,9 +1820,9 @@ class StoreFeed:
             return None
         # lean: the retained arguments are not read again (each read is a signed content.accessed record); the live
         # view shows them
-        tr = Translator(self.tr.reasons)
-        body = json.dumps({"rows": [dict(x, tenant=tenant) for rec in verified.get(run_id, [])[:self.max_records]
-                                    for x in tr.feed(rec)]}, ensure_ascii=False).encode("utf-8")
+        tr, shown = Translator(self.tr.reasons), verified.get(run_id, [])[:self.max_records]
+        tr.prime(shown)
+        body = json.dumps({"rows": [dict(x, tenant=tenant) for rec in shown for x in tr.feed(rec)]}, ensure_ascii=False).encode("utf-8")
         key = (tenant, run_id, count)   # its own covered records: another run's checkpoint costs it a lookup
         with self.lock:
             if (self.runs.get(key[:2]) or {}).get("failed"):   # the watcher failed it while this checked it

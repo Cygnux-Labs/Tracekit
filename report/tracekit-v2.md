@@ -403,7 +403,7 @@ cases a and b through the TypeScript client. Every store must pass `tracekit sig
 <!-- table e14 -->
 | Scenario | Passed | Measured |
 |---|---|---|
-| a fail closed | yes | blocked 20; calls while down 20 |
+| a fail closed | yes | blocked 20; calls while down 20; named after recovery 20 |
 | b fail open | yes | calls while down 20; ran 20; reported after recovery 20; fsck problems 0 |
 | c restart | yes | approval after restart approved; asked ask; decide after allow; decide before allow; completed; consumed; fsck problems 0 |
 | d partition | yes | client timeout ms 1000.0; fs ran unrecorded 20; shell blocked 20; fsck problems 0 |

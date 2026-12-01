@@ -641,7 +641,13 @@ run with the code `tracekit verify` runs. The page is the observer's terminal, f
 - **Runs** (on DESK, and the RUNS page): each run with its agent's registered name, the verifier's verdict (`VERIFIED`, `FAILED`, or
   `PENDING` until a checkpoint covers the run's last record; every verdict is operator-side, see below), start time,
   duration, and its calls, blocked, held and gaps. Clicking a run scopes the tape, timeline, tool mix and header to it;
-  **All runs** restores the full view. A run that fails shows only its verifier report.
+  **All runs** restores the full view. A run that fails shows only its verifier report. Where the viewer shows
+  content (`--dev`, or `--content` with `--data-dir`), a run is named by the first prompt a person typed (an app's
+  prompt hook's typed part, `<agent>:UserPromptSubmit`; not a prompt a program sent through an SDK), with its id under
+  it. The name is the prompt's first line, cut to 120 characters, with "…" when it was cut or the prompt has more
+  lines, even when that first line is short. A run keeps that name as it grows and other prompts come. A run with no
+  prompt is named by its app, start time and calls (`claude-code · 10:43 · 8 calls`). Elsewhere a run keeps its
+  agent's name and id: a prompt is the person's text.
 - **Tape** filters: All, Decisions, Approvals, Gaps & alerts. A held call's approvals are rows (`HOLD`, `APPROVE`,
   `REJECT`) folded under the call's row, in words: who asked, which rules, who answered (attested, or vouched for by a
   bridge), the reason, self-approval (an approval only) and break-glass. The signer's own records (`signer.epoch`, `refusal.summary`, key records) are
@@ -708,6 +714,8 @@ tracekit report --config signer.yaml --tenant acme      # a configured signer's 
 tracekit report --json > week.json                      # the same report as one JSON object, for scripts
 tracekit report --share                                 # its counts alone, to post as a field report
 ```
+
+When a hook kept what the agent did while the signer was down, the report says so under the gaps: `Signer outages: 2, 9 events in the hooks' accounts (1 failed its integrity check)` (`outages` in `--json`).
 
 It takes the viewer's store options (`--dev`, the default; `--config`; `--data-dir`; `--log-vkey`) and needs the same
 access to the store. A `--since` that isn't before `--until` (by default, now), or a time no date can

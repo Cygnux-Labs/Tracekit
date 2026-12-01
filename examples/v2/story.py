@@ -71,7 +71,8 @@ class Signer:
                        "http": {"listen": "127.0.0.1:0", "insecure_loopback": True,   # a free port, told when serving
                                 "authenticators": ["token"], "tokens": "tokens.json"},
                        "approvals": {"approvers": [me], "persons": {me: "alice"},
-                                     **({"agents": [f"token:{n}" for n in reviewers]} if reviewers else {})},
+                                     **({"agents": [f"token:{n}" for n in reviewers], "person_wait_s": 0}
+                                        if reviewers else {})},   # the demo's reviewer answers at once
                        "authorize": {me: PERSON, **{f"token:{n}": m for n, m in tokens.items()}}, **config}, f)
         for name in tokens:
             with open(self.token(name), "w") as f:

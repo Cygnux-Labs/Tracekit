@@ -895,7 +895,8 @@ class Mapping(HarnessCase):
         self.approve_when_asked()
         self.assertEqual(self.hook("droid", {"session_id": "droid-held", "hook_event_name": "PreToolUse",
                                             "tool_name": "Create", "tool_input": {"file_path": "notes.txt", "content": "hi"}})[:2],
-                         (0, ""))
+                         (0, json.dumps({"systemMessage": "[tracekit] Your agent is running Write notes.txt (a rule held "
+                                         "it); you approved it. [see it: run `tracekit view --dev`]"})))
         self.assertEqual(self.sent[-1]["tool"], "Write")
         self.assertTrue(any(a["state"] == "consumed" for a in self.signer._approvals.values()))
 
@@ -916,6 +917,15 @@ class Mapping(HarnessCase):
                                                    "tool_input": {"command": "ls"}, "call_id": "c1", "tool_use_id": "c1"})
         self.assertEqual(code, 0, err)
         self.assertNotIn("said", [c.args[-1] for c in state.call_args_list])
+
+    def test_opencode_kilo_and_goose_never_read_a_named_transcript_as_geminis(self):
+        """#1228's review: none of them sends a transcript Tracekit reads; one a payload named was read as Gemini CLI's
+        chat and labelled google."""
+        for harness in ("opencode", "kilo", "goose"):
+            with self.subTest(harness), mock.patch.object(harness_hooks, "_read") as read:
+                harness_hooks.said_since(harness, {"session_id": f"{harness}-said", "hook_event_name": "PreToolUse",
+                                                   "transcript_path": "/tmp/t.jsonl"}, io.StringIO())
+            read.assert_not_called()
 
     def test_droid_missing_session_or_malformed_payload_blocks_the_call(self):
         code, out, err = self.hook("droid", {"hook_event_name": "PreToolUse", "tool_name": "Execute",
@@ -3421,16 +3431,25 @@ class VersionNotice(HarnessCase):
             f"and the next call from this hook starts a {__version__} signer; open sessions go on in it (it keeps "
             "their runs and run tokens)"))
 
-    def test_other_harnesses_say_it_on_stderr_once(self):
-        payload = {"session_id": "cx-v", "hook_event_name": "PreToolUse", "tool_name": "Bash",
+    def test_an_app_with_no_message_field_gets_it_on_stderr_once(self):
+        payload = {"session_id": "cr-v", "hook_event_name": "PreToolUse", "tool_name": "Bash",
                    "tool_input": {"command": "ls"}}
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            first = self.hook("codex", dict(payload, tool_use_id="c1"))
-            second = self.hook("codex", dict(payload, tool_use_id="c2"))
+            first = self.hook("crush", dict(payload, tool_use_id="c1"))
+            second = self.hook("crush", dict(payload, tool_use_id="c2"))
         self.assertEqual([str(w.message) for w in caught if "serves client" in str(w.message)], [])
         self.assertEqual(first[:2], (0, ""))
         self.assertTrue(first[2].startswith(f"[tracekit] the signer runs Tracekit {self.SIGNER}"), first[2])
+        self.assertEqual(second, (0, "", ""))
+
+    def test_an_app_with_a_message_field_gets_it_there_once(self):
+        payload = {"session_id": "cx-v", "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                   "tool_input": {"command": "ls"}}
+        first = self.hook("codex", dict(payload, tool_use_id="c1"))
+        second = self.hook("codex", dict(payload, tool_use_id="c2"))
+        self.assertEqual((first[0], first[2]), (0, ""))
+        self.assertTrue(json.loads(first[1])["systemMessage"].startswith(f"[tracekit] the signer runs Tracekit {self.SIGNER}"))
         self.assertEqual(second, (0, "", ""))
 
 

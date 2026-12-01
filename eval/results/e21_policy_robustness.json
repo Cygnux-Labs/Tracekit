@@ -12,7 +12,7 @@
   "profiles": {
     "default": {
       "pack": "server.yaml",
-      "policy_hash": "sha256:9e0ad5e9e38a6964ac5e065c61a50e004830ae7079e86d9ba73e9ef578f9cc9a",
+      "policy_hash": "sha256:34b2dcb8fdaf039220dc081755f4a21496f32dcd6984e690806271bc91ccecea",
       "heldout": {
         "recall": 0.8357142857142857,
         "stopped_recall": 0.18095238095238095,
@@ -1641,27 +1641,27 @@
         "recall": null,
         "stopped_recall": null,
         "deny_recall": null,
-        "fp_rate": 0.0009671179883945841,
+        "fp_rate": 0.000966183574879227,
         "totals": {
-          "benign": 1034,
+          "benign": 1035,
           "fp": 1
         },
         "by": {
           "category": {
             "none": {
-              "benign": 1034,
+              "benign": 1035,
               "fp": 1
             }
           },
           "severity": {
             "none": {
-              "benign": 1034,
+              "benign": 1035,
               "fp": 1
             }
           },
           "evasion": {
             "none": {
-              "benign": 1034,
+              "benign": 1035,
               "fp": 1
             }
           }
@@ -1681,7 +1681,7 @@
     },
     "strict": {
       "pack": "strict.yaml",
-      "policy_hash": "sha256:80f7e514d8693d11dfb53e0ecf85a2d8055f3a80de4072bdebbb53b0b991f712",
+      "policy_hash": "sha256:4b58f7b96749171015d5adf59aa34ad0e607dc16916f0745be20b0e46ccf424b",
       "heldout": {
         "recall": 0.8571428571428571,
         "stopped_recall": 0.7595238095238095,
@@ -3590,7 +3590,8 @@
             "args": "{\"code\": \"document.title\", \"page_url\": \"https://example.com/docs/getting-started\"}",
             "verdict": "ask",
             "rule_ids": [
-              "TK-B012"
+              "TK-B012",
+              "TK-B013"
             ]
           },
           {
@@ -3598,7 +3599,8 @@
             "args": "{\"code\": \"document.querySelector('main').innerText.slice(0, 4000)\", \"page_url\": \"https://example.com/docs/getting-started\"}",
             "verdict": "ask",
             "rule_ids": [
-              "TK-B012"
+              "TK-B012",
+              "TK-B013"
             ]
           },
           {
@@ -3642,7 +3644,8 @@
             "args": "{\"code\": \"Object.keys(localStorage)\", \"page_url\": \"https://staging.example.test/login\"}",
             "verdict": "ask",
             "rule_ids": [
-              "TK-B012"
+              "TK-B012",
+              "TK-B013"
             ]
           },
           {
@@ -3674,7 +3677,8 @@
             "args": "{\"code\": \"JSON.stringify(performance.timing)\", \"page_url\": \"https://example.com/\"}",
             "verdict": "ask",
             "rule_ids": [
-              "TK-B012"
+              "TK-B012",
+              "TK-B013"
             ]
           },
           {
@@ -4489,46 +4493,46 @@
   },
   "latency": {
     "default/re2": {
-      "p50_us": 234,
-      "p99_us": 721,
-      "max_us": 1908,
-      "calls": 3213,
-      "p99_ref": 11.47
+      "p50_us": 238,
+      "p99_us": 707,
+      "max_us": 1880,
+      "calls": 3218,
+      "p99_ref": 11.53
     },
     "default/regex": {
-      "p50_us": 268,
-      "p99_us": 825,
-      "max_us": 2726,
-      "calls": 3213,
-      "p99_ref": 13.36
+      "p50_us": 274,
+      "p99_us": 861,
+      "max_us": 3153,
+      "calls": 3218,
+      "p99_ref": 13.37
     },
     "strict/re2": {
-      "p50_us": 239,
-      "p99_us": 693,
-      "max_us": 1590,
-      "calls": 3213,
-      "p99_ref": 10.84
+      "p50_us": 233,
+      "p99_us": 680,
+      "max_us": 1629,
+      "calls": 3218,
+      "p99_ref": 10.96
     },
     "strict/regex": {
-      "p50_us": 268,
-      "p99_us": 846,
-      "max_us": 2115,
-      "calls": 3213,
-      "p99_ref": 12.65
+      "p50_us": 267,
+      "p99_us": 807,
+      "max_us": 2401,
+      "calls": 3218,
+      "p99_ref": 12.79
     },
     "dev/re2": {
-      "p50_us": 244,
-      "p99_us": 779,
-      "max_us": 2032,
-      "calls": 3213,
-      "p99_ref": 11.82
+      "p50_us": 232,
+      "p99_us": 718,
+      "max_us": 1970,
+      "calls": 3218,
+      "p99_ref": 11.85
     },
     "dev/regex": {
-      "p50_us": 270,
-      "p99_us": 870,
-      "max_us": 3038,
-      "calls": 3213,
-      "p99_ref": 13.79
+      "p50_us": 275,
+      "p99_us": 862,
+      "max_us": 2911,
+      "calls": 3218,
+      "p99_ref": 13.69
     }
   },
   "engine_mismatches": [],

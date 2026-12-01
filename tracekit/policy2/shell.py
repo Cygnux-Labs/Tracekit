@@ -36,9 +36,10 @@ import json
 import math
 import operator
 import posixpath
-import re
 import shlex
 import urllib.parse
+
+from .lazyre import re
 
 
 class ParseError(ValueError):

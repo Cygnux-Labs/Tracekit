@@ -57,6 +57,17 @@ class Sessions(unittest.TestCase):
         self.assertGreaterEqual(total["benign"], 100)
         self.assertLessEqual(total.get("fp", 0) / total["benign"], e21.TARGET_FP["default"], fps)
 
+    def test_e17_pack_tags_scope_cases_and_untagged_cases_keep_server_default(self):
+        with open(os.path.join(ROOT, "tests", "data", "policy", "benign", "browser.jsonl"), encoding="utf-8") as f:
+            cases = [json.loads(line) for line in f if line.strip()]
+        case = next(case for case in cases if case.get("id") == "browser-rendered-main-text")
+        self.assertEqual(case["packs"], ["server"])
+        self.assertIn(case, e21.e17_cases_for_pack(cases, "server.yaml"))
+        self.assertNotIn(case, e21.e17_cases_for_pack(cases, "strict.yaml"))
+        untagged = next(case for case in cases if "packs" not in case)
+        for pack in ("server.yaml", "strict.yaml"):
+            self.assertIn(untagged, e21.e17_cases_for_pack([untagged], pack))
+
 
 class Gates(unittest.TestCase):
     def test_no_regression_against_the_first_run_and_targets_only_reported(self):

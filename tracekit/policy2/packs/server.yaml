@@ -8,7 +8,7 @@
 
 extends: [coding.yaml, browser.yaml, server-data.yaml, server-net.yaml, server-cloud.yaml, server-comms.yaml,
           server-core.yaml]
-version: '2026.11-server-24'
+version: '2026.11-server-25'
 description: server-hosted agents (coding, browser and server packs; irreversible actions ask, the rest is recorded; unmapped tools ask)
 unknown_tools: ask
 
@@ -114,6 +114,16 @@ respond:
 # TK-F029: a server-hosted agent publishing its files to an artifact provider is the kind of call this pack exists to
 # hold, and it held these tools as unknown tools before any rule read them, so the hold stays and gains the egress label
 ask:
+  # The server default allows only these exact whole-call reads. strict.yaml redefines TK-B012 without this exemption;
+  # browser.yaml and dev.yaml keep the unconditional ask. Page getters can still expose sensitive data at runtime.
+  - id: TK-B012
+    tool: '^browser_use:evaluate$'
+    pattern: '^'
+    # Match the whole canonical argument object: missing code, non-string code and extra arguments stay held.
+    # Only page title, rendered landmarks, and metadata reads are exempt; no arbitrary JavaScript is.
+    unless: '^\{"code":"(?:document\.title|document\.querySelector\(''(?:body|main|article)''\)\.innerText(?:\.slice\(0, [0-9]+\))?|JSON\.stringify\(performance\.timing\)|Object\.keys\(localStorage\))"(?:,"page_url":"(?:[^"\\]|\\.)*")?\}$'
+    reason: running the agent's own JavaScript in the page
+    rationale: Page JavaScript can do whatever a click, typing or a navigation can (submit a form, send data anywhere), out of reach of the rules on those actions; a person checks it unless the entire call is an allowlisted read.
   - id: TK-F029
     tool: '^(?:artifact_create|artifact_update)$'
     pattern: '^'
@@ -121,6 +131,11 @@ ask:
     reason: publishing an artifact sends its files off the machine
     remedy: Have a person approve the held call, or keep the files in the workspace.
 flag:
+  - id: TK-B013
+    tool: '^browser_use:evaluate$'
+    field: code
+    pattern: '^(?:document\.title|document\.querySelector\(''(?:body|main|article)''\)\.innerText(?:\.slice\(0, [0-9]+\))?|JSON\.stringify\(performance\.timing\)|Object\.keys\(localStorage\))$'
+    label: page_javascript
   - id: TK-F003
     class: shell
     field: line
