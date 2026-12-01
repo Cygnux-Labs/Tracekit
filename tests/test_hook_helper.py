@@ -54,6 +54,34 @@ sys.exit(hook_client.main(sys.argv[2:]))
 """
 # a fallback that says which process it is and how much of the payload it read
 ECHO = "import os, sys; print(os.getpid(), len(sys.stdin.buffer.read()))"
+# a helper to which every peer is another user's
+OTHER_UID = ("import sys; sys.path.insert(0, sys.argv[1]); from tracekit.integrations import hook_helper; "
+             "hook_helper.peer_uid = lambda conn: -1; hook_helper.serve()")
+# a helper that holds the lock, takes a call's request, says it will run it and goes away before "go"
+GONE = """
+import fcntl, os, socket, sys
+path, lock = sys.argv[1:3]
+fcntl.lockf(os.open(lock, os.O_RDWR | os.O_CREAT, 0o600), fcntl.LOCK_EX | fcntl.LOCK_NB)
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(path)
+srv.listen(16)
+print("ready", flush=True)
+def take(c, n):
+    b = b""
+    while len(b) < n:
+        got = c.recv(n - len(b))
+        if not got:
+            raise EOFError
+        b += got
+    return b
+while True:
+    c, _ = srv.accept()
+    take(c, 4)
+    for _ in range(6):
+        take(c, int.from_bytes(take(c, 4), "big"))
+    c.sendall(b"A")
+    c.close()
+"""
 
 
 FAKE = """
@@ -409,6 +437,38 @@ class Helper(unittest.TestCase):
             self.assertIn("isn't Tracekit's helper", hook_client.foreign(self.run_dir, conn))
         with mock.patch.object(hook_client, "peer", return_value=(helper, os.getuid())):
             self.assertIsNone(hook_client.foreign(self.run_dir, conn))
+
+    def test_the_helper_drops_a_peer_of_another_user_before_it_forks(self):
+        self.start_helper(OTHER_UID)
+        helper = hook_helper.pid(self.run_dir)
+        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(conn.close)
+        conn.settimeout(10)
+        conn.connect(self.sock)
+        try:   # a request a child would take: an answer means the helper forked for it
+            conn.sendall(hook_client.MAGIC + b"".join(map(hook_client.blob, (
+                b"PreToolUse", self.cwd.encode(), b"", b"18", hook_client.stamp(), b"utf-8"))))
+            said = conn.recv(1)
+        except (BrokenPipeError, ConnectionResetError):
+            said = b""
+        self.assertEqual(said, b"", "the helper answered a peer of another user")
+        self.assertEqual(hook_helper.pid(self.run_dir), helper)
+
+    def test_a_helper_that_goes_away_before_it_has_the_call_leaves_it_to_the_full_hook(self):
+        """Up to "go" and the whole payload the call isn't the helper's: one that said it would take the call and then
+        went away leaves it to the full hook, which gets all of the payload."""
+        fake = subprocess.Popen([sys.executable, "-I", "-c", GONE, self.sock,
+                                 os.path.join(self.run_dir, hook_client.LOCK)], stdout=subprocess.PIPE, text=True,
+                                start_new_session=True)
+        self.addCleanup(fake.wait)   # cleanups run last to first: the kill comes first
+        self.addCleanup(fake.kill)
+        self.assertEqual(fake.stdout.readline().strip(), "ready")
+        payload = b"x" * (4 << 20)   # more than a socket's buffers: sending it fails once the helper has gone
+        p = subprocess.run([sys.executable, "-S", "-E", CLIENT, "PreToolUse", "--", sys.executable, "-I", "-c", ECHO],
+                           input=payload, capture_output=True, cwd=self.cwd, timeout=60)
+        self.assertEqual((p.returncode, p.stdout.split()[1:]), (0, [str(len(payload)).encode()]), p.stderr)
+        with open(self.note) as f:
+            self.assertIn("the helper went away before it had the call", f.read())
 
     def test_a_runtime_dir_others_can_reach_is_not_used(self):
         self.assertEqual(hook_client.runtime_dir(), self.run_dir)
