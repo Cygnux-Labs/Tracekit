@@ -7,6 +7,12 @@ one span, classified as tracekit.otlp does, to the records of that run: a tool s
 span to one model.exchange; arguments, results and messages only as commitments. Each record names its span
 (`span_id`), so a span id and record type is written once per run, across restarts too.
 
+An agent span (`invoke_agent`, or `create_agent` that encloses a call) is a run of its own, a child of the run of the
+agent span that encloses it (`parent_run`, `session`); a root agent span is the trace's run. `place` finds each span's
+enclosing agent from the `parentSpanId` chain: the application's own account of who started whom, not proof of it.
+A span whose chain ends at a span the signer has not seen is recorded in the trace's run, after an `ext` note
+(`otel.unplaced`) that says why.
+
 Out: `payload` is the OTLP/JSON of one run: an invoke_agent root span and an execute_tool span per call, each with
 tracekit.entry_hash, tracekit.run_seq and tracekit.tier; v2 records hold no argument or result content, so only their
 digests and commitments leave. `Exporter` sends each run that reaches run.final from its own thread (`otel_out`).
@@ -30,6 +36,54 @@ _attr = otel._attr
 
 def run_id(trace_id):
     return "otel:" + trace_id
+
+
+def agent_run_id(trace_id, span_id):
+    """The run of a non-root agent span; a root agent span is the trace's own run (`run_id`)."""
+    return f"otel:{trace_id}:{span_id}"
+
+
+def agent_name(sp):
+    a = sp["attrs"]
+    name = (a.get("gen_ai.agent.name") or a.get("gen_ai.agent.id") or a.get("traceloop.entity.name")
+            or re.sub(r"^(invoke_agent|create_agent)\s*", "", sp["name"]))
+    return str(name)[:128] or "otel"
+
+
+def enclosing(sp, spans, is_agent, known):
+    """How the nearest agent span above `sp` is found by its chain of parent spans in `spans` ({span id: span}, the
+    request's): ("agent", its span id) (`known(span id)`: an agent run recorded before is that span's), ("top", None)
+    when the chain ends at a root with no agent on it, or ("unseen", the span id the chain stopped at)."""
+    seen, p = set(), sp["parent_span_id"]
+    while p is not None:
+        if p in seen:
+            return "unseen", p
+        seen.add(p)
+        q = spans.get(p)
+        if q is None:
+            return ("agent", p) if known(p) else ("unseen", p)
+        if is_agent(q):
+            return "agent", p
+        p = q["parent_span_id"]
+    return "top", None
+
+
+def place(group, spans, kinds, known):
+    """(where, agents) of one trace's classified spans `group` [(span, kind)]: `where[span id]` is `enclosing` for each,
+    `agents` the span ids of the agent spans that become runs. A `create_agent` span builds an agent rather than runs
+    one: it counts only when a call or an agent span is recorded under it."""
+    def is_agent(q):
+        return kinds.get(q["span_id"]) == "agent"
+    where = {sp["span_id"]: enclosing(sp, spans, is_agent, known) for sp, _ in group}
+    building = {sp["span_id"] for sp, kind in group
+                if kind == "agent" and str(sp["attrs"].get("gen_ai.operation.name")).lower() == "create_agent"}
+    agents = {sp["span_id"] for sp, kind in group if kind == "agent"} - building
+    used = {where[i][1] for i in where if i not in building and where[i][0] == "agent"}
+    while running := building & used:
+        building -= running
+        agents |= running
+        used |= {where[i][1] for i in running if where[i][0] == "agent"}
+    return where, agents
 
 
 def plain(v):
@@ -82,8 +136,9 @@ def payload(recs):
     (tool_use_id, attempt). An imported run keeps its trace id and its tool spans their span ids."""
     first = recs[0]["event"]
     rid, key = first["run_id"], f"{first['tenant']}/{first['run_id']}"
-    trace = rid[5:] if first["source"] == "import" and re.fullmatch(r"otel:[0-9a-f]{32}", rid) else _hex(key, 32)
-    root = _hex(key + "/root", 16)
+    imported = first["source"] == "import" and re.fullmatch(r"otel:[0-9a-f]{32}(:[0-9a-f]{16})?", rid)
+    trace = rid[5:37] if imported else _hex(key, 32)
+    root = rid[38:] if imported and len(rid) > 37 else _hex(key + "/root", 16)
 
     def marks(r):
         e = r["event"]
