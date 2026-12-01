@@ -122,6 +122,7 @@ OPERATOR_SIDE = "operator-side view — re-verify with the signed release for ev
 LOGIN_KEYS = {"issuer", "client_id", "client_secret_file", "redirect_uri", "roles"}
 ROLES = ("auditor", "approver", "operator-admin")
 RUNS_PAGE, RECORDS_PAGE, VERDICTS_MAX = 50, 500, 4096
+PROMPT_MAX = 120   # characters of a run's first prompt the run list names it by
 SEARCH_KEYS = {"tenant", "run", "agent", "since", "until", "verdict", "gaps", "denies", "approvals", "after", "limit"}
 VERDICTS = ("verified", "failed", "pending")
 LOGIN_S, SESSION_S, SESSIONS_MAX = 600, 8 * 3600, 4096
@@ -952,6 +953,22 @@ def held_outcome(was, t, d, source=None):
     return "expired" if "TK-APPROVAL-EXPIRED" in ids else "rejected" if "TK-APPROVAL-REJECTED" in ids else OUTCOMES[t]
 
 
+def first_prompt(rows):
+    """The run list's name for a run: the first prompt a person typed among its translated `rows` (an INPUT row of a
+    trusted `<agent>:UserPromptSubmit` observe, with the content the viewer read for it), its first line cut to
+    PROMPT_MAX characters; None without one. A prompt a program sent through an SDK (`<agent>:sdk:UserPromptSubmit`)
+    is no person's."""
+    for x in rows:
+        v = x.get("v2") or {}
+        source, text = str(v.get("source") or ""), v.get("value")
+        if (x.get("tape") == "INPUT" and v.get("trust") == "trusted" and source.endswith(lessons.PROMPT)
+                and ":sdk:" not in source and isinstance(text, str) and text.strip()):
+            lines = text.strip().splitlines()
+            line = lines[0].strip()
+            return line if len(line) <= PROMPT_MAX and len(lines) == 1 else line[:PROMPT_MAX - 1].rstrip() + "…"
+    return None
+
+
 def review(records, rep, verdict, outcomes=None):
     """The run review of a verified run's records: what the page's run list and review show. `rep` is verify.v2's
     report and `verdict` one of VERDICTS; `first` maps each line to the seq of its first record. `permissions`: how many
@@ -1484,7 +1501,7 @@ class StoreFeed:
                              "VERIFY")]
             # its rows of when it verified leave the tape (shown again from the start, findings too, if it verifies
             # again)
-            state = dict(state, count=count, shown=0, failed=rep.integrity, analyzed=False)
+            state = dict(state, count=count, shown=0, failed=rep.integrity, analyzed=False, prompt=None)
             records = None   # a mirror of it, from when it verified, goes
         else:
             records = verified   # what the checkpoint covers, as verified: not read again from the store
@@ -1507,6 +1524,9 @@ class StoreFeed:
             rows = [x for r in records[state["shown"]:] for x in self.tr.feed(r)]   # translated: later rows need it
             new += [] if hidden else rows
             rv = review(records, rep, "verified")
+            prompt = state.get("prompt") or first_prompt(rows)
+            if self.content:   # the run list names a run by its prompt only where the page shows content
+                rv.update(content=True, **({"prompt": prompt} if prompt else {}))
             try:
                 fleet_run = key[1] != SIGNER_RUN[1] and fleet.summarize(records, self.tr.verdicts)
             except (KeyError, TypeError, ValueError):   # a record FLEET can't read: the run shows, and is listed there
@@ -1527,7 +1547,7 @@ class StoreFeed:
             analyze = bool(self.analyze) and rv["state"] == "final" and not rv.get("analyzes") \
                 and not state.get("analyzed")
             state = dict(state, count=count, shown=len(records), failed=None,
-                         analyzed=state.get("analyzed") or analyze)
+                         analyzed=state.get("analyzed") or analyze, prompt=prompt)
         new[-1]["review"] = rv
         if key[1] == SIGNER_RUN[1]:
             new[-1].update(signer=True, agent="signer")

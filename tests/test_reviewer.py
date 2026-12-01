@@ -382,7 +382,6 @@ class TestSummaries(Case):
 
     def test_agent_marks_only_what_an_agent_answer_can_still_decide(self):
         a1, _ = self.ask(tcid="tc-1")
-        a2, _ = self.ask(tcid="tc-2")   # the same arguments: people answer it once an agent rejects a1
         a3, _ = self.ask(aa.OK | {"amount": 41}, tcid="tc-3")
 
         def flags():
@@ -392,12 +391,13 @@ class TestSummaries(Case):
         def people():
             return [a["approval_id"] for a in self.s.call(aa.ALICE, "approval_list", {
                 "state": "requested", "for": "person"})["approvals"]]
-        self.assertEqual((flags(), people()), ({a1: True, a2: True, a3: True}, []))
+        self.assertEqual((flags(), people()), ({a1: True, a3: True}, []))
         self.answer(aa.AGENT, a1, "reject")
+        a2, _ = self.ask(tcid="tc-2")   # the same arguments again: people answer it, an agent rejected a1
         self.assertEqual((flags(), people()), ({a2: False, a3: True}, [a2]))
         self.agent = {"veto_s": 1}   # a policy change
         self.restart()
-        self.assertEqual((flags(), people()), ({a2: False, a3: False}, [a2, a3]))
+        self.assertEqual((flags(), people()), ({a2: False, a3: False}, [a3, a2]))
         self.assertEqual(self.s.call(aa.AGENT, "approval_list", {"for": "agent"})["approvals"], [])
 
     def test_switching_agents_off_escalates_what_they_could_answer(self):
@@ -443,7 +443,7 @@ class TestSlack(unittest.TestCase):
         bridge.poll()
         posted = {f["blocks"][1]["elements"][0]["text"]: f["blocks"][0]["text"]["text"] for m, f in sent
                   if m == "chat.postMessage"}
-        self.assertEqual(set(posted), {"person-only", "escalated"})   # the agent-eligible one stays with the agent
+        self.assertEqual(set(posted), {"with-agent", "person-only", "escalated"})   # a person is asked first
         self.assertIn("\"odd payee\" (model output, over arguments the requesting agent supplied)", posted["escalated"])   # quoted: model text
         signer.approvals["person-only"].update(state="approved", answered={"by": "oidc:alice", "kind": "person"})
         bridge.poll()

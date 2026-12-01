@@ -28,7 +28,7 @@
    "payload": {"session_id": "qw-1", "cwd": "/w", "transcript_path": null, "permission_mode": "default", "hook_event_name": "PreToolUse", "tool_name": "write_file", "tool_use_id": "toolu_6", "tool_input": {"file_path": "/w/notes.md", "content": "hi"}},
    "decision": "ask",
    "request": {"tool": "Write", "tool_call_id": "toolu_6", "args": {"file_path": "/w/notes.md", "content": "hi"}},
-   "exit": 0, "stdout": ""},
+   "exit": 0, "stdout": {"systemMessage": "[tracekit] Your agent is running Write /w/notes.md (a rule held it); you approved it. [see it: run `tracekit view --dev`]"}},
   {"name": "monitor runs its command in a shell: decided as Bash",
    "payload": {"session_id": "qw-1", "cwd": "/w", "transcript_path": null, "permission_mode": "default", "hook_event_name": "PreToolUse", "tool_name": "monitor", "tool_use_id": "toolu_8", "tool_input": {"command": "tail -f build.log"}},
    "decision": "allow",

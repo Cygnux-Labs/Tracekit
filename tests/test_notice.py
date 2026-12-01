@@ -103,6 +103,68 @@ class Sentences(unittest.TestCase):
                                         "tags, or a publish or deploy (Bash). Are you sure? "
                                         "`tracekit approvals show apr-1`. Rules: TK-A056.")])
 
+    def test_a_call_a_grant_released_names_the_grant(self):
+        released = rec("policy.decision", decision="flag", rule_ids=["PAY", "TK-GRANT"], tool="pay", tool_use_id="t1",
+                       decision_id="d1")
+        released["event"]["ext"] = {"grant": {"id": "grant-7", "tier": "T1"}}
+        self.assertEqual(self.say(released), [("doing", "Your agent is doing this without a stop: your grant grant-7 "
+                                                        "covers it (pay). Rules: PAY, TK-GRANT.")])
+
+    def test_what_an_ai_approver_decides_and_a_hold_that_expires_are_told_to_the_person(self):
+        ask = [decision("ask", ["TK-A056"]), rec("approval.request", approval_id="apr-1", decision_id="d1",
+                                                 agent={"eligible": True}, ai={"precedents": {"approve": ["apr-0"]}})]
+        yes = rec("approval", approval_id="apr-1", decision="approve", approver_kind="agent", reason="same as before",
+                  relied_on={"precedents": {"approve": ["apr-0"], "reject": []}})
+        said = self.say(*ask, yes, rec("approval.escalated", approval_id="apr-1", by="agent"),
+                        rec("approval.expired", approval_id="apr-1"))
+        self.assertIn("If you don't answer soon, the AI approver may decide, relying on your approval of apr-0; "
+                      "you will be told", said[0][1])
+        self.assertEqual([k for k, _ in said], ["ask", "doing", "ask", "deny"])
+        self.assertIn("The AI approver allowed this", said[1][1])
+        self.assertIn("It relied on your earlier approval apr-0.", said[1][1])
+        self.assertIn('"same as before" (model output)', said[1][1])
+        self.assertIn("handed this to you", said[2][1])
+        self.assertIn("The AI approver allowed this, but the agent didn't run it in time", said[3][1])
+
+    def told_of(self, hold, *records):
+        """The sentences of `records` for approval apr-1, which the signer's record says is `hold` (a stream that
+        didn't see its request: a restart)."""
+        base = {"tool": "Bash", "rule_ids": ["TK-A056"], "ai": False, "eligible": True, "shadow": False,
+                "answered": None}
+        words = notice.Words(60, lambda aid: dict(base, **hold) if aid == "apr-1" else None)
+        return [x[:2] for r in records if (x := words(r["event"]))]
+
+    def test_every_way_an_approval_ends_without_running_says_what_happened(self):
+        end = lambda reason=None, **hold: self.told_of(hold, rec("approval.expired", approval_id="apr-1",   # noqa: E731
+                                                                   **({"reason": reason} if reason else {})))[0][1]
+        self.assertTrue(end("ttl").startswith("Nobody answered in time, so this call did not run"))
+        self.assertTrue(end("consume_window", answered="agent").startswith(
+            "An agent approver allowed this, but the agent didn't run it in time, so it did not run"))
+        self.assertTrue(end("consume_window", answered="agent", ai=True).startswith("The AI approver allowed this, but"))
+        self.assertTrue(end(None, answered="person", by="uid:7").startswith(
+            "A person (uid:7) allowed this, but the agent didn't run it in time, so it did not run"))
+        self.assertTrue(end("ttl", answered="person", by="uid:7", break_glass=True).startswith(
+            "A break-glass approver (uid:7) allowed this, but"))
+        self.assertTrue(end("run_final").startswith("The run ended before anyone answered, so this call did not run"))
+        self.assertTrue(end("run_final", answered="person", by="uid:7").startswith(
+            "A person (uid:7) allowed this, but the run ended before the agent ran it"))
+        self.assertTrue(end("hold").startswith("An incident hold ended this approval, so this call did not run"))
+
+    def test_an_escalation_gives_its_own_reason_and_a_shadow_hold_says_it_is_yours(self):
+        said = self.told_of({}, rec("approval.escalated", approval_id="apr-1", by="signer",
+                                    reason="the budget of rule PAY is used up"))
+        self.assertTrue(said[0][1].startswith("This is yours to decide (the budget of rule PAY is used up): "), said)
+        said = self.told_of({"shadow": True}, rec("approval.request", approval_id="apr-1", decision_id="d1",
+                                                  agent={"eligible": True}),
+                            rec("approval.suggested", approval_id="apr-1", decision="reject", reason="odd payee"))
+        self.assertIn("An agent approver will only suggest what to do; you decide.", said[0][1])
+        self.assertTrue(said[1][1].startswith("An agent approver suggests you reject this"), said)
+
+    def test_a_person_s_own_approval_is_not_told_as_the_ai_s(self):
+        said = self.say(decision("ask", ["TK-A056"]), rec("approval.request", approval_id="apr-1", decision_id="d1"),
+                        rec("approval", approval_id="apr-1", decision="approve", approver="uid:1"))
+        self.assertEqual([k for k, _ in said], ["ask"])
+
     def test_a_secret_read_is_told_while_it_runs_and_when_it_is_done(self):
         said = self.say(decision("allow", ["TK-F034"]), rec("tool.result", tool_use_id="t1", ok=True))
         self.assertEqual(said, [("doing", "Your agent is reading a secret (Bash). Rules: TK-F034."),

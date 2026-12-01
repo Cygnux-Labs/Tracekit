@@ -2,6 +2,9 @@
 
 > **Experimental:** this works and is tested, but may change and gets less hardening than the [stable core](support.md).
 
+What each app's record holds (tool calls, results, model text, prompts, sub-agents, token usage, files changed), in
+one table: [what Tracekit records](what-tracekit-records.md).
+
 ```bash
 tracekit init --dev --v2 --agent codex      # ~/.codex/hooks.json ($CODEX_HOME/hooks.json when it is set)
 tracekit init --dev --v2 --agent cursor     # ~/.cursor/hooks.json
@@ -458,7 +461,7 @@ to verify it as it stands, `tracekit last --open`.
 A call the policy holds (`ask`) is blocked at once, in Claude Code and every harness above, with the approval's id, why,
 what to do instead, the commands that answer it and what the agent does, as the harness's block message (in Claude
 Code also a `systemMessage`, which it shows you, and the deny reason, which the model reads; in dev mode, in its default,
-plan, accept-edits and auto modes, Claude Code instead asks you in its own prompt, unless `TRACEKIT_ASK=0`; what you answer there is recorded as the app's word, not as a Tracekit approval, [notices](notices.md#claude-codes-own-lines); a stopped call is one line to you, and the session ends with a one-line summary, [notices](notices.md#claude-codes-own-lines)):
+plan, accept-edits and auto modes, Claude Code instead asks you in its own prompt, unless `TRACEKIT_ASK=0`; what you answer there is recorded as the app's word, not as a Tracekit approval, [notices](notices.md#claude-codes-own-lines); a stopped call is one line to you, and the session ends with a one-line summary, [notices](notices.md#claude-codes-own-lines). Elsewhere what you see is what the app's hook API has a field for: Codex CLI, Gemini CLI, Qwen Code, Factory Droid and CodeBuddy Code carry a line for a notable call and the summary in their `systemMessage`, and a block's `[see it: …]` link goes where only you see it (Codex's and Gemini's `systemMessage`, Cursor's `user_message`), never in the reason the model reads; [notices](notices.md#what-each-app-shows) has the table per app, from the apps' docs and still to be confirmed with a screenshot, and the others have `tracekit watch`):
 
 ```text
 [tracekit] HELD, nothing ran: apr-… (TK-A032), expires 09:27 CET.
@@ -521,7 +524,7 @@ so why none waits by default:
 | Harness | While the hook runs | The block's message, once it returns |
 |---|---|---|
 | Claude Code | a spinner; the hook's output is read when it exits | the deny reason to the model, the `systemMessage` to you |
-| Codex CLI | "Running hook" (stderr is read when the hook exits) | to the model, and a "Blocked" cell to you |
+| Codex CLI | "Running hook" (stderr is read when the hook exits) | to the model; whether it is also shown to you is not in Codex's docs (a screenshot will say) |
 | Cursor | not documented (closed source; a Hooks output channel for debugging) | `user_message` to you, `agent_message` to the model |
 | Gemini CLI | "Executing Hook: <name>" (stderr is collected and read on exit) | "Tool execution blocked: …" to both |
 | Qwen Code | a fixed `statusMessage`, if configured (stderr is read on exit) | to the model, and shown to you |
@@ -530,7 +533,7 @@ so why none waits by default:
 | Factory Droid | not documented | to Droid (the model) |
 | Devin | not documented | not documented |
 | OpenHands | nothing (the hook runs before the call; stdout and stderr are read on exit) | the reason to the model |
-| Copilot CLI | not documented | "Denied by preToolUse hook:" and the reason, to you and the model |
+| Copilot CLI | not documented | "Denied by preToolUse hook:" and the reason, to the agent; Copilot's page says an exit-2 stderr is shown to you, not the JSON reason (a screenshot will say) |
 | CodeBuddy Code | not known (stdout and stderr are read once the hook exits) | to the model, as `PreToolUse:<tool> hook blocked this tool call: <reason>` |
 | jcode | nothing; after 3 s it hands the call to the background, where the hook goes on waiting, and the model carries on | to the model, as `Tool call blocked by pre_tool hook: <reason>` |
 | Antigravity CLI | not known to show anything ([#893](https://github.com/google-antigravity/antigravity-cli/issues/893)) | the `reason` of its JSON deny |
