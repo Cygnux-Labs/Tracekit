@@ -586,7 +586,7 @@ tracekit view --why runs --allow-program myapp.agents:SYSTEM
 |---|---|---|
 | GET | `/` | the viewer's page |
 | GET | `/api/why/workspace` | run summaries, the influence graph with each risky call's graded influence (`influence.calls`), every run's alerts and the signed calls each why event cites |
-| GET | `/api/why/runs/<id>` | one run's investigation data, and whether this server may replay it |
+| GET | `/api/why/runs/<id>` | one run's investigation data, and whether this server may replay it. `?compact=1` is the page's: it refers to a model call's context and to the candidate rows instead of copying them, and the page puts them back (`expandRun`); scripts read it without |
 | GET | `/api/stream` | the viewer's server-sent events: each run's events as tape rows, and `why` records (a run changed, with its new alerts; a test finished) |
 | POST | `/api/why/runs/<id>/tests` | `{"intervention", "target", "n", "n_max"}`: a replay test |
 | POST | `/api/why/runs/<id>/attribute` | `{"target", "n", "n_max"}`: Find the cause |

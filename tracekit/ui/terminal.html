@@ -2437,6 +2437,20 @@
       border-style: dashed
     }
 
+    /* a row of what the hook kept while the signer was down: its own word, drawn dashed; red when its account fails a check */
+    tr.hookword td {
+      border-bottom: 1px dashed var(--line2)
+    }
+
+    .ww.hookw {
+      color: var(--cyan)
+    }
+
+    tr.hookbad td,
+    tr.hookbad .ww.hookw {
+      color: var(--red)
+    }
+
     .mark.b,
     .ww.typed {
       color: var(--green);
@@ -7433,7 +7447,8 @@
       }
       // a row that is no signed record says where it comes from; a gap's code is in its tooltip
       const src = srcOf(row.rec), tag = src === "ANALYSIS" || (src === "WHY" && V2) ? src : "", code = row.rec?.v2?.kind;
-      return `<tr class="row${esc(isNew)}${esc(sel)}${row.under ? " sub" : ""}" data-i="${esc(row.i)}" tabindex="0"><td class="c-time">${esc(fmtT(row.ts))}</td><td class="c-agent" title="${esc(label(row.agent))}">${esc(label(row.agent))}</td><td class="c-ev ev-${esc(row.ev)}">${esc(EVWORD[row.ev] || row.ev)}</td><td class="c-tool">${esc(tool)}</td><td class="tgt${a ? "" : " dim"}" title="${esc((code ? code + ": " : "") + (tip || text).slice(0, 400))}">${tool ? `<span class="ptool">${esc(tool)} </span>` : ""}${tag ? `<span class="src">${esc(tag)}</span>` : ""}${n > 1 ? `<span class="n">×${esc(n)} </span>` : ""}${esc(text.slice(0, 300))}</td><td class="c-st">${st ? `<span class="${esc(st[0])}">${esc(st[1])}</span>` : ""}${rules ? `<span class="rid">${esc(rules)}</span>` : ""}</td><td class="c-ms">${esc(ms)}</td></tr>`;
+      const hw = row.rec?.v2?.hook_word;   // what the hook kept while the signer was down: dashed, its own word (ext spool.*)
+      return `<tr class="row${esc(isNew)}${esc(sel)}${row.under ? " sub" : ""}${hw ? " hookword" : ""}${hw && row.rec.v2.hook_flag ? " hookbad" : ""}" data-i="${esc(row.i)}" tabindex="0"><td class="c-time">${esc(fmtT(row.ts))}</td><td class="c-agent" title="${esc(label(row.agent))}">${esc(label(row.agent))}</td><td class="c-ev ev-${esc(row.ev)}">${esc(EVWORD[row.ev] || row.ev)}</td><td class="c-tool">${esc(tool)}</td><td class="tgt${a ? "" : " dim"}" title="${esc((code ? code + ": " : "") + (tip || text).slice(0, 400))}">${hw ? `<span class="ww hookw">HOOK'S WORD </span>` : ""}${tool ? `<span class="ptool">${esc(tool)} </span>` : ""}${tag ? `<span class="src">${esc(tag)}</span>` : ""}${n > 1 ? `<span class="n">×${esc(n)} </span>` : ""}${esc(text.slice(0, 300))}</td><td class="c-st">${st ? `<span class="${esc(st[0])}">${esc(st[1])}</span>` : ""}${rules ? `<span class="rid">${esc(rules)}</span>` : ""}</td><td class="c-ms">${esc(ms)}</td></tr>`;
     }
     // the tape's kind chips (v2 runs); with why logs, a way to the why log's own events (agents, types, search): on a
     // run's page, and on every page when no v2 runs are on the tape (tracekit view --why DIR, the why report)
@@ -8495,6 +8510,8 @@
       const acts = S.actList, held = acts.filter(heldCall), by = new Map();
       for (const a of held) { const w = (ANSWER[lastAnswer(a)] || (a.appAllowed && a.post ? appPill(a.appAllowed) : ended(a) ? "not answered" : OPENHOLD)).toLowerCase(); by.set(w, (by.get(w) || 0) + 1); }
       let out = "Verified" + (STOPPED ? " · checks stopped" : "") + ". " + plural(acts.length, "call") + (acts.length ? `: ${acts.filter(a => a.post).length} ran, ${acts.filter(a => a.denied).length} blocked, ${held.length} held` + (held.length ? " (" + [...by].map(([w, n]) => n + " " + w).join(", ") + ")" : "") : "") + ".";
+      const kept = r.hook ? Object.values(r.hook).reduce((s, n) => s + n, 0) : 0;   // the hook's account of an outage: its word, not signed calls
+      if (kept) out += ` The hook also kept ${plural(kept, "call")} while the signer was down (${Object.entries(r.hook).filter(([, n]) => n).map(([k, n]) => n + " " + k).join(", ")}): its account, not signed decisions.`;
       const fs = S.recs.filter(x => x.v2?.finding?.kind === "finding"), hi = fs.filter(x => x.severity === "high").length;
       if (r.findings || fs.length) out += fs.length ? " " + plural(fs.length, "finding") + (hi ? `, ${hi} high` : "") + "." : r.findings?.not_checkable?.length ? " No findings in what could be checked." : " No findings.";
       return out;
@@ -8955,10 +8972,37 @@
       $("wtabwhy").hidden = false; wvKey = ""; schedule();
     }
     function whyChanged(m) { WD.delete(m.run_id); clearTimeout(whyT); whyT = setTimeout(loadWhy, 400); }
+    // The page asks for a run's detail compact (?compact=1), which refers instead of copying: a model call's context is what
+    // follows the first items of an earlier call's (context_base); the edges from its items to it are one {context_of}
+    // where they were, completed by its `reuse`; an action's candidates are indexes into candidate_rows, its tested ones
+    // given in candidate_status. Put back here, the detail is the answer without ?compact, in the same order.
+    function expandRun(d) {
+      if (!d.nodes) return d;
+      const by = dict();
+      for (const n of d.nodes) {
+        by[n.id] = n;
+        if (n.context_base) n.context = by[n.context_base[0]].context.slice(0, n.context_base[1]).concat(n.context);
+      }
+      const edgesOf = n => {
+        const seen = new Set(), out = [];
+        n.context.forEach((c, j) => {
+          const key = JSON.stringify([c.node, c.kind]);
+          if (!c.node || !by[c.node] || c.node === n.id || seen.has(key)) return;
+          seen.add(key);
+          out.push({ src: c.node, dst: n.id, kind: "context:" + c.kind, evidence: "observed", reuse: n.reuse[j] || 0 });
+        });
+        return out;
+      };
+      d.edges = d.edges.flatMap(e => e.context_of ? edgesOf(by[e.context_of]) : [e]);
+      for (const n of d.nodes) { delete n.context_base; delete n.reuse; }
+      if (d.candidate_rows) for (const a of Object.values(d.actions)) { a.candidates = a.candidates.map((k, j) => a.candidate_status[j] ? { ...d.candidate_rows[k], ...a.candidate_status[j] } : d.candidate_rows[k]); delete a.candidate_status; }
+      delete d.candidate_rows;
+      return d;
+    }
     function whyDetail(id) {
       if (!WD.has(id)) {
         WD.set(id, null);
-        getJSON("api/why/runs/" + encodeURIComponent(id)).then(d => { if (d.alerts) { d.summary.alerts = stopCounts(d.summary.alerts, d.alerts); d.alerts = stopSev(d.alerts); } WD.set(id, d); }, e => WD.set(id, { error: e.message })).then(() => { wvKey = ""; schedule(); });
+        getJSON("api/why/runs/" + encodeURIComponent(id) + "?compact=1").then(d => { if (d.alerts) { d.summary.alerts = stopCounts(d.summary.alerts, d.alerts); d.alerts = stopSev(d.alerts); } WD.set(id, expandRun(d)); },e => WD.set(id, { error: e.message })).then(() => { wvKey = ""; schedule(); });
       }
       return WD.get(id);
     }

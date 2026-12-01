@@ -30,6 +30,7 @@ from tracekit.deploy import files as tkfiles
 from tracekit.format.canon import event_hash
 from tracekit.identity.base import CallerIdentity
 from tracekit.sdk.client import Client
+from tracekit.spool import Spool
 from tracekit.signer import service as svc
 from tracekit.verify import v2
 
@@ -224,6 +225,22 @@ class Released(Signed):
             json.dump({"logs": [checkpoint.vkey(ORIGIN, checkpoint.ED25519, pub(LOG_SECRET))], "algs": ["ed25519"]}, f)
         return lbl_tkb, lbl_trust
 
+    def spool_run(self):
+        """A run with the hook's account of an outage (ext spool.window and spool.event, 1.9.0, after the gap): a verifier
+        before 1.9.0 verifies it and says, once for each name, that it did not interpret it."""
+        run = self.register(ME)
+        key = self.s.tokens.spool_key("default", run["run_id"])
+        self.call(ME, "observe", **run, stream="s", client_seq=0, source="a", trust="trusted", value="x")
+        self.call(ME, "decide", **run, stream="s", client_seq=1, tool_call_id="live", tool="read_file",
+                  args_source="parsed", args={})   # (a call of the run's own: every verifier has a tiers line for it)
+        sp = Spool(os.path.join(self.dir, "spool"))
+        sp.append(run["run_id"], key, {"event": "pre", "tool_call_id": "t1", "tool": "Bash", "args": {"command": "ls"},
+                                       "decision": "allowed"})
+        [(lines, seal, skip)] = sp.batches()
+        self.call(ME, "spool", **run, stream="s", client_seq=2 + skip, spooled_under=run["run_id"], lines=lines, seal=seal)
+        self.call(ME, "close_run", **run)
+        return run
+
     def test_released_verifiers_read_todays_bundles(self):
         run = self.agent_run()
         cases = {"an agent run": (self.export(run), "1.2.0")}
@@ -247,11 +264,12 @@ class Released(Signed):
         cases["what the hook saw change around a call"] = (self.export(self.workspace_run()), "1.4.0")
         cases["a held call the app's own prompt allowed"] = (self.export(self.harness_run()), "1.4.0")
         cases["a labelled held call the app's own prompt allowed"] = (self.labelled_harness_run(), "1.9.0")
+        cases["the hook's account of an outage"] = (self.export(self.spool_run()), "1.4.0")
         # a release older than the row of an ext name reports that name on a `not interpreted` warning in its line's place
         read_from = {name: next(v for v, row in VERSIONS.items() if ext in row.get("ext", ()))
                      for name, ext in (("approval decision", "approval.decision"),
                                        ("workspace effects", "workspace.effect"),
-                                       ("app approvals", "approval.harness"))}
+                                       ("app approvals", "approval.harness"), ("signer outages", "spool.window"))}
         log = Log(os.path.join(self.dir, "ext"))
         self.addCleanup(log.store.close)
         cases["an ext field and record"] = ((ext_bundle(log, os.path.join(self.dir, "ext.tkb")),
@@ -270,11 +288,13 @@ class Released(Signed):
                         # the run in parts carries no policy (its file is over the lowered limit): today's verifier
                         # says it can't replay its labels, a 1.8 line no verifier before 1.8.0 has
                         self.assertEqual([(c["check"], c["status"]) for c in old["checks"]],
-                                         [("not interpreted", "warn") if c["check"] in read_from
-                                          and v2._version(tag[1:]) < v2._version(read_from[c["check"]])
-                                          else (c["check"], c["status"]) for c in rep.checks
+                                         [x for c in rep.checks
                                           if c["check"] != "label policies" or name != "a run in parts"
-                                          or v2._version(tag[1:]) >= v2._version("1.8.0")])
+                                          or v2._version(tag[1:]) >= v2._version("1.8.0")
+                                          for x in ([("not interpreted", "warn")] * (2 if c["check"] == "signer outages" else 1)
+                                                    if c["check"] in read_from
+                                                    and v2._version(tag[1:]) < v2._version(read_from[c["check"]])
+                                                    else [(c["check"], c["status"])])])
                     else:
                         self.assertEqual((old["code"], old["integrity"]), (2, f"UNVERIFIABLE (needs tracekit >= {need})"))
 

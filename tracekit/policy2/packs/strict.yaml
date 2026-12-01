@@ -8,11 +8,16 @@
 # docs/evaluation.md#e21-policy-robustness gives the false-positive rate measured on E17's and E21's benign calls.
 
 extends: server.yaml
-version: '2026.11-strict-19'
+version: '2026.11-strict-20'
 description: server-hosted agents where installs, pushes, network commands, uploads and environment changes wait for a person
 on_parse_error: deny
 
 ask:
+  - id: TK-B012
+    tool: '^browser_use:evaluate$'
+    pattern: '^'
+    reason: running the agent's own JavaScript in the page
+    rationale: Page JavaScript can do whatever a click, typing or a navigation can (submit a form, send data anywhere), out of reach of the rules on those actions; a person checks it.
   - id: TK-F004
     class: shell
     field: line
