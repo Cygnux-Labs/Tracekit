@@ -94,7 +94,7 @@ its record hash is that of `"seq": 1`. It adds to v1:
 | `step`, `capture_layer` | — | defined by the schema; the signer does not write them yet |
 | `args_commitment`, `args_source` | signer | the commitment (§2) and whether arguments were `raw`, `parsed` or `coerced` |
 | `engine` | signer | the policy engine `id@version` |
-| `span_id` | signer | the OTel span an imported record came from |
+| `span_id` | signer | the OTel span an imported record came from; an OTel agent span's `run.registered` carries the agent span's |
 
 `source` is `hook`, `proxy`, `transcript`, `signer`, `sdk`, `gateway`, `migrated` or `import`. Gap and tamper records
 (`capture.gap`, `trace.tamper`) are written only with `source: signer`; the `kind`s are listed in the schema's
@@ -433,7 +433,8 @@ its expiry); any other signer or call (for a label, the label comes from the gap
 
 `ext.otel.unplaced` (no format version of its own, [OpenTelemetry](otel.md#receiving-traces-tier-t3-import)): an `ext`
 record the signer writes when an OTLP import records a span in the trace's run because the agent span it hangs under
-had not arrived: `{name: otel.unplaced, parent_span_id, reason}` with `source: import`, `tier: T3` and the span's
+had not arrived, and only when the same request carries an agent span of that trace (a trace with no agent span has
+no agent tree to place it in): `{name: otel.unplaced, parent_span_id, reason}` with `source: import`, `tier: T3` and the span's
 `span_id`, before the span's own records. It says the application's agent tree could not place that span, and nothing
 more. No verifier interprets it, so one that reads a bundle holding it prints a `not interpreted` warning and the
 integrity stays `VERIFIED`; it needs a verifier from 1.4.0, the one that reads `ext`.
