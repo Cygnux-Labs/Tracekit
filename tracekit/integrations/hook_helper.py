@@ -200,16 +200,19 @@ def warm():
 
 
 def listen(path):
-    """The helper's socket at `path` (whatever is there is unlinked first), mode 0600: (socket, its inode)."""
-    if os.path.lexists(path):
-        os.unlink(path)
+    """The helper's socket at `path`, mode 0600, there only once it listens: bound under a name of its own (no longer
+    than `path`'s) and moved over whatever is at `path`: (socket, its inode)."""
+    own = os.path.join(os.path.dirname(path), f".hh{os.getpid()}")
+    if os.path.lexists(own):
+        os.unlink(own)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     old = os.umask(0o177)
     try:
-        srv.bind(path)
+        srv.bind(own)
     finally:
         os.umask(old)
     srv.listen(128)
+    os.replace(own, path)
     return srv, os.stat(path).st_ino
 
 

@@ -11,6 +11,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -504,6 +505,25 @@ class Helper(unittest.TestCase):
                 self.addCleanup(os.rmdir, made)
             self.assertEqual(hook_client.runtime_dir(), made, n)
         self.assertNotEqual(made, d)
+
+    def test_the_helpers_socket_appears_only_once_it_listens(self):
+        """Bound at its path and then made to listen, the socket refused a connect in between: that call ran the full
+        hook, and in the sealed Linux run two tests that connect as soon as the path appears failed on it."""
+        path = os.path.join(self.run_dir, hook_client.SOCK)
+        real, seen = socket.socket.listen, []
+
+        def listen(sock, backlog):   # is the socket at its path before it listens?
+            seen.append(os.path.exists(path) and stat.S_ISSOCK(os.stat(path).st_mode))
+            return real(sock, backlog)
+        with open(path, "w"):   # whatever is there is replaced
+            pass
+        with mock.patch.object(socket.socket, "listen", listen):
+            srv, ino = hook_helper.listen(path)
+        self.addCleanup(srv.close)
+        self.assertEqual(seen, [False])
+        self.assertEqual(os.stat(path).st_ino, ino)
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        self.assertEqual(os.listdir(self.run_dir), [hook_client.SOCK])
 
     def test_a_runtime_dir_others_can_reach_is_not_used(self):
         self.assertEqual(hook_client.runtime_dir(), self.run_dir)
