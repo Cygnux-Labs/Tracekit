@@ -2428,6 +2428,15 @@ class WhyData(WhyServer):
         self.assertEqual((c["status"], c["test"]["n"] >= 20), ("confirmed", True))
         self.assertGreater(c["test"]["p_with"], c["test"]["p_without"])
 
+    def test_a_runs_answer_is_whole_unless_the_page_asks_for_the_compact_one(self):
+        """Scripts read /api/why/runs/<id> as it always was; the page asks for ?compact=1 (docs/why.md)."""
+        run = self.exfil()
+        whole, compact = (self.get(f"/api/why/runs/{run.run_id}{q}") for q in ("", "?compact=1"))
+        self.assertNotIn("candidate_rows", whole)
+        self.assertTrue(all(isinstance(c, dict) for a in whole["actions"].values() for c in a["candidates"]))
+        self.assertTrue(compact["candidate_rows"])
+        self.assertTrue(all(isinstance(c, int) for a in compact["actions"].values() for c in a["candidates"]))
+
     def test_every_node_carries_what_its_node_detail_shows(self):
         """Clicking a GRAPH node opens NODE (Causeway's drawer): what each type saw, did or held, its links, its record."""
         run = SYSTEM.run(seed=0, out_dir=self.store.root, run_id="nodes")
