@@ -917,10 +917,10 @@ def _hook_helper(add):
     call that skipped it did (the thin client's note in the runtime dir). Where it isn't used (Windows, the plugin's
     hook, the other coding agents' hooks), nothing."""
     from . import install
+    if not install.HELPER_PLATFORM:   # before the import: the helper needs fcntl, which Windows hasn't
+        return
     from .integrations import hook_client, hook_helper
     from .sdk import autospawn
-    if not install.HELPER_PLATFORM:
-        return
     fix = "TRACEKIT_HOOK_HELPER=0 turns it off; `tracekit down` stops it"
     if os.environ.get(hook_client.ON) == "0":
         add("D-HOOK-HELPER", True, f"the resident hook helper is off ({hook_client.ON}=0): every hook call starts "

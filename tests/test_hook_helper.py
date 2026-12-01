@@ -19,8 +19,10 @@ import unittest
 from unittest import mock
 
 from tracekit import doctor, install
-from tracekit.integrations import claude_code, hook_client, hook_helper
+from tracekit.integrations import claude_code, hook_client
 from tracekit.sdk import autospawn
+if install.HELPER_PLATFORM:   # the helper imports fcntl, which Windows hasn't; Helper is skipped there
+    from tracekit.integrations import hook_helper
 from tracekit.sdk.client import Client, RunHandle
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -585,6 +587,20 @@ class Command(unittest.TestCase):
             other = install._hook_command("tracekit.integrations.harness_hooks", "entry", ("cursor", "x"))
         self.assertNotIn("hook_client", system)
         self.assertNotIn("hook_client", other)
+
+    def test_down_and_doctor_never_import_the_helper_where_it_isnt_used(self):
+        """#1235's Windows CI: `tracekit down` imported the helper, which needs fcntl, and exited 1 there."""
+        code = ("import sys; sys.modules['fcntl'] = None\n"
+                "from tracekit import cli, doctor, install\n"
+                "install.HELPER_PLATFORM = False\n"
+                "rows = []\n"
+                "doctor._hook_helper(lambda *row, **kw: rows.append(row))\n"
+                "assert rows == [], rows\n"
+                "sys.exit(cli.main(['down']))")
+        done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120,
+                              env={**os.environ, "PYTHONPATH": ROOT})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("hook helper", done.stdout)
 
 
 if __name__ == "__main__":

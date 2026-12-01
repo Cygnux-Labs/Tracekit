@@ -990,19 +990,21 @@ def _run(a):
                 print(public_witness.LOST)
         return 0
     if a.cmd == "down":
-        from .integrations import hook_helper
+        from . import install
         from .sdk import autospawn
-        status = 0
-        try:
-            run = autospawn.runtime_dir(create=False)
-            other = hook_helper.evict(run)
-            helper = hook_helper.stop(run)
-        except (OSError, autospawn.SignerUnavailable):   # no runtime dir: none runs
-            other = helper = None
-        except hook_helper.Hung as e:
-            helper = None
-            print(f"tracekit: {e}; kill it yourself if it is stuck", file=sys.stderr)
-            status = 1
+        status, other, helper = 0, None, None
+        if install.HELPER_PLATFORM:   # no helper elsewhere, and Windows has no fcntl to import it with
+            from .integrations import hook_helper
+            try:
+                run = autospawn.runtime_dir(create=False)
+                other = hook_helper.evict(run)
+                helper = hook_helper.stop(run)
+            except (OSError, autospawn.SignerUnavailable):   # no runtime dir: none runs
+                other = helper = None
+            except hook_helper.Hung as e:
+                helper = None
+                print(f"tracekit: {e}; kill it yourself if it is stuck", file=sys.stderr)
+                status = 1
         if other:
             print(f"a process that isn't Tracekit's helper (pid {other}) answered on its socket: the socket is removed, "
                   "the process is left running (check what it is)")
