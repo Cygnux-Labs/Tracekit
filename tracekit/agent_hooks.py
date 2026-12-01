@@ -134,10 +134,9 @@ extension and Kiro CLI do not give tool calls an id before they run, so pre and 
 arguments) in order (jcode's by its 16 KB copy of the input, the only one both of its events carry), and Antigravity
 CLI's by (step index, tool, arguments); Cursor and Qwen Code report failures through postToolUseFailure, OpenHands
 with is_error in its tool_response, and jcode with JCODE_HOOK_STATUS=error.
-What the model said is recorded for Codex, Gemini CLI, Qwen Code, Open Interpreter, Cursor and Crush
-(tracekit.integrations.harness_hooks); Droid, Antigravity CLI, Devin, Cline, gptme, OpenHands, Copilot CLI,
-CodeBuddy Code, jcode and Kiro CLI never record it, and OpenCode, Kilo Code and goose only when their payload names a
-transcript file."""
+This module's v1 hooks record what the model said for none of them (harness_reasoning=False). The v2 hooks
+(tracekit.integrations.harness_hooks) record it for Codex, Gemini CLI, Qwen Code, Open Interpreter, Cursor and Crush,
+and never for the rest."""
 import contextlib
 import hashlib
 import io

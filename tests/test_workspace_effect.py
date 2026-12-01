@@ -140,7 +140,8 @@ class Look(unittest.TestCase):
         for cmd in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
             subprocess.run(["git", "-C", self.root, *cmd], check=True, capture_output=True)
 
-    def between(self, act, budget_s=workspace.BUDGET_S):
+    def between(self, act, budget_s=5):
+        """A cut a loaded runner's git meets: these tests are of what a look sees, the cut has tests of its own."""
         before = workspace.snapshot(self.root, budget_s)
         act()
         return workspace.changes(before, workspace.snapshot(self.root, budget_s))
@@ -178,7 +179,7 @@ class Look(unittest.TestCase):
 
     def test_a_call_that_changes_nothing_is_no_report(self):
         self.git_repo()
-        self.assertIsNone(self.between(lambda: None, budget_s=5))   # a loaded runner's git can miss the 100 ms cut, and an empty look cut is a true record
+        self.assertIsNone(self.between(lambda: None))
 
     def test_an_edit_between_two_calls_is_not_a_change_of_either(self):
         self.git_repo()
@@ -307,7 +308,7 @@ class Look(unittest.TestCase):
         def look(n):
             start = time.perf_counter()
             before = workspace.snapshot(self.root)
-            write(self.root, "d0/f0.txt", f"edited {n}")
+            write(self.root, "d0/f0.txt", "edited " + "x" * n)   # a new size each time: seen without the clock's tick
             report = workspace.changes(before, workspace.snapshot(self.root))
             took = time.perf_counter() - start
             self.assertEqual((len(report["changes"]), report["truncated"]), (1, False))

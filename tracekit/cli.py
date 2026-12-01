@@ -1400,7 +1400,7 @@ def _export_v2(a, show=print):
         run = reader.runs.get((tenant, a.run))
         if run is None:
             raise ValueError(f"no run {a.run!r} of tenant {tenant!r} in the store")
-        deadline = time.monotonic() + LAST_WAIT_S
+        deadline = getattr(a, "deadline", None) or time.monotonic() + LAST_WAIT_S   # `last` passes the one it waited by
         while "run.final" not in (kinds := _run_state(reader, (tenant, a.run))[0]):
             if a.data_dir or "run.closing" not in kinds or time.monotonic() >= deadline:
                 break
@@ -1614,7 +1614,7 @@ def _last(a):
     out = os.path.abspath(a.out or f"{run_id}.tkb")
     ns = argparse.Namespace(run=run_id, run_set=False, dev=not a.config, config=a.config, tenant=tenant, out=out,
                             otel=False,
-                            otel_endpoint=None, with_findings=False, json=False, data_dir=None)
+                            otel_endpoint=None, with_findings=False, json=False, data_dir=None, deadline=deadline)
     if _export_v2(ns, show=lambda s: None):
         return 1
     try:

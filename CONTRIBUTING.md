@@ -18,7 +18,7 @@ Tracekit proves and shows what agents did. We take:
 - speed;
 - proof integrity: the record, the signer and the verifiers.
 
-We don't take new policy rules or side features for now: ask in an issue first. Issues marked `low priority` wait.
+New policy rules and side features need an issue we've agreed to first. Issues marked `low priority` wait.
 
 ## Picking an issue
 
