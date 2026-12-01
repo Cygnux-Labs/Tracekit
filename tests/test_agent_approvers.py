@@ -596,42 +596,6 @@ class TestRetriesJoinTheHold(Told):
         self.assertTrue(out["ok"])
 
 
-class TestAPersonOnlyHoldsRetriesAreNotToldAgain(Told):
-    """Each identical retry of a hold only a person may answer is a hold of its own (a record, answerable), but the
-    person is told once; the first hold's expiry counts the retries."""
-    def setUp(self):
-        super().setUp()
-        self.s.call(OPS, "approval_agents", {"request_id": rid(), "enabled": False})
-
-    def holds(self):
-        return [e for e in self.events() if e["type"] == "approval.request"]
-
-    def test_identical_retries_are_holds_of_their_own_and_one_notice(self):
-        aids = [self.ask(OK, f"tc-{i}")[0] for i in range(4)]
-        self.assertEqual(len(set(aids)), 4)
-        self.assertEqual(len(self.holds()), 4)
-        self.assertEqual(len(self.said("Your agent is trying this")), 1)
-
-    def test_a_different_argument_is_told_on_its_own(self):
-        self.ask(OK, "tc-1")
-        self.ask(OK, "tc-2")
-        self.ask(dict(OK, amount=41), "tc-3")
-        self.assertEqual(len(self.said("Your agent is trying this")), 2)
-
-    def test_a_retry_after_the_hold_expired_is_told_again(self):
-        self.ask(OK, "tc-1")
-        self.s.sweep(wall=time.time() + svc.APPROVAL_TTL_S + 1)
-        self.ask(OK, "tc-2")
-        self.assertEqual(len(self.said("Your agent is trying this")), 2)
-
-    def test_the_expiry_of_the_first_hold_counts_the_retries_and_the_retries_say_nothing(self):
-        for i in range(3):
-            self.ask(OK, f"tc-{i}")
-        self.s.sweep(wall=time.time() + svc.APPROVAL_TTL_S + 1)
-        [line] = self.said("Nobody answered in time")
-        self.assertIn("Your agent asked again 2 times.", line)
-
-
 class TestTheJoinKeepsTheRecordsGuards(Told):
     def test_a_retry_does_not_join_a_hold_whose_own_call_already_ran(self):
         a, _ = self.ask(OK, "tc-1")

@@ -215,12 +215,6 @@ def _ended(reason, hold):
     return "Nobody answered in time, so this call did not run"
 
 
-def _again(hold):
-    """` Your agent asked again N times.` when the agent retried the call of `hold` (service._again) while it waited."""
-    n = hold.get("asked_again")
-    return f" Your agent asked again {n} time{'s' * (n != 1)}." if n else ""
-
-
 class Words:
     """Records to sentences, one signer's stream at a time: it remembers a call between its decision and its result."""
 
@@ -280,8 +274,6 @@ class Words:
             self._keep(self.asked, aid, {"tool": tool, "why": _why(ids), "ai": bool(d.get("ai")),
                                          "eligible": bool(agent.get("eligible")), "shadow": False, "answered": None})
             hold = {**self.asked[aid], **{k: v for k, v in (self._hold(aid) or {}).items() if k != "tool"}}
-            if hold.get("again_of"):   # the identical retry of a hold that waits for a person: that notice stands
-                return None
             who = _who(hold)
             wait = f"within {self.person_wait_s} s" if self.person_wait_s else "soon"
             prec = ", ".join(((d.get("ai") or {}).get("precedents") or {}).get("approve", ())[:3])
@@ -294,13 +286,11 @@ class Words:
                            f"`tracekit approvals show {aid}`.{then}{_ids(ids)}"), f"#approval={aid}"
         if t in ("approval", "approval.escalated", "approval.expired", "approval.suggested") and \
                 (hold := self._hold(d.get("approval_id"))):
-            if hold.get("again_of"):
-                return None
             tool, why, aid = hold["tool"], hold["why"], d["approval_id"]
             frag, who = f"#approval={aid}", _who(hold)
             said = f' It said: "{d["reason"][:200]}" (model output).' if t != "approval.expired" and d.get("reason") else ""
             if t == "approval.expired":
-                return "deny", f"{_ended(d.get('reason'), hold)}: {why} ({tool}).{_again(hold)} `tracekit approvals show {aid}`.", frag
+                return "deny", f"{_ended(d.get('reason'), hold)}: {why} ({tool}). `tracekit approvals show {aid}`.", frag
             if t == "approval.escalated":
                 by = (f"{who} handed this to you" + (f', saying "{d["reason"][:200]}" (model output)' if d.get("reason")
                                                      else "") if d.get("by") == "agent" else
