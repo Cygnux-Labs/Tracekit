@@ -635,6 +635,27 @@ times and `p99_ref` at most 14%. 60 literal-free rules added to `dev.yaml` doubl
 (default 4.2%, strict 13.0%), the blind pools (default 13.3%, strict 19.3%), strict's sessions (15.4%) and strict's
 E17 benign calls (5.0%).
 
+Relative to main: a fixed multiple of a reference job still moves with the runner, so CI also runs
+`eval/e21_relative.py <main checkout>`. It decides the same latency calls (E17's server cases, the held-out pool and the
+sessions) with this tree and main's in separate processes on the same machine, for dev, server and strict on both
+engines. Three rounds interleave, and the tree that goes first alternates (main, this, this, main, ...), so neither
+gains from running first. Each round decides the calls in five whole passes, never one call five times in a row, and a
+call's time is its fastest pass over the rounds. The p50 and p99 of those times are compared, and a pack and engine
+more than 5% slower than main at either is over. As E21's own gate does, a measurement with a row over is made once more
+("re-measured once", both tables print) and only a row over both times fails. In a pull request the base is main; in a merge queue
+(`merge_group`) it is the queue's base commit, read from the event; on a push to main, or a scheduled run, the code
+would be compared with itself, so the script says so and passes. Main against main spread from 0.974 to 1.015 over
+three runs on a laptop, and one run reached 1.046 at p50 and p99 (an earlier, stopped run may still have been
+working then), which the re-measure absorbs. `E21_RELATIVE_SLOW_PCT=7` makes each of this tree's decisions 7%
+slower than its own time, which makes every row fail both times; a slowdown nearer 5% can pass one pull request, since the
+second measurement of the 7% one already came in at 1.05-1.07. A nightly job (`nightly-evals.yml`) anchors that drift
+across many pull requests: it compares the tree with the latest release tag at 10% and uploads
+the ratio table as an artifact. Anyone changing the policy engine, compiler or packs and meaning decisions to stay as
+they were can check it with `eval/policy_identity.py`: it decides a fixed corpus on every pack and both engines (on a
+Python without RE2, such as 3.9, the fallback alone; both tools take the engines the Python has) and writes the
+decisions as sorted JSON, so the files of two trees made on one machine are compared with `cmp` (usage in its
+docstring).
+
 How the held-out numbers moved, the pool unchanged: the first run, the only blind one, caught 211 of 420 (50.2%) by
 default and 246 (58.6%) strict; `TK-A010` to `TK-A013` (autostart locations and Git hooks) raised that to 215 (51.2%)
 and 250 (59.5%); the credential-store, container, package-source and history rules (`TK-D020`, `TK-D021`, `TK-A020` to
