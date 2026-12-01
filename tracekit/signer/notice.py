@@ -424,9 +424,9 @@ def load(section, base, path):
             raise ValueError(f"{path}: notices.email.server is one SMTP host name or IP address")
         if security not in ("starttls", "tls", "none"):
             raise ValueError(f"{path}: notices.email.security is starttls, tls or none")
-        if not (isinstance(email.get("events", []), list)
-                and set(email.get("events", [])) <= set(KINDS)):
-            raise ValueError(f"{path}: notices.email.events is a list of {', '.join(KINDS)}")
+        events = email.get("events", ["ask"])
+        if not (isinstance(events, list) and events and set(events) <= set(KINDS)):
+            raise ValueError(f"{path}: notices.email.events is a non-empty list of {', '.join(KINDS)}")
         port = email.get("port", 465 if security == "tls" else 25 if security == "none" else 587)
         if type(port) is not int or not 1 <= port <= 65535:
             raise ValueError(f"{path}: notices.email.port is an integer from 1 to 65535")
@@ -451,7 +451,7 @@ def load(section, base, path):
                 raise ValueError(f"{path}: {secret_file} must hold a username and password, one per line")
             credentials = tuple(credentials)
         email = {"server": server, "port": port, "from": email["from"], "to": email["to"],
-                 "security": security, "credentials": credentials, "events": email.get("events") or ["ask"]}
+                 "security": security, "credentials": credentials, "events": events}
     return {"events": section.get("events") or list(KINDS), "desktop": section.get("desktop", False),
             "feed": section.get("feed", False), "slack": url, "email": email}
 

@@ -413,7 +413,7 @@ class Channels(unittest.TestCase):
                 self.assertTrue(s._thread.is_alive())
             s.close()
         self.assertEqual(len(logs.output), 1)
-        self.assertIn("ValueError", logs.output[0])
+        self.assertIn("tracekit signer: delivery failed (feed, ValueError)", logs.output[0])
         self.assertNotIn("credential secret", logs.output[0])
         self.assertIn("second", send.call_args_list[-1].args[0].decode())
 
@@ -645,6 +645,85 @@ class Channels(unittest.TestCase):
         self.assertIn("Bcc:", body)
 
     @pytest.mark.serial
+    def test_a_second_ask_ends_the_email_gap(self):
+        try:
+            server = SMTPServer()
+        except PermissionError:
+            self.skipTest("this sandbox does not permit loopback listeners")
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        address = {"server": "127.0.0.1", "port": server.server_address[1], "from": "tracekit@example.org",
+                   "to": "me@example.org", "security": "none", "credentials": None}
+        with mock.patch.object(webhook, "EMAIL_BATCH_GAP_S", 60):
+            s = self.sender("email", address, events=["ask"])
+            s.put([decision("ask", ["TK-A056"], did="d1"),
+                   rec("approval.request", approval_id="apr-1", decision_id="d1", rule_ids=["TK-A056"])])
+            self.assertTrue(self.wait(lambda: len(server.messages) == 1))
+            time.sleep(1)
+            started = time.monotonic()
+            s.put([decision("ask", ["TK-A056"], did="d2"),
+                   rec("approval.request", approval_id="apr-2", decision_id="d2", rule_ids=["TK-A056"])])
+            deadline = started + 2 * machine_scale()
+            while len(server.messages) < 2 and time.monotonic() < deadline:
+                time.sleep(0.02)
+        self.assertEqual(len(server.messages), 2)
+        self.assertLess(time.monotonic() - started, 2 * machine_scale())
+
+    @pytest.mark.serial
+    def test_an_ask_queued_during_a_send_skips_the_next_gap(self):
+        address = {"server": "smtp.example.org", "port": 587, "from": "tracekit@example.org",
+                   "to": "me@example.org", "security": "starttls", "credentials": None}
+        sending, release, sent = threading.Event(), threading.Event(), []
+
+        def send(_, texts, failed):
+            sent.append(texts)
+            if len(sent) == 1:
+                sending.set()
+                release.wait(5 * machine_scale())
+            return 250
+
+        with mock.patch.object(webhook, "EMAIL_BATCH_GAP_S", 60), mock.patch.object(webhook, "email", side_effect=send):
+            s = self.sender("email", address, events=["ask"])
+            s.put([decision("ask", ["TK-A056"], did="d1"),
+                   rec("approval.request", approval_id="apr-1", decision_id="d1", rule_ids=["TK-A056"])])
+            self.assertTrue(sending.wait(2 * machine_scale()))
+            s.put([decision("ask", ["TK-A056"], did="d2"),
+                   rec("approval.request", approval_id="apr-2", decision_id="d2", rule_ids=["TK-A056"])])
+            started = time.monotonic()
+            release.set()
+            deadline = started + 2 * machine_scale()
+            while len(sent) < 2 and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(len(sent), 2)
+        self.assertLess(time.monotonic() - started, 2 * machine_scale())
+
+    def test_an_ask_is_first_in_an_email_with_other_kinds(self):
+        try:
+            server = SMTPServer()
+        except PermissionError:
+            self.skipTest("this sandbox does not permit loopback listeners")
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        address = {"server": "127.0.0.1", "port": server.server_address[1], "from": "tracekit@example.org",
+                   "to": "me@example.org", "security": "none", "credentials": None}
+        s = self.sender("email", address)
+        batch = [{"said": ("denied", "#call=r1:1"), "notice_kind": "deny"},
+                 {"said": ("asked first", "#approval=apr-1"), "notice_kind": "ask"},
+                 {"said": ("did it", "#call=r1:2"), "notice_kind": "did"}]
+        self.assertEqual(s._send(s._body(batch)), 250)
+        self.assertTrue(self.wait(lambda: len(server.messages) == 1))
+        message = BytesParser(policy=policy.default).parsebytes(server.messages[0])
+        self.assertEqual(message.get_content().splitlines()[:3], [
+            "asked first [see it: run `tracekit view --dev`]",
+            "denied [see it: run `tracekit view --dev`]",
+            "did it [see it: run `tracekit view --dev`]",
+        ])
+
+    @pytest.mark.serial
     def test_notices_after_an_email_send_share_the_next_message_after_the_gap(self):
         address = {"server": "smtp.example.org", "port": 587, "from": "tracekit@example.org",
                    "to": "me@example.org", "security": "starttls", "credentials": None}
@@ -668,7 +747,7 @@ class Channels(unittest.TestCase):
         dropped, gap, release = mock.Mock(), threading.Event(), threading.Event()
         with mock.patch.object(webhook, "email", return_value=550) as send:
             s = webhook.Sender(address, notice.KINDS, None, dropped, fmt="email")
-            with mock.patch.object(s._stop, "wait",
+            with mock.patch.object(s._wake, "wait",
                                    side_effect=lambda timeout: (gap.set(), release.wait(), False)[-1]) as wait:
                 s.put([decision("deny", ["TK-S004"], tool="first")])
                 self.assertTrue(gap.wait(2 * machine_scale()))
@@ -878,7 +957,8 @@ class Config(unittest.TestCase):
         with open(os.path.join(self.dir, "smtp.secret"), "w") as f:
             f.write("alice\nsecret\n")
         os.chmod(os.path.join(self.dir, "smtp.secret"), 0o600)
-        c = notice.load({"email": {"server": "smtp.example.org", "from": "tracekit@example.org",
+        c = notice.load({"events": ["deny"],
+                         "email": {"server": "smtp.example.org", "from": "tracekit@example.org",
                                    "to": "me@example.org", "secret_file": "smtp.secret"}}, self.dir, "p")
         target = notice.targets(c, self.dir)
         self.assertEqual(target[0][0], "email")
@@ -918,6 +998,11 @@ class Config(unittest.TestCase):
         for email in bad:
             with self.subTest(email=email), self.assertRaises(ValueError):
                 notice.load({"email": email}, self.dir, "signer.yaml")
+
+    def test_email_refuses_an_empty_events_list(self):
+        email = {"server": "smtp.example.org", "from": "tracekit@example.org", "to": "me@example.org", "events": []}
+        with self.assertRaisesRegex(ValueError, "notices.email.events is a non-empty list"):
+            notice.load({"email": email}, self.dir, "signer.yaml")
 
     def test_an_email_secret_must_be_exactly_two_nonempty_lines_without_echoing_it(self):
         config = {"email": {"server": "smtp.example.org", "from": "tracekit@example.org",

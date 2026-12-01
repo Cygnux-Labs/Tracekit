@@ -221,7 +221,8 @@ class Sender:
         self.home = home   # the data dir whose viewer a notice links to (notice.see)
         self.words = notice.Words(person_wait_s, holds) if fmt != "ocsf" else None
         self._email_warned = self._send_warned = False
-        self._q, self._stop = queue.Queue(QUEUE), threading.Event()
+        self._q, self._stop, self._wake = queue.Queue(QUEUE), threading.Event(), threading.Event()
+        self._wake_lock, self._ask_pending = threading.Lock(), 0
         self._thread = threading.Thread(target=self._loop, name="tracekit-signer-webhook", daemon=True)
         self._thread.start()
 
@@ -239,10 +240,15 @@ class Sender:
                 r = dict(r, said=said[1:], notice_kind=said[0])
             elif not kinds(r["event"]) & self.events:
                 continue
-            try:
-                self._q.put_nowait(r)
-            except queue.Full:
-                self.dropped.inc("queue_full")
+            with self._wake_lock:
+                try:
+                    self._q.put_nowait(r)
+                except queue.Full:
+                    self.dropped.inc("queue_full")
+                else:
+                    if self.fmt == "email" and r.get("notice_kind") == "ask":
+                        self._ask_pending += 1
+                        self._wake.set()
 
     def _loop(self):
         last = False
@@ -251,15 +257,20 @@ class Sender:
             if r is None:
                 return
             batch = [r]
-            while len(batch) < BATCH:
-                try:
-                    r = self._q.get_nowait()
-                except queue.Empty:
-                    break
-                if r is None:
-                    last = True
-                    break
-                batch.append(r)
+            with self._wake_lock:
+                while len(batch) < BATCH:
+                    try:
+                        r = self._q.get_nowait()
+                    except queue.Empty:
+                        break
+                    if r is None:
+                        last = True
+                        break
+                    batch.append(r)
+                if self.fmt == "email":
+                    self._ask_pending -= sum(r.get("notice_kind") == "ask" for r in batch)
+                    if not self._ask_pending:
+                        self._wake.clear()
             try:
                 body = self._body(batch)
             except Exception:   # a record this mapping does not know: count it, keep going
@@ -272,7 +283,7 @@ class Sender:
                     status = 0
                     if not self._send_warned:
                         logging.getLogger(__name__).warning(
-                            "tracekit signer: notice delivery failed (%s)", type(e).__name__)
+                            "tracekit signer: delivery failed (%s, %s)", self.fmt, type(e).__name__)
                         self._send_warned = True
                 if 200 <= status < 300:
                     self._send_warned = False
@@ -290,13 +301,19 @@ class Sender:
                 elif self._stop.wait(min(BACKOFF_S[0] * 2 ** attempt, BACKOFF_S[1])):
                     self.dropped.inc("shutdown", len(batch))
                     return
-            if self.fmt == "email" and self._stop.wait(EMAIL_BATCH_GAP_S):
-                return
+            if self.fmt == "email":
+                self._wake.wait(EMAIL_BATCH_GAP_S)
+                if self._stop.is_set():
+                    return
+                with self._wake_lock:
+                    if not self._ask_pending:
+                        self._wake.clear()
 
     def _body(self, batch):
         if self.fmt == "ocsf":
             return json.dumps([ocsf(r) for r in batch]).encode()
         if self.fmt == "email":
+            batch = sorted(batch, key=lambda r: r.get("notice_kind") != "ask")
             return json.dumps([[*r["said"], r["notice_kind"]] for r in batch]).encode()
         return json.dumps([r["said"] for r in batch]).encode()   # [sentence, viewer fragment]
 
@@ -336,6 +353,7 @@ class Sender:
         if n:
             self.dropped.inc("shutdown", n)
         self._stop.set()
+        self._wake.set()
         self._q.put(None)
         self._thread.join(TIMEOUT_S)
 
