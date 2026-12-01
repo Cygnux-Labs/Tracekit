@@ -7,6 +7,7 @@ Passing tests don't replace this: reviewers see your change through CI and the d
 the way a user meets it. -->
 
 ## Checklist
+- [ ] I ran it myself: the commands and what I saw (output in a code block, or a screenshot) are above, on demo data with nothing private showing; or nothing a person sees or runs changed
 - [ ] `make check` passes (lint, tests, build); `make test-ts` too if `sdk/typescript/` changed
 - [ ] a regression test covers the change
 - [ ] user-visible changes are described above (release notes are written at release time; don't edit `CHANGELOG.md`)
