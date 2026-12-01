@@ -304,7 +304,10 @@ class Helper(unittest.TestCase):
         conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         conn.connect(self.sock)
         conn.sendall(b"GET / HTTP/1.1\r\n\r\n")
-        self.assertEqual(conn.recv(10), b"")
+        try:
+            self.assertEqual(conn.recv(10), b"")
+        except ConnectionResetError:   # Linux resets a peer that closes with the request unread: no answer either way
+            pass
 
     def raw(self, payload, env, go, cwd=None, answer=b"A"):
         """A connection that sends its request, reads the helper's answer (`answer`) and, with `go` and a yes, says go
@@ -418,7 +421,7 @@ class Helper(unittest.TestCase):
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         self.addCleanup(fake.wait)   # cleanups run last to first: the kill comes first
         self.addCleanup(fake.kill)
-        wait(lambda: os.path.exists(self.sock), "the fake did not listen")
+        wait(lambda: hook_helper.foreign(self.run_dir) == fake.pid, "the fake did not listen")
         return fake, log
 
     def test_a_program_that_took_the_sockets_path_is_not_answered_by(self):
@@ -437,10 +440,14 @@ class Helper(unittest.TestCase):
     def test_a_helper_takes_its_socket_back_and_calls_in_between_run_the_full_hook(self):
         self.start_helper()
         helper = hook_helper.pid(self.run_dir)
-        fake, log = self.fake()
-        code, out, err = self.call({"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "f",
-                                    "tool_input": {"command": "pkill tracekitd"}, "tool_use_id": "k",
-                                    "transcript_path": self.transcript, "cwd": self.cwd}, ("PreToolUse",), True)
+        os.kill(helper, signal.SIGSTOP)   # it takes the socket back within a second: the call comes first, however slow
+        try:
+            fake, log = self.fake()
+            code, out, err = self.call({"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "f",
+                                        "tool_input": {"command": "pkill tracekitd"}, "tool_use_id": "k",
+                                        "transcript_path": self.transcript, "cwd": self.cwd}, ("PreToolUse",), True)
+        finally:
+            os.kill(helper, signal.SIGCONT)
         self.assertEqual(code, 2, err)
         self.assertFalse(os.path.exists(log))
         wait(lambda: hook_helper.foreign(self.run_dir) is None and os.path.exists(self.sock), "not taken back")
