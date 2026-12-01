@@ -57,7 +57,7 @@ By default the dev signer tells you in two places, both with the link: **the age
 | Feed | each sentence as a JSON line (`ts`, `text`) in `<data_dir>/notices.jsonl` (0600), which `tracekit watch` prints, with the whole link; on a terminal each link is a hyperlink that opens whole even where it wraps | the dev signer has it on; `feed: true` | `feed: false` (the dev signer's feed stays on) |
 | Desktop | text only, no link: a notification on the machine the signer runs on, `osascript` on macOS, `notify-send` on Linux where it is installed; none on Windows. A click on it opens nothing (macOS gives it to Script Editor), so it ends `Open it: tracekit view --dev` (an ask names its own command) and is cut at a word, 200 characters | `TRACEKIT_NOTIFY=1` (also `on`, `true`, `yes`) for the dev signer; `desktop: true` in `signer.yaml` | the dev signer: leave it off, as it is by default; `TRACEKIT_NOTIFY=0` (also `off`, `false`, `no`) in the signer's environment turns it off whatever `signer.yaml` says |
 | Slack | the sentences as a Slack message, escaped, through an incoming-webhook URL | `slack: {secret_file: slack.url}` | leave `slack` out |
-| Email | the sentences as plain-text lines in an email, without the viewer token | `email: {server: smtp.example.org, from: tracekit@example.org, to: ops@example.org, secret_file: smtp.secret}` | leave `email` out |
+| Email | the selected sentences as plain-text lines in an email, without the viewer token | `email: {server: smtp.example.org, from: tracekit@example.org, to: ops@example.org}` | leave `email` out |
 
 In `signer.yaml`:
 
@@ -70,15 +70,17 @@ notices:
     secret_file: slack.url     # relative to signer.yaml; holds the Slack incoming-webhook URL (https)
   email:
     server: smtp.example.org
-    port: 587
+    port: 587                    # default: 587 for starttls, 465 for tls, 25 for none
     from: tracekit@example.org
     to: ops@example.org
-    security: starttls         # starttls (default), tls, or none (loopback only)
-    secret_file: smtp.secret   # chmod 600; username then password, one per line
+    events: [ask]                # default: ask; any of the six kinds above
+    security: starttls           # starttls (default), tls, or none (loopback only)
+    secret_file: smtp.secret     # optional AUTH; chmod 600; username then password, one per line
 ```
 
 Paths are relative to `signer.yaml`. SMTP credentials are accepted only from `secret_file`, never inline; on Unix the
-file must not be readable by group or other users (`chmod 600 smtp.secret`). Email uses verified TLS by default;
+file must not be readable by group or other users (`chmod 600 smtp.secret`). A `secret_file` cannot be used with
+`security: none`: a loopback relay needs no AUTH, and AUTH is allowed only over TLS. Email uses verified TLS by default;
 `security: none` is accepted only for `localhost`, `127.0.0.1` or `::1`. After every email batch, the sender waits 30
 seconds before taking the next batch, so up to 100 waiting notices can share it. SMTP 5xx refusal is permanent; 4xx,
 connection and TLS failures are retried. The signer warns once when delivery starts failing and again only after a

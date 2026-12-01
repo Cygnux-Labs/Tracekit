@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import quopri
 import shutil
 import socketserver
 import smtplib
@@ -399,6 +400,29 @@ class Channels(unittest.TestCase):
         self.assertEqual(post.call_count, webhook.RETRIES)
         dropped.inc.assert_called_with("failed", 1)
 
+    def test_an_unexpected_send_exception_does_not_kill_the_sender(self):
+        dropped = mock.Mock()
+        with self.assertLogs(webhook.__name__, "WARNING") as logs, \
+                mock.patch.object(webhook, "BACKOFF_S", (0, 0)):
+            s = webhook.Sender("notices.jsonl", notice.KINDS, None, dropped, fmt="feed")
+            with mock.patch.object(s, "_send", side_effect=[ValueError("credential secret"), 200, 200]) as send:
+                s.put([decision("deny", ["TK-S004"], tool="first")])
+                self.assertTrue(self.wait(lambda: send.call_count == 2))
+                s.put([decision("deny", ["TK-S004"], tool="second")])
+                self.assertTrue(self.wait(lambda: send.call_count == 3))
+                self.assertTrue(s._thread.is_alive())
+            s.close()
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("ValueError", logs.output[0])
+        self.assertNotIn("credential secret", logs.output[0])
+        self.assertIn("second", send.call_args_list[-1].args[0].decode())
+
+    def test_close_uses_a_bounded_thread_join(self):
+        s = webhook.Sender("notices.jsonl", notice.KINDS, None, mock.Mock(), fmt="feed")
+        with mock.patch.object(s._thread, "join") as join:
+            s.close()
+        join.assert_called_once_with(webhook.TIMEOUT_S)
+
     def test_email_gets_the_message_for_each_kind_without_the_viewer_token(self):
         sent = []
         with open(os.path.join(self.dir, notice.URL_FILE), "w") as f:
@@ -421,6 +445,22 @@ class Channels(unittest.TestCase):
             self.assertTrue(any(phrase in text for text in sent), (phrase, sent))
         self.assertTrue(all("http://127.0.0.1:7778/" in text for text in sent))
         self.assertFalse(any("token=" in text for text in sent))
+
+    def test_an_ask_batch_gets_the_waiting_subject_and_other_batches_keep_the_default(self):
+        address = {"server": "smtp.example.org", "port": 587, "from": "tracekit@example.org",
+                   "to": "me@example.org", "security": "starttls", "credentials": None}
+        subjects = []
+        with mock.patch.object(webhook, "EMAIL_BATCH_GAP_S", 0), \
+                mock.patch.object(webhook, "email",
+                                  side_effect=lambda config, *_: subjects.append(config["subject"]) or 250):
+            s = webhook.Sender(address, notice.KINDS, None, mock.Mock(), fmt="email")
+            s.put([decision("ask", ["TK-A056"], tool="first"),
+                   rec("approval.request", approval_id="apr-1", decision_id="d1", rule_ids=["TK-A056"])])
+            self.assertTrue(self.wait(lambda: len(subjects) == 1))
+            s.put([decision("deny", ["TK-S004"], tool="second")])
+            self.assertTrue(self.wait(lambda: len(subjects) == 2))
+            s.close()
+        self.assertEqual(subjects, [webhook.EMAIL_ASK_SUBJECT, webhook.EMAIL_SUBJECT])
 
     def test_email_transient_failures_retry_but_a_permanent_refusal_does_not(self):
         address = {"server": "smtp.example.org", "port": 587, "from": "tracekit@example.org",
@@ -534,6 +574,7 @@ class Channels(unittest.TestCase):
         message_id.assert_called_once_with(domain="example.org")
         self.assertIsNone(message["Bcc"])
         self.assertIn("héllo\nBcc: stolen@example.org", message.get_content())
+        self.assertEqual(message["Content-Transfer-Encoding"], "quoted-printable")
 
     def test_email_replaces_a_lone_surrogate_before_building_the_message(self):
         address = {"server": "smtp.example.org", "port": 587, "from": "tracekit@example.org",
@@ -597,7 +638,8 @@ class Channels(unittest.TestCase):
         self.assertEqual(message["From"], "tracekit@example.org")
         self.assertEqual(message["To"], "me@example.org")
         self.assertIsNone(message["Bcc"])
-        body = message.get_content().strip()
+        self.assertEqual(message["Content-Transfer-Encoding"], "quoted-printable")
+        body = quopri.decodestring(message.get_payload()).decode("utf-8").strip()
         self.assertEqual(len(body.splitlines()), 1)
         self.assertIn("évil", body)
         self.assertIn("Bcc:", body)
@@ -843,7 +885,10 @@ class Config(unittest.TestCase):
         self.assertEqual(target[0][1], {"server": "smtp.example.org", "port": 587,
                                         "from": "tracekit@example.org", "to": "me@example.org",
                                         "security": "starttls", "credentials": ("alice", "secret")})
-        self.assertEqual(target[0][2], set(notice.KINDS))
+        self.assertEqual(target[0][2], {"ask"})
+        custom = notice.load({"email": {"server": "smtp.example.org", "from": "tracekit@example.org",
+                                         "to": "me@example.org", "events": ["deny", "incident"]}}, self.dir, "p")
+        self.assertEqual(notice.targets(custom, self.dir)[0][2], {"deny", "incident"})
 
     def test_email_is_off_without_its_config(self):
         c = notice.load({"events": ["deny"], "desktop": True}, self.dir, "p")
@@ -859,6 +904,7 @@ class Config(unittest.TestCase):
                dict(base, server="x" * 64 + ".example.org"), dict(base, server="host:587"),
                dict(base, server="\ud800.example.org"),
                dict(base, security="maybe"), dict(base, port="587"), dict(base, port=True),
+               dict(base, events="ask"), dict(base, events=["nope"]),
                dict(base, port=0), dict(base, port=65536), dict(base, **{"from": ""}),
                *[dict(base, **{"from": value}) for value in (5, True, [], {})],
                dict(base, **{"from": "a@example.org,b@example.org"}),
@@ -916,6 +962,14 @@ class Config(unittest.TestCase):
         for server in ("127.0.0.2", "smtp.example.org"):
             with self.subTest(server=server), self.assertRaises(ValueError):
                 notice.load({"email": dict(base, server=server)}, self.dir, "signer.yaml")
+
+    def test_plaintext_email_refuses_auth_without_reading_the_secret(self):
+        email = {"server": "127.0.0.1", "from": "tracekit@example.org", "to": "me@example.org",
+                 "security": "none", "secret_file": "missing.secret"}
+        with self.assertRaises(ValueError) as raised:
+            notice.load({"email": email}, self.dir, "signer.yaml")
+        self.assertIn("loopback relay needs no AUTH", str(raised.exception))
+        self.assertIn("AUTH is allowed only over TLS", str(raised.exception))
 
     def test_a_section_that_is_not_one_is_refused(self):
         for bad in ({"events": ["nope"]}, {"desktop": "yes"}, {"colour": 1}, [], {"slack": {"url": "x"}}):

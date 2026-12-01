@@ -16,8 +16,9 @@ instead: a cursor over the record log that moves only once the endpoint took a b
 once, across outages and restarts, as OCSF Incident Findings (class 2005, `finding_info_list[0].uid` the incident id) or
 Slack messages. Operator notes (`reason`) never leave.
 
-The same Sender delivers signer notices to desktop, feed, Slack and email channels. Email uses SMTP with verified TLS;
-its credentials come from notice.py's checked secret file settings.
+The same Sender delivers signer notices to desktop, feed, Slack and email channels. Email uses SMTP with verified TLS,
+or plaintext to a loopback relay with `security: none`; its credentials come from notice.py's checked secret file
+settings.
 """
 import hashlib
 import hmac
@@ -47,6 +48,7 @@ QUEUE, BATCH, RETRIES, BACKOFF_S, TIMEOUT_S = 10000, 100, 5, (0.5, 30.0), 10
 EMAIL_BATCH_GAP_S = 30
 OCSF_VERSION = "1.3.0"
 EMAIL_SUBJECT = "Tracekit notice"
+EMAIL_ASK_SUBJECT = "Tracekit: your agent is waiting for you"
 # what of a record's data leaves: ids, verdicts, identities, digests and commitments, never free text
 KEEP = ("decision", "rule_ids", "tool", "tool_use_id", "args_commitment", "approval_id", "binding_digest", "policy_hash",
         "requester", "approver", "via", "self_approved", "break_glass", "expires_at", "kind", "before", "after")
@@ -141,11 +143,12 @@ def email(config, texts, failed=lambda failure: None):
     smtp = None
     try:
         message = EmailMessage()
-        message["Subject"], message["From"], message["To"] = EMAIL_SUBJECT, config["from"], config["to"]
+        message["Subject"], message["From"], message["To"] = (
+            config.get("subject", EMAIL_SUBJECT), config["from"], config["to"])
         message["Date"] = formatdate(localtime=True)
         message["Message-ID"] = make_msgid(domain=config["from"].rsplit("@", 1)[1])
         body = "\n".join(texts).encode("utf-8", "backslashreplace").decode("utf-8")
-        message.set_content(body)
+        message.set_content(body, cte="quoted-printable")
         context = ssl.create_default_context()
         smtp = smtplib.SMTP_SSL(config["server"], config["port"], timeout=TIMEOUT_S, context=context) if (
             config["security"] == "tls") else smtplib.SMTP(config["server"], config["port"], timeout=TIMEOUT_S)
@@ -217,7 +220,7 @@ class Sender:
         self.url, self.events, self.secret, self.dropped, self.fmt = url, set(events), secret, dropped, fmt
         self.home = home   # the data dir whose viewer a notice links to (notice.see)
         self.words = notice.Words(person_wait_s, holds) if fmt != "ocsf" else None
-        self._email_warned = False
+        self._email_warned = self._send_warned = False
         self._q, self._stop = queue.Queue(QUEUE), threading.Event()
         self._thread = threading.Thread(target=self._loop, name="tracekit-signer-webhook", daemon=True)
         self._thread.start()
@@ -233,7 +236,7 @@ class Sender:
                     continue
                 if not (said and said[0] in self.events):
                     continue
-                r = dict(r, said=said[1:])
+                r = dict(r, said=said[1:], notice_kind=said[0])
             elif not kinds(r["event"]) & self.events:
                 continue
             try:
@@ -263,8 +266,16 @@ class Sender:
                 self.dropped.inc("failed", len(batch))
                 continue
             for attempt in range(RETRIES):
-                status = self._send(body)
+                try:
+                    status = self._send(body)
+                except Exception as e:
+                    status = 0
+                    if not self._send_warned:
+                        logging.getLogger(__name__).warning(
+                            "tracekit signer: notice delivery failed (%s)", type(e).__name__)
+                        self._send_warned = True
                 if 200 <= status < 300:
+                    self._send_warned = False
                     if self.fmt == "email":
                         self._email_warned = False
                     break
@@ -285,6 +296,8 @@ class Sender:
     def _body(self, batch):
         if self.fmt == "ocsf":
             return json.dumps([ocsf(r) for r in batch]).encode()
+        if self.fmt == "email":
+            return json.dumps([[*r["said"], r["notice_kind"]] for r in batch]).encode()
         return json.dumps([r["said"] for r in batch]).encode()   # [sentence, viewer fragment]
 
     def _send(self, body):
@@ -292,12 +305,15 @@ class Sender:
         if self.fmt == "ocsf":
             return post(self.url, body, self.secret)
         said = json.loads(body)
+        if self.fmt == "email":
+            config = dict(self.url, subject=EMAIL_ASK_SUBJECT if any(kind == "ask" for _, _, kind in said)
+                          else EMAIL_SUBJECT)
+            texts = [f"{text} {notice.see(self.home, frag, token=False)}" for text, frag, _ in said]
+            return email(config, texts, self._email_failure)
         # Shared channels get no token: the viewer's token is the person's, and they are not where it belongs.
-        texts = [f"{t} {notice.see(self.home, frag, token=self.fmt not in ('slack', 'email'))}" for t, frag in said]
+        texts = [f"{t} {notice.see(self.home, frag, token=self.fmt != 'slack')}" for t, frag in said]
         if self.fmt == "slack":
             return post(self.url, json.dumps({"text": "\n".join(_slack(t) for t in texts)}).encode())
-        if self.fmt == "email":
-            return email(self.url, texts, self._email_failure)
         try:
             notice.desktop(texts) if self.fmt == "desktop" else notice.feed(self.url, texts)
         except OSError:
@@ -321,7 +337,7 @@ class Sender:
             self.dropped.inc("shutdown", n)
         self._stop.set()
         self._q.put(None)
-        self._thread.join()
+        self._thread.join(TIMEOUT_S)
 
 
 class Outbox:

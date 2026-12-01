@@ -6,7 +6,7 @@ made the call, because the sentence comes from the signer's records and not from
               feed: true,                     # data_dir/notices.jsonl, what `tracekit watch` prints
               slack: {secret_file: slack.url},   # the Slack incoming-webhook URL (https) is the secret
               email: {server: smtp.example.org, port: 587, from: tracekit@example.org, to: me@example.org,
-                      security: starttls, secret_file: smtp.secret}}   # username then password, one per line
+                      security: starttls, events: [ask], secret_file: smtp.secret}}   # optional AUTH over TLS
 
 `Words` turns a record into (kind, sentence): `ask`: the agent is trying to do something and waits for a person
 (approval.request), `deny`: it tried and Tracekit stopped it, `doing`: it is doing something risky now (a call that
@@ -405,7 +405,7 @@ def load(section, base, path):
             and isinstance(section.get("email", {}), dict)):
         raise ValueError(f"{path}: notices is {{events (of {', '.join(KINDS)}), desktop, feed (true or false), "
                          "slack: {secret_file (holding the Slack webhook URL)}, email: {server, port, from, to, "
-                         "security, secret_file}}")
+                         "security, events, secret_file}}")
     url = None
     if section.get("slack"):
         with open(os.path.join(base, section["slack"]["secret_file"]), encoding="utf-8") as f:
@@ -415,7 +415,7 @@ def load(section, base, path):
     email = None
     if section.get("email"):
         email = dict(section["email"])
-        allowed = {"server", "port", "from", "to", "security", "secret_file"}
+        allowed = {"server", "port", "from", "to", "security", "events", "secret_file"}
         if set(email) - allowed:
             unknown = sorted((str(key) for key in set(email) - allowed))
             raise ValueError(f"{path}: notices.email has unknown keys: {', '.join(unknown)}")
@@ -424,6 +424,9 @@ def load(section, base, path):
             raise ValueError(f"{path}: notices.email.server is one SMTP host name or IP address")
         if security not in ("starttls", "tls", "none"):
             raise ValueError(f"{path}: notices.email.security is starttls, tls or none")
+        if not (isinstance(email.get("events", []), list)
+                and set(email.get("events", [])) <= set(KINDS)):
+            raise ValueError(f"{path}: notices.email.events is a list of {', '.join(KINDS)}")
         port = email.get("port", 465 if security == "tls" else 25 if security == "none" else 587)
         if type(port) is not int or not 1 <= port <= 65535:
             raise ValueError(f"{path}: notices.email.port is an integer from 1 to 65535")
@@ -432,6 +435,9 @@ def load(section, base, path):
                 raise ValueError(f"{path}: notices.email.{key} is one non-empty email address without newlines")
         if security == "none" and server.lower() not in ("localhost", "127.0.0.1", "::1"):
             raise ValueError(f"{path}: notices.email.security none is allowed only for a loopback server")
+        if security == "none" and "secret_file" in email:
+            raise ValueError(f"{path}: notices.email.secret_file is not allowed with security none: "
+                             "a loopback relay needs no AUTH; AUTH is allowed only over TLS")
         credentials = None
         if "secret_file" in email:
             secret_file = email["secret_file"]
@@ -445,7 +451,7 @@ def load(section, base, path):
                 raise ValueError(f"{path}: {secret_file} must hold a username and password, one per line")
             credentials = tuple(credentials)
         email = {"server": server, "port": port, "from": email["from"], "to": email["to"],
-                 "security": security, "credentials": credentials}
+                 "security": security, "credentials": credentials, "events": email.get("events") or ["ask"]}
     return {"events": section.get("events") or list(KINDS), "desktop": section.get("desktop", False),
             "feed": section.get("feed", False), "slack": url, "email": email}
 
@@ -455,11 +461,14 @@ def targets(notices, data_dir):
     if not notices:
         return []
     events = set(notices["events"])
-    return [(fmt, address, events) for fmt, address in (
+    targets = [(fmt, address, events) for fmt, address in (
         ("desktop", "") if notices["desktop"] else (None, None),
         ("feed", os.path.join(data_dir, FEED)) if notices["feed"] else (None, None),
-        ("slack", notices["slack"]) if notices["slack"] else (None, None),
-        ("email", notices.get("email")) if notices.get("email") else (None, None)) if fmt]
+        ("slack", notices["slack"]) if notices["slack"] else (None, None)) if fmt]
+    if notices.get("email"):
+        email = dict(notices["email"])
+        targets.append(("email", email, set(email.pop("events"))))
+    return targets
 
 
 SEE = re.compile(r"\s*\[see it: [^\]]*\]\s*$")
