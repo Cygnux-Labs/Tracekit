@@ -41,7 +41,24 @@ def _cited(ev: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
              + (" · DOES NOT MATCH: " + ev["tracekit_mismatch"] if ev.get("tracekit_mismatch") else "")}]
 
 
+def _context_edges(ctx: List[Dict[str, Any]], dst: str, nodes: Any) -> List[tuple]:
+    """(index, src, kind) of the edges build_graph draws into decision `dst` from the context items that name their
+    event: the page draws the same from the items (expandRun in terminal.html)."""
+    seen, out = set(), []
+    for j, c in enumerate(ctx):
+        src = "ev:" + c["from_event"] if c.get("from_event") else None
+        key = (src, "context:" + c["kind"])
+        if src in nodes and src != dst and key not in seen:
+            seen.add(key)
+            out.append((j, *key))
+    return out
+
+
 def run_detail(run: Run) -> Dict[str, Any]:
+    """What the page shows of one run. A model call that saw everything before it would list it all, so the data grew
+    with the square of the run: a decision's `context` holds only the items after the first `context_base[1]` of
+    decision `context_base[0]`'s, and the edges from its context items to it are left out and `reuse` (the nonzero
+    ones, by item index) says they are the page's to draw. expandRun (terminal.html) puts both back."""
     inv = investigation(run)
     evidence = _evidence(run)
     g = inv["graph"]
@@ -55,6 +72,11 @@ def run_detail(run: Run) -> Dict[str, Any]:
         a["model_ms"] = round(sum(d.get("duration_ms") or 0 for d in decs), 2)
         a["tokens"] = sum(_count(u.get("input_tokens")) + _count(u.get("output_tokens")) + cached_tokens(u)
                           for u in (d.get("usage") if isinstance(d.get("usage"), dict) else {} for d in decs))
+    into: Dict[str, List[Dict[str, Any]]] = {}
+    for e in g.edges:
+        if e["evidence"] == "observed" and e["kind"].startswith("context:"):
+            into.setdefault(e["dst"], []).append(e)
+    drawn, last = set(), {}   # the context edges the page draws; each agent's latest decision
     nodes = []
     for n in sorted(g.nodes.values(), key=lambda x: x["seq"]):
         ev = n["event"]
@@ -66,11 +88,23 @@ def run_detail(run: Run) -> Dict[str, Any]:
                              "evidence": evidence.get(ev["id"]) or _cited(ev), "policy": ev.get("policy"),
                              "context_mode": ev.get("context_mode"), "tracekit": ev.get("tracekit")}
         if n["type"] == "decision":
+            ctx, before = ev["context"], last.get(n["agent"])
+            m = 0
+            while before and m < min(len(ctx), len(before[1])) and ctx[m] == before[1][m]:
+                m += 1
+            if m:
+                d["context_base"] = [before[0], m]
+            last[n["agent"]] = n["id"], ctx
             d.update(model=ev["model"], purpose=ev.get("purpose"), usage=ev.get("usage") or {},
                      context=[{"source": c["source"] or c["kind"], "kind": c["kind"], "trust": c["trust"],
                                "node": "ev:" + c["from_event"] if c.get("from_event") else None}
-                              for c in ev["context"]],
+                              for c in ctx[m:]],
                      ablated=ev.get("ablated", []), output=_pretty(run.value(ev["output"])))
+            mine = into.get(n["id"], [])
+            found = _context_edges(ctx, n["id"], g.nodes)
+            if [(s, k) for _, s, k in found] == [(e["src"], e["kind"]) for e in mine] and all("reuse" in e for e in mine):
+                d["reuse"] = {j: e["reuse"] for (j, _, _), e in zip(found, mine) if e["reuse"]}
+                drawn.update(map(id, mine))
         elif n["type"] in ("action", "held"):   # a held call has no result yet
             d.update(args=run.value(ev["args_ref"]), result=_pretty(run.value(ev["result_ref"])) if ev.get("result_ref") else None, tool=ev["tool"],
                      guard=ev.get("guard"))
@@ -78,7 +112,8 @@ def run_detail(run: Run) -> Dict[str, Any]:
             d.update(content=_pretty(run.value(ev.get("ref"))), source=ev.get("source"))
         nodes.append(d)
     edges = [{k: v for k, v in e.items() if k in ("src", "dst", "kind", "evidence", "reuse", "score", "effect",
-                                                     "ci", "verdict", "n", "target")} for e in g.edges]
+                                                     "ci", "verdict", "n", "target")}
+             for e in g.edges if id(e) not in drawn]
     return {"run_id": run.run_id, "path": run.path, "summary": inv["summary"], "alerts": inv["alerts"],
             "timeline": inv["timeline"], "nodes": nodes, "edges": edges, "actions": inv["actions"],
             "matrix": inv["matrix"], "channels": inv["channels"], "agents": agents,

@@ -8955,10 +8955,32 @@
       $("wtabwhy").hidden = false; wvKey = ""; schedule();
     }
     function whyChanged(m) { WD.delete(m.run_id); clearTimeout(whyT); whyT = setTimeout(loadWhy, 400); }
+    // A run's detail lists a model call's context as what follows the first items of an earlier call's (context_base),
+    // and leaves out the edges from those items to the call (its `reuse` says the page draws them): both put back here.
+    function expandRun(d) {
+      if (!d.nodes) return d;
+      const by = dict(), drawn = [];
+      for (const n of d.nodes) {
+        by[n.id] = n;
+        if (n.context_base) n.context = by[n.context_base[0]].context.slice(0, n.context_base[1]).concat(n.context);
+      }
+      for (const n of d.nodes) {
+        if (!n.reuse) continue;
+        const seen = new Set();
+        n.context.forEach((c, j) => {
+          const key = c.node + "|" + c.kind;
+          if (!c.node || !by[c.node] || c.node === n.id || seen.has(key)) return;
+          seen.add(key);
+          drawn.push({ src: c.node, dst: n.id, kind: "context:" + c.kind, evidence: "observed", reuse: n.reuse[j] || 0 });
+        });
+      }
+      d.edges = drawn.concat(d.edges);
+      return d;
+    }
     function whyDetail(id) {
       if (!WD.has(id)) {
         WD.set(id, null);
-        getJSON("api/why/runs/" + encodeURIComponent(id)).then(d => { if (d.alerts) { d.summary.alerts = stopCounts(d.summary.alerts, d.alerts); d.alerts = stopSev(d.alerts); } WD.set(id, d); }, e => WD.set(id, { error: e.message })).then(() => { wvKey = ""; schedule(); });
+        getJSON("api/why/runs/" + encodeURIComponent(id)).then(d => { if (d.alerts) { d.summary.alerts = stopCounts(d.summary.alerts, d.alerts); d.alerts = stopSev(d.alerts); } WD.set(id, expandRun(d)); },e => WD.set(id, { error: e.message })).then(() => { wvKey = ""; schedule(); });
       }
       return WD.get(id);
     }
