@@ -7,12 +7,6 @@ one span, classified as tracekit.otlp does, to the records of that run: a tool s
 span to one model.exchange; arguments, results and messages only as commitments. Each record names its span
 (`span_id`), so a span id and record type is written once per run, across restarts too.
 
-An agent span (`invoke_agent`, or `create_agent` that encloses a call) is a run of its own, a child of the run of the
-agent span that encloses it (`parent_run`, `session`); a root agent span is the trace's run. `place` finds each span's
-enclosing agent from the `parentSpanId` chain: the application's own account of who started whom, not proof of it.
-A span whose chain ends at a span the signer has not seen is recorded in the trace's run, after an `ext` note
-(`otel.unplaced`) that says why.
-
 Out: `payload` is the OTLP/JSON of one run: an invoke_agent root span and an execute_tool span per call, each with
 tracekit.entry_hash, tracekit.run_seq and tracekit.tier; v2 records hold no argument or result content, so only their
 digests and commitments leave. `Exporter` sends each run that reaches run.final from its own thread (`otel_out`).
@@ -25,7 +19,7 @@ import re
 import secrets
 import threading
 
-from tracekit import otel, otlp, privacy
+from tracekit import otel, otlp, otel_agents, privacy
 from tracekit.format.canon import MAX_SAFE_INT
 from tracekit.usage import from_otel
 
@@ -38,11 +32,6 @@ def run_id(trace_id):
     return "otel:" + trace_id
 
 
-def agent_run_id(trace_id, span_id):
-    """The run of a non-root agent span; a root agent span is the trace's own run (`run_id`)."""
-    return f"otel:{trace_id}:{span_id}"
-
-
 def agent_name(sp):
     a = sp["attrs"]
     name = (a.get("gen_ai.agent.name") or a.get("gen_ai.agent.id") or a.get("traceloop.entity.name")
@@ -50,61 +39,39 @@ def agent_name(sp):
     return str(name)[:128] or "otel"
 
 
-def enclosing(sp, spans, is_agent, known):
-    """How the nearest agent span above `sp` is found by its chain of parent spans in `spans` ({span id: span}, the
-    request's): ("agent", its span id) (`known(span id)`: an agent run recorded before is that span's), ("top", None)
-    when the chain ends at a root with no agent on it, or ("unseen", the span id the chain stopped at)."""
-    seen, p = set(), sp["parent_span_id"]
-    while p is not None:
-        if p in seen:
-            return "unseen", p
-        seen.add(p)
-        q = spans.get(p)
-        if q is None:
-            return ("agent", p) if known(p) else ("unseen", p)
-        if is_agent(q):
-            return "agent", p
-        p = q["parent_span_id"]
-    return "top", None
+def tree_records(kind, sp, content):
+    """[(type, data, ext)] of span `sp` for the agent tree (tracekit.otel_agents): a call's records, the first with
+    the span's parent in `ext`; for an agent span, one `ext` record with its name, id and parent; for a span of no kind
+    the signer records (`kind` None), the link `ext` record that lets a walk go through it."""
+    pid = sp["parent_span_id"]
+    if kind in ("tool", "llm"):
+        recs = [(typ, data, {}) for typ, data in records(kind, sp, content)]
+        if pid:
+            recs[0] = (*recs[0][:2], {otel_agents.EXT: {"parent": pid}})
+        return recs
+    if kind == "agent":
+        a = sp["attrs"]
+        op = str(a.get("gen_ai.operation.name") or "").lower()
+        d = {"name": otel_agents.EXT, "kind": "agent", "agent": agent_name(sp),
+             "operation": op if op in ("invoke_agent", "create_agent") else "agent", "parent_span_id": pid}
+        if a.get("gen_ai.agent.id"):
+            d["agent_id"] = str(a["gen_ai.agent.id"])[:128]
+        return [("ext", d, {})]
+    return [("ext", {"name": otel_agents.EXT, "kind": "link", "parent_span_id": pid}, {})]
 
 
-def tree_order(items, where):
-    """`items` ((span, kind, ...) in start order) with each agent span followed by what is in its run, so a request's
-    agent runs are open one nesting level at a time, not all at once. `where`: `place`'s answer."""
-    agents = {it[0]["span_id"] for it in items if it[1] == "agent"}
-    below = {}
-    for it in items:
-        how, pid = where[it[0]["span_id"]]
-        below.setdefault(pid if how == "agent" and pid in agents and pid != it[0]["span_id"] else None, []).append(it)
-    out, stack = [], [iter(below.get(None, ()))]
-    while stack:
-        for it in stack[-1]:
-            out.append(it)
-            if it[1] == "agent":
-                stack.append(iter(below.pop(it[0]["span_id"], ())))   # once, whatever copies of the span came
-                break
-        else:
-            stack.pop()
-    done = {id(it) for it in out}
-    return out + [it for it in items if id(it) not in done]   # agent spans that name each other as parents
-
-
-def place(group, spans, kinds, known):
-    """(where, agents) of one trace's classified spans `group` [(span, kind)]: `where[span id]` is `enclosing` for each,
-    `agents` the span ids of the agent spans that become runs. A `create_agent` span builds an agent rather than runs
-    one: it counts only when a call or an agent span is recorded under it."""
-    def is_agent(q):
-        return kinds.get(q["span_id"]) == "agent"
-    where = {sp["span_id"]: enclosing(sp, spans, is_agent, known) for sp, _ in group}
-    building = {sp["span_id"] for sp, kind in group
-                if kind == "agent" and str(sp["attrs"].get("gen_ai.operation.name")).lower() == "create_agent"}
-    agents = {sp["span_id"] for sp, kind in group if kind == "agent"} - building
-    used = {where[i][1] for i in where if i not in building and where[i][0] == "agent"}
-    while running := building & used:
-        building -= running
-        agents |= running
-        used |= {where[i][1] for i in running if where[i][0] == "agent"}
-    return where, agents
+def links(parents, skipped, refs):
+    """The spans of `skipped` ({span id: span} of one request: the spans the signer records no calls of) to record as
+    links: those a recorded span of the trace hangs under, directly or through other skipped spans. `parents`: the
+    parent span ids of the request's recorded spans; `refs`: the span ids earlier records of the trace name as parents."""
+    out, todo = {}, [p for p in parents if p in skipped] + [s for s in skipped if s in refs]
+    while todo:
+        s = todo.pop()
+        if s not in out:
+            out[s] = skipped[s]
+            if skipped[s]["parent_span_id"] in skipped:
+                todo.append(skipped[s]["parent_span_id"])
+    return out
 
 
 def plain(v):
@@ -154,36 +121,47 @@ def _hex(text, n):
 
 def payload(recs):
     """OTLP/JSON of one run's v2 records, in run_seq order: an invoke_agent root span and one execute_tool span per
-    (tool_use_id, attempt). An imported run keeps its trace id and its tool spans their span ids; an imported sub-agent's
-    root span keeps its own and names its parent's."""
+    (tool_use_id, attempt). An imported run keeps its trace id and its tool spans their span ids, and shows the agent
+    tree it recorded (tracekit.otel_agents): an invoke_agent span for each agent span, under the agent above it, each
+    tool span under the agent it was reported in."""
     first = recs[0]["event"]
     rid, key = first["run_id"], f"{first['tenant']}/{first['run_id']}"
-    imported = first["source"] == "import" and re.fullmatch(r"otel:[0-9a-f]{32}(:[0-9a-f]{16})?", rid)
-    trace = rid[5:37] if imported else _hex(key, 32)
-    root = rid[38:] if imported and len(rid) > 37 else _hex(key + "/root", 16)
-    up = first["data"].get("parent_run") if first["type"] == "run.registered" else None
-    if imported and up and up.startswith(f"otel:{trace}"):   # the agent run it was imported under: its span, as sent
-        above = up[38:] if len(up) > 37 else _hex(f"{first['tenant']}/{up}/root", 16)
-    else:
-        above = None
+    trace = rid[5:] if first["source"] == "import" and re.fullmatch(r"otel:[0-9a-f]{32}", rid) else _hex(key, 32)
+    root = _hex(key + "/root", 16)
+    tree = otel_agents.build([r["event"] for r in recs]) if trace == rid[5:] else {"agents": {}, "calls": {}}
 
     def marks(r):
         e = r["event"]
         return [_attr("tracekit.entry_hash", r["hash"]), _attr("tracekit.run_seq", e["run_seq"]),
                 _attr("tracekit.tier", e.get("tier", "T1"))]
     agent = first["data"]["agent"]["name"] if first["type"] == "run.registered" else "agent"
-    spans = [{"traceId": trace, "spanId": root, **({"parentSpanId": above} if above else {}),
-              "name": f"invoke_agent {agent}", "kind": 1, "startTimeUnixNano": otel._ns(first["ts"]),
-              "endTimeUnixNano": otel._ns(recs[-1]["event"]["ts"]),
+    tops = [sid for sid, a in tree["agents"].items() if a["parent"] is None]
+    if len(tops) == 1:   # the one agent at the top is the run's span, as the application sent it
+        root, agent = tops[0], tree["agents"][tops[0]]["name"]
+    spans = [{"traceId": trace, "spanId": root, "name": f"invoke_agent {agent}", "kind": 1,
+              "startTimeUnixNano": otel._ns(first["ts"]), "endTimeUnixNano": otel._ns(recs[-1]["event"]["ts"]),
               "attributes": [_attr("gen_ai.operation.name", "invoke_agent"), _attr("gen_ai.agent.name", agent),
                              _attr("tracekit.run_id", rid), _attr("tracekit.tenant", first["tenant"]),
                              _attr("tracekit.source", first["source"]), *marks(recs[0])],
               "status": {"code": 1}}]
+    for sid, a in tree["agents"].items():
+        if sid != root:
+            op = a["operation"] if a["operation"] in ("invoke_agent", "create_agent") else "invoke_agent"
+            spans.append({"traceId": trace, "spanId": sid, "parentSpanId": a["parent"] or root,
+                          "name": f"invoke_agent {a['name']}", "kind": 1, "startTimeUnixNano": otel._ns(first["ts"]),
+                          "endTimeUnixNano": otel._ns(recs[-1]["event"]["ts"]),
+                          "attributes": [_attr("gen_ai.operation.name", op), _attr("gen_ai.agent.name", a["name"]),
+                                         _attr("tracekit.source", first["source"]), _attr("tracekit.tier", TIER)],
+                          "status": {"code": 1}})
     calls = collections.OrderedDict()
     for r in recs:
         e = r["event"]
         if e["type"] in ("policy.decision", "tool.call", "tool.result"):
             calls.setdefault((e["data"]["tool_use_id"], e.get("attempt", 0)), []).append(r)
+
+    def above(sid):   # the span a call hangs under: the agent it was reported in, else the run's
+        where = tree["calls"].get(sid)
+        return where[1] if where and where[0] == "agent" else root
     for (use, attempt), rs in calls.items():
         by = {r["event"]["type"]: r["event"]["data"] for r in rs}
         dec, call, res = by.get("policy.decision"), by.get("tool.call"), by.get("tool.result")
@@ -200,7 +178,7 @@ def payload(recs):
         status = {"code": 1} if res and res["ok"] else {"code": 2, "message": "error" if res else "blocked by policy"
                                                         if dec and dec["decision"] == "deny" else "no result recorded"}
         spans.append({"traceId": trace, "spanId": rs[0]["event"].get("span_id") or _hex(f"{key}/{use}/{attempt}", 16),
-                      "parentSpanId": root, "name": f"execute_tool {name}", "kind": 1,
+                      "parentSpanId": above(rs[0]["event"].get("span_id")), "name": f"execute_tool {name}", "kind": 1,
                       "startTimeUnixNano": otel._ns(rs[0]["event"]["ts"]),
                       "endTimeUnixNano": otel._ns(rs[-1]["event"]["ts"]), "attributes": attrs, "status": status})
     return {"resourceSpans": [{"resource": {"attributes": [_attr("service.name", "tracekit")]},

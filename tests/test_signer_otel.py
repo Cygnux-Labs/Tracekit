@@ -14,13 +14,14 @@ from unittest import mock
 
 import test_signer_service as ts
 from factories import wait_for
-from test_otlp import NS, TRACE, agent_trace, payload, span
-from tracekit import cli, otlp_wire, schema
+from test_otlp import TRACE, agent_trace, payload, span
+from tracekit import cli, otel_agents, otlp_wire, schema
 from tracekit.identity.base import CallerIdentity
 from tracekit.signer import otel as signer_otel
 from tracekit.signer import service as svc
 from tracekit.signer.quotas import Limits
 from tracekit.signer.rpc_schema import RPCError
+from tracekit.storage import file as file_storage
 from tracekit.verify import v2
 
 APP = CallerIdentity("token", "http", True)
@@ -250,15 +251,15 @@ def chat(sid, parent, start, end):
 
 
 ORCH, RESEARCH, WRITER, CHECKER, RUNNING = (f"{n:016x}" for n in (0xa1, 0xa2, 0xa3, 0xa4, 0xb1))
-RESEARCH_RUN, WRITER_RUN, CHECKER_RUN = (f"otel:{TRACE}:{x}" for x in (RESEARCH, WRITER, CHECKER))
 # who made each call, by the spans: an orchestrator that asks for a tool itself and starts two sub-agents; the first
 # has a framework span ("running tools") between it and its tool call, and a sub-agent of its own
-NESTED = {
-    "c0": ORCH, "t0": ORCH, "c1": RESEARCH, "t1": RESEARCH, "t3": CHECKER, "c2": WRITER, "t2": WRITER}
-OWNER = {ORCH: f"otel:{TRACE}", RESEARCH: RESEARCH_RUN, WRITER: WRITER_RUN, CHECKER: CHECKER_RUN}
+CALLS = {"00000000000000c0": ORCH, "00000000000000d0": ORCH, "00000000000000c1": RESEARCH,
+         "00000000000000d1": RESEARCH, "00000000000000d3": CHECKER, "00000000000000c2": WRITER,
+         "00000000000000d2": WRITER}
 
 
 def nested():
+    """The spans of a nested agent trace in the order they start (an exporter sends each when it ends: `ended`)."""
     return [
         agent(ORCH, "orchestrator", None, 0, 100),
         chat("00000000000000c0", ORCH, 1, 5),
@@ -274,232 +275,225 @@ def nested():
         tool("00000000000000d2", WRITER, 56, 60, "write")]
 
 
-CALLS = {"00000000000000c0": ORCH, "00000000000000d0": ORCH, "00000000000000c1": RESEARCH,
-         "00000000000000d1": RESEARCH, "00000000000000d3": CHECKER, "00000000000000c2": WRITER,
-         "00000000000000d2": WRITER}
+def ended(spans):
+    """`spans` in the order an exporter sends them: each when it ends."""
+    return sorted(spans, key=lambda x: int(x["endTimeUnixNano"]))
 
 
 class TestAgents(Signer):
-    def where(self):
-        """{span id: the run its records are in} of the model and tool records."""
-        return {e["span_id"]: e["run_id"] for e in self.events() if e["type"] in ("tool.call", "model.exchange")}
-
     def tree(self):
-        """{run id: (its parent run, agent name, session)} of every run, from its run.registered."""
-        return {e["run_id"]: (e["data"].get("parent_run"), e["data"]["agent"]["name"], e["data"].get("session"))
-                for e in self.events("run.registered")}
+        """The agent tree read from the records of the trace's run (tracekit.otel_agents)."""
+        return otel_agents.build(self.events())
 
-    def test_a_nested_agent_trace_is_a_tree_of_runs_and_each_call_is_under_its_agent(self):
+    def placed(self):
+        """{span id of a call: the span id of the agent it is under} from the records."""
+        return {sid: w[1] for sid, w in self.tree()["calls"].items() if w[0] == "agent"}
+
+    def shape(self):
+        """{agent span id: (name, the agent span id above it)}."""
+        return {sid: (a["name"], a["parent"]) for sid, a in self.tree()["agents"].items()}
+
+    SHAPE = {ORCH: ("orchestrator", None), RESEARCH: ("researcher", ORCH), CHECKER: ("fact-checker", RESEARCH),
+             WRITER: ("writer", ORCH)}
+
+    def feed(self, s, groups):
+        """Post `groups` of spans, one request each, reopening the signer where a group is None."""
+        for g in groups:
+            if g is None:
+                s.close()
+                s = self.open()
+            else:
+                self.assertEqual(self.post(s, body(*g)), (200, {}))
+        return s
+
+    def test_a_nested_agent_trace_is_one_run_and_the_records_hold_the_tree(self):
         s = self.open()
         self.assertEqual(self.post(s, body(*nested())), (200, {}))
-        top = f"otel:{TRACE}"
-        self.assertEqual(self.tree(), {
-            top: (None, "orchestrator", None),
-            RESEARCH_RUN: (top, "researcher", top),
-            CHECKER_RUN: (RESEARCH_RUN, "fact-checker", top),
-            WRITER_RUN: (top, "writer", top)})
-        self.assertEqual(self.where(), {sid: OWNER[agent_] for sid, agent_ in CALLS.items()})
+        self.assertEqual([e["run_id"] for e in self.events("run.registered")], [f"otel:{TRACE}"])
+        self.assertEqual((self.shape(), self.placed()), (self.SHAPE, CALLS))
         for e in self.events():
             self.assertEqual(schema.validate(e), [], e["type"])
-        for e in self.events("run.registered") + self.events("tool.call") + self.events("model.exchange"):
+        for e in self.events("tool.call") + self.events("model.exchange") + self.events("ext"):
             self.assertEqual((e["source"], e["tier"]), ("import", "T3"), e["type"])
-        for e in self.events("run.registered"):
-            self.assertEqual(e["data"]["fidelity"], "none")
-        self.assertEqual([e["type"] for e in self.events() if e["run_id"] == WRITER_RUN],
-                         ["run.registered", "model.exchange", "tool.call", "tool.result", "run.closing"])
-        self.assertEqual({e["run_id"] for e in self.events("run.closing")}, {top, RESEARCH_RUN, CHECKER_RUN, WRITER_RUN})
-        self.assertEqual(self.events("ext"), [])   # every call was placed
-        s.sweep(now=time.monotonic() + 10)
-        self.assertEqual(len(self.events("run.final")), 4)
-        self.assertEqual(self.post(s, body(*nested()))[1]["partialSuccess"]["rejectedSpans"], "11")   # all final now
+        agents = {e["span_id"]: e["data"] for e in self.events("ext") if e["data"]["kind"] == "agent"}
+        self.assertEqual(agents[RESEARCH], {"name": "otel", "kind": "agent", "agent": "researcher",
+                                            "agent_id": "id-researcher", "operation": "invoke_agent",
+                                            "parent_span_id": ORCH})
+        self.assertEqual(agents[ORCH]["parent_span_id"], None)
+        self.assertEqual({e["span_id"]: e["ext"] for e in self.events("tool.call")}["00000000000000d1"],
+                         {"otel": {"parent": RUNNING}})
+        self.assertNotIn("ext", self.events("tool.result")[0])
+        links = [e for e in self.events("ext") if e["data"]["kind"] == "link"]   # the framework span the walk goes through
+        self.assertEqual([(e["span_id"], e["data"]["parent_span_id"]) for e in links], [(RUNNING, RESEARCH)])
+        self.assertEqual(self.tree()["links"], 1)
 
-    def test_the_order_spans_arrive_in_does_not_change_which_run_they_land_in(self):
+    def test_spans_sent_one_per_request_in_end_order_land_in_the_same_tree(self):
+        """SimpleSpanProcessor: each call reaches the signer before its agent span."""
+        s = self.open()
+        self.feed(s, [[sp] for sp in ended(nested())])
+        self.assertEqual((self.shape(), self.placed()), (self.SHAPE, CALLS))
+        self.assertEqual(len(self.events("run.registered")), 1)
+
+    def test_calls_in_one_batch_and_their_agent_span_in_the_next(self):
+        s = self.open()
+        spans = nested()
+        calls, agents = [x for x in spans if x["spanId"] not in self.SHAPE], [x for x in spans if x["spanId"] in self.SHAPE]
+        self.feed(s, [calls])
+        self.assertEqual(self.placed(), {})   # no agent span yet: every call is plainly outside the tree ...
+        self.assertEqual({w[0] for w in self.tree()["calls"].values()}, {"unseen"})
+        self.feed(s, [agents])
+        self.assertEqual((self.shape(), self.placed()), (self.SHAPE, CALLS))   # ... and the tree builds when it arrives
+
+    def test_the_same_split_across_a_signer_restart(self):
+        spans = nested()
+        calls, agents = [x for x in spans if x["spanId"] not in self.SHAPE], [x for x in spans if x["spanId"] in self.SHAPE]
+        for snapshot in (True, False):
+            with self.subTest(snapshot=snapshot):
+                self.dir = ts.tmpdir(self)
+                s = self.open()
+                s = self.feed(s, [calls, None])
+                if not snapshot:   # replay the log in full
+                    shutil.rmtree(os.path.join(self.dir, "store", "snapshots"), ignore_errors=True)
+                    s.close()
+                    s = self.open()
+                self.feed(s, [agents])
+                self.assertEqual((self.shape(), self.placed()), (self.SHAPE, CALLS))
+                self.assertEqual(len(self.events("run.registered")), 1)
+
+    def test_a_framework_span_sent_after_the_calls_under_it_is_still_recorded_as_a_link(self):
+        """The span between a call and its agent (a request later, and a restart later) is named by a record of the run,
+        so it is recorded when it arrives; a span nothing hangs under is not."""
+        spans = nested()
+        late, stray = [x for x in spans if x["spanId"] == RUNNING], span("00000000000000f0", "GET /x", {}, parent=ORCH)
+        rest = [x for x in spans if x["spanId"] != RUNNING]
+        first, last = [x for x in rest if x["spanId"] != RESEARCH], [x for x in rest if x["spanId"] == RESEARCH]
+        for snapshot in (True, False):   # the set of parents the records name comes back from the snapshot, or the replay
+            with self.subTest(snapshot=snapshot):
+                self.dir = ts.tmpdir(self)
+                s = self.feed(self.open(), [first])
+                s.close()
+                if not snapshot:
+                    shutil.rmtree(os.path.join(self.dir, "store", "snapshots"), ignore_errors=True)
+                self.feed(self.open(), [late + [stray], last])
+                self.assertEqual((self.shape(), self.placed()), (self.SHAPE, CALLS))
+                self.assertEqual([e["span_id"] for e in self.events("ext") if e["data"]["kind"] == "link"], [RUNNING])
+
+    def test_a_snapshot_written_before_the_agent_tree_has_no_set_of_parents_and_the_signer_opens_it(self):
+        """An import run in an older snapshot names no parent span: the next request still imports and links."""
+        spans = nested()
+        late = [x for x in spans if x["spanId"] == RUNNING]
+        under = tool("00000000000000d9", RUNNING, 30, 31)
+        s = self.feed(self.open(), [[x for x in spans if x["spanId"] != RUNNING]])
+        s.close()
+        snaps = os.path.join(self.dir, "store", "snapshots")
+        path = os.path.join(snaps, max(os.listdir(snaps), key=lambda n: int(n.split(".")[0])))
+        with open(path, "rb") as f:
+            snap = json.loads(f.read().partition(b"\n")[2])
+        for r in snap["state"]["runs"]:
+            r.pop("refs", None)
+        body = json.dumps(snap, separators=(",", ":")).encode()
+        with open(os.path.join(self.dir, "keys", "snapshot.key"), "rb") as f:
+            mac = file_storage._mac(f.read(), body)
+        with open(path, "wb") as f:
+            f.write(mac + b"\n" + body)
+        self.feed(self.open(), [late + [under]])
+        self.assertEqual([e["span_id"] for e in self.events("ext") if e["data"]["kind"] == "link"], [RUNNING])
+        self.assertEqual(self.placed()["00000000000000d9"], RESEARCH)
+
+    def test_the_order_spans_arrive_in_does_not_change_the_tree(self):
         for seed in range(12):
             with self.subTest(seed=seed):
-                dir_ = ts.tmpdir(self)
-                s = svc.SignerService(dir_, policy=ts.PAY_ASKS, tenants={"token:http": "acme"},
-                                      authorize={"token:http": ["otlp_import"]})
-                self.addCleanup(s.close)
+                self.dir = ts.tmpdir(self)
+                rnd = random.Random(seed)
                 spans = nested()
-                random.Random(seed).shuffle(spans)
-                for sp in spans:   # the same start for all: the order they are written in is the order they came in
-                    sp["startTimeUnixNano"] = sp["endTimeUnixNano"] = str(NS)
-                self.assertEqual(self.post(s, body(*spans)), (200, {}))
-                recs = [r["event"] for r in ts.records(dir_)]
-                self.assertEqual({e["span_id"]: e["run_id"] for e in recs if e["type"] in ("tool.call", "model.exchange")},
-                                 {sid: OWNER[agent_] for sid, agent_ in CALLS.items()})
-                self.assertEqual({e["run_id"]: e["data"].get("parent_run") for e in recs if e["type"] == "run.registered"},
-                                 {f"otel:{TRACE}": None, RESEARCH_RUN: f"otel:{TRACE}", CHECKER_RUN: RESEARCH_RUN,
-                                  WRITER_RUN: f"otel:{TRACE}"})
-                self.assertEqual([e for e in recs if e["type"] == "ext"], [])
+                rnd.shuffle(spans)
+                # a span of no kind is recorded as a link when it arrives after a span under it (a span ends after
+                # what is under it, so an exporter sends it so); one that arrives first is not (docs/otel.md)
+                spans.sort(key=lambda x: x["spanId"] == RUNNING and 1 or 0)
+                cuts = sorted(rnd.sample(range(1, len(spans)), rnd.randint(0, 4)))
+                groups = [spans[a:b] for a, b in zip([0, *cuts], [*cuts, len(spans)])]
+                for i in range(len(groups) - 1, 0, -1):   # a restart between some of them
+                    if rnd.random() < .5:
+                        groups.insert(i, None)
+                s = self.open()
+                self.feed(s, groups)
+                self.assertEqual((self.shape(), self.placed()), (self.SHAPE, CALLS))
 
-    def test_a_trace_with_no_agent_spans_is_one_run_with_no_notes(self):
+    def test_a_resent_span_writes_nothing_before_or_after_its_agent_arrives(self):
         s = self.open()
-        spans = [span("1111111111111111", "POST /chat", {"http.request.method": "POST"}, parent=None, start=0, end=30),
-                 span("2222222222222222", "running tools", {}, start=1, end=20),
-                 tool("3333333333333333", "2222222222222222", 2, 5), chat("4444444444444444", "2222222222222222", 6, 9),
-                 tool("5555555555555555", "9999999999999999", 10, 12)]   # its parent never came
-        self.assertEqual(self.post(s, body(*spans)), (200, {}))
-        run = self.events("run.registered")
-        self.assertEqual([(e["run_id"], e["data"]["agent"]["name"], "parent_run" in e["data"]) for e in run],
-                         [(f"otel:{TRACE}", "svc-a", False)])
-        self.assertEqual([e["type"] for e in self.events() if e["type"] not in ("run.final", "signer.epoch")],
-                         ["run.registered", "tool.call", "tool.result", "model.exchange", "tool.call", "tool.result",
-                          "run.closing"])
-
-    def test_a_resent_batch_writes_nothing_also_after_a_restart(self):
-        data = body(*nested())
-        s = self.open()
-        self.post(s, data)
+        spans = ended(nested())
+        s = self.feed(s, [spans[:5], None, spans[5:]])
         n = len(self.events())
-        s.close()
-        for snapshot in (True, False):
-            if not snapshot:
-                shutil.rmtree(os.path.join(self.dir, "store", "snapshots"))
-            s = self.open()
-            self.assertEqual(self.post(s, data), (200, {}))
-            s.close()
-            self.assertEqual(len(self.events()), n, snapshot)
-        self.assertEqual(len(self.events("run.registered")), 4)
-
-    def test_a_batch_split_between_agent_and_spans_puts_late_spans_in_the_agents_run(self):
-        spans = nested()
-        first = [sp for sp in spans if sp["spanId"] not in (RESEARCH, "00000000000000d3", CHECKER)]
-        s = self.open()
-        self.assertEqual(self.post(s, body(*first)), (200, {}))   # the researcher's span comes in the next batch
-        self.assertEqual(self.where()["00000000000000d1"], f"otel:{TRACE}")   # d1: its parent is a span not seen
-        notes = self.events("ext")   # a signed note before each call that could not be placed
-        self.assertEqual([(e["span_id"], e["data"]["name"], e["data"]["parent_span_id"]) for e in notes],
-                         [("00000000000000c1", "otel.unplaced", RESEARCH), ("00000000000000d1", "otel.unplaced", RESEARCH)])
-        self.assertIn("had not arrived", notes[0]["data"]["reason"])
-        late = [sp for sp in spans if sp["spanId"] in (RESEARCH, "00000000000000d3", CHECKER)]
-        self.assertEqual(self.post(s, body(*late)), (200, {}))
-        self.assertEqual(self.tree()[RESEARCH_RUN], (f"otel:{TRACE}", "researcher", f"otel:{TRACE}"))
-        self.assertEqual(self.where()["00000000000000d3"], CHECKER_RUN)
-        n = len(self.events())
-        self.assertEqual(self.post(s, body(*first)), (200, {}))   # the first batch again, the agent now known
-        self.assertEqual(self.post(s, body(*late)), (200, {}))
+        s = self.feed(s, [spans, None, spans[:3], spans[-3:]])
         self.assertEqual(len(self.events()), n)
 
-    def test_a_span_that_comes_after_its_agent_goes_in_the_agents_run(self):
+    def test_a_trace_with_no_agent_span_is_one_run_and_its_calls_are_at_the_top(self):
         s = self.open()
-        self.post(s, body(agent(ORCH, "orchestrator", None, 0, 100), agent(RESEARCH, "researcher", ORCH, 10, 40),
-                          tool("00000000000000d1", RESEARCH, 12, 14)))
-        self.post(s, body(tool("00000000000000d4", RESEARCH, 15, 16)))   # an agent's late span, within grace_s
-        self.assertEqual(self.where(), {"00000000000000d1": RESEARCH_RUN, "00000000000000d4": RESEARCH_RUN})
-        self.assertEqual(self.events("ext"), [])
+        self.post(s, body(chat("00000000000000c0", "1111111111111111", 1, 5), tool("00000000000000d0", "1111111111111111", 6, 9)))
+        self.assertEqual([e["type"] for e in self.events()[1:]],
+                         ["run.registered", "model.exchange", "tool.call", "tool.result"])
+        self.assertEqual(self.tree()["agents"], {})
+        self.assertEqual({w[0] for w in self.tree()["calls"].values()}, {"unseen"})   # its parent was never sent
 
-    def test_a_create_agent_span_is_a_run_only_when_calls_are_under_it(self):
+    def test_a_loop_of_parents_ends_and_a_chain_is_read_to_a_limit(self):
+        a, b = "00000000000000a5", "00000000000000a6"
         s = self.open()
-        building = "00000000000000e1"
-        self.post(s, body(agent(ORCH, "orchestrator", None, 0, 100), agent(building, "empty", ORCH, 1, 2, "create_agent"),
-                          agent(RESEARCH, "researcher", ORCH, 3, 40, "create_agent"), tool("00000000000000d1", RESEARCH, 12, 14)))
-        self.assertEqual(sorted(self.tree()), sorted([f"otel:{TRACE}", RESEARCH_RUN]))
+        self.post(s, body(agent(a, "a", b, 0, 9), agent(b, "b", a, 0, 9), tool("00000000000000d0", a, 1, 2),
+                          span("00000000000000e0", "x", {}, parent="00000000000000e0"),
+                          tool("00000000000000d1", "00000000000000e0", 1, 2)))
+        tree = self.tree()
+        self.assertEqual(sorted(x["parent"] is None for x in tree["agents"].values()), [False, True])   # one is cut loose
+        self.assertEqual(tree["calls"]["00000000000000d1"][0], "lost")   # a span that is its own parent
 
-    def test_agent_spans_that_name_each_other_as_parents_do_not_loop(self):
+    def test_agents_nested_deeper_than_the_limit_show_at_it_and_open_one_run(self):
+        n = otel_agents.MAX_DEPTH + 30
+        spans = [agent(f"{i + 1:016x}", f"a{i}", f"{i:016x}" if i else None, i, 1000 - i) for i in range(n)]
+        spans.append(tool("00000000000000d0", f"{n:016x}", 5, 6))
+        s = self.open(limits=Limits(open_runs=1))
+        self.assertEqual(self.post(s, body(*reversed(spans))), (200, {}))
+        self.assertEqual(len(self.events("run.registered")), 1)
+        tree = self.tree()
+        self.assertEqual((len(tree["agents"]), max(a["depth"] for a in tree["agents"].values())), (n, otel_agents.MAX_DEPTH))
+        self.assertEqual(tree["calls"]["00000000000000d0"], ("agent", f"{n:016x}"))
+
+    def test_a_create_agent_span_counts_only_when_a_call_is_under_it(self):
+        build, run = "00000000000000b1", "00000000000000b2"
         s = self.open()
-        self.assertEqual(self.post(s, body(agent(RESEARCH, "a", WRITER, 0, 9), agent(WRITER, "b", RESEARCH, 1, 8),
-                                           tool("00000000000000d1", WRITER, 2, 3)))[0], 200)
-        self.assertEqual(self.tree()[WRITER_RUN][1], "b")
+        self.post(s, body(agent(ORCH, "orchestrator", None, 0, 100), agent(build, "builder", ORCH, 1, 2, "create_agent"),
+                          agent(run, "constructed", ORCH, 3, 9, "create_agent"), chat("00000000000000c0", run, 4, 5)))
+        self.assertEqual(self.shape(), {ORCH: ("orchestrator", None), run: ("constructed", ORCH)})
 
-    def test_a_trace_of_many_agents_does_not_hold_them_all_open(self):
-        s = self.open(limits=Limits(open_runs=3))
-        agents = [agent(f"{0xc00 + i:016x}", f"worker-{i}", ORCH, 10 * i + 1, 10 * i + 9) for i in range(8)]
-        calls = [tool(f"{0xd00 + i:016x}", f"{0xc00 + i:016x}", 10 * i + 2, 10 * i + 3) for i in range(8)]
-        self.assertEqual(self.post(s, body(agent(ORCH, "orchestrator", None, 0, 100), *agents, *calls)), (200, {}))
-        self.assertEqual(len(self.events("run.registered")), 9)
-
-    def test_a_sub_agent_run_is_exported_with_its_trace_and_span_id_and_its_parents(self):
+    def test_the_bundle_of_a_trace_with_agents_verifies_and_the_verifier_reads_ext_otel_as_not_interpreted(self):
         s = self.open()
         self.post(s, body(*nested()))
         s.checkpoint()
+        cfg = os.path.join(self.dir, "signer.yaml")
+        with open(cfg, "w") as f:
+            f.write(f"data_dir: {self.dir}\ntenant: acme\n")
+        out = os.path.join(self.dir, "run.tkb")
+        self.assertEqual(cli.main(["export", "--v2", "--config", cfg, "--run", f"otel:{TRACE}", "-o", out]), 0)
+        with open(os.path.join(self.dir, "log.vkey"), encoding="ascii") as f:
+            vkeys = f.read().split()
+        trust = os.path.join(self.dir, "trust.json")
+        with open(trust, "w") as f:
+            json.dump({"logs": vkeys, "algs": ["ed25519"]}, f)
+        rep, code = v2.verify(out, trust)
+        self.assertEqual((code, rep.warnings), (0, ["not interpreted"]), rep.checks)
+        note = [c for c in rep.checks if c["check"] == "not interpreted"][0]["detail"]
+        self.assertTrue(note.startswith(f"{len(self.events('ext')) + len(self.events('tool.call')) + len(self.events('model.exchange'))}"
+                                        " record(s) carry ext.otel:"), note)
+        self.assertEqual(json.loads(v2.read_zip(out)["manifest.json"])["verifier_min_version"], "1.4.0")
 
-        def root(run):
-            return signer_otel.payload(list(s.log.storage.iter_run("acme", run)))["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
-        top, researcher, checker = root(f"otel:{TRACE}"), root(RESEARCH_RUN), root(CHECKER_RUN)
-        self.assertEqual((researcher["traceId"], researcher["spanId"], researcher["name"]),
-                         (TRACE, RESEARCH, "invoke_agent researcher"))
-        self.assertNotIn("parentSpanId", top)
-        self.assertEqual((researcher["parentSpanId"], checker["parentSpanId"]), (top["spanId"], RESEARCH))
-
-    def test_a_nested_agent_that_comes_after_its_root_in_an_earlier_batch_has_no_note(self):
-        s = self.open()
-        self.post(s, body(agent(ORCH, "orchestrator", None, 0, 100)))   # the root is a run of its own: the trace's
-        self.post(s, body(agent(RESEARCH, "researcher", ORCH, 10, 40), tool("00000000000000d1", RESEARCH, 12, 14)))
-        s.close()
-        s = self.open()
-        self.post(s, body(agent(WRITER, "writer", ORCH, 50, 90), tool("00000000000000d2", WRITER, 56, 60, "write")))
-        self.assertEqual(self.events("ext"), [])
-        top = f"otel:{TRACE}"
-        self.assertEqual(self.tree(), {top: (None, "orchestrator", None), RESEARCH_RUN: (top, "researcher", top),
-                                       WRITER_RUN: (top, "writer", top)})
-
-    def test_a_retried_span_is_not_written_again_when_its_batch_omits_a_framework_parent(self):
+    def test_the_exported_run_shows_the_agent_tree_with_the_spans_ids_the_application_sent(self):
         s = self.open()
         self.post(s, body(*nested()))
-        n = len(self.events())
-        self.assertEqual(self.post(s, body(tool("00000000000000d1", RUNNING, 17, 20))), (200, {}))   # RUNNING not sent
-        self.assertEqual(len(self.events()), n)
-        self.assertEqual(self.where()["00000000000000d1"], RESEARCH_RUN)
-
-    def test_a_retried_span_is_found_in_its_agents_run_after_a_restart_too(self):
-        s = self.open()
-        self.post(s, body(*nested()))
-        n = len(self.events())
-        s.close()
-        s = self.open()
-        self.assertEqual(self.post(s, body(tool("00000000000000d1", RUNNING, 17, 20))), (200, {}))
-        self.assertEqual(len(self.events()), n)
-
-    def test_copies_of_a_span_that_differ_are_placed_as_the_first_is(self):
-        s = self.open()
-        self.post(s, body(agent(ORCH, "orchestrator", None, 0, 100), agent(RESEARCH, "researcher", ORCH, 10, 40),
-                          agent(WRITER, "writer", ORCH, 50, 90), tool("00000000000000d1", WRITER, 60, 61),
-                          tool("00000000000000d1", RESEARCH, 12, 14)))
-        self.assertEqual(self.where(), {"00000000000000d1": RESEARCH_RUN})
-
-    def test_a_refused_request_adds_nothing_to_the_index_of_agent_runs(self):
-        s = self.open(limits=Limits(open_runs=3))
-        self.post(s, body(*nested()[:3]))
-        before = {k: set(v) for k, v in s._agent_runs.items()}
-        spans = []
-        for i in range(6):
-            sp = agent(f"{0xa00 + i:016x}", f"w{i}", f"{0xb00 + i:016x}", i, 9)
-            sp["traceId"] = f"{i + 1:032x}"
-            spans.append(sp)
-        status, out = self.post(s, body(*spans))
-        self.assertEqual(status, 503)
-        self.assertEqual(s._agent_runs, before)
-
-    def test_a_span_sent_twice_in_one_request_is_written_once_and_does_not_multiply_its_children(self):
-        s = self.open()
-        ids = [f"{0xf000 + i:016x}" for i in range(40)]
-        chain = [agent(sid, f"a{i}", ids[i - 1] if i else None, i, 900) for i, sid in enumerate(ids)]
-        self.assertEqual(self.post(s, body(*chain, *chain, tool("00000000000000d9", ids[-1], 50, 60), tool("00000000000000d9", ids[-1], 50, 60)))[0], 200)
-        self.assertEqual(len(self.events("run.registered")), 40)
-        self.assertEqual(len(self.events("tool.call")), 1)
-
-    def test_parallel_agents_that_all_start_before_their_calls_are_not_all_open_at_once(self):
-        s = self.open(limits=Limits(open_runs=3))
-        agents = [agent(f"{0xc00 + i:016x}", f"worker-{i}", ORCH, 1 + i, 90) for i in range(8)]
-        calls = [tool(f"{0xd00 + i:016x}", f"{0xc00 + i:016x}", 20 + i, 30 + i) for i in range(8)]
-        self.assertEqual(self.post(s, body(agent(ORCH, "orchestrator", None, 0, 100), *agents, *calls)), (200, {}))
-        self.assertEqual(len(self.events("run.registered")), 9)
-        self.assertEqual(self.where(), {f"{0xd00 + i:016x}": f"otel:{TRACE}:{0xc00 + i:016x}" for i in range(8)})
-
-    def test_deep_chains_and_long_loops_of_agent_spans_import_without_exhausting_the_stack(self):
-        s = self.open(limits=Limits(open_runs=1000))
-        ids = [f"{0xe000 + i:016x}" for i in range(500)]
-        chain = [agent(sid, f"a{i}", ids[i - 1] if i else None, 400 - i, 900) for i, sid in enumerate(ids)]
-        self.assertEqual(self.post(s, body(*chain)), (200, {}))
-        self.assertEqual(len(self.events("run.registered")), 500)
-        self.assertEqual(self.tree()[f"otel:{TRACE}:{ids[-1]}"][0], f"otel:{TRACE}:{ids[-2]}")
-        t2 = "c" * 32
-        loop = [agent(sid, f"b{i}", ids[(i + 1) % 500], i, 900) for i, sid in enumerate(ids)]
-        for sp in loop:
-            sp["traceId"] = t2
-        self.assertEqual(self.post(s, body(*loop)), (200, {}))
-        self.assertEqual(len([e for e in self.events("run.registered") if t2 in e["run_id"]]), 501)   # and the trace's own
+        recs = ts.records(self.dir)
+        spans = signer_otel.payload([r for r in recs if r["event"]["run_id"] == f"otel:{TRACE}"])["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        parent = {x["spanId"]: x.get("parentSpanId") for x in spans}
+        self.assertEqual({k: v for k, v in parent.items() if k in self.SHAPE},
+                         {ORCH: None, RESEARCH: ORCH, CHECKER: RESEARCH, WRITER: ORCH})
+        self.assertEqual({k: v for k, v in parent.items() if k in CALLS}, {k: v for k, v in CALLS.items() if k in parent})
+        self.assertEqual({k for k in parent if k in CALLS}, {sid for sid in CALLS if sid.startswith("00000000000000d")})
 
 
 class TestHttp(Signer):

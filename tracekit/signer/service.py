@@ -336,7 +336,7 @@ import rfc8785
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from tracekit import __version__, bundle_v2, constraints, crypto, harness_helper, merkle, otlp, pcm, privacy, \
+from tracekit import __version__, bundle_v2, constraints, crypto, harness_helper, merkle, otel_agents, otlp, pcm, privacy, \
     lessons, provenance, public_witness, yamlmini
 from tracekit import grants as grantlib
 from tracekit import spool
@@ -381,7 +381,6 @@ STRICTNESS = ("allow", "flag", "ask", "deny")
 HIDDEN_CODE = privacy.HIDDEN_CODE   # a held call whose approver's copy would hide code: denied (_shown)
 LIVE = ("requested", "approved")   # approval states that may still lead to a consume
 LIST_PAGE = 100
-MAX_AGENT_DEPTH = 64   # OTLP import: agent spans nested deeper than this are placed under the trace's run
 T2 = {"source": "gateway", "tier": "T2"}   # a call a gateway or executor decided, ran and completed for its client
 TICK_S = 1.0
 WITNESS_START_S = 30.0   # start-up: how long the witnesses, asked at once, have to say how far they cosigned
@@ -1440,10 +1439,6 @@ class SignerService:
         self.gateway_wait_s = gateway_wait_s
         self.fail_modes, self.grace_s, self.idle_s = fail_modes, grace_s, idle_s
         self.otlp_max_spans = otlp.get("max_spans", OTLP_MAX_SPANS)
-        self._agent_runs = {}   # (tenant, trace id) -> {run id} of an OTel trace's agent runs, from the runs replayed
-        for t, rid in self.log.runs:
-            if m := re.fullmatch(r"otel:([0-9a-f]{32}):[0-9a-f]{16}", rid):
-                self._agent_runs.setdefault((t, m[1]), set()).add(rid)
         self.approvals, self.storage_config, self.oidc = approvals, storage_config, oidc
         self.id_prefix = f"{route}." if route else ""
         self._harnesses, self._helper = harnesses, hb.get("helper")
@@ -6794,29 +6789,29 @@ class SignerService:
 
     def _import(self, identity, spans):
         """Write decoded spans as the records of their imported runs, all in one writer item (nothing on a refusal):
-        a dict of counts for otlp.handle_traces. A trace's root span closes its run: its spans are all ended. An agent
-        span is a run of its own, closed when it arrives, under the run of the agent span that encloses it (the trace's
-        run for none): each call is recorded in the run of its nearest enclosing agent span (signer_otel.place)."""
+        a dict of counts for otlp.handle_traces. A trace's root span closes its run: its spans are all ended. A trace
+        is one run: where a call sits in the application's agent tree is recorded (tracekit.otel_agents) and read when
+        the run is, never decided here from the spans that happen to have arrived."""
         res = {"accepted": 0, "duplicate": 0, "skipped": 0, "rejected": 0, "errors": [], "retryable": False}
         if len(spans) > self.otlp_max_spans:
             return dict(res, rejected=len(spans), errors=[f"more than {self.otlp_max_spans} spans in one request"])
-        traces, by_id, kinds = {}, {}, {}   # trace id -> [(span, kind, [(type, data, span id)])]; -> {span id: span}; -> {span id: kind}
+        traces, agents, unrecorded = {}, {}, {}   # trace id -> [(span, [(type, data, ext, span id)])]; -> agent name; -> {span id: span}
         ended = {sp["trace_id"] for sp in spans if sp["parent_span_id"] is None}
         for sp in sorted(spans, key=lambda x: (x["start_ns"], x["end_ns"])):
             kind = otlp.classify(sp)
-            by_id.setdefault(sp["trace_id"], {}).setdefault(sp["span_id"], sp)   # the first of a span sent twice,
-            kinds.setdefault(sp["trace_id"], {}).setdefault(sp["span_id"], kind)   # as the one written
             if kind not in ("tool", "llm", "agent"):
                 res["skipped"] += 1
+                unrecorded.setdefault(sp["trace_id"], {}).setdefault(sp["span_id"], sp)
                 continue
             try:
-                recs = [(typ, data, sp["span_id"]) for typ, data in signer_otel.records(kind, sp, self._content)] \
-                    if kind != "agent" else []
+                recs = [(typ, data, ext, sp["span_id"]) for typ, data, ext in signer_otel.tree_records(kind, sp, self._content)]
             except Exception as e:   # values no record can hold (nesting past the recursion limit, say)
                 res["rejected"] += 1
                 res["errors"].append(f"span {sp['span_id']}: {type(e).__name__}")
                 continue
-            traces.setdefault(sp["trace_id"], []).append((sp, kind, recs))
+            traces.setdefault(sp["trace_id"], []).append((sp, recs))
+            agents.setdefault(sp["trace_id"], str(sp["attrs"].get("gen_ai.agent.name") or
+                                                  sp["resource"].get("service.name") or "otel")[:128] or "otel")
         own = owner(identity)
         tenant = self._tenant_of(identity)
         try:
@@ -6826,15 +6821,49 @@ class SignerService:
 
         def fn(tx, _):
             out = dict(res, errors=list(res["errors"]))
-            fresh = []
-            for tid, group in traces.items():
-                self._import_trace(tx, out, identity, own, tenant, tid, group, by_id[tid], kinds[tid], fresh)
+            for tid in {**traces, **dict.fromkeys(unrecorded)}:   # spans that are no call may be a link in a run
+                per_span = traces.get(tid, [])
+                key = (tenant, signer_otel.run_id(tid))
+                run = self.log.runs.get(key)
+                if not per_span and (run is None or run["source"] != "import" or run["final"] or run["owner"] != own):
+                    continue
+                if run is None:
+                    n = self.log.open_runs.get(own, 0)
+                    self.quotas.check_count("open_runs", n)
+                    run = tx.new_run(*key)
+                    for k, v in (("owner", own), ("source", "import"), ("rec", None), ("spans", {}), ("refs", {})):
+                        tx.set(run, k, v)
+                    tx.set(self.log.open_runs, own, n + 1)
+                    tx.emit(run, "run.registered", {
+                        "agent": {"name": agents[tid]}, "signer_isolation": "unknown", "fidelity": "none",
+                        "identity": {"scheme": identity.scheme, "subject": identity.subject[:256],
+                                     "attested": identity.attested}}, tier=signer_otel.TIER)
+                elif run["source"] != "import" or run["final"] or run["owner"] != own:
+                    out["rejected"] += len(per_span)
+                    out["errors"].append(f"trace {tid}: " + ("its run is final" if run["final"] else
+                                                             "a run of that id was registered over RPC"
+                                                             if run["source"] != "import" else
+                                                             "its run was imported by another identity"))
+                    continue
+                tx.set(run, "active", time.monotonic())
+                linked = signer_otel.links([sp["parent_span_id"] for sp, _ in per_span if sp["parent_span_id"]],
+                                           unrecorded.get(tid, {}), run["refs"])
+                items = [(sp, recs, True) for sp, recs in per_span] + [
+                    (sp, [(typ, data, ext, sp["span_id"]) for typ, data, ext in signer_otel.tree_records(None, sp, None)],
+                     False) for sp in linked.values()]
+                for sp, recs, counted in sorted(items, key=lambda x: (x[0]["start_ns"], x[0]["end_ns"])):
+                    new = [r for r in recs if f"{r[3]}:{r[0]}" not in run["spans"]]
+                    if counted:
+                        out["accepted" if new else "duplicate"] += 1
+                    for typ, data, ext, sid in new:
+                        tx.emit(run, typ, data, tier=signer_otel.TIER, span_id=sid, **({"ext": ext} if ext else {}))
+                        tx.set(run["spans"], f"{sid}:{typ}", True)
+                        if parent := otel_agents.parent_of({"type": typ, "data": data, "ext": ext, "span_id": sid}):
+                            tx.set(run["refs"], parent, True)
             for tid in ended:   # one open run per trace would spend the importer's open_runs (agentgateway: per call)
                 run = self.log.runs.get((tenant, signer_otel.run_id(tid)))
                 if run and run["source"] == "import" and run["owner"] == own and not run["closed"]:
                     tx.closing(run, "close_run")
-            for t, trace_id, rid in fresh:   # last, so a refused request (rolled back) adds nothing to the index
-                self._agent_runs.setdefault((t, trace_id), set()).add(rid)
             return out
         try:
             # lean: one event-rate token per request (at most max_spans spans); a token per span if imports need a
@@ -6844,145 +6873,6 @@ class SignerService:
         except RPCError as e:   # a quota or the storage: the exporter keeps the batch and retries
             self._refused(identity, e)
             return dict(res, retryable=True, errors=[e.message])
-
-    def _import_trace(self, tx, out, identity, own, tenant, tid, group, spans, kinds, fresh):
-        """One trace's spans of an OTLP request (on the writer): register the runs they need, parents first, and write
-        their records (see `_import`). A span whose chain of parents ends at a span this signer has not seen is
-        recorded in the trace's run; when the request carries an agent span of the trace, after an `otel.unplaced` note
-        that says why (without one, a trace has no agents to place a span under, as far as this request says). An
-        agent run closes after the last span of this request that is in it, so a trace's runs are not all open at once
-        (the importer's open_runs). `fresh` gets the (tenant, trace id, run id) of each agent run registered."""
-        top = (tenant, signer_otel.run_id(tid))
-        once = {}
-        for item in group:   # a span sent twice in one request is written once
-            once.setdefault(item[0]["span_id"], item)
-        out["duplicate"] += len(group) - len(once)
-        group = list(once.values())
-
-        def root_agent(sid):   # `sid` is the agent span whose run is the trace's own
-            return spans[sid]["parent_span_id"] is None if sid in spans else \
-                f"{sid}:run.registered" in (self.log.runs.get(top) or {}).get("spans", ())
-
-        def run_key(sid):   # the run of agent span `sid`: a root span is the trace's own
-            return top if root_agent(sid) else (tenant, signer_otel.agent_run_id(tid, sid))
-
-        where, agents = signer_otel.place([(sp, kind) for sp, kind, _ in group], spans, kinds,
-                                          lambda sid: root_agent(sid) or run_key(sid) in self.log.runs)
-        items = [(sp, kind, recs) for sp, kind, recs in group if kind != "agent" or sp["span_id"] in agents]
-        out["skipped"] += len(group) - len(items)
-        items = signer_otel.tree_order(items, where)
-        refused, registered, registering, siblings = {}, {}, set(), None
-
-        def touches(sp, kind):   # the runs a span is recorded in or registered under
-            how, pid = where[sp["span_id"]]
-            above = run_key(pid) if how == "agent" else top
-            return {above} if kind != "agent" else {above, run_key(sp["span_id"])}
-        last = {key: i for i, (sp, kind, _) in enumerate(items) for key in touches(sp, kind)}
-
-        def usable(run, key):   # `run`, or None and why not
-            if run["source"] != "import" or run["final"] or run["owner"] != own:
-                refused[key] = ("its run is final" if run["final"] else "a run of that id was registered over RPC"
-                                if run["source"] != "import" else "its run was imported by another identity")
-                return None
-            return run
-
-        def register(key, name, parent, sid=None):
-            n = self.log.open_runs.get(own, 0)
-            self.quotas.check_count("open_runs", n)
-            run = tx.new_run(*key)
-            for k, v in (("owner", own), ("source", "import"), ("rec", None), ("spans", {})):
-                tx.set(run, k, v)
-            tx.set(self.log.open_runs, own, n + 1)
-            data = {"agent": {"name": name}, "signer_isolation": "unknown", "fidelity": "none",
-                    "identity": {"scheme": identity.scheme, "subject": identity.subject[:256],
-                                 "attested": identity.attested}}
-            if parent:   # the application's account of who started whom, as register_run records a sub-agent's
-                tx.set(run, "session", parent.get("session", parent["run_id"]))
-                data.update(parent_run=parent["run_id"], session=run["session"])
-            if sid:   # an agent span's run: the span, so it is known as one (a later batch's spans may hang under it)
-                tx.emit(run, "run.registered", data, tier=signer_otel.TIER, span_id=sid)
-                tx.set(run["spans"], f"{sid}:run.registered", True)
-            else:
-                tx.emit(run, "run.registered", data, tier=signer_otel.TIER)
-            return run
-
-        def trace_run():
-            run = self.log.runs.get(top)
-            if run is not None:
-                return usable(run, top)
-            root = next((sp for sp, kind, _ in items if sp["span_id"] in agents and sp["parent_span_id"] is None), None)
-            first = next((sp for sp, kind, _ in items if kind != "agent"), items[0][0])
-            name = signer_otel.agent_name(root) if root else (
-                first["attrs"].get("gen_ai.agent.name") if not agents else None) or first["resource"].get("service.name")
-            return register(top, str(name or "otel")[:128] or "otel", None, root["span_id"] if root else None)
-
-        def under(how, pid):   # the run of the agent span a span is under, the trace's for none (or a loop)
-            return agent_run(pid) if how == "agent" and pid not in registering and len(registering) < MAX_AGENT_DEPTH \
-                else trace_run()
-
-        def agent_run(sid):   # the run of agent span `sid`, registered after the run above it
-            key = run_key(sid)
-            if key == top:
-                return trace_run()
-            run = self.log.runs.get(key)
-            if run is not None:
-                return usable(run, key)
-            how, pid = where[sid]
-            registering.add(sid)
-            parent = under(how, pid)
-            registering.discard(sid)
-            if parent is None:
-                return None
-            run = registered[key] = register(key, signer_otel.agent_name(spans[sid]), parent, sid)
-            fresh.append((tenant, tid, key[1]))
-            if how == "unseen":   # an agent span is here: this one's parent is probably another's
-                self._unplaced(tx, run, sid, pid)
-            return run
-
-        for i, (sp, kind, recs) in enumerate(items):
-            sid = sp["span_id"]
-            how, pid = where[sid]
-            if kind == "agent":
-                existed = run_key(sid) in self.log.runs
-                run = agent_run(sid)
-                out["rejected" if run is None else "duplicate" if existed else "accepted"] += 1
-            else:
-                run = under(how, pid)
-                if run is None:
-                    out["rejected"] += 1
-                else:
-                    seen = [run, self.log.runs.get(top) or {}]   # an orphan sent before its agent span arrived
-                    if how == "unseen":   # ... or in the run of the agent it was in when it was first sent
-                        if siblings is None:   # one pass over the trace's agent runs, then a lookup per record
-                            siblings = set().union(*(x.get("spans", ()) for x in self._agent_runs_of(tenant, tid)))
-                        seen += registered.values()
-                    new = [r for r in recs if not any(f"{sid}:{r[0]}" in x.get("spans", ()) for x in seen)
-                           and not (how == "unseen" and f"{sid}:{r[0]}" in siblings)]
-                    out["accepted" if new else "duplicate"] += 1
-                    if new and how == "unseen" and agents:
-                        self._unplaced(tx, run, sid, pid)
-                    for typ, data, _ in new:
-                        tx.emit(run, typ, data, tier=signer_otel.TIER, span_id=sid)
-                        tx.set(run["spans"], f"{sid}:{typ}", True)
-                    tx.set(run, "active", time.monotonic())
-            for key in touches(sp, kind):   # an agent span has ended: its run takes late records until it is final
-                if last[key] == i and key in registered and not registered[key]["closed"]:
-                    tx.closing(registered[key], "close_run")
-        out["errors"].extend(f"trace {tid}: {why}" for why in dict.fromkeys(refused.values()))
-
-    def _agent_runs_of(self, tenant, tid):
-        """The runs of the agent spans of an OTel trace, from an index kept as they are registered: a request never
-        scans the run table."""
-        return [r for rid in self._agent_runs.get((tenant, tid), ()) if (r := self.log.runs.get((tenant, rid)))]
-
-    def _unplaced(self, tx, run, sid, pid):
-        """The signed note before a span recorded in `run` that no agent span could be found for."""
-        if f"{sid}:ext" not in run["spans"]:
-            tx.emit(run, "ext", {"name": "otel.unplaced", "parent_span_id": pid,
-                                 "reason": f"its parent span {pid} had not arrived and is no agent run recorded for this "
-                                           "trace, so the agent that made it is unknown: placed at the top of the trace"},
-                    tier=signer_otel.TIER, span_id=sid)
-            tx.set(run["spans"], f"{sid}:ext", True)
 
 
 # the SignerAPI methods, answered for the in-process identity

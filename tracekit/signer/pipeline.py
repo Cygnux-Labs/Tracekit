@@ -22,6 +22,7 @@ import time
 import types
 from collections import OrderedDict, deque
 
+from tracekit import otel_agents
 from tracekit.core import now_ts
 from tracekit.format import registry
 from tracekit.format.records import RecordError, RecordSigner, verify_record
@@ -816,6 +817,8 @@ class RecordLog:
                     r.setdefault("spool_calls", {})
                     r.setdefault("results", {})   # before 1.3: results recorded since the snapshot are checked
                     r.setdefault("replay", False)   # before 1.4: set already in a findings or replay run's state
+                    if r["source"] == "import":
+                        r.setdefault("refs", {})   # before the OTel agent tree: nothing names a parent span in it
                     calls = [c for c in (*r["calls"].values(), *r["decisions"].values())
                              if c and not {"tool", "policy_hash", "reasons"} <= c.keys()]
                     if calls:   # before 1.7 a call had no tool or policy_hash, up to 1.7.2 no reasons: its record has them
@@ -881,8 +884,10 @@ class RecordLog:
             if not run["final"]:
                 run["active"] = since(e["ts"])
                 reconcile.observe(dict.__setitem__, run, e)
-            if "span_id" in e and e["type"] != "run.registered":   # an imported record: its span and type are written once per run
+            if "span_id" in e:   # an imported record: its span and type are written once per run
                 run["spans"][f"{e['span_id']}:{e['type']}"] = True
+                if parent := otel_agents.parent_of(e):   # the spans a later request may need to record as links
+                    run["refs"][parent] = True
             if e["type"] == "run.registered":
                 run["owner"], run["source"] = detect.recorded_owner(e), e["source"]
                 run["agent"] = (e["data"].get("agent") or {}).get("name")
@@ -901,9 +906,7 @@ class RecordLog:
                     run["replay"] = True
                 open_runs[run.get("quota", run["owner"])] = open_runs.get(run.get("quota", run["owner"]), 0) + 1
                 if e["source"] == "import":   # not reconciled: no layer gates or reports its calls
-                    run["rec"], run["spans"] = None, {}
-                    if "span_id" in e:   # an OTel agent span's run (SignerService._import_trace)
-                        run["spans"][f"{e['span_id']}:run.registered"] = True
+                    run["rec"], run["spans"], run["refs"] = None, {}, {}
                     if "request_id" in e:   # an importer's over RPC (tracekit follow, not OTLP): watched for its beats
                         run["tailed"] = True
                 elif "replay_of" in e["data"]:   # not reconciled: a tracekit why replay run has no decisions by design
