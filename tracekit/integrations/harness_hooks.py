@@ -116,8 +116,8 @@ def run(harness, raw, stdout=None, stderr=None, event=None):
 def said_since(harness, p, stderr, end=None):
     """Record what the model said since the session's last hook (see the module docstring), by the hook's deadline
     `end` (claude_code.deadline). Never raises."""
-    if harness in ("droid", "antigravity", "devin", "cline", "gptme", "openhands", "copilot",
-                   "codebuddy", "jcode", "kiro"):   # lean: their transcript formats are not read; model text unrecorded
+    if harness in ("droid", "antigravity", "devin", "cline", "gptme", "openhands", "copilot", "codebuddy", "jcode",
+                   "kiro", "opencode", "kilo", "goose"):   # lean: their transcript formats are not read; model text unrecorded
         return
     sid = (p.get("conversation_id") or p.get("session_id") if harness == "cursor" else
            p.get("session_id") or (os.environ.get("GEMINI_SESSION_ID") if harness == "gemini" else None))

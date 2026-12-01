@@ -1843,13 +1843,15 @@ class View(unittest.TestCase):
             done = newer + [v2rec(5, "run.final", {}, "r1")] * (len(reads) > 2)
             runs = {("default", "r0"): {"seqs": [0, 1]}, ("default", "r1"): {"seqs": [r["event"]["seq"] for r in done]}}
             return mock.Mock(runs=runs, iter_run=lambda *key: iter(done if key[1] == "r1" else older))
-        exported = []
+        exported, start = [], time.monotonic()
         with mock.patch.object(svc, "reader", side_effect=read), \
                 mock.patch.object(svc, "signer_config", return_value={"data_dir": self.d}), \
-                mock.patch.object(cli, "_export_v2", side_effect=lambda ns, show: exported.append(ns.run) or 1), \
+                mock.patch.object(cli, "_export_v2", side_effect=lambda ns, show: exported.append(ns) or 1), \
                 contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(cli.main(["last"]), 1)
-        self.assertEqual(exported, ["r1"], err.getvalue())
+        self.assertEqual([ns.run for ns in exported], ["r1"], err.getvalue())
+        # #1228's review: the export waits by last's own deadline, not 15 s more (30 s in all for `last --open`)
+        self.assertTrue(start < exported[0].deadline - cli.LAST_WAIT_S < time.monotonic())
         self.assertIn("tracekit last: run r1 (claude-code) just closed; waiting up to", err.getvalue())
 
     @pytest.mark.unverified_bundles

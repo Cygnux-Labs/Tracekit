@@ -12,7 +12,6 @@ from unittest import mock
 
 import pytest
 
-from factories import machine_scale
 from test_reviews import AGENT, ME, Signed
 from tracekit import workspace
 from tracekit.identity.base import CallerIdentity
@@ -141,10 +140,11 @@ class Look(unittest.TestCase):
         for cmd in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
             subprocess.run(["git", "-C", self.root, *cmd], check=True, capture_output=True)
 
-    def between(self, act):
-        before = workspace.snapshot(self.root)
+    def between(self, act, budget_s=5):
+        """A cut a loaded runner's git meets: these tests are of what a look sees, the cut has tests of its own."""
+        before = workspace.snapshot(self.root, budget_s)
         act()
-        return workspace.changes(before, workspace.snapshot(self.root))
+        return workspace.changes(before, workspace.snapshot(self.root, budget_s))
 
     def ops(self, report):
         return {(c["op"], c["path"]): c for c in report["changes"]}
@@ -295,16 +295,27 @@ class Look(unittest.TestCase):
     @pytest.mark.serial
     def test_a_look_at_a_work_tree_of_thousands_of_files_fits_its_budget(self):
         """The hook's cost per call (a look before and one after) on a 3,000-file repository: 12 ms a look on a laptop
-        (27 ms at 10,000 files), counted with the process spawns."""
+        (27 ms at 10,000 files), counted with the process spawns. A look is one git status and little else (a few
+        config reads, one file hashed: under 1 ms a look on a laptop), and starting git costs a runner more than its
+        CPU score says, so the budget is a bare status of the same tree per look plus 4 ms a look."""
         self.git_repo([f"d{i // 100}/f{i}.txt" for i in range(3000)])
         workspace.snapshot(self.root)   # warm
-        start = time.perf_counter()
-        before = workspace.snapshot(self.root)
-        write(self.root, "d0/f0.txt", "edited")
-        report = workspace.changes(before, workspace.snapshot(self.root))
-        took = time.perf_counter() - start
-        self.assertEqual((len(report["changes"]), report["truncated"]), (1, False))
-        self.assertLess(took, 0.06 * machine_scale())
+
+        def bare_status():
+            start = time.perf_counter()
+            subprocess.run([*workspace.GIT, "-C", self.root, *workspace.STATUS], capture_output=True, check=True)
+            return time.perf_counter() - start
+        def look(n):
+            start = time.perf_counter()
+            before = workspace.snapshot(self.root)
+            write(self.root, "d0/f0.txt", "edited " + "x" * n)   # a new size each time: seen without the clock's tick
+            report = workspace.changes(before, workspace.snapshot(self.root))
+            took = time.perf_counter() - start
+            self.assertEqual((len(report["changes"]), report["truncated"]), (1, False))
+            return took
+        bare = min(bare_status() for _ in range(5))
+        took = min(look(n) for n in range(10))   # the fastest of 10, as the bare status is the fastest of 5: a busy machine slows both
+        self.assertLess(took, 2 * (bare + 0.004))
 
 
 class Monitor(unittest.TestCase):

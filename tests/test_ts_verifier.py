@@ -33,6 +33,7 @@ from tracekit.format import checkpoint  # noqa: E402
 from tracekit.format.canon import event_hash  # noqa: E402
 from tracekit.format.records import make_record  # noqa: E402
 from tracekit.identity.base import CallerIdentity  # noqa: E402
+from tracekit.locking import lock_file  # noqa: E402
 from tracekit.policy2.engine import Engine  # noqa: E402
 from tracekit.signer import service as svc  # noqa: E402
 from tracekit.storage.base import registry_tree  # noqa: E402
@@ -63,11 +64,22 @@ _BUILT = []
 
 def _build():
     """Compile the TypeScript once per session (a compile error fails the tests that need it, not the whole suite's
-    collection)."""
-    if os.path.exists(TSC) and not _BUILT:
-        subprocess.run(["node", TSC, "-p", TS], check=True)
-        subprocess.run(["node", os.path.join(TS, "scripts", "verify-page.mjs")], check=True)
-        _BUILT.append(True)
+    collection). Under pytest-xdist the session is every worker of a run: the compiler writes dist/ in place, so a
+    second build would rewrite files a worker's node is loading. The first to ask builds while the others wait on the
+    lock, and a stamp says the run's build is done."""
+    if not os.path.exists(TSC) or _BUILT:
+        return
+    run = os.environ.get("PYTEST_XDIST_TESTRUNUID")   # one id for all of a run's workers; none without xdist
+    stamp = os.path.join(tempfile.gettempdir(), f"tk-tsbuild-{run}")
+    with open(stamp + ".lock", "a") if run else contextlib.nullcontext() as lock:
+        if lock:
+            lock_file(lock)
+        if not (run and os.path.exists(stamp)):
+            subprocess.run(["node", TSC, "-p", TS], check=True)
+            subprocess.run(["node", os.path.join(TS, "scripts", "verify-page.mjs")], check=True)
+            if run:
+                open(stamp, "w").close()
+    _BUILT.append(True)
 
 
 SKIP = _node()
@@ -1728,6 +1740,34 @@ class AgreementScripts(unittest.TestCase):
                           for n, o in pinned.items()},
                          {n: e22._origin(n, corpus) if not cp.KEY_ORIGIN.match(e22._origin(n, corpus)) else True
                           for n in bundles})
+
+
+class BuildOnce(unittest.TestCase):
+    CHILD = (
+        "import os, sys, time\n"
+        "from unittest import mock\n"
+        "import test_ts_verifier as tv\n"
+        "def run(cmd, **kw):\n"
+        "    with open(sys.argv[1], 'a') as f:\n"
+        "        f.write(os.path.basename(cmd[1]) + '\\n')\n"
+        "    time.sleep(0.3)\n"
+        "with mock.patch.object(tv, 'TSC', tv.__file__), mock.patch.object(tv.subprocess, 'run', run):\n"
+        "    tv._build()\n")
+
+    def test_workers_of_one_run_build_the_verifier_once_between_them(self):
+        """Each xdist worker is a process, and tsc writes dist/ in place: a worker's build rewrote files another's node
+        was loading (a flaky test_bundle_v2 test). The first worker builds, the others wait for it."""
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        log = os.path.join(d, "builds")
+        run = uuid.uuid4().hex
+        self.addCleanup(lambda: [os.path.exists(p) and os.remove(p) for p in
+                                 (os.path.join(tempfile.gettempdir(), f"tk-tsbuild-{run}{x}") for x in ("", ".lock"))])
+        env = dict(os.environ, PYTEST_XDIST_TESTRUNUID=run, PYTHONPATH=os.pathsep.join((TESTS, ROOT)))
+        procs = [subprocess.Popen([sys.executable, "-c", self.CHILD, log], cwd=TESTS, env=env) for _ in range(3)]
+        self.assertEqual([p.wait(timeout=120) for p in procs], [0, 0, 0])
+        with open(log) as f:
+            self.assertEqual(len(f.read().split()), 2)   # tsc, then verify-page.mjs: once, not three times
 
 
 if __name__ == "__main__":

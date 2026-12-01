@@ -204,6 +204,31 @@ def load(path=None):
         raise PolicyError(f"policy {path} unusable: {e}") from e
 
 
+_CAPTURE = re.compile(r"^content_capture: (hashed|full)(?: +#.*| *)$", re.M)
+_ANY_CAPTURE = re.compile(r"^content_capture\b|^(?:---|\.\.\.)", re.M)   # any line that could make the one line not the answer
+
+
+def content_capture():
+    """load()[0].get("content_capture", "hashed"), for the hook that asks at every tool result: the shipped default
+    policy, which neither the system config nor $TRACEKIT_POLICY replaces, is read for its one line, not parsed and
+    validated again at each call; any other policy, and a default where that line isn't the only one that could say
+    it (a second key, a document marker), is loaded in full.
+    lean: an edited default (a working tree's) with a bad rule is not reported here; every other reader loads it
+    in full"""
+    from .client import SystemConfigError, system_config
+    try:
+        plain = system_config() is None and not os.environ.get("TRACEKIT_POLICY")
+    except SystemConfigError:
+        plain = False
+    if plain:
+        with open(DEFAULT_POLICY, encoding="utf-8") as f:
+            text = f.read()
+        found = _CAPTURE.search(text)
+        if found and len(_ANY_CAPTURE.findall(text)) == 1:
+            return found[1]
+    return load()[0].get("content_capture", "hashed")
+
+
 def policy_hash(pol):
     return "sha256:" + sha256_hex(canon(pol))
 
