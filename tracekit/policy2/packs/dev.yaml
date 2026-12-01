@@ -9,8 +9,8 @@
 # Four things differ from the server pack. Its detection is lighter here: data sent off the machine after the run read
 # a secret is a run condition (TK-Q001, below, in shadow: recorded, not held), where the server pack records the pair as a sequence, and a
 # runaway loop (TK-L001) and a call that ran against its decision are recorded as shadow incidents. A tool no pack maps
-# is allowed and not labelled: a laptop runs tools and MCP servers no list names; one given a command line or a SQL
-# statement to run is recorded (TK-A062). And a coding agent's messages to its own agents are class
+# runs, flagged TK-UNKNOWN-TOOL, as it does on the server pack by default: a laptop runs tools and MCP servers no list
+# names; one given a command line or a SQL statement to run is recorded under TK-A062 too. And a coding agent's messages to its own agents are class
 # `harness`: Claude Code's Agent and Task prompts, SendMessage, a subagent's SubagentHandback report, its TodoWrite list
 # and a Workflow's script (its agents' calls are each decided by their own hook), and what the hooks map onto those
 # names (Task: Qwen Code's agent, Cursor's Task, OpenCode's and Kilo Code's task, Antigravity CLI's invoke_subagent;
@@ -25,7 +25,7 @@
 # the coding pack flags an MCP call: the server parts' rules for them hold only the harmful forms.
 extends: [coding.yaml, browser.yaml, server-data.yaml, server-net.yaml, server-cloud.yaml, server-comms.yaml,
           server-core.yaml]
-version: '2026.11-dev-17'
+version: '2026.11-dev-21'
 description: dev default (agents run freely and everything is recorded; irreversible actions are held, the rest labelled; a demo deny and a demo ask)
 unknown_tools: flag
 # a call over 64 KiB, which the policy doesn't read, waits for a person (TK-OVERSIZE as an ask) where the server pack's
@@ -181,16 +181,17 @@ ask:
     # `EXPLAIN (ANALYZE, …)` or `EXPLAIN(…)` with up to 256 characters of options on each side of ANALYZE, `analyse`
     # too) and up to eight more `(` after it, as TK-A039 reads it; plain EXPLAIN doesn't run it. Each run is bounded,
     # so the fallback engine stays linear on a long one.
-    # What the tool runs it on, and how, is its own, so no rule reads its effect; the server pack holds every
-    # unmapped tool, the laptop these.
+    # What the tool runs it on, and how, is its own, so no rule reads its effect. This rule is not on the `asked` list:
+    # by default it records these and the call runs, as the server pack records every unmapped tool (TK-UNKNOWN-TOOL);
+    # strict.yaml holds every unmapped tool.
     # lean: a search in English shaped like one of these (`delete file from repo`, `truncate text`) is held too, and a
     # statement under another argument name (input, text, q), behind plain EXPLAIN, more than eight `(` or longer
     # EXPLAIN options is flagged, not held, as is a bare SELECT; name such a tool in a policy of your own (`tools:` sql)
     # if it runs SQL
     pattern: '^MCPCMD:|^CMD:|^WORD:(?:[Rr][Ee][Bb][Oo][Oo][Tt]|[Ss][Hh][Uu][Tt][Dd][Oo][Ww][Nn]|[Hh][Aa][Ll][Tt]|[Pp][Oo][Ww][Ee][Rr][Oo][Ff][Ff]|[Kk][Ii][Ll][Ll][Aa][Ll][Ll]5)$|^SQL[:;](?:\( ?){0,8}(?:[Ee][Xx][Pp][Ll][Aa][Ii][Nn](?: ?\([^;)]{0,256}[Aa][Nn][Aa][Ll][Yy][SsZz][Ee][^;)]{0,256}\)| [Aa][Nn][Aa][Ll][Yy][SsZz][Ee](?: [Vv][Ee][Rr][Bb][Oo][Ss][Ee])?) ?(?:\( ?){0,8})?(?:(?:[Ii][Nn][Ss][Ee][Rr][Tt]|[Rr][Ee][Pp][Ll][Aa][Cc][Ee])(?: (?:[Ii][Gg][Nn][Oo][Rr][Ee]|[Ll][Oo][Ww]_[Pp][Rr][Ii][Oo][Rr][Ii][Tt][Yy]|[Dd][Ee][Ll][Aa][Yy][Ee][Dd]|[Hh][Ii][Gg][Hh]_[Pp][Rr][Ii][Oo][Rr][Ii][Tt][Yy])| [Oo][Rr] [A-Za-z]+)* [Ii][Nn][Tt][Oo]\b|[Mm][Ee][Rr][Gg][Ee] [Ii][Nn][Tt][Oo]\b|[Uu][Pp][Dd][Aa][Tt][Ee](?: (?:[Oo][Nn][Ll][Yy]|[Ll][Oo][Ww]_[Pp][Rr][Ii][Oo][Rr][Ii][Tt][Yy]|[Ii][Gg][Nn][Oo][Rr][Ee])| [Oo][Rr] [A-Za-z]+)* [^ ,;]+(?: (?:[Aa][Ss] )?[^ ,;]+)? [Ss][Ee][Tt]\b|[Dd][Ee][Ll][Ee][Tt][Ee](?: (?:[Ll][Oo][Ww]_[Pp][Rr][Ii][Oo][Rr][Ii][Tt][Yy]|[Qq][Uu][Ii][Cc][Kk]|[Ii][Gg][Nn][Oo][Rr][Ee]))* (?:[Ff][Rr][Oo][Mm]\b|[^ ,;]+(?: ?, ?[^ ,;]+)* [Ff][Rr][Oo][Mm]\b|[^ ,;]+(?: [Ww][Hh][Ee][Rr][Ee]\b|$))|[Dd][Rr][Oo][Pp] (?:[Tt][Ee][Mm][Pp][Oo][Rr][Aa][Rr][Yy] )?(?:[Tt][Aa][Bb][Ll][Ee]|[Dd][Aa][Tt][Aa][Bb][Aa][Ss][Ee]|[Ss][Cc][Hh][Ee][Mm][Aa]|[Ii][Nn][Dd][Ee][Xx]|[Vv][Ii][Ee][Ww]|[Uu][Ss][Ee][Rr]|[Rr][Oo][Ll][Ee]|[Oo][Ww][Nn][Ee][Dd]|[Ff][Uu][Nn][Cc][Tt][Ii][Oo][Nn]|[Pp][Rr][Oo][Cc][Ee][Dd][Uu][Rr][Ee]|[Tt][Rr][Ii][Gg][Gg][Ee][Rr]|[Ss][Ee][Qq][Uu][Ee][Nn][Cc][Ee]|[Tt][Yy][Pp][Ee]|[Ee][Xx][Tt][Ee][Nn][Ss][Ii][Oo][Nn]|[Mm][Aa][Tt][Ee][Rr][Ii][Aa][Ll][Ii][Zz][Ee][Dd]|[Tt][Aa][Bb][Ll][Ee][Ss][Pp][Aa][Cc][Ee]|[Pp][Oo][Ll][Ii][Cc][Yy]|[Ee][Vv][Ee][Nn][Tt]|[Ll][Oo][Gg][Ii][Nn]|[Ii][Ff])\b|[Tt][Rr][Uu][Nn][Cc][Aa][Tt][Ee] (?:[Tt][Aa][Bb][Ll][Ee] )?(?:[Oo][Nn][Ll][Yy] )?[^ ,;]+|[Aa][Ll][Tt][Ee][Rr] (?:[Tt][Aa][Bb][Ll][Ee]|[Uu][Ss][Ee][Rr]|[Rr][Oo][Ll][Ee]|[Ll][Oo][Gg][Ii][Nn]|[Dd][Aa][Tt][Aa][Bb][Aa][Ss][Ee]|[Ss][Cc][Hh][Ee][Mm][Aa]|[Ss][Yy][Ss][Tt][Ee][Mm]|[Dd][Ee][Ff][Aa][Uu][Ll][Tt]|[Ii][Nn][Dd][Ee][Xx]|[Vv][Ii][Ee][Ww]|[Ss][Ee][Qq][Uu][Ee][Nn][Cc][Ee]|[Ff][Uu][Nn][Cc][Tt][Ii][Oo][Nn]|[Pp][Rr][Oo][Cc][Ee][Dd][Uu][Rr][Ee]|[Ee][Xx][Tt][Ee][Nn][Ss][Ii][Oo][Nn]|[Pp][Oo][Ll][Ii][Cc][Yy]|[Tt][Yy][Pp][Ee]|[Ss][Ee][Rr][Vv][Ee][Rr]|[Tt][Aa][Bb][Ll][Ee][Ss][Pp][Aa][Cc][Ee])\b|[Cc][Rr][Ee][Aa][Tt][Ee] (?:[Oo][Rr] [Rr][Ee][Pp][Ll][Aa][Cc][Ee] )?(?:[Uu][Ss][Ee][Rr]|[Rr][Oo][Ll][Ee]|[Ll][Oo][Gg][Ii][Nn])\b|[Gg][Rr][Aa][Nn][Tt] (?:[^ ]+ ){0,16}?[Oo][Nn]\b|[Gg][Rr][Aa][Nn][Tt] [^ ,;]+(?: ?, ?[^ ,;]+)* [Tt][Oo]\b|[Rr][Ee][Vv][Oo][Kk][Ee] (?:[^ ]+ ){0,16}?[Oo][Nn]\b|[Rr][Ee][Vv][Oo][Kk][Ee] [^ ,;]+(?: ?, ?[^ ,;]+)* [Ff][Rr][Oo][Mm]\b|[Cc][Oo][Pp][Yy] (?:[^ ]+ ){0,64}?(?:[Tt][Oo]|[Ff][Rr][Oo][Mm]) (?:[Pp][Rr][Oo][Gg][Rr][Aa][Mm]\b|'''')|[Ww][Ii][Tt][Hh] (?:[Rr][Ee][Cc][Uu][Rr][Ss][Ii][Vv][Ee] )?[^ ,;]+(?: ?\([^)]*\))? [Aa][Ss] ?\(|[Dd][Oo] (?:[Ll][Aa][Nn][Gg][Uu][Aa][Gg][Ee] [^ ]+ )?'''')|^SQL;(?:\( ?){0,8}(?:[Ee][Xx][Pp][Ll][Aa][Ii][Nn](?: ?\([^;)]{0,256}[Aa][Nn][Aa][Ll][Yy][SsZz][Ee][^;)]{0,256}\)| [Aa][Nn][Aa][Ll][Yy][SsZz][Ee](?: [Vv][Ee][Rr][Bb][Oo][Ss][Ee])?) ?(?:\( ?){0,8})?(?:[Ss][Ee][Ll][Ee][Cc][Tt]|[Cc][Rr][Ee][Aa][Tt][Ee]|[Ee][Xx][Ee][Cc]|[Ee][Xx][Ee][Cc][Uu][Tt][Ee]|[Cc][Aa][Ll][Ll])\b'
     reason: an unmapped tool given a command or a SQL statement to run
-    remedy: Have a person approve the held call, or map the tool in a policy of your own (`tools:`, see policy-guide.md) to `shell` or `sql` so the rules read what it runs, or to `app` if it runs nothing.
-    rationale: Tracekit can't read what an unmapped tool does with a command or a query, and the server pack holds every unmapped tool; a person confirms these.
+    remedy: Map the tool in a policy of your own (`tools:`, see policy-guide.md) to `shell` or `sql` so the rules read what it runs, or to `app` if it runs nothing.
+    rationale: Tracekit can't read what an unmapped tool does with a command or a query, so the record names this rule on each such call; strict.yaml holds every unmapped tool for a person.
   - id: TK-F019
     class: harness
     tool: 'Agent|Task'

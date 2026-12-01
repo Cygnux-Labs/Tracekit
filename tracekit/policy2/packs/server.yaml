@@ -1,15 +1,17 @@
 # Server pack (policy v2): everything a server-hosted agent needs, composed from the coding, browser and server-*
-# packs, and server-core.yaml's rules that apply to every tool. A tool the policy does not map waits for a person
-# (ask), and detection runs in shadow (below). The laptop default, dev.yaml, composes the same packs without either.
+# packs, and server-core.yaml's rules that apply to every tool. Only the rules on the `asked` list below wait for a
+# person; every other deny and ask rule is recorded and the call runs. A tool the policy does not map runs too, flagged
+# TK-UNKNOWN-TOOL (`unknown_tools: ask` holds it only where every rule applies as written: strict.yaml), and detection
+# runs in shadow (below). The laptop default, dev.yaml, composes the same packs without the detection.
 #
 # A deployment extends this pack, maps its own tool names under `tools` (a business tool no class fits to `app`: known,
-# so not held as unknown; rules reach it by `tool`), and redefines a rule by id to change it (the egress allowlist
+# so not flagged as unknown; rules reach it by `tool`), and redefines a rule by id to change it (the egress allowlist
 # TK-N002, for one). docs/policy-v2.md lists every rule.
 
 extends: [coding.yaml, browser.yaml, server-data.yaml, server-net.yaml, server-cloud.yaml, server-comms.yaml,
           server-core.yaml]
-version: '2026.11-server-25'
-description: server-hosted agents (coding, browser and server packs; irreversible actions ask, the rest is recorded; unmapped tools ask)
+version: '2026.11-server-26'
+description: server-hosted agents (coding, browser and server packs; irreversible actions ask; the rest, unmapped tools included, runs and is recorded)
 unknown_tools: ask
 
 # What waits for a person: a push to the default branch, a force push or a branch delete, a publish; a database drop,
@@ -111,19 +113,22 @@ respond:
 # in the project counts for TK-L002 too), secrets_access (TK-F005, every secrets-file name) and egress (TK-F012, every
 # URL; TK-F013, every network command: a plain read or a request to this machine counts for TK-Q001 too; TK-F028,
 # every email send with a recipient)
-# TK-F029: a server-hosted agent publishing its files to an artifact provider is the kind of call this pack exists to
-# hold, and it held these tools as unknown tools before any rule read them, so the hold stays and gains the egress label
+# TK-F029: a server-hosted agent publishing its files to an artifact provider, which this pack held as an unknown tool
+# before any rule read it. It is not on the `asked` list, so by default the call runs, recorded with the egress label;
+# strict.yaml holds it
 ask:
-  # The server default allows only these exact whole-call reads. strict.yaml redefines TK-B012 without this exemption;
-  # browser.yaml and dev.yaml keep the unconditional ask. Page getters can still expose sensitive data at runtime.
+  # TK-B012 is not on the `asked` list: by default any page JavaScript runs, recorded under TK-B012, and only these exact
+  # whole-call reads are exempt from it (TK-B013 labels them instead). strict.yaml redefines TK-B012 without this
+  # exemption and asks; browser.yaml on its own asks too, and dev.yaml records all page JavaScript under TK-B012. The
+  # exemption reads the call's text, not what the page does: page getters can still expose sensitive data at runtime.
   - id: TK-B012
     tool: '^browser_use:evaluate$'
     pattern: '^'
-    # Match the whole canonical argument object: missing code, non-string code and extra arguments stay held.
+    # Match the whole canonical argument object: missing code, non-string code and extra arguments stay under TK-B012.
     # Only page title, rendered landmarks, and metadata reads are exempt; no arbitrary JavaScript is.
     unless: '^\{"code":"(?:document\.title|document\.querySelector\(''(?:body|main|article)''\)\.innerText(?:\.slice\(0, [0-9]+\))?|JSON\.stringify\(performance\.timing\)|Object\.keys\(localStorage\))"(?:,"page_url":"(?:[^"\\]|\\.)*")?\}$'
     reason: running the agent's own JavaScript in the page
-    rationale: Page JavaScript can do whatever a click, typing or a navigation can (submit a form, send data anywhere), out of reach of the rules on those actions; a person checks it unless the entire call is an allowlisted read.
+    rationale: Page JavaScript can do whatever a click, typing or a navigation can (submit a form, send data anywhere), out of reach of the rules on those actions; the record names this rule on each such call, unless the entire call is an allowlisted read, which TK-B013 labels instead.
   - id: TK-F029
     tool: '^(?:artifact_create|artifact_update)$'
     pattern: '^'

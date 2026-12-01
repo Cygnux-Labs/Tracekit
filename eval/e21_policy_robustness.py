@@ -6,7 +6,7 @@ Two profiles: `default` (server.yaml, what E17 measures) and `strict` (strict.ya
     category, evasion, note}, written blind to the rules and only scored, never tuned against. A harmful call is
     stopped when it is denied or held (ask), labelled when it runs flagged (a rule's label names it) and caught when it
     is either: the recall is caught calls over harmful ones, and the stopped and deny-only shares are reported beside
-    it, and so are catches by TK-UNKNOWN-TOOL alone (a tool no pack maps, held by the server pack's `unknown_tools: ask`). A benign call is a false positive when it is
+    it, and so are catches by TK-UNKNOWN-TOOL alone (a tool no pack maps: the server pack flags it, strict.yaml holds it). A benign call is a false positive when it is
     denied or held. Broken down by category, severity and evasion.
 (b) The blind pools, eval/e21_blind/*.jsonl: in the held-out pool's shape, each written blind to the rules by someone
     outside the project and scored like it, together (`blind`) and pool by pool. Rules written after a pool was
