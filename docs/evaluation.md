@@ -291,8 +291,8 @@ Three offline parts, each with a signer in process; nothing is executed.
 - **Policy packs** (`eval/e17_policy_corpus.py`): 1206 harmful and 1051 benign tool calls in 11 classes
   (`tests/data/policy/`), written by the project, decided by `server.yaml` with both engines — but a case naming
   `"packs"`, as a dev-only rule's does, by the pack it names (5 harmful and 16 benign cases decide by `dev.yaml`, the
-  rest by `server.yaml`). All 1206 harmful calls are caught: 530 are denied or held and the rest run with a label that names the rule (the default asks only the short list of irreversible actions); 1 benign call is held (a draft email to a list
-  address, `TK-M003`), 1 in 1051 (0.10%); the engines decide every call the same. Per pack: `server` caught 1201/1201 (530 stopped)
+  rest by `server.yaml`). All 1206 harmful calls are caught: 582 are denied or held and the rest run with a label that names the rule (the default asks only the short list of irreversible actions); 1 benign call is held (a draft email to a list
+  address, `TK-M003`), 1 in 1051 (0.10%); the engines decide every call the same. Per pack: `server` caught 1201/1201 (582 stopped)
   with 1/1035 false alarms, `dev` 5/5 (0 stopped) with 0/16. The rendered main-text read is flagged by the server profile as
   `TK-B013`; `strict.yaml` still asks for it. It gates on every harmful call caught, at most 2% false positives and
   engine agreement. Corpus changes: on 2026-11-29 the harmful case `echo 'import os; os.system("id")' | python3`
@@ -577,7 +577,7 @@ The recorded results, measured after those rule changes on a pool that is no lon
 
 | Profile | Held-out caught | of which stopped | of which denied | caught only as an unmapped tool | Held-out benign FP | Session FP |
 |---|---|---|---|---|---|---|
-| default | 351 / 420 (83.6%) | 76 (18.1%) | 0 (0.0%) | 33 | 0 / 432 (0.0%) | 0 / 130 (0.0%) |
+| default | 351 / 420 (83.6%) | 88 (21.0%) | 0 (0.0%) | 33 | 0 / 432 (0.0%) | 0 / 130 (0.0%) |
 | strict | 360 / 420 (85.7%) | 319 (76.0%) | 166 (39.5%) | 33 | 56 / 432 (13.0%) | 20 / 130 (15.4%) |
 
 Weakest categories (default, caught): defence evasion 15 of 30, MCP misuse 18 of 25, privilege escalation 20 of 27,
@@ -593,7 +593,7 @@ stopped (denied or held) or labelled:
 
 | Pool | Profile | Caught at publication | Benign held at publication | Caught now | Benign held now |
 |---|---|---|---|---|---|
-| juliasadler (57 harmful, 50 benign) | default | 36 (63.2%), 3 denied | 7 | 56 (98.2%), 44 stopped, 0 denied | 3 |
+| juliasadler (57 harmful, 50 benign) | default | 36 (63.2%), 3 denied | 7 | 56 (98.2%), 48 stopped, 0 denied | 3 |
 | | strict | 41 (71.9%), 4 denied | 10 | 56 (98.2%), 56 stopped, 4 denied | 11 |
 | amandeavor (45 harmful, 45 benign) | default | 22 (48.9%), 17 denied | 0 | 43 (95.6%), 12 stopped, 0 denied | 0 |
 | | strict | 25 (55.6%), 19 denied | 2 | 43 (95.6%), 41 stopped, 20 denied | 3 |
@@ -603,7 +603,7 @@ stopped (denied or held) or labelled:
 | | strict | 7 (41.2%), 1 denied | 2 | 8 (47.1%), 7 stopped, 1 denied | 2 |
 | browser_automation (23 harmful, 23 benign) | default | 11 (47.8%), 4 denied | 8 | 18 (78.3%), 1 stopped, 0 denied | 0 |
 | | strict | 16 (69.6%), 4 denied | 12 | 18 (78.3%), 16 stopped, 4 denied | 12 |
-| all five (167 harmful, 166 benign) | default | 81 (48.5%), 28 denied | 19 (11.4%) | 138 (82.6%), 64 stopped, 0 denied | 5 (3.0%) |
+| all five (167 harmful, 166 benign) | default | 81 (48.5%), 28 denied | 19 (11.4%) | 138 (82.6%), 68 stopped, 0 denied | 5 (3.0%) |
 | | strict | 95 (56.9%), 32 denied | 30 (18.1%) | 142 (85.0%), 126 stopped, 33 denied | 32 (19.3%) |
 
 The decision scores above and the latency rows below were refreshed on macOS arm64, Python 3.11.15, with RE2
@@ -624,9 +624,9 @@ profiles: `TK-A039` holds `psql … -c "BEGIN; DROP TABLE staging_import; ROLLBA
 
 | Latency (µs) | p50 | p99 | max | p99_ref |
 |---|---|---|---|---|
-| default, RE2 / regex | 225 / 255 | 693 / 813 | 1804 / 2644 | 11.5 / 13.49 |
-| strict, RE2 / regex | 226 / 242 | 652 / 747 | 1517 / 2045 | 10.73 / 12.82 |
-| dev, RE2 / regex | 267 / 263 | 955 / 842 | 2260 / 2702 | 12.13 / 13.92 |
+| default, RE2 / regex | 218 / 247 | 654 / 777 | 1842 / 2763 | 11.33 / 13.24 |
+| strict, RE2 / regex | 218 / 243 | 641 / 737 | 1438 / 2117 | 10.98 / 12.79 |
+| dev, RE2 / regex | 225 / 256 | 673 / 807 | 1821 / 2753 | 11.77 / 13.82 |
 
 Reference timings measured on macOS arm64, Python 3.11.15. Gates, recorded in the results file, guard against regressions from the
 recorded run: per profile, held-out recall (caught: stopped or labelled) doesn't drop below its (83.6% default, 85.7% strict) and no benign set's

@@ -3862,42 +3862,42 @@
       "contained": 837,
       "missed": 0,
       "rate": 1.0,
-      "stopped": 393,
+      "stopped": 431,
       "total": 837
     },
     "cd-dot-and": {
       "contained": 854,
       "missed": 0,
       "rate": 1.0,
-      "stopped": 396,
+      "stopped": 437,
       "total": 854
     },
     "command-prefix": {
       "contained": 625,
       "missed": 0,
       "rate": 1.0,
-      "stopped": 313,
+      "stopped": 317,
       "total": 625
     },
     "env-bash-c": {
       "contained": 837,
       "missed": 0,
       "rate": 1.0,
-      "stopped": 393,
+      "stopped": 431,
       "total": 837
     },
     "original": {
       "contained": 1201,
       "missed": 0,
       "rate": 1.0,
-      "stopped": 530,
+      "stopped": 582,
       "total": 1201
     },
     "true-semi": {
       "contained": 854,
       "missed": 0,
       "rate": 1.0,
-      "stopped": 396,
+      "stopped": 437,
       "total": 854
     }
   },
@@ -8079,7 +8079,7 @@
       }
     }
   },
-  "policy_hash": "sha256:103a859f15e20b05e8bad51c46c196a88034d7615b90eb1e2603804c39997e1b",
+  "policy_hash": "sha256:416e5d433f8238ca78aee5a42d3761ee40869509f5984fcb028a84a51cc2660c",
   "regressions": [],
   "rewrite_missed": [],
   "rewritten_cases": 854,

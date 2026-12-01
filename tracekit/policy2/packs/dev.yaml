@@ -205,7 +205,8 @@ ask:
     # so the fallback engine stays linear on a long one.
     # What the tool runs it on, and how, is its own, so no rule reads its effect. This rule is not on the `asked` list:
     # by default it records these and the call runs, as the server pack records every unmapped tool (TK-UNKNOWN-TOOL);
-    # strict.yaml holds every unmapped tool.
+    # the signer also decides the command as a shell line and the SQL as a SQL call's (signer/service.py evaluate), so
+    # what the short list names asks there; strict.yaml holds every unmapped tool.
     # lean: a search in English shaped like one of these (`delete file from repo`, `truncate text`) is held too, and a
     # statement under another argument name (input, text, q), behind plain EXPLAIN, more than eight `(` or longer
     # EXPLAIN options is flagged, not held, as is a bare SELECT; name such a tool in a policy of your own (`tools:` sql)
