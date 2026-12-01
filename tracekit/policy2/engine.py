@@ -101,14 +101,9 @@ REQUIREMENTS_FROM = 1024
 # letter: a long s (U+017F) and the Kelvin sign (U+212A); the fallback engine's ASCII mode folds neither
 _ASCII_FOLDS = str.maketrans("ſK", "sk")
 
-# Large compiled RE2 patterns (>40,000 instructions, 9 shipped rules) can exhaust RE2's default 8 MiB DFA cache on
-# long subjects and fall back to NFA; 16 MiB keeps them on the DFA while bounding worst-case DFA memory (~144 MiB across
-# those 9 patterns). lean: raises RE2's per-pattern DFA cap from 8 MiB to 16 MiB for those large rules (docs/limits.md);
-# lower or drop it if a memory-constrained signer cannot hold that ceiling.
-_RE2_BIG_PROGRAM = 40_000
-_RE2_BIG_MEM = 16 << 20
-# On RE2, a rule with at most 12 prefilter literals is faster to check per sub-subject with Python's `str.__contains__`
-# than running and caching another Set.Match() over every individual subject when joined already matched.
+# On RE2, when a rule's joined subject already matched the Set and it has multiple sub-subjects, scanning a small
+# prefilter literal list (<= 12 strings, measured on dev/server/strict packs where 1..12 literal checks in Python cost
+# less than an extra per-subject Set.Match() + frozenset allocation) avoids redundant RE2 Set searches.
 _RE2_SMALL_LITS = 12
 
 _RuleEntry = collections.namedtuple(
@@ -116,48 +111,6 @@ _RuleEntry = collections.namedtuple(
     ("sec", "rule", "tool_re", "pat", "unless", "lits", "req", "tool_lits", "key", "ids",
      "parts", "pre", "cli", "rid", "fold_ascii", "tag", "raw_field", "unless_lits"),
 )
-
-
-def _re2_fast_match(re2_mod, opts):
-    """Return a fast RE2 match(compiled, text, full, deadline) using google-re2's internal `_regexp.Match` when a
-    one-time self-check confirms it matches the public API (`search` / `fullmatch`) on anchored, unanchored, empty and
-    non-ASCII inputs; else None so `_backend` uses the public API.
-    lean: depends on google-re2's private `_regexp.Match` / `_Anchor` layout; the self-check below falls back to the
-    public API if a future google-re2 version changes the signature or return shape."""
-    if not hasattr(re2_mod, "_Anchor"):
-        return None
-    try:
-        unanchored, both = re2_mod._Anchor.UNANCHORED, re2_mod._Anchor.ANCHOR_BOTH
-        checks = (
-            ("abc", "xabcy", False),
-            ("abc", "xyz", False),
-            ("abc", "abc", True),
-            ("abc", "xabcy", True),
-            ("", "", False),
-            ("", "", True),
-            ("", "a", False),
-            ("", "a", True),
-            ("a*", "", True),
-            ("café", "le café!", False),
-            ("café", "café", True),
-            ("café", "cafe", False),
-            ("(?i)foo", "FOO", True),
-        )
-        for pat, text, full in checks:
-            c = re2_mod.compile(pat, opts)
-            b = text.encode()
-            fast = c._regexp.Match(both if full else unanchored, b, 0, len(b))[0][0] != -1
-            pub = (c.fullmatch if full else c.search)(text) is not None
-            if fast != pub:
-                return None
-    except Exception:
-        return None
-
-    def match_re2(c, s, full, deadline, _both=both, _unanchored=unanchored):
-        b = s.encode()
-        return c._regexp.Match(_both if full else _unanchored, b, 0, len(b))[0][0] != -1
-
-    return match_re2
 
 
 def _backend(name):
@@ -176,25 +129,12 @@ def _backend(name):
                 raise
         else:
             from importlib.metadata import version
-            opts, bare, bare_big = re2.Options(), re2.Options(), re2.Options()
-            opts.log_errors = bare.log_errors = bare_big.log_errors = False
-            bare.never_capture = bare_big.never_capture = True
-            bare_big.max_mem = _RE2_BIG_MEM
-            probe = re2.compile("", bare)
-            has_prog_size = hasattr(probe, "_regexp") and hasattr(probe._regexp, "ProgramSize")
-
-            def compile_re2(p, anycase=False, given=False):
-                pat = "(?i)" * anycase + p
-                c = re2.compile(pat, opts if given else bare)
-                if not given and has_prog_size and c._regexp.ProgramSize() > _RE2_BIG_PROGRAM:
-                    c = re2.compile(pat, bare_big)
-                return c
-
-            match_re2 = _re2_fast_match(re2, bare)
-            if match_re2 is None:
-                def match_re2(c, s, full, deadline):
-                    return (c.fullmatch if full else c.search)(s) is not None
-            return f"re2@{version('google-re2')}", compile_re2, match_re2
+            opts, bare = re2.Options(), re2.Options()
+            opts.log_errors = bare.log_errors = False
+            bare.never_capture = True
+            return (f"re2@{version('google-re2')}",
+                    lambda p, anycase=False, given=False: re2.compile("(?i)" * anycase + p, opts if given else bare),
+                    lambda c, s, full, deadline: (c.fullmatch if full else c.search)(s))
     import regex
     ignorecase = int(regex.IGNORECASE)
 
@@ -242,6 +182,7 @@ class Engine:
                        rx(r, "unless") if "unless" in r else None, lits := literals(r["pattern"]),
                        _finer(requirements(r["pattern"]), lits), literals(r["tool"]) if "tool" in r else None)
                       for sec in SECTIONS for r in self.policy.get(sec, [])]
+        self._unless_lits = {r["id"]: literals(r["unless"]) for _, r, *_ in self.rules if "unless" in r}
         # on RE2, every rule's prefilter strings are one RE2 Set, which finds each string a text holds in one search
         # (768 strings over 300 characters: 0.8 us; the dev pack's rules scanned 688 of them one at a time), so a
         # rule's prefilter is a lookup of its strings' ids (holds() in decide). The Set also holds `^`, which matches
@@ -583,8 +524,7 @@ class Engine:
                         *x, key, self._ids.get(id(x[5])), self._parts.get(id(x[3])), self._pre[rid],
                         self._cli.get(rid) if is_shell else None, rid,
                         (rule.get("class") == "a2a" or raw_field == "tracekit") and not has_from,
-                        _TAGGED.get(field_name, 0), raw_field,
-                        literals(rule["unless"]) if "unless" in rule else None))
+                        _TAGGED.get(field_name, 0), raw_field, self._unless_lits.get(rid)))
             self._of[cls] = [x for x in of if x.rid not in self.when]
             self._of[cls, "when"] = [x for x in of if x.rid in self.when]
             self._of[cls, "deny"] = [x for x in self._of[cls] if x.sec == "deny"]
@@ -626,9 +566,10 @@ class Engine:
             """The id a rule gives the call (its own, or TK-OVERSIZE when it matches none of the subjects it can read
             and one is over MAX_SUBJECT), else None; TimeoutError past the deadline. `held`: its subjects' joined text
             is known to hold one of its prefilter strings."""
-            sec, rule, tool_re, pat, unless, lits, req, tool_lits, key, ids, parts, pre, cli, rid, fold_ascii, tag, raw_field, unless_lits = entry
-            if tool_re is not None and not self._named(tool_re, tool_lits, name, low_name, deadline):
+            tool_re = entry.tool_re
+            if tool_re is not None and not self._named(tool_re, entry.tool_lits, name, low_name, deadline):
                 return None
+            key, tag = entry.key, entry.tag
             if (cur := memo.get(key)) is None:
                 if is_shell and key[0] not in args and key[0] not in _SHELL_READ:
                     # an argument the call doesn't give (_subjects: args.get, none)
@@ -644,6 +585,7 @@ class Engine:
                         subjects, spent[:] = [], [e.cause]   # line is
                     cur = memo[key] = _prepare(subjects, tag)
                     memo[key + ("read",)] = subjects
+            unless = entry.unless
             if is_shell and unless is not None:
                 if (spaced := memo.get("spaced")) is None:
                     spaced = memo["spaced"] = _spaced(parsed[0])
@@ -660,15 +602,19 @@ class Engine:
                         qcur = memo[q] = _prepare(raw_subjects + quoted, tag) if quoted else cur
                     cur, key = qcur, q
             texts, lows, joined, big = cur
+            lits, ids = entry.lits, entry.ids
             if texts and (lits is None or held or holds(lits, ids, joined)):
                 # a rule matching in any case (rx in __init__) reads an ASCII subject as it reads one of the same lower
                 # case, which _tracekit gives beside it (TK-D007 searched 8 subjects of `rm $env:USERPROFILE\.kiro\…`,
                 # 4 of them twins): each read once
-                folded = set() if fold_ascii and len(texts) > 1 else None
+                folded = set() if entry.fold_ascii and len(texts) > 1 else None
+                parts = entry.parts
                 if parts is not None:   # (a part whose strings the whole text lacks reads no subject)
                     parts = [x for x in parts if any(map(joined.__contains__, x[1]))]
                 if parts is None or parts:
                     has_from = key[1]
+                    pre, req, pat = entry.pre, entry.req, entry.pat
+                    cli, unless_lits, raw_field = entry.cli, entry.unless_lits, entry.raw_field
                     for subject, low in zip(texts, lows):
                         if folded is not None and subject.isascii():
                             if low in folded:
@@ -694,16 +640,16 @@ class Engine:
                                 not has_from or untrusted is not None and _brought(untrusted, subject, raw_field,
                                                                                    fields)):
                             if cli is None:
-                                return rid
+                                return entry.rid
                             # the pattern matches: read its commands by their grammars (_cli_hit); none hits, the subjects
                             # over MAX_SUBJECT still decide below
-                            if found := self._cli_hit(rule, pat, unless, cli, key, args, fields, parsed, untrusted,
+                            if found := self._cli_hit(entry.rule, pat, unless, cli, key, args, fields, parsed, untrusted,
                                                       deadline, name):
                                 return found
                             break
             if big:   # the rule's own verdict: a flag rule cannot block a large call
-                field = raw_field or ("argv" if is_shell else "the whole arguments")
-                oversize.append(f"{rid}'s subject ({field})")
+                field = entry.raw_field or ("argv" if is_shell else "the whole arguments")
+                oversize.append(f"{entry.rid}'s subject ({field})")
                 return "TK-OVERSIZE"
             return None
         # (an argument's command: its denies) less the rules whose tool pattern needs a string the tool's name lacks
@@ -715,9 +661,9 @@ class Engine:
             if len(self._of) < 4096 and len(low_name) <= 256:
                 self._of[cls, bool(_hidden), low_name] = got
         rules, masks, all_bits = got
-        # Each remaining bit in `rem` is a rule still in play. On RE2, once a field is read, its Set match clears every
-        # later rule on that field whose literals didn't appear and marks matching ones in `known_held` so `hit()` skips
-        # re-checking them; on the fallback, an empty field clears all rules on that field at once.
+        # Each remaining bit in `rem` is a rule still in play. On both engines, an empty field clears all later rules on
+        # that field at once; on RE2, a non-empty field's Set match clears every later rule whose literals didn't appear
+        # and marks matching ones in `known_held` so `hit()` skips re-checking them.
         rem, known_held = all_bits, 0
         while rem:
             lsb = rem & -rem
