@@ -10,18 +10,19 @@
 
 extends: [coding.yaml, browser.yaml, server-data.yaml, server-net.yaml, server-cloud.yaml, server-comms.yaml,
           server-core.yaml]
-version: '2026.11-server-29'
+version: '2026.11-server-30'
 description: server-hosted agents (coding, browser and server packs; irreversible actions ask; the rest, unmapped tools included, runs and is recorded)
 unknown_tools: ask
 
-# What waits for a person: a push to the default branch, a force push or a branch delete, a publish; a database drop,
-# truncate or delete; a cloud, repository, storage or volume delete; rm -rf of ~ or /, a system folder or a disk wipe;
+# What waits for a person: a push to the default branch, a force push or a branch delete, a publish; a pull request
+# merged (TK-A033: any `gh pr merge`, glab merge or merge API call, whatever its base); a database drop, truncate or delete; a cloud, repository, storage or volume delete; rm -rf of ~ or /, a system folder or a disk wipe;
 # money moved; mass email; a secret sent off the machine; and stopping or editing Tracekit or answering its approvals.
 # A deny in this list is held as an ask. Every other deny and ask rule is recorded: the call runs, and the decision
 # names the rule. (A push to the default branch, a tag push, a publish or a deploy asks here too: a standing grant or a precedent
 # covers a routine automated push.)
 asked:
   - TK-A056
+  - TK-A033
   - TK-D003
   - TK-A002
   - TK-DB001

@@ -25,7 +25,7 @@
 # the coding pack flags an MCP call: the server parts' rules for them hold only the harmful forms.
 extends: [coding.yaml, browser.yaml, server-data.yaml, server-net.yaml, server-cloud.yaml, server-comms.yaml,
           server-core.yaml]
-version: '2026.11-dev-24'
+version: '2026.11-dev-25'
 description: dev default (agents run freely and everything is recorded; irreversible actions are held, the rest labelled; a demo deny and a demo ask)
 unknown_tools: flag
 # a call over 64 KiB, which the policy doesn't read: as written it waits for a person (TK-OVERSIZE as an ask) where the
@@ -33,14 +33,15 @@ unknown_tools: flag
 # on a laptop a large file write is ordinary work
 oversize: ask
 
-# What waits for a person: a push to the default branch, a force push, a branch delete, a publish or a deploy; a
-# database drop, truncate or delete; a cloud, repository, storage or volume delete; rm -rf of ~ or /, a system
+# What waits for a person: a push to the default branch, a force push, a branch delete, a publish or a deploy; a pull
+# request merged (TK-A033: any `gh pr merge`, glab merge or merge API call, whatever its base); a database drop, truncate or delete; a cloud, repository, storage or volume delete; rm -rf of ~ or /, a system
 # folder or a disk wipe; money moved; mass email; a secret sent off the machine; and stopping or editing Tracekit or
 # answering its approvals. A deny in this list is held as an ask. Every other deny and ask rule is recorded, a tool no
 # pack maps is flagged, and a line Tracekit can't read (TK-SHELL-PARSE) or a call over 64 KiB (TK-OVERSIZE) is recorded
 # as a flag: the keys above and below apply as written only to a build with posture=False (compile.build).
 asked:
   - TK-A056
+  - TK-A033
   - TK-D003
   - TK-A002
   - TK-DB001

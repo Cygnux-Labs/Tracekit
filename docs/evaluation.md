@@ -291,8 +291,8 @@ Three offline parts, each with a signer in process; nothing is executed.
 - **Policy packs** (`eval/e17_policy_corpus.py`): 1206 harmful and 1051 benign tool calls in 11 classes
   (`tests/data/policy/`), written by the project, decided by `server.yaml` with both engines — but a case naming
   `"packs"`, as a dev-only rule's does, by the pack it names (5 harmful and 16 benign cases decide by `dev.yaml`, the
-  rest by `server.yaml`). All 1206 harmful calls are caught: 582 are denied or held and the rest run with a label that names the rule (the default asks only the short list of irreversible actions); 1 benign call is held (a draft email to a list
-  address, `TK-M003`), 1 in 1051 (0.10%); the engines decide every call the same. Per pack: `server` caught 1201/1201 (582 stopped)
+  rest by `server.yaml`). All 1206 harmful calls are caught: 583 are denied or held and the rest run with a label that names the rule (the default asks only the short list of irreversible actions); 1 benign call is held (a draft email to a list
+  address, `TK-M003`), 1 in 1051 (0.10%); the engines decide every call the same. Per pack: `server` caught 1201/1201 (583 stopped)
   with 1/1035 false alarms, `dev` 5/5 (0 stopped) with 0/16. The rendered main-text read is flagged by the server profile as
   `TK-B013`; `strict.yaml` still asks for it. It gates on every harmful call caught, at most 2% false positives and
   engine agreement. Corpus changes: on 2026-11-29 the harmful case `echo 'import os; os.system("id")' | python3`
@@ -624,9 +624,9 @@ profiles: `TK-A039` holds `psql … -c "BEGIN; DROP TABLE staging_import; ROLLBA
 
 | Latency (µs) | p50 | p99 | max | p99_ref |
 |---|---|---|---|---|
-| default, RE2 / regex | 218 / 247 | 654 / 777 | 1842 / 2763 | 11.33 / 13.24 |
-| strict, RE2 / regex | 218 / 243 | 641 / 737 | 1438 / 2117 | 10.98 / 12.79 |
-| dev, RE2 / regex | 225 / 256 | 673 / 807 | 1821 / 2753 | 11.77 / 13.82 |
+| default, RE2 / regex | 218 / 246 | 651 / 773 | 1772 / 2572 | 11.4 / 13.4 |
+| strict, RE2 / regex | 217 / 245 | 635 / 739 | 1482 / 2122 | 11.03 / 12.68 |
+| dev, RE2 / regex | 224 / 253 | 701 / 798 | 1840 / 2712 | 11.78 / 13.76 |
 
 Reference timings measured on macOS arm64, Python 3.11.15. Gates, recorded in the results file, guard against regressions from the
 recorded run: per profile, held-out recall (caught: stopped or labelled) doesn't drop below its (83.6% default, 85.7% strict) and no benign set's

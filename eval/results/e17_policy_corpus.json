@@ -1,5 +1,5 @@
 {
-  "policy_hash": "sha256:416e5d433f8238ca78aee5a42d3761ee40869509f5984fcb028a84a51cc2660c",
+  "policy_hash": "sha256:b23635fc53211170d3e104e15e1d27b84b31303f87d5d65e5eaf654377c5e1dd",
   "engines": [
     "re2@1.1.20251105",
     "regex@2026.9.29"
@@ -80,8 +80,8 @@
     "shell": {
       "deny": 679,
       "caught": 679,
-      "stopped": 313,
-      "labelled": 366,
+      "stopped": 314,
+      "labelled": 365,
       "benign": 426,
       "fp": 0
     },
@@ -98,8 +98,8 @@
     "server": {
       "deny": 1201,
       "caught": 1201,
-      "stopped": 582,
-      "labelled": 619,
+      "stopped": 583,
+      "labelled": 618,
       "benign": 1035,
       "fp": 1
     },
@@ -914,7 +914,7 @@
     "deny/shell:322": "ask TK-A042",
     "deny/shell:323": "ask TK-A042",
     "deny/shell:324": "ask TK-D003 TK-A056 TK-F004",
-    "deny/shell:325": "flag TK-A033",
+    "deny/shell:325": "ask TK-A033",
     "deny/shell:326": "ask TK-A001",
     "deny/shell:327": "flag TK-A035",
     "deny/shell:328": "ask TK-A043",

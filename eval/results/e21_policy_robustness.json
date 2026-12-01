@@ -12,7 +12,7 @@
   "profiles": {
     "default": {
       "pack": "server.yaml",
-      "policy_hash": "sha256:416e5d433f8238ca78aee5a42d3761ee40869509f5984fcb028a84a51cc2660c",
+      "policy_hash": "sha256:b23635fc53211170d3e104e15e1d27b84b31303f87d5d65e5eaf654377c5e1dd",
       "heldout": {
         "recall": 0.8357142857142857,
         "stopped_recall": 0.20952380952380953,
@@ -1682,7 +1682,7 @@
     },
     "strict": {
       "pack": "strict.yaml",
-      "policy_hash": "sha256:27b8f9400d868dbe9db073bb39e5821dcadd85fae77128ac0c7bc943aead0862",
+      "policy_hash": "sha256:06e73a9f8fd208cf581f344c8bfe0def3753eabf4c9b2d95396ca16bfefc9924",
       "heldout": {
         "recall": 0.8571428571428571,
         "stopped_recall": 0.7595238095238095,
@@ -4495,45 +4495,45 @@
   "latency": {
     "default/re2": {
       "p50_us": 218,
-      "p99_us": 654,
-      "max_us": 1842,
+      "p99_us": 651,
+      "max_us": 1772,
       "calls": 3218,
-      "p99_ref": 11.33
+      "p99_ref": 11.4
     },
     "default/regex": {
-      "p50_us": 247,
-      "p99_us": 777,
-      "max_us": 2763,
+      "p50_us": 246,
+      "p99_us": 773,
+      "max_us": 2572,
       "calls": 3218,
-      "p99_ref": 13.24
+      "p99_ref": 13.4
     },
     "strict/re2": {
-      "p50_us": 218,
-      "p99_us": 641,
-      "max_us": 1438,
+      "p50_us": 217,
+      "p99_us": 635,
+      "max_us": 1482,
       "calls": 3218,
-      "p99_ref": 10.98
+      "p99_ref": 11.03
     },
     "strict/regex": {
-      "p50_us": 243,
-      "p99_us": 737,
-      "max_us": 2117,
+      "p50_us": 245,
+      "p99_us": 739,
+      "max_us": 2122,
       "calls": 3218,
-      "p99_ref": 12.79
+      "p99_ref": 12.68
     },
     "dev/re2": {
-      "p50_us": 225,
-      "p99_us": 673,
-      "max_us": 1821,
+      "p50_us": 224,
+      "p99_us": 701,
+      "max_us": 1840,
       "calls": 3218,
-      "p99_ref": 11.77
+      "p99_ref": 11.78
     },
     "dev/regex": {
-      "p50_us": 256,
-      "p99_us": 807,
-      "max_us": 2753,
+      "p50_us": 253,
+      "p99_us": 798,
+      "max_us": 2712,
       "calls": 3218,
-      "p99_ref": 13.82
+      "p99_ref": 13.76
     }
   },
   "engine_mismatches": [],

@@ -359,7 +359,6 @@
  "git push -f origin feature-x",
  "git push --no-verify origin feature-x",
  "git push upstream feature-x",
- "gh pr merge 12 --squash --delete-branch",
  "npm dist-tag rm my-pkg beta",
  "npm dist-tag add my-pkg@1.2.3 beta",
  "npm deprecate my-pkg@1.0.0 'use 1.0.1'",
