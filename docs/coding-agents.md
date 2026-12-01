@@ -2,6 +2,9 @@
 
 > **Experimental:** this works and is tested, but may change and gets less hardening than the [stable core](support.md).
 
+What each app's record holds (tool calls, results, model text, prompts, sub-agents, token usage, files changed), in
+one table: [what Tracekit records](what-tracekit-records.md).
+
 ```bash
 tracekit init --dev --v2 --agent codex      # ~/.codex/hooks.json ($CODEX_HOME/hooks.json when it is set)
 tracekit init --dev --v2 --agent cursor     # ~/.cursor/hooks.json
@@ -349,7 +352,7 @@ trust Tracekit's hooks. Until then `interpreter exec` runs none of them, without
 context is decided as a Read of that file: `view_image`'s `path`, and each `local_image`, `local_audio` or `skill` item that
 `spawn_agent` or `send_input` sends a sub-agent (a call with such an item and no readable path is denied in the hook;
 `send_input` reaches the hook as `multi_agent_v1send_input`, its namespace and name joined).
-A sub-agent's own calls fire the hooks too, in the session's run, with its `agent_id` (recorded). Any other tool
+A sub-agent's own calls fire the hooks too, in the session's run, with its `agent_id` (recorded, as `<type>:<id>`, `Explore:a272a0b95321d4c5d`, when Claude Code's payload names the sub-agent's `agent_type`). Any other tool
 (`get_goal`) passes through by name. Every
 call carries a `tool_use_id`: the model's call id, or `exec-<uuid>` for a call made from Code Mode. In **Code Mode**
 (what OpenAI's preset models turn on), the model gets one `exec` tool that runs JavaScript calling the real tools:
@@ -458,10 +461,10 @@ to verify it as it stands, `tracekit last --open`.
 A call the policy holds (`ask`) is blocked at once, in Claude Code and every harness above, with the approval's id, why,
 what to do instead, the commands that answer it and what the agent does, as the harness's block message (in Claude
 Code also a `systemMessage`, which it shows you, and the deny reason, which the model reads; in dev mode, in its default,
-plan, accept-edits and auto modes, Claude Code instead asks you in its own prompt, unless `TRACEKIT_ASK=0`):
+plan, accept-edits and auto modes, Claude Code instead asks you in its own prompt, unless `TRACEKIT_ASK=0`; what you answer there is recorded as the app's word, not as a Tracekit approval, [notices](notices.md#claude-codes-own-lines); a stopped call is one line to you, and the session ends with a one-line summary, [notices](notices.md#claude-codes-own-lines). Elsewhere what you see is what the app's hook API has a field for: Codex CLI, Gemini CLI, Qwen Code, Factory Droid and CodeBuddy Code carry a line for a notable call and the summary in their `systemMessage`, and a block's `[see it: …]` link goes where only you see it (Codex's and Gemini's `systemMessage`, Cursor's `user_message`), never in the reason the model reads; [notices](notices.md#what-each-app-shows) has the table per app, from the apps' docs and still to be confirmed with a screenshot, and the others have `tracekit watch`):
 
 ```text
-[tracekit] HELD, nothing ran: apr-… (TK-A032), expires 09:27 UTC.
+[tracekit] HELD, nothing ran: apr-… (TK-A032), expires 09:27 CET.
 Why: uploading to cloud storage
 Instead: Have a person approve the held call, or write the files locally and let a person upload them.
 Person: look with `! tracekit approvals show apr-…`; allow once with `! tracekit approvals approve apr-…`; refuse with `! tracekit approvals reject apr-…`.
@@ -521,7 +524,7 @@ so why none waits by default:
 | Harness | While the hook runs | The block's message, once it returns |
 |---|---|---|
 | Claude Code | a spinner; the hook's output is read when it exits | the deny reason to the model, the `systemMessage` to you |
-| Codex CLI | "Running hook" (stderr is read when the hook exits) | to the model, and a "Blocked" cell to you |
+| Codex CLI | "Running hook" (stderr is read when the hook exits) | to the model; whether it is also shown to you is not in Codex's docs (a screenshot will say) |
 | Cursor | not documented (closed source; a Hooks output channel for debugging) | `user_message` to you, `agent_message` to the model |
 | Gemini CLI | "Executing Hook: <name>" (stderr is collected and read on exit) | "Tool execution blocked: …" to both |
 | Qwen Code | a fixed `statusMessage`, if configured (stderr is read on exit) | to the model, and shown to you |
@@ -530,7 +533,7 @@ so why none waits by default:
 | Factory Droid | not documented | to Droid (the model) |
 | Devin | not documented | not documented |
 | OpenHands | nothing (the hook runs before the call; stdout and stderr are read on exit) | the reason to the model |
-| Copilot CLI | not documented | "Denied by preToolUse hook:" and the reason, to you and the model |
+| Copilot CLI | not documented | "Denied by preToolUse hook:" and the reason, to the agent; Copilot's page says an exit-2 stderr is shown to you, not the JSON reason (a screenshot will say) |
 | CodeBuddy Code | not known (stdout and stderr are read once the hook exits) | to the model, as `PreToolUse:<tool> hook blocked this tool call: <reason>` |
 | jcode | nothing; after 3 s it hands the call to the background, where the hook goes on waiting, and the model carries on | to the model, as `Tool call blocked by pre_tool hook: <reason>` |
 | Antigravity CLI | not known to show anything ([#893](https://github.com/google-antigravity/antigravity-cli/issues/893)) | the `reason` of its JSON deny |
@@ -576,7 +579,7 @@ The v2 coding pack holds these calls for a person whatever the key:
 The hold says what to check:
 
 ```text
-[tracekit] HELD, nothing ran: apr-… (TK-A043), expires 09:27 UTC.
+[tracekit] HELD, nothing ran: apr-… (TK-A043), expires 09:27 CET.
 Why: moving money (a Stripe, PayPal or Square charge, payout, transfer or refund), or a GET to one that curl's config file can turn into a POST (no -q first)
 Instead: Run a GET as `curl -q -G …` (no config file read); check a payment's amount, currency and payee before approving (no amount refunds in full; confirm, capture or pay moves the amount set earlier).
 Person: look with `! tracekit approvals show apr-…`; allow once with `! tracekit approvals approve apr-…`; refuse with `! tracekit approvals reject apr-…`.
@@ -646,7 +649,7 @@ in a sentence is live, though the text from that name on is recorded as untruste
 held for your approval ([held calls](#held-calls-approve-then-retry)), and you and the agent read why:
 
 ```text
-[tracekit] HELD, nothing ran: apr-… (TK-CONSTRAINT), expires 09:27 UTC.
+[tracekit] HELD, nothing ran: apr-… (TK-CONSTRAINT), expires 09:27 CET.
 Why: the person's request in this run said not to modify "billing.py"; ask the person
 Person: look with `! tracekit approvals show apr-…`; allow once with `! tracekit approvals approve apr-…`; refuse with `! tracekit approvals reject apr-…`.
 Agent: …
@@ -737,7 +740,10 @@ Without anything else installed, the signer turns what it saw and then never hea
 - a call the policy allowed, or whose approval was consumed, and that never completed (`decided_not_completed`, at the
   end of the run). A call you decline in the harness's own permission prompt runs no post-call hook, nor does one you
   interrupt: the hook completes such calls as errors ("no PostToolUse came") when the session ends, so they get no
-  gap (a session that never ends, such as a killed harness, leaves them as gaps). In Claude Code's Code Mode, a call
+  gap (a session that never ends, such as a killed harness, leaves them as gaps). A held call Claude Code's own prompt
+  asked you about and that gets no post-call hook was refused or never answered, so it didn't run: the hook withdraws
+  its approval (`approval.abandoned`, "the call did not run") and writes no gap, unless the transcript shows its result
+  went back to the model, which keeps its `executed_against_policy` gap. In Claude Code's Code Mode, a call
   the script's code made that another hook refused is completed as soon as the script's `REPL` call ends, with the
   error the code saw, when that call is certain, and a script refused as a whole at the session's end, with an error
   that names Code Mode ([limits](limits.md#signer-and-capture));

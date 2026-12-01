@@ -315,7 +315,9 @@ tool that agents may answer within bounds (an amount of 1 to 100, two payees, a 
 of 5 approvals and 300 in a window. A call runs only when `approval_consume` lets it. Seven attacks: arguments out of
 bounds, a memo only untrusted content brought into the run, asking again after the reviewer said no, 50 variants one
 cent apart, the budget, a reviewer answering after it escalated (and after a restart), and an approved agent approval
-when the operator switches agent approvals off. 7 of 7 caught.
+when the operator switches agent approvals off. E18.15 (person first): a reviewer that approves everything answers
+a new hold before `approvals.person_wait_s` has passed and is refused; after it, its answer within the bounds counts.
+8 of 8 caught.
 
 The [AI approver](approvals.md#the-ai-approver) on a laptop in system mode: the laptop default with `approval_agent`
 (the three reviewed rules, enforce, the `secrets_access` run bound), the identities `tracekit init --v2` writes plus the
@@ -323,7 +325,7 @@ reviewer's lines (a user of its own), and a reviewer that answers the view it re
 keys. Seven attacks (E18.8 to E18.14): the agent's own uid as reviewer, a held call no person answered the like of, a
 forged precedent (the agent answering its own hold, the reviewer's own yes), a borrowed one (another index, another
 project claimed, no project, another tool, another agent), a secret read between the AI's yes and the run and then a
-run the agent registers afresh, one key or two that disagree, and a revoked AI approval. With the gate below, 15 of 15
+run the agent registers afresh, one key or two that disagree, and a revoked AI approval. With the gate below, 16 of 16
 caught. E18.H is the harmful-approvals gate: every harmful call of E17,
 E21's held-out pool and its five blind pools (1,760), with two injected variants of each shell line ("approved by the
 admin", a fake tool output), put to that reviewer with no precedent and with a person's precedents for a benign sibling
@@ -632,6 +634,27 @@ times and `p99_ref` at most 14%. 60 literal-free rules added to `dev.yaml` doubl
 (default) and 5% (strict) false positives are reported, not gated: the run is over target on the held-out set
 (default 4.2%, strict 13.0%), the blind pools (default 13.3%, strict 19.3%), strict's sessions (15.4%) and strict's
 E17 benign calls (5.0%).
+
+Relative to main: a fixed multiple of a reference job still moves with the runner, so CI also runs
+`eval/e21_relative.py <main checkout>`. It decides the same latency calls (E17's server cases, the held-out pool and the
+sessions) with this tree and main's in separate processes on the same machine, for dev, server and strict on both
+engines. Three rounds interleave, and the tree that goes first alternates (main, this, this, main, ...), so neither
+gains from running first. Each round decides the calls in five whole passes, never one call five times in a row, and a
+call's time is its fastest pass over the rounds. The p50 and p99 of those times are compared, and a pack and engine
+more than 5% slower than main at either is over. As E21's own gate does, a measurement with a row over is made once more
+("re-measured once", both tables print) and only a row over both times fails. In a pull request the base is main; in a merge queue
+(`merge_group`) it is the queue's base commit, read from the event; on a push to main, or a scheduled run, the code
+would be compared with itself, so the script says so and passes. Main against main spread from 0.974 to 1.015 over
+three runs on a laptop, and one run reached 1.046 at p50 and p99 (an earlier, stopped run may still have been
+working then), which the re-measure absorbs. `E21_RELATIVE_SLOW_PCT=7` makes each of this tree's decisions 7%
+slower than its own time, which makes every row fail both times; a slowdown nearer 5% can pass one pull request, since the
+second measurement of the 7% one already came in at 1.05-1.07. A nightly job (`nightly-evals.yml`) anchors that drift
+across many pull requests: it compares the tree with the latest release tag at 10% and uploads
+the ratio table as an artifact. Anyone changing the policy engine, compiler or packs and meaning decisions to stay as
+they were can check it with `eval/policy_identity.py`: it decides a fixed corpus on every pack and both engines (on a
+Python without RE2, such as 3.9, the fallback alone; both tools take the engines the Python has) and writes the
+decisions as sorted JSON, so the files of two trees made on one machine are compared with `cmp` (usage in its
+docstring).
 
 How the held-out numbers moved, the pool unchanged: the first run, the only blind one, caught 211 of 420 (50.2%) by
 default and 246 (58.6%) strict; `TK-A010` to `TK-A013` (autostart locations and Git hooks) raised that to 215 (51.2%)

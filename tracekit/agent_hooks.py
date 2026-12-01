@@ -149,7 +149,7 @@ import threading
 import urllib.parse
 
 from . import __version__, hook as H
-from .core import canon, subagent_id
+from .core import canon, one_line, subagent_id
 from .locking import lock_file, unlock_file
 from .policy2.classes import _CI_WORKFLOW, PATH_KEYS, first, fs_forms
 
@@ -2182,7 +2182,7 @@ def run(harness, raw, stdout=None, stderr=None, event=None):
                   "v2 hook (tracekit init --dev --v2 --agent openhands), which holds it for approval.")
     err = Tee(stderr)
     if reason is not None:   # a call the hook can't decide as it runs: denied before the pipeline
-        print(reason, file=err)
+        print(one_line(reason), file=err)
         code = 2
     else:
         H.AGENT_NAME = AGENT_NAMES[harness]
@@ -2220,25 +2220,78 @@ def _exit(harness, code, is_pre):
     return 0 if harness in ("codex", "interpreter") and is_pre and os.name == "nt" else code
 
 
-def _reply(harness, stdout, allowed, msg, is_pre):
-    # a block message in at most 500 characters. The hook's outcome, its last line and the lines that go on from it
-    # (sdk.client.stopped's), goes first (before a waiting line), and in it the person's commands right after its first
-    # line, which names the rule ids: a longer one loses the end of its reasons and of the agent's line, marked
+def _person_options(line):
+    """The ways a Person line (sdk.client.stopped's: look, allow once, refuse, each a command in backticks) can be
+    shown, longest first: all of it, without the look, then the allow alone. Whole commands only."""
+    clauses = re.split(r"(?<=`); ", line[len("Person: "):].removesuffix("."))
+    allow = [c for c in clauses if c.startswith("allow once")]
+    return list(dict.fromkeys(f"Person: {'; '.join(c)}." for c in (
+        clauses, [c for c in clauses if not c.startswith("look")], allow) if c))
+
+
+def _unlook(line):
+    """A Person line without its `look with …` command, which the link that ends the message does in its place."""
+    if not line.startswith("Person: "):
+        return line
+    kept = [c for c in re.split(r"(?<=`); ", line[len("Person: "):].removesuffix(".")) if not c.startswith("look")]
+    return f"Person: {'; '.join(kept)}." if kept else line
+
+
+def _fit(lines, limit=500):
+    """`lines` (a stop's first line, then its Why, Instead, Person and Agent lines, then any waiting line) in at most
+    `limit` characters, in order, whole lines only: each line is kept if what comes before it leaves room, a Person
+    line as far as its whole commands go (_person_options). When leaving the Instead line out shows more of the Person
+    line, it is left out, since the person needs the commands more; the first line is cut at a space at worst."""
+    head, *rest = lines
+    if len(head) > limit:
+        head = head[:limit - 1].rsplit(" ", 1)[0] + "…"
+
+    def fill(rest):
+        out, used = [head], len(head)
+        for line in rest:
+            for option in _person_options(line) if line.startswith("Person: ") else [line]:
+                if used + 1 + len(option) <= limit:
+                    out.append(option)
+                    used += 1 + len(option)
+                    break
+            else:
+                out.append(None)
+        return out
+    def person(out):
+        return max((len(x) for x in out if x and x.startswith("Person: ")), default=0)
+    out = max(fill(rest), fill([x for x in rest if not x.startswith("Instead: ")]), key=person)   # a tie: with Instead
+    return "\n".join(x for x in out if x is not None)
+
+
+def _reply(harness, stdout, allowed, msg, is_pre, shown=None):
+    # a block message in at most 500 characters, whole lines only (_fit). The hook's outcome, its last line and the lines
+    # that go on from it (sdk.client.stopped's: Why, Instead, Person, Agent), goes first (before a waiting line); a
+    # longer one loses its last lines, never half of one. A `[see it: …]` last line (claude_code._block, for an app whose
+    # block reason the model reads too) is the `tracekit view --dev` pointer, kept whole after them.
+    # `shown`: what claude_code.handle left for the person (OUT): `say`, lines for the app's message field, and `link`,
+    # a block's link with the viewer's token, which goes only in a field the model doesn't read; built only when there is
+    # something to say, so an ordinary call writes what it did
+    shown = shown or {}
     lines = msg.split("\n")
+    link = lines.pop() if len(lines) > 1 and lines[-1].startswith("[see it: ") else ""   # (one_line would defuse it)
+    lines = [_unlook(one_line(x)) if link else one_line(x) for x in lines]
     start = max((i for i, x in enumerate(lines) if not x.startswith(STOPPED_LINES)), default=0)
-    head, *rest = lines[start:]
-    rest = sorted(rest, key=lambda x: not x.startswith("Person: "))   # stable: the rest keep their order
-    msg = "\n".join([head, *rest, *lines[:start]])
-    msg = msg if len(msg) <= 500 else msg[:499] + "…"
+    msg = _fit([*lines[start:], *lines[:start]], 500 - len(link) - bool(link)) + (f"\n{link}" if link else "")
+    say = " ".join(shown.get("say", ()))   # each already one line, its link the signer's (one_line would defuse it)
+    head = msg.split("\n")[0]
+    apart = {"systemMessage": f"{head} {shown['link']}"} if shown.get("link") else {}
     if harness == "cursor":
-        if is_pre:
+        if is_pre:   # the person's message keeps its 500 with the link: the lines are fitted to what the link leaves
+            user = (_fit([*lines[start:], *lines[:start]], 500 - len(shown["link"]) - 1) + f"\n{shown['link']}"
+                    if shown.get("link") else msg)
             stdout.write(json.dumps({"permission": "allow"} if allowed else
-                                    {"permission": "deny", "user_message": msg, "agent_message": msg}))
+                                    {"permission": "deny", "user_message": user, "agent_message": msg}))
         else:
             stdout.write("{}")
     elif harness == "gemini":
         # stdout must be JSON only; a deny only for a tool call
-        stdout.write(json.dumps({} if allowed or not is_pre else {"decision": "deny", "reason": msg}))
+        stdout.write(json.dumps({"systemMessage": say} if allowed and say else {} if allowed or not is_pre else
+                                {"decision": "deny", "reason": msg, **apart}))
     elif harness == "antigravity":
         # agy reads stdout as its hook result message: only documented fields (another fails the hook), on every event.
         # `allow` leaves the call to agy's own permissions, as the other hooks' exit 0 does
@@ -2253,7 +2306,9 @@ def _reply(harness, stdout, allowed, msg, is_pre):
         stdout.write(json.dumps({"permissionDecision": "deny", "permissionDecisionReason": msg or "Blocked by Tracekit"}))
     elif harness in ("codex", "interpreter", "droid", "codebuddy") and not allowed and is_pre:
         stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                        "permissionDecisionReason": msg or "Blocked by tracekit"}}))
+                                                        "permissionDecisionReason": msg or "Blocked by tracekit"}, **apart}))
+    elif allowed and say:   # a message on a call that runs
+        stdout.write(json.dumps({"systemMessage": say}))
     stdout.flush()
 
 

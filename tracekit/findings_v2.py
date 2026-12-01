@@ -135,7 +135,7 @@ REASONS = {   # not checkable: (why, the exact change that makes it checkable)
                     f"other agents: send model calls through the Tracekit LLM gateway ({wiki_url('docs/gateway.md')})"),
     "unlinked": ("the call was decided under an id of the adapter's own, which no model response carries",
                  f"use an integration that decides under the provider's tool call id ({wiki_url('docs/integrations.md')})"),
-    "no_content": ("the signer kept no content for the records this check reads",
+    "no_content": ("the content of the records this check reads was not available to it: the signer kept none, or this reader may not read it",
                    "set `content: {retain: true}` in signer.yaml (the dev signer keeps it unless "
                    "TRACEKIT_DEV_CONTENT=0) and grant the analysing identity content_read"),
     "withheld": ("the model's reasoning was withheld or sealed, so it can't be read",

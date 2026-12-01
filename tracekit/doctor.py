@@ -74,13 +74,27 @@ DEV_OK = ("dev setup OK: every call is decided and recorded, but the agent runs 
           "system mode or Tracekit Box close that (D-PROCESS-BOUNDARY)")
 
 
+NO_HOOKS = ("dev setup: no coding-agent hooks are installed, so only agents that use the Tracekit SDK "
+            "(tracekit.instrument()) are recorded; a coding agent's calls (Claude Code, Codex, ...) are neither decided "
+            "nor recorded")
+
+
+def _no_hooks(results):
+    """The fix of a setup with no coding-agent hooks (D-HOOKS-PRESENT says so, as info or as init --no-hooks chose), else None."""
+    for r in results:
+        if r["id"] == "D-HOOKS-PRESENT" and (r["status"] == INFO or r["detail"].startswith("no Claude Code hooks")):
+            return r["fix"] or "to record Claude Code too: tracekit init --dev --v2"
+
+
 def verdict(results):
     """The line a person reads first: what the checks add up to. A dev profile's own warning (D-PROCESS-BOUNDARY: it
-    runs as you) and nothing else says the dev setup is healthy."""
+    runs as you) and nothing else says the dev setup is healthy, and only when hooks record the coding agent."""
     fails = [r for r in results if r["status"] == FAIL]
     warns = [r for r in results if r["status"] == WARN]
     if fails:
         return f"FAIL: {len(fails)} of {len(results)} checks failed" + (f", {len(warns)} warned" if warns else "")
+    if _no_hooks(results):
+        return f"{NO_HOOKS}; {_no_hooks(results)}"
     if warns and all(r["id"] == "D-PROCESS-BOUNDARY" and r["detail"] == install.DEV_MODE_POINTER for r in warns):
         return DEV_OK
     if warns:
@@ -1274,12 +1288,22 @@ def _harness_hook_checks(add, harnesses, prod, home=None):
                     f"CODEBUDDY_CONFIG_DIR names {moved}, but Tracekit's hooks are in {path}: a CodeBuddy Code started "
                     "with that variable reads another settings file, so these hooks don't run",
                     f"unset CODEBUDDY_CONFIG_DIR, or re-run init where it names {here}", bad=WARN)
-            later = _codebuddy_later(home)
-            add("D-HOOKS-ORDER", not later,
-                f"a CodeBuddy Code PreToolUse hook in {' and '.join(later)} runs after Tracekit's, and CodeBuddy takes "
-                "the last hook's permissionDecision: its allow runs a call Tracekit denied" if later else
+            later, plugins = _codebuddy_later(home)
+            said, known = [], []
+            if later:
+                said.append(f"a CodeBuddy Code PreToolUse hook in {' and '.join(later)} runs after Tracekit's")
+                known.append("its allow runs a call Tracekit denied")   # this one's place in the order is known
+            if plugins:   # their place in the order isn't in the bundle: say only what doctor knows
+                said.append("a plugin's hooks, which may answer after Tracekit's (their order isn't known): "
+                            + " and ".join(dict.fromkeys(h for h, _ in plugins)))
+                known.append("a plugin's allow runs a call Tracekit denied only where its hook answers last")
+            add("D-HOOKS-ORDER", not said,
+                ("; ".join(said) + ", and CodeBuddy takes the last hook's permissionDecision: "
+                 + ", and ".join(known)) if said else
                 "no other CodeBuddy Code PreToolUse hook runs after Tracekit's",
-                "have no hook that runs after Tracekit's answer permissionDecision allow, or remove it", bad=WARN)
+                ("have no hook that runs after Tracekit's answer permissionDecision allow, or remove it"
+                 + (", and no plugin hook that answers allow" if plugins else "")) if later else
+                "have no plugin hook that answers permissionDecision allow, or remove the plugin", bad=WARN)
         if harness == "jcode":   # jcode runs its gates in order, and one's updatedInput replaces the input the next
             # gates get and the tool runs with. Find the first Tracekit module even under another interpreter;
             # any later gate but an exact command init writes may rewrite the call, as for CodeBuddy Code
@@ -1418,16 +1442,69 @@ def _codebuddy_off(home=None):
     return at if value is True else None
 
 
+def _codebuddy_plugins(home=None):
+    """Each enabled CodeBuddy Code plugin whose own hooks can answer a call, as (its `hooks/hooks.json`, what that file
+    says). The registry is `<configDir>/plugins/installed_plugins.json`, beside `known_marketplaces.json`
+    (`@tencent-ai/codebuddy-code` 2.187.0, `dist/codebuddy.js`: the constants `installed_plugins.json`,
+    `known_marketplaces.json`, `marketplace.json`, `plugin.json` and the folder `plugins`), and each record carries
+    `status` and `installedPath` (`dist-server/types/vendor/cbc-plugins/node/plugins/plugin-protocol.d.ts`:
+    `PluginInfo`, whose `status?: PluginStatus` is `installed`, `enabled` or `disabled`, and `installedPath?: string`).
+    A plugin's hooks are `hooks/hooks.json` under that path.
+    The file is read with doctor's own reader, so a FIFO or a device where it should be can't hang doctor. What it says
+    is a `PreToolUse` or a `PermissionRequest` key it declares at its top ("hooks.json declares
+    PreToolUse/PermissionRequest at its top"), or, when it only lists `modules`, that its events are in those modules and
+    it may answer at all: `("declares", event)` or `("may", None)`. A file with neither, or none at all, names no plugin:
+    an enabled plugin that registers nothing gets no warning it doesn't deserve.
+    lean: the registry's serialized shape is not declared in the package, so this reads a list of records and a map of
+    them (a map's values, and a `plugins` list in either) and nothing else: a shape it doesn't recognise reads no
+    plugin, which is the behavior before this check, rather than a guess that could report a plugin it did not read"""
+    from . import agent_hooks
+    user = agent_hooks.config_path("codebuddy", home=home) if home else agent_hooks.config_path("codebuddy")
+    registry = os.path.join(os.path.dirname(user), "plugins", "installed_plugins.json")
+    try:
+        data = _json(registry)
+    except (OSError, ValueError):   # no registry, or not JSON
+        return []
+    records = []
+    for group in (data, data.get("plugins") if isinstance(data, dict) else None):
+        if isinstance(group, list):
+            records += group
+        elif isinstance(group, dict):
+            records += list(group.values())
+    found = []
+    for r in records:
+        if not isinstance(r, dict) or r.get("status") != "enabled":
+            continue
+        path = r.get("installedPath")
+        if not isinstance(path, str) or not path:
+            continue
+        hooks = os.path.join(path, "hooks", "hooks.json")
+        try:
+            said = _json(hooks)
+        except (OSError, ValueError):   # no file, or not JSON: the plugin registers nothing doctor can read
+            continue
+        if not isinstance(said, dict):
+            continue
+        declares = next((e for e in ("PreToolUse", "PermissionRequest") if e in said), None)
+        what = ("declares", declares) if declares else ("may", None) if said.get("modules") else None
+        if what and (hooks, what) not in found:
+            found.append((hooks, what))
+    return found
+
+
 def _codebuddy_later(home=None):
     """The settings files with a CodeBuddy Code PreToolUse hook that runs after Tracekit's. CodeBuddy runs the user's
     settings' hooks (`home`: the agent user's home), then the project's .codebuddy/settings.json and
     settings.local.json (doctor's working directory's), each in its order, and the last permissionDecision stands.
     Tracekit's hook is the first that runs its module; after it, any hook but the exact PreToolUse command init writes
     (v1 or v2, dev or system mode) is named: one that only names the module, in a comment, may answer anything.
-    lean: a plugin's, a skill's or an SDK host's hooks, which run later too, aren't read (docs/limits.md). The bundle
-    names the file a plugin's hooks live in — `hooks/hooks.json` inside the plugin ("no hooks module to load;
-    hooks/hooks.json names none in …", "hooks.json declares PreToolUse/PermissionRequest at its top") — but not the root
-    a plugin or a skill is installed under, which is what a check would have to walk"""
+    A plugin's hooks are read too (`_codebuddy_plugins`): the bundle names the file — `hooks/hooks.json` inside the
+    plugin — and, in 2.187.0, the registry each installed plugin is named in, so the root is read rather than
+    guessed.
+    lean: where a plugin's hooks sit in the order relative to the settings files isn't in the bundle, so a plugin
+    that declares PreToolUse is named as one that can answer, not as one that answers after Tracekit's; a skill's
+    front-matter `hooks` (`parseFrontmatterHooks` over each SKILL.md) and an SDK host's in-code hooks aren't read
+    (docs/limits.md)"""
     from . import agent_hooks
     mine = {agent_hooks._command("codebuddy", "PreToolUse", v2, python)
             for v2 in (True, False) for python in (None, install.OPT_PYTHON)}
@@ -1445,7 +1522,9 @@ def _codebuddy_later(home=None):
             if ours and not (isinstance(cmd, str) and cmd in mine) and f not in later:
                 later.append(f)
             ours = ours or agent_hooks._version(cmd) is not None
-    return later
+    # a plugin's own hooks can answer a call Tracekit's decided, and where they sit in the order isn't in the
+    # bundle, so they are their own list: the caller words them as ones that may answer
+    return later, (_codebuddy_plugins(home) if ours else [])
 
 
 def _text(path):

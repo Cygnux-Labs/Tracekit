@@ -513,6 +513,93 @@ class CodingAgentHooks(unittest.TestCase):
             json.dump(settings, f)
         self.assertIn(user, later()[2])
 
+    def test_a_codebuddy_plugins_pre_tool_hook_is_named(self):
+        """#1128 item 3: a plugin's hooks are `hooks/hooks.json` under the path its record in
+        `<configDir>/plugins/installed_plugins.json` gives, so a plugin's allow can run a call Tracekit denied. Doctor
+        names that file for an enabled plugin, and reads nothing for one that is installed but not enabled."""
+        home, proj = os.path.join(self.d, "phome"), os.path.join(self.d, "pproj")
+        user = agent_hooks.config_path("codebuddy", home=home)
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent_hooks.install("codebuddy", path=user, v2=True)
+        registry = os.path.join(os.path.dirname(user), "plugins", "installed_plugins.json")
+        os.makedirs(os.path.dirname(registry))
+        on, off = os.path.join(self.d, "plug-on"), os.path.join(self.d, "plug-off")
+        for path in (on, off):
+            os.makedirs(os.path.join(path, "hooks"))
+            with open(os.path.join(path, "hooks", "hooks.json"), "w") as out:
+                json.dump({"modules": ["./guard.js"]}, out)
+        with open(registry, "w") as out:
+            json.dump({"plugins": [{"name": "guard", "installedPath": on, "status": "enabled"},
+                                   {"name": "quiet", "installedPath": off, "status": "disabled"}]}, out)
+
+        def later():
+            rows = []
+            with mock.patch("os.getcwd", return_value=proj):
+                doctor._harness_hook_checks(
+                    lambda rid, ok, detail, fix, bad=None: rows.append((rid, ok, detail, fix)),
+                    {"codebuddy": user}, False, home)
+            (row,) = [r for r in rows if "after Tracekit's" in r[2]]
+            return row
+
+        rid, ok, detail, fix = later()
+        self.assertEqual((rid, ok), ("D-HOOKS-ORDER", False))
+        self.assertIn(os.path.join(on, "hooks", "hooks.json"), detail)
+        self.assertNotIn(off, detail, "a plugin installed but not enabled runs no hook")
+        # the wording says only what doctor knows: the bundle doesn't give a plugin's place in the order
+        self.assertIn("may answer after Tracekit's", detail)
+        self.assertIn("their order isn't known", detail)
+        self.assertNotIn(": its allow runs a call Tracekit denied", detail,
+                         "a plugin's hook may run before Tracekit's, where Tracekit's deny is the last decision")
+        self.assertIn("only where its hook answers last", detail)
+        self.assertIn("plugin", fix, "the advice names the hook it is about")
+        # a plugin registering nothing is not named: an enabled plugin with no hooks file gets no warning
+        bare = os.path.join(self.d, "plug-bare")
+        os.makedirs(bare)
+        with open(registry, "w") as out:
+            json.dump({"plugins": [{"name": "bare", "installedPath": bare, "status": "enabled"}]}, out)
+        self.assertEqual(later()[1], True, "a plugin with no hooks/hooks.json registers nothing")
+        # a registry that is a map of records, not a list, is read too: its shape isn't declared in the package
+        with open(registry, "w") as out:
+            json.dump({"guard@market": {"name": "guard", "installedPath": on, "status": "enabled"}}, out)
+        rid, ok, detail, fix = later()
+        self.assertEqual((rid, ok), ("D-HOOKS-ORDER", False))
+        self.assertIn(os.path.join(on, "hooks", "hooks.json"), detail)
+        # a hooks file declaring the event it answers is named for that event
+        with open(os.path.join(on, "hooks", "hooks.json"), "w") as out:
+            json.dump({"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "node guard.js"}]}]}, out)
+        self.assertEqual(later()[1], False, "a plugin declaring PreToolUse can answer a call")
+        # a file that declares no event and lists no modules registers nothing either
+        with open(os.path.join(on, "hooks", "hooks.json"), "w") as out:
+            json.dump({"notes": "nothing"}, out)
+        self.assertEqual(later()[1], True, "a hooks file with neither an event nor modules registers nothing")
+
+    @unittest.skipIf(not hasattr(os, "mkfifo"), "FIFOs")
+    @pytest.mark.serial
+    def test_a_codebuddy_plugins_hooks_file_that_is_a_fifo_doesnt_hang_doctor(self):
+        """#1128 item 3's review: doctor reads the plugin's `hooks/hooks.json` with its own reader, so a FIFO or a
+        device where that file should be can't block the check."""
+        home, proj = os.path.join(self.d, "fhome"), os.path.join(self.d, "fproj")
+        user = agent_hooks.config_path("codebuddy", home=home)
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent_hooks.install("codebuddy", path=user, v2=True)
+        registry = os.path.join(os.path.dirname(user), "plugins", "installed_plugins.json")
+        os.makedirs(os.path.dirname(registry))
+        plugin = os.path.join(self.d, "plug-fifo")
+        os.makedirs(os.path.join(plugin, "hooks"))
+        os.mkfifo(os.path.join(plugin, "hooks", "hooks.json"))
+        with open(registry, "w") as out:
+            json.dump({"plugins": [{"name": "f", "installedPath": plugin, "status": "enabled"}]}, out)
+        rows = []
+        with mock.patch("os.getcwd", return_value=proj):
+            t = threading.Thread(target=lambda: doctor._harness_hook_checks(
+                lambda rid, ok, detail, fix, bad=None: rows.append((rid, ok, detail)),
+                {"codebuddy": user}, False, home), daemon=True)
+            t.start()
+            t.join(30)
+        self.assertFalse(t.is_alive(), "doctor blocked on the FIFO")
+        (row,) = [r for r in rows if "after Tracekit's" in r[2]]
+        self.assertTrue(row[1], "a hooks file doctor can't read registers nothing it can name")
+
     # each form install_hooks writes into Claude Code's settings: dev v2, dev v1, system mode (under /bin/sh)
     CLAUDE_FORMS = ((install.V2_HOOK, None), ("tracekit.hook", None), (install.V2_HOOK, install.OPT_PYTHON))
 
@@ -1841,6 +1928,16 @@ class FirstDay(unittest.TestCase):
         os.makedirs(os.path.join(self.d, "store"))   # it started once
         got = rows()
         self.assertEqual([got[i]["status"] for i in first], ["warn"] * 3)
+
+    def test_a_dev_setup_with_no_hooks_says_what_is_not_recorded_and_how_to_fix_it(self):
+        boundary = doctor.result("D-PROCESS-BOUNDARY", doctor.WARN, install.DEV_MODE_POINTER, "system mode")
+        for hooks in (doctor.result("D-HOOKS-PRESENT", doctor.INFO, "no coding-agent hooks: tracekit init hasn't been "
+                                    "run here", "to record Claude Code too: tracekit init --dev --v2"),
+                      doctor.result("D-HOOKS-PRESENT", doctor.OK, "no Claude Code hooks, as init --no-hooks chose")):
+            head = doctor.verdict([boundary, hooks, doctor.result("D-KEYS-MODE", doctor.OK, "8 keys")])
+            self.assertNotIn("every call is decided and recorded", head)
+            self.assertIn("a coding agent's calls (Claude Code, Codex, ...) are neither decided nor recorded", head)
+            self.assertTrue(head.endswith("tracekit init --dev --v2"), head)
 
     def test_a_healthy_dev_run_is_one_verdict_line_and_verbose_lists_every_check(self):
         ok = [doctor.result("D-PROCESS-BOUNDARY", doctor.WARN, install.DEV_MODE_POINTER, "system mode"),

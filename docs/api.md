@@ -67,7 +67,7 @@ field that a table does not list is refused, as Versioning says; the notes do no
 
 ## Versioning
 
-The contract has one version number, and this page describes version 29. A released version never changes: any change to
+The contract has one version number, and this page describes version 30. A released version never changes: any change to
 a request or an answer is a new version.
 
 A signer serves a range of versions, from 15 up to its own highest. A client sends `hello` first, which is not one of
@@ -101,6 +101,7 @@ A call or field that this page does not list below was already in version 15. Th
 | 27 | `decide`'s `agent_id`: the sub-agent that made the call, as the harness reported it |
 | 28 (Tracekit 1.8) | `run_label_clear`, an operator call (on a dev signer, the run's own user's too): a person ends one of a run's labels ([run conditions](policy-v2.md#run-conditions)); `decide`'s `recorded`: the rules in shadow that would hold the call |
 | 29 (Tracekit 1.8) | the [AI approver](approvals.md#the-ai-approver): `approval_request`'s `project`; `approval_decide`'s `ai` and `view_digest`; `approval_review`'s `ai`; `approver`, for people; an approval's `ai` on `approval_get` and `approval_list`; `approval_list`'s `ended` |
+| 30 | `observe_workspace`: the hook's report of what changed on disk around a tool call, which the signer records as an `ext` record `workspace.effect` ([format](format-v2.md#3-events)); `complete`'s `app_allowed`: the hook says the app's own prompt allowed a held call, which a same-user signer records as an `ext` record `approval.harness`, the app's word and never an approval |
 
 ## Errors
 
@@ -381,6 +382,16 @@ the arguments as parsed JSON, also when `decide` got them as raw text. The signe
 decision (otherwise `args_mismatch`), removes secrets from the result, and records a commitment to it. If the call ran
 after a deny, or after an ask with no consumed approval, the signer also records an `executed_against_policy` gap.
 
+`app_allowed` (`{harness, via: "prompt"}`) is the hook's word that the app's own prompt allowed a call the signer held;
+the app answered there, so no Tracekit approval exists. The signer takes it only for a call it decided `ask` that
+consumed no approval (any other call: ignored, nothing recorded), and writes an `ext` record `approval.harness` before
+the result. In a same-user (dev) signer, for a call whose rules set no run label, with no incident on it, and whose hold
+is still waiting (not answered, revoked, withdrawn or past its expiry), it writes no `executed_against_policy` gap; any
+other signer or call writes the gap as without the field and the record says `in_place_of_gap: false`. A same-user
+signer that wrote no gap also closes the call's approval request that is still live, with an `approval.abandoned` record (`reason`: the call ran after the app's own prompt allowed it) before the
+result: the approval is `expired`, and `approval_decide` of it fails `approval_not_pending` with that reason. The field
+never releases a hold, and no approval list, consume or accounting reads it.
+
 **Who may call:** any caller with the default grants (a local user, or the dev token), or one whose `authorize` entry
 lists `complete`. A box's agent channel may call it too.
 
@@ -409,6 +420,9 @@ lists `complete`. A box's agent channel may call it too.
 | `redaction` | object | no |  |
 | `redaction.rules` | list of texts | no | up to 32 items; each item: up to 64 characters |
 | `redaction.count` | whole number | no |  |
+| `app_allowed` | object | no |  |
+| `app_allowed.harness` | text | yes | 1 to 64 characters |
+| `app_allowed.via` | always `"prompt"` | yes |  |
 
 **Answer**
 
@@ -567,6 +581,53 @@ connections from a kernel sensor. Each call also counts as a heartbeat of the ob
 
 </details>
 <!-- api-doc:end observe_effect -->
+
+### `observe_workspace`
+
+Records what a harness hook saw change on disk around one tool call: the files it created, modified or deleted in the
+session's folder, each as a path and, when it read the file, a content digest. The signer records an `ext` record
+`workspace.effect` ([format](format-v2.md#3-events)) that commits to each path and digest under a salt of its own, so
+no path or file content is in the record; the paths go to the content vault, when the signer keeps one, like a call's
+arguments. It is the hook's word, signed as such: the signer checks none of it against the disk. A
+call that changed nothing is not reported. `more` counts the changes past the 200 `changes` lists; `truncated` says the
+scan hit its time or file cap. `tool_call_id` must name a call this client decided in the run (`unknown_decision`
+otherwise, `forbidden` for a call a gateway decided). Added in version 30.
+
+**Who may call:** any caller with the default grants (a local user, or the dev token), or one whose `authorize` entry
+lists `observe_workspace`.
+
+<!-- api-doc:begin observe_workspace -->
+<details>
+<summary>Request and answer fields</summary>
+
+**Request**
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `request_id` | text | yes | 1 to 128 characters; matches `^[A-Za-z0-9._:-]+(?![\s\S])` |
+| `run_id` | text | yes | 1 to 128 characters; matches `^[A-Za-z0-9._:-]+(?![\s\S])` |
+| `run_token` | text | yes | 1 to 1024 characters |
+| `stream` | text | yes | 1 to 128 characters; matches `^[A-Za-z0-9._:-]+(?![\s\S])` |
+| `client_seq` | whole number | yes |  |
+| `tool_call_id` | text | yes | 1 to 128 characters; matches `^[A-Za-z0-9._:-]+(?![\s\S])` |
+| `scan` | one of `git`, `walk` | yes |  |
+| `changes` | list of objects | yes | up to 200 items |
+| `changes[].op` | one of `created`, `modified`, `deleted` | yes |  |
+| `changes[].path` | text | yes | 1 to 1024 characters |
+| `changes[].size` | whole number | yes |  |
+| `changes[].digest` | text | no | up to 71 characters; matches `^sha256:[0-9a-f]{64}(?![\s\S])` |
+| `more` | whole number | no |  |
+| `truncated` | true or false | no |  |
+| `elapsed_ms` | whole number | no |  |
+
+**Answer**
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `run_seq` | whole number | yes |  |
+
+</details>
+<!-- api-doc:end observe_workspace -->
 
 ### `state_write`
 
@@ -1474,7 +1535,7 @@ lists `status`. A box's agent channel may call it too.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `rpc_version` | always `29` | yes |  |
+| `rpc_version` | always `30` | yes |  |
 | `signer` | object | yes |  |
 | `signer.name` | text | yes | up to 128 characters |
 | `signer.version` | text | yes | up to 64 characters |

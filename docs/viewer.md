@@ -26,7 +26,7 @@ The header holds the pages, the command box, and on a run's page that run's view
 | **DESK** | every run at once: the stats strip, the tape across runs, alerts, tool mix, one lane per agent, reasoning, files and the detail panel (the panels below) |
 | **RUNS** | every run with its counts (calls, blocked, held, flagged, gaps) and verdict, newest first; click one for its page. With why logs, their runs follow; on a central deployment, a link to its searchable runs page |
 | **LIVE** | the page of the newest run still open |
-| **APPROVALS** | each held call nobody has answered yet, in every run (approving one lets the agent's retry of the same call run, once): what it binds (the signer's copy of the arguments, when the viewer has it), its rule in words and the `tracekit approvals approve` / `reject` commands to copy; then each held call answered or ended, once, with what came of it (approved, rejected, expired, abandoned, ...: PERMISSIONS' outcome, which `tracekit report` counts too) and the call (its tool and the visible part of its arguments, or "command not recorded"). The count on the button (`TO ANSWER`) is the number not answered yet. The page answers nothing: the approvals page (with OIDC login, a passkey) or the signer's command does |
+| **APPROVALS** | each held call nobody has answered yet, in every run (approving one lets the agent's retry of the same call run, once): what it binds (the signer's copy of the arguments, when the viewer has it), its rule in words and the `tracekit approvals approve` / `reject` commands to copy; then each held call answered or ended, once, with what came of it (approved, rejected, expired, abandoned, ...: PERMISSIONS' outcome, which `tracekit report` counts too) and the call (its tool and the visible part of its arguments, or "command not recorded"). The count on the button (`TO ANSWER`) is the number not answered yet; a held call Claude Code's own prompt allowed is not one of them (it reads `ALLOWED IN CLAUDE CODE`, the app's word, and the signer closed its request when the call ran). The page answers nothing: the approvals page (with OIDC login, a passkey) or the signer's command does |
 | **PERMISSIONS** | every decision that was not a plain allow, and what came of it: blocked, ran flagged, approved, rejected, expired or not answered, who answered and when |
 | **HORIZON** | where the agents went, around a black hole: the project, this machine and the outside world ([below](#horizon)) |
 | **INFLUENCE** | with why logs: what led to each risky call, and what content reached which tools across every run ([below](#influence)) |
@@ -67,7 +67,15 @@ view and record, and Back and Forward step through what you opened. Links from b
 run's page, and the old view names (`view=timeline` is CALLS with the why log's events) map to the new places.
 `#approval=apr-…` opens the call that approval held, on its run's page; `tracekit view --approval apr-…` prints the
 link that ends with it (`tracekit approvals show` names that command). A held call whose records the page doesn't
-have yet (it shows the newest ones) opens nothing: open its run from RUNS.
+have yet (it shows the newest ones) opens nothing: open its run from RUNS. `#call=<run>:N` (a notice's link, which has no `&` for an app to escape) opens one call: `N` is its place in the run (the `run_seq` of its record), and the page writes the same number as you click. The older `#run=…&seq=N`, and its `&amp;seq=N` form, open the same call. These are the
+links in the signer's [notices](notices.md#the-links): the dev signer starts `tracekit view --dev` for them on `127.0.0.1`
+(port 7778, `TRACEKIT_VIEW_PORT`), with its token in `data_dir/view.token`, its address in `data_dir/view.url` and its own
+output in `data_dir/view.log`; that viewer shows runs and approvals and answers nothing.
+
+A run the viewer verified reads `VERIFIED` in green. When the run's signer ran as the agent's own user and no witness
+cosigned the log, the chip is amber and reads `VERIFIED · SAME-USER SIGNER`, with the line "Nothing changed after signing.
+The agent runs as you, so it could have rewritten the record.": the check passed, and it isn't proof against the agent
+([guarantees](guarantees.md)).
 
 ## Tour
 
@@ -134,7 +142,7 @@ of its analysis have no seq and no hash, and replay skips them; a row marked `WH
 run's signed findings (`tracekit analyze --v2`) are `CHECK` rows of that run: each says who wrote it (the identity the
 signer measured for the findings run) and the reviewer the analyzer names (its own claim); `tracekit verify` says
 whether that author is independent of the analysed run or self-asserted. The tape renders the newest 600 rows; **SHOW
-OLDER** at its end renders more. Times are your browser's local time; the clock names the zone. The header's `CHAIN ✓ N
+OLDER** at its end renders more. Times are your browser's local time; the clock names the zone. The times inside a row's own words (a gap's span, a refused request) are the viewer machine's local time, with its zone, too. The header's `CHAIN ✓ N
 SIGNED RECORDS` and `RECORDS` count the records shown from runs that verified; a run being checked again after the
 store's bytes changed is out of both until it is checked, and while one is the badge reads `CHAIN … N OF M RUNS
 RE-CHECKING`. Click a run to scope the whole page to
@@ -150,8 +158,11 @@ draw says so in its place.
 
 With a run selected and no row, panel 8 is the run review. It opens with one sentence ("Verified. 8 calls: 5 ran, 1
 blocked, 3 held (1 rejected, 1 approved, 1 expired). 2 findings, 1 high."), then Integrity, Assurance, how many calls
-were allowed, flagged, denied and held, who approved, gaps in words (the gap's kind is the line's tooltip) and
-coverage. Click a line to jump to its first record. Every verdict here is operator-side: for evidence, verify the
+were allowed, flagged, denied and held, who approved, gaps in words (the gap's kind is the line's tooltip), coverage in
+words (what saw the calls and how many matched between them; the layers are its tooltip) and anchoring (a dev run, which has
+no outside witness, says so as a fact, not as a warning; a run that should have one still shows the verifier's line in amber).
+A client gap marks the run "may have read a secret" as a low note: the record can't rule it out, and no call is known to have done it.
+An open run's EVIDENCE shows the verifier's report of the head its header names. Click a line to jump to its first record. Every verdict here is operator-side: for evidence, verify the
 bundle yourself with keys you pinned; **EXPORT**, **TRUST** and **VERIFY** give the exact `tracekit export --v2`,
 `tracekit signer trust -o trust.json` (export writes no trust file) and `tracekit verify` commands, each with a **COPY**
 button and naming the signer the viewer reads as it was started (`--dev`, `--config` or `--data-dir`), so they run as
@@ -213,10 +224,13 @@ log's hash chain checks. Click a run for its overview.
 
 ![OVERVIEW of a run: LOG INTACT, REPLAYABLE, what the agents did, the alerts that need attention with their confirmed causes, the run's numbers](viewer/1.5/overview.png)
 
-**OVERVIEW**: `LOG INTACT` (the why log's hash chain checks) and `REPLAYABLE` (the run names a program a replay can
-import), what the agents did (a flagged call is red: click one for why it happened), what needs attention, each with
-its confirmed causes and **INVESTIGATE →**, the run's numbers, and how to read the evidence: *reached* is recorded,
-not proof; a *confirmed cause* changed how often the action happens in replays; *ruled out* changed nothing detectable.
+**OVERVIEW**: `LOG INTACT` (the why log's hash chain checks) and `REPLAYABLE` or `RECORDED, NOT RE-RUNNABLE` (the run names a program a replay can
+import, or it holds what the agent did and no program), what the agents did (a flagged call is red: click one for why it happened), what needs attention
+(the holds that wait and the gaps the record signed, then what WHY found, each with its confirmed causes and
+**INVESTIGATE →**), the run's numbers (**TOKENS** are input, cached and output tokens together, as the timeline, AGENTS and
+TIPS count them), and how to read the evidence: *reached* is recorded, not proof; a run that can be replayed also has *found a
+cause* (it changed how often the action happens in replays) and *ruled out* (it changed nothing detectable). A run that holds what
+the agent did and no program to run again (every Claude Code run) reads `RECORDED, NOT RE-RUNNABLE`, with no cause tests.
 
 ![WHY LOG EVENTS: every event of the run with its time, agent, type, what happened and how long it took; filters by agent, type, flagged and text](viewer/1.5/why-log-events.png)
 
@@ -335,7 +349,7 @@ with the same `--dev`, `--config` or `--data-dir`.
 
 ![AGENTS: each agent's role, parent, calls, messages, model time and tokens; the channels and their tested influence](viewer/1.5/agents.png)
 
-Per agent: role, who spawned it, model and tool calls, messages, model time and tokens. **Channels used** says whether
+Per agent: role, who spawned it, model and tool calls, messages, model time and tokens. A sub-agent is an agent of its own, by the id the hook records, with its own calls. A why log imported before the run's newest records says `Catching up` and how many records it holds. **Channels used** says whether
 a receiver's model call had each message in its context, and what a replay without the channel changed. The influence
 matrix fills in as tests run; the critical path is the longest chain of the run.
 
@@ -627,7 +641,13 @@ run with the code `tracekit verify` runs. The page is the observer's terminal, f
 - **Runs** (on DESK, and the RUNS page): each run with its agent's registered name, the verifier's verdict (`VERIFIED`, `FAILED`, or
   `PENDING` until a checkpoint covers the run's last record; every verdict is operator-side, see below), start time,
   duration, and its calls, blocked, held and gaps. Clicking a run scopes the tape, timeline, tool mix and header to it;
-  **All runs** restores the full view. A run that fails shows only its verifier report.
+  **All runs** restores the full view. A run that fails shows only its verifier report. Where the viewer shows
+  content (`--dev`, or `--content` with `--data-dir`), a run is named by the first prompt a person typed (an app's
+  prompt hook's typed part, `<agent>:UserPromptSubmit`; not a prompt a program sent through an SDK), with its id under
+  it. The name is the prompt's first line, cut to 120 characters, with "…" when it was cut or the prompt has more
+  lines, even when that first line is short. A run keeps that name as it grows and other prompts come. A run with no
+  prompt is named by its app, start time and calls (`claude-code · 10:43 · 8 calls`). Elsewhere a run keeps its
+  agent's name and id: a prompt is the person's text.
 - **Tape** filters: All, Decisions, Approvals, Gaps & alerts. A held call's approvals are rows (`HOLD`, `APPROVE`,
   `REJECT`) folded under the call's row, in words: who asked, which rules, who answered (attested, or vouched for by a
   bridge), the reason, self-approval (an approval only) and break-glass. The signer's own records (`signer.epoch`, `refusal.summary`, key records) are
@@ -638,6 +658,10 @@ run with the code `tracekit verify` runs. The page is the observer's terminal, f
   policies show rule ids only); `tracekit signer reveal --record <seq>` gives an auditor the salt. With the dev signer
   (`tracekit view --dev`, 1.2.2), each call also shows what it ran: its redacted arguments from the dev signer's
   [content vault](privacy.md#the-content-vault), read once per run and refresh (a `content.accessed` record each).
+- **A demo store's commands**: `tracekit demo --server --keep` prints `tracekit view --content --data-dir DIR`, which shows
+  that store's calls with what they ran. It opens a same-user signer over the store for the reads, so each one is a signed
+  `content.accessed` record in that store, as `--dev`'s are. It refuses a store whose signer is running and says to use
+  `tracekit view --dev` instead.
 - **Asked and said** (with the dev signer's content): a person's prompt is a `PROMPT` row, and what the model said a
   `THINK` or `SAYS` row and an entry of the Reasoning panel, labelled by its form (full, summary, withheld: sealed or
   absent). A call's detail shows what was said before it in the message that asked for it, marked "signed before this
@@ -684,7 +708,7 @@ the same way and prints one page you can read in two minutes, in a terminal or p
 
 ```bash
 tracekit report                                         # the dev signer's store, the last 7 days
-tracekit report --since 24h                             # 7d, 24h, 30m, or an ISO date or time (UTC unless it says)
+tracekit report --since 24h                             # 7d, 24h, 30m, or an ISO date or time (UTC unless it says); the report names its window on this machine's clock, with its zone
 tracekit report --since 2026-10-19 --until 2026-10-26   # --until is not included
 tracekit report --config signer.yaml --tenant acme      # a configured signer's store, one tenant
 tracekit report --json > week.json                      # the same report as one JSON object, for scripts
@@ -697,7 +721,7 @@ name, exits 2 before any run is read. The HORIZON demo's four agents (a planner 
 call decided by a real dev signer (the store's path shortened):
 
 ```text
-Tracekit report: 2026-10-22 08:34 UTC to 2026-10-29 08:34 UTC
+Tracekit report: 2026-10-22 09:34 CET to 2026-10-29 09:34 CET
 Source: ~/Library/Application Support/tracekit/data/store
 
 Runs: 4   by agent: researcher 1, planner 1, coder 1, reviewer 1
