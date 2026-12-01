@@ -431,14 +431,14 @@ rules set no run label, with no incident on it, and whose hold is still waiting 
 its expiry); any other signer or call (for a label, the label comes from the gap's record) writes the record with
 `in_place_of_gap: false` and the gap beside it.
 
-`ext.otel` (no format version of its own, [OpenTelemetry](otel.md#receiving-traces-tier-t3-import)): what an OTLP import
-records of a trace's agent tree, with `source: import`, `tier: T3` and the span's `span_id`. On a `tool.call` or
-`model.exchange` it is `ext: {otel: {parent}}`, the parent span's id, on the span's first record. As an `ext` record it is
+`ext.otel` (1.10.0, [OpenTelemetry](otel.md#receiving-traces-tier-t3-import)): what an OTLP import records of a trace's
+agent tree, with `source: import`, `tier: T3` and the span's `span_id`. On a `tool.call` or `model.exchange` it is
+`ext: {otel: {parent}}`, the parent span's id, on the span's first record. As an `ext` record it is
 `{name: otel, kind: agent, agent, agent_id?, operation, parent_span_id?}` for an agent span (`operation` is `invoke_agent`
 or `create_agent`), or `{name: otel, kind: link, parent_span_id}` for a span of no kind that a recorded span hangs under.
 The span ids are the application's, with the tier's weight: it says what the application reported of which span began
-under which, and nothing more. No verifier interprets it, so one that reads a bundle holding it prints one `not
-interpreted` warning and the integrity stays `VERIFIED`; it needs a verifier from 1.4.0, the one that reads `ext`.
+under which, and nothing more. A verifier that reads it adds an `otel import` informational line; the bundle needs a
+verifier from 1.4.0 for the `ext` slot.
 
 ## 4. Records and the signature message
 
@@ -802,7 +802,8 @@ a new critical row, so a verifier from 1.4.0 on keeps verifying later bundles:
   `app approvals` line (`n held call(s) ran after the person allowed them in the app's own prompt`, a warning when a
   record is not as the signer writes it).
 - `otel` is non-critical: it is the application's report of its own span tree, beside records that stay true without it
-  (each span was received and recorded in the trace's run); no verifier reads it, so it only adds the `not interpreted` line.
+  (each span was received and recorded in the trace's run); a verifier that reads it adds an `otel import` informational
+  line (`n record(s) carry ext.otel`, a warning when a record is not as the signer writes it).
 - `box` is non-critical: a box channel's run records `signer_isolation: unknown`, so a verifier that doesn't read the
   label claims nothing for it; one that reads it adds a `boxed agent` line, which narrows what the run proves (against
   the boxed agent only) and never widens it.

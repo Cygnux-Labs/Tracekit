@@ -104,6 +104,10 @@ VERSIONS = {
     # them from the hook's spool call, after the gap the skipped client_seq values make)
     "1.9.0": {"types": [], "fields": {}, "values": {}, "ext": ["workspace.effect", "approval.harness", "spool.window",
                                                                "spool.event"]},
+    # 1.10: what an OTLP import records of its span tree (ext.otel on calls, ext otel agent and link records): the
+    # application's report beside the signed records; a verifier before 1.10.0 verifies the bundle and says it did not
+    # interpret the name
+    "1.10.0": {"types": [], "fields": {}, "values": {}, "ext": ["otel"]},
 }
 # the version that added the non-critical slot: an `ext` field on any record, and the `ext` record type. A record that
 # uses it needs that version (an older one fails its schema); a verifier from it on checks the record's signature, chain

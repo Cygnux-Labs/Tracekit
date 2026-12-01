@@ -463,7 +463,7 @@ class TestAgents(Signer):
                           agent(run, "constructed", ORCH, 3, 9, "create_agent"), chat("00000000000000c0", run, 4, 5)))
         self.assertEqual(self.shape(), {ORCH: ("orchestrator", None), run: ("constructed", ORCH)})
 
-    def test_the_bundle_of_a_trace_with_agents_verifies_and_the_verifier_reads_ext_otel_as_not_interpreted(self):
+    def test_the_bundle_of_a_trace_with_agents_verifies_and_the_verifier_reads_ext_otel(self):
         s = self.open()
         self.post(s, body(*nested()))
         s.checkpoint()
@@ -478,11 +478,14 @@ class TestAgents(Signer):
         with open(trust, "w") as f:
             json.dump({"logs": vkeys, "algs": ["ed25519"]}, f)
         rep, code = v2.verify(out, trust)
-        self.assertEqual((code, rep.warnings), (0, ["not interpreted"]), rep.checks)
-        note = [c for c in rep.checks if c["check"] == "not interpreted"][0]["detail"]
-        self.assertTrue(note.startswith(f"{len(self.events('ext')) + len(self.events('tool.call')) + len(self.events('model.exchange'))}"
-                                        " record(s) carry ext.otel:"), note)
-        self.assertEqual(json.loads(v2.read_zip(out)["manifest.json"])["verifier_min_version"], "1.4.0")
+        self.assertEqual((code, rep.warnings), (0, []), rep.checks)
+        note = [c for c in rep.checks if c["check"] == "otel import"][0]
+        self.assertEqual(note["status"], "pass")
+        n = len(self.events("ext")) + len(self.events("tool.call")) + len(self.events("model.exchange"))
+        self.assertIn(f"{n} record(s) carry ext.otel", note["detail"])
+        manifest = json.loads(v2.read_zip(out)["manifest.json"])
+        self.assertEqual(manifest["verifier_min_version"], "1.4.0")
+        self.assertEqual(manifest["verifier_version"], "1.10.0")
 
     def test_the_exported_run_shows_the_agent_tree_with_the_spans_ids_the_application_sent(self):
         s = self.open()

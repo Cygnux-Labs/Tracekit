@@ -238,7 +238,8 @@ class Released(Signed):
         read_from = {name: next(v for v, row in VERSIONS.items() if ext in row.get("ext", ()))
                      for name, ext in (("approval decision", "approval.decision"),
                                        ("workspace effects", "workspace.effect"),
-                                       ("app approvals", "approval.harness"), ("signer outages", "spool.window"))}
+                                       ("app approvals", "approval.harness"), ("signer outages", "spool.window"),
+                                       ("otel import", "otel"))}
         log = Log(os.path.join(self.dir, "ext"))
         self.addCleanup(log.store.close)
         cases["an ext field and record"] = ((ext_bundle(log, os.path.join(self.dir, "ext.tkb")),
