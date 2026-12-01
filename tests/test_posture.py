@@ -345,3 +345,22 @@ class Posture(unittest.TestCase):
         self.assertEqual(self.decide(e, "echo $((((")["verdict"], "deny")
         self.assertEqual(e.decide("SomeTool", {"x": 1})["verdict"], "ask")
         self.assertEqual([r["id"] for sec in pc.SECTIONS for r in e.policy[sec] if r.get("mode") == "shadow"], [])
+
+
+class SecondReadings(unittest.TestCase):
+    """A call the signer also reads as a shell line (a line typed into a terminal, text written into a process, a
+    PowerShell line) records the rules that line matches, as the shell call does: a rule the posture keeps in shadow is
+    recorded as a flag, never dropped, and the verdict is the one the line would get."""
+
+    def test_a_rule_in_shadow_is_recorded_from_every_second_reading(self):
+        from tracekit.signer import service as svc
+        calls = [("PowerShell", {"command": "sudo id"}), ("Bash", {"command": "id", "typed_line": "sudo id"}),
+                 ("process_manage", {"action": "write", "data": "sudo id\n"})]
+        for pack in ("dev.yaml", "server.yaml"):
+            e = engine(pack)
+            self.assertEqual(e.decide("Bash", {"command": "sudo id"})["verdict"], "flag")   # in shadow here
+            for tool, args in calls:
+                with self.subTest(pack=pack, tool=tool):
+                    d = svc.evaluate(e, tool, args)[0]
+                    self.assertEqual(d["verdict"], "flag", d)
+                    self.assertIn("TK-D001", d["rule_ids"])

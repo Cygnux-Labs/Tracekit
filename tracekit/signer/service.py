@@ -561,6 +561,14 @@ def _carry(policy, d, b):
                          **({"when": b["when"]} if b.get("when") else {})})
 
 
+def _kept(policy, b):
+    """Whether a second reading `b` of a call (a typed line, a PowerShell line, a command an unmapped or MCP tool runs)
+    matched a rule of the pack that holds (a deny or ask rule) or one in shadow (a deny or ask rule the posture records
+    instead): the call's decision then takes it, so a rule in shadow is recorded as the flag it is, as on a shell call."""
+    ids = set(b["rule_ids"])
+    return any(r["id"] in ids and (sec != "flag" or r["id"] in policy.shadow) for sec, r, *_ in policy.rules)
+
+
 def _in_workdir(policy, tool, args, d, untrusted, cls=None):
     """`d`, shell call `tool`'s decision (in class `cls`, when the policy maps the tool to another), and each of its
     readings in the working directory and environment it names (classes.in_workdir), the strictest standing; held
@@ -614,8 +622,8 @@ def evaluate(policy, tool, args, hint=None, untrusted=None):
         typed = args[privacy.TYPED_LINE] if privacy.TYPED_LINE in lines else None
         for text in [typed, typed.replace("\x00", "")] if typed is not None else []:
             b = policy.decide("Bash", {"command": text}, untrusted=untrusted)
-            d = _stricter(d, b) if b["verdict"] in ("ask", "deny") else _carry(policy, d, b)
-        flags = policy.flag_ids
+            d = _stricter(d, b) if b["verdict"] in ("ask", "deny") or _kept(policy, b) else _carry(policy, d, b)
+        flags = policy.flag_ids - policy.shadow
         if "data" in lines and cls == "unknown":
             b = policy.decide("Bash", {"command": args["data"]}, untrusted=untrusted)
             d = _stricter(d, b) if set(b["rule_ids"]) - flags - {"TK-SHELL-PARSE"} else _carry(policy, d, b)
@@ -638,11 +646,10 @@ def evaluate(policy, tool, args, hint=None, untrusted=None):
             d = _stricter(d, policy.decide(tool, args, "unknown", untrusted))
         elif tool.casefold() == "powershell":
             # Claude Code's PowerShell tool (in any case) is an unknown tool (held on the server packs), and is also read as a
-            # shell line, which counts only where a deny or ask rule of the pack matches it: PowerShell's own
-            # syntax, which bash can't read, isn't held for that alone (TK-SHELL-PARSE is no pack rule)
+            # shell line, which counts only where a deny or ask rule of the pack matches it (or one in shadow, recorded):
+            # PowerShell's own syntax, which bash can't read, isn't held for that alone (TK-SHELL-PARSE is no pack rule)
             b = policy.decide("Bash", args, untrusted=untrusted)
-            d = _stricter(d, b) if any(sec != "flag" and r["id"] in b["rule_ids"] for sec, r, *_ in policy.rules) \
-                else _carry(policy, d, b)
+            d = _stricter(d, b) if _kept(policy, b) else _carry(policy, d, b)
         for mcp in mcps:
             if mcp != tool:
                 d = _stricter(d, policy.decide(mcp, args, untrusted=untrusted))
