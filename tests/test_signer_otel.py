@@ -451,6 +451,20 @@ class TestAgents(Signer):
         self.assertEqual(self.post(s, body(tool("00000000000000d1", RUNNING, 17, 20))), (200, {}))
         self.assertEqual(len(self.events()), n)
 
+    def test_a_refused_request_adds_nothing_to_the_index_of_agent_runs(self):
+        s = self.open(limits=Limits(open_runs=3))
+        self.post(s, body(*nested()[:3]))
+        s._agent_runs_of("acme", TRACE)   # the index is built
+        before = {k: set(v) for k, v in s._agent_runs.items()}
+        spans = []
+        for i in range(6):
+            sp = agent(f"{0xa00 + i:016x}", f"w{i}", f"{0xb00 + i:016x}", i, 9)
+            sp["traceId"] = f"{i + 1:032x}"
+            spans.append(sp)
+        status, out = self.post(s, body(*spans))
+        self.assertEqual(status, 503)
+        self.assertEqual(s._agent_runs, before)
+
     def test_a_span_sent_twice_in_one_request_is_written_once_and_does_not_multiply_its_children(self):
         s = self.open()
         ids = [f"{0xf000 + i:016x}" for i in range(40)]

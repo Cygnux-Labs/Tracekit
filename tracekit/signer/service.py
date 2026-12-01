@@ -6823,12 +6823,16 @@ class SignerService:
 
         def fn(tx, _):
             out = dict(res, errors=list(res["errors"]))
+            fresh = []
             for tid, group in traces.items():
-                self._import_trace(tx, out, identity, own, tenant, tid, group, by_id[tid], kinds[tid])
+                self._import_trace(tx, out, identity, own, tenant, tid, group, by_id[tid], kinds[tid], fresh)
             for tid in ended:   # one open run per trace would spend the importer's open_runs (agentgateway: per call)
                 run = self.log.runs.get((tenant, signer_otel.run_id(tid)))
                 if run and run["source"] == "import" and run["owner"] == own and not run["closed"]:
                     tx.closing(run, "close_run")
+            if self._agent_runs is not None:   # last, so a refused request (rolled back) adds nothing to the index
+                for t, trace_id, rid in fresh:
+                    self._agent_runs.setdefault((t, trace_id), set()).add(rid)
             return out
         try:
             # lean: one event-rate token per request (at most max_spans spans); a token per span if imports need a
@@ -6839,12 +6843,13 @@ class SignerService:
             self._refused(identity, e)
             return dict(res, retryable=True, errors=[e.message])
 
-    def _import_trace(self, tx, out, identity, own, tenant, tid, group, spans, kinds):
+    def _import_trace(self, tx, out, identity, own, tenant, tid, group, spans, kinds, fresh):
         """One trace's spans of an OTLP request (on the writer): register the runs they need, parents first, and write
         their records (see `_import`). A span whose chain of parents ends at a span this signer has not seen is
         recorded in the trace's run; when the request carries an agent span of the trace, after an `otel.unplaced` note
         that says why (without one, a trace has no agents to place a span under, as far as this request says). An
-        agent run closes after the last span of this request that is in it, so a trace's runs are not all open at once (the importer's open_runs)."""
+        agent run closes after the last span of this request that is in it, so a trace's runs are not all open at once
+        (the importer's open_runs). `fresh` gets the (tenant, trace id, run id) of each agent run registered."""
         top = (tenant, signer_otel.run_id(tid))
         once = {}
         for item in group:   # a span sent twice in one request is written once
@@ -6927,8 +6932,7 @@ class SignerService:
             if parent is None:
                 return None
             run = registered[key] = register(key, signer_otel.agent_name(spans[sid]), parent, sid)
-            if self._agent_runs is not None:
-                self._agent_runs.setdefault((tenant, tid), set()).add(key[1])
+            fresh.append((tenant, tid, key[1]))
             if how == "unseen":   # an agent span is here: this one's parent is probably another's
                 self._unplaced(tx, run, sid, pid)
             return run
