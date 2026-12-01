@@ -1451,6 +1451,65 @@ class View(unittest.TestCase):
         self.assertEqual([r["title"] for r in rows if r.get("title") == "CONTENT NOT SHOWN"], ["CONTENT NOT SHOWN"])
         self.assertNotIn("tampered", json.dumps([r.get("tool_input") for r in rows]))
 
+    def test_a_run_is_named_by_the_first_prompt_a_person_typed_only_where_content_is_shown(self):
+        """#1205: a run was named by its agent and id. Where the viewer shows content its review carries the first
+        prompt a person typed (not one a program sent through an SDK), cut to one line; a viewer without content
+        carries none."""
+        bodies, storage = {}, self.service.log.storage
+
+        def a_run(*prompts):
+            run = self.client.run(agent="claude-code")
+            for source, text in prompts:
+                bodies[(run.run_id, run.observe(text, source, trust="trusted")["run_seq"])] = text
+            run.decide("c1", "Bash", {"command": "ls"})
+            run.complete("c1")
+            run.close()
+            self.assertTrue(wait_for(lambda: list(storage.iter_run("default", run.run_id))[-1]["event"]["type"] ==
+                                     "run.final" and (storage.checkpoint_latest() or (0,))[0] == storage.tree.size, 20))
+            return run.run_id
+        named = a_run(("claude-code:sdk:UserPromptSubmit", "a program's request"),
+                      ("claude-code:UserPromptSubmit", "  fix the failing test in app.py and push\n"),
+                      ("claude-code:UserPromptSubmit", "then the docs"))
+        long = a_run(("codex:UserPromptSubmit", "rename the billing module " * 10))
+        lines = a_run(("claude-code:UserPromptSubmit", "fix the login test\nit fails on CI only"))
+        quiet = a_run()
+        feed = store_feed(self, {"data_dir": self.d}, content=lambda rid, recs: {
+            r["event"]["run_seq"]: bodies[(rid, r["event"]["run_seq"])] for r in recs
+            if (rid, r["event"]["run_seq"]) in bodies})
+        rv = {run_id: self.report(feed, run_id)[-1]["review"] for run_id in (named, long, lines, quiet)}
+        self.assertEqual(rv[named]["prompt"], "fix the failing test in app.py and push")
+        self.assertEqual((len(rv[long]["prompt"]), rv[long]["prompt"][-1]), (view.PROMPT_MAX, "…"))
+        self.assertEqual(rv[lines]["prompt"], "fix the login test…")
+        self.assertEqual((rv[quiet]["content"], "prompt" in rv[quiet]), (True, False))   # the page's fallback name
+        plain = store_feed(self, {"data_dir": self.d})
+        self.assertFalse({"content", "prompt"} & set(self.report(plain, named)[-1]["review"]))
+
+    def test_a_growing_run_keeps_the_first_prompt_it_was_named_by(self):
+        """#1205: a run still being written is read again at each checkpoint, its prompt maybe in a later read than its
+        first. A run with no prompt yet is named by the first one that comes, and keeps that name when another comes."""
+        bodies, storage = {}, self.service.log.storage
+        feed = store_feed(self, {"data_dir": self.d}, content=lambda rid, recs: {
+            r["event"]["run_seq"]: bodies[(rid, r["event"]["run_seq"])] for r in recs
+            if (rid, r["event"]["run_seq"]) in bodies})
+        run = self.client.run(agent="claude-code")
+
+        def grow(call, prompt=None):   # the run's review once the feed has read its newest records
+            if prompt:
+                bodies[(run.run_id, run.observe(prompt, "claude-code:UserPromptSubmit", trust="trusted")["run_seq"])] = \
+                    prompt
+            run.decide(call, "Bash", {"command": "ls"})
+            self.client.call("checkpoint_nudge", {})
+            size = len(list(storage.iter_run("default", run.run_id)))
+
+            def latest():
+                rvs = [r["review"] for r in self.rows(feed, run.run_id) if r.get("review")]
+                return rvs and rvs[-1].get("records") == size and rvs[-1]
+            self.assertTrue(wait_for(latest, 15))
+            return latest()
+        self.assertEqual((grow("c1")["content"], "prompt" in grow("c2")), (True, False))
+        self.assertEqual(grow("c3", "fix the login test")["prompt"], "fix the login test")
+        self.assertEqual(grow("c4", "now the docs")["prompt"], "fix the login test")
+
     def test_asked_and_said_show_beside_the_call_and_findings_beside_the_integrity(self):
         """#309: a transcript's prompt and thinking (their retained content) show as what was asked and said, the
         thinking labelled by its form; the run's findings are FINDING alerts and review lines, never in the integrity
