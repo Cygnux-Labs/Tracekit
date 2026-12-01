@@ -419,7 +419,8 @@ incident hold). A hold a person's own earlier approval covers (the AI approver's
 waits too: the AI judging that an earlier approval covers a call is still the AI deciding, so the person is asked first
 and the notice names the approval it relied on. A call retried unchanged (same tool and arguments, same run) while its
 hold waits joins that hold, if an agent approver may answer it: no second hold, notice or agent review (any other
-retry still asks on its own). A grant
+retry still asks on its own, and is recorded and answerable as a hold of its own; but while a hold only a person may
+answer waits, its identical retries send no new notice, and the first hold's expiry notice counts them). A grant
 ([above](#approve-calls-like-this-one-grants)) releases a call before any hold, and its notice names the grant. The wait
 is the signer's own setting: the records show when the request and the answer were signed, not the wait that applied.
 

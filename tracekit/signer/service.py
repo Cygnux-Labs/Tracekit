@@ -1392,6 +1392,9 @@ class SignerService:
         # never saw (_call_claim)
         self._started_at = self.log.head["seq"]
         self._suspensions = Suspensions(suspensions or os.path.join(data_dir, "suspensions.json"))
+        # lean: memory; after a restart the expiry of a retry still waiting is told as its own; keep it in the record
+        # if that matters
+        self._again = {}   # approval id of a person-only hold's identical retry -> the first hold's, for the notices
         start = storage.tail_state()["tree_size"]
         self._webhooks = [webhook.Sender(w["url"], set(w["events"]) - {"incident"}, w["secret"],
                                          dropped=self.metrics.webhook_dropped) for w in webhooks
@@ -2489,7 +2492,8 @@ class SignerService:
                 "shadow": bool(live and (self._demoted(a) or any(r["approval"]["agent"]["mode"] == "shadow"
                                                                  for r in self._agent_rules(agent["rules"])))),
                 "answered": (a.get("answered") or {}).get("kind"), "by": (a.get("answered") or {}).get("by"),
-                "break_glass": bool(a.get("break_glass"))}
+                "break_glass": bool(a.get("break_glass")), "again_of": self._again.get(aid),
+                "asked_again": sum(first == aid for first in self._again.values())}
 
     def _wait_s(self, a):
         """How long a person answers approval `a` before an agent may: `person_wait_s` for any approval an agent
@@ -4397,20 +4401,21 @@ class SignerService:
         found.sort(key=lambda aid: self.log.approvals[aid].get("not_before", "") > now)   # stable: oldest first
         return prefer if prefer in found else found[0] if found else None
 
-    def _pending_twin(self, key, call, digest):
+    def _pending_twin(self, key, call, digest, eligible=True):
         """(on the writer) The approval of run `key` still waiting for an answer to exactly the call `call` (decided
         `ask`, args digest `digest`): the agent's retry of it, under a new tool call id, joins that hold instead of
         opening another (one notice, one agent review). The same tool, arguments (the commitment opens with the digest),
         rules and policy, never an incident's hold, one whose own call already ran, or any when a person or an agent
         said no to the same call (_said_no: its retry asks again, and records the gap); a different argument is a new
-        hold."""
+        hold. `eligible` False: the twin only a person may answer, which a retry does not join (it is a hold of its
+        own) but does not notify again."""
         if not (call and call["decision"] == "ask" and digest and self._same(call, digest)) \
                 or self._said_no(key, call["tool"], call.get("via"), digest):
             return None
         now, ran = _iso(time.time()), self.log.runs[key]["results"]
         return next((aid for aid, a in self.log.approvals.items()
                      if a["run_key"] == key and a["state"] == "requested" and not a.get("incident_id")
-                     and (a.get("agent") or {}).get("eligible")   # lean: holds an agent may answer only (the review cap)
+                     and bool((a.get("agent") or {}).get("eligible")) == eligible   # lean: a retry joins only a hold an agent may answer (the review cap)
                      and a["tool"] == call["tool"] and a.get("via") == call.get("via")
                      and a["policy_hash"] == self.policy.policy_hash and set(call["rule_ids"]) <= set(a["rule_ids"])
                      and a["expires_at"] > now and a["tool_call_id"] not in ran
@@ -4521,6 +4526,9 @@ class SignerService:
             if ai:
                 data["ai"] = ai
             _write_new(os.path.join(self._args_dir, aid), self._seal(aid, copy))
+            if not iid and (twin := self._pending_twin(key, call, digest, eligible=False)):
+                self._again = {r: f for r, f in self._again.items() if r in self.log.approvals or r in self.log.ended}
+                self._again[aid] = twin   # a hold of its own, not notified again: the first one's notice counts it
             tx.set(self.log.approvals, aid, approval(*key, data, _iso(time.time())))
             tx.set(self.log.approval_index, (*key, tcid, attempt), aid)
             tx.set(call, "pending", None)   # the sealed copy on disk is what the approver sees from now on
