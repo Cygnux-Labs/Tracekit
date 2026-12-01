@@ -142,7 +142,7 @@ authorize: {"mtls:spiffe://acme/collector": [otlp_import]}
   the trace's own run, so a single agent is one run, as it was. An agent run closes when its span arrives, since the
   span has ended, and goes final after `grace_s`. A model or tool span is recorded in the run of its nearest enclosing
   agent span, and a trace with no agent span is one run, as before. `gen_ai.agent.id` is not recorded (the format has no
-  field for it); the agent span's own id ends the run's id and is the `span_id` of its `run.registered`.
+  field for it); each agent span's `run.registered` carries its `span_id`, and only a non-root agent's run id ends with it.
   The v1 receiver (`tracekit otel serve`) does not read agent spans.
 - **The agent tree is what the application reported.** Which agent made a call, and which started which, is read from
   `parentSpanId`, which the application sets. The run records say it as they say the rest: `source: import`, tier

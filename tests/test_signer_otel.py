@@ -442,6 +442,23 @@ class TestAgents(Signer):
         self.assertEqual(len(self.events()), n)
         self.assertEqual(self.where()["00000000000000d1"], RESEARCH_RUN)
 
+    def test_a_retried_span_is_found_in_its_agents_run_after_a_restart_too(self):
+        s = self.open()
+        self.post(s, body(*nested()))
+        n = len(self.events())
+        s.close()
+        s = self.open()
+        self.assertEqual(self.post(s, body(tool("00000000000000d1", RUNNING, 17, 20))), (200, {}))
+        self.assertEqual(len(self.events()), n)
+
+    def test_a_span_sent_twice_in_one_request_is_written_once_and_does_not_multiply_its_children(self):
+        s = self.open()
+        ids = [f"{0xf000 + i:016x}" for i in range(40)]
+        chain = [agent(sid, f"a{i}", ids[i - 1] if i else None, i, 900) for i, sid in enumerate(ids)]
+        self.assertEqual(self.post(s, body(*chain, *chain, tool("00000000000000d9", ids[-1], 50, 60), tool("00000000000000d9", ids[-1], 50, 60)))[0], 200)
+        self.assertEqual(len(self.events("run.registered")), 40)
+        self.assertEqual(len(self.events("tool.call")), 1)
+
     def test_parallel_agents_that_all_start_before_their_calls_are_not_all_open_at_once(self):
         s = self.open(limits=Limits(open_runs=3))
         agents = [agent(f"{0xc00 + i:016x}", f"worker-{i}", ORCH, 1 + i, 90) for i in range(8)]

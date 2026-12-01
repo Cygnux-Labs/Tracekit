@@ -81,7 +81,7 @@ def tree_order(items, where):
         for it in stack[-1]:
             out.append(it)
             if it[1] == "agent":
-                stack.append(iter(below.get(it[0]["span_id"], ())))
+                stack.append(iter(below.pop(it[0]["span_id"], ())))   # once, whatever copies of the span came
                 break
         else:
             stack.pop()
