@@ -42,7 +42,7 @@ In order:
     those hashes; a made-up or edited citation fails.
 15. **Live constraints**: a call held by one must be an ask that comes after its `constraint.added`.
 16. **Ext names**: those it knows get lines of their own (`gateway amendments`, `openshell policy`,
-    `workspace effects`); any other gets a `not interpreted` warning.
+    `workspace effects`, `signer outages`); any other gets a `not interpreted` warning.
 
 It then reports, without failing on them: gaps, capture coverage (an edited tool result,
 `reconcile.result_mismatch`, counts as unreconciled), the coverage matrix, observers or kernel sensors that lost

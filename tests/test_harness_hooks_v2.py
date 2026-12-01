@@ -918,6 +918,15 @@ class Mapping(HarnessCase):
         self.assertEqual(code, 0, err)
         self.assertNotIn("said", [c.args[-1] for c in state.call_args_list])
 
+    def test_opencode_kilo_and_goose_never_read_a_named_transcript_as_geminis(self):
+        """#1228's review: none of them sends a transcript Tracekit reads; one a payload named was read as Gemini CLI's
+        chat and labelled google."""
+        for harness in ("opencode", "kilo", "goose"):
+            with self.subTest(harness), mock.patch.object(harness_hooks, "_read") as read:
+                harness_hooks.said_since(harness, {"session_id": f"{harness}-said", "hook_event_name": "PreToolUse",
+                                                   "transcript_path": "/tmp/t.jsonl"}, io.StringIO())
+            read.assert_not_called()
+
     def test_droid_missing_session_or_malformed_payload_blocks_the_call(self):
         code, out, err = self.hook("droid", {"hook_event_name": "PreToolUse", "tool_name": "Execute",
                                              "tool_input": {"command": "ls"}})
