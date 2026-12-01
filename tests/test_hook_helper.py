@@ -22,7 +22,7 @@ from unittest import mock
 
 import pytest
 
-from factories import machine_scale
+from factories import machine_scale, start_dev_signer
 from tracekit import doctor, install
 from tracekit.integrations import claude_code, hook_client
 from tracekit.sdk import autospawn
@@ -250,6 +250,7 @@ class Helper(unittest.TestCase):
         return mine
 
     def test_the_payloads_of_the_hook_tests_come_out_as_their_own_process_prints_them(self):
+        start_dev_signer()
         self.start_helper()
         seen = {}
         steps = [
@@ -281,6 +282,7 @@ class Helper(unittest.TestCase):
     def test_recorded_payloads_of_every_harness_come_out_as_their_own_process_prints_them(self):
         """The hook must take any payload the same way in both: the recorded ones of tests/data/harness/, whatever
         harness's shape they are in, with no event on the command line (the payload names it, or none)."""
+        start_dev_signer()   # most aren't a PreToolUse: their hook waits 20 s at most for a signer it starts
         self.start_helper()
         cases = []
         for path in sorted(glob.glob(os.path.join(ROOT, "tests", "data", "harness", "*.json"))):
@@ -300,6 +302,7 @@ class Helper(unittest.TestCase):
         self.assertFalse(os.path.exists(self.note))
 
     def test_a_client_with_no_helper_runs_the_hook_and_says_why(self):
+        start_dev_signer()
         start = {"hook_event_name": "SessionStart", "session_id": "a", "source": "startup"}
         code, out, err = self.call(start, ("SessionStart",), False)
         self.assertEqual((code, out), (0, ""), err)
@@ -314,6 +317,7 @@ class Helper(unittest.TestCase):
         """#1235's review: with a directory where hook-helper.started goes, starting a helper raised, and the client's
         traceback failed SessionStart, blocked every PreToolUse and left PostToolUse unrecorded. Any error before "go"
         runs the full hook."""
+        start_dev_signer()
         marker = os.path.join(self.run_dir, hook_client.STARTED)
         os.mkdir(marker)
         os.utime(marker, (time.time() - 3600,) * 2)   # older than RESTART_S: the client tries to start one
@@ -370,6 +374,7 @@ class Helper(unittest.TestCase):
     def test_a_payload_the_harness_writes_slowly_still_goes_through_the_helper(self):
         """The client reads the payload before it connects, so the helper's wait for "go" covers only sending it
         (#1235's review: a "go" sent after the child's deadline ran the call through the full hook, or not at all)."""
+        start_dev_signer()
         self.start_helper(QUICK)
         command = install._hook_command(install.V2_HOOK, args=("SessionStart",), pre=False)
         payload = json.dumps({"hook_event_name": "SessionStart", "session_id": "slow", "source": "startup",
@@ -384,6 +389,7 @@ class Helper(unittest.TestCase):
         self.assertFalse(os.path.exists(self.note), "the call did not go through the helper")
 
     def test_the_switch_off_starts_no_helper_and_runs_the_hook(self):
+        start_dev_signer()
         start = {"hook_event_name": "SessionStart", "session_id": "a", "source": "startup"}
         self.assertEqual(self.call(start, ("SessionStart",), False, **{hook_client.ON: "0"})[:2], (0, ""))
         mine = {hook_client.SOCK, hook_client.STARTED, hook_client.LOG, hook_client.FALLBACK_NOTE}
@@ -393,10 +399,13 @@ class Helper(unittest.TestCase):
         """The child takes the call's environment, TZ too, which glibc reads only at tzset() (#1235's review): the line
         that says since when the signer isn't answering (time.strftime) showed the helper's zone on Linux. A held call's
         "expires" came out right only because datetime.strptime's first use in the child calls tzset() itself."""
+        start_dev_signer()   # a SessionStart that starts it waits 20 s at most, which a loaded runner can outlast
         self.start_helper(TZ="UTC0")
         for tz, hours in (("JST-9", 9), ("EST5", -5)):
             base = {"session_id": f"tz{hours}", "transcript_path": self.transcript, "cwd": self.cwd}
-            self.call({**base, "hook_event_name": "SessionStart", "source": "startup"}, ("SessionStart",), False)
+            code, out, err = self.call({**base, "hook_event_name": "SessionStart", "source": "startup"},
+                                       ("SessionStart",), False)
+            self.assertEqual(code, 0, err)
             with open(claude_code._state(base["session_id"])) as f:
                 st = json.load(f)
             with open(claude_code._state(base["session_id"]), "w") as f:   # an outage lets an ls run, and says so
@@ -843,6 +852,7 @@ class Helper(unittest.TestCase):
         Code's transcript, which the run's tailer reads, shows the call, so the run closes with reconcile.hook_missing
         for it. It needs a run a real hook event registered (the tailer starts there) and a close (SessionEnd, or the
         run's idle_s of 3600 s): a fake that answers every event from the first leaves no run at all."""
+        start_dev_signer()
         off = {hook_client.ON: "0"}
         base = {"session_id": "bs", "transcript_path": self.transcript, "cwd": self.cwd}
         self.call({**base, "hook_event_name": "SessionStart", "source": "startup"}, ("SessionStart",), False, **off)
