@@ -1290,6 +1290,51 @@ class CodeBuddyDeferredCalls(HarnessCase):
                           for name, ti in (wrapper, ("Monitor", {"command": "tail -f build.log"}))], [2, 2])
         self.assertEqual(claude_code._load(claude_code._state("cb-deny", claude_code.TALLY))["stopped"], 1)
 
+    def test_two_different_calls_under_one_id_are_two_stopped_calls(self):
+        """A model that writes its own ids may give two calls one (#799): counting by the id alone said "1 stopped"."""
+        self.setUp(Engine({"deny": [{"id": "R-MON", "tool": "^Monitor$", "pattern": "^"}]}))
+        base = {"session_id": "cb-two", "transcript_path": None, "cwd": "/w"}
+        self.assertEqual(self.hook("codebuddy", {**base, "hook_event_name": "SessionStart", "source": "startup"})[0], 0)
+        self.assertEqual([self.hook("codebuddy", {**base, "hook_event_name": "PreToolUse", "tool_name": "Monitor",
+                                                  "tool_input": {"command": c}, "call_id": "call_s1",
+                                                  "tool_use_id": "call_s1"})[0]
+                          for c in ("tail -f build.log", "tail -f test.log")], [2, 2])
+        self.assertEqual(claude_code._load(claude_code._state("cb-two", claude_code.TALLY))["stopped"], 2)
+
+    def test_a_deferred_call_stopped_while_the_signer_is_down_is_one_stopped_call(self):
+        """The hook keeps the events of a run that fails closed while the signer is down, and blocks the call: that
+        path had its own counter, and said "2 stopped" for one deferred call."""
+        base = {"session_id": "cb-down", "transcript_path": None, "cwd": "/w"}
+        self.assertEqual(self.hook("codebuddy", {**base, "hook_event_name": "SessionStart", "source": "startup"})[0], 0)
+        path = claude_code._state("cb-down")
+        state = dict(claude_code._load(path), fail_modes={"default": "closed"})
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(state, f)
+        os.environ["TRACEKIT_SIGNER"] = os.path.join(self.dir, "nowhere.sock")
+        wrapper = ("DeferExecuteTool", {"toolName": "Monitor", "params": json.dumps({"command": "tail -f build.log"})})
+        self.assertEqual([self.hook("codebuddy", {**base, "hook_event_name": "PreToolUse", "tool_name": name,
+                                                  "tool_input": ti, "call_id": "call_s1", "tool_use_id": "call_s1"})[0]
+                          for name, ti in (wrapper, ("Monitor", {"command": "tail -f build.log"}))], [2, 2])
+        self.assertEqual(claude_code._load(claude_code._state("cb-down", claude_code.TALLY))["stopped"], 1)
+
+    def test_a_tally_the_agent_spoiled_never_hides_why_a_call_was_stopped(self):
+        """The tally is a file in the session's state, which the agent can write: one it left unreadable or with a
+        wrong shape made the hook print its own error instead of the deny the person needs."""
+        self.setUp(Engine({"deny": [{"id": "R-MON", "tool": "^Monitor$", "pattern": "^"}]}))
+        base = {"session_id": "cb-bad", "transcript_path": None, "cwd": "/w"}
+        self.assertEqual(self.hook("codebuddy", {**base, "hook_event_name": "SessionStart", "source": "startup"})[0], 0)
+        tally = claude_code._state("cb-bad", claude_code.TALLY)
+        for i, spoiled in enumerate(('{"stopped": 1, "stopped_ids": null}', '{"stopped": "x", "stopped_ids": 7}', "{")):
+            with self.subTest(spoiled):
+                with open(tally, "w", encoding="utf-8") as f:
+                    f.write(spoiled)
+                code, _, err = self.hook("codebuddy", {**base, "hook_event_name": "PreToolUse", "tool_name": "Monitor",
+                                                       "tool_input": {"command": f"tail -f {i}.log"},
+                                                       "call_id": f"call_b{i}", "tool_use_id": f"call_b{i}"})
+                self.assertEqual(code, 2)
+                self.assertIn("R-MON", err)
+                self.assertNotIn("hook error", err)
+
     def test_a_reused_id_of_another_call_leaves_that_calls_result(self):
         """#799's review: a different call under an id that is still open (a model that writes its own ids) is blocked;
         the open call's decision is left for its own PostToolUse, which records what it really returned."""
@@ -1549,7 +1594,7 @@ class OnTheDevPolicy(HarnessCase):
         self.assertEqual((code, json.loads(out)["decision"]), (2, "deny"))
         aid = err.split()[4]
         self.assertRegex(json.loads(out)["reason"],   # what Gemini CLI shows the person and the model
-                         rf"\(TK-A004(, TK-F\d+)*\), expires \d\d:\d\d (?:[A-Z]{{2,5}}|[+-]\d{{2,4}})\.\nWhy: .*\n(Instead: .*\n)?Person: "
+                         rf"\(TK-A004(, TK-F\d+)*\), expires \d\d:\d\d (?:[A-Za-z]{{2,5}}|[+-]\d{{2,4}})\.\nWhy: .*\n(Instead: .*\n)?Person: "
                          rf"(.*; )?allow once with `tracekit approvals( --signer \S+)? approve {aid}`[;.]")
         pre["tool_input"]["additional_permissions"] = {"network": False}
         self.assertEqual(self.hook("gemini", pre)[0], 0)
@@ -1570,7 +1615,7 @@ class OnTheDevPolicy(HarnessCase):
         cmd = {"CommandLine": "mkdir -p /tmp/x", "BypassSandbox": True}
         code, out, err = self.hook("antigravity", pre(3, "run_command", cmd), "PreToolUse")   # held: blocked at once
         self.assertEqual((code, json.loads(out)["decision"]), (0, "deny"))
-        self.assertRegex(json.loads(out)["reason"], r"\(TK-A003\), expires \d\d:\d\d (?:[A-Z]{2,5}|[+-]\d{2,4})\.\nWhy: .*\n(Instead: .*\n)?"
+        self.assertRegex(json.loads(out)["reason"], r"\(TK-A003\), expires \d\d:\d\d (?:[A-Za-z]{2,5}|[+-]\d{2,4})\.\nWhy: .*\n(Instead: .*\n)?"
                                                     r"Person: (look with `tracekit approvals (--signer \S+ )?show apr-\w+`; )?"
                                                     r"allow once with `tracekit approvals (--signer \S+ )?approve apr-\w+`[;.]")
         self.assertEqual(self.hook("antigravity", pre(4, "run_command", dict(cmd, BypassSandbox=False)), "PreToolUse")[:2],

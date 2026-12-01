@@ -371,13 +371,17 @@ def _bump(sid, change):
         files.write_json(path, t)
 
 
-def _count_stopped(t, tid):
-    """Add one stopped call to the tally `t`, once per tool call id: a harness may decide one call twice.
-    lean: it remembers the last 1,000 ids, so a call decided again after 1,000 others counts again; never in practice"""
-    ids = t.get("stopped_ids", [])
-    if tid not in ids:   # (_event refuses an event without a tool_use_id)
-        t["stopped"] = t.get("stopped", 0) + 1
-        t["stopped_ids"] = [*ids, tid][-1000:]
+def _count_stopped(t, tid, tool, args):
+    """Add one stopped call to the tally `t`, once per call: a harness may decide one call twice under one tool call id
+    (CodeBuddy Code's deferred tools). Two different calls that share an id (a model that writes its own) count as two;
+    the same call under the same id counts once, as the harness gives the two no other difference.
+    lean: it remembers the last 1,000 calls, so one decided again after 1,000 others counts again; never in practice"""
+    key = [tid, event_hash({"tool": tool, "args": args})]   # (_event refuses an event without a tool_use_id)
+    ids, n = t.get("stopped_ids"), t.get("stopped")
+    ids = ids if isinstance(ids, list) else []   # the tally is a file the agent can write
+    if key not in ids:
+        t["stopped"] = (n if isinstance(n, int) else 0) + 1
+        t["stopped_ids"] = [*ids, key][-1000:]
 
 
 def _count(t, tool, args, risky, ok=True):
@@ -691,9 +695,10 @@ def _spool_outage(sid, p, name, seq, decision, why):
     used = max((_next_seq(sid) or 0) - (seq or 0), 0) if isinstance(seq, int) else 0
     try:
         kept = _spool_keep(sid, _spool_fields(p, name, decision, why), used, seq if used else None)
-        with contextlib.suppress(OSError):   # (the turn's summary counts the call the hook stopped, or let run, as a live one)
+        with contextlib.suppress(OSError, ValueError):   # (the turn's summary counts the call the hook stopped, or let run, as a live one)
             if decision == "blocked":
-                _bump(sid, lambda t: t.update(stopped=t.get("stopped", 0) + 1))
+                _bump(sid, lambda t: _count_stopped(t, p.get("tool_use_id"), p.get("tool_name") or "?",
+                                                    p.get("tool_input")))
             elif name in ("PostToolUse", "PostToolUseFailure") and kept[0] and _outcome(p)[1]:
                 _bump(sid, lambda t: _count(t, p.get("tool_name"), p.get("tool_input"), None))
         return kept
@@ -1123,8 +1128,8 @@ def _pre(client, p, sid, tid, end=None):
     def block(msg, refused=None):
         cap()
         _not_run(client, sid, tid, msg, event_hash({"tool": tool, "args": args}), refused)
-        with contextlib.suppress(OSError):   # (the summary's count: no reason to let the call run)
-            _bump(sid, lambda t: _count_stopped(t, tid))
+        with contextlib.suppress(OSError, ValueError):   # (the summary's count: no reason to let the call run or hide why not)
+            _bump(sid, lambda t: _count_stopped(t, tid, tool, args))
         return _block(msg, _what(tool, args), _at(run, d))
 
     def keep(**more):

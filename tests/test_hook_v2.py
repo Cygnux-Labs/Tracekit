@@ -1669,7 +1669,7 @@ class HeldCalls(unittest.TestCase):
         # #519, #587: why, what to do instead, the person's commands ready to paste in Claude Code (`!` runs them as
         # the person), and what the agent does
         head, why, instead, person, agent = err.strip().split("\n")
-        self.assertRegex(head, rf"^\[tracekit\] HELD, nothing ran: {aid} \(TK-A032\), expires \d\d:\d\d (?:[A-Z]{{2,5}}|[+-]\d{{2,4}})\.$")
+        self.assertRegex(head, rf"^\[tracekit\] HELD, nothing ran: {aid} \(TK-A032\), expires \d\d:\d\d (?:[A-Za-z]{{2,5}}|[+-]\d{{2,4}})\.$")
         self.assertTrue(why.startswith("Why: ") and why.endswith("uploading to cloud storage"), why)
         self.assertTrue(instead.startswith("Instead: Have a person approve the held call"), instead)
         self.assertEqual(person, f"Person: look with `! tracekit approvals show {aid}`; allow once with "
