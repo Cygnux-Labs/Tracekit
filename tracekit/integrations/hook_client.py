@@ -170,8 +170,8 @@ def fallback(stdin, argv, d=None):
         except OSError:
             os.close(r)
             os.close(w)
-            name = os.path.join(d, f"hook-helper.stdin.{os.getpid()}")
-            r = os.open(name, os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            import tempfile
+            r, name = tempfile.mkstemp(prefix="hook-helper.stdin.", dir=d)   # a new 0600 file, never one already there
             os.unlink(name)
             write(r, stdin)
             os.lseek(r, 0, os.SEEK_SET)
