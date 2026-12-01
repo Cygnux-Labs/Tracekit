@@ -231,6 +231,12 @@ def serve():
     except OSError:   # one helper per runtime dir
         return
     _me, kept = os.getpid(), os.fstat(held)
+    for name in os.listdir(_dir):   # a socket a helper killed between its bind and its move left (listen)
+        if name.startswith(".hh") and name[3:].isdigit():
+            try:
+                os.unlink(os.path.join(_dir, name))
+            except OSError:
+                pass
     idle = float(os.environ.get(IDLE_ENV) or IDLE_S)
     warm()
     _started, _loaded = hook_client.stamp(), snapshot()
@@ -256,7 +262,10 @@ def serve():
                     srv.close()
                     srv, mine = listen(path)
                 continue
-            conn, _ = srv.accept()
+            try:
+                conn, _ = srv.accept()
+            except ConnectionAbortedError:   # a client gone before its accept; any other error ends the helper (logged)
+                continue
             last = time.monotonic()
             try:
                 if not ours(conn):

@@ -58,6 +58,20 @@ ECHO = "import os, sys; print(os.getpid(), len(sys.stdin.buffer.read()))"
 # a helper to which every peer is another user's
 OTHER_UID = ("import sys; sys.path.insert(0, sys.argv[1]); from tracekit.integrations import hook_helper; "
              "hook_helper.peer_uid = lambda conn: -1; hook_helper.serve()")
+# a helper whose first accept() fails as BSD's does for a client gone between its connect and the accept
+ABORTED = """
+import socket, sys
+real, once = socket.socket.accept, []
+def accept(self):
+    if not once:
+        once.append(1)
+        raise ConnectionAbortedError(53, "Software caused connection abort")
+    return real(self)
+socket.socket.accept = accept
+sys.path.insert(0, sys.argv[1])
+from tracekit.integrations.hook_helper import serve
+serve()
+"""
 # the client with no process to spare: fork fails as it does at a process limit (EAGAIN)
 NO_FORK = """
 import errno, os, sys
@@ -700,6 +714,22 @@ class Helper(unittest.TestCase):
         self.start_helper(TRACEKIT_HOOK_HELPER_IDLE="1")
         wait(lambda: not os.path.exists(self.sock), "it did not end", 10)
         wait(lambda: hook_helper.pid(self.run_dir) is None, "it still holds its lock", 10)
+
+    def test_a_connection_aborted_before_its_accept_does_not_end_the_helper(self):
+        helper = self.start_helper(ABORTED)
+        code, out, err = self.call({"hook_event_name": "PreToolUse", "tool_name": "Read", "session_id": "ab",
+                                    "tool_input": {"file_path": "/etc/hosts"}, "tool_use_id": "a1",
+                                    "transcript_path": self.transcript, "cwd": self.cwd}, ("PreToolUse",), True)
+        self.assertEqual(code, 0, err)
+        self.assertFalse(os.path.exists(self.note), "the call did not go through the helper")
+        self.assertIsNone(helper.poll())
+
+    def test_a_socket_a_helper_left_between_its_bind_and_its_move_is_removed_by_the_next(self):
+        left = os.path.join(self.run_dir, ".hh99999")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:   # bound, never moved: its helper was killed
+            s.bind(left)
+        self.start_helper()
+        self.assertFalse(os.path.lexists(left))
 
     def test_a_helper_whose_lock_file_is_removed_or_replaced_ends(self):
         """#1235's re-review: a helper whose lock file was removed or replaced ran on, holding a lock on a file no
