@@ -373,9 +373,9 @@ def _count_stopped(t, tid):
     """Add one stopped call to the tally `t`, once per tool call id: a harness may decide one call twice.
     lean: it remembers the last 1,000 ids, so a call decided again after 1,000 others counts again; never in practice"""
     ids = t.get("stopped_ids", [])
-    if tid is None or tid not in ids:
+    if tid not in ids:   # (_event refuses an event without a tool_use_id)
         t["stopped"] = t.get("stopped", 0) + 1
-        t["stopped_ids"] = [*ids, tid][-1000:] if tid is not None else ids
+        t["stopped_ids"] = [*ids, tid][-1000:]
 
 
 def _count(t, tool, args, risky, ok=True):

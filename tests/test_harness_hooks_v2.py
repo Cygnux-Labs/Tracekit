@@ -1270,6 +1270,17 @@ class CodeBuddyDeferredCalls(HarnessCase):
                          [(False, decisions[1]["decision_id"])])
         self.assertEqual([e["data"]["kind"] for e in events if e["type"] == "capture.gap"], [])
 
+    def test_a_denied_deferred_call_is_one_stopped_call_in_the_summary(self):
+        """The session summary said "2 stopped" for one deferred call: both of its PreToolUse events are blocked."""
+        self.setUp(Engine({"deny": [{"id": "R-MON", "tool": "^Monitor$", "pattern": "^"}]}))
+        base = {"session_id": "cb-deny", "transcript_path": None, "cwd": "/w"}
+        self.assertEqual(self.hook("codebuddy", {**base, "hook_event_name": "SessionStart", "source": "startup"})[0], 0)
+        wrapper = ("DeferExecuteTool", {"toolName": "Monitor", "params": json.dumps({"command": "tail -f build.log"})})
+        self.assertEqual([self.hook("codebuddy", {**base, "hook_event_name": "PreToolUse", "tool_name": name,
+                                                  "tool_input": ti, "call_id": "call_s1", "tool_use_id": "call_s1"})[0]
+                          for name, ti in (wrapper, ("Monitor", {"command": "tail -f build.log"}))], [2, 2])
+        self.assertEqual(claude_code._load(claude_code._state("cb-deny", claude_code.TALLY))["stopped"], 1)
+
     def test_a_reused_id_of_another_call_leaves_that_calls_result(self):
         """#799's review: a different call under an id that is still open (a model that writes its own ids) is blocked;
         the open call's decision is left for its own PostToolUse, which records what it really returned."""
