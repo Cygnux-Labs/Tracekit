@@ -582,8 +582,8 @@ class Translator(observe.Translator):
         if t == "input.observed":   # with its kept content when it was read (wanted): what TIPS' lessons read
             kept = self.content.pop((e["run_id"], e.get("run_seq")), None)
             agent, _, rest = str(d.get("source")).partition(":hook-decided:")
-            if rest and d.get("trust") == "untrusted":   # (claude_code._flush_decided: the hook's account; a trusted
-                # one is no hook's, and reads as any input). A hook decides a call itself only in dev mode, where the
+            if rest and d.get("trust") == "untrusted":   # (a store from before the spool: its hook sent these as its
+                # account; a trusted one is no hook's, and reads as any input). A hook decides a call itself only in dev mode, where the
                 # signer runs as the agent's user: under another signer it is unexpected
                 decision, _, tool = rest.partition(":")
                 odd = self.isolation.get(e["run_id"]) not in (None, "same-user")
