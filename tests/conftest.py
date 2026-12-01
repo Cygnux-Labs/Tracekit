@@ -129,13 +129,16 @@ def _no_shell_env():
     # and a runtime dir of the session's own: the per-user one is a developer's own dev signer's (a test that set none
     # recorded into its store) and, on Windows, inside the dev data dir (#516's CI)
     run = tempfile.mkdtemp(prefix="tk-run-", dir="/tmp" if os.name == "posix" else None)   # short: socket paths
+    client = tempfile.mkdtemp(prefix="tk-client-")   # a hook run in process without its own client home wrote the developer's real ~/.tracekit-client
     with pytest.MonkeyPatch.context() as mp:
         for k in SHELL_ENV:
             mp.delenv(k, raising=False)
         mp.setenv("TRACEKIT_RUNTIME_DIR", run)
+        mp.setenv("TRACEKIT_CLIENT_HOME", client)
         mp.setenv("TRACEKIT_NOTIFY", "0")   # a held call in a test must not pop a notification on a developer's desktop
         mp.setenv("TRACEKIT_VIEW_LINKS", "0")   # a dev signer in a test starts no viewer
         yield
+    shutil.rmtree(client, ignore_errors=True)
     for d in [run, *glob.glob(run + "-*")]:   # and the side dirs (autospawn._side) of other HOMEs' signers
         try:   # a dev signer a test started there and left running
             from tracekit.sdk import autospawn
@@ -163,6 +166,23 @@ def _isolated_env():
         urllib.request.install_opener(None)
         pytest.fail(f"urlopen ran under this test's proxy settings {leaked}: give it an opener of its own "
                     "(urllib.request.build_opener) or run it in a child process")
+
+
+@pytest.fixture(autouse=True)
+def _empty_client_home():
+    """The session's client home carries config.json and runs/ from one test to the next unless it is emptied."""
+    yield
+    home = os.environ.get("TRACEKIT_CLIENT_HOME")
+    if home and os.path.isdir(home) and os.path.basename(home).startswith("tk-client-"):
+        for name in os.listdir(home):
+            path = os.path.join(home, name)
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
 
 
 # The real home's Tracekit folders, each with what places it, as the session starts. A test that makes one wrote outside
