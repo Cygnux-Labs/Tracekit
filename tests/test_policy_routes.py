@@ -1592,15 +1592,20 @@ class WindowsPrograms(unittest.TestCase):
                     self.assertEqual((got["verdict"], got["rule_ids"]), (want["verdict"], want["rule_ids"]))
 
     def test_an_unmapped_tools_sql_behind_explain_analyze_or_a_paren_is_held(self):
-        # #975, through the signer's own reading: EXPLAIN ANALYZE runs the statement, and sql_query and stmt name SQL
+        # #975, through the signer's own reading: EXPLAIN ANALYZE runs the statement, and sql_query and stmt name SQL.
+        # The signer also decides an unmapped tool's SQL as a SQL call's (evaluate), so the statement gets what a SQL
+        # tool's gets on the same pack: TK-DB001 and TK-DB003 deny it as written (asked under the default posture)
         for backend in BACKENDS:
             e = self.engines[("dev", backend)]
-            for args in ({"statement": "EXPLAIN (ANALYZE) DELETE FROM users;"}, {"stmt": "DROP TABLE users;"},
-                         {"sql_query": "DROP TABLE users;"},
-                         {"statement": "(WITH d AS (DELETE FROM users RETURNING *) SELECT * FROM d);"}):
+            for args, rule in (({"statement": "EXPLAIN (ANALYZE) DELETE FROM users;"}, "TK-DB003"),
+                               ({"stmt": "DROP TABLE users;"}, "TK-DB001"), ({"sql_query": "DROP TABLE users;"}, "TK-DB001"),
+                               ({"statement": "(WITH d AS (DELETE FROM users RETURNING *) SELECT * FROM d);"}, "TK-DB003")):
                 with self.subTest(engine=backend, args=args):
                     got = svc.evaluate(e, "acme_runner", args)[0]
-                    self.assertEqual((got["verdict"], "TK-A062" in got["rule_ids"]), ("ask", True), got)
+                    sql = svc.evaluate(e, "execute_sql", {"sql": next(iter(args.values()))})[0]
+                    self.assertEqual((got["verdict"], "TK-A062" in got["rule_ids"], rule in got["rule_ids"]),
+                                     ("deny", True, True), got)
+                    self.assertEqual(got["verdict"], sql["verdict"])
 
     def test_base_name(self):
         for word, name in (("C:\\Git\\bin\\Bash.EXE", "bash"), ("/usr/bin/git", "git"), (".\\x.sh", "x.sh"),
