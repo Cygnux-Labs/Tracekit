@@ -1317,22 +1317,51 @@ class CodeBuddyDeferredCalls(HarnessCase):
                           for name, ti in (wrapper, ("Monitor", {"command": "tail -f build.log"}))], [2, 2])
         self.assertEqual(claude_code._load(claude_code._state("cb-down", claude_code.TALLY))["stopped"], 1)
 
+    SPOILED = ('{"stopped": 1, "stopped_ids": null}', '{"stopped": "x", "stopped_ids": 7}', "{", "[1]", "5", '"x"',
+               TOO_DEEP_JSON)
+
+    def spoil(self, sid, spoiled):
+        with open(claude_code._state(sid, claude_code.TALLY), "w", encoding="utf-8") as f:
+            f.write(spoiled)
+
     def test_a_tally_the_agent_spoiled_never_hides_why_a_call_was_stopped(self):
         """The tally is a file in the session's state, which the agent can write: one it left unreadable or with a
-        wrong shape made the hook print its own error instead of the deny the person needs."""
+        wrong shape made the hook print its own error instead of the deny the person needs, and the session's end fail
+        before it closed the run."""
         self.setUp(Engine({"deny": [{"id": "R-MON", "tool": "^Monitor$", "pattern": "^"}]}))
         base = {"session_id": "cb-bad", "transcript_path": None, "cwd": "/w"}
         self.assertEqual(self.hook("codebuddy", {**base, "hook_event_name": "SessionStart", "source": "startup"})[0], 0)
-        tally = claude_code._state("cb-bad", claude_code.TALLY)
-        for i, spoiled in enumerate(('{"stopped": 1, "stopped_ids": null}', '{"stopped": "x", "stopped_ids": 7}', "{")):
-            with self.subTest(spoiled):
-                with open(tally, "w", encoding="utf-8") as f:
-                    f.write(spoiled)
+        for i, spoiled in enumerate(self.SPOILED):
+            with self.subTest(spoiled[:40]):
+                self.spoil("cb-bad", spoiled)
                 code, _, err = self.hook("codebuddy", {**base, "hook_event_name": "PreToolUse", "tool_name": "Monitor",
                                                        "tool_input": {"command": f"tail -f {i}.log"},
                                                        "call_id": f"call_b{i}", "tool_use_id": f"call_b{i}"})
                 self.assertEqual(code, 2)
                 self.assertIn("R-MON", err)
+                self.assertNotIn("hook error", err)
+        self.spoil("cb-bad", "{")
+        code, _, err = self.hook("codebuddy", {**base, "hook_event_name": "SessionEnd", "reason": "other"})
+        self.assertEqual((code, "hook error" in err), (0, False), err)
+
+    def test_a_tally_the_agent_spoiled_never_makes_a_kept_call_read_as_unrecorded(self):
+        """While the signer is down the hook keeps the call, then counts it: a spoiled tally made the count fail after
+        the call was kept, and the person read that it was not being recorded."""
+        base = {"session_id": "cb-bad-down", "transcript_path": None, "cwd": "/w"}
+        self.assertEqual(self.hook("codebuddy", {**base, "hook_event_name": "SessionStart", "source": "startup"})[0], 0)
+        path = claude_code._state("cb-bad-down")
+        state = dict(claude_code._load(path), fail_modes={"default": "closed"})
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(state, f)
+        os.environ["TRACEKIT_SIGNER"] = os.path.join(self.dir, "nowhere.sock")
+        for i, spoiled in enumerate(self.SPOILED):
+            with self.subTest(spoiled[:40]):
+                self.spoil("cb-bad-down", spoiled)
+                code, _, err = self.hook("codebuddy", {**base, "hook_event_name": "PreToolUse", "tool_name": "Monitor",
+                                                       "tool_input": {"command": f"tail -f {i}.log"},
+                                                       "call_id": f"call_d{i}", "tool_use_id": f"call_d{i}"})
+                self.assertEqual(code, 2)
+                self.assertNotIn("not being recorded", err)
                 self.assertNotIn("hook error", err)
 
     def test_a_reused_id_of_another_call_leaves_that_calls_result(self):

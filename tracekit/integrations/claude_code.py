@@ -361,14 +361,28 @@ def _may_ask(client, p):
         and not system_signer(client.signer)
 
 
+def _read(path):
+    """A session state file (the tally, a call's state), or None. The agent can write these files: one that doesn't
+    parse reads as missing, never as the hook's own error."""
+    try:
+        return _load(path)
+    except (ValueError, RecursionError):
+        return None
+
+
+def _tally(sid):
+    """The session's tally (TALLY); one that isn't a JSON object reads as empty."""
+    t = _read(_state(sid, TALLY))
+    return t if isinstance(t, dict) else {}
+
+
 def _bump(sid, change):
     """Change the session's tally (TALLY) under the session lock, as _run sends under it."""
     with open(_state(sid)[:-len(".json")] + ".lock", "a") as lk:
         lock_file(lk)
-        path = _state(sid, TALLY)
-        t = _load(path) or {}
+        t = _tally(sid)
         change(t)
-        files.write_json(path, t)
+        files.write_json(_state(sid, TALLY), t)
 
 
 def _count_stopped(t, tid, tool, args):
@@ -405,7 +419,7 @@ def _open_calls(sid):
     st = _load(_state(sid))
     if not st:
         return []
-    calls = [(path, _load(path)) for path in glob.glob(glob.escape(_state(sid)[:-len(".json")]) + ".*.json")]
+    calls = [(path, _read(path)) for path in glob.glob(glob.escape(_state(sid)[:-len(".json")]) + ".*.json")]
     return [(path, c) for path, c in calls if isinstance(c, dict) and c.get("run_id") == st["run_id"]
             and "tool_call_id" in c]
 
@@ -418,7 +432,7 @@ def _unanswered(sid):
 
 def _so_far(sid):
     """What `_summary` reads from the session's own state files: its tally and the calls its prompt left unanswered."""
-    return _load(_state(sid, TALLY)) or {}, _unanswered(sid)
+    return _tally(sid), _unanswered(sid)
 
 
 def _summary(client, run, sid, so_far=None):
@@ -695,7 +709,7 @@ def _spool_outage(sid, p, name, seq, decision, why):
     used = max((_next_seq(sid) or 0) - (seq or 0), 0) if isinstance(seq, int) else 0
     try:
         kept = _spool_keep(sid, _spool_fields(p, name, decision, why), used, seq if used else None)
-        with contextlib.suppress(OSError, ValueError):   # (the turn's summary counts the call the hook stopped, or let run, as a live one)
+        with contextlib.suppress(OSError):   # (the turn's summary counts the call the hook stopped, or let run, as a live one)
             if decision == "blocked":
                 _bump(sid, lambda t: _count_stopped(t, p.get("tool_use_id"), p.get("tool_name") or "?",
                                                     p.get("tool_input")))
@@ -1128,7 +1142,7 @@ def _pre(client, p, sid, tid, end=None):
     def block(msg, refused=None):
         cap()
         _not_run(client, sid, tid, msg, event_hash({"tool": tool, "args": args}), refused)
-        with contextlib.suppress(OSError, ValueError):   # (the summary's count: no reason to let the call run or hide why not)
+        with contextlib.suppress(OSError):   # (the summary's count: no reason to let the call run)
             _bump(sid, lambda t: _count_stopped(t, tid, tool, args))
         return _block(msg, _what(tool, args), _at(run, d))
 
@@ -1740,7 +1754,7 @@ def _unfinished(client, sid):
     or whose transcript can't be read) is completed as an error, so the signer doesn't write a decided_not_completed
     gap for each; a prompted one that ran gets the signer's executed_against_policy gap."""
     for path in glob.glob(glob.escape(_state(sid)[:-len(".json")]) + ".*.json"):
-        call, st = _load(path), _load(_state(sid))
+        call, st = _read(path), _load(_state(sid))
         if isinstance(call, dict) and st and call.get("run_id") == st["run_id"] and "tool_call_id" in call:
             try:
                 why = call.get("prompted") and call.get("approval_id") and _unrun_reason(
