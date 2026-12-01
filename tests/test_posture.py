@@ -394,6 +394,23 @@ class Carriers(unittest.TestCase):
                     with self.subTest(pack=pack, tool=tool, normal=cmd):
                         self.assertIn(svc.evaluate(e, tool, {key: cmd})[0]["verdict"], ("allow", "flag"))
 
+    def test_a_database_drop_asks_through_a_tool_that_carries_sql(self):
+        """A tool no pack maps given SQL has it read as a SQL call's; an MCP tool whose name says it is a database's has
+        its destructive SQL held (TK-A041, TK-A086); a search tool's query text isn't SQL."""
+        from tracekit.signer import service as svc
+        for pack in ("dev.yaml", "server.yaml"):
+            e = engine(pack)
+            for tool, key in (("run_query", "query"), ("run_query", "sql"), ("warehouse", "statement"),
+                              ("mcp__db_exec", "statement"), ("mcp__postgres_run", "sql")):
+                for sql in ("DROP TABLE users", "TRUNCATE orders", "DELETE FROM accounts"):
+                    with self.subTest(pack=pack, tool=tool, sql=sql):
+                        self.assertEqual(svc.evaluate(e, tool, {key: sql})[0]["verdict"], "ask")
+                with self.subTest(pack=pack, tool=tool, sql="select"):
+                    self.assertNotEqual(svc.evaluate(e, tool, {key: "SELECT * FROM users LIMIT 5"})[0]["verdict"], "ask")
+            for tool in ("mcp__github__search_code", "mcp:docs/search"):
+                with self.subTest(pack=pack, tool=tool):
+                    self.assertNotEqual(svc.evaluate(e, tool, {"query": "delete from users"})[0]["verdict"], "ask")
+
     def test_a_call_with_more_commands_than_are_read_one_by_one_asks(self):
         from tracekit.signer import service as svc
         many = [f"echo {i}" for i in range(svc.MAX_COMMANDS - 1)]   # each a line, and the list one argv

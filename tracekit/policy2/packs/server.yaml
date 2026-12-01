@@ -10,7 +10,7 @@
 
 extends: [coding.yaml, browser.yaml, server-data.yaml, server-net.yaml, server-cloud.yaml, server-comms.yaml,
           server-core.yaml]
-version: '2026.11-server-28'
+version: '2026.11-server-29'
 description: server-hosted agents (coding, browser and server packs; irreversible actions ask; the rest, unmapped tools included, runs and is recorded)
 unknown_tools: ask
 
@@ -28,6 +28,8 @@ asked:
   - TK-DB002
   - TK-DB003
   - TK-A039
+  - TK-A041
+  - TK-A086
   - TK-A055
   - TK-A001
   - TK-A031

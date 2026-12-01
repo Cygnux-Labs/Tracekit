@@ -25,7 +25,7 @@
 # the coding pack flags an MCP call: the server parts' rules for them hold only the harmful forms.
 extends: [coding.yaml, browser.yaml, server-data.yaml, server-net.yaml, server-cloud.yaml, server-comms.yaml,
           server-core.yaml]
-version: '2026.11-dev-23'
+version: '2026.11-dev-24'
 description: dev default (agents run freely and everything is recorded; irreversible actions are held, the rest labelled; a demo deny and a demo ask)
 unknown_tools: flag
 # a call over 64 KiB, which the policy doesn't read: as written it waits for a person (TK-OVERSIZE as an ask) where the
@@ -47,6 +47,8 @@ asked:
   - TK-DB002
   - TK-DB003
   - TK-A039
+  - TK-A041
+  - TK-A086
   - TK-A055
   - TK-A001
   - TK-A031
