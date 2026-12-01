@@ -137,6 +137,8 @@
   "kit/vectors/run-writer.tkb": "cc8db9af4a77e04393f6b41bc5871176146aee1a3382f254d1ec28f00826e692",
   "kit/vectors/signature-s-plus-l.tkb": "9be85507ea5c6b888dee292c426eda0509a3d519b0be3d84e976918265ac7464",
   "kit/vectors/signer-run.tkb": "57f724ec696e3fc69b8d398e4c291236ccb374e8f1b723bab827aecedc4d402c",
+  "kit/vectors/spool-odd.tkb": "6362dd29e6426b256c4cc21f4c894237bf80235584dc428e15af97a838c6cd9c",
+  "kit/vectors/spool.tkb": "56c2e15e0b42d615fd344943695b420abf5ef1fbcfad8f6016b3efe1a0ad0995",
   "kit/vectors/tree-size-written-4-0.tkb": "3d9b4d9b331642d691a7738b4fbff6a059ecb78c00aa1d7fdc27f73825765595",
   "kit/vectors/trust-dev.json": "444d7d3092218f1a421ff58162cf72e1dff3bd72a511d4bd02748e7e82502b66",
   "kit/vectors/trust-empty-lists.json": "2ac85a66488da7cbc2c9b69570a632964c2ab295353badc39752d23707b6fcaa",
@@ -1094,6 +1096,26 @@
    "level": "witnessed",
    "failed_check": null,
    "decided_by": "§9 (ext.approval.harness: non-critical, a warning when read in a shape the signer never writes)"
+  },
+  {
+   "name": "a spool.window and its events: interpreted by 1.9, verified by 1.4 on",
+   "input": "kit/vectors/spool.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 0,
+   "verdict": "VERIFIED",
+   "level": "witnessed",
+   "failed_check": null,
+   "decided_by": "§9 (ext.spool.window, ext.spool.event: non-critical, a warning when the account doesn't add up)"
+  },
+  {
+   "name": "a spool.window the hook's account fails: a warning",
+   "input": "kit/vectors/spool-odd.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 0,
+   "verdict": "VERIFIED",
+   "level": "witnessed",
+   "failed_check": null,
+   "decided_by": "§9 (ext.spool.window, ext.spool.event: non-critical, a warning when the account doesn't add up)"
   },
   {
    "name": "an unknown field in an open definition (error-data)",

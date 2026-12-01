@@ -40,6 +40,7 @@ from tracekit.testing import FakeSigner
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PACK = os.path.join(ROOT, "tracekit", "policy2", "packs", "browser.yaml")
+SERVER_PACK = os.path.join(ROOT, "tracekit", "policy2", "packs", "server.yaml")
 PAGE = "https://shop.example/login"
 PW, USER = "hunter2-Correct-Horse", "alice@shop.example"   # sensitive_data values: never sent to the signer
 SECRETS = {"https://*.shop.example": {"pw": PW}, "user": USER}
@@ -966,7 +967,7 @@ class OnRealTools1x(unittest.TestCase):
 
 @unittest.skipUnless(HAVE_BU and BU_1X, "browser-use 1.0 not installed (pip install 'browser-use==1.0.2')")
 class SourceReaderOnRealSigner(unittest.TestCase):
-    """The browser pack on a real signer, a 1.0 worker standing in for the process: a cell or delivery is decided by
+    """The server pack on a real signer, a 1.0 worker standing in for the process: a cell or delivery is decided by
     the calls its source names before the worker runs it."""
 
     def setUp(self):
@@ -982,7 +983,7 @@ class SourceReaderOnRealSigner(unittest.TestCase):
         real = Repl.call
         Repl.call = worker
         self.addCleanup(setattr, Repl, "call", real)
-        self.s = svc.SignerService(ac.tmpdir(self), policy=svc.load_policy(PACK))
+        self.s = svc.SignerService(ac.tmpdir(self), policy=svc.load_policy(SERVER_PACK))
         self.addCleanup(self.s.close)
         run = self.s.register_run({"request_id": "r-src", "agent": {"name": "bu-src"}})
         trace_tools(_Tools(), self.s, run, approval_wait_s=0)
@@ -1007,9 +1008,16 @@ class SourceReaderOnRealSigner(unittest.TestCase):
         from browser_use.repl.session import Repl
         from pydantic_ai import ModelRetry
         with self.assertRaises(ModelRetry) as caught:
-            asyncio.run(Repl.call(self.repl, "eval", 'js("document.title")', 5))
+            asyncio.run(Repl.call(self.repl, "eval", 'js("document.forms[0].submit()")', 5))
         self.assertIn("TK-B012", str(caught.exception))
         self.assertEqual(self.ran, [])
+
+    def test_a_delivery_that_reads_the_page_title_runs(self):
+        from browser_use.repl.session import Repl
+        code = 'js("document.title")'
+        result = asyncio.run(Repl.call(self.repl, "eval", code, 5))
+        self.assertIsNone(result["error"])
+        self.assertEqual(self.ran, [("eval", code)])
 
     def test_a_cell_it_cannot_read_waits_for_a_person(self):
         from browser_use.repl.session import Repl

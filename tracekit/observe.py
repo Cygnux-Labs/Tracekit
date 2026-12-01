@@ -530,7 +530,8 @@ def make_handler(feed, token, allowed_hosts=None, secure=False, login=None, appr
                 m = re.match(r"^/api/why/runs/([^/]+)$", u.path)
                 if u.path != "/api/why/workspace" and not m:
                     return self._send(404, '{"error":"not found"}')
-                return self._why(lambda: why.detail(unquote(m.group(1))) if m else why.workspace())
+                compact = parse_qs(u.query).get("compact") == ["1"]   # the page asks for it (docs/why.md)
+                return self._why(lambda: why.detail(unquote(m.group(1)), compact) if m else why.workspace())
             if u.path == "/api/why/workspace":   # no why logs here: nothing to load, not a missing page
                 return self._send(204, "")
             if feed is None:

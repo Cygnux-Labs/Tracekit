@@ -1285,7 +1285,7 @@ def _harness_hook_checks(add, harnesses, prod, home=None):
                     f"CODEBUDDY_CONFIG_DIR names {moved}, but Tracekit's hooks are in {path}: a CodeBuddy Code started "
                     "with that variable reads another settings file, so these hooks don't run",
                     f"unset CODEBUDDY_CONFIG_DIR, or re-run init where it names {here}", bad=WARN)
-            later, plugins, skills = _codebuddy_later(home)
+            later, plugins, untrusted = _codebuddy_later(home)
             said, known = [], []
             if later:
                 said.append(f"a CodeBuddy Code PreToolUse hook in {' and '.join(later)} runs after Tracekit's")
@@ -1294,16 +1294,22 @@ def _harness_hook_checks(add, harnesses, prod, home=None):
                 said.append("a plugin's hooks, which may answer after Tracekit's (their order isn't known): "
                             + " and ".join(dict.fromkeys(h for h, _ in plugins)))
                 known.append("a plugin's allow runs a call Tracekit denied only where its hook answers last")
-            if skills:
-                said.append("a skill's hooks, which may answer after Tracekit's (their order isn't known): "
-                            + " and ".join(dict.fromkeys(h for h, _ in skills)))
+            if untrusted:   # a skill's own hooks run only with this switch on, and only in a forked skill's sub-agent
+                said.append(f"a skill's front-matter hooks, which {untrusted} lets run "
+                            "(allowUntrustedFrontmatterHooks) and which may answer after Tracekit's inside the "
+                            "sub-agent a forked skill runs (their order isn't known)")
                 known.append("a skill's allow runs a call Tracekit denied only where its hook answers last")
             add("D-HOOKS-ORDER", not said,
                 ("; ".join(said) + ", and CodeBuddy takes the last hook's permissionDecision: "
                  + ", and ".join(known)) if said else
                 "no other CodeBuddy Code PreToolUse hook runs after Tracekit's",
                 ("have no hook that runs after Tracekit's answer permissionDecision allow, or remove it"
-                 + (", and no plugin or skill hook that answers allow" if plugins or skills else "")) if later else
+                 + (", and no plugin or skill hook that answers allow" if plugins or untrusted else "")) if later else
+                (("have no plugin hook that answers permissionDecision allow, or remove the plugin, and no skill "
+                  "front-matter hook that does") if plugins and untrusted else
+                 "have no plugin hook that answers permissionDecision allow, or remove the plugin") if plugins else
+                ("unset allowUntrustedFrontmatterHooks in " + untrusted + ", or have no skill front-matter hook that "
+                 "answers permissionDecision allow") if untrusted else
                 "have no plugin or skill hook that answers permissionDecision allow, or remove it", bad=WARN)
         if harness == "jcode":   # jcode runs its gates in order, and one's updatedInput replaces the input the next
             # gates get and the tool runs with. Find the first Tracekit module even under another interpreter;
@@ -1455,91 +1461,31 @@ def _codebuddy_plugins(home=None):
     return found
 
 
-SKILL_SCAN_DEPTH = 5   # CodeBuddy Code's own: a SKILL.md deeper than this under a skills root isn't loaded
-SKILL_MAX_FILES = 256  # SKILL.md files doctor reads per skills root, so a hostile tree can't stall the check
-
-
-def _front_matter(text):
-    """A skill file's front matter (`text` between the `---` lines it starts with), or None when it has none.
-    Only the `hooks` block is parsed from it (`_hooks_block`): CodeBuddy parses the front matter with a full YAML
-    parser and hands just its `hooks` to `parseFrontmatterHooks`, so a key doctor's smaller reader can't parse
-    (`description: |`, a block scalar yamlmini rejects) must not hide the hooks beside it."""
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    if not text.startswith("---\n"):
-        return None
-    end = text.find("\n---", 3)
-    return None if end < 0 else text[4:end + 1]
-
-
-def _hooks_block(front):
-    """The `hooks:` block of front matter `front`, as YAML text for `yamlmini`, or None when it has no `hooks` at
-    the top level. A value on the key's own line (`hooks: {…}`) is taken with it; a bare `hooks:` takes the lines
-    indented under it."""
-    lines = front.split("\n")
-    for i, line in enumerate(lines):
-        if not re.match(r"""hooks\s*:(\s|$)""", line):
-            continue
-        rest = line.split(":", 1)[1].strip()
-        if rest:
-            return "hooks: " + rest + "\n"
-        block = ["hooks:"]
-        for nxt in lines[i + 1:]:
-            if nxt.strip() and not nxt[:1].isspace():
-                break   # the next top-level key ends the block
-            block.append(nxt)
-        return "\n".join(block) + "\n"
-    return None
-
-
-def _codebuddy_skills(home=None):
-    """Each `SKILL.md` under CodeBuddy Code's skills root whose front matter registers a hook that can answer a call,
-    as (that SKILL.md, the event it declares). The root is `<configDir>/skills` (the config folder's own
-    `["agents", "skills", "commands", "rules"]`), walked `SKILL_SCAN_DEPTH` deep for `SKILL.md`
-    (`@tencent-ai/codebuddy-code` 2.187.0, `dist/codebuddy.js`: the skills watcher walks that folder with
-    `recursive:!0`, and its loader joins `SKILL.md` up to `MAX_SCAN_DEPTH` = 5 directories in).
-    A skill's hooks are a `hooks` key in that front matter, the same event -> array map a settings file has
-    (`parseFrontmatterHooks`, which skips an unknown event and a value that isn't an array), so this reads the
-    `hooks` block alone and names the skill only for `PreToolUse` or `PermissionRequest`, and only when the event
-    lists an entry that has a `hooks` array of its own.
-    The file is read with doctor's own reader, so a FIFO or a device where a SKILL.md should be can't hang it, and
-    only `SKILL_MAX_FILES` of them per root are read: past that the others register nothing doctor can name.
-    lean: a plugin's own skills (under an enabled plugin's folder) and a skill installed anywhere else aren't
-    walked"""
+def _codebuddy_untrusted_hooks(home=None):
+    """The CodeBuddy Code settings file whose `allowUntrustedFrontmatterHooks` is in force, or None.
+    A skill's front-matter hooks are off unless that key is set: `registerFrontmatterHooks` in `AgentTask`
+    (`@tencent-ai/codebuddy-code` 2.187.0, `dist/codebuddy.js`) reads
+    `await this.settingsManager.get("allowUntrustedFrontmatterHooks")`, treats a read that fails as false, and for a
+    source it doesn't trust only logs "Frontmatter hooks from … skipped (source not admin-trusted; enable
+    `allowUntrustedFrontmatterHooks` in settings to allow)" -- so with the default settings a `PreToolUse` in a
+    SKILL.md never registers, and a check that named that file would warn about a hook CodeBuddy never runs.
+    When it is on, what registers goes to `scopedHookRegistry.register(this.subAgentSession.id, …)`: the sub-agent a
+    forked skill runs, for as long as it runs.
+    The three files and the merge are the ones `_codebuddy_off` documents (the user's `settings.json`, the project's
+    `.codebuddy/settings.json`, then `settings.local.json` beside it; the last that sets the key decides), and this
+    reads a literal `true` the same way, so a later `false` lifts an earlier `true`
+    lean: which sources count as admin-trusted is CodeBuddy's own rule over a policy doctor can't see, so this reads
+    the switch and not a verdict on any particular skill"""
     from . import agent_hooks
     user = agent_hooks.config_path("codebuddy", home=home) if home else agent_hooks.config_path("codebuddy")
-    root = os.path.join(os.path.dirname(user), "skills")
-    found, read = [], 0
-    for dirpath, dirnames, filenames in os.walk(root):
-        rel = os.path.relpath(dirpath, root)
-        if rel != "." and len(rel.split(os.sep)) > SKILL_SCAN_DEPTH:
-            dirnames[:] = []
-            continue
-        if "SKILL.md" not in filenames or read >= SKILL_MAX_FILES:
-            continue
-        path = os.path.join(dirpath, "SKILL.md")
-        read += 1
-        try:
-            text = install.agent_file(path).decode("utf-8", "replace")
-        except OSError:   # no file, a FIFO, or one too large to be a skill
-            continue
-        front = _front_matter(text)
-        block = _hooks_block(front) if front is not None else None
-        if block is None:
-            continue
-        try:
-            parsed = yamlmini.loads(block)
-        except (yamlmini.YAMLError, ValueError):   # a hooks block doctor can't parse registers nothing it can name
-            continue
-        hooks = parsed.get("hooks") if isinstance(parsed, dict) else None   # the block starts with that key
-        if not isinstance(hooks, dict):
-            continue
-        for event in ("PreToolUse", "PermissionRequest"):
-            entries = hooks.get(event)
-            if isinstance(entries, list) and any(
-                    isinstance(e, dict) and isinstance(e.get("hooks"), list) and e["hooks"] for e in entries):
-                if (path, event) not in found:
-                    found.append((path, event))
-    return found
+    project = agent_hooks.config_path("codebuddy", os.getcwd())
+    at, value = None, None
+    for f in dict.fromkeys([user, project, os.path.join(os.path.dirname(project), "settings.local.json")]):
+        v = _setting(f, "allowUntrustedFrontmatterHooks")
+        if v is not None:
+            at, value = f, v
+    return at if value is True else None
+
 
 
 def _codebuddy_later(home=None):
@@ -1551,11 +1497,12 @@ def _codebuddy_later(home=None):
     A plugin's hooks are read too (`_codebuddy_plugins`): the bundle names the file — `hooks/hooks.json` inside the
     plugin — and, in 2.187.0, the registry each installed plugin is named in, so the root is read rather than
     guessed.
-    A skill's hooks are read too (`_codebuddy_skills`): a `hooks` key in the front matter of each `SKILL.md` under
-    `<configDir>/skills`, which is the same map a settings file has.
-    lean: where a plugin's or a skill's hooks sit in the order relative to the settings files isn't in the bundle, so
-    either is named as one that can answer, not as one that answers after Tracekit's; a plugin's own skills and an
-    SDK host's in-code hooks aren't read (docs/limits.md)"""
+    A skill's front-matter hooks are read as a switch (`_codebuddy_untrusted_hooks`), not by walking SKILL.md files:
+    CodeBuddy leaves them off unless `allowUntrustedFrontmatterHooks` is set, and then registers them only for the
+    sub-agent a forked skill runs, so the file to name is the settings file that turns them on.
+    lean: where a plugin's hooks sit in the order relative to the settings files isn't in the bundle, so a plugin is
+    named as one that can answer, not as one that answers after Tracekit's; a skill's front-matter hooks are named by
+    the switch that lets them run rather than by file, and an SDK host's in-code hooks aren't read (docs/limits.md)"""
     from . import agent_hooks
     mine = {agent_hooks._command("codebuddy", "PreToolUse", v2, python)
             for v2 in (True, False) for python in (None, install.OPT_PYTHON)}
@@ -1573,9 +1520,9 @@ def _codebuddy_later(home=None):
             if ours and not (isinstance(cmd, str) and cmd in mine) and f not in later:
                 later.append(f)
             ours = ours or agent_hooks._version(cmd) is not None
-    # a plugin's or a skill's own hooks can answer a call Tracekit's decided, and where they sit in the order isn't
-    # in the bundle, so they are their own lists: the caller words them as ones that may answer
-    return later, (_codebuddy_plugins(home) if ours else []), (_codebuddy_skills(home) if ours else [])
+    # a plugin's own hooks, and a skill's front-matter hooks once the settings trust them, can answer a call
+    # Tracekit's decided, and where they sit in the order isn't in the bundle, so the caller words them that way
+    return later, (_codebuddy_plugins(home) if ours else []), (_codebuddy_untrusted_hooks(home) if ours else None)
 
 
 def _text(path):
@@ -1752,11 +1699,10 @@ def _acl_perms(out, uid):
     return named if named is not None else other or ""
 
 
-def _hook_decided():
-    """The calls the v2 hooks decided themselves while the signer was down (claude_code.HOOK_DECIDED), oldest first,
-    over every session whose state the runtime dir keeps (none when there is no runtime dir: doctor creates nothing).
-    The files are the agent's to write: an entry that isn't an object is skipped, and one whose ts is no number sorts
-    first."""
+def _unsent_spools():
+    """The spools the v2 hooks kept while the signer was down and haven't got to it (claude_code.SPOOL: tracekit.spool's
+    state files), over every session whose state the runtime dir keeps (none when there is no runtime dir: doctor
+    creates nothing). The files are the agent's to write: one that isn't a spool state is skipped."""
     import glob
     import hashlib
     from .integrations import claude_code
@@ -1765,14 +1711,17 @@ def _hook_decided():
         run = autospawn.runtime_dir(create=False)
     except OSError:
         return []
-    tag = hashlib.sha256(claude_code.HOOK_DECIDED.encode()).hexdigest()   # (as claude_code._state names its file)
+    tag = hashlib.sha256(claude_code.SPOOL.encode()).hexdigest()   # (as claude_code._state names its file)
     out = []
-    for f in glob.glob(os.path.join(glob.escape(run), f"claude-code-*.{tag}.json")):
+    for f in sorted(glob.glob(os.path.join(glob.escape(run), f"claude-code-*.{tag}.*.json"))):
         try:
-            out += [x for x in read_json(f) if isinstance(x, dict)]
+            s = read_json(f)
         except (OSError, ValueError, TypeError):
             continue
-    return sorted(out, key=lambda x: x["ts"] if type(x.get("ts")) in (int, float) and x["ts"] == x["ts"] else 0)
+        if isinstance(s, dict) and type(s.get("lines")) is int and type(s.get("dropped")) is int \
+                and type(s.get("taken", 0)) is int and (s["lines"] or s["dropped"] > s.get("taken", 0)):
+            out.append(s)
+    return out
 
 
 def _tailer_checks(add, client_json, agent):
@@ -2339,14 +2288,15 @@ def v2_checks(config, profile="production", agent=None, settings=None, signer=No
         "set fail_modes to closed in signer.yaml (and fail_mode in client.json) unless an outage must not stop the agent",
         bad=WARN)
     if not prod:   # (a system-mode hook fails closed with no signer answering: it decides nothing itself)
-        decided = _hook_decided()
-        add("D-HOOK-DECIDED", not decided, "no call decided by the hook while the signer was down" if not decided else
-            f"{len(decided)} call(s) decided by the hook while the signer was down "
-            f"({sum(x.get('decision') == 'allowed' for x in decided)} allowed, which ran unchecked; "
-            f"{sum(not x.get('sent') for x in decided)} not yet sent to the signer); the latest: "
-            f"{decided[-1].get('decision')} {decided[-1].get('tool')} ({decided[-1].get('why') or 'fail-open'})",
-            "find out why the signer was down, and review each allowed call in tracekit view (THE AGENT-SIDE HOOK "
-            "REPORTS, after the signer's client_counter_gap for it)", bad=WARN)
+        unsent = _unsent_spools()
+        refused = [s for s in unsent if s.get("refused")]
+        n = sum(s["lines"] + s["dropped"] - s.get("taken", 0) for s in unsent)
+        add("D-SPOOL", not unsent, "no account of an outage waits to be sent to the signer" if not unsent else
+            f"the hook kept {n} event(s) while the signer was down that the signer hasn't taken yet ({len(unsent)} "
+            f"spool(s)): it signs them, as the hook's account, when a session's next hook event reaches it"
+            + (f"; the signer refused {len(refused)}: {refused[0]['refused']}" if refused else ""),
+            "run a session's next call with the signer up (tracekit up); a refused spool stays for you to read (its "
+            "reason is above), and the gap the outage left is signed either way", bad=WARN)
     if prod and client_json:
         _tailer_checks(add, client_json, agent)
 
