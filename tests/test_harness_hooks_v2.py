@@ -2037,7 +2037,7 @@ class Installer(unittest.TestCase):
             self.assertIn(step, out)
 
     @unittest.skipUnless(shutil.which("node"), "runs the installed OpenClaw plugin under Node")
-    def test_openclaw_plugin_passes_workspace_and_rewrites_only_gateway_code_mode_calls(self):
+    def test_openclaw_plugin_passes_workspace_and_does_not_rewrite_parameters(self):
         d = ac.tmpdir(self)
         path, log = os.path.join(d, "tracekit", "index.js"), os.path.join(d, "calls.jsonl")
         recorder = ('import json, sys\nwith open(sys.argv[1], "a", encoding="utf-8") as out:\n'
@@ -2066,8 +2066,8 @@ const plain = { toolName: "exec", toolCallId: "plain", params: { command: "print
 assert.equal(await hooks.before_tool_call(plain, ctx), undefined);
 const code = "return 'sample';";
 const wrapped = { toolName: "exec", toolCallId: "wrapper", toolKind: "code_mode_exec", params: { code, command: code } };
-assert.deepEqual(await hooks.before_tool_call(wrapped, ctx), { params: { code } });
-assert.equal(wrapped.params.command, code);
+assert.equal(await hooks.before_tool_call(wrapped, ctx), undefined);
+assert.deepEqual(wrapped.params, { code, command: code });
 await hooks.after_tool_call({ ...plain, result: { details: { status: "error" } }, error: "Sample error" }, ctx);
 """
         p = subprocess.run(["node", "--input-type=module", "-e", script], cwd=os.path.dirname(path),
@@ -2770,12 +2770,22 @@ class WhatTheModelSaid(HarnessCase):
             ("exec", {"command": "pwd"}, {"error": "Command exited with code 1"}, "Command exited with code 1"),
             ("apply_patch", {"input": "*** Begin Patch\n*** Add File: /w/note.txt\n+sample\n*** End Patch"},
              {"tool_response": {"details": {"status": "error"}}}, "OpenClaw reported tool status: error"),
-            ("exec", {"command": "pwd"}, {"tool_response": {"details": {"status": "failed"}}},
-             "OpenClaw reported tool status: failed"),
             ("exec", {"command": "pwd"}, {}, "OpenClaw did not supply a tool result"),
             ("exec", {"command": "pwd"}, {"tool_response": {"error": "Legacy exec error"}}, "Legacy exec error"),
             ("exec", {"command": "pwd"}, {"tool_response": False}, None),
         ]
+        cases.extend(("exec", {"command": "pwd"}, {"tool_response": {"details": details}}, reason)
+                     for details, reason in (
+                         ({"status": " FAILED "}, "OpenClaw reported tool status: failed"),
+                         ({"status": "killed"}, "OpenClaw reported tool status: killed"),
+                         ({"status": "blocked"}, "OpenClaw reported tool status: blocked"),
+                         ({"ok": False}, "OpenClaw reported an unsuccessful tool result"),
+                         ({"success": False}, "OpenClaw reported an unsuccessful tool result"),
+                         ({"timedOut": True}, "OpenClaw reported a tool timeout"),
+                         ({"exitCode": 1}, "OpenClaw reported exit code 1"),
+                         ({"error": {}}, "OpenClaw reported an unsuccessful tool result"),
+                         ({"status": "failed", "ok": True}, None),
+                         ({"status": "completed", "exitCode": 1}, None)))
         with mock.patch("tracekit.policy.content_capture", return_value="full"):
             for n, (tool, args, result, _) in enumerate(cases):
                 call = dict(base, tool_use_id=f"oc-result-{n}", tool_name=tool, tool_input=args)

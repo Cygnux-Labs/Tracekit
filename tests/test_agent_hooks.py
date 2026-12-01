@@ -1886,10 +1886,25 @@ class OpenHandsTools(unittest.TestCase):
                 name, ti = agent_hooks.tool("openclaw", tool, {"path": "../notes.txt"}, cwd=cwd)
                 self.assertEqual((name, ti["file_path"], ti["paths"]), (expected, "/w/notes.txt", ["/w/notes.txt"]))
         for extra, want in (({}, cwd), ({"workdir": "../other"}, "/w/other"),
-                            ({"workdir": "~"}, "/w/workspace/~")):
+                            ({"workdir": "~"}, "/w/workspace/~"), ({"workdir": " /\t"}, "/"),
+                            ({"workdir": " \t"}, None)):
             with self.subTest(extra=extra):
                 name, ti = agent_hooks.tool("openclaw", "exec", {"command": "pwd", **extra}, cwd=cwd)
                 self.assertEqual((name, ti["workdir"]), ("Bash", want))
+
+    def test_openclaw_file_tools_resolve_markers_urls_and_late_path_cleanup(self):
+        cwd = "/fixture/.openclaw/workspace"
+        for tool, path, paths in (
+                ("write", "@../openclaw.json", ["/fixture/.openclaw/openclaw.json", cwd + "/@../openclaw.json"]),
+                ("edit", "@.env", [cwd + "/.env", cwd + "/@.env"]),
+                ("write", "file:///fixture/.openclaw/openclaw%2Ejson", ["/fixture/.openclaw/openclaw.json"]),
+                ("read", "file:///fixture/%2Essh/id_rsa", ["/fixture/.ssh/id_rsa"]),
+                ("read", "notes.txt</arg_value>>>", [cwd + "/notes.txt"]),
+                ("edit", "notes.docodex", [cwd + "/notes.docx"]),
+                ("read", "file:///fixture/notes%zz.txt", [])):
+            with self.subTest(tool=tool, path=path):
+                _, ti = agent_hooks.tool("openclaw", tool, {"path": path}, cwd=cwd)
+                self.assertEqual((ti["file_path"], ti["paths"]), (paths[0] if paths else None, paths))
 
     def test_openclaw_process_input_is_typed_text_and_keys_are_marked_typed(self):
         t = lambda ti: agent_hooks.tool("openclaw", "process", ti)
@@ -1898,6 +1913,11 @@ class OpenHandsTools(unittest.TestCase):
         for enter in ("Enter", "C-m"):
             name, ti = t({"action": "send-keys", "sessionId": "p", "keys": ["h", "i", enter]})
             self.assertEqual((name, ti["command"], ti["typed"]), ("Bash", "hi\n", True))
+        args = {"action": "send-keys", "sessionId": "p", "literal": "echo caf", "hex": [" 0XC3 ", "a9"],
+                "keys": ["Space", "x", "enter"]}
+        name, ti = t(args)
+        self.assertEqual((name, ti["command"], ti["typed"]), ("Bash", "echo café x\n", True))
+        self.assertIsNone(t(dict(args, hex=["ff"]))[1]["command"])   # not UTF-8 text
         self.assertIs(t({"action": "send-keys", "sessionId": "p", "keys": ["Tab"]})[1]["typed"], True)
         name, ti = t({"action": "submit", "sessionId": "p"})
         self.assertEqual((name, ti["command"], ti["typed"]), ("Bash", "\n", True))
@@ -1957,9 +1977,9 @@ class OpenHandsTools(unittest.TestCase):
             shutil.rmtree(folder)
 
     def test_openclaw_apply_patch_is_an_edit_of_every_file_it_names(self):
-        patch = "*** Begin Patch\n*** Add File: /w/a\n+x\n*** Delete File: ../notes.txt\n*** End Patch"
+        patch = "*** Begin Patch\n*** Add File: file:///w/a%2Etxt\n+x\n*** Delete File: @../notes.txt\n*** End Patch"
         name, ti = agent_hooks.tool("openclaw", "apply_patch", {"input": patch}, cwd="/w/workspace")
-        self.assertEqual((name, ti["file_path"], ti["paths"]), ("Edit", "/w/a", ["/w/a", "/w/notes.txt"]))
+        self.assertEqual((name, ti["file_path"], ti["paths"]), ("Edit", "/w/a.txt", ["/w/a.txt", "/w/notes.txt"]))
 
     def test_apply_patch_is_an_edit_of_every_file_it_names(self):
         tool, ti = agent_hooks.tool("openhands", "apply_patch", {"patch": PATCH.format(".env"), "kind": "ApplyPatchAction"})

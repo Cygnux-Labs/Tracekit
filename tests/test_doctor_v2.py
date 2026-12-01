@@ -1316,14 +1316,14 @@ class OpenClawPlugin(unittest.TestCase):
 
             def row(check="D-OPENCLAW-PLUGIN"):
                 got = {}
-                doctor._harness_hook_checks(lambda rid, ok, detail, fix, **_: got.update({rid: (ok, detail)}),
+                doctor._harness_hook_checks(lambda rid, ok, detail, fix, **_: got.update({rid: (ok, detail, fix)}),
                                             {"openclaw": path}, False)
                 return got[check]
 
             self.assertFalse(row()[0])   # no config to check
             with open(config, "w", encoding="utf-8") as f:
                 f.write('{"plugins": {}, /* JSON5 */}')
-            ok, detail = row("D-HOOKS-TIMEOUT")
+            ok, detail, _ = row("D-HOOKS-TIMEOUT")
             self.assertFalse(ok)
             self.assertIn("could not be determined", detail)
             self.assertNotIn("15000", detail)
@@ -1335,18 +1335,21 @@ class OpenClawPlugin(unittest.TestCase):
                 with self.subTest(plugins=plugins):
                     with open(config, "w", encoding="utf-8") as f:
                         json.dump({"plugins": plugins}, f)
-                    ok, detail = row()
+                    ok, detail, _ = row()
                     self.assertEqual(ok, why is None, detail)
                     self.assertIn(why or "live registry was not checked", detail)
-            for hooks, expected, healthy in (({}, 600000, True),
-                                              ({"timeoutMs": 600000, "timeouts": {"before_tool_call": 15000}},
-                                               15000, False)):
+            for hooks, expected, key in (({}, 600000, None), ({"timeoutMs": 15000}, 15000, "timeoutMs"),
+                                         ({"timeoutMs": 600000, "timeouts": {"before_tool_call": 15000}},
+                                          15000, "timeouts.before_tool_call")):
                 with self.subTest(hooks=hooks), open(config, "w", encoding="utf-8") as f:
                     json.dump({"plugins": {"entries": {"tracekit": {"hooks": hooks}}}}, f)
                     f.flush()
-                    ok, detail = row("D-HOOKS-TIMEOUT")
-                    self.assertEqual(ok, healthy, detail)
+                    ok, detail, fix = row("D-HOOKS-TIMEOUT")
+                    self.assertEqual(ok, key is None, detail)
                     self.assertIn(f"{expected} ms", detail)
+                    if key:
+                        self.assertIn(f"plugins.entries.tracekit.hooks.{key}", fix)
+                        self.assertIn(config, fix)
 
 
 class KiroHooks(unittest.TestCase):

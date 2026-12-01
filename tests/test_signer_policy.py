@@ -3563,6 +3563,8 @@ class CodingPack(unittest.TestCase):
     def test_openclaw_relative_targets_are_checked_by_harness_config_rules(self):
         cwd = "/test/.openclaw/workspace"
         for name, args, rule in (("write", {"path": "../openclaw.json.fixture"}, "TK-F009"),
+                                 ("write", {"path": "@../openclaw.json.fixture"}, "TK-F009"),
+                                 ("write", {"path": "file:///test/.openclaw/openclaw%2Ejson.fixture"}, "TK-F009"),
                                  ("exec", {"command": "printf sample > ../extensions/tracekit/fixture.note"}, "TK-F015")):
             with self.subTest(tool=name):
                 tool, mapped = agent_hooks.tool("openclaw", name, args, cwd=cwd)

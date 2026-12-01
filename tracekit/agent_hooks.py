@@ -837,16 +837,112 @@ def _kilo_remote(repository):
     return f"https://github.com/{'/'.join(parts)}.git" if len(parts) == 2 else s
 
 
-def _openclaw_path(path, cwd, *, expand_home=True):
+def _openclaw_url_path(url, windows):
+    # lean: only local file URLs with unambiguous separators; refuse other forms until they can be resolved safely
+    try:
+        u = urllib.parse.urlsplit(_url_text(url.replace("\\", "/")))
+        if u.netloc.lower() not in ("", "localhost") or not u.path.startswith("/") or re.search(
+                r"%(?![0-9a-f]{2})|%(?:2f|5c|00)", u.path, re.I):
+            return None
+        path = urllib.parse.unquote(u.path, errors="strict")
+    except ValueError:
+        return None
+    if windows:
+        return path[1:] if re.match(r"^/[A-Za-z]:/", path) else None
+    return path
+
+
+def _openclaw_path(path, cwd, *, file_input=True):
     """Resolve the tool's path against the workspace the Gateway supplied, never the hook process's directory."""
     if not isinstance(path, str) or not path:
         return None
-    if expand_home and (path == "~" or path.startswith(("~/", "~\\"))):
-        path = os.path.expanduser(path)
+    if file_input:
+        path = path.removeprefix("@")
     paths = ntpath if ntpath.splitdrive(cwd if isinstance(cwd, str) and cwd else path)[0] else posixpath
+    if file_input and path.startswith("file://"):
+        path = _openclaw_url_path(path, paths is ntpath)
+    elif file_input and (path == "~" or path.startswith("~/") or paths is ntpath and path.startswith("~\\")):
+        path = os.path.expanduser(path)
+    if not path or "\x00" in path:
+        return None
     if paths.isabs(path):
         return paths.normpath(path)
     return paths.normpath(paths.join(cwd, path)) if isinstance(cwd, str) and paths.isabs(cwd) else None
+
+
+def _openclaw_file_paths(path, cwd):
+    if not isinstance(path, str):
+        return []
+    # OpenClaw's read/write/edit parameter validation runs inside execute(), after before_tool_call.
+    path = re.sub(r"</arg_value>>+\Z", "", path)
+    path = re.sub(r"\.(doc|ppt|xls)(?:odex|codex|xodex|xcodex)\Z", lambda m: f".{m[1].lower()}x", path, flags=re.I)
+    resolved = _openclaw_path(path, cwd)
+    if not resolved:
+        return []
+    untagged = path[1:]
+    if path.startswith("@") and untagged and untagged != "~" and not (
+            untagged.lower().startswith(("~/", "~\\", "file://")) or posixpath.isabs(untagged)
+            or ntpath.isabs(untagged)):
+        # OpenClaw can keep a literal @ relative path if it or its first directory exists. Decide both readings.
+        return [resolved, _openclaw_path("./" + path, cwd)]
+    return [resolved]
+
+
+def _openclaw_key_text(ti):
+    """The input sent by send-keys: literal UTF-8 text, encoded bytes, then keys."""
+    literal, hex_bytes, keys = (ti.get(k) for k in ("literal", "hex", "keys"))
+    literal = "" if literal is None else literal
+    hex_bytes = [] if hex_bytes is None else hex_bytes
+    keys = [] if keys is None else keys
+    if not isinstance(literal, str) or any(not isinstance(v, list) or any(not isinstance(x, str) for x in v)
+                                          for v in (hex_bytes, keys)):
+        return None
+    tokens = [item.strip(JS_SPACE).lower().removeprefix("0x") for item in hex_bytes]
+    if not all(re.fullmatch(r"[0-9a-f]{1,2}", item) for item in tokens):
+        return None
+    try:
+        decoded = bytes(int(item, 16) for item in tokens).decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    # lean: render the known text and line-ending keys; cursor-dependent keys still require approval as typed input
+    names = {"enter": "\n", "c-m": "\n", "space": " ", "tab": "\t"}
+    typed = "".join(names.get(k.lower(), k) for k in (key.strip(JS_SPACE) for key in keys))
+    return (literal + decoded + typed).replace("\r", "\n")
+
+
+_OPENCLAW_FAILURE_STATUSES = frozenset(("error", "failed", "failure", "timeout", "timed_out", "blocked", "denied",
+                                      "forbidden", "unavailable", "approval-unavailable", "disabled", "aborted",
+                                      "cancelled", "canceled", "killed", "invalid"))
+
+
+def _openclaw_result_error(result):
+    """OpenClaw 2026.11.10's resolveToolResultFailureKind, plus absent results and old hook envelopes."""
+    if result is None:
+        return "OpenClaw did not supply a tool result"
+    if not isinstance(result, dict):
+        return None
+    if result.keys() == {"error"}:   # plugins installed before the separate error field
+        return result["error"]
+    details = result.get("details")
+    if not isinstance(details, dict):
+        return None
+    status = details.get("status")
+    status = status.strip(JS_SPACE).lower() if isinstance(status, str) else ""
+    ok, success, error = details.get("ok"), details.get("success"), details.get("error")
+    exit_code = details.get("exitCode")
+    bad_exit = status != "completed" and type(exit_code) in (int, float) and 0 < abs(exit_code) < float("inf")
+    if isinstance(error, str) and error:
+        return error
+    if details.get("timedOut") is True:
+        return "OpenClaw reported a tool timeout"
+    unsuccessful = ok is False or success is False
+    if status in _OPENCLAW_FAILURE_STATUSES and (unsuccessful or ok is not True and success is not True):
+        return f"OpenClaw reported tool status: {status}"
+    if bad_exit:
+        return f"OpenClaw reported exit code {exit_code}"
+    if unsuccessful or error or isinstance(error, (dict, list)):
+        return "OpenClaw reported an unsuccessful tool result"
+    return None
 
 
 def tool(harness, name, ti, *, cwd=None, code_mode=False):
@@ -1117,13 +1213,17 @@ def tool(harness, name, ti, *, cwd=None, code_mode=False):
             if code_mode:
                 if not isinstance(ti.get("code"), str):
                     raise UnreadableCall("OpenClaw's Code Mode call has no code Tracekit can read")
-                ti.pop("command", None)   # the plugin also removes it from the arguments OpenClaw runs
+                ti.pop("command", None)   # omit the JavaScript alias from what Tracekit decides
                 return "code_mode", ti
-            workdir = ti.get("workdir")
-            ti["workdir"] = _openclaw_path(cwd if workdir in (None, "") else workdir, cwd, expand_home=False)
+            workdir = ti.get("workdir", "")
+            if workdir == "":
+                workdir = cwd
+            elif isinstance(workdir, str):
+                workdir = workdir.strip(JS_SPACE)
+            ti["workdir"] = _openclaw_path(workdir, cwd, file_input=False)
         elif name in ("read", "write", "edit"):
-            path = _openclaw_path(ti.get("path"), cwd)
-            ti["paths"], ti["file_path"] = [path] if path else [], path
+            files = _openclaw_file_paths(ti.get("path"), cwd)
+            ti["paths"], ti["file_path"] = files, files[0] if files else None
         elif name == "apply_patch":   # Codex's patch format, in `input`
             files = [_openclaw_path(f, cwd) for f in _patch_files(str(ti.get("input") or ""))]
             if not all(files):
@@ -1134,9 +1234,7 @@ def tool(harness, name, ti, *, cwd=None, code_mode=False):
             ti["command"] = text.replace("\r", "\n") if isinstance(text, str) else None
             return "Bash", ti
         elif name == "process" and action == "send-keys":   # printable keys read as text, Enter as a line end; always
-            keys = ti.get("keys")   # marked typed, so the v2 engine holds it, a named key (Tab, Esc, Ctrl) included
-            ti["command"] = "".join({"Enter": "\n", "C-m": "\n", "Space": " "}.get(k, k) for k in keys) \
-                if isinstance(keys, list) and all(isinstance(k, str) for k in keys) else None
+            ti["command"] = _openclaw_key_text(ti)   # marked typed, so the v2 engine holds it, named keys included
             ti["typed"] = True
             return "Bash", ti
         elif name == "process" and action == "submit":   # sends Enter to input the hook can't see
@@ -1520,15 +1618,7 @@ def normalise(harness, p):
             out["tool_use_id"] = p.get("tool_use_id")
             if ev == "tool.execute.after":
                 out["tool_response"] = result = p.get("tool_response")
-                error = p.get("error")
-                if not error and isinstance(result, dict) and result.keys() == {"error"}:
-                    error = result["error"]   # plugins installed before the separate error field
-                details = result.get("details") if isinstance(result, dict) else None
-                status = details.get("status") if isinstance(details, dict) else None
-                if not error and status in ("error", "failed"):
-                    error = f"OpenClaw reported tool status: {status}"
-                if not error and result is None:
-                    error = "OpenClaw did not supply a tool result"
+                error = p.get("error") or _openclaw_result_error(result)
                 if error:
                     out.update(hook_event_name="PostToolUseFailure", error=error)
             return out
@@ -2746,7 +2836,6 @@ export default {
       if (result.code !== 0) {   // blocked (2), or the hook could not decide the call: it doesn't run
         return { block: true, blockReason: result.message || "Blocked by Tracekit: the hook could not decide this call" };
       }
-      if (codeMode) return { params };
     }, { timeoutMs: KILL_MS });
     api.on("after_tool_call", async (event, ctx) => {   // observes only; a result is optional, so none is not success
       const result = await tracekit("tool.execute.after", {

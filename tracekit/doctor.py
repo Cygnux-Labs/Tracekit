@@ -1348,7 +1348,11 @@ def _openclaw_checks(add, path, fix):
                                         (not tracekit, "plugins.entries.tracekit.enabled is false")) if blocked]
         hooks = entry.get("hooks", {})
         default = 600000 if "{ timeoutMs: KILL_MS }" in _text(path) else 15000
-        ms = hooks.get("timeouts", {}).get("before_tool_call", hooks.get("timeoutMs", default))
+        timeouts = hooks.get("timeouts", {})
+        ms = timeouts.get("before_tool_call", hooks.get("timeoutMs", default))
+        if "before_tool_call" in timeouts or "timeoutMs" in hooks:
+            fix = (f"raise or remove `plugins.entries.tracekit.hooks.timeouts.before_tool_call` or "
+                   f"`plugins.entries.tracekit.hooks.timeoutMs` in {config}")
     except (OSError, ValueError, AttributeError, TypeError):
         add("D-OPENCLAW-PLUGIN", False, f"can't read OpenClaw plugin settings in {config}; can't confirm Tracekit runs",
             verify, bad=WARN)
