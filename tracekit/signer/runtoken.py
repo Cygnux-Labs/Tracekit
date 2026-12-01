@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 
+from tracekit import spool
 from tracekit.signer.rpc_schema import RPCError
 
 _DOMAIN = b"tracekit.run_token.v1\n"
@@ -37,6 +38,11 @@ class RunTokens:
 
     def _mac(self, payload):
         return hmac.new(self.secret, _DOMAIN + payload, hashlib.sha256).digest()
+
+    def spool_key(self, tenant, run_id):
+        """The root key (hex) of run `run_id`'s spool (tracekit.spool): the hook that holds the run's token is given it at
+        register_run; the signer derives it again when the spool comes."""
+        return spool.root_key(self.secret, tenant, run_id).hex()
 
     def issue(self, tenant, run_id, identity):
         payload = json.dumps({"tenant": tenant, "run_id": run_id, "sub": subject(identity)},

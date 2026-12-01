@@ -153,6 +153,22 @@ class Sentences(unittest.TestCase):
                          ("did", "Your agent just did this after you allowed it in Claude Code: a push to the default branch "
                                  "or of tags, or a publish or deploy (Bash)."))
 
+    def test_an_outage_the_hook_kept_is_told_once_its_lines_have_come(self):
+        self.addCleanup(time.tzset)   # the person's own clock: the records say UTC
+        self.addCleanup(os.environ.pop, "TZ", None)
+        os.environ["TZ"] = "UTC"
+        time.tzset()
+        window = dict(name="spool.window", lines=3, integrity="ok", agent="claude-code",
+                      from_ts="2026-11-29T10:02:00.000000Z", to_ts="2026-11-29T10:05:09.000000Z")
+        event = lambda seq, d: rec("ext", seq=seq, name="spool.event", window_seq=11, decision=d)   # noqa: E731
+        said = self.say(rec("ext", seq=1, **window), event(2, "allowed"), event(3, "allowed"), event(4, "asked"))
+        self.assertEqual(said, [("gap", "Tracekit's signer was down 10:02–10:05; your agent made 3 calls then (2 allowed, 1 "
+                                        "asked in Claude Code). Tracekit's hook kept them, and the signer signed them when "
+                                        "it came back: they're the hook's account.")])
+        odd = self.say(rec("ext", seq=1, **dict(window, integrity="edited at 1", lines=1)), event(2, "blocked"))
+        self.assertTrue(odd[0][1].endswith("Its integrity check says: edited at 1."))
+        self.assertEqual(self.say(rec("ext", seq=1, **dict(window, lines=0))), [])   # a replay: nothing to tell
+
     def test_a_held_call_nobody_approved_is_never_told_as_done(self):
         said = self.say(decision("ask", ["TK-A039"]), rec("approval.request", approval_id="apr-1", decision_id="d1"),
                         rec("tool.result", tool_use_id="t1", ok=True))

@@ -611,18 +611,24 @@ everything still blocks the four classes, and a policy that can't be read or com
 Text typed into a terminal runs only where it ends its line: a fragment (`gi`) a later call could finish into a
 command (`t push origin main`) is blocked while no signer answers.
 
-The hook's answer is never a signed decision. It keeps each one and, when the session's next event reaches the signer,
-sends it to the run as an untrusted observation, `<agent>:hook-decided:<blocked|allowed>:<tool>`, which names the call.
-Each call it decided is one event the signer never got, counted once: the send the outage refused used a client_seq,
-or, where it didn't get that far, the call's observation goes one client_seq past the last sent. So the signer writes
-and signs a `client_counter_gap` whose count is the calls the hook decided (with any other event it couldn't send, such
-as a PostToolUse). That count is what the signer signs; the hook's account after it, which call each was, is the
-agent's own, and in dev mode the agent's user can rewrite it, and the session state that counts the client_seq values,
-before the signer reads them. For Claude Code, the transcript also gives the signer the call,
-a `reconcile.hook_missing` gap; a harness whose messages are recorded without their calls (Gemini CLI, Cursor, Crush)
-has the counter gap alone. `tracekit view` shows each untrusted observation as THE AGENT-SIDE HOOK REPORTS, and as
-UNEXPECTED under a signer that doesn't run as the agent's user (a hook there fails closed and decides no call itself);
-a trusted one is no hook's and reads as any input. `tracekit doctor` counts them in dev mode (`D-HOOK-DECIDED`).
+Where a call's policy verdict is a hold, not a deny, and the app can ask (Claude Code in its ask permission modes, unless
+`TRACEKIT_ASK=0`, and not in system mode), the hook puts it to the app's own prompt: nothing else can ask while no signer
+answers, and the person's answer is the app's word. Anywhere else the hook blocks it, with a line that says why and what
+to do.
+
+The hook's answer is never a signed decision. It keeps every event it can't send, in every fail mode (a call and its
+result, a prompt, the end of a turn; the call's decision as `allowed`, `blocked` or `asked`), in a spool in the agent's
+own runtime folder, and tells the person once when the outage starts, once for each call it asks or blocks, and once when
+the signer answers again. When the session's next event reaches the signer, the hook sends the spool before it. The signer
+writes the `client_counter_gap` the missing client_seq values make (now with the time the outage began and ended), then
+an `ext` record `spool.window` and a `spool.event` for each line ([format](format-v2.md#spool)): the hook's account, never
+a decision or a result. Each line carries a MAC under a key that moves on for every line, so a line edited or cut from the
+middle or the end shows in the window's `integrity`; the agent's own user can still delete the spool, which leaves the gap
+with its count and window and no lines. `tracekit view` shows each line as a dashed row tagged HOOK'S WORD (red when it was
+edited or the signer was running then), the notice and `tracekit report` say it, and `tracekit doctor` lists a spool
+still waiting (`D-SPOOL`). Old `hook-decided` observations in an existing store still render as THE AGENT-SIDE HOOK
+REPORTS. For Claude Code, the transcript also gives the signer the call, a `reconcile.hook_missing` gap; a harness whose
+messages are recorded without their calls (Gemini CLI, Cursor, Crush) has the hook's account alone.
 
 ## Provenance: `untrusted` and `from: untrusted`
 
