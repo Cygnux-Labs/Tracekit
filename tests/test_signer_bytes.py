@@ -18,8 +18,10 @@ from tracekit.policy2.engine import Engine
 from tracekit.signer import service as svc
 from tracekit.signer.rpc_schema import RPCError
 
-GOLDEN = ("8db05e5f99081d22365e894aba77fdbd035b9d487b1e85ecec99e7ccac782c39",
-          "86272f584e38e5bba030f7cf9c5f7dc2b20f62f8bb1d881cab78684856fa38b5")
+# re-recorded for 1.9's spool: a client_counter_gap carries the window it covers (from_ts, to_ts), and register_run's
+# answer gives the run's spool_key
+GOLDEN = ("4829887a1812b6ac29f3a8fafcb132954d69ebd68e928cdba89d26c75e7ebef3",
+          "d850348c922cec74386777a74c4c10823d1e5001a0760c9a55adaad86bb08dae")
 CALLER = CallerIdentity("uid", "1000", True)   # not this process's uid, which differs by machine
 POLICY = Engine({"ask": [{"id": "TEST-PAY", "tool": "pay", "pattern": "^"}],
                  "deny": [{"id": "TEST-RM", "tool": "Bash", "field": "command", "pattern": "rm -rf"}]})

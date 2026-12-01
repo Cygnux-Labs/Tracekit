@@ -43,20 +43,27 @@ class Quotas:
         (design §2.2), so a per-tenant bucket would hand a fresh burst to every tenant it names."""
         self.take(key(identity, gw), "event rate limit")
 
-    def take(self, key, what, spend=1):
-        """Spend `spend` tokens (0: only check) from `key`'s bucket; quota_exceeded naming `what` when it is empty."""
+    def take_lines(self, identity, n):
+        """Spend `n` of a spool's lines from the identity's bucket for them, apart from its events', which a long spool
+        must never starve: all of them or none (quota_exceeded, after which the hook sends the rest later)."""
+        self.take(("spool", key(identity)), "spool line rate limit", spend=n, whole=True)
+
+    def take(self, key, what, spend=1, whole=False):
+        """Spend `spend` tokens (0: only check) from `key`'s bucket; quota_exceeded naming `what` when it is empty (`whole`:
+        when it holds fewer than `spend`)."""
         lim = self.limits
         with self._lock:
             now = self.clock()
             tokens, last = self._buckets.pop(key, (lim.burst, now))
             tokens = min(lim.burst, tokens + (now - last) * lim.events_per_s)
-            ok = tokens >= 1
+            need = spend if whole else 1
+            ok = tokens >= need
             self._buckets[key] = (tokens - spend if ok else tokens, now)
             while len(self._buckets) > lim.buckets:
                 self._buckets.popitem(last=False)
         if not ok:
             raise RPCError("quota_exceeded", what,
-                           retry_after_ms=math.ceil((1 - tokens) / lim.events_per_s * 1000))
+                           retry_after_ms=math.ceil((need - tokens) / lim.events_per_s * 1000))
 
     def check_count(self, name, current):
         """`name` is open_runs, gateway_open_runs, pending_approvals or streams_per_run; `current` is the count before

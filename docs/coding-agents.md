@@ -397,7 +397,10 @@ approves it from another terminal, then the agent's retry runs: [held calls](#he
 are signed by the same signer, and the harness's transcript is hashed at every hook when the harness passes
 `transcript_path`, so edits and truncation are detected.
 
-What is different: reasoning capture reads Claude Code's transcript format and is off for these harnesses; the model
+What is different: what the model said is recorded from each harness's own files and events, not Claude Code's
+transcript: Codex's and Open Interpreter's rollout, Gemini CLI's chat recording, Qwen Code's chat file, Cursor's
+thought and response events and Crush's `TurnEnd` message. The rest record none, and only Codex's is linked to its
+calls ([reasoning](reasoning.md#coding-agents)); the model
 proxy fronts the Anthropic API only, so model-side cross-checks need `tracekit_sdk.init()` or OpenTelemetry instead.
 Hook formats come from each harness's published documentation (October 2026); a harness that changes its payload may
 need an update here. Qwen Code's are from its [hooks documentation](https://qwenlm.github.io/qwen-code-docs/en/users/features/hooks/):
@@ -818,42 +821,44 @@ tracekit uninstall --agent openclaw          # removes Tracekit's plugin folder
 ```
 
 Init writes the user-level plugin folder (`index.js` with Tracekit's marker, `openclaw.plugin.json`, `package.json`),
-refuses a folder that isn't Tracekit's, and prints the steps to refresh OpenClaw's registry, enable the plugin and set
-its hook timeout. Apply those steps with the Gateway stopped:
+refuses a folder that isn't Tracekit's, and prints the steps to refresh OpenClaw's registry and enable the plugin.
+Apply those steps with the Gateway stopped:
 
 ```bash
 systemctl --user stop openclaw-gateway.service       # or however your Gateway runs
 openclaw plugins registry --refresh
 openclaw plugins enable tracekit
-openclaw config set plugins.entries.tracekit.hooks.timeouts.before_tool_call 600000 --strict-json
 systemctl --user start openclaw-gateway.service
 tracekit doctor                                      # checks the plugin settings and timeout
 ```
 
 The plugin handles OpenClaw's `before_tool_call` without blocking the Gateway: it runs
 `python -I -m tracekit.integrations.harness_hooks openclaw tool.execute.before`, returns
-`{block: true, blockReason}` unless the hook exits 0, and blocks on any error or after 600 s. OpenClaw runs that
-handler fail-closed and stops it after 15 s unless the plugin's `hooks.timeouts.before_tool_call` is raised (up to
-600000 ms), which is why the setting above matters. The plugin tells the hook to wait for a held call's approval
-(`TRACEKIT_APPROVAL_WAIT`); answer it with `tracekit approvals approve`. `after_tool_call` is observed only.
+`{block: true, blockReason}` unless the hook exits 0, and blocks on any error or after 600 s. The plugin registers
+the handler with a 600 s timeout; OpenClaw's `hooks.timeouts.before_tool_call` or `hooks.timeoutMs` can override it.
+The plugin tells the hook to wait for a held call's approval (`TRACEKIT_APPROVAL_WAIT`); answer it with
+`tracekit approvals approve`. `after_tool_call` is observed only. Reported errors and missing results are recorded as
+failed outcomes.
 
 **What is recorded.** `sessionId` is the run (`runId` is one turn, and `/new` keeps the same `sessionId`). `exec` is
 `Bash`; `read`, `write` and `edit` are `Read`, `Write` and `Edit` on their `path`; `apply_patch` is an `Edit` of every
 file its patch names; `web_fetch` is `WebFetch`; other tools keep their names. `process` `write` and `paste` are `Bash`
 with their text as the command, combined with unfinished input in that process when deciding it; `send-keys` and
-`submit` are `Bash` marked typed, which the v2 engine holds for a person; `kill`, `list`, `poll`, `log`, `clear` and
-`remove` stay `process`. The hook allows only the recorded `terminal` actions (`list` and `close`). It uses OpenClaw's
-configured agent workspace to resolve relative file paths and the default `exec` working directory. A call whose
-required path, URL, command or working directory can't be established is denied in the hook.
+`submit` are `Bash` marked typed, which the v2 engine holds for a person and the v1 hook blocks; `kill`, `list`, `poll`,
+`log`, `clear` and `remove` stay `process`. The hook allows only the recorded `terminal` actions (`list` and `close`).
+It uses OpenClaw's configured agent workspace to resolve relative file paths and the default `exec` working directory.
+A call whose required path, URL, command or working directory can't be established is denied in the hook.
 
 **Code Mode.** The plugin uses the Gateway's `toolKind` to identify a Code Mode `exec` and removes `command` from its
-parameters. The wrapper is recorded as `code_mode`, class `app` in the dev policy, and each inner call fires its own
-hook and is decided as it comes. A held call waits only within Code Mode's own call budget, `tools.codeMode.timeoutMs` (default
-10000, 100 to 60000): longer, OpenClaw aborts the call while the hook is still waiting. Raising it applies to every
+parameters. The wrapper is recorded as the unmapped tool `code_mode`, and each inner call fires its own hook and is
+decided separately. OpenClaw's default Node executor is not an isolation boundary; configure
+`tools.codeMode.executor: "quickjs"` for guest isolation. A held call waits only within Code Mode's own call budget,
+`tools.codeMode.timeoutMs` (default 10000, range 100 to 60000): longer, OpenClaw aborts the call while the hook is still
+waiting. Raising it applies to every
 Code Mode run on the Gateway. An authored `tools.codeMode` object without `enabled` leaves Code Mode off, so set it too:
 
 ```bash
-echo '{ tools: { codeMode: { enabled: "auto", timeoutMs: 60000 } } }' | openclaw config patch --stdin
+echo '{ tools: { codeMode: { enabled: "auto", executor: "quickjs", timeoutMs: 60000 } } }' | openclaw config patch --stdin
 ```
 
 ## Antigravity CLI

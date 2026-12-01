@@ -413,6 +413,8 @@ class TestLogClosed(RunSet):
         out = os.path.join(self.dir, "closed.tkb")
         code, stdout, err = run_cli("export", "--v2", "--run-set", "--config", cfg, "-o", out)
         self.assertEqual((code, err), (0, ""))
+        code, stdout, err = run_cli("export", "--v2", "--run-set", "--config", cfg, "-o", out, "--json")
+        self.assertEqual((code, err, "final" in json.loads(stdout)), (0, "", False))   # a run-set is no one run
         code, rep, line = self.check(out, "log tail")
         self.assertEqual((code, rep.warnings, line["status"]), (0, ["gaps"], "pass"), rep.checks)   # the run cut off
 

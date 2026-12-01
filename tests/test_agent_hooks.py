@@ -1885,7 +1885,8 @@ class OpenHandsTools(unittest.TestCase):
             with self.subTest(tool=tool):
                 name, ti = agent_hooks.tool("openclaw", tool, {"path": "../notes.txt"}, cwd=cwd)
                 self.assertEqual((name, ti["file_path"], ti["paths"]), (expected, "/w/notes.txt", ["/w/notes.txt"]))
-        for extra, want in (({}, cwd), ({"workdir": "../other"}, "/w/other")):
+        for extra, want in (({}, cwd), ({"workdir": "../other"}, "/w/other"),
+                            ({"workdir": "~"}, "/w/workspace/~")):
             with self.subTest(extra=extra):
                 name, ti = agent_hooks.tool("openclaw", "exec", {"command": "pwd", **extra}, cwd=cwd)
                 self.assertEqual((name, ti["workdir"]), ("Bash", want))
@@ -1894,13 +1895,27 @@ class OpenHandsTools(unittest.TestCase):
         t = lambda ti: agent_hooks.tool("openclaw", "process", ti)
         self.assertEqual(t({"action": "write", "sessionId": "p", "data": "a\r"})[1]["command"], "a\n")
         self.assertEqual(t({"action": "paste", "sessionId": "p", "text": "ls\n"})[0], "Bash")
-        name, ti = t({"action": "send-keys", "sessionId": "p", "keys": ["h", "i", "Enter"]})
-        self.assertEqual((name, ti["command"], ti["typed"]), ("Bash", "hi\n", True))
+        for enter in ("Enter", "C-m"):
+            name, ti = t({"action": "send-keys", "sessionId": "p", "keys": ["h", "i", enter]})
+            self.assertEqual((name, ti["command"], ti["typed"]), ("Bash", "hi\n", True))
         self.assertIs(t({"action": "send-keys", "sessionId": "p", "keys": ["Tab"]})[1]["typed"], True)
         name, ti = t({"action": "submit", "sessionId": "p"})
         self.assertEqual((name, ti["command"], ti["typed"]), ("Bash", "\n", True))
         for action in ("kill", "list", "poll", "log", "clear", "remove"):
             self.assertEqual(t({"action": action, "sessionId": "p"})[0], "process")
+
+    def test_openclaw_v1_blocks_typed_process_actions_it_cannot_hold(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        patch_env(self, TRACEKIT_CLIENT_HOME=d)
+        for args in ({"action": "send-keys", "keys": ["h", "i", "Enter"]}, {"action": "submit"}):
+            with self.subTest(args=args), mock.patch.object(agent_hooks.H, "main") as hook:
+                payload = {"hook_event_name": "tool.execute.before", "tool_name": "process", "session_id": "oc",
+                           "tool_use_id": "t", "tool_input": {"sessionId": "p", **args}}
+                err = io.StringIO()
+                self.assertEqual(agent_hooks.run("openclaw", json.dumps(payload), stderr=err), 2)
+                self.assertIn("v1 hook can't hold it for a person", err.getvalue())
+                hook.assert_not_called()
 
     def test_openclaw_plugin_blocks_unless_the_hook_exits_zero_and_the_installer_refuses_a_foreign_folder(self):
         import re

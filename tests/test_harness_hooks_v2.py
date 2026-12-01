@@ -109,8 +109,8 @@ class Mapping(HarnessCase):
         t.start()
         self.addCleanup(t.join, 30)
 
-    def check(self, harness, records=None):
-        for case in cases(harness) if records is None else records:
+    def check(self, harness):
+        for case in cases(harness):
             with self.subTest(harness=harness, case=case["name"]):
                 self.decision = case["decision"]
                 if self.decision == "ask":
@@ -362,24 +362,9 @@ class Mapping(HarnessCase):
         self.check("kilo")
 
     def test_openclaw(self):
-        # Keep the OpenClaw 2026.11.10 (6ea542f) recorder cases intact. Its exec samples predate the plugin's
-        # tool_kind metadata, workspace resolution and Code Mode parameter rewrite.
-        self.check("openclaw", [c for c in cases("openclaw") if c["payload"]["tool_name"] != "exec"])
-
-    def test_openclaw_synthetic_exec_payloads(self):
-        # Made-up inputs in the installed plugin's payload shape, separate from the Gateway recordings.
-        base = {"session_id": "synthetic-oc", "cwd": "/w", "hook_event_name": "tool.execute.before", "tool_name": "exec"}
-        shell, code = {"command": "pwd"}, {"code": "return 1;"}
-        for n, (kind, args, tool, want) in enumerate(((None, shell, "Bash", {**shell, "workdir": "/w"}),
-                                                     ("code_mode_exec", code, "code_mode", code))):
-            with self.subTest(kind=kind):
-                tid = f"synthetic-exec-{n}"
-                payload = dict(base, tool_use_id=tid, tool_input=args)
-                if kind:
-                    payload["tool_kind"] = kind
-                rc, _, err = self.hook("openclaw", payload)
-                self.assertEqual(rc, 0, err)
-                self.assertEqual(self.sent[-1], {"tool": tool, "tool_call_id": tid, "args": want})
+        # The two exec payloads came from the generated plugin's stdin on the real OpenClaw 2026.11.10 Gateway
+        # smoke run in #1185. gateway_before is the raw, redacted Gateway capture; request is the signer expectation.
+        self.check("openclaw")
 
     def test_openclaw_denies_calls_it_cant_decide_before_the_signer(self):
         # a call that sends nothing Tracekit decides it on, and typed text a line editor would act on, is denied in
@@ -996,6 +981,15 @@ class Mapping(HarnessCase):
                                                    "tool_input": {"command": "ls"}, "call_id": "c1", "tool_use_id": "c1"})
         self.assertEqual(code, 0, err)
         self.assertNotIn("said", [c.args[-1] for c in state.call_args_list])
+
+    def test_opencode_kilo_and_goose_never_read_a_named_transcript_as_geminis(self):
+        """#1228's review: none of them sends a transcript Tracekit reads; one a payload named was read as Gemini CLI's
+        chat and labelled google."""
+        for harness in ("opencode", "kilo", "goose"):
+            with self.subTest(harness), mock.patch.object(harness_hooks, "_read") as read:
+                harness_hooks.said_since(harness, {"session_id": f"{harness}-said", "hook_event_name": "PreToolUse",
+                                                   "transcript_path": "/tmp/t.jsonl"}, io.StringIO())
+            read.assert_not_called()
 
     def test_droid_missing_session_or_malformed_payload_blocks_the_call(self):
         code, out, err = self.hook("droid", {"hook_event_name": "PreToolUse", "tool_name": "Execute",
@@ -2035,11 +2029,11 @@ class Installer(unittest.TestCase):
                     self.assertEqual(call(), code, err.getvalue())   # blocked: no tool_use_id
                 self.assertIn("tool_use_id", err.getvalue())
 
-    def test_openclaw_init_prints_the_manual_activation_and_timeout_steps(self):
+    def test_openclaw_init_prints_the_manual_activation_steps(self):
         code, out = self.cli("init", "--dev", "--v2", "--agent", "openclaw", "--no-witness")
         self.assertEqual(code, 0, out)
         for step in ("stop the Gateway", "openclaw plugins registry --refresh", "openclaw plugins enable tracekit",
-                     "plugins.entries.tracekit.hooks.timeouts.before_tool_call 600000", "Restart the Gateway"):
+                     "Restart the Gateway"):
             self.assertIn(step, out)
 
     @unittest.skipUnless(shutil.which("node"), "runs the installed OpenClaw plugin under Node")
@@ -2057,7 +2051,10 @@ import plugin from "./index.js";
 
 const hooks = {};
 const config = {};
-plugin.register({ config, on: (name, callback) => { hooks[name] = callback; }, runtime: { agent: {
+plugin.register({ config, on: (name, callback, options) => {
+  if (name === "before_tool_call") assert.equal(options.timeoutMs, 600000);
+  hooks[name] = callback;
+}, runtime: { agent: {
   resolveAgentWorkspaceDir: (cfg, id) => {
     assert.equal(cfg, config);
     assert.equal(id, "main");
@@ -2071,17 +2068,20 @@ const code = "return 'sample';";
 const wrapped = { toolName: "exec", toolCallId: "wrapper", toolKind: "code_mode_exec", params: { code, command: code } };
 assert.deepEqual(await hooks.before_tool_call(wrapped, ctx), { params: { code } });
 assert.equal(wrapped.params.command, code);
+await hooks.after_tool_call({ ...plain, result: { details: { status: "error" } }, error: "Sample error" }, ctx);
 """
         p = subprocess.run(["node", "--input-type=module", "-e", script], cwd=os.path.dirname(path),
                            capture_output=True, text=True, timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
         with open(log, encoding="utf-8") as f:
-            plain, wrapped = map(json.loads, f)
+            plain, wrapped, after = map(json.loads, f)
         self.assertEqual(plain["cwd"], os.path.realpath(os.path.dirname(path)))
         self.assertNotIn("tool_kind", plain)
         self.assertEqual(plain["tool_input"]["command"], "printf sample")
         self.assertEqual((wrapped["tool_kind"], wrapped["tool_input"]),
                          ("code_mode_exec", {"code": "return 'sample';"}))
+        self.assertEqual((after["hook_event_name"], after["error"], after["tool_response"]),
+                         ("tool.execute.after", "Sample error", {"details": {"status": "error"}}))
 
     @unittest.skipUnless(shutil.which("node"), "runs the installed OpenClaw plugin under Node")
     def test_openclaw_blocks_only_the_pre_call_when_its_hook_cannot_start(self):
@@ -2762,6 +2762,38 @@ class WhatTheModelSaid(HarnessCase):
         events = self.events(sid)[2]
         return ([(e["data"]["source"], e["data"]["trust"], e["data"]["output"]["size"]) for e in events
                  if e["type"] == "input.observed"], [e["data"]["kind"] for e in events if e["type"] == "constraint.added"])
+
+    def test_openclaw_signs_errors_and_missing_results_as_failed(self):
+        sid = "oc-outcomes"
+        base = {"session_id": sid, "cwd": "/w"}
+        cases = [
+            ("exec", {"command": "pwd"}, {"error": "Command exited with code 1"}, "Command exited with code 1"),
+            ("apply_patch", {"input": "*** Begin Patch\n*** Add File: /w/note.txt\n+sample\n*** End Patch"},
+             {"tool_response": {"details": {"status": "error"}}}, "OpenClaw reported tool status: error"),
+            ("exec", {"command": "pwd"}, {"tool_response": {"details": {"status": "failed"}}},
+             "OpenClaw reported tool status: failed"),
+            ("exec", {"command": "pwd"}, {}, "OpenClaw did not supply a tool result"),
+            ("exec", {"command": "pwd"}, {"tool_response": {"error": "Legacy exec error"}}, "Legacy exec error"),
+            ("exec", {"command": "pwd"}, {"tool_response": False}, None),
+        ]
+        with mock.patch("tracekit.policy.content_capture", return_value="full"):
+            for n, (tool, args, result, _) in enumerate(cases):
+                call = dict(base, tool_use_id=f"oc-result-{n}", tool_name=tool, tool_input=args)
+                for ev, fields in (("tool.execute.before", {}), ("tool.execute.after", result)):
+                    rc, _, err = self.hook("openclaw", dict(call, hook_event_name=ev, **fields))
+                    self.assertEqual(rc, 0, err)
+        run, client, events = self.events(sid)
+        records = [event for event in events if event["type"] == "tool.result"]
+        self.assertEqual(len(records), len(cases))
+        reasons = {}
+        for record, (_, _, _, reason) in zip(records, cases):
+            self.assertIs(record["data"]["ok"], reason is None, record)
+            if reason:
+                reasons[record["run_seq"]] = reason
+        items = client.call("content_get", {"run_id": run["run_id"], "seqs": list(reasons), "purpose": "test"})["items"]
+        self.assertEqual({item["seq"] for item in items}, set(reasons))
+        for item in items:
+            self.assertIn(reasons[item["seq"]], json.dumps(item["content"]))
 
     # #407: Qwen Code fires UserPromptSubmit for a submission and also as it continues (after tool results, with a
     # Stop hook's reason); only a submission carries submitted_prompt (0.22 on), the text before @file expansion

@@ -59,10 +59,6 @@ tools:
   CronList: app
   AskUserQuestion: app       # asks the person multiple-choice questions and waits
   ReadNotifications: app     # reads the session's queued notices (an agent finished, a comment came in)
-  # OpenClaw's Code Mode exec wraps each tool call in JavaScript that reaches nothing without a tool call of its own
-  # (fetch, require, module imports and process.env probed on 2026.11.10): each inner call has its own hook and is
-  # decided as it comes, so the wrapper runs no command. Mapped, it isn't held as an unmapped tool given a command
-  code_mode: app
 
 deny:
   - id: TK-DEMO-DENY

@@ -1327,9 +1327,8 @@ def _harness_hook_checks(add, harnesses, prod, home=None):
 
 
 def _openclaw_checks(add, path, fix):
-    """OpenClaw runs a before_tool_call handler fail-closed and stops it after 15 s, unless the plugin's entry in
-    openclaw.json sets plugins.entries.tracekit.hooks.timeouts.before_tool_call (or hooks.timeoutMs), up to 600000 ms
-    (docs/plugins/hooks/reference.md, 2026.11.10): a held call waiting for tracekit approvals approve needs the long one.
+    """Check whether OpenClaw permits the plugin and its effective pre-tool timeout. Config overrides the plugin's
+    registered timeout; plugins installed before registration requested a longer timeout used OpenClaw's 15 s default.
     lean: the config is read from the state directory the plugin's folder is in, not from `openclaw config file`"""
     from .integrations.claude_code import APPROVAL_WAIT_S
     config = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(path))), "openclaw.json")
@@ -1348,7 +1347,8 @@ def _openclaw_checks(add, path, fix):
                                         ("tracekit" in deny, "plugins.deny includes tracekit"),
                                         (not tracekit, "plugins.entries.tracekit.enabled is false")) if blocked]
         hooks = entry.get("hooks", {})
-        ms = hooks.get("timeouts", {}).get("before_tool_call", hooks.get("timeoutMs"))
+        default = 600000 if "{ timeoutMs: KILL_MS }" in _text(path) else 15000
+        ms = hooks.get("timeouts", {}).get("before_tool_call", hooks.get("timeoutMs", default))
     except (OSError, ValueError, AttributeError, TypeError):
         add("D-OPENCLAW-PLUGIN", False, f"can't read OpenClaw plugin settings in {config}; can't confirm Tracekit runs",
             verify, bad=WARN)
@@ -1356,7 +1356,9 @@ def _openclaw_checks(add, path, fix):
         detail = f"OpenClaw won't load Tracekit: {', '.join(off)} in {config}" if off else \
             f"OpenClaw's config allows Tracekit ({config}); the live registry was not checked"
         add("D-OPENCLAW-PLUGIN", not off, detail, f"update {config}, then {verify}", bad=WARN)
-    ms = ms if type(ms) in (int, float) and 0 < ms < float("inf") else 15000   # unset: OpenClaw's default
+    if type(ms) is not int or not 0 < ms <= 600000:
+        add("D-HOOKS-TIMEOUT", False, f"openclaw pre-tool timeout could not be determined from {config}", fix, bad=WARN)
+        return
     add("D-HOOKS-TIMEOUT", ms >= APPROVAL_WAIT_S * 1000,
         f"openclaw pre-tool timeout {ms} ms in {config}; " + (
             "a held call can wait for its approval" if ms >= APPROVAL_WAIT_S * 1000 else
@@ -1701,11 +1703,10 @@ def _acl_perms(out, uid):
     return named if named is not None else other or ""
 
 
-def _hook_decided():
-    """The calls the v2 hooks decided themselves while the signer was down (claude_code.HOOK_DECIDED), oldest first,
-    over every session whose state the runtime dir keeps (none when there is no runtime dir: doctor creates nothing).
-    The files are the agent's to write: an entry that isn't an object is skipped, and one whose ts is no number sorts
-    first."""
+def _unsent_spools():
+    """The spools the v2 hooks kept while the signer was down and haven't got to it (claude_code.SPOOL: tracekit.spool's
+    state files), over every session whose state the runtime dir keeps (none when there is no runtime dir: doctor
+    creates nothing). The files are the agent's to write: one that isn't a spool state is skipped."""
     import glob
     import hashlib
     from .integrations import claude_code
@@ -1714,14 +1715,17 @@ def _hook_decided():
         run = autospawn.runtime_dir(create=False)
     except OSError:
         return []
-    tag = hashlib.sha256(claude_code.HOOK_DECIDED.encode()).hexdigest()   # (as claude_code._state names its file)
+    tag = hashlib.sha256(claude_code.SPOOL.encode()).hexdigest()   # (as claude_code._state names its file)
     out = []
-    for f in glob.glob(os.path.join(glob.escape(run), f"claude-code-*.{tag}.json")):
+    for f in sorted(glob.glob(os.path.join(glob.escape(run), f"claude-code-*.{tag}.*.json"))):
         try:
-            out += [x for x in read_json(f) if isinstance(x, dict)]
+            s = read_json(f)
         except (OSError, ValueError, TypeError):
             continue
-    return sorted(out, key=lambda x: x["ts"] if type(x.get("ts")) in (int, float) and x["ts"] == x["ts"] else 0)
+        if isinstance(s, dict) and type(s.get("lines")) is int and type(s.get("dropped")) is int \
+                and type(s.get("taken", 0)) is int and (s["lines"] or s["dropped"] > s.get("taken", 0)):
+            out.append(s)
+    return out
 
 
 def _tailer_checks(add, client_json, agent):
@@ -2288,14 +2292,15 @@ def v2_checks(config, profile="production", agent=None, settings=None, signer=No
         "set fail_modes to closed in signer.yaml (and fail_mode in client.json) unless an outage must not stop the agent",
         bad=WARN)
     if not prod:   # (a system-mode hook fails closed with no signer answering: it decides nothing itself)
-        decided = _hook_decided()
-        add("D-HOOK-DECIDED", not decided, "no call decided by the hook while the signer was down" if not decided else
-            f"{len(decided)} call(s) decided by the hook while the signer was down "
-            f"({sum(x.get('decision') == 'allowed' for x in decided)} allowed, which ran unchecked; "
-            f"{sum(not x.get('sent') for x in decided)} not yet sent to the signer); the latest: "
-            f"{decided[-1].get('decision')} {decided[-1].get('tool')} ({decided[-1].get('why') or 'fail-open'})",
-            "find out why the signer was down, and review each allowed call in tracekit view (THE AGENT-SIDE HOOK "
-            "REPORTS, after the signer's client_counter_gap for it)", bad=WARN)
+        unsent = _unsent_spools()
+        refused = [s for s in unsent if s.get("refused")]
+        n = sum(s["lines"] + s["dropped"] - s.get("taken", 0) for s in unsent)
+        add("D-SPOOL", not unsent, "no account of an outage waits to be sent to the signer" if not unsent else
+            f"the hook kept {n} event(s) while the signer was down that the signer hasn't taken yet ({len(unsent)} "
+            f"spool(s)): it signs them, as the hook's account, when a session's next hook event reaches it"
+            + (f"; the signer refused {len(refused)}: {refused[0]['refused']}" if refused else ""),
+            "run a session's next call with the signer up (tracekit up); a refused spool stays for you to read (its "
+            "reason is above), and the gap the outage left is signed either way", bad=WARN)
     if prod and client_json:
         _tailer_checks(add, client_json, agent)
 

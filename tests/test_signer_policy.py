@@ -88,10 +88,17 @@ class Packs(unittest.TestCase):
         dev, server = pc.build(svc.DEFAULT_POLICY)[0], pc.build(os.path.join(PACKS, "server.yaml"))[0]
         self.assertEqual(dev["extends"], server["extends"])   # the same parts
         self.assertEqual([r for r in dev["deny"] if r["id"] != "TK-DEMO-DENY"], server["deny"])
-        self.assertEqual([r for r in dev["ask"] if r["id"] not in ("TK-A032", "TK-A056", "TK-A062", "TK-F019",
-                                                                   "TK-A081", "TK-F048", "TK-F049", "TK-Q001", "TK-Q002",
-                                                                   "TK-DEMO-ASK")],
-                         server["ask"])
+        excluded_asks = ("TK-A032", "TK-A056", "TK-A062", "TK-F019", "TK-A081", "TK-F048", "TK-F049",
+                         "TK-Q001", "TK-Q002", "TK-B012", "TK-DEMO-ASK")
+        self.assertEqual([r for r in dev["ask"] if r["id"] not in excluded_asks],
+                         [r for r in server["ask"] if r["id"] != "TK-B012"])
+        server_b012 = next(r for r in server["ask"] if r["id"] == "TK-B012")
+        dev_b012 = next(r for r in dev["ask"] if r["id"] == "TK-B012")
+        self.assertIn("unless", server_b012)
+        self.assertNotIn("unless", dev_b012)
+        strict_b012 = next(r for r in pc.build(os.path.join(PACKS, "strict.yaml"))[0]["ask"]
+                           if r["id"] == "TK-B012")
+        self.assertNotIn("unless", strict_b012)
         # the server pack keeps the wider forms of the flags its detection counts (TK-F003, TK-F005, TK-F012, TK-F013);
         # the laptop counts no sequence (its TK-Q001 is a run condition), and has the coding pack's narrower ones
         wide = ("TK-F003", "TK-F005", "TK-F012", "TK-F013")
@@ -106,8 +113,8 @@ class Packs(unittest.TestCase):
         self.assertTrue(f013["unless"].startswith(coding["TK-F013"]["unless"] + "|"))
         self.assertEqual([r for r in dev["flag"] if r["id"] in wide and r["id"] != "TK-F013"],
                          [coding[i] for i in wide if i != "TK-F013"])
-        mine = [r for r in server["flag"] if r["id"] not in (*wide, "TK-F028", "TK-F048", "TK-F049")]   # (the laptop
-        # has no TK-F028; dev holds TK-F048 and TK-F049)
+        # TK-B013 labels server's exempt browser reads. Dev still holds them under TK-B012.
+        mine = [r for r in server["flag"] if r["id"] not in (*wide, "TK-F028", "TK-F048", "TK-F049", "TK-B013")]
         self.assertEqual([r for r in dev["flag"] if r["id"] not in wide][:len(mine)], mine)
         self.assertFalse({"TK-F048", "TK-F049"} & {r["id"] for r in dev["flag"]})
         # and what sets the run labels its run conditions read (docs/policy-v2.md#run-conditions)
@@ -3561,6 +3568,15 @@ class CodingPack(unittest.TestCase):
                 tool, mapped = agent_hooks.tool("openclaw", name, args, cwd=cwd)
                 decision, _, _ = svc.evaluate(self.e, tool, mapped)
                 self.assertIn(rule, decision["rule_ids"], decision)
+
+    def test_openclaw_bare_settings_directory_is_held(self):
+        for command in ("rm -r /test/.openclaw", "mv /test/.openclaw/ /test/archived-settings"):
+            with self.subTest(command=command):
+                decision, _, _ = svc.evaluate(self.e, "Bash", {"command": command})
+                self.assertEqual(decision["verdict"], "ask", decision)
+                self.assertIn("TK-F015", decision["rule_ids"])
+        decision, _, _ = svc.evaluate(self.e, "Bash", {"command": "mv /test/.openclaw/workspace/note.txt /test/note.txt"})
+        self.assertNotIn("TK-F015", decision["rule_ids"])
 
     def test_openhands_config_changes_are_harness_config_in_every_pack(self):
         # #563: a write or delete of OpenHands' project or user folder (.openhands/: hooks.json, agent_settings.json)
@@ -7430,7 +7446,7 @@ class ServerCorpora(unittest.TestCase):
         # allows the same lines, so without the field the corpus could only report them as missed. Loosening the
         # dev rules that hold a case flips its verdict off its expect, which the corpus records as a miss.
         tagged = [(kind, cls, i, c) for kind in ("deny", "benign") for cls, cases in e17.load(kind).items()
-                  for i, c in enumerate(cases) if "packs" in c]
+                  for i, c in enumerate(cases) if c.get("packs") == ["dev"]]
         self.assertTrue(tagged)
         dev = pc.build(os.path.join(PACKS, "dev.yaml"))[0]
         server = pc.build(os.path.join(PACKS, "server.yaml"))[0]
@@ -7499,15 +7515,6 @@ class GuardrailsAndPushes(unittest.TestCase):
                     self.assertEqual(ran if want == "allow" else d["verdict"], want, d)
                     if rule:
                         self.assertIn(rule, d["rule_ids"], d)
-
-    def test_openclaw_code_mode_wrapper_is_an_app_tool_not_an_unmapped_one_with_a_command(self):
-        """OpenClaw's Code Mode exec wraps every tool call and carries its JavaScript as `command` too, so a laptop
-        policy that doesn't map it held every call as an unmapped tool given a command (TK-A062, TK-UNKNOWN-TOOL). It
-        reaches nothing without a tool call of its own (each is decided as it comes), so it is class app."""
-        code = 'return await read({ path: "/w/a.txt" });'
-        for e in self.engines:
-            self.assertEqual(e.tool_class("code_mode"), "app")
-        self.verdicts([("code_mode", {"code": code, "command": code, "title": "Read /w/a.txt"})], "allow")
 
     def test_pushes_to_main_or_an_untold_branch_and_tag_pushes_are_held(self):
         self.verdicts([("Bash", {"command": c}) for c in (

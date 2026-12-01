@@ -134,7 +134,9 @@ extension and Kiro CLI do not give tool calls an id before they run, so pre and 
 arguments) in order (jcode's by its 16 KB copy of the input, the only one both of its events carry), and Antigravity
 CLI's by (step index, tool, arguments); Cursor and Qwen Code report failures through postToolUseFailure, OpenHands
 with is_error in its tool_response, and jcode with JCODE_HOOK_STATUS=error.
-Reasoning capture reads Claude Code's transcript format only and is off for these harnesses."""
+This module's v1 hooks record what the model said for none of them (harness_reasoning=False). The v2 hooks
+(tracekit.integrations.harness_hooks) record it for Codex, Gemini CLI, Qwen Code, Open Interpreter, Cursor and Crush,
+and never for the rest."""
 import contextlib
 import hashlib
 import io
@@ -835,11 +837,11 @@ def _kilo_remote(repository):
     return f"https://github.com/{'/'.join(parts)}.git" if len(parts) == 2 else s
 
 
-def _openclaw_path(path, cwd):
+def _openclaw_path(path, cwd, *, expand_home=True):
     """Resolve the tool's path against the workspace the Gateway supplied, never the hook process's directory."""
     if not isinstance(path, str) or not path:
         return None
-    if path == "~" or path.startswith(("~/", "~\\")):
+    if expand_home and (path == "~" or path.startswith(("~/", "~\\"))):
         path = os.path.expanduser(path)
     paths = ntpath if ntpath.splitdrive(cwd if isinstance(cwd, str) and cwd else path)[0] else posixpath
     if paths.isabs(path):
@@ -1118,7 +1120,7 @@ def tool(harness, name, ti, *, cwd=None, code_mode=False):
                 ti.pop("command", None)   # the plugin also removes it from the arguments OpenClaw runs
                 return "code_mode", ti
             workdir = ti.get("workdir")
-            ti["workdir"] = _openclaw_path(cwd if workdir in (None, "") else workdir, cwd)
+            ti["workdir"] = _openclaw_path(cwd if workdir in (None, "") else workdir, cwd, expand_home=False)
         elif name in ("read", "write", "edit"):
             path = _openclaw_path(ti.get("path"), cwd)
             ti["paths"], ti["file_path"] = [path] if path else [], path
@@ -1133,7 +1135,7 @@ def tool(harness, name, ti, *, cwd=None, code_mode=False):
             return "Bash", ti
         elif name == "process" and action == "send-keys":   # printable keys read as text, Enter as a line end; always
             keys = ti.get("keys")   # marked typed, so the v2 engine holds it, a named key (Tab, Esc, Ctrl) included
-            ti["command"] = "".join({"Enter": "\n", "Space": " "}.get(k, k) for k in keys) \
+            ti["command"] = "".join({"Enter": "\n", "C-m": "\n", "Space": " "}.get(k, k) for k in keys) \
                 if isinstance(keys, list) and all(isinstance(k, str) for k in keys) else None
             ti["typed"] = True
             return "Bash", ti
@@ -1516,8 +1518,19 @@ def normalise(harness, p):
                 ev == "tool.execute.after" and name == "exec" and "command" not in ti and isinstance(ti.get("code"), str))
             out["tool_name"], out["tool_input"] = tool(harness, name, ti, cwd=p.get("cwd"), code_mode=code_mode)
             out["tool_use_id"] = p.get("tool_use_id")
-            if ev == "tool.execute.after":   # a result is optional in OpenClaw: none given is not success
-                out["tool_response"] = p.get("tool_response")
+            if ev == "tool.execute.after":
+                out["tool_response"] = result = p.get("tool_response")
+                error = p.get("error")
+                if not error and isinstance(result, dict) and result.keys() == {"error"}:
+                    error = result["error"]   # plugins installed before the separate error field
+                details = result.get("details") if isinstance(result, dict) else None
+                status = details.get("status") if isinstance(details, dict) else None
+                if not error and status in ("error", "failed"):
+                    error = f"OpenClaw reported tool status: {status}"
+                if not error and result is None:
+                    error = "OpenClaw did not supply a tool result"
+                if error:
+                    out.update(hook_event_name="PostToolUseFailure", error=error)
             return out
         return None
     if harness == "goose":
@@ -2174,12 +2187,14 @@ def run(harness, raw, stdout=None, stderr=None, event=None):
     if typed and typed[1] != typed[2]:   # also decided as the line a shell there would read it into
         q["tool_input"]["typed_line"] = typed[1]
     reason = (_blocked(harness, p, raw, typed and typed[1]) or _not_text(q)) if is_pre else None
-    if reason is None and is_pre and harness == "openhands" and (q.get("tool_input") or {}).get("typed") is True:
+    if (reason is None and is_pre and harness in ("openhands", "openclaw")
+            and (q.get("tool_input") or {}).get("typed") is True):
         # the v2 engine holds a call marked typed for a person (TK-SHELL-PARSE); the v1 policy doesn't read the mark
-        reason = ("Blocked by Tracekit: this OpenHands terminal call is text typed into a command already running, a "
+        kind = "OpenHands terminal" if harness == "openhands" else "OpenClaw process"
+        reason = (f"Blocked by Tracekit: this {kind} call is text typed into a command already running, a "
                   "key, a control character or a line left open, which runs with what came before or comes after it, "
                   "and Tracekit's v1 hook can't hold it for a person. Send the whole command in one call, or use the "
-                  "v2 hook (tracekit init --dev --v2 --agent openhands), which holds it for approval.")
+                  f"v2 hook (tracekit init --dev --v2 --agent {harness}), which holds it for approval.")
     err = Tee(stderr)
     if reason is not None:   # a call the hook can't decide as it runs: denied before the pipeline
         print(one_line(reason), file=err)
@@ -2683,9 +2698,8 @@ def _install_opencode(path, uninstall=False, v2=False, python=None, harness="ope
 OPENCLAW_PLUGIN = r"""__MARKER__
 import { spawn } from "node:child_process";
 const commands = __COMMANDS__;
-// above the most a hook takes to answer, a held call's approval wait included (APPROVAL_WAIT_S): a hook still running
-// then hung, so it is killed and its call blocked. Set OpenClaw's plugins.entries.tracekit.hooks.timeouts.
-// before_tool_call to 600000 ms in its config; the default 15 s can stop a held call before approval.
+// The hook's approval wait fits inside this budget. OpenClaw also uses it for the handler unless the operator
+// overrides the timeout in plugin settings.
 const KILL_MS = 600000;
 
 function tracekit(event, payload) {
@@ -2733,11 +2747,11 @@ export default {
         return { block: true, blockReason: result.message || "Blocked by Tracekit: the hook could not decide this call" };
       }
       if (codeMode) return { params };
-    });
+    }, { timeoutMs: KILL_MS });
     api.on("after_tool_call", async (event, ctx) => {   // observes only; a result is optional, so none is not success
       const result = await tracekit("tool.execute.after", {
         ...context(event, ctx),
-        tool_input: event.params, tool_response: event.error ? { error: event.error } : event.result,
+        tool_input: event.params, tool_response: event.result, error: event.error,
       });
       if (result.code !== 0) console.error(result.message);
     });
@@ -2775,7 +2789,7 @@ def _openclaw_files(main, python, v2):
 def _install_openclaw(path, uninstall=False, v2=False, python=None):
     """Write (or remove) Tracekit's OpenClaw plugin folder: `path` (index.js, which carries the marker), its manifest
     and package.json. A folder whose index.js isn't Tracekit's, or that holds a manifest without one, is left alone.
-    OpenClaw's registry, activation and hook timeout are set with the commands init prints."""
+    Init prints the commands to refresh OpenClaw's registry and enable the plugin."""
     from .deploy import files
     from .install import SettingsError
     path = os.path.abspath(path)
@@ -2820,7 +2834,6 @@ def _install_openclaw(path, uninstall=False, v2=False, python=None):
         print("OpenClaw: stop the Gateway, then run:\n"
               "  openclaw plugins registry --refresh\n"
               "  openclaw plugins enable tracekit\n"
-              "  openclaw config set plugins.entries.tracekit.hooks.timeouts.before_tool_call 600000 --strict-json\n"
               "Restart the Gateway and run tracekit doctor.")
     return path
 

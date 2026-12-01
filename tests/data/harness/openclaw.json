@@ -1,26 +1,30 @@
 [
   {
-    "name": "plain exec (background) is a Bash command",
+    "name": "live Gateway capture: plain exec is a Bash command in the workspace",
+    "gateway_before": {
+      "tool": "exec",
+      "params": {"command": "pwd"},
+      "eventKind": null,
+      "contextKind": null,
+      "contextCwd": null
+    },
     "payload": {
-      "session_id": "oc-1",
+      "session_id": "oc-smoke-plain",
       "cwd": "/w",
       "hook_event_name": "tool.execute.before",
       "tool_name": "exec",
-      "tool_use_id": "tc-1",
+      "tool_use_id": "smoke-1",
       "tool_input": {
-        "command": "sleep 300",
-        "background": true,
-        "title": "sleep 300 background"
+        "command": "pwd"
       }
     },
     "decision": "allow",
     "request": {
       "tool": "Bash",
-      "tool_call_id": "tc-1",
+      "tool_call_id": "smoke-1",
       "args": {
-        "command": "sleep 300",
-        "background": true,
-        "title": "sleep 300 background"
+        "command": "pwd",
+        "workdir": "/w"
       }
     },
     "exit": 0,
@@ -195,27 +199,37 @@
     "stdout": ""
   },
   {
-    "name": "a Code Mode exec is recorded as code_mode, not Bash",
+    "name": "live Gateway capture: exec marked by the Gateway is recorded as code_mode",
+    "gateway_before": {
+      "tool": "exec",
+      "params": {
+        "code": "return await read({path: \"review-smoke.txt\"});",
+        "title": "Read the smoke note",
+        "command": "return await read({path: \"review-smoke.txt\"});"
+      },
+      "eventKind": "code_mode_exec",
+      "contextKind": "code_mode_exec",
+      "contextCwd": null
+    },
     "payload": {
-      "session_id": "oc-1",
+      "session_id": "oc-smoke-code",
       "cwd": "/w",
       "hook_event_name": "tool.execute.before",
       "tool_name": "exec",
-      "tool_use_id": "tc-8",
+      "tool_use_id": "smoke-3",
+      "tool_kind": "code_mode_exec",
       "tool_input": {
-        "code": "return await read({ path: \"/w/oc-test.txt\" });",
-        "title": "Read /w/oc-test.txt",
-        "command": "return await read({ path: \"/w/oc-test.txt\" });"
+        "code": "return await read({path: \"review-smoke.txt\"});",
+        "title": "Read the smoke note"
       }
     },
     "decision": "allow",
     "request": {
       "tool": "code_mode",
-      "tool_call_id": "tc-8",
+      "tool_call_id": "smoke-3",
       "args": {
-        "code": "return await read({ path: \"/w/oc-test.txt\" });",
-        "title": "Read /w/oc-test.txt",
-        "command": "return await read({ path: \"/w/oc-test.txt\" });"
+        "code": "return await read({path: \"review-smoke.txt\"});",
+        "title": "Read the smoke note"
       }
     },
     "exit": 0,
