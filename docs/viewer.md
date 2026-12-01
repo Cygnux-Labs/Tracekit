@@ -736,6 +736,8 @@ Tool calls: 460   allow 413, flag 38, ask 3, deny 6
 Holds (calls held for a person): 3   expired 1, approved · ran 1, rejected 1
   answered by: uid:501 (attested) · self-approved 1, uid:501 (attested) 1
   longest wait for an answer: 6s (Bash, run 6a00d9bb2ee2b351a8c7e01922efc47d)
+  oversight: 3 in 6s; a person approved 0 (0%), rejected 0 (0%); 1 (33%) with no answer (expired, abandoned or still waiting)
+  answered by the run's own user (which the agent can be: not a person's check): approved 1, rejected 1
   e.g. expired: Bash gsutil -m rsync -r docs gs://acme-shop-docs/  (run 4fb9d51c5b3bf41b3281df18ead16d55)
   e.g. approved · ran: Bash gsutil cp -r dist gs://acme-shop-staging/releases/  (run 6a00d9bb2ee2b351a8c7e01922efc47d)
   e.g. rejected: Bash aws s3 sync dist s3://acme-shop-prod/releases/  (run 94a4eb27d3257cf540c7aa9e45ff1f4c)

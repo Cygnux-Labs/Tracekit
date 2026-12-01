@@ -240,11 +240,14 @@ def _oversight(holds, waits, span):
     people = [w for w in waits if w["by"] == "person"]
     took = sorted(w["took"] for w in people)
     approved = sum(w["approved"] for w in people)
+    ag_app = sum(w["by"] == "agent" and w["approved"] for w in waits)
+    ag_rej = sum(w["by"] == "agent" and not w["approved"] for w in waits)
     return {"total": total, "span_s": round(span), "per_day": round(total * 86400 / span, 1) if span >= 86400 else None,
             "approved": approved, "rejected": len(people) - approved,
             "self_answered": {"approved": sum(w["by"] == "self" and w["approved"] for w in waits),
                               "rejected": sum(w["by"] == "self" and not w["approved"] for w in waits)},
-            "by_agent": sum(w["by"] == "agent" for w in waits),
+            "agent_answered": {"approved": ag_app, "rejected": ag_rej},
+            "by_agent": ag_app + ag_rej,
             "unanswered": total - len(waits),
             "median_s": statistics.median(took) if took else None,
             "p90_s": took[math.ceil(0.9 * len(took)) - 1] if took else None,
@@ -428,11 +431,13 @@ def _oversight_lines(o):
     rate = f"{o['per_day']:g} holds a day" if o["per_day"] is not None else f"{o['total']:,} in {_wait(o['span_s'])}"
     out = [f"  oversight: {rate}; a person approved {pct(o['approved'])}, rejected {pct(o['rejected'])}; "
            f"{pct(o['unanswered'])} with no answer (expired, abandoned or still waiting)"]
-    me = o["self_answered"]
-    if me["approved"] or me["rejected"]:
-        out.append(f"  answered by the run's own user (which the agent can be: not a person's check): approved "
-                   f"{me['approved']:,}, rejected {me['rejected']:,}")
-    if o["by_agent"]:
+    for key, label in (("self_answered", "the run's own user (which the agent can be: not a person's check)"),
+                       ("agent_answered", "an agent approver (model output, not a person's check)")):
+        c = o.get(key) or {}
+        if c.get("approved") or c.get("rejected"):
+            out.append(f"  answered by {label}: approved {c['approved']:,}, rejected {c['rejected']:,}")
+    ag = o.get("agent_answered") or {}
+    if o.get("by_agent") and not (ag.get("approved") or ag.get("rejected")):
         out.append(f"  answered by an agent approver {o['by_agent']:,} (model output, not a person's check)")
     if o["median_s"] is not None:
         out.append(f"  time from hold to a person's answer: median {_wait(round(o['median_s']))}, 90th percentile "
@@ -476,8 +481,39 @@ def _answered(holds):
     return o.get("approved", 0) + o.get("rejected", 0)
 
 
+# Every outcome label `view.review` writes into `holds["outcomes"]`, grouped by whether the call ran, is waiting, or did not run.
+_HOLD_KINDS = {
+    view.OUTCOMES["approval.consumed"]: "ran",
+    view.OPEN: "waiting",
+    view.ANSWERS["approve"]: "waiting",
+    **{view.OUTCOMES[k]: "not_run" for k in (
+        "approval.expired", "approval.abandoned", "approval.refused", "approval.binding_mismatch", "approval.revoked")},
+    **{view.ANSWERS[k]: "not_run" for k in ("reject", "timeout", "self_approval_refused")},
+    "not answered": "not_run",
+}
+_ANYWAY_SUFFIX = " · ran anyway"
+_ANYWAY_WHY = {
+    view.ANSWERS["reject"]: ("after it was rejected", "after they were rejected"),
+    view.OUTCOMES["approval.expired"]: ("after it expired", "after they expired"),
+    view.OUTCOMES["approval.revoked"]: ("after it was revoked", "after they were revoked"),
+    view.OUTCOMES["approval.refused"]: ("after it was refused", "after they were refused"),
+    view.OUTCOMES["approval.binding_mismatch"]: ("after its arguments changed", "after their arguments changed"),
+    view.OUTCOMES["approval.abandoned"]: ("after it was abandoned", "after they were abandoned"),
+    view.ANSWERS["timeout"]: ("after it timed out", "after they timed out"),
+    view.ANSWERS["self_approval_refused"]: ("after self-approval was refused", "after self-approval was refused"),
+    "not answered": ("with no answer", "with no answer"),
+}
+
+
+def _who_answered(who, counts):
+    app, rej = counts.get("approved", 0), counts.get("rejected", 0)
+    if app and rej:
+        return f"{who} approved {app:,} and rejected {rej:,}"
+    return f"{who} approved {app:,}" if app else f"{who} rejected {rej:,}" if rej else ""
+
+
 def _held_sentence(holds, pron):
-    """Plain sentence for holds, who answered (including self and agent), and what ran, plus whether any didn't run."""
+    """Plain sentence for holds, who answered (including self and agent), and what ran, plus whether any are blocked."""
     asked = holds["total"]
     if not asked:
         return "No calls needed approval.", False
@@ -486,36 +522,40 @@ def _held_sentence(holds, pron):
     ans = f"{answered:,}" if answered else "none"
     clauses = [f"{pron} {verb} asked {asked:,} time{'s' * (asked != 1)}, and you answered {ans}"]
     o = holds.get("oversight") or {}
-    me = o.get("self_answered") or {}
-    sa, sr, ba = me.get("approved", 0), me.get("rejected", 0), o.get("by_agent", 0)
-    extra = []
-    if sa and sr:
-        extra.append(f"the run's own user approved {sa:,} and rejected {sr:,}")
-    elif sa:
-        extra.append(f"the run's own user approved {sa:,}")
-    elif sr:
-        extra.append(f"the run's own user rejected {sr:,}")
-    if ba:
-        extra.append(f"an agent approver answered {ba:,}")
+    ag = _who_answered("an agent approver", o.get("agent_answered") or {}) or (
+        f"an agent approver answered {o['by_agent']:,}" if o.get("by_agent") else "")
+    extra = [x for x in (_who_answered("the run's own user", o.get("self_answered") or {}), ag) if x]
     if extra:
         clauses.append(" and ".join(extra))
     outcomes = holds.get("outcomes") or {}
-    ran_anyway = sum(n for k, n in outcomes.items() if k.endswith(" · ran anyway"))
-    ran = outcomes.get("approved · ran", 0) + ran_anyway
-    waiting = outcomes.get("not answered yet", 0) + outcomes.get("approved", 0)
-    not_run = sum(n for k, n in outcomes.items()
-                  if k not in ("approved · ran", "not answered yet", "approved") and not k.endswith(" · ran anyway"))
-    if outcomes:
-        r_verb = "ran anyway" if ran and ran == ran_anyway else "ran"
-        if not not_run and not waiting and ran:
-            out_phrase = f"it {r_verb}" if asked == 1 else f"both {r_verb}" if asked == 2 else f"all {ran:,} {r_verb}"
-        elif not ran and not waiting:
-            out_phrase = "it did not run" if asked == 1 else "none ran"
-        elif not ran and not not_run:
-            out_phrase = "still waiting" if asked == 1 else f"{waiting:,} still waiting"
+    ran = waiting = not_run = 0
+    anyway = []
+    for k, n in outcomes.items():
+        if k.endswith(_ANYWAY_SUFFIX):
+            anyway.append((n, k[:-len(_ANYWAY_SUFFIX)]))
+        elif (k.startswith("allowed by you in ") and k.endswith(" (the app's word)")) or _HOLD_KINDS.get(k) == "ran":
+            ran += n
+        elif _HOLD_KINDS.get(k) == "waiting":
+            waiting += n
         else:
-            bits = ([f"{ran:,} {r_verb}"] if ran else []) + ([f"{not_run:,} did not run"] if not_run else []) + \
-                ([f"{waiting:,} still waiting"] if waiting else [])
+            not_run += n
+    if outcomes:
+        anyway_bits = []
+        for n, base in anyway:
+            sg, pl = _ANYWAY_WHY.get(base, ("without approval", "without approval"))
+            anyway_bits.append(f"{n:,} ran anyway {sg if n == 1 else pl}")
+        if not anyway_bits and ran and not not_run and not waiting:
+            out_phrase = "it ran" if asked == 1 else "both ran" if asked == 2 else f"all {ran:,} ran"
+        elif not anyway_bits and not_run and not ran and not waiting:
+            out_phrase = "it did not run" if asked == 1 else "none ran"
+        elif not anyway_bits and waiting and not ran and not not_run:
+            out_phrase = "still waiting" if asked == 1 else f"{waiting:,} still waiting"
+        elif len(anyway_bits) == 1 and asked == 1 and not ran and not not_run and not waiting:
+            sg, _ = _ANYWAY_WHY.get(anyway[0][1], ("without approval", "without approval"))
+            out_phrase = f"it ran anyway {sg}"
+        else:
+            bits = ([f"{ran:,} ran"] if ran else []) + anyway_bits + \
+                ([f"{not_run:,} did not run"] if not_run else []) + ([f"{waiting:,} still waiting"] if waiting else [])
             out_phrase = f"{', '.join(bits[:-1])} and {bits[-1]}" if len(bits) > 1 else bits[0]
         clauses.append(out_phrase)
     return "; ".join(clauses) + ".", bool(not_run or waiting)
@@ -555,29 +595,37 @@ def _opening(rep, agents, share_mode=False):
     w, runs, calls, holds = rep["window"], rep["runs"], rep["calls"], rep["holds"]
     span = f"over {_days(when(w['until']) - when(w['since']))}"
     store_bad = rep["store"]["verdict"] != "verified"
+    newer = rep["store"].get("newer", 0)
+    out_failed = (rep.get("outages") or {}).get("failed", 0)
     total_runs = len(runs)
     ok = sum(x["verdict"] == "verified" for x in runs)
     open_runs = sum(x["verdict"] == "verified" and x.get("state") not in ("final", None) for x in runs)
-    lead = _verif_lead(runs, ok, store_bad, share_mode)
+    leads = [x for x in (
+        _verif_lead(runs, ok, store_bad, share_mode),
+        (("1 record is" if newer == 1 else f"{newer:,} records are")
+         + " newer than the last checkpoint and not counted yet.") if newer else None,
+        ("1 signer outage account failed its integrity check." if out_failed == 1
+         else f"{out_failed:,} signer outage accounts failed their integrity check.") if out_failed else None,
+    ) if x]
     if not total_runs:
-        return f"{lead} No runs were recorded {span}." if lead else f"No runs were recorded {span}. The store checks out."
+        return " ".join([*leads, f"No runs were recorded {span}."]) if leads else f"No runs were recorded {span}. The store checks out."
     if not ok:
-        return f"{lead} No verified runs {span}."
+        return " ".join([*leads, f"No verified runs {span}."])
     prefix = "" if ok == total_runs else ("The one that checks out: " if ok == 1 else f"The {ok:,} that check out: ")
     who, pron = _who(agents, ok, capitalize=not prefix)
     runs_s = f"{prefix}{who} ran {ok:,} run{'s' * (ok != 1)} and {calls['total']:,} call{'s' * (calls['total'] != 1)} {span}."
-    head = f"{lead} {runs_s}" if lead else runs_s
     held, any_blocked = _held_sentence(holds, pron)
     denied = calls["deny"]
-    verb = "denied" if any_blocked else "stopped"
-    stopped = f"Tracekit {verb} no calls." if not denied else f"Tracekit {verb} {denied:,} call{'s' * (denied != 1)}."
+    if any_blocked:
+        stopped = "Tracekit denied no other calls." if not denied else f"Tracekit denied {denied:,} call{'s' * (denied != 1)}."
+    else:
+        stopped = "Tracekit stopped no calls." if not denied else f"Tracekit stopped {denied:,} call{'s' * (denied != 1)}."
     g = rep["gaps"]["total"]
-    gap_tail = f", with {g:,} gap{'s' * (g != 1)} noted (something may be missing)" if g else ""
-    tail = ([f"{g:,} gap{'s' * (g != 1)} {'was' if g == 1 else 'were'} noted (something may be missing)."] if g else []) \
-        if lead else [f"The record of every run checks out{gap_tail}."]
+    gap_s = f"{g:,} gap{'s' * (g != 1)} noted (something may be missing)" if g else ""
+    tail = ([f"{gap_s}."] if gap_s else []) if leads else [f"The record of every run checks out{f', with {gap_s}' if gap_s else ''}."]
     if open_runs:
         tail.append("1 run is still going." if open_runs == 1 else f"{open_runs:,} runs are still going.")
-    return " ".join([head, held, stopped, *tail])
+    return " ".join([*leads, runs_s, held, stopped, *tail])
 
 
 def text(rep, config=None, data_dir=None):
