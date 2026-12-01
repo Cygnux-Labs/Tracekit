@@ -121,7 +121,7 @@
   "kit/vectors/run-label-approval-harness-missing-app-allowed.tkb": "1826b4daa967f8fd8f141a8a25fe166249752d61af3af937a803a4086471e2b4",
   "kit/vectors/run-label-approval-harness-not-in-place.tkb": "f1bcde27ee096314fa849d17c28672e126305f99a71ef0b82a4454072345a273",
   "kit/vectors/run-label-approval-harness-not-signer.tkb": "b4f246b604039dcedf36eaf9d67f4552c594c166242b5dcbd46971ff23d049ed",
-  "kit/vectors/run-label-approval-harness-omitted.tkb": "85984446da7648733457ebad77dbff8f0a34ab4b538e3521189d8d85d7796183",
+  "kit/vectors/run-label-approval-harness-omitted.tkb": "edd3dc71584c52ce58658504dd0456901599c197b1c68a5ec04973e58de69658",
   "kit/vectors/run-label-approval-harness.tkb": "da8bf7a4502206a7a3e5396d5f71fa6ac8651eb0cf7a71d203c927ba85af0026",
   "kit/vectors/run-label-caller-cleared.tkb": "7f867d51df182c4a2b1946781160bb9fbd32e20411e802ede5a6825ac5674825",
   "kit/vectors/run-label-ended-cleared.tkb": "4ad22aa6bfc5782ecdc5a96acb89e33f67a42b47a69baf54b2d3484a0c5a18a9",
