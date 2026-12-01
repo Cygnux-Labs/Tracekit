@@ -1,5 +1,5 @@
 {
-  "machine": "Darwin arm64 arm python 3.11.15",
+  "machine": "Windows AMD64 Intel64 Family 6 Model 165 Stepping 2, GenuineIntel python 3.11.4",
   "heldout_cases": 852,
   "blind_cases": {
     "amandeavor": 90,

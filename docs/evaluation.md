@@ -602,8 +602,9 @@ denied or held:
 | | strict | 95 (56.9%), 32 denied | 30 (18.1%) | 126 (75.4%), 33 denied | 32 (19.3%) |
 
 The decision scores above were refreshed on Windows AMD64, Python 3.11.4, with RE2 1.1.20251105 and regex 2026.9.29;
-the E21 run covered 3,214 calls. The latency rows below remain the reference run on macOS arm64, Python 3.11.15,
-recorded on 2026-11-27. The script compares timing gates only when the current machine matches that reference.
+the E21 run covered 3,214 calls. The results JSON's top-level `machine` identifies the decision run. Its latency
+data and the rows below come from the macOS arm64 reference run recorded on 2026-11-27 with Python 3.11.15.
+The script compares timing gates only when the current machine matches the reference in `gates.machine`.
 
 The publication scores are computed from git history: each pool scored by its merge commit's own E21 scorer and packs
 (`git archive` of 664283785a and 79bdfa6b57); amandeavor's is also its score at 70aaa4c, where its pull request was
