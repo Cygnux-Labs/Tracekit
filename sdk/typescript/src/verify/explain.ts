@@ -303,6 +303,13 @@ export const MEANING: Record<string, Partial<Record<Check["status"], string>>> =
     warn: "A record carries an app approval where or how the signer never writes one. The record verified like every "
       + "other.",
   },
+  "signer outages": {
+    pass: "While the signer was down, the Claude Code hook (or another harness's) kept what the agent did and sent it when "
+      + "the signer answered again; the signer signed it after the gap the missing events left. It is the hook's account, "
+      + "not a decision or a result, and the agent's own process can influence it.",
+    warn: "The hook's account of a signer outage is cut short, was edited after the hook wrote it, disagrees with its gap, "
+      + "or is a record the signer never writes. The records verified like every other.",
+  },
   "boxed agent": {
     pass: "Runs of a Tracekit Box box and of its agent: proof against the agent in that box only, whose box never held "
       + "the signing key. The records are the agent's own account; the box's doors are what held it.",

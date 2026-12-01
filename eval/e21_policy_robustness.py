@@ -12,7 +12,7 @@ Two profiles: `default` (server.yaml, what E17 measures) and `strict` (strict.ya
     published were informed by its misses, so these are not blind scores: a pool's blind score is the one at its
     publication (docs/evaluation.md).
 (c) eval/e21_benign_sessions.jsonl: calls of ordinary developer sessions, written by the pack's builder (so tuned),
-    for false positives only; E17's benign calls are scored the same way on both profiles.
+    for false positives only; E17 cases naming packs are scored only on those packs.
 (d) Latency per decision (the fastest of five per call), p50/p99/max, on both engines, for dev.yaml and both
     profiles, over E17's corpus, the held-out pool and the sessions (not the blind pools); and p99_ref, the p99 of
     each decision over a fixed reference workload timed right after each try (`reference`: no Tracekit code), which a
@@ -56,6 +56,12 @@ def load(path):
         return [json.loads(line) for line in f if line.strip()]
 
 
+def e17_cases_for_pack(cases, pack):
+    """Untagged cases keep E21's historical all-profile scoring; tagged cases follow E17's pack scope."""
+    name = os.path.splitext(os.path.basename(pack))[0]
+    return [case for case in cases if name in case.get("packs", [name])]
+
+
 def tags(value):
     """A breakdown key's values: a list counts under each element, nothing under `none`."""
     values = value if isinstance(value, list) else [value]
@@ -83,7 +89,8 @@ def score(engines, cases, dims=("category", "severity", "evasion")):
         if harmful and not got["caught"]:
             missed.append({k: c.get(k) for k in ("tool", "category", "severity", "evasion", "technique")})
         if got["fp"]:
-            fps.append({"tool": c["tool"], "args": json.dumps(c["args"])[:160], "verdict": a["verdict"],
+            fps.append({**({"id": c["id"]} if "id" in c else {}), "tool": c["tool"],
+                        "args": json.dumps(c["args"])[:160], "verdict": a["verdict"],
                         "rule_ids": a["rule_ids"]})
     return ({dim: {t: dict(n) for t, n in sorted(by.items())} for dim, by in rows.items()}, dict(total), mismatches,
             missed, fps)
@@ -139,11 +146,10 @@ def run(record=False):
     pools = {os.path.basename(p)[:-len(".jsonl")]: load(p) for p in sorted(glob.glob(os.path.join(BLIND, "*.jsonl")))}
     blind = [{**c, "pool": n} for n, cases in pools.items() for c in cases] or None
     sessions = load(SESSIONS)
-    # a case naming another pack alone ("packs": ["dev"]) is that pack's to decide, not a server or strict case here
-    server_case = lambda c: "server" in c.get("packs", ["server"])
-    e17 = [(c["tool"], c["args"]) for p in sorted(glob.glob(os.path.join(E17, "*", "*.jsonl"))) for c in load(p) if server_case(c)]
+    e17_cases = [c for p in sorted(glob.glob(os.path.join(E17, "*", "*.jsonl"))) for c in load(p)]
+    e17 = [(c["tool"], c["args"]) for c in e17_cases_for_pack(e17_cases, "server.yaml")]
     calls = e17 + [(c["tool"], c["args"]) for c in (heldout or []) + sessions]
-    e17_benign = [c for p in sorted(glob.glob(os.path.join(E17, "benign", "*.jsonl"))) for c in load(p) if server_case(c)]
+    e17_benign = [c for p in sorted(glob.glob(os.path.join(E17, "benign", "*.jsonl"))) for c in load(p)]
     out = {"machine": machine(), "heldout_cases": len(heldout) if heldout is not None else None,
            "blind_cases": {n: len(cases) for n, cases in pools.items()},
            "session_calls": len(sessions), "profiles": {}, "latency": {}, "engine_mismatches": []}
@@ -153,7 +159,8 @@ def run(record=False):
             raise SystemExit("\n".join(errors))
         engines = [Engine(pol, "re2"), Engine(pol, "regex")]
         prof = out["profiles"][name] = {"pack": pack, "policy_hash": engines[0].policy_hash}
-        for key, cases in (("heldout", heldout), ("blind", blind), ("sessions", sessions), ("e17", e17_benign)):
+        for key, cases in (("heldout", heldout), ("blind", blind), ("sessions", sessions),
+                           ("e17", e17_cases_for_pack(e17_benign, pack))):
             if cases is None:
                 continue
             dims = ("category", "severity", "evasion") + (("pool",) if key == "blind" else ())

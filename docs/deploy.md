@@ -336,7 +336,7 @@ http:
   tokens: /var/lib/tracekit-signer/tokens.json
 tenants: {"token:*": default}
 authorize: {"token:*": [register_run, decide, approval_consume, complete, close_run, model_event, approval_request, approval_wait,
-                       state_write, status, observe, observe_workspace, constraint_add, approval_get]}   # observe, observe_workspace,
+                       state_write, status, observe, observe_workspace, spool, constraint_add, approval_get]}   # observe, observe_workspace, spool,
                        # constraint_add: the coding-agent hooks
 # approval_get: the Claude Code hook, to run an approved command the model retried with a new description
 # + approval_list for the TypeScript OpenAI Agents and Vercel AI adapters

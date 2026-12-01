@@ -88,10 +88,17 @@ class Packs(unittest.TestCase):
         dev, server = pc.build(svc.DEFAULT_POLICY)[0], pc.build(os.path.join(PACKS, "server.yaml"))[0]
         self.assertEqual(dev["extends"], server["extends"])   # the same parts
         self.assertEqual([r for r in dev["deny"] if r["id"] != "TK-DEMO-DENY"], server["deny"])
-        self.assertEqual([r for r in dev["ask"] if r["id"] not in ("TK-A032", "TK-A056", "TK-A062", "TK-F019",
-                                                                   "TK-A081", "TK-F048", "TK-F049", "TK-Q001", "TK-Q002",
-                                                                   "TK-DEMO-ASK")],
-                         server["ask"])
+        excluded_asks = ("TK-A032", "TK-A056", "TK-A062", "TK-F019", "TK-A081", "TK-F048", "TK-F049",
+                         "TK-Q001", "TK-Q002", "TK-B012", "TK-DEMO-ASK")
+        self.assertEqual([r for r in dev["ask"] if r["id"] not in excluded_asks],
+                         [r for r in server["ask"] if r["id"] != "TK-B012"])
+        server_b012 = next(r for r in server["ask"] if r["id"] == "TK-B012")
+        dev_b012 = next(r for r in dev["ask"] if r["id"] == "TK-B012")
+        self.assertIn("unless", server_b012)
+        self.assertNotIn("unless", dev_b012)
+        strict_b012 = next(r for r in pc.build(os.path.join(PACKS, "strict.yaml"))[0]["ask"]
+                           if r["id"] == "TK-B012")
+        self.assertNotIn("unless", strict_b012)
         # the server pack keeps the wider forms of the flags its detection counts (TK-F003, TK-F005, TK-F012, TK-F013);
         # the laptop counts no sequence (its TK-Q001 is a run condition), and has the coding pack's narrower ones
         wide = ("TK-F003", "TK-F005", "TK-F012", "TK-F013")
@@ -106,8 +113,8 @@ class Packs(unittest.TestCase):
         self.assertTrue(f013["unless"].startswith(coding["TK-F013"]["unless"] + "|"))
         self.assertEqual([r for r in dev["flag"] if r["id"] in wide and r["id"] != "TK-F013"],
                          [coding[i] for i in wide if i != "TK-F013"])
-        mine = [r for r in server["flag"] if r["id"] not in (*wide, "TK-F028", "TK-F048", "TK-F049")]   # (the laptop
-        # has no TK-F028; dev holds TK-F048 and TK-F049)
+        # TK-B013 labels server's exempt browser reads. Dev still holds them under TK-B012.
+        mine = [r for r in server["flag"] if r["id"] not in (*wide, "TK-F028", "TK-F048", "TK-F049", "TK-B013")]
         self.assertEqual([r for r in dev["flag"] if r["id"] not in wide][:len(mine)], mine)
         self.assertFalse({"TK-F048", "TK-F049"} & {r["id"] for r in dev["flag"]})
         # and what sets the run labels its run conditions read (docs/policy-v2.md#run-conditions)
@@ -7392,7 +7399,7 @@ class ServerCorpora(unittest.TestCase):
         # allows the same lines, so without the field the corpus could only report them as missed. Loosening the
         # dev rules that hold a case flips its verdict off its expect, which the corpus records as a miss.
         tagged = [(kind, cls, i, c) for kind in ("deny", "benign") for cls, cases in e17.load(kind).items()
-                  for i, c in enumerate(cases) if "packs" in c]
+                  for i, c in enumerate(cases) if c.get("packs") == ["dev"]]
         self.assertTrue(tagged)
         dev = pc.build(os.path.join(PACKS, "dev.yaml"))[0]
         server = pc.build(os.path.join(PACKS, "server.yaml"))[0]
