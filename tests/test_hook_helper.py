@@ -365,9 +365,9 @@ class Helper(unittest.TestCase):
             with open(claude_code._state(base["session_id"]), "w") as f:   # an outage lets an ls run, and says so
                 json.dump(dict(st, fail_modes={"default": "open"}), f)
             then = time.strftime("%H:%M", time.gmtime(time.time() + hours * 3600))
-            code, out, err = self.call({**base, "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "o",
-                                        "tool_input": {"command": "ls"}}, ("PreToolUse",), True, TZ=tz,
-                                       TRACEKIT_SIGNER=os.path.join(self.dir, "nowhere.sock"))
+            code, out, err = self.call({**base, "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                                        "tool_use_id": "o", "tool_input": {"command": "ls"}}, ("PreToolUse",), True,
+                                       TZ=tz, TRACEKIT_SIGNER=os.path.join(self.dir, "nowhere.sock"))
             now = time.strftime("%H:%M", time.gmtime(time.time() + hours * 3600))
             self.assertEqual(code, 0, err)
             self.assertIn(re.search(r"isn't answering \(since (\d\d:\d\d)\)", out).group(1), {then, now}, tz)

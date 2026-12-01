@@ -16,8 +16,9 @@ the call's run token is in the state file the hook reads, as it is today, and ev
 
 Who may answer: a program of this user can take the socket's path. The client therefore checks, before it sends a
 byte, that the process listening is the one that holds the helper's lock, as the kernel names it (F_GETLK of a POSIX
-record lock: hook_client.foreign, lock_holder); the helper takes its socket back when its path is taken (a replaced socket is unlinked and
-bound again), `tracekit down` and `tracekit doctor` name a listener that is not the helper, and `down` removes its socket.
+record lock: hook_client.foreign, lock_holder); the helper takes its socket back when its path is taken (a replaced
+socket is unlinked and bound again), `tracekit down` and `tracekit doctor` name a listener that is not the helper, and
+`down` removes its socket.
 
 A call is run once: the child says "A" when it will run it and runs it only on the client's "G" (a client that gave up
 waiting has closed the socket and runs the hook itself). A client whose stamp (hook_client.stamp) is not the one this
