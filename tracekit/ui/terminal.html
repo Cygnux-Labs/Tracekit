@@ -9017,10 +9017,13 @@
       return hit ? { run: hit[0], node: hit[1] } : null;
     }
     // a signed run's why import: the run of a call that has a record (a call held and not answered has none), else the
-    // import named for it (tk-<run id>-<hash>)
+    // import named for it: tk-, the id as import_v2._target writes it (a v2 id is ASCII; `:` becomes `_`), - and 16 hex
+    // lean: that name can't tell apart ids alike in their first 80 characters, or one id in two tenants; the first wins
     function whyRunOf(id) {
-      // the server's keys are "<run id>|<run_seq>": the run id is all before the last "|", which a run id may hold
-      return Object.entries(WHY.calls).find(([k]) => k.slice(0, k.lastIndexOf("|")) === id)?.[1][0] || WHY.runs.find(r => r.run_id.startsWith("tk-" + id + "-"))?.run_id || null;
+      // the server's keys are "<run id>|<run_seq>": the run id is all before the last "|"
+      const named = "tk-" + id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 80) + "-";
+      return Object.entries(WHY.calls).find(([k]) => k.slice(0, k.lastIndexOf("|")) === id)?.[1][0]
+        || WHY.runs.find(r => r.run_id.startsWith(named) && /^[0-9a-f]{16}$/.test(r.run_id.slice(named.length)))?.run_id || null;
     }
     function whyAlerts() {
       if (!WHY) return [];

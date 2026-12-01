@@ -1831,12 +1831,18 @@ class Keys(unittest.TestCase):
         self.assertEqual(joined, [], "terminal.html joins ids with a bar on these lines: use jkey()")
 
     def test_a_runs_why_import_is_found_by_its_whole_run_id(self):
-        """The why server keys a call `<run id>|<run_seq>`: a prefix match gave run "a" the import of run "a|b"."""
+        """The why server keys a call `<run id>|<run_seq>`, and names an import tk-<run id>-<16 hex>: a prefix match
+        gave run "a" the import of run "a|b", or of run "a-b" when no call of "a" had a record."""
         needs_node(self)
         out = json.loads(page_js(["whyRunOf"], """
-            const WHY = { calls: { "a|b|3": ["w-ab", "c3"], "a|1": ["w-a", "c1"] }, runs: [] };
-            process.stdout.write(JSON.stringify(["a", "a|b", "x"].map(whyRunOf)));"""))
-        self.assertEqual(out, ["w-a", "w-ab", None])
+            let WHY = { calls: { "a|b|3": ["w-ab", "c3"], "a|1": ["w-a", "c1"] }, runs: [] };
+            const byCall = ["a", "a|b", "x"].map(whyRunOf);
+            WHY = { calls: {}, runs: ["tk-a-b-0123456789abcdef", "tk-a-fedcba9876543210", "tk-run_7-00112233aabbccdd"]
+              .map(run_id => ({ run_id })) };
+            process.stdout.write(JSON.stringify([byCall, ["a", "a-b", "run:7", "b"].map(whyRunOf)]));"""))
+        self.assertEqual(out, [["w-a", "w-ab", None],
+                               ["tk-a-fedcba9876543210", "tk-a-b-0123456789abcdef", "tk-run_7-00112233aabbccdd", None]])
+        self.assertRegex(os.path.basename(import_v2._target("", "run:7")), r"^tk-run_7-[0-9a-f]{16}$")   # as the page reads it
 
 
 class GraphGrades(unittest.TestCase):
@@ -3561,15 +3567,15 @@ class PlainPages(unittest.TestCase):
         out = json.loads(page_js(self.INFLUENCE + ["NEEDWHY", "whyRef", "whyRunOf", "whyDetail", "renderWhyView"], f"""
             let VIEW = "influence", WRUN = null, WPICK = null, WBUSY = null, WMSG = "", wvKey = "", scope = null, selected = null;
             const V2 = true, GV = {{ inferred: false, ruled: false, focus: null, fit: true }}, RUNS = new Map([["sig1", {{ id: "sig1", verdict: "verified" }}]]), TZ = "UTC";
-            const WD = new Map([["tk-sig1-abc", {{ influence: {json.dumps(own)} }}]]);
+            const WD = new Map([["tk-sig1-0123456789abcdef", {{ influence: {json.dumps(own)} }}]]);
             const document = {{ body: {{ classList: {{ toggle() {{}} }} }}, activeElement: null }};
-            const WHY = {{ runs: [{{ run_id: "other", agents: [] }}, {{ run_id: "tk-sig1-abc", agents: [] }}], calls: {{}},
+            const WHY = {{ runs: [{{ run_id: "other", agents: [] }}, {{ run_id: "tk-sig1-0123456789abcdef", agents: [] }}], calls: {{}},
                           influence: {{ sources: {json.dumps(S["sources"])}, outcomes: [], edges: {json.dumps(S["edges"])}, groups: {json.dumps(S["groups"])} }} }};
             const el = {{ clientWidth: 900, clientHeight: 600 }}, got = {{ whyv: el }}, $ = id => got[id] ??= {{}};
             const out = [];
             renderWhyView(); out.push(got.wvsum.textContent);   // nothing selected: every run's
             scope = "sig1"; renderWhyView(); out.push(got.wvsum.textContent);   // a signed run: its own
-            WD.set("tk-sig1-abc", {{ influence: {{ sources: [], outcomes: [], edges: [], groups: [] }} }}); wvKey = ""; renderWhyView();
+            WD.set("tk-sig1-0123456789abcdef", {{ influence: {{ sources: [], outcomes: [], edges: [], groups: [] }} }}); wvKey = ""; renderWhyView();
             out.push(got.wvsum.textContent, /Nothing yet: no model call in this run had/.test(got.whyv.innerHTML));
             process.stdout.write(JSON.stringify(out));"""))
         self.assertEqual(out[0], f"{len(S['groups'])} kinds of content · {len(S['sources'])} sources · 0 tools")
@@ -3589,9 +3595,9 @@ class PlainPages(unittest.TestCase):
         page = page_js(self.INFLUENCE + ["NEEDWHY", "whyRef", "whyRunOf", "whyDetail", "renderWhyView"], f"""
             let VIEW = "influence", WRUN = null, WPICK = null, WBUSY = null, WMSG = "", wvKey = "", scope = "sig1", selected = null;
             const V2 = true, GV = {{ inferred: false, ruled: false, focus: null, fit: true }}, RUNS = new Map([["sig1", {{ id: "sig1", verdict: "verified" }}]]), TZ = "UTC";
-            const WD = new Map([["tk-sig1-abc", {{ influence: {json.dumps(own)} }}]]);
+            const WD = new Map([["tk-sig1-0123456789abcdef", {{ influence: {json.dumps(own)} }}]]);
             const document = {{ body: {{ classList: {{ toggle() {{}} }} }}, activeElement: null }};
-            const WHY = {{ runs: [{{ run_id: "tk-sig1-abc", agents: [] }}], calls: {{}}, influence: {{ sources: [], outcomes: [], edges: [], groups: [] }} }};
+            const WHY = {{ runs: [{{ run_id: "tk-sig1-0123456789abcdef", agents: [] }}], calls: {{}}, influence: {{ sources: [], outcomes: [], edges: [], groups: [] }} }};
             const el = {{ clientWidth: 900, clientHeight: 600 }}, got = {{ whyv: el }}, $ = id => got[id] ??= {{}};
             renderWhyView(); process.stdout.write(JSON.stringify([got.wvsum.textContent, got.whyv.innerHTML]));""")
         summary, drawn = json.loads(page)
@@ -4275,8 +4281,8 @@ class FinalQA(unittest.TestCase):
             const V2 = true, scope = "{rid}", GV = {{ inferred: false, ruled: false, focus: null, fit: true }}, S = {{ effects: new Map() }};
             const WD = new Map([["{imp}", {{ error: "detail" }}]]), SIGNER = {{ dev: true }};
             const RUNS = new Map([[scope, {{ id: scope, verdict: "verified", decisions: {{ ask: 1 }} }}]]);
-            const WHY = {{ runs: [{{ run_id: "tk-other-1", agents: [] }}, {{ run_id: "{imp}", agents: ["held-agent"] }}], calls: {{}},
-                          alerts: [{{ run_id: "tk-other-1", title: "x" }}, {{ run_id: "{imp}", title: "y" }}] }};
+            const WHY = {{ runs: [{{ run_id: "tk-other-0123456789abcdef", agents: [] }}, {{ run_id: "{imp}", agents: ["held-agent"] }}], calls: {{}},
+                          alerts: [{{ run_id: "tk-other-0123456789abcdef", title: "x" }}, {{ run_id: "{imp}", title: "y" }}] }};
             const document = {{ body: {{ classList: {{ toggle() {{}} }} }}, activeElement: null }};
             const got = {{ whyv: {{ clientWidth: 900, clientHeight: 600 }} }}, $ = id => got[id] ??= {{}};
             renderWhyView();
