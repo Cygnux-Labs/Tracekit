@@ -451,10 +451,16 @@ class TestAgents(Signer):
         self.assertEqual(self.post(s, body(tool("00000000000000d1", RUNNING, 17, 20))), (200, {}))
         self.assertEqual(len(self.events()), n)
 
+    def test_copies_of_a_span_that_differ_are_placed_as_the_first_is(self):
+        s = self.open()
+        self.post(s, body(agent(ORCH, "orchestrator", None, 0, 100), agent(RESEARCH, "researcher", ORCH, 10, 40),
+                          agent(WRITER, "writer", ORCH, 50, 90), tool("00000000000000d1", WRITER, 60, 61),
+                          tool("00000000000000d1", RESEARCH, 12, 14)))
+        self.assertEqual(self.where(), {"00000000000000d1": RESEARCH_RUN})
+
     def test_a_refused_request_adds_nothing_to_the_index_of_agent_runs(self):
         s = self.open(limits=Limits(open_runs=3))
         self.post(s, body(*nested()[:3]))
-        s._agent_runs_of("acme", TRACE)   # the index is built
         before = {k: set(v) for k, v in s._agent_runs.items()}
         spans = []
         for i in range(6):

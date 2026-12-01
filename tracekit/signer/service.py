@@ -1440,7 +1440,10 @@ class SignerService:
         self.gateway_wait_s = gateway_wait_s
         self.fail_modes, self.grace_s, self.idle_s = fail_modes, grace_s, idle_s
         self.otlp_max_spans = otlp.get("max_spans", OTLP_MAX_SPANS)
-        self._agent_runs = None   # (tenant, trace id) -> {run id} of an OTel trace's agent runs, built on first use
+        self._agent_runs = {}   # (tenant, trace id) -> {run id} of an OTel trace's agent runs, from the runs replayed
+        for t, rid in self.log.runs:
+            if m := re.fullmatch(r"otel:([0-9a-f]{32}):[0-9a-f]{16}", rid):
+                self._agent_runs.setdefault((t, m[1]), set()).add(rid)
         self.approvals, self.storage_config, self.oidc = approvals, storage_config, oidc
         self.id_prefix = f"{route}." if route else ""
         self._harnesses, self._helper = harnesses, hb.get("helper")
@@ -6801,8 +6804,8 @@ class SignerService:
         ended = {sp["trace_id"] for sp in spans if sp["parent_span_id"] is None}
         for sp in sorted(spans, key=lambda x: (x["start_ns"], x["end_ns"])):
             kind = otlp.classify(sp)
-            by_id.setdefault(sp["trace_id"], {})[sp["span_id"]] = sp
-            kinds.setdefault(sp["trace_id"], {})[sp["span_id"]] = kind
+            by_id.setdefault(sp["trace_id"], {}).setdefault(sp["span_id"], sp)   # the first of a span sent twice,
+            kinds.setdefault(sp["trace_id"], {}).setdefault(sp["span_id"], kind)   # as the one written
             if kind not in ("tool", "llm", "agent"):
                 res["skipped"] += 1
                 continue
@@ -6830,9 +6833,8 @@ class SignerService:
                 run = self.log.runs.get((tenant, signer_otel.run_id(tid)))
                 if run and run["source"] == "import" and run["owner"] == own and not run["closed"]:
                     tx.closing(run, "close_run")
-            if self._agent_runs is not None:   # last, so a refused request (rolled back) adds nothing to the index
-                for t, trace_id, rid in fresh:
-                    self._agent_runs.setdefault((t, trace_id), set()).add(rid)
+            for t, trace_id, rid in fresh:   # last, so a refused request (rolled back) adds nothing to the index
+                self._agent_runs.setdefault((t, trace_id), set()).add(rid)
             return out
         try:
             # lean: one event-rate token per request (at most max_spans spans); a token per span if imports need a
@@ -6869,7 +6871,7 @@ class SignerService:
         items = [(sp, kind, recs) for sp, kind, recs in group if kind != "agent" or sp["span_id"] in agents]
         out["skipped"] += len(group) - len(items)
         items = signer_otel.tree_order(items, where)
-        refused, registered, registering = {}, {}, set()
+        refused, registered, registering, siblings = {}, {}, set(), None
 
         def touches(sp, kind):   # the runs a span is recorded in or registered under
             how, pid = where[sp["span_id"]]
@@ -6951,7 +6953,9 @@ class SignerService:
                 else:
                     seen = [run, self.log.runs.get(top) or {}]   # an orphan sent before its agent span arrived
                     if how == "unseen":   # ... or in the run of the agent it was in when it was first sent
-                        seen += self._agent_runs_of(tenant, tid) + list(registered.values())
+                        if siblings is None:
+                            siblings = self._agent_runs_of(tenant, tid)
+                        seen += siblings + list(registered.values())
                     new = [r for r in recs if not any(f"{sid}:{r[0]}" in x.get("spans", ()) for x in seen)]
                     out["accepted" if new else "duplicate"] += 1
                     if new and how == "unseen" and agents:
@@ -6966,14 +6970,8 @@ class SignerService:
         out["errors"].extend(f"trace {tid}: {why}" for why in dict.fromkeys(refused.values()))
 
     def _agent_runs_of(self, tenant, tid):
-        """The runs of the agent spans of an OTel trace, from an index of every run, built once: a request never
+        """The runs of the agent spans of an OTel trace, from an index kept as they are registered: a request never
         scans the run table."""
-        if self._agent_runs is None:
-            self._agent_runs = {}
-            for t, rid in self.log.runs:
-                m = re.fullmatch(r"otel:([0-9a-f]{32}):[0-9a-f]{16}", rid)
-                if m:
-                    self._agent_runs.setdefault((t, m[1]), set()).add(rid)
         return [r for rid in self._agent_runs.get((tenant, tid), ()) if (r := self.log.runs.get((tenant, rid)))]
 
     def _unplaced(self, tx, run, sid, pid):
