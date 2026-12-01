@@ -24,8 +24,9 @@ REPORTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 
 
 WEEK = "\n".join([f"Tracekit {__version__} field report (tracekit report --share): 7 days",
-                  "claude-code ran 1 run and 4 calls over 7 days. It was asked 3 times, and you answered 2. "
-                  "Tracekit stopped no calls. The record of every run checks out.",
+                  "claude-code ran 1 run and 4 calls over 7 days. It was asked 3 times, and you answered 2; "
+                  "1 ran, 1 did not run and 1 still waiting. Tracekit denied no calls. "
+                  "The record of every run checks out.",
                   "Integrity: the store verified, 1 of 1 runs verify", "Runs that verify, by agent: claude-code 1",
                   "Tool calls: 4   allow 1, flag 0, ask 3, deny 0",
                   "Holds: 3   approved · ran 1, rejected 1, not answered yet 1",
@@ -267,8 +268,10 @@ class TestFeedback(unittest.TestCase):
         self.assertEqual(report_problems(f"{ok}\n{replay}\n```\n"), [])
         for line in ("Runs that verify, by agent: acme payroll bot 1", "  acme-payroll-guard 1, 0, 0",
                      "Holds: 3   psql -h prod drop customers 1",
-                     "acme-bot ran 1 run and 4 calls over 7 days. It was asked 3 times, and you answered 2. "
-                     "Tracekit stopped no calls. The record of every run checks out.",
+                     "acme-bot ran 1 run and 4 calls over 7 days. It was asked 3 times, and you answered 2; "
+                     "1 ran, 1 did not run and 1 still waiting. Tracekit denied no calls. The record of every run checks out.",
+                     "1 of 2 runs did not check out. The one that checks out: acme-bot ran 1 run and 4 calls over 7 days. "
+                     "No calls needed approval. Tracekit stopped no calls.",
                      "other agents and claude-code ran 2 runs and 4 calls over 7 days. No calls needed approval. "
                      "Tracekit stopped no calls. The record of every run checks out.",
                      "claude-code ran 1 run and 4 calls this week. No calls needed approval. "
@@ -319,7 +322,7 @@ class TestFeedback(unittest.TestCase):
                 + "x" * 5000 + "\n```\nand another line\n")
         problems = report_problems(text)
         for what in ("line 4 ('OS: macOS-26.3 at acme')", "line 6 ('Command: rm -rf build')",
-                     "line 23 ('  deny TK-D004 2 rm", "line 26 ('and another line')", "1696 characters of the counts",
+                     "line 23 ('  deny TK-D004 2 rm", "line 26 ('and another line')", "1737 characters of the counts",
                      "the command in backticks '`cat ~/.aws/config`'", "the path '~/.aws/config'",
                      "the path '/Users/alice/acme/x.py'", "the path 'src/billing/run.py'",
                      "the URL 'https://ci.acme.example/1'",

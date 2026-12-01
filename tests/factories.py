@@ -538,20 +538,37 @@ def _share_patterns():
     one = lambda words: "(?:" + "|".join(map(re.escape, sorted(words, key=len, reverse=True))) + ")"   # noqa: E731
     counts = lambda words: rf"{one(words)} {n}(?:, {one(words)} {n})*"   # noqa: E731
     rule = one(tracekit_rules() | APPROVAL_RULES | {"custom rule", "no rule"})
-    outcomes = {*view.OUTCOMES.values(), *view.ANSWERS.values(), view.OPEN, "not answered"}
+    base_outcomes = {*view.OUTCOMES.values(), *view.ANSWERS.values(), view.OPEN, "not answered"}
+    outcomes = base_outcomes | {f"{x} · ran anyway" for x in base_outcomes if not x.startswith("approved")}
     span = r"over [\d.]+ (?:day|hour|minute|second)s?"
     who_head = rf"(?:{one(AGENTS)}|Another agent|Other agents)"
     who_tail = rf"(?:{one(AGENTS)}|another agent|other agents)"
-    who = rf"{who_head}(?:, {who_tail})?(?: and (?:{who_tail}|{n} others))?"
+    who_up = rf"{who_head}(?:, {who_tail})?(?: and (?:{who_tail}|{n} others))?"
+    who_lo = rf"{who_tail}(?:, {who_tail})?(?: and (?:{who_tail}|{n} others))?"
+    lead_store = r"The store failed verification against its checkpoint"
+    lead_runs = rf"{n} of {n} runs? did not check out"
+    run_count = rf"{n} runs? and {n} calls? {span}\."
+    extra_who = (rf"(?:; (?:the run's own user (?:approved {n}(?: and rejected {n})?|rejected {n})"
+                 rf"(?: and an agent approver answered {n})?|an agent approver answered {n}))?")
+    ran_w = r"ran(?: anyway)?"
+    bit_r, bit_n, bit_w = rf"{n} {ran_w}", rf"{n} did not run", rf"{n} still waiting"
+    out_mix = rf"(?:{bit_r}, {bit_n} and {bit_w}|{bit_r} and (?:{bit_n}|{bit_w})|{bit_n} and {bit_w})"
+    out_phrase = rf"(?:it {ran_w}|both {ran_w}|all {n} {ran_w}|it did not run|none ran|still waiting|{bit_w}|{out_mix})"
+    held = rf"(?:(?:It was|They were) asked {n} times?, and you answered (?:{n}|none){extra_who}; {out_phrase}|No calls needed approval)\."
+    stopped = rf"Tracekit (?:stopped|denied) (?:no calls|{n} calls?)\."
+    gap_note = rf"{n} gaps? (?:was|were) noted \(something may be missing\)\."
     gap_tail = rf"(?:, with {n} gaps? noted \(something may be missing\))?"
-    check = (rf"(?:The store failed verification against its checkpoint|The store checks out"
-             rf"|{n} of {n} runs check out{gap_tail}|The record of every run checks out{gap_tail})\.")
+    still = rf"(?: (?:1 run is|{n} runs are) still going\.)?"
+    body = rf"{run_count} {held} {stopped}"
     return [re.compile(x) for x in (
         r"Tracekit [\w.+-]+ field report \(tracekit (?:report|audit) --share\): "
         r"(?:[\d.]+ (?:day|hour|minute|second)s?|every transcript)",
-        rf"No (?:runs were recorded|verified runs) {span}(?: \({n} recorded\))?\. {check}",
-        rf"{who} ran {n} runs? and {n} calls? {span}\. (?:(?:It was|They were) asked {n} times?, and you answered "
-        rf"(?:{n}|none)|No calls needed approval)\. Tracekit stopped (?:no calls|{n} calls?)\. {check}",
+        rf"No runs were recorded {span}\. The store checks out\.",
+        rf"{lead_store}\. No runs were recorded {span}\.",
+        rf"(?:{lead_store}(?:; {lead_runs})?|{lead_runs})\. No verified runs {span}\.",
+        rf"{who_up} ran {body} The record of every run checks out{gap_tail}\.{still}",
+        rf"{lead_store}\. {who_up} ran {body}(?: {gap_note})?{still}",
+        rf"(?:{lead_store}; )?{lead_runs}\. The (?:one that checks|{n} that check) out: {who_lo} ran {body}(?: {gap_note})?{still}",
         rf"a replay against today's policy, not a signed record: {n} (?:Claude Code|coding-agent) sessions?",
         r"Integrity: the store \w+, \d+ of \d+ runs verify",
         rf"Runs that verify, by agent: (?:{counts(AGENTS | {'other'})}|none)",

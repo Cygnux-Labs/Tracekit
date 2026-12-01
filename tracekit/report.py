@@ -456,16 +456,16 @@ def _counts(counter):
     return ", ".join(f"{k} {n:,}" for k, n in counter.items())
 
 
-def _who(agents, ok):
+def _who(agents, ok, capitalize=True):
     """(subject phrase, pronoun) for the opening sentence from verified-run `agents` counts."""
     names = list(agents)
     disp = [("another agent" if agents[n] == 1 else "other agents") if n in ("?", "other") else n for n in names]
     if len(names) == 1:
-        who = disp[0].capitalize() if names[0] in ("?", "other") else disp[0]
+        who = disp[0].capitalize() if capitalize and names[0] in ("?", "other") else disp[0]
         return who, "It" if names[0] not in ("?", "other") or ok == 1 else "They"
     who = f"{', '.join(disp[:-1])} and {disp[-1]}" if len(names) <= 3 \
         else f"{disp[0]}, {disp[1]} and {len(names) - 2:,} others"
-    if names[0] in ("?", "other"):
+    if capitalize and names[0] in ("?", "other"):
         who = who[0].upper() + who[1:]
     return who, "They"
 
@@ -476,47 +476,108 @@ def _answered(holds):
     return o.get("approved", 0) + o.get("rejected", 0)
 
 
+def _held_sentence(holds, pron):
+    """Plain sentence for holds, who answered (including self and agent), and what ran, plus whether any didn't run."""
+    asked = holds["total"]
+    if not asked:
+        return "No calls needed approval.", False
+    answered = _answered(holds)
+    verb = "was" if pron == "It" else "were"
+    ans = f"{answered:,}" if answered else "none"
+    clauses = [f"{pron} {verb} asked {asked:,} time{'s' * (asked != 1)}, and you answered {ans}"]
+    o = holds.get("oversight") or {}
+    me = o.get("self_answered") or {}
+    sa, sr, ba = me.get("approved", 0), me.get("rejected", 0), o.get("by_agent", 0)
+    extra = []
+    if sa and sr:
+        extra.append(f"the run's own user approved {sa:,} and rejected {sr:,}")
+    elif sa:
+        extra.append(f"the run's own user approved {sa:,}")
+    elif sr:
+        extra.append(f"the run's own user rejected {sr:,}")
+    if ba:
+        extra.append(f"an agent approver answered {ba:,}")
+    if extra:
+        clauses.append(" and ".join(extra))
+    outcomes = holds.get("outcomes") or {}
+    ran_anyway = sum(n for k, n in outcomes.items() if k.endswith(" · ran anyway"))
+    ran = outcomes.get("approved · ran", 0) + ran_anyway
+    waiting = outcomes.get("not answered yet", 0) + outcomes.get("approved", 0)
+    not_run = sum(n for k, n in outcomes.items()
+                  if k not in ("approved · ran", "not answered yet", "approved") and not k.endswith(" · ran anyway"))
+    if outcomes:
+        r_verb = "ran anyway" if ran and ran == ran_anyway else "ran"
+        if not not_run and not waiting and ran:
+            out_phrase = f"it {r_verb}" if asked == 1 else f"both {r_verb}" if asked == 2 else f"all {ran:,} {r_verb}"
+        elif not ran and not waiting:
+            out_phrase = "it did not run" if asked == 1 else "none ran"
+        elif not ran and not not_run:
+            out_phrase = "still waiting" if asked == 1 else f"{waiting:,} still waiting"
+        else:
+            bits = ([f"{ran:,} {r_verb}"] if ran else []) + ([f"{not_run:,} did not run"] if not_run else []) + \
+                ([f"{waiting:,} still waiting"] if waiting else [])
+            out_phrase = f"{', '.join(bits[:-1])} and {bits[-1]}" if len(bits) > 1 else bits[0]
+        clauses.append(out_phrase)
+    return "; ".join(clauses) + ".", bool(not_run or waiting)
+
+
+def _verif_lead(runs, ok, store_bad, share_mode):
+    """Lead sentence naming a store or per-run verification issue upfront (`None` when all runs and store verify)."""
+    total = len(runs)
+    store_msg = "The store failed verification against its checkpoint" if store_bad else ""
+    if ok == total:
+        return f"{store_msg}." if store_msg else None
+    bad = total - ok
+    run_w = "run" if total == 1 else "runs"
+    if share_mode:
+        issue = f"{bad:,} of {total:,} {run_w} did not check out"
+    else:
+        failed = sum(x["verdict"] == "failed" for x in runs)
+        error = sum(x["verdict"] == "error" for x in runs)
+        pending = sum(x["verdict"] == "pending" for x in runs)
+        kinds = ((failed, "failed verification", "failed verification"),
+                 (error, "was not checked", "were not checked"),
+                 (pending, "is pending checkpoint", "are pending checkpoint"))
+        active = [(c, sg, pl) for c, sg, pl in kinds if c]
+        if len(active) == 1 and active[0][0] == bad:
+            c, sg, pl = active[0]
+            issue = f"{c:,} of {total:,} {run_w} {sg if c == 1 else pl}"
+        else:
+            parts = ([f"{failed:,} failed verification"] if failed else []) + \
+                ([f"{error:,} not checked"] if error else []) + ([f"{pending:,} pending checkpoint"] if pending else [])
+            detail = f" ({', '.join(parts)})" if parts else ""
+            issue = f"{bad:,} of {total:,} {run_w} did not check out{detail}"
+    return f"{store_msg}; {issue}." if store_msg else f"{issue}."
+
+
 def _opening(rep, agents, share_mode=False):
     """Plain-sentence opening built from the report's counts (`agents`: raw `by_agent` or `--share`-sanitized)."""
     w, runs, calls, holds = rep["window"], rep["runs"], rep["calls"], rep["holds"]
     span = f"over {_days(when(w['until']) - when(w['since']))}"
+    store_bad = rep["store"]["verdict"] != "verified"
+    total_runs = len(runs)
     ok = sum(x["verdict"] == "verified" for x in runs)
-    g = rep["gaps"]["total"]
-    gap_tail = f", with {g:,} gap{'s' * (g != 1)} noted (something may be missing)" if ok and g else ""
-    if rep["store"]["verdict"] != "verified":
-        check = "The store failed verification against its checkpoint."
-    elif not runs:
-        check = "The store checks out."
-    elif ok < len(runs):
-        if share_mode:
-            check = f"{ok:,} of {len(runs):,} runs check out{gap_tail}."
-        else:
-            failed = sum(x["verdict"] == "failed" for x in runs)
-            error = sum(x["verdict"] == "error" for x in runs)
-            pending = sum(x["verdict"] == "pending" for x in runs)
-            detail = ", ".join(([f"{failed:,} failed verification"] if failed else [])
-                               + ([f"{error:,} not checked"] if error else [])
-                               + ([f"{pending:,} pending checkpoint"] if pending else []))
-            sep = f"; {detail}" if failed or error else f" ({detail})"
-            check = f"{ok:,} of {len(runs):,} runs check out{sep}{gap_tail}."
-    else:
-        check = f"The record of every run checks out{gap_tail}."
+    open_runs = sum(x["verdict"] == "verified" and x.get("state") not in ("final", None) for x in runs)
+    lead = _verif_lead(runs, ok, store_bad, share_mode)
+    if not total_runs:
+        return f"{lead} No runs were recorded {span}." if lead else f"No runs were recorded {span}. The store checks out."
     if not ok:
-        lead = f"No runs were recorded {span}." if not runs else f"No verified runs {span} ({len(runs):,} recorded)."
-        return f"{lead} {check}"
-    who, pron = _who(agents, ok)
-    asked = holds["total"]
-    if not asked:
-        held = "No calls needed approval."
-    else:
-        answered = _answered(holds)
-        verb = "was" if pron == "It" else "were"
-        ans = f"{answered:,}" if answered else "none"
-        held = f"{pron} {verb} asked {asked:,} time{'s' * (asked != 1)}, and you answered {ans}."
+        return f"{lead} No verified runs {span}."
+    prefix = "" if ok == total_runs else ("The one that checks out: " if ok == 1 else f"The {ok:,} that check out: ")
+    who, pron = _who(agents, ok, capitalize=not prefix)
+    runs_s = f"{prefix}{who} ran {ok:,} run{'s' * (ok != 1)} and {calls['total']:,} call{'s' * (calls['total'] != 1)} {span}."
+    head = f"{lead} {runs_s}" if lead else runs_s
+    held, any_blocked = _held_sentence(holds, pron)
     denied = calls["deny"]
-    stopped = "Tracekit stopped no calls." if not denied else f"Tracekit stopped {denied:,} call{'s' * (denied != 1)}."
-    return (f"{who} ran {ok:,} run{'s' * (ok != 1)} and {calls['total']:,} call{'s' * (calls['total'] != 1)} {span}. "
-            f"{held} {stopped} {check}")
+    verb = "denied" if any_blocked else "stopped"
+    stopped = f"Tracekit {verb} no calls." if not denied else f"Tracekit {verb} {denied:,} call{'s' * (denied != 1)}."
+    g = rep["gaps"]["total"]
+    gap_tail = f", with {g:,} gap{'s' * (g != 1)} noted (something may be missing)" if g else ""
+    tail = ([f"{g:,} gap{'s' * (g != 1)} {'was' if g == 1 else 'were'} noted (something may be missing)."] if g else []) \
+        if lead else [f"The record of every run checks out{gap_tail}."]
+    if open_runs:
+        tail.append("1 run is still going." if open_runs == 1 else f"{open_runs:,} runs are still going.")
+    return " ".join([head, held, stopped, *tail])
 
 
 def text(rep, config=None, data_dir=None):
