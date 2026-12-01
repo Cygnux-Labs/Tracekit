@@ -30,6 +30,7 @@ import threading
 import time
 from email.utils import parseaddr
 
+from tracekit import spool
 from tracekit.client import remote_url_error
 from tracekit.core import one_line
 
@@ -227,6 +228,7 @@ class Words:
         self.lookup = lookup   # approval_id -> the signer's own record of that approval (service._notice_info), or None
         self.calls = collections.OrderedDict()   # tool_use_id -> [tool, what it is, whether it ran under an approval or the app's allow, the app]
         self.decisions = {}                      # decision_id -> (tool, rule_ids), until its approval request
+        self.windows = {}                        # (run, spool.window's run_seq) -> [window, its lines' tally, lines seen]
         self.asked = collections.OrderedDict()   # approval_id -> what is known of a hold, for what happens to it after
 
     def _hold(self, aid):
@@ -321,6 +323,19 @@ class Words:
         if t == "ext" and d.get("name") == "approval.harness" and d.get("in_place_of_gap") and d.get("tool_call_id") in self.calls:
             self.calls[d["tool_call_id"]][2:] = [True, APPS.get(d.get("harness"), "the app")]
             return None
+        if t == "ext" and d.get("name") == "spool.window" and isinstance(d.get("lines"), int):
+            self._keep(self.windows, (e.get("run_id"), e.get("run_seq")), [d, {"allowed": 0, "blocked": 0, "asked": 0}, 0])
+            return self._window(e, (e.get("run_id"), e.get("run_seq"))) if d["lines"] == 0 else None
+        if t == "ext" and d.get("name") == "spool.event":
+            key = (e.get("run_id"), d.get("window_seq"))
+            w = self.windows.get(key)
+            if w:
+                if d.get("decision") in w[1]:
+                    w[1][d["decision"]] += 1
+                w[2] += 1
+                if w[2] >= w[0]["lines"]:
+                    return self._window(e, key)
+            return None
         if t == "tool.result":
             call = self.calls.pop(d.get("tool_use_id"), None)
             if call and call[2] and d.get("ok"):
@@ -336,6 +351,17 @@ class Words:
             return "incident", (f"Tracekit {t.replace('.', ' ')}: {d.get('trigger') or d.get('state') or 'see the viewer'}"
                                 f".{_ids(d.get('rule_ids'))}"), run_frag(e.get("run_id", ""))
         return None
+
+
+    def _window(self, e, key):
+        """The `gap` notice of a spool window once its lines have come (spool.sentence), with what its integrity check
+        found; None for a window that carries no call and found nothing."""
+        d, tally, _ = self.windows.pop(key)
+        if not any(tally.values()) and d.get("integrity") == "ok":
+            return None
+        said = spool.sentence(d.get("from_ts"), d.get("to_ts"), tally, APPS.get(d.get("agent"), "the app"))
+        return "gap", said + ("" if d.get("integrity") == "ok" else f" Its integrity check says: {d.get('integrity')}."), \
+            f"#run={e.get('run_id')}&seq={key[1]}"
 
 
 def _email_address(value):

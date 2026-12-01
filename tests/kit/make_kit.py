@@ -404,6 +404,12 @@ def vectors():
         case(name, closed(slug, ("ext", data, {})), t, 0, "VERIFIED", "witnessed",
              decided_by="§9 (ext.approval.harness: non-critical, a warning when read in a shape the signer never writes)")
 
+    for slug, name, over in (("spool", "a spool.window and its events: interpreted by 1.9, verified by 1.4 on", {}),
+                             ("spool-odd", "a spool.window the hook's account fails: a warning",
+                              {"window": {"integrity": "edited at 1"}, "events": {"mac": "bad"}})):
+        case(name, closed(slug, *tb.spool_records(**over)), t, 0, "VERIFIED", "witnessed",
+             decided_by="§9 (ext.spool.window, ext.spool.event: non-critical, a warning when the account doesn't add up)")
+
     # open definitions: another field passes their schema
     for name, (typ, data) in {
             "error-data": ("error", {"message": "x", "zz": 1}),

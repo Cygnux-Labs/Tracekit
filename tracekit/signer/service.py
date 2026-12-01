@@ -343,7 +343,9 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from tracekit import __version__, bundle_v2, constraints, crypto, harness_helper, merkle, otlp, pcm, privacy, \
     lessons, provenance, public_witness, yamlmini
 from tracekit import grants as grantlib
+from tracekit import spool
 from tracekit.client import remote_url_error
+from tracekit.core import now_ts
 from tracekit.anchor import rekor2
 from tracekit.anchor.rekor2 import RekorAnchor
 from tracekit.deploy import files
@@ -361,7 +363,7 @@ from tracekit.signer.config_keys import CONFIG_KEYS, DECISION_IMPORT, ON_BEHALF,
 from tracekit.signer import detect, labels, logkey, metrics, notice, reconcile, rpc_schema, webhook
 from tracekit.signer import otel as signer_otel
 from tracekit.signer.pipeline import (AGREEMENT_MIN, APP_RAN, CHANGED, EXPIRED, LOST, PRECEDENT_S, RESULTS_PER_CALL, SIGNER_RUN,
-                                      RecordLog, approval, constraint_state, cooldown_key, degrade, epoch, final_run, owner,
+                                      RecordLog, SPOOL_CALLS, last_seq, approval, constraint_state, cooldown_key, degrade, epoch, final_run, owner,
                                       person_only_keys, pinned, prune_ended, ran, repinned, salt_label, skipped,
                                       subject, writer)
 from tracekit.signer.quotas import MAX_LINE, Limits, Quotas, key as quota_key
@@ -716,7 +718,9 @@ def _committed(e):
     d = e["data"]
     return {"policy.decision": d.get("args_commitment"), "tool.result": (d.get("output") or {}).get("hash"),
             "input.observed": (d.get("output") or {}).get("hash"),
-            "model.exchange": d.get("content_digest"), "ext": d.get("paths_commitment")}.get(e["type"])
+            "model.exchange": d.get("content_digest"),
+            "ext": d.get("paths_commitment") or d.get("args_commitment") or d.get("value_commitment")
+            or d.get("result_commitment")}.get(e["type"])
 
 
 def _redact(value, dotenv, claim=None):
@@ -1395,6 +1399,11 @@ class SignerService:
         # where the log stood when this process started: a consume before it may have run under a claim this process
         # never saw (_call_claim)
         self._started_at = self.log.head["seq"]
+        # (tenant, run) -> (index, key): the key at the index a spool's records reached when a call last stepped to it. One
+        # entry for each run the signer holds a spool for, which it never drops from memory (a run's final record replaces
+        # its state, never removes it): no cap and no eviction. Memory only: no record or snapshot holds a key.
+        self._spool_keys = {}
+        self._up_since = now_ts()   # a spool window says whether this process was running when it began (_spool)
         self._suspensions = Suspensions(suspensions or os.path.join(data_dir, "suspensions.json"))
         start = storage.tail_state()["tree_size"]
         self._webhooks = [webhook.Sender(w["url"], set(w["events"]) - {"incident"}, w["secret"],
@@ -3667,6 +3676,7 @@ class SignerService:
                 tx.set(run, "caller", caller)   # whose run it is: its labels are the client's (labels.requesters)
             tx.set(self.log.open_runs, count, n + 1)
             tx.set(run, "source", "import" if imported else req.get("source", "sdk"))
+            tx.set(run, "agent", req["agent"]["name"])
             tx.set(run, "people", (person(identity), principal if "principal_token" in req else None))
             if req.get("continues"):   # kept in the run state (and its snapshots) for the index's rebuild
                 tx.set(run, "partial_start", CONTINUES)
@@ -3685,7 +3695,8 @@ class SignerService:
                 tx.set(run, "replay", True)
             attested = "principal_token" in req
             out = {"run_id": run_id, "run_token": self.tokens.issue(tenant, run_id, identity), "tenant": tenant,
-                   "tenant_attested": "tenant" not in req, "principal_attested": attested, "fail_modes": self.fail_modes}
+                   "tenant_attested": "tenant" not in req, "principal_attested": attested, "fail_modes": self.fail_modes,
+                   "spool_key": self.tokens.spool_key(tenant, run_id)}
             top = {"tenant_attested": out["tenant_attested"], "principal_attested": attested}
             if principal is not None:
                 out["principal"] = top["principal"] = principal
@@ -4189,6 +4200,235 @@ class SignerService:
         res = self.log.submit(identity, "observe_workspace", req, fn, key, late=True)
         if written:   # the paths, for the local viewer: what the vault keeps of a call's arguments
             self._retain(key, written[0], data["paths_commitment"], {"paths": paths})
+        return res
+
+    def _same_event(self, x, e, run):
+        """Whether record `e`, the one the run holds at the (stream, client_seq) of spool line `x`, is the event the line
+        stands for, down to what the hook decided or saw: a decision of the same call and arguments whose verdict is the
+        hook's (it let the call run: allow or flag; it blocked it: deny or ask; it left it to the app's prompt: ask), a
+        result of the same call and status whose commitment opens the line's result (redacted as `complete` redacts it),
+        an input of the same source whose commitment opens the line's value."""
+        d = e.get("data") or {}
+        if x["event"] == "pre":
+            ok = {"allowed": ("allow", "flag"), "blocked": ("deny", "ask"), "asked": ("ask",)}[x["decision"]]
+            return e["type"] == "policy.decision" and e.get("tool_call_id") == x["tool_call_id"] and d.get("tool") == x["tool"] \
+                and d.get("decision") in ok and self._opens(d.get("args_commitment"), d.get("decision_id"),
+                                                            event_hash({"tool": x["tool"], "args": x["args"]}))
+        if x["event"] == "post":
+            if not (e["type"] == "tool.result" and d.get("tool_use_id") == x["tool_call_id"]
+                    and d.get("ok") is (x["status"] == "ok")):
+                return False
+            did = d.get("decision_id")
+            try:
+                value = _redact({"result": x["result"]} if "result" in x else {},
+                                (run.get("decisions", {}).get(did) or {}).get("dotenv", True))[0]
+                digest = "sha256:" + hashlib.sha256(canonical(value)).hexdigest()
+            except rfc8785.CanonicalizationError:
+                return False
+            return self._opens((d.get("output") or {}).get("hash"), "result:" + str(did), digest)
+        if e["type"] != "input.observed" or (d.get("source"), d.get("trust")) != (x["source"], x["trust"]):
+            return False
+        try:
+            digest = "sha256:" + hashlib.sha256(canonical(_redact(x["value"], False)[0])).hexdigest()
+        except rfc8785.CanonicalizationError:
+            return False
+        return self._opens((d.get("output") or {}).get("hash"), salt_label(e), digest)
+
+    def _spool(self, identity, req):
+        """ext spool.window, then an ext spool.event for each line: the hook's account of the calls it kept while this
+        signer was down (tracekit.spool), signed into the run after the client_counter_gap its skipped client_seq values
+        make. Never a decision or a result: the hook's word (`source: hook`), which the signer checks for what it can: each
+        line's MAC and the seal (an edited or missing line is written, marked), the run's own owner, every time against
+        the window's bound, and whether this signer was running when the window began. Each window is bound by its own
+        gap: a call's later batches go on under it, a result that comes after the return is a `late` line of a call
+        already in the spool, and a spool kept for another run (one the signer closed idle) gets a gap for that run,
+        written here, counted from its lines. A line the run already has at its (stream, client_seq) or an index the
+        spool already took (a spool sent twice) is counted, not written; a line whose client_seq the run holds another
+        event at is written, marked `differs`."""
+        key = self._authorize(identity, req)
+        tenant, under, lines, seal = key[0], req["spooled_under"], req["lines"], req["seal"]
+        other = self.log.runs.get((tenant, under))
+        if other is None:
+            raise RPCError("unknown_run", f"spooled_under {under[:128]}")
+        if other["owner"] != self.log.runs[key]["owner"]:
+            raise RPCError("forbidden", "spooled_under names a run of another owner: a hook's spool is kept for its own "
+                                        "user's runs")
+        idx = [x["i"] for x in lines]
+        if any(i > spool.MAX_INDEX for i in [*idx, seal["n"]]) or idx != sorted(set(idx)):
+            raise RPCError("invalid_request", f"a spool's lines are in order, one each, at indexes up to {spool.MAX_INDEX}")
+        if idx and seal["n"] <= idx[-1]:   # (a seal that counts fewer lines than the call holds needs no key to forge)
+            raise RPCError("invalid_request", f"a spool's seal counts past its last line: it counts {seal['n']}, the last "
+                                              f"line is {idx[-1]}")
+        # the index the spool has reached, kept on the run it was kept for wherever its windows were sent, and past that
+        # run's final (pipeline.final_run). lean: a run the signer no longer holds at all is refused above (unknown_run):
+        # its owner can't be checked; a spool of such a run is lost, and its hook keeps it for `tracekit doctor`
+        # The cache is read first, once: it only ever holds an index the record had already reached when it was stored (the
+        # warm-up's `known`, or a recorded call's next), and the record only grows, so the copy's index is at or below
+        # `known` (read next) and every index this call steps from.
+        cached = self._spool_keys.get((tenant, under))
+        known = other.get("spool_next", 0)
+        if any(i > known + spool.MAX_LINES for i in [*idx, seal["n"]]):   # (a call steps at most this many keys)
+            raise RPCError("invalid_request", f"a spool call names indexes at most {spool.MAX_LINES} past the {known} "
+                                              "this run's signer holds for it")
+        self.quotas.take_event(identity)   # (before any key is stepped: a refused call costs the signer nothing)
+        if lines:
+            self.quotas.take_lines(identity, len(lines))
+        at, k = cached or (0, spool.root_key(self.tokens.secret, tenant, under))
+        newer = seal["dropped"] > other.get("spool_dropped", 0)
+
+        def remember(entry):   # (index, key) at an index the records hold, kept when it is past the one cached
+            if entry[0] > (self._spool_keys.get((tenant, under)) or (-1,))[0]:
+                self._spool_keys[(tenant, under)] = entry
+        # The most keys a call steps: the indexes it names past the record's next (at most MAX_LINES), and, for a spool the
+        # signer hasn't stepped since it started, the steps from the root to that next, which fill the cache at once, before
+        # anything the call comes to (a refusal included) can change the answer. The cache is never evicted.
+        # lean: after a restart, each call that reaches a spool before its first walk from the root has filled the cache
+        # walks too (one call alone: once), at most MAX_INDEX keys each (about 36 ms measured on an M4 Pro); the event
+        # bucket bounds those calls, as it bounds first calls to many spools, at about its rate x 36 ms of the signer's
+        # time per identity until each spool is warm; upgrade by keeping the key in the snapshot if restarts turn out to be
+        # frequent.
+        if at < known and (seal["n"] > known or seal["n"] == known and newer):
+            while at < known:
+                k, at = spool.step(k), at + 1
+            remember((at, k))
+        macs, cache = {}, None
+        for x in lines:   # the key of each line, stepped on from where the signer last was
+            if x["i"] < known:   # an index the signer took already: a replay, written no more, its MAC not checked
+                macs[x["i"]] = True
+                continue
+            while at < x["i"]:
+                k, at = spool.step(k), at + 1
+            macs[x["i"]] = hmac.compare_digest(x["mac"], spool.mac(k, x))
+            cache = True
+        if cache:   # the key at the next the record will hold, never one past it (a seal's)
+            k, at = spool.step(k), at + 1
+            cache = (at, k)
+        while at < seal["n"] and seal["n"] > known:
+            k, at = spool.step(k), at + 1
+        # a seal at or below the index the signer holds is a replay's, which writes no line: nothing to check it for, unless
+        # it names events past the caps the signer hasn't counted (the seal says the total ever: each is counted once)
+        if seal["n"] == known and newer:   # checked with the key at the record's next (the cache's, above): no step
+            sealed = hmac.compare_digest(seal["mac"], spool.seal(k, seal["n"], seal["dropped"]))
+        elif seal["n"] < known and newer:   # an honest hook's total never grows below its own count: never stepped for
+            sealed = False
+        else:
+            sealed = seal["n"] <= known or at == seal["n"] and hmac.compare_digest(
+                seal["mac"], spool.seal(k, seal["n"], seal["dropped"]))
+        stream, recorded = req["stream"], {}
+        wanted = {x["client_seq"] for x in lines if "client_seq" in x} if under == key[1] else set()
+        wanted = {s for s in wanted if s <= self.log.runs[key]["streams"].get(stream, -1)}
+        if wanted:   # lean: scans the run's records once per call that names a client_seq the run already holds
+            for r in self.log.storage.iter_run(*key):
+                e = r["event"]
+                if e.get("stream") == stream and e.get("client_seq") in wanted:
+                    recorded[e["client_seq"]] = e
+        written = []
+
+        def fn(tx, run):
+            known, own = run["spooled"].get(under), self.log.runs.get((tenant, under)) or {}
+            nxt = max(known["next"] if known else 0, own.get("spool_next", 0))   # (what counts as new: the spool's own)
+            gap, same_run, now = skipped(run, req), under == run["run_id"], now_ts()
+            # a flush still going (its last window left lines its seal counts: a fact of the lines, never the hook's `last`),
+            # a second outage's gap or not
+            cont_epoch = bool(known) and known["sealed"] > known["next"]
+            cont = cont_epoch and same_run and not gap   # (a gap's own: another run's spool, each call; a flush a second
+            # outage cut, the new gap)
+            fresh = [x for x in lines if x["i"] >= nxt]
+            problems, expect = [], nxt
+            for x in fresh:
+                if x["i"] > expect:
+                    problems.append((expect, "truncated at"))
+                if not macs[x["i"]]:
+                    problems.append((x["i"], "edited at"))
+                expect = x["i"] + 1
+            problems.sort()
+            # (a tail the seal counts and no call brought is the verifiers' to say, from the windows: a call that isn't the
+            # last holds fewer lines than its seal counts)
+            integrity = f"{problems[0][1]} {problems[0][0]}" if problems else "seal bad" if not sealed else "ok"
+            base = known["base"] if cont_epoch else last_seq(run, stream)   # the stream's last value before the flush's first call
+            dups, differs, late, todo = 0, set(), set(), []
+            for x in fresh:
+                held = same_run and x.get("client_seq") in recorded   # (one the run holds no event at is a gap's, no difference)
+                if held and self._same_event(x, recorded[x["client_seq"]], run):
+                    dups += 1
+                    continue
+                if held:
+                    differs.add(x["i"])
+                if x.get("late") and same_run and x.get("tool_call_id") in run["spool_calls"]:
+                    late.add(x["i"])
+                todo.append(x)
+            dups += len(lines) - len(fresh)
+            weight = lambda x: 0 if x["i"] in late or x["i"] in differs else x.get("events", 1)   # noqa: E731
+            # the events past the hook's caps: the seal says the total ever and the spool's own run keeps what was counted,
+            # so each is counted once, by the first call whose seal verifies, whatever lines it carries (none, duplicates, a
+            # cut tail) and whatever its `last` says
+            taken = own.get("spool_dropped", 0)
+            dropped = max(0, seal["dropped"] - taken) if sealed else 0
+            if cont:
+                epoch, new, gap_seq, missed = known["epoch"], False, known["gap"], 0
+                bound = {"from": known["from"], "to": known["to"]}
+            else:
+                epoch, new = known["epoch"] if cont_epoch else nxt, bool(todo) and not all(x["i"] in late for x in todo)
+                bound = {"from": known["from"] if cont_epoch and same_run else run["stream_ts"].get(stream) or run.get("registered"),
+                         "to": now}   # (a flush a second outage cut keeps its start: its first outage's lines are in this call)
+                gap_seq, missed = None, 0
+                if gap and same_run:
+                    gap_seq, missed = run["run_seq"], req["client_seq"] - last_seq(run, stream) - 1
+                elif not new and known and not todo:   # a spool sent again: it writes no line, and says which gap it was
+                    epoch, gap_seq, bound = known["epoch"], known["gap"], {"from": known["from"], "to": known["to"]}
+                elif (new or dropped) and not same_run:   # the run it was kept for is closed: this run records its gap
+                    missed = sum(weight(x) for x in todo) + dropped
+                    bound["from"] = max(other.get("stream_ts", {}).values(), default=None)
+                    gap_seq = tx.emit(run, "capture.gap", {
+                        "kind": "client_counter_gap", "run_id": under, "missed_events": missed,
+                        "from_ts": bound["from"], "to_ts": now,
+                        "reason": f"run {under[:128]} ended before its hook could send {missed} event(s); the hook kept "
+                                  "them (spool), and this run signs its account"}, source="signer", ts=now)
+            outside = sum(1 for x in todo if x["i"] not in late and not bound["from"] <= x["ts"] <= bound["to"]) \
+                if bound["from"] else 0
+            window = {"name": "spool.window", "source": "hook", "agent": run.get("agent", "agent"), "spooled_under": under,
+                      "first": todo[0]["i"] if todo else None, "lines": len(todo), "next": max(nxt, expect),
+                      "epoch": epoch, "base": base, "sealed": seal["n"], "last": seal.get("last") is True, "from_ts": bound["from"],
+                      "to_ts": bound["to"], "gap_seq": gap_seq, "missed_events": missed, "integrity": integrity,
+                      "duplicates": dups, "outside_bound": outside, "dropped": dropped, "signer_up_since": self._up_since}
+            wseq = tx.event(run, req, "ext", window, source="signer",
+                            gap_ts=bound["to"] if gap and same_run else None)
+            tx.set(run["spooled"], under, {"next": window["next"], "from": bound["from"], "to": bound["to"],
+                                           "gap": gap_seq, "epoch": epoch, "base": base, "sealed": seal["n"]})
+            if own:
+                tx.set(own, "spool_next", max(own.get("spool_next", 0), window["next"]))
+                tx.set(own, "spool_dropped", taken + dropped)
+            for x in todo:
+                sid = secrets.token_hex(16)
+                label = salt_label({"type": "ext", "data": {"salt_id": sid}})
+                what = {"pre": ("args", "args_commitment"), "post": ("result", "result_commitment"),
+                        "observe": ("value", "value_commitment")}[x["event"]]
+                body = {what[0]: _redact(x.get(what[0]), _dotenv(x.get("args")))[0]}   # (as the vault keeps it)
+                commit = self._commit(label, "sha256:" + hashlib.sha256(canonical(body)).hexdigest()) \
+                    if what[0] in x else None
+                data = {"name": "spool.event", "source": "hook", "window_seq": wseq, "i": x["i"], "ts": x["ts"],
+                        "event": x["event"], "mac": "ok" if macs[x["i"]] else "bad", "salt_id": sid,
+                        **{k: x[k] for k in ("tool", "tool_call_id", "decision", "why", "status", "client_seq", "events")
+                           if k in x}, **({"input_source": x["source"], "trust": x["trust"]} if x["event"] == "observe"
+                                          else {}), **({"prompted": True} if x["event"] == "post" and run["spool_calls"].get(x["tool_call_id"]) == "asked"
+                           else {}),   # (from the spool's own line for the call, never the line's claim)
+                        **({"late": True} if x["i"] in late else {}),
+                        **({"differs": True} if x["i"] in differs else {}), **({what[1]: commit} if commit else {})}
+                seq = tx.emit(run, "ext", data, source="signer",
+                              **({"tool_call_id": x["tool_call_id"]} if "tool_call_id" in x else {}))
+                if x["event"] == "pre":
+                    tx.set(run["spool_calls"], x["tool_call_id"], x["decision"])
+                    if len(run["spool_calls"]) > SPOOL_CALLS:
+                        tx.pop(run["spool_calls"], next(iter(run["spool_calls"])))
+                if commit:
+                    written.append((seq, commit, body))
+            return {"run_seq": wseq, "signed": len(todo), "duplicates": dups, "from_ts": bound["from"] or window["to_ts"],
+                    "to_ts": bound["to"]}
+        res = self.log.submit(identity, "spool", req, fn, key)
+        if cache:   # the key at the next the record now holds (a refused call leaves the cache where the record is)
+            remember(cache)
+        for seq, commit, body in written:   # what the viewer shows of a call: its command, a prompt (the vault, as observe's)
+            self._retain(key, seq, commit, body)
         return res
 
     def _state_write(self, identity, req):
