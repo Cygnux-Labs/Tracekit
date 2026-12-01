@@ -2,6 +2,9 @@
 
 > **Experimental:** this works and is tested, but may change and gets less hardening than the [stable core](support.md).
 
+What each app's record holds (tool calls, results, model text, prompts, sub-agents, token usage, files changed), in
+one table: [what Tracekit records](what-tracekit-records.md).
+
 ```bash
 tracekit init --dev --v2 --agent codex      # ~/.codex/hooks.json ($CODEX_HOME/hooks.json when it is set)
 tracekit init --dev --v2 --agent cursor     # ~/.cursor/hooks.json
