@@ -369,6 +369,15 @@ def _bump(sid, change):
         files.write_json(path, t)
 
 
+def _count_stopped(t, tid):
+    """Add one stopped call to the tally `t`, once per tool call id: a harness may decide one call twice.
+    lean: it remembers the last 1,000 ids, so a call decided again after 1,000 others counts again; never in practice"""
+    ids = t.get("stopped_ids", [])
+    if tid is None or tid not in ids:
+        t["stopped"] = t.get("stopped", 0) + 1
+        t["stopped_ids"] = [*ids, tid][-1000:] if tid is not None else ids
+
+
 def _count(t, tool, args, risky, ok=True):
     """Add one call that ran to the tally `t`: the files it edited, a test run, a risky action, whether it failed."""
     a = args if isinstance(args, dict) else {}
@@ -1044,7 +1053,7 @@ def _pre(client, p, sid, tid, end=None):
         cap()
         _not_run(client, sid, tid, msg, event_hash({"tool": tool, "args": args}), refused)
         with contextlib.suppress(OSError):   # (the summary's count: no reason to let the call run)
-            _bump(sid, lambda t: t.update(stopped=t.get("stopped", 0) + 1))
+            _bump(sid, lambda t: _count_stopped(t, tid))
         return _block(msg, _what(tool, args), _at(run, d))
 
     def keep(**more):

@@ -312,6 +312,11 @@ class Summary(unittest.TestCase):
         self.assertIn("1 recording gap [see it", claude_code._summary(self.client, self.run_, "s1"))
         self.assertEqual(self.run_.call.call_args.kwargs["from_seq"], 7)   # reads on from where it stopped
 
+    def test_a_call_decided_twice_under_one_id_is_one_stopped_call(self):
+        for tid in ("t1", "t1", "t2"):
+            claude_code._bump("s1", lambda t: claude_code._count_stopped(t, tid))
+        self.assertIn("0 calls · 2 stopped", claude_code._summary(self.client, self.run_, "s1"))
+
     def test_stopped_calls_are_counted(self):
         claude_code._bump("s1", lambda t: t.update(stopped=2))
         self.assertIn("0 calls · 2 stopped", claude_code._summary(self.client, self.run_, "s1"))
