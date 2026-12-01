@@ -236,7 +236,7 @@ class Store:
         self._heads: Dict[str, Dict[str, Any]] = {}   # run folder -> what ingest needs of it (_head)
         # run folder -> (its _stat, analyse(), the feed's signed_version it was joined at)
         self._cache: Dict[str, Tuple[Tuple, Dict[str, Any], Any]] = {}
-        self._details: Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]] = {}   # run folder -> (its analyse(), detail())
+        self._details: Dict[Tuple[str, bool], Tuple[Dict[str, Any], Dict[str, Any]]] = {}   # (run folder, compact) -> (its analyse(), detail())
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._watcher: Optional[threading.Thread] = None
@@ -440,7 +440,7 @@ class Store:
                     out["calls"][key] = [run.run_id, "ev:" + ev["id"]]
         return out
 
-    def detail(self, run_id: str) -> Dict[str, Any]:
+    def detail(self, run_id: str, compact: bool = False) -> Dict[str, Any]:
         """run_detail() of one run, plus `influence`: the influence graph of this run alone (the workspace's is across
         every run), and `replay`: its program and whether this server may replay it."""
         path = self.run_path(run_id)
@@ -450,14 +450,14 @@ class Store:
         if "run" not in a:
             raise IngestError(422, "this run cannot be analysed: " + a["summary"]["broken"])
         with self.lock:
-            hit = self._details.pop(path, None)
+            hit = self._details.pop((path, compact), None)
         if hit is None or hit[0] is not a:   # analysed() gives a again until the run's files change
             run = a["run"]
             prog = run.start.get("program")
-            hit = a, {**run_detail(run), "influence": influence_graph([(run, a["graph"])]),
+            hit = a, {**run_detail(run, compact), "influence": influence_graph([(run, a["graph"])]),
                       "replay": {"program": prog, "allowed": bool(prog) and prog in self.allow}}
         with self.lock:
-            self._details[path] = hit
+            self._details[path, compact] = hit
             while len(self._details) > DETAILS_KEPT:
                 del self._details[next(iter(self._details))]
         return hit[1]
