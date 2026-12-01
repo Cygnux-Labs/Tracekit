@@ -222,15 +222,15 @@ def serve():
         return
     from tracekit.sdk import autospawn
     _dir = autospawn.runtime_dir()
-    path = os.path.join(_dir, hook_client.SOCK)
-    held = os.open(os.path.join(_dir, hook_client.LOCK), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    path, lock = os.path.join(_dir, hook_client.SOCK), os.path.join(_dir, hook_client.LOCK)
+    held = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         # a POSIX record lock, whose holder the kernel names to a client (hook_client.lock_holder); a forked child
         # holds none of it, and this process never opens the file again: closing any descriptor of it drops the lock
         fcntl.lockf(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:   # one helper per runtime dir
         return
-    _me = os.getpid()
+    _me, kept = os.getpid(), os.fstat(held)
     idle = float(os.environ.get(IDLE_ENV) or IDLE_S)
     warm()
     _started, _loaded = hook_client.stamp(), snapshot()
@@ -241,7 +241,13 @@ def serve():
     last = time.monotonic()
     try:
         while not ending and time.monotonic() - last < idle:
-            if not select.select([srv], [], [], 1.0)[0]:
+            ready = select.select([srv], [], [], 1.0)[0]
+            try:   # its lock file removed or replaced: no client can tie this helper to its lock any more
+                if not os.path.samestat(os.lstat(lock), kept):
+                    return
+            except OSError:
+                return
+            if not ready:
                 try:
                     now = os.stat(path).st_ino
                 except OSError:   # removed (`tracekit down`, the runtime dir)

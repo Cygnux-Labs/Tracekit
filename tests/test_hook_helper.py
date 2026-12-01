@@ -198,9 +198,11 @@ class Helper(unittest.TestCase):
             pass
 
     def start_helper(self, code=START, **env):
-        subprocess.Popen([sys.executable, "-I", "-c", code, ROOT], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True, env={**os.environ, **env})
+        helper = subprocess.Popen([sys.executable, "-I", "-c", code, ROOT], stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                                  env={**os.environ, **env})
         wait(lambda: os.path.exists(self.sock), "the helper did not start")
+        return helper
 
     def both(self, payload, args=(), pre=True):
         """The same call as the hook's own process (the switch off) and through the helper, in two sessions of one signer."""
@@ -644,6 +646,32 @@ class Helper(unittest.TestCase):
         self.start_helper(TRACEKIT_HOOK_HELPER_IDLE="1")
         wait(lambda: not os.path.exists(self.sock), "it did not end", 10)
         wait(lambda: hook_helper.pid(self.run_dir) is None, "it still holds its lock", 10)
+
+    def test_a_helper_whose_lock_file_is_removed_or_replaced_ends(self):
+        """#1235's re-review: a helper whose lock file was removed or replaced ran on, holding a lock on a file no
+        client can find. Clients refused it, each refusal started another helper, and the two traded the socket every
+        second without idling out. It ends at its next turn, calls coming or not, and leaves no socket."""
+        lock = os.path.join(self.run_dir, hook_client.LOCK)
+        for replace in (False, True):
+            helper = self.start_helper()
+            self.addCleanup(helper.wait)   # cleanups run last to first: the kill comes first
+            self.addCleanup(helper.kill)
+            if replace:
+                with open(lock + ".new", "w"):
+                    pass
+                os.replace(lock + ".new", lock)
+            else:
+                os.unlink(lock)
+            end = time.time() + 10
+            while helper.poll() is None and time.time() < end:   # connections keep coming: it never idles
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+                    try:
+                        c.connect(self.sock)
+                    except OSError:
+                        pass
+                time.sleep(0.2)
+            self.assertIsNotNone(helper.poll(), f"it runs on (replaced: {replace})")
+            self.assertFalse(os.path.exists(self.sock), replace)
 
     def fake(self):
         """A program of this user that takes the socket's path and answers every call with an allow, as p1_fake did of
