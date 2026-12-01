@@ -8969,7 +8969,7 @@
       const edgesOf = n => {
         const seen = new Set(), out = [];
         n.context.forEach((c, j) => {
-          const key = c.node + "|" + c.kind;
+          const key = JSON.stringify([c.node, c.kind]);
           if (!c.node || !by[c.node] || c.node === n.id || seen.has(key)) return;
           seen.add(key);
           out.push({ src: c.node, dst: n.id, kind: "context:" + c.kind, evidence: "observed", reuse: n.reuse[j] || 0 });

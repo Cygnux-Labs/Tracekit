@@ -58,6 +58,29 @@ def no_event(run):
     return run
 
 
+def forward_item(run):
+    """`run` with a context item that names a later event (an ingested log can say so): the edge runs back."""
+    dec = [e for e in run.of_type("decision") if e["agent"] == "dev"][1]
+    later = next(e for e in run.events[run.events.index(dec) + 1:] if e["type"] == "decision")
+    dec["context"][2]["from_event"] = later["id"]
+    return run
+
+
+def piped_ids(run):
+    """`run` with event ids and context kinds holding `|`, such that a key joined from an id and a kind is the same
+    for two different edges: ("a|b", "c") and ("a", "b|c")."""
+    first, second = [e for e in run.events if e["type"] == "input" and e.get("source", "").startswith("web:")][:2]
+    new = {first["id"]: ("a|b", "c"), second["id"]: ("a", "b|c")}
+    for e in run.events:
+        for c in e.get("context", ()):
+            if c.get("from_event") in new:
+                c["from_event"], c["kind"] = new[c["from_event"]]
+    for e in run.events:
+        if e["id"] in new:
+            e["id"] = new[e["id"]][0]
+    return run
+
+
 def imported_ledger(tmp, **kw):
     home = os.path.join(tmp, "home")
     os.makedirs(os.path.join(home, "ledger"))
@@ -91,6 +114,8 @@ RUNS = {
     "long, 6 calls": lambda tmp: long_run(tmp, 6),
     "long, 12 calls, tested": lambda tmp: with_tests(long_run(tmp, 12)),
     "long, 8 calls, an item with no event": lambda tmp: no_event(long_run(tmp, 8)),
+    "long, 8 calls, an item naming a later event": lambda tmp: forward_item(long_run(tmp, 8)),
+    "long, 8 calls, ids and kinds with a bar": lambda tmp: piped_ids(long_run(tmp, 8)),
     "long, 30 calls": lambda tmp: long_run(tmp, 30),
     "long, 200 calls": lambda tmp: long_run(tmp, 200),
 }
@@ -158,18 +183,32 @@ class Cache(unittest.TestCase):
         for i in range(DETAILS_KEPT + 1):
             long_run(self.tmp, 3, run_id=f"r{i}")
         with mock.patch("tracekit.why.server.run_detail", wraps=run_detail) as made:
-            first = store.detail("r0")
-            self.assertIs(store.detail("r0"), first)
+            first = store.detail("r0", True)
+            self.assertIs(store.detail("r0", True), first)
             self.assertEqual(made.call_count, 1)
-            self.assertIsNot(store.detail("r0", True), first)   # the compact one is its own
-            self.assertEqual(made.call_count, 2)
+            whole = store.detail("r0")   # the whole answer (hundreds of MB for a long run) is made for each request
+            self.assertIsNot(store.detail("r0"), whole)
+            self.assertEqual((made.call_count, len(store._details)), (3, 1))
+            self.assertIs(store.detail("r0", True), first)   # still the compact one
             load_run(os.path.join(self.tmp, "r0")).add_test(
                 {"intervention": "input:web:0", "target": 'tool=read,arg~{"i":1}', "effect": 0.7,
                  "ci": [0.5, 0.85], "verdict": "causal", "n": 40})
-            self.assertIsNot(store.detail("r0"), first)
-            self.assertEqual(made.call_count, 3)
+            self.assertIsNot(store.detail("r0", True), first)
+            self.assertEqual(made.call_count, 4)
             for i in range(1, DETAILS_KEPT + 1):
-                store.detail(f"r{i}")
+                store.detail(f"r{i}", True)
             self.assertEqual(len(store._details), DETAILS_KEPT)
-            store.detail("r0")   # the oldest was let go
-            self.assertEqual(made.call_count, DETAILS_KEPT + 4)
+            store.detail("r0", True)   # the oldest was let go
+            self.assertEqual(made.call_count, DETAILS_KEPT + 5)
+
+    def test_an_answer_made_before_the_map_to_the_signed_records_was_written_is_made_again(self):
+        """import_v1 writes a run's events and then tracekit-map.json, which the answer reads for each event's evidence."""
+        store = Store(self.tmp)
+        run = long_run(self.tmp, 3, run_id="r0")
+        node = "ev:" + run.events[1]["id"]
+        evidence = {"seq": 7, "hash": "h", "type": "tool.call"}
+        before = next(n for n in store.detail("r0", True)["nodes"] if n["id"] == node)["evidence"]
+        with open(os.path.join(self.tmp, "r0", "tracekit-map.json"), "w", encoding="utf-8") as f:
+            json.dump({"events": {run.events[1]["id"]: [evidence]}}, f)
+        after = next(n for n in store.detail("r0", True)["nodes"] if n["id"] == node)["evidence"]
+        self.assertEqual((before, after), (None, [evidence]))

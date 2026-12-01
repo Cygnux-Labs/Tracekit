@@ -44,7 +44,7 @@ from .replay import attribute, counterfactual, load_system
 from .view import run_detail
 
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")   # fullmatch
-DETAILS_KEPT = 4          # runs whose detail (tens of MB for a long run) is kept, the most recently asked for
+DETAILS_KEPT = 4          # runs whose compact detail (a few MB for a long run) is kept, the most recently asked for
 MAX_DEPTH = 64          # nesting of an ingest body, its blobs included
 
 
@@ -80,17 +80,20 @@ def _digest(token: str) -> str:
 
 
 def _stat(path: str) -> Optional[Tuple]:
-    """What changes when a run changes: its events and its tests."""
+    """What changes when a run changes: its events, its tests and the map of its events to the signed records (the
+    detail reads these; a blob is named by its content)."""
     try:
         st = os.stat(os.path.join(path, "events.jsonl"))
     except OSError:
         return None
-    try:
-        tt = os.stat(os.path.join(path, "tests.jsonl"))
-        tests = (tt.st_size, tt.st_mtime_ns)
-    except OSError:
-        tests = None
-    return (st.st_size, st.st_mtime_ns, tests)
+    also = []
+    for name in ("tests.jsonl", "tracekit-map.json"):
+        try:
+            s = os.stat(os.path.join(path, name))
+            also.append((s.st_size, s.st_mtime_ns))
+        except OSError:
+            also.append(None)
+    return (st.st_size, st.st_mtime_ns, *also)
 
 
 # what import_v2.merge writes anew in each event of a log: its chain, and what the signed records say
@@ -236,7 +239,7 @@ class Store:
         self._heads: Dict[str, Dict[str, Any]] = {}   # run folder -> what ingest needs of it (_head)
         # run folder -> (its _stat, analyse(), the feed's signed_version it was joined at)
         self._cache: Dict[str, Tuple[Tuple, Dict[str, Any], Any]] = {}
-        self._details: Dict[Tuple[str, bool], Tuple[Dict[str, Any], Dict[str, Any]]] = {}   # (run folder, compact) -> (its analyse(), detail())
+        self._details: Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]] = {}   # run folder -> (its analyse(), compact detail())
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._watcher: Optional[threading.Thread] = None
@@ -450,14 +453,16 @@ class Store:
         if "run" not in a:
             raise IngestError(422, "this run cannot be analysed: " + a["summary"]["broken"])
         with self.lock:
-            hit = self._details.pop((path, compact), None)
+            hit = self._details.pop(path, None) if compact else None
         if hit is None or hit[0] is not a:   # analysed() gives a again until the run's files change
             run = a["run"]
             prog = run.start.get("program")
             hit = a, {**run_detail(run, compact), "influence": influence_graph([(run, a["graph"])]),
                       "replay": {"program": prog, "allowed": bool(prog) and prog in self.allow}}
+        if not compact:   # only scripts ask for the whole answer, and it is hundreds of MB for a long run
+            return hit[1]
         with self.lock:
-            self._details[path, compact] = hit
+            self._details[path] = hit
             while len(self._details) > DETAILS_KEPT:
                 del self._details[next(iter(self._details))]
         return hit[1]
