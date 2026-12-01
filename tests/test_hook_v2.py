@@ -411,6 +411,7 @@ class HookV2(unittest.TestCase):
         if not shutil.which("git"):
             self.skipTest("needs git")
         repo = self.repo()
+        start_dev_signer()
         self.start(cwd=repo)
         self.assertEqual(self.pre("echo x > new.txt; rm b.txt; sed -i s/c/d/ c.txt", cwd=repo)[0], 0)
         with open(os.path.join(repo, "new.txt"), "w") as f:   # what the command did
@@ -431,6 +432,7 @@ class HookV2(unittest.TestCase):
 
     def test_a_read_only_tool_takes_no_look_at_the_folder(self):
         repo = self.repo()
+        start_dev_signer()
         self.start(cwd=repo)
         with mock.patch.object(claude_code.workspace, "begin") as begin:
             self.assertIsNone(claude_code._look_start("Read", repo))
