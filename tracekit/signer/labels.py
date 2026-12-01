@@ -3,8 +3,9 @@
 A pure function of signed records, as detection is: the single writer adds a label (a `run.label` record, `by:
 signer`) right after the record that sets it, replay follows the run.label records, and the verifiers replay both
 under the bundled policy. A record sets the labels of a call it lets run: a decision that allows or flags it, the
-consume of its approval, or its executed_against_policy gap (it ran anyway) — or, on a same-user signer, a signer-written
-ext.approval.harness record (`in_place_of_gap: true`), which writes no gap and sets the call's labels itself. Those labels are each matched rule's
+consume of its approval, or its executed_against_policy gap (it ran anyway) — or, on a same-user signer, a
+signer-written ext.approval.harness record (`in_place_of_gap: true`), which writes no gap and sets the call's labels
+itself. Those labels are each matched rule's
 `label` of RUN_LABELS, every label the policy reads for a call it couldn't read (TK-OVERSIZE), and untrusted_content
 when the policy's `untrusted` list marks the tool's results, as the provenance index reads them; an input observed as
 untrusted sets untrusted_content too, and events the signer never got (a client_counter_gap) set every label it reads,

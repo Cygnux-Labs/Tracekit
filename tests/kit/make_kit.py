@@ -512,6 +512,10 @@ def vectors():
         (added[0], {**added[1], "source": 1, "app_allowed": True}, {}), policy_dir=policies), t, 1, "FAILED",
          failed_check=["run labels"], addon="run labels", needs="1.9.0",
          decided_by="§3 (run labels: app_allowed requires an in-place approval.harness source), §11 step 9")
+    case("an in-place approval.harness for a labelled call with no run.label", closed(
+        "run-label-approval-harness-omitted", held_secret, harness_secret,
+        policy_dir=policies), t, 1, "FAILED", failed_check=["run labels"], addon="run labels", needs="1.9.0",
+         decided_by="§3 (run labels: approval.harness in place of a gap sets the call's labels), §11 step 9")
     unsent = (sent[0], {**{k: v for k, v in sent[1].items() if k != "run_labels"}, "decision": "flag",
                         "rule_ids": ["EGRESS"]}, sent[2])
     case("a send after a lost call that doesn't name its run condition", closed(

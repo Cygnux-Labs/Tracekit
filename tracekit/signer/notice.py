@@ -324,7 +324,7 @@ class Words:
                     after = f" after you allowed it in {call[3]}" if len(call) > 3 else ""
                     return "did", f"Your agent just did this{after}: {call[1]} ({call[0]}).", call_frag(e)
                 if len(call) > 3:
-                    return "did", (f"Your agent ran this after you allowed it in {call[3]}, and it failed: "
+                    return "did", (f"Your agent ran this after you allowed it in {call[3]}, and it returned an error: "
                                    f"{call[1]} ({call[0]})."), call_frag(e)
             return None
         if t == "capture.gap":

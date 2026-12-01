@@ -195,30 +195,9 @@ class Released(Signed):
         self.call(ME, "close_run", **run)
         return run
 
-    def test_released_verifiers_read_todays_bundles(self):
-        run = self.agent_run()
-        cases = {"an agent run": (self.export(run), "1.2.0")}
-        # a run past the per-file limit, here lowered so it fills two parts: no released verifier reads parts
-        files = v2.read_zip(cases["an agent run"][0][0])
-        with mock.patch.object(v2, "MAX_ENTRY", max(len(b) for n, b in files.items() if n.startswith("runs/")) - 1), \
-                mock.patch("tracekit.bundle_v2.cited_policies", lambda events: set()):   # its policy is over the limit
-            cases["a run in parts"] = (self.export(run), "1.4.0")
-        self.findings(ANALYZER, run)
-        cases["the run, with a findings run not exported"] = (self.export(run), "1.2.0")
-        # a sensor's loss names its sensor: an older verifier says it can't verify it rather than print a line about
-        # an egress observer
-        cases["a sensor covered it, then lost events"] = (self.export(self.sensor_run(effect=False)), "1.4.0")
-        cases["a sensor's effect"] = (self.export(self.sensor_run(effect=True)), "1.4.0")
-        cases["OpenShell blocked a connection, then lost events"] = (self.export(self.openshell_run()), "1.4.0")
-        cases["an A2A gateway call"] = (self.export(self.a2a_run()), "1.2.0")
-        cases["a C2C transfer"] = (self.export(self.transfer_run()), "1.2.0")
-        # its assurance is dev in 1.6 (approvals: self): an older verifier says it can't verify it, never witnessed
-        cases["a grant the run's own user issued"] = (self.export(self.self_grant_run()), "1.6.0")
-        cases["an approved call's retry"] = (self.export(self.approve_then_retry_run()), "1.4.0")
-        cases["what the hook saw change around a call"] = (self.export(self.workspace_run()), "1.4.0")
-        cases["a held call the app's own prompt allowed"] = (self.export(self.harness_run()), "1.4.0")
-        # a labelled held call allowed in-app sets its run label from approval.harness (1.9.0): older verifiers
-        # (<= 1.8.1) do not recognize approval.harness as a label source, so verifier_min_version gates on 1.9.0
+    def labelled_harness_run(self):
+        """A labelled held call allowed in-app sets its run label from approval.harness (1.9.0): older verifiers
+        (<= 1.8.1) do not recognize approval.harness as a label source, so verifier_min_version gates on 1.9.0."""
         pol = svc.load_policy(svc.DEFAULT_POLICY)
         s_lbl = svc.SignerService(os.path.join(self.dir, "s_lbl"), pol, grace_s=0, fsck_every_s=0)
         self.addCleanup(s_lbl.close)
@@ -243,7 +222,31 @@ class Released(Signed):
                policy_dir=os.path.join(self.dir, "s_lbl", "policies"))
         with open(lbl_trust, "w") as f:
             json.dump({"logs": [checkpoint.vkey(ORIGIN, checkpoint.ED25519, pub(LOG_SECRET))], "algs": ["ed25519"]}, f)
-        cases["a labelled held call the app's own prompt allowed"] = ((lbl_tkb, lbl_trust), "1.9.0")
+        return lbl_tkb, lbl_trust
+
+    def test_released_verifiers_read_todays_bundles(self):
+        run = self.agent_run()
+        cases = {"an agent run": (self.export(run), "1.2.0")}
+        # a run past the per-file limit, here lowered so it fills two parts: no released verifier reads parts
+        files = v2.read_zip(cases["an agent run"][0][0])
+        with mock.patch.object(v2, "MAX_ENTRY", max(len(b) for n, b in files.items() if n.startswith("runs/")) - 1), \
+                mock.patch("tracekit.bundle_v2.cited_policies", lambda events: set()):   # its policy is over the limit
+            cases["a run in parts"] = (self.export(run), "1.4.0")
+        self.findings(ANALYZER, run)
+        cases["the run, with a findings run not exported"] = (self.export(run), "1.2.0")
+        # a sensor's loss names its sensor: an older verifier says it can't verify it rather than print a line about
+        # an egress observer
+        cases["a sensor covered it, then lost events"] = (self.export(self.sensor_run(effect=False)), "1.4.0")
+        cases["a sensor's effect"] = (self.export(self.sensor_run(effect=True)), "1.4.0")
+        cases["OpenShell blocked a connection, then lost events"] = (self.export(self.openshell_run()), "1.4.0")
+        cases["an A2A gateway call"] = (self.export(self.a2a_run()), "1.2.0")
+        cases["a C2C transfer"] = (self.export(self.transfer_run()), "1.2.0")
+        # its assurance is dev in 1.6 (approvals: self): an older verifier says it can't verify it, never witnessed
+        cases["a grant the run's own user issued"] = (self.export(self.self_grant_run()), "1.6.0")
+        cases["an approved call's retry"] = (self.export(self.approve_then_retry_run()), "1.4.0")
+        cases["what the hook saw change around a call"] = (self.export(self.workspace_run()), "1.4.0")
+        cases["a held call the app's own prompt allowed"] = (self.export(self.harness_run()), "1.4.0")
+        cases["a labelled held call the app's own prompt allowed"] = (self.labelled_harness_run(), "1.9.0")
         # a release older than the row of an ext name reports that name on a `not interpreted` warning in its line's place
         read_from = {name: next(v for v, row in VERSIONS.items() if ext in row.get("ext", ()))
                      for name, ext in (("approval decision", "approval.decision"),

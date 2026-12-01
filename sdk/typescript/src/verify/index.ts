@@ -1241,7 +1241,7 @@ function entries(e: J, row: Row): string[] {
 }
 
 /** The verifier_min_version records `events` in `layout` need: the newest row whose entries other than ext names they
- * use, and EXT_SLOT at least when one uses the slot. */
+ * use, EXT_SLOT at least when one uses the slot. */
 function needs(events: J[], layout: string[]): string {
   const order = ["1.0.0", ...Object.keys(ROWS)];
   let need = "1.0.0";

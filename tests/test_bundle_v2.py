@@ -1891,8 +1891,9 @@ class TestExt(Case):
             v2.EXT_CHECKS.pop("approval.harness", None)
             off = self.verify(out)
         self.assertTrue(own)
-        self.assertEqual([c for c in on[0].checks if not any(c is o for o in own)],
-                         [c for c in off[0].checks if c["detail"].split(":")[0] != "1 record(s) carry ext.approval.harness"])
+        self.assertEqual(
+            [c for c in on[0].checks if not any(c is o for o in own)],
+            [c for c in off[0].checks if c["detail"].split(":")[0] != "1 record(s) carry ext.approval.harness"])
         self.assertEqual((on[1], on[0].integrity, on[0].assurance), (off[1], off[0].integrity, off[0].assurance))
         self.assertEqual(next(c["status"] for c in off[0].checks if c["check"] == "run labels"), "pass")
 

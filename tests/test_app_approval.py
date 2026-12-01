@@ -142,7 +142,7 @@ class AppApproval(Signed):
         self.assertIn("executed_against_policy", [k for t, k in self.shape(claimed)])
 
     def test_a_call_whose_rules_set_a_run_label_drops_its_gap_and_sets_the_label(self):
-        """A labelled held call allowed in-app gets no gap and no incident, and approval.harness sets its run label (#1213)."""
+        """A labelled held call allowed in-app gets no gap/incident, and approval.harness sets its run label (#1213)."""
         self.s.close()
         self.s = svc.SignerService(os.path.join(self.dir, "data3"), policy=engine(POL), grace_s=0, fsck_every_s=0)
         self.addCleanup(self.s.close)
@@ -152,8 +152,9 @@ class AppApproval(Signed):
         [e] = [e for e in events if e["type"] == "ext"]
         self.assertTrue(e["data"]["in_place_of_gap"])
         [lbl] = [ev for ev in events if ev["type"] == "run.label"]
-        self.assertEqual((lbl["data"]["label"], lbl["data"]["action"], lbl["data"]["source"], lbl["data"].get("app_allowed")),
-                         ("secrets_access", "add", e["run_seq"], True))
+        self.assertEqual(
+            (lbl["data"]["label"], lbl["data"]["action"], lbl["data"]["source"], lbl["data"].get("app_allowed")),
+            ("secrets_access", "add", e["run_seq"], True))
         out, trust = self.export(run)
         manifest = json.loads(v2.read_zip(out)["manifest.json"])
         self.assertEqual(manifest["verifier_min_version"], "1.9.0")

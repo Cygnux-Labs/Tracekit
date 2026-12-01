@@ -168,8 +168,8 @@ export function runLabels(events: J[], srcs: Map<string, Sources>, inherited: [s
           problems.push(`${where}: adds ${cut(str(x), 32)} citing run_seq ${cut(str(d.source ?? null), 20)}, which doesn't `
             + "set it under the run's policy");
         else if (harnessSeqs.has(d.source) && d.app_allowed !== true)
-          problems.push(`${where}: adds ${cut(str(x), 32)} citing approval.harness at run_seq ${cut(str(d.source), 20)} `
-            + "without app_allowed: true");
+          problems.push(`${where}: adds ${cut(str(x), 32)} citing approval.harness at run_seq `
+            + `${cut(str(d.source), 20)} without app_allowed: true`);
         else if (d.app_allowed === true && !harnessSeqs.has(d.source))
           problems.push(`${where}: sets app_allowed, but run_seq ${cut(str(d.source ?? null), 20)} is not an in-place `
             + "approval.harness");

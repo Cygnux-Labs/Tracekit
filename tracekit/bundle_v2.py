@@ -167,8 +167,8 @@ def _entries(event, added):
 def needs(events, layout=()):
     """(critical, full) verifier versions of a bundle of `events` in `layout` (VERSIONS rows' "layout" names). critical,
     its verifier_min_version: the newest whose VERSIONS entries other than ext names one of them or the layout uses, EXT
-    at least when one uses the ext slot. full, its verifier_version: the newest whose entries, ext names among them, they
-    use. A verifier between the two verifies the bundle and says which ext names it did not interpret."""
+    at least when one uses the ext slot. full, its verifier_version: the newest whose entries, ext names among them,
+    they use. A verifier between the two verifies the bundle and says which ext names it did not interpret."""
     order = [VERIFIER_MIN_VERSION, *VERSIONS]
     critical = full = VERIFIER_MIN_VERSION
     for version, added in VERSIONS.items():

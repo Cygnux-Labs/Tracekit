@@ -860,7 +860,9 @@ line and verdict is in [verdicts](verdicts.md).
    each `policy.decision` under the one it names and each other record under that of the decision before it (the
    first one's before any) and, between two decisions under different policies, the next one's too, owing what both
    set and free to add what either does: each label a record sets is added by a `run.label` before the run's next `policy.decision` or `approval.consumed` (or its end); each add
-   cites a record that sets that label and that the run didn't carry; a clear is of a label the run carries and its
+   cites a record that sets that label and that the run didn't carry. An add citing a signer-written `approval.harness`
+   record with `in_place_of_gap: true` must carry `app_allowed: true`, and an add with `app_allowed: true` must cite
+   such a record. A clear is of a label the run carries and its
    `identity` is not the run's owner (`run.registered` `identity` as `scheme:subject`) nor another requester (`run.registered`'s `caller`, a `run.writer`'s `identity`, a decision's `caller`) unless it is `self_cleared`; a decision's `run_labels` were
    carried or are set by its own rules, and name every label of each run condition rule its `rule_ids` hold; its
    `rule_ids` hold each run condition rule on the `labels` field (no `tool`, of the call's class or none) whose `when`
