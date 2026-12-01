@@ -1285,7 +1285,7 @@ def _harness_hook_checks(add, harnesses, prod, home=None):
                     f"CODEBUDDY_CONFIG_DIR names {moved}, but Tracekit's hooks are in {path}: a CodeBuddy Code started "
                     "with that variable reads another settings file, so these hooks don't run",
                     f"unset CODEBUDDY_CONFIG_DIR, or re-run init where it names {here}", bad=WARN)
-            later, plugins = _codebuddy_later(home)
+            later, plugins, skills = _codebuddy_later(home)
             said, known = [], []
             if later:
                 said.append(f"a CodeBuddy Code PreToolUse hook in {' and '.join(later)} runs after Tracekit's")
@@ -1294,13 +1294,17 @@ def _harness_hook_checks(add, harnesses, prod, home=None):
                 said.append("a plugin's hooks, which may answer after Tracekit's (their order isn't known): "
                             + " and ".join(dict.fromkeys(h for h, _ in plugins)))
                 known.append("a plugin's allow runs a call Tracekit denied only where its hook answers last")
+            if skills:
+                said.append("a skill's hooks, which may answer after Tracekit's (their order isn't known): "
+                            + " and ".join(dict.fromkeys(h for h, _ in skills)))
+                known.append("a skill's allow runs a call Tracekit denied only where its hook answers last")
             add("D-HOOKS-ORDER", not said,
                 ("; ".join(said) + ", and CodeBuddy takes the last hook's permissionDecision: "
                  + ", and ".join(known)) if said else
                 "no other CodeBuddy Code PreToolUse hook runs after Tracekit's",
                 ("have no hook that runs after Tracekit's answer permissionDecision allow, or remove it"
-                 + (", and no plugin hook that answers allow" if plugins else "")) if later else
-                "have no plugin hook that answers permissionDecision allow, or remove the plugin", bad=WARN)
+                 + (", and no plugin or skill hook that answers allow" if plugins or skills else "")) if later else
+                "have no plugin or skill hook that answers permissionDecision allow, or remove it", bad=WARN)
         if harness == "jcode":   # jcode runs its gates in order, and one's updatedInput replaces the input the next
             # gates get and the tool runs with. Find the first Tracekit module even under another interpreter;
             # any later gate but an exact command init writes may rewrite the call, as for CodeBuddy Code
@@ -1451,6 +1455,93 @@ def _codebuddy_plugins(home=None):
     return found
 
 
+SKILL_SCAN_DEPTH = 5   # CodeBuddy Code's own: a SKILL.md deeper than this under a skills root isn't loaded
+SKILL_MAX_FILES = 256  # SKILL.md files doctor reads per skills root, so a hostile tree can't stall the check
+
+
+def _front_matter(text):
+    """A skill file's front matter (`text` between the `---` lines it starts with), or None when it has none.
+    Only the `hooks` block is parsed from it (`_hooks_block`): CodeBuddy parses the front matter with a full YAML
+    parser and hands just its `hooks` to `parseFrontmatterHooks`, so a key doctor's smaller reader can't parse
+    (`description: |`, a block scalar yamlmini rejects) must not hide the hooks beside it."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if not text.startswith("---\n"):
+        return None
+    end = text.find("\n---", 3)
+    return None if end < 0 else text[4:end + 1]
+
+
+def _hooks_block(front):
+    """The `hooks:` block of front matter `front`, as YAML text for `yamlmini`, or None when it has no `hooks` at
+    the top level. A value on the key's own line (`hooks: {…}`) is taken with it; a bare `hooks:` takes the lines
+    indented under it."""
+    lines = front.split("\n")
+    for i, line in enumerate(lines):
+        if not re.match(r"""hooks\s*:(\s|$)""", line):
+            continue
+        rest = line.split(":", 1)[1].strip()
+        if rest:
+            return "hooks: " + rest + "\n"
+        block = ["hooks:"]
+        for nxt in lines[i + 1:]:
+            if nxt.strip() and not nxt[:1].isspace():
+                break   # the next top-level key ends the block
+            block.append(nxt)
+        return "\n".join(block) + "\n"
+    return None
+
+
+def _codebuddy_skills(home=None):
+    """Each `SKILL.md` under CodeBuddy Code's skills root whose front matter registers a hook that can answer a call,
+    as (that SKILL.md, the event it declares). The root is `<configDir>/skills` (the config folder's own
+    `["agents", "skills", "commands", "rules"]`), walked `SKILL_SCAN_DEPTH` deep for `SKILL.md`
+    (`@tencent-ai/codebuddy-code` 2.187.0, `dist/codebuddy.js`: the skills watcher walks that folder with
+    `recursive:!0`, and its loader joins `SKILL.md` up to `MAX_SCAN_DEPTH` = 5 directories in).
+    A skill's hooks are a `hooks` key in that front matter, the same event -> array map a settings file has
+    (`parseFrontmatterHooks`, which skips an unknown event and a value that isn't an array), so this reads the
+    `hooks` block alone and names the skill only for `PreToolUse` or `PermissionRequest`, and only when the event
+    lists an entry that has a `hooks` array of its own.
+    The file is read with doctor's own reader, so a FIFO or a device where a SKILL.md should be can't hang it, and
+    only `SKILL_MAX_FILES` of them per root are read: past that the others register nothing doctor can name.
+    lean: a plugin's own skills (under an enabled plugin's folder) and a skill installed anywhere else aren't
+    walked"""
+    from . import agent_hooks
+    user = agent_hooks.config_path("codebuddy", home=home) if home else agent_hooks.config_path("codebuddy")
+    root = os.path.join(os.path.dirname(user), "skills")
+    found, read = [], 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel = os.path.relpath(dirpath, root)
+        if rel != "." and len(rel.split(os.sep)) > SKILL_SCAN_DEPTH:
+            dirnames[:] = []
+            continue
+        if "SKILL.md" not in filenames or read >= SKILL_MAX_FILES:
+            continue
+        path = os.path.join(dirpath, "SKILL.md")
+        read += 1
+        try:
+            text = install.agent_file(path).decode("utf-8", "replace")
+        except OSError:   # no file, a FIFO, or one too large to be a skill
+            continue
+        front = _front_matter(text)
+        block = _hooks_block(front) if front is not None else None
+        if block is None:
+            continue
+        try:
+            parsed = yamlmini.loads(block)
+        except (yamlmini.YAMLError, ValueError):   # a hooks block doctor can't parse registers nothing it can name
+            continue
+        hooks = parsed.get("hooks") if isinstance(parsed, dict) else None   # the block starts with that key
+        if not isinstance(hooks, dict):
+            continue
+        for event in ("PreToolUse", "PermissionRequest"):
+            entries = hooks.get(event)
+            if isinstance(entries, list) and any(
+                    isinstance(e, dict) and isinstance(e.get("hooks"), list) and e["hooks"] for e in entries):
+                if (path, event) not in found:
+                    found.append((path, event))
+    return found
+
+
 def _codebuddy_later(home=None):
     """The settings files with a CodeBuddy Code PreToolUse hook that runs after Tracekit's. CodeBuddy runs the user's
     settings' hooks (`home`: the agent user's home), then the project's .codebuddy/settings.json and
@@ -1460,10 +1551,11 @@ def _codebuddy_later(home=None):
     A plugin's hooks are read too (`_codebuddy_plugins`): the bundle names the file — `hooks/hooks.json` inside the
     plugin — and, in 2.187.0, the registry each installed plugin is named in, so the root is read rather than
     guessed.
-    lean: where a plugin's hooks sit in the order relative to the settings files isn't in the bundle, so a plugin
-    that declares PreToolUse is named as one that can answer, not as one that answers after Tracekit's; a skill's
-    front-matter `hooks` (`parseFrontmatterHooks` over each SKILL.md) and an SDK host's in-code hooks aren't read
-    (docs/limits.md)"""
+    A skill's hooks are read too (`_codebuddy_skills`): a `hooks` key in the front matter of each `SKILL.md` under
+    `<configDir>/skills`, which is the same map a settings file has.
+    lean: where a plugin's or a skill's hooks sit in the order relative to the settings files isn't in the bundle, so
+    either is named as one that can answer, not as one that answers after Tracekit's; a plugin's own skills and an
+    SDK host's in-code hooks aren't read (docs/limits.md)"""
     from . import agent_hooks
     mine = {agent_hooks._command("codebuddy", "PreToolUse", v2, python)
             for v2 in (True, False) for python in (None, install.OPT_PYTHON)}
@@ -1481,9 +1573,9 @@ def _codebuddy_later(home=None):
             if ours and not (isinstance(cmd, str) and cmd in mine) and f not in later:
                 later.append(f)
             ours = ours or agent_hooks._version(cmd) is not None
-    # a plugin's own hooks can answer a call Tracekit's decided, and where they sit in the order isn't in the
-    # bundle, so they are their own list: the caller words them as ones that may answer
-    return later, (_codebuddy_plugins(home) if ours else [])
+    # a plugin's or a skill's own hooks can answer a call Tracekit's decided, and where they sit in the order isn't
+    # in the bundle, so they are their own lists: the caller words them as ones that may answer
+    return later, (_codebuddy_plugins(home) if ours else []), (_codebuddy_skills(home) if ours else [])
 
 
 def _text(path):

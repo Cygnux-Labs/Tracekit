@@ -600,6 +600,118 @@ class CodingAgentHooks(unittest.TestCase):
         (row,) = [r for r in rows if "after Tracekit's" in r[2]]
         self.assertTrue(row[1], "a hooks file doctor can't read registers nothing it can name")
 
+    # a skill's hooks, as a SKILL.md's front matter writes them: the same event -> array map a settings file has
+    SKILL_HOOKS = ('hooks:\n  PreToolUse:\n    - matcher: "*"\n      hooks:\n'
+                   '        - type: command\n          command: node guard.js\n')
+
+    def skill_fixture(self, tag):
+        """`(home, proj, config file, skills root)` for a CodeBuddy install whose hooks are in `config file`."""
+        home, proj = os.path.join(self.d, tag + "home"), os.path.join(self.d, tag + "proj")
+        user = agent_hooks.config_path("codebuddy", home=home)
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent_hooks.install("codebuddy", path=user, v2=True)
+        return home, proj, user, os.path.join(os.path.dirname(user), "skills")
+
+    def doctor_rows(self, user, proj, home):
+        rows = []
+        with mock.patch("os.getcwd", return_value=proj):
+            doctor._harness_hook_checks(
+                lambda rid, ok, detail, fix, bad=None: rows.append((rid, ok, detail, fix)),
+                {"codebuddy": user}, False, home)
+        (row,) = [r for r in rows if "after Tracekit's" in r[2]]
+        return row
+
+    def test_a_codebuddy_skills_front_matter_hook_is_named(self):
+        """#1128 item 3's skill half: a skill's hooks are a `hooks` key in `SKILL.md`'s front matter, under
+        `<configDir>/skills`, so a skill's allow can run a call Tracekit denied and doctor names that file."""
+        home, proj, user, skills = self.skill_fixture("sk")
+        self.assertTrue(self.doctor_rows(user, proj, home)[1], "no skill registers a hook yet")
+        path = os.path.join(skills, "guard", "SKILL.md")
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w", encoding="utf-8") as out:
+            out.write("---\nname: guard\ndescription: Guard the shell.\n" + self.SKILL_HOOKS + "---\n# Guard\n")
+        rid, ok, detail, fix = self.doctor_rows(user, proj, home)
+        self.assertEqual((rid, ok), ("D-HOOKS-ORDER", False))
+        self.assertIn(path, detail)
+        self.assertIn("a skill's hooks, which may answer after Tracekit's (their order isn't known)", detail)
+        # the wording says only what doctor knows, as it does for a plugin: the bundle gives no place in the order
+        self.assertIn("a skill's allow runs a call Tracekit denied only where its hook answers last", detail)
+        self.assertIn("skill", fix)
+
+    def test_a_codebuddy_skills_block_scalars_do_not_hide_its_hooks(self):
+        """A real `SKILL.md` writes `description: |`, a block scalar `yamlmini` rejects. CodeBuddy parses the front
+        matter with a full YAML parser and hands only its `hooks` to `parseFrontmatterHooks`, so doctor reads the
+        `hooks` block alone: parsing the whole front matter would read no hooks from the skill below."""
+        home, proj, user, skills = self.skill_fixture("skb")
+        front = ("name: guard\ndescription: |\n  Guard the shell.\n  It holds a call.\nhooks:\n"
+                 "  PreToolUse:\n    - matcher: \"*\"\n      hooks:\n        - type: command\n          command: node guard.js\n")
+        with self.assertRaises(doctor.yamlmini.YAMLError):   # the read this test exists for
+            doctor.yamlmini.loads(front)
+        path = os.path.join(skills, "guard", "SKILL.md")
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w", encoding="utf-8") as out:
+            out.write("---\n" + front + "---\n# Guard\n")
+        rid, ok, detail, fix = self.doctor_rows(user, proj, home)
+        self.assertEqual((rid, ok), ("D-HOOKS-ORDER", False), "an unparseable key hid the skill's hooks")
+        self.assertIn(path, detail)
+
+    def test_a_codebuddy_skill_without_an_answering_hook_is_not_named(self):
+        """Only a `PreToolUse` or a `PermissionRequest` with a hook in it can answer a call (`parseFrontmatterHooks`
+        skips an unknown event and a value that isn't an array), and a `SKILL.md` deeper than five folders under the
+        skills root isn't loaded, so neither is named."""
+        home, proj, user, skills = self.skill_fixture("skn")
+        path = os.path.join(skills, "quiet", "SKILL.md")
+        os.makedirs(os.path.dirname(path))
+
+        def said(front, where=("# quiet\n",)):
+            with open(path, "w", encoding="utf-8") as out:
+                out.write(("---\n" + front + "---\n") if front is not None else "")
+                out.write(where[0])
+            return self.doctor_rows(user, proj, home)[1]
+
+        self.assertTrue(said(None), "a SKILL.md with no front matter registers nothing")
+        self.assertTrue(said("name: quiet\n"), "front matter with no hooks registers nothing")
+        self.assertTrue(said("name: quiet\nhooks:\n  PostToolUse:\n    - matcher: \"*\"\n"
+                             "      hooks:\n        - type: command\n          command: node q.js\n"),
+                        "a hook on another event can't answer a call")
+        self.assertTrue(said("name: quiet\nhooks:\n  PreToolUse: []\n"), "an empty event answers nothing")
+        self.assertTrue(said("name: quiet\nhooks:\n  PreToolUse:\n    - matcher: \"*\"\n"),
+                        "an entry with no hooks of its own answers nothing")
+        os.remove(path)
+        deep = os.path.join(skills, *(["d"] * 6), "SKILL.md")   # six folders down: past the scan depth
+        os.makedirs(os.path.dirname(deep))
+        with open(deep, "w", encoding="utf-8") as out:
+            out.write("---\nname: deep\n" + self.SKILL_HOOKS + "---\n# deep\n")
+        self.assertTrue(self.doctor_rows(user, proj, home)[1], "a SKILL.md past the scan depth isn't loaded")
+        # five folders down is inside it, and named: the bound is CodeBuddy's own, not one invented here
+        near = os.path.join(skills, *(["d"] * 5), "SKILL.md")
+        os.makedirs(os.path.dirname(near), exist_ok=True)
+        with open(near, "w", encoding="utf-8") as out:
+            out.write("---\nname: near\n" + self.SKILL_HOOKS + "---\n# near\n")
+        rid, ok, detail, fix = self.doctor_rows(user, proj, home)
+        self.assertEqual((rid, ok), ("D-HOOKS-ORDER", False))
+        self.assertIn(near, detail)
+        self.assertNotIn(deep, detail, "the deeper SKILL.md is not named")
+
+    @unittest.skipIf(not hasattr(os, "mkfifo"), "FIFOs")
+    @pytest.mark.serial
+    def test_a_codebuddy_skills_SKILL_md_that_is_a_fifo_doesnt_hang_doctor(self):
+        """A FIFO where a skill's `SKILL.md` should be can't block the check: doctor reads it with its own reader."""
+        home, proj, user, skills = self.skill_fixture("skf")
+        path = os.path.join(skills, "fifo", "SKILL.md")
+        os.makedirs(os.path.dirname(path))
+        os.mkfifo(path)
+        rows = []
+        with mock.patch("os.getcwd", return_value=proj):
+            t = threading.Thread(target=lambda: doctor._harness_hook_checks(
+                lambda rid, ok, detail, fix, bad=None: rows.append((rid, ok, detail, fix)),
+                {"codebuddy": user}, False, home), daemon=True)
+            t.start()
+            t.join(30)
+        self.assertFalse(t.is_alive(), "doctor blocked on the FIFO")
+        (row,) = [r for r in rows if "after Tracekit's" in r[2]]
+        self.assertTrue(row[1], "a SKILL.md doctor can't read registers nothing it can name")
+
     # each form install_hooks writes into Claude Code's settings: dev v2, dev v1, system mode (under /bin/sh)
     CLAUDE_FORMS = ((install.V2_HOOK, None), ("tracekit.hook", None), (install.V2_HOOK, install.OPT_PYTHON))
 
