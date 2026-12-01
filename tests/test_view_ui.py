@@ -179,6 +179,37 @@ class Panels(unittest.TestCase):
             rep = mock.Mock(integrity="VERIFIED", assurance="dev", isolation=isolation, anchoring=anchored)
             self.assertIs(view.review([], rep, "verified")["same_user"], want, (isolation, anchored))
 
+    def test_an_imported_runs_review_lists_the_agents_its_application_reported_and_the_calls_in_none(self):
+        """One run per trace holds every span: the agents are read from the records, not from runs of their own."""
+        a, b, c, d = "00000000000000a1", "00000000000000a2", "00000000000000c1", "00000000000000d1"
+        recs = [v2rec(1, "run.registered", {"agent": {"name": "orchestrator"}}),
+                v2rec(2, "tool.call", {"name": "search"}, span_id=c, ext={"otel": {"parent": b}}),
+                v2rec(3, "ext", {"name": "otel", "kind": "agent", "agent": "researcher", "agent_id": None,
+                                 "operation": "invoke_agent", "parent_span_id": a}, span_id=b),
+                v2rec(4, "tool.call", {"name": "orphan"}, span_id=d, ext={"otel": {"parent": "00000000000000ff"}}),
+                v2rec(5, "ext", {"name": "otel", "kind": "agent", "agent": "orchestrator", "agent_id": None,
+                                 "operation": "invoke_agent", "parent_span_id": None}, span_id=a)]
+        rev = view.review(recs, mock.Mock(integrity="VERIFIED", assurance="dev"), "verified")
+        self.assertEqual(rev["otel"], {"agents": [{"id": b, "name": "researcher", "parent": a, "depth": 1, "calls": 1},
+                                                  {"id": a, "name": "orchestrator", "parent": None, "depth": 0, "calls": 0}],
+                                       "more": 0, "top": 0, "unseen": 1})
+        self.assertNotIn("otel", view.review(recs[:1], mock.Mock(integrity="VERIFIED", assurance="dev"), "verified"))
+
+    def test_the_run_list_shows_an_imported_runs_agents_as_rows_under_it(self):
+        needs_node(self)
+        out = json.loads(page_js(["esc", "plural", "indent", "treeOrder", "otelRows"], """
+            const o = { agents: [{ id: "b", name: "researcher", parent: "a", depth: 1, calls: 3 },
+                                 { id: "a", name: "<orchestrator>", parent: null, depth: 0, calls: 5 }], more: 2, top: 1, unseen: 4 };
+            const rows = otelRows({ otel: o }), none = [otelRows({}), otelRows({ otel: { agents: [], more: 0, top: 0, unseen: 0 } })];
+            process.stdout.write(JSON.stringify({ rows, none }));"""))
+        rows = [(m[0], html.unescape(re.sub(r"<[^>]+>", "", m[1])).replace("└ ", "").split("reported by")[0].strip())
+                for m in re.findall(r'<div class="run otel" style="padding-left:(\d+)px">(.*?)</div>', out["rows"])]
+        self.assertEqual(rows, [("22", "<orchestrator> 5 calls"), ("36", "researcher 3 calls"),
+                                ("22", "2 more agents not listed"), ("22", "1 call under no agent"),
+                                ("22", "4 calls whose agent's span has not arrived")])
+        self.assertNotIn("<orchestrator>", out["rows"])
+        self.assertEqual(out["none"], ["", ""])
+
     def test_the_tree_puts_each_after_its_parent_and_keeps_orphans_and_loops(self):
         """Panel 1 listed runs by time and sub-agents one level under main: who started whom was not shown."""
         needs_node(self)

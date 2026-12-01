@@ -1026,6 +1026,20 @@
       background: var(--amber-bg)
     }
 
+    .run.otel {
+      cursor: default;
+      padding-top: 3px;
+      padding-bottom: 3px
+    }
+
+    .run.otel:hover {
+      background: none
+    }
+
+    .run.otel .nm {
+      font-weight: 400
+    }
+
     .run .nm {
       font-weight: 600;
       overflow: hidden;
@@ -7372,6 +7386,17 @@
     const stoppedCount = () => S.alerts.filter(a => a.sev === "stopped").length + whyAlerts().filter(a => a.severity === "stopped").length;
     // the count of verified runs: muted, and saying so, while the viewer checks nothing (STOPPED)
     const verifiedCount = k => `<span class="${esc(STOPPED ? "dim" : "s-ok")}" title="${esc(STOPPED)}">${esc(k + " verified" + (STOPPED ? " · checks stopped" : ""))}</span>`;
+    // the agents an imported trace's application reported (review.otel), as rows under the run, each after its parent
+    function otelRows(r) {
+      const o = r.otel; if (!o || !(o.agents.length || o.top || o.unseen)) return "";
+      const row = (txt, depth) => `<div class="run otel" style="${esc(indent(depth))}"><span class="nm"><span class="dim">└ </span>${txt}</span><span></span><span class="meta"><span class="dim">reported by the application</span></span></div>`;
+      let html = "";
+      for (const [a, depth] of treeOrder(o.agents, a => a.id, a => a.parent)) html += row(`${esc(a.name)} <span class="dim">${esc(plural(a.calls, "call"))}</span>`, 1 + depth);
+      if (o.more) html += row(`<span class="dim">${esc(plural(o.more, "more agent"))} not listed</span>`, 1);
+      if (o.top) html += row(`<span class="dim">${esc(plural(o.top, "call"))} under no agent</span>`, 1);
+      if (o.unseen) html += row(`<span class="dim">${esc(plural(o.unseen, "call"))} whose agent's span has not arrived</span>`, 1);
+      return html;
+    }
     function renderRuns() {
       const all = [...RUNS.values()].sort((x, y) => String(y.first_ts || "").localeCompare(String(x.first_ts || "")));
       // a run's page: its family, the run that started it all and every run started from there (its agents)
@@ -7383,7 +7408,7 @@
         const gaps = Object.values(r.gaps || {}).reduce((x, y) => x + y, 0), calls = Object.values(d).reduce((x, y) => x + y, 0);
         html += `<div class="run${scope === r.id ? " sel" : ""}" data-run="${esc(r.id)}" tabindex="0" style="${esc(indent(depth))}"><span class="nm">${depth ? `<span class="dim">└ </span>` : ""}${esc(runName(r) || r.agent || "run")}</span>` + vchip(r, (r.integrity || "") + " · " + r.label) + `
           <span class="meta"><span>${esc(r.id.slice(0, 8))}</span>${t0 ? `<span>${esc(fmtD(t0))} ${esc(fmtT(t0))}</span><span>${esc(runLength(r))}</span>` : ""}${r.state ? `<span>${esc(r.state)}</span>` : ""}${r.tenant && r.tenant !== "default" ? `<span>tenant ${esc(r.tenant)}</span>` : ""}</span>
-          ${r.decisions ? `<span class="meta"><span>${esc(plural(calls, "call"))}</span><span class="${d.deny ? "s-deny" : ""}">${esc(d.deny || 0)} blocked</span><span class="${runHeld(r) ? "s-flag" : ""}">${esc(runHeld(r))} held</span><span class="${d.flag ? "s-flag" : ""}">${esc(d.flag || 0)} flagged</span><span class="${gaps ? "s-err" : ""}">${esc(plural(gaps, "gap"))}</span></span>` : ""}</div>`;
+          ${r.decisions ? `<span class="meta"><span>${esc(plural(calls, "call"))}</span><span class="${d.deny ? "s-deny" : ""}">${esc(d.deny || 0)} blocked</span><span class="${runHeld(r) ? "s-flag" : ""}">${esc(runHeld(r))} held</span><span class="${d.flag ? "s-flag" : ""}">${esc(d.flag || 0)} flagged</span><span class="${gaps ? "s-err" : ""}">${esc(plural(gaps, "gap"))}</span></span>` : ""}</div>` + otelRows(r);
       }
       put("agents", html);
       $("agtitle").textContent = fam ? "AGENTS" : "RUNS";
