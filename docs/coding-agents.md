@@ -2,6 +2,9 @@
 
 > **Experimental:** this works and is tested, but may change and gets less hardening than the [stable core](support.md).
 
+What each app's record holds (tool calls, results, model text, prompts, sub-agents, token usage, files changed), in
+one table: [what Tracekit records](what-tracekit-records.md).
+
 ```bash
 tracekit init --dev --v2 --agent codex      # ~/.codex/hooks.json ($CODEX_HOME/hooks.json when it is set)
 tracekit init --dev --v2 --agent cursor     # ~/.cursor/hooks.json
@@ -394,7 +397,10 @@ approves it from another terminal, then the agent's retry runs: [held calls](#he
 are signed by the same signer, and the harness's transcript is hashed at every hook when the harness passes
 `transcript_path`, so edits and truncation are detected.
 
-What is different: reasoning capture reads Claude Code's transcript format and is off for these harnesses; the model
+What is different: what the model said is recorded from each harness's own files and events, not Claude Code's
+transcript: Codex's and Open Interpreter's rollout, Gemini CLI's chat recording, Qwen Code's chat file, Cursor's
+thought and response events and Crush's `TurnEnd` message. The rest record none, and only Codex's is linked to its
+calls ([reasoning](reasoning.md#coding-agents)); the model
 proxy fronts the Anthropic API only, so model-side cross-checks need `tracekit_sdk.init()` or OpenTelemetry instead.
 Hook formats come from each harness's published documentation (October 2026); a harness that changes its payload may
 need an update here. Qwen Code's are from its [hooks documentation](https://qwenlm.github.io/qwen-code-docs/en/users/features/hooks/):

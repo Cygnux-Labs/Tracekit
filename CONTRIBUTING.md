@@ -9,6 +9,17 @@ make check          # lint + tests + build
 
 Or open the repository in a Codespace (or VS Code's Dev Containers), which runs `make install` for you.
 
+## What we take now
+
+Tracekit proves and shows what agents did. We take:
+
+- capture for more agents and frameworks;
+- a clearer `tracekit view`, notices and report;
+- speed;
+- proof integrity: the record, the signer and the verifiers.
+
+New policy rules and side features need an issue we've agreed to first. Issues marked `low priority` wait.
+
 ## Picking an issue
 
 Comment on a good first issue to claim it; if someone claimed it already, pick another. Take one at a time: claim

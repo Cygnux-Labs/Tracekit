@@ -1314,6 +1314,7 @@ class HookV2(unittest.TestCase):
 
     def record_hook_python(self):
         """What `tracekit init` leaves in the client config: the Python the plugin's hook runs in."""
+        os.environ.pop("TRACEKIT_CLIENT_HOME", None)   # the default path, under HOME
         client = os.path.join(os.environ["HOME"], ".tracekit-client")
         os.makedirs(client, exist_ok=True)
         with open(os.path.join(client, "config.json"), "w") as f:
@@ -2180,6 +2181,7 @@ class InitV2(unittest.TestCase):
         for d in (run, config):
             os.makedirs(d, 0o700)
         os.environ.pop("TRACEKIT_RUNTIME_DIR", None)   # Windows' own: %LOCALAPPDATA%\tracekit\run (setUp restores it)
+        os.environ.pop("TRACEKIT_CLIENT_HOME", None)   # the default path, under HOME
         env = {"HOME": home, "USERPROFILE": home, "LOCALAPPDATA": os.path.join(home, "data")}
         with mock.patch.dict(os.environ, env), mock.patch.object(os, "name", "nt"), \
                 mock.patch.object(sys, "platform", "win32"), \

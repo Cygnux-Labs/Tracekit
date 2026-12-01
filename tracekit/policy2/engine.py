@@ -11,7 +11,6 @@ import io
 import itertools
 import json
 import posixpath
-import re
 import shlex
 import time
 import tokenize
@@ -20,6 +19,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 from .. import privacy
 from . import classes, grammar, shell, source as source_reader
+from .lazyre import re
 from .compile import (APPROVER_RULES, BOUND_TYPES, CLASSES, LABELS_FIELD, RUN_LABELS, SECTIONS, anycase, canonical,
                       labels_subject, literals, policy_hash, prefixes, requirements, subject_labels, translate)
 
