@@ -7,6 +7,7 @@ everything before them) is that answer once the page's expandRun (terminal.html)
 """
 import json
 import os
+import pickle
 import shutil
 import subprocess
 import sys
@@ -175,17 +176,20 @@ class Detail(unittest.TestCase):
 
     def test_the_answer_is_the_same_under_any_hash_seed(self):
         """A set's order changes with the hash seed, so anything built from one reordered across viewer restarts (an
-        alert's "Reached from" list did): each saved run's answer, in two processes of different seeds."""
-        rt = Runtime({"m": lambda ctx, **k: "x"}, {"send_email": lambda **a: "ok"}, signer=False, out_dir=self.tmp,
-                     run_id="reach")
+        alert's "Reached from" list did): each run's answer, in two processes of different seeds. The runs go pickled,
+        since some have no files and some hold more than their files do (tests, signed edges)."""
+        rt = Runtime({"m": lambda ctx, **k: "x"}, {"send_email": lambda **a: "ok"}, signer=False)
         a = rt.agent("a")
         a.act("send_email", {"to": "team"}, sensitive=True, decision=a.decide(
             [a.observe(f"page {i}", source=f"web:p{i}") for i in range(8)], model="m"))
-        paths = [rt.finish().path] + [p for p in (build(tempfile.mkdtemp(dir=self.tmp)).path
-                                                  for name, build in RUNS.items() if "200" not in name) if p]
-        code = ("import json, sys; from tracekit.why import load_run; from tracekit.why.view import run_detail; "
-                "print(json.dumps([run_detail(load_run(p)) for p in sys.argv[1:]], default=str))")
-        self.assertEqual(len({subprocess.run([sys.executable, "-c", code, *paths], capture_output=True, check=True,
+        runs = [rt.finish()] + [build(tempfile.mkdtemp(dir=self.tmp))
+                                for name, build in RUNS.items() if "200" not in name]
+        path = os.path.join(self.tmp, "runs.pickle")
+        with open(path, "wb") as f:
+            pickle.dump(runs, f)
+        code = ("import json, pickle, sys; from tracekit.why.view import run_detail; "
+                "print(json.dumps([run_detail(r) for r in pickle.load(open(sys.argv[1], 'rb'))], default=str))")
+        self.assertEqual(len({subprocess.run([sys.executable, "-c", code, path], capture_output=True, check=True,
                                              env={**os.environ, "PYTHONHASHSEED": seed}).stdout
                               for seed in ("1", "2")}), 1)
 

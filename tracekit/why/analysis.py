@@ -1101,7 +1101,7 @@ def alerts(run: Run, g: Graph) -> List[Dict[str, Any]]:
         prov = arg_provenance(run, g, ev, memo)
         bad = [p for p in prov if p["status"] == "untrusted-only" and not p.get("in_text")]
         quoted = [p for p in prov if p["status"] == "untrusted-only" and p.get("in_text")]
-        untrusted_up = [g.nodes[a]["label"]   # in the run's order: a set's changes with the hash seed
+        untrusted_up = [g.nodes[a]["label"]   # in the run's order, since a set's order changes with the hash seed
                         for a in sorted(g.ancestors(nid, ("observed",)), key=lambda a: (g.nodes[a]["seq"], a))
                         if g.nodes[a]["type"] == "input" and g.nodes[a].get("trust") == "untrusted"] \
             if sens and not bad and ev.get("status") != "blocked" else []   # read only by the review alert

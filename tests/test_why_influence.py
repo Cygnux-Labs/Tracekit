@@ -639,9 +639,10 @@ class Alerts(unittest.TestCase):
         pages = [a.observe(f"page {i}", source=f"web:p{i}") for i in range(8)]
         a.act("send_email", {"to": "team"}, decision=a.decide(pages, model="m"), sensitive=True)
         run = rt.finish()
+        sources = ", ".join(f"web:p{i}" for i in range(8))
         self.assertEqual([x["detail"] for x in alerts(run, build_graph(run, infer=False))
                           if x["title"].endswith("is downstream of untrusted input")],
-                         ["Reached from " + ", ".join(f"web:p{i}" for i in range(8)) + ". Reach is not cause; test it."])
+                         [f"Reached from {sources}. Reach is not cause; test it."])
 
     def test_a_value_the_task_holds_as_the_signers_index_reads_it_is_not_one_only_untrusted_content_supplied(self):
         """The task gives the IBAN in groups, the bill as one string: why's search read the task as not holding it, and
