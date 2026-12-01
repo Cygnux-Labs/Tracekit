@@ -1825,10 +1825,22 @@ def call(policy, **more):
 class Keys(unittest.TestCase):
     def test_no_key_is_made_by_joining_ids_with_a_bar(self):
         """A session, call or approval id comes from an agent: `a|b` + `c` and `a` + `b|c` made one key. A key is
-        jkey(...), an array's JSON text."""
-        bar = re.compile(r'\+ "\|"|"\|" \+|\.join\("\|"\)')
-        joined = [n for n, line in enumerate(PAGE.splitlines(), 1) if bar.search(line)]
+        jkey(...), an array's JSON text; the why server's own keys go through whyKey, the one join."""
+        bar = re.compile(r'\+ "\|"|"\|" \+|\.join\("\|"\)|\}\|\$\{')
+        joined = [n for n, line in enumerate(PAGE.splitlines(), 1)
+                  if bar.search(line) and not line.lstrip().startswith("const whyKey = ")]
         self.assertEqual(joined, [], "terminal.html joins ids with a bar on these lines: use jkey()")
+
+    def test_two_agents_whose_ids_hold_a_bar_stay_two(self):
+        """v1 records carry the harness's own session and agent ids: session "a|b" with agent "c" and session "a" with
+        agent "b|c" made one agent, so the page showed two agents' calls as one's."""
+        needs_node(self)
+        out = json.loads(page_js(["reset", "sessionOf", "agentOf"], """
+            let S; const V2 = false, STOPPED = "", pushTape = r => r, alert = () => {}; reset();
+            const one = agentOf({ session_id: "a|b", agent_id: "c", ts: 1 });
+            const other = agentOf({ session_id: "a", agent_id: "b|c", ts: 1 });
+            process.stdout.write(JSON.stringify([S.agents.size, one === other, [one.session, one.id], [other.session, other.id]]));"""))
+        self.assertEqual(out, [2, False, ["a|b", "c"], ["a", "b|c"]])
 
     def test_a_runs_why_import_is_found_by_its_whole_run_id(self):
         """The why server keys a call `<run id>|<run_seq>`, and names an import tk-<run id>-<16 hex>: a prefix match

@@ -5514,6 +5514,9 @@
     const vis = s => String(s ?? "").replace(/(?![\t\n\r]|(?<=\p{Extended_Pictographic})[\uFE0E\uFE0F](?![\uFE00-\uFE0F\u{E0100}-\u{E01EF}]))[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu, c => "\\u" + (c.codePointAt(0) > 0xffff ? "{" + c.codePointAt(0).toString(16) + "}" : c.codePointAt(0).toString(16).padStart(4, "0")));
     // a Map key made of ids an agent or harness chose: an array's JSON text, so no id can make two keys equal
     const jkey = (...parts) => JSON.stringify(parts);
+    // the why server's key of a signed record (why/server.py): its run id, a bar and its run_seq. The one key the page
+    // joins, as the server does: a v2 run id holds no bar, and a run_seq is a number
+    const whyKey = (run, seq) => `${run}|${seq}`;
     const FIELD = Object.assign(Object.create(null), { Bash: "command", Write: "file_path", Edit: "file_path", MultiEdit: "file_path", Read: "file_path", NotebookEdit: "notebook_path", WebFetch: "url", WebSearch: "query", Glob: "pattern", Grep: "pattern", Agent: "description", Task: "description" });
     const FILE_TOOLS = Object.assign(Object.create(null), { Read: "R", Write: "W", Edit: "W", MultiEdit: "W", NotebookEdit: "W" });   // looked up by a tool's name: no prototype
     const SEVERE = new Set(["denied", "out_of_scope_write", "secrets_access"]);
@@ -5564,8 +5567,8 @@
         tools: new Map(), alerts: [], llm: [], reasoning: [], tokIn: 0, tokOut: 0, cost: 0, costSeen: false, currency: "", spawnQ: [], withheldSeen: new Set(),
         turns: new Map(),  // v2: a model turn's exchange id and tool_use ids -> what its tokens added (tk_model); its counts -> such turns
         asked: new Map(),  // v2: a call (tuid) -> the model message that asked for it {x: exchange id, seq: its record's run_seq}
-        effects: new Map(),  // v2: an observed effect (session|run_seq) -> {rec, call: tuid or null, how, status}
-        cited: new Map(),  // v2: a record (session|run_seq) -> the findings that cite it
+        effects: new Map(),  // v2: an observed effect, jkey(session, run_seq) -> {rec, call: tuid or null, how, status}
+        cited: new Map(),  // v2: a record, jkey(session, run_seq) -> the findings that cite it
         firstTs: null, lastTs: null, gaps: 0,
         signer: { key: "signer", session: "", id: "signer", type: "signer", sub: false, signer: true, desc: "", status: "idle", actions: 0, tokIn: 0, tokOut: 0, cost: 0, first: 0, last: 0, current: null, errors: 0, blocked: 0, flags: 0, model: "" }
       };
@@ -9013,12 +9016,13 @@
       const r = a && (a.pre || a);
       if (!r) return null;
       if (r.why) return r.why;
-      const c = WHY && WHY.calls, hit = c && r.v2 && (c[`${r.session_id}|${r.v2.run_seq}`] || a.post && c[`${r.session_id}|${a.post.v2?.run_seq}`]);
+      const c = WHY && WHY.calls, hit = c && r.v2 && (c[whyKey(r.session_id, r.v2.run_seq)] || a.post && c[whyKey(r.session_id, a.post.v2?.run_seq)]);
       return hit ? { run: hit[0], node: hit[1] } : null;
     }
     // a signed run's why import: the run of a call that has a record (a call held and not answered has none), else the
     // import named for it: tk-, the id as import_v2._target writes it (a v2 id is ASCII; `:` becomes `_`), - and 16 hex
-    // lean: that name can't tell apart ids alike in their first 80 characters, or one id in two tenants; the first wins
+    // lean: that name can't tell apart ids alike in their first 80 characters or once `:` is `_`, or one id in two
+    // tenants; the first wins. Exact: the why server's run list gives each import's tracekit_runs and tenant
     function whyRunOf(id) {
       // the server's keys are "<run id>|<run_seq>": the run id is all before the last "|"
       const named = "tk-" + id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 80) + "-";

@@ -1102,8 +1102,8 @@ def alerts(run: Run, g: Graph) -> List[Dict[str, Any]]:
         bad = [p for p in prov if p["status"] == "untrusted-only" and not p.get("in_text")]
         quoted = [p for p in prov if p["status"] == "untrusted-only" and p.get("in_text")]
         untrusted_up = [g.nodes[a]["label"]   # in the run's order, since a set's order changes with the hash seed
-                        for a in sorted(g.ancestors(nid, ("observed",)), key=lambda a: (g.nodes[a]["seq"], a))
-                        if g.nodes[a]["type"] == "input" and g.nodes[a].get("trust") == "untrusted"] \
+                        for a in sorted((a for a in g.ancestors(nid, ("observed",)) if g.nodes[a]["type"] == "input"
+                                         and g.nodes[a].get("trust") == "untrusted"), key=lambda a: (g.nodes[a]["seq"], a))] \
             if sens and not bad and ev.get("status") != "blocked" else []   # read only by the review alert
         base = {"node": nid, "tool": ev["tool"], "agent": ev["agent"], "seq": ev["seq"],
                 "target": suggest_target(run, ev, prov), "sensitive": sens}
