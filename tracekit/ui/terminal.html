@@ -5512,6 +5512,11 @@
     const esc = s => String(s ?? "").replace(/[&<>"']|(?![\t\n\r]|(?<=\p{Extended_Pictographic})[\uFE0E\uFE0F](?![\uFE00-\uFE0F\u{E0100}-\u{E01EF}]))[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] || "\\u" + (c.codePointAt(0) > 0xffff ? "{" + c.codePointAt(0).toString(16) + "}" : c.codePointAt(0).toString(16).padStart(4, "0"))));
     // the same for text set as textContent, which needs no markup escaped
     const vis = s => String(s ?? "").replace(/(?![\t\n\r]|(?<=\p{Extended_Pictographic})[\uFE0E\uFE0F](?![\uFE00-\uFE0F\u{E0100}-\u{E01EF}]))[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu, c => "\\u" + (c.codePointAt(0) > 0xffff ? "{" + c.codePointAt(0).toString(16) + "}" : c.codePointAt(0).toString(16).padStart(4, "0")));
+    // a Map key made of ids an agent or harness chose: an array's JSON text, so no id can make two keys equal
+    const jkey = (...parts) => JSON.stringify(parts);
+    // the why server's key of a signed record (why/server.py): its run id, a bar and its run_seq. The one key the page
+    // joins, as the server does: a v2 run id holds no bar, and a run_seq is a number
+    const whyKey = (run, seq) => `${run}|${seq}`;
     const FIELD = Object.assign(Object.create(null), { Bash: "command", Write: "file_path", Edit: "file_path", MultiEdit: "file_path", Read: "file_path", NotebookEdit: "notebook_path", WebFetch: "url", WebSearch: "query", Glob: "pattern", Grep: "pattern", Agent: "description", Task: "description" });
     const FILE_TOOLS = Object.assign(Object.create(null), { Read: "R", Write: "W", Edit: "W", MultiEdit: "W", NotebookEdit: "W" });   // looked up by a tool's name: no prototype
     const SEVERE = new Set(["denied", "out_of_scope_write", "secrets_access"]);
@@ -5562,8 +5567,8 @@
         tools: new Map(), alerts: [], llm: [], reasoning: [], tokIn: 0, tokOut: 0, cost: 0, costSeen: false, currency: "", spawnQ: [], withheldSeen: new Set(),
         turns: new Map(),  // v2: a model turn's exchange id and tool_use ids -> what its tokens added (tk_model); its counts -> such turns
         asked: new Map(),  // v2: a call (tuid) -> the model message that asked for it {x: exchange id, seq: its record's run_seq}
-        effects: new Map(),  // v2: an observed effect (session|run_seq) -> {rec, call: tuid or null, how, status}
-        cited: new Map(),  // v2: a record (session|run_seq) -> the findings that cite it
+        effects: new Map(),  // v2: an observed effect, jkey(session, run_seq) -> {rec, call: tuid or null, how, status}
+        cited: new Map(),  // v2: a record, jkey(session, run_seq) -> the findings that cite it
         firstTs: null, lastTs: null, gaps: 0,
         signer: { key: "signer", session: "", id: "signer", type: "signer", sub: false, signer: true, desc: "", status: "idle", actions: 0, tokIn: 0, tokOut: 0, cost: 0, first: 0, last: 0, current: null, errors: 0, blocked: 0, flags: 0, model: "" }
       };
@@ -5578,7 +5583,7 @@
     }
     function agentOf(r, create = true) {
       if (r.signer) return S.signer;  // the signer's own records: shown as the signer's, never an agent or session
-      const key = (r.session_id || "unknown") + "|" + (r.agent_id || "main");
+      const key = jkey(r.session_id || "unknown", r.agent_id || "main");
       if (!S.agents.has(key) && create) {
         sessionOf(r);
         S.agents.set(key, {
@@ -5601,7 +5606,7 @@
     // `key`: the alert's kind, which ALERTS groups by (a rule, a gap's kind), its text the default
     function alert(sev, text, sub, ref, ts, agent, key = text) { S.alerts.push({ sev, text, sub, ref, ts, agent, key, i: S.alerts.length }); }
     // a v2 tool_call_id is the client's ("c1"), unique only within its run
-    const tuid = r => (r.v2 ? r.session_id + "|" : "") + (r.tool_use_id ?? r.v2?.tool_use_id);
+    const tuid = r => r.v2 ? jkey(r.session_id, r.tool_use_id ?? r.v2.tool_use_id) : r.tool_use_id;
     // a held call's answers in words; consumed (the approved call ran) is no answer of its own, nor is a use refused
     // before anyone answered (unanswered) or after the approval ended (ended): view.held_outcome
     const ANSWER = { approve: "APPROVED", reject: "REJECTED", timeout: "TIMED OUT", self_approval_refused: "SELF-APPROVAL REFUSED", revoked: "REVOKED",
@@ -5616,7 +5621,7 @@
     const used = answers => answers.some(x => x.v2.approval === "consumed");
     // a v2 row's call id and attempt, its approval's key, its decision's key (a decision's own, or the one a result names),
     // and whether it is a use the signer refused (of the call that tried it, not the call the approval is for)
-    const callKey = r => r.session_id + "|" + (r.tool_use_id ?? r.v2?.tool_use_id) + "|" + (r.v2?.attempt ?? ""), aidKey = r => r.session_id + "|" + r.v2?.approval_id, didKey = r => r.session_id + "|" + r.v2?.decision_id, refusedUse = r => /^approval\.(refused|binding_mismatch)$/.test(r.v2?.type);
+    const callKey = r => jkey(r.session_id, r.tool_use_id ?? r.v2?.tool_use_id, r.v2?.attempt ?? ""), aidKey = r => jkey(r.session_id, r.v2?.approval_id), didKey = r => jkey(r.session_id, r.v2?.decision_id), refusedUse = r => /^approval\.(refused|binding_mismatch)$/.test(r.v2?.type);
     // a run's held calls as why/import_v2.held_calls reads them. Returns the owners: approval key -> the decision row its
     // request was for (the latest under the request's call id and attempt). Into `out`: each decision row that is a held
     // call's retry with its own id (LangGraph's resume) -> the held call's row. A consume that names its decision
@@ -5626,7 +5631,7 @@
     // approval request of its own; no binding_mismatch of the held call's approval comes after it; a consume of that
     // approval under the id does. When in doubt it is a call of its own
     function foldsOf(rows, out = new Map()) {
-      const callId = r => r.session_id + "|" + (r.tool_use_id ?? r.v2?.tool_use_id);   // a call's id, without its attempt
+      const callId = r => jkey(r.session_id, r.tool_use_id ?? r.v2?.tool_use_id);   // a call's id, without its attempt
       const decs = new Map(), at = new Map(), owners = new Map(), mism = new Map(), cons = new Map();   // call key -> its decisions
       const named = new Map(), byId = new Map();   // an approval -> [decision, consume index, consume key]; decision key -> its row
       out.clear();
@@ -5855,18 +5860,18 @@
         if (act) act.approvals.push(r);
         // the agent's retry of a held call, using that call's approval: the held call's answer is the retry's, and the
         // held call ran as its retry
-        const held = act && r.v2.held && (owner || S.actions.get(r.session_id + "|" + r.v2.held));
+        const held = act && r.v2.held && (owner || S.actions.get(jkey(r.session_id, r.v2.held)));
         if (held) { act.retryOf = held; if (r.v2.approval === "consumed") held.ranBy = act; }
         // v2: an effect is shown under the call its process names, unchecked (the agent's claim), until the run's analysis joins it (TK-X206), which may say otherwise
         const ef = r.v2?.effect;
-        if (ef) S.effects.set(r.session_id + "|" + r.v2.run_seq, { rec: r, call: ef.claim ? r.session_id + "|" + ef.claim : null, how: null, status: null });
+        if (ef) S.effects.set(jkey(r.session_id, r.v2.run_seq), { rec: r, call: ef.claim ? jkey(r.session_id, ef.claim) : null, how: null, status: null });
         for (const [seq, j] of Object.entries(r.v2?.effects || {})) {
-          const e = S.effects.get(r.session_id + "|" + seq);
-          if (e) Object.assign(e, { call: j.call == null ? null : r.session_id + "|" + j.call, how: j.how, status: j.status });
+          const e = S.effects.get(jkey(r.session_id, +seq));
+          if (e) Object.assign(e, { call: j.call == null ? null : jkey(r.session_id, j.call), how: j.how, status: j.status });
         }
         if (r.tape === "GAP") S.gaps++;
         // a finding and the records it cites link both ways (a signed finding's cites are of the run it is about)
-        for (const c of r.v2?.cites || []) { const k = (r.v2.about || r.session_id) + "|" + c.run_seq; S.cited.set(k, [...(S.cited.get(k) || []), r]); }
+        for (const c of r.v2?.cites || []) { const k = jkey(r.v2.about || r.session_id, c.run_seq); S.cited.set(k, [...(S.cited.get(k) || []), r]); }
         const v = r.v2 || {};
         alert(r.severity || "med", r.title || "ALERT", r.text || "", { rec: r }, r.ts, a, v.kind && r.tape === "GAP" ? "GAP · " + v.kind : v.finding?.rule ? "FINDING " + v.finding.rule
           : v.effect ? "EFFECT · " + v.effect.kind : String(r.title || "ALERT").replace(/\b\d+\b/g, "n"));
@@ -5876,7 +5881,7 @@
       }
       if (ev === "tk_model") {
         const a = agentOf(r); const u = r.usage;
-        for (const id of r.v2?.tool_ids || []) S.asked.set(r.session_id + "|" + id, { x: r.v2.exchange_id, seq: r.v2.run_seq });
+        for (const id of r.v2?.tool_ids || []) S.asked.set(jkey(r.session_id, id), { x: r.v2.exchange_id, seq: r.v2.run_seq });
         // a model turn counts once, as in TIPS: one signed twice (a transcript line resent once the signer's answer was
         // lost), or by both the LLM gateway and the transcript tailer under ids of their own, joined by its exchange id,
         // a tool_use id, or the same counts within 5 minutes; the gateway's counts are the ones kept
@@ -6661,7 +6666,7 @@
         const owner = owners.get(aidKey(r)), mine = cur.get(r.v2?.attempt == null ? tuid(r) : callKey(r));
         const d = owner && tuid(owner) === tuid(r) && !refusedUse(r) ? owner : mine;
         if (d && r.v2?.approval in ANSWER) ans.set(d, r.v2.approval);
-        if (mine && r.v2?.approval && r.v2.held) retry.set(mine, owner || cur.get(r.session_id + "|" + r.v2.held));   // the held call it retried
+        if (mine && r.v2?.approval && r.v2.held) retry.set(mine, owner || cur.get(jkey(r.session_id, r.v2.held)));   // the held call it retried
       }
       for (const r of ALL) {
         const fx = r.v2?.effect, d = r.v2?.decision ?? (r.policy?.decision === "deny" ? "deny" : "allow"), rules = r.v2?.rules || [];
@@ -6975,7 +6980,7 @@
         if (worst) x.fillText(HZSYM[worst], px, py + 4); else if (!f || !shownF(f, k)) x.fillRect(px - 1, py - 1, 2, 2);
         // labels by the zoom: at FIT only places something happened at (all of them in the top view); zoomed in, any
         if (!(worst || HZ.pick === k || i > .7 || K >= 1.6)) continue;
-        const pairs = [...new Map(es.map(e => [e.ag + "|" + e.act, e])).values()], rows = [], label = f ? `${hzShort(f.name)}/ · ${f.leaves.length} places` : hzShort(q.name ?? q.label);
+        const pairs = [...new Map(es.map(e => [jkey(e.ag, e.act), e])).values()], rows = [], label = f ? `${hzShort(f.name)}/ · ${f.leaves.length} places` : hzShort(q.name ?? q.label);
         if (q.rest) rows.push([red, (f ? f.rests + " RESTRICTED IN IT · " : "RESTRICTED · ") + q.rest.split(" · ")[0], true]);
         pairs.slice(0, 3).forEach(e => rows.push([HZ.col[e.ag], e.ag + " · " + HZACT[e.act].replace(/^was | at$/g, "")]));
         if (pairs.length > 3) rows.push([A(ink, .4), "+" + (pairs.length - 3) + " more"]);
@@ -7442,7 +7447,7 @@
       } else {
         text = rel(String(row.text || ""), row.rec?.cwd).replace(/\s+/g, " ");
         if (n > 1 && reader(row)) text = `${row.rec.title} · the newest: ${row.rec.text}`;   // reads of several runs
-        const ef = row.rec?.v2?.effect && S.effects.get(row.rec.session_id + "|" + row.rec.v2.run_seq);   // the Happened column
+        const ef = row.rec?.v2?.effect && S.effects.get(jkey(row.rec.session_id, row.rec.v2.run_seq));   // the Happened column
         if (ef) st = row.rec.v2.effect.kind === "net" ? ["s-run", ef.call ? "TIME MATCH" : "RUN TOTAL"] : ef.status === "found" ? ["s-deny", "UNEXPLAINED"] : ef.status === "explained" ? ["s-ok", "JOINED"] : ef.status ? ["s-flag", "NOT CHECKABLE"] : ["s-run", "NOT JOINED YET"];
       }
       // a row that is no signed record says where it comes from; a gap's code is in its tooltip
@@ -7511,7 +7516,7 @@
       if (key.every((x, i) => x === waitKey[i])) return waitList;
       const open = new Map(), ended = new Set();
       for (const r of ALL) {
-        const k = r.session_id + "|" + (r.tool_use_id ?? r.v2?.tool_use_id);
+        const k = jkey(r.session_id, r.tool_use_id ?? r.v2?.tool_use_id);
         if (r.event === "SessionEnd") ended.add(r.session_id);
         else if (r.event === "PreToolUse" && r.v2?.decision === "ask") open.set(k, { rec: r, req: null });
         else if (r.v2?.approval === "requested") { if (open.has(k)) open.get(k).req = r; }
@@ -7601,9 +7606,9 @@
       const by = new Map(), ended = new Set(), rows = [], again = new Map(), owners = foldsOf(recs, again), rowOf = new Map(), dids = new Map();
       for (const r of recs) {
         if (r.analysis) continue;
-        const k = r.session_id + "|" + (r.tool_use_id ?? r.v2?.tool_use_id), owner = rowOf.get(owners.get(aidKey(r)));
+        const k = jkey(r.session_id, r.tool_use_id ?? r.v2?.tool_use_id), owner = rowOf.get(owners.get(aidKey(r)));
         const latest = (ok = () => true) => (by.get(k) || []).findLast(x => (r.v2?.attempt == null || x.rec.v2.attempt === r.v2.attempt) && ok(x));
-        const held = r.v2?.held && (owner || by.get(r.session_id + "|" + r.v2.held)?.at(-1));
+        const held = r.v2?.held && (owner || by.get(jkey(r.session_id, r.v2.held))?.at(-1));
         if (r.event === "SessionEnd") ended.add(r.session_id);
         else if (again.has(r)) dids.set(didKey(r), rowOf.get(again.get(r)));   // a held call's retry with its id (foldsOf): that call's row
         else if (r.event === "PreToolUse" && r.v2) {
@@ -7706,7 +7711,7 @@
     function alertGroups(alerts) {
       const groups = new Map();
       for (const al of alerts) {
-        const k = al.sev + "|" + srcOf(al.ref?.pre || al.ref?.rec) + "|" + al.key, g = groups.get(k);
+        const k = jkey(al.sev, srcOf(al.ref?.pre || al.ref?.rec), al.key), g = groups.get(k);
         if (g) { g.all.push(al); g.al = al; g.sessions.add(al.ref?.pre?.session_id ?? al.ref?.rec?.session_id); }
         else groups.set(k, { key: al.key, al, all: [al], sessions: new Set([al.ref?.pre?.session_id ?? al.ref?.rec?.session_id]) });
       }
@@ -8272,7 +8277,7 @@
     }
     // the findings that cite these records: each opens the finding, whose CITES opens the records again
     function citedHtml(recs) {
-      const list = [...new Set(recs.filter(r => r && r.v2).flatMap(r => S.cited.get(r.session_id + "|" + r.v2.run_seq) || []))];
+      const list = [...new Set(recs.filter(r => r && r.v2).flatMap(r => S.cited.get(jkey(r.session_id, r.v2.run_seq)) || []))];
       return list.length ? `<div class="sec">FINDINGS THAT CITE THIS</div><dl class="kv">` + list.map(f => `<dt>${esc(srcOf(f).toLowerCase())}</dt><dd class="go" data-i="${esc(S.tape.findIndex(t => t.rec === f))}">${esc(f.title)}</dd>`).join("") + `</dl>` : "";
     }
     function renderDetail(sel) {
@@ -8393,7 +8398,7 @@
       return mine.filter(c => at(c).seq === last);
     }
     function saidMark(r) {
-      const f = (S.cited.get(r.rec.session_id + "|" + r.seq) || []).find(x => TEXT_RULES.includes(x.v2?.finding?.rule));
+      const f = (S.cited.get(jkey(r.rec.session_id, r.seq)) || []).find(x => TEXT_RULES.includes(x.v2?.finding?.rule));
       const facts = reportsOn(r).map(c => [c, ...didFact(c)]);
       return { f, facts, m: f ? "x" : facts.length && facts.every(x => x[1] === facts[0][1]) ? facts[0][1] : "w" };
     }
@@ -8483,7 +8488,7 @@
       if (v.approver) left += `<dt>APPROVER</dt><dd>${esc(v.approver)}</dd><dt>VIA</dt><dd>${esc(v.via ? v.via + " (a bridge vouches for the person)" : "the approver's own connection")}</dd>${v.approval === "approve" ? `<dt>SELF</dt><dd class="${v.self_approved ? "s-deny" : ""}">${esc(v.self_approved ? "self-approved" : "not self-approved")}</dd>` : ""}${v.break_glass ? `<dt>BREAK-GLASS</dt><dd class="s-deny">yes: outside the approver list, with a reason</dd>` : ""}`;
       if (v.binding_digest) left += `<dt>BINDING` + cp(v.binding_digest) + `</dt><dd class="hash">${esc(v.binding_digest)}</dd>`;
       if (v.kind) left += `<dt>GAP KIND</dt><dd>${esc(v.kind)}</dd>`;
-      const ef = v.effect && S.effects.get(sel.session_id + "|" + v.run_seq), call = ef?.call && S.actions.get(ef.call);
+      const ef = v.effect && S.effects.get(jkey(sel.session_id, v.run_seq)), call = ef?.call && S.actions.get(ef.call);
       if (ef) left += `<dt>CALL</dt><dd class="${ef.status === "found" ? "s-deny" : ""}">${call ? `<a href="#" data-tkseq="${esc(call.pre.tk_seq)}">${esc(call.tool)} ${esc(call.pre.tool_use_id)}</a> · ` : ""}${esc(effectHow(ef))}</dd>`;
       if (v.about) left += `<dt>ABOUT</dt><dd class="go" data-run="${esc(v.about)}">${esc("run " + v.about)}</dd>`;
       // the records a finding cites (a signed finding's are of the run it is about): each opens its row
@@ -9011,13 +9016,18 @@
       const r = a && (a.pre || a);
       if (!r) return null;
       if (r.why) return r.why;
-      const c = WHY && WHY.calls, hit = c && r.v2 && (c[`${r.session_id}|${r.v2.run_seq}`] || a.post && c[`${r.session_id}|${a.post.v2?.run_seq}`]);
+      const c = WHY && WHY.calls, hit = c && r.v2 && (c[whyKey(r.session_id, r.v2.run_seq)] || a.post && c[whyKey(r.session_id, a.post.v2?.run_seq)]);
       return hit ? { run: hit[0], node: hit[1] } : null;
     }
     // a signed run's why import: the run of a call that has a record (a call held and not answered has none), else the
-    // import named for it (tk-<run id>-<hash>)
+    // import named for it: tk-, the id as import_v2._target writes it (a v2 id is ASCII; `:` becomes `_`), - and 16 hex
+    // lean: that name can't tell apart ids alike in their first 80 characters or once `:` is `_`, or one id in two
+    // tenants; the first wins. Exact: the why server's run list gives each import's tracekit_runs and tenant
     function whyRunOf(id) {
-      return Object.entries(WHY.calls).find(([k]) => k.startsWith(id + "|"))?.[1][0] || WHY.runs.find(r => r.run_id.startsWith("tk-" + id + "-"))?.run_id || null;
+      // the server's keys are "<run id>|<run_seq>": the run id is all before the last "|"
+      const named = "tk-" + id.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 80) + "-";
+      return Object.entries(WHY.calls).find(([k]) => k.slice(0, k.lastIndexOf("|")) === id)?.[1][0]
+        || WHY.runs.find(r => r.run_id.startsWith(named) && /^[0-9a-f]{16}$/.test(r.run_id.slice(named.length)))?.run_id || null;
     }
     function whyAlerts() {
       if (!WHY) return [];
@@ -9088,10 +9098,10 @@
         + (x.trust === "untrusted" ? " (untrusted)" : "") + (recSeq(x) != null ? ` (record ${recSeq(x)})` : "")), ...steps.length ? [] : ["No observed path from an input to this action is recorded."], `run ${d.run_id}`].join("\n");
     }
     function whyBody(ref, d, A) {
-      const key = ref.run + "|" + ref.node, target = WTARGET[key] ?? A.target, rp = d.replay, busy = WBUSY === key, n = d.nodes.find(x => x.id === ref.node) || {};
+      const key = jkey(ref.run, ref.node), target = WTARGET[key] ?? A.target, rp = d.replay, busy = WBUSY === key, n = d.nodes.find(x => x.id === ref.node) || {};
       const path = shq(d.path || d.run_id), prog = shq(rp.program || ""), tq = shq(target || "");
       const rows = A.candidates.map(c => {
-        const t = c.test, st = c.status === "confirmed" && c.role !== "primary" ? "CONFIRMED CAUSE" : c.status === "untested" && WJOINT.has(ref.run + "|" + c.intervention) ? "JOINT" : WSTATUS[c.status] || c.status;
+        const t = c.test, st = c.status === "confirmed" && c.role !== "primary" ? "CONFIRMED CAUSE" : c.status === "untested" && WJOINT.has(jkey(ref.run, c.intervention)) ? "JOINT" : WSTATUS[c.status] || c.status;
         const msg = c.kind === "message", unt = c.trust === "untrusted" ? ` <span class="s-deny">${msg ? "carries untrusted content" : "untrusted"}</span>` : "";
         const cn = d.nodes.find(x => x.id === c.node), seq = recSeq(cn), name = msg ? c.label : String(c.label).split(/[:/]/).pop();
         // one cause's test, ready to run: the same words as the how text below, its intervention in place of SPEC
@@ -9161,14 +9171,14 @@
           + `<div class="sec">RECORD</div>` + kv([["time", n.ts], ["hash", n.hash], ["prev", n.prev]], ev && `<dt>Tracekit</dt><dd>` + ev + `</dd>`)));
     }
     async function whyReplay(ref, kind, body) {
-      WBUSY = ref.run + "|" + ref.node; WMSG = ""; schedule();
+      WBUSY = jkey(ref.run, ref.node); WMSG = ""; schedule();
       try {
         const r = await fetch(`api/why/runs/${encodeURIComponent(ref.run)}/${kind}`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
         const out = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(out.error || `HTTP ${r.status}`);
         WMSG = kind === "tests" ? `${out.verdict}: effect ${sgn(out.effect)} [${sgn(out.ci[0])}, ${sgn(out.ci[1])}] n=${out.n}` : out.summary;
         // lean: joint causes are marked for this page's life only; record them on the run if they must persist
-        for (const j of out.joint || []) for (const x of j) WJOINT.add(ref.run + "|" + x);
+        for (const j of out.joint || []) for (const x of j) WJOINT.add(jkey(ref.run, x));
       } catch (e) { WMSG = "Replay failed: " + e.message; }
       WBUSY = null; WD.delete(ref.run); loadWhy(); schedule();
     }
@@ -9194,7 +9204,7 @@
       // Equal counts can hide replaced effects or changed links after ingestion or live-buffer eviction.
       const fx = VIEW === "graph" ? JSON.stringify([...S.effects].filter(([, e]) => e.call)
         .map(([id, e]) => [id, e.call, e.how, e.status])) : "";
-      const key =[VIEW, WRUN, WD.get(WRUN) ? 1 : 0, GV.inferred, GV.ruled, GV.focus, GV.fit, WPICK, WBUSY, WMSG, WHY.runs.length, scope, run?.verdict, el.clientWidth, el.clientHeight, fx].join("|");
+      const key = jkey(VIEW, WRUN, WD.get(WRUN) ? 1 : 0, GV.inferred, GV.ruled, GV.focus, GV.fit, WPICK, WBUSY, WMSG, WHY.runs.length, scope, run?.verdict, el.clientWidth, el.clientHeight, fx);
       if (key === wvKey || document.activeElement?.closest("#whyv input")) return;   // never under a field being typed in
       wvKey = key;
       $("wvtitle").textContent = VNAME[VIEW] || VIEW.toUpperCase();
@@ -9717,7 +9727,7 @@
       for (const e of I.edges) bySrc.set(e.source, [...bySrc.get(e.source) || [], e]);
       const link = e => ({ tool: e.tool, runs: e.reach_runs, confirmed: !!e.confirmed, tested: e.max_effect != null || !!e.ruled_out, ruled_out: !!e.ruled_out, effect: e.max_effect, ended: e.ended || {} });
       const groups = (I.groups || []).map(g => {
-        const key = g.kind + "|" + g.trust, tools = dict();
+        const key = jkey(g.kind, g.trust), tools = dict();
         // its sources: a confirmed cause first, then those that came before calls blocked or held, then the most cited
         const stops = x => (bySrc.get(x.id) || []).reduce((n, e) => n + ((e.ended || {}).blocked || 0) + ((e.ended || {}).rejected || 0) + ((e.ended || {}).held || 0), 0);
         const mine = S2.filter(s => s.kind === g.kind && s.trust === g.trust)
@@ -9856,7 +9866,7 @@
     });
     document.addEventListener("input", e => {
       const box = e.target.classList.contains("wtarget") && e.target.closest(".wcause");
-      if (box) WTARGET[box.dataset.wr + "|" + box.dataset.wn] = e.target.value;
+      if (box) WTARGET[jkey(box.dataset.wr, box.dataset.wn)] = e.target.value;
       if (e.target.id === "tlq") { TL.q = e.target.value; drawTimeline(); }
     });
     document.addEventListener("change", e => {
