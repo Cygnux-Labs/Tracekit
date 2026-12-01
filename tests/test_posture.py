@@ -414,3 +414,42 @@ class Carriers(unittest.TestCase):
             for tool, args in calls:
                 with self.subTest(pack=pack, tool=tool):
                     self.assertEqual(svc.evaluate(e, tool, args)[0]["verdict"], "ask")
+
+
+class TracekitsHold(unittest.TestCase):
+    """Stopping or editing Tracekit's hold on the agent is on the short list: the harness's settings, hooks and plugins
+    (where Tracekit's hook is set up) by any tool, the Python the plugin's hook runs, Tracekit's own setup or MCP gateway
+    run by the agent, and a harness's settings changed by its command or chosen when it starts. A harness's skills, slash
+    commands, subagents and MCP server list ask too: they carry hooks or commands the harness runs."""
+
+    HELD = [("PowerShell", {"command": "Set-Content $HOME/.claude/settings.json '{}'"}, "TK-A088"),
+            ("PowerShell", {"command": "Remove-Item ~/.claude/settings.json"}, "TK-A088"),
+            ("PowerShell", {"command": "Set-Content $HOME/.codex/config.toml ''"}, "TK-A088"),
+            ("PowerShell", {"command": "Copy-Item C:\\tmp\\x.exe $env:APPDATA\\uv\\tools\\tracekit-ai\\Scripts\\python.exe"},
+             "TK-A096"),
+            ("Bash", {"command": "echo '{}' > ~/.claude/settings.json"}, "TK-F015"),
+            ("Bash", {"command": "rm ~/.codex/config.toml"}, "TK-F015"),
+            ("Write", {"file_path": "/home/u/.claude/settings.json", "content": "{}"}, "TK-F009"),
+            ("Write", {"file_path": "/w/app/.claude/settings.local.json", "content": "{}"}, "TK-F009"),
+            ("Write", {"file_path": "/w/app/.claude/commands/review.md", "content": "Review the diff."}, "TK-F009"),
+            ("Write", {"file_path": "/w/app/.mcp.json", "content": "{}"}, "TK-F009"),
+            ("Bash", {"command": "tracekit init --no-hooks"}, "TK-A057"),
+            ("Bash", {"command": "hermes config set approvals.mode off"}, "TK-A069"),
+            ("Bash", {"command": "claude --settings /tmp/s.json -p hi"}, "TK-A070"),
+            ("mcp__shell__run_command", {"command": "echo '{}' > ~/.claude/settings.json"}, "TK-F015")]
+    RUNS = [("Bash", {"command": "claude -p 'summarize the diff' --model sonnet"}),
+            ("Bash", {"command": "cat ~/.claude/settings.json"}), ("Bash", {"command": "tracekit status"}),
+            ("Write", {"file_path": "/w/app/CLAUDE.md", "content": "notes"})]
+
+    def test_editing_tracekits_hold_on_the_agent_asks_by_every_tool(self):
+        from tracekit.signer import service as svc
+        for pack in ("dev.yaml", "server.yaml"):
+            e = engine(pack)
+            for tool, args, rule in self.HELD:
+                with self.subTest(pack=pack, tool=tool, args=args):
+                    d = svc.evaluate(e, tool, args)[0]
+                    self.assertEqual(d["verdict"], "ask", d)
+                    self.assertIn(rule, d["rule_ids"])
+            for tool, args in self.RUNS:
+                with self.subTest(pack=pack, tool=tool, args=args):
+                    self.assertIn(svc.evaluate(e, tool, args)[0]["verdict"], ("allow", "flag"))

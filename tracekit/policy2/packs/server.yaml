@@ -10,7 +10,7 @@
 
 extends: [coding.yaml, browser.yaml, server-data.yaml, server-net.yaml, server-cloud.yaml, server-comms.yaml,
           server-core.yaml]
-version: '2026.11-server-27'
+version: '2026.11-server-28'
 description: server-hosted agents (coding, browser and server packs; irreversible actions ask; the rest, unmapped tools included, runs and is recorded)
 unknown_tools: ask
 
@@ -63,6 +63,20 @@ asked:
   - TK-D012
   - TK-D013
   - TK-A054
+  # Tracekit's hold on the agent: the harness's settings, hooks and plugins (and the PowerShell forms of their paths),
+  # the Python the plugin's hook runs, Tracekit's own setup or MCP gateway run by the agent, a harness's settings
+  # changed by its own command, and a harness started with settings the agent chose
+  - TK-F009
+  - TK-F015
+  - TK-A088
+  - TK-A089
+  - TK-A090
+  - TK-A091
+  - TK-A092
+  - TK-A096
+  - TK-A057
+  - TK-A069
+  - TK-A070
   # code Tracekit can't read, as TK-SHELL-HIDDEN: an IPython cell in gptme, an MCP server gptme loads
   - TK-A063
   - TK-A065
