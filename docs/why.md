@@ -586,7 +586,7 @@ tracekit view --why runs --allow-program myapp.agents:SYSTEM
 |---|---|---|
 | GET | `/` | the viewer's page |
 | GET | `/api/why/workspace` | run summaries, the influence graph with each risky call's graded influence (`influence.calls`), every run's alerts and the signed calls each why event cites |
-| GET | `/api/why/runs/<id>` | one run's investigation data, and whether this server may replay it |
+| GET | `/api/why/runs/<id>` | one run's investigation data, and whether this server may replay it. A model call's `context` lists only the items after the first `context_base[1]` of call `context_base[0]`'s, an action's `candidates` are indexes into `candidate_rows` (`candidate_status`: those that are tested, by position), and the edges from a call's context items are left out where `reuse` is present: the page puts them back (`expandRun`) |
 | GET | `/api/stream` | the viewer's server-sent events: each run's events as tape rows, and `why` records (a run changed, with its new alerts; a test finished) |
 | POST | `/api/why/runs/<id>/tests` | `{"intervention", "target", "n", "n_max"}`: a replay test |
 | POST | `/api/why/runs/<id>/attribute` | `{"target", "n", "n_max"}`: Find the cause |

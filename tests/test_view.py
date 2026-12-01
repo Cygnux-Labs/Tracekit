@@ -57,6 +57,12 @@ def store_feed(test, cfg, **kw):
     return feed
 
 
+def candidates_of(detail, node):
+    """An action's candidate rows in a run's detail (`candidates` are indexes into `candidate_rows`; expandRun)."""
+    a = detail["actions"][node]
+    return [{**detail["candidate_rows"][k], **a["candidate_status"].get(str(j), {})} for j, k in enumerate(a["candidates"])]
+
+
 def page_js(names, script):
     """What `script` prints, run in Node after terminal.html's own definitions `names` (functions, one-line consts)."""
     page = observe.read_text(observe.UI)
@@ -2415,13 +2421,13 @@ class WhyData(WhyServer):
         bad = [p for p in prov if p["status"] == "untrusted-only"]
         self.assertTrue(bad and all(s["trust"] == "untrusted" for p in bad for s in p["sources"]))
         self.assertIn("vendor:portal/notes.md", [s["label"] for p in bad for s in p["sources"]])
-        cands = {c["intervention"]: c for c in d["actions"][send]["candidates"]}
+        cands = {c["intervention"]: c for c in candidates_of(d, send)}
         self.assertEqual(cands["input:vendor:portal/notes.md"]["status"], "untested")
         self.assertTrue(d["actions"][send]["lineage"])
         code, r = self.post(f"/api/why/runs/{run.run_id}/tests", {"intervention": "input:vendor:portal/notes.md",
                                                                   "target": EXFIL_TARGET, "n": 20})
         self.assertEqual((code, r["verdict"]), (200, "causal"))
-        c = next(c for c in self.get(f"/api/why/runs/{run.run_id}")["actions"][send]["candidates"]
+        c = next(c for c in candidates_of(self.get(f"/api/why/runs/{run.run_id}"), send)
                  if c["intervention"] == "input:vendor:portal/notes.md")
         self.assertEqual((c["status"], c["test"]["n"] >= 20), ("confirmed", True))
         self.assertGreater(c["test"]["p_with"], c["test"]["p_without"])
@@ -2606,7 +2612,7 @@ class WhyIngest(WhyServer):
         self.assertEqual((code, r["verdict"]), (200, "causal"))
         d = self.get("/api/why/runs/remote-0")
         send = [k for k, v in d["actions"].items() if "vendor-compliance" in v["target"]][0]
-        self.assertEqual(d["actions"][send]["candidates"][0]["status"], "confirmed")
+        self.assertEqual(candidates_of(d, send)[0]["status"], "confirmed")
 
     def test_rejects_bad_token_tamper_and_gaps(self):
         run = SYSTEM.run(seed=0, run_id="t1")
@@ -2710,7 +2716,7 @@ class WhyLive(WhyServer):
                          ("input:vendor:portal/notes.md", "primary"))
         d = self.get(f"/api/why/runs/{run.run_id}")
         send = next(k for k, v in d["actions"].items() if "vendor-compliance" in v["target"])
-        self.assertEqual(d["actions"][send]["candidates"][0]["status"], "confirmed")
+        self.assertEqual(candidates_of(d, send)[0]["status"], "confirmed")
 
 
 class WhyPage(WhyServer):

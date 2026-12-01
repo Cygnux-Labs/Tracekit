@@ -44,7 +44,8 @@ from .replay import attribute, counterfactual, load_system
 from .view import run_detail
 
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")   # fullmatch
-MAX_DEPTH = 64           # nesting of an ingest body, its blobs included
+DETAILS_KEPT = 4          # runs whose detail (tens of MB for a long run) is kept, the most recently asked for
+MAX_DEPTH = 64          # nesting of an ingest body, its blobs included
 
 
 class IngestError(ValueError):
@@ -235,6 +236,7 @@ class Store:
         self._heads: Dict[str, Dict[str, Any]] = {}   # run folder -> what ingest needs of it (_head)
         # run folder -> (its _stat, analyse(), the feed's signed_version it was joined at)
         self._cache: Dict[str, Tuple[Tuple, Dict[str, Any], Any]] = {}
+        self._details: Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]] = {}   # run folder -> (its analyse(), detail())
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._watcher: Optional[threading.Thread] = None
@@ -447,10 +449,18 @@ class Store:
         a = self.analysed(path)
         if "run" not in a:
             raise IngestError(422, "this run cannot be analysed: " + a["summary"]["broken"])
-        run = a["run"]
-        prog = run.start.get("program")
-        return {**run_detail(run), "influence": influence_graph([(run, a["graph"])]),
-                "replay": {"program": prog, "allowed": bool(prog) and prog in self.allow}}
+        with self.lock:
+            hit = self._details.pop(path, None)
+        if hit is None or hit[0] is not a:   # analysed() gives a again until the run's files change
+            run = a["run"]
+            prog = run.start.get("program")
+            hit = a, {**run_detail(run), "influence": influence_graph([(run, a["graph"])]),
+                      "replay": {"program": prog, "allowed": bool(prog) and prog in self.allow}}
+        with self.lock:
+            self._details[path] = hit
+            while len(self._details) > DETAILS_KEPT:
+                del self._details[next(iter(self._details))]
+        return hit[1]
 
     # -- ingest
     def _head(self, path: str) -> Dict[str, Any]:

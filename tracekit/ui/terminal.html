@@ -8956,7 +8956,8 @@
     }
     function whyChanged(m) { WD.delete(m.run_id); clearTimeout(whyT); whyT = setTimeout(loadWhy, 400); }
     // A run's detail lists a model call's context as what follows the first items of an earlier call's (context_base),
-    // and leaves out the edges from those items to the call (its `reuse` says the page draws them): both put back here.
+    // and leaves out the edges from those items to the call (its `reuse` says the page draws them); an action's candidates
+    // are indexes into candidate_rows, its tested ones given in candidate_status: all put back here.
     function expandRun(d) {
       if (!d.nodes) return d;
       const by = dict(), drawn = [];
@@ -8975,6 +8976,7 @@
         });
       }
       d.edges = drawn.concat(d.edges);
+      if (d.candidate_rows) for (const a of Object.values(d.actions)) a.candidates = a.candidates.map((k, j) => a.candidate_status[j] ? { ...d.candidate_rows[k], ...a.candidate_status[j] } : d.candidate_rows[k]);
       return d;
     }
     function whyDetail(id) {

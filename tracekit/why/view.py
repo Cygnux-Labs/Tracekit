@@ -54,11 +54,32 @@ def _context_edges(ctx: List[Dict[str, Any]], dst: str, nodes: Any) -> List[tupl
     return out
 
 
+def _shared_candidates(actions: Dict[str, Any]) -> tuple:
+    """(one row for each node any action lists as a candidate cause, `actions` with each one's `candidates` as the
+    indexes of those rows in its order, and `candidate_status`: by position, the rows that are not untested). A row
+    says the same of a node whatever the action, but for its status, role and test."""
+    rows: List[Dict[str, Any]] = []
+    at: Dict[str, int] = {}
+    out = {}
+    for nid, a in actions.items():
+        idx, tested = [], {}
+        for j, r in enumerate(a["candidates"]):
+            if r["node"] not in at:
+                at[r["node"]] = len(rows)
+                rows.append({**r, "status": "untested", "role": None, "test": None})
+            idx.append(at[r["node"]])
+            if (r["status"], r["role"], r["test"]) != ("untested", None, None):
+                tested[j] = {k: r[k] for k in ("status", "role", "test")}
+        out[nid] = {**a, "candidates": idx, "candidate_status": tested}
+    return rows, out
+
+
 def run_detail(run: Run) -> Dict[str, Any]:
     """What the page shows of one run. A model call that saw everything before it would list it all, so the data grew
     with the square of the run: a decision's `context` holds only the items after the first `context_base[1]` of
     decision `context_base[0]`'s, and the edges from its context items to it are left out and `reuse` (the nonzero
-    ones, by item index) says they are the page's to draw. expandRun (terminal.html) puts both back."""
+    ones, by item index) says they are the page's to draw. An action's `candidates` are indexes into `candidate_rows`,
+    with `candidate_status` for the rows that are not untested. expandRun (terminal.html) puts all of it back."""
     inv = investigation(run)
     evidence = _evidence(run)
     g = inv["graph"]
@@ -114,8 +135,9 @@ def run_detail(run: Run) -> Dict[str, Any]:
     edges = [{k: v for k, v in e.items() if k in ("src", "dst", "kind", "evidence", "reuse", "score", "effect",
                                                      "ci", "verdict", "n", "target")}
              for e in g.edges if id(e) not in drawn]
+    rows, actions = _shared_candidates(inv["actions"])
     return {"run_id": run.run_id, "path": run.path, "summary": inv["summary"], "alerts": inv["alerts"],
-            "timeline": inv["timeline"], "nodes": nodes, "edges": edges, "actions": inv["actions"],
+            "timeline": inv["timeline"], "nodes": nodes, "edges": edges, "actions": actions, "candidate_rows": rows,
             "matrix": inv["matrix"], "channels": inv["channels"], "agents": agents,
             "critical_path": st["critical_path"], "tests": run.tests,
             "source": (run.start.get("meta") or {}) if (run.start.get("meta") or {}).get("source") == "tracekit" else None,
