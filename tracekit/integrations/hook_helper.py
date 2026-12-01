@@ -112,6 +112,9 @@ def execute(conn, argv, env, stdin, encoding):
         os.environ.clear()
         os.environ.update({os.fsdecode(k): os.fsdecode(v)
                            for k, v in (kv.split(b"=", 1) for kv in env.split(b"\0") if kv)})
+        time.tzset()   # the call's TZ: glibc reads it only here, and the helper read its own at start
+        # lean: the call's locale (LC_*, which Python and the C library read once at start) and its rlimits stay the
+        # helper's; carry them over if the hook ever formats by locale or depends on a limit
         encoding = encoding.decode()
         sys.stdin = io.TextIOWrapper(io.BytesIO(stdin), encoding="utf-8", errors="replace")
         sys.stdout = io.TextIOWrapper(Pipe(conn, b"o"), encoding=encoding, write_through=True)

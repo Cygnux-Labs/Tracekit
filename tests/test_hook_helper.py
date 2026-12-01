@@ -352,6 +352,27 @@ class Helper(unittest.TestCase):
         mine = {hook_client.SOCK, hook_client.STARTED, hook_client.LOG, hook_client.FALLBACK_NOTE}
         self.assertEqual(set(os.listdir(self.run_dir)) & mine, set())
 
+    def test_a_local_time_the_hook_prints_is_in_the_calls_time_zone(self):
+        """The child takes the call's environment, TZ too, which glibc reads only at tzset() (#1235's review): the line
+        that says since when the signer isn't answering (time.strftime) showed the helper's zone on Linux. A held call's
+        "expires" came out right only because datetime.strptime's first use in the child calls tzset() itself."""
+        self.start_helper(TZ="UTC0")
+        for tz, hours in (("JST-9", 9), ("EST5", -5)):
+            base = {"session_id": f"tz{hours}", "transcript_path": self.transcript, "cwd": self.cwd}
+            self.call({**base, "hook_event_name": "SessionStart", "source": "startup"}, ("SessionStart",), False)
+            with open(claude_code._state(base["session_id"])) as f:
+                st = json.load(f)
+            with open(claude_code._state(base["session_id"]), "w") as f:   # an outage lets an ls run, and says so
+                json.dump(dict(st, fail_modes={"default": "open"}), f)
+            then = time.strftime("%H:%M", time.gmtime(time.time() + hours * 3600))
+            code, out, err = self.call({**base, "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "o",
+                                        "tool_input": {"command": "ls"}}, ("PreToolUse",), True, TZ=tz,
+                                       TRACEKIT_SIGNER=os.path.join(self.dir, "nowhere.sock"))
+            now = time.strftime("%H:%M", time.gmtime(time.time() + hours * 3600))
+            self.assertEqual(code, 0, err)
+            self.assertIn(re.search(r"isn't answering \(since (\d\d:\d\d)\)", out).group(1), {then, now}, tz)
+        self.assertFalse(os.path.exists(self.note))
+
     def test_a_decision_is_never_kept_between_calls(self):
         """The same call is decided by the signer each time: with the signer out of reach (the call's own environment)
         it is blocked, and with it back it is allowed again, through one helper."""
