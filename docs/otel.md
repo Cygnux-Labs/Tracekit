@@ -41,7 +41,7 @@ OTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer%20tk_..." python my_agen
 | Model call | `gen_ai.operation.name` = `chat`, `text_completion`, `generate_content`; OpenLLMetry `llm.request.type`; OpenInference `LLM` | `model.exchange` request + response: model, provider, finish reason, tool calls the model asked for, error, duration; prompt and output hashed (or clear with `content_capture: full`) |
 | Tool execution | `execute_tool`; OpenLLMetry `traceloop.span.kind=tool`; OpenInference `TOOL`; `mcp.method.name` = `tools/call` without `agentgateway.outbound.*` ([agentgateway](integrations/agentgateway.md)'s request span: named `mcp:<mcp.target>/<gen_ai.tool.name>`, failed when `mcp.error.code` is set); `mcp.tool.call` with `mcp.tool.name` ([Docker MCP Gateway](integrations/docker-mcp-gateway.md): named `mcp:<mcp.server.name>/<mcp.tool.name>`, or `<mcp.tool.name>`) | `tool.call`, `policy.decision`, `tool.result` |
 | Root span | no parent | `run.end` (`error: ...` when the span failed) |
-| Anything else | HTTP, DB, framework internals | counted and skipped |
+| Anything else | HTTP, DB, framework internals, and the GenAI agent spans (`invoke_agent`, `create_agent`) | counted and skipped |
 
 Each trace is one run, `otel:<service.name>:<trace_id>` (prefixed `remote:<client>:` through the gateway). A
 `run.start` is written the first time a trace is seen, with the policy snapshot attached.
@@ -134,16 +134,43 @@ authorize: {"mtls:spiffe://acme/collector": [otlp_import]}
 - **One run per (tenant, trace id).** The caller's tenant comes from `tenants`, as for RPCs; the run id is
   `otel:<trace id>`, never derived from `service.name`, so two services in one trace share a run and one service's two
   traces are two runs. The signer registers it (`run.registered`, `source: import`, `tier: T3`, `fidelity: none`).
+- **One run per agent.** A span that says an agent ran (`gen_ai.operation.name` `invoke_agent`, or `create_agent` with
+  calls under it; OpenInference `AGENT`; OpenLLMetry `agent`) is a run of its own, `otel:<trace id>:<agent span id>`,
+  named by `gen_ai.agent.name` (else `gen_ai.agent.id`, else the span's name). Its `run.registered` names the run of
+  the agent span that encloses it as `parent_run`, and `session` is the trace's run, as for an SDK sub-agent,
+  so `tracekit view` shows the agents as a tree. A root agent span (one with no parent) is
+  the trace's own run, so a single agent is one run, as it was. An agent run closes when its span arrives, since the
+  span has ended, and goes final after `grace_s`. A model or tool span is recorded in the run of its nearest enclosing
+  agent span, and a trace with no agent span is one run, as before. `gen_ai.agent.id` is not recorded: the run id holds
+  the span's.
+- **The agent tree is what the application reported.** Which agent made a call, and which started which, is read from
+  `parentSpanId`, which the application sets. The run records say it as they say the rest: `source: import`, tier
+  `T3`, `fidelity: none`. Nothing proves the tree is complete or true: an application can name any span as an agent's,
+  and an agent that does not report a span leaves its calls in its parent's run. Tracekit links the runs of one trace
+  only; linking runs across traces is not done.
+- **Spans in any order.** An exporter sends a span when it ends, so a child comes before its agent, and batches arrive
+  in any order. Within one request the order does not matter: the signer follows each span's chain of parents through
+  the whole request, then through the agent runs it has recorded for the trace, and registers a parent's run before
+  its child's. A span whose chain ends at a span the signer has not seen (its agent span is still to come, or it
+  belongs to another process) is recorded in the trace's run, and when the request carries an agent span of the same
+  trace, after a signed `ext` note `otel.unplaced` (`parent_span_id`, `reason`) that says the agent that made it is
+  unknown. It is never moved afterwards: a later batch with its agent span makes that agent's run, and the spans
+  already written stay in the trace's run. To keep a trace whole, send an agent's spans in one request (a larger
+  `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` and `OTEL_BSP_SCHEDULE_DELAY`, up to `otlp.max_spans`).
 - **Records.** A tool span becomes `tool.call` + `tool.result`, a model span one `model.exchange`, all `source: import`,
   `tier: T3`, with the span id in `span_id`. Arguments, results and messages are redacted and kept only as commitments
   (`hmac-sha256:`), as for the RPC. Other spans are counted and skipped. Imported runs are not reconciled.
 - **Meaning.** T3 proves receipt at the time of the record, nothing about completeness or truth; nothing is gated.
+  The agent tree is the same: the application's account, not a finding.
   An imported run is not linked to the run that gated the same calls: a framework's span for a call Tracekit denied
   (PydanticAI's `execute_tool`, when your hook returns the refusal) reads as a tool call that succeeded. Read the gated
   run for what was allowed; the import is what the framework said it did.
 - **Retries write nothing twice.** A (span id, record type) is written once per run, and the set is part of the run's
   state, so it survives restarts and snapshots: a re-sent batch writes nothing, and no second `run.registered` appears.
-- **Lifecycle.** An imported run closes when its trace's root span (one with no parent) arrives, since an exporter
+  A span is also looked for in the trace's run, where it may have landed before its agent run existed, so a batch
+  re-sent after its agent span arrived writes nothing either.
+- **Lifecycle.** An imported run closes when its trace's root span (one with no parent) arrives (an agent's run, when
+  its span does), since an exporter
   sends a span once it ends and the root ends last: `run.closing{close_run}`, then `run.final` after `grace_s`. A
   trace whose root never comes (its root is in another process, or not sampled) closes after `idle_s` without spans,
   `run.closing{idle_timeout}`. Spans for a final run are rejected (`partialSuccess`): a span that ends after its
@@ -163,4 +190,5 @@ One trace per run: an `invoke_agent` root span and an `execute_tool` span per ca
 carries `tracekit.entry_hash` (the hash of its first signed record), `tracekit.run_seq` and `tracekit.tier`; tool spans
 add `tracekit.policy.decision`, `tracekit.policy.rule_ids`, `tracekit.args_commitment` and `tracekit.result.hash`.
 Argument and result content is never exported: v2 records hold commitments only. An imported run keeps its trace id and
-its tool spans their span ids.
+its tool spans their span ids; an agent's run also keeps its agent span's id as its root span's. The trace's own run
+has a root span id the signer makes up.

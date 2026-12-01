@@ -431,6 +431,13 @@ rules set no run label, with no incident on it, and whose hold is still waiting 
 its expiry); any other signer or call (for a label, the label comes from the gap's record) writes the record with
 `in_place_of_gap: false` and the gap beside it.
 
+`ext.otel.unplaced` (no format version of its own, [OpenTelemetry](otel.md#receiving-traces-tier-t3-import)): an `ext`
+record the signer writes when an OTLP import records a span in the trace's run because the agent span it hangs under
+had not arrived: `{name: otel.unplaced, parent_span_id, reason}` with `source: import`, `tier: T3` and the span's
+`span_id`, before the span's own records. It says the application's agent tree could not place that span, and nothing
+more. No verifier interprets it, so one that reads a bundle holding it prints a `not interpreted` warning and the
+integrity stays `VERIFIED`; it needs a verifier from 1.4.0, the one that reads `ext`.
+
 ## 4. Records and the signature message
 
 A record is one line of JSON:
@@ -792,6 +799,8 @@ a new critical row, so a verifier from 1.4.0 on keeps verifying later bundles:
   after a hold; a verifier before 1.9 reads no gap for it, which is what the signer wrote); a verifier that reads it adds an
   `app approvals` line (`n held call(s) ran after the person allowed them in the app's own prompt`, a warning when a
   record is not as the signer writes it).
+- `otel.unplaced` is non-critical: it is the signer's note beside a span's records that stay true without it (the span
+  was received and recorded, in the trace's run); no verifier reads it, so it only adds the `not interpreted` line.
 - `box` is non-critical: a box channel's run records `signer_isolation: unknown`, so a verifier that doesn't read the
   label claims nothing for it; one that reads it adds a `boxed agent` line, which narrows what the run proves (against
   the boxed agent only) and never widens it.
