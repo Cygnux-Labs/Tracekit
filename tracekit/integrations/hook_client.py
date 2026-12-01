@@ -8,8 +8,9 @@ event, the working directory, the environment, the umask, the encoding of its st
 the helper's stdout and stderr as they come and exits with its status. FALLBACK is today's hook command, as an argv.
 
 The listener is checked before anything is sent: the process at the other end of the socket must be the one that holds
-the helper's lock (its pid is in the lock file, which must be locked) and must be this user's. A program that took the
-socket's path is neither, and the call runs FALLBACK, with a note that says so.
+the helper's lock (a POSIX record lock on the lock file, whose holder the kernel names: nothing written in the file
+counts) and must be this user's. A program that took the socket's path is neither, and the call runs FALLBACK, with a
+note that says so.
 
 A call is decided once. The payload is read first, so the helper waits for "go" only as long as sending it takes.
 Anything that stops the client before it has said "go" to the helper (no helper, a stale one, a listener that isn't
@@ -83,21 +84,24 @@ def peer(sock):
 
 
 def lock_holder(d):
-    """The pid in the helper's lock file in `d` while some process holds the lock (a non-blocking lock of our own
-    fails), else None. The lock is the helper's own: a program that only took the socket's path doesn't hold it."""
+    """The pid of the process that holds the helper's lock in `d`, as the kernel says (F_GETLK: the helper's is a POSIX
+    record lock, hook_helper.serve), else None. Nothing written in the file counts, so a program that only took the
+    socket's path, whatever it writes there, isn't the holder."""
     import fcntl
+    import struct
     try:
         fd = os.open(os.path.join(d, LOCK), os.O_RDONLY | os.O_NOFOLLOW)
     except OSError:
         return None
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            try:
-                return int(os.read(fd, 32)) or None
-            except ValueError:
-                return None
+    try:   # the first lock that a read lock of the whole file would wait for: the helper's write lock
+        if sys.platform == "darwin":   # struct flock { off_t l_start, l_len; pid_t l_pid; short l_type, l_whence; }
+            _, _, pid, kind, _ = struct.unpack("qqihh", fcntl.fcntl(fd, fcntl.F_GETLK, struct.pack(
+                "qqihh", 0, 0, 0, fcntl.F_RDLCK, os.SEEK_SET)))
+        else:   # { short l_type, l_whence; off_t l_start, l_len; pid_t l_pid; }, padded to its C size (0q)
+            kind, _, _, _, pid = struct.unpack("hhqqi0q", fcntl.fcntl(fd, fcntl.F_GETLK, struct.pack(
+                "hhqqi0q", fcntl.F_RDLCK, os.SEEK_SET, 0, 0, 0)))
+        return pid if kind != fcntl.F_UNLCK and pid > 0 else None
+    except OSError:
         return None
     finally:
         os.close(fd)

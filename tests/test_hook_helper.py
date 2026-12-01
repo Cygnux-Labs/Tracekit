@@ -38,8 +38,7 @@ START = ("import sys; sys.path.insert(0, sys.argv[1]); "
 STUBBORN = ("import signal; real = signal.signal; "
             "signal.signal = lambda s, h: real(s, signal.SIG_IGN) if s == signal.SIGTERM else real(s, h); " + START)
 LOCK_ONLY = ("import fcntl, os, sys, time; fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600); "
-             "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); os.write(fd, str(os.getpid()).encode()); "
-             "print('held', flush=True); time.sleep(120)")
+             "fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); print('held', flush=True); time.sleep(120)")
 # a helper that waits for "go" a quarter of the usual
 QUICK = ("import sys; sys.path.insert(0, sys.argv[1]); from tracekit.integrations import hook_helper; "
          "hook_helper.REQUEST_S = 0.5; hook_helper.serve()")
@@ -575,6 +574,31 @@ class Helper(unittest.TestCase):
                                     "tool_input": {"command": "ls"}, "tool_use_id": "l", "transcript_path": self.transcript,
                                     "cwd": self.cwd}, ("PreToolUse",), True)[0], 0)
         self.assertFalse(os.path.exists(self.note), "the call after it went through the helper")
+
+    def test_a_program_that_writes_its_pid_in_the_lock_file_is_not_the_helper(self):
+        """#1235's review: while the helper ran, a program of this user wrote its own pid into hook-helper.lock and took
+        the socket's path; the client took it for the helper (10 of 10 held calls came back allowed), doctor named
+        nothing and `tracekit down` signalled it. The lock's holder is the kernel's answer, not the file's."""
+        self.start_helper()
+        helper = hook_helper.pid(self.run_dir)
+        os.kill(helper, signal.SIGSTOP)   # it takes its socket back within a second: the call comes first, however slow
+        try:
+            fake, log = self.fake()
+            with open(os.path.join(self.run_dir, hook_client.LOCK), "w") as f:
+                f.write(str(fake.pid))
+            code, out, err = self.call({"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "w",
+                                        "tool_input": {"command": "git push origin main"}, "tool_use_id": "w1",
+                                        "transcript_path": self.transcript, "cwd": self.cwd}, ("PreToolUse",), True)
+            self.assertEqual(code, 2, err)
+            self.assertIn("HELD, nothing ran", err)
+            self.assertFalse(os.path.exists(log), "the call's bytes reached the program that took the socket")
+            with open(self.note) as f:
+                self.assertIn(f"(pid {fake.pid}; the helper's lock is held by pid {helper})", f.read())
+            self.assertIn(f"a process that isn't Tracekit's helper (pid {fake.pid})", self.doctor_row()[2])
+        finally:
+            os.kill(helper, signal.SIGCONT)
+        self.assertEqual(hook_helper.stop(self.run_dir), helper)
+        self.assertIsNone(fake.poll(), "down signalled the pid written in the lock file")
 
     def test_doctor_names_a_listener_that_is_not_the_helper_and_down_removes_its_socket_not_the_process(self):
         fake, _ = self.fake()

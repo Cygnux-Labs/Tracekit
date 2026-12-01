@@ -15,8 +15,8 @@ Who may connect: the socket is in the runtime dir, which is ours and mode 0700 (
 the call's run token is in the state file the hook reads, as it is today, and every signer call is the hook's own.
 
 Who may answer: a program of this user can take the socket's path. The client therefore checks, before it sends a
-byte, that the process listening is the one whose pid is in the helper's lock file while that lock is held
-(hook_client.foreign); the helper takes its socket back when its path is taken (a replaced socket is unlinked and
+byte, that the process listening is the one that holds the helper's lock, as the kernel names it (F_GETLK of a POSIX
+record lock: hook_client.foreign, lock_holder); the helper takes its socket back when its path is taken (a replaced socket is unlinked and
 bound again), `tracekit down` and `tracekit doctor` name a listener that is not the helper, and `down` removes its socket.
 
 A call is run once: the child says "A" when it will run it and runs it only on the client's "G" (a client that gave up
@@ -218,12 +218,12 @@ def serve():
     path = os.path.join(_dir, hook_client.SOCK)
     held = os.open(os.path.join(_dir, hook_client.LOCK), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
-        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # a POSIX record lock, whose holder the kernel names to a client (hook_client.lock_holder); a forked child
+        # holds none of it, and this process never opens the file again: closing any descriptor of it drops the lock
+        fcntl.lockf(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:   # one helper per runtime dir
         return
     _me = os.getpid()
-    os.ftruncate(held, 0)
-    os.write(held, str(_me).encode())
     idle = float(os.environ.get(IDLE_ENV) or IDLE_S)
     warm()
     _started, _loaded = hook_client.stamp(), snapshot()
@@ -255,7 +255,6 @@ def serve():
                 continue
             if child == 0:
                 srv.close()
-                os.close(held)   # a call that outlives the helper must not keep its lock
                 signal.signal(signal.SIGCHLD, signal.SIG_DFL)
                 signal.signal(signal.SIGTERM, signal.SIG_DFL)
                 answer(conn)
@@ -269,7 +268,7 @@ def serve():
 
 
 def pid(d):
-    """The pid of the helper of runtime dir `d`, or None: the one in its lock file while that file is locked."""
+    """The pid of the helper of runtime dir `d`, or None: the holder of its lock, as the kernel says."""
     return hook_client.lock_holder(d)
 
 
@@ -300,8 +299,9 @@ def evict(d):
 
 
 def stop(d, timeout=5):
-    """Stop the helper of runtime dir `d` (SIGTERM to the pid in its lock file while it holds it): its pid once it has
-    released the lock, None when none runs, Hung when it still holds it after `timeout`."""
+    """Stop the helper of runtime dir `d` (SIGTERM to the holder of its lock, as the kernel names it, never to a pid
+    written in a file): its pid once it has released the lock, None when none runs, Hung when it still holds it after
+    `timeout`."""
     helper = pid(d)
     if helper is None:
         return None
