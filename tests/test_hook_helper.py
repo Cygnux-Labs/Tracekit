@@ -491,6 +491,20 @@ class Helper(unittest.TestCase):
         with open(self.note) as f:
             self.assertIn("the helper went away before it had the call", f.read())
 
+    def test_the_client_finds_the_runtime_dir_where_the_helper_doctor_and_down_do(self):
+        """A runtime dir too long for the signer's socket gives way to a short dir of its own (autospawn._short), where
+        the helper, doctor and `down` work: the client follows it (#1235's review: it kept the long one, so every call
+        ran the full hook). One where only the helper's socket is too long is the same dir for all, and the client runs
+        the full hook there, saying so."""
+        for n in (20, 88, 130):   # both sockets fit; the signer's fits and the helper's doesn't; neither fits
+            d = os.path.join(self.dir, "r" * (n - len(self.dir) - 1))
+            os.environ["TRACEKIT_RUNTIME_DIR"] = d
+            made = autospawn.runtime_dir()
+            if made != d:
+                self.addCleanup(os.rmdir, made)
+            self.assertEqual(hook_client.runtime_dir(), made, n)
+        self.assertNotEqual(made, d)
+
     def test_a_runtime_dir_others_can_reach_is_not_used(self):
         self.assertEqual(hook_client.runtime_dir(), self.run_dir)
         os.chmod(self.run_dir, 0o750)

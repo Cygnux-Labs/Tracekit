@@ -35,6 +35,7 @@ MAGIC = b"TKH4"
 ACK_S = 0.5   # how long the helper may take to say it will run the call (a call's own work has its own deadlines)
 RESTART_S = 30   # a helper that was started less than this ago is not started again: one that can't start isn't forked per call
 LIMIT = 103   # macOS caps a socket path at 104 bytes
+SIGNER_SOCK = "signer.sock"   # autospawn.SOCK, whose path's length decides where the runtime dir is
 NOT_HELPER = "a process that isn't Tracekit's helper answered on its socket"
 
 
@@ -50,6 +51,9 @@ def stamp():
     """What a helper must have started from to answer for this client: the interpreter and the modification time of
     every folder of the package (a file replaced by an upgrade, a branch switch or an edit changes its folder's). The
     helper adds the files it has loaded (hook_helper.modified)."""
+    # lean: only the tracekit package is stamped, so an upgraded dependency (regex, re2, cryptography) reaches calls
+    # only once the helper restarts (its idle time, `tracekit down`); stamp the loaded modules outside the package too
+    # if a dependency upgrade must take effect at once
     parts = [sys.executable]
     for folder, dirs, _ in os.walk(package()):
         dirs[:] = [d for d in dirs if d != "__pycache__"]
@@ -58,14 +62,20 @@ def stamp():
 
 
 def runtime_dir():
-    """The runtime dir (tracekit.sdk.autospawn.runtime_dir on POSIX), not created; None when it doesn't exist, isn't ours
-    or isn't private (the hook itself says what is wrong with one: its own signer needs it)."""
+    """The runtime dir as tracekit.sdk.autospawn.runtime_dir finds it on POSIX (the helper's, doctor's and `down`'s),
+    with its short dir for one too long for the signer's socket (autospawn._short), not created; None when it doesn't
+    exist, isn't ours or isn't private (the hook itself says what is wrong with one: its own signer needs it)."""
     d = os.environ.get("TRACEKIT_RUNTIME_DIR")
     if not d and sys.platform == "darwin":
         d = os.path.expanduser("~/Library/Application Support/tracekit/run")
+        if len(os.path.join(d, SIGNER_SOCK).encode()) > LIMIT:
+            d = f"/tmp/tk-{os.getuid()}"
     elif not d:
         xdg = os.environ.get("XDG_RUNTIME_DIR")
         d = os.path.join(xdg, "tracekit") if xdg else f"/tmp/tracekit-{os.getuid()}"
+    if len(os.path.join(d, SIGNER_SOCK).encode()) > LIMIT:
+        import hashlib
+        d = f"/tmp/tk-{os.getuid()}.{hashlib.sha256(os.path.realpath(d).encode()).hexdigest()[:12]}"
     try:
         st = os.lstat(d)
     except OSError:
