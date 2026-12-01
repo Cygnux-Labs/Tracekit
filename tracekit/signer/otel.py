@@ -68,6 +68,27 @@ def enclosing(sp, spans, is_agent, known):
     return "top", None
 
 
+def tree_order(items, where):
+    """`items` ((span, kind, ...) in start order) with each agent span followed by what is in its run, so a request's
+    agent runs are open one nesting level at a time, not all at once. `where`: `place`'s answer."""
+    agents = {it[0]["span_id"] for it in items if it[1] == "agent"}
+    below = {}
+    for it in items:
+        how, pid = where[it[0]["span_id"]]
+        below.setdefault(pid if how == "agent" and pid in agents and pid != it[0]["span_id"] else None, []).append(it)
+    out, stack = [], [iter(below.get(None, ()))]
+    while stack:
+        for it in stack[-1]:
+            out.append(it)
+            if it[1] == "agent":
+                stack.append(iter(below.get(it[0]["span_id"], ())))
+                break
+        else:
+            stack.pop()
+    done = {id(it) for it in out}
+    return out + [it for it in items if id(it) not in done]   # agent spans that name each other as parents
+
+
 def place(group, spans, kinds, known):
     """(where, agents) of one trace's classified spans `group` [(span, kind)]: `where[span id]` is `enclosing` for each,
     `agents` the span ids of the agent spans that become runs. A `create_agent` span builds an agent rather than runs
@@ -133,20 +154,27 @@ def _hex(text, n):
 
 def payload(recs):
     """OTLP/JSON of one run's v2 records, in run_seq order: an invoke_agent root span and one execute_tool span per
-    (tool_use_id, attempt). An imported run keeps its trace id and its tool spans their span ids."""
+    (tool_use_id, attempt). An imported run keeps its trace id and its tool spans their span ids; an imported sub-agent's
+    root span keeps its own and names its parent's."""
     first = recs[0]["event"]
     rid, key = first["run_id"], f"{first['tenant']}/{first['run_id']}"
     imported = first["source"] == "import" and re.fullmatch(r"otel:[0-9a-f]{32}(:[0-9a-f]{16})?", rid)
     trace = rid[5:37] if imported else _hex(key, 32)
     root = rid[38:] if imported and len(rid) > 37 else _hex(key + "/root", 16)
+    up = first["data"].get("parent_run") if first["type"] == "run.registered" else None
+    if imported and up and up.startswith(f"otel:{trace}"):   # the agent run it was imported under: its span, as sent
+        above = up[38:] if len(up) > 37 else _hex(f"{first['tenant']}/{up}/root", 16)
+    else:
+        above = None
 
     def marks(r):
         e = r["event"]
         return [_attr("tracekit.entry_hash", r["hash"]), _attr("tracekit.run_seq", e["run_seq"]),
                 _attr("tracekit.tier", e.get("tier", "T1"))]
     agent = first["data"]["agent"]["name"] if first["type"] == "run.registered" else "agent"
-    spans = [{"traceId": trace, "spanId": root, "name": f"invoke_agent {agent}", "kind": 1,
-              "startTimeUnixNano": otel._ns(first["ts"]), "endTimeUnixNano": otel._ns(recs[-1]["event"]["ts"]),
+    spans = [{"traceId": trace, "spanId": root, **({"parentSpanId": above} if above else {}),
+              "name": f"invoke_agent {agent}", "kind": 1, "startTimeUnixNano": otel._ns(first["ts"]),
+              "endTimeUnixNano": otel._ns(recs[-1]["event"]["ts"]),
               "attributes": [_attr("gen_ai.operation.name", "invoke_agent"), _attr("gen_ai.agent.name", agent),
                              _attr("tracekit.run_id", rid), _attr("tracekit.tenant", first["tenant"]),
                              _attr("tracekit.source", first["source"]), *marks(recs[0])],

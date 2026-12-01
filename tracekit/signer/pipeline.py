@@ -881,7 +881,7 @@ class RecordLog:
             if not run["final"]:
                 run["active"] = since(e["ts"])
                 reconcile.observe(dict.__setitem__, run, e)
-            if "span_id" in e:   # an imported record: its span and type are written once per run
+            if "span_id" in e and e["type"] != "run.registered":   # an imported record: its span and type are written once per run
                 run["spans"][f"{e['span_id']}:{e['type']}"] = True
             if e["type"] == "run.registered":
                 run["owner"], run["source"] = detect.recorded_owner(e), e["source"]
@@ -902,6 +902,8 @@ class RecordLog:
                 open_runs[run.get("quota", run["owner"])] = open_runs.get(run.get("quota", run["owner"]), 0) + 1
                 if e["source"] == "import":   # not reconciled: no layer gates or reports its calls
                     run["rec"], run["spans"] = None, {}
+                    if "span_id" in e:   # an OTel agent span's run (SignerService._import_trace)
+                        run["spans"][f"{e['span_id']}:run.registered"] = True
                     if "request_id" in e:   # an importer's over RPC (tracekit follow, not OTLP): watched for its beats
                         run["tailed"] = True
                 elif "replay_of" in e["data"]:   # not reconciled: a tracekit why replay run has no decisions by design

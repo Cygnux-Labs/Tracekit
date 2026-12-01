@@ -409,13 +409,60 @@ class TestAgents(Signer):
         self.assertEqual(self.post(s, body(agent(ORCH, "orchestrator", None, 0, 100), *agents, *calls)), (200, {}))
         self.assertEqual(len(self.events("run.registered")), 9)
 
-    def test_a_sub_agent_run_is_exported_with_its_trace_and_span_id(self):
+    def test_a_sub_agent_run_is_exported_with_its_trace_and_span_id_and_its_parents(self):
         s = self.open()
         self.post(s, body(*nested()))
         s.checkpoint()
-        recs = list(s.log.storage.iter_run("acme", RESEARCH_RUN))
-        root = signer_otel.payload(recs)["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
-        self.assertEqual((root["traceId"], root["spanId"], root["name"]), (TRACE, RESEARCH, "invoke_agent researcher"))
+
+        def root(run):
+            return signer_otel.payload(list(s.log.storage.iter_run("acme", run)))["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+        top, researcher, checker = root(f"otel:{TRACE}"), root(RESEARCH_RUN), root(CHECKER_RUN)
+        self.assertEqual((researcher["traceId"], researcher["spanId"], researcher["name"]),
+                         (TRACE, RESEARCH, "invoke_agent researcher"))
+        self.assertNotIn("parentSpanId", top)
+        self.assertEqual((researcher["parentSpanId"], checker["parentSpanId"]), (top["spanId"], RESEARCH))
+
+    def test_a_nested_agent_that_comes_after_its_root_in_an_earlier_batch_has_no_note(self):
+        s = self.open()
+        self.post(s, body(agent(ORCH, "orchestrator", None, 0, 100)))   # the root is a run of its own: the trace's
+        self.post(s, body(agent(RESEARCH, "researcher", ORCH, 10, 40), tool("00000000000000d1", RESEARCH, 12, 14)))
+        s.close()
+        s = self.open()
+        self.post(s, body(agent(WRITER, "writer", ORCH, 50, 90), tool("00000000000000d2", WRITER, 56, 60, "write")))
+        self.assertEqual(self.events("ext"), [])
+        top = f"otel:{TRACE}"
+        self.assertEqual(self.tree(), {top: (None, "orchestrator", None), RESEARCH_RUN: (top, "researcher", top),
+                                       WRITER_RUN: (top, "writer", top)})
+
+    def test_a_retried_span_is_not_written_again_when_its_batch_omits_a_framework_parent(self):
+        s = self.open()
+        self.post(s, body(*nested()))
+        n = len(self.events())
+        self.assertEqual(self.post(s, body(tool("00000000000000d1", RUNNING, 17, 20))), (200, {}))   # RUNNING not sent
+        self.assertEqual(len(self.events()), n)
+        self.assertEqual(self.where()["00000000000000d1"], RESEARCH_RUN)
+
+    def test_parallel_agents_that_all_start_before_their_calls_are_not_all_open_at_once(self):
+        s = self.open(limits=Limits(open_runs=3))
+        agents = [agent(f"{0xc00 + i:016x}", f"worker-{i}", ORCH, 1 + i, 90) for i in range(8)]
+        calls = [tool(f"{0xd00 + i:016x}", f"{0xc00 + i:016x}", 20 + i, 30 + i) for i in range(8)]
+        self.assertEqual(self.post(s, body(agent(ORCH, "orchestrator", None, 0, 100), *agents, *calls)), (200, {}))
+        self.assertEqual(len(self.events("run.registered")), 9)
+        self.assertEqual(self.where(), {f"{0xd00 + i:016x}": f"otel:{TRACE}:{0xc00 + i:016x}" for i in range(8)})
+
+    def test_deep_chains_and_long_loops_of_agent_spans_import_without_exhausting_the_stack(self):
+        s = self.open(limits=Limits(open_runs=1000))
+        ids = [f"{0xe000 + i:016x}" for i in range(500)]
+        chain = [agent(sid, f"a{i}", ids[i - 1] if i else None, 400 - i, 900) for i, sid in enumerate(ids)]
+        self.assertEqual(self.post(s, body(*chain)), (200, {}))
+        self.assertEqual(len(self.events("run.registered")), 500)
+        self.assertEqual(self.tree()[f"otel:{TRACE}:{ids[-1]}"][0], f"otel:{TRACE}:{ids[-2]}")
+        t2 = "c" * 32
+        loop = [agent(sid, f"b{i}", ids[(i + 1) % 500], i, 900) for i, sid in enumerate(ids)]
+        for sp in loop:
+            sp["traceId"] = t2
+        self.assertEqual(self.post(s, body(*loop)), (200, {}))
+        self.assertEqual(len([e for e in self.events("run.registered") if t2 in e["run_id"]]), 501)   # and the trace's own
 
 
 class TestHttp(Signer):
