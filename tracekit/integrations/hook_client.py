@@ -11,13 +11,14 @@ The listener is checked before anything is sent: the process at the other end of
 the helper's lock (its pid is in the lock file, which must be locked) and must be this user's. A program that took the
 socket's path is neither, and the call runs FALLBACK, with a note that says so.
 
-A call is decided once. Anything that stops the client before it has said "go" to the helper (no helper, a stale one,
-a listener that isn't the helper, a runtime dir that isn't ours, a socket path too long, a working directory that is
-gone, no answer in ACK_S) runs FALLBACK in place of this process (exec: the stdin it has not read is its own) and
-writes why to FALLBACK_NOTE in the runtime dir, which `tracekit doctor` reads. TRACEKIT_HOOK_HELPER=0 runs FALLBACK
-without a note. The payload is read only once the helper has said it will take the call; after "go" the call is the
-helper's, which has run it or not; a helper that ends without answering is a hook that crashed: status 1, which the
-hook's wrapper turns into a block for a PreToolUse."""
+A call is decided once. The payload is read first, so the helper waits for "go" only as long as sending it takes.
+Anything that stops the client before it has said "go" to the helper (no helper, a stale one, a listener that isn't
+the helper, a runtime dir that isn't ours, a socket path too long, a working directory that is gone, no answer in
+ACK_S, or any error of this client's own) runs FALLBACK in place of this process (exec, with the payload on its stdin)
+and writes why to FALLBACK_NOTE in the runtime dir, which `tracekit doctor` reads. TRACEKIT_HOOK_HELPER=0 runs FALLBACK
+without a note. After "go" the call is the helper's, which has run it or not, and this client never runs it too: a
+helper that ends without answering is a hook that crashed: status 1, which the hook's wrapper turns into a block for a
+PreToolUse."""
 try:
     import _socket
 except ImportError:   # a Python without it runs FALLBACK, and says so
@@ -119,13 +120,15 @@ def blob(b):
 
 
 def read(sock, n):
-    out = b""
+    """`n` bytes from `sock` (EOFError if it ends first), in a buffer that grows as they come: linear in `n`, and a
+    length the peer sent costs nothing until its bytes arrive."""
+    out = bytearray()
     while len(out) < n:
-        got = sock.recv(n - len(out))
+        got = sock.recv(min(n - len(out), 1 << 16))
         if not got:
             raise EOFError
         out += got
-    return out
+    return bytes(out)
 
 
 def write(fd, data):
@@ -134,20 +137,29 @@ def write(fd, data):
 
 
 def read_stdin():
-    out = b""
+    parts = []
     while True:
         got = os.read(0, 1 << 20)
         if not got:
-            return out
-        out += got
+            return b"".join(parts)
+        parts.append(got)
 
 
 def fallback(stdin, argv):
-    """FALLBACK, in place of this process when its stdin is unread (None), else as a process of its own given `stdin`."""
-    if stdin is None:
-        os.execv(argv[0], argv)
-    import subprocess
-    return subprocess.run(argv, input=stdin).returncode
+    """FALLBACK in place of this process (exec), on this process's stdin while it is unread (None), else on a pipe a
+    child of this one fills with `stdin`, the payload it read: the hook reads a pipe, as it does from the harness."""
+    if stdin is not None:
+        r, w = os.pipe()
+        if os.fork() == 0:
+            os.close(r)
+            try:
+                write(w, stdin)
+            finally:
+                os._exit(0)
+        os.close(w)
+        os.dup2(r, 0)
+        os.close(r)
+    os.execv(argv[0], argv)
 
 
 def note(d, why):
@@ -182,16 +194,12 @@ def start_helper(d):
 
 
 class Fallback(Exception):
-    """The call did not reach the helper: its text is why. `stdin`: the payload, when it has been read."""
-
-    def __init__(self, why, stdin=None):
-        super().__init__(why)
-        self.stdin = stdin
+    """The call did not reach the helper: its text is why."""
 
 
-def attempt(d, args):
-    """The helper's status for the call, its output written as it comes (None: the helper ended before the status), or
-    Fallback."""
+def hand(d, args, stdin):
+    """The call, payload `stdin`, handed to the helper of runtime dir `d`: its socket once "go" and the payload are
+    sent (the call is the helper's from there), or Fallback (up to there it isn't)."""
     if _socket is None:
         raise Fallback("this Python has no _socket module")
     path = os.path.join(d, SOCK)
@@ -225,19 +233,23 @@ def attempt(d, args):
         raise Fallback("the helper is not this Tracekit's (another version or install; it ends, the next call starts "
                        "a current one)" if said == b"S" else "the helper can't enter the working directory"
                        if said == b"F" else "the helper answered something else")
-    stdin = read_stdin()
     try:
         sock.settimeout(None)
-        sock.sendall(b"G" + blob(stdin))   # from here the call is the helper's: it runs it, and this client never runs it too
-    except OSError as e:
-        raise Fallback(f"the helper went away before it had the call ({type(e).__name__})", stdin)
+        sock.sendall(b"G" + blob(stdin))
+    except OSError as e:   # not all of it was sent, and the helper runs a call only once it has all of it
+        raise Fallback(f"the helper went away before it had the call ({type(e).__name__})")
+    return sock
+
+
+def relay(sock):
+    """The helper's status for the call, its output written as it comes; None: the helper ended before its status."""
     try:
-        while True:   # its output as it writes it, then its status
+        while True:
             kind, data = read(sock, 1), read(sock, int.from_bytes(read(sock, 4), "big"))
             if kind == b"x":
                 return int(data)
             write(1 if kind == b"o" else 2, data)
-    except (OSError, EOFError):
+    except Exception:   # the call is the helper's: whatever ends it here, this client never runs it too
         return None
 
 
@@ -246,11 +258,14 @@ def main(argv):
     d = None if os.environ.get(ON) == "0" else runtime_dir()
     if d is None:
         return fallback(None, fall)
+    stdin = read_stdin()   # first: the helper waits for "go" only while it is sent, never while the harness writes
     try:
-        code = attempt(d, args)
-    except Fallback as e:
-        note(d, str(e))
-        return fallback(e.stdin, fall)
+        sock = hand(d, args, stdin)
+    except Exception as e:   # before "go" the call isn't the helper's, whatever stopped it: the full hook runs it
+        note(d, str(e) if isinstance(e, Fallback) else
+             f"the client failed before the helper had the call ({type(e).__name__}: {e})")
+        return fallback(stdin, fall)
+    code = relay(sock)
     if code is None:
         write(2, b"[tracekit] the hook helper ended before it answered; the hook did not run to its end\n")
         return 1

@@ -54,18 +54,8 @@ def ours(conn):
     return peer_uid(conn) == os.getuid()
 
 
-def recv(conn, n):
-    out = b""
-    while len(out) < n:
-        got = conn.recv(n - len(out))
-        if not got:
-            raise EOFError
-        out += got
-    return out
-
-
 def blob(conn):
-    return recv(conn, int.from_bytes(recv(conn, 4), "big"))
+    return hook_client.read(conn, int.from_bytes(hook_client.read(conn, 4), "big"))
 
 
 def snapshot():
@@ -170,7 +160,7 @@ def answer(conn):
         if not select.select([conn], [], [], REQUEST_S)[0]:
             return
         conn.settimeout(REQUEST_S)
-        magic = recv(conn, 4)
+        magic = hook_client.read(conn, 4)
         if magic != hook_client.MAGIC:
             if magic[:3] == hook_client.MAGIC[:3]:   # another version's client: it gets a current helper
                 stale(conn)
@@ -186,7 +176,7 @@ def answer(conn):
             conn.sendall(b"F")
             return
         conn.sendall(b"A")   # a client that takes it and never says go ends this child, and runs the hook itself
-        if recv(conn, 1) != b"G":
+        if hook_client.read(conn, 1) != b"G":
             return
         stdin = blob(conn)
         conn.settimeout(None)

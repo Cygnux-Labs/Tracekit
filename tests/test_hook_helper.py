@@ -15,9 +15,13 @@ import subprocess
 import sys
 import tempfile
 import time
+import tracemalloc
 import unittest
 from unittest import mock
 
+import pytest
+
+from factories import machine_scale
 from tracekit import doctor, install
 from tracekit.integrations import claude_code, hook_client
 from tracekit.sdk import autospawn
@@ -36,6 +40,21 @@ STUBBORN = ("import signal; real = signal.signal; "
 LOCK_ONLY = ("import fcntl, os, sys, time; fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600); "
              "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); os.write(fd, str(os.getpid()).encode()); "
              "print('held', flush=True); time.sleep(120)")
+# a helper that waits for "go" a quarter of the usual
+QUICK = ("import sys; sys.path.insert(0, sys.argv[1]); from tracekit.integrations import hook_helper; "
+         "hook_helper.REQUEST_S = 0.5; hook_helper.serve()")
+# the client with peer() failing as macOS's does on a connection the helper has closed (ENOTCONN)
+NO_PEER = """
+import errno, sys
+sys.path.insert(0, sys.argv[1])
+from tracekit.integrations import hook_client
+def peer(sock):
+    raise OSError(errno.ENOTCONN, "Socket is not connected")
+hook_client.peer = peer
+sys.exit(hook_client.main(sys.argv[2:]))
+"""
+# a fallback that says which process it is and how much of the payload it read
+ECHO = "import os, sys; print(os.getpid(), len(sys.stdin.buffer.read()))"
 
 
 FAKE = """
@@ -78,7 +97,33 @@ def wait(until, what, seconds=30):
 
 
 def children(pid):
-    return subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()
+    """The pids of `pid`'s children: from /proc where there is one (the sealed Linux image has no pgrep), else pgrep."""
+    if not os.path.isdir("/proc/self"):
+        return subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()
+    kids = []
+    for p in os.listdir("/proc"):
+        try:
+            with open(f"/proc/{p}/stat") as f:
+                if f.read().rsplit(")", 1)[1].split()[1] == str(pid):   # "pid (name) state ppid ..."
+                    kids.append(p)
+        except OSError:   # not a process, or gone
+            pass
+    return kids
+
+
+class Chunks:
+    """A socket or a stdin that gives `data` `size` bytes at a time, as a pipe or a socket does."""
+
+    def __init__(self, data, size):
+        self.data, self.at, self.size = memoryview(data), 0, size
+
+    def recv(self, n):
+        got = self.data[self.at:self.at + min(n, self.size)]
+        self.at += len(got)
+        return bytes(got)
+
+    def read(self, fd, n):
+        return self.recv(n)
 
 
 @unittest.skipUnless(install.HELPER_PLATFORM, "the helper is for macOS and Linux")
@@ -201,6 +246,79 @@ class Helper(unittest.TestCase):
         self.assertEqual(self.call({**start, "session_id": "b"}, ("SessionStart",), False)[:2], (0, ""))
         self.assertFalse(os.path.exists(self.note), "the second call went through the helper")
 
+    def test_a_client_that_cannot_start_a_helper_runs_the_hook_and_says_why(self):
+        """#1235's review: with a directory where hook-helper.started goes, starting a helper raised, and the client's
+        traceback failed SessionStart, blocked every PreToolUse and left PostToolUse unrecorded. Any error before "go"
+        runs the full hook."""
+        marker = os.path.join(self.run_dir, hook_client.STARTED)
+        os.mkdir(marker)
+        os.utime(marker, (time.time() - 3600,) * 2)   # older than RESTART_S: the client tries to start one
+        base = {"session_id": "md", "transcript_path": self.transcript, "cwd": self.cwd}
+        read = {"tool_name": "Read", "tool_input": {"file_path": "/etc/hosts"}, "tool_use_id": "r1"}
+        for event, payload, pre in (("SessionStart", {"source": "startup"}, False), ("PreToolUse", read, True),
+                                    ("PostToolUse", {**read, "tool_response": {"ok": 1}}, False)):
+            code, out, err = self.call({**base, **payload, "hook_event_name": event}, (event,), pre)
+            self.assertEqual(code, 0, err)
+            self.assertNotIn("Traceback", err)
+            with open(self.note) as f:
+                self.assertIn("the client failed before the helper had the call (IsADirectoryError", f.read())
+
+    def test_a_client_that_cannot_ask_who_listens_runs_the_hook_in_its_place(self):
+        """peer() raises ENOTCONN on macOS when the helper has already closed the connection (one that can't fork): the
+        client runs the full hook, in place of itself and with the whole payload, and says why."""
+        self.start_helper()
+        payload = b'{"hook_event_name": "PreToolUse"}' * 1000
+        p = subprocess.Popen([sys.executable, "-S", "-E", "-c", NO_PEER, ROOT, "PreToolUse", "--", sys.executable,
+                              "-I", "-c", ECHO], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             cwd=self.cwd)
+        out, err = p.communicate(payload, timeout=60)
+        self.assertEqual((p.returncode, out.split()), (0, [str(p.pid).encode(), str(len(payload)).encode()]), err)
+        with open(self.note) as f:
+            self.assertIn("(OSError: [Errno", f.read())
+
+    def test_a_call_the_helper_has_is_never_run_again_by_the_client(self):
+        """After "go" the call is the helper's: its child killed mid-call is a hook that crashed (status 1, which the
+        wrapper makes a block for a PreToolUse), and the client never runs the call a second time."""
+        self.start_helper()
+        helper = hook_helper.pid(self.run_dir)
+        ran = os.path.join(self.dir, "ran-again")
+        p = subprocess.Popen([sys.executable, "-S", "-E", CLIENT, "PreToolUse", "--", sys.executable, "-I", "-c",
+                              "import sys; open(sys.argv[1], 'w').close()", ran], cwd=self.cwd, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             env={**os.environ, "TRACEKIT_APPROVAL_WAIT": "60"})
+        p.stdin.write(json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "m",
+                                  "tool_input": {"command": "git push origin main"}, "tool_use_id": "m1",
+                                  "transcript_path": self.transcript, "cwd": self.cwd}).encode())
+        p.stdin.close()
+        err = b""
+        while b"waiting for approval" not in err:   # the call is held in the helper's child
+            line = p.stderr.readline()
+            self.assertTrue(line, err)
+            err += line
+        [child] = children(helper)
+        os.kill(int(child), signal.SIGKILL)
+        err += p.stderr.read()
+        self.assertEqual(p.wait(timeout=30), 1, err)
+        self.assertIn(b"the hook helper ended before it answered", err)
+        self.assertFalse(os.path.exists(ran), "the client ran the call again")
+        self.assertFalse(os.path.exists(self.note))
+
+    def test_a_payload_the_harness_writes_slowly_still_goes_through_the_helper(self):
+        """The client reads the payload before it connects, so the helper's wait for "go" covers only sending it
+        (#1235's review: a "go" sent after the child's deadline ran the call through the full hook, or not at all)."""
+        self.start_helper(QUICK)
+        command = install._hook_command(install.V2_HOOK, args=("SessionStart",), pre=False)
+        payload = json.dumps({"hook_event_name": "SessionStart", "session_id": "slow", "source": "startup",
+                              "transcript_path": self.transcript, "cwd": self.cwd}).encode()
+        p = subprocess.Popen(command, shell=True, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE)
+        p.stdin.write(payload[:10])
+        p.stdin.flush()
+        time.sleep(1.5)   # three times the helper's wait for "go"
+        out, err = p.communicate(payload[10:], timeout=60)
+        self.assertEqual((p.returncode, out), (0, b""), err)
+        self.assertFalse(os.path.exists(self.note), "the call did not go through the helper")
+
     def test_the_switch_off_starts_no_helper_and_runs_the_hook(self):
         start = {"hook_event_name": "SessionStart", "session_id": "a", "source": "startup"}
         self.assertEqual(self.call(start, ("SessionStart",), False, **{hook_client.ON: "0"})[:2], (0, ""))
@@ -255,7 +373,7 @@ class Helper(unittest.TestCase):
         self.start_helper()
         with mock.patch.object(hook_client, "stamp", return_value=b"another"):
             with self.assertRaises(hook_client.Fallback) as stale:
-                hook_client.attempt(self.run_dir, ["SessionStart"])
+                hook_client.hand(self.run_dir, ["SessionStart"], b"{}")
         self.assertIn("not this Tracekit's", str(stale.exception))
 
     def test_a_helper_whose_loaded_file_changed_is_stale(self):
@@ -574,6 +692,30 @@ class Helper(unittest.TestCase):
         row = self.doctor_row()
         self.assertFalse(row[1])
         self.assertIn("did not start (ImportError: no module named x)", row[2])
+
+
+class Reads(unittest.TestCase):
+    @pytest.mark.serial
+    def test_a_big_payload_is_read_in_linear_time(self):
+        """#1235's review: a 24 MB Write took 6.0 s through the helper, 0.59 s through the full hook: the client's stdin
+        and both sides' socket reads built bytes with +=, a copy of all so far for each chunk a pipe or socket gives."""
+        data = b"x" * (24 << 20)
+        start = time.process_time()
+        self.assertEqual(hook_client.read(Chunks(data, 16 << 10), len(data)), data)   # the helper's reads too
+        with mock.patch.object(hook_client.os, "read", Chunks(data, 16 << 10).read):   # macOS's pipe buffer
+            self.assertEqual(hook_client.read_stdin(), data)
+        self.assertLess(time.process_time() - start, 0.5 * machine_scale())
+
+    def test_a_length_the_peer_sends_costs_nothing_until_its_bytes_come(self):
+        """A frame's length is the peer's word: the helper's child must not set aside 256 MB for 1000 bytes."""
+        tracemalloc.start()
+        try:
+            with self.assertRaises(EOFError):
+                hook_client.read(Chunks(b"x" * 1000, 1000), 256 << 20)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 4 << 20)
 
 
 class Command(unittest.TestCase):
