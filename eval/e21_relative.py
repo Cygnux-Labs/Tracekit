@@ -4,9 +4,9 @@
 usage: e21_relative.py BASE_TREE [--rounds 3] [--threshold 1.05] [--out FILE] [--ignore-event]
 
 BASE_TREE is a checkout of the code to compare against (CI: `git worktree add` of origin/main). The candidate is this
-checkout. For dev, server and strict on both engines (re2 and regex), each tree decides E21's latency calls (E17's
-server cases, the held-out pool and the sessions) in its own subprocess with PYTHONPATH set to the tree, so the two
-packages never share a process. A round is one subprocess per tree, and the tree that goes first alternates round by
+checkout. For dev, server and strict on both engines (re2 where this Python has it, and regex), each tree decides
+E21's latency calls (E17's server cases, the held-out pool and the sessions) in its own subprocess with PYTHONPATH set
+to the tree, so the two packages never share a process. A round is one subprocess per tree, and the tree that goes first alternates round by
 round (base, candidate, candidate, base, ...). In a subprocess the calls are decided in five whole passes, so no call
 is decided twice in a row; a call's time is its fastest pass, then its fastest round. The p50 and p99 of those times
 are compared: candidate / base. A pack/engine is over when it is past `--threshold` (default 1.05) at either. When
@@ -22,6 +22,7 @@ E21_RELATIVE_SLOW_PCT=n makes each of the candidate's decisions n percent slower
 shown to fail."""
 import argparse
 import glob
+import importlib.util
 import json
 import os
 import shutil
@@ -33,7 +34,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 PACKS = (("dev", "dev.yaml"), ("server", "server.yaml"), ("strict", "strict.yaml"))
-ENGINES = ("re2", "regex")
+ENGINES = ("re2", "regex") if importlib.util.find_spec("re2") else ("regex",)
 PASSES = 5
 
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Decide a fixed corpus on every shipped pack and both engines, and write the decisions as JSON.
+"""Decide a fixed corpus on every shipped pack and both engines (only the fallback where this Python has no RE2: compare
+runs made on one machine), and write the decisions as JSON.
 
 For anyone changing the policy engine, compiler or packs: a change meant to leave decisions as they were (a speed-up,
 a refactor) must leave these bytes as they were.
@@ -56,7 +57,7 @@ def decisions(sample=None):
     out = {}
     for name in sorted(os.listdir(e.PACKS)):
         pol = pc.build(os.path.join(e.PACKS, name))[0]
-        for backend in ("re2", "regex"):
+        for backend in th.BACKENDS:
             eng = Engine(pol, backend)
             out[f"{name}/{backend}"] = [{k: v for k, v in eng.decide(t, a).items() if k != "engine"}
                                         for t, a in calls.values()]

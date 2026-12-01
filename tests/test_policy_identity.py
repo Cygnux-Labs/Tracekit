@@ -6,6 +6,8 @@ import sys
 import tempfile
 import unittest
 
+import test_hostile_twins as th
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOL = os.path.join(ROOT, "eval", "policy_identity.py")
 
@@ -23,7 +25,7 @@ class PolicyIdentity(unittest.TestCase):
         out = json.loads(first)
         self.assertTrue(150 <= len(out["calls"]) <= 400)
         self.assertEqual({len(v) for v in out["decisions"].values()}, {len(out["calls"])})
-        self.assertIn("server.yaml/re2", out["decisions"])
+        self.assertEqual({k.split("/")[1] for k in out["decisions"]}, set(th.BACKENDS))
         self.assertIn("server.yaml/regex", out["decisions"])
 
 
