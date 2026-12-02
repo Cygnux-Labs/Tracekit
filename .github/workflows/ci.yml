@@ -327,12 +327,10 @@ jobs:
       - run: python -m pip install -e ".[signer]"
       - name: Test the SDK (real signer, mocked model APIs)
         run: make test-ts
-      # the Python jobs have no TypeScript build, so they skip tests/test_ts_verifier.py: here it runs, and the
-      # conformance kit scores the TypeScript verifier as it scores any other
-      - name: The TypeScript verifier against the Python one, and the conformance kit on it
+      # `make test-ts` runs tests/test_ts_verifier.py (the Python jobs have no TypeScript build and skip it), failing on
+      # a skip; no test scored the TypeScript verifier on the conformance kit
+      - name: The conformance kit on the TypeScript verifier
         run: |
-          python -m pip install -e ".[dev]"
-          python -m pytest -q -n auto -p no:cacheprovider tests/test_ts_verifier.py
           python tests/kit/run_kit.py --cmd 'node sdk/typescript/bin/tracekit.mjs verify {bundle} --trust {trust} --json'
       - name: Run the Vercel AI SDK example (v1 client; drop when bridge.py is removed)
         run: |
