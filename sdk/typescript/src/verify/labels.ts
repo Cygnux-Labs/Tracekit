@@ -109,7 +109,9 @@ export class Sources {
     const t = e.type, d = e.data;
     if (t === "policy.decision" && (d.decision === "allow" || d.decision === "flag")) return this.ofCall(d.tool, d.rule_ids);
     const call = t === "approval.consumed" ? requested(d.approval_id ?? null)
-      : t === "capture.gap" && d.kind === "executed_against_policy" ? decided(e.tool_call_id ?? null) : undefined;
+      : (t === "capture.gap" && d.kind === "executed_against_policy"
+        || t === "ext" && e.source === "signer" && d.name === "approval.harness" && d.in_place_of_gap === true)
+        ? decided(e.tool_call_id ?? null) : undefined;
     if (call) return this.ofCall(call.tool, call.rule_ids);
     if (t === "input.observed" && d.trust === "untrusted" && this.tracked.has(UNTRUSTED)) return new Set([UNTRUSTED]);
     if (t === "capture.gap" && LOST.includes(d.kind) || t === "reconcile.hook_missing") return new Set(this.tracked);
@@ -139,13 +141,15 @@ export function policiesAt(events: J[], srcs: Map<string, Sources>): Sources[][]
 export function runLabels(events: J[], srcs: Map<string, Sources>, inherited: [string, string, J][],
   budget = new Budget()): string[] {
   const problems: string[] = [], carried = new Set<string>(), asked = new Map<J, J>(), decided = new Map<J, J>();
-  const seqs = new Map<number, J>(), at = policiesAt(events, srcs);
+  const seqs = new Map<number, J>(), harnessSeqs = new Set<number>(), at = policiesAt(events, srcs);
   let owed = new Map<string, number>(), may = new Map<string, number>(), owner: string | null = null;
   const callers = new Set<J>();
   for (const [n, e] of events.entries()) {
     const t = e.type, d = e.data, where = `seq ${str(e.seq)}`, cands = at[n], src = cands[0];
     if (!Number.isInteger(e.run_seq)) continue;   // schema-invalid: its schema check fails it
     seqs.set(e.run_seq, e.seq ?? null);
+    if (t === "ext" && e.source === "signer" && d && d.name === "approval.harness" && d.in_place_of_gap === true)
+      harnessSeqs.add(e.run_seq);
     if (t === "run.registered" && typeof d.identity === "object" && d.identity !== null && !Array.isArray(d.identity))
       owner = `${str(d.identity.scheme ?? null)}:${str(d.identity.subject ?? null)}`;
     // the client a gateway registered it for, a writer: requesters of the run
@@ -163,6 +167,12 @@ export function runLabels(events: J[], srcs: Map<string, Sources>, inherited: [s
           || (owed.get(x) !== d.source && may.get(x) !== d.source))
           problems.push(`${where}: adds ${cut(str(x), 32)} citing run_seq ${cut(str(d.source ?? null), 20)}, which doesn't `
             + "set it under the run's policy");
+        else if (harnessSeqs.has(d.source) && d.app_allowed !== true)
+          problems.push(`${where}: adds ${cut(str(x), 32)} citing approval.harness at run_seq `
+            + `${cut(str(d.source), 20)} without app_allowed: true`);
+        else if (d.app_allowed === true && !harnessSeqs.has(d.source))
+          problems.push(`${where}: sets app_allowed, but run_seq ${cut(str(d.source ?? null), 20)} is not an in-place `
+            + "approval.harness");
         if (x !== null) {
           owed.delete(x);
           may.delete(x);

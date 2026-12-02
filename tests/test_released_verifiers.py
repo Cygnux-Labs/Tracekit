@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+import uuid
 import zipfile
 from unittest import mock
 
@@ -22,9 +23,9 @@ from test_a2a import A2aServer, TEXT
 from test_bundle_v2 import Log, ext_bundle, trust_config
 from test_executor import InProcess
 from test_gateway import AGENT as TOKEN_AGENT, SECRET, serve   # TOKEN_AGENT: the agent the A2A gateway's token names
-from test_reviews import AGENT, ANALYZER, ME, Signed
+from test_reviews import AGENT, ANALYZER, LOG_SECRET, ME, ORIGIN, Signed, checkpoint, pub
 from tracekit import a2a_gateway
-from tracekit.bundle_v2 import VERSIONS
+from tracekit.bundle_v2 import VERSIONS, export
 from tracekit.deploy import files as tkfiles
 from tracekit.format.canon import event_hash
 from tracekit.identity.base import CallerIdentity
@@ -195,6 +196,35 @@ class Released(Signed):
         self.call(ME, "close_run", **run)
         return run
 
+    def labelled_harness_run(self):
+        """A labelled held call allowed in-app sets its run label from approval.harness (1.9.0): older verifiers
+        (<= 1.8.1) do not recognize approval.harness as a label source, so verifier_min_version gates on 1.9.0."""
+        pol = svc.load_policy(svc.DEFAULT_POLICY)
+        s_lbl = svc.SignerService(os.path.join(self.dir, "s_lbl"), pol, grace_s=0, fsck_every_s=0)
+        self.addCleanup(s_lbl.close)
+        lreg = s_lbl.call(ME, "register_run", {"request_id": uuid.uuid4().hex, "agent": {"name": "a"}})
+        lrun = {"run_id": lreg["run_id"], "run_token": lreg["run_token"]}
+        args = {"path": "/home/user/.password-store/aws"}
+        ld = s_lbl.call(ME, "decide", {"request_id": uuid.uuid4().hex, **lrun, "stream": "s", "client_seq": 0,
+                                       "tool_call_id": "tc-1", "tool": "Read", "args_source": "parsed", "args": args})
+        self.assertEqual(ld["decision"], "ask")
+        s_lbl.call(ME, "complete", {"request_id": uuid.uuid4().hex, **lrun, "stream": "s", "client_seq": 1,
+                                    "tool_call_id": "tc-1", "decision_id": ld["decision_id"],
+                                    "args_digest": event_hash({"tool": "Read", "args": args}), "status": "ok",
+                                    "app_allowed": {"harness": "claude-code", "via": "prompt"}})
+        s_lbl.call(ME, "close_run", {"request_id": uuid.uuid4().hex, **lrun})
+        s_lbl.sweep(time.monotonic() + 1)
+        store = s_lbl.log.storage
+        size = store.tree.size
+        text = checkpoint.body(ORIGIN, size, store.tree.root_at(size))
+        lbl_tkb = os.path.join(self.dir, "lbl_harness.tkb")
+        lbl_trust = os.path.join(self.dir, "lbl_harness.trust.json")
+        export(store, "default", lrun["run_id"], text + "\n" + checkpoint.sign(text, ORIGIN, LOG_SECRET), lbl_tkb,
+               policy_dir=os.path.join(self.dir, "s_lbl", "policies"))
+        with open(lbl_trust, "w") as f:
+            json.dump({"logs": [checkpoint.vkey(ORIGIN, checkpoint.ED25519, pub(LOG_SECRET))], "algs": ["ed25519"]}, f)
+        return lbl_tkb, lbl_trust
+
     def spool_run(self):
         """A run with the hook's account of an outage (ext spool.window and spool.event, 1.9.0, after the gap): a verifier
         before 1.9.0 verifies it and says, once for each name, that it did not interpret it."""
@@ -233,6 +263,7 @@ class Released(Signed):
         cases["an approved call's retry"] = (self.export(self.approve_then_retry_run()), "1.4.0")
         cases["what the hook saw change around a call"] = (self.export(self.workspace_run()), "1.4.0")
         cases["a held call the app's own prompt allowed"] = (self.export(self.harness_run()), "1.4.0")
+        cases["a labelled held call the app's own prompt allowed"] = (self.labelled_harness_run(), "1.9.0")
         cases["the hook's account of an outage"] = (self.export(self.spool_run()), "1.4.0")
         # a release older than the row of an ext name reports that name on a `not interpreted` warning in its line's place
         read_from = {name: next(v for v, row in VERSIONS.items() if ext in row.get("ext", ()))

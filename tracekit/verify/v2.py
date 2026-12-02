@@ -1834,13 +1834,17 @@ def _run_labels(events, srcs, inherited, budget=None):
     one without), raising linear.Spent when it runs out."""
     from tracekit.policy2 import linear
     budget = budget or linear.Budget()
-    problems, carried, owed, may, asked, decided, owner, seqs, callers = [], set(), {}, {}, {}, {}, None, {}, set()
+    problems, carried, owed, may, asked, decided, owner, seqs, callers, harness_seqs = \
+        [], set(), {}, {}, {}, {}, None, {}, set(), set()
     key = lambda x: x if isinstance(x, str) else None   # noqa: E731 (a schema-invalid id names nothing)
     for e, cands in zip(events, _policies_at(events, srcs)):
         t, d, where, src = e.get("type"), e["data"], f"seq {e.get('seq')}", cands[0]
         if not isinstance(e.get("run_seq"), int):   # schema-invalid: its schema check fails it
             continue
         seqs[e["run_seq"]] = e.get("seq")
+        if t == "ext" and e.get("source") == "signer" and isinstance(d, dict) and d.get("name") == "approval.harness" \
+                and d.get("in_place_of_gap") is True:
+            harness_seqs.add(e["run_seq"])
         if t == "run.registered" and isinstance(d.get("identity"), dict):
             owner = f"{d['identity'].get('scheme')}:{d['identity'].get('subject')}"
         if t in ("run.registered", "run.writer"):   # the client a gateway registered it for, a writer: requesters
@@ -1859,6 +1863,12 @@ def _run_labels(events, srcs, inherited, budget=None):
                 elif x is None or d.get("source") not in (owed.get(x), may.get(x)) or d.get("source") is None:
                     problems.append(f"{where}: adds {str(x)[:32]} citing run_seq {str(d.get('source'))[:20]}, which "
                                     "doesn't set it under the run's policy")
+                elif d.get("source") in harness_seqs and d.get("app_allowed") is not True:
+                    problems.append(f"{where}: adds {x[:32]} citing approval.harness at run_seq {d.get('source')} "
+                                    "without app_allowed: true")
+                elif d.get("app_allowed") is True and d.get("source") not in harness_seqs:
+                    problems.append(f"{where}: sets app_allowed, but run_seq {d.get('source')} is not an in-place "
+                                    "approval.harness")
                 if x is not None:
                     owed.pop(x, None)
                     may.pop(x, None)

@@ -1,9 +1,14 @@
 """The signer's notices (tracekit.signer.notice): a sentence per record kind, and each channel it is delivered by."""
+import http.client
 import io
 import json
 import os
+import queue
 import quopri
+import random
+import re
 import shutil
+import socket
 import socketserver
 import smtplib
 import sys
@@ -11,13 +16,16 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 from email import policy
 from email.parser import BytesParser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 import pytest
 
 from factories import machine_scale
+from tracekit import __version__
 from tracekit.signer import metrics, notice, webhook
 
 
@@ -201,6 +209,24 @@ class Sentences(unittest.TestCase):
                                   rec("tool.result", tool_use_id="t1", ok=True))[-1],
                          ("did", "Your agent just did this after you allowed it in Claude Code: a push to the default branch "
                                  "or of tags, or a publish or deploy (Bash)."))
+
+    def test_a_held_call_the_apps_prompt_allowed_is_also_told_when_it_fails(self):
+        """A held call allowed in-app (in_place_of_gap: true) still tells the person when it ran and errored."""
+        said = self.say(decision("ask", ["TK-A056"]), rec("approval.request", approval_id="apr-1", decision_id="d1"),
+                        rec("ext", name="approval.harness", tool_call_id="t1", harness="claude-code", via="prompt",
+                            in_place_of_gap=True), rec("tool.result", tool_use_id="t1", ok=False))
+        self.assertEqual(said, [
+            ("ask", "Your agent is trying this and waits for you: a push to the default branch or of tags, or a "
+                    "publish or deploy (Bash). Are you sure? `tracekit approvals show apr-1`. Rules: TK-A056."),
+            ("did", "Your agent ran this after you allowed it in Claude Code, and it returned an error: a push to the "
+                    "default branch or of tags, or a publish or deploy (Bash)."),
+        ])
+        beside_gap = self.say(
+            decision("ask", ["TK-A056"]), rec("approval.request", approval_id="apr-1", decision_id="d1"),
+            rec("ext", name="approval.harness", tool_call_id="t1", harness="claude-code", via="prompt",
+                in_place_of_gap=False),
+            rec("tool.result", tool_use_id="t1", ok=False))
+        self.assertEqual([k for k, _ in beside_gap], ["ask"])
 
     def test_an_outage_the_hook_kept_is_told_once_its_lines_have_come(self):
         self.addCleanup(time.tzset)   # the person's own clock: the records say UTC
@@ -400,6 +426,461 @@ class Channels(unittest.TestCase):
             s.close()
         self.assertEqual(post.call_count, webhook.RETRIES)
         dropped.inc.assert_called_with("failed", 1)
+
+    def test_discord_gets_every_kind_escaped_with_mentions_disabled(self):
+        url = "https://discord.test/api/webhooks/1/tok"
+        home = tempfile.mkdtemp(dir=self.dir)
+        records = [
+            decision("allow", ["TK-F034"], tool="@everyone", tid="t1"),
+            decision("ask", ["TK-A056"], tool="@here", tid="t2", did="d2"),
+            rec("approval.request", seq=2, approval_id="apr-1", decision_id="d2", rule_ids=["TK-A056"]),
+            {"event": dict(rec("approval.consumed", seq=3, approval_id="apr-1")["event"], tool_call_id="t2"),
+             "hash": "h3"},   # the call id at the top, where the signer writes it
+            rec("tool.result", seq=4, tool_use_id="t2", ok=True),
+            decision("deny", ["TK-S004"], tool="<@123> [click](https://evil.example) *bold* `code`", tid="t3"),
+            rec("capture.gap", seq=5, kind="tailer_lost", reason="the tailer stopped"),
+            rec("incident.opened", seq=6, trigger="sequence", rule_ids=["TK-X"]),
+        ]
+        with mock.patch.object(notice, "view_base", return_value="http://127.0.0.1:7778/?token=secret"), \
+                mock.patch.object(webhook, "post", return_value=204) as post:
+            s = webhook.Sender(url, notice.KINDS, None, self.dropped, fmt="discord", home=home)
+            self.addCleanup(s.close)
+            for r in records:
+                s.put([r])
+            self.assertTrue(self.wait(lambda: any(
+                "Tracekit incident opened:" in json.loads(c.args[1])["content"] for c in post.call_args_list)))
+        contents = []
+        for call in post.call_args_list:
+            self.assertEqual(call.args[0], url)
+            self.assertEqual(len(call.args), 2)
+            payload = json.loads(call.args[1])
+            self.assertEqual(payload["allowed_mentions"], {"parse": []})
+            self.assertEqual(payload["flags"], webhook.DISCORD_FLAGS)
+            self.assertLessEqual(len(payload["content"]), webhook.DISCORD_MAX)
+            contents.append(payload["content"])
+        joined = "\n".join(contents)
+        for expected in ("Your agent is reading a secret", "Your agent is trying this and waits for you:",
+                         "Your agent just did this:", "Your agent tried this and Tracekit stopped it:",
+                         "The record has a gap:", "Tracekit incident opened:"):
+            self.assertIn(expected, joined)
+        self.assertIn("\\@everyone", joined)
+        self.assertIn("\\@here", joined)
+        self.assertIn("\\<\\@123\\>", joined)
+        self.assertIn("\\[click\\](https://evil.example)", joined)
+        self.assertIn("\\*bold\\*", joined)
+        self.assertIn("\\`code\\`", joined)
+        self.assertIn("[see it: http://127.0.0.1:7778/#call=", joined)
+        self.assertNotIn("token=secret", joined)
+
+    def test_discord_delivers_over_http_to_local_server(self):
+        got = queue.Queue()
+
+        class Receiver(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                got.put((self.path, dict(self.headers), json.loads(body)))
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Receiver)
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        dropped = metrics.Counter("d", "d", "reason")
+        url = f"http://127.0.0.1:{srv.server_address[1]}/api/webhooks/1/tok"
+        s = webhook.Sender(url, notice.KINDS, None, dropped, fmt="discord")
+        self.addCleanup(s.close)
+        s.put([decision("deny", ["TK-S004"], tool="@everyone [click](https://evil.example)")])
+        path, headers, payload = got.get(timeout=5)
+        self.assertEqual(path, "/api/webhooks/1/tok")
+        self.assertEqual(headers.get("User-Agent"), f"Tracekit/{__version__}")
+        self.assertEqual(headers.get("Content-Type"), "application/json")
+        self.assertEqual(payload["allowed_mentions"], {"parse": []})
+        self.assertEqual(payload["flags"], webhook.DISCORD_FLAGS)
+        self.assertIn("\\@everyone \\[click\\](https://evil.example)", payload["content"])
+        self.assertEqual(dropped._values, {})
+
+    def test_discord_splits_batches_over_2000_chars(self):
+        long_tool = "a" * 700
+        records = [rec("policy.decision", seq=i + 1, decision="deny", rule_ids=["TK-S004"],
+                       tool=long_tool, tool_use_id=f"t{i}", decision_id=f"d{i}") for i in range(6)]
+        started = threading.Event()
+        ready = threading.Event()
+        calls = 0
+
+        def fake_post(url, body):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                started.set()
+                ready.wait(5)
+            return 204
+
+        with mock.patch.object(webhook, "post", side_effect=fake_post) as post:
+            s = webhook.Sender("https://discord.test/api/webhooks/1/tok", notice.KINDS, None, self.dropped, fmt="discord")
+            self.addCleanup(s.close)
+            s.put([records[0]])
+            self.assertTrue(started.wait(5))
+            s.put(records[1:])
+            ready.set()
+            self.assertTrue(self.wait(lambda: post.call_count >= 3))
+        for call in post.call_args_list:
+            payload = json.loads(call.args[1])
+            self.assertEqual(payload["allowed_mentions"], {"parse": []})
+            self.assertEqual(payload["flags"], webhook.DISCORD_FLAGS)
+            self.assertLessEqual(len(payload["content"]), webhook.DISCORD_MAX)
+            self.assertTrue(payload["content"])
+
+        evil_tool = " ".join(["@everyone [click](https://evil.example) word"] * 80)
+        home = tempfile.mkdtemp(dir=self.dir)
+        self.addCleanup(shutil.rmtree, home, True)
+        with mock.patch.object(notice, "view_base", return_value="http://127.0.0.1:7778/?token=secret"), \
+                mock.patch.object(webhook, "post", return_value=204) as post:
+            s = webhook.Sender("https://discord.test/api/webhooks/1/tok", notice.KINDS, None, self.dropped,
+                               fmt="discord", home=home)
+            self.addCleanup(s.close)
+            s.put([decision("deny", ["TK-S004"], tool=evil_tool)])
+            self.assertTrue(self.wait(lambda: post.called))
+        line = json.loads(post.call_args.args[1])["content"]
+        self.assertLessEqual(len(line), webhook.DISCORD_MAX)
+        self.assertTrue(line.startswith("Your agent tried this and Tracekit stopped it:"))
+        self.assertIn("\u2026", line)
+        self.assertTrue(line.endswith("). Rules: TK-S004. [see it: http://127.0.0.1:7778/#call=r1:11]"), line)
+        self.assertIsNone(re.search(r"(?<!\\)@everyone", line), line)
+        self.assertIsNone(re.search(r"(?<!\\)\[click", line), line)
+        one_line = webhook._discord_line("x" * 2500, "[see it: run `tracekit view --dev`]")
+        self.assertEqual(len(one_line), webhook.DISCORD_MAX)
+        self.assertIn("\u2026", one_line)
+        self.assertEqual(webhook._discord_chunks_counted(["a" * 1000, "b" * 1000]),
+                         [("a" * 1000, 1), ("b" * 1000, 1)])
+        exact = webhook._discord_chunks_counted(["a" * 999, "b" * 1000])
+        self.assertEqual(exact, [("a" * 999 + "\n" + "b" * 1000, 2)])
+        self.assertEqual(len(exact[0][0]), 2000)
+
+        # Escape-pair boundary check (both deterministic cut inside \@ and seeded fuzz)
+        crafted = webhook._discord("x" * 28 + "@" + "a" * 30 + "@" + "z" * 20)
+        cut_crafted = webhook._discord_truncate(crafted, " [see it: u]", limit=70)
+        self.assertLessEqual(len(cut_crafted), 70)
+        rng = random.Random(2026)
+        specials = "\\`*_~|<>[]@"
+        alphabet = specials + "abcd "
+        for _ in range(300):
+            raw_tool = "".join(rng.choice(alphabet) for _ in range(rng.randint(1900, 2500)))
+            link = "[see it: http://127.0.0.1:7778/#call=r1:11]"
+            out = webhook._discord_line(raw_tool, link)
+            self.assertLessEqual(len(out), webhook.DISCORD_MAX)
+            self.assertTrue(out.endswith(" " + link))
+            body_part = out[: -(len(link) + 1)]
+            i = 0
+            while i < len(body_part):
+                ch = body_part[i]
+                if ch == "\\":
+                    self.assertLess(i + 1, len(body_part))
+                    self.assertIn(body_part[i + 1], specials)
+                    i += 2
+                else:
+                    self.assertNotIn(ch, specials)
+                    i += 1
+
+    def test_discord_429_retries_from_failed_chunk_and_delivers_100_notices_once(self):
+        events = []
+        delivered = []
+        started = threading.Event()
+        ready = threading.Event()
+
+        class RateLimitReceiver(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                payload = json.loads(body)
+                t = time.monotonic()
+                n = len(events) + 1
+                if n == 1:
+                    started.set()
+                    ready.wait(5)
+                status = 429 if n == 6 else 204
+                events.append((n, status, t, payload))
+                self.send_response(status)
+                if status == 429:
+                    self.send_header("Retry-After", "0.8")
+                else:
+                    delivered.append(payload)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), RateLimitReceiver)
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        dropped = metrics.Counter("d", "d", "reason")
+        records = [rec("policy.decision", seq=i + 1, decision="deny", rule_ids=["TK-S004"],
+                       tool=f"tool-{i:03d}", tool_use_id=f"t{i}", decision_id=f"d{i}") for i in range(100)]
+        s = webhook.Sender(f"http://127.0.0.1:{srv.server_address[1]}/api/webhooks/1/tok",
+                           notice.KINDS, None, dropped, fmt="discord")
+        self.addCleanup(s.close)
+        s.put([records[0]])
+        self.assertTrue(started.wait(5))
+        s.put(records[1:])
+        ready.set()
+        self.assertTrue(self.wait(lambda: sum(len(p["content"].splitlines()) for p in delivered) == 100 and
+                                  any(st == 429 for _, st, _, _ in events)))
+        lines = [line for p in delivered for line in p["content"].splitlines()]
+        tools = [re.search(r"\((tool-\d{3})\)\.", line).group(1) for line in lines]
+        self.assertEqual(len(lines), 100)
+        self.assertEqual(len(set(tools)), 100)
+        self.assertEqual(set(tools), {f"tool-{i:03d}" for i in range(100)})
+        for _, _, _, payload in events:
+            self.assertEqual(payload["allowed_mentions"], {"parse": []})
+            self.assertEqual(payload["flags"], webhook.DISCORD_FLAGS)
+            self.assertLessEqual(len(payload["content"]), webhook.DISCORD_MAX)
+        self.assertEqual(events[5][1], 429)
+        self.assertEqual(events[6][1], 204)
+        self.assertEqual(events[6][3]["content"], events[5][3]["content"])
+        self.assertGreaterEqual(events[6][2] - events[5][2], 0.70)   # > default 0.5 s backoff: honored Retry-After
+        self.assertEqual(dropped._values, {})
+
+    def test_discord_partial_batch_failure_counts_only_undelivered_notices_and_caps_retry_after(self):
+        records = [rec("policy.decision", seq=i + 1, decision="deny", rule_ids=["TK-S004"],
+                       tool="a" * 700, tool_use_id=f"t{i}", decision_id=f"d{i}") for i in range(5)]
+        started = threading.Event()
+        ready = threading.Event()
+        calls = 0
+
+        def fake_post(url, body):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                started.set()
+                ready.wait(5)
+                return 204
+            return 204 if calls == 2 else 503
+
+        dropped = mock.Mock()
+        with mock.patch.object(webhook, "post", side_effect=fake_post), mock.patch.object(webhook, "BACKOFF_S", (0, 0)):
+            s = webhook.Sender("https://discord.test/api/webhooks/1/tok", ("deny",), None, dropped, fmt="discord")
+            s.put([records[0]])
+            self.assertTrue(started.wait(5))
+            s.put(records[1:])
+            ready.set()
+            self.assertTrue(self.wait(lambda: dropped.inc.called))
+            s.close()
+        dropped.inc.assert_called_once_with("failed", 2)
+
+        err = urllib.error.HTTPError("https://discord.test/api/webhooks/1/tok", 429, "Too Many Requests",
+                                     {"Retry-After": "120"}, io.BytesIO(b"{}"))
+        self.addCleanup(err.close)
+        self.assertEqual(webhook._retry_after(err), webhook.BACKOFF_S[1])
+        err_json = urllib.error.HTTPError("https://discord.test/api/webhooks/1/tok", 429, "Too Many Requests",
+                                          {}, io.BytesIO(b'{"retry_after": 1.25}'))
+        self.addCleanup(err_json.close)
+        self.assertEqual(webhook._retry_after(err_json), 1.25)
+
+    def test_sender_survives_non_http_reply_warns_once_without_url_and_delivers_next_notice(self):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(16)
+        port = srv.getsockname()[1]
+        captured = queue.Queue()
+        stop = threading.Event()
+
+        def read_http_request(conn):
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return buf
+                buf += chunk
+            head, body = buf.split(b"\r\n\r\n", 1)
+            m = re.search(rb"Content-Length:\s*(\d+)", head, re.I)
+            need = int(m.group(1)) if m else 0
+            while len(body) < need:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    break
+                body += chunk
+            return head + b"\r\n\r\n" + body
+
+        def serve():
+            idx = 0
+            while not stop.is_set():
+                srv.settimeout(0.2)
+                try:
+                    conn, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                idx += 1
+                with conn:
+                    req = read_http_request(conn)
+                    if idx <= webhook.RETRIES:
+                        conn.sendall(b"NOT HTTP AT ALL\r\n")
+                    else:
+                        captured.put(req)
+                        conn.sendall(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+
+        threading.Thread(target=serve, daemon=True).start()
+        self.addCleanup(srv.close)
+        self.addCleanup(stop.set)
+        dropped = metrics.Counter("d", "d", "reason")
+        url = f"http://127.0.0.1:{port}/api/webhooks/1/super-secret-tok"
+        with mock.patch.object(webhook, "BACKOFF_S", (0, 0)), \
+                self.assertLogs("tracekit.signer.webhook", "WARNING") as logs:
+            s = webhook.Sender(url, notice.KINDS, None, dropped, fmt="discord")
+            self.addCleanup(s.close)
+            s.put([decision("deny", ["TK-S004"], tool="first", tid="t1", did="d1")])
+            self.assertTrue(self.wait(lambda: dropped._values.get("failed") == 1))
+            s.put([decision("deny", ["TK-S004"], tool="second", tid="t2", did="d2")])
+            req = captured.get(timeout=5)
+        self.assertIn(b"(second).", req)
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("BadStatusLine", logs.output[0])
+        self.assertNotIn("super-secret-tok", logs.output[0])
+
+    def test_shutdown_during_retry_wait_counts_all_remaining_chunks_and_warning_omits_token(self):
+        # 1. Shutdown while waiting to retry chunk 1 of a 2-chunk batch counts all remaining chunks (4, not 2).
+        records = [rec("policy.decision", seq=i + 1, decision="deny", rule_ids=["TK-S004"],
+                       tool="a" * 700, tool_use_id=f"t{i}", decision_id=f"d{i}") for i in range(5)]
+        started = threading.Event()
+        ready = threading.Event()
+        waiting = threading.Event()
+        calls = 0
+
+        def fake_post(url, body):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                started.set()
+                ready.wait(5)
+                return 204
+            return 503
+
+        dropped = mock.Mock()
+        with mock.patch.object(webhook, "post", side_effect=fake_post), \
+                mock.patch.object(webhook, "BACKOFF_S", (5.0, 5.0)):
+            s = webhook.Sender("https://discord.test/api/webhooks/1/tok", ("deny",), None, dropped, fmt="discord")
+            orig_wait = s._stop.wait
+
+            def spy_wait(timeout=None):
+                waiting.set()
+                return orig_wait(timeout)
+
+            with mock.patch.object(s._stop, "wait", side_effect=spy_wait):
+                s.put([records[0]])
+                self.assertTrue(started.wait(5))
+                s.put(records[1:])
+                ready.set()
+                self.assertTrue(waiting.wait(5))
+                s.close()
+        dropped.inc.assert_called_once_with("shutdown", 4)
+
+        # 2. Exception message holding the webhook token must never leak to logs, and warning resets after a success.
+        secret_exc = http.client.InvalidURL(
+            "URL contains control characters: https://discord.test/api/webhooks/1/super-secret-tok")
+        seq_dropped = mock.Mock()
+        outcomes = iter([secret_exc] * webhook.RETRIES + [204] + [secret_exc] * webhook.RETRIES)
+        done_first = threading.Event()
+        done_ok = threading.Event()
+        done_second = threading.Event()
+
+        def side_effect(*a):
+            res = next(outcomes)
+            if isinstance(res, Exception):
+                raise res
+            done_ok.set()
+            return res
+
+        def count_dropped(reason, n=1):
+            if seq_dropped.inc.call_count == 1:
+                done_first.set()
+            elif seq_dropped.inc.call_count == 2:
+                done_second.set()
+
+        seq_dropped.inc.side_effect = count_dropped
+        with mock.patch.object(webhook, "post", side_effect=side_effect), \
+                mock.patch.object(webhook, "BACKOFF_S", (0, 0)), \
+                self.assertLogs("tracekit.signer.webhook", "WARNING") as logs:
+            s2 = webhook.Sender("https://discord.test/api/webhooks/1/super-secret-tok", ("deny",), None,
+                                seq_dropped, fmt="discord")
+            self.addCleanup(s2.close)
+            s2.put([decision("deny", ["TK-S004"], tool="first", tid="t1", did="d1")])
+            self.assertTrue(done_first.wait(5))
+            s2.put([decision("deny", ["TK-S004"], tool="ok", tid="t2", did="d2")])
+            self.assertTrue(done_ok.wait(5))
+            s2.put([decision("deny", ["TK-S004"], tool="third", tid="t3", did="d3")])
+            self.assertTrue(done_second.wait(5))
+        self.assertEqual(len(logs.output), 2)
+        for line in logs.output:
+            self.assertIn("InvalidURL", line)
+            self.assertNotIn("super-secret-tok", line)
+
+    def test_discord_close_during_first_chunk_stops_remaining_chunks(self):
+        records = [rec("policy.decision", seq=i + 1, decision="deny", rule_ids=["TK-S004"],
+                       tool="a" * 700, tool_use_id=f"t{i}", decision_id=f"d{i}") for i in range(6)]
+        gate, in_chunk1, release = threading.Event(), threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        self.addCleanup(gate.set)
+        orig_loop = webhook.Sender._loop
+
+        def slow_post(url, body):
+            in_chunk1.set()
+            release.wait(5)
+            return 204
+
+        dropped = mock.Mock()
+        with mock.patch.object(webhook.Sender, "_loop", lambda s_: (gate.wait(5), orig_loop(s_))), \
+                mock.patch.object(webhook, "post", side_effect=slow_post) as post:
+            s = webhook.Sender("https://discord.test/api/webhooks/1/tok", ("deny",), None, dropped, fmt="discord")
+            s.put(records)
+            gate.set()
+            self.assertTrue(in_chunk1.wait(5))
+            orig_set = s._stop.set
+            with mock.patch.object(s._stop, "set", side_effect=lambda: (orig_set(), release.set())):
+                t0 = time.monotonic()
+                s.close()
+                elapsed = time.monotonic() - t0
+        self.assertEqual(post.call_count, 1)
+        dropped.inc.assert_called_once_with("shutdown", 4)
+        self.assertLess(elapsed, webhook.TIMEOUT_S / 2)
+
+    def test_a_failed_discord_post_is_retried_and_slow_post_never_blocks(self):
+        dropped = mock.Mock()
+        with mock.patch.object(webhook, "post", return_value=503) as post, mock.patch.object(webhook, "BACKOFF_S", (0, 0)):
+            s = webhook.Sender("https://discord.test/api/webhooks/1/tok", ("deny",), None, dropped, fmt="discord")
+            s.put([decision("allow", ["TK-F034"]), decision("deny", ["TK-S004"])])
+            self.assertTrue(self.wait(lambda: dropped.inc.called))
+            s.close()
+        self.assertEqual(post.call_count, webhook.RETRIES)
+        dropped.inc.assert_called_once_with("failed", 1)
+
+        refused_dropped = mock.Mock()
+        with mock.patch.object(webhook, "post", return_value=400) as post, mock.patch.object(webhook, "BACKOFF_S", (0, 0)):
+            s = webhook.Sender("https://discord.test/api/webhooks/1/tok", ("deny",), None, refused_dropped, fmt="discord")
+            s.put([decision("deny", ["TK-S004"])])
+            self.assertTrue(self.wait(lambda: refused_dropped.inc.called))
+            s.close()
+        self.assertEqual(post.call_count, 1)
+        refused_dropped.inc.assert_called_once_with("failed", 1)
+
+        release = threading.Event()
+        slow_dropped = mock.Mock()
+        with mock.patch.object(webhook, "post", lambda *a, **kw: (release.wait(30), 204)[1]), \
+                mock.patch.object(webhook, "QUEUE", 2):
+            s = webhook.Sender("https://discord.test/api/webhooks/1/tok", notice.KINDS, None, slow_dropped, fmt="discord")
+            started = time.monotonic()
+            for _ in range(30):
+                s.put([decision("deny", ["TK-S004"])])
+            self.assertLess(time.monotonic() - started, 2 * machine_scale())
+            slow_dropped.inc.assert_any_call("queue_full")
+            release.set()
+            s.close()
 
     def test_an_unexpected_send_exception_does_not_kill_the_sender(self):
         dropped = mock.Mock()
@@ -852,15 +1333,21 @@ class OneLine(unittest.TestCase):
         out, feed = {}, os.path.join(d, notice.FEED)
         with mock.patch.object(notice, "view_base", return_value=LINK), \
                 mock.patch.object(webhook, "post", return_value=200) as post, mock.patch.object(notice, "desktop") as desk:
-            for fmt, address in (("feed", feed), ("desktop", ""), ("slack", "https://hooks.slack.test/T/B/x")):
+            for fmt, address in (("feed", feed), ("desktop", ""), ("slack", "https://hooks.slack.test/T/B/x"),
+                                 ("discord", "https://discord.test/api/webhooks/1/tok")):
                 s = webhook.Sender(address, notice.KINDS, None, mock.Mock(), fmt=fmt, home=d)
                 self.addCleanup(s.close)
                 s.put([decision("deny", ["TK-S004"], tool=tool)])
             for _ in range(100):
-                if post.called and desk.called and os.path.exists(feed) and open(feed).read().endswith("\n"):
+                if post.call_count >= 2 and desk.called and os.path.exists(feed) and open(feed).read().endswith("\n"):
                     break
                 time.sleep(0.05)
-            out["slack"] = json.loads(post.call_args.args[1])["text"]
+            for call in post.call_args_list:
+                payload = json.loads(call.args[1])
+                if "slack.test" in call.args[0]:
+                    out["slack"] = payload["text"]
+                else:
+                    out["discord"] = payload["content"]
             out["desktop"] = desk.call_args.args[0][0]
             out["feed"] = json.loads(open(feed).read().splitlines()[0])["text"]
         return out
@@ -869,7 +1356,7 @@ class OneLine(unittest.TestCase):
         for channel, line in self.lines(EVIL).items():
             with self.subTest(channel):
                 one(self, line)
-                base = LINK.split("?")[0] if channel == "slack" else LINK   # Slack's link has no token
+                base = LINK.split("?")[0] if channel in ("slack", "discord") else LINK   # remote links have no token
                 self.assertTrue(line.endswith(f"[see it: {base}#call=r1:11]"), line)
         for line in self.lines("Bash").values():
             self.assertIn("(Bash).", line)
@@ -1057,10 +1544,65 @@ class Config(unittest.TestCase):
         self.assertIn("loopback relay needs no AUTH", str(raised.exception))
         self.assertIn("AUTH is allowed only over TLS", str(raised.exception))
 
+    def test_the_discord_url_comes_from_its_secret_file_and_must_be_https(self):
+        secret = os.path.join(self.dir, "discord.url")
+        with open(secret, "w", encoding="utf-8") as f:
+            f.write("https://discord.test/api/webhooks/1/tok\n")
+        if os.name != "nt":
+            os.chmod(secret, 0o644)
+            with self.assertRaisesRegex(ValueError, "chmod 600"):
+                notice.load({"discord": {"secret_file": "discord.url"}}, self.dir, "p")
+            os.chmod(secret, 0o600)
+        with mock.patch.object(os, "name", "posix"), \
+                mock.patch.object(os, "fstat", return_value=os.stat_result((0o100644, 0, 0, 1, 0, 0, 0, 0, 0, 0))):
+            with self.assertRaisesRegex(ValueError, "chmod 600"):
+                notice.load({"discord": {"secret_file": "discord.url"}}, self.dir, "p")
+        c = notice.load({"events": ["deny"], "discord": {"secret_file": "discord.url"}}, self.dir, "p")
+        self.assertEqual(notice.targets(c, self.dir),
+                         [("discord", "https://discord.test/api/webhooks/1/tok", {"ask"})])
+        c_custom = notice.load({"events": ["deny"], "discord": {"secret_file": "discord.url", "events": ["deny", "gap"]}},
+                               self.dir, "p")
+        self.assertEqual(notice.targets(c_custom, self.dir),
+                         [("discord", "https://discord.test/api/webhooks/1/tok", {"deny", "gap"})])
+        with open(secret, "w", encoding="utf-8") as f:
+            f.write("https://discord.test/api/webhooks/1/tok?thread_id=42\n")
+        with mock.patch.object(os, "name", "nt"):
+            c_thread = notice.load({"discord": {"secret_file": "discord.url"}}, self.dir, "p")
+        self.assertEqual(c_thread["discord"]["url"], "https://discord.test/api/webhooks/1/tok?thread_id=42")
+        for bad in ("http://discord.test/api/webhooks/1/tok\n",
+                    "https://user@discord.test/api/webhooks/1/tok\n",
+                    "https://discord.test/api/webhooks/1/tok bad\n",
+                    "https://discord.test/api/webhooks/1/tok\tbad\n",
+                    "https://discord.test/api/webhooks/1/tok\x00bad\n",
+                    "https://discord.test/api/webhooks/1/tok\u200bbad\n",
+                    "https://discord.test/api/webhooks/1/t\u00f6k\n",
+                    "https://discord.test/\n",
+                    "https://discord.test/hook\n",
+                    "https://discord.test/api/webhooks/1\n",
+                    "https://discord.test/api/webhooks/1/\n",
+                    "https://discord.test/api/webhooks/1/tok/extra\n",
+                    "https://discord.test/channels/1/2\n",
+                    "\n"):
+            with open(secret, "w", encoding="utf-8") as f:
+                f.write(bad)
+            with self.subTest(bad=bad), mock.patch.object(os, "name", "nt"), self.assertRaises(ValueError):
+                notice.load({"discord": {"secret_file": "discord.url"}}, self.dir, "p")
+
     def test_a_section_that_is_not_one_is_refused(self):
-        for bad in ({"events": ["nope"]}, {"desktop": "yes"}, {"colour": 1}, [], {"slack": {"url": "x"}}):
-            with self.subTest(bad), self.assertRaises(ValueError):
+        with open(os.path.join(self.dir, "discord.url"), "w", encoding="utf-8") as f:
+            f.write("https://discord.test/api/webhooks/1/tok\n")
+        for bad in ({"events": ["nope"]}, {"desktop": "yes"}, {"colour": 1}, [], {"slack": {"url": "x"}},
+                    {"slack": None}, {"discord": None}, {"discord": {"url": "x"}}, {"discord": {}},
+                    {"discord": "https://discord.test/api/webhooks/1/tok"}, {"discord": {"secret_file": ""}},
+                    {"discord": {"secret_file": "discord.url", "events": []}},
+                    {"discord": {"secret_file": "discord.url", "events": ["nope"]}},
+                    {"discord": {"secret_file": "discord.url", "events": "ask"}},
+                    {"discord": {"secret_file": "discord.url", "unknown": 1}}):
+            with self.subTest(bad), mock.patch.object(os, "name", "nt"), self.assertRaises(ValueError):
                 notice.load(bad, self.dir, "p")
+        with self.assertRaisesRegex(
+                ValueError, r"notices\.discord is \{secret_file \(holding the Discord webhook URL\), events\}"):
+            notice.load({"discord": None}, self.dir, "p")
 
 
 class ViewerStart(unittest.TestCase):

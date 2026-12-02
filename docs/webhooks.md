@@ -34,8 +34,8 @@ leaves: arguments only as their salted commitment (`args_commitment`).
 
 ## Notices to a person
 
-The signer's [notices](notices.md) (one plain sentence a person reads, for a desktop notification, `tracekit watch` or Slack)
-go through this same sender: the same queue off the writer, the same retries for Slack and the same
+The signer's [notices](notices.md) (one plain sentence a person reads, for a desktop notification, `tracekit watch`, Slack, Discord or email)
+go through this same sender: the same queue off the writer, the same retries for Slack and Discord and the same
 `tracekit_signer_webhook_dropped_total`. They are set in `signer.yaml`'s `notices` section, not as a `webhook` entry, and
 carry no arguments or OCSF fields.
 
@@ -52,7 +52,7 @@ Recompute the HMAC over the raw body, compare in constant time, and refuse a `t`
 ## Delivery
 
 The signer's writer only queues events; one thread per webhook sends them. A post that fails (unreachable, 5xx, 408
-or 429) is tried 5 times in all, waiting 0.5, 1, 2 and 4 s between tries; another 4xx is not retried. Events not delivered are
+or 429) is tried 5 times in all, waiting 0.5, 1, 2 and 4 s between tries (or the endpoint's `Retry-After` on 429, capped at 30 s); another 4xx is not retried. Events not delivered are
 dropped and counted in `tracekit_signer_webhook_dropped_total` by reason: `queue_full` (more than 10000 waiting),
 `failed`, `refused` (an email SMTP server's permanent 5xx), `shutdown` (still queued when the signer stopped)
 ([observability](observability.md)). Delivery is best
