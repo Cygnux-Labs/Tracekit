@@ -415,7 +415,7 @@ class Mapping(HarnessCase):
                 ({"action": "send-keys", "sessionId": "proc-1", "keys": ["h", "i", "Enter"]}, "ask"),
                 ({"action": "send-keys", "sessionId": "proc-1", "keys": ["Space"]}, "ask"),
                 ({"action": "submit", "sessionId": "proc-1"}, "ask"),
-                ({"action": "write", "sessionId": "proc-1", "data": "echo hi\n"}, "allow"))):
+                ({"action": "write", "sessionId": "proc-1", "data": "echo hi\n", "eof": True}, "allow"))):
             with self.subTest(ti=ti):
                 if verdict == "ask":
                     self.approve_when_asked()
@@ -425,21 +425,26 @@ class Mapping(HarnessCase):
                 if verdict == "ask":
                     self.assertIn("TK-SHELL-PARSE", decisions[-1]["rule_ids"])
 
-    def test_openclaw_denies_line_editing_bytes_before_the_signer(self):
+    def test_openclaw_denies_control_bytes_and_suggests_process_actions(self):
         base = {"session_id": "oc-1", "cwd": "/w", "hook_event_name": "tool.execute.before", "tool_name": "process"}
         send = {"action": "send-keys", "sessionId": "p", "literal": "echo samplex"}
         cases = [({"action": "write", "sessionId": "p", "data": "echo samplex\x7f\n"}, "\x7f"),
                  (dict(send, literal="echo samplex\x7f", keys=["Enter"]), "\x7f"),
-                 (dict(send, hex=["7f"], keys=["Enter"]), "\x7f")]
+                 (dict(send, hex=[" 7f "], keys=["Enter"]), "\x7f")]
         cases.extend((dict(send, keys=[key, "Enter"]), expected) for key, expected in (
             ("BSpace", "\x7f"), ("backspace", "\x7f"), ("^H", "\b"), ("C-u", "\x15"), ("C-w", "\x17"),
-            ("Escape", "\x1b"), ("Tab", "\t"), ("Up", "\x1b"), ("M-x", "\x1b")))
+            ("Tab", "\t"), ("M-x", "\x1b")))
+        cases.extend((dict(send, literal="", keys=[key]), expected) for key, expected in (
+            ("C-c", "\x03"), ("C-d", "\x04"), ("Escape", "\x1b"), ("Up", "\x1b")))
         for n, (ti, byte) in enumerate(cases):
             with self.subTest(ti=ti):
                 self.sent.clear()
                 code, _, err = self.hook("openclaw", dict(base, tool_use_id=f"tc-edit-{n}", tool_input=ti))
                 self.assertEqual(code, 2, err)
                 self.assertIn(f"control character ({byte!r})", err)
+                self.assertIn("process kill to interrupt", err)
+                self.assertIn("process write with eof: true to end input", err)
+                self.assertNotIn("^C clears", err)
                 self.assertEqual(self.sent, [])
 
     def test_goose(self):

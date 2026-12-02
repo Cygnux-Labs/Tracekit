@@ -853,10 +853,12 @@ and missing results are recorded as failed outcomes.
 `Bash`; `read`, `write` and `edit` are `Read`, `Write` and `Edit` on their `path`; `apply_patch` is an `Edit` of every
 file its patch names; `web_fetch` is `WebFetch`; other tools keep their names. `process` `write` and `paste` are `Bash`
 with their text as the command, combined with unfinished input in that process when deciding it. `send-keys` is read
-as literal text, hex bytes decoded as UTF-8, then keys. The hook rejects line-editing control bytes in `send-keys` as
-it does for `write` and `paste`. `send-keys` and `submit` are `Bash` marked typed, which the v2 engine holds for a person
-unless the policy denies them; the v1 hook blocks them. `kill`, `list`, `poll`, `log`, `clear` and `remove` stay
-`process`. The hook allows only the recorded `terminal` actions (`list` and `close`). It uses OpenClaw's configured
+as literal text, hex bytes decoded as UTF-8, then keys. The hook renders printable keys and fixed controls as OpenClaw
+sends them and recognizes terminal escape sequences by their initial ESC. For `write`, `paste` and `send-keys`, it
+converts CR to LF, then rejects all C0 controls except LF, as well as DEL and C1. That includes Tab, Escape, arrow
+keys, `C-c` and `C-d`, even when sent alone. `send-keys` and `submit` are `Bash` marked typed, which the v2 engine
+holds for a person unless the policy denies them; the v1 hook blocks them. `kill`, `list`, `poll`, `log`, `clear` and
+`remove` stay `process`. The hook allows only the recorded `terminal` actions (`list` and `close`). It uses OpenClaw's configured
 agent workspace to resolve relative paths and the trimmed `exec` working directory. `read`, `write` and `edit` decode
 local `file://` URLs; `apply_patch` treats them as literal paths. For all four tools, the policy checks both readings
 when OpenClaw may keep a leading `@` in a relative path.

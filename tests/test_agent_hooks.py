@@ -1910,7 +1910,7 @@ class OpenHandsTools(unittest.TestCase):
         t = lambda ti: agent_hooks.tool("openclaw", "process", ti)
         self.assertEqual(t({"action": "write", "sessionId": "p", "data": "a\r"})[1]["command"], "a\n")
         self.assertEqual(t({"action": "paste", "sessionId": "p", "text": "ls\n"})[0], "Bash")
-        for enter in ("Enter", "Return", "^M", "C-m", "C-j", "^J"):
+        for enter in ("Enter", "Return", "^M", "C-m", "C-j", "^J", "C- enter"):
             with self.subTest(enter=enter):
                 name, ti = t({"action": "send-keys", "sessionId": "p", "keys": ["h", "i", enter]})
                 self.assertEqual((name, ti["command"], ti["typed"]), ("Bash", "hi\n", True))

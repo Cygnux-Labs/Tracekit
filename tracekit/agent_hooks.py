@@ -914,6 +914,8 @@ def _openclaw_key(key):
     while len(key) > 2 and key[1] == "-" and key[0].lower() in ("c", "m", "s"):
         modifiers.add(key[0].lower())
         key = key[2:]
+    # OpenClaw's normalizeLowercaseStringOrEmpty (packages/normalization-core/src/string-coerce.ts)
+    # trims in normalizeNullableString before lowercasing both the key name and each hex byte.
     name = key.strip(JS_SPACE).lower()
     # lean: render literal keys and fixed controls; escape sequences need only ESC until the guard can model them
     if name in _OPENCLAW_ESCAPE_KEYS or name == "tab" and "s" in modifiers:
@@ -2158,8 +2160,10 @@ def _blocked(harness, p, raw="", line=None):
                     "on, so it can't decide this call.")
         if name == "process" and ti.get("action") in ("write", "paste", "send-keys"):
             action = "process " + ti["action"]
-            why = _typed("OpenClaw's", action, ti["command"], devin=True) or line and _typed(
-                "OpenClaw's", action, line.replace(UNKNOWN, ""), devin=True)
+            instead = ("send plain text, each line ending in \\n. Use process kill to interrupt, or process write "
+                       "with eof: true to end input after the write.")
+            why = _typed("OpenClaw's", action, ti["command"], devin=True, instead=instead) or line and _typed(
+                "OpenClaw's", action, line.replace(UNKNOWN, ""), devin=True, instead=instead)
             if why:
                 return why
     return _blocked_tool(harness, name, raw)
@@ -2175,12 +2179,13 @@ def _twice(harness, name, ti):
     return None
 
 
-def _typed(who, name, text, devin=False):
+def _typed(who, name, text, devin=False, *, instead=None):
     """The reason text typed into a live terminal (Devin's write_to_process, Codex's write_stdin, agy's send_input,
     Hermes's process_manage, Copilot's write_bash and write_powershell; and a Devin exec command, should Devin type it)
     is denied in the hook, else None: a control character its line editor acts on or a history expansion (TYPED), or
     state it sets in the shell (_sets_state). Called on a call's own text and on the line it may complete
-    (typed_line). Devin's and Copilot's are read as they type (`devin`); the others' once a line ends (\n, a Ctrl-O, a ^D that flushes it), so a key typed alone (q, y,
+    (typed_line). Devin's, Copilot's and OpenClaw's are read as they type (`devin`); the others' once a line ends
+    (\n, a Ctrl-O, a ^D that flushes it), so a key typed alone (q, y,
     Esc, Tab, an arrow) isn't held here, nor a ^C or ^D alone, which only interrupts or ends the program; the line a
     key alone left UNKNOWN (typed_rest) is the signer's to hold (the callers read it without that mark)."""
     typing = name != "exec"
@@ -2198,10 +2203,11 @@ def _typed(who, name, text, devin=False):
                 "option, PATH or a sourced file) that changes what a later line runs, and Tracekit decides each call "
                 "alone; type the commands themselves.")
     if typed:
+        instead = instead or ("send plain text, each line ending in \\n "
+                              "(a ^C clears a line an earlier call left such a key in).")
         return (f"Blocked by Tracekit: {who} {name} {'types' if typing else 'sends'} a control character "
                 f"({typed.group()!r}), which a terminal's line editor acts on (erasing, discarding or completing "
-                "text), so Tracekit can't read the line that runs; send plain text, each line ending in \\n (a ^C "
-                "clears a line an earlier call left such a key in).")
+                f"text), so Tracekit can't read the line that runs; {instead}")
     return None
 
 
