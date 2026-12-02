@@ -3361,7 +3361,7 @@ def _kubectl_at(name, args):
     None."""
     if name in ("microk8s.kubectl", "kubecolor"):
         return 0
-    if name in ("microk8s", "k3s", "k0s") and args[:1] in (["kubectl"], ["kc"] if name == "k0s" else []):
+    if name in ("microk8s", "k3s", "k0s") and (args[:1] == ["kubectl"] or name == "k0s" and args[:1] == ["kc"]):
         return 1
     if name == "minikube" and "kubectl" in args:
         k = args.index("kubectl") + 1

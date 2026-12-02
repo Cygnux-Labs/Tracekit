@@ -22,6 +22,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from factories import wait_for  # noqa: E402
 from tracekit import cli, observe, view  # noqa: E402
+from tracekit.core import one_line  # noqa: E402
 from tracekit.sdk.client import Client  # noqa: E402
 from tracekit.signer import service as svc  # noqa: E402
 from tracekit.why import import_v2  # noqa: E402
@@ -3012,6 +3013,15 @@ class InvisibleCharacters(unittest.TestCase):
                     self.assertEqual(raw, 0)   # nothing invisible, nothing past ASCII: every one is \uXXXX text
                     self.assertEqual(shown, "a\\u{e0041}b\\u00adc\\u2028d\\ufe0fe\\u3164")
                     self.assertEqual(kept, "t\tn\nr\r")
+
+    def test_an_imported_name_keeps_its_override_and_escape_in_the_record_and_shows_them_escaped(self):
+        """An OTLP import records a name as sent (docs/otel.md); a person sees it escaped in the viewer and cleaned to
+        one line in the terminal."""
+        needs_node(self)
+        name = "Bash\N{RIGHT-TO-LEFT OVERRIDE}\x1b[31m"
+        self.assertEqual(page_js(["esc"], f"process.stdout.write(esc({json.dumps(name)}));"), "Bash\\u202e\\u001b[31m")
+        shown = one_line(name)
+        self.assertTrue(shown.isprintable() and "\N{RIGHT-TO-LEFT OVERRIDE}" not in shown and "\x1b" not in shown, shown)
 
     def test_an_emoji_keeps_its_one_presentation_selector(self):
         """Escaping every variation selector showed a warning sign, a heart or a check mark with its selector escaped.

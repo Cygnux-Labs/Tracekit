@@ -599,7 +599,7 @@ def _hook_commands(harness, path):
         argv = _gptme_argv(path)
         return [shlex.join(argv)] if argv else []
     if harness in agent_hooks.PLUGIN_TOOLS:
-        m = re.search(r"^const commands = (.*);$", install.agent_file(path).decode("utf-8", "replace"), re.M)
+        m = re.search(r"^const commands = (.*);\r?$", install.agent_file(path).decode("utf-8", "replace"), re.M)
         return list(_loads(m.group(1)).values()) if m else []
     hooks = _harness_hooks(harness, _config(harness, path))
     return [h["command"] for lst in hooks.values() for g in lst

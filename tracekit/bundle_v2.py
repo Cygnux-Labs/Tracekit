@@ -392,6 +392,8 @@ def bundle(storage, tenant, run_id, note, run_set=None, tenant_salt=None, with_r
             **({"runs": len(runs), "registry_leaves": run_set[1] - run_set[0]} if run_set else {}),
             "verifier_min_version": need, "raised_by": [] if prior else raised_by(events, need, layout),
             "verifier_min_version_full": full}
+    if run_id and not run_set and len(runs) == 1 and runs.get(run_name(tenant, run_id)):   # the verifier's `only`
+        info["head_run_seq"] = runs[run_name(tenant, run_id)][-1]["event"]["run_seq"]   # the `n` of VERIFIED TO HEAD n (open)
     if kept is not None and run_ids == [run_id] and not run_set:
         first, last = ends[run_name(tenant, run_id)]
         info["kept"] = {"count": count, "first": first, "last": last, "data": data[run_name(tenant, run_id)],

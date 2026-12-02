@@ -191,7 +191,8 @@ class Sentences(unittest.TestCase):
 
     def test_a_held_call_a_person_approved_is_told_when_it_ran(self):
         said = self.say(decision("ask", ["TK-A039"]), rec("approval.request", approval_id="apr-1", decision_id="d1"),
-                        rec("approval.consumed", tool_use_id="t1"), rec("tool.result", tool_use_id="t1", ok=True))
+                        {"event": dict(rec("approval.consumed", approval_id="apr-1")["event"], tool_call_id="t1")},
+                        rec("tool.result", tool_use_id="t1", ok=True))
         self.assertEqual([k for k, _ in said], ["ask", "did"])
         self.assertTrue(said[1][1].startswith("Your agent just did this: dropping, truncating or deleting"), said)
 
@@ -433,7 +434,8 @@ class Channels(unittest.TestCase):
             decision("allow", ["TK-F034"], tool="@everyone", tid="t1"),
             decision("ask", ["TK-A056"], tool="@here", tid="t2", did="d2"),
             rec("approval.request", seq=2, approval_id="apr-1", decision_id="d2", rule_ids=["TK-A056"]),
-            rec("approval.consumed", seq=3, tool_use_id="t2"),
+            {"event": dict(rec("approval.consumed", seq=3, approval_id="apr-1")["event"], tool_call_id="t2"),
+             "hash": "h3"},   # the call id at the top, where the signer writes it
             rec("tool.result", seq=4, tool_use_id="t2", ok=True),
             decision("deny", ["TK-S004"], tool="<@123> [click](https://evil.example) *bold* `code`", tid="t3"),
             rec("capture.gap", seq=5, kind="tailer_lost", reason="the tailer stopped"),
