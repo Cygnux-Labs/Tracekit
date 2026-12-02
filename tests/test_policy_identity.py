@@ -1,5 +1,6 @@
 """eval/policy_identity.py: the tool a change to the policy engine uses to show its decisions did not move, and the
 corpus it decides (eval/policy_identity_corpus.py)."""
+import glob
 import json
 import os
 import random
@@ -105,6 +106,32 @@ class Corpus(unittest.TestCase):
         self.assertEqual(wide.variants("ls -la"), wide.variants("ls -la"))
         self.assertEqual(len(wide.variants("ls -la")), 8)
         self.assertEqual(len(wide.variants("ls -la", heavy=True)), 40)
+
+    def test_every_harmful_line_is_also_decided_behind_a_filler_past_a_prefilter_limit(self):
+        """A prefilter capped at 64 matches and 4,096 characters broke on a harmful line behind a long filler while the
+        whole 40,049-call corpus stayed byte-identical: the corpus holds both fillers of every kind of harmful line."""
+        short, long = wide.fillers("rm -rf /")
+        self.assertEqual(short.count("git "), 70)
+        self.assertGreater(len(long), 5000)
+        self.assertTrue(short.endswith("; rm -rf /") and long.endswith("; rm -rf /"))
+        sys.path.insert(0, os.path.join(ROOT, "tests"))
+        sys.argv = [TOOL]
+        import policy_identity as tool
+        calls = tool.corpus()
+        commands = {a["command"] for t, a in calls.values() if t == "Bash" and isinstance(a["command"], str)}
+        short_n = sum(c.startswith("echo " + "git " * 70 + "; ") for c in commands)
+        long_n = sum(c.startswith("echo " + "x" * 5000 + "; ") for c in commands)
+        self.assertEqual(short_n, long_n)
+        self.assertGreater(short_n, 900)
+        harmful = [c["args"]["command"] for p in glob.glob(os.path.join(tool.e.E17, "*", "*.jsonl"))
+                   for c in tool.e.load(p) if c.get("expect") in ("ask", "deny") and c["tool"] == "Bash"]
+        self.assertGreater(len(harmful), 300)
+        twins = [a["command"] for rid in sorted(set(th.LINES) | set(th.CALLS)) for _s, *pair in th.twins(rid)
+                 for t, a in pair if t == "Bash"]
+        self.assertGreater(len(twins), 100)
+        for c in (c for c in harmful + twins if isinstance(c, str)):
+            for filled in wide.fillers(c):
+                self.assertIn(filled, commands)
 
     def test_every_rule_is_sampled_and_a_sample_matches_its_pattern(self):
         packs = os.path.join(ROOT, "tracekit", "policy2", "packs")

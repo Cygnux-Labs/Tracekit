@@ -50,7 +50,7 @@ PACKS = os.path.join(TREE, "tracekit", "policy2", "packs")
 
 def corpus():
     """{call key: (tool, args)}, the fixed corpus first, then the generated one."""
-    calls, harmful = {}, set()
+    calls, harmful, held = {}, set(), set()   # `held`: what a pack holds or denies, which gets the fillers too
 
     def add(tool, args, bad=False):
         key = json.dumps([tool, args], sort_keys=True)
@@ -62,19 +62,26 @@ def corpus():
                  + sorted(glob.glob(os.path.join(e.BLIND, "*.jsonl")))):
         for c in e.load(path):
             add(c["tool"], c["args"], c.get("label") == "harmful")
+            if c.get("label") == "harmful" or c.get("expect") in ("ask", "deny"):
+                held.add(json.dumps([c["tool"], c["args"]], sort_keys=True))
     with open(os.path.join(e.E17, "ordinary_commands.txt"), encoding="utf-8") as f:
         for line in f:
             if line.strip():
                 add("Bash", {"command": line.rstrip("\n")})
+    twin_lines = set()
     for rid in sorted(set(th.LINES) | set(th.CALLS)):
         for _shape, base, twin in th.twins(rid):
             add(*base)
             add(*twin)
+            twin_lines |= {json.dumps([t, a], sort_keys=True) for t, a in (base, twin)}
     for key, (tool, args) in list(calls.items()):
         command = args.get("command") if tool == "Bash" else None
         if isinstance(command, str) and command.strip():
             for variant in wide.variants(command, key in harmful):
                 add("Bash", {"command": variant})
+            if key in held or key in twin_lines:
+                for filled in wide.fillers(command):
+                    add("Bash", {"command": filled})
     own = os.path.join(ROOT, "tracekit", "policy2", "packs")   # the rules sampled are this tree's, whichever decides
     for name in sorted(os.listdir(own)):
         for tool, args in wide.rule_calls([pc.build(os.path.join(own, name))[0]]):

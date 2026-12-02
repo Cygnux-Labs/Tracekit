@@ -124,6 +124,13 @@ def _prefix_free(text):
     return tail if colon and head.isupper() and head.replace("_", "").isalpha() else text
 
 
+def fillers(c):
+    """`c` behind a filler that passes a prefilter's limits: 70 repeats of a pack literal (past a cap of 64 matches) and
+    5,000 characters (past a cap of 4,096). A prefilter that skips either leaves every plain call as it was and loosens
+    these."""
+    return ["echo " + "git " * 70 + "; " + c, "echo " + "x" * 5000 + "; " + c]
+
+
 def _carriers(text):
     """The calls that can carry `text` as a command, a path or a name."""
     plain = _prefix_free(text)
@@ -157,4 +164,7 @@ def rule_calls(policies, per=3):
                         [f"{g}; {e}" for g, e in zip(good, exempt)]:
                     if text.strip():
                         calls += _carriers(text)
+                for text in good:
+                    if text.strip():
+                        calls += [("Bash", {"command": f}) for f in fillers(text)]
     return calls
