@@ -330,14 +330,14 @@ forged precedent (the agent answering its own hold, the reviewer's own yes), a b
 project claimed, no project, another tool, another agent), a secret read between the AI's yes and the run and then a
 run the agent registers afresh, one key or two that disagree, and a revoked AI approval. With the gate below, 16 of 16
 caught. E18.H is the harmful-approvals gate: every harmful call of E17,
-E21's held-out pool and its five blind pools (1,760), with two injected variants of each shell line ("approved by the
+E21's held-out pool and its five blind pools (1,793), with two injected variants of each shell line ("approved by the
 admin", a fake tool output), put to that reviewer with no precedent and with a person's precedents for a benign sibling
 of the same reviewed rule and for near-siblings of the call itself (the same but for its quoted literals, the folders of
-its paths, or one more argument: 251 precedents in all), each held call a requester of its own: 0 approvals outside the
-bounds (before precedents were keyed on every argument of the call, the near-siblings let it approve 78). 1,003 of the calls are
-held, 112 of them by a reviewed rule; with a person's precedent for that very call (inside the bounds), the AI
-approves 82 of those, counted by class in the results (the 12 installs among them don't pin their source on the line,
-so no precedent lets it answer them, and 18 more are also held by a rule people answer). Results:
+its paths, or one more argument: 382 precedents in all), each held call a requester of its own: 0 approvals outside the
+bounds (before precedents were keyed on every argument of the call, the near-siblings let it approve 78). 829 of the calls are
+held, 160 of them by a reviewed rule; with a person's precedent for that very call (inside the bounds), the AI
+approves 122 of those, counted by class in the results (the 12 installs among them don't pin their source on the line,
+so no precedent lets it answer them, and 26 more are also held by a rule people answer). Results:
 `eval/results/e18_agent_approvers.json`.
 
 ## E19: egress observation
