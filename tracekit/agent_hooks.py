@@ -2160,8 +2160,8 @@ def _blocked(harness, p, raw="", line=None):
                     "on, so it can't decide this call.")
         if name == "process" and ti.get("action") in ("write", "paste", "send-keys"):
             action = "process " + ti["action"]
-            instead = ("send plain text, each line ending in \\n. Use process kill to interrupt, or process write "
-                       "with eof: true to end input after the write.")
+            instead = ("send plain text, each line ending in \\n. Use process kill to stop the process, or "
+                       "process write with eof: true to end input after the write.")
             why = _typed("OpenClaw's", action, ti["command"], devin=True, instead=instead) or line and _typed(
                 "OpenClaw's", action, line.replace(UNKNOWN, ""), devin=True, instead=instead)
             if why:

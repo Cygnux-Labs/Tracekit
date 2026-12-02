@@ -442,7 +442,7 @@ class Mapping(HarnessCase):
                 code, _, err = self.hook("openclaw", dict(base, tool_use_id=f"tc-edit-{n}", tool_input=ti))
                 self.assertEqual(code, 2, err)
                 self.assertIn(f"control character ({byte!r})", err)
-                self.assertIn("process kill to interrupt", err)
+                self.assertIn("process kill to stop the process", err)
                 self.assertIn("process write with eof: true to end input", err)
                 self.assertNotIn("^C clears", err)
                 self.assertEqual(self.sent, [])

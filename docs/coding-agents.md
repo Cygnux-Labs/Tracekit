@@ -856,7 +856,9 @@ with their text as the command, combined with unfinished input in that process w
 as literal text, hex bytes decoded as UTF-8, then keys. The hook renders printable keys and fixed controls as OpenClaw
 sends them and recognizes terminal escape sequences by their initial ESC. For `write`, `paste` and `send-keys`, it
 converts CR to LF, then rejects all C0 controls except LF, as well as DEL and C1. That includes Tab, Escape, arrow
-keys, `C-c` and `C-d`, even when sent alone. `send-keys` and `submit` are `Bash` marked typed, which the v2 engine
+keys, `C-c` and `C-d`, even when sent alone. The same check rejects interactive Bash history expansions (including a
+leading `^`) and text that sets or replays shell state, such as alias definitions and `PATH` assignments.
+`send-keys` and `submit` are `Bash` marked typed, which the v2 engine
 holds for a person unless the policy denies them; the v1 hook blocks them. `kill`, `list`, `poll`, `log`, `clear` and
 `remove` stay `process`. The hook allows only the recorded `terminal` actions (`list` and `close`). It uses OpenClaw's configured
 agent workspace to resolve relative paths and the trimmed `exec` working directory. `read`, `write` and `edit` decode
