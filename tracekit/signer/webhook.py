@@ -16,7 +16,7 @@ instead: a cursor over the record log that moves only once the endpoint took a b
 once, across outages and restarts, as OCSF Incident Findings (class 2005, `finding_info_list[0].uid` the incident id) or
 Slack messages. Operator notes (`reason`) never leave.
 
-The same Sender delivers signer notices to desktop, feed, Slack and email channels. Email uses SMTP with verified TLS,
+The same Sender delivers signer notices to desktop, feed, Slack, Discord and email channels. Email uses SMTP with verified TLS,
 or plaintext to a loopback relay with `security: none`; its credentials come from notice.py's checked secret file
 settings.
 """
@@ -24,6 +24,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import queue
 import smtplib
@@ -33,7 +34,7 @@ import time
 import urllib.error
 import urllib.request
 from email.message import EmailMessage
-from email.utils import formatdate, make_msgid
+from email.utils import formatdate, make_msgid, mktime_tz, parsedate_tz
 
 from tracekit import __version__
 from tracekit.deploy import files
@@ -125,15 +126,107 @@ def slack(r, related=()):
     return "`" + _slack(" · ".join(str(x) for x in parts if x)).replace("`", "'") + "`"
 
 
+DISCORD_MAX = 2000
+DISCORD_FLAGS = 4   # SUPPRESS_EMBEDS: never render link preview cards for URLs in agent text
+_DISCORD_ESCAPE = str.maketrans({ch: f"\\{ch}" for ch in "\\`*_~|<>[]@"})
+
+
+def _discord(text):
+    """`text` as Discord Markdown shows it literally: no mention, masked link or markup a tool name could carry."""
+    return text.translate(_DISCORD_ESCAPE)
+
+
+def _trailing_backslashes(text, pos):
+    n = 0
+    while pos - 1 - n >= 0 and text[pos - 1 - n] == "\\":
+        n += 1
+    return n
+
+
+def _discord_truncate(body, suffix="", limit=DISCORD_MAX):
+    """Fit `body + suffix` within `limit`, cutting `body` in the middle while keeping `suffix` and escape pairs intact."""
+    if len(body) + len(suffix) <= limit:
+        return body + suffix
+    budget = limit - len(suffix)
+    head_len = (budget - 1) // 2
+    tail_len = budget - 1 - head_len
+    h = head_len
+    if _trailing_backslashes(body, h) % 2 == 1 and h > 0:
+        h -= 1
+    t = len(body) - tail_len
+    if _trailing_backslashes(body, t) % 2 == 1 and t < len(body):
+        t += 1
+    return f"{body[:h]}\u2026{body[t:]}{suffix}"
+
+
+def _discord_line(sentence, link, limit=DISCORD_MAX):
+    """One escaped Discord notice line within `limit`, keeping the sentence tail and `[see it: ...]` link intact."""
+    return _discord_truncate(_discord(sentence), f" {link}", limit)
+
+
+def _discord_chunks_counted(lines, limit=DISCORD_MAX):
+    """Pack `lines` into `[(chunk, line_count), ...]` of at most `limit` characters for Discord's message cap."""
+    chunks, current = [], []
+    cur_len = 0
+    for line in lines:
+        added = len(line) + (1 if current else 0)
+        if current and cur_len + added > limit:
+            chunks.append(("\n".join(current), len(current)))
+            current, cur_len = [line], len(line)
+        else:
+            current.append(line)
+            cur_len += added
+    if current:
+        chunks.append(("\n".join(current), len(current)))
+    return chunks
+
+
+class _Status(int):
+    """HTTP status integer carrying optional capped `retry_after` seconds from a 429 response."""
+
+    def __new__(cls, code, retry_after=None):
+        obj = super().__new__(cls, code)
+        obj.retry_after = retry_after
+        return obj
+
+
+def _retry_after(err):
+    """Wait seconds from a 429's Retry-After header (seconds or HTTP-date) or JSON `retry_after`, capped at BACKOFF_S[1]."""
+    raw = err.headers.get("Retry-After") if getattr(err, "headers", None) else None
+    if raw is not None:
+        raw = raw.strip()
+        val = None
+        try:
+            val = float(raw)
+        except ValueError:
+            parsed = parsedate_tz(raw)
+            if parsed is not None:
+                val = mktime_tz(parsed) - time.time()
+        if val is not None and math.isfinite(val):
+            return min(max(val, 0.0), BACKOFF_S[1])
+    try:
+        body = json.loads(err.read(4096).decode("utf-8", "replace"))
+        val = body.get("retry_after") if isinstance(body, dict) else None
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+            return min(max(float(val), 0.0), BACKOFF_S[1])
+    except Exception:
+        pass
+    return None
+
+
 def post(url, body, secret=None):
     """POST `body` (signed when there is a secret); the HTTP status, 0 when the endpoint can't be reached."""
-    headers = {"Content-Type": "application/json", **({"X-Tracekit-Signature": signature(secret, body)} if secret else {})}
+    headers = {"Content-Type": "application/json", "User-Agent": f"Tracekit/{__version__}",
+               **({"X-Tracekit-Signature": signature(secret, body)} if secret else {})}
     req = urllib.request.Request(url, data=body, method="POST", headers=headers)
     try:
         with no_redirect_opener().open(req, timeout=TIMEOUT_S) as r:
             return r.status
     except urllib.error.HTTPError as e:
-        return e.code
+        try:
+            return _Status(e.code, _retry_after(e)) if e.code == 429 else e.code
+        finally:
+            e.close()
     except OSError:   # unreachable, reset or timed out
         return 0
 
@@ -190,7 +283,8 @@ def load(section, base, path):
     for w in section if isinstance(section, list) else [None]:
         slack_ = isinstance(w, dict) and w.get("format") == "slack"
         if not (isinstance(w, dict) and set(w) == {"format", "events", "secret_file"} | (set() if slack_ else {"url"})
-                and (slack_ or isinstance(w["url"], str) and not remote_url_error(w["url"]) and w["format"] == "ocsf")
+                and (slack_ or isinstance(w["url"], str) and not notice.has_bad_url_chars(w["url"])
+                     and not remote_url_error(w["url"]) and w["format"] == "ocsf")
                 and isinstance(w["events"], list) and w["events"] and set(w["events"]) <= set(EVENTS)
                 and (not slack_ or w["events"] == ["incident"]) and isinstance(w["secret_file"], str)):
             raise ValueError(f"{path}: each webhook is {{url (https, or http to loopback), format: ocsf, events (of "
@@ -202,7 +296,7 @@ def load(section, base, path):
             raise ValueError(f"{path}: {w['secret_file']} is empty")
         if slack_:
             url = secret.decode("utf-8", "replace")
-            if not url.startswith("https://") or remote_url_error(url):
+            if notice.has_bad_url_chars(url) or not url.startswith("https://") or remote_url_error(url):
                 raise ValueError(f"{path}: {w['secret_file']} does not hold an https Slack webhook URL")
             out.append({"url": url, "events": ["incident"], "secret": None, "format": "slack"})
         else:
@@ -215,8 +309,8 @@ class Sender:
     Counter by reason (queue_full, failed, refused, shutdown)."""
 
     def __init__(self, url, events, secret, dropped, fmt="ocsf", home=None, person_wait_s=None, holds=None):
-        """`fmt`: ocsf, or a notice.py channel (desktop, feed, slack, email): `events` are then notice kinds, and
-        `url` the channel's address (a file, URL, or email settings)."""
+        """`fmt`: ocsf, or a notice.py channel (desktop, feed, slack, discord, email): `events` are then notice kinds,
+        and `url` the channel's address (a file, URL, or email settings)."""
         self.url, self.events, self.secret, self.dropped, self.fmt = url, set(events), secret, dropped, fmt
         self.home = home   # the data dir whose viewer a notice links to (notice.see)
         self.words = notice.Words(person_wait_s, holds) if fmt != "ocsf" else None
@@ -272,35 +366,44 @@ class Sender:
                     if not self._ask_pending:
                         self._wake.clear()
             try:
-                body = self._body(batch)
+                parts = self._parts(batch)
             except Exception:   # a record this mapping does not know: count it, keep going
                 self.dropped.inc("failed", len(batch))
                 continue
-            for attempt in range(RETRIES):
-                try:
-                    status = self._send(body)
-                except Exception as e:
-                    status = 0
-                    if not self._send_warned:
-                        logging.getLogger(__name__).warning(
-                            "tracekit signer: delivery failed (%s, %s)", self.fmt, type(e).__name__)
-                        self._send_warned = True
-                if 200 <= status < 300:
-                    self._send_warned = False
-                    if self.fmt == "email":
-                        self._email_warned = False
-                    break
-                if self.fmt == "email" and 500 <= status < 600:
-                    self.dropped.inc("refused", len(batch))
-                    break
-                if 400 <= status < 500 and status not in (408, 429):   # refused: sending it again won't help
-                    self.dropped.inc("failed", len(batch))
-                    break
-                if attempt + 1 == RETRIES:
-                    self.dropped.inc("failed", len(batch))
-                elif self._stop.wait(min(BACKOFF_S[0] * 2 ** attempt, BACKOFF_S[1])):
-                    self.dropped.inc("shutdown", len(batch))
+            for idx, (body, count) in enumerate(parts):
+                remaining = sum(n for _, n in parts[idx:])
+                if idx and self._stop.is_set():
+                    self.dropped.inc("shutdown", remaining)
                     return
+                for attempt in range(RETRIES):
+                    try:
+                        status = self._send(body)
+                    except Exception as e:
+                        status = 0
+                        if not self._send_warned:
+                            logging.getLogger(__name__).warning(
+                                "tracekit signer: delivery failed (%s, %s)", self.fmt, type(e).__name__)
+                            self._send_warned = True
+                    if 200 <= status < 300:
+                        self._send_warned = False
+                        if self.fmt == "email":
+                            self._email_warned = False
+                        break
+                    if self.fmt == "email" and 500 <= status < 600:
+                        self.dropped.inc("refused", count)
+                        break
+                    if 400 <= status < 500 and status not in (408, 429):   # refused: sending it again won't help
+                        self.dropped.inc("failed", count)
+                        break
+                    if attempt + 1 == RETRIES:
+                        self.dropped.inc("failed", count)
+                    else:
+                        retry_after = getattr(status, "retry_after", None) if status == 429 else None
+                        delay = retry_after if retry_after is not None else min(
+                            BACKOFF_S[0] * 2 ** attempt, BACKOFF_S[1])
+                        if self._stop.wait(delay):
+                            self.dropped.inc("shutdown", remaining)
+                            return
             if self.fmt == "email":
                 self._wake.wait(EMAIL_BATCH_GAP_S)
                 if self._stop.is_set():
@@ -317,18 +420,29 @@ class Sender:
             return json.dumps([[*r["said"], r["notice_kind"]] for r in batch]).encode()
         return json.dumps([r["said"] for r in batch]).encode()   # [sentence, viewer fragment]
 
+    def _parts(self, batch):
+        """List of `(body_bytes, record_count)` to send for `batch`; Discord chunks once so retries resume per chunk."""
+        if self.fmt == "discord":
+            lines = [_discord_line(t, notice.see(self.home, frag, token=False)) for t, frag in (r["said"] for r in batch)]
+            return [(json.dumps({"content": chunk, "allowed_mentions": {"parse": []},
+                                 "flags": DISCORD_FLAGS}).encode(), n) for chunk, n in _discord_chunks_counted(lines)]
+        return [(self._body(batch), len(batch))]
+
     def _send(self, body):
         """The status of delivering `body`: a POST, or 200 once a local channel has it (a failure there is 500: retried)."""
         if self.fmt == "ocsf":
             return post(self.url, body, self.secret)
+        if self.fmt == "discord":
+            return post(self.url, body)
         said = json.loads(body)
         if self.fmt == "email":
             config = dict(self.url, subject=EMAIL_ASK_SUBJECT if any(kind == "ask" for _, _, kind in said)
                           else EMAIL_SUBJECT)
             texts = [f"{text} {notice.see(self.home, frag, token=False)}" for text, frag, _ in said]
             return email(config, texts, self._email_failure)
-        # Shared channels get no token: the viewer's token is the person's, and they are not where it belongs.
-        texts = [f"{t} {notice.see(self.home, frag, token=self.fmt != 'slack')}" for t, frag in said]
+        # Only local channels carry the viewer token; shared channels never do.
+        token = self.fmt in ("desktop", "feed")
+        texts = [f"{t} {notice.see(self.home, frag, token=token)}" for t, frag in said]
         if self.fmt == "slack":
             return post(self.url, json.dumps({"text": "\n".join(_slack(t) for t in texts)}).encode())
         try:

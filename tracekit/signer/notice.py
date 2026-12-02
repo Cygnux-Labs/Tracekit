@@ -5,6 +5,7 @@ made the call, because the sentence comes from the signer's records and not from
               desktop: true,                  # a desktop notification on the signer's machine
               feed: true,                     # data_dir/notices.jsonl, what `tracekit watch` prints
               slack: {secret_file: slack.url},   # the Slack incoming-webhook URL (https) is the secret
+              discord: {secret_file: discord.url, events: [ask]},   # the Discord webhook URL (https)
               email: {server: smtp.example.org, port: 587, from: tracekit@example.org, to: me@example.org,
                       security: starttls, events: [ask], secret_file: smtp.secret}}   # optional AUTH over TLS
 
@@ -29,6 +30,7 @@ import sys
 import threading
 import time
 from email.utils import parseaddr
+from urllib.parse import urlsplit
 
 from tracekit import spool
 from tracekit.client import remote_url_error
@@ -49,7 +51,7 @@ def dev():
     $TRACEKIT_NOTIFY=1: a desktop notification can't be clicked open, so the links live in the agent's window and the
     feed."""
     on = os.environ.get(OFF_ENV, "").strip().lower() in ("1", "on", "true", "yes")
-    return {"events": list(KINDS), "desktop": on, "feed": True, "slack": None, "email": None}
+    return {"events": list(KINDS), "desktop": on, "feed": True, "slack": None, "email": None, "discord": None}
 
 
 @functools.lru_cache(maxsize=1)
@@ -393,25 +395,67 @@ def _smtp_host(server):
     return True
 
 
+def has_bad_url_chars(url):
+    return (not url.isascii()) or any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7f for c in url)
+
+
+def _read_secret_file(secret_file, base, path, private=False):
+    """Open and read `secret_file` under `base`, refusing group/other permissions on Unix when `private`."""
+    secret_path = os.path.join(base, secret_file)
+    with open(secret_path, encoding="utf-8") as f:
+        if private and os.name != "nt" and os.fstat(f.fileno()).st_mode & 0o077:
+            raise ValueError(f"{path}: {secret_file} is readable by other users; chmod 600 {secret_file}")
+        return f.read()
+
+
+def _load_webhook_url(entry, base, path, name, private=False, extra_keys=()):
+    """Read and validate an incoming-webhook URL (`https`, ASCII, no userinfo/whitespace/control chars) from `{secret_file}`."""
+    if not (isinstance(entry, dict) and "secret_file" in entry and set(entry) <= {"secret_file", *extra_keys}
+            and isinstance(entry["secret_file"], str) and entry["secret_file"]):
+        extra = "".join(f", {k}" for k in extra_keys)
+        raise ValueError(f"{path}: notices.{name} is {{secret_file (holding the {name.capitalize()} webhook URL){extra}}}")
+    url = _read_secret_file(entry["secret_file"], base, path, private=private).strip()
+    if has_bad_url_chars(url):
+        raise ValueError(f"{path}: {entry['secret_file']} contains non-ASCII, whitespace or control characters in the "
+                         f"{name.capitalize()} webhook URL")
+    if not url.startswith("https://") or remote_url_error(url):
+        raise ValueError(f"{path}: {entry['secret_file']} does not hold an https {name.capitalize()} webhook URL")
+    if name == "discord":
+        parts = urlsplit(url).path.split("/")
+        if not (len(parts) == 5 and parts[:3] == ["", "api", "webhooks"]
+                and parts[3] not in ("", ".", "..") and parts[4] not in ("", ".", "..")):
+            raise ValueError(f"{path}: {entry['secret_file']} does not hold a Discord webhook URL "
+                             "(/api/webhooks/<id>/<token>)")
+    return url
+
+
+def _channel_events(entry, path, name):
+    events = entry.get("events", ["ask"])
+    if not (isinstance(events, list) and events and set(events) <= set(KINDS)):
+        raise ValueError(f"{path}: notices.{name}.events is a non-empty list of {', '.join(KINDS)}")
+    return events
+
+
 def load(section, base, path):
-    """The checked `notices` section of signer.yaml: desktop, feed, Slack and email channels."""
+    """The checked `notices` section of signer.yaml: desktop, feed, Slack, Discord and email channels."""
     if section is None:
         return None
-    keys = {"events", "desktop", "feed", "slack", "email"}
+    keys = {"events", "desktop", "feed", "slack", "discord", "email"}
     if not (isinstance(section, dict) and set(section) <= keys and isinstance(section.get("events", []), list)
             and set(section.get("events", [])) <= set(KINDS) and all(
                 isinstance(section.get(k, False), bool) for k in ("desktop", "feed"))
             and isinstance(section.get("slack", {}), dict) and set(section.get("slack", {})) <= {"secret_file"}
             and isinstance(section.get("email", {}), dict)):
         raise ValueError(f"{path}: notices is {{events (of {', '.join(KINDS)}), desktop, feed (true or false), "
-                         "slack: {secret_file (holding the Slack webhook URL)}, email: {server, port, from, to, "
-                         "security, events, secret_file}}")
-    url = None
-    if section.get("slack"):
-        with open(os.path.join(base, section["slack"]["secret_file"]), encoding="utf-8") as f:
-            url = f.read().strip()
-        if not url.startswith("https://") or remote_url_error(url):
-            raise ValueError(f"{path}: {section['slack']['secret_file']} does not hold an https Slack webhook URL")
+                         "slack: {secret_file (holding the Slack webhook URL)}, "
+                         "discord: {secret_file (holding the Discord webhook URL), events}, "
+                         "email: {server, port, from, to, security, events, secret_file}}")
+    url = _load_webhook_url(section["slack"], base, path, "slack") if section.get("slack") else None
+    discord = None
+    if "discord" in section:
+        discord_url = _load_webhook_url(
+            section["discord"], base, path, "discord", private=True, extra_keys=("events",))
+        discord = {"url": discord_url, "events": _channel_events(section["discord"], path, "discord")}
     email = None
     if section.get("email"):
         email = dict(section["email"])
@@ -424,9 +468,7 @@ def load(section, base, path):
             raise ValueError(f"{path}: notices.email.server is one SMTP host name or IP address")
         if security not in ("starttls", "tls", "none"):
             raise ValueError(f"{path}: notices.email.security is starttls, tls or none")
-        events = email.get("events", ["ask"])
-        if not (isinstance(events, list) and events and set(events) <= set(KINDS)):
-            raise ValueError(f"{path}: notices.email.events is a non-empty list of {', '.join(KINDS)}")
+        events = _channel_events(email, path, "email")
         port = email.get("port", 465 if security == "tls" else 25 if security == "none" else 587)
         if type(port) is not int or not 1 <= port <= 65535:
             raise ValueError(f"{path}: notices.email.port is an integer from 1 to 65535")
@@ -443,21 +485,18 @@ def load(section, base, path):
             secret_file = email["secret_file"]
             if not isinstance(secret_file, str) or not secret_file:
                 raise ValueError(f"{path}: notices.email.secret_file is a non-empty file name")
-            with open(os.path.join(base, secret_file), encoding="utf-8") as f:
-                if os.name != "nt" and os.fstat(f.fileno()).st_mode & 0o077:
-                    raise ValueError(f"{path}: {secret_file} is readable by other users; chmod 600 {secret_file}")
-                credentials = f.read().splitlines()
+            credentials = _read_secret_file(secret_file, base, path, private=True).splitlines()
             if len(credentials) != 2 or not all(credentials) or not all(value.isascii() for value in credentials):
                 raise ValueError(f"{path}: {secret_file} must hold a username and password, one per line")
             credentials = tuple(credentials)
         email = {"server": server, "port": port, "from": email["from"], "to": email["to"],
                  "security": security, "credentials": credentials, "events": events}
     return {"events": section.get("events") or list(KINDS), "desktop": section.get("desktop", False),
-            "feed": section.get("feed", False), "slack": url, "email": email}
+            "feed": section.get("feed", False), "slack": url, "discord": discord, "email": email}
 
 
 def targets(notices, data_dir):
-    """[(format, address, events)] for enabled desktop, feed, Slack and email notice channels."""
+    """[(format, address, events)] for enabled desktop, feed, Slack, Discord and email notice channels."""
     if not notices:
         return []
     events = set(notices["events"])
@@ -465,6 +504,9 @@ def targets(notices, data_dir):
         ("desktop", "") if notices["desktop"] else (None, None),
         ("feed", os.path.join(data_dir, FEED)) if notices["feed"] else (None, None),
         ("slack", notices["slack"]) if notices["slack"] else (None, None)) if fmt]
+    if notices.get("discord"):
+        discord = notices["discord"]
+        targets.append(("discord", discord["url"], set(discord["events"])))
     if notices.get("email"):
         email = dict(notices["email"])
         targets.append(("email", email, set(email.pop("events"))))

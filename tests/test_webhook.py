@@ -275,8 +275,11 @@ class TestConfig(unittest.TestCase):
         ok = {"url": "https://siem.example.org/x", "format": "ocsf", "events": ["deny"], "secret_file": "s"}
         self.assertEqual(webhook.load([ok], d, "signer.yaml"),
                          [{"url": ok["url"], "events": ["deny"], "secret": b"k"}])
-        for bad in (dict(ok, format="cef"), dict(ok, url="http://siem.example.org/x"), dict(ok, events=[]),
-                    dict(ok, events=["everything"]), {k: v for k, v in ok.items() if k != "secret_file"}, ok):
+        for bad in (dict(ok, format="cef"), dict(ok, url="http://siem.example.org/x"),
+                    dict(ok, url="https://siem.example.org/x y"),
+                    dict(ok, url="https://siem.example.org/\u200bx"),
+                    dict(ok, events=[]), dict(ok, events=["everything"]),
+                    {k: v for k, v in ok.items() if k != "secret_file"}, ok):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 webhook.load(bad if bad is ok else [bad], d, "signer.yaml")
         with open(os.path.join(d, "slack"), "w", encoding="utf-8") as f:
