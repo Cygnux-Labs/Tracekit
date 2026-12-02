@@ -317,8 +317,8 @@ class Words:
                 return "doing", (f"{who} allowed this: {why} ({tool}).{basis}{said} Undo it before it runs: "
                                  f"`tracekit approvals revoke {aid}`."), frag
             return "deny", f"{who} rejected this and it did not run: {why} ({tool}).{said} `tracekit approvals show {aid}`.", frag
-        if t == "approval.consumed" and d.get("tool_use_id") in self.calls:
-            self.calls[d["tool_use_id"]][2] = True
+        if t == "approval.consumed" and e.get("tool_call_id") in self.calls:
+            self.calls[e["tool_call_id"]][2] = True
             return None
         if t == "ext" and d.get("name") == "approval.harness" and d.get("in_place_of_gap") and d.get("tool_call_id") in self.calls:
             self.calls[d["tool_call_id"]][2:] = [True, APPS.get(d.get("harness"), "the app")]
