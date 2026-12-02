@@ -148,8 +148,6 @@ def _discord_truncate(body, suffix="", limit=DISCORD_MAX):
     if len(body) + len(suffix) <= limit:
         return body + suffix
     budget = limit - len(suffix)
-    if budget <= 1:
-        return (body + suffix)[:limit - 1] + "\u2026"
     head_len = (budget - 1) // 2
     tail_len = budget - 1 - head_len
     h = head_len
@@ -163,7 +161,7 @@ def _discord_truncate(body, suffix="", limit=DISCORD_MAX):
 
 def _discord_line(sentence, link, limit=DISCORD_MAX):
     """One escaped Discord notice line within `limit`, keeping the sentence tail and `[see it: ...]` link intact."""
-    return _discord_truncate(_discord(sentence), f" {link}" if link else "", limit)
+    return _discord_truncate(_discord(sentence), f" {link}", limit)
 
 
 def _discord_chunks_counted(lines, limit=DISCORD_MAX):
@@ -171,9 +169,6 @@ def _discord_chunks_counted(lines, limit=DISCORD_MAX):
     chunks, current = [], []
     cur_len = 0
     for line in lines:
-        if len(line) > limit:
-            m = notice.SEE.search(line)
-            line = _discord_truncate(line[:m.start()], line[m.start():], limit) if m else _discord_truncate(line, "", limit)
         added = len(line) + (1 if current else 0)
         if current and cur_len + added > limit:
             chunks.append(("\n".join(current), len(current)))
@@ -184,11 +179,6 @@ def _discord_chunks_counted(lines, limit=DISCORD_MAX):
     if current:
         chunks.append(("\n".join(current), len(current)))
     return chunks
-
-
-def _discord_chunks(lines, limit=DISCORD_MAX):
-    """Pack `lines` into chunks of at most `limit` characters for Discord's message cap."""
-    return [chunk for chunk, _ in _discord_chunks_counted(lines, limit)]
 
 
 class _Status(int):
@@ -293,7 +283,7 @@ def load(section, base, path):
     for w in section if isinstance(section, list) else [None]:
         slack_ = isinstance(w, dict) and w.get("format") == "slack"
         if not (isinstance(w, dict) and set(w) == {"format", "events", "secret_file"} | (set() if slack_ else {"url"})
-                and (slack_ or isinstance(w["url"], str) and not notice._has_bad_url_chars(w["url"])
+                and (slack_ or isinstance(w["url"], str) and not notice.has_bad_url_chars(w["url"])
                      and not remote_url_error(w["url"]) and w["format"] == "ocsf")
                 and isinstance(w["events"], list) and w["events"] and set(w["events"]) <= set(EVENTS)
                 and (not slack_ or w["events"] == ["incident"]) and isinstance(w["secret_file"], str)):
@@ -306,7 +296,7 @@ def load(section, base, path):
             raise ValueError(f"{path}: {w['secret_file']} is empty")
         if slack_:
             url = secret.decode("utf-8", "replace")
-            if notice._has_bad_url_chars(url) or not url.startswith("https://") or remote_url_error(url):
+            if notice.has_bad_url_chars(url) or not url.startswith("https://") or remote_url_error(url):
                 raise ValueError(f"{path}: {w['secret_file']} does not hold an https Slack webhook URL")
             out.append({"url": url, "events": ["incident"], "secret": None, "format": "slack"})
         else:
@@ -382,6 +372,9 @@ class Sender:
                 continue
             for idx, (body, count) in enumerate(parts):
                 remaining = sum(n for _, n in parts[idx:])
+                if idx and self._stop.is_set():
+                    self.dropped.inc("shutdown", remaining)
+                    return
                 for attempt in range(RETRIES):
                     try:
                         status = self._send(body)
@@ -406,8 +399,8 @@ class Sender:
                         self.dropped.inc("failed", count)
                     else:
                         retry_after = getattr(status, "retry_after", None) if status == 429 else None
-                        delay = (min(max(retry_after, 0.0), BACKOFF_S[1]) if retry_after is not None
-                                 else min(BACKOFF_S[0] * 2 ** attempt, BACKOFF_S[1]))
+                        delay = retry_after if retry_after is not None else min(
+                            BACKOFF_S[0] * 2 ** attempt, BACKOFF_S[1])
                         if self._stop.wait(delay):
                             self.dropped.inc("shutdown", remaining)
                             return

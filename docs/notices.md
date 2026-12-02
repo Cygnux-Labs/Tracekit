@@ -57,7 +57,7 @@ By default the dev signer tells you in two places, both with the link: **the age
 | Feed | each sentence as a JSON line (`ts`, `text`) in `<data_dir>/notices.jsonl` (0600), which `tracekit watch` prints, with the whole link; on a terminal each link is a hyperlink that opens whole even where it wraps | the dev signer has it on; `feed: true` | `feed: false` (the dev signer's feed stays on) |
 | Desktop | text only, no link: a notification on the machine the signer runs on, `osascript` on macOS, `notify-send` on Linux where it is installed; none on Windows. A click on it opens nothing (macOS gives it to Script Editor), so it ends `Open it: tracekit view --dev` (an ask names its own command) and is cut at a word, 200 characters | `TRACEKIT_NOTIFY=1` (also `on`, `true`, `yes`) for the dev signer; `desktop: true` in `signer.yaml` | the dev signer: leave it off, as it is by default; `TRACEKIT_NOTIFY=0` (also `off`, `false`, `no`) in the signer's environment turns it off whatever `signer.yaml` says |
 | Slack | the sentences as a Slack message, escaped, through an incoming-webhook URL | `slack: {secret_file: slack.url}` | leave `slack` out |
-| Discord | the sentences as a Discord webhook message, Markdown/mention-escaped (`allowed_mentions` disabled, `flags: 4` suppressing embeds, split at 2,000 characters), through an `https://` webhook URL | `discord: {secret_file: discord.url}` | leave `discord` out |
+| Discord | the sentences as a Discord webhook message, without the viewer token, Markdown/mention-escaped (`allowed_mentions` disabled, `flags: 4` suppressing embeds, split at 2,000 characters), through an `https://` webhook URL | `discord: {secret_file: discord.url}` | leave `discord` out |
 | Email | the selected sentences as plain-text lines in an email, without the viewer token | `email: {server: smtp.example.org, from: tracekit@example.org, to: ops@example.org}` | leave `email` out |
 
 In `signer.yaml`:
@@ -121,8 +121,8 @@ The dev signer starts that viewer for you, in the background, when it starts:
 - It listens on `127.0.0.1` only, on port 7778 (`TRACEKIT_VIEW_PORT` changes it). A viewer already answering on the port is
   reused; if something else holds the port there is no viewer and no link.
 - Every request needs a token. The signer makes it once, in `<data_dir>/view.token` (0600), and writes the address with it to
-  `<data_dir>/view.url`. The feed's and the agent's window's links carry the token, so a link opens straight away on a click; a Slack link has none,
-  because Slack isn't where a token belongs (and `127.0.0.1` only opens on your own machine).
+  `<data_dir>/view.url`. The feed's and the agent's window's links carry the token, so a link opens straight away on a click; Slack, Discord and email links have none,
+  because shared or remote channels aren't where a token belongs (and `127.0.0.1` only opens on your own machine).
 - The viewer's own output goes to `<data_dir>/view.log`: read it when no link appears. Starting can take up to 60 s on a slow
   machine; until the address file exists, sentences say ``[see it: run `tracekit view --dev`]``, the command that opens the
   same view.

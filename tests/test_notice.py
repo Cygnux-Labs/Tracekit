@@ -532,9 +532,14 @@ class Channels(unittest.TestCase):
         self.assertTrue(line.endswith("). Rules: TK-S004. [see it: http://127.0.0.1:7778/#call=r1:11]"), line)
         self.assertIsNone(re.search(r"(?<!\\)@everyone", line), line)
         self.assertIsNone(re.search(r"(?<!\\)\[click", line), line)
-        [one_chunk] = webhook._discord_chunks(["x" * 2500])
-        self.assertEqual(len(one_chunk), webhook.DISCORD_MAX)
-        self.assertIn("\u2026", one_chunk)
+        one_line = webhook._discord_line("x" * 2500, "[see it: run `tracekit view --dev`]")
+        self.assertEqual(len(one_line), webhook.DISCORD_MAX)
+        self.assertIn("\u2026", one_line)
+        self.assertEqual(webhook._discord_chunks_counted(["a" * 1000, "b" * 1000]),
+                         [("a" * 1000, 1), ("b" * 1000, 1)])
+        exact = webhook._discord_chunks_counted(["a" * 999, "b" * 1000])
+        self.assertEqual(exact, [("a" * 999 + "\n" + "b" * 1000, 2)])
+        self.assertEqual(len(exact[0][0]), 2000)
 
         # Escape-pair boundary check (both deterministic cut inside \@ and seeded fuzz)
         crafted = webhook._discord("x" * 28 + "@" + "a" * 30 + "@" + "z" * 20)
@@ -795,6 +800,35 @@ class Channels(unittest.TestCase):
         for line in logs.output:
             self.assertIn("InvalidURL", line)
             self.assertNotIn("super-secret-tok", line)
+
+    def test_discord_close_during_first_chunk_stops_remaining_chunks(self):
+        records = [rec("policy.decision", seq=i + 1, decision="deny", rule_ids=["TK-S004"],
+                       tool="a" * 700, tool_use_id=f"t{i}", decision_id=f"d{i}") for i in range(6)]
+        gate, in_chunk1, release = threading.Event(), threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        self.addCleanup(gate.set)
+        orig_loop = webhook.Sender._loop
+
+        def slow_post(url, body):
+            in_chunk1.set()
+            release.wait(5)
+            return 204
+
+        dropped = mock.Mock()
+        with mock.patch.object(webhook.Sender, "_loop", lambda s_: (gate.wait(5), orig_loop(s_))), \
+                mock.patch.object(webhook, "post", side_effect=slow_post) as post:
+            s = webhook.Sender("https://discord.test/api/webhooks/1/tok", ("deny",), None, dropped, fmt="discord")
+            s.put(records)
+            gate.set()
+            self.assertTrue(in_chunk1.wait(5))
+            orig_set = s._stop.set
+            with mock.patch.object(s._stop, "set", side_effect=lambda: (orig_set(), release.set())):
+                t0 = time.monotonic()
+                s.close()
+                elapsed = time.monotonic() - t0
+        self.assertEqual(post.call_count, 1)
+        dropped.inc.assert_called_once_with("shutdown", 4)
+        self.assertLess(elapsed, webhook.TIMEOUT_S / 2)
 
     def test_a_failed_discord_post_is_retried_and_slow_post_never_blocks(self):
         dropped = mock.Mock()
@@ -1546,6 +1580,9 @@ class Config(unittest.TestCase):
                     {"discord": {"secret_file": "discord.url", "unknown": 1}}):
             with self.subTest(bad), mock.patch.object(os, "name", "nt"), self.assertRaises(ValueError):
                 notice.load(bad, self.dir, "p")
+        with self.assertRaisesRegex(
+                ValueError, r"notices\.discord is \{secret_file \(holding the Discord webhook URL\), events\}"):
+            notice.load({"discord": None}, self.dir, "p")
 
 
 class ViewerStart(unittest.TestCase):

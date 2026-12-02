@@ -395,7 +395,7 @@ def _smtp_host(server):
     return True
 
 
-def _has_bad_url_chars(url):
+def has_bad_url_chars(url):
     return (not url.isascii()) or any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7f for c in url)
 
 
@@ -412,10 +412,10 @@ def _load_webhook_url(entry, base, path, name, private=False, extra_keys=()):
     """Read and validate an incoming-webhook URL (`https`, ASCII, no userinfo/whitespace/control chars) from `{secret_file}`."""
     if not (isinstance(entry, dict) and "secret_file" in entry and set(entry) <= {"secret_file", *extra_keys}
             and isinstance(entry["secret_file"], str) and entry["secret_file"]):
-        keys = "secret_file" + (", events" if "events" in extra_keys else "")
-        raise ValueError(f"{path}: {name} is {{{keys} (holding the {name.capitalize()} webhook URL)}}")
+        extra = "".join(f", {k}" for k in extra_keys)
+        raise ValueError(f"{path}: notices.{name} is {{secret_file (holding the {name.capitalize()} webhook URL){extra}}}")
     url = _read_secret_file(entry["secret_file"], base, path, private=private).strip()
-    if _has_bad_url_chars(url):
+    if has_bad_url_chars(url):
         raise ValueError(f"{path}: {entry['secret_file']} contains non-ASCII, whitespace or control characters in the "
                          f"{name.capitalize()} webhook URL")
     if not url.startswith("https://") or remote_url_error(url):
@@ -427,6 +427,13 @@ def _load_webhook_url(entry, base, path, name, private=False, extra_keys=()):
             raise ValueError(f"{path}: {entry['secret_file']} does not hold a Discord webhook URL "
                              "(/api/webhooks/<id>/<token>)")
     return url
+
+
+def _channel_events(entry, path, name):
+    events = entry.get("events", ["ask"])
+    if not (isinstance(events, list) and events and set(events) <= set(KINDS)):
+        raise ValueError(f"{path}: notices.{name}.events is a non-empty list of {', '.join(KINDS)}")
+    return events
 
 
 def load(section, base, path):
@@ -448,10 +455,7 @@ def load(section, base, path):
     if "discord" in section:
         discord_url = _load_webhook_url(
             section["discord"], base, path, "discord", private=True, extra_keys=("events",))
-        discord_events = section["discord"].get("events", ["ask"])
-        if not (isinstance(discord_events, list) and discord_events and set(discord_events) <= set(KINDS)):
-            raise ValueError(f"{path}: notices.discord.events is a non-empty list of {', '.join(KINDS)}")
-        discord = {"url": discord_url, "events": discord_events}
+        discord = {"url": discord_url, "events": _channel_events(section["discord"], path, "discord")}
     email = None
     if section.get("email"):
         email = dict(section["email"])
@@ -464,9 +468,7 @@ def load(section, base, path):
             raise ValueError(f"{path}: notices.email.server is one SMTP host name or IP address")
         if security not in ("starttls", "tls", "none"):
             raise ValueError(f"{path}: notices.email.security is starttls, tls or none")
-        events = email.get("events", ["ask"])
-        if not (isinstance(events, list) and events and set(events) <= set(KINDS)):
-            raise ValueError(f"{path}: notices.email.events is a non-empty list of {', '.join(KINDS)}")
+        events = _channel_events(email, path, "email")
         port = email.get("port", 465 if security == "tls" else 25 if security == "none" else 587)
         if type(port) is not int or not 1 <= port <= 65535:
             raise ValueError(f"{path}: notices.email.port is an integer from 1 to 65535")
