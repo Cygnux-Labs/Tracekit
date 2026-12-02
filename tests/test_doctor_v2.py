@@ -2438,8 +2438,7 @@ class Detect(unittest.TestCase):
             self.assertEqual([r["id"] for r in doctor.collect()], ["D-SIGNER-ANSWERS"])
         asked.assert_called_once_with("/run/tracekit-signer/signer.sock")
 
-    @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "the stall is a Unix socket nobody answers; Windows has none")
-    def test_the_signer_check_closes_its_client_reads_a_refusal_as_one_and_gives_up_on_a_stall(self):
+    def test_the_signer_check_closes_its_client_and_reads_a_refusal_as_one(self):
         from tracekit.signer.rpc_schema import RPCError
         with mock.patch("tracekit.sdk.client.Client") as c:
             doctor._signer_answers("/s")
@@ -2454,11 +2453,13 @@ class Detect(unittest.TestCase):
             (row,) = doctor._signer_answers("/s")
         self.assertIn("sudo launchctl print", row["fix"])
         self.assertIn("sudo tail", row["fix"])
+
+    @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "the stall is a Unix socket nobody answers; Windows has none")
+    def test_the_signer_check_gives_up_on_a_stall(self):
         d = tempfile.mkdtemp(dir="/tmp" if os.path.isdir("/tmp") else None)
         self.addCleanup(shutil.rmtree, d, True)
         path = os.path.join(d, "s.sock")
-        import socket as socketlib
-        srv = socketlib.socket(socketlib.AF_UNIX)
+        srv = socket.socket(socket.AF_UNIX)
         srv.bind(path)
         srv.listen(4)   # accepts into its backlog and never answers
         self.addCleanup(srv.close)
