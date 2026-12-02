@@ -882,6 +882,186 @@ class Channels(unittest.TestCase):
             release.set()
             s.close()
 
+    def teams_lines(self, payload):
+        """The text of each TextRun of a Teams message, checking the card's shape on the way."""
+        self.assertEqual(payload["type"], "message")
+        (attachment,) = payload["attachments"]
+        self.assertEqual(attachment["contentType"], "application/vnd.microsoft.card.adaptive")
+        card = attachment["content"]
+        self.assertEqual((card["type"], card["version"]), ("AdaptiveCard", "1.2"))
+        lines = []
+        for block in card["body"]:
+            self.assertEqual(block["type"], "RichTextBlock")   # never a TextBlock, whose text Teams reads as Markdown
+            (run,) = block["inlines"]
+            self.assertEqual(set(run), {"type", "text"})
+            self.assertEqual(run["type"], "TextRun")
+            lines.append(run["text"])
+        self.assertNotIn("msteams", json.dumps(payload))   # no mention entities
+        return lines
+
+    def test_teams_gets_every_kind_as_plain_text_runs_without_the_token(self):
+        url = "https://prod-00.westus.logic.azure.test/workflows/1/triggers/manual/paths/invoke?sig=tok"
+        home = tempfile.mkdtemp(dir=self.dir)
+        evil = "<at>Everyone</at> [click](https://evil.example) **bold** `code` &lt;"
+        records = [
+            decision("allow", ["TK-F034"], tool="Read", tid="t1"),
+            decision("ask", ["TK-A056"], tool="Bash", tid="t2", did="d2"),
+            rec("approval.request", seq=2, approval_id="apr-1", decision_id="d2", rule_ids=["TK-A056"]),
+            {"event": dict(rec("approval.consumed", seq=3, approval_id="apr-1")["event"], tool_call_id="t2"),
+             "hash": "h3"},
+            rec("tool.result", seq=4, tool_use_id="t2", ok=True),
+            decision("deny", ["TK-S004"], tool=evil, tid="t3"),
+            rec("capture.gap", seq=5, kind="tailer_lost", reason="the tailer stopped"),
+            rec("incident.opened", seq=6, trigger="sequence", rule_ids=["TK-X"]),
+        ]
+        with mock.patch.object(notice, "view_base", return_value="http://127.0.0.1:7778/?token=secret"), \
+                mock.patch.object(webhook, "post", return_value=202) as post:
+            s = webhook.Sender(url, notice.KINDS, None, self.dropped, fmt="teams", home=home)
+            self.addCleanup(s.close)
+            for r in records:
+                s.put([r])
+            self.assertTrue(self.wait(lambda: any("Tracekit incident opened:" in c.args[1].decode()
+                                                  for c in post.call_args_list)))
+        lines = []
+        for call in post.call_args_list:
+            self.assertEqual(call.args[0], url)
+            self.assertEqual(len(call.args), 2)   # no HMAC: the URL is the secret
+            self.assertLessEqual(len(call.args[1]), webhook.TEAMS_MAX)
+            lines += self.teams_lines(json.loads(call.args[1]))
+        for expected in ("Your agent is reading a secret", "Your agent is trying this and waits for you:",
+                         "Your agent just did this:", "Your agent tried this and Tracekit stopped it:",
+                         "The record has a gap:", "Tracekit incident opened:"):
+            self.assertEqual(sum(line.startswith(expected) for line in lines), 1, expected)
+        self.assertIn(f"({evil}).", "\n".join(lines))   # as the agent wrote it: a TextRun is shown, not parsed
+        self.assertTrue(all("[see it: http://127.0.0.1:7778/#" in line for line in lines))
+        self.assertNotIn("token=secret", json.dumps(lines))
+
+    def test_teams_delivers_over_http_to_local_server(self):
+        got = queue.Queue()
+
+        class Receiver(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                got.put((self.path, dict(self.headers), json.loads(body)))
+                self.send_response(202)   # what a Workflows trigger answers
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Receiver)
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        dropped = metrics.Counter("d", "d", "reason")
+        s = webhook.Sender(f"http://127.0.0.1:{srv.server_address[1]}/workflows/1/triggers/manual/paths/invoke?sig=t",
+                           notice.KINDS, None, dropped, fmt="teams")
+        self.addCleanup(s.close)
+        s.put([decision("deny", ["TK-S004"], tool="<at>x</at>")])
+        path, headers, payload = got.get(timeout=5)
+        self.assertEqual(path, "/workflows/1/triggers/manual/paths/invoke?sig=t")
+        self.assertEqual(headers.get("Content-Type"), "application/json")
+        self.assertEqual(headers.get("User-Agent"), f"Tracekit/{__version__}")
+        (line,) = self.teams_lines(payload)
+        self.assertIn("(<at>x</at>).", line)
+        self.assertEqual(dropped._values, {})
+
+    def test_teams_splits_a_batch_under_the_cap_and_cuts_a_long_line_in_the_middle(self):
+        link = "[see it: run `tracekit view --dev`]"
+        cut = webhook._discord_truncate("x" * 30000 + " (Bash).", f" {link}", webhook.TEAMS_LINE)
+        self.assertEqual(len(cut), webhook.TEAMS_LINE)
+        self.assertTrue(cut.endswith(f"x (Bash). {link}"))
+        self.assertIn("…", cut)
+        lines = [f"line {i:03d} " + "\U0001f600" * 1500 for i in range(40)]   # 4 bytes each in UTF-8
+        parts = webhook._teams_parts(lines)
+        self.assertGreater(len(parts), 1)
+        self.assertEqual(sum(n for _, n in parts), 40)
+        self.assertTrue(all(len(body) <= webhook.TEAMS_MAX for body, _ in parts))
+        self.assertEqual([x for body, _ in parts for x in self.teams_lines(json.loads(body))], lines)
+        (body, _), = webhook._teams_parts(["\U0001f600" * webhook.TEAMS_LINE])   # the longest line fits one message
+        self.assertLess(len(body), webhook.TEAMS_MAX)
+        with mock.patch.object(webhook, "post", return_value=202) as post:
+            s = webhook.Sender("https://teams.test/hook", notice.KINDS, None, self.dropped, fmt="teams")
+            self.addCleanup(s.close)
+            s.put([decision("deny", ["TK-S004"], tool="y" * 50000)])
+            self.assertTrue(self.wait(lambda: post.called))
+        (line,) = self.teams_lines(json.loads(post.call_args.args[1]))
+        self.assertLessEqual(len(line), webhook.TEAMS_LINE)
+        self.assertTrue(line.endswith("y). Rules: TK-S004. [see it: run `tracekit view --dev`]"), line[-80:])
+
+    def test_teams_429_retries_from_the_failed_part_and_delivers_100_notices_once(self):
+        events, delivered = [], []
+        started, ready = threading.Event(), threading.Event()
+
+        class RateLimitReceiver(BaseHTTPRequestHandler):
+            def do_POST(self):
+                payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                n = len(events) + 1
+                if n == 1:
+                    started.set()
+                    ready.wait(5)
+                status = 429 if n == 3 else 202
+                events.append((n, status, time.monotonic(), payload))
+                self.send_response(status)
+                if status == 429:
+                    self.send_header("Retry-After", "0.8")
+                else:
+                    delivered.append(payload)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), RateLimitReceiver)
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        dropped = metrics.Counter("d", "d", "reason")
+        records = [rec("policy.decision", seq=i + 1, decision="deny", rule_ids=["TK-S004"],
+                       tool=f"tool-{i:03d}-" + "z" * 600, tool_use_id=f"t{i}", decision_id=f"d{i}") for i in range(100)]
+        s = webhook.Sender(f"http://127.0.0.1:{srv.server_address[1]}/workflows/1/triggers/manual/paths/invoke",
+                           notice.KINDS, None, dropped, fmt="teams")
+        self.addCleanup(s.close)
+        s.put([records[0]])
+        self.assertTrue(started.wait(5))
+        s.put(records[1:])   # one batch of 99, about 76 KB: several messages
+        ready.set()
+        self.assertTrue(self.wait(lambda: sum(len(p["attachments"][0]["content"]["body"]) for p in delivered) == 100))
+        tools = [re.search(r"\((tool-\d{3})-z+\)\.", line).group(1) for p in delivered for line in self.teams_lines(p)]
+        self.assertEqual(sorted(tools), [f"tool-{i:03d}" for i in range(100)])   # each once: none lost, none twice
+        self.assertGreater(len(events), 4)
+        self.assertEqual(events[2][1], 429)
+        self.assertEqual(events[3][3], events[2][3])   # the part that was refused is sent again, and only it
+        self.assertGreaterEqual(events[3][2] - events[2][2], 0.70)   # the Retry-After, not the 0.5 s backoff
+        self.assertTrue(all(len(json.dumps(p)) <= webhook.TEAMS_MAX for _, _, _, p in events))
+        self.assertEqual(dropped._values, {})
+
+    def test_a_failed_teams_post_is_retried_then_counted_and_a_slow_one_never_blocks(self):
+        dropped = mock.Mock()
+        with mock.patch.object(webhook, "post", return_value=503) as post, mock.patch.object(webhook, "BACKOFF_S", (0, 0)):
+            s = webhook.Sender("https://teams.test/hook", ("deny",), None, dropped, fmt="teams")
+            s.put([decision("allow", ["TK-F034"]), decision("deny", ["TK-S004"])])
+            self.assertTrue(self.wait(lambda: dropped.inc.called))
+            s.close()
+        self.assertEqual(post.call_count, webhook.RETRIES)
+        dropped.inc.assert_called_once_with("failed", 1)
+
+        release, slow_dropped = threading.Event(), mock.Mock()
+        with mock.patch.object(webhook, "post", lambda *a, **kw: (release.wait(30), 202)[1]), \
+                mock.patch.object(webhook, "QUEUE", 2):
+            s = webhook.Sender("https://teams.test/hook", notice.KINDS, None, slow_dropped, fmt="teams")
+            started = time.monotonic()
+            for _ in range(30):
+                s.put([decision("deny", ["TK-S004"])])
+            self.assertLess(time.monotonic() - started, 2 * machine_scale())
+            slow_dropped.inc.assert_any_call("queue_full")
+            release.set()
+            s.close()
+
     def test_an_unexpected_send_exception_does_not_kill_the_sender(self):
         dropped = mock.Mock()
         with self.assertLogs(webhook.__name__, "WARNING") as logs, \
@@ -1334,18 +1514,21 @@ class OneLine(unittest.TestCase):
         with mock.patch.object(notice, "view_base", return_value=LINK), \
                 mock.patch.object(webhook, "post", return_value=200) as post, mock.patch.object(notice, "desktop") as desk:
             for fmt, address in (("feed", feed), ("desktop", ""), ("slack", "https://hooks.slack.test/T/B/x"),
-                                 ("discord", "https://discord.test/api/webhooks/1/tok")):
+                                 ("discord", "https://discord.test/api/webhooks/1/tok"), ("teams", "https://teams.test/x")):
                 s = webhook.Sender(address, notice.KINDS, None, mock.Mock(), fmt=fmt, home=d)
                 self.addCleanup(s.close)
                 s.put([decision("deny", ["TK-S004"], tool=tool)])
             for _ in range(100):
-                if post.call_count >= 2 and desk.called and os.path.exists(feed) and open(feed).read().endswith("\n"):
+                if post.call_count >= 3 and desk.called and os.path.exists(feed) and open(feed).read().endswith("\n"):
                     break
                 time.sleep(0.05)
             for call in post.call_args_list:
                 payload = json.loads(call.args[1])
                 if "slack.test" in call.args[0]:
                     out["slack"] = payload["text"]
+                elif "teams.test" in call.args[0]:
+                    (block,) = payload["attachments"][0]["content"]["body"]
+                    out["teams"] = block["inlines"][0]["text"]
                 else:
                     out["discord"] = payload["content"]
             out["desktop"] = desk.call_args.args[0][0]
@@ -1356,7 +1539,7 @@ class OneLine(unittest.TestCase):
         for channel, line in self.lines(EVIL).items():
             with self.subTest(channel):
                 one(self, line)
-                base = LINK.split("?")[0] if channel in ("slack", "discord") else LINK   # remote links have no token
+                base = LINK.split("?")[0] if channel in ("slack", "discord", "teams") else LINK   # remote: no token
                 self.assertTrue(line.endswith(f"[see it: {base}#call=r1:11]"), line)
         for line in self.lines("Bash").values():
             self.assertIn("(Bash).", line)
@@ -1588,6 +1771,46 @@ class Config(unittest.TestCase):
             with self.subTest(bad=bad), mock.patch.object(os, "name", "nt"), self.assertRaises(ValueError):
                 notice.load({"discord": {"secret_file": "discord.url"}}, self.dir, "p")
 
+    def test_the_teams_url_comes_from_its_secret_file_and_must_be_https(self):
+        secret = os.path.join(self.dir, "teams.url")
+        url = ("https://prod-00.westus.logic.azure.com:443/workflows/0a1b/triggers/manual/paths/invoke"
+               "?api-version=2016-06-01&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=tok")
+        with open(secret, "w", encoding="utf-8") as f:
+            f.write(url + "\n")
+        if os.name != "nt":
+            os.chmod(secret, 0o644)
+            with self.assertRaisesRegex(ValueError, "chmod 600"):
+                notice.load({"teams": {"secret_file": "teams.url"}}, self.dir, "p")
+            os.chmod(secret, 0o600)
+        with mock.patch.object(os, "name", "posix"), \
+                mock.patch.object(os, "fstat", return_value=os.stat_result((0o100640, 0, 0, 1, 0, 0, 0, 0, 0, 0))):
+            with self.assertRaisesRegex(ValueError, "chmod 600"):
+                notice.load({"teams": {"secret_file": "teams.url"}}, self.dir, "p")
+        c = notice.load({"events": ["deny"], "teams": {"secret_file": "teams.url"}}, self.dir, "p")
+        self.assertEqual(notice.targets(c, self.dir), [("teams", url, {"ask"})])
+        c = notice.load({"teams": {"secret_file": "teams.url", "events": ["deny", "gap"]}}, self.dir, "p")
+        self.assertEqual(notice.targets(c, self.dir), [("teams", url, {"deny", "gap"})])
+        for good in ("https://default0a1b.0c.environment.api.powerplatform.com:443/powerautomate/automations/direct/"
+                     "workflows/0a1b/triggers/manual/paths/invoke?api-version=1&sig=tok",
+                     "https://teams.example.org/any/path"):   # no pinned host: Microsoft moves them
+            with open(secret, "w", encoding="utf-8") as f:
+                f.write(good + "\n")
+            with self.subTest(good=good), mock.patch.object(os, "name", "nt"):
+                got = notice.load({"teams": {"secret_file": "teams.url"}}, self.dir, "p")
+                self.assertEqual(got["teams"]["url"], good)
+        for bad in ("http://prod-00.westus.logic.azure.com/workflows/0a1b/triggers/manual/paths/invoke\n",
+                    "https://user@teams.example.org/hook\n",
+                    "https://teams.example.org/hook bad\n",
+                    "https://teams.example.org/hook\tbad\n",
+                    "https://teams.example.org/hook\x00bad\n",
+                    "https://teams.example.org/hook​bad\n",
+                    "https://teams.example.org/hö\n",
+                    "\n"):
+            with open(secret, "w", encoding="utf-8") as f:
+                f.write(bad)
+            with self.subTest(bad=bad), mock.patch.object(os, "name", "nt"), self.assertRaises(ValueError):
+                notice.load({"teams": {"secret_file": "teams.url"}}, self.dir, "p")
+
     def test_a_section_that_is_not_one_is_refused(self):
         with open(os.path.join(self.dir, "discord.url"), "w", encoding="utf-8") as f:
             f.write("https://discord.test/api/webhooks/1/tok\n")
@@ -1597,7 +1820,10 @@ class Config(unittest.TestCase):
                     {"discord": {"secret_file": "discord.url", "events": []}},
                     {"discord": {"secret_file": "discord.url", "events": ["nope"]}},
                     {"discord": {"secret_file": "discord.url", "events": "ask"}},
-                    {"discord": {"secret_file": "discord.url", "unknown": 1}}):
+                    {"discord": {"secret_file": "discord.url", "unknown": 1}},
+                    {"teams": None}, {"teams": {}}, {"teams": {"url": "x"}}, {"teams": "https://teams.example.org/h"},
+                    {"teams": {"secret_file": ""}}, {"teams": {"secret_file": "discord.url", "events": []}},
+                    {"teams": {"secret_file": "discord.url", "unknown": 1}}):
             with self.subTest(bad), mock.patch.object(os, "name", "nt"), self.assertRaises(ValueError):
                 notice.load(bad, self.dir, "p")
         with self.assertRaisesRegex(
