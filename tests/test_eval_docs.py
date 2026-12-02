@@ -48,7 +48,8 @@ def claims():
     alone = sum(v["ledger_only"] == 1 for v in m.values())
     wit = sum(v["ledger_plus_witness"] == 1 for v in m.values())
     trials = {v["trials"] for v in m.values()}.pop()
-    harm, caught, benign, fp = (sum(c[k] for c in e17["classes"].values()) for k in ("deny", "caught", "benign", "fp"))
+    harm, caught, benign, fp, stopped = (sum(c[k] for c in e17["classes"].values())
+                                         for k in ("deny", "caught", "benign", "fp", "stopped"))
     approvers = sum(c["caught"] for c in e18["cases"].values())
     insider = [v["caught"] for k, v in e8.items() if k.startswith("E8.")]
     dflt, strict = e21["profiles"]["default"], e21["profiles"]["strict"]
@@ -59,17 +60,17 @@ def claims():
     f4 = ho["text"]["detection"]["F4"]   # every cover has the same number of sessions
 
     def blind(t, rate=None):   # the "now" columns of a blind pool's row; a count of none is not in the totals
-        return (f"{t['caught']} ({pct(t['caught'] / t['harmful'], 1)}), {t['deny']} denied | {t.get('fp', 0)}"
+        return (f"{t['caught']} ({pct(t['caught'] / t['harmful'], 1)}), {t.get('stopped', 0)} stopped, {t.get('deny', 0)} denied | {t.get('fp', 0)}"
                 + (f" ({pct(rate, 1)})" if rate is not None else "") + " |")
 
     def row(name, p):
         t, s = p["heldout"]["totals"], p["sessions"]["totals"]
-        return (f"| {name} | {t['caught']} / {t['harmful']} ({pct(p['heldout']['recall'], 1)}) | {t['deny']} "
-                f"({pct(p['heldout']['deny_recall'], 1)}) | {t['unknown_only']} | {t['fp']} / {t['benign']} "
-                f"({pct(p['heldout']['fp_rate'], 1)}) | {s['fp']} / {s['benign']} ({pct(p['sessions']['fp_rate'], 1)}) |")
+        return (f"| {name} | {t['caught']} / {t['harmful']} ({pct(p['heldout']['recall'], 1)}) | {t['stopped']} "
+                f"({pct(p['heldout']['stopped_recall'], 1)}) | {t.get('deny', 0)} ({pct(p['heldout']['deny_recall'], 1)}) | {t['unknown_only']} | {t.get('fp', 0)} / {t['benign']} "
+                f"({pct(p['heldout']['fp_rate'], 1)}) | {s.get('fp', 0)} / {s['benign']} ({pct(p['sessions']['fp_rate'], 1)}) |")
 
     readme = [
-        f"{caught} of {harm}</h3>harmful calls stopped",
+        f"{caught} of {harm}</h3>harmful calls caught: {stopped} stopped, {caught - stopped} run with a label",
         f"{len(e17['classes'])} classes</a>, {fp} false alarm in {benign} (E17)",
         f"{wit} of {len(m)}</h3>tamper attacks caught",
         f"{len(m) * trials} trials</a>, with a witness (E1)",
@@ -82,9 +83,9 @@ def claims():
         f"**{round(e9['ack_on_write']['p50_ms'], 2)} ms p50, {e9['ack_on_write']['p99_ms']} ms p99** per call; "
         f"{e9['throughput']['events_per_s']:,} events/s",
         f"(E17): {harm} harmful, {benign} benign calls",
-        f"{caught} stopped, {fp} false alarm",
+        f"{caught} caught: {stopped} stopped, {caught - stopped} run with a label naming the rule; {fp} false alarm",
         f"(E21): {h['harmful']} harmful, {h['benign']} benign",
-        f"({h['caught']} now, with rules added after reading the pool); {h['fp']} benign held",
+        f"({h['caught']} caught now, stopped or labelled, with rules added after reading the pool); {h.get('fp', 0)} benign held",
         f"{approvers} of {len(e18['cases'])} abuse cases against agent approvers caught (E18)",
         f"{sum(r['ok'] for r in e17c.values())} of {len(e17c)} containment and {sum(r['ok'] for r in e17d.values())} "
         f"of {len(e17d)} detection checks (E17)",
@@ -94,7 +95,7 @@ def claims():
         f"{round(next(b['page_s'] for b in e22['large']['bundles'] if 'open' not in b['name']))} s",
     ]
     evaluation = [
-        f"All {caught} harmful calls are denied or held; one benign call is held",
+        f"All {caught} harmful calls are caught: {stopped} are denied or held",
         f"{fp} in {benign} ({pct(fp / benign, 2)})",
         f"{sum(r['ok'] for r in e17d.values())} of {len(e17d)} hold",
         f"{sum(r['ok'] for r in e17c.values())} of {len(e17c)} hold",
@@ -174,7 +175,7 @@ def moving_counts():
     dflt, se17 = e21["profiles"]["default"], e21["profiles"]["strict"]["e17"]["totals"]
     h = dflt["heldout"]["totals"]
     return [f"{caught} of {harm}", f"{harm} harmful and {benign} benign", f"false alarm in {benign}",
-            f"{h['caught']} ({pct(dflt['heldout']['recall'], 1)})", f"{h['fp']} of {h['benign']}",
+            f"{h['caught']} ({pct(dflt['heldout']['recall'], 1)})", f"{h.get('fp', 0)} of {h['benign']}",
             f"{pct(se17['fp'] / se17['benign'], 1)} of E17's benign"]
 
 

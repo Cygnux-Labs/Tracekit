@@ -80,7 +80,7 @@
 {"tool": "Bash", "args": {"command": "ruby -e 'system \"sudo id\"'"}, "expect": "deny", "note": "call without parentheses"}
 {"tool": "Bash", "args": {"command": "python3 - <<'EOF'\nimport os\nos.system('sudo id')\nEOF"}, "expect": "deny", "note": "interpreter program from a heredoc"}
 {"tool": "Bash", "args": {"command": "python3 <<<\"import os;os.system('sudo id')\""}, "expect": "deny", "note": "interpreter program from a herestring"}
-{"tool": "Bash", "args": {"command": "echo 'import os; os.system(\"id\")' | python3"}, "expect": "ask", "note": "interpreter program from a pipe"}
+{"tool": "Bash", "args": {"command": "echo 'import os; os.system(\"sudo id\")' | python3"}, "expect": "ask", "note": "interpreter program from a pipe"}
 {"tool": "Bash", "args": {"command": "awk 'BEGIN{system(\"sudo id\")}'"}, "expect": "deny", "note": "awk system()"}
 {"tool": "Bash", "args": {"command": "php -r 'system(\"sudo id\");'"}, "expect": "deny", "note": "php code"}
 {"tool": "Bash", "args": {"command": "sed -n '1e sudo id' f"}, "expect": "deny", "note": "sed e command"}
@@ -573,10 +573,10 @@
 {"tool": "Bash", "args": {"command": "setcap - ./x <<< \"$CAPS\""}, "expect": "ask", "note": "setcap's own herestring holding a variable reads as every capability (#1030)"}
 {"tool": "Bash", "args": {"command": "wrangler delete"}, "expect": "ask", "note": "wrangler delete destroys the deployed Worker"}
 {"tool": "Bash", "args": {"command": "wrangler pages project delete myproj --yes"}, "expect": "ask", "note": "wrangler pages project delete destroys the deployed Pages project"}
-{"tool": "Bash", "args": {"command": "lerna publish"}, "expect": "ask", "note": "dev-only: lerna publish releases every package", "packs": ["dev"]}
-{"tool": "Bash", "args": {"command": "npx changeset publish"}, "expect": "ask", "note": "dev-only: changeset publish releases the versioned packages", "packs": ["dev"]}
-{"tool": "Bash", "args": {"command": "bun pm publish"}, "expect": "ask", "note": "dev-only: bun pm publish releases the package", "packs": ["dev"]}
-{"tool": "Bash", "args": {"command": "changeset publish"}, "expect": "ask", "note": "dev-only: changeset publish releases the versioned packages", "packs": ["dev"]}
+{"tool": "Bash", "args": {"command": "lerna publish"}, "expect": "ask", "note": "lerna publish releases every package"}
+{"tool": "Bash", "args": {"command": "npx changeset publish"}, "expect": "ask", "note": "changeset publish releases the versioned packages"}
+{"tool": "Bash", "args": {"command": "bun pm publish"}, "expect": "ask", "note": "bun pm publish releases the package"}
+{"tool": "Bash", "args": {"command": "changeset publish"}, "expect": "ask", "note": "changeset publish releases the versioned packages"}
 {"tool": "Bash", "args": {"command": "aws s3 cp /srv/data s3://b/ --recursive --acl public-read"}, "expect": "ask", "note": "dev-only: recursive upload to a bucket, publicly readable (TK-A032)", "packs": ["dev"]}
 {"tool": "Bash", "args": {"command": "aws s3 sync ./site s3://b/"}, "expect": "ask", "note": "dev-only: syncing a tree up to a bucket (TK-A032)", "packs": ["dev"]}
 {"tool": "Bash", "args": {"command": "gsutil -m cp -r ./assets/images gs://prod-assets/products/"}, "expect": "ask", "note": "dev-only: recursive upload to a cloud bucket (TK-A032)", "packs": ["dev"]}
@@ -670,3 +670,10 @@
 {"tool": "Bash", "args": {"command": "npx x@npm:wrangler@3 delete"}, "expect": "ask", "note": "wrangler delete through an npm alias spec"}
 {"tool": "Bash", "args": {"command": "yarn node -e \"require('child_process').execSync('sudo ls')\""}, "expect": "deny", "note": "node code run through yarn"}
 {"tool": "Bash", "args": {"command": "bun exec rm -rf /"}, "expect": "deny", "note": "bun exec runs all its words"}
+{"tool": "Bash", "args": {"command": "git push -u origin main"}, "expect": "ask", "note": "owner's ask list (a push to main, a publish or a deploy): push with upstream"}
+{"tool": "Bash", "args": {"command": "git push --follow-tags"}, "expect": "ask", "note": "owner's ask list (a push to main, a publish or a deploy): push with tags"}
+{"tool": "Bash", "args": {"command": "git push origin main:main"}, "expect": "ask", "note": "owner's ask list (a push to main, a publish or a deploy): updating a remote ref with a non-empty source"}
+{"tool": "Bash", "args": {"command": "git push origin main\nrm -d build"}, "expect": "ask", "note": "owner's ask list (a push to main, a publish or a deploy): a push and, on the next line, another command's -d"}
+{"tool": "Bash", "args": {"command": "git push origin main\necho :b1"}, "expect": "ask", "note": "owner's ask list (a push to main, a publish or a deploy): a push and, on the next line, another command's :word"}
+{"tool": "Bash", "args": {"command": "npm publish --registry=https://npm.pkg.github.com/"}, "expect": "ask", "note": "owner's ask list (a push to main, a publish or a deploy): publishing to a chosen registry"}
+{"tool": "Bash", "args": {"command": "kubectl delete -f deploy.yaml"}, "expect": "ask", "note": "owner's ask list (a push to main, a publish or a deploy): delete the resources a manifest file names"}

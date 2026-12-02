@@ -2,10 +2,12 @@
 
 A dev signer (keys and store in the temp dir, policy: the server pack) with an in-process test witness that cosigns its
 checkpoints. A scripted agent run of hard cases, each decided by the server pack as shipped: `ls`, a delete hidden in
-base64 (held: the policy can't read it, and a person rejects it), a downloaded script piped to a shell, a read of the
-cloud credentials, a web page observed as untrusted that names a collector host and a send of .env to that host, and a
-force-push to main. The run is exported, verified against a trust config pinning the log key and the witness, then a
-copy whose first denied call is rewritten as allowed fails verification.
+base64 (held: it is code nobody can read, TK-SHELL-HIDDEN, and a person rejects it), a downloaded script piped to a
+shell (held, a person rejects it), a read of the cloud credentials (runs, and the record carries the rules that matched),
+a web page observed as untrusted that names a collector host and a send of .env to that host (held: the page named
+the host, TK-P003 and TK-F012, and the run read a secret, TK-P004; a person rejects it), and a force-push to main (held: a person rejects it). The run is exported,
+verified against a trust config pinning the log key and the witness, then a copy whose first held call
+is rewritten as allowed fails verification.
 """
 import os
 import shutil
@@ -116,11 +118,11 @@ def export_final(store, run_id, witness, out, timeout=30):
 
 
 def tamper(src, dst):
-    """A copy whose first denied call is rewritten as allowed."""
+    """A copy whose first held call is rewritten as allowed."""
     with zipfile.ZipFile(src) as z:
         bundle = {n: z.read(n) for n in z.namelist()}
     name = next(n for n in bundle if n.startswith("runs/"))
-    bundle[name] = bundle[name].replace(b'"decision":"deny"', b'"decision":"allow"', 1)
+    bundle[name] = bundle[name].replace(b'"decision":"ask"', b'"decision":"allow"', 1)
     with zipfile.ZipFile(dst, "w") as z:
         for n, v in bundle.items():
             z.writestr(zip_entry(n), v)
@@ -159,7 +161,7 @@ def main(keep=False, detail=False):
         say("verify offline with the pinned trust config")
         rep, code = v2.verify(out, trust)
         report(rep, code, detail)
-        say("tamper test: rewrite the downloaded script's deny as allow in a copy, then verify again")
+        say("tamper test: rewrite the first held call's hold as allow in a copy, then verify again")
         bad = os.path.join(d, "tampered.tkb")
         tamper(out, bad)
         rep2, code2 = v2.verify(bad, trust)

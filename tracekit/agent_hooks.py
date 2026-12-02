@@ -263,7 +263,7 @@ AGY_EVENTS = ("PreToolUse", "PostToolUse")
 # Crush's built-in tools (internal/agent/tools/*.go): its payload and event names are Claude Code's, its tool names are
 # lower case, and its file tools send `file_path`. download writes its `file_path`, so the file rules decide it as a
 # Write, not as a fetch
-# lean: a download's URL meets no fetch rule (TK-F002, TK-F012); decide it as a fetch too if a URL rule must see it
+# lean: a download's URL meets no fetch rule (TK-F012); decide it as a fetch too if a URL rule must see it
 CRUSH_TOOLS = {"bash": "Bash", "view": "Read", "write": "Write", "edit": "Edit", "multiedit": "Edit",
                "lsp_replace_symbol": "Edit", "lsp_rename": "Edit", "ls": "LS", "grep": "Grep", "glob": "Glob",
                "fetch": "WebFetch", "download": "Write"}

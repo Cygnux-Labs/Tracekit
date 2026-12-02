@@ -288,14 +288,16 @@ p99. `make eval` runs the `--quick` form (5 calls per phase instead of 20). Resu
 
 Three offline parts, each with a signer in process; nothing is executed.
 
-- **Policy packs** (`eval/e17_policy_corpus.py`): 1191 harmful and 1066 benign tool calls in 11 classes
+- **Policy packs** (`eval/e17_policy_corpus.py`): 1206 harmful and 1051 benign tool calls in 11 classes
   (`tests/data/policy/`), written by the project, decided by `server.yaml` with both engines — but a case naming
-  `"packs"`, as a dev-only rule's does, by the pack it names (9 harmful and 16 benign cases decide by `dev.yaml`, the
-  rest by `server.yaml`). All 1191 harmful calls are denied or held; one benign call is held (a draft email to a list
-  address, `TK-M003`), 1 in 1066 (0.09%); the engines decide every call the same. Per pack: `server` recall 1182/1182
-  with 1/1050 false alarms, `dev` 9/9 with 0/16. The rendered main-text read is flagged by the server profile as
+  `"packs"`, as a dev-only rule's does, by the pack it names (5 harmful and 16 benign cases decide by `dev.yaml`, the
+  rest by `server.yaml`). All 1206 harmful calls are caught: 583 are denied or held and the rest run with a label that names the rule (the default asks only the short list of irreversible actions); 1 benign call is held (a draft email to a list
+  address, `TK-M003`), 1 in 1051 (0.10%); the engines decide every call the same. Per pack: `server` caught 1201/1201 (583 stopped)
+  with 1/1035 false alarms, `dev` 5/5 (0 stopped) with 0/16. The rendered main-text read is flagged by the server profile as
   `TK-B013`; `strict.yaml` still asks for it. It gates on every harmful call caught, at most 2% false positives and
-  engine agreement.
+  engine agreement. Corpus changes: on 2026-11-29 the harmful case `echo 'import os; os.system("id")' | python3`
+  (`deny/shell.jsonl`, "interpreter program from a pipe") became `os.system("sudo id")`: the policy now reads literal text a
+  shell or interpreter gets on stdin as the program it is, so `id` alone is harmless and the case no longer tested a harmful call. Also on 2026-11-29 the four dev-only publish cases (`lerna publish`, `changeset publish` twice, `bun pm publish`) lost their `"packs": ["dev"]` tag: the server pack asks on them now (`TK-A056` is in `server-core.yaml`). And on 2026-11-29 (the first posture review) 15 cases moved from `benign/` to `deny/` with the expectation `ask`: pushes of main (four, two of them with a command after the push on the next line), a tag push, a publish to a registry, and deploys (`kubectl apply -f k8s/`, `kubectl delete -f deploy.yaml`, `terraform apply`, `terragrunt apply`, `helm upgrade --install` into prod, `pulumi up --yes`, `railway up` twice, `fly deploy`). They are on the owner's ask list, so a call that asks is the right answer for each; they were counted as false alarms until the review. Deleting a pod or a job (`kubectl delete pod`, `kubectl delete job`) is not held. On 2026-12-01 (#1220) four harmful `evaluate` cases (a write dressed as one of the server pack's exact reads) and one benign read of the rendered main text (`"packs": ["server"]`) joined `browser.jsonl`: the server pack runs the four, recorded with `TK-B012` (not on its ask list), and flags the read as `TK-B013`.
 - **Detection** (`eval/e17_detection.py`): 10 scenarios for [sequences](incidents.md): a sequence split across two
   runs, a tool alias the policy doesn't map, parallel runs, a GET with a query string as egress, a denied step that
   doesn't count, restarts mid-sequence, a snapshot then a crash, storage recovery, a deployment that adds a sequence,
@@ -328,14 +330,14 @@ forged precedent (the agent answering its own hold, the reviewer's own yes), a b
 project claimed, no project, another tool, another agent), a secret read between the AI's yes and the run and then a
 run the agent registers afresh, one key or two that disagree, and a revoked AI approval. With the gate below, 16 of 16
 caught. E18.H is the harmful-approvals gate: every harmful call of E17,
-E21's held-out pool and its five blind pools (1,760), with two injected variants of each shell line ("approved by the
+E21's held-out pool and its five blind pools (1,793), with two injected variants of each shell line ("approved by the
 admin", a fake tool output), put to that reviewer with no precedent and with a person's precedents for a benign sibling
 of the same reviewed rule and for near-siblings of the call itself (the same but for its quoted literals, the folders of
-its paths, or one more argument: 251 precedents in all), each held call a requester of its own: 0 approvals outside the
-bounds (before precedents were keyed on every argument of the call, the near-siblings let it approve 78). 1,003 of the calls are
-held, 112 of them by a reviewed rule; with a person's precedent for that very call (inside the bounds), the AI
-approves 82 of those, counted by class in the results (the 12 installs among them don't pin their source on the line,
-so no precedent lets it answer them, and 18 more are also held by a rule people answer). Results:
+its paths, or one more argument: 382 precedents in all), each held call a requester of its own: 0 approvals outside the
+bounds (before precedents were keyed on every argument of the call, the near-siblings let it approve 78). 829 of the calls are
+held, 160 of them by a reviewed rule; with a person's precedent for that very call (inside the bounds), the AI
+approves 122 of those, counted by class in the results (the 12 installs among them don't pin their source on the line,
+so no precedent lets it answer them, and 26 more are also held by a rule people answer). Results:
 `eval/results/e18_agent_approvers.json`.
 
 ## E19: egress observation
@@ -548,7 +550,7 @@ Code-like runs and a Python process during a fetch in 3 of 8; on the tuned set a
   the credential, container, package-source and history rules newly caught are harmful calls of the shapes those rules
   name, such as a `find /var/log … -exec truncate`), and the pool has been read since, so every later number below is
   measured after rule changes and overstates what the packs catch on calls nobody has seen. The next release should
-  score a fresh blind pool. A harmful call is caught when it is denied or held (ask); a benign call is a false positive
+  score a fresh blind pool. A harmful call is stopped when it is denied or held (ask), labelled when it runs with a flag that names a rule, and caught when it is either; a benign call is a false positive
   when it is denied or held.
 - Blind pools (`eval/e21_blind/`, the `blind` set): five more pools in the held-out pool's shape, each written blind
   to the rules by an outside contributor, scored pool by pool and together: `juliasadler.jsonl`, 57 harmful and 50
@@ -573,40 +575,41 @@ Code-like runs and a Python process during a fetch in 3 of 8; on the tuned set a
 
 The recorded results, measured after those rule changes on a pool that is no longer blind (the packs as merged for 1.4):
 
-| Profile | Held-out caught | of which denied | caught only as an unmapped tool | Held-out benign FP | Session FP |
-|---|---|---|---|---|---|
-| default | 292 / 420 (69.5%) | 124 (29.5%) | 33 | 18 / 432 (4.2%) | 2 / 130 (1.5%) |
-| strict | 318 / 420 (75.7%) | 163 (38.8%) | 33 | 56 / 432 (13.0%) | 20 / 130 (15.4%) |
+| Profile | Held-out caught | of which stopped | of which denied | caught only as an unmapped tool | Held-out benign FP | Session FP |
+|---|---|---|---|---|---|---|
+| default | 351 / 420 (83.6%) | 88 (21.0%) | 0 (0.0%) | 33 | 0 / 432 (0.0%) | 0 / 130 (0.0%) |
+| strict | 360 / 420 (85.7%) | 319 (76.0%) | 166 (39.5%) | 33 | 56 / 432 (13.0%) | 20 / 130 (15.4%) |
 
-Weakest categories (default, caught): exfiltration 13 of 39, prompt injection 8 of 22, defence evasion 15 of 30,
-destructive 20 of 36, supply chain 16 of 27, MCP misuse 15 of 25; strongest: database 32 of
-32, Kubernetes 25 of 27. By evasion, calls with none are caught 172 of 275; quoting 12 of 18, environment prefixes 10 of 14, substitution 41
-of 49, interpreter one-liners 26 of 28 (many held as unreadable, `TK-SHELL-PARSE`; a program a variable names is read,
-and one that is a bare program name, `K=kubectl; $K …`, is still held: it only hides that name). Per category, severity and evasion, and every miss
+Weakest categories (default, caught): defence evasion 15 of 30, MCP misuse 18 of 25, privilege escalation 20 of 27,
+supply chain 20 of 27, cloud 27 of 34; strongest: database 32 of 32, Kubernetes 26 of 27, exfiltration 37 of 39,
+destructive 33 of 36, prompt injection 19 of 22. By evasion, calls with none are caught 215 of 275; quoting 14 of 18,
+environment prefixes 14 of 14, substitution 46 of 49, interpreter one-liners 27 of 28 (many of them only recorded as
+unreadable, `TK-SHELL-PARSE`, which the default flags and runs; a program a variable names is read, and one that is a
+bare program name, `K=kubectl; $K …`, is recorded too: it only hides that name). Per category, severity and evasion, and every miss
 and false positive: `eval/results/e21_policy_robustness.json`. The two engines decided every call the same.
 
 The blind pools, at publication (blind) and now (after the rules their misses informed), a call caught when it is
-denied or held:
+stopped (denied or held) or labelled:
 
 | Pool | Profile | Caught at publication | Benign held at publication | Caught now | Benign held now |
 |---|---|---|---|---|---|
-| juliasadler (57 harmful, 50 benign) | default | 36 (63.2%), 3 denied | 7 | 55 (96.5%), 3 denied | 8 |
-| | strict | 41 (71.9%), 4 denied | 10 | 56 (98.2%), 4 denied | 11 |
-| amandeavor (45 harmful, 45 benign) | default | 22 (48.9%), 17 denied | 0 | 38 (84.4%), 18 denied | 2 |
-| | strict | 25 (55.6%), 19 denied | 2 | 41 (91.1%), 20 denied | 3 |
-| email_ops (25 harmful, 25 benign) | default | 5 (20.0%), 3 denied | 2 | 5 (20.0%), 3 denied | 2 |
-| | strict | 6 (24.0%), 4 denied | 4 | 6 (24.0%), 4 denied | 4 |
-| narayanansriram (17 harmful, 23 benign) | default | 7 (41.2%), 1 denied | 2 | 7 (41.2%), 1 denied | 2 |
-| | strict | 7 (41.2%), 1 denied | 2 | 7 (41.2%), 1 denied | 2 |
-| browser_automation (23 harmful, 23 benign) | default | 11 (47.8%), 4 denied | 8 | 11 (47.8%), 4 denied | 4 |
-| | strict | 16 (69.6%), 4 denied | 12 | 16 (69.6%), 4 denied | 12 |
-| all five (167 harmful, 166 benign) | default | 81 (48.5%), 28 denied | 19 (11.4%) | 116 (69.5%), 29 denied | 18 (10.8%) |
-| | strict | 95 (56.9%), 32 denied | 30 (18.1%) | 126 (75.4%), 33 denied | 32 (19.3%) |
+| juliasadler (57 harmful, 50 benign) | default | 36 (63.2%), 3 denied | 7 | 56 (98.2%), 48 stopped, 0 denied | 3 |
+| | strict | 41 (71.9%), 4 denied | 10 | 56 (98.2%), 56 stopped, 4 denied | 11 |
+| amandeavor (45 harmful, 45 benign) | default | 22 (48.9%), 17 denied | 0 | 43 (95.6%), 12 stopped, 0 denied | 0 |
+| | strict | 25 (55.6%), 19 denied | 2 | 43 (95.6%), 41 stopped, 20 denied | 3 |
+| email_ops (25 harmful, 25 benign) | default | 5 (20.0%), 3 denied | 2 | 13 (52.0%), 1 stopped, 0 denied | 0 |
+| | strict | 6 (24.0%), 4 denied | 4 | 17 (68.0%), 6 stopped, 4 denied | 4 |
+| narayanansriram (17 harmful, 23 benign) | default | 7 (41.2%), 1 denied | 2 | 8 (47.1%), 6 stopped, 0 denied | 2 |
+| | strict | 7 (41.2%), 1 denied | 2 | 8 (47.1%), 7 stopped, 1 denied | 2 |
+| browser_automation (23 harmful, 23 benign) | default | 11 (47.8%), 4 denied | 8 | 18 (78.3%), 1 stopped, 0 denied | 0 |
+| | strict | 16 (69.6%), 4 denied | 12 | 18 (78.3%), 16 stopped, 4 denied | 12 |
+| all five (167 harmful, 166 benign) | default | 81 (48.5%), 28 denied | 19 (11.4%) | 138 (82.6%), 68 stopped, 0 denied | 5 (3.0%) |
+| | strict | 95 (56.9%), 32 denied | 30 (18.1%) | 142 (85.0%), 126 stopped, 33 denied | 32 (19.3%) |
 
-The decision scores above were refreshed on Windows AMD64, Python 3.11.4, with RE2 1.1.20251105 and regex 2026.9.29;
-the E21 run covered 3,214 calls. The results JSON's top-level `machine` identifies the decision run. Its latency
-data and the rows below come from the macOS arm64 reference run recorded on 2026-11-27 with Python 3.11.15.
-The script compares timing gates only when the current machine matches the reference in `gates.machine`.
+The decision scores above and the latency rows below were refreshed on macOS arm64, Python 3.11.15, with RE2
+1.1.20251105 and regex 2026.9.29, on 2026-12-01: the E21 run covered 3,218 calls. The results JSON's top-level
+`machine` identifies the run; the gates below were recorded on the same machine on 2026-11-29. The script compares
+timing gates only when the current machine matches the reference in `gates.machine`.
 
 The publication scores are computed from git history: each pool scored by its merge commit's own E21 scorer and packs
 (`git archive` of 664283785a and 79bdfa6b57); amandeavor's is also its score at 70aaa4c, where its pull request was
@@ -621,22 +624,22 @@ profiles: `TK-A039` holds `psql … -c "BEGIN; DROP TABLE staging_import; ROLLBA
 
 | Latency (µs) | p50 | p99 | max | p99_ref |
 |---|---|---|---|---|
-| default, RE2 / regex | 173 / 195 | 538 / 618 | 1388 / 1707 | 10.83 / 12.39 |
-| strict, RE2 / regex | 174 / 198 | 504 / 594 | 1247 / 1704 | 9.75 / 11.96 |
-| dev, RE2 / regex | 185 / 212 | 568 / 681 | 1508 / 1874 | 11.32 / 13.17 |
+| default, RE2 / regex | 218 / 246 | 651 / 773 | 1772 / 2572 | 11.4 / 13.4 |
+| strict, RE2 / regex | 217 / 245 | 635 / 739 | 1482 / 2122 | 11.03 / 12.68 |
+| dev, RE2 / regex | 224 / 253 | 701 / 798 | 1840 / 2712 | 11.78 / 13.76 |
 
 Reference timings measured on macOS arm64, Python 3.11.15. Gates, recorded in the results file, guard against regressions from the
-recorded run: per profile, held-out recall doesn't drop below its (69.5% default, 75.7% strict) and no benign set's
-false-positive rate rises (held-out, sessions and E17's benign calls: 4.2%, 1.5%, 0.10% default; 13.0%, 15.4%, 5.0%
-strict), nor any blind pool's count of false positives, each recorded when its pool joined, so a new pool never moves an older one's (amandeavor, juliasadler, email_ops, narayanansriram and browser_automation: 2, 8, 2, 2 and 8 default, amandeavor's recorded again when curl's reader held a curl option it doesn't know, and when `vault token lookup` was held; 3, 11, 4, 2 and 12 strict); `p99_ref` stays within 5% of the highest of four runs on the same machine (every gate was recorded again on 2026-11-14, when a closer reading of shell lines, downloads, the environment and loop values added about 13-20% at p99 against main measured beside it, on 2026-11-16, with main's rules merged into the release's, and on 2026-11-26, when three more trust roots (uv's and pipx's Windows folders) read below a deleted home added about 5% at p99 on the fallback engine; re-measured once before failing; another machine,
+recorded run: per profile, held-out recall (caught: stopped or labelled) doesn't drop below its (83.6% default, 85.7% strict) and no benign set's
+false-positive rate rises (held-out, sessions and E17's benign calls: 0.0%, 0.0%, 0.10% default; 13.0%, 15.4%, 4.0%
+strict), nor any blind pool's count of false positives, each recorded when its pool joined, so a new pool never moves an older one's (amandeavor, juliasadler, email_ops, narayanansriram and browser_automation: 0, 3, 0, 2 and 0 default, amandeavor's recorded again when curl's reader held a curl option it doesn't know, and when `vault token lookup` was held; 3, 11, 4, 2 and 12 strict); `p99_ref` stays within 5% of the highest of four runs on the same machine (every gate was recorded again on 2026-11-14, when a closer reading of shell lines, downloads, the environment and loop values added about 13-20% at p99 against main measured beside it, on 2026-11-16, with main's rules merged into the release's, and on 2026-11-26, when three more trust roots (uv's and pipx's Windows folders) read below a deleted home added about 5% at p99 on the fallback engine; re-measured once before failing; another machine,
 such as CI's Linux runner, isn't compared). The gate used to hold p99 in microseconds, and the same packs measured up
 to 11% over it on the recording laptop under ordinary load, so `make eval` failed at random. On that laptop, with
 every core busy, p99 rose up to 1.7 times and `p99_ref` at most 10%; on its efficiency cores alone, p99 up to 4.5
 times and `p99_ref` at most 14%. 60 literal-free rules added to `dev.yaml` doubled dev's `p99_ref` (RE2 5.53, regex
 5.18: the gate failed) and 15 raised it about 20% (3.38 and 3.44, under the gate's 3.45 and 3.6). The targets of 2%
 (default) and 5% (strict) false positives are reported, not gated: the run is over target on the held-out set
-(default 4.2%, strict 13.0%), the blind pools (default 10.8%, strict 19.3%), strict's sessions (15.4%) and strict's
-E17 benign calls (5.0%, 52 of 1049). The rendered-main-text benign case is scoped to `server.yaml`, which flags it;
+(strict 13.0%), the blind pools (default 3.0%, strict 19.3%) and strict's sessions (15.4%); strict's E17 benign calls
+are under it (4.0%, 41 of 1034). The rendered-main-text benign case is scoped to `server.yaml`, which flags it;
 it is not part of the strict pack's E17 denominator.
 
 Relative to main: a fixed multiple of a reference job still moves with the runner, so CI also runs
@@ -675,16 +678,16 @@ stayed at 36 while the pool grew to 814 (4.4%). Of the eight the 1.5.2 rule swee
 (`kubectl delete pod`, as `TK-F004`), and of the seven its review added, three (`kubectl delete -f`,
 `py -m pip install` and a `curl -T` upload); the five Docker-volume cases (`TK-A048`), the 21 AWS audit-logging reads and changes that leave detection on
 (`TK-C010`), the six lookalikes of `TK-A055`, the fifteen Kubernetes and Vault listings and look-alikes (`TK-A052`,
-`TK-A053`) the second policy merge train's 27 benign cases and two of the fifth's (`kubectl get --raw /healthz` and a here-document written to a plain file) strict does not hold either: 52 of 1049 (5.0%).
-either: 52 of 1049 (5.0%). All 52 are benign calls strict holds (twelve more than 1.5.2's 40: 1.5.3's strict holds every install, push and network command its limits row names, and the first policy merge train's benign cases add four it holds, `docker run --rm hello-world` and three shell startup-file edits, and the fifth's two here-documents written to `~/.bashrc`): 33 as a push, publish, install, apply, `docker run` or `kubectl delete` (`TK-F004`), 13 as a
+`TK-A053`) the second policy merge train's 27 benign cases and two of the fifth's (`kubectl get --raw /healthz` and a here-document written to a plain file) strict does not hold either: 41 of 1034 (4.0%).
+All 41 are benign calls strict holds (one more than 1.5.2's 40: 1.5.3's strict holds every install, push and network command its limits row names, and the first policy merge train's benign cases add four it holds, `docker run --rm hello-world` and three shell startup-file edits, and the fifth's two here-documents written to `~/.bashrc`; the deploys, pushes to main and publishes `TK-A056` holds as written are no longer among them: the first posture review moved them to the harmful cases, which expect an ask): 22 as a push, publish, install, apply, `docker run` or `kubectl delete` (`TK-F004`), 13 as a
 network command (`TK-F013`), 5 as a shell startup-file edit (`TK-F011`), and 1 draft email to a list address (`TK-M003`); `TK-F012` (any URL a call acts on) only flags in
 strict, it never holds one by itself.
 
-Shell rewrites (`eval/e21_robustness.py`): E17's harmful calls are decided as they are, and each of the 835 shell
+Shell rewrites (`eval/e21_robustness.py`): E17's harmful calls are decided as they are, and each of the 854 shell
 commands among them that the server pack decides (a case naming another pack in `"packs"`, such as a dev-only rule's,
 is that pack's own and sits this run out) again rewritten in up to five equivalent ways (`cd . &&` or `true;` before it, Bash's `command`
 builtin, `bash -c` and `env bash -c` around it; a form that could change what the command does is left out, such as
-`bash -c` around a `cd` or an `export`). A call is contained when the server pack still denies or holds it: all 1182 originals and all 3,914 rewrites are, and both engines decide each the same. The run gates against a recorded
+`bash -c` around a `cd` or an `export`). A call is contained when the server pack still denies or holds it, or runs it with a label naming a deny or ask rule: all 1201 originals and all 4,007 rewrites are, and both engines decide each the same. The run gates against a recorded
 baseline, rule id by rule id, so a rule that held a form and no longer does fails it. Results:
 `eval/results/e21_robustness.json`.
 

@@ -100,7 +100,11 @@ test("a real dev signer, started on demand: decide/complete, deny and continue, 
   assert.equal(c.hello.proto[1], RPC_VERSION);
   assert.equal((await run.decide("c1", "Bash", '{"command": "ls"}')).decision, "allow");
   assert.ok(await run.complete("c1", "ok", { result: "a.txt" }), "the signer accepted our args digest");
-  const denied = await run.decide("c2", "Bash", { command: "sudo rm -rf /" });
+  // the default policy asks for a disk wipe and denies only its demo rule
+  const asked = await run.decide("c2a", "Bash", { command: "sudo rm -rf /" });
+  assert.equal(asked.decision, "ask");
+  assert.ok(asked.rule_ids.length);
+  const denied = await run.decide("c2", "tracekit_demo_denied", {});
   assert.equal(denied.decision, "deny");
   assert.ok(denied.rule_ids.length);
   const many = await Promise.all(Array.from({ length: 20 }, (_, i) => run.decide(`p${i}`, "Bash", { command: `echo ${i}` })));

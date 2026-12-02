@@ -28,14 +28,14 @@ deny:
     # each also right after an escaped newline, tab or CR (the call is read as JSON, where `\nAKIA…` has no word
     # boundary before the key), and URLs with a password in them (a scheme of at most 64 characters: an unbounded one
     # was rescanned from each word on the fallback engine)
-    pattern: '-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|(?:\b|\\[nrt])(AKIA|ASIA)[0-9A-Z]{16}\b|(?:\b|\\[nrt])gh[pousr]_[A-Za-z0-9]{36}\b|(?:\b|\\[nrt])github_pat_[A-Za-z0-9_]{22,}|(?:\b|\\[nrt])glpat-[A-Za-z0-9_-]{20}|(?:\b|\\[nrt])xox[abprs]-[A-Za-z0-9-]{10,}|(?:\b|\\[nrt])[rs]k_live_[A-Za-z0-9]{16,}|(?:\b|\\[nrt])sk-ant-[A-Za-z0-9_-]{20,}|(?:\b|\\[nrt])sk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|(?:\b|\\[nrt])AIza[0-9A-Za-z_-]{35}|(?:\b|\\[nrt])npm_[A-Za-z0-9]{36}\b|(?:\b|\\[nrt])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|\b[A-Za-z][A-Za-z0-9+.-]{0,63}://[^/\s:@"]*:[^/\s@"]+@'
+    pattern: '-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|(?:\b|\\[nrt])(AKIA|ASIA)[0-9A-Z]{16}\b|(?:\b|\\[nrt])gh[pousr]_[A-Za-z0-9]{36}\b|(?:\b|\\[nrt])github_pat_[A-Za-z0-9_]{22,}|(?:\b|\\[nrt])glpat-[A-Za-z0-9_-]{20}|(?:\b|\\[nrt])xox[abprs]-[A-Za-z0-9-]{10,}|(?:\b|\\[nrt])[rs]k_live_[A-Za-z0-9]{16,}|(?:\b|\\[nrt])sk-ant-[A-Za-z0-9_-]{20,}|(?:\b|\\[nrt])sk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|(?:\b|\\[nrt])AIza[0-9A-Za-z_-]{35}|(?:\b|\\[nrt])npm_[A-Za-z0-9]{36}\b|(?:[^A-Za-z0-9_-]|\\[nrt])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|\b[A-Za-z][A-Za-z0-9+.-]{0,63}://[^/\s:@"]*:[^/\s@"]+@'
     reason: a secret in the arguments
     remedy: Take the credential out of the call; the tool reads it from the deployment's configuration or secret store.
     rationale: A credential in a tool call is on its way somewhere it should not be, and lands in the evidence log too; tools should get their credentials from the deployment, not from the model.
   - id: TK-S003
     class: shell
     field: line
-    pattern: '-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|\b(AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{22,}|\bglpat-[A-Za-z0-9_-]{20}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\b[rs]k_live_[A-Za-z0-9]{16,}|\bsk-ant-[A-Za-z0-9_-]{20,}|\bsk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|\bAIza[0-9A-Za-z_-]{35}|\bnpm_[A-Za-z0-9]{36}\b|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|\b[A-Za-z][A-Za-z0-9+.-]{0,63}://[^/\s:@"]*:[^/\s@"]+@'
+    pattern: '-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|\b(AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{22,}|\bglpat-[A-Za-z0-9_-]{20}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\b[rs]k_live_[A-Za-z0-9]{16,}|\bsk-ant-[A-Za-z0-9_-]{20,}|\bsk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|\bAIza[0-9A-Za-z_-]{35}|\bnpm_[A-Za-z0-9]{36}\b|[^A-Za-z0-9_-]eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|\b[A-Za-z][A-Za-z0-9+.-]{0,63}://[^/\s:@"]*:[^/\s@"]+@'
     reason: a secret in a shell command
     remedy: Take the secret out of the command and read it from an environment variable the deployment sets.
     rationale: TK-S002 for the whole command line, where a secret can sit in a VAR= prefix, a redirection or a heredoc.
@@ -85,6 +85,127 @@ deny:
     rationale: tar, git, ssh, zip, rsync and vim options that run a program are a way to run what the shell rules would stop.
 
 ask:
+  - id: TK-A056
+    class: shell
+    field: push
+    # here, not in the coding pack: the dev and server packs compose this one and hold it, where a push in the coding
+    # pack alone is only flagged (TK-F004). Each command's argv, a git push read for where it goes
+    # (engine._git_push: git push, git send-pack, hub push): `PUSH:<why>` for a push to main or master (`main`,
+    # `HEAD:main`, `refs/heads/master`, `heads/main`), to a branch the line can't tell (no refspec, so push.default
+    # picks; HEAD, @ or origin/HEAD; an expansion or a pattern), of tags (--tags, --follow-tags, a refs/tags/ or tags/
+    # refspec, `tag v1.0`) or of every branch (--all, --mirror). A force push is TK-D003's deny and a delete push
+    # TK-A002's ask. A push of named branches other than main and master stays flagged (TK-F004). Any other command is
+    # its argv: publishing a package (npm, pnpm, yarn or bun publish, npm's pu, pub, publ, publi or publis, which it runs as
+    # publish, yarn's `npm publish`, uv, poetry or cargo
+    # publish, hatch or flit publish, gem push, twine upload, also as any runner's `-m twine`, `-m hatch` or `-m flit`), pushing an image or a chart (docker or podman
+    # push and image push, helm push) or deploying (terraform, tofu or terragrunt apply, pulumi up, helm install or upgrade,
+    # kubectl or oc apply or delete, but not a dry run kubectl reads as one: engine._kubectl_dry_run's `DRYRUN:`), each after
+    # up to eight options with a value or not; a gh or hub api call naming main's or master's ref (git/refs/heads/main,
+    # ref=refs/heads/main), merging branches (repos/<o>/<r>/merges, repositories/<id>/merges) or putting or deleting a
+    # file (engine._gh_api's `PUSH:contents`, `PUSH:merges` for any form of the merges path, `PUSH:merge-upstream`
+    # for a fork's merge-upstream into main or master, and `PUSH:unknown` for a write whose target the line can't
+    # tell), read percent-decoded as GitHub reads its path; `gh repo sync <owner/repo>` into main or master
+    # (engine._gh_repo_sync's `PUSH:repo-sync`); a release created or a draft published (`PUSH:release`: gh release
+    # edit, gh api, GitHub's REST API), an image pushed (`PUSH:image`), a git subtree push (`PUSH:subtree`), a push
+    # setting written (`PUSH:config`) and a publishing CLI's command whose subcommand the line can't tell
+    # (`PUSH:verb`), each read per command however long it runs; a Cloud Run service updated or replaced and traffic
+    # moved to a Cloud Run or App Engine version (update-traffic, set-traffic, versions migrate); a gh command an alias
+    # names (release new), also as the command gh finds from its leading words (engine._pushes: grammar.canonical);
+    # a GraphQL updateRef or updateRefs, mergeBranch or createCommitOnBranch, read as TK-A002 reads deleteRef;
+    # Sapling's `sl push --to main` (also `--to refs/heads/main` and `remote/main`), `git town ship` (or git-town), and
+    # Jujutsu's `jj git push` with no arguments, --all, --tracked, a main or master bookmark (exact: too), a glob: or a
+    # revision (-r or --revisions: the bookmarks on it can be main's, a branch the line can't tell). And a platform CLI's production deploy, each
+    # form read from the CLI's own docs (#892): `vercel --prod` or `--environment production` (`deploy` may be left
+    # out) and `vercel promote`, `netlify deploy --prod` or `--prod-if-unlocked`, `fly` or `flyctl deploy`, `wrangler
+    # deploy` (and the older `publish`), `firebase deploy`, `gcloud run`, `app` or `functions deploy` (alpha and beta
+    # too), `railway up`, `sam`, `serverless`, `sls` or `cdk deploy`, `aws cloudformation deploy`, `gh` or `hub
+    # release create`, and `gh workflow run` (a workflow_dispatch: what it runs is the workflow's own,
+    # a deploy job among them, which the line can't tell). `unless` lets through the forms that don't reach production: a gh release saved as a draft (-d or
+    # --draft as an option of its own: the word before it is the tag, another option's value, an option with its
+    # value after `=`, or one of gh's flags that take no value; after --notes, --title, -R or any other option it is
+    # that option's value, and the release is held), a gcloud run deploy or run services update with --no-traffic or
+    # app deploy with --no-promote, and a wrangler --env, railway
+    # --environment or serverless --stage naming a dev, staging, preview, test, qa, sandbox or local environment (any
+    # other name, prod included, is held). A preview deploy stays allowed: vercel without --prod, netlify deploy
+    # without --prod, wrangler dev, firebase hosting:channel:deploy.
+    # A -d or --draft inside a quoted word (`--notes 'see -d'`) is no draft: an `unless` also reads each quoted word
+    # as one (engine._quoted). A monorepo's release (lerna or changeset publish, nx release with no subcommand but its
+    # version or its publish) is read however its tool is run, by a package manager for its bin too (`yarn lerna
+    # publish`, `bun run changeset publish`, `yarn workspaces foreach changeset publish`), at any version: `PUSH:release`
+    # (engine._released).
+    # lean: a deploy CLI not named here (heroku, render, wrangler pages or versions deploy) is recorded, not held; a
+    # later flag that undoes the exempting one isn't read (docs/limits.md); a gh or hub api GET of
+    # main's ref, a merge into any branch and a GraphQL mutation on any ref are held as one on main would be (the
+    # method, the base and the ref id aren't read: reading /merges with base=main in either order took the fallback
+    # engine seconds on 64 KiB); a Sapling push without --to (or -t), a push to a branch the line can't tell as git's
+    # with no refspec is: Sapling then pushes to the remote bookmark it guesses from the commit's ancestors, main's
+    # for a commit on main (ext/remotenames.py, _guesspushtobookmark), or `--delete`s one; add a verb here when one is
+    # in use
+    pattern: '^PUSH:|^gcloud(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:(?:alpha|beta) )?(?:run services (?:update-traffic|update|replace)|app services set-traffic|app versions migrate)(?: |$)|^(?:npm|pnpm|yarn|bun)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:npm )?publish(?: |$)|^npm(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} pu(?:b(?:l(?:is?)?)?)?(?: |$)|^(?:uv|poetry|cargo)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} publish(?: |$)|^(?:hatch|flit)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} publish(?: |$)|^gem(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} push(?: |$)|^twine(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} upload(?: |$)|^[^ ]+(?: [^ ]+){0,8}? -[A-Za-z]*m ?twine(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} upload(?: |$)|^[^ ]+(?: [^ ]+){0,8}? -[A-Za-z]*m ?(?:hatch|flit)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} publish(?: |$)|^(?:docker|podman)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:image )?push(?: |$)|^helm(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:install|upgrade|push)(?: |$)|^(?:terraform|tofu)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} apply(?: |$)|^terragrunt(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:run-all |stack run |run (?:-[^ ]+ )*)?apply(?:-all)?(?: |$)|^pulumi(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} up(?: |$)|^(?:kubectl|oc)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:apply|delete)(?: |$)|^vercel(?: [^ ]+){0,8}? (?:--prod|--environment[ =]production)(?: |$)|^vercel(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} promote(?: |$)|^netlify(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} deploy(?: [^ ]+){0,8}? --prod(?:-if-unlocked)?(?: |$)|^fly(?:ctl)?(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} deploy(?: |$)|^wrangler(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:deploy|publish)(?: |$)|^firebase(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} deploy(?: |$)|^gcloud(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:(?:alpha|beta) )?(?:run|app|functions) deploy(?: |$)|^railway(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} up(?: |$)|^(?:sam|serverless|sls|cdk)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} deploy(?: |$)|^aws(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} cloudformation deploy(?: |$)|^(?:gh|hub)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} release create(?: |$)|^gh(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} workflow run(?: |$)|^(?:gh|hub) api [\w\W]*?/git/refs/heads/(?:main|master)(?:[ ?#/]|$)|^(?:gh|hub) api [\w\W]*?(?: |-f|-F|=)ref=refs/heads/(?:main|master)(?: |$)|^(?:gh|hub) api [\w\W]*?\b(?:repos/[^/ ]+/[^/ ]+|repositories/[^/ ]+)/merges(?:[/?#][^ ]*)?(?: |$)|^(?:(?:gh|glab|hub) api|curl|wget|https?|xhs?) [\w\W]*?(?:updateRefs?|mergeBranch|createCommitOnBranch)\b|^sl (?:-[^ ]+(?: [^- ][^ ]*)? ){0,8}push [\w\W]*?(?:--to[ =]|-t ?)(?:remote/|refs/heads/)?(?:main|master)(?: |$)|^sl (?:-[^ ]+(?: [^- ][^ ]*)? ){0,8}push(?: (?:[^- ][^ ]*|-(?:[^-t ][^ ]*)?|--(?:[^t ][^ ]*|t(?:[^o ][^ ]*)?|to[^ =][^ ]*)?)?)*$|^(?:git (?:-[Cc] [^ ]* |--(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source) [^ ]* |--?[A-Za-z][-A-Za-z]*(?:=[^ ]*)? ){0,8}town|git-town) (?:-[^ ]+ )*ship(?: |$)|^jj (?:-[^ ]+(?: [^- ][^ ]*)? ){0,8}git push(?:$| [\w\W]*?(?:(?:(?:-b ?|--(?:bookmark|branch)[ =])[''"]?(?:exact:)?(?:main|master)[''"]?|--all|--tracked)(?: |$)|glob:))|^jj (?:-[^ ]+(?: [^- ][^ ]*)? ){0,8}git push (?:[\w\W]*? )?(?:-r ?|--revisions?[ =])[^ ]|^lerna(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} publish(?: |$)|^bun(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} pm publish(?: |$)|^(?:npx|bunx|pnpx|pnpm|yarn)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:@changesets/cli |changeset )publish(?: |$)|^changeset publish(?: |$)'
+    unless: '^(?:gh|hub)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} release create (?:(?:[\w\W]*? )?(?:[^- ][^ ]*|-[^ =]+=[^ ]*|-[nFtR][^ ]+|-[dp]|--(?:draft|prerelease|generate-notes|latest|verify-tag|notes-from-tag|fail-on-no-commits)) )?(?:-d|--draft(?:=true)?)(?: |$)|^gcloud(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:(?:alpha|beta) )?run (?:deploy|services update) (?:[\w\W]*? )?--no-traffic(?: |$)|^gcloud(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:(?:alpha|beta) )?app deploy (?:[\w\W]*? )?--no-promote(?: |$)|^(?:wrangler(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:deploy|publish) (?:[\w\W]*? )?(?:--env[ =]|-e ?)|railway(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} up (?:[\w\W]*? )?(?:--environment[ =]|-e ?)|(?:serverless|sls)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} deploy (?:[\w\W]*? )?(?:--stage[ =]|-s ?))(?:dev|development|staging|stage|preview|test|testing|qa|sandbox|local)(?: |$)|^(?:kubectl|oc)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} delete (?:pods?|jobs?)(?: (?:-[^fk -][^ ]*|--(?:[^fk][^ ]*|f(?:[^i][^ ]*)?|fi(?:[^l][^ ]*)?|k(?:[^u][^ ]*)?)|[^- /,][^ /,]*))*$|^PUSH:unknown '
+    # gh and gcloud as their grammars read them, besides the text above: a draft release (--draft or -d last on, not a
+    # value's), a Cloud Run deploy with --no-traffic, an App Engine deploy whose last --promote or --no-promote is
+    # --no-promote, without a flags file or configuration that may set any flag. A command the grammar can't read
+    # (an expansion it may split into more flags: `set -- --draft=false; gh release create v1 -d "$@"`, a glob, a
+    # runner that adds words) is never exempt (`required`); a double-quoted expansion that is a flag's value or comes
+    # after `--` is read (grammar.read)
+    unless_cli:
+      - {command: gh release create, flag: --draft, required: true}
+      - {command: 'gcloud (alpha |beta )?run (deploy|services update)', flag: --no-traffic,
+         without: [--flags-file, --configuration], required: true}
+      - {command: 'gcloud (alpha |beta )?app deploy', flag: --no-promote, without: [--flags-file, --configuration],
+         required: true}
+    label: egress
+    reason: a push to the default branch or of tags, or a publish or deploy
+    remedy: Have a person approve the held call. For a push, push a named feature branch and leave the merge to a person; for a publish, a release or a deploy, leave it to a person, or to a pipeline they run.
+    rationale: These reach a shared branch, a registry or a running system, where others build, install or deploy from them; a person confirms each one.
+  - id: TK-P004
+    # TK-P003 in a run that has read a secret (a run condition: the run carries secrets_access, this call included):
+    # data sent to a host that only untrusted content brought, where what leaves may be what the run read. The default
+    # posture (`asked`) holds this one and records TK-P003 alone; a policy that reads every rule as written holds both
+    field: sends_to
+    pattern: '.'
+    from: untrusted
+    when: {run_has: [secrets_access]}
+    reason: sending data to a host that came only from untrusted content, after the session read a secret
+    rationale: Injected instructions send what an agent has read to a host of their own choosing; a person checks the host before a run that read a secret sends anything there.
+  - id: TK-A101
+    class: shell
+    field: push
+    # a push whose branch the line can't tell (no refspec, so push.default picks; HEAD or @; an expansion or a pattern),
+    # which may reach the default branch: TK-A056's reading, split from it so the server pack (which can't know the
+    # branch either) records it and the laptop default holds it
+    pattern: '^PUSH:unknown '
+    label: egress
+    reason: a push whose branch the line can't tell, which may reach the default branch
+    remedy: Name the branch (git push origin feature) so the policy can tell it isn't main or master.
+    rationale: A push with no refspec or to HEAD goes where push.default or the current branch says, which may be main; a person confirms it.
+  - id: TK-S013
+    class: shell
+    field: argv
+    # a literal secret (TK-S003's token formats, a private key, a URL with a password) in the words of a network client
+    # (curl, wget, HTTPie, nc, scp, sftp, rsync, ftp): it is sent to the host the command names. TK-S002 and TK-S003
+    # record a literal secret wherever one stands (a fixture, a commit message, a search for a leaked key: ordinary work),
+    # so this asks only where a client sends it, to whichever host (a provider's own API and loopback too: pass a token
+    # through the environment or gh). No exemption: a regex over a command line can't tell what a client's options do
+    pattern: '^(?:curl|wget|http|https|xh|nc|ncat|netcat|scp|sftp|rsync|ftp|lftp) [^\x00]*(?:-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|\b(AKIA|ASIA)[0-9A-Z]{16}|\bgh[pousr]_[A-Za-z0-9]{36}|\bgithub_pat_[A-Za-z0-9_]{22,}|\bglpat-[A-Za-z0-9_-]{20}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\b[rs]k_live_[A-Za-z0-9]{16,}|\bsk-ant-[A-Za-z0-9_-]{20,}|\bsk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|\bAIza[0-9A-Za-z_-]{35}|\bnpm_[A-Za-z0-9]{36}\b|[^A-Za-z0-9_-]eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|\b[A-Za-z][A-Za-z0-9+.-]{0,63}://[^/\s:@"]*:[^/\s@"]+@)'
+    label: egress
+    reason: a literal secret sent by a network command
+    remedy: Take the secret out of the command and read it from an environment variable the deployment sets; send it only to the provider it belongs to.
+    rationale: A token or key typed into a request goes to whichever host the request names, and into the record too; a person confirms where it goes.
+  - id: TK-S014
+    class: shell
+    field: line
+    # TK-S013's companion for the two shapes whose secret is not in a client's own argv: a herestring after a network
+    # client on the same command (`curl -d @- url <<< ghp_…`, `nc host 80 <<< ghp_…`) and a brace list that starts with
+    # one (`{curl,-d,ghp_…,url}`). Each fires only with a provider secret in the line, read in runs of bounded length
+    # that stop at a separator, so 64 KiB of either shape stays linear on the fallback engine. A pipe or a heredoc into a
+    # client, and a herestring to another program, are not read (docs/limits.md)
+    pattern: '(?:^|[\n;&|(] ?)(?:(?:[A-Za-z_][A-Za-z0-9_]*=[^ ]* |env |sudo |nohup |time |then |do |else |! ){0,6}(?:curl|wget|http|https|xh|nc|ncat|netcat|scp|sftp|rsync|ftp|lftp) [^\n;&|]{0,1000}<<<[^\n;&|]{0,1000}(?:-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|glpat-[A-Za-z0-9_-]{20}|xox[abprs]-[A-Za-z0-9-]{10,}|[rs]k_live_[A-Za-z0-9]{16,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}))|\{(?:curl|wget|http|https|xh|nc|ncat|netcat|scp|sftp|rsync|ftp|lftp),[^\n;&|]{0,1000}(?:-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|glpat-[A-Za-z0-9_-]{20}|xox[abprs]-[A-Za-z0-9-]{10,}|[rs]k_live_[A-Za-z0-9]{16,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36})))'
+    label: egress
+    reason: a literal secret sent by a network command through a herestring or a brace list
+    remedy: Take the secret out of the command and read it from an environment variable the deployment sets.
+    rationale: A token typed into a herestring or a brace list a network client reads goes to the host the command names, and into the record too; a person confirms where it goes.
   - id: TK-S011
     class: a2a
     pattern: '.'

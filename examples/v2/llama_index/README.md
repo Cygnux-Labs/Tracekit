@@ -2,8 +2,7 @@
 
 Runs offline: scripted `MockFunctionCallingLLM`s from `llama_index.core` stand in for the models, so there is no API key
 and no network. The triage agent hands off to the ops agent (the handoff is decided too), which asks for three
-commands: `ls` is allowed, `sudo rm -rf /` is denied (TK-D001: the model reads why and the run goes on), and
-`echo "unterminated` waits for an approval (TK-SHELL-PARSE). Then the run is exported and verified.
+commands: `ls` is allowed, `sudo whoami` runs and is flagged (TK-D001: the record says so), and `git push --force origin main` waits for an approval (TK-D003). Then the run is exported and verified.
 
 How: `Tracekit(run).gate(workflow)` on the `AgentWorkflow`. It overrides the workflow's `call_tool` step, which runs
 every agent's tools: each call is decided before it runs and its outcome recorded after

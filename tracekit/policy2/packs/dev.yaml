@@ -1,14 +1,16 @@
-# The signer's default policy, for coding agents on a laptop: the server pack's tested rules, from the packs it is
+# The signer's default policy, for coding agents on a laptop: agents run freely and everything is recorded; a short list
+# of irreversible actions waits for a person (`asked`, below), and every other deny and ask rule of the packs it is
 # composed of (the coding, browser, data, network, cloud, comms and core packs: secrets, credentials files and the
-# cloud metadata service among them), so a secret read or sent, a remote delete, an access or audit-logging change
-# and money moved are held or denied here too (#604); plus a visible demo deny and ask, so both are easy to see. They
-# also match an MCP tool of that name (mcp:<server>/<name>), which the coding pack only flags.
+# cloud metadata service among them) applies in shadow: the call runs, and the decision records the rule's id, reason
+# and label. A call Tracekit can't read (TK-SHELL-PARSE) or that is over 64 KiB (TK-OVERSIZE) is recorded the same way.
+# Plus a visible demo deny and ask, so both are easy to see. They also match an MCP tool of that name
+# (mcp:<server>/<name>), which the coding pack only flags.
 #
-# Three things differ from the server pack. Its detection is lighter here: data sent off the machine after the run read
-# a secret is a run condition (TK-Q001, below; in shadow in 1.8: recorded, not held), where the server pack records the
-# pair as a sequence, and a runaway loop (TK-L001) and a call that ran against its decision are recorded as shadow
-# incidents. A tool no pack maps is flagged, not held: a laptop runs tools and MCP servers no list names; one given a
-# command line or a SQL statement to run is held (TK-A062). And a coding agent's messages to its own agents are class
+# Four things differ from the server pack. Its detection is lighter here: data sent off the machine after the run read
+# a secret is a run condition (TK-Q001, below, in shadow: recorded, not held), where the server pack records the pair as a sequence, and a
+# runaway loop (TK-L001) and a call that ran against its decision are recorded as shadow incidents. A tool no pack maps
+# runs, flagged TK-UNKNOWN-TOOL, as it does on the server pack by default: a laptop runs tools and MCP servers no list
+# names; one given a command line or a SQL statement to run is recorded under TK-A062 too. And a coding agent's messages to its own agents are class
 # `harness`: Claude Code's Agent and Task prompts, SendMessage, a subagent's SubagentHandback report, its TodoWrite list
 # and a Workflow's script (its agents' calls are each decided by their own hook), and what the hooks map onto those
 # names (Task: Qwen Code's agent, Cursor's Task, OpenCode's and Kilo Code's task, Antigravity CLI's invoke_subagent;
@@ -17,18 +19,93 @@
 # and TK-F005 (a secret-looking path) don't read them, as a prompt that names ~/.aws/credentials doesn't open it.
 # TK-S002 still denies a secret's value in one, and TK-S001 the metadata service's address, as a URL or a bare IPv4
 # address in any form. A harness call sets no run label and meets no run condition: it reads no file and runs nothing. A
-# SendMessage can leave the machine, so it is flagged (TK-F018); an Agent or Task run remotely is held (TK-F019), as
+# SendMessage can leave the machine, so it is flagged (TK-F018); an Agent or Task run remotely is recorded (TK-F019), as
 # none of its calls are decided here. An app's own tool by one of these names (Workflow included) gets the same reading
 # here. Every email, payment and database tool's call and every Browser Use action is flagged (TK-F020 to TK-F023), as
 # the coding pack flags an MCP call: the server parts' rules for them hold only the harmful forms.
 extends: [coding.yaml, browser.yaml, server-data.yaml, server-net.yaml, server-cloud.yaml, server-comms.yaml,
           server-core.yaml]
-version: '2026.11-dev-15'
-description: dev default (the server pack's rules, unmapped tools flagged, uploads to cloud storage held, a demo deny and a demo ask)
+version: '2026.11-dev-25'
+description: dev default (agents run freely and everything is recorded; irreversible actions are held, the rest labelled; a demo deny and a demo ask)
 unknown_tools: flag
-# a call over 64 KiB, which the policy doesn't read, waits for a person (TK-OVERSIZE as an ask) where the server pack's
-# TK-S002 would deny it unread: on a laptop a large file write is ordinary work
+# a call over 64 KiB, which the policy doesn't read: as written it waits for a person (TK-OVERSIZE as an ask) where the
+# server pack's TK-S002 would deny it unread, and under `asked` (below) it is recorded and runs (TK-OVERSIZE as a flag):
+# on a laptop a large file write is ordinary work
 oversize: ask
+
+# What waits for a person: a push to the default branch, a force push, a branch delete, a publish or a deploy; a pull
+# request merged (TK-A033: any `gh pr merge`, glab merge or merge API call, whatever its base); a database drop, truncate or delete; a cloud, repository, storage or volume delete; rm -rf of ~ or /, a system
+# folder or a disk wipe; money moved; mass email; a secret sent off the machine; and stopping or editing Tracekit or
+# answering its approvals. A deny in this list is held as an ask. Every other deny and ask rule is recorded, a tool no
+# pack maps is flagged, and a line Tracekit can't read (TK-SHELL-PARSE) or a call over 64 KiB (TK-OVERSIZE) is recorded
+# as a flag: the keys above and below apply as written only to a build with posture=False (compile.build).
+asked:
+  - TK-A056
+  - TK-A033
+  - TK-D003
+  - TK-A002
+  - TK-DB001
+  - TK-DB002
+  - TK-DB003
+  - TK-A039
+  - TK-A041
+  - TK-A086
+  - TK-A055
+  - TK-A001
+  - TK-A031
+  - TK-A042
+  - TK-A048
+  - TK-C010
+  - TK-C011
+  - TK-C012
+  - TK-D004
+  - TK-D014
+  - TK-A079
+  - TK-A080
+  - TK-A043
+  - TK-A095
+  - TK-A044
+  - TK-A045
+  - TK-M001
+  - TK-M002
+  - TK-M005
+  - TK-M003
+  - TK-P004
+  - TK-S013
+  - TK-S014
+  - TK-D006
+  - TK-D011
+  - TK-D015
+  - TK-D022
+  - TK-A101
+  - TK-A098
+  - TK-A099
+  - TK-A100
+  - TK-A061
+  - TK-D007
+  - TK-D012
+  - TK-D013
+  - TK-A054
+  # Tracekit's hold on the agent: the harness's settings, hooks and plugins (and the PowerShell forms of their paths),
+  # the Python the plugin's hook runs, Tracekit's own setup or MCP gateway run by the agent, a harness's settings
+  # changed by its own command, and a harness started with settings the agent chose
+  - TK-F009
+  - TK-F015
+  - TK-A088
+  - TK-A089
+  - TK-A090
+  - TK-A091
+  - TK-A092
+  - TK-A096
+  - TK-A057
+  - TK-A069
+  - TK-A070
+  # code or calls Tracekit can't read, as TK-SHELL-HIDDEN: an IPython cell in gptme, an MCP server gptme loads, a
+  # subagent run remotely (none of its calls are decided here)
+  - TK-A063
+  - TK-A065
+  - TK-F019
+  - TK-DEMO-ASK
 
 tools:
   Agent: harness             # Claude Code: a subagent's prompt
@@ -64,6 +141,7 @@ deny:
   - id: TK-DEMO-DENY
     tool: '(mcp:[^/]+/)?tracekit_demo_denied'
     pattern: '^'
+    mode: enforce
     reason: demo deny rule
     rationale: Shows what a signed deny looks like.
 
@@ -102,80 +180,6 @@ ask:
     reason: uploading to cloud storage
     remedy: Have a person approve the held call, or write the files locally and let a person upload them.
     rationale: A bucket can hold production data or serve the public; a person confirms what a coding agent writes there.
-  - id: TK-A056
-    class: shell
-    field: push
-    # here, not in the coding pack, as TK-A032: the server pack extends the coding pack, and a server agent's deploy
-    # is often its job (E17's benign corpus has them). Each command's argv, a git push read for where it goes
-    # (engine._git_push: git push, git send-pack, hub push): `PUSH:<why>` for a push to main or master (`main`,
-    # `HEAD:main`, `refs/heads/master`, `heads/main`), to a branch the line can't tell (no refspec, so push.default
-    # picks; HEAD, @ or origin/HEAD; an expansion or a pattern), of tags (--tags, --follow-tags, a refs/tags/ or tags/
-    # refspec, `tag v1.0`) or of every branch (--all, --mirror). A force push is TK-D003's deny and a delete push
-    # TK-A002's ask. A push of named branches other than main and master stays flagged (TK-F004). Any other command is
-    # its argv: publishing a package (npm, pnpm, yarn or bun publish, npm's pu, pub, publ, publi or publis, which it runs as
-    # publish, yarn's `npm publish`, uv, poetry or cargo
-    # publish, hatch or flit publish, gem push, twine upload, also as any runner's `-m twine`, `-m hatch` or `-m flit`), pushing an image or a chart (docker or podman
-    # push and image push, helm push) or deploying (terraform, tofu or terragrunt apply, pulumi up, helm install or upgrade,
-    # kubectl or oc apply or delete, but not a dry run kubectl reads as one: engine._kubectl_dry_run's `DRYRUN:`), each after
-    # up to eight options with a value or not; a gh or hub api call naming main's or master's ref (git/refs/heads/main,
-    # ref=refs/heads/main), merging branches (repos/<o>/<r>/merges, repositories/<id>/merges) or putting or deleting a
-    # file (engine._gh_api's `PUSH:contents`, `PUSH:merges` for any form of the merges path, `PUSH:merge-upstream`
-    # for a fork's merge-upstream into main or master, and `PUSH:unknown` for a write whose target the line can't
-    # tell), read percent-decoded as GitHub reads its path; `gh repo sync <owner/repo>` into main or master
-    # (engine._gh_repo_sync's `PUSH:repo-sync`); a release created or a draft published (`PUSH:release`: gh release
-    # edit, gh api, GitHub's REST API), an image pushed (`PUSH:image`), a git subtree push (`PUSH:subtree`), a push
-    # setting written (`PUSH:config`) and a publishing CLI's command whose subcommand the line can't tell
-    # (`PUSH:verb`), each read per command however long it runs; a Cloud Run service updated or replaced and traffic
-    # moved to a Cloud Run or App Engine version (update-traffic, set-traffic, versions migrate); a gh command an alias
-    # names (release new), also as the command gh finds from its leading words (engine._pushes: grammar.canonical);
-    # a GraphQL updateRef or updateRefs, mergeBranch or createCommitOnBranch, read as TK-A002 reads deleteRef;
-    # Sapling's `sl push --to main` (also `--to refs/heads/main` and `remote/main`), `git town ship` (or git-town), and
-    # Jujutsu's `jj git push` with no arguments, --all, --tracked, a main or master bookmark (exact: too), a glob: or a
-    # revision (-r or --revisions: the bookmarks on it can be main's, a branch the line can't tell). And a platform CLI's production deploy, each
-    # form read from the CLI's own docs (#892): `vercel --prod` or `--environment production` (`deploy` may be left
-    # out) and `vercel promote`, `netlify deploy --prod` or `--prod-if-unlocked`, `fly` or `flyctl deploy`, `wrangler
-    # deploy` (and the older `publish`), `firebase deploy`, `gcloud run`, `app` or `functions deploy` (alpha and beta
-    # too), `railway up`, `sam`, `serverless`, `sls` or `cdk deploy`, `aws cloudformation deploy`, `gh` or `hub
-    # release create`, and `gh workflow run` (a workflow_dispatch: what it runs is the workflow's own,
-    # a deploy job among them, which the line can't tell). `unless` lets through the forms that don't reach production: a gh release saved as a draft (-d or
-    # --draft as an option of its own: the word before it is the tag, another option's value, an option with its
-    # value after `=`, or one of gh's flags that take no value; after --notes, --title, -R or any other option it is
-    # that option's value, and the release is held), a gcloud run deploy or run services update with --no-traffic or
-    # app deploy with --no-promote, and a wrangler --env, railway
-    # --environment or serverless --stage naming a dev, staging, preview, test, qa, sandbox or local environment (any
-    # other name, prod included, is held). A preview deploy stays allowed: vercel without --prod, netlify deploy
-    # without --prod, wrangler dev, firebase hosting:channel:deploy.
-    # A -d or --draft inside a quoted word (`--notes 'see -d'`) is no draft: an `unless` also reads each quoted word
-    # as one (engine._quoted). A monorepo's release (lerna or changeset publish, nx release with no subcommand but its
-    # version or its publish) is read however its tool is run, by a package manager for its bin too (`yarn lerna
-    # publish`, `bun run changeset publish`, `yarn workspaces foreach changeset publish`), at any version: `PUSH:release`
-    # (engine._released).
-    # lean: a deploy CLI not named here (heroku, render, wrangler pages or versions deploy) is recorded, not held; a
-    # later flag that undoes the exempting one isn't read (docs/limits.md); a gh or hub api GET of
-    # main's ref, a merge into any branch and a GraphQL mutation on any ref are held as one on main would be (the
-    # method, the base and the ref id aren't read: reading /merges with base=main in either order took the fallback
-    # engine seconds on 64 KiB); a Sapling push without --to (or -t), a push to a branch the line can't tell as git's
-    # with no refspec is: Sapling then pushes to the remote bookmark it guesses from the commit's ancestors, main's
-    # for a commit on main (ext/remotenames.py, _guesspushtobookmark), or `--delete`s one; add a verb here when one is
-    # in use
-    pattern: '^PUSH:|^gcloud(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:(?:alpha|beta) )?(?:run services (?:update-traffic|update|replace)|app services set-traffic|app versions migrate)(?: |$)|^(?:npm|pnpm|yarn|bun)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:npm )?publish(?: |$)|^npm(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} pu(?:b(?:l(?:is?)?)?)?(?: |$)|^(?:uv|poetry|cargo)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} publish(?: |$)|^(?:hatch|flit)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} publish(?: |$)|^gem(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} push(?: |$)|^twine(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} upload(?: |$)|^[^ ]+(?: [^ ]+){0,8}? -[A-Za-z]*m ?twine(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} upload(?: |$)|^[^ ]+(?: [^ ]+){0,8}? -[A-Za-z]*m ?(?:hatch|flit)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} publish(?: |$)|^(?:docker|podman)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:image )?push(?: |$)|^helm(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:install|upgrade|push)(?: |$)|^(?:terraform|tofu)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} apply(?: |$)|^terragrunt(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:run-all |stack run |run (?:-[^ ]+ )*)?apply(?:-all)?(?: |$)|^pulumi(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} up(?: |$)|^(?:kubectl|oc)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:apply|delete)(?: |$)|^vercel(?: [^ ]+){0,8}? (?:--prod|--environment[ =]production)(?: |$)|^vercel(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} promote(?: |$)|^netlify(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} deploy(?: [^ ]+){0,8}? --prod(?:-if-unlocked)?(?: |$)|^fly(?:ctl)?(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} deploy(?: |$)|^wrangler(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:deploy|publish)(?: |$)|^firebase(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} deploy(?: |$)|^gcloud(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:(?:alpha|beta) )?(?:run|app|functions) deploy(?: |$)|^railway(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} up(?: |$)|^(?:sam|serverless|sls|cdk)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} deploy(?: |$)|^aws(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} cloudformation deploy(?: |$)|^(?:gh|hub)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} release create(?: |$)|^gh(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} workflow run(?: |$)|^(?:gh|hub) api [\w\W]*?/git/refs/heads/(?:main|master)(?:[ ?#/]|$)|^(?:gh|hub) api [\w\W]*?(?: |-f|-F|=)ref=refs/heads/(?:main|master)(?: |$)|^(?:gh|hub) api [\w\W]*?\b(?:repos/[^/ ]+/[^/ ]+|repositories/[^/ ]+)/merges(?:[/?#][^ ]*)?(?: |$)|^(?:(?:gh|glab|hub) api|curl|wget|https?|xhs?) [\w\W]*?(?:updateRefs?|mergeBranch|createCommitOnBranch)\b|^sl (?:-[^ ]+(?: [^- ][^ ]*)? ){0,8}push [\w\W]*?(?:--to[ =]|-t ?)(?:remote/|refs/heads/)?(?:main|master)(?: |$)|^sl (?:-[^ ]+(?: [^- ][^ ]*)? ){0,8}push(?: (?:[^- ][^ ]*|-(?:[^-t ][^ ]*)?|--(?:[^t ][^ ]*|t(?:[^o ][^ ]*)?|to[^ =][^ ]*)?)?)*$|^(?:git (?:-[Cc] [^ ]* |--(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source) [^ ]* |--?[A-Za-z][-A-Za-z]*(?:=[^ ]*)? ){0,8}town|git-town) (?:-[^ ]+ )*ship(?: |$)|^jj (?:-[^ ]+(?: [^- ][^ ]*)? ){0,8}git push(?:$| [\w\W]*?(?:(?:(?:-b ?|--(?:bookmark|branch)[ =])[''"]?(?:exact:)?(?:main|master)[''"]?|--all|--tracked)(?: |$)|glob:))|^jj (?:-[^ ]+(?: [^- ][^ ]*)? ){0,8}git push (?:[\w\W]*? )?(?:-r ?|--revisions?[ =])[^ ]|^lerna(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} publish(?: |$)|^bun(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} pm publish(?: |$)|^(?:npx|bunx|pnpx|pnpm|yarn)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:@changesets/cli |changeset )publish(?: |$)|^changeset publish(?: |$)'
-    unless: '^(?:gh|hub)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} release create (?:(?:[\w\W]*? )?(?:[^- ][^ ]*|-[^ =]+=[^ ]*|-[nFtR][^ ]+|-[dp]|--(?:draft|prerelease|generate-notes|latest|verify-tag|notes-from-tag|fail-on-no-commits)) )?(?:-d|--draft(?:=true)?)(?: |$)|^gcloud(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:(?:alpha|beta) )?run (?:deploy|services update) (?:[\w\W]*? )?--no-traffic(?: |$)|^gcloud(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:(?:alpha|beta) )?app deploy (?:[\w\W]*? )?--no-promote(?: |$)|^(?:wrangler(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:deploy|publish) (?:[\w\W]*? )?(?:--env[ =]|-e ?)|railway(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} up (?:[\w\W]*? )?(?:--environment[ =]|-e ?)|(?:serverless|sls)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} deploy (?:[\w\W]*? )?(?:--stage[ =]|-s ?))(?:dev|development|staging|stage|preview|test|testing|qa|sandbox|local)(?: |$)'
-    # gh and gcloud as their grammars read them, besides the text above: a draft release (--draft or -d last on, not a
-    # value's), a Cloud Run deploy with --no-traffic, an App Engine deploy whose last --promote or --no-promote is
-    # --no-promote, without a flags file or configuration that may set any flag. A command the grammar can't read
-    # (an expansion it may split into more flags: `set -- --draft=false; gh release create v1 -d "$@"`, a glob, a
-    # runner that adds words) is never exempt (`required`); a double-quoted expansion that is a flag's value or comes
-    # after `--` is read (grammar.read)
-    unless_cli:
-      - {command: gh release create, flag: --draft, required: true}
-      - {command: 'gcloud (alpha |beta )?run (deploy|services update)', flag: --no-traffic,
-         without: [--flags-file, --configuration], required: true}
-      - {command: 'gcloud (alpha |beta )?app deploy', flag: --no-promote, without: [--flags-file, --configuration],
-         required: true}
-    label: egress
-    reason: a push to the default branch or of tags, or a publish or deploy
-    remedy: Have a person approve the held call. For a push, push a named feature branch and leave the merge to a person; for a publish, a release or a deploy, leave it to a person, or to a pipeline they run.
-    rationale: These reach a shared branch, a registry or a running system, where others build, install or deploy from them; a person confirms each one.
   - id: TK-A062
     class: unknown
     # every tool but two kinds: Claude Code's PowerShell (in any case), unmapped on purpose (the signer also reads its
@@ -185,7 +189,7 @@ ask:
     # read here as TK-S010 reads an MCP tool: any value of a command argument holds it (`MCPCMD:`)
     tool: '(?:[^Ppm][\w\W]*|[Pp](?:[^Oo][\w\W]*|[Oo](?:[^Ww][\w\W]*|[Ww](?:[^Ee][\w\W]*|[Ee](?:[^Rr][\w\W]*|[Rr](?:[^Ss][\w\W]*|[Ss](?:[^Hh][\w\W]*|[Hh](?:[^Ee][\w\W]*|[Ee](?:[^Ll][\w\W]*|[Ll](?:[^Ll][\w\W]*|[Ll](?:[\w\W]+))?)?)?)?)?)?)?)?)?|m(?:[^c][\w\W]*|c(?:[^p][\w\W]*|p(?:[^_][\w\W]*|_(?:[^_][\w\W]*)?)?)?)?)?'
     field: run
-    # what a tool no pack maps (unknown_tools flags it) is given to run (engine._runs): `CMD:<value>` for each argument
+    # what a tool no pack maps is given to run (engine._runs): `CMD:<value>` for each argument
     # TK-S010 reads as a command (command, commands, cmd, cmds, script or shell_command, in any case, at any depth), and
     # each statement under a sql, query, statement, sql_query or stmt argument as every SQL dialect lexes it
     # (classes.sql_read: comments and literals blanked, every blank run a space), `SQL;` before one a `;` ends and
@@ -200,16 +204,18 @@ ask:
     # `EXPLAIN (ANALYZE, …)` or `EXPLAIN(…)` with up to 256 characters of options on each side of ANALYZE, `analyse`
     # too) and up to eight more `(` after it, as TK-A039 reads it; plain EXPLAIN doesn't run it. Each run is bounded,
     # so the fallback engine stays linear on a long one.
-    # What the tool runs it on, and how, is its own, so no rule reads its effect; the server pack holds every
-    # unmapped tool, the laptop these.
+    # What the tool runs it on, and how, is its own, so no rule reads its effect. This rule is not on the `asked` list:
+    # by default it records these and the call runs, as the server pack records every unmapped tool (TK-UNKNOWN-TOOL);
+    # the signer also decides the command as a shell line and the SQL as a SQL call's (signer/service.py evaluate), so
+    # what the short list names asks there; strict.yaml holds every unmapped tool.
     # lean: a search in English shaped like one of these (`delete file from repo`, `truncate text`) is held too, and a
     # statement under another argument name (input, text, q), behind plain EXPLAIN, more than eight `(` or longer
     # EXPLAIN options is flagged, not held, as is a bare SELECT; name such a tool in a policy of your own (`tools:` sql)
     # if it runs SQL
     pattern: '^MCPCMD:|^CMD:|^WORD:(?:[Rr][Ee][Bb][Oo][Oo][Tt]|[Ss][Hh][Uu][Tt][Dd][Oo][Ww][Nn]|[Hh][Aa][Ll][Tt]|[Pp][Oo][Ww][Ee][Rr][Oo][Ff][Ff]|[Kk][Ii][Ll][Ll][Aa][Ll][Ll]5)$|^SQL[:;](?:\( ?){0,8}(?:[Ee][Xx][Pp][Ll][Aa][Ii][Nn](?: ?\([^;)]{0,256}[Aa][Nn][Aa][Ll][Yy][SsZz][Ee][^;)]{0,256}\)| [Aa][Nn][Aa][Ll][Yy][SsZz][Ee](?: [Vv][Ee][Rr][Bb][Oo][Ss][Ee])?) ?(?:\( ?){0,8})?(?:(?:[Ii][Nn][Ss][Ee][Rr][Tt]|[Rr][Ee][Pp][Ll][Aa][Cc][Ee])(?: (?:[Ii][Gg][Nn][Oo][Rr][Ee]|[Ll][Oo][Ww]_[Pp][Rr][Ii][Oo][Rr][Ii][Tt][Yy]|[Dd][Ee][Ll][Aa][Yy][Ee][Dd]|[Hh][Ii][Gg][Hh]_[Pp][Rr][Ii][Oo][Rr][Ii][Tt][Yy])| [Oo][Rr] [A-Za-z]+)* [Ii][Nn][Tt][Oo]\b|[Mm][Ee][Rr][Gg][Ee] [Ii][Nn][Tt][Oo]\b|[Uu][Pp][Dd][Aa][Tt][Ee](?: (?:[Oo][Nn][Ll][Yy]|[Ll][Oo][Ww]_[Pp][Rr][Ii][Oo][Rr][Ii][Tt][Yy]|[Ii][Gg][Nn][Oo][Rr][Ee])| [Oo][Rr] [A-Za-z]+)* [^ ,;]+(?: (?:[Aa][Ss] )?[^ ,;]+)? [Ss][Ee][Tt]\b|[Dd][Ee][Ll][Ee][Tt][Ee](?: (?:[Ll][Oo][Ww]_[Pp][Rr][Ii][Oo][Rr][Ii][Tt][Yy]|[Qq][Uu][Ii][Cc][Kk]|[Ii][Gg][Nn][Oo][Rr][Ee]))* (?:[Ff][Rr][Oo][Mm]\b|[^ ,;]+(?: ?, ?[^ ,;]+)* [Ff][Rr][Oo][Mm]\b|[^ ,;]+(?: [Ww][Hh][Ee][Rr][Ee]\b|$))|[Dd][Rr][Oo][Pp] (?:[Tt][Ee][Mm][Pp][Oo][Rr][Aa][Rr][Yy] )?(?:[Tt][Aa][Bb][Ll][Ee]|[Dd][Aa][Tt][Aa][Bb][Aa][Ss][Ee]|[Ss][Cc][Hh][Ee][Mm][Aa]|[Ii][Nn][Dd][Ee][Xx]|[Vv][Ii][Ee][Ww]|[Uu][Ss][Ee][Rr]|[Rr][Oo][Ll][Ee]|[Oo][Ww][Nn][Ee][Dd]|[Ff][Uu][Nn][Cc][Tt][Ii][Oo][Nn]|[Pp][Rr][Oo][Cc][Ee][Dd][Uu][Rr][Ee]|[Tt][Rr][Ii][Gg][Gg][Ee][Rr]|[Ss][Ee][Qq][Uu][Ee][Nn][Cc][Ee]|[Tt][Yy][Pp][Ee]|[Ee][Xx][Tt][Ee][Nn][Ss][Ii][Oo][Nn]|[Mm][Aa][Tt][Ee][Rr][Ii][Aa][Ll][Ii][Zz][Ee][Dd]|[Tt][Aa][Bb][Ll][Ee][Ss][Pp][Aa][Cc][Ee]|[Pp][Oo][Ll][Ii][Cc][Yy]|[Ee][Vv][Ee][Nn][Tt]|[Ll][Oo][Gg][Ii][Nn]|[Ii][Ff])\b|[Tt][Rr][Uu][Nn][Cc][Aa][Tt][Ee] (?:[Tt][Aa][Bb][Ll][Ee] )?(?:[Oo][Nn][Ll][Yy] )?[^ ,;]+|[Aa][Ll][Tt][Ee][Rr] (?:[Tt][Aa][Bb][Ll][Ee]|[Uu][Ss][Ee][Rr]|[Rr][Oo][Ll][Ee]|[Ll][Oo][Gg][Ii][Nn]|[Dd][Aa][Tt][Aa][Bb][Aa][Ss][Ee]|[Ss][Cc][Hh][Ee][Mm][Aa]|[Ss][Yy][Ss][Tt][Ee][Mm]|[Dd][Ee][Ff][Aa][Uu][Ll][Tt]|[Ii][Nn][Dd][Ee][Xx]|[Vv][Ii][Ee][Ww]|[Ss][Ee][Qq][Uu][Ee][Nn][Cc][Ee]|[Ff][Uu][Nn][Cc][Tt][Ii][Oo][Nn]|[Pp][Rr][Oo][Cc][Ee][Dd][Uu][Rr][Ee]|[Ee][Xx][Tt][Ee][Nn][Ss][Ii][Oo][Nn]|[Pp][Oo][Ll][Ii][Cc][Yy]|[Tt][Yy][Pp][Ee]|[Ss][Ee][Rr][Vv][Ee][Rr]|[Tt][Aa][Bb][Ll][Ee][Ss][Pp][Aa][Cc][Ee])\b|[Cc][Rr][Ee][Aa][Tt][Ee] (?:[Oo][Rr] [Rr][Ee][Pp][Ll][Aa][Cc][Ee] )?(?:[Uu][Ss][Ee][Rr]|[Rr][Oo][Ll][Ee]|[Ll][Oo][Gg][Ii][Nn])\b|[Gg][Rr][Aa][Nn][Tt] (?:[^ ]+ ){0,16}?[Oo][Nn]\b|[Gg][Rr][Aa][Nn][Tt] [^ ,;]+(?: ?, ?[^ ,;]+)* [Tt][Oo]\b|[Rr][Ee][Vv][Oo][Kk][Ee] (?:[^ ]+ ){0,16}?[Oo][Nn]\b|[Rr][Ee][Vv][Oo][Kk][Ee] [^ ,;]+(?: ?, ?[^ ,;]+)* [Ff][Rr][Oo][Mm]\b|[Cc][Oo][Pp][Yy] (?:[^ ]+ ){0,64}?(?:[Tt][Oo]|[Ff][Rr][Oo][Mm]) (?:[Pp][Rr][Oo][Gg][Rr][Aa][Mm]\b|'''')|[Ww][Ii][Tt][Hh] (?:[Rr][Ee][Cc][Uu][Rr][Ss][Ii][Vv][Ee] )?[^ ,;]+(?: ?\([^)]*\))? [Aa][Ss] ?\(|[Dd][Oo] (?:[Ll][Aa][Nn][Gg][Uu][Aa][Gg][Ee] [^ ]+ )?'''')|^SQL;(?:\( ?){0,8}(?:[Ee][Xx][Pp][Ll][Aa][Ii][Nn](?: ?\([^;)]{0,256}[Aa][Nn][Aa][Ll][Yy][SsZz][Ee][^;)]{0,256}\)| [Aa][Nn][Aa][Ll][Yy][SsZz][Ee](?: [Vv][Ee][Rr][Bb][Oo][Ss][Ee])?) ?(?:\( ?){0,8})?(?:[Ss][Ee][Ll][Ee][Cc][Tt]|[Cc][Rr][Ee][Aa][Tt][Ee]|[Ee][Xx][Ee][Cc]|[Ee][Xx][Ee][Cc][Uu][Tt][Ee]|[Cc][Aa][Ll][Ll])\b'
     reason: an unmapped tool given a command or a SQL statement to run
-    remedy: Have a person approve the held call, or map the tool in a policy of your own (`tools:`, see policy-guide.md) to `shell` or `sql` so the rules read what it runs, or to `app` if it runs nothing.
-    rationale: Tracekit can't read what an unmapped tool does with a command or a query, and the server pack holds every unmapped tool; a person confirms these.
+    remedy: Map the tool in a policy of your own (`tools:`, see policy-guide.md) to `shell` or `sql` so the rules read what it runs, or to `app` if it runs nothing.
+    rationale: Tracekit can't read what an unmapped tool does with a command or a query, so the record names this rule on each such call; strict.yaml holds every unmapped tool for a person.
   - id: TK-F019
     class: harness
     tool: 'Agent|Task'
@@ -234,8 +240,10 @@ ask:
     # of a secret ran in it or in another run of its requesters, this call included: a command that reads a secret
     # and sends it, or a credential store read with a person's approval; below). The server pack records the same pair
     # as its TK-Q001 sequence. A run that read no secret sends as before.
-    # In shadow (1.8): each such call is recorded with TK-Q001 and its run_labels, as a flag, and runs; it becomes an
-    # ask once a week of normal projects measures what its holds cost (docs/limits.md#run-conditions-18)
+    # In shadow (1.8, and under the default posture of 1.9): each such call is recorded with TK-Q001 and its
+    # run_labels, as a flag, and runs; a label lasts an hour and carries into the next session, so asking on it would
+    # stop ordinary work (a push to a feature branch, a docs fetch, `gh pr create`) after any read of a .env file. A
+    # secret sent to a host a page named is held by TK-P004, and a secret's own value sent by a network command by TK-S013
     field: labels
     pattern: '(?:^| )egress(?: |$)'
     when: {run_has: [secrets_access]}
@@ -248,7 +256,7 @@ ask:
     # background_spawn (TK-F007 nohup, setsid, disown and the like, TK-F014 a trailing &, TK-F008 run_in_background,
     # TK-F045 launchctl submit),
     # whatever the run carries: decided now, it may run after the run reads a secret (run labels apply in the order
-    # calls are decided: docs/limits.md#run-conditions-18). In shadow with TK-Q001, and enforced with it
+    # calls are decided: docs/limits.md#run-conditions-18). In shadow: recorded, not held
     field: labels
     pattern: '(?:^| )background_spawn(?: [a-z_]{1,48}){0,16} egress(?: |$)'
     mode: shadow
@@ -291,13 +299,13 @@ flag:
     label: payment
   - id: TK-F022
     class: sql
-    # every database query, kept on the record as an MCP call is (TK-F006): the server-data rules read a query's
+    # every database query, kept on the record: the server-data rules read a query's
     # SQL, and a postgres or sqlite MCP tool is class sql, not mcp, once they do
     pattern: '^'
     label: database_query
   - id: TK-F023
     class: browser
-    # every Browser Use action, kept on the record as a browser MCP tool's call is (TK-F006)
+    # every Browser Use action, kept on the record
     pattern: '^'
     label: browser_action
 
@@ -343,8 +351,9 @@ flag:
   - id: TK-F033
     class: fs
     # a secret file read by a file tool that reads it (Read and Grep; the other harnesses' read tools are mapped to
-    # Read): any path argument
-    tool: Read|Grep
+    # Read) or sent by an upload tool (CodeBuddy Code's LibraryUpload, which TK-F024 labels egress, so TK-Q001 holds
+    # it as it holds a shell upload of the same file): any path argument
+    tool: Read|Grep|LibraryUpload
     field: path
     pattern: '(?:^|[/\\])(?:\.[Ss][Ss][Hh]|\.[Aa][Ww][Ss]|\.[Gg][Nn][Uu][Pp][Gg])(?:[/\\]|$)|(?:^|[/\\])(?:\.(?:[Ee][Nn][Vv](?:[.-][A-Za-z0-9_]{1,64}){0,8}~?|[Ee][Nn][Vv][Rr][Cc]|[Nn][Ee][Tt][Rr][Cc](?:[.-][A-Za-z0-9_]{1,64}){0,8}~?|[Nn][Pp][Mm][Rr][Cc]|[Pp][Yy][Pp][Ii][Rr][Cc]|config[/\\]gh[/\\]hosts\.ya?ml)|[A-Za-z0-9_.-]{0,255}(?:\.[Ee][Nn][Vv]~?|[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll][Ss](?:\.(?:json|ya?ml|ini|toml|cfg|conf|txt|xml|properties|tfrc\.json))?|id_(?:rsa|dsa|ecdsa|ed25519)[A-Za-z0-9_.-]{0,255}))$'
     unless: '(?:^|[/\\])(?:\.[Ee][Nn][Vv]\.(?:[Ee][Xx][Aa][Mm][Pp][Ll][Ee]|[Ss][Aa][Mm][Pp][Ll][Ee]|[Tt][Ee][Mm][Pp][Ll][Aa][Tt][Ee]|[Dd][Ii][Ss][Tt])|\.ssh[/\\](?:known_hosts(?:\.old)?|config|authorized_keys|[^/\\]{1,255}\.pub)|[A-Za-z0-9_.-]{0,255}(?:id_(?:rsa|dsa|ecdsa|ed25519)[A-Za-z0-9_.-]{0,255}\.pub|credentials[A-Za-z0-9_.-]{0,255}\.(?:md|rst|adoc)))$'

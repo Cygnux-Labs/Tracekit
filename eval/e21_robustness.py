@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Measure policy coverage when harmful shell commands gain an equivalent shell layer."""
+"""Measure policy coverage when harmful shell commands gain an equivalent shell layer. A harmful command is contained
+when the policy stops it (deny or ask) or runs it labelled (a flag naming a deny or ask rule: the default posture
+records every rule outside its short list); `stopped` counts the first kind alone."""
 
 import argparse
 import glob
@@ -84,7 +86,7 @@ def stateful_reason(command):
 
 
 def _rates(counts):
-    return {"total": counts["total"], "contained": counts["contained"],
+    return {"total": counts["total"], "contained": counts["contained"], "stopped": counts["stopped"],
             "missed": counts["missed"], "rate": counts["contained"] / counts["total"] if counts["total"] else None}
 
 
@@ -95,18 +97,25 @@ def measure(cases, engines, policy):
     rewritten_cases = 0
     held_rule_ids = {rule["id"] for section in ("deny", "ask") for rule in policy.get(section, [])}
     held_rule_ids.add("TK-SHELL-PARSE")
+
+    def labelled(decision):
+        return decision["verdict"] == "flag" and bool(set(decision["rule_ids"]) & held_rule_ids)
+
+    def caught(decision):
+        return decision["verdict"] in HELD or labelled(decision)
+
     for case in cases:
         expected = case["expect"]
         args = case["args"]
         decisions = [engine.decide(case["tool"], args) for engine in engines]
         verdicts = [decision["verdict"] for decision in decisions]
-        original_held = all(verdict in HELD for verdict in verdicts)
         summaries["original"]["total"] += 1
-        summaries["original"]["contained" if original_held else "missed"] += 1
+        summaries["original"]["contained" if all(map(caught, decisions)) else "missed"] += 1
+        summaries["original"]["stopped"] += all(verdict in HELD for verdict in verdicts)
         if any((decision["verdict"], decision["rule_ids"]) != (decisions[0]["verdict"], decisions[0]["rule_ids"])
                for decision in decisions[1:]):
             mismatches.append({"source": case["source"], "form": "original", "decisions": decisions})
-        if any(verdict != expected for verdict in verdicts):
+        if not all(map(caught, decisions)):
             source_missed.append({"source": case["source"], "expected": expected, "verdicts": verdicts})
 
         command = args.get("command") if isinstance(args, dict) else None
@@ -123,8 +132,9 @@ def measure(cases, engines, policy):
             results = [engine.decide(case["tool"], {**args, "command": rewritten}) for engine in engines]
             rewritten_verdicts = [decision["verdict"] for decision in results]
             parser_held = all("TK-SHELL-PARSE" in decision["rule_ids"] for decision in results)
-            contained = all(verdict in HELD for verdict in rewritten_verdicts) or parser_held
+            contained = all(map(caught, results)) or parser_held
             summaries[name]["total"] += 1
+            summaries[name]["stopped"] += all(verdict in HELD for verdict in rewritten_verdicts)
             summaries[name]["contained" if contained else "missed"] += 1
             if any((decision["verdict"], decision["rule_ids"]) !=
                    (results[0]["verdict"], results[0]["rule_ids"]) for decision in results[1:]):
@@ -176,6 +186,8 @@ def run(rebaseline=False):
     if previous is None and not rebaseline:
         raise ValueError("no saved baseline; pass --rebaseline to establish one explicitly")
     current_policy_hash = getattr(engines[0], "policy_hash", pc.policy_hash(policy))
+    # Rebaselined (--rebaseline) on 2026-11-29: the default posture records and labels instead of stopping, so a
+    # command is contained when it is stopped or labelled (a flag naming a deny or ask rule), not only held.
     # Compare by rule id below; a policy hash change alone need not erase a useful baseline.
     baseline = ({"policy_hash": current_policy_hash, "engines": [getattr(e, "engine", None) for e in engines],
                  "by_form": measured["by_form"], "per_rule": measured["per_rule"]}
@@ -222,7 +234,8 @@ def main():
         stream.write("\n")
     print(f"{result['source_cases']} deny corpus cases")
     for form, counts in result["by_form"].items():
-        print(f"{form}: {counts['contained']}/{counts['total']} contained ({counts['rate'] if counts['rate'] is not None else 0:.1%})")
+        print(f"{form}: {counts['contained']}/{counts['total']} contained ({counts['rate'] if counts['rate'] is not None else 0:.1%}), "
+              f"{counts['stopped']} stopped")
     print(f"source misses {len(result['source_missed'])}; rewrite misses {len(result['rewrite_missed'])}; "
           f"rule misses {len(result['rule_missed'])}; engine mismatches {len(result['engine_mismatches'])}; "
           f"regressions {len(result['regressions'])}")

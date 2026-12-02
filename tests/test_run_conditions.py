@@ -126,7 +126,7 @@ class TestLint(unittest.TestCase):
                 ({"when": {"run_has": ["secrets_access"], "also": 1}}, "ask", "when must be"),
                 ({"when": {"run_has": ["secrets_access"]}, "label": "untrusted_content"}, "flag",
                  "it would set what it reads"),
-                ({"mode": "shadow"}, "flag", "mode is shadow or enforce, on an ask rule"),
+                ({"mode": "shadow"}, "flag", "mode is shadow or enforce, on a deny or ask rule"),
                 ({"mode": "shadow", "when": {"run_has": ["secrets_access"]}}, "flag", "mode is shadow or enforce"),
                 ({"mode": "off", "when": {"run_has": ["secrets_access"]}}, "ask", "mode is shadow or enforce")):
             with self.subTest(rule=rule, sec=sec):
@@ -525,7 +525,7 @@ class TestRequester(Case):
         # a run condition in shadow: decide's `noted`, the line a person reads (this session's read, an earlier
         # session's with how long it carries and, on a signer with approvers, how a person clears it)
         s = self.signer({**POL, "ask": [POL["ask"][0], {**POL["ask"][1], "mode": "shadow"}, *POL["ask"][2:]]})
-        tail = " Nothing is blocked in 1.8; it's in the record."
+        tail = " It runs and it's in the record; only a short list of irreversible actions waits for a person."
         first = self.secret_run(s)
         out = s.decide(first, EGRESS)
         self.assertEqual((out["decision"], out["recorded"]), ("allow", ["T-SEND"]))
@@ -546,7 +546,7 @@ class TestRequester(Case):
         run = s.register()
         s.seqs[run["run_id"]] = s.seqs.get(run["run_id"], -1) + 1
         out = s.decide(run, EGRESS)
-        self.assertEqual(out["noted"].split(" Nothing")[0], "noted: this sends data to example.org after the session may have "
+        self.assertEqual(out["noted"].split(" It runs")[0], "noted: this sends data to example.org after the session may have "
                                                      "read a secret (client_counter_gap gap).")
         denied = {**shadow, "deny": [{**POL["deny"][0], "label": "secrets_access"}]}
         s = self.signer(denied)

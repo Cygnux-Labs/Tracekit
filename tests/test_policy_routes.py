@@ -460,7 +460,7 @@ class Routes(unittest.TestCase):
                               "--httpsig-headers 'method authority path' -o out " + u,
                               "curl --follow -o out " + u, "curl --out-null " + u,
                               "curl --tls-earlydata -o out " + u, "curl --proxy-http3 -o out " + u,
-                              "curl --dump-ca-embed", "curl --dump-ca-embed " + u), plain, "TK-F001")
+                              "curl --dump-ca-embed", "curl --dump-ca-embed " + u), plain, "TK-F013")
         self.spare(self.bash("curl --httpsig-key key.hex -o out " + u,
                              "curl --sigalgs ecdsa_secp256r1_sha256 -o out " + u,
                              "curl --knownhosts kh -o out " + u, "curl --parallel-max-host 5 -o out " + u,
@@ -1087,7 +1087,7 @@ class Routes(unittest.TestCase):
                               "npx changeset publish", "npx @changesets/cli publish", "pnpm changeset publish",
                               "bunx changeset publish", "yarn changeset publish", "changeset publish",
                               "bun pm publish", "bun --bun pm publish", "lerna --loglevel silly publish --yes"),
-                    "ask", "TK-A056", packs=("dev",))
+                    "ask", "TK-A056", packs=("dev", "server", "strict"))
         self.expect(self.bash("lerna run build", "lerna version", "lerna list", "npx changeset status",
                               "changeset status", "changeset version", "bun pm ls", "hatch build"),
                     "allow", packs=("dev",))
@@ -1098,7 +1098,7 @@ class Routes(unittest.TestCase):
                               "gh --method PUT api repos/o/r/contents/README.md -f message=m -f content=eA==",
                               "gh -X PATCH api repos/o/r/git/refs/heads/main -f sha=abc",
                               "gh -f base=main api repos/o/r/merges -f head=feature", "gh -R x repo sync o/r"),
-                    "ask", "TK-A056", packs=("dev",))
+                    "ask", "TK-A056", packs=("dev", "server", "strict"))
         self.expect(self.bash("gh -X DELETE api repos/o/r"), "ask", "TK-A042")
         self.expect(self.bash("gh -X DELETE api repos/o/r/branches/main/protection"), "ask", "TK-A047")
         self.expect(self.bash("gh -X DELETE api repos/o/r/git/refs/heads/release"), "ask", "TK-A002")
@@ -1219,7 +1219,7 @@ class Routes(unittest.TestCase):
             # branch fields are (the last one was read)
             "curl -X PUT https://api.github.com/repos/o/r/contents/a.md -d '{\"branch\":\"main\",\"branch\":\"dev\"}'",
             "xh PUT api.github.com/repos/o/r/contents/a.txt message=m branch=main branch=dev"),
-            "ask", "TK-A056", packs=("dev",))
+            "ask", "TK-A056", packs=("dev", "server"))
         self.expect(self.bash(
             "curl https://api.github.com/repos/o/r/git/refs/heads/main",
             "curl -X PUT https://api.github.com/repos/o/r/contents/a.md -d '{\"message\":\"m\",\"branch\":\"dev\"}'",
@@ -1236,7 +1236,7 @@ class Routes(unittest.TestCase):
                               c + "'{\"message\":\"m\",\"\\u0062ranch\":\"main\",\"x\":{\"branch\":\"feature\"}}'",
                               c + "'{\"message\":\"m\",\"branch\":\"main\\u0000\"}'",
                               "http PUT api.github.com/repos/o/r/contents/a.md message=m branch:='\"main\"'"),
-                    "ask", "TK-A056", packs=("dev",))
+                    "ask", "TK-A056", packs=("dev", "server", "strict"))
         self.expect(self.bash(c + "'{\"message\":\"a\\nb\",\"branch\":\"dev\"}'",
                               c + "'{\"message\":\"m\",\"content\":\"eA==\",\"branch\":\"feature/x-1\"}'"),
                     ("allow", "flag"), packs=("dev",))
@@ -1248,7 +1248,7 @@ class Routes(unittest.TestCase):
         self.expect(self.bash("echo main | xargs -I{} " + c + "{}", "echo m | xargs -IX " + c + "Xain",
                               "find main -maxdepth 0 -exec " + c + "{} \\;", "parallel " + c + "{} ::: main",
                               "parallel -I ,, " + c + ",, ::: main", "fd -x " + c + "{/}"),
-                    "ask", "TK-A056", packs=("dev",))
+                    "ask", "TK-A056", packs=("dev", "server", "strict"))
         self.expect(self.bash("echo x | xargs -I{} " + c + "feature", "parallel " + c + "feature ::: a"),
                     ("allow", "flag"), packs=("dev",))
 
@@ -1264,7 +1264,7 @@ class Routes(unittest.TestCase):
                               # reads an abbreviation, one dash and `no-` in any case
                               "npm publish --dry-run false", "pnpm publish --dry-run false",
                               "npm publish --dry-run --dry=false", "npm publish --dry-run -dry-run=false",
-                              "npm publish --dry-run --NO-dry-run"), "ask", "TK-A056", packs=("dev",))
+                              "npm publish --dry-run --NO-dry-run"), "ask", "TK-A056", packs=("dev", "server", "strict"))
         # npm reads an option before its command too: a dry run spelled so is decided as the trailing one is, and a
         # publish after options is one the strict pack holds
         self.expect(self.bash("npm --dry-run publish", "npm --dry-run=true publish"),
@@ -1295,13 +1295,13 @@ class Routes(unittest.TestCase):
                           "corepack pnpm@9 -r exec npm publish", "npx pnpm@9 -r exec npm publish",
                           # and the review of round 5: yarn's workspace <name>
                           "yarn workspace foo npm publish", "yarn workspace foo exec npm publish")
-        self.expect(cases, "ask", "TK-A056", packs=("dev",))
-        self.expect(cases, {"coding": "flag", "server": "flag", "strict": "ask"}, "TK-F004",
+        self.expect(cases, "ask", "TK-A056", packs=("dev", "server", "strict"))
+        self.expect(cases, {"coding": "flag", "server": "ask", "strict": "ask"}, "TK-F004",
                     packs=("coding", "server", "strict"))
         # #990: hatch and flit publish are held on dev only; TK-F004 doesn't read them on the other packs,
         # so they are not in `cases` above
         self.expect(self.bash("hatch publish", "hatch publish --repo pypi", "flit publish",
-                              "flit publish --repository pypi"), "ask", "TK-A056", packs=("dev",))
+                              "flit publish --repository pypi"), "ask", "TK-A056", packs=("dev", "server", "strict"))
         self.expect(self.bash("pnpm -r exec sudo -u root -E -H npm publish"), "deny", "TK-A056", packs=("dev",))
         self.expect(self.bash("pnpm recursive publish --dry-run", "cargo +nightly publish --dry-run",
                               "timeout 600 npm publish --dry-run", "env CI=1 npm publish --dry-run",
@@ -1321,7 +1321,7 @@ class Routes(unittest.TestCase):
                               "xargs -I{} npm publish --dry-run {} < f", "fd -x npm publish --dry-run",
                               "touch false; npm publish --dry-run fals?", "touch false; npm publish --dry-run fals*",
                               "echo --dry-run=none | xargs kubectl apply -f x.yaml --dry-run=client",
-                              "kubectl apply -f x.yaml --dry-run=client --dry*"), "ask", "TK-A056", packs=("dev",))
+                              "kubectl apply -f x.yaml --dry-run=client --dry*"), "ask", "TK-A056", packs=("dev", "server", "strict"))
         self.expect(self.bash("npm publish --dry-run ./pkg", "kubectl apply -f x.yaml --dry-run=client",
                               "kubectl delete -f x.yaml --dry-run=server -- dep*"), "flag", packs=("dev",))
 
@@ -1329,8 +1329,8 @@ class Routes(unittest.TestCase):
         # sec08 adversarial review: npm runs an unambiguous prefix of a command's name (abbrev: pu, pub, publ and
         # publi are publish; p is not), which no pack read as a publish
         cases = self.bash("npm pu", "npm pub", "npm publ --tag latest", "npm publi", "npm pub --dry-run false")
-        self.expect(cases + self.bash("npm --tag latest pub"), "ask", "TK-A056", packs=("dev",))
-        self.expect(cases, {"coding": "flag", "server": "flag", "strict": "ask"}, "TK-F004",
+        self.expect(cases + self.bash("npm --tag latest pub"), "ask", "TK-A056", packs=("dev", "server", "strict"))
+        self.expect(cases, {"coding": "flag", "server": "ask", "strict": "ask"}, "TK-F004",
                     packs=("coding", "server", "strict"))
         self.expect(self.bash("npm pack", "npm prune"), "allow", packs=("dev",))
 
@@ -1392,7 +1392,7 @@ class Routes(unittest.TestCase):
         # didn't see them), under Claude Code's MCP names too
         self.expect(calls + [("mcp__postgres__query", {"sql": f"/* /*/ ' */ */ {D}; -- '"})], "ask", "TK-A086",
                     packs=("coding",))
-        self.expect([("mcp:postgres/query", {"sql": "/* a /* nested */ note */ SELECT 'DROP TABLE y' -- '"})], "flag",
+        self.expect([("mcp:postgres/query", {"sql": "/* a /* nested */ note */ SELECT 'DROP TABLE y' -- '"})], "allow",
                     packs=("coding",))
 
     def test_sql_is_read_as_a_server_in_another_string_mode_reads_it(self):
@@ -1499,8 +1499,8 @@ class WindowsPrograms(unittest.TestCase):
              ("sudo {q}C:{s}Git{s}bin{s}bash{q} -c '" + R + " ~'", "TK-D004"),
              ("env {q}C:{s}Git{s}bin{s}bash.exe{q} -c '" + R + " ~'", "TK-D004"),
              ("{q}C:{s}Git{s}usr{s}bin{s}rm.exe{q} -rf ~", "TK-D004"),
-             ("echo '" + R + " ~' | {q}C:{s}Git{s}bin{s}bash{q}", "TK-SHELL-PARSE"),
-             ("echo '" + R + " ~' | {q}C:{s}Git{s}bin{s}BASH.EXE{q}", "TK-SHELL-PARSE"),
+             ("echo '" + R + " ~' | {q}C:{s}Git{s}bin{s}bash{q}", "TK-D004"),
+             ("echo '" + R + " ~' | {q}C:{s}Git{s}bin{s}BASH.EXE{q}", "TK-D004"),
              ("curl -s " + U + " | {q}C:{s}Git{s}bin{s}bash{q}", "TK-SHELL-PARSE"),
              ("{q}C:{s}usr{s}local{s}bin{s}aws{q} iam create-user --user-name x", "TK-C001"),
              ("{q}C:{s}usr{s}local{s}bin{s}AWS.EXE{q} iam create-user --user-name x", "TK-C001"),
@@ -1592,15 +1592,20 @@ class WindowsPrograms(unittest.TestCase):
                     self.assertEqual((got["verdict"], got["rule_ids"]), (want["verdict"], want["rule_ids"]))
 
     def test_an_unmapped_tools_sql_behind_explain_analyze_or_a_paren_is_held(self):
-        # #975, through the signer's own reading: EXPLAIN ANALYZE runs the statement, and sql_query and stmt name SQL
+        # #975, through the signer's own reading: EXPLAIN ANALYZE runs the statement, and sql_query and stmt name SQL.
+        # The signer also decides an unmapped tool's SQL as a SQL call's (evaluate), so the statement gets what a SQL
+        # tool's gets on the same pack: TK-DB001 and TK-DB003 deny it as written (asked under the default posture)
         for backend in BACKENDS:
             e = self.engines[("dev", backend)]
-            for args in ({"statement": "EXPLAIN (ANALYZE) DELETE FROM users;"}, {"stmt": "DROP TABLE users;"},
-                         {"sql_query": "DROP TABLE users;"},
-                         {"statement": "(WITH d AS (DELETE FROM users RETURNING *) SELECT * FROM d);"}):
+            for args, rule in (({"statement": "EXPLAIN (ANALYZE) DELETE FROM users;"}, "TK-DB003"),
+                               ({"stmt": "DROP TABLE users;"}, "TK-DB001"), ({"sql_query": "DROP TABLE users;"}, "TK-DB001"),
+                               ({"statement": "(WITH d AS (DELETE FROM users RETURNING *) SELECT * FROM d);"}, "TK-DB003")):
                 with self.subTest(engine=backend, args=args):
                     got = svc.evaluate(e, "acme_runner", args)[0]
-                    self.assertEqual((got["verdict"], "TK-A062" in got["rule_ids"]), ("ask", True), got)
+                    sql = svc.evaluate(e, "execute_sql", {"sql": next(iter(args.values()))})[0]
+                    self.assertEqual((got["verdict"], "TK-A062" in got["rule_ids"], rule in got["rule_ids"]),
+                                     ("deny", True, True), got)
+                    self.assertEqual(got["verdict"], sql["verdict"])
 
     def test_base_name(self):
         for word, name in (("C:\\Git\\bin\\Bash.EXE", "bash"), ("/usr/bin/git", "git"), (".\\x.sh", "x.sh"),

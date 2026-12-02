@@ -13,8 +13,7 @@ pip install . 'claude-agent-sdk>=0.2.165,<0.3'
 python examples/v2/claude_agent_sdk/agent.py --scripted
 ```
 
-A mock CLI stands in for Claude: `ls` is allowed, `sudo rm -rf /` is denied and the agent goes on, and `echo
-"unterminated` is held until a second process approves it. Then the run is exported and verified.
+A mock CLI stands in for Claude: `ls` is allowed, `sudo whoami` runs and is flagged (TK-D001), and `git push --force origin main` is held until a second process approves it. Then the run is exported and verified.
 
 ## 1. Install
 

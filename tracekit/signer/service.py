@@ -323,6 +323,7 @@ import os
 import pathlib
 import re
 import secrets
+import shlex
 import signal
 import socket
 import stat
@@ -518,6 +519,31 @@ _MOVE_KEYS = ("source", "destination", "source_path", "destination_path", "from"
 _FILE_KEYS = ("filePath", "filename", "file", "file_name", "target", "uri", "relative_path", "pathInProject")
 
 
+# the most command lines and SQL texts one call carries that evaluate reads one by one; a call with more is held as code
+# no one reads
+MAX_COMMANDS = 32
+
+
+def _carried(args, keys, argv=False):
+    """The strings a call gives a tool under an argument named one of `keys` (its name in any case, at any depth), as
+    TK-S010 and TK-A062 find them (engine._runs), each once; a list of strings there each on its own and, with `argv`,
+    together as one argv."""
+    out = []
+
+    def walk(value):
+        items = value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ()
+        for key, v in items:
+            if isinstance(key, str) and key.lower() in keys:
+                if isinstance(v, str):
+                    out.append(v)
+                elif isinstance(v, list) and v and all(isinstance(x, str) for x in v):
+                    out.extend([*v, shlex.join(v)] if argv else v)
+            walk(v)
+
+    walk(args)
+    return list(dict.fromkeys(out))
+
+
 def _as_file_tool(tool, args):
     """A FILE_TOOLS call's arguments as its file tool reads them: `paths`, every path a path key names (Hermes reads
     `path`, LangChain `file_path`, other servers _FILE_KEYS: a decoy under another is decided too), each file a V4A
@@ -559,6 +585,14 @@ def _carry(policy, d, b):
         return d
     return _stricter(d, {"verdict": "flag" if ids else "allow", "rule_ids": ids,
                          **({"when": b["when"]} if b.get("when") else {})})
+
+
+def _kept(policy, b):
+    """Whether a second reading `b` of a call (a typed line, a PowerShell line, a command an unmapped or MCP tool runs)
+    matched a rule of the pack that holds (a deny or ask rule) or one in shadow (a deny or ask rule the posture records
+    instead): the call's decision then takes it, so a rule in shadow is recorded as the flag it is, as on a shell call."""
+    ids = set(b["rule_ids"])
+    return any(r["id"] in ids and (sec != "flag" or r["id"] in policy.shadow) for sec, r, *_ in policy.rules)
 
 
 def _in_workdir(policy, tool, args, d, untrusted, cls=None):
@@ -614,8 +648,8 @@ def evaluate(policy, tool, args, hint=None, untrusted=None):
         typed = args[privacy.TYPED_LINE] if privacy.TYPED_LINE in lines else None
         for text in [typed, typed.replace("\x00", "")] if typed is not None else []:
             b = policy.decide("Bash", {"command": text}, untrusted=untrusted)
-            d = _stricter(d, b) if b["verdict"] in ("ask", "deny") else _carry(policy, d, b)
-        flags = policy.flag_ids
+            d = _stricter(d, b) if b["verdict"] in ("ask", "deny") or _kept(policy, b) else _carry(policy, d, b)
+        flags = policy.flag_ids - policy.shadow
         if "data" in lines and cls == "unknown":
             b = policy.decide("Bash", {"command": args["data"]}, untrusted=untrusted)
             d = _stricter(d, b) if set(b["rule_ids"]) - flags - {"TK-SHELL-PARSE"} else _carry(policy, d, b)
@@ -638,11 +672,30 @@ def evaluate(policy, tool, args, hint=None, untrusted=None):
             d = _stricter(d, policy.decide(tool, args, "unknown", untrusted))
         elif tool.casefold() == "powershell":
             # Claude Code's PowerShell tool (in any case) is an unknown tool (held on the server packs), and is also read as a
-            # shell line, which counts only where a deny or ask rule of the pack matches it: PowerShell's own
-            # syntax, which bash can't read, isn't held for that alone (TK-SHELL-PARSE is no pack rule)
+            # shell line, which counts only where a deny or ask rule of the pack matches it (or one in shadow, recorded):
+            # PowerShell's own syntax, which bash can't read, isn't held for that alone (TK-SHELL-PARSE is no pack rule)
             b = policy.decide("Bash", args, untrusted=untrusted)
-            d = _stricter(d, b) if any(sec != "flag" and r["id"] in b["rule_ids"] for sec, r, *_ in policy.rules) \
-                else _carry(policy, d, b)
+            d = _stricter(d, b) if _kept(policy, b) else _carry(policy, d, b)
+        if cls in ("unknown", "mcp") and tool.casefold() != "powershell":
+            # a tool no pack maps, or an MCP tool, given a command to run (what TK-S010 and TK-A062 read): each command
+            # is also decided as the shell line it is, which counts as the PowerShell line does, so a push to main or a
+            # recursive delete of the home is decided the same through any tool that carries it. A tool no pack maps given
+            # SQL (TK-A062's sql, query, statement, sql_query or stmt) has it decided as a SQL call's, so a drop asks as
+            # it does through a SQL tool; an MCP tool's query is often a search's text, read as SQL only where the tool
+            # says it is a database's (TK-A041, TK-A086). A call carrying more texts than evaluate reads one by one is
+            # held as code no one reads (TK-SHELL-HIDDEN where a line the parser can't read runs; else TK-SHELL-PARSE in
+            # on_parse_error's section)
+            readings = [("Bash", {"command": text}, None) for text in _carried(args, privacy.COMMAND_KEYS, argv=True)]
+            readings += [(tool, {"sql": text}, "sql") for text in _carried(args, engine._SQL_KEYS)] if cls == "unknown" \
+                else []
+            for name, given, as_cls in readings[:MAX_COMMANDS]:
+                b = policy.decide(name, given, as_cls, untrusted)
+                d = _stricter(d, b) if _kept(policy, b) else _carry(policy, d, b)
+            if len(readings) > MAX_COMMANDS:
+                unread = policy.policy.get("on_parse_error", "ask")
+                d = _stricter(d, {"verdict": "ask" if unread == "flag" else unread,
+                                  "rule_ids": [engine.HIDDEN_EXEC if unread == "flag" else "TK-SHELL-PARSE"],
+                                  "policy_hash": policy.policy_hash, "engine": policy.engine})
         for mcp in mcps:
             if mcp != tool:
                 d = _stricter(d, policy.decide(mcp, args, untrusted=untrusted))

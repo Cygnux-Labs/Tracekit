@@ -6,6 +6,7 @@ steps must fit in STEPS_BUDGET_S. Builds and installs from the package index, so
 (`make quickstart`)."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -20,7 +21,7 @@ from quickstart_agents import AGENTS, REFUSED
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUDGET_S = 300
 STEPS_BUDGET_S = 120   # install, run the agent, `tracekit last`: the framework itself is the agent the user has
-HELD = {"command": 'echo "unterminated'}   # the signer can't parse it, so it asks (TK-SHELL-PARSE)
+HELD = {"command": "git push --force origin main"}   # a force push can't be undone, so it asks (TK-D003)
 
 
 def sh(*argv, env, code=0, **kw):
@@ -88,8 +89,10 @@ class Quickstart(unittest.TestCase):
                 out = json.loads(self.sh(self.py, path).stdout.splitlines()[-1])   # step 2
                 run_s = time.monotonic() - t
                 self.assertTrue(out[0].startswith("ran "), out)
-                if name != "openai":
+                if name == "mcp":
                     self.assertIn(REFUSED, out[1])
+                elif name != "openai":
+                    self.assertTrue(out[1].startswith("ran "), out)
                 took = self.install_s + run_s + self.last()
                 print(f"\nquickstart ({name}): install {self.install_s:.1f} s + agent {run_s:.1f} s + tracekit last = "
                       f"{took:.1f} s", file=sys.stderr)
@@ -112,15 +115,21 @@ class Quickstart(unittest.TestCase):
         self.assertEqual(self.hook("PostToolUse", "c1", tool_response={"stdout": "agent.py"}, **ls), 0)
         blocked = self.hook("PreToolUse", "c2", wait=False, tool_name="Bash", tool_input={"command": "pkill tracekitd"})
         self.assertEqual(blocked.wait(120), 2)
-        self.assertIn("TK-D007", blocked.stderr.read())
+        # stopping the signer is on the short list that asks: held like any ask, with its own approval and the commands
+        # that answer it (a person reads it in `approvals list`)
+        stopped = blocked.stderr.read()
+        self.assertIn("TK-D007", stopped)
+        self.assertIn("HELD, nothing ran", stopped)
         # a held call is blocked at once with the command that approves it; once a person approves, the agent's retry
         # of the same call runs
         held = self.hook("PreToolUse", "c3", wait=False, tool_name="Bash", tool_input=HELD)
         self.assertEqual(held.wait(120), 2)
         said = held.stderr.read()
-        [aid] = [line.split()[0] for line in self.sh(self.tracekit, "approvals", "list").stdout.splitlines()
-                 if " requested " in line]
-        self.assertIn(f"tracekit approvals approve {aid}", said)
+        requested = [line.split()[0] for line in self.sh(self.tracekit, "approvals", "list").stdout.splitlines()
+                     if " requested " in line]
+        [aid] = re.findall(r"tracekit approvals approve (apr-\w+)", said)   # (this call's: the pkill ask is open too)
+        self.assertEqual(len(requested), 2, requested)
+        self.assertIn(aid, requested)
         self.approve_when_asked(aid)
         self.assertEqual(self.hook("PreToolUse", "c4", tool_name="Bash", tool_input=HELD), 0)
         self.assertEqual(self.hook("PostToolUse", "c4", tool_name="Bash", tool_input=HELD, tool_response={}), 0)

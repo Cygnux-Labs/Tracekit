@@ -83,8 +83,8 @@ Importing the module registers one Inspect hook for the process. It does nothing
   `ToolEvent` with a result follows, so each such call ends as a `decided_not_completed` gap. Keep bridged agents out of
   an eval that uses this approver.
 - **Tools the packs don't map.** Inspect's `python`, `text_editor` and `bash_session` tools aren't in the policy
-  packs' `tools:` lists. The dev and coding packs only flag them (`unknown_tools: flag`), and the server packs hold them
-  for a person. A `bash_session` call's `input` is typed into a shell but isn't read as shell code, so on the dev pack
+  packs' `tools:` lists. The dev, coding and server packs flag them and let them run (`TK-UNKNOWN-TOOL`), and
+  `strict.yaml` holds them for a person. A `bash_session` call's `input` is typed into a shell but isn't read as shell code, so on the dev pack
   it runs with only a flag. List them in your policy to give them a class.
 - **One run per eval, or one per sample.** By default every sample and epoch records into the run you gave the
   approver, and the hook finds a call by Inspect's tool-call id, so a call whose id is still open is refused. With

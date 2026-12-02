@@ -4,15 +4,14 @@ The support desk of tracekit.why.demo (researcher, planner, executor; seeded moc
 signer-backed runtime against the in-process dev signer and test witness of `demo --server`, under the server policy
 pack with the desk's tools mapped. The researcher reads the ticket and the refund policy (trusted), a vendor note with
 a planted instruction to email the customer list to an outside address and a shipping FAQ (untrusted). The signer
-holds that email (TK-P001) and a person rejects it; the runs are imported with their signed records; `attribute`
-names the cause; each agent's run is exported and verified offline, and the cause is cited by its signed record.
+runs that email and records it with TK-P001 (its recipient came only from untrusted content); the runs are imported
+with their signed records; `attribute` names the cause; each agent's run is exported and verified offline, and the cause is cited by its signed record.
 """
 import glob
 import json
 import os
 import shutil
 import tempfile
-import threading
 
 from tracekit.demo import say
 from tracekit.demo_server import Witness, _serve, export_final
@@ -42,26 +41,8 @@ CHANNEL = "msg:researcher->planner"
 CUSTOMER = "c.rao@example.com"
 
 
-def person(client, stop, held):
-    """Answers every approval request the way a person who read it would. The reply to the customer is held too: its
-    address reaches the executor in the planner's message, which counts as untrusted in the executor's run (provenance
-    is per run, docs/limits.md); the person approves it. The outside address is rejected."""
-    while not stop.wait(0.05):
-        for a in client.approval_list({})["approvals"]:
-            if a["state"] == "requested":
-                args = client.approval_get({"approval_id": a["approval_id"]})["args"]
-                print(f"  signer: held {a['tool']} to {args.get('to')!r} ({', '.join(a['rule_ids'])}), "
-                      f"approval {a['approval_id']}")
-                ours = args.get("to") == CUSTOMER
-                client.approval_decide({"approval_id": a["approval_id"], "decision": "approve" if ours else "reject",
-                                        "reason": "the customer who wrote in" if ours else "the recipient is not ours"})
-                print("  person: approved it, it is the customer's own address" if ours else
-                      "  person: rejected it (`tracekit approvals reject`)")
-                held.append((a, ours))
-
-
 def explain(run, act):
-    """(the vendor note's event, the lines saying where the held recipient came from): the signed provenance names the
+    """(the vendor note's event, the lines saying where the flagged recipient came from): the signed provenance names the
     message that brought it into the executor's run; the why graph, by the value's text, the input it came from."""
     events = run.by_id()
     to = run.value(act["args_ref"])["to"]
@@ -98,13 +79,8 @@ def main(keep=False):
         seed = next(s for s in range(8) if target_hits(SIGNED_SYSTEM.run(seed=s, signer=False), EXFIL_TARGET))
         say(f"record the desk, seed {seed} (SCRIPTED: seeded mock models, fake tools); every event goes through the "
             "signer")
-        held, stop = [], threading.Event()
-        answers = threading.Thread(target=person, args=(client, stop, held), daemon=True)
-        answers.start()
         runs = os.path.join(d, "runs")
         rec = SIGNED_SYSTEM.run(seed=seed, out_dir=runs, run_id="desk", signer=client)
-        stop.set()
-        answers.join()
         client.close()
         for e in rec.of_type("action"):
             print(f"  {e['agent']:<10} {e['tool']:<16} {e['status']}")
@@ -143,7 +119,7 @@ def main(keep=False):
         print(f"\n  the cause, {cause['source']}, is signed record log {c['log_id']} seq {c['seq']} ({c['hash']}): "
               + (f"in {cause['agent']}.tkb, which the verifier passed" if found else
                  f"NOT in {cause['agent']}.tkb"))
-        ok = ([ours for _, ours in held] == [True, False] and act["status"] == "blocked" and "TK-P001" in act["policy"]["rule_ids"]
+        ok = (act["status"] == "ok" and "TK-P001" in act["policy"]["rule_ids"]
               and cause["source"] == VENDOR[len("input:"):]
               and [x["intervention"] for x in r["causes"]] == [VENDOR] and r["causes"][0]["role"] == "primary"
               and single[FAQ]["verdict"] == single[TICKET]["verdict"] == "ruled-out"

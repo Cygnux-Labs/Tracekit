@@ -16,9 +16,9 @@ In story order: what the agent did, how it is controlled, the proof, and why it 
 
 | | Demo | What it proves |
 |---|---|---|
-| What | [Guardrails](guardrails/README.md) | A coding agent's shell calls are allowed, denied or held for a person, each decision signed before the call runs |
+| What | [Guardrails](guardrails/README.md) | A coding agent's shell calls are allowed, flagged or held for a person, each decision signed before the call runs |
 | What | [MCP tools](mcp/README.md) | MCP tool calls go through the same policy, approvals and signed record as the agent's own tools |
-| Control | [Prompt injection](prompt-injection/README.md) | A planted instruction to email data out is held because its recipient came only from a fetched page (provenance) |
+| Control | [Prompt injection](prompt-injection/README.md) | A planted instruction to email data out is recorded with its provenance: its recipient came only from a fetched page |
 | Control | [Agent approvers](agent-approvers/README.md) | A reviewer agent clears only calls within its bounds; people answer the rest, and a person's reject sticks |
 | Control | [Detection and containment](containment/README.md) | A secret read then an upload opens a signed incident; the run is held until a person resumes it |
 | Control | [A production bucket](cloud-storage/README.md) | After a public incident: a coding agent's upload to a production bucket, its delete and its purge of every version all wait for a person |

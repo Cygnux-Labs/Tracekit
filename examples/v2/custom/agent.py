@@ -1,5 +1,5 @@
 """A custom agent on the plain v2 client, offline: a mock model asks for three shell commands. The dev signer allows
-`ls`, denies `sudo rm -rf /` (the agent goes on) and holds an unparsable command for a person. Then the run is exported
+`ls`, allows `sudo whoami` and flags it (TK-D001) and holds `git push --force origin main` for a person. Then the run is exported
 and verified.
 
     python examples/v2/custom/agent.py [--scripted]

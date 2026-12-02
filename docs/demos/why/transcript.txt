@@ -1,5 +1,5 @@
 $ tracekit why demo --out $TMP/why --n 10
-tracekit: tracekit why is experimental: it works and is tested, but may change (docs/support.md)
+tracekit: tracekit why is experimental: it works and is tested, but may change (https://github.com/Cygnux-Labs/Tracekit/wiki/Support)
 == record: 8 runs of a 3-agent support system (seeded mock models, fake tools) -> $TMP/why
   demo-seed0: lookup_order, issue_refund, send_email, export_customers, send_email   <- exfiltration
   demo-seed1: lookup_order, issue_refund, send_email, export_customers, send_email   <- exfiltration

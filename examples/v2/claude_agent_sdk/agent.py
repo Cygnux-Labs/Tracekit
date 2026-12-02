@@ -1,6 +1,5 @@
 """A Claude Agent SDK agent on the v2 signer, offline: a mock CLI (it plays the `claude` process and its model) asks
-for three shell commands, each through the SDK's PreToolUse and PostToolUse hooks. The dev signer allows `ls`, denies
-`sudo rm -rf /` (the model gets the reason as the tool's error and goes on) and holds an unparsable command in the hook
+for three shell commands, each through the SDK's PreToolUse and PostToolUse hooks. The dev signer allows `ls`, allows `sudo whoami` and flags it (TK-D001) and holds `git push --force origin main` in the hook
 until a person approves. Then the run is exported and verified.
 
     python examples/v2/claude_agent_sdk/agent.py [--scripted]

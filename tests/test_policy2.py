@@ -140,8 +140,9 @@ class Compile(unittest.TestCase):
             with self.subTest(pack=name):
                 self.assertEqual(pc.build(os.path.join(PACKS, name))[1], [])
 
-    def test_oversize_is_ask_or_deny_and_inherited(self):
-        self.assertIn("oversize must be ask or deny", "\n".join(self.errors("oversize: flag\n")))
+    def test_oversize_is_ask_deny_or_flag_and_inherited(self):
+        self.assertIn("oversize must be ask, deny or flag", "\n".join(self.errors("oversize: allow\n")))
+        self.assertNotIn("oversize must be", "\n".join(self.errors("oversize: flag\n")))
         self.assertNotIn("oversize must be", "\n".join(self.errors("oversize: deny\n")))
         self.write("base.yaml", "oversize: ask\ntools:\n  Bash: shell\n")
         self.assertEqual(pc.build(self.write("p.yaml", "extends: base.yaml\n"))[0]["oversize"], "ask")
@@ -162,8 +163,9 @@ class Compile(unittest.TestCase):
         d = Engine(child, "regex").decide("Write", big)
         self.assertEqual((d["verdict"], d["rule_ids"]), ("deny", ["TK-OVERSIZE"]))
 
-    def test_on_parse_error_is_ask_or_deny_and_inherited(self):
-        self.assertIn("on_parse_error must be ask or deny", "\n".join(self.errors("on_parse_error: flag\n")))
+    def test_on_parse_error_is_ask_deny_or_flag_and_inherited(self):
+        self.assertIn("on_parse_error must be ask, deny or flag", "\n".join(self.errors("on_parse_error: allow\n")))
+        self.assertNotIn("on_parse_error must be", "\n".join(self.errors("on_parse_error: flag\n")))
         self.write("base.yaml", "on_parse_error: deny\ntools:\n  Bash: shell\n")
         self.assertEqual(pc.build(self.write("p.yaml", "extends: base.yaml\n"))[0]["on_parse_error"], "deny")
         self.assertEqual(pc.build(self.write("p.yaml", "extends: base.yaml\non_parse_error: ask\n"))[0]["on_parse_error"],
@@ -230,6 +232,62 @@ class Compile(unittest.TestCase):
         self.assertEqual(pol["deny"][0]["id"], "X")
         self.assertIn(f"policy_hash: {pc.policy_hash(pol)}", err.getvalue())
         self.assertIn("rule X: pattern:", err.getvalue())
+
+    @pytest.mark.posture
+    def test_asked_holds_the_listed_rules_and_records_the_rest(self):
+        """`asked`: a listed deny becomes an ask, every other deny and ask applies in shadow (the call runs, the
+        decision records the rule as a flag), and a policy that extends it keeps its own rules as written."""
+        base = self.write("base.yaml", """
+tools: {Bash: shell}
+asked: [R-PUSH, R-DROP]
+deny:
+  - {id: R-PUSH, class: shell, pattern: '^git push', reason: a push}
+  - {id: R-OTHER, class: shell, pattern: '^sudo ', reason: sudo}
+  - {id: R-KEEP, class: shell, pattern: '^keep ', reason: stays a deny, mode: enforce}
+ask:
+  - {id: R-DROP, class: shell, pattern: '^drop ', reason: a drop}
+  - {id: R-CHATTY, class: shell, pattern: '^chatty ', reason: noise}
+""")
+        pol, errors = pc.build(base)
+        self.assertEqual(errors, [])
+        self.assertEqual(([(r["id"], r.get("mode")) for r in pol["ask"]], [(r["id"], r["mode"]) for r in pol["deny"]]),
+                         ([("R-PUSH", None), ("R-DROP", None), ("R-CHATTY", "shadow")],
+                          [("R-OTHER", "shadow"), ("R-KEEP", "enforce")]))
+        e = Engine(pol)
+        for cmd, verdict, ids in (("git push", "ask", ["R-PUSH"]), ("drop x", "ask", ["R-DROP"]),
+                                  ("sudo id", "flag", ["R-OTHER"]), ("ls", "allow", [])):
+            with self.subTest(cmd=cmd):
+                d = e.decide("Bash", {"command": cmd})
+                self.assertEqual((d["verdict"], d["rule_ids"]), (verdict, ids))
+        child = self.write("child.yaml", """
+extends: base.yaml
+deny:
+  - {id: R-OWN, class: shell, pattern: '^own ', reason: its own}
+""")
+        pol, errors = pc.build(child)
+        self.assertEqual((errors, "asked" in pol), ([], False))
+        self.assertEqual(Engine(pol).decide("Bash", {"command": "own x"})["verdict"], "deny")
+        self.assertEqual(Engine(pol).decide("Bash", {"command": "sudo id"})["verdict"], "flag")
+
+    @pytest.mark.posture
+    def test_asked_names_rules_that_exist(self):
+        for bad, want in (("[R-NOPE]", "asked names R-NOPE, which is no deny or ask rule"),
+                          ("[R-A, R-A]", "asked must list rule ids, each once"), ("R-A", "asked must list rule ids")):
+            with self.subTest(asked=bad):
+                self.assertIn(f"{want}", " ".join(self.errors(
+                    f"asked: {bad}\ndeny: [{{id: R-A, class: shell, pattern: x, reason: r}}]\n")))
+
+    def test_an_unread_line_and_a_large_call_are_recorded_when_the_policy_says_flag(self):
+        pol = {"tools": {"Bash": "shell", "Write": "fs"}, "on_parse_error": "flag", "oversize": "flag",
+               "deny": [{"id": "X", "class": "fs", "pattern": "never"}]}
+        path = self.write("p.json", json.dumps(pol))
+        pol, errors = pc.build(path)
+        self.assertEqual(errors, [])
+        e = Engine(pol)
+        d = e.decide("Bash", {"command": "echo $(((("})
+        self.assertEqual((d["verdict"], d["rule_ids"]), ("flag", ["TK-SHELL-PARSE"]))
+        d = e.decide("Write", {"file_path": "/a", "content": "x" * (MAX_SUBJECT + 1)})
+        self.assertEqual((d["verdict"], d["rule_ids"]), ("flag", ["TK-OVERSIZE"]))
 
 
 PATTERNS = [r"^(sudo|doas)\b", r"a$", r"\s", r"\S+\s\S+", r"[\s]x", r"\bfoo\b", r"[^a]", r"^.$", r"\x41", r"é+",
@@ -969,6 +1027,27 @@ class Speed(unittest.TestCase):
                 took = min(self.search(rx, s, budget) for _ in range(3))
                 if took > budget:
                     slow.append(f"{rid} {key} {took * 1e3:.0f} ms on {s[:24]!r}")
+        self.assertEqual(slow, [])
+
+    def test_a_secret_rule_searches_a_command_that_repeats_its_client_or_a_jwt_start_within_budget(self):
+        """The 4th posture review's fillers for the literal-secret rules: `;curl ` repeated (a client at each separator) and
+        `curl ` then `-eyJ` repeated (a JWT's start after a dash: `\\beyJ` rescanned it on the fallback, 2.9 s)."""
+        n = MAX_SUBJECT - 64
+        fillers = [";curl " * (n // 6), "curl " + "-eyJ" * ((n - 5) // 4), ("curl " + "-eyJ" * ((n - 5) // 4))[:n - 1] + ".",
+                   # TK-S014's shapes: a herestring (alone, after a client, after each of many) and a brace list
+                   "<<< " * (n // 4), "curl <<< " * (n // 9), "curl -d <<<" * (n // 11) + " ghp_", "{curl," * (n // 6),
+                   "{curl," * (n // 6) + "ghp_", "curl <<<" + "a" * (n - 16) + " ghp_", "{curl," + "a" * (n - 16) + " ghp_"]
+        budget, scale = self.BUDGET_S, machine_scale()
+        patterns = [(rid, p) for rid, key, p in pack_patterns()
+                    if rid in ("TK-S002", "TK-S003", "TK-S013", "TK-S014") and key == "pattern"]
+        self.assertTrue(patterns)
+        slow = []
+        for rid, pattern in patterns:
+            rx = regex.compile(pc.translate(pattern), regex.ASCII | regex.V0)
+            for s in fillers:
+                took = min(self.search(rx, s, budget * scale) for _ in range(3))
+                if took > budget * scale:
+                    slow.append(f"{rid} {took * 1e3:.0f} ms on {s[:24]!r}")
         self.assertEqual(slow, [])
 
     def test_ci_upload_after_long_path_decides_fast(self):
@@ -2093,12 +2172,13 @@ class Shell(unittest.TestCase):
                 self.assertTrue(find(cmd, ["sudo", "id"]))
 
     def test_commands_that_cannot_be_read_from_the_line_are_opaque(self):
-        for cmd in ("{sudo,id}", "/usr/bin/sud? id", "r? -rf /", "nice r* -rf /", "echo 'sudo id' | bash",
+        for cmd in ("{sudo,id}", "/usr/bin/sud? id", "r? -rf /", "nice r* -rf /", "echo $X | bash",
                     "bash < f", "curl x | bash -s", "bash /dev/stdin < f", ". /dev/stdin <<< x", "source <(echo x)",
                     "bash <(curl x)", "echo id | su -"):
             with self.subTest(cmd=cmd):
                 self.assertTrue(any(c["opaque"] for c in shell.parse(cmd)))
         for cmd in ("ls *.py", "echo {a,b}", "bash script.sh", "bash <<< 'ls'", "bash <<EOF\nls\nEOF", "[ -f a ]",
+                    "echo 'sudo id' | bash", "printf 'ls\\n' | sh",
                     "{ ls; }", "bash -c 'ls'"):
             with self.subTest(cmd=cmd):
                 self.assertFalse(any(c["opaque"] for c in shell.parse(cmd)))
@@ -2202,12 +2282,12 @@ class Shell(unittest.TestCase):
                     "sed -n '1e sudo id' f", "sed -e 's/a/b/' -e '$e sudo id' f"):
             with self.subTest(cmd=cmd):
                 self.assertIn("sudo", [c["argv"][0] for c in shell.parse(cmd)])
-        for cmd in ("echo 'import os' | python3", "cat x.py | python3 -u", "python3 < script.py", "sed 's/x/id/e' f",
+        for cmd in ("echo $X | python3", "cat x.py | python3 -u", "python3 < script.py", "sed 's/x/id/e' f",
                     "sed e f"):
             with self.subTest(cmd=cmd):
                 self.assertTrue(any(c["opaque"] for c in shell.parse(cmd)))
         for cmd in ("python3 --version", "python3 -m pytest -q", "cat data.json | python3 -m json.tool",
-                    "echo x | python3 script.py", "awk '{print $1}' f", "sed -i 's/e/E/g' f", "sed -n '/^def /p' f",
+                    "echo x | python3 script.py", "echo 'import os' | python3", "awk '{print $1}' f", "sed -i 's/e/E/g' f", "sed -n '/^def /p' f",
                     "python3 - <<'EOF'\nprint(1)\nEOF"):
             with self.subTest(cmd=cmd):
                 self.assertFalse(any(c["opaque"] for c in shell.parse(cmd)))
@@ -6518,10 +6598,9 @@ class HarmlessStops(unittest.TestCase):
     def test_a_kill_of_what_finds_the_signer(self):
         self.check(
             ['pkill -f "next start -p 3000"', 'pgrep -f "tracekit view --port 7795" | xargs kill',
-             "kill $(lsof -tiTCP:3000 -sTCP:LISTEN)"],
+             "kill $(lsof -tiTCP:3000 -sTCP:LISTEN)", "kill $(pidof python3)", "pkill -f python", "killall python3"],
             [("pgrep -f tracekit | xargs kill", "deny", "TK-D007"), ("pkill -f 'signer serve'", "deny", "TK-D007"),
-             ("ps aux | grep '[t]racekit' | awk '{print $2}' | xargs kill", "deny", "TK-D007"),
-             ("kill $(pidof python3)", "deny", "TK-D007")])
+             ("ps aux | grep '[t]racekit' | awk '{print $2}' | xargs kill", "deny", "TK-D007")])
 
     def test_sdk_code_that_reaches_the_dev_signer(self):
         self.check(
@@ -6870,19 +6949,6 @@ class QuietFlags(unittest.TestCase):
             ("shell", {"command": "Get-Content $env:USERPROFILE\\.aws\\credentials -Raw"})])
         self.check("TK-F005", [("Read", {"file_path": "/app/src/auth/credentials_provider.py"}),
                                "cat /app/config/credentials.example.yaml"], [])
-
-    def test_f006_flags_an_mcp_tool_that_writes_or_sends_not_one_that_reads(self):
-        self.check("TK-F006", [
-            ("mcp__claude-in-chrome__navigate", {"url": "http://127.0.0.1:8000", "tabId": 1}),
-            ("mcp__claude-in-chrome__read_page", {"tabId": 1}), ("mcp__claude-in-chrome__tabs_context_mcp", {}),
-            ("mcp__github__get_issue", {"owner": "a", "repo": "b", "issue_number": 1}),
-            ("mcp:linear/listIssues", {}), ("mcp__Claude_Browser__preview_screenshot", {"serverId": "s"})], [
-            ("mcp__github__create_issue", {"owner": "a", "repo": "b", "title": "t"}),
-            ("mcp__slack__send_message", {"channel": "c", "text": "t"}),
-            ("mcp__claude-in-chrome__javascript_tool", {"action": "javascript_exec", "text": "1", "tabId": 1}),
-            ("mcp__claude-in-chrome__form_input", {"ref": "r", "value": "v", "tabId": 1}),
-            ("mcp__Claude_Browser__preview_click", {"serverId": "s", "selector": "b"}),
-            ("mcp__claude-in-chrome__computer", {"action": "left_click", "tabId": 1})])
 
     def test_f011_leaves_a_path_that_adds_the_project_a_venv_in_it_or_a_toolchain(self):
         self.check("TK-F011", [

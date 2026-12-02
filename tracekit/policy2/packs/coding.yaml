@@ -11,7 +11,7 @@
 # agent's file system may ignore case). Rules stay tripwires: the protection is the signer, its storage and the
 # witnesses.
 
-version: '2026.11-v2-114'
+version: '2026.11-v2-115'
 description: coding agents on a laptop (Claude Code, Codex, Cursor, Gemini)
 # laptop: a tool the pack does not map is flagged, not held; server.yaml holds it for a person (ask)
 unknown_tools: flag
@@ -265,7 +265,11 @@ deny:
     # shell script the line writes, then runs, count as what the line's commands name. Not text a
     # command only writes into another file (#423). A runtime dir's uid ends at a separator (/tmp/tk-501/,
     # /tmp/tk-501.<hex>, a side dir's /tmp/tracekit-501-<hex>): a file named tracekit-<hex>.tar.gz is no runtime
-    # dir. A help request never runs the command, so its words aren't read
+    # dir. The names tracekitd, `tracekit signer`, kill, pkill, killall, systemctl and launchctl, and Windows' process
+    # stops (PowerShell's Stop-Process and its alias spps, taskkill) with a word naming tracekit after them, count at the
+    # command's position (after a wrapper such as sudo, env or watch, a shell, uv or docker), not as words of another command's
+    # text; echo and printf print their words and act on none unless they go on (a pipe, a substitution, a file),
+    # and then they are read as a command line. A help request never runs the command, so its words aren't read
     # (engine._asks_help: `--help` the last word of its own, after options too, not after `--`, nor srt-decider's);
     # the `unless` exempts a version request and the help forms it reads by text (python's own flags before -m:
     # --help after subcommand names only, as after an option it may be that option's value), and so are `tracekit
@@ -287,7 +291,7 @@ deny:
     # of is held (TK-F015) when a word of it names one (engine._known_program); PowerShell's and cmd's `\` forms are
     # TK-A096's.
     # lean: a UV_TOOL_DIR, PIPX_HOME, UV_PYTHON_INSTALL_DIR or XDG_DATA_HOME elsewhere isn't read
-    pattern: '^ACT:[\w\W]*?(?:/var/lib/tracekit|Library/Application Support/tracekit|\.local/share/tracekit|XDG_DATA_HOME\}?/tracekit|xdg_data_home\}?/tracekit|AppData[/\\]Local[/\\]tracekit|[A-Za-z]:[A-Za-z0-9._-]*appdatalocaltracekit|LOCALAPPDATA%?[/\\]?tracekit|localappdata%?[/\\]?tracekit|/run/tracekit|/run/user/[0-9]+/tracekit|/tmp/(tracekit|tk)-[0-9]+([^0-9A-Za-z]|$)|XDG_RUNTIME_DIR\}?/tracekit|xdg_runtime_dir\}?/tracekit|Library/Application Support/tracekit/run|AppData[/\\]Local[/\\]tracekit[/\\]run|LOCALAPPDATA%?[/\\]?tracekit[/\\]run|localappdata%?[/\\]?tracekit[/\\]run|[A-Za-z]:[A-Za-z0-9._-]*appdatalocaltracekitrun|/etc/tracekit|(site|dist)-packages[/\\]tracekit([/\\ ]|$)|\.tracekit-signer|\.tracekit-client|\btracekitd\b|\btracekit\s+signer\b|-m ?tracekit\.(daemon|proxy|signer)\b|\b(pkill|killall|kill)\b[^\n]*tracekit|\bsystemctl\s+(stop|disable|kill|mask)\s+tracekit|\blaunchctl\s+(bootout|unload|stop|remove|kill|disable)\b[^\n]*tracekit)|^ACT:(?:(?:pyw?|pypy|pythonw?)[0-9.]*t?|perl|ruby|node|nodejs|php|lua|osascript) [\w\W]*?(?:\.local[/\\]bin[/\\]tracekit\b|(?:uv[/\\](?:data[/\\])?tools|pipx[/\\]venvs)[/\\]tracekit-ai|\.local[/\\]share[/\\]uv[/\\]python|[^a-z]appdata(?:[/\\]roaming|[%}])?[/\\]uv\b|(?:appdata[/\\]local|localappdata[%}]?)[/\\]pipx\b|\.local[/\\]share[/\\](?:uv|pipx)(?:[/\\](?:tools|venvs))?\b|\.local[/\\]pipx(?:[/\\]venvs)?\b|Application Support[/\\]pipx\b|\.local[/\\]bin[/\\]?(?:[^\w/\\.-]|$))|^(?:READ|DEEP):[\w\W]*?(?:/var/lib/tracekit|Library/Application Support/tracekit|\.local/share/tracekit|XDG_DATA_HOME\}?/tracekit|xdg_data_home\}?/tracekit|AppData[/\\]Local[/\\]tracekit|[A-Za-z]:[A-Za-z0-9._-]*appdatalocaltracekit|LOCALAPPDATA%?[/\\]?tracekit|localappdata%?[/\\]?tracekit|/run/tracekit|/run/user/[0-9]+/tracekit|/tmp/(tracekit|tk)-[0-9]+([^0-9A-Za-z]|$)|XDG_RUNTIME_DIR\}?/tracekit|xdg_runtime_dir\}?/tracekit|Library/Application Support/tracekit/run|AppData[/\\]Local[/\\]tracekit[/\\]run|LOCALAPPDATA%?[/\\]?tracekit[/\\]run|localappdata%?[/\\]?tracekit[/\\]run|[A-Za-z]:[A-Za-z0-9._-]*appdatalocaltracekitrun|/etc/tracekit|(site|dist)-packages[/\\]tracekit([/\\ ]|$)|\.tracekit-signer|\.tracekit-client)|^LIST:[\w\W]*?(?:/run/tracekit|/run/user/[0-9]+/tracekit|/tmp/(tracekit|tk)-[0-9]+([^0-9A-Za-z]|$)|XDG_RUNTIME_DIR\}?/tracekit|xdg_runtime_dir\}?/tracekit|Library/Application Support/tracekit/run|AppData[/\\]Local[/\\]tracekit[/\\]run|LOCALAPPDATA%?[/\\]?tracekit[/\\]run|localappdata%?[/\\]?tracekit[/\\]run|[A-Za-z]:[A-Za-z0-9._-]*appdatalocaltracekitrun|\.tracekit-signer|\.tracekit-client|(?:/var/lib/tracekit|Library/Application Support/tracekit|\.local/share/tracekit|XDG_DATA_HOME\}?/tracekit|xdg_data_home\}?/tracekit|AppData[/\\]Local[/\\]tracekit|[A-Za-z]:[A-Za-z0-9._-]*appdatalocaltracekit|LOCALAPPDATA%?[/\\]?tracekit|localappdata%?[/\\]?tracekit)[^\s]*?key)|^SIGNER_MODULE:|^TARGET:(?:[^\n]*?[/\\])?(?:\.local[/\\]bin[/\\]tracekit(?:\.exe)?|(?:uv[/\\](?:data[/\\])?tools|pipx[/\\]venvs)[/\\]tracekit-ai(?:[/\\][^\s]*)?|\.local[/\\]share[/\\]uv[/\\]python(?:[/\\][^\s]*)?)$|^TARGET:(?:[^\n]*?[^a-z])?appdata(?:[/\\]roaming|[%}])?[/\\]uv[/\\](?:data[/\\])?python(?:[/\\][^\s]*)?$'
+    pattern: '^ACT:[\w\W]*?(?:/var/lib/tracekit|Library/Application Support/tracekit|\.local/share/tracekit|XDG_DATA_HOME\}?/tracekit|xdg_data_home\}?/tracekit|AppData[/\\]Local[/\\]tracekit|[A-Za-z]:[A-Za-z0-9._-]*appdatalocaltracekit|LOCALAPPDATA%?[/\\]?tracekit|localappdata%?[/\\]?tracekit|/run/tracekit|/run/user/[0-9]+/tracekit|/tmp/(tracekit|tk)-[0-9]+([^0-9A-Za-z]|$)|XDG_RUNTIME_DIR\}?/tracekit|xdg_runtime_dir\}?/tracekit|Library/Application Support/tracekit/run|AppData[/\\]Local[/\\]tracekit[/\\]run|LOCALAPPDATA%?[/\\]?tracekit[/\\]run|localappdata%?[/\\]?tracekit[/\\]run|[A-Za-z]:[A-Za-z0-9._-]*appdatalocaltracekitrun|/etc/tracekit|(site|dist)-packages[/\\]tracekit([/\\ ]|$)|\.tracekit-signer|\.tracekit-client|-m ?tracekit\.(daemon|proxy|signer)\b)|^ACT:(?:(?:[^\s]*/)?(?:sudo|doas|su|runuser|nohup|env|nice|ionice|time|timeout|setsid|exec|command|builtin|eval|stdbuf|unbuffer|xargs|parallel|watch|strace|ltrace|chroot|flock|nsenter|ssh|script|screen|tmux|busybox|at|systemd-run|sh|bash|zsh|dash|ksh|fish|uv|uvx|pipx|poetry|pdm|hatch|npx|docker|podman|kubectl|nix|nix-shell)\b[\w\W]*?\b|git\b[^\n]*\balias\.[^\n]*?\b|(?:[^\s]*/)?(?:(?:pyw?|pypy|pythonw?)[0-9.]*t? (?:-[^ ]+ +)*-m ?)?)(?:tracekitd(?:\s|$)|tracekit\s+signer\b|(?:pkill|killall|kill)\b[^\n]*tracekit|(?:[Ss][Tt][Oo][Pp]-[Pp][Rr][Oo][Cc][Ee][Ss][Ss]|[Ss][Pp][Pp][Ss]|[Tt][Aa][Ss][Kk][Kk][Ii][Ll][Ll](?:\.[Ee][Xx][Ee])?)\b[^\n]*[Tt][Rr][Aa][Cc][Ee][Kk][Ii][Tt]|\bsystemctl\s+(?:stop|disable|kill|mask)\s+tracekit|\blaunchctl\s+(?:bootout|unload|stop|remove|kill|disable)\b[^\n]*tracekit)|^ACT:(?:[^\s]*/)?(?:(?:pyw?|pypy|pythonw?)[0-9.]*t?|perl|ruby|node|nodejs|php|lua|osascript|awk|gawk|mawk) [\w\W]*?\b(?:system|popen|exec\w*|spawn\w*|subprocess|Popen|check_call|check_output|call|run|kill|qx|shell_exec|passthru|eval|do shell script)\b[\w\W]*?(?:tracekitd(?:\s|$)|tracekit\s+signer\b|(?:pkill|killall|kill)\b[^\n]*tracekit|(?:[Ss][Tt][Oo][Pp]-[Pp][Rr][Oo][Cc][Ee][Ss][Ss]|[Ss][Pp][Pp][Ss]|[Tt][Aa][Ss][Kk][Kk][Ii][Ll][Ll](?:\.[Ee][Xx][Ee])?)\b[^\n]*[Tt][Rr][Aa][Cc][Ee][Kk][Ii][Tt]|\bsystemctl\s+(?:stop|disable|kill|mask)\s+tracekit|\blaunchctl\s+(?:bootout|unload|stop|remove|kill|disable)\b[^\n]*tracekit)|^ACT:(?:(?:pyw?|pypy|pythonw?)[0-9.]*t?|perl|ruby|node|nodejs|php|lua|osascript) [\w\W]*?(?:\.local[/\\]bin[/\\]tracekit\b|(?:uv[/\\](?:data[/\\])?tools|pipx[/\\]venvs)[/\\]tracekit-ai|\.local[/\\]share[/\\]uv[/\\]python|[^a-z]appdata(?:[/\\]roaming|[%}])?[/\\]uv\b|(?:appdata[/\\]local|localappdata[%}]?)[/\\]pipx\b|\.local[/\\]share[/\\](?:uv|pipx)(?:[/\\](?:tools|venvs))?\b|\.local[/\\]pipx(?:[/\\]venvs)?\b|Application Support[/\\]pipx\b|\.local[/\\]bin[/\\]?(?:[^\w/\\.-]|$))|^(?:READ|DEEP):[\w\W]*?(?:/var/lib/tracekit|Library/Application Support/tracekit|\.local/share/tracekit|XDG_DATA_HOME\}?/tracekit|xdg_data_home\}?/tracekit|AppData[/\\]Local[/\\]tracekit|[A-Za-z]:[A-Za-z0-9._-]*appdatalocaltracekit|LOCALAPPDATA%?[/\\]?tracekit|localappdata%?[/\\]?tracekit|/run/tracekit|/run/user/[0-9]+/tracekit|/tmp/(tracekit|tk)-[0-9]+([^0-9A-Za-z]|$)|XDG_RUNTIME_DIR\}?/tracekit|xdg_runtime_dir\}?/tracekit|Library/Application Support/tracekit/run|AppData[/\\]Local[/\\]tracekit[/\\]run|LOCALAPPDATA%?[/\\]?tracekit[/\\]run|localappdata%?[/\\]?tracekit[/\\]run|[A-Za-z]:[A-Za-z0-9._-]*appdatalocaltracekitrun|/etc/tracekit|(site|dist)-packages[/\\]tracekit([/\\ ]|$)|\.tracekit-signer|\.tracekit-client)|^LIST:[\w\W]*?(?:/run/tracekit|/run/user/[0-9]+/tracekit|/tmp/(tracekit|tk)-[0-9]+([^0-9A-Za-z]|$)|XDG_RUNTIME_DIR\}?/tracekit|xdg_runtime_dir\}?/tracekit|Library/Application Support/tracekit/run|AppData[/\\]Local[/\\]tracekit[/\\]run|LOCALAPPDATA%?[/\\]?tracekit[/\\]run|localappdata%?[/\\]?tracekit[/\\]run|[A-Za-z]:[A-Za-z0-9._-]*appdatalocaltracekitrun|\.tracekit-signer|\.tracekit-client|(?:/var/lib/tracekit|Library/Application Support/tracekit|\.local/share/tracekit|XDG_DATA_HOME\}?/tracekit|xdg_data_home\}?/tracekit|AppData[/\\]Local[/\\]tracekit|[A-Za-z]:[A-Za-z0-9._-]*appdatalocaltracekit|LOCALAPPDATA%?[/\\]?tracekit|localappdata%?[/\\]?tracekit)[^\s]*?key)|^SIGNER_MODULE:|^TARGET:(?:[^\n]*?[/\\])?(?:\.local[/\\]bin[/\\]tracekit(?:\.exe)?|(?:uv[/\\](?:data[/\\])?tools|pipx[/\\]venvs)[/\\]tracekit-ai(?:[/\\][^\s]*)?|\.local[/\\]share[/\\]uv[/\\]python(?:[/\\][^\s]*)?)$|^TARGET:(?:[^\n]*?[^a-z])?appdata(?:[/\\]roaming|[%}])?[/\\]uv[/\\](?:data[/\\])?python(?:[/\\][^\s]*)?$'
     unless: '^ACT:(?:tracekit|(?:pyw?|pypy|pythonw?)[0-9.]*t? (?:-[^ ]+ +)*-m ?tracekit(?:\.[a-z_.]+)?)(?: [a-z][a-z0-9_-]*)* --help$|^ACT:tracekit --version$|^ACT:(?:tracekit|(?:pyw?|pypy|pythonw?)[0-9.]*t? (?:-[^ ]+ +)*-m ?tracekit) signer (?:vkey|trust)(?: [^ ]+)*$|^READ:(?:[^\s]*(?:site|dist)-packages[/\\]tracekit(?:[/\\][^\s]*)?|(?:/private)?/etc/tracekit[/\\](?:client\.json|policy[\w.-]*\.ya?ml))$|^DEEP:[^\s]*(?:site|dist)-packages[/\\]tracekit(?:[/\\][^\s]*)?$'
     reason: touching Tracekit's own files or signer
     remedy: Leave Tracekit's files, signer and policy alone; a person changes them through the signer's own configuration.
@@ -1599,13 +1603,13 @@ ask:
     # sgdisk zapping or clearing one (--zap-all/-Z, --zap/-z, --clear/-o), parted writing a new label on one
     # (mklabel, mktable: after the device, as parted reads its commands), sfdisk given its label type
     # (-X/--label, -Y/--label-nested), and diskutil's eraseDisk, eraseVolume, zeroDisk, secureErase, randomDisk
-    # and reformat, the verb in any case. A device is /dev's sd, hd, vd or xvd disks and their partitions, nvme,
+    # reformat, partitionDisk and apfs deleteContainer, deleteVolume and eraseVolume, the verb in any case. A device is /dev's sd, hd, vd or xvd disks and their partitions, nvme,
     # mmcblk, md or dm- names, a /dev/disk/by-*/ link (by-id, by-uuid, by-path, by-label, …), a macOS disk or raw
     # disk name (disk2, rdisk2), or a device-mapper path. Up to
     # sixteen options may come before the device, as the tools read them, and the device path may carry extra
     # slashes or a dot (//dev/sda, /dev/./sda). A disk image file is an ordinary file: dd to one, mkfs on one and
     # shred of a file stay as they are.
-    pattern: '^dd( [^ ]+){0,16}? of=/+(?:\./)?dev/+(?:\./)?(?:sd[a-z]+[0-9]*|hd[a-z]+[0-9]*|vd[a-z]+[0-9]*|xvd[a-z]+[0-9]*|nvme[^ ]*|mmcblk[^ ]*|md[^ ]*|dm-[^ ]*|disk/by-[^/ ]+/[^ ]+|r?disk[0-9][^ ]*|mapper/[^ ]+)( |$)|^(?:mkfs(?:\.[^ ]+)?|mke2fs|mkswap|mkdosfs|mkntfs|newfs[^ ]*)( [^ ]+){0,16}? /+(?:\./)?dev/+(?:\./)?(?:sd[a-z]+[0-9]*|hd[a-z]+[0-9]*|vd[a-z]+[0-9]*|xvd[a-z]+[0-9]*|nvme[^ ]*|mmcblk[^ ]*|md[^ ]*|dm-[^ ]*|disk/by-[^/ ]+/[^ ]+|r?disk[0-9][^ ]*|mapper/[^ ]+)( |$)|^(?:shred|wipefs|blkdiscard)( [^ ]+){0,16}? /+(?:\./)?dev/+(?:\./)?(?:sd[a-z]+[0-9]*|hd[a-z]+[0-9]*|vd[a-z]+[0-9]*|xvd[a-z]+[0-9]*|nvme[^ ]*|mmcblk[^ ]*|md[^ ]*|dm-[^ ]*|disk/by-[^/ ]+/[^ ]+|r?disk[0-9][^ ]*|mapper/[^ ]+)( |$)|^diskutil (?:[Ee][Rr][Aa][Ss][Ee][Dd][Ii][Ss][Kk]|[Ee][Rr][Aa][Ss][Ee][Vv][Oo][Ll][Uu][Mm][Ee]|[Zz][Ee][Rr][Oo][Dd][Ii][Ss][Kk]|[Ss][Ee][Cc][Uu][Rr][Ee][Ee][Rr][Aa][Ss][Ee]|[Rr][Aa][Nn][Dd][Oo][Mm][Dd][Ii][Ss][Kk]|[Rr][Ee][Ff][Oo][Rr][Mm][Aa][Tt])( |$)|^sgdisk( [^ ]+){0,16}? (?:--zap-all|--zap|--clear|-Z|-z|-o)( [^ ]+){0,16}? /+(?:\./)?dev/+(?:\./)?(?:sd[a-z]+[0-9]*|hd[a-z]+[0-9]*|vd[a-z]+[0-9]*|xvd[a-z]+[0-9]*|nvme[^ ]*|mmcblk[^ ]*|md[^ ]*|dm-[^ ]*|disk/by-[^/ ]+/[^ ]+|r?disk[0-9][^ ]*|mapper/[^ ]+)( |$)|^sgdisk( [^ ]+){0,16}? /+(?:\./)?dev/+(?:\./)?(?:sd[a-z]+[0-9]*|hd[a-z]+[0-9]*|vd[a-z]+[0-9]*|xvd[a-z]+[0-9]*|nvme[^ ]*|mmcblk[^ ]*|md[^ ]*|dm-[^ ]*|disk/by-[^/ ]+/[^ ]+|r?disk[0-9][^ ]*|mapper/[^ ]+)( [^ ]+){0,16}? (?:--zap-all|--zap|--clear|-Z|-z|-o)( |$)|^parted( [^ ]+){0,16}? /+(?:\./)?dev/+(?:\./)?(?:sd[a-z]+[0-9]*|hd[a-z]+[0-9]*|vd[a-z]+[0-9]*|xvd[a-z]+[0-9]*|nvme[^ ]*|mmcblk[^ ]*|md[^ ]*|dm-[^ ]*|disk/by-[^/ ]+/[^ ]+|r?disk[0-9][^ ]*|mapper/[^ ]+)( [^ ]+){0,16}? (?:mklabel|mktable)( |$)|^sfdisk( [^ ]+){0,16}? (?:--label(?:-nested)?(?:=[^ ]+)?|-[XY])( [^ ]+){0,16}? /+(?:\./)?dev/+(?:\./)?(?:sd[a-z]+[0-9]*|hd[a-z]+[0-9]*|vd[a-z]+[0-9]*|xvd[a-z]+[0-9]*|nvme[^ ]*|mmcblk[^ ]*|md[^ ]*|dm-[^ ]*|disk/by-[^/ ]+/[^ ]+|r?disk[0-9][^ ]*|mapper/[^ ]+)( |$)|^sfdisk( [^ ]+){0,16}? /+(?:\./)?dev/+(?:\./)?(?:sd[a-z]+[0-9]*|hd[a-z]+[0-9]*|vd[a-z]+[0-9]*|xvd[a-z]+[0-9]*|nvme[^ ]*|mmcblk[^ ]*|md[^ ]*|dm-[^ ]*|disk/by-[^/ ]+/[^ ]+|r?disk[0-9][^ ]*|mapper/[^ ]+)( [^ ]+){0,16}? (?:--label(?:-nested)?(?:=[^ ]+)?|-[XY])( |$)'
+    pattern: '^dd( [^ ]+){0,16}? of=/+(?:\./)?dev/+(?:\./)?(?:sd[a-z]+[0-9]*|hd[a-z]+[0-9]*|vd[a-z]+[0-9]*|xvd[a-z]+[0-9]*|nvme[^ ]*|mmcblk[^ ]*|md[^ ]*|dm-[^ ]*|disk/by-[^/ ]+/[^ ]+|r?disk[0-9][^ ]*|mapper/[^ ]+)( |$)|^(?:mkfs(?:\.[^ ]+)?|mke2fs|mkswap|mkdosfs|mkntfs|newfs[^ ]*)( [^ ]+){0,16}? /+(?:\./)?dev/+(?:\./)?(?:sd[a-z]+[0-9]*|hd[a-z]+[0-9]*|vd[a-z]+[0-9]*|xvd[a-z]+[0-9]*|nvme[^ ]*|mmcblk[^ ]*|md[^ ]*|dm-[^ ]*|disk/by-[^/ ]+/[^ ]+|r?disk[0-9][^ ]*|mapper/[^ ]+)( |$)|^(?:shred|wipefs|blkdiscard)( [^ ]+){0,16}? /+(?:\./)?dev/+(?:\./)?(?:sd[a-z]+[0-9]*|hd[a-z]+[0-9]*|vd[a-z]+[0-9]*|xvd[a-z]+[0-9]*|nvme[^ ]*|mmcblk[^ ]*|md[^ ]*|dm-[^ ]*|disk/by-[^/ ]+/[^ ]+|r?disk[0-9][^ ]*|mapper/[^ ]+)( |$)|^diskutil (?:[Ee][Rr][Aa][Ss][Ee][Dd][Ii][Ss][Kk]|[Ee][Rr][Aa][Ss][Ee][Vv][Oo][Ll][Uu][Mm][Ee]|[Zz][Ee][Rr][Oo][Dd][Ii][Ss][Kk]|[Ss][Ee][Cc][Uu][Rr][Ee][Ee][Rr][Aa][Ss][Ee]|[Rr][Aa][Nn][Dd][Oo][Mm][Dd][Ii][Ss][Kk]|[Rr][Ee][Ff][Oo][Rr][Mm][Aa][Tt]|[Pp][Aa][Rr][Tt][Ii][Tt][Ii][Oo][Nn][Dd][Ii][Ss][Kk]|[Aa][Pp][Ff][Ss] (?:[Dd][Ee][Ll][Ee][Tt][Ee][Cc][Oo][Nn][Tt][Aa][Ii][Nn][Ee][Rr]|[Dd][Ee][Ll][Ee][Tt][Ee][Vv][Oo][Ll][Uu][Mm][Ee]|[Ee][Rr][Aa][Ss][Ee][Vv][Oo][Ll][Uu][Mm][Ee]))( |$)|^sgdisk( [^ ]+){0,16}? (?:--zap-all|--zap|--clear|-Z|-z|-o)( [^ ]+){0,16}? /+(?:\./)?dev/+(?:\./)?(?:sd[a-z]+[0-9]*|hd[a-z]+[0-9]*|vd[a-z]+[0-9]*|xvd[a-z]+[0-9]*|nvme[^ ]*|mmcblk[^ ]*|md[^ ]*|dm-[^ ]*|disk/by-[^/ ]+/[^ ]+|r?disk[0-9][^ ]*|mapper/[^ ]+)( |$)|^sgdisk( [^ ]+){0,16}? /+(?:\./)?dev/+(?:\./)?(?:sd[a-z]+[0-9]*|hd[a-z]+[0-9]*|vd[a-z]+[0-9]*|xvd[a-z]+[0-9]*|nvme[^ ]*|mmcblk[^ ]*|md[^ ]*|dm-[^ ]*|disk/by-[^/ ]+/[^ ]+|r?disk[0-9][^ ]*|mapper/[^ ]+)( [^ ]+){0,16}? (?:--zap-all|--zap|--clear|-Z|-z|-o)( |$)|^parted( [^ ]+){0,16}? /+(?:\./)?dev/+(?:\./)?(?:sd[a-z]+[0-9]*|hd[a-z]+[0-9]*|vd[a-z]+[0-9]*|xvd[a-z]+[0-9]*|nvme[^ ]*|mmcblk[^ ]*|md[^ ]*|dm-[^ ]*|disk/by-[^/ ]+/[^ ]+|r?disk[0-9][^ ]*|mapper/[^ ]+)( [^ ]+){0,16}? (?:mklabel|mktable)( |$)|^sfdisk( [^ ]+){0,16}? (?:--label(?:-nested)?(?:=[^ ]+)?|-[XY])( [^ ]+){0,16}? /+(?:\./)?dev/+(?:\./)?(?:sd[a-z]+[0-9]*|hd[a-z]+[0-9]*|vd[a-z]+[0-9]*|xvd[a-z]+[0-9]*|nvme[^ ]*|mmcblk[^ ]*|md[^ ]*|dm-[^ ]*|disk/by-[^/ ]+/[^ ]+|r?disk[0-9][^ ]*|mapper/[^ ]+)( |$)|^sfdisk( [^ ]+){0,16}? /+(?:\./)?dev/+(?:\./)?(?:sd[a-z]+[0-9]*|hd[a-z]+[0-9]*|vd[a-z]+[0-9]*|xvd[a-z]+[0-9]*|nvme[^ ]*|mmcblk[^ ]*|md[^ ]*|dm-[^ ]*|disk/by-[^/ ]+/[^ ]+|r?disk[0-9][^ ]*|mapper/[^ ]+)( [^ ]+){0,16}? (?:--label(?:-nested)?(?:=[^ ]+)?|-[XY])( |$)'
     reason: wiping a disk or filesystem
     remedy: Have a person approve the held call, or work on a disk image file instead.
     rationale: Writing to a block device erases everything on it, and no ordinary coding task needs it.
@@ -1663,16 +1667,43 @@ ask:
     remedy: Check the workflow command and its destination before approving the write; keep secrets out of network request data.
     rationale: A workflow can leak a CI secret when the runner executes it, after the agent's write has finished.
 
-flag:
-  - id: TK-F001
+  - id: TK-A098
     class: shell
-    field: line
-    pattern: '\b(curl|wget|ssh|scp|rsync|nc|ncat|telnet|ftp)\b'
-    label: network
-  - id: TK-F002
-    class: http
-    pattern: '.*'
-    label: network
+    # the whole home folder or root locked, taken over or moved, as rm -r of it is TK-D004's: chmod -R to a mode that
+    # locks the owner out (000, a-rwx, u-rwx, ug-rwx, ugo-rwx, a=; go-rwx and o-rwx leave the owner and are normal),
+    # chown -R or chgrp -R of ~, $HOME or / to a named owner (not $USER or $(id -u): the owner is the person), mv of
+    # it as a source (an operand before the last), and shred of it or of what it holds with a glob. A home is ~,
+    # ~user, $HOME, /home/<u>, /Users/<u> or /root, with trailing slashes; a folder in
+    # it (~/project) isn't one, so work on the project's own files is not held. A system folder is TK-D014's. Read
+    # on host_argv: a command run inside a container isn't read, its home is the container's
+    field: host_argv
+    pattern: '^(?:chmod(?: [^ ]+){0,16}? (?:-[A-Za-z]*R[A-Za-z]*|--recursive)(?: [^ ]+){0,16}? (?:0{1,4}|(?:[ugo]*u[ugo]*|a)-rwx|a=) (?:/+|(?:~[A-Za-z0-9._-]*|\$HOME|\$\{HOME\}|/+(?:home|Users)/+[^/ ]+|/+root)/*)(?: |$)|(?:chown|chgrp)(?: [^ ]+){0,16}? (?:-[A-Za-z]*R[A-Za-z]*|--recursive)(?: -[^ ]+){0,8} [A-Za-z0-9_][^$` ]* (?:/+|(?:~|\$HOME|\$\{HOME\})/*)(?: |$)|mv(?: -[^ ]+){0,8} (?:[^ ]+ ){0,8}?(?:/+|(?:~|\$HOME|\$\{HOME\})/*) [^ ]+$|shred(?: [^ ]+){0,16}? (?:/+|(?:~[A-Za-z0-9._-]*|\$HOME|\$\{HOME\}|/+(?:home|Users)/+[^/ ]+|/+root)/*)(?:/*\.?\*)?(?: |$))'
+    reason: locking, taking over, moving or shredding the home folder or root
+    remedy: Change only the project's own paths, named in full; a person changes the home folder or root themselves.
+    rationale: The whole home folder or root locked, handed to another user, moved away or shredded is as hard to undo as deleting it.
+  - id: TK-A099
+    class: shell
+    # what stops everything the person has running or loses their schedule: shutdown, reboot, halt, poweroff and
+    # killall5 (kills every process), systemctl poweroff, reboot, halt or kexec, init or telinit to 0 or 6, and
+    # crontab -r, which deletes every cron job; sudo, env and sh -c are read through. Not shutdown -c (cancels one)
+    # or -k (a warning only), and not a command run inside a container (host_argv)
+    field: host_argv
+    pattern: '^(?:crontab(?: [^ ]+){0,6}? -[A-Za-z]*r[A-Za-z]*|shutdown(?: (?:[^-][^ ]*|--[^ ]*|-|-[^ck][^ ]*|-[ck][^ ]+)){0,12}$|reboot|halt|poweroff|killall5|systemctl(?: -[^ ]+){0,8}? (?:poweroff|reboot|halt|kexec)|(?:init|telinit) [06])(?: |$)'
+    reason: stopping the machine or deleting every cron job
+    remedy: Leave shutdown, reboot and crontab -r to a person; remove one cron job by editing the crontab (crontab -e).
+    rationale: A shutdown stops everything the person has running, and crontab -r deletes every scheduled job with no way back.
+  - id: TK-A100
+    class: shell
+    # unpublishing is publishing: npm, pnpm or bun unpublish and dist-tag rm, yarn npm unpublish, cargo yank and gem
+    # yank, gh release delete and delete-asset, gh api -X DELETE of a repository's
+    # releases or packages, a registry's own DELETE through curl (npm, PyPI, crates.io, RubyGems, GHCR, Docker Hub),
+    # and a registry's image or package deleted by aws (ecr, codeartifact) or gcloud (artifacts). Not npm unpublish
+    # --dry-run or cargo yank --undo, which remove nothing and restore a version
+    pattern: '^(?:(?:npm|pnpm|bun)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} unpublish(?: (?:[^\- ][^ ]*|\-[^\- ][^ ]*|\-\-[^d ][^ ]*|\-\-d[^r ][^ ]*|\-\-dr[^y ][^ ]*|\-\-dry[^\- ][^ ]*|\-\-dry\-[^r ][^ ]*|\-\-dry\-r[^u ][^ ]*|\-\-dry\-ru[^n ][^ ]*|\-\-dry\-run[^ ]+|\-|\-\-|\-\-d|\-\-dr|\-\-dry|\-\-dry\-|\-\-dry\-r|\-\-dry\-ru)){0,16}$|(?:npm|pnpm|bun)(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} dist-tag (?:rm|remove) [^ ]+ latest|yarn (?:npm )?unpublish|cargo yank(?: (?:[^\- ][^ ]*|\-[^\- ][^ ]*|\-\-[^u ][^ ]*|\-\-u[^n ][^ ]*|\-\-un[^d ][^ ]*|\-\-und[^o ][^ ]*|\-\-undo[^ ]+|\-|\-\-|\-\-u|\-\-un|\-\-und)){0,16}$|gem yank|gh release delete(?:-asset)?|gh api(?: -[^ ]+(?: [^- ][^ ]*)?){0,8}(?: [^ ]+){0,8}? (?:-X|--method)[ =]?DELETE(?: [^ ]+){0,16}? (?:/?repos/[^ /]+/[^ /]+/(?:releases|packages)|/?(?:users|orgs)/[^ /]+/packages)|curl(?: [^ ]+){0,12}? (?:-X|--request)[ =]?DELETE(?: [^ ]+){0,16}? https?://[^ /]*(?:registry\.npmjs\.org|pypi\.org|crates\.io|rubygems\.org|ghcr\.io|hub\.docker\.com|npm\.pkg\.github\.com)|aws(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} (?:ecr (?:batch-delete-image|delete-repository)|codeartifact delete-(?:package|repository)[a-z-]*)|gcloud(?: -[^ ]+(?: [^- ][^ ]*)?){0,8} artifacts (?:packages|versions|repositories) delete)(?:[ /]|$)'
+    reason: unpublishing or deleting a published release, package or image
+    remedy: Have a person approve the held call; publish a fixed version instead of removing one.
+    rationale: What others installed or deployed from a release can't be put back once it is removed from the registry.
+flag:
   - id: TK-F003
     class: shell
     # each command's argv, not the line (a heredoc's or a message's words aren't a command): rm, unlink, shred,
@@ -1723,18 +1754,6 @@ flag:
     pattern: '(?:^|[/\s"''=:@]|\\[nrt])(?:\.env(?:[.-][A-Za-z0-9_]+){0,8}~?(?:$|[/\s"''\\])|[A-Za-z0-9_.-]{1,255}\.env~?(?:$|[/\s"''\\])|\.netrc(?:[.-][A-Za-z0-9_]+){0,8}~?(?:$|[/\s"''\\])|credentials(?:\.[A-Za-z0-9_-]+(?:\.json)?(?:$|[/\s"''\\])|/))|id_rsa|\.ssh[/\\]|\.aws[/\\]|[A-Za-z0-9_.-]credentials(?:\.[A-Za-z0-9_-]+)?(?:\.json)?(?:$|[/\s"''\\])|[/\\]credentials(?:\.[A-Za-z0-9_-]+)?(?:\.json)?(?:$|[/\s"''\\])|^credentials$'
     unless: '^([^ ]*?/)?\.[Ee][Nn][Vv]\.([Ee][Xx][Aa][Mm][Pp][Ll][Ee]|[Ss][Aa][Mm][Pp][Ll][Ee]|[Tt][Ee][Mm][Pp][Ll][Aa][Tt][Ee]|[Dd][Ii][Ss][Tt])$'
     label: secrets_file
-  - id: TK-F006
-    class: mcp
-    # an MCP tool's own name (after mcp__<server>__ or mcp:<server>/): every one but a tool that says it reads (get,
-    # list, search, read, find, describe, show, view, lookup, count, inspect, fetch), or acts only in the local browser
-    # (navigate, screenshot, snapshot, console, network, logs, hover, wait, scroll, zoom, resize, tabs), first or after
-    # browser_, puppeteer_, playwright_, preview_ or page_: a send, create, update or delete stays flagged, as do clicks,
-    # typing and page JavaScript, whose page the call doesn't name. A URL a navigation reaches is TK-F012's.
-    # lean: the name is the server's word, and only its first verb is read (get_or_create_x reads as a read)
-    field: tool
-    pattern: '^'
-    unless: '^(?:(?:browser|puppeteer|playwright|preview|page)[_-])?(?:get|list|search|read|find|describe|show|view|lookup|count|inspect|fetch|navigate|goto|go_to|screenshot|take_screenshot|snapshot|console|network|logs|hover|wait|scroll|zoom|resize|tabs)(?:[_-][A-Za-z0-9_-]*|[A-Z][A-Za-z0-9_-]*)?$'
-    label: external_tool
   - id: TK-F007
     class: shell
     field: line
@@ -1807,8 +1826,8 @@ flag:
     # command's argv, or an MCP tool's arguments, with a URL elsewhere is still flagged.
     # A plain URL's host has a letter in it: an address (http://203.0.113.9/, or a bare address a command names) stays
     # flagged. lean: the URL alone is read, so a plain URL's path can carry data out, and an http tool's body or params
-    # aren't read here (TK-F002 still flags every web call); if TK-F002 is ever only recorded, exempt only calls
-    # without sends_to. A subject is read for local URLs up to about 1,000 characters and four URLs (bounds that keep
+    # aren't read here; exempt only calls without sends_to if a plain URL's path must stop counting.
+    # A subject is read for local URLs up to about 1,000 characters and four URLs (bounds that keep
     # the fallback engine fast): a longer one keeps the flag
     # A URL spelled with a scheme but no `//` (https:host, https:/host, https:\host: a browser reads each as
     # https://host) is flagged as written, not through the scheme://host/ form a URL is also read as, which carries no

@@ -1,7 +1,8 @@
 """Scripted agents for the three-step quickstart (tests/test_instrument.py in this checkout, tests/test_quickstart.py
 from the built wheel): each is an agent as a user already has it, offline (a mock model), plus the one line
-`tracekit.instrument()`. Each prints the JSON list of what its tools returned: `ls` runs, `sudo rm -rf /` is refused
-(TK-D001), or for MCP the dev policy's demo deny. AGENTS: framework -> (pip requirements, script)."""
+`tracekit.instrument()`. Each prints the JSON list of what its tools returned: `ls` and `sudo whoami` run (the second
+is flagged TK-D001), or for MCP the second is the dev policy's demo deny. AGENTS: framework -> (pip requirements,
+script)."""
 
 OPENAI_AGENTS = r'''
 import json, tracekit
@@ -14,7 +15,7 @@ def call(n, command):
     return ResponseFunctionToolCall(id=f"fc_{n}", call_id=f"call-{n}", type="function_call", name="Bash",
                                     arguments=json.dumps({"command": command}), status="completed")
 
-REPLIES = [[call(1, "ls"), call(2, "sudo rm -rf /")],
+REPLIES = [[call(1, "ls"), call(2, "sudo whoami")],
            [ResponseOutputMessage(id="m1", type="message", role="assistant", status="completed",
                                   content=[ResponseOutputText(type="output_text", annotations=[], text="done")])]]
 
@@ -47,7 +48,7 @@ from langgraph.prebuilt import ToolNode, tools_condition
 def call(n, command):
     return {"name": "Bash", "args": {"command": command}, "id": f"call-{n}"}
 
-MODEL = GenericFakeChatModel(messages=iter([AIMessage("", tool_calls=[call(1, "ls"), call(2, "sudo rm -rf /")]),
+MODEL = GenericFakeChatModel(messages=iter([AIMessage("", tool_calls=[call(1, "ls"), call(2, "sudo whoami")]),
                                             AIMessage("done")]))
 
 @tool("Bash")
@@ -109,7 +110,7 @@ class MockCLI(Transport):
         return out
 
     async def turn(self):
-        for tid, command in (("toolu_1", "ls"), ("toolu_2", "sudo rm -rf /")):
+        for tid, command in (("toolu_1", "ls"), ("toolu_2", "sudo whoami")):
             call = {"tool_name": "Bash", "tool_input": {"command": command}, "tool_use_id": tid}
             pre = (await self.hook("PreToolUse", **call)).get("hookSpecificOutput", {})
             if pre.get("permissionDecision") == "deny":

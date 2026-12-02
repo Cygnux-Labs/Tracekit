@@ -449,6 +449,14 @@ class TestDecisions(Case):
                      rule_ids=["T-DENY", "TK-OVERSIZE"])
         self.assertEqual([d["trigger"] for _, _, d in f.out], ["denied_calls"])
 
+    def test_a_shadowed_deny_rule_is_no_deny_for_denied_calls(self):
+        f = Feed({**POLICY, "deny": [{**r, "mode": "shadow"} for r in POLICY["deny"]]})
+        f.register("r")
+        for i in range(3):   # TK-OVERSIZE denies; the rule the call also names only records
+            f.decide("r", ("read_file", {"path": f"/forbidden/{i}"}), decision="deny",
+                     rule_ids=["T-DENY", "TK-OVERSIZE"])
+        self.assertEqual(f.types(), [])
+
     def test_a_respond_only_policy_keeps_one_incident_open(self):
         s = self.signer({**{k: v for k, v in POLICY.items() if k not in pc.DETECT},
                          "respond": [{"trigger": "executed_against_policy", "mode": "shadow", "action": "notify"}]})

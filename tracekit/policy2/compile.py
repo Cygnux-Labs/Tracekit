@@ -20,7 +20,8 @@ from ..wiki import wiki_url
 SECTIONS = ("deny", "ask", "flag")
 DETECT = ("sequences", "limits", "respond")   # signer-side detection (signer/detect.py), merged by id like rules
 TOP_KEYS = {"version", "description", "extends", "tools", "untrusted", "handoffs", "structured_output", "unknown_tools",
-            "explains", "on_parse_error", "oversize", "label_inherit_s", "approval_agent", *SECTIONS, *DETECT}
+            "explains", "on_parse_error", "oversize", "label_inherit_s", "approval_agent", "asked", "asked_denies", *SECTIONS,
+            *DETECT}
 RULE_KEYS = {"id", "class", "tool", "field", "pattern", "unless", "unless_cli", "reason", "rationale", "label", "approval",
              "from", "remedy", "when", "mode"}
 CLI_KEYS = {"command", "flag", "without", "alone", "required"}   # an unless_cli entry's (_lint_cli)
@@ -38,7 +39,7 @@ RESERVED_IDS = {"TK-UNKNOWN-TOOL", "TK-SQL-PARSE", "TK-SHELL-PARSE", "TK-SOURCE-
                 "TK-ARGS-INVALID", "TK-CONSTRAINT", "TK-HOLD", "TK-QUARANTINE", "TK-LIMIT-SUM", "TK-APPROVED", "TK-A2A-NAME",
                 "TK-GRANT",
                 "TK-HOOK-BLOCKED",   # tracekit audit's id for a call an agent's hook denies before the policy
-                privacy.HIDDEN_CODE}
+                "TK-SHELL-HIDDEN", privacy.HIDDEN_CODE}
 # a plain reason for each reserved id the engine or signer gives itself that ENGINE_REASONS has none for: what a notice
 # or a viewer tells a person when its rule id names one (a test keeps every reserved id worded)
 RESERVED_REASONS = {
@@ -122,6 +123,11 @@ ENGINE_REASONS = {"TK-A2A-NAME": {
                            "syntax": {"reason": "the line uses shell syntax the policy doesn't read",
                                       "remedy": "Split it into plain commands; pipes, &&, if, for, case and functions "
                                                 "are read."}}},
+    # the default posture asks for it (on_parse_error: flag, the line runs otherwise): code made on the way to a shell
+    "TK-SHELL-HIDDEN": {"reason": "your agent wants to run code that is hidden from view: it is decoded, built at run "
+                                  "time or fetched, so no one can read it before it runs",
+                        "remedy": "Write the commands out in plain text and run them directly, or download the file "
+                                  "and show it for review first."},
     "TK-SQL-PARSE": {"reason": "the policy can't read this SQL",
                      "remedy": "Close the quote or comment so the policy can read it."},
     "TK-SOURCE-PARSE": {"reason": "the policy can't read what this Python cell or delivery runs",
@@ -161,7 +167,7 @@ NEVER_APPROVER = {**dict.fromkeys(("TK-A020", "TK-A021", "TK-A035", "TK-A036", "
                   **dict.fromkeys(("TK-A033", "TK-A056"), "a push or merge to main or master")}
 MAX_WINDOW_S = 30 * 86400   # a budget's longest window: the signer keeps agent approvals this long
 # every class also has `target`: what the call acts on (engine.Engine._targets), so one rule without a class can match it
-CLASSES = {"shell": {"command", "argv", "line", "code", "effects", "package_index", "container_host_access",
+CLASSES = {"shell": {"command", "argv", "host_argv", "line", "code", "effects", "package_index", "container_host_access",
                      "tracekit", "push", "publish", "requests", "harness_launch", "environment", "gh_runs"},
            "fs": {"path", "op", "content_digest", "ci_workflow", "agent_skill", "git_config"},
            "http": {"method", "url", "host", "internal", "sends_to", "link"}, "sql": {"statement", "code", "verb", "db"},
@@ -529,9 +535,10 @@ def tools(path):
         raise ValueError(f"{path}: {e}") from None
 
 
-def build(path, seen=()):
+def build(path, seen=(), posture=True):
     """Return (effective_policy, errors). `extends` names a relative file, or a list of them merged in order; the
-    result records each parent's policy_hash."""
+    result records each parent's policy_hash. `posture=False` ignores `asked`: every rule applies as written, and so
+    does every rule of a pack that says `asked: all` (a control profile such as strict.yaml) and of its parents."""
     try:
         pol = _read(path)
     except Exception as e:   # OSError, JSON or YAML syntax: all reported as lint errors
@@ -565,6 +572,7 @@ def build(path, seen=()):
                       f"dependencies reach ({wiki_url('docs/egress.md', 'explains')})")
         pol["explains"] = []
     base = pol.pop("extends", None)
+    posture = posture and pol.get("asked") != "all"
     parents = []
     for b in base if isinstance(base, list) else [] if base is None else [base]:
         if not isinstance(b, str) or posixpath.isabs(b) or ntpath.isabs(b) or b.startswith("~"):
@@ -572,12 +580,12 @@ def build(path, seen=()):
         elif os.path.realpath(os.path.join(os.path.dirname(path), b)) in seen + (os.path.realpath(path),):
             errors.append(f"{path}: extends loop at {b}")
         else:
-            parent, perr = build(os.path.join(os.path.dirname(path), b), seen + (os.path.realpath(path),))
+            parent, perr = build(os.path.join(os.path.dirname(path), b), seen + (os.path.realpath(path),), posture)
             errors += perr
             parents.append(parent)
     if parents:
         own = {r.get("id") for sec in SECTIONS for r in pol.get(sec, []) if isinstance(r, dict)}
-        merged = {k: v for p in parents for k, v in p.items() if k not in SECTIONS + ("extends",)}
+        merged = {k: v for p in parents for k, v in p.items() if k not in SECTIONS + ("extends", "asked")}
         merged.update({k: v for k, v in pol.items() if k not in SECTIONS})
         merged["tools"] = {k: v for p in parents + [pol] for k, v in p.get("tools", {}).items()}
         untrusted = list(dict.fromkeys(u for p in parents + [pol] for u in p.get("untrusted", [])))
@@ -601,7 +609,34 @@ def build(path, seen=()):
                 merged[sec] = items
         merged["extends"] = [policy_hash(p) for p in parents] if isinstance(base, list) else policy_hash(parents[0])
         pol = merged
+    if "asked" in pol and pol["asked"] != "all":
+        errors += _asked(pol, path) if posture else []
     return pol, errors + _lint(pol, path)
+
+
+def _asked(pol, path):
+    """`asked: [rule ids]`: these deny and ask rules hold the call for a person (a deny among them becomes an ask), and
+    every other deny and ask rule applies in shadow: the call runs and the decision records the rule. A rule that sets
+    its own `mode` keeps it (`mode: enforce` stays the deny it is). Nothing else stops a call: an unmapped tool is
+    flagged, and a line Tracekit can't read (on_parse_error) or a call over the size it reads (oversize) is flagged.
+    Rewrites `pol`'s deny and ask sections; its own rules, and a policy that extends it, apply as they are written."""
+    ids = pol["asked"]
+    if not (isinstance(ids, list) and all(isinstance(i, str) for i in ids) and len(set(ids)) == len(ids)):
+        pol["asked"] = []
+        return [f"{path}: asked must list rule ids, each once"]
+    rules = [(sec, r) for sec in ("deny", "ask") for r in pol.get(sec, []) if isinstance(r, dict)]
+    errors = [f"{path}: asked names {i}, which is no deny or ask rule" for i in ids if i not in {r.get("id") for _, r in rules}]
+    out = {"deny": [], "ask": []}
+    for sec, r in rules:
+        out["ask" if r.get("id") in ids else sec].append(r if r.get("id") in ids or "mode" in r else {**r, "mode": "shadow"})
+    pol["deny"], pol["ask"] = out["deny"], out["ask"]
+    # the asked rules that are denies as written: the engine still reads them in the quoted text a program it doesn't
+    # read may run (shell.hidden_commands), as it reads a deny
+    pol["asked_denies"] = [r["id"] for sec, r in rules if sec == "deny" and r.get("id") in ids]
+    pol["on_parse_error"] = pol["oversize"] = "flag"
+    if pol.get("unknown_tools") in ("ask", "deny"):   # (the flag stays: sequences and limits count an unmapped tool's calls)
+        pol["unknown_tools"] = "flag"
+    return errors
 
 
 def item_id(x):
@@ -617,13 +652,13 @@ def _lint(pol, path):
             errors.append(f"{path}: tool {tool!r} has unknown class {cls!r}")
     if pol.get("unknown_tools", "allow") not in SECTIONS + ("allow",):
         errors.append(f"{path}: unknown_tools must be allow, flag, ask or deny")
-    if pol.get("on_parse_error", "ask") not in ("ask", "deny"):
-        errors.append(f"{path}: on_parse_error must be ask or deny")
+    if pol.get("on_parse_error", "ask") not in ("ask", "deny", "flag"):
+        errors.append(f"{path}: on_parse_error must be ask, deny or flag")
     if "label_inherit_s" in pol and not _int(pol["label_inherit_s"], 0, MAX_WINDOW):   # (labels.labels_for)
         errors.append(f"{path}: label_inherit_s must be whole seconds from 0 to {MAX_WINDOW}: how long a run's labels "
                       "stay with its requester after it ends")
-    if pol.get("oversize", "deny") not in ("ask", "deny"):   # (deny, or left out: TK-OVERSIZE takes its rule's section)
-        errors.append(f"{path}: oversize must be ask or deny")
+    if pol.get("oversize", "deny") not in ("ask", "deny", "flag"):   # (deny, or left out: TK-OVERSIZE takes its rule's section)
+        errors.append(f"{path}: oversize must be ask, deny or flag")
     for sec in SECTIONS:
         for r in pol.get(sec, []):
             if not isinstance(r, dict) or not isinstance(r.get("id"), str) or not isinstance(r.get("pattern"), str):
@@ -637,9 +672,9 @@ def _lint(pol, path):
                 errors += [f"{where}: unless_cli: {e}" for e in _lint_cli(r)]
             if "when" in r:
                 errors += [f"{where}: {e}" for e in _lint_when(r, sec, pol)]
-            if "mode" in r and not (sec == "ask" and r["mode"] in ("shadow", "enforce")):
-                errors.append(f"{where}: mode is shadow or enforce, on an ask rule (shadow: it records the calls it "
-                              "would hold, as a flag, and holds none)")
+            if "mode" in r and not (sec in ("deny", "ask") and r["mode"] in ("shadow", "enforce")):
+                errors.append(f"{where}: mode is shadow or enforce, on a deny or ask rule (shadow: it records the calls "
+                              "it would stop, as a flag, and stops none)")
             if r.get("from", "untrusted") != "untrusted":
                 errors.append(f"{where}: from must be untrusted")
             if isinstance(r.get("remedy"), str):

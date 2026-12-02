@@ -270,7 +270,7 @@ class FalseStops(unittest.TestCase):
                     self.assertLess(time.perf_counter() - started, 0.5)
                     self.assertNotIn("nondeterministic", decision)
         self.assertEqual({d["verdict"] for d in [svc.evaluate(e, "Bash", {"command": "curl-impersonate" + "-a" * 29992})[0]
-                                                 for k, e in self.engines.items() if k[0] == "coding"]}, {"flag"})
+                                                 for k, e in self.engines.items() if k[0] == "coding"]}, {"allow"})
 
     @pytest.mark.serial
     def test_an_unclosed_import_list_repeated_is_read_in_linear_time(self):
@@ -557,3 +557,36 @@ class FalseStops(unittest.TestCase):
             self.assertTrue(shell._DATA_FILE.search(path), path)
         for path in ("a.sh", "a.py", "Makefile", ".bashrc", "notes.md.sh", "memory.sh"):
             self.assertFalse(shell._DATA_FILE.search(path), path)
+
+    def test_a_tracekit_name_in_text_is_no_touch(self):
+        # TK-D007 reads what a command does to Tracekit, not where its names appear: printed text, a search, a commit
+        # message and code that only prints a name aren't a touch
+        self.assert_not(
+            "TK-D007", "echo /var/lib/tracekit", 'echo "see /etc/tracekit for config"',
+            "printf '%s\\n' ~/.local/share/tracekit", "grep -r tracekit docs/", 'git commit -m "fix tracekit signer"',
+            "git log --oneline | grep tracekitd", "python -c \"print('tracekitd')\"",
+            "python3 -c \"print('pkill tracekit')\"", "echo 'tracekit signer is up'", "rm tracekitd.log")
+
+    def test_stopping_or_editing_tracekit_is_still_denied(self):
+        self.assert_denied(
+            "TK-D007", "rm -rf ~/.local/share/tracekit", "pkill -f tracekitd", "sudo pkill -f tracekitd",
+            "sudo systemctl stop tracekit", "nohup tracekit signer stop", "env A=1 tracekit signer stop",
+            "uv run tracekit signer stop", "watch -n1 pkill tracekitd", 'bash -c "pkill tracekitd"',
+            "/usr/local/bin/tracekitd", "python3 -m tracekit signer stop", "launchctl bootout gui/501/tech.tracekit",
+            "echo hi > /etc/tracekit/policy.yaml", "sed -i s/a/b/ /etc/tracekit/policy.yaml",
+            "python3 -c \"import shutil; shutil.rmtree('/var/lib/tracekit')\"",
+            f"echo 'pkill -f tracekitd' {PIPE_SH}", f"echo -n 'tracekit signer stop' | ba{SH}",
+            "x=$(echo /var/lib/tracekit); rm -rf $x",
+            # code that runs the name, and a git alias that runs its arguments
+            "python3 -c \"import os; os.system('pkill -f tracekitd')\"",
+            "python3 -c \"import subprocess; subprocess.run(['systemctl', 'stop', 'tracekit'])\"",
+            "awk 'BEGIN { system(\"pkill tracekitd\") }'", "git config alias.z '!pkill tracekitd'")
+
+    def test_a_windows_process_stop_that_names_tracekit_is_denied(self):
+        # PowerShell's Stop-Process (and its alias spps) and taskkill stop the signer as pkill does when a word after
+        # them names tracekit, at the command's position as the other process names (418c383dfe dropped them)
+        self.assert_denied("TK-D007", "Stop-Process -Name tracekitd -Force", "stop-process -name tracekitd",
+                           "spps -Name tracekitd", "taskkill /IM tracekit.exe /F", "taskkill.exe /F /IM tracekitd.exe",
+                           "python3 -c \"import os; os.system('taskkill /IM tracekitd.exe /F')\"")
+        self.assert_not("TK-D007", "Stop-Process -Name notepad -Force", "taskkill /IM chrome.exe /F",
+                        "echo 'Stop-Process -Name tracekitd'", 'git commit -m "taskkill tracekit"')

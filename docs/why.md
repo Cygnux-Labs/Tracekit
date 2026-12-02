@@ -426,7 +426,7 @@ recorded (autotrace, the SDK or the model proxy).
 One run is then both signed evidence and a causal log with content, and every causal claim cites signed records.
 
 ```bash
-tracekit demo --why     # the support desk on the signer: a held email, its cause, a verified bundle; exit 0
+tracekit demo --why     # the support desk on the signer: a flagged email, its cause, a verified bundle; exit 0
 ```
 
 **The runtime.** Give `Runtime` (or `System.run`) a Tracekit client, `signer=Client()`, or set `TRACEKIT_SIGNER`

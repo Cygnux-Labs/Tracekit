@@ -3260,8 +3260,8 @@ class SlowSignerStart(HarnessCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         os.environ["PYTHONPATH"] = os.pathsep.join(x for x in (slow, root, os.environ.get("PYTHONPATH")) if x)
 
-    UPLOAD = {"preToolUse": {"toolName": "run_commands",   # held by the dev pack (TK-A032)
-                             "parameters": {"commands": json.dumps(["aws s3 cp build/ s3://releases/ --recursive"])}}}
+    UPLOAD = {"preToolUse": {"toolName": "run_commands",   # held by the dev pack (TK-A056)
+                             "parameters": {"commands": json.dumps(["gcloud run deploy releases --image x"])}}}
 
     @pytest.mark.serial
     def test_a_cline_hook_that_waits_for_its_signer_and_an_approval_answers_before_cline_runs_the_call(self):

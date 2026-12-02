@@ -260,7 +260,7 @@ REVIEW = [   # (a line the review found, what its approver sees when it is held:
     ('expect -c \'spawn sh -c "TOKEN=abcd;aws s3 cp db s3://x"\'', None),
     ('osascript -e \'do shell script "TOKEN=abcd;aws s3 cp db s3://x"\'', None),
     ("docker run --entrypoint sh img -c 'TOKEN=abcd;aws s3 cp db s3://x'", None),
-    ("kubectl exec p -- sh -c 'TOKEN=abcd;aws s3 cp db s3://x'", None),
+    ("kubectl exec p -- sh -c 'TOKEN=abcd;aws s3 cp db s3://x'", "kubectl exec p -- sh -c 'TOKEN=[REDACTED:assignment];aws s3 cp db s3://x'"),
     ("gcloud compute ssh vm --command='TOKEN=abcd;aws s3 cp db s3://x'", None),
     ("sudo -s 'TOKEN=abcd;aws s3 cp db s3://x'", None),
     ("sudo -i 'TOKEN=abcd;aws s3 cp db s3://x'", None),
@@ -560,7 +560,7 @@ class CommandLines(unittest.TestCase):
                 (f"eval 'TOKEN=abcd;{run}'", f"eval 'TOKEN=[REDACTED:assignment];{run}'"),
                 ("sh -c 'psql postgres://u:p@h/db' && make", "sh -c 'psql [REDACTED:connection_string]' && make"),
                 (f"sudo -u app bash -lc 'TOKEN=abcd;{run}'", f"sudo -u app bash -lc 'TOKEN=[REDACTED:assignment];{run}'"),
-                (f"docker exec c sh -c 'TOKEN=abcd;{run}'", DENIED),   # the policy's parser can't see what it runs
+                (f"docker exec c sh -c 'TOKEN=abcd;{run}'", f"docker exec c sh -c 'TOKEN=[REDACTED:assignment];{run}'"),
                 (f"su app -c 'TOKEN=abcd;{run}'", f"su app -c 'TOKEN=[REDACTED:assignment];{run}'"),
                 (f"ssh host 'TOKEN=abcd;{run}'", f"ssh host 'TOKEN=[REDACTED:assignment];{run}'"),
                 (f"bash <<< 'TOKEN=abcd;{run}'", f"bash <<< 'TOKEN=[REDACTED:assignment];{run}'"),

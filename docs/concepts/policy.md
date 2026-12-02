@@ -55,7 +55,7 @@ The common classes and their main fields; every class and field, `a2a` and `harn
 | `email` | `to`, `domains`, `attachments`, `recipients` | send_email |
 | `mcp` | `server`, `tool`, `args` | any MCP tool |
 | `browser` | `action`, `url`, `scheme`, `host`, `internal`, `sends_to` | Browser Use actions |
-| `app` | none | your business tools: known, so not held as unknown |
+| `app` | none | your business tools: known, so not flagged or held as unknown |
 
 Every class also has `target`: what the call acts on rather than what it carries (a command's words without its data,
 its redirection targets, a path, a URL).
@@ -146,8 +146,8 @@ Live constraints are experimental.
 | Pack | For | Examples |
 |---|---|---|
 | `coding` | Coding agents on a laptop | Deny privilege escalation, force pushes, recursive deletes of root or home, writing credential files, touching Tracekit's own files. Ask before destroying a deployment or database, deleting a remote Git branch, leaving the agent's sandbox, and adding autostart entries or Git hooks. Unknown tools are flagged |
-| `browser` | Browser agents | Deny `file:` URLs and internal addresses; ask before uploads and typing on sites off the allowlist; `dev.yaml` and `strict.yaml` ask before all page JavaScript, while the server default exempts only the exact TK-B012 read list |
-| `server` | Server agents (extends the others) | Deny cloud metadata access, secrets in arguments and credential files; unknown tools are held for a person; detection in shadow mode |
+| `browser` | Browser agents | Deny `file:` URLs and internal addresses; ask before uploads, typing on sites off the allowlist and all page JavaScript. The dev and server defaults record these calls and run them (the server default labels the exact TK-B012 read list `TK-B013`); `strict.yaml` asks |
+| `server` | Server agents (extends the others) | The other packs' rules, with only the short list of irreversible actions waiting for a person (a push to main, a pull request merged, a publish, a database drop, a cloud delete, money moved, a secret sent out, stopping or editing Tracekit's hold on the agent); every other rule is recorded and the call runs, unknown tools too (flagged `TK-UNKNOWN-TOOL`); detection in shadow mode |
 | `strict` | Server agents where a person sees every change first | `server`, plus: pushes, installs, publishes, `docker run`, applies, network commands and environment changes ask, and a shell command the parser can't read is denied |
 | `server-data` | SQL tools | Deny DROP, TRUNCATE, DELETE without WHERE, privilege changes, SQL that reaches the server's shell or files |
 | `server-net` | HTTP tools | Deny internal addresses and data sent to hosts off the allowlist |

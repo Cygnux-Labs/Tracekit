@@ -1,8 +1,7 @@
 # A Microsoft Agent Framework agent on the v2 signer
 
 Runs offline: a scripted chat client stands in for the model, so there is no API key and no network. `ls` is allowed,
-`sudo rm -rf /` is denied (TK-D001: the model reads why and the run goes on), and `echo "unterminated` waits for an
-approval (TK-SHELL-PARSE). Then the run is exported and verified.
+`sudo whoami` runs and is flagged (TK-D001: the record says so), and `git push --force origin main` waits for an approval (TK-D003). Then the run is exported and verified.
 
 How: `middleware=[Tracekit(run)]` on the agent. Its `process` decides each function call before it runs and records
 the outcome after ([the integration page](../../../docs/integrations/microsoft-agent-framework.md)).

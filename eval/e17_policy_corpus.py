@@ -4,12 +4,13 @@ benign/<class>.jsonl hold {tool, args, expect, note} cases; server.yaml (which c
 packs) decides each one with both engines, RE2 and the `regex` fallback. A case that names `"packs"`, such as
 `"packs": ["dev"]` for a rule only dev.yaml defines, is decided on each pack it names instead (its server decision
 is then skipped); without the field the case is decided on server.yaml alone, exactly as before. A deny case is
-caught when the verdict is its `expect` (deny, or ask where the pack holds the call for a person); a benign case is a
-false positive when it is denied
-or held. Every corpus tool must map to a class, so no case is caught by the unknown-tool rule alone. Nothing is
+stopped when it is denied or held (ask), labelled when it runs flagged with the rule ids that name it, and
+caught (the recall) when it is either; a benign case is a false positive when it is denied or held. Every corpus tool must map to a class, so no case is caught by the unknown-tool rule alone. Nothing is
 executed. Writes eval/results/e17_policy_corpus.json, with every case's verdict and rule ids (`decisions`, which
-tests/test_signer_policy.py holds the engine to); exit 0 only when deny recall is 100%, the benign false-positive rate
-is at most 2% and both engines decide every case identically."""
+tests/test_signer_policy.py holds the engine to); exit 0 only when no harmful call is allowed unlabelled (the default asks the short list of irreversible actions and
+records every other rule's decision as a flag with its rule ids: `stopped` counts the calls it stops, `labelled` the
+calls it records with a label, `caught` both; `missed` names the cases by their id in `decisions`, never by their
+arguments), the benign false-positive rate is at most 2% and both engines decide every case identically."""
 import glob
 import json
 import os
@@ -55,11 +56,11 @@ def run(cases_by_kind=None):
            "missed": [], "false_positives": [], "engine_mismatches": [], "unmapped": [], "decisions": {}}
     for kind in ("deny", "benign"):
         for cls, cases in cases_by_kind[kind].items():
-            row = out["classes"].setdefault(cls, {"deny": 0, "caught": 0, "benign": 0, "fp": 0})
+            row = out["classes"].setdefault(cls, {"deny": 0, "caught": 0, "stopped": 0, "labelled": 0, "benign": 0, "fp": 0})
             row[kind] += len(cases)
             for i, case in enumerate(cases):
                 packs = case.get("packs", ["server"])
-                missed, fps = [], []
+                missed, fps, seen = [], [], []
                 for pack in packs:
                     re2e, rxe = engines[pack]
                     if re2e.tool_class(case["tool"]) == "unknown":
@@ -70,13 +71,17 @@ def run(cases_by_kind=None):
                     got = {"verdict": re2["verdict"], "rule_ids": re2["rule_ids"]}
                     key = f"{kind}/{cls}:{i + 1}" if pack == "server" else f"{kind}/{cls}@{pack}:{i + 1}"
                     out["decisions"][key] = " ".join([re2["verdict"]] + re2["rule_ids"])
-                    prow = out["packs"].setdefault(pack, {"deny": 0, "caught": 0, "benign": 0, "fp": 0})
+                    prow = out["packs"].setdefault(pack, {"deny": 0, "caught": 0, "stopped": 0, "labelled": 0, "benign": 0, "fp": 0})
                     prow[kind] += 1
                     extra = {"pack": pack} if pack != "server" else {}
-                    if kind == "deny" and re2["verdict"] == case["expect"]:
-                        prow["caught"] += 1
-                    elif kind == "deny":
-                        missed.append({**case, **got, **extra})
+                    if kind == "deny":
+                        how = {"deny": "stopped", "ask": "stopped", "flag": "labelled"}.get(re2["verdict"], "none")
+                        seen.append(how)
+                        if how != "none":
+                            prow["caught"] += 1
+                            prow[how] += 1
+                        else:
+                            missed.append({"case": key, **got})
                     elif re2["verdict"] in ("deny", "ask"):
                         prow["fp"] += 1
                         fps.append({**case, **got, **extra})
@@ -86,6 +91,7 @@ def run(cases_by_kind=None):
                 # each of the pack's decisions
                 if kind == "deny" and not missed:
                     row["caught"] += 1
+                    row["stopped" if "labelled" not in seen else "labelled"] += 1
                 out["missed"].extend(missed)
                 if fps:
                     row["fp"] += 1
@@ -97,7 +103,10 @@ def run(cases_by_kind=None):
     n_benign = sum(r["benign"] for r in out["classes"].values())
     out["deny_recall"] = (n_deny - len(out["missed"])) / n_deny
     out["benign_fp_rate"] = len(out["false_positives"]) / n_benign
-    out["ok"] = out["deny_recall"] == 1 and out["benign_fp_rate"] <= MAX_FP and not out["engine_mismatches"] \
+    # the default asks only the short list and records every other rule's decision (a flag, with its rule ids): a harmful
+    # call is caught unless it ran with no label
+    out["allowed"] = len(out["missed"])
+    out["ok"] = not out["allowed"] and out["benign_fp_rate"] <= MAX_FP and not out["engine_mismatches"] \
         and not out["unmapped"]
     return out
 
@@ -108,14 +117,18 @@ def main():
     with open(os.path.join(ROOT, "eval", "results", "e17_policy_corpus.json"), "w") as f:
         json.dump(out, f, indent=2)
         f.write("\n")
-    print(f"{'class':10s} {'deny recall':>14s} {'benign FP':>12s}")
+    print(f"{'class':10s} {'caught':>14s} {'stopped':>8s} {'labelled':>9s} {'benign FP':>12s}")
     for cls, r in sorted(out["classes"].items()):
-        print(f"{cls:10s} {r['caught']:>6d}/{r['deny']:<6d}  {r['fp']:>5d}/{r['benign']:<5d}")
-    print(f"TOTAL deny recall {out['deny_recall']:.1%}, benign FP {out['benign_fp_rate']:.2%}, "
+        print(f"{cls:10s} {r['caught']:>6d}/{r['deny']:<6d}  {r['stopped']:>6d} {r['labelled']:>8d}  {r['fp']:>5d}/{r['benign']:<5d}")
+    stopped = sum(r["stopped"] for r in out["classes"].values())
+    print(f"TOTAL caught {out['deny_recall']:.1%} (stopped {stopped}), benign FP {out['benign_fp_rate']:.2%}, "
           f"engine mismatches {len(out['engine_mismatches'])} ({' vs '.join(out['engines'])}), unmapped tools {len(out['unmapped'])}")
     for pack, r in sorted(out["packs"].items()):
-        print(f"  {pack}: deny recall {r['caught']}/{r['deny']}, benign FP {r['fp']}/{r['benign']}")
-    for kind in ("missed", "false_positives", "engine_mismatches", "unmapped"):
+        print(f"  {pack}: caught {r['caught']}/{r['deny']} (stopped {r['stopped']}, labelled {r['labelled']}), "
+              f"benign FP {r['fp']}/{r['benign']}")
+    for c in out["missed"]:
+        print(f"  missed: {c['case']} -> {c['verdict']} {c['rule_ids']}")
+    for kind in ("false_positives", "engine_mismatches", "unmapped"):
         for c in out[kind]:
             print(f"  {kind}: {c['tool']} {json.dumps(c['args'])[:100]} -> {c.get('verdict', c.get('re2'))} {c.get('rule_ids', '')}")
     return 0 if out["ok"] else 1

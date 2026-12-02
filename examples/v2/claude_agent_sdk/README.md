@@ -1,8 +1,6 @@
 # Claude Agent SDK agent on the v2 signer
 
-Runs offline: a mock model, no API key, no network. `ls` is allowed, `sudo rm -rf /` is denied (TK-D001) and the agent
-goes on, and `echo "unterminated` waits for an approval (TK-SHELL-PARSE: the signer can't parse the command, so a person
-decides). Then the run is exported and verified.
+Runs offline: a mock model, no API key, no network. `ls` is allowed, `sudo whoami` runs and is flagged (TK-D001: the record says so), and `git push --force origin main` waits for an approval (TK-D003). Then the run is exported and verified.
 
 How: `tracekit_hooks()` gates each call in the PreToolUse hook and records it in PostToolUse. A mock CLI stands in for
 the `claude` process and its model; drop `transport=` to run the real one. The ask holds the call inside the hook until

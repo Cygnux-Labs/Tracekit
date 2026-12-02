@@ -226,7 +226,24 @@ WRAPPERS = {"command": ((), 0), "env": (("-u", "-C", "-P", "-a", "--unset", "--c
             # npm's environment setters: cross-env's NAME=value words, env-cmd's file of them, envchain's keychain
             # namespace, before the command they run
             "cross-env": ((), 0), "env-cmd": (("-f", "--file", "-e", "--environments", "-r", "--rc-file"), 0),
-            "envchain": ((), 1)}
+            "envchain": ((), 1),
+            # more programs that run the command after their options unchanged: BSD script's (`script -q file cmd`;
+            # util-linux's -c is read as a shell string), terminal emulators' (-e, --), process and resource tools,
+            # a job queue
+            "script": (("-t", "-F"), 1), "chronic": ((), 0), "dbus-launch": (("--autolaunch", "--config-file"), 0),
+            "eatmydata": ((), 0), "fakechroot": ((), 0), "linux32": ((), 0), "linux64": ((), 0), "toybox": ((), 0),
+            "proot": (("-r", "--rootfs", "-b", "--bind", "-B", "-w", "--cwd", "-q", "--qemu", "-R", "-S", "-k", "-i"), 0),
+            "numactl": (("-C", "--physcpubind", "-N", "--cpunodebind", "-m", "--membind", "-i", "--interleave", "-p",
+                         "--preferred", "-s", "--show"), 0),
+            "cpulimit": (("-l", "--limit", "-p", "--pid", "-e", "--exe"), 0), "tsp": (("-N", "-L", "-D", "-U", "-W"), 0),
+            "rlwrap": (("-a", "-b", "-c", "-C", "-D", "-f", "-H", "-m", "-M", "-s", "-S", "-z", "-e", "-g", "-N"), 0),
+            "prlimit": ((), 0), "setarch": ((), 1), "trickle": (("-d", "-u", "-w", "-t", "-l", "-n", "-L", "-P"), 0),
+            "cgexec": (("-g",), 0),
+            "setpriv": (("--reuid", "--regid", "--ruid", "--euid", "--rgid", "--egid", "--groups", "--inh-caps",
+                         "--ambient-caps", "--bounding-set", "--securebits", "--pdeathsig", "--selinux-label",
+                         "--apparmor-profile"), 0),
+            "gnome-terminal": ((), 0), "xterm": ((), 0), "konsole": ((), 0), "alacritty": ((), 0), "kitty": ((), 0),
+            "urxvt": ((), 0), "x-terminal-emulator": ((), 0)}
 WRAPPERS["gxargs"] = WRAPPERS["xargs"]   # GNU xargs as Homebrew installs it beside macOS's own
 # wrapper or runner -> options known to take no value (_unwrap reads an option neither table names both ways), a
 # short-option cluster of them too (`caffeinate -dims`, `sudo -Eu root`)
@@ -252,6 +269,7 @@ WRAPPER_FLAGS = {"caffeinate": ("-d", "-i", "-m", "-s", "-u"),
                  "flock": ("-s", "-x", "-u", "-n", "-o", "-F", "--shared", "--exclusive", "--unlock", "--nonblock",
                            "--close", "--no-fork", "--verbose"),
                  "setsid": ("-c", "-f", "-w", "--ctty", "--fork", "--wait"),
+                 "script": ("-q", "-a", "-d", "-e", "-k", "-p", "-r", "-f"), "chronic": ("-e", "-v"),
                  "npx": ("-y", "--yes", "-q", "--quiet"), "uvx": _UV_FLAGS, "uv": _UV_FLAGS,
                  "entr": ("-a", "-c", "-cc", "-d", "-n", "-p", "-r", "-s", "-z"),
                  # yarn's before its subcommand, workspaces foreach's (berry: -p there is --parallel; after dlx, the
@@ -341,6 +359,12 @@ PARALLEL_OPTS = {"-a", "-d", "-E", "-I", "-j", "-n", "-N", "-L", "-P", "-S", "-s
                  "--env", "--tag-string", "--transfer-file", "--return", "--basefile", "--bf"}
 # commands that run a string through a shell: -c anywhere in their arguments (getopt permutes)
 DASH_C = {"su", "script"}
+# hyperfine's options that take a value (-L takes two)
+_HYPERFINE_VALUED = {"-w", "--warmup", "-r", "--runs", "-m", "--min-runs", "-M", "--max-runs", "-s", "--setup", "-p",
+                     "--prepare", "-c", "--cleanup", "-C", "--conclude", "-S", "--shell", "-n", "--command-name", "-u",
+                     "--time-unit", "-i", "--input", "--output", "--export-json", "--export-csv", "--export-markdown",
+                     "--export-asciidoc", "--export-orgmode", "--sort", "--reference", "-D", "--parameter-step-size",
+                     "-P", "--parameter-scan", "--style"}
 _STREAM = re.compile(r"/dev/(?:stdin|fd/)|/proc/[^/]+/(?:task/[^/]+/)?fd/")
 
 
@@ -2384,6 +2408,16 @@ def data_words(argv):
     --grep, the pattern a grep-family command searches for (unless -e, -f or --pre is given), a `sed -n` script
     that only picks and prints lines, and the title, body or notes of a GitHub issue, pull request or release."""
     name, i = argv[0], 1
+    if name in ("ssh", "scp", "sftp", "rsync"):   # the key ssh signs with and the remote shell rsync runs: used, not sent
+        out = set()
+        for j, a in enumerate(argv[1:], 1):
+            nxt = argv[j + 1] if j + 1 < len(argv) else ""
+            if a == "-i" or a == "-o" and nxt.lower().startswith("identityfile") or name == "rsync" and a in (
+                    "-e", "--rsh") and nxt.split(None, 1)[:1] == ["ssh"]:
+                out.add(j + 1)
+            elif a.startswith("-i") and len(a) > 2 or a.lower().startswith(("-oidentityfile", "--rsh=ssh ")):
+                out.add(j)
+        return out
     if name == "gh" and argv[1:2] in (["issue"], ["pr"], ["release"]):
         out = set()
         for j, a in enumerate(argv[2:], 2):
@@ -3372,6 +3406,146 @@ def _npm_call(name, args):
             if args[i].startswith("--call="):
                 return args[i][7:]
             i += 2 if args[i] in opts else 1
+    return None
+
+
+# the options of docker's, podman's and nerdctl's run and exec (and compose's) that take a value
+_CONTAINER_VALUED = frozenset((
+    "-e", "--env", "-u", "--user", "-w", "--workdir", "--env-file", "--detach-keys", "-v", "--volume", "-p", "--publish",
+    "--name", "--network", "--net", "--entrypoint", "-h", "--hostname", "-l", "--label", "--mount", "-m", "--memory",
+    "--cpus", "--platform", "--pull", "--restart", "--add-host", "--cap-add", "--cap-drop", "--device", "--dns",
+    "--ipc", "--pid", "--userns", "--uts", "--cgroup-parent", "--stop-signal", "--stop-timeout", "--health-cmd",
+    "--log-driver", "--log-opt", "--group-add", "--ulimit", "--tmpfs", "--shm-size", "--runtime", "--gpus",
+    "--security-opt", "--volumes-from", "--link", "-a", "--attach", "-f", "--file", "--project-name", "--profile",
+    "--index", "--label-file", "--cidfile", "--sysctl", "--storage-opt", "--annotation", "--memory-swap", "-c",
+    "--cpu-shares", "--blkio-weight", "--oom-score-adj", "--pids-limit", "--mac-address", "--ip", "--expose",
+    "--env-merge", "--init-path", "--hooks-dir", "--secret", "--pod", "--requires", "--rootfs"))
+_KUBECTL_VALUED = frozenset(("-n", "--namespace", "-c", "--container", "--context", "--kubeconfig", "-s", "--server",
+                             "--cluster", "--user", "--token", "-f", "--filename", "--pod-running-timeout", "--image",
+                             "--target", "--profile", "--as", "--as-group", "--request-timeout", "--cache-dir"))
+
+
+def _runs_not_execs(args):
+    """Whether docker's or podman's words are a `run` (global options skipped): the branch that reads its mounts too."""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        i += 2 if args[i] in _DOCKER_GLOBAL and "=" not in args[i] else 1
+    return args[i:i + 1] == ["run"] or args[i:i + 2] == ["container", "run"]
+
+
+def _remote_command(name, args):
+    """_remote_command_words, less an interactive shell (`docker exec -it c bash`): it runs whatever is typed to it."""
+    got = _remote_command_words(name, args)
+    if got and got[0] == "argv" and got[1] and base_name(got[1][0]) in SHELLS and not any(
+            w == "-c" or re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", w) for w in got[1][1:]):
+        return None
+    return got
+
+
+_DOCKER_GLOBAL = frozenset(("-H", "--host", "--context", "-c", "--config", "-l", "--log-level", "--tlscacert", "--tlscert",
+                            "--tlskey"))
+_GCLOUD_GLOBAL = frozenset(("--project", "--account", "--configuration", "--billing-project", "--verbosity", "--format",
+                            "--impersonate-service-account", "--access-token-file", "--trace-token"))
+_AWS_GLOBAL = frozenset(("--region", "--profile", "--output", "--endpoint-url", "--query", "--color", "--ca-bundle",
+                         "--cli-read-timeout", "--cli-connect-timeout", "--cli-binary-format"))
+
+
+def _ssm_commands(args):
+    """The shell line aws ssm send-command's --parameters give (`commands=…`, or the JSON object {"commands": [...]}),
+    or None."""
+    for a in args:
+        try:
+            doc = json.loads(a)
+        except ValueError:
+            doc = None
+        if isinstance(doc, dict) and "commands" in doc:
+            c = doc["commands"]
+            return "\n".join(map(str, c)) if isinstance(c, list) else str(c)
+        if m := re.search(r"\bcommands=(.*)", a, re.S):
+            text = m.group(1).strip()
+            try:
+                c = json.loads(text)
+            except ValueError:
+                c = None
+            if isinstance(c, list):
+                return "\n".join(map(str, c))
+            if len(text) > 1 and text[0] == text[-1] and text[0] in "'\"":
+                text = text[1:-1]
+            return text or None
+    return None
+
+
+def _remote_command_words(name, args):
+    """The command a program runs inside a container, a pod or on another machine: ("argv", the words it hands to
+    exec: docker's, podman's, nerdctl's and compose's exec and run, kubectl's and oc's exec and debug, lxc's, ctr's),
+    ("words", words a remote shell joins and reads again: rsh, mosh, gcloud compute ssh, heroku run) or ("line", a
+    shell line: gcloud compute ssh --command, vagrant ssh -c, fly ssh console -C, aws ssm send-command); None where
+    `name` runs none. A program's own options before its subcommand are skipped (docker -H h exec, kubectl -n x exec,
+    gcloud --project p compute ssh, aws --region r ssm)."""
+    def after_options(words, valued, positional):
+        i = 0
+        while i < len(words) and words[i].startswith("-") and words[i] != "--":
+            i += 2 if words[i] in valued and "=" not in words[i] else 1
+        i += positional
+        return words[i + (words[i:i + 1] == ["--"]):]
+
+    def lead(words, valued):
+        i = 0
+        while i < len(words) and words[i].startswith("-") and words[i] != "--":
+            i += 2 if words[i] in valued and "=" not in words[i] else 1
+        return words[i:]
+    if name in ("docker", "podman", "nerdctl", "docker-compose", "podman-compose"):
+        rest, compose = lead(args, _DOCKER_GLOBAL), name.endswith("compose")
+        if name in ("docker", "podman", "nerdctl") and rest[:1] in (["compose"], ["container"]):
+            compose, rest = rest[0] == "compose", rest[1:]
+        while compose and rest[:1] and rest[0].startswith("-"):   # compose's own options before its subcommand
+            rest = rest[2 if rest[0] in _CONTAINER_VALUED else 1:]
+        if rest[:1] in (["exec"], ["run"]):
+            words = after_options(rest[1:], _CONTAINER_VALUED, 1)
+            return ("argv", words) if words else None
+    elif name in ("kubectl", "oc", "microk8s", "k3s"):
+        args = lead(args[1:] if args[:1] == ["kubectl"] else args, _KUBECTL_VALUED)
+        if args[:1] in (["exec"], ["debug"], ["rsh"]):
+            sub = args[1:]
+            if "--" in sub:
+                return ("argv", sub[sub.index("--") + 1:])
+            words = after_options(sub, _KUBECTL_VALUED, 1)
+            return ("argv", words) if words else None
+    elif name in ("lxc", "incus"):
+        args = lead(args, frozenset(("--project", "-p")))
+        if args[:1] == ["exec"] and "--" in args:
+            return ("argv", args[args.index("--") + 1:])
+    elif name == "ctr":
+        rest = args[1:] if args[:1] in (["task"], ["tasks"], ["t"]) else args
+        if rest[:1] == ["exec"]:
+            words = after_options(rest[1:], frozenset(("--exec-id", "--cwd", "--user", "-u")), 1)
+            return ("argv", words) if words else None
+    elif name in ("rsh", "rlogin", "remsh"):
+        words = after_options(args, frozenset(("-l", "-n", "-t")), 1)
+        return ("words", words) if words else None
+    elif name == "mosh" and "--" in args:
+        return ("words", args[args.index("--") + 1:])
+    elif name in ("vagrant", "fly", "flyctl", "gcloud") and args:
+        flags = ("-c", "--command") if name == "vagrant" else ("-C", "--command") if name in ("fly", "flyctl") else \
+            ("--command",)
+        if name == "gcloud":
+            args = lead(args, _GCLOUD_GLOBAL)
+        if (name == "vagrant" and args[:1] == ["ssh"]) or (name in ("fly", "flyctl") and args[:2] == ["ssh", "console"]) \
+                or (name == "gcloud" and args[:2] == ["compute", "ssh"]):
+            for i, a in enumerate(args):
+                if a in flags and i + 1 < len(args):
+                    return ("line", args[i + 1])
+                if a.startswith("--command="):
+                    return ("line", a[10:])
+            if name == "gcloud" and "--" in args:
+                return ("words", args[args.index("--") + 1:])
+    elif name == "aws":
+        args = lead(args, _AWS_GLOBAL)
+        if args[:2] == ["ssm", "send-command"] and (text := _ssm_commands(args[2:])):
+            return ("line", text)
+    elif name == "heroku" and args[:1] == ["run"]:
+        words = after_options(args[1:], frozenset(("-a", "--app", "-s", "--size", "-r", "--remote", "-e", "--env")), 0)
+        return ("words", words) if words else None
     return None
 
 
@@ -5136,10 +5310,17 @@ class _Parser:
             self.ctx["stdin_moved"] = True   # what reads the shell's stdin after it reads that (_reads_only)
             self.ctx["stdin_made"] |= fed
         shell = _stdin_shell(cmds)
+        # the text an echo or printf right before it in its pipeline prints, when the parser knows it: the shell runs
+        # that text as `sh -c` would (a printf's escapes are decoded as printf decodes them)
+        # (not xargs', which hands its input to the shell as an argument; a heredoc's text is read later)
+        printed = self.said.get((pid, stage - 1)) if shell and shell["argv"][0] in SHELLS and piped and not (
+            strings or docs or stdin_redirect) and all(_keeps_stdin(v) for v in shell["via"]) else None
+        if printed and not all(isinstance(t, str) for t in printed):
+            printed = None
         # its script comes from a pipe, a file or inherited stdin; one only a second reading makes (`bash $f` read as
         # `bash`) from a pipe or a file: the script file of an ordinary `bash $f` isn't held; `bash --version` and
         # `--help` print and exit
-        if shell and not docs and not strings and shell["argv"][0] in SHELLS and (
+        if shell and not docs and not strings and not printed and shell["argv"][0] in SHELLS and (
                 piped or stdin_redirect or shell is _stdin_shell(as_written)) and (
                 piped or stdin_redirect or not set(shell["argv"][1:] or ["-"]) <= {"--version", "--help"}):
             shell["opaque"] = True
@@ -5149,11 +5330,20 @@ class _Parser:
             shell["opaque"] = True
         for text in strings if shell else ():
             self.nested(text, shell["via"] + [shell["argv"][0] + " <<<"])
+        for text in printed or ():
+            shell["printed"] = True   # what it runs is known: the commands above are what it runs
+            self.nested(text, shell["via"] + [shell["argv"][0] + " |"])
         interp = None if shell else _stdin_interpreter(cmds)
-        if interp and not docs and not strings and (piped or stdin_redirect):
+        printed = self.said.get((pid, stage - 1)) if interp and piped and not (strings or docs or stdin_redirect) \
+            and all(_keeps_stdin(v) for v in interp["via"]) else None
+        if printed and not all(isinstance(t, str) for t in printed):
+            printed = None
+        if interp and not docs and not strings and not printed and (piped or stdin_redirect):
             interp["opaque"] = True   # its program comes from a pipe or a file
         for text in strings if interp else ():
             self.program(interp, text, " <<<")
+        for text in printed or ():   # the text an echo or printf before it prints is its program
+            self.program(interp, text, " |")
         if words and words[0] in ("cd", "pushd", "popd"):
             self.cwd_changed = True
         self.track_redefinitions(cmds)
@@ -5649,7 +5839,7 @@ class _Parser:
             if name in ("infisical", "doppler") and args[:1] == ["run"] or name == "nodemon":
                 for _, words in _runs_of(name, args):   # the line --command or --exec runs in a shell
                     self.nested(self.code(cmd, words), via + [name + " sh -c"])
-            if name in DASH_C:
+            if name in DASH_C and not (name == "script" and _dash_c(args) is None and next(_unwrap(name, args), [])):
                 if _dash_c(args) is None:
                     cmd["opaque"] = True   # an interactive shell: it runs whatever its stdin holds
                 else:
@@ -5663,6 +5853,17 @@ class _Parser:
                         self.nested(self.code(cmd, words), via + [name + " sh -c"])
                     else:
                         cmds += self.emit(words, pid, via + [name])
+            elif name == "hyperfine":   # each word that is no option, and --prepare's and --cleanup's, is a shell line
+                i = 0
+                while i < len(args):
+                    a = args[i]
+                    if a in ("-p", "--prepare", "-C", "--conclude", "-c", "--cleanup") and i + 1 < len(args):
+                        self.nested(self.code(cmd, [args[i + 1]]), via + ["hyperfine sh -c"])
+                    if a.startswith("-"):
+                        i += 3 if a in ("-L", "--parameter-list") else 2 if a in _HYPERFINE_VALUED else 1
+                    else:
+                        self.nested(self.code(cmd, [a]), via + ["hyperfine sh -c"])
+                        i += 1
             elif name == "watch":
                 i = 0
                 while i < len(args) and args[i].startswith("-"):
@@ -5940,6 +6141,14 @@ class _Parser:
                 elif args[k + 1:k + 2] == ["exec"] and args[k + 2:]:
                     rest = args[k + 3:] if re.fullmatch(r"[.!|:]+", args[k + 2]) else args[k + 2:]
                     cmds += self.emit(rest, pid, via + ["screen exec"])
+            elif (remote := _remote_command(name, args)) is not None and not (
+                    name in ("docker", "podman") and _runs_not_execs(args)):
+                self.code(cmd, args)
+                if remote[0] == "argv":
+                    cmds += self.emit(remote[1], pid, via + [name])
+                else:
+                    self.nested(self.join_words(remote[1]) if remote[0] == "words" else self.code(cmd, [remote[1]]),
+                                via + [name])
             elif name in ("docker", "podman") and (args[:1] in (["run"], ["create"]) or args[:2] == ["container", "run"]):
                 # a mount of a home or root, then a delete of its mount point in the container: a delete of that home
                 mounts = {}
@@ -5957,6 +6166,8 @@ class _Parser:
                                      if w.rstrip("/") == dst or w.startswith(dst.rstrip("/") + "/")), w) for w in args[k + 1:]]
                         if ops != args[k + 1:]:
                             cmds += self.emit(["rm", *ops], pid, via + [name + " mount"])
+                if (remote := _remote_command(name, args)) is not None:   # and the command it runs in the container
+                    cmds += self.emit(remote[1], pid, via + [name])
             elif name in ("fd", "fdfind") and (k := next((j for j, a in enumerate(args) if a in (
                     "-x", "--exec", "-X", "--exec-batch")), None)) is not None and args[k + 1:]:
                 # what it runs on each file found; an rm -r of all it finds under a home or root (no filter but a
@@ -7438,6 +7649,12 @@ def _git_config_env(given):
     return [w for name in sorted(given) if name.startswith("GIT_CONFIG_KEY_")
             for key in given[name] for value in given.get("GIT_CONFIG_VALUE_" + name[15:], ())
             for w in ("-c", f"{key}={value}")]
+
+
+def _keeps_stdin(via):
+    """Whether a way a command is reached (a `via` entry) leaves the stdin its own pipeline gives it: a wrapper that
+    runs it as it is (not xargs', which hands its input over as an argument), or the code of a shell -c it is in."""
+    return via in WRAPPERS and via not in ("xargs", "gxargs") or via.endswith(" -c")
 
 
 def _stdin_shell(cmds):

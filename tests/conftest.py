@@ -19,12 +19,14 @@ sys.path.insert(0, TESTS)
 
 from tracekit import bundle_v2  # noqa: E402
 from tracekit.format import checkpoint  # noqa: E402
+from tracekit.policy2 import compile as pc  # noqa: E402
 from tracekit.verify import v2 as verify_v2  # noqa: E402
 
 MARKERS = {
     "unit": "fast, in-process, no daemon or subprocess",
     "integration": "starts a real signer daemon or spawns hook processes",
     "e2e": "drives a whole agent flow end to end",
+    "posture": "builds packs with their default posture (`asked`); other tests read every rule as written",
     "root": "needs root (OS-user isolation, root-owned files)",
     "k8s": "needs a Kubernetes cluster",
     "nightly": "too slow for every push; runs on the nightly schedule",
@@ -152,6 +154,21 @@ def _no_shell_env():
 
 
 _LEFT_RUNNING = []
+
+
+# A rule's test checks what the rule matches, so packs build with every rule as written (compile.build's posture=False).
+# It is set when conftest loads, not in a fixture: a test module builds a pack at import, during collection, and a
+# test marked `posture` reads the default posture, which asks only the short list (_default_posture).
+pc.build.__defaults__ = ((), False)
+
+
+@pytest.fixture(autouse=True)
+def _default_posture(request):
+    if not request.node.get_closest_marker("posture"):
+        yield
+        return
+    with mock.patch.object(pc.build, "__defaults__", ((), True)):
+        yield
 
 
 @pytest.fixture(autouse=True)
