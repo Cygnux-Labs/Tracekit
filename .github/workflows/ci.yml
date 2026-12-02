@@ -14,6 +14,11 @@ concurrency:   # a new push to a pull request cancels its older run; runs on mai
   group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# A cache restore that stalls (over the cache egress quota) gives up after 2 minutes and the job installs without it,
+# instead of waiting out the 10-minute default: twice that wait cancelled the Speed job at its 15-minute limit
+env:
+  SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
+
 jobs:
   changes:
     # Which jobs below a pull request or a merge group needs, from the paths it changes; a push to main and the nightly
