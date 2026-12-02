@@ -447,6 +447,9 @@ footer says how many of the calls have one.
 `tracekit cost --prices` takes, [usage.py](../tracekit/usage.py)) and the page shows dollars for the models the table
 names and "-" for any other, never a guess; without it the page shows tokens only and says so. Cost is the price table
 times signed token counts, not an invoice.
+From the v1 ledger, `tracekit cost --by agent --since 7d` and `tracekit cost --by identity --since 7d` add up its
+signed `model.exchange` responses per agent name from `run.start`, or per OS user the signer recorded. Those totals can
+differ from this page. Without `--prices`, the CLI shows tokens only and says so.
 
 Where a store has no such records (no AI approver decisions, no model exchanges, no findings), the panel says so
 instead of showing zeros. `/api/fleet?range=24h|7d|30d&tz=ZONE` answers the page, for the token only.

@@ -1,8 +1,9 @@
-"""Token usage and cost per run or per model, from the ledger.
+"""Token usage and cost per run, model, agent name or signer-recorded OS user, from the ledger.
 
     tracekit cost                          # tokens per run (no prices needed)
     tracekit cost --prices prices.json     # adds cost; models without a price show "-" instead of a guess
-    tracekit cost --by model --run R --format json
+    tracekit cost --by agent --since 7d --prices prices.json
+    tracekit cost --by identity --run R --format json
 
 See tracekit/usage.py for the price-table format. Tracekit ships no prices."""
 import argparse
@@ -11,8 +12,14 @@ import io
 import json
 import os
 import sys
+import time
 
 from .usage import Prices
+
+
+def _when(value):
+    from .report import when
+    return when(value)
 
 
 def render(cols, rows, fmt="table", truncated=False):
@@ -33,13 +40,19 @@ def render(cols, rows, fmt="table", truncated=False):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="tracekit cost")
+    ap = argparse.ArgumentParser(prog="tracekit cost", description="Token usage and optional cost per run, model, "
+                                 "agent name, or identity (the signer-recorded OS user). An identity is marked "
+                                 "'(not attested)' when the signer could not attest it.")
     ap.add_argument("--home")
     ap.add_argument("--run")
-    ap.add_argument("--by", choices=("run", "model"), default="run")
+    ap.add_argument("--by", choices=("run", "model", "agent", "identity"), default="run",
+                    help="group by run, model, run-start agent name, or signer-recorded OS user (default: run)")
+    ap.add_argument("--since", type=_when, help="include exchanges since the signer's time: 7d, 24h, 30m, or an ISO date or time")
     ap.add_argument("--prices", help="JSON price table (see tracekit/usage.py)")
     ap.add_argument("--format", choices=("table", "json", "csv"), default="table")
     a = ap.parse_args(argv)
+    if a.since is not None and a.since >= time.time():
+        ap.error("--since must be in the past")
     from . import client
     home = a.home or client.client_config().get("signer_home") or "/var/lib/tracekit"
     try:
@@ -52,20 +65,49 @@ def main(argv=None):
     if not os.path.exists(path):
         print(f"tracekit cost: no ledger at {path}", file=sys.stderr)
         return 2
+    runs = {}
     rows = []
+    unreadable_times = 0
+    from .why.core import ts_seconds
     for _, r, _ in read_records(path):
         ev = (r or {}).get("event") or {}
         d = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+        if ev.get("type") == "run.start":
+            run = ev.get("run_id")
+            attested = d.get("os_user_attested") is True
+            if run not in runs or attested and not runs[run]["attested"]:
+                agent = d.get("agent") if isinstance(d.get("agent"), dict) else {}
+                name = agent.get("name")
+                os_user = d.get("os_user")
+                runs[run] = {
+                    "agent": name if isinstance(name, str) and name else "?",
+                    "identity": ((os_user + ("" if attested else " (not attested)"))
+                                 if isinstance(os_user, str) and os_user else "?"),
+                    "attested": attested,
+                }
+            continue
         u = d.get("usage") if isinstance(d.get("usage"), dict) else {}
         if ev.get("type") != "model.exchange" or d.get("phase") != "response" or u.get("input_tokens") is None:
             continue
         if a.run and ev.get("run_id") != a.run:
             continue
+        if a.since is not None:
+            try:
+                timestamp = ev["ts_signed"] if "ts_signed" in ev else ev.get("ts")
+                if ts_seconds(timestamp) < a.since:
+                    continue
+            except (TypeError, ValueError):
+                unreadable_times += 1
+                continue
         rows.append((ev.get("run_id"), "?" if d.get("model") is None else str(d["model"]), u["input_tokens"], u.get("output_tokens"),
                      u.get("cache_read_tokens") or 0, u.get("cache_write_tokens") or 0, u.get("reasoning_tokens") or 0))
+    if unreadable_times:
+        suffix = "" if unreadable_times == 1 else "s"
+        print(f"tracekit cost: {unreadable_times} model exchange{suffix} without a readable time left out of --since",
+              file=sys.stderr)
     groups = {}
     for run, model, i, o, cr, cw, rt in rows:
-        key = run if a.by == "run" else model
+        key = run if a.by == "run" else model if a.by == "model" else runs.get(run, {}).get(a.by, "?")
         g = groups.setdefault(key, {"calls": 0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "reasoning": 0,
                                     "cost": 0.0, "unpriced": 0})
         g["calls"] += 1
@@ -89,6 +131,8 @@ def main(argv=None):
         out.append(row)
     if not out:
         print("tracekit cost: no model exchanges with token usage recorded", file=sys.stderr)
+    elif prices is None:
+        print("tracekit cost: tokens only: pass --prices FILE for cost", file=sys.stderr)
     print(render(cols, out, a.format) if a.format != "json" else json.dumps([dict(zip(cols, r)) for r in out], indent=2))
     return 0
 

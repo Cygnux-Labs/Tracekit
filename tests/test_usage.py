@@ -16,7 +16,7 @@ from tracekit.proxy import SSEScan  # noqa: E402
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 import test_autotrace as T  # noqa: E402
 import test_otlp as O  # noqa: E402
-from factories import patch_env  # noqa: E402
+from factories import ev, patch_env, run_start, write_jsonl  # noqa: E402
 
 
 class Normalise(unittest.TestCase):
@@ -82,8 +82,8 @@ class Capture(unittest.TestCase):
 
     def test_proxy_scanner(self):
         s = SSEScan()
-        for ev in T.ANTHROPIC_EVENTS:
-            s.feed(f"data: {json.dumps(ev)}\n".encode())
+        for event in T.ANTHROPIC_EVENTS:
+            s.feed(f"data: {json.dumps(event)}\n".encode())
         self.assertEqual((s.usage["input_tokens"], s.usage["output_tokens"]), (3, 4))
 
     def test_otel_ingest_and_schema(self):
@@ -112,6 +112,129 @@ class Capture(unittest.TestCase):
 
 
 class Cost(unittest.TestCase):
+    def _ledger(self, events):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        write_jsonl(os.path.join(d, "ledger", "ledger.jsonl"), [{"event": event} for event in events])
+        return d
+
+    def _prices(self, home):
+        path = os.path.join(home, "prices.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"currency": "USD", "per": 1000,
+                       "models": {"m": {"input": 1, "output": 2, "cache_read": 0.5}}}, f)
+        return path
+
+    def _cost(self, home, *args):
+        import io
+        from unittest import mock
+        from tracekit import cost
+        with mock.patch("sys.stderr", io.StringIO()) as err, mock.patch("sys.stdout", io.StringIO()) as out:
+            result = cost.main(["--home", home, "--format", "json", *args])
+        return result, json.loads(out.getvalue()), err.getvalue()
+
+    def test_cli_groups_cost_by_agent_and_identity(self):
+        alice = run_start(run="alice")
+        alice["data"].update({"agent": {"name": "codex"}, "os_user": "alice", "os_user_attested": True})
+        bob = run_start(run="bob")
+        bob["data"].update({"agent": {"name": "claude"}, "os_user": "bob", "os_user_attested": False})
+        late = run_start(run="late")
+        late["data"].update({"agent": {"name": "codex"}, "os_user": "alice", "os_user_attested": True})
+        exchanges = [
+            ev("model.exchange", {"phase": "response", "model": "m", "usage": {"input_tokens": 100, "output_tokens": 10}}, run="late"),
+            alice,
+            ev("model.exchange", {"phase": "response", "model": "m", "usage": {"input_tokens": 200, "output_tokens": 20}}, run="alice"),
+            bob,
+            ev("model.exchange", {"phase": "response", "model": "m", "usage": {"input_tokens": 300, "output_tokens": 30}}, run="bob"),
+            ev("model.exchange", {"phase": "response", "model": "m", "usage": {"input_tokens": 400, "output_tokens": 40}}, run="missing"),
+            late,
+        ]
+        for event in exchanges:
+            event["ts"] = "2026-12-02T12:00:00Z"
+        home = self._ledger(exchanges)
+        prices = self._prices(home)
+        _, by_run, run_err = self._cost(home, "--by", "run", "--prices", prices, "--since", "2026-12-02")
+        _, by_agent, agent_err = self._cost(home, "--by", "agent", "--prices", prices, "--since", "2026-12-02")
+        _, by_identity, identity_err = self._cost(home, "--by", "identity", "--prices", prices, "--since", "2026-12-02")
+        self.assertEqual({r["agent"] for r in by_agent}, {"codex", "claude", "?"})
+        self.assertEqual({r["identity"] for r in by_identity}, {"alice", "bob (not attested)", "?"})
+        self.assertAlmostEqual(sum(r["cost_usd"] for r in by_agent), sum(r["cost_usd"] for r in by_run))
+        self.assertAlmostEqual(sum(r["cost_usd"] for r in by_identity), sum(r["cost_usd"] for r in by_run))
+        self.assertEqual(run_err + agent_err + identity_err, "")
+
+    def test_cli_since_excludes_old_exchanges_and_rejects_future(self):
+        import datetime
+        import io
+        from unittest import mock
+        from tracekit import cost
+        now = datetime.datetime.now(datetime.timezone.utc)
+        old = (now - datetime.timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        new = (now - datetime.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        old_client = ev("model.exchange", {"phase": "response", "model": "m", "usage": {"input_tokens": 100, "output_tokens": 10}}, run="old-client")
+        old_client.update(ts=old, ts_signed=new)
+        old_signed = ev("model.exchange", {"phase": "response", "model": "m", "usage": {"input_tokens": 200, "output_tokens": 20}}, run="old-signed")
+        old_signed.update(ts=new, ts_signed=old)
+        fallback = ev("model.exchange", {"phase": "response", "model": "m", "usage": {"input_tokens": 300, "output_tokens": 30}}, run="fallback")
+        fallback["ts"] = new
+        bad = ev("model.exchange", {"phase": "response", "model": "m", "usage": {"input_tokens": 400, "output_tokens": 40}}, run="bad-ts")
+        bad.update(ts=new, ts_signed="not-a-time")
+        home = self._ledger([old_client, old_signed, fallback, bad])
+        _, all_rows, _ = self._cost(home)
+        _, recent_rows, recent_err = self._cost(home, "--since", "1d")
+        self.assertEqual({r["run"] for r in all_rows}, {"old-client", "old-signed", "fallback", "bad-ts"})
+        self.assertEqual({r["run"] for r in recent_rows}, {"old-client", "fallback"})
+        self.assertIn("tracekit cost: 1 model exchange without a readable time left out of --since\n", recent_err)
+        future = (now + datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with mock.patch("sys.stderr", io.StringIO()) as err, self.assertRaises(SystemExit) as raised:
+            cost.main(["--home", home, "--since", future])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("--since must be in the past", err.getvalue())
+
+    def test_cli_prefers_attested_run_start_identity(self):
+        attested_first = run_start(run="attested-first")
+        attested_first["data"].update({"os_user": "signed-first", "os_user_attested": True})
+        unattested_later = run_start(run="attested-first")
+        unattested_later["data"].update({"os_user": "claimed-later", "os_user_attested": False})
+        unattested_first = run_start(run="attested-later")
+        unattested_first["data"].update({"os_user": "claimed-first", "os_user_attested": False})
+        attested_later = run_start(run="attested-later")
+        attested_later["data"].update({"os_user": "signed-later", "os_user_attested": True})
+        exchange_one = ev("model.exchange", {"phase": "response", "model": "m",
+                                              "usage": {"input_tokens": 1, "output_tokens": 1}}, run="attested-first")
+        exchange_two = ev("model.exchange", {"phase": "response", "model": "m",
+                                              "usage": {"input_tokens": 1, "output_tokens": 1}}, run="attested-later")
+        home = self._ledger([attested_first, unattested_later, unattested_first, attested_later,
+                             exchange_one, exchange_two])
+        _, rows, _ = self._cost(home, "--by", "identity")
+        self.assertEqual({row["identity"] for row in rows}, {"signed-first", "signed-later"})
+
+    def test_cli_without_prices_explains_tokens_only(self):
+        event = ev("model.exchange", {"phase": "response", "model": "m",
+                                      "usage": {"input_tokens": 12, "output_tokens": 3}}, run="r")
+        home = self._ledger([event])
+        result, rows, err = self._cost(home)
+        self.assertEqual(result, 0)
+        self.assertEqual((rows[0]["input"], rows[0]["output"]), (12, 3))
+        self.assertNotIn("cost_usd", rows[0])
+        self.assertEqual(err, "tracekit cost: tokens only: pass --prices FILE for cost\n")
+        _, priced, priced_err = self._cost(home, "--prices", self._prices(home))
+        self.assertIn("cost_usd", priced[0])
+        self.assertNotIn("tokens only", priced_err)
+
+    def test_cli_help_describes_agent_identity_and_since(self):
+        import io
+        from unittest import mock
+        from tracekit import cost
+        patch_env(self, COLUMNS="200")
+        with mock.patch("sys.stdout", io.StringIO()) as out, self.assertRaises(SystemExit) as raised:
+            cost.main(["--help"])
+        self.assertEqual(raised.exception.code, 0)
+        self.assertIn("{run,model,agent,identity}", out.getvalue())
+        self.assertIn("--since", out.getvalue())
+        self.assertIn("signer's time", out.getvalue())
+        self.assertIn("signer-recorded OS user", out.getvalue())
+        self.assertIn("(not attested)", out.getvalue())
+
     def test_prices_match_and_never_guess(self):
         p = usage.Prices({"per": 1_000_000, "models": {"gpt-4o*": {"input": 2, "output": 10, "cache_read": 1}, "gpt-4o-mini*": {"input": 1, "output": 1}}})
         u = {"input_tokens": 1_000_000, "output_tokens": 100_000, "cache_read_tokens": 1_000_000}
