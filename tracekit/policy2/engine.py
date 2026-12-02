@@ -106,8 +106,9 @@ _ASCII_FOLDS = str.maketrans("ſK", "sk")
 # less than an extra per-subject Set.Match() + frozenset allocation) avoids redundant RE2 Set searches.
 _RE2_SMALL_LITS = 12
 # On the fallback engine (no RE2 Set), a per-field stdlib `re` prefix-trie scans joined subjects up to _TRIE_MAX_LEN
-# bytes (and at most _TRIE_MAX_STEPS matches) in one pass to prune non-matching rules identically to RE2's Set; longer
-# or densely repeating subjects fall back to per-rule literal checks.
+# characters (and at most _TRIE_MAX_STEPS matches) in one pass to prune non-matching rules identically to RE2's Set.
+# lean: subjects longer than 4,096 characters or with more than 64 trie matches skip pruning and fall back to per-rule
+# literal checks, so decisions stay identical without spending quadratic scan time on long or repeating inputs.
 _TRIE_MAX_LEN = 4096
 _TRIE_MAX_STEPS = 64
 
@@ -667,8 +668,9 @@ class Engine:
                 self._of[cls, bool(_hidden), low_name] = got
         rules, masks, all_bits = got
         # Each remaining bit in `rem` is a rule still in play. On both engines, an empty field clears all later rules on
-        # that field at once; on RE2, a non-empty field's Set match clears every later rule whose literals didn't appear
-        # and marks matching ones in `known_held` so `hit()` skips re-checking them.
+        # that field at once; a non-empty field's prefilter match (RE2's Set, or the fallback engine's prefix trie)
+        # clears every later rule whose literals didn't appear and marks matching ones in `known_held` so `hit()` skips
+        # re-checking them.
         rem, known_held = all_bits, 0
         while rem:
             lsb = rem & -rem
@@ -700,8 +702,8 @@ class Engine:
                 nondeterministic = True
                 hits["deny"].append(entry.rid)
                 break
-            # a field just read rules out at once each later rule on it the check above would pass over, by the RE2
-            # Set's ids of what its subjects hold (where the Set finished: `^` among them)
+            # a field just read rules out at once each later rule on it the check above would pass over, by RE2's Set
+            # ids (where the Set finished: `^` among them) or the fallback engine's prefix trie (within its caps)
             if fresh and (m := memo_get(key)) and not m[3] and (mask := masks.get(key)):
                 on, always, ids, by_id = mask
                 if not m[0]:
@@ -7266,13 +7268,21 @@ def _trie_spec(words):
         return f"(?:{body})?" if end else body
 
     rx = re.compile(emit(root), re.ASCII)
-    ordered = sorted(words, key=len)
+    search = rx.search
     subs = {}
-    for i, u in enumerate(ordered):
-        found = [u]
-        for v in ordered[:i]:
-            if v in u:
-                found.append(v)
+    for u in sorted(words, key=len):
+        found = {u}
+        node = root
+        for j in range(len(u) - 1):
+            node = node.get(u[j])
+            if node is None:
+                break
+            if "" in node:
+                found.add(u[:j + 1])
+        pos = 1
+        while (m := search(u, pos)) is not None:
+            found.update(subs[m.group(0)])
+            pos = m.start() + 1
         subs[u] = tuple(found)
     return rx, subs
 
@@ -7309,7 +7319,11 @@ def _masks(rules, use_trie=False):
     out = {}
     for key, (on, always, by_lit, count) in grouped.items():
         if count >= 2 and by_lit:
-            rx, subs = _trie_spec(frozenset(by_lit))
+            try:
+                rx, subs = _trie_spec(frozenset(by_lit))
+            except (RecursionError, re.error):
+                out[key] = (on, on, None, None)
+                continue
             closure = {}
             for u, vs in subs.items():
                 bits = 0
