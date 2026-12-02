@@ -461,8 +461,13 @@ class DevSignerEndToEnd(unittest.TestCase):
             os.chdir(self.dir)
             said = self.cli("export", "--v2", "--run", run.run_id, "-o", "open.tkb")
             info = json.loads(self.cli("export", "--v2", "--run", run.run_id, "-o", "open2.tkb", "--json"))
+            trust, verify = [shlex.split(x)[1:] for x in said.splitlines() if x.startswith("  tracekit ")]
+            self.cli(*trust)
+            verdict = json.loads(self.cli(*verify, "--json"))
+        head = info["head_run_seq"]
         self.assertIn(f"\nrun {run.run_id} has no run.final yet, so the bundle verifies only to its head (VERIFIED TO "
-                      "HEAD n (open)), not as complete: export again once the run is final.\n", said)
+                      f"HEAD {head} (open)), not as complete: export again once the run is final.\n", said)
+        self.assertEqual(verdict["integrity"], f"VERIFIED TO HEAD {head} (open)")   # the number the verifier prints
         self.assertIs(info["final"], False)
 
     def test_export_waits_for_a_run_that_is_closing_and_says_final(self):
