@@ -209,6 +209,24 @@ class Sentences(unittest.TestCase):
                          ("did", "Your agent just did this after you allowed it in Claude Code: a push to the default branch "
                                  "or of tags, or a publish or deploy (Bash)."))
 
+    def test_a_held_call_the_apps_prompt_allowed_is_also_told_when_it_fails(self):
+        """A held call allowed in-app (in_place_of_gap: true) still tells the person when it ran and errored."""
+        said = self.say(decision("ask", ["TK-A056"]), rec("approval.request", approval_id="apr-1", decision_id="d1"),
+                        rec("ext", name="approval.harness", tool_call_id="t1", harness="claude-code", via="prompt",
+                            in_place_of_gap=True), rec("tool.result", tool_use_id="t1", ok=False))
+        self.assertEqual(said, [
+            ("ask", "Your agent is trying this and waits for you: a push to the default branch or of tags, or a "
+                    "publish or deploy (Bash). Are you sure? `tracekit approvals show apr-1`. Rules: TK-A056."),
+            ("did", "Your agent ran this after you allowed it in Claude Code, and it returned an error: a push to the "
+                    "default branch or of tags, or a publish or deploy (Bash)."),
+        ])
+        beside_gap = self.say(
+            decision("ask", ["TK-A056"]), rec("approval.request", approval_id="apr-1", decision_id="d1"),
+            rec("ext", name="approval.harness", tool_call_id="t1", harness="claude-code", via="prompt",
+                in_place_of_gap=False),
+            rec("tool.result", tool_use_id="t1", ok=False))
+        self.assertEqual([k for k, _ in beside_gap], ["ask"])
+
     def test_an_outage_the_hook_kept_is_told_once_its_lines_have_come(self):
         self.addCleanup(time.tzset)   # the person's own clock: the records say UTC
         self.addCleanup(os.environ.pop, "TZ", None)

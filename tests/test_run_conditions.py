@@ -274,6 +274,18 @@ class TestEngine(unittest.TestCase):
         self.assertEqual(src.sets({"type": "reconcile.hook_missing", "data": {}}, none, none), every)
         self.assertEqual(src.sets({"type": "capture.gap", "data": {"kind": "redacted"}}, none, none), set())
 
+    def test_an_app_approval_in_place_of_gap_sets_the_calls_labels(self):
+        src = labels.Sources(engine())
+        calls = {"t1": {"tool": "read_file", "rule_ids": ["T-SECRET"]}}
+        none = lambda _: None   # noqa: E731
+        harness = {"type": "ext", "source": "signer", "tool_call_id": "t1",
+                   "data": {"name": "approval.harness", "tool_call_id": "t1", "source": "hook",
+                            "harness": "claude-code", "via": "prompt", "in_place_of_gap": True}}
+        self.assertEqual(src.sets(harness, none, calls.get), {"secrets_access"})
+        self.assertEqual(src.sets({**harness, "data": {**harness["data"], "in_place_of_gap": False}},
+                                  none, calls.get), set())
+        self.assertEqual(src.sets({**harness, "source": "hook"}, none, calls.get), set())
+
     def test_two_readings_keep_each_others_conditions(self):
         a = {"verdict": "flag", "rule_ids": ["A"], "when": {"T-SEND": "ask"}}
         b = {"verdict": "allow", "rule_ids": ["B"], "run_labels": ["untrusted_content"]}
@@ -950,6 +962,71 @@ class TestVerifier(Case):
                 code, line = self.check(*bundle(s, run))
                 self.assertEqual((code, line["status"]), (1, "fail"), line)
                 self.assertTrue(any(why in p for p in line["problems"]), line["problems"])
+
+    @pytest.mark.unverified_bundles
+    def test_run_label_app_allowed_requires_in_place_signer_approval_harness(self):
+        from test_bundle_v2 import KEY1, Log, harness_data, trust_config
+        cases = (
+            ("not_in_place", harness_data(in_place_of_gap=False), "signer", {"app_allowed": True},
+             "doesn't set it under the run's policy"),
+            ("not_signer", harness_data(), "hook", {"app_allowed": True},
+             "doesn't set it under the run's policy"),
+            ("missing_app_allowed", harness_data(), "signer", {},
+             "without app_allowed: true"),
+        )
+        for name, hdata, hsource, extra, why in cases:
+            with self.subTest(name):
+                with tempfile.TemporaryDirectory() as d:
+                    eng = engine()
+                    pdir = os.path.join(d, "policies")
+                    os.makedirs(pdir)
+                    with open(os.path.join(pdir, eng.policy_hash.removeprefix("sha256:") + ".json"), "wb") as f:
+                        from tracekit.format.canon import canonical
+                        f.write(canonical(eng.policy))
+                    lg = Log(os.path.join(d, "store"))
+                    lg.epoch(KEY1)
+                    lg.register()
+                    lg.add("policy.decision", {"tool_use_id": "t1", "decision": "ask", "rule_ids": ["T-VAULT"],
+                                               "tool": "vault", "policy_hash": eng.policy_hash}, tool_call_id="t1")
+                    lg.add("ext", hdata, source=hsource, tool_call_id="t1")
+                    lg.add("run.label", {"label": "secrets_access", "action": "add", "by": "signer", "source": 2,
+                                         **extra})
+                    lg.final()
+                    out = os.path.join(d, "b.tkb")
+                    trust = os.path.join(d, "trust.json")
+                    with open(trust, "w") as f:
+                        json.dump(trust_config(), f)
+                    export(lg.store, "acme", "run-a", lg.note(), out, policy_dir=pdir)
+                    lg.store.close()
+                    code, line = self.check(out, trust)
+                    self.assertEqual((code, line["status"]), (1, "fail"), line)
+                    self.assertTrue(any(why in p for p in line["problems"]), line["problems"])
+        with self.subTest("app_allowed_on_decision"):
+            with tempfile.TemporaryDirectory() as d:
+                eng = engine()
+                pdir = os.path.join(d, "policies")
+                os.makedirs(pdir)
+                with open(os.path.join(pdir, eng.policy_hash.removeprefix("sha256:") + ".json"), "wb") as f:
+                    from tracekit.format.canon import canonical
+                    f.write(canonical(eng.policy))
+                lg = Log(os.path.join(d, "store"))
+                lg.epoch(KEY1)
+                lg.register()
+                lg.add("policy.decision", {"tool_use_id": "t1", "decision": "flag", "rule_ids": ["T-SECRET"],
+                                           "tool": "read_file", "policy_hash": eng.policy_hash}, tool_call_id="t1")
+                lg.add("run.label", {"label": "secrets_access", "action": "add", "by": "signer", "source": 1,
+                                     "app_allowed": True})
+                lg.final()
+                out = os.path.join(d, "b.tkb")
+                trust = os.path.join(d, "trust.json")
+                with open(trust, "w") as f:
+                    json.dump(trust_config(), f)
+                export(lg.store, "acme", "run-a", lg.note(), out, policy_dir=pdir)
+                lg.store.close()
+                code, line = self.check(out, trust)
+                self.assertEqual((code, line["status"]), (1, "fail"), line)
+                self.assertTrue(any("is not an in-place approval.harness" in p for p in line["problems"]),
+                                line["problems"])
 
     @pytest.mark.unverified_bundles
     def test_a_run_decided_under_two_policies_replays_each_record_under_its_own(self):

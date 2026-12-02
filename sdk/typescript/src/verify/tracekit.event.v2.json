@@ -5000,6 +5000,10 @@
               "type": "integer",
               "minimum": 0,
               "description": "the run_seq of the record that set the label"
+            },
+            "app_allowed": {
+              "const": true,
+              "description": "format 1.9: the record `source` names is a signer-written ext.approval.harness (in_place_of_gap: true), which older verifiers do not read as a label source"
             }
           }
         },
