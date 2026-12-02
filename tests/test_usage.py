@@ -254,9 +254,12 @@ class Cost(unittest.TestCase):
         self.assertIn("UTC unless", out.getvalue())
         self.assertIn("client's time", out.getvalue())
         self.assertIn("'?' row", out.getvalue())
-        self.assertIn("total", out.getvalue())
+        self.assertIn("the table labels it (total)", out.getvalue())
         self.assertIn("null in JSON", out.getvalue())
         self.assertIn("empty in CSV", out.getvalue())
+        self.assertIn("leaves out token columns that are 0 in every row", " ".join(out.getvalue().split()))
+        self.assertIn("JSON and CSV", out.getvalue())
+        self.assertIn("keep every column", out.getvalue())
         self.assertIn("no call in that row has a price", out.getvalue())
 
     def test_cli_totals_in_json_csv_and_table(self):
@@ -289,7 +292,7 @@ class Cost(unittest.TestCase):
         _, text, _ = self._formatted(home, "table", "--by", "agent", "--prices", prices)
         lines = text.splitlines()
         self.assertEqual(lines[-3], lines[1])
-        self.assertTrue(lines[-2].startswith("total"))
+        self.assertTrue(lines[-2].startswith("(total)"))
         self.assertEqual(lines[-1], "(2 rows)")
 
     def test_cli_total_does_not_collide_with_agent_named_total(self):
@@ -306,6 +309,11 @@ class Cost(unittest.TestCase):
         self.assertEqual(next(row for row in rows[:-1] if row["agent"] == "total")["calls"], 1)
         for col in ("calls", "input", "output", "cache_read", "cache_write", "reasoning", "unpriced"):
             self.assertEqual(rows[-1][col], sum(row[col] for row in rows[:-1]))
+        _, text, _ = self._formatted(home, "table", "--by", "agent", "--prices", self._prices(home))
+        lines = text.splitlines()
+        self.assertEqual(([line.split()[0] for line in lines[2:-1] if line != lines[1]],
+                          lines[-3] == lines[1], lines[-2].split()[0]),
+                         (["other", "total", "(total)"], True, "(total)"))
 
     def test_cli_total_cost_sums_visible_rounded_row_costs(self):
         events = []
@@ -359,6 +367,7 @@ class Cost(unittest.TestCase):
         self.assertIn("unpriced", header)
         unknown_line = next(line for line in text.splitlines() if line.startswith("unknown"))
         self.assertEqual(dict(zip(header, unknown_line.split()))["cost_usd"], "-")
+        self.assertTrue(all(len(line) <= 80 for line in text.splitlines()))
 
         unpriced_home = self._ledger([ev("model.exchange", {"phase": "response", "model": "x",
                                                              "usage": {"input_tokens": 1, "output_tokens": 1}})])
@@ -381,6 +390,23 @@ class Cost(unittest.TestCase):
         _, text, _ = self._formatted(home, "table", "--by", "agent", "--prices", prices)
         self.assertNotIn("unpriced", text.splitlines()[0])
         self.assertTrue(all(len(line) <= 80 for line in text.splitlines()))
+
+    def test_cli_table_hides_only_all_zero_token_columns(self):
+        import csv
+        import io
+        home = self._ledger([
+            ev("model.exchange", {"phase": "response", "model": "m",
+                                  "usage": {"input_tokens": 10, "output_tokens": 0}}, run="r1"),
+            ev("model.exchange", {"phase": "response", "model": "m",
+                                  "usage": {"input_tokens": 20, "output_tokens": 2}}, run="r2"),
+        ])
+        _, table, _ = self._formatted(home, "table")
+        _, json_rows, _ = self._cost(home)
+        _, csv_text, _ = self._formatted(home, "csv")
+        csv_rows = list(csv.DictReader(io.StringIO(csv_text)))
+        all_columns = ["run", "calls", "input", "output", "cache_read", "cache_write", "reasoning"]
+        self.assertEqual((table.splitlines()[0].split(), list(json_rows[0]), list(csv_rows[0])),
+                         (["run", "calls", "input", "output"], all_columns, all_columns))
 
     def test_cli_total_without_prices_for_every_grouping(self):
         start = run_start(run="r")

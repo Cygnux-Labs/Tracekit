@@ -452,8 +452,9 @@ by the agent in `run.start`, and `--by identity` uses the OS user the signer rec
 when it could not attest it. `?` means no `run.start`, or no agent name or OS user in it; with `--by model`, it means
 no model. `--since` accepts 7d, 24h, 30m or an ISO date or time (UTC unless it names an offset), using the signer's
 time and falling back to the client's time only for imported or older records without it; `--run RUN` limits the
-result to one run. The last table, CSV or JSON row is the total; the table labels it `total`, while its group is empty
-in CSV and `null` in JSON. With `--prices`, cost is a number, or empty (`null` in JSON, `-` in the table) when no call
+result to one run. The last table, CSV or JSON row is the total; the table labels it `(total)`, while its group is empty
+in CSV and `null` in JSON. The table leaves out token columns that are 0 in every row; JSON and CSV keep every column.
+With `--prices`, cost is a number, or empty (`null` in JSON, `-` in the table) when no call
 in that row has a price, and `unpriced` counts calls without a price. Without `--prices`, the CLI shows tokens only.
 These totals can differ from the FLEET page.
 

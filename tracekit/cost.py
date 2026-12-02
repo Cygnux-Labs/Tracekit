@@ -22,7 +22,7 @@ def _when(value):
     return when(value)
 
 
-def render(cols, rows, fmt="table", truncated=False, total=None):
+def render(cols, rows, fmt="table", truncated=False, total=None, total_label="total"):
     if fmt == "json":
         return json.dumps([dict(zip(cols, r)) for r in rows], indent=2, ensure_ascii=False, default=str)
     all_rows = rows + ([total] if total is not None else [])
@@ -33,7 +33,7 @@ def render(cols, rows, fmt="table", truncated=False, total=None):
         w.writerows(all_rows)
         return buf.getvalue()
     if total is not None:
-        all_rows[-1] = ["total"] + all_rows[-1][1:]
+        all_rows[-1] = [total_label] + all_rows[-1][1:]
     cells = [[("" if v is None else str(v)).replace("\n", " ")[:80] for v in r] for r in all_rows]
     widths = [max([len(c)] + [len(r[i]) for r in cells]) for i, c in enumerate(cols)]
     line = "  ".join(c.ljust(w) for c, w in zip(cols, widths))
@@ -52,8 +52,11 @@ def main(argv=None):
                                  "run.start. An identity is the OS user the signer recorded there, marked "
                                  "'(not attested)' when the signer could not attest it. The '?' row is an exchange "
                                  "whose run has no run.start, or whose run.start names no agent (--by agent) or no "
-                                 "OS user (--by identity); for --by model it means no model. The last row, total, "
-                                 "adds up the rows above it; its group is null in JSON and empty in CSV. With "
+                                 "OS user (--by identity); for --by model it means no model. The last row adds up "
+                                 "the rows above it: the table labels it (total), and its group is null in JSON "
+                                 "and empty in CSV. "
+                                 "The table leaves out token columns that are 0 in every row; JSON and CSV keep "
+                                 "every column. With "
                                  "--prices, cost is a number, or empty (null in JSON, '-' in the table) when no "
                                  "call in that row has a price; unpriced counts calls without a price. The table "
                                  "adds that column only when there are some.")
@@ -166,7 +169,13 @@ def main(argv=None):
         out = [["-" if i == cost_col and v is None else v for i, v in enumerate(r)] for r in out]
         total = (["-" if i == cost_col and v is None else v for i, v in enumerate(total)]
                  if total is not None else None)
-    print(render(cols, out, a.format, total=total) if a.format != "json" else
+    if a.format == "table" and out:
+        token_cols = {"input", "output", "cache_read", "cache_write", "reasoning"}
+        keep = [i for i, name in enumerate(cols) if name not in token_cols or any(row[i] != 0 for row in out)]
+        cols = [cols[i] for i in keep]
+        out = [[row[i] for i in keep] for row in out]
+        total = [total[i] for i in keep]
+    print(render(cols, out, a.format, total=total, total_label="(total)") if a.format != "json" else
           json.dumps([dict(zip(cols, r)) for r in out + ([total] if total is not None else [])], indent=2))
     return 0
 
