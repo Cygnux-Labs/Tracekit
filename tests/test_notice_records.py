@@ -38,10 +38,10 @@ class Told(unittest.TestCase):
         return self.call("decide", **self.run, stream="s", client_seq=next(self.seq), tool_call_id=tcid, tool=tool,
                          args_source="parsed", args=args)
 
-    def complete(self, d, tool, tcid="tc-1", args=ARGS, **kw):
+    def complete(self, d, tool, tcid="tc-1", args=ARGS, status="ok", **kw):
         return self.call("complete", **self.run, stream="s", client_seq=next(self.seq), tool_call_id=tcid,
                          decision_id=d["decision_id"], args_digest=event_hash({"tool": tool, "args": args}),
-                         status="ok", **kw)
+                         status=status, **kw)
 
     def hold(self):
         d = self.decide("pay")
@@ -103,6 +103,13 @@ class Told(unittest.TestCase):
         self.complete(d, "pay", app_allowed=APP)
         ask, did = self.told()
         self.assertTrue(did.startswith("Your agent just did this after you allowed it in Claude Code: "), did)
+
+    def test_a_held_call_the_apps_prompt_allowed_that_failed_says_it_returned_an_error(self):
+        d, _ = self.hold()
+        self.complete(d, "pay", status="error", error="boom", app_allowed=APP)
+        ask, did = self.told()
+        self.assertTrue(did.startswith("Your agent ran this after you allowed it in Claude Code, and it returned an "
+                                       "error: "), did)
 
     def test_a_call_that_ran_against_the_policy_without_an_approval_is_a_gap(self):
         d, _ = self.hold()
