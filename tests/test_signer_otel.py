@@ -294,8 +294,14 @@ class TestExport(Signer):
                 self.assertEqual(attrs["tracekit.policy.decision"], "allow")
 
     def test_export_v2_otel_writes_the_spans_next_to_the_bundle(self):
-        s = self.open()
+        """The trace's root span closes its run, and export waits for the run's run.final. The test took its checkpoint
+        before that (5 s of grace later), leaving the one covering run.final to the signer's checkpointer, which a
+        run.final nudges: an export that read the log before it had noted it, naming no socket to ask for another,
+        failed (twice on CI). So the run is finalised first (no grace to wait out), then checkpointed here."""
+        s = self.open(grace_s=0)
         self.post(s, json.dumps(agent_trace()).encode())
+        s.sweep(now=time.monotonic() + 1)
+        self.assertEqual(len(self.events("run.final")), 1)
         s.checkpoint()
         cfg = os.path.join(self.dir, "signer.yaml")
         with open(cfg, "w") as f:
