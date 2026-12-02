@@ -57,11 +57,17 @@ def store_feed(test, cfg, **kw):
     return feed
 
 
+def jkey(*parts):
+    """The key the page makes of ids (terminal.html's jkey), for a test to compare against."""
+    return json.dumps(parts, separators=(",", ":"), ensure_ascii=False)
+
+
 def page_js(names, script):
-    """What `script` prints, run in Node after terminal.html's own definitions `names` (functions, one-line consts)."""
+    """What `script` prints, run in Node after terminal.html's own definitions `names` (functions, one-line consts),
+    `jkey`, the key every Map the page keeps by call, approval or record is made with, and `whyKey`, the why server's."""
     page = observe.read_text(observe.UI)
     code = "".join(re.search(rf"^    (?:function {n}\(.*?^    }}|const {n} = .*?;)$", page, re.M | re.S).group(0) + "\n"
-                   for n in names)
+                   for n in ("jkey", "whyKey", *names))
     # on stdin: Linux caps one argument at 128 KiB (MAX_ARG_STRLEN), which a test's records can pass
     return subprocess.run(["node", "-"], input=code + script, capture_output=True, encoding="utf-8", check=True).stdout
 
@@ -1602,7 +1608,7 @@ class View(unittest.TestCase):
             graphView(el, {{ run_id: "w1", agents: [{{ name: "egress-test" }}], nodes: [{{ id: "call", type: "action", agent: "egress-test", seq: 1, label: "Bash" }}], edges: [] }});
             process.stdout.write(JSON.stringify({{ pending, call: [...S.effects.values()][0].call, html: el.innerHTML }}));"""))
         self.assertIsNone(out["pending"])
-        self.assertEqual(out["call"], run.run_id + "|c1")
+        self.assertEqual(out["call"], jkey(run.run_id, "c1"))
         self.assertIn("api.example.com:443", out["html"])
         self.assertIn("time/run match: not proof of causation", out["html"])
         self.assertIn("stroke-dasharray:4 3", out["html"])
