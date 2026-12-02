@@ -11,6 +11,7 @@ Using 1.4.x? Its viewer, as it was then, is on [Viewer 1.4](viewer-1.4.md).
 | `tracekit view --why DIR` | why logs alone, each run's events on the tape |
 | `tracekit view --ledger [HOME]`, `tracekit view --bundle FILE` | the v1 ledger (`tracekitd`), or a v1 bundle once it verifies; loopback only |
 | `tracekit view --config signer.yaml` with `view.logs` | every log of a central deployment ([below](#central-viewer)) |
+| `tracekit proof` (`--run`, `--dev`, `--config`, `--data-dir`, `--out`) | not a page: a short verified Markdown summary of one or more runs for a pull request ([below](#proof-on-a-pull-request)) |
 | `tracekit report` (`--dev`, `--config signer.yaml`, `--data-dir DIR`) | not a page: a week of the signer's store as plain text or JSON ([below](#weekly-report)) |
 | `tracekit tips` (`--dev`, `--data-dir DIR`) | not a page: the TIPS page's tips as plain text or JSON ([below](#tracekit-tips)) |
 
@@ -835,6 +836,97 @@ It reads the store without the signer's lock, as the viewer does, and never star
 report is the operator's view of the operator's own store, so its verdicts are operator-side (`dev` assurance on a
 laptop): to hand evidence to an auditor, export the runs that matter and have them verified with keys they pinned
 ([auditor guide](auditor-guide.md)). Its limits are in [limits](limits.md#weekly-report-tracekit-report).
+
+## Proof on a pull request
+
+`tracekit proof` verifies one or more runs from the v2 signer's store and prints a short Markdown summary for a pull
+request reviewer: what the agent was asked, the commands it ran (grouped), the files it changed (from
+`workspace.effect`), the last result of each test/lint/build command, "Said against did" from the text checks in
+`tracekit analyze --v2`, and the commands to verify its bundle offline.
+
+```bash
+tracekit proof                                          # the dev signer's last finished run
+tracekit proof --run <run_id> --out run.tkb > proof.md  # name a run and also write its verified .tkb bundle
+tracekit proof --run <id1> --run <id2> > proof.md       # repeatable --run renders one section per run
+tracekit proof --open                                   # inspect the newest run even while still open
+tracekit proof --data-dir DIR --run <id> --json         # structured JSON output from a data dir
+```
+
+Every run is verified first (`verify.v2` against the store's pinned log key or `--log-vkey`). A run that fails
+verification or has no checkpoint covering it yet prints only its verdict and exits `1`: unverified records are never
+summarised. Counts come from `view.review()`, so every number matches `tracekit view`.
+
+Example output from a synthetic demo run:
+
+```markdown
+<!-- tracekit-proof -->
+**Tracekit run proof** — Verified (`dev, same-user signer, no witness`): 7 tool calls (7 allowed, 0 blocked, 0 held, 0 gaps), 2 files changed, lint and tests passed, no claim contradicted the record.
+
+**Asked:** Fix add() in calc.py so test_calc.py passes, add a negative-number test, lint, and commit.
+
+**Commands (4 shell; 7 tool calls total):**
+- Tests (`2`): `python -m pytest -q test_calc.py` (×2)
+- Lint (`1`): `ruff check calc.py test_calc.py`
+- Git (`1`): `git add calc.py test_calc.py && git commit -m 'Fix add() sign bug and add …`
+- Other tools (`3`): `Edit` (2), `Read` (1)
+
+**Files changed (hook-reported, `workspace.effect`):** 2 modified (`calc.py`, `test_calc.py`)
+
+**Checks (last run of each):**
+- Tests: **passed** — `python -m pytest -q test_calc.py` (2 runs; last passed)
+- Lint: **passed** — `ruff check calc.py test_calc.py` (1 run; last passed)
+- Build: none ran
+
+**Said against did:** No claim contradicted the record.
+```
+
+Each summary ends with a collapsed `<details>` block naming the agent, assurance level, full run ID, and exact
+`tracekit export --v2` / `tracekit signer trust` / `tracekit verify` commands.
+
+- **Review before posting (`gh`)**: `tracekit proof` has no GitHub client and makes no network requests. Because a PR
+  comment is public and the **Asked** line carries the prompt, write the output to a file, read it first, then post it
+  with `gh`:
+
+  ```bash
+  tracekit proof --run <run_id> --out run.tkb > proof.md
+  # read proof.md to check nothing private appears
+  gh pr comment <PR_NUMBER> --body-file proof.md
+  ```
+
+- **Verify the bundle in CI (`action.yml`)**: `.tkb` bundles intentionally contain signed records and salted
+  commitments only — never vaulted plaintext prompts, commands or paths. To let CI verify the cryptographic bundle and
+  attach it as a downloadable artifact for reviewers, commit your signer's `trust.json` on the base branch (say
+  `.tracekit/trust.json`) and verify the PR's exported `.tkb` with Tracekit's GitHub Action (`action.yml`, which reads
+  `trust` from the PR's base commit so the PR cannot replace it):
+
+  ```yaml
+  name: Verify Tracekit bundle
+  on:
+    pull_request:
+  jobs:
+    verify-proof:
+      runs-on: ubuntu-latest
+      steps:
+        - uses: actions/checkout@v4
+        - name: Verify run bundle against base-branch trust config
+          uses: Cygnux-Labs/Tracekit@v1
+          with:
+            bundle: .tracekit/run.tkb
+            trust: .tracekit/trust.json
+        - name: Attach bundle artifact for offline verification
+          if: always()
+          uses: actions/upload-artifact@v4
+          with:
+            name: tracekit-proof-bundle
+            path: .tracekit/run.tkb
+  ```
+
+- **Evidence labels and no-vault runs**: the Markdown comment is an **author-side summary, not evidence**; reviewers
+  verify the `.tkb` bundle against their own pinned `trust.json`. `workspace.effect` file changes are labelled
+  **hook-reported** (`source: hook`, not independently verified against disk). Without retained content (for example
+  `--data-dir`, a stopped dev signer, or `TRACEKIT_DEV_CONTENT=0`), commands and file paths degrade to signed counts
+  only and **Said against did** reports `Could not check claims (no retained content).` instead of claiming no
+  contradiction.
 
 ## Why
 
