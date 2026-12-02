@@ -110,6 +110,28 @@ class Told(unittest.TestCase):
         ask, gap = self.told()
         self.assertTrue(gap.startswith("A call ran that the policy had held or denied, without a Tracekit approval (tc-1)"), gap)
 
+    def test_two_runs_asking_on_the_same_call_id_are_told_each_for_its_own_call(self):
+        other = self.call("register_run", agent={"name": "b"})
+        other = {"run_id": other["run_id"], "run_token": other["run_token"]}
+        seq_b, args_b = itertools.count(), {"to": "acct-99", "cents": 1}
+
+        def in_b(method, **req):
+            return self.call(method, **other, **({"stream": "b"} if "client_seq" in req else {}), **req)
+        da = self.decide("pay")
+        self.call("approval_request", **self.run, tool_call_id="tc-1")
+        in_b("decide", client_seq=next(seq_b), tool_call_id="tc-1", tool="pay", args_source="parsed", args=args_b)
+        self.approve(in_b("approval_request", tool_call_id="tc-1")["approval_id"])
+        self.assertTrue(in_b("approval_consume", tool_call_id="tc-1", tool="pay", args_source="parsed", args=args_b)["ok"])
+        self.complete(da, "pay")   # A's held call runs with no approval of its own: B's approval is not told as its
+        self.assertEqual([t for t in self.told() if t.startswith("Your agent just did this")], [])
+
+    def test_a_call_id_decided_again_is_not_told_as_the_earlier_decision(self):
+        d, aid = self.hold()
+        self.approve(aid)
+        self.consume()
+        self.complete(self.decide("read_file", args={}), "read_file", args={})   # tc-1 again, allowed, and it ran
+        self.assertEqual([t for t in self.told() if t.startswith("Your agent just did this")], [])
+
     def test_an_outage_the_hook_kept_a_record_of_says_what_it_missed(self):
         self.call("observe", **self.run, stream="s", client_seq=next(self.seq), source="a", trust="trusted", value="x")
         spool = Spool(os.path.join(self.dir, "spool"))

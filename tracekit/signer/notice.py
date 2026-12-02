@@ -226,7 +226,7 @@ class Words:
     def __init__(self, person_wait_s=None, lookup=None):
         self.person_wait_s = person_wait_s   # the signer's approvals.person_wait_s: how long the person has before an agent may answer
         self.lookup = lookup   # approval_id -> the signer's own record of that approval (service._notice_info), or None
-        self.calls = collections.OrderedDict()   # tool_use_id -> [tool, what it is, whether it ran under an approval or the app's allow, the app]
+        self.calls = collections.OrderedDict()   # (run id, tool_use_id) -> [tool, what it is, whether it ran under an approval or the app's allow, the app]
         self.decisions = {}                      # decision_id -> (tool, rule_ids), until its approval request
         self.windows = {}                        # (run, spool.window's run_seq) -> [window, its lines' tally, lines seen]
         self.asked = collections.OrderedDict()   # approval_id -> what is known of a hold, for what happens to it after
@@ -253,13 +253,14 @@ class Words:
     def _say(self, e):
         t, d = e["type"], e["data"]
         if t == "policy.decision":
+            self.calls.pop((e.get("run_id"), d.get("tool_use_id")), None)   # an earlier decision's words are not this one's
             ids, tool = d.get("rule_ids") or [], d.get("tool", "a tool")
             if d["decision"] == "deny":
                 return ("deny", f"Your agent tried this and Tracekit stopped it: {_why(ids)} ({_where(d)}).{_ids(ids)}",
                         call_frag(e))
             if d["decision"] == "ask":
                 self._keep(self.decisions, d.get("decision_id"), (tool, ids))
-                self._keep(self.calls, d.get("tool_use_id"), [tool, _why(ids), False])
+                self._keep(self.calls, (e.get("run_id"), d.get("tool_use_id")), [tool, _why(ids), False])
                 return None
             grant = (e.get("ext") or {}).get("grant")
             if "TK-GRANT" in ids and isinstance(grant, dict) and grant.get("id"):
@@ -270,7 +271,7 @@ class Words:
             risky = secret or any(known.get(i, {}).get("when") for i in ids)
             if risky:
                 what = "reading a secret" if secret else _why([i for i in ids if known.get(i, {}).get("when")])
-                self._keep(self.calls, d.get("tool_use_id"), [tool, what, True])
+                self._keep(self.calls, (e.get("run_id"), d.get("tool_use_id")), [tool, what, True])
                 return ("doing", f"Your agent is {what if secret else 'doing something risky: ' + what} ({_where(d)}).{_ids(ids)}",
                         call_frag(e))
             return None
@@ -317,11 +318,12 @@ class Words:
                 return "doing", (f"{who} allowed this: {why} ({tool}).{basis}{said} Undo it before it runs: "
                                  f"`tracekit approvals revoke {aid}`."), frag
             return "deny", f"{who} rejected this and it did not run: {why} ({tool}).{said} `tracekit approvals show {aid}`.", frag
-        if t == "approval.consumed" and e.get("tool_call_id") in self.calls:
-            self.calls[e["tool_call_id"]][2] = True
+        if t == "approval.consumed" and (e.get("run_id"), e.get("tool_call_id")) in self.calls:
+            self.calls[e["run_id"], e["tool_call_id"]][2] = True
             return None
-        if t == "ext" and d.get("name") == "approval.harness" and d.get("in_place_of_gap") and d.get("tool_call_id") in self.calls:
-            self.calls[d["tool_call_id"]][2:] = [True, APPS.get(d.get("harness"), "the app")]
+        if t == "ext" and d.get("name") == "approval.harness" and d.get("in_place_of_gap") and \
+                (e.get("run_id"), d.get("tool_call_id")) in self.calls:
+            self.calls[e["run_id"], d["tool_call_id"]][2:] = [True, APPS.get(d.get("harness"), "the app")]
             return None
         if t == "ext" and d.get("name") == "spool.window" and isinstance(d.get("lines"), int):
             self._keep(self.windows, (e.get("run_id"), e.get("run_seq")), [d, {"allowed": 0, "blocked": 0, "asked": 0}, 0])
@@ -337,7 +339,7 @@ class Words:
                     return self._window(e, key)
             return None
         if t == "tool.result":
-            call = self.calls.pop(d.get("tool_use_id"), None)
+            call = self.calls.pop((e.get("run_id"), d.get("tool_use_id")), None)
             if call and call[2] and d.get("ok"):
                 after = f" after you allowed it in {call[3]}" if len(call) > 3 else ""
                 return "did", f"Your agent just did this{after}: {call[1]} ({call[0]}).", call_frag(e)
