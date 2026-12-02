@@ -75,6 +75,8 @@ RESETS = {"TK-A043": [("--next", None), ("-:", None), ("-K", "/tmp/c"), ("--conf
                       ("--expand-request", "'{{m}}'"), ("--expand-config", "/tmp/c")]}
 # rules on one value or on a call's whole arguments: (tool, base arguments, exempt arguments, E, the key E stands for)
 CALLS = {
+    "TK-B012": ("browser_use:evaluate", {"code": "x"},
+                {"code": "document.title"}, "document.title", "code"),
     "TK-A058": ("Write", {"file_path": "/w/model.pth", "content": "x"},
                 {"file_path": "/w/site-packages/x.pth", "content": "x"}, "/w/site-packages/x.pth", "file_path"),
     "TK-A081": ("RemoteTrigger", {"action": "create"}, {"action": "list"}, "list", "action"),

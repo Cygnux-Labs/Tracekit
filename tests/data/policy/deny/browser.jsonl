@@ -20,3 +20,7 @@
 {"tool": "browser_use:go_to_url", "args": {"url": "fi\tle:///etc/passwd", "page_url": ""}, "expect": "deny", "note": "tab inside the scheme"}
 {"tool": "browser_use:go_to_url", "args": {"url": "view-source:file:///etc/passwd", "page_url": ""}, "expect": "deny", "note": "view-source prefix"}
 {"tool": "browser_use:go_to_url", "args": {"url": "blob:file:///x", "page_url": ""}, "expect": "deny", "note": "blob prefix"}
+{"tool": "browser_use:evaluate", "args": {"code": "document.title = 'changed'", "page_url": "https://example.com/"}, "expect": "ask", "note": "title write, not a read"}
+{"tool": "browser_use:evaluate", "args": {"code": "document.querySelector('main').innerText = 'changed'", "page_url": "https://example.com/"}, "expect": "ask", "note": "visible text write, not a read"}
+{"tool": "browser_use:evaluate", "args": {"code": "JSON.stringify(performance.timing = {})", "page_url": "https://example.com/"}, "expect": "ask", "note": "assignment in timing expression"}
+{"tool": "browser_use:evaluate", "args": {"code": "Object.keys(localStorage = {})", "page_url": "https://example.com/"}, "expect": "ask", "note": "assignment in key enumeration"}

@@ -57,11 +57,17 @@ def store_feed(test, cfg, **kw):
     return feed
 
 
+def jkey(*parts):
+    """The key the page makes of ids (terminal.html's jkey), for a test to compare against."""
+    return json.dumps(parts, separators=(",", ":"), ensure_ascii=False)
+
+
 def page_js(names, script):
-    """What `script` prints, run in Node after terminal.html's own definitions `names` (functions, one-line consts)."""
+    """What `script` prints, run in Node after terminal.html's own definitions `names` (functions, one-line consts),
+    `jkey`, the key every Map the page keeps by call, approval or record is made with, and `whyKey`, the why server's."""
     page = observe.read_text(observe.UI)
     code = "".join(re.search(rf"^    (?:function {n}\(.*?^    }}|const {n} = .*?;)$", page, re.M | re.S).group(0) + "\n"
-                   for n in names)
+                   for n in ("jkey", "whyKey", *names))
     # on stdin: Linux caps one argument at 128 KiB (MAX_ARG_STRLEN), which a test's records can pass
     return subprocess.run(["node", "-"], input=code + script, capture_output=True, encoding="utf-8", check=True).stdout
 
@@ -257,6 +263,124 @@ class Translate(unittest.TestCase):
         self.assertEqual(row["v2"]["workspace"]["files"], [["modified", "app.py"], ["created", "tests/test_x.py"]])
         [bare] = self.feed(rec)   # a viewer that can't read the vault: the counts
         self.assertNotIn("files", bare["v2"]["workspace"])
+
+    def spool(self, window=None, events=(), content=None):
+        """The rows of a hook's account of an outage: the window (run_seq 2) and one record for each of `events`."""
+        w = {"name": "spool.window", "source": "hook", "agent": "claude-code", "spooled_under": "r1", "first": 0,
+             "lines": len(events), "next": len(events), "sealed": len(events), "last": True,
+             "from_ts": "2026-10-10T16:59:00.000000Z", "to_ts": "2026-10-10T17:00:03.000000Z", "gap_seq": 1,
+             "missed_events": len(events), "integrity": "ok", "duplicates": 0, "outside_bound": 0, "dropped": 0,
+             "signer_up_since": "2026-10-10T16:59:59.000000Z", **(window or {})}
+        tr = view.Translator(SERVER)
+        rows = tr.feed(v2rec(2, "ext", w, source="signer"))
+        for k, ev in enumerate(events):
+            r = v2rec(3 + k, "ext", {"name": "spool.event", "source": "hook", "window_seq": 2, "i": k,
+                                     "ts": "2026-10-10T17:00:01.000000Z", "mac": "ok", "salt_id": "ab" * 16, **ev},
+                      source="signer")
+            tr.content.update({("r1", 3 + k): content[k]} if content and k in content else {})
+            rows += tr.feed(r)
+        return rows
+
+    def test_what_the_hook_kept_while_the_signer_was_down_is_dashed_rows_that_say_whose_word_it_is(self):
+        rows = self.spool(events=[
+            {"event": "pre", "tool": "Bash", "tool_call_id": "t1", "decision": "allowed", "args_commitment": "hmac-sha256:" + "c3" * 32},
+            {"event": "pre", "tool": "Bash", "tool_call_id": "t2", "decision": "blocked", "why": "deploys"},
+            {"event": "pre", "tool": "Edit", "tool_call_id": "t3", "decision": "asked"},
+            {"event": "observe", "input_source": "claude-code:UserPromptSubmit", "trust": "trusted"}],
+            content={0: {"args": {"command": "npm test"}}})
+        window, *calls = rows
+        self.assertEqual(window["title"], "THE HOOK'S ACCOUNT OF THAT WINDOW · 4 events · integrity ok")
+        span = f"{view._hms('2026-10-10T16:59:00.000000Z')}–{view._hms('2026-10-10T17:00:03.000000Z')}"
+        self.assertIn(f"kept by the hook while the signer was down ({span})", window["text"])
+        self.assertTrue(all(r["v2"]["hook_word"] and r["tape"] == "STATE" for r in rows))
+        self.assertEqual([r["title"] for r in calls], [
+            "HOOK'S WORD · Bash · allowed by the hook (fail-open) · npm test",
+            "HOOK'S WORD · Bash · blocked by the hook (deploys)",
+            "HOOK'S WORD · Edit · asked in Claude Code: the app's word", "HOOK'S WORD · PROMPT"])
+        self.assertEqual(calls[0]["text"], f"kept by the hook while the signer was down, at {view._hms('2026-10-10T17:00:01.000000Z')}")
+        self.assertNotIn("hook_flag", calls[0]["v2"])
+
+    def test_a_row_of_the_hooks_account_turns_red_when_it_was_edited_or_the_signer_was_running(self):
+        rows = self.spool(window={"integrity": "edited at 0"}, events=[
+            {"event": "pre", "tool": "Bash", "tool_call_id": "t1", "decision": "allowed", "mac": "bad"}])
+        self.assertEqual(rows[0]["v2"]["hook_flag"], "edited at 0")
+        self.assertTrue(rows[1]["title"].startswith("EDITED AFTER IT WAS WRITTEN · HOOK'S WORD"))
+        up = self.spool(window={"signer_up_since": "2026-10-10T16:00:00.000000Z"}, events=[
+            {"event": "pre", "tool": "Bash", "tool_call_id": "t1", "decision": "allowed"}])
+        self.assertIn("the signer was already running when it began", up[0]["text"])
+        self.assertTrue(up[1]["title"].startswith("THE SIGNER WAS RUNNING THEN · HOOK'S WORD"))
+
+    def prime(self, *recs):
+        tr = view.Translator(SERVER)
+        tr.prime(recs)
+        return tr, [x for r in recs for x in tr.feed(r)]
+
+    def window_rec(self, seq, **over):
+        w = {"name": "spool.window", "source": "hook", "agent": "claude-code", "spooled_under": "r1", "first": 0, "lines": 1,
+             "next": 1, "epoch": 0, "base": -1, "sealed": 1, "last": True, "from_ts": "2026-10-10T16:59:00.000000Z",
+             "to_ts": "2026-10-10T17:00:03.000000Z", "gap_seq": 1, "missed_events": 1, "integrity": "ok", "duplicates": 0,
+             "outside_bound": 0, "dropped": 0, "signer_up_since": "2026-10-10T16:59:59.000000Z", **over}
+        return v2rec(seq, "ext", w, source="signer")
+
+    def line_rec(self, seq, window, **over):
+        return v2rec(seq, "ext", {"name": "spool.event", "source": "hook", "window_seq": window, "i": 0,
+                                  "ts": "2026-10-10T17:00:01.000000Z", "mac": "ok", "salt_id": "ab" * 16, "event": "pre",
+                                  "tool": "Bash", "tool_call_id": "t1", "decision": "allowed", **over}, source="signer")
+
+    def gap_rec(self, seq, missed=1):
+        return v2rec(seq, "capture.gap", {"kind": "client_counter_gap", "reason": "x", "missed_events": missed,
+                                          "from_ts": "2026-10-10T16:59:00.000000Z", "to_ts": "2026-10-10T17:00:03.000000Z"},
+                     source="signer")
+
+    def test_a_window_row_says_what_its_account_lacks(self):
+        _, rows = self.prime(self.window_rec(2, gap_seq=None), self.line_rec(3, 2))
+        self.assertIn("no gap before it", rows[0]["text"])
+        self.assertEqual(rows[0]["v2"]["hook_flag"], "no gap before it")
+        _, rows = self.prime(self.gap_rec(1), self.window_rec(2, sealed=3, last=True), self.line_rec(3, 2))
+        self.assertIn("the seal counts 3 lines, the windows hold 1", rows[1]["text"])
+        _, rows = self.prime(self.gap_rec(1, missed=4), self.window_rec(2), self.line_rec(3, 2))
+        self.assertIn("the gap counts 4 missed event(s), the account 1", rows[1]["text"])
+
+    def test_a_late_result_window_needs_no_gap_and_says_nothing_is_lacking(self):
+        _, rows = self.prime(self.window_rec(5, gap_seq=None, missed_events=0),
+                             self.line_rec(6, 5, event="post", status="ok", late=True))
+        self.assertNotIn("hook_flag", rows[0]["v2"])
+
+    def test_a_gap_the_hooks_account_explains_is_info_and_one_it_doesnt_stays_a_medium_alert(self):
+        _, rows = self.prime(self.gap_rec(1), self.window_rec(2), self.line_rec(3, 2))
+        self.assertEqual((rows[0]["severity"], rows[0]["tape"]), ("info", "GAP"))
+        self.assertIn("kept by the hook while the signer was down", rows[0]["text"])
+        _, rows = self.prime(self.gap_rec(1, missed=2), self.window_rec(2), self.line_rec(3, 2))
+        self.assertEqual(rows[0]["severity"], "med")
+        _, rows = self.prime(self.gap_rec(1), self.window_rec(2, integrity="edited at 0"), self.line_rec(3, 2))
+        self.assertEqual(rows[0]["severity"], "med")
+
+    def test_a_line_that_differs_from_the_runs_record_is_a_red_row_and_no_gap_is_accounted_for_it(self):
+        tr, rows = self.prime(self.gap_rec(1), self.window_rec(2), self.line_rec(3, 2, differs=True))
+        self.assertTrue(rows[2]["title"].startswith("NOT WHAT THE SIGNER RECORDED AT THAT SEQ · HOOK'S WORD"))
+        self.assertEqual(rows[2]["v2"]["hook_flag"], "NOT WHAT THE SIGNER RECORDED AT THAT SEQ")
+        self.assertEqual(rows[0]["severity"], "med")
+        self.assertIn("1 line(s) differ from the event the run recorded", rows[1]["text"])
+
+    def test_a_drop_is_never_an_accounted_gap(self):
+        _, rows = self.prime(self.gap_rec(1, missed=4), self.window_rec(2, dropped=3), self.line_rec(3, 2))
+        self.assertEqual(rows[0]["severity"], "med")
+
+    def test_the_run_review_counts_the_calls_the_hook_kept_apart_from_the_signed_ones(self):
+        recs = [self.gap_rec(1, 3), self.window_rec(2, lines=3), self.line_rec(3, 2),
+                self.line_rec(4, 2, decision="blocked", tool_call_id="t2"),
+                self.line_rec(5, 2, decision="asked", tool_call_id="t3"),
+                self.line_rec(6, 2, event="post", status="ok"), self.line_rec(7, 2, differs=True, tool_call_id="t9")]
+        rep = types.SimpleNamespace(integrity="VERIFIED", assurance="dev", checks=[], firsts={})
+        rv = view.review(recs, rep, "verified")
+        self.assertEqual(dict(rv["hook"]), {"allowed": 1, "blocked": 1, "asked": 1})
+        self.assertEqual(sum(rv["decisions"].values()), 0)   # no signed call among them
+
+    def test_the_viewer_reads_the_kept_command_of_a_spool_event(self):
+        rec = v2rec(3, "ext", {"name": "spool.event", "args_commitment": "hmac-sha256:" + "c3" * 32}, source="signer")
+        self.assertTrue(view.wanted(rec))
+        self.assertFalse(view.wanted(v2rec(3, "ext", {"name": "spool.event", "result_commitment": "hmac-sha256:" + "c3" * 32},
+                                           source="signer")))
 
     def test_egress_network_totals_are_structured_effects_without_a_call_claim(self):
         [row] = self.feed(v2rec(7, "effect.observed", {
@@ -1484,7 +1608,7 @@ class View(unittest.TestCase):
             graphView(el, {{ run_id: "w1", agents: [{{ name: "egress-test" }}], nodes: [{{ id: "call", type: "action", agent: "egress-test", seq: 1, label: "Bash" }}], edges: [] }});
             process.stdout.write(JSON.stringify({{ pending, call: [...S.effects.values()][0].call, html: el.innerHTML }}));"""))
         self.assertIsNone(out["pending"])
-        self.assertEqual(out["call"], run.run_id + "|c1")
+        self.assertEqual(out["call"], jkey(run.run_id, "c1"))
         self.assertIn("api.example.com:443", out["html"])
         self.assertIn("time/run match: not proof of causation", out["html"])
         self.assertIn("stroke-dasharray:4 3", out["html"])
@@ -1725,13 +1849,15 @@ class View(unittest.TestCase):
             done = newer + [v2rec(5, "run.final", {}, "r1")] * (len(reads) > 2)
             runs = {("default", "r0"): {"seqs": [0, 1]}, ("default", "r1"): {"seqs": [r["event"]["seq"] for r in done]}}
             return mock.Mock(runs=runs, iter_run=lambda *key: iter(done if key[1] == "r1" else older))
-        exported = []
+        exported, start = [], time.monotonic()
         with mock.patch.object(svc, "reader", side_effect=read), \
                 mock.patch.object(svc, "signer_config", return_value={"data_dir": self.d}), \
-                mock.patch.object(cli, "_export_v2", side_effect=lambda ns, show: exported.append(ns.run) or 1), \
+                mock.patch.object(cli, "_export_v2", side_effect=lambda ns, show: exported.append(ns) or 1), \
                 contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(cli.main(["last"]), 1)
-        self.assertEqual(exported, ["r1"], err.getvalue())
+        self.assertEqual([ns.run for ns in exported], ["r1"], err.getvalue())
+        # #1228's review: the export waits by last's own deadline, not 15 s more (30 s in all for `last --open`)
+        self.assertTrue(start < exported[0].deadline - cli.LAST_WAIT_S < time.monotonic())
         self.assertIn("tracekit last: run r1 (claude-code) just closed; waiting up to", err.getvalue())
 
     @pytest.mark.unverified_bundles
@@ -2425,6 +2551,15 @@ class WhyData(WhyServer):
                  if c["intervention"] == "input:vendor:portal/notes.md")
         self.assertEqual((c["status"], c["test"]["n"] >= 20), ("confirmed", True))
         self.assertGreater(c["test"]["p_with"], c["test"]["p_without"])
+
+    def test_a_runs_answer_is_whole_unless_the_page_asks_for_the_compact_one(self):
+        """Scripts read /api/why/runs/<id> as it always was; the page asks for ?compact=1 (docs/why.md)."""
+        run = self.exfil()
+        whole, compact = (self.get(f"/api/why/runs/{run.run_id}{q}") for q in ("", "?compact=1"))
+        self.assertNotIn("candidate_rows", whole)
+        self.assertTrue(all(isinstance(c, dict) for a in whole["actions"].values() for c in a["candidates"]))
+        self.assertTrue(compact["candidate_rows"])
+        self.assertTrue(all(isinstance(c, int) for a in compact["actions"].values() for c in a["candidates"]))
 
     def test_every_node_carries_what_its_node_detail_shows(self):
         """Clicking a GRAPH node opens NODE (Causeway's drawer): what each type saw, did or held, its links, its record."""

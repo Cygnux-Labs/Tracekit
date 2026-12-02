@@ -938,12 +938,44 @@ def intervention_for(node: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def candidates(run: Run, g: Graph, action_node: str) -> List[Dict[str, Any]]:
+Upstream = Tuple[List[str], Callable[[str], int], Callable[[str], float]]
+
+
+def _upstream(g: Graph) -> Upstream:
+    """(the nodes in log order, a function giving the nodes upstream of a node over observed edges, g.ancestors, as a
+    bit per node of that list, a function giving the most a node's output reuses of it, over its observed edges), all
+    worked out once for the graph, as _reach does. A walk back from each action took cubic time on a run whose model
+    calls each see everything before them. A graph with an edge that runs back (none build_graph makes) is walked from
+    each node."""
+    order = sorted(g.nodes, key=lambda x: g.nodes[x]["seq"])
+    pos = {x: i for i, x in enumerate(order)}
+    reused: Dict[str, float] = {}
+
+    def reuse(x: str) -> float:
+        if x not in reused:
+            reused[x] = max((e.get("reuse", 0) for e in g.out_edges(x, ("observed",))), default=0)
+        return reused[x]
+
+    up: Dict[str, int] = {}
+    for x in order:
+        m = 0
+        for e in g.in_edges(x, ("observed",)):
+            if e["src"] not in up:
+                return order, lambda x: sum(1 << pos[y] for y in g.ancestors(x)), reuse
+            m |= up[e["src"]] | 1 << pos[e["src"]]
+        up[x] = m
+    return order, up.__getitem__, reuse
+
+
+def candidates(run: Run, g: Graph, action_node: str, upstream: Optional[Upstream] = None) -> List[Dict[str, Any]]:
     """Every upstream input and message channel of an action, with what is known about it:
     confirmed (tested, CI excludes 0), ruled-out (tested, any effect bounded below the minimum of
-    interest), inconclusive (tested, the interval is too wide to say), or untested."""
+    interest), inconclusive (tested, the interval is too wide to say), or untested. `upstream`: _upstream(g), when
+    the caller asks for many actions of one graph."""
     ev = g.nodes[action_node]["event"]
-    anc = g.ancestors(action_node, ("observed",))
+    order, up, reuse_of = upstream or _upstream(g)
+    anc_nodes = list(_bits(up(action_node), order))   # in log order
+    anc = set(anc_nodes)
     hit_cache: Dict[str, bool] = {}
 
     def targets_this(spec: str) -> bool:
@@ -966,7 +998,7 @@ def candidates(run: Run, g: Graph, action_node: str) -> List[Dict[str, Any]]:
         return match_cache[spec]
 
     rows, seen = [], set()
-    for nid in sorted(anc, key=lambda x: g.nodes[x]["seq"]):
+    for nid in anc_nodes:
         node = g.nodes[nid]
         spec = intervention_for(node)
         if not spec or spec in seen:
@@ -986,7 +1018,7 @@ def candidates(run: Run, g: Graph, action_node: str) -> List[Dict[str, Any]]:
             status = "untested"
         else:
             status = _settled(best)
-        reuse = max((e.get("reuse", 0) for e in g.out_edges(nid, ("observed",))), default=0)
+        reuse = reuse_of(nid)
         rows.append({"node": nid, "label": node["label"], "kind": node["type"], "agent": node["agent"],
                      "trust": node.get("trust", "trusted"), "intervention": spec, "status": status,
                      "role": _role(best) if status in ("confirmed", "contributing") and best.get("p_with") is not None
@@ -1023,14 +1055,21 @@ def lineage(g: Graph, action_node: str) -> List[List[str]]:
     shortest paths, all from one search back from the action."""
     nxt: Dict[str, Optional[str]] = {action_node: None}   # each ancestor's next step towards the action
     q = deque([action_node])
+    inputs: List[str] = []   # the inputs found, nearest first, and the untrusted ones among them
+    hot: List[str] = []
     while q:
         x = q.popleft()
         for e in g.in_edges(x, ("observed",)):
             if e["src"] not in nxt:
                 nxt[e["src"]] = x
                 q.append(e["src"])
-    roots = [n for n in nxt if g.nodes[n]["type"] == "input" and g.nodes[n].get("trust") == "untrusted"] or \
-            [n for n in nxt if g.nodes[n]["type"] == "input"]   # nearest first: nxt is in search order
+                if g.nodes[e["src"]]["type"] == "input":
+                    inputs.append(e["src"])
+                    if g.nodes[e["src"]].get("trust") == "untrusted":
+                        hot.append(e["src"])
+        if len(hot) >= LINEAGE_CHAINS:   # the chains are of the nearest: the rest of the graph can't change them
+            break
+    roots = hot or inputs
     return [Graph.path(nxt, r)[::-1] for r in sorted(roots[:LINEAGE_CHAINS], key=lambda x: g.nodes[x]["seq"])]
 
 
@@ -1062,8 +1101,9 @@ def alerts(run: Run, g: Graph) -> List[Dict[str, Any]]:
         prov = arg_provenance(run, g, ev, memo)
         bad = [p for p in prov if p["status"] == "untrusted-only" and not p.get("in_text")]
         quoted = [p for p in prov if p["status"] == "untrusted-only" and p.get("in_text")]
-        untrusted_up = [g.nodes[a]["label"] for a in g.ancestors(nid, ("observed",))
-                        if g.nodes[a]["type"] == "input" and g.nodes[a].get("trust") == "untrusted"] \
+        untrusted_up = [g.nodes[a]["label"]   # in the run's order, since a set's order changes with the hash seed
+                        for a in sorted((a for a in g.ancestors(nid, ("observed",)) if g.nodes[a]["type"] == "input"
+                                         and g.nodes[a].get("trust") == "untrusted"), key=lambda a: (g.nodes[a]["seq"], a))] \
             if sens and not bad and ev.get("status") != "blocked" else []   # read only by the review alert
         base = {"node": nid, "tool": ev["tool"], "agent": ev["agent"], "seq": ev["seq"],
                 "target": suggest_target(run, ev, prov), "sensitive": sens}
@@ -1238,12 +1278,12 @@ def investigation(run: Run) -> Dict[str, Any]:
     """Everything the investigation app needs for one run."""
     g = build_graph(run)
     al = alerts(run, g)
-    actions, memo = {}, {}
+    actions, memo, upstream = {}, {}, _upstream(g)
     for nid, n in g.nodes.items():
         if n["type"] == "action":
             ev = n["event"]
             prov = arg_provenance(run, g, ev, memo)
-            actions[nid] = {"provenance": prov, "candidates": candidates(run, g, nid),
+            actions[nid] = {"provenance": prov, "candidates": candidates(run, g, nid, upstream),
                             "lineage": lineage(g, nid), "target": suggest_target(run, ev, prov),
                             "sensitive": is_sensitive(run, ev)}
     return {"graph": g, "alerts": al, "summary": run_summary(run, g, al), "timeline": timeline(run),

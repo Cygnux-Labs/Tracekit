@@ -141,7 +141,7 @@ class Typed(unittest.TestCase):
             self.assertEqual(failclosed.decide("Bash", {"command": text}, None, text)[0], not runs, repr(text))
         self.assertEqual(failclosed.decide("Bash", {"command": "t push origin main\n",
                                                     "typed_line": PUSH_MAIN + "\n"}, None, "t push origin main\n"),
-                         (True, "pushes to main"))
+                         (True, "pushes to main", False))
 
 
 class Decide(unittest.TestCase):
@@ -163,10 +163,18 @@ class Decide(unittest.TestCase):
         with mock.patch.object(failclosed, "DEV_PACK", self.open_pack):
             for tool, args, want in CLASSED:
                 self.assertEqual(failclosed.decide(tool, args, self.open_pack),
-                                 (True, "a command the hook can't read" if want == "unreadable" else want), tool)
+                                 (True, "a command the hook can't read" if want == "unreadable" else want, False), tool)
             self.assertFalse(self.blocked(self.hold, self.open_pack))   # (the edited pack holds nothing else)
             for call in ROUTINE:
                 self.assertFalse(self.blocked(call, self.open_pack), call)
+
+    def test_a_call_the_policy_holds_is_asked_and_one_it_denies_or_a_class_blocks_is_not(self):
+        """`asked` is what an app that can ask puts to its own prompt: only a hold, never a deny or a class."""
+        edit = {"file_path": "/home/u/.bashrc", "old_string": "a", "new_string": "b"}
+        self.assertEqual(failclosed.decide("Edit", edit), (True, "TK-A010", True))
+        self.assertEqual(failclosed.decide("Bash", {"command": "sudo apt install x"})[::2], (True, False))   # a deny
+        self.assertEqual(failclosed.decide("Bash", {"command": PUSH_MAIN})[::2], (True, False))   # a class
+        self.assertEqual(failclosed.decide("Bash", {"command": "ls"}), (False, None, False))
 
     def test_an_unreadable_policy_reads_the_dev_pack(self):
         root_only = os.path.join(self.dir, "operator.yaml")
@@ -174,7 +182,7 @@ class Decide(unittest.TestCase):
         os.chmod(root_only, 0)
         if os.access(root_only, os.R_OK):
             self.skipTest("root reads any file")
-        blocked, why = failclosed.decide(*self.hold, root_only)
+        blocked, why, _ = failclosed.decide(*self.hold, root_only)
         self.assertTrue(blocked)
         self.assertRegex(why, r"^TK-")
         self.assertFalse(self.blocked(ROUTINE[0], root_only))
@@ -207,10 +215,10 @@ class Decide(unittest.TestCase):
     def test_a_policy_that_fails_on_a_call_blocks_it(self):
         from tracekit.signer import service
         with mock.patch.object(service, "evaluate", side_effect=RuntimeError("a bug the call reaches")):
-            self.assertEqual(failclosed.decide("Bash", {"command": "ls"}, None),
+            self.assertEqual(failclosed.decide("Bash", {"command": "ls"}, None)[:2],
                              (True, "the policy failed on this call"))
         with mock.patch.object(failclosed.Engine, "decide", side_effect=RuntimeError("engine")):
-            self.assertEqual(failclosed.decide("Bash", {"command": "ls"}, None), (True, "TK-ENGINE-ERROR"))
+            self.assertEqual(failclosed.decide("Bash", {"command": "ls"}, None)[:2], (True, "TK-ENGINE-ERROR"))
 
     def test_with_no_policy_that_loads_the_classes_still_block(self):
         with mock.patch.object(failclosed, "DEV_PACK", os.path.join(self.dir, "missing.yaml")):

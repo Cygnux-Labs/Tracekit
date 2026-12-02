@@ -146,7 +146,7 @@ Live constraints are experimental.
 | Pack | For | Examples |
 |---|---|---|
 | `coding` | Coding agents on a laptop | Deny privilege escalation, force pushes, recursive deletes of root or home, writing credential files, touching Tracekit's own files. Ask before destroying a deployment or database, deleting a remote Git branch, leaving the agent's sandbox, and adding autostart entries or Git hooks. Unknown tools are flagged |
-| `browser` | Browser agents | Deny `file:` URLs and internal addresses; ask before uploads, typing on sites off the allowlist and running the agent's own page JavaScript |
+| `browser` | Browser agents | Deny `file:` URLs and internal addresses; ask before uploads and typing on sites off the allowlist; `dev.yaml` and `strict.yaml` ask before all page JavaScript, while the server default exempts only the exact TK-B012 read list |
 | `server` | Server agents (extends the others) | Deny cloud metadata access, secrets in arguments and credential files; unknown tools are held for a person; detection in shadow mode |
 | `strict` | Server agents where a person sees every change first | `server`, plus: pushes, installs, publishes, `docker run`, applies, network commands and environment changes ask, and a shell command the parser can't read is denied |
 | `server-data` | SQL tools | Deny DROP, TRUNCATE, DELETE without WHERE, privilege changes, SQL that reaches the server's shell or files |

@@ -220,8 +220,16 @@ agent sees.
 | TK-B003 | deny | navigating to localhost, a name without a dot, or `.internal`/`.local`/`.svc` hosts |
 | TK-B010 | ask | `upload_file` |
 | TK-B011 | ask | `input` on a page outside the allowlist (`example.com` as shipped), or with no page |
-| TK-B012 | ask | `evaluate`: JavaScript the agent runs in the page, which can submit a form or send data anywhere, past every other rule |
+| TK-B012 | ask | `evaluate`: all JavaScript in `browser.yaml`, `dev.yaml` and `strict.yaml`; `server.yaml` exempts only exact reads of the page title, `body`/`main`/`article` `innerText` (optionally sliced to a decimal bound), serialized performance timing, or localStorage key names; those exempt calls carry the `page_javascript` flag |
+| TK-B013 | flag | The exact `evaluate` reads exempted by `server.yaml`, labeled `page_javascript` |
 | TK-P003 | ask | data sent to a host that only untrusted content named: typing (`input`, `send_keys`, `select_dropdown`), an upload, or a navigation with a query string (`navigate`, `go_to_url`) |
+
+The server default redefines TK-B012 with that exact read allowlist. The browser pack, laptop `dev.yaml`, and `strict.yaml`
+keep the unconditional ask. An allowed `body`, `main`, or `article` can itself be unrendered. In that case
+[`innerText`](https://html.spec.whatwg.org/multipage/dom.html#the-innertext-idl-attribute) returns descendant text,
+including inline script text, and the read can run without approval. The signer checks the call's syntax. Page code
+can replace getters or methods, and reads can expose sensitive page data. Redefine TK-B012 without its `unless` to
+turn the exception off, as `strict.yaml` does.
 
 `extends` takes relative paths only, so your policy reaches the pack as a file next to it. Copy it there:
 
@@ -242,7 +250,7 @@ ask:
     unless: '^https://([A-Za-z0-9.-]*\.)?(shop\.example|intranet\.example)\.?(:[0-9]+)?([/?#]|$)'
 ```
 
-To let `evaluate` run without a person, move TK-B012 to `flag` (it runs and is marked): a rule with the same id
+To let other `evaluate` calls run without a person, move TK-B012 to `flag` (it runs and is marked): a rule with the same id
 replaces the pack's, in any section. To hold only typing and uploads to untrusted hosts, not navigations, redefine
 TK-P003 (in a policy that also extends the HTTP packs, this one rule replaces theirs too):
 
@@ -257,7 +265,7 @@ ask:
 
 **A rule on a click covers the click, not the request it makes.** A deny on clicking "Permanently delete" (`click`
 whose `page_url` is the delete page) doesn't stop `navigate` to the URL that button submits to
-(`deleted.html?confirm=yes`), nor `evaluate` submitting the form (TK-B012 holds that). Deny the state-changing URL
+(`deleted.html?confirm=yes`), nor non-allowlisted `evaluate` submitting the form (TK-B012 holds that). Deny the state-changing URL
 itself as well, on navigations:
 
 ```yaml
