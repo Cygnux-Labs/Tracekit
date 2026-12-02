@@ -499,11 +499,11 @@ class RealSigner(unittest.TestCase):
                 self.tearDown()
                 self.setUp()
                 events = self.session_end_events(transcript)
-                # a transcript that never appears is a tailer_lost gap too, sent by the tailer once it sees the
-                # session end (within a second): whether it lands before this read is the tailer's timing, not
-                # what the test asserts
+                # a transcript that never appears is a tailer_lost gap too, sent by the tailer (only a named transcript
+                # starts one) once it sees the session end, within a second: whether it lands before this read is the
+                # tailer's timing, not what the test asserts
                 self.assertEqual([e["data"]["kind"] for e in events
-                                  if e["type"] == "capture.gap" and e["data"]["kind"] != "tailer_lost"],
+                                  if e["type"] == "capture.gap" and (transcript is None or e["data"]["kind"] != "tailer_lost")],
                                  ["executed_against_policy"])
                 self.assertEqual([e["type"] for e in events if e["type"] == "approval.abandoned"], [])
                 self.assertEqual([e["data"]["ok"] for e in events if e["type"] == "tool.result"], [False])
