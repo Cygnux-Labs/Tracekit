@@ -108,6 +108,10 @@ signer.yaml:
     webhook: [{url: https://siem.example.org/tracekit, format: ocsf, events: [deny, approval, gap, tamper, incident],
                secret_file: webhook.secret}]  # OCSF events, HMAC-signed, off the writer (tracekit.signer.webhook);
                                              # incident records at least once, also to Slack ({format: slack})
+    notices: {events: [ask, deny, doing, did, gap, incident], desktop: true, feed: true,
+              slack: {secret_file: slack.url},
+              email: {server: smtp.example.org, port: 587, from: tracekit@example.org, to: ops@example.org,
+                      security: starttls, secret_file: smtp.secret}}   # chmod 600; username and password, one per line
     suspensions: /shared/suspensions.json    # the operator-managed suspension list, shared by replicas (default
                                              # data_dir/suspensions.json); read again whenever it changes
     content: {retain: false, retention_days: 30, max_record_bytes: 1048576}   # the content vault (below)
