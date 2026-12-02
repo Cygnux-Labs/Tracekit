@@ -487,9 +487,13 @@ class TestTheSameCallExactly(Case):
         for precedent, near in (
                 (bob, [self.sql("UPDATE users SET role = 'admin' WHERE name = 'mallory'"),   # other literals
                        self.sql(bob["args"]["sql"], "prod")]),   # another non-command argument
-                (self.sql('DELETE FROM "test"."t"'), [self.sql('DELETE FROM "prod"."t"')]),   # other identifiers
-                ({"tool": "run_tool", "args": {"command": "/tmp/x/reboot"}},   # another program of the same name
-                 [{"tool": "run_tool", "args": {"command": "/sbin/reboot"}}]),
+                # (TK-A062 alone holds each of these: the signer also decides an unmapped tool's SQL as a SQL call's and
+                # its command as a shell line's, so a DELETE with no WHERE is denied as TK-DB003 denies it, and a bare
+                # reboot is held by TK-A099 too, beyond the AI approver's precedents)
+                (self.sql('DELETE FROM "test"."t" WHERE id = 1'),   # other identifiers
+                 [self.sql('DELETE FROM "prod"."t" WHERE id = 1')]),
+                ({"tool": "run_tool", "args": {"command": "/tmp/x/deploy --all"}},   # another program of the same name
+                 [{"tool": "run_tool", "args": {"command": "/usr/local/bin/deploy --all"}}]),
                 ({"tool": "Bash", "args": {"command": HELD}}, [   # a foreground line, run in the background
                     {"tool": "Bash", "args": {"command": HELD, "run_in_background": True}},
                     {"tool": "Bash", "args": {"command": HELD, "workdir": "/etc"}},   # in another folder
