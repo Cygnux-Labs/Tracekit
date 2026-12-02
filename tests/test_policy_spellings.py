@@ -138,6 +138,18 @@ class Spellings(unittest.TestCase):
                     self.assertNotIn("TK-ENGINE-ERROR", d["rule_ids"], d)
                     self.assertEqual((d["verdict"], d["rule_ids"]), (twin["verdict"], twin["rule_ids"]))
 
+    def test_a_glob_read_of_a_file_the_line_wrote_is_crafted_text(self):
+        """`cat $X > g` with X='*' reads every file in the directory, among them f that the line wrote with a
+        subscript that runs a command; g's text is crafted, so the arithmetic that reads it is unread: asked on the dev
+        pack, denied on strict, on both engines. The check is `any(globs) and made` (the word's expansion globs), not
+        the word's literal pattern: `$X` has none."""
+        command = "echo 'a[$(id)]' > f; X='*'; cat $X > g; echo $(( $(cat g) ))"
+        for pack, name, e in engines(("dev.yaml", "strict.yaml")):
+            with self.subTest(pack=pack, engine=name):
+                d = e.decide("Bash", {"command": command})
+                self.assertEqual((d["verdict"], d["rule_ids"]),
+                                 ("deny" if pack == "strict.yaml" else "ask", ["TK-SHELL-PARSE"]), d)
+
     def test_a_shell_call_is_read_in_its_own_working_directory_and_environment_on_every_reading(self):
         """The signer read a shell call's working directory only under the tool's own name: an MCP server's shell tool
         (mcp__srv__shell, read as `shell` by its bare name), a class hint of shell, and the spellings workingDirectory,
