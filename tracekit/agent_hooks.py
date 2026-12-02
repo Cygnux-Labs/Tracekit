@@ -852,14 +852,14 @@ def _openclaw_url_path(url, windows):
     return path
 
 
-def _openclaw_path(path, cwd, *, file_input=True):
+def _openclaw_path(path, cwd, *, file_input=True, decode_url=False):
     """Resolve the tool's path against the workspace the Gateway supplied, never the hook process's directory."""
     if not isinstance(path, str) or not path:
         return None
     if file_input:
         path = path.removeprefix("@")
     paths = ntpath if ntpath.splitdrive(cwd if isinstance(cwd, str) and cwd else path)[0] else posixpath
-    if file_input and path.startswith("file://"):
+    if decode_url and path.startswith("file://"):
         path = _openclaw_url_path(path, paths is ntpath)
     elif file_input and (path == "~" or path.startswith("~/") or paths is ntpath and path.startswith("~\\")):
         path = os.path.expanduser(path)
@@ -870,13 +870,13 @@ def _openclaw_path(path, cwd, *, file_input=True):
     return paths.normpath(paths.join(cwd, path)) if isinstance(cwd, str) and paths.isabs(cwd) else None
 
 
-def _openclaw_file_paths(path, cwd):
+def _openclaw_file_paths(path, cwd, *, patch=False):
     if not isinstance(path, str):
         return []
-    # OpenClaw's read/write/edit parameter validation runs inside execute(), after before_tool_call.
-    path = re.sub(r"</arg_value>>+\Z", "", path)
-    path = re.sub(r"\.(doc|ppt|xls)(?:odex|codex|xodex|xcodex)\Z", lambda m: f".{m[1].lower()}x", path, flags=re.I)
-    resolved = _openclaw_path(path, cwd)
+    if not patch:   # read/write/edit validate inside execute(), after before_tool_call; apply_patch reads its paths as-is
+        path = re.sub(r"</arg_value>>+\Z", "", path)
+        path = re.sub(r"\.(doc|ppt|xls)(?:odex|codex|xodex|xcodex)\Z", lambda m: f".{m[1].lower()}x", path, flags=re.I)
+    resolved = _openclaw_path(path, cwd, decode_url=not patch)
     if not resolved:
         return []
     untagged = path[1:]
@@ -886,6 +886,46 @@ def _openclaw_file_paths(path, cwd):
         # OpenClaw can keep a literal @ relative path if it or its first directory exists. Decide both readings.
         return [resolved, _openclaw_path("./" + path, cwd)]
     return [resolved]
+
+
+_OPENCLAW_NAMED_KEYS = {"enter": "\r", "return": "\r", "tab": "\t", "space": " ", "escape": "\x1b", "esc": "\x1b",
+                        "bspace": "\x7f", "backspace": "\x7f"}
+_OPENCLAW_ESCAPE_KEYS = (frozenset(("up down right left home end pageup pgup ppage pagedown pgdn npage "
+                                  "insert ic delete del dc btab kpenter").split())
+                         | {f"f{i}" for i in range(1, 13)} | {f"kp{c}" for c in "0123456789/*-+."})
+
+
+def _openclaw_ctrl(char):
+    if char == "?":
+        return "\x7f"
+    if char == " ":
+        return "\x00"
+    upper = char.upper()[0]
+    return chr(ord(upper) & 31) if "@" <= upper <= "_" else char
+
+
+def _openclaw_key(key):
+    key = key.strip(JS_SPACE)
+    if len(key) == 2 and key.startswith("^"):
+        control = _openclaw_ctrl(key[1])
+        if control != key[1]:
+            return control
+    modifiers = set()
+    while len(key) > 2 and key[1] == "-" and key[0].lower() in ("c", "m", "s"):
+        modifiers.add(key[0].lower())
+        key = key[2:]
+    name = key.strip(JS_SPACE).lower()
+    # lean: render literal keys and fixed controls; escape sequences need only ESC until the guard can model them
+    if name in _OPENCLAW_ESCAPE_KEYS or name == "tab" and "s" in modifiers:
+        return "\x1b"
+    text = _OPENCLAW_NAMED_KEYS.get(name, key)
+    if len(text) != 1 or ord(text) > 0xffff:   # OpenClaw sends unknown multi-character tokens literally (UTF-16 length)
+        return text
+    if "s" in modifiers and "a" <= text <= "z":
+        text = text.upper()
+    if "c" in modifiers:
+        text = _openclaw_ctrl(text)
+    return ("\x1b" if "m" in modifiers else "") + text
 
 
 def _openclaw_key_text(ti):
@@ -904,9 +944,7 @@ def _openclaw_key_text(ti):
         decoded = bytes(int(item, 16) for item in tokens).decode("utf-8")
     except UnicodeDecodeError:
         return None
-    # lean: render the known text and line-ending keys; cursor-dependent keys still require approval as typed input
-    names = {"enter": "\n", "c-m": "\n", "space": " ", "tab": "\t"}
-    typed = "".join(names.get(k.lower(), k) for k in (key.strip(JS_SPACE) for key in keys))
+    typed = "".join(_openclaw_key(key) for key in keys)
     return (literal + decoded + typed).replace("\r", "\n")
 
 
@@ -1225,16 +1263,15 @@ def tool(harness, name, ti, *, cwd=None, code_mode=False):
             files = _openclaw_file_paths(ti.get("path"), cwd)
             ti["paths"], ti["file_path"] = files, files[0] if files else None
         elif name == "apply_patch":   # Codex's patch format, in `input`
-            files = [_openclaw_path(f, cwd) for f in _patch_files(str(ti.get("input") or ""))]
-            if not all(files):
-                files = []   # a patch must be decided on all its paths
+            targets = [_openclaw_file_paths(f, cwd, patch=True) for f in _patch_files(str(ti.get("input") or ""))]
+            files = [f for paths in targets for f in paths] if all(targets) else []   # decide on every target or none
             ti["paths"], ti["file_path"] = files, files[0] if files else None
         elif name == "process" and action in ("write", "paste"):   # text typed into a running process, as Devin's
             text = ti.get("data" if action == "write" else "text")   # write_to_process
             ti["command"] = text.replace("\r", "\n") if isinstance(text, str) else None
             return "Bash", ti
-        elif name == "process" and action == "send-keys":   # printable keys read as text, Enter as a line end; always
-            ti["command"] = _openclaw_key_text(ti)   # marked typed, so the v2 engine holds it, named keys included
+        elif name == "process" and action == "send-keys":
+            ti["command"] = _openclaw_key_text(ti)
             ti["typed"] = True
             return "Bash", ti
         elif name == "process" and action == "submit":   # sends Enter to input the hook can't see
@@ -2119,7 +2156,7 @@ def _blocked(harness, p, raw="", line=None):
         if need:
             return (f"Blocked by Tracekit: OpenClaw's {name[:64]} call names no {need}, which Tracekit decides it "
                     "on, so it can't decide this call.")
-        if name == "process" and ti.get("action") in ("write", "paste"):   # typed into a running process, as Devin's
+        if name == "process" and ti.get("action") in ("write", "paste", "send-keys"):
             action = "process " + ti["action"]
             why = _typed("OpenClaw's", action, ti["command"], devin=True) or line and _typed(
                 "OpenClaw's", action, line.replace(UNKNOWN, ""), devin=True)

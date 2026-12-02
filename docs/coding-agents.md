@@ -853,12 +853,13 @@ and missing results are recorded as failed outcomes.
 `Bash`; `read`, `write` and `edit` are `Read`, `Write` and `Edit` on their `path`; `apply_patch` is an `Edit` of every
 file its patch names; `web_fetch` is `WebFetch`; other tools keep their names. `process` `write` and `paste` are `Bash`
 with their text as the command, combined with unfinished input in that process when deciding it. `send-keys` is read
-as literal text, hex bytes decoded as UTF-8, then keys. `send-keys` and `submit` are `Bash` marked typed, which the v2
-engine holds for a person unless the policy denies them; the v1 hook blocks them. `kill`, `list`, `poll`, `log`, `clear`
-and `remove` stay `process`. The hook allows only the recorded `terminal` actions (`list` and `close`). It uses OpenClaw's
-configured agent workspace to resolve relative file paths and the trimmed `exec` working directory. It decides file
-references after removing the leading `@` marker or decoding a local `file://` URL. Where a file tool may keep a literal
-`@` in a relative path, the policy checks both paths.
+as literal text, hex bytes decoded as UTF-8, then keys. The hook rejects line-editing control bytes in `send-keys` as
+it does for `write` and `paste`. `send-keys` and `submit` are `Bash` marked typed, which the v2 engine holds for a person
+unless the policy denies them; the v1 hook blocks them. `kill`, `list`, `poll`, `log`, `clear` and `remove` stay
+`process`. The hook allows only the recorded `terminal` actions (`list` and `close`). It uses OpenClaw's configured
+agent workspace to resolve relative paths and the trimmed `exec` working directory. `read`, `write` and `edit` decode
+local `file://` URLs; `apply_patch` treats them as literal paths. For all four tools, the policy checks both readings
+when OpenClaw may keep a leading `@` in a relative path.
 A call whose required path, URL, command or working directory can't be established is denied in the hook.
 
 **Code Mode.** The plugin uses the Gateway's `toolKind` to identify a Code Mode `exec`. The wrapper is recorded as the

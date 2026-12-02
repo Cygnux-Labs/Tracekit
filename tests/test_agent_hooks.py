@@ -1910,9 +1910,10 @@ class OpenHandsTools(unittest.TestCase):
         t = lambda ti: agent_hooks.tool("openclaw", "process", ti)
         self.assertEqual(t({"action": "write", "sessionId": "p", "data": "a\r"})[1]["command"], "a\n")
         self.assertEqual(t({"action": "paste", "sessionId": "p", "text": "ls\n"})[0], "Bash")
-        for enter in ("Enter", "C-m"):
-            name, ti = t({"action": "send-keys", "sessionId": "p", "keys": ["h", "i", enter]})
-            self.assertEqual((name, ti["command"], ti["typed"]), ("Bash", "hi\n", True))
+        for enter in ("Enter", "Return", "^M", "C-m", "C-j", "^J"):
+            with self.subTest(enter=enter):
+                name, ti = t({"action": "send-keys", "sessionId": "p", "keys": ["h", "i", enter]})
+                self.assertEqual((name, ti["command"], ti["typed"]), ("Bash", "hi\n", True))
         args = {"action": "send-keys", "sessionId": "p", "literal": "echo caf", "hex": [" 0XC3 ", "a9"],
                 "keys": ["Space", "x", "enter"]}
         name, ti = t(args)
@@ -1979,7 +1980,9 @@ class OpenHandsTools(unittest.TestCase):
     def test_openclaw_apply_patch_is_an_edit_of_every_file_it_names(self):
         patch = "*** Begin Patch\n*** Add File: file:///w/a%2Etxt\n+x\n*** Delete File: @../notes.txt\n*** End Patch"
         name, ti = agent_hooks.tool("openclaw", "apply_patch", {"input": patch}, cwd="/w/workspace")
-        self.assertEqual((name, ti["file_path"], ti["paths"]), ("Edit", "/w/a.txt", ["/w/a.txt", "/w/notes.txt"]))
+        literal_url = "/w/workspace/file:/w/a%2Etxt"
+        self.assertEqual((name, ti["file_path"], ti["paths"]),
+                         ("Edit", literal_url, [literal_url, "/w/notes.txt", "/w/workspace/@../notes.txt"]))
 
     def test_apply_patch_is_an_edit_of_every_file_it_names(self):
         tool, ti = agent_hooks.tool("openhands", "apply_patch", {"patch": PATCH.format(".env"), "kind": "ApplyPatchAction"})
