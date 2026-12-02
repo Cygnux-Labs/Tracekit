@@ -329,6 +329,10 @@ class ReceiverSemantics(unittest.TestCase):
                 self.assertEqual(code, 400)
                 self.assertIn(b"UTF-8", out)
                 self.assertEqual(sink.events, [])
+        code, _, out = otlp.handle_traces(otlp.Receiver(FakeSink(), mapper()), b'{"resourceSpans": [],}',
+                                          "application/json", None)
+        self.assertEqual(code, 400)
+        self.assertNotIn(b"UTF-8", out)   # a UTF-8 body's syntax error isn't blamed on its encoding
 
     def test_a_name_an_exporter_gives_is_kept_as_sent_but_for_a_lone_surrogate(self):
         """A lone surrogate (it can't be canonicalised) is replaced; a control or bidi character is kept as sent."""

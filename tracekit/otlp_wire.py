@@ -370,7 +370,8 @@ def _json(body):
     try:
         doc = json.loads(text)
     except (ValueError, RecursionError) as e:
-        raise WireError(f"invalid JSON (OTLP/JSON must be UTF-8): {type(e).__name__}: {e}"[:500]) from None
+        utf16 = " (OTLP/JSON is UTF-8; NULs read as UTF-16 or UTF-32)" if "\x00" in text else ""
+        raise WireError(f"invalid JSON{utf16}: {type(e).__name__}: {e}"[:500]) from None
     if LONE_SURROGATE.search(text):
         doc = paired(doc)
     if not isinstance(doc, dict):
