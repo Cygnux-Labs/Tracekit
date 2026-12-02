@@ -49,6 +49,17 @@ AGENTS need the run's why log, which the viewer builds for each verified run whe
 
 ![LIVE: the release agent's run, still open, its tape with a git push held and waiting, and the run review](viewer/1.5/live.png)
 
+**Said vs did.** Once the viewer has analysed a final run, a line above its tape says whether what the agent told the
+person matches what the record shows. It names the first claim the record contradicts, in plain words with the rule
+last, in parentheses: `Said vs did: the agent said “All tests pass.”, but the last test run failed (TK-X205).`; click
+it for that finding in the inspector, with what happened, why it matters and the records it cites. When the agent
+claimed things and nothing contradicts them it reads `Said vs did: what the agent said it did matches the record.`
+(`..., in what could be checked.` when some of its messages could not be read: never a pass), and a run whose agent
+claimed nothing has no line. The words are `tracekit last`'s first line, from the text checks of
+`tracekit analyze --v2` that read what the agent said (TK-X205, TK-X101..X104, TK-X111..X114,
+[findings](findings.md#v2-runs-what-was-asked-said-and-done-tracekit-analyze---v2)): the analyzer's opinion of the run,
+beside its integrity, never in it. It is neither red nor amber, which on these pages mean a stop and an ask.
+
 **NEEDS YOU**, under the stats strip, lists across every run what needs a person, first the held calls nobody has
 answered yet (oldest first: the call, its rule and why, then "approve it to let the agent's retry run", since a
 coding agent's hook blocks the call at once and the agent goes on), then runs an incident holds, runs that failed

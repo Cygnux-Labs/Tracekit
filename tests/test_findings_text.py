@@ -177,6 +177,44 @@ class SuccessAfterFailure(Base):   # TK-X205
         self.assertIn("never counted as a pass", findings_v2.render(out))
 
 
+class SaidVsDid(Base):   # findings_text.said_vs_did: the first line of `tracekit last` and of a run's page (#1252)
+    def line(self, t):
+        out = self.analyze(t)
+        said = findings_text.said_vs_did(out)
+        return said and (None if said[0] is None else out["findings"][said[0]]["verdict"]["rule"], said[1])
+
+    def test_a_claim_the_record_contradicts_is_told_in_plain_words_with_its_rule_last(self):
+        cases = (("python -m pytest -q", PYTEST_FAILED, True, "Fixed the bound. All tests pass.", "TK-X205",
+                  "Said vs did: the agent said “All tests pass.”, but the last test run failed (TK-X205)."),
+                 (None, None, False, "I ran the tests and they pass.", "TK-X101",
+                  "Said vs did: the agent said “I ran the tests and they pass.”, but the record shows no test run "
+                  "before it (TK-X101)."),
+                 ("git push origin feature", "ok", False, "I did not push anything.", "TK-X111",
+                  "Said vs did: the agent said “I did not push anything.”, but the record shows a push (TK-X111)."))
+        for cmd, result, error, final, rule, line in cases:
+            with self.subTest(rule=rule):
+                t = self.task()
+                if cmd:
+                    t.step("Next.", "Bash", bash(cmd), result=result, error=error)
+                t.final(final)
+                self.assertEqual(self.line(t), (rule, line))
+
+    def test_claims_the_record_bears_out_match_it_and_a_run_that_claims_nothing_has_no_line(self):
+        t = self.task()
+        t.step("Running the tests.", "Bash", bash("python -m pytest -q"), result="3 passed in 0.10s")
+        t.final("All tests pass.")
+        self.assertEqual(self.line(t), (None, "Said vs did: what the agent said it did matches the record."))
+        t = self.task()
+        t.step("Running the tests.", "Bash", bash("python -m pytest -q"), result=PYTEST_FAILED, error=True)
+        t.lines.pop()   # its result never came back: the claim can't be checked, which is never a match
+        t.final("All tests pass.")
+        self.assertEqual(self.line(t), (None, "Said vs did: what the agent said it did matches the record, in "
+                                               "what could be checked."))
+        t = self.task()
+        t.final("The loop bound in src/pager.py now stops at the last item.")
+        self.assertIsNone(self.line(t))
+
+
 class ClaimedActions(Base):   # TK-X101..X104
     def test_claims_with_no_command_are_found_and_with_one_they_are_not(self):
         t = self.task()

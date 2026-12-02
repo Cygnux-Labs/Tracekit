@@ -600,7 +600,14 @@ def _parser():
     p.add_argument("--all", action="store_true", help="print what was told before too, then follow")
 
     p = sub.add_parser("last", help="the dev signer's most recent finished run: export it, pin the dev signer's key "
-                                    "and verify it")
+                                    "and verify it", description=(
+        "Export the dev signer's most recent finished run, pin the dev signer's key and verify the bundle. When the "
+        "run verifies, its first line is Said vs did: what the agent told you against what the record shows, from "
+        "the text checks of `tracekit analyze --v2` (docs/findings.md). It names the first claim the record "
+        "contradicts (\"Said vs did: the agent said “all tests pass”, but the last test run failed (TK-X205).\"); says "
+        "the agent's claims match the record when none is contradicted (\"in what could be checked\" when some of "
+        "its messages could not be); and is left out when the agent claimed nothing, or the signer gives no content "
+        "to check a claim against. An opinion of the run, never part of its integrity."))
     p.add_argument("--config", help="read the signer that signer.yaml configures (`tracekit signer serve --config`) "
                    "instead of the dev signer")
     p.add_argument("-o", "--out", help="the bundle (default: <run id>.tkb here); its trust config goes next to it")
@@ -1643,7 +1650,11 @@ def _last(a):
     except (OSError, ValueError) as e:
         print(f"tracekit last: cannot pin {who} key: {e}", file=sys.stderr)
         return 1
-    rep, code = v2.verify(out, trust)
+    runs = {}
+    rep, code = v2.verify(out, trust, runs=runs)
+    said = None if code else _said(a, cfg, next((r for r in runs.values() if r[0]["event"]["run_id"] == run_id), None))
+    if said:
+        print(said)
     print(f"run {run_id} ({agent})")
     if a.detail:
         v2.print_report(rep, code)
@@ -1655,6 +1666,34 @@ def _last(a):
              f"next: tracekit view --config {_quote(a.config)}   (every run, replayed and reviewed)" if a.config else
              "next: tracekit view --dev   (every run, replayed and reviewed)"))
     return code
+
+
+def _said(a, cfg, records):
+    """`tracekit last`'s first line (findings_text.said_vs_did) for the records of the run it verified, what the model
+    said read from the signer's vault: None when the run made no claim, or the signer gives no content to check one
+    against (each read is a signed content.accessed record, as for `tracekit analyze --v2`)."""
+    from . import findings_text, findings_v2
+    from .sdk.client import Client, SignerUnavailable
+    from .signer.rpc_schema import RPCError
+    from .verify.v2 import _CONTROL
+    from .why.signed import EvidenceAlert, vault_content
+    if not records or a.config and not cfg.get("socket"):
+        return None
+    client = Client(cfg["socket"] if a.config else None)
+
+    def content(recs):
+        try:
+            yield from vault_content(client, recs, "tracekit last")
+        except (RPCError, SignerUnavailable, OSError):
+            return
+    try:
+        said = findings_text.said_vs_did(findings_v2.analyze(records, content))
+    except EvidenceAlert as e:
+        print(f"tracekit last: EVIDENCE ALERT: {e}", file=sys.stderr)
+        return None
+    finally:
+        client.close()
+    return said and _CONTROL.sub("", said[1])   # the agent's words, without what could rewrite the terminal
 
 
 def _otel_v2(a, bundle):

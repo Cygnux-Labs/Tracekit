@@ -1723,6 +1723,12 @@ class StoreFeed:
         line = {"line": said, "not_checkable": gaps, "monitorability": (
             f"reasoning readable before {readable} of {actions} actions · "
             + ", ".join(f"{k} {n}" for k, n in cov["reasoning"].items()))}
+        told = findings_text.said_vs_did(out)   # the run page's first line, as `tracekit last` prints it
+        if told:
+            i, line["said"] = told
+            if i is not None:   # the finding it tells: the line opens it
+                alerts[i]["said"] = True
+                line["said_rule"] = out["findings"][i]["verdict"]["rule"]
         alerts.append({**self._own(e, "info", "FINDINGS · " + said,
                                    f"{line['monitorability']}\nnot checkable: "
                                    + ("".join(f"\n  {g['rule']} for {g['n']}: {g['text']}" for g in gaps) or "none")
