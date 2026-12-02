@@ -425,7 +425,8 @@ class Translate(unittest.TestCase):
         rows = self.feed(
             v2rec(1, "policy.decision", {"tool_use_id": "c6", "tool": "create_refund", "decision": "ask",
                                          "rule_ids": ["TK-M001"], "policy_hash": SERVER_HASH}),
-            v2rec(2, "approval.request", {"approval_id": "apr-1", "rule_ids": ["TK-M001"], "policy_hash": SERVER_HASH,
+            v2rec(2, "approval.request", {"approval_id": "apr-1", "rule_ids": ["TK-M001", "TK-F012", "TK-F013"],
+                                          "policy_hash": SERVER_HASH,
                                           "requester": "uid:501", "expires_at": "2026-10-10T18:00:34.000000Z",
                                           "binding": {"tool": "create_refund", "tool_call_id": "c6"},
                                           "binding_digest": "sha256:bd"}),
@@ -438,7 +439,8 @@ class Translate(unittest.TestCase):
         req, ans, used = rows[1:]
         self.assertEqual((req["tape"], req["title"]), ("HOLD", "APPROVAL REQUESTED · create_refund"))
         # the expiry is in the row's v2 (the page says it in local time), not in the tape's text, which said it in UTC
-        self.assertEqual(req["text"], "requested by uid:501 · held for sending money")   # its rule ids: the page's tooltip
+        # its rule ids are the page's tooltip; a reason two rules share (TK-F012 and TK-F013: egress) is said once
+        self.assertEqual(req["text"], "requested by uid:501 · held for sending money, egress")
         self.assertEqual(req["v2"]["expires"], "2026-10-10T18:00:34.000000Z")
         self.assertEqual((req["v2"]["approval"], req["v2"]["tool_use_id"], req["v2"]["approval_id"]),
                          ("requested", "c6", "apr-1"))
