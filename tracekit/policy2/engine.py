@@ -105,6 +105,11 @@ _ASCII_FOLDS = str.maketrans("ſK", "sk")
 # prefilter literal list (<= 12 strings, measured on dev/server/strict packs where 1..12 literal checks in Python cost
 # less than an extra per-subject Set.Match() + frozenset allocation) avoids redundant RE2 Set searches.
 _RE2_SMALL_LITS = 12
+# On the fallback engine (no RE2 Set), a per-field stdlib `re` prefix-trie scans joined subjects up to _TRIE_MAX_LEN
+# bytes (and at most _TRIE_MAX_STEPS matches) in one pass to prune non-matching rules identically to RE2's Set; longer
+# or densely repeating subjects fall back to per-rule literal checks.
+_TRIE_MAX_LEN = 4096
+_TRIE_MAX_STEPS = 64
 
 _RuleEntry = collections.namedtuple(
     "_RuleEntry",
@@ -657,7 +662,7 @@ class Engine:
         if (got := self._of.get((cls, bool(_hidden), low_name))) is None:
             rules = [x for x in (self._of[cls, "deny"] if _hidden else self._of[cls])
                      if x.tool_lits is None or any(map(low_name.__contains__, x.tool_lits))]
-            got = rules, _masks(rules), (1 << len(rules)) - 1
+            got = rules, _masks(rules, set_matcher is None), (1 << len(rules)) - 1
             if len(self._of) < 4096 and len(low_name) <= 256:
                 self._of[cls, bool(_hidden), low_name] = got
         rules, masks, all_bits = got
@@ -709,6 +714,22 @@ class Engine:
                         for s in have & ids:
                             matched |= by_id[s]
                         rem &= ~(on & ~(always | matched))
+                        known_held |= matched
+                elif ids is not None and len(m[2]) <= _TRIE_MAX_LEN:
+                    text = m[2]
+                    want = on & ~always
+                    matched, pos, steps, search = 0, 0, 0, ids.search
+                    while (mt := search(text, pos)) is not None:
+                        matched |= by_id[mt.group(0)]
+                        if (matched & want) == want:
+                            break
+                        pos = mt.start() + 1
+                        steps += 1
+                        if steps > _TRIE_MAX_STEPS:
+                            matched = -1
+                            break
+                    if matched >= 0:
+                        rem &= ~(want & ~matched)
                         known_held |= matched
         # the run condition rules that match, held aside (`cond`: section, id) until their labels apply them; a subject
         # over MAX_SUBJECT matches none of them (the other rules decide such a call)
@@ -7209,21 +7230,95 @@ _SHELL_READ = frozenset(("argv", "target", *CLASSES["shell"]))
 _NO_SUBJECTS = ([], [], "", False)
 
 
-def _masks(rules):
+@functools.lru_cache(maxsize=64)
+def _trie_spec(words):
+    """Compile a longest-first prefix trie of literal strings into a stdlib `re.Pattern` and precompute, for every
+    literal u, every literal v in `words` that is a substring of u. Because each trie node's children have distinct
+    first characters and greedy `(?:...)?` tries longer branches first, `search(text, pos)` returns the unique longest
+    literal starting at its match position, so advancing `pos = m.start() + 1` and closing over substrings finds the
+    exact same set of present literals as checking `v in text` for every v."""
+    root = {}
+    for w in words:
+        node = root
+        for ch in w:
+            node = node.setdefault(ch, {})
+        node[""] = True
+
+    def emit(node):
+        end = "" in node
+        children = [(k, v) for k, v in node.items() if k != ""]
+        if not children:
+            return ""
+        parts = []
+        for ch, sub in sorted(children):
+            prefix = ch
+            while "" not in sub and len(sub) == 1:
+                nxt_ch, nxt_sub = next(iter(sub.items()))
+                prefix += nxt_ch
+                sub = nxt_sub
+            parts.append(re.escape(prefix) + emit(sub))
+        if len(parts) == 1:
+            body = parts[0]
+        elif all(len(p) == 1 or (len(p) == 2 and p[0] == "\\") for p in parts):
+            body = "[" + "".join(parts) + "]"
+        else:
+            body = "(?:" + "|".join(parts) + ")"
+        return f"(?:{body})?" if end else body
+
+    rx = re.compile(emit(root), re.ASCII)
+    ordered = sorted(words, key=len)
+    subs = {}
+    for i, u in enumerate(ordered):
+        found = [u]
+        for v in ordered[:i]:
+            if v in u:
+                found.append(v)
+        subs[u] = tuple(found)
+    return rx, subs
+
+
+def _masks(rules, use_trie=False):
     """{memo key: (the rules on it with no tool pattern, those of them a prefilter never rules out: no strings, or none
-    in the RE2 Set; the Set ids of the others' strings, {id: the rules holding it})}, each set of rules a bit mask by
-    place in `rules` (decide). On the fallback a rule's ids are the number of the set of strings it shares (no Set
-    ids): it is never ruled out by them."""
-    out = {}
+    in the RE2 Set; the Set ids of the others' strings (or on the fallback, a compiled trie Pattern), {id_or_lit: the
+    rules holding it})}, each set of rules a bit mask by place in `rules` (decide)."""
+    if not use_trie:
+        out = {}
+        for place, entry in enumerate(rules):
+            if entry.tool_re is None:
+                on, always, every, by_id = out.get(entry.key, (0, 0, frozenset(), {}))
+                in_set = entry.lits is not None and isinstance(entry.ids, frozenset)
+                if not in_set:
+                    always |= 1 << place
+                for s in entry.ids if in_set else ():
+                    by_id[s] = by_id.get(s, 0) | 1 << place
+                out[entry.key] = on | 1 << place, always, every | (entry.ids if in_set else frozenset()), by_id
+        return out
+    grouped = {}
     for place, entry in enumerate(rules):
         if entry.tool_re is None:
-            on, always, every, by_id = out.get(entry.key, (0, 0, frozenset(), {}))
-            in_set = entry.lits is not None and isinstance(entry.ids, frozenset)
-            if not in_set:
-                always |= 1 << place
-            for s in entry.ids if in_set else ():
-                by_id[s] = by_id.get(s, 0) | 1 << place
-            out[entry.key] = on | 1 << place, always, every | (entry.ids if in_set else frozenset()), by_id
+            on, always, by_lit, count = grouped.get(entry.key, (0, 0, {}, 0))
+            bit = 1 << place
+            lits = entry.lits
+            if lits is None or any(not s for s in lits):
+                always |= bit
+            else:
+                count += 1
+                for s in lits:
+                    by_lit[s] = by_lit.get(s, 0) | bit
+            grouped[entry.key] = on | bit, always, by_lit, count
+    out = {}
+    for key, (on, always, by_lit, count) in grouped.items():
+        if count >= 2 and by_lit:
+            rx, subs = _trie_spec(frozenset(by_lit))
+            closure = {}
+            for u, vs in subs.items():
+                bits = 0
+                for v in vs:
+                    bits |= by_lit[v]
+                closure[u] = bits
+            out[key] = (on, always, rx, closure)
+        else:
+            out[key] = (on, on, None, None)
     return out
 
 
