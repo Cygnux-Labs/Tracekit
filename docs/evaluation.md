@@ -663,9 +663,9 @@ same on every run): each Bash call wrapped (`env`, `sudo`, `nice`, `timeout`), q
 nested (here-documents, process substitution, `eval`, functions, `bash -c`) and crafted (text the line writes, then runs
 or reads again: `X='*'; cat $X`), 8 forms of each call and 40 of each harmful one, and every pack rule's pattern and
 `unless` sampled and carried by the tools that can carry it, and each line a pack holds or denies (the ask and deny cases,
-the harmful held-out and blind cases, both lines of the hostile twins, every rule's samples) also behind a filler that
+the harmful held-out and blind cases, both lines of the hostile twins) and every rule's pattern samples also behind a filler that
 passes a prefilter's limits, 70 repeats of a pack literal and 5,000 characters: 43,411 calls on 10 packs and both
-engines, 85 seconds in a Linux container with 8 processes (`--jobs`). The first corpus held 3,923 plain calls, and a
+engines, about 70 seconds with 4 processes (`--jobs`). The first corpus held 3,923 plain calls, and a
 change to the shell reading that made 60 generated calls looser passed it; with the engine broken on purpose in five
 places the old corpus saw two, this one all five. A prefilter that skipped its step-cap fallback, or scanned a long
 subject only to 4,096 characters, left the 40,049-call corpus byte-identical and loosened hundreds of decisions per pack

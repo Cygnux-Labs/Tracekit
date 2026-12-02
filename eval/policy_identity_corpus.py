@@ -6,7 +6,8 @@ the branches that read a wrapped, quoted, built or crafted line: `X='*'; cat $X`
 `$'...'`, process substitution, eval, functions. So each Bash call of the fixed corpus is also decided in a few of
 these forms (`variants`), every pack rule's pattern and `unless` is sampled and carried by the tools that can carry it
 (`rule_calls`), and the crafted class (text the line writes and then runs or reads again) is built around each held
-command (`crafted`)."""
+command (`crafted`). Each line a pack holds or denies, and each pattern sample, is also decided behind two fillers that
+pass a prefilter's limits (`fillers`)."""
 import random
 import re
 import shlex

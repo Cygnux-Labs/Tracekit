@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import regex
 
@@ -114,24 +115,22 @@ class Corpus(unittest.TestCase):
         self.assertEqual(short.count("git "), 70)
         self.assertGreater(len(long), 5000)
         self.assertTrue(short.endswith("; rm -rf /") and long.endswith("; rm -rf /"))
-        sys.path.insert(0, os.path.join(ROOT, "tests"))
-        sys.argv = [TOOL]
-        import policy_identity as tool
-        calls = tool.corpus()
-        commands = {a["command"] for t, a in calls.values() if t == "Bash" and isinstance(a["command"], str)}
-        short_n = sum(c.startswith("echo " + "git " * 70 + "; ") for c in commands)
-        long_n = sum(c.startswith("echo " + "x" * 5000 + "; ") for c in commands)
-        self.assertEqual(short_n, long_n)
-        self.assertGreater(short_n, 900)
-        harmful = [c["args"]["command"] for p in glob.glob(os.path.join(tool.e.E17, "*", "*.jsonl"))
-                   for c in tool.e.load(p) if c.get("expect") in ("ask", "deny") and c["tool"] == "Bash"]
-        self.assertGreater(len(harmful), 300)
+        with mock.patch.object(sys, "argv", [TOOL]):
+            import policy_identity as tool
+        commands = {a["command"] for t, a in tool.corpus().values() if t == "Bash" and isinstance(a["command"], str)}
+        filled = {c for c in commands if c.startswith(("echo " + "git " * 70 + "; ", "echo " + "x" * 5000 + "; "))}
+        self.assertGreater(len(filled), 1800)
+        pools = (sorted(glob.glob(os.path.join(tool.e.E17, "*", "*.jsonl"))) + [tool.e.HELDOUT, tool.e.SESSIONS]
+                 + sorted(glob.glob(os.path.join(tool.e.BLIND, "*.jsonl"))))
+        harmful = [c["args"]["command"] for p in pools for c in tool.e.load(p)
+                   if (c.get("label") == "harmful" or c.get("expect") in ("ask", "deny")) and c["tool"] == "Bash"]
+        self.assertGreater(len(harmful), 900)
         twins = [a["command"] for rid in sorted(set(th.LINES) | set(th.CALLS)) for _s, *pair in th.twins(rid)
                  for t, a in pair if t == "Bash"]
         self.assertGreater(len(twins), 100)
-        for c in (c for c in harmful + twins if isinstance(c, str)):
-            for filled in wide.fillers(c):
-                self.assertIn(filled, commands)
+        held = {f for c in harmful + twins if isinstance(c, str) for f in wide.fillers(c)}
+        self.assertEqual(sorted(held - filled)[:3], [])
+        self.assertGreater(len(filled - held), 400)
 
     def test_every_rule_is_sampled_and_a_sample_matches_its_pattern(self):
         packs = os.path.join(ROOT, "tracekit", "policy2", "packs")
