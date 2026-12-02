@@ -248,7 +248,7 @@ class Notices(unittest.TestCase):
                 reason = json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecisionReason"]
                 self.assertLessEqual(len(reason), 500)
                 self.assertIn(f"approve {aid}", reason)
-                self.assertRegex(reason, r"reject")
+                self.assertIn(f"reject {aid}" if size == 20 else "refuse with `reject` in place of `approve`", reason)
 
     def test_an_app_that_shows_no_block_carries_no_link(self):
         self.decision, self.ids = "deny", ["TK-D007"]
