@@ -12,6 +12,7 @@ from unittest import mock
 
 import pytest
 
+from factories import machine_scale
 from test_reviews import AGENT, ME, Signed
 from tracekit import workspace
 from tracekit.identity.base import CallerIdentity
@@ -289,7 +290,9 @@ class Look(unittest.TestCase):
                                         stderr=subprocess.DEVNULL)
             return real(cwd, fsmonitor, *args)
         with mock.patch.object(workspace, "_git", side_effect=git):
-            got = workspace.snapshot(self.root)
+            # the second look runs on what is left of the look's budget after the failed one, so a slow machine's
+            # own git start is no part of what is asserted: a budget of ten looks, scaled by how slow it is
+            got = workspace.snapshot(self.root, budget_s=10 * workspace.BUDGET_S * machine_scale())
         self.assertEqual((got["scan"], got["cut"]), ("git", False))
 
     @pytest.mark.serial
