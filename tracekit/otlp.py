@@ -52,7 +52,7 @@ from .netserver import MAX_THREADS, Lines, Server, body_length, read_body
 from .observe import LOOPBACK_HOSTS, _host_only
 from .usage import from_otel
 from .core import GENESIS, SCHEMA_VERSION, jsonable, now_ts
-from .otlp_wire import MAX_BODY, WireError, decode, encode_response_protobuf, varint
+from .otlp_wire import MAX_BODY, WireError, decode, encode_response_protobuf, paired, varint
 
 LLM_OPS = {"chat", "text_completion", "generate_content", "completion"}
 TOOL_OPS = {"execute_tool"}
@@ -93,7 +93,7 @@ def _event_id(span_id, kind):
 def _maybe_json(v):
     if isinstance(v, str) and v[:1] in "[{":
         try:
-            return json.loads(v)
+            return paired(json.loads(v))   # an escaped lone surrogate in the text becomes a real one only here
         except ValueError:
             return v
     return v
@@ -257,23 +257,14 @@ def _error(sp):
     return (str(msg) or "error")[:500]
 
 
-UNSEEN = re.compile("[\x00-\x1f\x7f-\x9f‎‏‪-‮⁦-⁩]")   # controls and bidi marks
-
-
-def label(v, limit):
-    """A name an import gives (a tool, an agent, a service), `limit` characters at most, with every control and bidi
-    character written out as visible text (\\u202e), so what a person reads is what the record holds."""
-    return UNSEEN.sub(lambda m: f"\\u{ord(m[0]):04x}", str(v))[:limit]
-
-
 def _tool_name(a, sp):
     if a.get("mcp.target") and a.get("gen_ai.tool.name"):   # agentgateway: the name Tracekit's MCP layers decide it as
-        return label(f"mcp:{a['mcp.target']}/{a['gen_ai.tool.name']}", 200)
+        return f"mcp:{a['mcp.target']}/{a['gen_ai.tool.name']}"[:200]
     if a.get("mcp.server.name") and a.get("mcp.tool.name"):  # Docker MCP Gateway: mcp:<mcp.server.name>/<mcp.tool.name>
-        return label(f"mcp:{a['mcp.server.name']}/{a['mcp.tool.name']}", 200)
-    return label(a.get("gen_ai.tool.name") or a.get("mcp.tool.name") or a.get("tool.name") or a.get("ai.toolCall.name")
-                 or a.get("traceloop.entity.name")
-                 or (sp["name"][len("execute_tool "):] if sp["name"].startswith("execute_tool ") else sp["name"]) or "tool", 200)
+        return f"mcp:{a['mcp.server.name']}/{a['mcp.tool.name']}"[:200]
+    return str(a.get("gen_ai.tool.name") or a.get("mcp.tool.name") or a.get("tool.name") or a.get("ai.toolCall.name")
+               or a.get("traceloop.entity.name")
+               or (sp["name"][len("execute_tool "):] if sp["name"].startswith("execute_tool ") else sp["name"]) or "tool")[:200]
 
 
 def _tool_args(a):
@@ -354,8 +345,8 @@ class Mapper:
             agent_names = [sp["attrs"].get("gen_ai.agent.name") for k, sp in group if sp["attrs"].get("gen_ai.agent.name")]
             if not st["started"]:
                 items.append(((tid, "run", "start"), self._base(rid, _ts(first["start_ns"]), _event_id(first["span_id"], "run.start"), "run.start", {
-                    "agent": {"name": label(agent_names[0] if agent_names else service or "otel-agent", 200),
-                              "version": (label(first["resource"]["service.version"], 200)
+                    "agent": {"name": str(agent_names[0] if agent_names else service or "otel-agent")[:200],
+                              "version": (str(first["resource"]["service.version"])[:200]
                                           if first["resource"].get("service.version") is not None else None)},
                     "model": next((_model(sp["attrs"]) for k, sp in group if k == "llm" and _model(sp["attrs"])), None),
                     "cwd": None, "host": f"otel:{self.host}", "os_user": "otel", "fail_mode": pol.get("fail_mode", "open"),

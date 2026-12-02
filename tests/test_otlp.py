@@ -320,9 +320,20 @@ class Mapping(unittest.TestCase):
 
 
 class ReceiverSemantics(unittest.TestCase):
-    def test_a_name_an_exporter_gives_is_clean_before_it_is_recorded(self):
-        """A lone surrogate (it can't be canonicalised) is replaced and a control or bidi character written out."""
-        for bad, clean in (("a\ud800b", "a�b"), ("a\x1bb", "a\\u001bb"), ("a‮b", "a\\u202eb"), ("a\nb", "a\\u000ab")):
+    def test_a_json_body_that_is_not_utf8_is_a_bad_request(self):
+        text = json.dumps(payload(span("3333333333333333", "t", {"gen_ai.agent.name": "a\ud800b"}, parent=None)))
+        for enc in ("utf-16-le", "utf-16", "utf-32"):
+            with self.subTest(enc=enc):
+                sink = FakeSink()
+                code, _, out = otlp.handle_traces(otlp.Receiver(sink, mapper()), text.encode(enc), "application/json", None)
+                self.assertEqual(code, 400)
+                self.assertIn(b"UTF-8", out)
+                self.assertEqual(sink.events, [])
+
+    def test_a_name_an_exporter_gives_is_kept_as_sent_but_for_a_lone_surrogate(self):
+        """A lone surrogate (it can't be canonicalised) is replaced; a control or bidi character is kept as sent."""
+        for bad, clean in (("a\ud800b", "a\N{REPLACEMENT CHARACTER}b"), ("a\x1bb", "a\x1bb"),
+                           ("a\N{RIGHT-TO-LEFT OVERRIDE}b", "a\N{RIGHT-TO-LEFT OVERRIDE}b"), ("a\nb", "a\nb")):
             with self.subTest(bad=bad):
                 sink = FakeSink()
                 data = json.dumps(payload(span("3333333333333333", "t", {"gen_ai.operation.name": "execute_tool",
