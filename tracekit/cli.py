@@ -1503,8 +1503,8 @@ def _exported(a, info, what):
     out = _quote(info["bundle"])
     return (f"wrote {info['bundle']}: {what}, {info['records']} records; a verifier needs tracekit "
             f"{info['verifier_min_version']} or newer\n"
-            + (f"run {a.run} has no run.final yet, so the bundle verifies as open, not VERIFIED: export again once the "
-               "run is final.\n" if info.get("final") is False else "")
+            + (f"run {a.run} has no run.final yet, so the bundle verifies only to its head (VERIFIED TO HEAD n (open)), "
+               "not as complete: export again once the run is final.\n" if info.get("final") is False else "")
             + (f"spans: {info['otel']}\n" if info.get("otel") else "")
             + "next, pin the signer's log key and verify the bundle against it:\n"
               f"  tracekit signer trust{where} -o trust.json\n  tracekit verify {out} --trust trust.json")

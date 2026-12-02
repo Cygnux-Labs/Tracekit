@@ -461,8 +461,8 @@ class DevSignerEndToEnd(unittest.TestCase):
             os.chdir(self.dir)
             said = self.cli("export", "--v2", "--run", run.run_id, "-o", "open.tkb")
             info = json.loads(self.cli("export", "--v2", "--run", run.run_id, "-o", "open2.tkb", "--json"))
-        self.assertIn(f"\nrun {run.run_id} has no run.final yet, so the bundle verifies as open, not VERIFIED: export "
-                      "again once the run is final.\n", said)
+        self.assertIn(f"\nrun {run.run_id} has no run.final yet, so the bundle verifies only to its head (VERIFIED TO "
+                      "HEAD n (open)), not as complete: export again once the run is final.\n", said)
         self.assertIs(info["final"], False)
 
     def test_export_waits_for_a_run_that_is_closing_and_says_final(self):
