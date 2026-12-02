@@ -355,6 +355,17 @@ def _stream(path):
 KEYWORDS = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "{", "}", "!"}
 # bash's reserved words: an alias of one is expanded where the word is one (`alias do='do cmd;'`)
 _RESERVED = KEYWORDS | {"for", "select", "case", "esac", "in", "function", "coproc", "time", "[[", "]]"}
+_KEYWORDS_ALL = KEYWORDS | frozenset(("for", "select", "case"))
+_KEYWORDS_AND_FUNC = _KEYWORDS_ALL | frozenset(("function", "coproc"))
+_ECHO_FLAGS = re.compile(r"-[neE]+")
+_IFS_VAR = re.compile(r"\$\{IFS\}|\$IFS(?!\w)")
+_REDIR_RAW = re.compile(r"\d+|\{\w+\}")
+_SUBSCRIPT_OPEN = re.compile(r"[A-Za-z_]\w*\[(?![^]]*\])")
+_ASSIGN_NAME = re.compile(r"\w+")
+_WS_RE = re.compile(r"[ \t\n]")
+_GLOB_CHAR_RE = re.compile(r"[*?[]")
+_SUB_BRACE_RE = re.compile(r"\$\(|`|[<>]\(")
+_HEADER_QUOTED_BAD = re.compile(r"[$`\s'\"\\]")
 SSH_OPTS = set("-b -c -D -E -e -F -I -i -J -L -l -m -O -o -p -Q -R -S -W -w".split())
 KINDS = [("python", re.compile(r"python[0-9.]*")), ("node", re.compile(r"node|nodejs")),
          ("bun", re.compile(r"bun")), ("deno", re.compile(r"deno")), ("perl", re.compile(r"perl[0-9.]*")),
@@ -1473,6 +1484,13 @@ def parse(command):
     return analyse(command)[0]
 
 
+_ARITH_CONTEXT = re.compile(r"\$\(\(|\(\(|\blet\b|\$\{[A-Za-z_][A-Za-z0-9_]*\[")
+_DECLARE_KW = re.compile(r"\b(?:declare|local|typeset)\b")
+_DECLARE_INT = re.compile(r"\s-i\b")
+_ARITH_SUB = re.compile(r"\$\((?!\()|`|\$\{[^{}]*\$\}\s*\(")
+_ARITH_INDEX = re.compile(r"(?<![\w'\"])[A-Za-z_][A-Za-z0-9_]*\[")
+
+
 def analyse(command, persistent_target=None, readings=True, work=None, downloads=False, aliases=None, globs=frozenset(),
             pieces=True, located=True):
     """(the commands, the normalised lines, the other words that name something, the files redirections write, the
@@ -1517,25 +1535,23 @@ def analyse(command, persistent_target=None, readings=True, work=None, downloads
     # substitutions inside its array index when that line has an arithmetic
     # evaluation context; bash re-expands that index while evaluating it.
     # (declare, local or typeset with -i after it: -i after the first one, so the line is read once)
-    arithmetic = re.compile(r"\$\(\(|\(\(|\blet\b|\$\{[A-Za-z_][A-Za-z0-9_]*\[")
-    declare = re.compile(r"\b(?:declare|local|typeset)\b")
     for line in command.replace("\\\n", "").splitlines():   # bash deletes a backslash-newline before it reads
         has_context = any(marker in line for marker in ("$((", "((", "let ", "declare ", "local ", "typeset ", "${"))
         test_open = line.find("[[")
         has_test_context = test_open >= 0 and any(line.find(op, test_open + 2) >= 0 for op in ("-eq", "-ne", "-lt", "-le", "-gt", "-ge"))
-        if has_context and (arithmetic.search(line) or (d := declare.search(line)) and re.search(r"\s-i\b", line[d.end():])) \
+        if has_context and (_ARITH_CONTEXT.search(line) or (d := _DECLARE_KW.search(line)) and _DECLARE_INT.search(line, d.end())) \
                 or has_test_context:
             parameterized_index = _has_parameterized_index(line)
-            if parameterized_index and re.search(r"\$\((?!\()|`|\$\{[^{}]*\$\}\s*\(", line):
+            if parameterized_index and _ARITH_SUB.search(line):
                 raise ParseError("a parameterized arithmetic subscript on a line with a substitution is not supported")
             literals = list(_STR.finditer(line))
             i = 0
             while i < len(line):
-                m = re.search(r"(?<![\w'\"])[A-Za-z_][A-Za-z0-9_]*\[", line[i:])
+                m = _ARITH_INDEX.search(line, i)
                 if not m:
                     break
-                start = i + m.start()
-                end = line.find("]", i + m.end())
+                start = m.start()
+                end = line.find("]", m.end())
                 if end < 0:
                     break
                 word = line[start:end + 1]
@@ -3017,6 +3033,10 @@ _MANAGER_COMMANDS = {
         "feedback", "help", "getcompletes", "pack"))}
 
 
+_NPM_ALIAS_PREFIX = re.compile(r"^(?:@[^/@]+/)?[^/@]+@npm:")
+_PKG_VERSION_SEP = re.compile(r"(?<!^)@|==|>=|<=|~=|!=")
+
+
 def package_bins(name, args, word):
     """The commands a run of a package manager's words may be, as (command, its arguments), so the rules read what runs
     from its name: the package a runner names (`word`, as written: `npx wrangler@3 delete`, `uvx tracekit==1.8 approvals
@@ -3026,7 +3046,13 @@ def package_bins(name, args, word):
     run by its own shell, as `sh` runs it (`bun x.sh`). An option they take a value for (`pnpm --filter vercel remove
     x`) has the value as its next word; any other may or may not, so it is read both ways. The words are read within
     the first 32."""
-    spec = re.split(r"(?<!^)@|==|>=|<=|~=|!=", re.sub(r"^(?:@[^/@]+/)?[^/@]+@npm:", "", word.casefold()), 1)[0]
+    folded = word.casefold()
+    if "=" in folded or "@" in folded[1:]:
+        if "@npm:" in folded:
+            folded = _NPM_ALIAS_PREFIX.sub("", folded)
+        spec = _PKG_VERSION_SEP.split(folded, 1)[0]
+    else:
+        spec = folded
     last = spec.rsplit("/", 1)[-1]
     bin_name = PACKAGE_BINS.get(spec) or PACKAGE_BINS.get(last) or last
     if bin_name and bin_name != name:
@@ -3468,6 +3494,9 @@ def _code_arg(kind, args):
     return ("\n".join(lines) if kind in ("perl", "ruby") else lines[0]) if lines else None
 
 
+_SHORT_OPT = re.compile(r"-([A-Za-z]+)")
+
+
 def _code_words(kind, args):
     """(the word's index, its program text) of each code option on an interpreter's command line, in order (code
     attached to its flag, -c"..." the word -c..., is that word's); Perl's and Ruby's up to a `--` after one."""
@@ -3483,8 +3512,8 @@ def _code_words(kind, args):
         if a.partition("=")[0] in long:
             yield i, a.split("=", 1)[1]
             return
-        if re.match(r"-[A-Za-z]", a):
-            for j, ch in enumerate(re.match(r"-([A-Za-z]*)", a).group(1)):
+        if m := _SHORT_OPT.match(a):
+            for j, ch in enumerate(m.group(1)):
                 if ch in flags:
                     if a[j + 2:] or i + 1 < len(args):
                         yield (i, a[j + 2:]) if a[j + 2:] else (i + 1, args[i + 1])
@@ -4520,7 +4549,7 @@ class _Parser:
         raws = []   # per word: its source, as written
         outs, ins = [], []   # the files this command's redirections write, and those they read
         into, others = [], []   # of outs, those its stdout goes to, and the rest
-        consumed = loop_header = stdin_redirect = stdout_redirect = to_file = self.called = False
+        consumed = loop_header = stdin_redirect = stdout_redirect = to_file = self.called = any_reads = False
         closed = None   # where the commands of a loop or group it ends start (its redirections are theirs)
         # bash reads a reserved word only where a command starts: after an assignment, a redirection or a word that
         # expands to nothing it is a program (`x= for`, `${X::0} then` run for and then), which is read too, as well as
@@ -4582,7 +4611,8 @@ class _Parser:
                 for column, value in ((globs, False), (names, False), (vanish, False), (patterns, False),
                                       (splits, False), (slots, None), (alones, False), (fulls, True), (givens, False)):
                     column += [value] * n
-                self.ctx["decoded"].update(_lower_name(t.rsplit("/", 1)[-1] or t) for t in escaped)
+                if escaped:
+                    self.ctx["decoded"].update(_lower_name(t.rsplit("/", 1)[-1] or t) for t in escaped)
                 self.i, reserved = end, False
                 continue
             if not words and not loop_header and reserved and (m := _FUNCTION.match(self.s, self.i)):
@@ -4614,10 +4644,10 @@ class _Parser:
                     raise ParseError("redirection without a target")
                 exps += self.exps
                 brace_unread |= self.unsplit
-                dynamic |= bool(re.search(r"[$`]", target[1]))
+                dynamic |= "$" in target[1] or "`" in target[1]
                 self.out += [m.group(0), target[0]]
                 if m.group(2) in ("<<", "<<-"):
-                    if re.search(r"[$`]", target[1]):   # bash ends it at the word as written, unexpanded
+                    if "$" in target[1] or "`" in target[1]:   # bash ends it at the word as written, unexpanded
                         raise ParseError("a heredoc delimiter with an expansion is not supported")
                     docs.append({"delim": target[0], "strip": m.group(2) == "<<-", "expand": target[0] == target[1],
                                  "via": self.via, "cmds": [], "data": False, "step": None, "known": dict(self.known)})
@@ -4625,7 +4655,7 @@ class _Parser:
                 elif m.group(2) == "<<<":
                     strings.append(self.where(target[0], start, self.i))
                     if self.ifs:   # bash doesn't split it: IFS's own characters are its text (`sh<<<"I="${IFS}rm …`)
-                        strings.append(re.sub(r"\$\{IFS\}|\$IFS(?!\w)", " \t\n", target[0]))
+                        strings.append(_IFS_VAR.sub(" \t\n", target[0]))
                     spliced |= self.spliced
                     unknown_string |= self.unknown
                     if not target[3]:
@@ -4688,7 +4718,7 @@ class _Parser:
             brace_unread |= self.unsplit
             if raw != text:   # quotes, an escape or an expansion made it: a command of this name may hide its name
                 self.ctx["decoded"].add(_lower_name(text.rsplit("/", 1)[-1] or text))
-            if raw != self.s[start:self.i] and self.peek() in ("<", ">") and re.fullmatch(r"\d+|\{\w+\}", raw):
+            if raw != self.s[start:self.i] and self.peek() in ("<", ">") and _REDIR_RAW.fullmatch(raw):
                 raise ParseError("a backslash-newline inside a redirection is not supported")   # bash reads 2\⏎> as 2>
             self.out.append(text)
             if loop_header:
@@ -4697,9 +4727,10 @@ class _Parser:
                 # those in: as bash expands it, each word its braces make then read (`$HOME/{.ssh,"a b"}/*`), else,
                 # where a word made so is a variable the line doesn't give (`d=/; $d{tmp,}` makes $dtmp), its text
                 # expanded, where that has no blank or quote to misread (`$d/.{s,x}sh/*`)
-                made = None if not g or "{" not in self.bare else self.header_braces(raw) if not re.search(
-                    r"[$`]", raw) else self.header_braces(raw, True) or (self.header_braces(text, True) if not re.search(
-                        r"[$`\s'\"\\]", _HOME_VARIABLE.sub("", text)) else None)
+                made = None if not g or "{" not in self.bare else self.header_braces(raw) if not (
+                    "$" in raw or "`" in raw) else self.header_braces(raw, True) or (
+                    self.header_braces(text, True) if not _HEADER_QUOTED_BAD.search(
+                        _HOME_VARIABLE.sub("", text)) else None)
                 if made is not None:
                     for piece, pattern in made:
                         header += self.header_pattern(piece) if pattern else [piece]
@@ -4707,24 +4738,24 @@ class _Parser:
                     continue
                 # a pattern, as written or with only $HOME and the variables the line gives one literal (word():
                 # given) in it, is each name it matches (header_pattern)
-                if g and not re.search(r"[$`]", _HOME_VARIABLE.sub("", text)):
+                if g and not ("$" in (htext := _HOME_VARIABLE.sub("", text)) or "`" in htext):
                     header += self.header_pattern(text)
                     header_glob = True
                     continue
                 # a word whose every expansion is a variable's one known literal (word(): given) is that literal; one
                 # with none is its text, a `$` or backquote it quotes too (`for u in 'http://…$X'`: what curl gets)
-                header.append(None if g or self.exps and (re.search(r"[$`]", text) or re.search(r"[$`]", raw) and
+                header.append(None if g or self.exps and ("$" in text or "`" in text or ("$" in raw or "`" in raw) and
                                                           not self.given) else text)
                 if header[-1] is None and self.readings:   # (a word with a blank an expansion joins: track_values)
-                    header_blank += [r for r in self.readings if re.search(r"[ \t\n]", r) and
+                    header_blank += [r for r in self.readings if _WS_RE.search(r) and
                                      not any(e in r for e in self.exps)]   # (none of its expansions as written)
                 header_unknown |= self.unknown or self.spliced
                 header_spliced |= self.spliced
                 header_joined |= self.joined
                 continue
-            if raw == text and (text in KEYWORDS or text in ("for", "select", "case", "function", "coproc")):
+            if raw == text and text in _KEYWORDS_AND_FUNC:
                 untime()
-            if not words and not reserved and raw == text and text in KEYWORDS | {"for", "select", "case"}:
+            if not words and not reserved and raw == text and text in _KEYWORDS_ALL:
                 self.emit([text], pid, self.via)
             if not words and raw == text and text in KEYWORDS:
                 sure = text == "{"   # the group's first command
@@ -4746,13 +4777,13 @@ class _Parser:
                 continue
             if not words and raw == text and text in ("function", "coproc"):
                 raise ParseError(f"{text} is not supported")
-            if not words and "[" in raw and re.match(r"[A-Za-z_]\w*\[(?![^]]*\])", raw):   # bash: a[ x ]=1 is a word
+            if not words and "[" in raw and _SUBSCRIPT_OPEN.match(raw):   # bash: a[ x ]=1 is a word
                 raise ParseError("a subscript with a blank where a command starts is not supported")
             # within the word, as bash reads it; after the time keyword too (`time IFS= eval …`, `time x=$(…)`)
             if (not words or timed and timed == len(words)) and (m := _ASSIGN.match(raw)):
                 reserved = False
                 elements = self.array() if raw.endswith("=") and self.peek() == "(" else None   # X=(…), X+=(…)
-                assigns.append((re.match(r"\w+", raw).group(), None if m.group(1) or expanded or elements is not None
+                assigns.append((_ASSIGN_NAME.match(raw).group(), None if m.group(1) or expanded or elements is not None
                                 else text.partition("=")[2], m.group().endswith("+=")))
                 self.ctx["refs"].append(text)
                 assigned.append((assigns[-1][0], text))
@@ -4783,7 +4814,7 @@ class _Parser:
                     if self.readings:   # one an expansion joins: each literal reading with a blank
                         self.ctx["given"].setdefault(var, []).extend(   # (bash splits it where X is unquoted: X=" rm"$Y)
                             v for r in self.readings for v in [r.partition("=")[2]]
-                            if re.search(r"[ \t\n]", v) and not any(e in v for e in self.exps))
+                            if _WS_RE.search(v) and not any(e in v for e in self.exps))
                 if self.ctx["namerefs"].get(var, 1) is None:   # the first assignment names its target
                     raise ParseError(f"an assignment through the nameref {var}, which has no target, is not supported")
                 # what the variable now holds: text the line makes, or a value the parser can't name; and whether it
@@ -4807,14 +4838,14 @@ class _Parser:
                 # them, and globs them (one with a pattern character is left unread)
                 items = [" ".join(self.known["@"])] if raw in ('"$*"', '"${*}"') else self.known["@"]
                 if not raw.startswith('"'):
-                    items = None if any(re.search(r"[*?[]", a) for a in items) else \
+                    items = None if any(_GLOB_CHAR_RE.search(a) for a in items) else \
                         [w for a in items for w in a.split()]
                 pieces = None if items is None else [shlex.quote(a) for a in items]
             if pieces is None and "{" in self.bare:   # an unquoted { outside substitutions: maybe a brace expansion
                 # one _brace can't read, or beside a substitution (each word it makes runs it), is kept as written and
                 # its command is unreadable (opaque), so the rules still read the rest; past the parse budget, the line
                 try:
-                    if re.search(r"\$\(|`|[<>]\(", raw):
+                    if _SUB_BRACE_RE.search(raw):
                         raise ParseError("a substitution in a word with a brace is not supported")
                     pieces = _brace(raw, self.charge, self.ctx["brace"] + len(raw))
                     if pieces is not None and ifs:   # lean: each word it makes would split again; held instead
@@ -4869,6 +4900,7 @@ class _Parser:
                 patterns.append(bool(_GLOB.search(self.bare)))
                 cuts.append(self.cut)
                 reads.append(self.readings)
+                any_reads |= self.readings is None or self.readings != (text,)
                 splits.append(self.splits)
                 parts.append((self.parts, self.ways_))
                 slots.append(self.slots)
@@ -4883,20 +4915,21 @@ class _Parser:
             names = globs[:]
         # but a bare program name a variable gives (X=rm; $X …) only hides that name: it is read and still held, as a
         # name the line builds; a path (PY=.venv/bin/python; $PY …) is read
-        names = [n or g and any("/" not in t or not _PLAIN_PATH.fullmatch(t)
-                                for t in ([w] if s is None else [x[0] for x in self.fill([s])]))
-                 for n, g, w, s in zip(names, givens, words, slots)]
+        if any(givens):
+            names = [n or g and any("/" not in t or not _PLAIN_PATH.fullmatch(t)
+                                    for t in ([w] if s is None else [x[0] for x in self.fill([s])]))
+                     for n, g, w, s in zip(names, givens, words, slots)]
         # an IFS the command is given (IFS= eval …, IFS= . ./f, IFS= f) is the one what it runs in this shell splits and
         # joins with: not bash's default there
         outer = self.known
-        if any(name == "IFS" for name, _, _ in assigns):
+        if assigns and any(name == "IFS" for name, _, _ in assigns):
             self.known = {k: v for k, v in self.known.items() if k != "IFS"}
         # what read, mapfile or a loop is given may be text the line makes (variable_names, track_values): a
         # herestring or heredoc, what a substitution, process substitution or earlier stage runs makes, or a file the
         # line writes such text into (a download's too: made_files), opened here or by an exec before
         fed = bool(ins) and ("*" in self.ctx["made_files"] or any(base_name(f) in self.ctx["made_files"] for f in ins))
-        self.feeding = bool(strings or docs) or self.crafted.get(pid, False) or fed or self.ctx["stdin_made"] or \
-            not _reads_only(self.ctx["cmds"][first:], self.ctx)
+        self.feeding = bool(strings or docs) or self.crafted.get(pid, False) or fed or self.ctx["stdin_made"] or (
+            first < len(self.ctx["cmds"]) and not _reads_only(self.ctx["cmds"][first:], self.ctx))
         for c in self.ctx["cmds"][closed:] if fed and closed is not None else ():   # a loop or group such a file feeds
             if c["argv"][0] in ("read", "mapfile", "readarray"):
                 self.ctx["unread_values"].update(_read_names(c["argv"]))
@@ -4914,56 +4947,67 @@ class _Parser:
         # evaluated as its own policy input.
         # (tee also when it copies a heredoc or herestring into data files with no redirection, none of them a
         # persistent target: what it prints on is read unless the pipeline goes on, `piped_on`)
-        persistent = self.ctx.get("persistent_target") or (lambda t: False)
-        copies = [a for a in words[1:] if not a.startswith("-")] if words[:1] == ["tee"] else []
-        data = (to_file or bool(strings or docs) and bool(copies) and all(
-            _DATA_FILE.search(a) and not persistent(a) for a in copies)) and bool(words) and \
-            words[0] in ("cat", "tee", "echo", "printf") and not _redefined(self.ctx["redefined"], words[0])
+        if words and words[0] in ("cat", "tee", "echo", "printf"):
+            persistent = self.ctx.get("persistent_target") or (lambda t: False)
+            copies = [a for a in words[1:] if not a.startswith("-")] if words[0] == "tee" else []
+            data = (to_file or bool(strings or docs) and bool(copies) and all(
+                _DATA_FILE.search(a) and not persistent(a) for a in copies)) and \
+                not _redefined(self.ctx["redefined"], words[0])
+        else:
+            data = False
         # bash drops a word made only of expansions when they expand to nothing (an unset $X), joins an empty one into
         # the rest of its word ($X-rf is -rf), and under nullglob drops a pattern that matches nothing: read the command
         # in each of word()'s readings, and again without the patterns (self.cut). Its commands are also the ones that
         # read this command's stdin, heredoc and herestring (`| sh $X` is `| sh`). Of a command that only copies text
         # into a file, only the line.
         seen, as_written, read = {tuple(words)}, list(cmds), {}
-        columns, globbed = list(zip(*cuts)) or [()] * 6, any(patterns)   # columns[k]: each word's cut[k]
-        for k in range(12 if (dynamic or globbed) and self.ctx["readings"] else 0):
-            key = (columns[k % 6], k > 5 and globbed)
-            if key in read:   # the texts of an earlier reading: the same command, and the same line
-                self.gone[k].update(read[key])
-                continue
-            texts = [None if v and not t or k > 5 and p else t   # None: gone
-                     for t, v, p in zip(columns[k % 6], vanish, patterns)]
-            kept = [i for i, t in enumerate(texts) if t is not None]
-            # (a whole word's other texts are whole too: its expansions left are as quoted as before; a word as written: placed)
-            alt = [words[i] if texts[i] == words[i] else _Whole(texts[i]) if getattr(words[i], "whole", False) and (
-                "$" in texts[i] or "`" in texts[i]) else texts[i] for i in kept]
-            read[key] = [(idx[i], t) for i, t in enumerate(texts) if t != words[i]]
-            self.ctx["more"] |= bool(read[key])
-            self.gone[k].update(read[key])   # and the line (flush)
-            if alt and tuple(alt) not in seen and not data:
-                seen.add(tuple(alt))
-                self.charge(sum(map(len, alt)))   # each reading is read as a command of its own
-                more = self.emit(alt, pid, self.via, any(globs),
-                                 [names[i] if texts[i] == words[i] else globs[i] or _name_unreadable(texts[i])
-                                  for i in kept])
-                cmds += more
-                self.progs += [idx[kept[j]] for j in _programs(alt, more)]
+        globbed, columns = any(patterns), None   # columns[k]: each word's cut[k]
+        if (dynamic or globbed) and self.ctx["readings"]:
+            columns = list(zip(*cuts)) or [()] * 6
+            for k in range(12):
+                key = (columns[k % 6], k > 5 and globbed)
+                if key in read:   # the texts of an earlier reading: the same command, and the same line
+                    self.gone[k].update(read[key])
+                    continue
+                texts = [None if v and not t or k > 5 and p else t   # None: gone
+                         for t, v, p in zip(columns[k % 6], vanish, patterns)]
+                kept = [i for i, t in enumerate(texts) if t is not None]
+                # (a whole word's other texts are whole too: its expansions left are as quoted as before; a word as written: placed)
+                alt = [words[i] if texts[i] == words[i] else _Whole(texts[i]) if getattr(words[i], "whole", False) and (
+                    "$" in texts[i] or "`" in texts[i]) else texts[i] for i in kept]
+                read[key] = [(idx[i], t) for i, t in enumerate(texts) if t != words[i]]
+                self.ctx["more"] |= bool(read[key])
+                self.gone[k].update(read[key])   # and the line (flush)
+                if alt and tuple(alt) not in seen and not data:
+                    seen.add(tuple(alt))
+                    self.charge(sum(map(len, alt)))   # each reading is read as a command of its own
+                    more = self.emit(alt, pid, self.via, any(globs),
+                                     [names[i] if texts[i] == words[i] else globs[i] or _name_unreadable(texts[i])
+                                      for i in kept])
+                    cmds += more
+                    self.progs += [idx[kept[j]] for j in _programs(alt, more)]
         # and as its words' expansions combine (word(): self.readings), where a word makes more than its uniform
         # readings above: each way those words combine, the others as written and as when theirs are empty; past
         # MAX_READINGS ways (a word's, or these words' together) the command is unread, held
-        grown, joint, combos = [i for i, (r, c, w, sp) in enumerate(zip(reads, cuts, words, splits))
-                                if r and (sp or r != (w,) and not set(r) <= {w, *c})], {}, []
-        for i in grown:   # an expansion written alike in two words takes one value in both (`cp "$f" "$f.bak"`)
-            for p, values in parts[i][1].items():
-                joint.setdefault(p, values)
-        unread |= None in reads or (each := _assignments(joint) if joint else [{}]) is None   # (no expansion: one way)
+        if any_reads or any(splits):
+            if columns is None:
+                columns = list(zip(*cuts)) or [()] * 6
+            grown, joint, combos = [i for i, (r, c, w, sp) in enumerate(zip(reads, cuts, words, splits))
+                                    if r and (sp or r != (w,) and not set(r) <= {w, *c})], {}, []
+            for i in grown:   # an expansion written alike in two words takes one value in both (`cp "$f" "$f.bak"`)
+                for p, values in parts[i][1].items():
+                    joint.setdefault(p, values)
+            unread |= None in reads or (each := _assignments(joint) if joint else [{}]) is None   # (no expansion: one way)
+        else:
+            grown, joint, combos = [], {}, []
         # a plain ${F=w} here (dollar) changes what F expands to after it: copies of one expansion that reads F, or a
         # variable named indirectly, take different values on either side of it, which one value per text (ways) can't
         # read (`--${F-f}${F=}${F-f}orce` is --force), so this command and the rest of the line are unread
-        for name in {m.group(1) for p in exps if "=" in p for m in _PLAIN_ASSIGN.finditer(p)}:
-            copies = collections.Counter(p for p in exps
-                                         if p.startswith("${!") or re.search(rf"(?<!\w){name}(?!\w)", p))
-            self.ctx["assigns"] |= any(n > 1 for n in copies.values())
+        if exps:
+            for name in {m.group(1) for p in exps if "=" in p for m in _PLAIN_ASSIGN.finditer(p)}:
+                copies = collections.Counter(p for p in exps
+                                             if p.startswith("${!") or re.search(rf"(?<!\w){name}(?!\w)", p))
+                self.ctx["assigns"] |= any(n > 1 for n in copies.values())
         if grown and not unread and self.ctx["readings"]:
             self.ctx["more"] = True
             # (split as bash splits an unquoted expansion's value: a tuple of words, _fields)
@@ -4979,42 +5023,43 @@ class _Parser:
             cmds[0]["opaque"], cmds[0]["unread"] = True, "assigns"
         # and as bash runs it with each literal a known variable may hold (certain: `F=~/.x; cat "$F"` is `cat ~/.x`),
         # and with each name a bracket pattern can make (possible, as the empty readings: `cat key[s]` may be `cat keys`)
-        self.ctx["more"] |= self.ctx["readings"] and any(patterns)   # (a name a pattern makes, below)
-        extra = itertools.chain(  # built one at a time, each charged (below) before the next; None: a word gone
-            ((None, texts) for texts in combos),   # (each with the loop values it reads, None for no value's)
-            ((env, [w if t is None else None if not t and a else t for t, w, a in zip(texts, words, alones)])
-             for env, texts in self.fill(slots, True, True)),
-            ((None, words[:i] + [c] + words[i + 1:]) for i, p in enumerate(patterns) if p and self.ctx["readings"]
-             for c in (_brackets(words[i]) if words[0] in _METADATA else
-                       _unglob(words[i], self.ctx["globopts"], self.ctx["work"]))))
-        glob = any(globs)
-        for k, (env, texts) in enumerate(extra, 12):
-            self.charge(len(texts))
-            # each word's words in alt (kept: the word each is of): none for a word gone, the words bash splits a word
-            # into (a tuple: fill's)
-            if None in texts or tuple in map(type, texts):
-                kept = [i for i, t in enumerate(texts) if t is not None for _ in ((t,) if isinstance(t, str) else t)]
-                alt = [f for t in texts if t is not None for f in ((t,) if isinstance(t, str) else t)]
-            else:
-                kept, alt = range(len(texts)), texts
-            alt = [words[i] if f == words[i] else f for f, i in zip(alt, kept)]   # (a word as written: placed)
-            # past the 4th, a literal's or a pattern's reading is the line of its values alone (flush's pieces), so a
-            # loop over hundreds of words doesn't read its whole script again for each
-            read = {idx[i]: " ".join(t) if isinstance(t, tuple) else t for i, t in enumerate(texts) if t != words[i]}
-            if k < 16 + len(combos):
-                self.gone += [{} for _ in range(k + 1 - len(self.gone))]
-                self.gone[k].update(read)
-            elif self.reading_pieces():
-                seg = self.list_at(begin) if seg is None else seg
-                self.pieces.append((seg, begin, len(self.out), (begin, k) if env is None else env, read))
-            if alt and (key := tuple(alt)) not in seen and not data:
-                seen.add(key)
-                self.charge(sum(map(len, alt)))
-                more = self.emit(alt, pid, self.via, glob, [names[i] if f == words[i] else
-                                                            bool(_GLOB.search(f)) or _name_unreadable(f)
-                                                            for f, i in zip(alt, kept)])
-                cmds += more
-                self.progs += [idx[kept[j]] for j in _programs(alt, more)]
+        self.ctx["more"] |= self.ctx["readings"] and globbed   # (a name a pattern makes, below)
+        if combos or any(slots) or (globbed and self.ctx["readings"]):
+            extra = itertools.chain(  # built one at a time, each charged (below) before the next; None: a word gone
+                ((None, texts) for texts in combos),   # (each with the loop values it reads, None for no value's)
+                ((env, [w if t is None else None if not t and a else t for t, w, a in zip(texts, words, alones)])
+                 for env, texts in self.fill(slots, True, True)),
+                ((None, words[:i] + [c] + words[i + 1:]) for i, p in enumerate(patterns) if p and self.ctx["readings"]
+                 for c in (_brackets(words[i]) if words[0] in _METADATA else
+                           _unglob(words[i], self.ctx["globopts"], self.ctx["work"]))))
+            glob = any(globs)
+            for k, (env, texts) in enumerate(extra, 12):
+                self.charge(len(texts))
+                # each word's words in alt (kept: the word each is of): none for a word gone, the words bash splits a word
+                # into (a tuple: fill's)
+                if None in texts or tuple in map(type, texts):
+                    kept = [i for i, t in enumerate(texts) if t is not None for _ in ((t,) if isinstance(t, str) else t)]
+                    alt = [f for t in texts if t is not None for f in ((t,) if isinstance(t, str) else t)]
+                else:
+                    kept, alt = range(len(texts)), texts
+                alt = [words[i] if f == words[i] else f for f, i in zip(alt, kept)]   # (a word as written: placed)
+                # past the 4th, a literal's or a pattern's reading is the line of its values alone (flush's pieces), so a
+                # loop over hundreds of words doesn't read its whole script again for each
+                read = {idx[i]: " ".join(t) if isinstance(t, tuple) else t for i, t in enumerate(texts) if t != words[i]}
+                if k < 16 + len(combos):
+                    self.gone += [{} for _ in range(k + 1 - len(self.gone))]
+                    self.gone[k].update(read)
+                elif self.reading_pieces():
+                    seg = self.list_at(begin) if seg is None else seg
+                    self.pieces.append((seg, begin, len(self.out), (begin, k) if env is None else env, read))
+                if alt and (key := tuple(alt)) not in seen and not data:
+                    seen.add(key)
+                    self.charge(sum(map(len, alt)))
+                    more = self.emit(alt, pid, self.via, glob, [names[i] if f == words[i] else
+                                                                bool(_GLOB.search(f)) or _name_unreadable(f)
+                                                                for f, i in zip(alt, kept)])
+                    cmds += more
+                    self.progs += [idx[kept[j]] for j in _programs(alt, more)]
         # and a redirection's target as bash opens it with each literal a known variable in it may hold, with the words
         # that read only those variables in the same reading (`for f in a ~/.bashrc; do echo … >> "$f"; done` writes
         # ~/.bashrc): one reading a value, joined with the other commands' readings of it (flush's pieces), not each
@@ -5037,10 +5082,17 @@ class _Parser:
         self.known = outer
         # bash sets $_ to the last word of each simple command it runs, OPTARG to an option's value getopts reads: each
         # literal one may be the value later on the line (given), where TK-D012 also denies one in the action position
-        for c in cmds:
-            options = [w[2:] if w[:1] == "-" else w for w in c["argv"][3:]] if c["argv"][0] == "getopts" else []
-            for name, said in (("_", c["argv"][-1:] if c["argv"][1:] else [c["word"]]), ("OPTARG", options)):
-                self.ctx["given"].setdefault(name, []).extend(w for w in said if not ("$" in w or "`" in w))
+        if cmds:
+            given_ctx = self.ctx["given"]
+            u_vals = given_ctx.setdefault("_", [])
+            opt_vals = given_ctx.setdefault("OPTARG", [])
+            for c in cmds:
+                argv = c["argv"]
+                w_last = argv[-1] if argv[1:] else c["word"]
+                if "$" not in w_last and "`" not in w_last:
+                    u_vals.append(w_last)
+                if argv[0] == "getopts":
+                    opt_vals.extend(o for w in argv[3:] if "$" not in (o := w[2:] if w[:1] == "-" else w) and "`" not in o)
         self.crafted[pid] = self.feeding or not _reads_only(self.ctx["cmds"][first:], self.ctx)
         # (assignments after the time keyword alone are the shell's own, as without it: `time N=PS4`)
         bare = [] if timed and timed == len(words) else words
@@ -5089,11 +5141,12 @@ class _Parser:
         tee = [a for a in words[1:] if not a.startswith("-")] if words[:1] == ["tee"] else []
         files = into + [(a, "-a" in words or "--append" in words) for a in tee]
         text = None
-        if words and not _redefined(self.ctx["redefined"], words[0]) and \
+        if words and words[0] in ("echo", "printf", "cat", "tee") and \
+                not _redefined(self.ctx["redefined"], words[0]) and \
                 not any(isinstance(w, _Spliced) or getattr(w, "unknown", False) for w in words):
             if words[0] == "echo":   # as written and decoded, whatever -e or -E says (bash under posix and xpg_echo
                 # decodes despite -E), and as dash's prints it: only a first -n is an option, -e and -E are text
-                i = next((i for i, w in enumerate(words[1:], 1) if not re.fullmatch(r"-[neE]+", w)), len(words))
+                i = next((i for i, w in enumerate(words[1:], 1) if not _ECHO_FLAGS.fullmatch(w)), len(words))
                 flags = "".join(words[1:i])
                 end = "" if "n" in flags else "\n"
                 said, stop = _echo_e(" ".join(words[i:]))
@@ -5113,25 +5166,27 @@ class _Parser:
         self.said[(pid, stage)] = text
         # crafted: text the line gives, or that a program which may make text writes (not a reader's, nor git's), or a
         # reader's copy of a file the line made (`cat f1 > f2`; a pattern may name one)
-        made = self.ctx["made_files"]
-        crafted = text is not None or not words or not (
-            words[0] in _READERS or words[0] in _ECHOERS or words[0] == "git") or "*" in made or any(globs) and made or \
-            any(base_name(w) in made for w in list(words[1:]) + ins)
-        for (name, append), made in [(f, text) for f in files] + [(f, None) for f in others]:
-            if not name.startswith(("/dev/", "/proc/")):   # a device keeps nothing to run
-                key = base_name(name)
-                self.ctx["files"].setdefault(key, []).append((made, append, crafted))
-                if crafted:
-                    self.ctx["made_files"].add(key)
+        if files or others:
+            made = self.ctx["made_files"]
+            crafted = text is not None or not words or not (
+                words[0] in _READERS or words[0] in _ECHOERS or words[0] == "git") or "*" in made or \
+                any(globs) and made or any(base_name(w) in made for w in list(words[1:]) + ins)
+            for (name, append), made in [(f, text) for f in files] + [(f, None) for f in others]:
+                if not name.startswith(("/dev/", "/proc/")):   # a device keeps nothing to run
+                    key = base_name(name)
+                    self.ctx["files"].setdefault(key, []).append((made, append, crafted))
+                    if crafted:
+                        self.ctx["made_files"].add(key)
         for c in cmds:
             c["stdin"] += strings
             c["out"], c["in"], c["stage"] = outs, ins, stage
             if piped and c["argv"][0] == "setcap":   # what `setcap -` reads (_home_readings): None when not exact
                 c["setcap_in"] = None if strings or docs or stdin_redirect else self.said.get((pid, stage - 1))
-        own = {id(c) for c in cmds}   # what its substitutions and subshells run prints into it
-        for c in self.ctx["cmds"][first:]:
-            if id(c) not in own:
-                c.setdefault("reaches", []).append((pid, stage))
+        if len(self.ctx["cmds"]) - first > len(cmds):
+            own = {id(c) for c in cmds}   # what its substitutions and subshells run prints into it
+            for c in self.ctx["cmds"][first:]:
+                if id(c) not in own:
+                    c.setdefault("reaches", []).append((pid, stage))
         if (stdin_redirect or strings or docs) and "exec" in words[:1] + [c["argv"][0] for c in cmds]:
             self.ctx["stdin_moved"] = True   # what reads the shell's stdin after it reads that (_reads_only)
             self.ctx["stdin_made"] |= fed

@@ -101,6 +101,17 @@ REQUIREMENTS_FROM = 1024
 # letter: a long s (U+017F) and the Kelvin sign (U+212A); the fallback engine's ASCII mode folds neither
 _ASCII_FOLDS = str.maketrans("ſK", "sk")
 
+# On RE2, when a rule's joined subject already matched the Set and it has multiple sub-subjects, scanning a small
+# prefilter literal list (<= 12 strings, measured on dev/server/strict packs where 1..12 literal checks in Python cost
+# less than an extra per-subject Set.Match() + frozenset allocation) avoids redundant RE2 Set searches.
+_RE2_SMALL_LITS = 12
+
+_RuleEntry = collections.namedtuple(
+    "_RuleEntry",
+    ("sec", "rule", "tool_re", "pat", "unless", "lits", "req", "tool_lits", "key", "ids",
+     "parts", "pre", "cli", "rid", "fold_ascii", "tag", "raw_field", "unless_lits"),
+)
+
 
 def _backend(name):
     """Return (engine id, compile(pattern, anycase=False, given=False), match(compiled, text, full, deadline)); only the
@@ -171,6 +182,7 @@ class Engine:
                        rx(r, "unless") if "unless" in r else None, lits := literals(r["pattern"]),
                        _finer(requirements(r["pattern"]), lits), literals(r["tool"]) if "tool" in r else None)
                       for sec in SECTIONS for r in self.policy.get(sec, [])]
+        self._unless_lits = {r["id"]: literals(r["unless"]) for _, r, *_ in self.rules if "unless" in r}
         # on RE2, every rule's prefilter strings are one RE2 Set, which finds each string a text holds in one search
         # (768 strings over 300 characters: 0.8 us; the dev pack's rules scanned 688 of them one at a time), so a
         # rule's prefilter is a lookup of its strings' ids (holds() in decide). The Set also holds `^`, which matches
@@ -460,7 +472,9 @@ class Engine:
             oversize.append(f"the urls list (more than {MAX_URLS})")
         if cls == "shell":
             command = fields.get("command", "")
-            if len(_text(command if isinstance(command, str) else canonical(command)).encode()) > MAX_SUBJECT:
+            cmd_bytes = len(command) if isinstance(command, str) and command.isascii() else len(
+                _text(command if isinstance(command, str) else canonical(command)).encode())
+            if cmd_bytes > MAX_SUBJECT:
                 hits["deny"].append("TK-OVERSIZE")
                 oversize.append("the shell command")
             else:
@@ -492,36 +506,51 @@ class Engine:
         # charged to it, and is bounded by the input size limits, as on RE2
         name, memo = _text(tool), {}
         low_name = name.lower()
+        is_shell = cls == "shell"
         if cls not in self._of:   # the rules a class's calls reach: those of no class and of that class (_reaches),
             # each with the subjects it reads, its memo key (rules on the same subjects read them once; a shell rule with
             # no field reads argv), its prefilter strings' ids in the RE2 Set, its _parts, the strings its matches start
-            # with (_pre) and its unless_cli (_cli); the run condition rules (`when`) apart, read after the others
-            of = [(*x, ("argv" if x[1].get("field") is None and cls == "shell" else x[1].get("field"),
-                        "from" in x[1]), self._ids.get(id(x[5])), self._parts.get(id(x[3])), self._pre[x[1]["id"]],
-                   self._cli.get(x[1]["id"]) if cls == "shell" else None)
-                  for x in self.rules if _reaches(x[1], cls) and x[1].get("field") != LABELS_FIELD]
-            self._of[cls] = [x for x in of if x[1]["id"] not in self.when]
-            self._of[cls, "when"] = [x for x in of if x[1]["id"] in self.when]
-            self._of[cls, "deny"] = [x for x in self._of[cls] if x[0] == "deny"]
+            # with (_pre), its unless_cli (_cli), and precomputed rule metadata; the run condition rules (`when`) apart
+            of = []
+            for x in self.rules:
+                rule = x[1]
+                if _reaches(rule, cls) and rule.get("field") != LABELS_FIELD:
+                    raw_field = rule.get("field")
+                    has_from = "from" in rule
+                    field_name = "argv" if raw_field is None and is_shell else raw_field
+                    key = (field_name, has_from)
+                    rid = rule["id"]
+                    of.append(_RuleEntry(
+                        *x, key, self._ids.get(id(x[5])), self._parts.get(id(x[3])), self._pre[rid],
+                        self._cli.get(rid) if is_shell else None, rid,
+                        (rule.get("class") == "a2a" or raw_field == "tracekit") and not has_from,
+                        _TAGGED.get(field_name, 0), raw_field, self._unless_lits.get(rid)))
+            self._of[cls] = [x for x in of if x.rid not in self.when]
+            self._of[cls, "when"] = [x for x in of if x.rid in self.when]
+            self._of[cls, "deny"] = [x for x in self._of[cls] if x.sec == "deny"]
 
         gate = self._tracekit_gate
         spent = []   # why the engine's reading of the parse stopped (its budget), if it did
         in_set = {}   # (RE2) the ids of the prefilter strings each text holds: one Set search a text
         scanned = {}   # (the fallback) whether a text holds one of a set of strings two rules share, by (its number, text)
+        memo_get = memo.get
+        self_match = self._match
+        set_matcher = self._set
+        self_every = self._every if set_matcher is not None else None
 
         def holds(lits, ids, text):
             """Whether `text` holds one of a rule's prefilter strings `lits` (compile.literals; `ids`: theirs in the RE2
             Set, or on the fallback the number of a set two rules share), so its pattern may match there: a lookup on
             RE2, a str scan for each on the fallback (once a text for a shared set)."""
             if ids is None:
-                return any(map(text.__contains__, lits))
+                return (lits[0] in text) if len(lits) == 1 else any(map(text.__contains__, lits))
             if ids.__class__ is int:
                 if (got := scanned.get((ids, text))) is None:
-                    got = scanned[ids, text] = any(map(text.__contains__, lits))
+                    got = scanned[ids, text] = (lits[0] in text) if len(lits) == 1 else any(map(text.__contains__, lits))
                 return got
             if (have := in_set.get(text)) is None:
-                have = in_set[text] = frozenset(self._set.Match(text))
-            return not have.isdisjoint(ids) if self._every in have else any(map(text.__contains__, lits))
+                have = in_set[text] = frozenset(set_matcher.Match(text))
+            return not have.isdisjoint(ids) if self_every in have else any(map(text.__contains__, lits))
 
         def finds(pattern, anycase, whole, texts):
             """Whether a regex the call gives (pgrep's, grep's) matches one of `texts`, on this engine's backend: linear
@@ -531,129 +560,156 @@ class Engine:
                 rx = self._compile(pattern, anycase, True)
             except Exception:   # re2.error, regex.error or compile.PolicyError: whatever the backend can't compile
                 return True
-            return any(self._match(rx, t, whole, deadline) for t in texts)
+            return any(self_match(rx, t, whole, deadline) for t in texts)
 
         def hit(entry, parsed, memo, oversize, held=False):
             """The id a rule gives the call (its own, or TK-OVERSIZE when it matches none of the subjects it can read
             and one is over MAX_SUBJECT), else None; TimeoutError past the deadline. `held`: its subjects' joined text
             is known to hold one of its prefilter strings."""
-            sec, rule, tool_re, pat, unless, lits, req, tool_lits, key, ids, parts, pre, cli = entry
-            if tool_re is not None and not self._named(tool_re, tool_lits, name, low_name, deadline):
+            tool_re = entry.tool_re
+            if tool_re is not None and not self._named(tool_re, entry.tool_lits, name, low_name, deadline):
                 return None
-            if key not in memo:
-                if cls == "shell" and key[0] not in args and key[0] not in _SHELL_READ:
+            key, tag = entry.key, entry.tag
+            if (cur := memo.get(key)) is None:
+                if is_shell and key[0] not in args and key[0] not in _SHELL_READ:
                     # an argument the call doesn't give (_subjects: args.get, none)
-                    memo[key], memo[key + ("read",)] = _NO_SUBJECTS, []
-                elif key[0] == "tracekit" and cls == "shell" and gate is not None and not gate.touches(parsed, work):
-                    memo[key], memo[key + ("read",)] = _NO_SUBJECTS, []   # (nothing it says can match: TracekitGate)
+                    cur = memo[key] = _NO_SUBJECTS
+                    memo[key + ("read",)] = []
+                elif is_shell and key[0] == "tracekit" and gate is not None and not gate.touches(parsed, work):
+                    cur = memo[key] = _NO_SUBJECTS   # (nothing it says can match: TracekitGate)
+                    memo[key + ("read",)] = []
                 else:
                     try:
                         subjects = self._subjects(cls, key[0], args, fields, parsed, key[1], finds, work, name)
                     except shell.ParseError as e:   # the reading spent the decision's budget: held, as an unread
                         subjects, spent[:] = [], [e.cause]   # line is
-                    memo[key], memo[key + ("read",)] = _prepare(subjects, _TAGGED.get(key[0], 0)), subjects
-            if unless is not None and cls == "shell" and "spaced" not in memo:
-                memo["spaced"] = _spaced(parsed[0])
-            # lean: _quoted makes a pass of each subject per quoted word, so a call of more than QUOTED_WORDS of them
-            # (6,500 took a second) gets no exemption, held where an unless would exempt it; spell the words in one
-            # pass (Aho-Corasick over them) if calls of that many quoted words show up in normal work
-            if unless is not None and cls == "shell" and len(memo["spaced"]) > QUOTED_WORDS:
-                unless = None
-            if unless is not None and cls == "shell":   # an exemption holds only where it holds on the _quoted reading
-                if (q := key + ("quoted",)) not in memo:
-                    quoted = _quoted(memo[key + ("read",)], memo["spaced"])
-                    memo[q] = _prepare(memo[key + ("read",)] + quoted, _TAGGED.get(key[0], 0)) if quoted else memo[key]
-                key = q
-            texts, lows, joined, big = memo[key]
-            if lits is None or held or holds(lits, ids, joined):
+                    cur = memo[key] = _prepare(subjects, tag)
+                    memo[key + ("read",)] = subjects
+            unless = entry.unless
+            if is_shell and unless is not None:
+                if (spaced := memo.get("spaced")) is None:
+                    spaced = memo["spaced"] = _spaced(parsed[0])
+                # lean: _quoted makes a pass of each subject per quoted word, so a call of more than QUOTED_WORDS of them
+                # (6,500 took a second) gets no exemption, held where an unless would exempt it; spell the words in one
+                # pass (Aho-Corasick over them) if calls of that many quoted words show up in normal work
+                if len(spaced) > QUOTED_WORDS:
+                    unless = None
+                else:   # an exemption holds only where it holds on the _quoted reading
+                    q = key + ("quoted",)
+                    if (qcur := memo.get(q)) is None:
+                        raw_subjects = memo[key + ("read",)]
+                        quoted = _quoted(raw_subjects, spaced)
+                        qcur = memo[q] = _prepare(raw_subjects + quoted, tag) if quoted else cur
+                    cur, key = qcur, q
+            texts, lows, joined, big = cur
+            lits, ids = entry.lits, entry.ids
+            if texts and (lits is None or held or holds(lits, ids, joined)):
                 # a rule matching in any case (rx in __init__) reads an ASCII subject as it reads one of the same lower
                 # case, which _tracekit gives beside it (TK-D007 searched 8 subjects of `rm $env:USERPROFILE\.kiro\…`,
                 # 4 of them twins): each read once
-                folded = set() if (rule.get("class") == "a2a" or rule.get("field") == "tracekit") and \
-                    "from" not in rule else None
+                folded = set() if entry.fold_ascii and len(texts) > 1 else None
+                parts = entry.parts
                 if parts is not None:   # (a part whose strings the whole text lacks reads no subject)
                     parts = [x for x in parts if any(map(joined.__contains__, x[1]))]
-                for subject, low in zip(texts, lows) if parts is None or parts else ():
-                    if folded is not None and subject.isascii():
-                        if low in folded:
-                            continue
-                        folded.add(low)
-                    # `unless`: an exemption checked against the same subject (use it only where the subject is
-                    # one target, e.g. a file path; in a whole command it could exempt a different target)
-                    if (pre is None or low.startswith(pre)) and (
-                            lits is None or parts is not None or len(texts) == 1 or (any(map(low.__contains__, lits)) if ids is None
-                                                                else holds(lits, ids, low))) and (
-                            req is None or len(low) < REQUIREMENTS_FROM or
-                            any(all(any(map(low.__contains__, s)) for s in alt) for alt in req)) and (
-                            self._match(pat, subject, False, deadline) if parts is None else any(
-                                self._part_hit(part, subject, low, deadline) for part in parts
-                                if low.startswith(part[2]) and any(map(low.__contains__, part[1])))) and (
-                            cli is not None or not (unless is not None and self._match(unless, subject, False,
-                                                                                         deadline) and (
-                                (marked := getattr(subject, "marked", None)) is None or
-                                self._match(unless, marked, False, deadline)))) and (
-                            "from" not in rule or untrusted is not None and _brought(untrusted, subject, rule.get("field"),
-                                                                                     fields)):
-                        if cli is None:
-                            return rule["id"]
-                        # the pattern matches: read its commands by their grammars (_cli_hit); none hits, the subjects
-                        # over MAX_SUBJECT still decide below
-                        if found := self._cli_hit(rule, pat, unless, cli, key, args, fields, parsed, untrusted,
-                                                  deadline, name):
-                            return found
-                        break
+                if parts is None or parts:
+                    has_from = key[1]
+                    pre, req, pat = entry.pre, entry.req, entry.pat
+                    cli, unless_lits, raw_field = entry.cli, entry.unless_lits, entry.raw_field
+                    for subject, low in zip(texts, lows):
+                        if folded is not None and subject.isascii():
+                            if low in folded:
+                                continue
+                            folded.add(low)
+                        # `unless`: an exemption checked against the same subject (use it only where the subject is
+                        # one target, e.g. a file path; in a whole command it could exempt a different target)
+                        if (pre is None or low.startswith(pre)) and (
+                                lits is None or parts is not None or len(texts) == 1 or (
+                                    any(map(low.__contains__, lits)) if ids is None or (
+                                        set_matcher is not None and len(lits) <= _RE2_SMALL_LITS and low not in in_set)
+                                    else holds(lits, ids, low))) and (
+                                req is None or len(low) < REQUIREMENTS_FROM or
+                                any(all(any(map(low.__contains__, s)) for s in alt) for alt in req)) and (
+                                self_match(pat, subject, False, deadline) if parts is None else any(
+                                    self._part_hit(part, subject, low, deadline) for part in parts
+                                    if low.startswith(part[2]) and any(map(low.__contains__, part[1])))) and (
+                                cli is not None or not (unless is not None and (
+                                    unless_lits is None or any(map(low.__contains__, unless_lits))) and self_match(
+                                        unless, subject, False, deadline) and (
+                                    (marked := getattr(subject, "marked", None)) is None or
+                                    self_match(unless, marked, False, deadline)))) and (
+                                not has_from or untrusted is not None and _brought(untrusted, subject, raw_field,
+                                                                                   fields)):
+                            if cli is None:
+                                return entry.rid
+                            # the pattern matches: read its commands by their grammars (_cli_hit); none hits, the subjects
+                            # over MAX_SUBJECT still decide below
+                            if found := self._cli_hit(entry.rule, pat, unless, cli, key, args, fields, parsed, untrusted,
+                                                      deadline, name):
+                                return found
+                            break
             if big:   # the rule's own verdict: a flag rule cannot block a large call
-                field = rule.get("field") or ("argv" if cls == "shell" else "the whole arguments")
-                oversize.append(f"{rule['id']}'s subject ({field})")
+                field = entry.raw_field or ("argv" if is_shell else "the whole arguments")
+                oversize.append(f"{entry.rid}'s subject ({field})")
                 return "TK-OVERSIZE"
             return None
         # (an argument's command: its denies) less the rules whose tool pattern needs a string the tool's name lacks
         # (_named would refuse the name without a search): kept per class and name, with their _masks
         if (got := self._of.get((cls, bool(_hidden), low_name))) is None:
             rules = [x for x in (self._of[cls, "deny"] if _hidden else self._of[cls])
-                     if x[7] is None or any(map(low_name.__contains__, x[7]))]
-            got = rules, _masks(rules)
+                     if x.tool_lits is None or any(map(low_name.__contains__, x.tool_lits))]
+            got = rules, _masks(rules), (1 << len(rules)) - 1
             if len(self._of) < 4096 and len(low_name) <= 256:
                 self._of[cls, bool(_hidden), low_name] = got
-        rules, masks = got
-        out = 0   # the rules (a bit each, by place) that a field read already rules out, as the check below would
-        for place, entry in enumerate(rules):
-            if out >> place & 1:
-                continue
+        rules, masks, all_bits = got
+        # Each remaining bit in `rem` is a rule still in play. On both engines, an empty field clears all later rules on
+        # that field at once; on RE2, a non-empty field's Set match clears every later rule whose literals didn't appear
+        # and marks matching ones in `known_held` so `hit()` skips re-checking them.
+        rem, known_held = all_bits, 0
+        while rem:
+            lsb = rem & -rem
+            place = lsb.bit_length() - 1
+            rem ^= lsb
+            entry = rules[place]
             # a rule with no tool pattern whose subjects, read already, are none or hold none of its strings (and none
             # is over MAX_SUBJECT) gives nothing: hit() would match nothing (_quoted, they hold no more of them); one
             # whose subjects hold one, hit() doesn't look for again
-            held = False
-            # (on the fallback, where a rule's strings are a scan each: on RE2 one Set lookup tells that first)
-            if (m := memo.get(entry[8])) and not m[3] and entry[11] is not None and self._set is None and \
-                    not (m[1][0].startswith(entry[11]) if len(m[1]) == 1 else
-                         any(map(str.startswith, m[1], itertools.repeat(entry[11])))):   # no subject starts so
-                continue
-            if entry[2] is None and m and not m[3] and (
-                    not m[0] or entry[5] is not None and not (held := any(map(m[2].__contains__, entry[5]))
-                                                              if entry[9] is None else holds(entry[5], entry[9], m[2]))):
-                continue
-            fresh = entry[8] not in memo
+            held = bool(known_held & lsb)
+            key = entry.key
+            m = memo_get(key)
+            if m is not None and not m[3] and not held:
+                if set_matcher is None and entry.pre is not None and not (
+                        m[1][0].startswith(entry.pre) if len(m[1]) == 1 else
+                        any(map(str.startswith, m[1], itertools.repeat(entry.pre)))):   # no subject starts so
+                    continue
+                if entry.tool_re is None:
+                    if not m[0]:
+                        continue
+                    lits = entry.lits
+                    if lits is not None and not (held := holds(lits, entry.ids, m[2])):
+                        continue
+            fresh = m is None
             try:
                 if (found := hit(entry, parsed, memo, oversize, held)) is not None:
-                    hits[entry[0]].append(found)
+                    hits[entry.sec].append(found)
             except TimeoutError:   # the time of the whole decision is spent: deny, and leave the other rules out
                 nondeterministic = True
-                hits["deny"].append(entry[1]["id"])
+                hits["deny"].append(entry.rid)
                 break
             # a field just read rules out at once each later rule on it the check above would pass over, by the RE2
             # Set's ids of what its subjects hold (where the Set finished: `^` among them)
-            if fresh and (m := memo.get(entry[8])) and not m[3] and (mask := masks.get(entry[8])):
+            if fresh and (m := memo_get(key)) and not m[3] and (mask := masks.get(key)):
                 on, always, ids, by_id = mask
                 if not m[0]:
-                    out |= on
-                elif self._set is not None:
+                    rem &= ~on
+                elif set_matcher is not None:
                     if (have := in_set.get(m[2])) is None:
-                        have = in_set[m[2]] = frozenset(self._set.Match(m[2]))
-                    if self._every in have:
+                        have = in_set[m[2]] = frozenset(set_matcher.Match(m[2]))
+                    if self_every in have:
+                        matched = 0
                         for s in have & ids:
-                            always |= by_id[s]
-                        out |= on & ~always
+                            matched |= by_id[s]
+                        rem &= ~(on & ~(always | matched))
+                        known_held |= matched
         # the run condition rules that match, held aside (`cond`: section, id) until their labels apply them; a subject
         # over MAX_SUBJECT matches none of them (the other rules decide such a call)
         cond = []
@@ -662,11 +718,11 @@ class Engine:
         harness = cls == "harness"
         for entry in () if _hidden or nondeterministic or harness else self._of[cls, "when"]:
             try:
-                if hit(entry, parsed, memo, []) == entry[1]["id"]:
-                    cond.append((entry[0], entry[1]["id"]))
+                if hit(entry, parsed, memo, []) == entry.rid:
+                    cond.append((entry.sec, entry.rid))
             except TimeoutError:   # as a rule's match above that runs out of time: deny
                 nondeterministic = True
-                hits["deny"].append(entry[1]["id"])
+                hits["deny"].append(entry.rid)
                 break
         # a deny that only a second reading of the command makes (an expansion read as empty, a pattern as matching
         # nothing: `rm -rf "$D"/`), and not the command as written, takes on_parse_error's section: the line can't say
@@ -674,16 +730,16 @@ class Engine:
         # no second reading (_SECOND): it reads the same without them, so each of its denies is as written; nor has a
         # line whose second readings read nothing more (shell's `more`: read as written it is the same parse, its
         # rules read the same subjects). A reading the budget cut short moves none
-        written = [x for x in self._of[cls, "deny"] if x[1]["id"] in hits["deny"]] if hits["deny"] else []
+        written = [x for x in self._of[cls, "deny"] if x.rid in hits["deny"]] if hits["deny"] else []
         same = len(parsed) > 5 and not parsed[5]["more"]
-        if cls == "shell" and on_parse_error == "ask" and written and not nondeterministic and not _hidden and not same \
+        if is_shell and on_parse_error == "ask" and written and not nondeterministic and not _hidden and not same \
                 and (not isinstance(command, str) or _SECOND.search(command)):
             parsed, memo = self._parse(args, command, work, readings=False, pieces=_pieces)[0], {}
             for entry in written:
                 try:
                     if hit(entry, parsed, memo, []) is None and work[0] <= shell.MAX_WORK:
-                        hits["deny"].remove(entry[1]["id"])
-                        hits["ask"].append(entry[1]["id"])
+                        hits["deny"].remove(entry.rid)
+                        hits["ask"].append(entry.rid)
                 except TimeoutError:   # it stays a deny
                     nondeterministic = True
                     break
@@ -996,9 +1052,10 @@ class Engine:
                      for data in [shell.data_words(c["argv"]) | set(c.get("data_words", ()))]]
             stdin = [s for c in commands if not c.get("data_stdin") for s in c["stdin"]]
             found = [a for ws in words for a in ws] + parsed[2] + stdin
-            urls = [t for t in _url_targets([u for w in found if ":" in w for u in _URL.findall(w)]) if t]
-            bare = [t for t in _url_targets(["http://" + w for w in found if _BARE_ADDRESS.match(w)])
-                    if t and _BARE_TARGET.fullmatch(t)]
+            url_in = [u for w in found if ":" in w for u in _URL.findall(w)]
+            urls = [t for t in _url_targets(url_in) if t] if url_in else []
+            bare_in = ["http://" + w for w in found if _BARE_ADDRESS.match(w)]
+            bare = [t for t in _url_targets(bare_in) if t and _BARE_TARGET.fullmatch(t)] if bare_in else []
             targets = [_joined(w) for w in words] + parsed[2] + stdin
             return _path_forms(targets) + urls + bare
         if cls == "fs":
@@ -1739,6 +1796,10 @@ _ENVIRON_CODE = {
     "php": re.compile(r"\bgetenv\(\s*\)|\$_ENV\b(?!\s*\[)")}
 
 
+_EXPORT_FUNC_FLAG = re.compile(r"-[a-zA-Z]*[fF][a-zA-Z]*")
+_PS_ENV_FLAG = re.compile(r"[A-Za-z]*e[A-Za-z]*|-[A-Za-z]*E[A-Za-z]*")
+
+
 def _environment_dump(command, files=()):
     """Whether a command prints the whole environment: env or printenv with no command or name, export, set, declare
     or typeset with no name (but declare -f's functions), BSD ps's `e` (ps eww, macOS's -E), code that reads it whole
@@ -1748,11 +1809,12 @@ def _environment_dump(command, files=()):
     prog, args = _program(argv), argv[1:]
     if "ssh" in command.get("via", ()):
         return False
-    named = args + list(command.get("in", ()))
-    joined = "\0".join(named)   # (_ENVIRON_FILE needs "/proc/" or "environ" in a word)
-    if (files or "environ" in joined or "/proc/" in joined) and any(_ENVIRON_FILE.search(w) or any(
-            re.search(r"(?<![\w.-])%s$" % re.escape(f), w) for f in files) for w in named):
-        return True
+    if args or command.get("in"):
+        named = args + list(command.get("in", ()))
+        joined = "\0".join(named)   # (_ENVIRON_FILE needs "/proc/" or "environ" in a word)
+        if (files or "environ" in joined or "/proc/" in joined) and any(_ENVIRON_FILE.search(w) or any(
+                re.search(r"(?<![\w.-])%s$" % re.escape(f), w) for f in files) for w in named):
+            return True
     if prog == "env":
         i = 0
         while i < len(args) and (args[i].startswith("-") or "=" in args[i]):
@@ -1763,9 +1825,9 @@ def _environment_dump(command, files=()):
     if prog == "printenv":
         return all(a.startswith("-") for a in args)
     if prog in ("export", "declare", "typeset"):
-        return all(a.startswith("-") for a in args) and not any(re.fullmatch(r"-[a-zA-Z]*[fF][a-zA-Z]*", a) for a in args)
+        return all(a.startswith("-") for a in args) and not any(_EXPORT_FUNC_FLAG.fullmatch(a) for a in args)
     if prog == "ps":
-        return any(re.fullmatch(r"[A-Za-z]*e[A-Za-z]*|-[A-Za-z]*E[A-Za-z]*", a) for a in args)
+        return any(_PS_ENV_FLAG.fullmatch(a) for a in args)
     kind = "jq" if prog in ("jq", "gojq", "jaq") else shell._kind(prog)
     if kind in _ENVIRON_CODE:
         code = [a for a in args if not a.startswith("-")][:1] if kind == "jq" else [shell._code_arg(kind, args)]
@@ -3532,7 +3594,15 @@ def _released(argv):
     (each with a value or not, read in one pass); `nx release` with no subcommand but its version specifier publishes
     too, unless --skip-publish, --dry-run or -d is among its words, and its version, changelog and plan don't. Else
     None. (npx's, bunx's and the managers' exec, x and dlx are commands of their own the parser gives as well.)"""
-    i = 1 if argv and shell.base_name(argv[0]) in _BIN_RUNNERS else 0
+    if not argv:
+        return None
+    first = argv[0]
+    if shell.base_name(first) in _BIN_RUNNERS:
+        i = 1
+    elif "lerna" not in first and "changeset" not in first and "nx" not in first:
+        return None
+    else:
+        i = 0
     valued = False
     while 0 < i < len(argv) and not _RELEASER.fullmatch(argv[i]):   # (a manager's own words before the bin)
         w = argv[i]
@@ -3740,9 +3810,17 @@ _KNOWN_HOSTS = re.compile(r"(?i)(?:^|[/\\])\.ssh[/\\]known_hosts2?$")   # (a Win
 def _variable(parsed, name):
     """The values the line gives variable `name`: as an assignment (a reference; `+=` too), inline, or an argument of
     export, declare, typeset, readonly, local or env."""
-    return [r.partition("=")[2] for r in parsed[2] if re.match(name + r"\+?=", r)] + [
-        a.partition("=")[2] for c in parsed[0] if c["argv"][0] in ("export", "declare", "typeset", "readonly", "local", "env")
-        for a in c["argv"][1:] if re.match(name + r"\+?=", a)]
+    if name.isascii() and name.replace("_", "a").isalnum():
+        eq, peq = name + "=", name + "+="
+        return [r.partition("=")[2] for r in parsed[2] if r.startswith(eq) or r.startswith(peq)] + [
+            a.partition("=")[2] for c in parsed[0]
+            if c["argv"][0] in ("export", "declare", "typeset", "readonly", "local", "env")
+            for a in c["argv"][1:] if a.startswith(eq) or a.startswith(peq)]
+    pat = re.compile(name + r"\+?=")
+    return [r.partition("=")[2] for r in parsed[2] if pat.match(r)] + [
+        a.partition("=")[2] for c in parsed[0]
+        if c["argv"][0] in ("export", "declare", "typeset", "readonly", "local", "env")
+        for a in c["argv"][1:] if pat.match(a)]
 
 
 _STEPS_MAX = 1500   # the cd groups _walk follows
@@ -3773,12 +3851,16 @@ def _walk(parsed, work):
     learned = parsed[5] if len(parsed) > 5 else {}
     if "walk" in learned:
         return learned["walk"]
+    commands = parsed[0]
+    if not any(c["argv"][0] in _NAVIGATING for c in commands):
+        learned["walk"] = result = ([()] * len(commands), False)
+        return result
     cdpath, homes, oldpwd = _cdpath(parsed), _variable(parsed, "HOME") or ["~"], _variable(parsed, "OLDPWD")
-    folders, out, held, commands, i, steps = [None], [], False, parsed[0], 0, 0
+    folders, cur_folders, out, held, i, steps = [None], (), [], False, 0, 0
     while i < len(commands):
         c = commands[i]
         if c["argv"][0] not in _NAVIGATING:
-            out.append(tuple(f for f in folders if f))
+            out.append(cur_folders)
             i += 1
             continue
         j = i   # (a cd's readings share its pipeline: each is a place the line may go; a line the parser can't read gives every
@@ -3799,6 +3881,7 @@ def _walk(parsed, work):
         folders = list(dict.fromkeys([*folders, *new]))
         if len(folders) > _FOLDERS_MAX:
             folders, held = folders[-_FOLDERS_MAX:], True
+        cur_folders = tuple(f for f in folders if f)
         out += [()] * (j - i)
         i = j
     learned["walk"] = result = (out, held)
@@ -3826,6 +3909,8 @@ def _write_effects(parsed, work):
         _collect_effects(parsed, work, tags, learned)
     except shell.ParseError:   # the budget is spent: what was read stays (a trust-root deny among it), and the line is held
         learned["unread"] = True
+    if not tags:
+        return []
     return list(dict.fromkeys(tags + [k + ":" + path.casefold() for k, _, path in (t.partition(":") for t in tags)]))
 
 
@@ -3900,23 +3985,27 @@ def _git_fetches_foreign(commands):
 
 def _collect_effects(parsed, work, tags, learned):
     """_write_effects' reading, appending each effect to `tags` as it is read."""
-    env = [f"--{opt}={v}" for var, opt in (("GIT_DIR", "git-dir"), ("GIT_WORK_TREE", "work-tree"))
-           for v in _variable(parsed, var)]
-    if _git_fetches_foreign(parsed[0]):   # content another repository gave the line: each git after it is read as given it
-        env = [*env, "--tracekit-foreign"]
-    if env:   # git given another repository or work tree by the environment is read as given them by option
-        parsed = ([dict(c, argv=[c["argv"][0], *env, *c["argv"][1:]]) if _program(c["argv"]) == "git" else c
-                   for c in parsed[0]], *parsed[1:])
+    if any(_program(c["argv"]) == "git" for c in parsed[0]):
+        env = [f"--{opt}={v}" for var, opt in (("GIT_DIR", "git-dir"), ("GIT_WORK_TREE", "work-tree"))
+               for v in _variable(parsed, var)]
+        if _git_fetches_foreign(parsed[0]):   # content another repository gave the line: each git after it is read as given it
+            env = [*env, "--tracekit-foreign"]
+        if env:   # git given another repository or work tree by the environment is read as given them by option
+            parsed = ([dict(c, argv=[c["argv"][0], *env, *c["argv"][1:]]) if _program(c["argv"]) == "git" else c
+                       for c in parsed[0]], *parsed[1:])
     memo = {}
     split = []   # each tag as (kind, ":", path), kept up to date as `tags` grows
 
     def parted():
         split.extend(t.partition(":") for t in tags[len(split):])
         return split
-    appended = collections.Counter(learned.get("appended", ()))
+    appended_raw = learned.get("appended")
+    appended = collections.Counter(appended_raw) if appended_raw else None
     for ref in parsed[3]:
-        add = appended[ref] > 0 and bool(_KNOWN_HOSTS.search(_text(ref)))
-        appended[ref] -= 1
+        add = False
+        if appended is not None:
+            add = appended[ref] > 0 and bool(_KNOWN_HOSTS.search(_text(ref)))
+            appended[ref] -= 1
         tags.append(("APPEND_TARGET:" if add else "WRITE_TARGET:") + _text(ref))
     tags += _command_effects(parsed[0], work, memo)
     # a write to `{}` in code a find's -exec runs (its sh -c script given {} as $1) writes each file the find finds
@@ -3954,7 +4043,7 @@ def _collect_effects(parsed, work, tags, learned):
         tagged += [k + ":" + f for k, p in out if shell._GLOB.search(p) for k, f in forms_of(k, p)]
         return tagged + [k + ":" + r for k, p in out if k in ("DELETE_TARGET", "MODE_TARGET") and not find
                          for r in _roots_below(p)]
-    appends = collections.Counter(learned.get("appended", ()))
+    appends = collections.Counter(appended_raw) if appended_raw else None
     where, held = _walk_held(parsed, work)
     if held:
         learned["unread"] = True   # (decide holds the line as an unread one beside what the rules found)
@@ -3962,10 +4051,13 @@ def _collect_effects(parsed, work, tags, learned):
         if c["argv"][0] in _NAVIGATING:
             continue
         for base in bases:
-            outs = []
-            for o in c.get("out", ()):   # (an append is one only as many times as the line appends to it)
-                outs.append(("APPEND_TARGET:" if appends[o] > 0 else "WRITE_TARGET:") + o)
-                appends[o] -= 1
+            if appends is None:
+                outs = ["WRITE_TARGET:" + o for o in c.get("out", ())]
+            else:
+                outs = []
+                for o in c.get("out", ()):   # (an append is one only as many times as the line appends to it)
+                    outs.append(("APPEND_TARGET:" if appends[o] > 0 else "WRITE_TARGET:") + o)
+                    appends[o] -= 1
             tags += joined(base, outs + _command_effects([c], work, memo), c["argv"][0] == "find")
             if c["argv"][0] == "find":   # (its start paths, read from the folder, for the trust roots under them)
                 tags += _command_effects([dict(c, argv=_find_in(c["argv"], base))], work, memo)
@@ -4836,13 +4928,16 @@ def _extracted_tar(args):
                               or _in_folder(first, []) + _in_folder(folders[-1] if folders else ".", [])))
 
 
+_UNIX_CONVERT = re.compile(r"^(?:dos|unix|mac)2(?:dos|unix|mac)$")
+
+
 def _more_writes(exe, args):
     """The files these writers write, or None for a program that is none of them: yq -i's (the files after its
     expression), sd's (in place unless it previews), dos2unix's and kin's (in place, or -n's new files), a decompressor's
     (each file without its suffix, unless it prints or tests), ditto's (as cp's), an extract's (tar -x, unzip, 7z x or
     e: each member it names in its folder, or the folder itself, `DIR/`, whose files it can't tell), git config -f's
     file, and the files split and csplit make (their prefix, as a pattern)."""
-    unix = re.sub(r"^(?:dos|unix|mac)2(?:dos|unix|mac)$", "dos2unix", exe)
+    unix = _UNIX_CONVERT.sub("dos2unix", exe) if "2" in exe else exe
     if exe == "yq":
         if not any(a in ("-i", "--inplace", "--in-place") or _cluster(a) and "i" in a for a in args):
             return []
@@ -7065,8 +7160,21 @@ def _prepare(subjects, tag=0):
     every subject it can read, wherever a long one is, and takes TK-OVERSIZE only when it matches none of them: a long
     word never hides a later command (`X=<17 KB>; true $X$X$X$X; sudo id`) or a later path."""
     if not subjects:
-        return [], [], "", False
-    texts, limit = [], MAX_SUBJECT + tag
+        return _NO_SUBJECTS
+    limit = MAX_SUBJECT + tag
+    if len(subjects) == 1:
+        s = subjects[0]
+        if s.isascii():
+            if len(s) <= limit:
+                low = s.casefold()
+                return [s], [low], low, False
+            return [], [], "", True
+        if len(s.encode("utf-8", "backslashreplace")) <= limit:
+            text = _form(s, _text)
+            low = text.casefold()
+            return [text], [low], low, False
+        return [], [], "", True
+    texts = []
     for s in subjects:
         if s.isascii():   # ASCII is its own UTF-8
             if len(s) <= limit:
@@ -7107,15 +7215,15 @@ def _masks(rules):
     place in `rules` (decide). On the fallback a rule's ids are the number of the set of strings it shares (no Set
     ids): it is never ruled out by them."""
     out = {}
-    for place, (_, _, tool_re, _, _, lits, _, _, key, ids, *_) in enumerate(rules):
-        if tool_re is None:
-            on, always, every, by_id = out.get(key, (0, 0, frozenset(), {}))
-            in_set = lits is not None and isinstance(ids, frozenset)
+    for place, entry in enumerate(rules):
+        if entry.tool_re is None:
+            on, always, every, by_id = out.get(entry.key, (0, 0, frozenset(), {}))
+            in_set = entry.lits is not None and isinstance(entry.ids, frozenset)
             if not in_set:
                 always |= 1 << place
-            for s in ids if in_set else ():
+            for s in entry.ids if in_set else ():
                 by_id[s] = by_id.get(s, 0) | 1 << place
-            out[key] = on | 1 << place, always, every | (ids if in_set else frozenset()), by_id
+            out[entry.key] = on | 1 << place, always, every | (entry.ids if in_set else frozenset()), by_id
     return out
 
 
@@ -7144,6 +7252,8 @@ def _push_settings(parsed):
 
 def _text(s):
     """Lone surrogates (valid in JSON escapes, not in UTF-8) become \\udxxx text, the same for both engines."""
+    if s.isascii():
+        return s if type(s) is str else str(s)
     return s.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
