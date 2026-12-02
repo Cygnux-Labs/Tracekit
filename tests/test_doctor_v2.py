@@ -10,6 +10,7 @@ import json
 import os
 import shlex
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -208,6 +209,21 @@ class CodingAgentHooks(unittest.TestCase):
             agent_hooks.install(harness, path=path, v2=True)
         with open(path) as f:
             return path, json.load(f)
+
+    def test_a_plugin_file_with_windows_line_ends_is_read_as_one_with_unix_ones(self):
+        """`^const commands = (.*);$` found nothing in a plugin saved with CRLF (a Windows editor, or Python's text
+        mode there): the doctor read no hook commands from it, and the too-deep line test below, written in text
+        mode, raised nothing on a Windows host."""
+        from tracekit import agent_hooks
+        text = agent_hooks._opencode_plugin("python", True)
+        path = os.path.join(self.d, "tracekit.js")
+        got = []
+        for ends in ("\n", "\r\n"):
+            with open(path, "wb") as f:
+                f.write(text.replace("\n", ends).encode())
+            got.append(doctor._hook_commands("opencode", path))
+        self.assertEqual(len(got[0]), 4)
+        self.assertEqual(got[0], got[1])
 
     def test_a_hook_file_line_too_deep_to_parse_is_unreadable_not_a_crash(self):
         from tracekit import agent_hooks
@@ -2422,6 +2438,7 @@ class Detect(unittest.TestCase):
             self.assertEqual([r["id"] for r in doctor.collect()], ["D-SIGNER-ANSWERS"])
         asked.assert_called_once_with("/run/tracekit-signer/signer.sock")
 
+    @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "the stall is a Unix socket nobody answers; Windows has none")
     def test_the_signer_check_closes_its_client_reads_a_refusal_as_one_and_gives_up_on_a_stall(self):
         from tracekit.signer.rpc_schema import RPCError
         with mock.patch("tracekit.sdk.client.Client") as c:
