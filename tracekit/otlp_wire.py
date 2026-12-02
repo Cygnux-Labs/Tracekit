@@ -15,6 +15,7 @@ collected first. Malformed input raises WireError, never anything else (a Recurs
 Field numbers follow opentelemetry/proto/collector/trace/v1/trace_service.proto and
 opentelemetry/proto/trace/v1/trace.proto (stable since OTLP 1.0)."""
 import json
+import re
 import struct
 import zlib
 
@@ -347,11 +348,32 @@ def decode_json(body):
     return _guarded(_json, body, "JSON")
 
 
+LONE_SURROGATE = re.compile(r"\\u[dD][89a-fA-F]")   # JSON can escape what UTF-8 can't carry; protobuf strings can't hold one
+
+
+def paired(x):
+    """`x` (JSON) with each lone surrogate in its strings and keys replaced by U+FFFD: no record can hold one."""
+    if isinstance(x, str):
+        return x.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    if isinstance(x, list):
+        return [paired(v) for v in x]
+    if isinstance(x, dict):
+        return {paired(k): paired(v) for k, v in x.items()}
+    return x
+
+
 def _json(body):
     try:
-        doc = json.loads(body)
-    except (ValueError, UnicodeDecodeError, RecursionError) as e:
-        raise WireError(f"invalid JSON: {type(e).__name__}: {e}"[:500]) from None
+        text = body.decode("utf-8-sig")   # OTLP/JSON is UTF-8; json.loads(bytes) would also take UTF-16 and UTF-32
+    except UnicodeDecodeError:
+        raise WireError("invalid JSON: the body is not UTF-8 (OTLP/JSON is UTF-8)") from None
+    try:
+        doc = json.loads(text)
+    except (ValueError, RecursionError) as e:
+        utf16 = " (OTLP/JSON is UTF-8; NULs read as UTF-16 or UTF-32)" if "\x00" in text else ""
+        raise WireError(f"invalid JSON{utf16}: {type(e).__name__}: {e}"[:500]) from None
+    if LONE_SURROGATE.search(text):
+        doc = paired(doc)
     if not isinstance(doc, dict):
         raise WireError("body must be a JSON object")
     spans = []

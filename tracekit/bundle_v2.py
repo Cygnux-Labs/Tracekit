@@ -98,16 +98,16 @@ VERSIONS = {
               "ext": ["approval.decision"]},
     # 1.9: what the agent changed on disk around a call, in the non-critical slot: workspace.effect, the hook's report
     # (the signer writes it from the hook's observe_workspace); an older verifier verifies it and says it did not
-    # interpret the name; approval.harness, the app's word that its own prompt allowed a call the policy held (a signer
-    # that is not same-user, or whose call sets a run label, still writes the call's executed_against_policy gap)
+    # interpret the name; approval.harness, the app's word that its own prompt allowed a call the policy held, and
+    # run.label.app_allowed, when a run.label cites it in place of an executed_against_policy gap (older verifiers do
+    # not read ext.approval.harness as a label source; a signer that is not same-user still writes the gap);
     # spool.window and spool.event: the hook's account of the calls it kept while the signer was down (the signer writes
-    # them from the hook's spool call, after the gap the skipped client_seq values make)
-    "1.9.0": {"types": [], "fields": {}, "values": {}, "ext": ["workspace.effect", "approval.harness", "spool.window",
-                                                               "spool.event"]},
-    # 1.10: what an OTLP import records of its span tree (ext.otel on calls, ext otel agent and link records): the
-    # application's report beside the signed records; a verifier before 1.10.0 verifies the bundle and says it did not
-    # interpret the name
-    "1.10.0": {"types": [], "fields": {}, "values": {}, "ext": ["otel"]},
+    # them from the hook's spool call, after the gap the skipped client_seq values make); otel, what an OTLP import
+    # records of its span tree (ext.otel on calls, ext otel agent and link records), the application's report beside the
+    # signed records
+    "1.9.0": {"types": [], "fields": {"run.label": ["app_allowed"]}, "values": {},
+              "ext": ["workspace.effect", "approval.harness", "spool.window", "spool.event",
+              "otel"]},
 }
 # the version that added the non-critical slot: an `ext` field on any record, and the `ext` record type. A record that
 # uses it needs that version (an older one fails its schema); a verifier from it on checks the record's signature, chain
@@ -395,6 +395,8 @@ def bundle(storage, tenant, run_id, note, run_set=None, tenant_salt=None, with_r
             **({"runs": len(runs), "registry_leaves": run_set[1] - run_set[0]} if run_set else {}),
             "verifier_min_version": need, "raised_by": [] if prior else raised_by(events, need, layout),
             "verifier_min_version_full": full}
+    if run_id and not run_set and len(runs) == 1 and runs.get(run_name(tenant, run_id)):   # the verifier's `only`
+        info["head_run_seq"] = runs[run_name(tenant, run_id)][-1]["event"]["run_seq"]   # the `n` of VERIFIED TO HEAD n (open)
     if kept is not None and run_ids == [run_id] and not run_set:
         first, last = ends[run_name(tenant, run_id)]
         info["kept"] = {"count": count, "first": first, "last": last, "data": data[run_name(tenant, run_id)],

@@ -308,6 +308,29 @@ class VaultDocs(unittest.TestCase):
         self.assertIn("minute", rows[0])   # and says what an operator should allow instead
 
 
+@unittest.skipUnless(os.path.exists(os.path.join(ROOT, ".git")), "reads the tracked files; an sdist ships only part of them")
+class InvisibleText(unittest.TestCase):
+    BIDI = re.compile("[%s-%s%s-%s]" % tuple(map(chr, (0x202A, 0x202E, 0x2066, 0x2069))))
+
+    def test_no_tracked_text_file_holds_a_bidi_control_character(self):
+        """A raw right-to-left override in source or a doc reverses what a reviewer reads: write it as an escape."""
+        tracked = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout.split(b"\0")
+        found = []
+        for rel in filter(None, tracked):
+            path = os.path.join(ROOT, os.fsdecode(rel))
+            if not os.path.isfile(path):
+                continue
+            with open(path, "rb") as f:
+                data = f.read()
+            try:
+                text = data.decode("utf-8") if b"\0" not in data else ""
+            except UnicodeDecodeError:
+                continue
+            if self.BIDI.search(text):
+                found.append(os.fsdecode(rel))
+        self.assertEqual(found, [])
+
+
 class ReadmePromises(unittest.TestCase):
     def test_the_readme_names_the_verdict_a_tampered_bundle_gets(self):
         """The README promised `FAILED` for a tampered bundle; the verifier prints `TAMPERED at event N`."""

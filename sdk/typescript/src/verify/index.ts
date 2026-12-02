@@ -816,7 +816,7 @@ function otelInfo(e: J): [string, J] | null {
 }
 
 /** Whether `e` carries ext.otel as the OTLP import signer writes it. */
-function otelShape(e: J): string | null {
+export function otelShape(e: J): string | null {
   if (typeof get(e, "span_id") !== "string") return null;
   const got = otelInfo(e);
   if (got === null) return null;
@@ -836,20 +836,21 @@ function otelShape(e: J): string | null {
     if (get(e, "type") !== "ext" || get(e, "source") !== "import") return null;
     const agent = get(d, "agent");
     const op = get(d, "operation");
-    if (typeof agent !== "string" || !agent || agent.length > 128) return null;
+    if (typeof agent !== "string" || !agent || [...agent].length > 128) return null;
     if (op !== "invoke_agent" && op !== "create_agent" && op !== "agent") return null;
     const p = get(d, "parent_span_id");
     if (p !== undefined && p !== null && (typeof p !== "string" || !SPAN_ID.test(p))) return null;
     const aid = get(d, "agent_id");
-    if (aid !== undefined && aid !== null && (typeof aid !== "string" || !aid || aid.length > 128)) return null;
+    if (aid !== undefined && aid !== null && (typeof aid !== "string" || !aid || [...aid].length > 128)) return null;
     return "agent";
   }
   const parent = get(d, "parent_span_id");
-  return get(e, "type") === "ext" && get(e, "source") === "import" && typeof parent === "string" && SPAN_ID.test(parent)
-    ? "link" : null;
+  return get(e, "type") === "ext" && get(e, "source") === "import"
+    && isObj(d) && Object.hasOwn(d, "parent_span_id")
+    && (parent === null || (typeof parent === "string" && SPAN_ID.test(parent))) ? "link" : null;
 }
 
-/** ext.otel (1.10.0): what an OTLP import records of a trace's agent tree. */
+/** ext.otel (1.9.0): what an OTLP import records of a trace's agent tree. */
 function checkOtel(rep: Report, events: J[]) {
   const shaped = events.map((e) => ({ e, s: otelShape(e) }));
   const bad = shaped.filter(({ s }) => s === null).map(({ e }) => e);

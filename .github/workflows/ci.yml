@@ -14,6 +14,11 @@ concurrency:   # a new push to a pull request cancels its older run; runs on mai
   group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# A cache restore that stalls (over the cache egress quota) gives up after 2 minutes and the job installs without it,
+# instead of waiting out the 10-minute default: twice that wait cancelled the Speed job at its 15-minute limit
+env:
+  SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
+
 jobs:
   changes:
     # Which jobs below a pull request or a merge group needs, from the paths it changes; a push to main and the nightly
@@ -322,6 +327,11 @@ jobs:
       - run: python -m pip install -e ".[signer]"
       - name: Test the SDK (real signer, mocked model APIs)
         run: make test-ts
+      # `make test-ts` runs tests/test_ts_verifier.py (the Python jobs have no TypeScript build and skip it), failing on
+      # a skip; no test scored the TypeScript verifier on the conformance kit
+      - name: The conformance kit on the TypeScript verifier
+        run: |
+          python tests/kit/run_kit.py --cmd 'node sdk/typescript/bin/tracekit.mjs verify {bundle} --trust {trust} --json'
       - name: Run the Vercel AI SDK example (v1 client; drop when bridge.py is removed)
         run: |
           export TRACEKIT_CLIENT_HOME="$RUNNER_TEMP/client"

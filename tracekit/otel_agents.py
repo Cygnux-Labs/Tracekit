@@ -13,7 +13,6 @@ It records what each span says about its parent instead, and this module builds 
 Everything here is what the application reported (T3 import), not a finding.
 """
 EXT = "otel"
-MAX_HOPS = 64     # parents walked from one span; a longer chain, or a loop, is shown at the top of the trace
 MAX_DEPTH = 32    # nesting of agents the tree keeps: an agent nested deeper is shown at this depth
 MAX_SHOWN = 100   # agents `summary` lists
 
@@ -39,6 +38,15 @@ def info(e):
     return None
 
 
+def fingerprint(e):
+    """What an imported record `e` says its span is (the kind, and an agent's name), or None for a record that is no
+    part of the tree. A span id that arrives again as something else is a conflict, not a copy."""
+    got = info(e) if isinstance(e.get("span_id"), str) else None
+    if got is None:
+        return None
+    return f"agent:{got[1].get('agent')}" if got[0] == "agent" else got[0]
+
+
 def parent_of(e):
     """The parent span id an imported record `e` names (see `info`), or None."""
     got = info(e) if isinstance(e.get("span_id"), str) else None
@@ -53,12 +61,11 @@ def build(events):
       in the order the records are in; `calls` counts the calls directly in the agent;
     - `calls`: {span id: (where, id)} for each recorded call: ("agent", the span id of its nearest agent above), ("top",
       None) (a chain of parents that reaches the trace's root with no agent on it), ("unseen", the span id the chain
-      stopped at: an agent span that has not arrived, or a span of no kind recorded) or ("lost", the span id it stopped
-      at) for a chain past MAX_HOPS or a loop;
+      stopped at: a span that was not received) or ("lost", the span id it came back to) for a loop of parents;
     - `links`: how many spans of no kind are recorded as links.
 
-    Walks are iterative, at most MAX_HOPS parents per span, so the cost is bounded by spans x MAX_HOPS whatever the
-    trace is. A create_agent span builds an agent rather than runs one: it is an agent only when a call or an agent is
+    Walks are iterative, each span is walked once (memoised), so the cost is linear in the spans whatever the trace is and the
+    result does not depend on the order of the records. A create_agent span builds an agent rather than runs one: it is an agent only when a call or an agent is
     under it. Agents past MAX_DEPTH, and agents that name each other as parents, are shown at the top of the trace."""
     kind, parent, data = {}, {}, {}
     for e in events:
@@ -71,8 +78,8 @@ def build(events):
         parent[sid] = p if span_id_ok(p) else None
     memo = {}
 
-    def above(sid):   # what the chain of parents above `sid` reaches
-        p, trail, res = parent[sid], [], None
+    def above(sid):   # what the chain of parents above `sid` reaches; each span is walked once, whatever the order
+        p, trail, seen, res = parent[sid], [], set(), None
         while res is None:
             if p is None:
                 res = ("top", None)
@@ -82,10 +89,11 @@ def build(events):
                 res = ("unseen", p)
             elif p in memo:
                 res = memo[p]
-            elif len(trail) >= MAX_HOPS or p in trail:
-                return ("lost", p)
+            elif p in seen:   # a loop of parents
+                res = ("lost", p)
             else:
                 trail.append(p)
+                seen.add(p)
                 p = parent[p]
         for t in trail:
             memo[t] = res
@@ -109,12 +117,13 @@ def build(events):
                          "operation": d.get("operation"), "parent": up, "depth": 0, "calls": 0}
     depth = {}
     for start in agents:   # iteratively: an agent is one deeper than the one above it
-        trail, s = [], start
+        trail, on, s = [], set(), start
         while s is not None and s not in depth:
-            if s in trail:   # agents that name each other as parents: the last one is cut loose
+            if s in on:   # agents that name each other as parents: the last one is cut loose
                 agents[trail[-1]]["parent"] = None
                 break
             trail.append(s)
+            on.add(s)
             s = agents[s]["parent"]
         for t in reversed(trail):
             up = agents[t]["parent"]

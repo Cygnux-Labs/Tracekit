@@ -63,6 +63,9 @@ class Notices(unittest.TestCase):
         agent = mock.patch.object(claude_code, "AGENT", claude_code.AGENT)
         agent.start()
         self.addCleanup(agent.stop)
+        python = mock.patch.object(sys, "executable", "/usr/bin/python3")   # Codex's commands name it: not this machine's path
+        python.start()
+        self.addCleanup(python.stop)
         self.decision, self.ids, self.sent, self.completed, self.methods, mutex = "allow", [], [], [], [], threading.Lock()
         self.signer = FakeSigner(lambda tool, args: (self.decision, self.ids))
 
@@ -226,6 +229,26 @@ class Notices(unittest.TestCase):
         self.assertLessEqual(len(user), 500)
         self.assertTrue(user.endswith(link))
         self.assertIn(f"approve {aid}", user)
+
+    def test_codexs_hold_keeps_the_reject_command_whatever_the_interpreter_path(self):
+        """Codex's commands name the interpreter by its full path; at ~120 characters and more the fit dropped the
+        refuse command, and the person was not told how to reject."""
+        from tracekit.sdk.client import stopped
+        aid = "apr-" + "0" * 32
+        for size in (20, 120, 200):
+            exe = "/" + "p" * (size - len("/python")) + "/python"
+            with self.subTest(path=size), mock.patch.object(sys, "executable", exe):
+                cmd = claude_code.approvals_cmd("", use_interpreter=True)
+                msg = stopped(f"HELD, nothing ran: {aid} (TK-A043), expires 09:27 CET.",
+                              "moving money through the provider's API or CLI",
+                              f"look with `!{cmd} show {aid}`; allow once with `!{cmd} approve {aid}`; "
+                              f"refuse with `!{cmd} reject {aid}`.")
+                out = io.StringIO()
+                agent_hooks._reply("codex", out, False, msg, True)
+                reason = json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecisionReason"]
+                self.assertLessEqual(len(reason), 500)
+                self.assertIn(f"approve {aid}", reason)
+                self.assertIn(f"reject {aid}" if size == 20 else "refuse with `reject` in place of `approve`", reason)
 
     def test_an_app_that_shows_no_block_carries_no_link(self):
         self.decision, self.ids = "deny", ["TK-D007"]

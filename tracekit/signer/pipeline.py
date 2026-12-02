@@ -594,9 +594,13 @@ class Tx:
         # final run's state keeps no calls: nothing it records runs a call)
         new = log.labels.sets(e, log.approvals.get, run["calls"].get) - set(run.get("labels") or ()) \
             if log.labels and "calls" in run else ()
+        is_harness = typ == "ext" and e.get("source") == "signer" and data.get("name") == "approval.harness" \
+            and data.get("in_place_of_gap") is True
         for label in sorted(new):
-            self.emit(run, "run.label", {"label": label, "action": "add", "by": "signer", "source": e["run_seq"]},
-                      source="signer")
+            ld = {"label": label, "action": "add", "by": "signer", "source": e["run_seq"]}
+            if is_harness:
+                ld["app_allowed"] = True
+            self.emit(run, "run.label", ld, source="signer")
             labels.unseen(log, run, e, label)
         for t, d in incidents:   # first, as detect.backtest feeds them; an enforced incident is the responder's to write
             if t == "incident.opened" and d["mode"] == "enforce" and log.respond:
@@ -886,6 +890,8 @@ class RecordLog:
                 reconcile.observe(dict.__setitem__, run, e)
             if "span_id" in e:   # an imported record: its span and type are written once per run
                 run["spans"][f"{e['span_id']}:{e['type']}"] = True
+                if fp := otel_agents.fingerprint(e):   # what the span said it was, to refuse a second span id as another
+                    run["spans"].setdefault(f"{e['span_id']}:@", fp)
                 if parent := otel_agents.parent_of(e):   # the spans a later request may need to record as links
                     run["refs"][parent] = True
             if e["type"] == "run.registered":

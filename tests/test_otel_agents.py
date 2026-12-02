@@ -52,12 +52,19 @@ class Build(unittest.TestCase):
         self.assertEqual(sorted(a["depth"] for a in t["agents"].values()), [0, 1])
         self.assertEqual(sorted(a["parent"] is None for a in t["agents"].values()), [False, True])
 
-    def test_a_chain_longer_than_the_hop_limit_is_lost_not_walked(self):
-        n = otel_agents.MAX_HOPS + 10
-        chain = [link(i, i + 1) for i in range(2, n)] + [agent(n, "top", None), call(1, 2)]
-        self.assertEqual(otel_agents.build(chain)["calls"][sid(1)][0], "lost")
-        short = [link(i, i + 1) for i in range(2, 10)] + [agent(10, "top", None), call(1, 2)]
-        self.assertEqual(otel_agents.build(short)["calls"][sid(1)], ("agent", sid(10)))
+    def test_a_chain_of_100_calls_gives_the_same_tree_sent_top_down_or_bottom_up(self):
+        top = [agent(1, "top", None)] + [call(i, i - 1) for i in range(2, 102)]
+        want = {sid(i): ("agent", sid(1)) for i in range(2, 102)}
+        for recs in (top, top[::-1]):
+            t = otel_agents.build(recs)
+            self.assertEqual(t["calls"], want)
+        up = [agent(1, "top", None)] + [link(i, i - 1) for i in range(2, 10002)] + [call(10002, 10001)]
+        for recs in (up, up[::-1]):
+            self.assertEqual(otel_agents.build(recs)["calls"], {sid(10002): ("agent", sid(1))})
+
+    def test_a_link_of_a_root_span_has_no_parent_and_ends_the_walk_at_the_top(self):
+        root = {"type": "ext", "span_id": sid(2), "data": {"name": "otel", "kind": "link", "parent_span_id": None}}
+        self.assertEqual(otel_agents.build([call(10, 2), root])["calls"], {sid(10): ("top", None)})
 
     def test_agents_deeper_than_the_depth_limit_are_shown_at_it(self):
         n = otel_agents.MAX_DEPTH + 20

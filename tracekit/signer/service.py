@@ -108,6 +108,11 @@ signer.yaml:
     webhook: [{url: https://siem.example.org/tracekit, format: ocsf, events: [deny, approval, gap, tamper, incident],
                secret_file: webhook.secret}]  # OCSF events, HMAC-signed, off the writer (tracekit.signer.webhook);
                                              # incident records at least once, also to Slack ({format: slack})
+    notices: {events: [ask, deny, doing, did, gap, incident], desktop: true, feed: true,
+              slack: {secret_file: slack.url},
+              discord: {secret_file: discord.url, events: [ask]},   # chmod 600; holds the Discord webhook URL
+              email: {server: smtp.example.org, port: 587, from: tracekit@example.org, to: ops@example.org,
+                      security: starttls, secret_file: smtp.secret}}   # chmod 600; username and password, one per line
     suspensions: /shared/suspensions.json    # the operator-managed suspension list, shared by replicas (default
                                              # data_dir/suspensions.json); read again whenever it changes
     content: {retain: false, retention_days: 30, max_record_bytes: 1048576}   # the content vault (below)
@@ -3681,7 +3686,7 @@ class SignerService:
             if "replay_of" in req:   # not reconciled: a replay run has model exchanges and, by design, no decisions
                 tx.set(run, "rec", None)
             if imported:   # not reconciled (as pipeline replays it), and watched for the follower's heartbeats
-                for k, v in (("rec", None), ("spans", {}), ("tailed", True)):
+                for k, v in (("rec", None), ("spans", {}), ("refs", {}), ("tailed", True)):
                     tx.set(run, k, v)
             if harness:
                 tx.set(run, "harness", (harness["pid"], harness["start_time"]))
@@ -4058,17 +4063,15 @@ class SignerService:
             held = call["decision"] == "ask" and not approved
             allowed = held and not gw and req.get("app_allowed")   # the hook's claim, for a call this signer held
             # the app's word stands in for the gap only in a same-user signer, where nothing is proof against the agent
-            # anyway. lean: a call whose rules set a run label keeps its gap, the record that sets the label for a
-            # verifier before 1.9; give this record a label of its own once no such verifier is in use
-            # and only for a hold still waiting, nobody having answered it in Tracekit, and no incident put on the call:
-            # a rejection, a revoke, an approval, an expiry or a withdrawal (abandoned reads as expired), or an
-            # operator's or detector's hold keeps its gap, and the incident's approval its own end
+            # anyway, and only for a hold still waiting, nobody having answered it in Tracekit, and no incident put on
+            # the call: a rejection, a revoke, an approval, an expiry or a withdrawal (abandoned reads as expired), or
+            # an operator's or detector's hold keeps its gap, and the incident's approval its own end. When it stands
+            # in for the gap, the approval.harness record sets the call's run labels itself (format 1.9.0).
             appr = self.log.approvals.get(self.log.approval_index.get((*key, tcid, attempt))) or {}
             instead = allowed and (self.isolation or self._isolation(identity)) == "same-user" \
                 and not call.get("incident") and appr.get("state", "requested") == "requested" \
                 and appr.get("expires_at", "~") > _iso(time.time()) \
-                and not (appr.get("answered") or appr.get("revoked")) \
-                and not (self.log.labels and self.log.labels.of_call(call["tool"], call["rule_ids"]))
+                and not (appr.get("answered") or appr.get("revoked"))
             if allowed:
                 tx.emit(run, "ext", {"name": "approval.harness", "tool_call_id": tcid, "source": "hook",
                                      "harness": allowed["harness"], "via": allowed["via"], "in_place_of_gap": bool(instead)},
@@ -6810,8 +6813,8 @@ class SignerService:
                 res["errors"].append(f"span {sp['span_id']}: {type(e).__name__}")
                 continue
             traces.setdefault(sp["trace_id"], []).append((sp, recs))
-            agents.setdefault(sp["trace_id"], str(sp["attrs"].get("gen_ai.agent.name") or
-                                                  sp["resource"].get("service.name") or "otel")[:128] or "otel")
+            agents.setdefault(sp["trace_id"], signer_otel.clean(str(sp["attrs"].get("gen_ai.agent.name") or
+                                                                    sp["resource"].get("service.name") or "otel"))[:128] or "otel")
         own = owner(identity)
         tenant = self._tenant_of(identity)
         try:
@@ -6852,9 +6855,22 @@ class SignerService:
                     (sp, [(typ, data, ext, sp["span_id"]) for typ, data, ext in signer_otel.tree_records(None, sp, None)],
                      False) for sp in linked.values()]
                 for sp, recs, counted in sorted(items, key=lambda x: (x[0]["start_ns"], x[0]["end_ns"])):
+                    sid = sp["span_id"]
+                    prints = [otel_agents.fingerprint({"type": typ, "data": data, "ext": ext, "span_id": sid})
+                              for typ, data, ext, _ in recs]
+                    had, now = run["spans"].get(f"{sid}:@"), next((x for x in prints if x), None)
+                    if isinstance(had, str) and now and had != now:   # a span id again as another kind or agent: no copy
+                        if counted:
+                            out["rejected"] += 1
+                        out["errors"].append(f"span {sid}: already recorded in this trace as {had.split(':')[0]}"
+                                             + (f" {had.split(':', 1)[1]!r}" if ":" in had else "")
+                                             + f", not as {now.split(':')[0]}" + (f" {now.split(':', 1)[1]!r}" if ":" in now else ""))
+                        continue
                     new = [r for r in recs if f"{r[3]}:{r[0]}" not in run["spans"]]
                     if counted:
                         out["accepted" if new else "duplicate"] += 1
+                    if now and not had:
+                        tx.set(run["spans"], f"{sid}:@", now)
                     for typ, data, ext, sid in new:
                         tx.emit(run, typ, data, tier=signer_otel.TIER, span_id=sid, **({"ext": ext} if ext else {}))
                         tx.set(run["spans"], f"{sid}:{typ}", True)

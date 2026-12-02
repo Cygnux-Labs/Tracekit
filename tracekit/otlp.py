@@ -52,7 +52,7 @@ from .netserver import MAX_THREADS, Lines, Server, body_length, read_body
 from .observe import LOOPBACK_HOSTS, _host_only
 from .usage import from_otel
 from .core import GENESIS, SCHEMA_VERSION, jsonable, now_ts
-from .otlp_wire import MAX_BODY, WireError, decode, encode_response_protobuf, varint
+from .otlp_wire import MAX_BODY, WireError, decode, encode_response_protobuf, paired, varint
 
 LLM_OPS = {"chat", "text_completion", "generate_content", "completion"}
 TOOL_OPS = {"execute_tool"}
@@ -93,7 +93,7 @@ def _event_id(span_id, kind):
 def _maybe_json(v):
     if isinstance(v, str) and v[:1] in "[{":
         try:
-            return json.loads(v)
+            return paired(json.loads(v))   # an escaped lone surrogate in the text becomes a real one only here
         except ValueError:
             return v
     return v

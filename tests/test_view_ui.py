@@ -22,6 +22,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from factories import wait_for  # noqa: E402
 from tracekit import cli, observe, view  # noqa: E402
+from tracekit.core import one_line  # noqa: E402
 from tracekit.sdk.client import Client  # noqa: E402
 from tracekit.signer import service as svc  # noqa: E402
 from tracekit.why import import_v2  # noqa: E402
@@ -206,7 +207,7 @@ class Panels(unittest.TestCase):
                 for m in re.findall(r'<div class="run otel" style="padding-left:(\d+)px">(.*?)</div>', out["rows"])]
         self.assertEqual(rows, [("22", "<orchestrator> 5 calls"), ("36", "researcher 3 calls"),
                                 ("22", "2 more agents not listed"), ("22", "1 call under no agent"),
-                                ("22", "4 calls whose agent's span has not arrived")])
+                                ("22", "4 calls whose parent span was not received")])
         self.assertNotIn("<orchestrator>", out["rows"])
         self.assertEqual(out["none"], ["", ""])
 
@@ -3044,6 +3045,15 @@ class InvisibleCharacters(unittest.TestCase):
                     self.assertEqual(shown, "a\\u{e0041}b\\u00adc\\u2028d\\ufe0fe\\u3164")
                     self.assertEqual(kept, "t\tn\nr\r")
 
+    def test_an_imported_name_keeps_its_override_and_escape_in_the_record_and_shows_them_escaped(self):
+        """An OTLP import records a name as sent (docs/otel.md); a person sees it escaped in the viewer and cleaned to
+        one line in the terminal."""
+        needs_node(self)
+        name = "Bash\N{RIGHT-TO-LEFT OVERRIDE}\x1b[31m"
+        self.assertEqual(page_js(["esc"], f"process.stdout.write(esc({json.dumps(name)}));"), "Bash\\u202e\\u001b[31m")
+        shown = one_line(name)
+        self.assertTrue(shown.isprintable() and "\N{RIGHT-TO-LEFT OVERRIDE}" not in shown and "\x1b" not in shown, shown)
+
     def test_an_emoji_keeps_its_one_presentation_selector(self):
         """Escaping every variation selector showed a warning sign, a heart or a check mark with its selector escaped.
         One U+FE0E or U+FE0F right after an emoji character stays; any other, and every one of a run, is still shown."""
@@ -4071,7 +4081,7 @@ class ApproveThenRetry(unittest.TestCase):
     def test_a_runs_held_count_is_its_reviews_held_calls(self):
         """RUNS, panel 1, the run header and the review's POLICY counted HELD by decisions: two for one held call."""
         needs_node(self)
-        out = page_js(["esc", "plural", "runHeld", "runLength", "runName", "renderRuns"], """
+        out = page_js(["esc", "plural", "runHeld", "runLength", "runName", "otelRows", "renderRuns"], """
             const RUNS = new Map([["r1", { id: "r1", agent: "claude-code", first_ts: "2026-10-29T08:00:00Z", last_ts: "2026-10-29T08:01:00Z",
                                            state: "final", verdict: "verified", decisions: { ask: 2 }, holds: { "approved · ran": 1 } }]]);
             let PAGE = "desk", scope = null; const el = {}, $ = id => el[id] ??= {}, put = (id, h) => { el[id] = { innerHTML: h }; };
@@ -4371,7 +4381,7 @@ class FinalQA(unittest.TestCase):
 
     def test_a_runs_list_says_1_gap_and_1_call(self):
         needs_node(self)
-        out = page_js(["esc", "plural", "runHeld", "runLength", "runName", "renderRuns"], """
+        out = page_js(["esc", "plural", "runHeld", "runLength", "runName", "otelRows", "renderRuns"], """
             const RUNS = new Map([["r1", { id: "r1", agent: "coder", first_ts: "2026-10-29T08:00:00Z", last_ts: "2026-10-29T08:01:00Z",
                                            state: "final", verdict: "verified", decisions: { allow: 1 }, gaps: { signer_unavailable: 1 } }]]);
             let PAGE = "desk", scope = null; const el = {}, $ = id => el[id] ??= {}, put = (id, h) => { el[id] = { innerHTML: h }; };

@@ -7389,12 +7389,12 @@
     // the agents an imported trace's application reported (review.otel), as rows under the run, each after its parent
     function otelRows(r) {
       const o = r.otel; if (!o || !(o.agents.length || o.top || o.unseen)) return "";
-      const row = (txt, depth) => `<div class="run otel" style="${esc(indent(depth))}"><span class="nm"><span class="dim">└ </span>${txt}</span><span></span><span class="meta"><span class="dim">reported by the application</span></span></div>`;
+      const row = (nm, dim, depth) => `<div class="run otel" style="${esc(indent(depth))}"><span class="nm"><span class="dim">└ </span>${esc(nm)}<span class="dim">${esc(dim)}</span></span><span></span><span class="meta"><span class="dim">reported by the application</span></span></div>`;
       let html = "";
-      for (const [a, depth] of treeOrder(o.agents, a => a.id, a => a.parent)) html += row(`${esc(a.name)} <span class="dim">${esc(plural(a.calls, "call"))}</span>`, 1 + depth);
-      if (o.more) html += row(`<span class="dim">${esc(plural(o.more, "more agent"))} not listed</span>`, 1);
-      if (o.top) html += row(`<span class="dim">${esc(plural(o.top, "call"))} under no agent</span>`, 1);
-      if (o.unseen) html += row(`<span class="dim">${esc(plural(o.unseen, "call"))} whose agent's span has not arrived</span>`, 1);
+      for (const [a, depth] of treeOrder(o.agents, a => a.id, a => a.parent)) html += row(a.name, " " + plural(a.calls, "call"), 1 + depth);
+      if (o.more) html += row("", plural(o.more, "more agent") + " not listed", 1);
+      if (o.top) html += row("", plural(o.top, "call") + " under no agent", 1);
+      if (o.unseen) html += row("", plural(o.unseen, "call") + " whose parent span was not received", 1);
       return html;
     }
     function renderRuns() {

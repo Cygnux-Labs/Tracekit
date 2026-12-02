@@ -482,7 +482,7 @@ class Checks(unittest.TestCase):
         for text in ("Ship it 👍🏽 and 👨‍👩‍👧 ❤️", "می‌خواهم", "क्‍ष"):
             with self.subTest(text=text):
                 self.assertIsNone(lessons.hidden(text))
-        self.assertEqual(lessons.hidden("a‮b"), 1)
+        self.assertEqual(lessons.hidden("a\N{RIGHT-TO-LEFT OVERRIDE}b"), 1)
 
     def test_add_takes_no_key_only_tracekit_writes_and_nothing_about_the_policy(self):
         folder = lessons.Folder(os.path.join(tmp(self), "lessons"))

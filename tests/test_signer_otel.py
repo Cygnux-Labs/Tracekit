@@ -6,6 +6,7 @@ import json
 import os
 import random
 import shutil
+import subprocess
 import threading
 import time
 import unittest
@@ -94,6 +95,47 @@ class TestImport(Signer):
         self.assertEqual(sorted(e["span_id"] for e in calls), ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"])
         for r in ts.records(self.dir):
             self.assertEqual(schema.validate(r["event"]), [], r["event"]["type"])
+
+    def test_a_name_an_exporter_gives_is_recorded_as_sent_but_for_a_lone_surrogate(self):
+        """A lone surrogate in the agent name raised in the writer: the request got no answer and none of its spans were
+        written. It is replaced (it can't be signed); a control or bidi character is kept as sent (the viewer shows it
+        escaped). In the agent's name, the service's and the tool's, in a tool span."""
+        for n, (bad, clean) in enumerate((("a\ud800b", "a\N{REPLACEMENT CHARACTER}b"), ("a\x1bb", "a\x1bb"),
+                                          ("a\N{RIGHT-TO-LEFT OVERRIDE}b", "a\N{RIGHT-TO-LEFT OVERRIDE}b"),
+                                          ("a\nb", "a\nb"))):
+            with self.subTest(bad=bad):
+                s = self.open()
+                trace = f"{n + 1:032x}"
+                tool = dict(TOOL, **{"gen_ai.agent.name": bad, "gen_ai.tool.name": bad})
+                data = json.dumps(payload(span("aaaaaaaaaaaaaaaa", "t", tool, trace=trace), service=bad)).encode()
+                self.assertEqual(self.post(s, data), (200, {}))
+                [reg] = [e for e in self.events("run.registered") if e["run_id"] == f"otel:{trace}"]
+                [call] = [e for e in self.events("tool.call") if e["run_id"] == f"otel:{trace}"]
+                self.assertEqual((reg["data"]["agent"]["name"], call["data"]["name"]), (clean, clean))
+                s.close()
+
+    def test_a_lone_surrogate_in_a_key_a_value_or_the_arguments_text_keeps_the_span(self):
+        lone = "\ud800"
+        tool = dict(TOOL, **{"gen_ai.tool.call.arguments": json.dumps({"command": "ls" + lone}),
+                             "gen_ai.tool.call.result": "x" + lone, "k" + lone: "v" + lone})
+        s = self.open()
+        self.assertEqual(self.post(s, body(span("aaaaaaaaaaaaaaaa", "t", tool))), (200, {}))
+        self.assertEqual([e["data"]["name"] for e in self.events("tool.call")], ["Bash"])
+
+    def test_a_body_that_is_not_utf8_is_refused_and_the_signer_goes_on(self):
+        """OTLP/JSON is UTF-8; json.loads(bytes) also read UTF-16 and UTF-32, where a lone surrogate's check on the raw
+        bytes found nothing and the request failed in the writer."""
+        s = self.open()
+        text = json.dumps(payload(span("aaaaaaaaaaaaaaaa", "t", dict(TOOL, **{"gen_ai.agent.name": "a\ud800b"})),
+                                  service="s\ud800"))
+        for enc in ("utf-16-le", "utf-16", "utf-32"):
+            with self.subTest(enc=enc):
+                status, out = self.post(s, text.encode(enc))
+                self.assertEqual((status, out["code"]), (400, 3))
+                self.assertIn("UTF-8", out["message"])
+        self.assertEqual(self.events("run.registered"), [])
+        self.assertEqual(self.post(s, body(span("bbbbbbbbbbbbbbbb", "t", TOOL, trace="2" * 32))), (200, {}))
+        self.assertEqual(len(self.events("tool.call")), 1)
 
     def test_a_run_registered_over_rpc_is_never_written_to(self):
         s = self.open(authorize={"token:http": ["otlp_import", "register_run"]})
@@ -485,18 +527,145 @@ class TestAgents(Signer):
         self.assertIn(f"{n} record(s) carry ext.otel", note["detail"])
         manifest = json.loads(v2.read_zip(out)["manifest.json"])
         self.assertEqual(manifest["verifier_min_version"], "1.4.0")
-        self.assertEqual(manifest["verifier_version"], "1.10.0")
+        self.assertEqual(manifest["verifier_version"], "1.9.0")
 
-    def test_the_exported_run_shows_the_agent_tree_with_the_spans_ids_the_application_sent(self):
-        s = self.open()
-        self.post(s, body(*nested()))
+    def exported(self):
+        """{span id: parent span id} of the OTLP export of the trace's run."""
         recs = ts.records(self.dir)
         spans = signer_otel.payload([r for r in recs if r["event"]["run_id"] == f"otel:{TRACE}"])["resourceSpans"][0]["scopeSpans"][0]["spans"]
-        parent = {x["spanId"]: x.get("parentSpanId") for x in spans}
+        return {x["spanId"]: x.get("parentSpanId") for x in spans}
+
+    def test_the_exported_run_shows_the_agent_tree_with_the_spans_ids_and_parents_the_application_sent(self):
+        s = self.open()
+        self.post(s, body(*nested()))
+        parent = self.exported()
         self.assertEqual({k: v for k, v in parent.items() if k in self.SHAPE},
                          {ORCH: None, RESEARCH: ORCH, CHECKER: RESEARCH, WRITER: ORCH})
-        self.assertEqual({k: v for k, v in parent.items() if k in CALLS}, {k: v for k, v in CALLS.items() if k in parent})
+        self.assertEqual(parent[RUNNING], RESEARCH)   # the framework span stays between the agent and its tool
+        want = {k: v for k, v in CALLS.items() if k in parent}
+        want["00000000000000d1"] = RUNNING   # the tool's parent is the span the application named, not its agent
+        self.assertEqual({k: v for k, v in parent.items() if k in CALLS}, want)
         self.assertEqual({k for k in parent if k in CALLS}, {sid for sid in CALLS if sid.startswith("00000000000000d")})
+
+    def test_an_exported_call_is_never_under_an_agent_its_spans_do_not_name(self):
+        """nested() without the writer's agent span: its call keeps the parent the application named, an orphan."""
+        s = self.open()
+        self.post(s, body(*[x for x in nested() if x["spanId"] != WRITER]))
+        parent = self.exported()
+        self.assertNotIn(WRITER, parent)
+        self.assertEqual(parent["00000000000000d2"], WRITER)   # not the orchestrator
+        self.assertEqual(parent["00000000000000d0"], ORCH)
+        view = self.tree()
+        self.assertEqual(view["calls"]["00000000000000d2"], ("unseen", WRITER))
+
+    HTTP = "00000000000000ff"
+
+    def under_http_root(self):
+        """A web app's trace: a POST /chat root span (no agent, no call) over the orchestrator's tree."""
+        top = span(self.HTTP, "POST /chat", {"http.request.method": "POST"}, parent=None, start=0, end=200)
+        return [top] + [dict(x, parentSpanId=self.HTTP) if x["spanId"] == ORCH else x for x in nested()]
+
+    def bundle(self):
+        """(bundle path, trust path) of the trace's run, exported."""
+        cfg = os.path.join(self.dir, "signer.yaml")
+        with open(cfg, "w") as f:
+            f.write(f"data_dir: {self.dir}\ntenant: acme\n")
+        out = os.path.join(self.dir, "run.tkb")
+        self.assertEqual(cli.main(["export", "--v2", "--config", cfg, "--run", f"otel:{TRACE}", "-o", out]), 0)
+        with open(os.path.join(self.dir, "log.vkey"), encoding="ascii") as f:
+            vkeys = f.read().split()
+        trust = os.path.join(self.dir, "trust.json")
+        with open(trust, "w") as f:
+            json.dump({"logs": vkeys, "algs": ["ed25519"]}, f)
+        return out, trust
+
+    def test_a_trace_under_an_http_root_span_verifies_with_no_warning_in_either_verifier(self):
+        from test_ts_verifier import SKIP, ts_verify
+        s = self.open()
+        self.assertEqual(self.post(s, body(*self.under_http_root())), (200, {}))
+        links = {e["span_id"]: e["data"]["parent_span_id"] for e in self.events("ext") if e["data"]["kind"] == "link"}
+        self.assertEqual(links[self.HTTP], None)   # a root span: a link with no parent
+        self.assertEqual(self.tree()["calls"]["00000000000000c0"], ("agent", ORCH))
+        s.checkpoint()
+        out, trust = self.bundle()
+        rep, code = v2.verify(out, trust)
+        self.assertEqual((code, rep.warnings), (0, []), rep.checks)
+        if not SKIP:
+            got = ts_verify(out, trust)
+            self.assertEqual((got["exit_code"], got["warnings"]), (0, []), got)
+            note = [c for c in got["checks"] if c["check"] == "otel import"][0]
+            self.assertEqual(note["status"], "pass")
+
+    def test_both_verifiers_read_ext_otel_alike_on_a_real_import_and_on_malformed_records(self):
+        from test_ts_verifier import SKIP, ts_verify
+        if SKIP:
+            self.skipTest(SKIP)
+        long = "\U0001F600" * 100   # 100 code points, 200 UTF-16 units
+        s = self.open()
+        self.post(s, body(agent(ORCH, long, None, 0, 100), tool("00000000000000d0", ORCH, 1, 2)))
+        s.checkpoint()
+        out, trust = self.bundle()
+        py, ts_ = v2.verify(out, trust)[0], ts_verify(out, trust)
+        self.assertEqual((py.warnings, ts_["warnings"]), ([], []))
+        self.assertEqual([c["detail"] for c in py.checks if c["check"] == "otel import"],
+                         [c["detail"] for c in ts_["checks"] if c["check"] == "otel import"])
+        base = {"type": "ext", "source": "import", "span_id": ORCH, "seq": 1}
+        good = {"name": "otel", "kind": "agent", "agent": "a", "operation": "invoke_agent", "parent_span_id": None}
+        bad = [dict(good, agent="x" * 129), dict(good, agent="\U0001F600" * 129), dict(good, operation="walk"),
+               dict(good, parent_span_id="nope"), dict(good, agent_id=""), {"name": "otel", "kind": "link"},
+               {"name": "otel", "kind": "link", "parent_span_id": "nope"}, {"name": "otel", "kind": "other"}]
+        ok = [good, dict(good, agent="\U0001F600" * 100), {"name": "otel", "kind": "link", "parent_span_id": None},
+              {"name": "otel", "kind": "link", "parent_span_id": ORCH}]
+        node = shutil.which("node")
+        recs = [dict(base, data=d) for d in ok + bad]
+        verdict = [bool(v2._otel_shape(e)) for e in recs]
+        self.assertEqual(verdict, [True] * len(ok) + [False] * len(bad))
+        probe = ("import {pathToFileURL} from 'node:url'; const m = await import(pathToFileURL(process.argv[1] + "
+                 "'/verify/index.js')); console.log(JSON.stringify(JSON.parse(process.argv[2]).map(e => m.otelShape(e) !== null)))")
+        from test_ts_verifier import TS
+        p = subprocess.run([node, "--input-type=module", "-e", probe, os.path.join(TS, "dist"), json.dumps(recs)],
+                           capture_output=True, text=True)
+        self.assertEqual(json.loads(p.stdout), verdict, p.stderr)
+
+    def test_a_lone_surrogate_in_a_name_is_cleaned_and_the_request_is_written(self):
+        s = self.open()
+        sp = [agent(ORCH, "orch\ud800estrator", None, 0, 100), tool("00000000000000d0", ORCH, 1, 2, "se\udfffarch")]
+        self.assertEqual(self.post(s, body(*sp)), (200, {}))
+        names = {e["span_id"]: e["data"] for e in self.events("ext")}
+        self.assertEqual(names[ORCH]["agent"], "orch\ufffdestrator")
+        self.assertEqual(self.events("tool.call")[0]["data"]["name"], "se\ufffdarch")
+        self.assertEqual(self.events("run.registered")[0]["data"]["agent"]["name"], "orch\ufffdestrator")
+
+    def test_a_span_id_sent_again_as_another_agent_is_refused_with_a_message_not_taken_as_a_copy(self):
+        s = self.open()
+        forged = agent(RESEARCH, "impostor", ORCH, 10, 40)
+        self.assertEqual(self.post(s, body(forged)), (200, {}))
+        status, out = self.post(s, body(*[x for x in nested() if x["spanId"] == RESEARCH]))
+        self.assertEqual((status, out["partialSuccess"]["rejectedSpans"]), (200, "1"))
+        self.assertIn("already recorded in this trace as agent 'impostor', not as agent 'researcher'",
+                      out["partialSuccess"]["errorMessage"])
+        self.assertEqual(self.post(s, body(forged)), (200, {}))   # a real copy is still a copy
+        status, out = self.post(s, body(tool(RESEARCH, ORCH, 1, 2)))   # the same id as a call
+        self.assertEqual(out["partialSuccess"]["rejectedSpans"], "1")
+        self.assertEqual([e["data"]["agent"] for e in self.events("ext")], ["impostor"])
+
+    def test_a_refused_span_id_is_still_refused_after_a_restart_or_from_a_snapshot(self):
+        for snapshot in (True, False):
+            with self.subTest(snapshot=snapshot):
+                self.dir = ts.tmpdir(self)
+                s = self.feed(self.open(), [[agent(RESEARCH, "impostor", ORCH, 10, 40)]])
+                s.close()
+                if not snapshot:   # replay the log in full
+                    shutil.rmtree(os.path.join(self.dir, "store", "snapshots"), ignore_errors=True)
+                s = self.open()
+                status, out = self.post(s, body(*[x for x in nested() if x["spanId"] == RESEARCH]))
+                self.assertEqual(out["partialSuccess"]["rejectedSpans"], "1")
+
+    def test_a_run_an_importer_registers_over_rpc_takes_an_otlp_import_later(self):
+        s = self.open(authorize={"token:http": ["otlp_import", "register_run"]}, importers=["token:http"])
+        s.call(APP, "register_run", {"request_id": "r", "run_id": f"otel:{TRACE}", "agent": {"name": "a"}})
+        self.assertEqual(self.post(s, body(span("aaaaaaaaaaaaaaaa", "t", TOOL))), (200, {}))
+        self.assertEqual(len(self.events("tool.call")), 1)
 
 
 class TestHttp(Signer):
@@ -555,7 +724,8 @@ class TestExport(Signer):
             self.assertTrue(attrs["tracekit.args_commitment"].startswith("hmac-sha256:"))
             self.assertTrue(attrs["tracekit.result.hash"].startswith("hmac-sha256:"))
             self.assertEqual(root["name"].split(" ")[0], "invoke_agent")
-            self.assertEqual(tool["parentSpanId"], root["spanId"])
+            # an imported call keeps the parent the application named (never received here); a native one hangs under the run's root
+            self.assertEqual(tool["parentSpanId"], "1111111111111111" if span_id else root["spanId"])
             if span_id:
                 self.assertEqual((tool["traceId"], tool["spanId"], attrs["tracekit.policy.decision"]),
                                  (TRACE, span_id, "none"))
@@ -563,8 +733,14 @@ class TestExport(Signer):
                 self.assertEqual(attrs["tracekit.policy.decision"], "allow")
 
     def test_export_v2_otel_writes_the_spans_next_to_the_bundle(self):
-        s = self.open()
+        """The trace's root span closes its run, and export waits for the run's run.final. The test took its checkpoint
+        before that (5 s of grace later), leaving the one covering run.final to the signer's checkpointer, which a
+        run.final nudges: an export that read the log before it had noted it, naming no socket to ask for another,
+        failed (twice on CI). So the run is finalised first (no grace to wait out), then checkpointed here."""
+        s = self.open(grace_s=0)
         self.post(s, json.dumps(agent_trace()).encode())
+        s.sweep(now=time.monotonic() + 1)
+        self.assertEqual(len(self.events("run.final")), 1)
         s.checkpoint()
         cfg = os.path.join(self.dir, "signer.yaml")
         with open(cfg, "w") as f:

@@ -726,7 +726,9 @@ call decided by a real dev signer (the store's path shortened):
 Tracekit report: 2026-10-22 09:34 CET to 2026-10-29 09:34 CET
 Source: ~/Library/Application Support/tracekit/data/store
 
-Runs: 4   by agent: researcher 1, planner 1, coder 1, reviewer 1
+coder, planner and 2 others ran 4 runs and 460 calls over 7 days. They were asked 3 times, and you answered none; the run's own user approved 1 and rejected 1; 1 ran and 2 did not run. Tracekit denied 6 calls. The record of every run checks out.
+
+Runs: 4   by agent: coder 1, planner 1, researcher 1, reviewer 1
   by identity: uid:501 (attested) 4
 
 Tool calls: 460   allow 413, flag 38, ask 3, deny 6
@@ -734,6 +736,8 @@ Tool calls: 460   allow 413, flag 38, ask 3, deny 6
 Holds (calls held for a person): 3   expired 1, approved · ran 1, rejected 1
   answered by: uid:501 (attested) · self-approved 1, uid:501 (attested) 1
   longest wait for an answer: 6s (Bash, run 6a00d9bb2ee2b351a8c7e01922efc47d)
+  oversight: 3 in 6s; a person approved 0 (0%), rejected 0 (0%); 1 (33%) with no answer (expired, abandoned or still waiting)
+  answered by the run's own user (which the agent can be: not a person's check): approved 1, rejected 1
   e.g. expired: Bash gsutil -m rsync -r docs gs://acme-shop-docs/  (run 4fb9d51c5b3bf41b3281df18ead16d55)
   e.g. approved · ran: Bash gsutil cp -r dist gs://acme-shop-staging/releases/  (run 6a00d9bb2ee2b351a8c7e01922efc47d)
   e.g. rejected: Bash aws s3 sync dist s3://acme-shop-prod/releases/  (run 94a4eb27d3257cf540c7aa9e45ff1f4c)
@@ -818,8 +822,9 @@ can't be checked, as `tracekit verify` does.
   or `--data-dir` and `--tenant`) and write a trust file that pins the signer's log key (`tracekit signer trust`), then
   the one that verifies the run against it. Every run id in the report is whole, as `--run` needs it. The trust file
   is the operator's word for the key: whoever verifies checks the key in it against their own copy.
-- **`--share`** prints the report's counts alone, to post as a [field report](field-reports.md): the window's length
-  in days, the version, whether the store and how many runs verify, the runs that verify by agent, the calls by
+- **`--share`** prints the report's counts alone, to post as a [field report](field-reports.md): an opening summary
+  in plain sentences built from those counts, the window's length in days, the version, whether the store and how
+  many runs verify, the runs that verify by agent, the calls by
   decision, the holds by outcome (and how many retries it counted with their held calls), the number of gaps, and
   each denied or flagged rule with its count, and each rule's holds with how many were approved (by a person or the
   run's own user) and how many never approved were rejected or expired (from the signed approval records). An agent name or rule id that isn't Tracekit's own is counted as
