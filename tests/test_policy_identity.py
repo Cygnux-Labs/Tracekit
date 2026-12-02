@@ -3,6 +3,7 @@ corpus it decides (eval/policy_identity_corpus.py)."""
 import json
 import os
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -40,13 +41,44 @@ class PolicyIdentity(unittest.TestCase):
         self.assertEqual({k.split("/")[1] for k in out["decisions"]}, set(th.BACKENDS))
         self.assertIn("server.yaml/regex", out["decisions"])
 
-    def test_a_tree_gives_its_engine_and_diff_lists_what_moved(self):
+    def test_a_tree_gives_its_engine_and_packs(self):
+        """--tree decides with that tree's packs: a copy with one rule renamed decides differently, the same tree not."""
         with tempfile.TemporaryDirectory() as tmp:
-            a, b = os.path.join(tmp, "a.json"), os.path.join(tmp, "b.json")
+            a, b, c = (os.path.join(tmp, f"{n}.json") for n in "abc")
             self.assertEqual(run(a, "--sample", "100").returncode, 0)
             self.assertEqual(run(b, "--sample", "100", "--tree", ROOT).returncode, 0)
             self.assertEqual(open(a, "rb").read(), open(b, "rb").read())
-            self.assertEqual(run("--diff", a, b).returncode, 0)
+            doc = json.load(open(a))
+            tree = os.path.join(tmp, "tree")
+            shutil.copytree(os.path.join(ROOT, "tracekit"), os.path.join(tree, "tracekit"),
+                            ignore=shutil.ignore_patterns("__pycache__"))
+            packs = os.path.join(tree, "tracekit", "policy2", "packs")
+            texts = {n: open(os.path.join(packs, n), encoding="utf-8").read() for n in os.listdir(packs)}
+            key, rule = next((k, r) for k, v in sorted(doc["decisions"].items()) for x in v
+                             for r in x.split(" ")[1].split(",") if r and r in texts[k.split("/")[0]])   # a rule the pack itself holds
+            pack, text = os.path.join(packs, key.split("/")[0]), texts[key.split("/")[0]]
+            with open(pack, "w", encoding="utf-8") as f:
+                f.write(text.replace(rule, rule + "-RENAMED"))
+            self.assertEqual(run(c, "--sample", "100", "--tree", tree).returncode, 0)
+            moved = run("--diff", a, c)
+        self.assertEqual(moved.returncode, 1)
+        self.assertIn(rule + "-RENAMED", moved.stdout)
+
+    def test_diff_lists_what_moved_and_each_pack_only_one_file_decided(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = os.path.join(tmp, "a.json"), os.path.join(tmp, "b.json")
+            self.assertEqual(run(a, "--sample", "100").returncode, 0)
+            self.assertEqual(run("--diff", a, a).returncode, 0)
+            doc = json.load(open(a))
+            gone = sorted(doc["decisions"])[-1]
+            fewer = {**doc, "decisions": {k: v for k, v in doc["decisions"].items() if k != gone}}
+            with open(b, "w") as f:
+                json.dump(fewer, f)
+            for first, second in ((a, b), (b, a)):
+                missing = run("--diff", first, second)
+                self.assertEqual(missing.returncode, 1)
+                self.assertIn(f"{gone}: decided in only the {'first' if first == a else 'second'} file", missing.stdout)
+            shutil.copy(a, b)
             doc = json.load(open(b))
             key = sorted(doc["decisions"])[0]
             doc["decisions"][key][3] = "allow  000000000000"

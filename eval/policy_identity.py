@@ -16,7 +16,7 @@ hostile twin (tests/test_hostile_twins.py), then what eval/policy_identity_corpu
 wrapped, quoted, nested and crafted (the lines `crafted` in tracekit/policy2/shell.py reads), every pack rule's pattern
 and `unless` sampled, and the crafted class around each harmful command. The output is sorted and holds no timing, path
 or engine name, so equal decisions are equal bytes; each call's decision is its verdict, rule ids and a digest of the
-whole decision (less the engine's name and the policy's hash, which a pack edit changes whatever it decides). A run takes a few minutes: the packs are decided in parallel (--jobs)."""
+whole decision (less the engine's name and the policy's hash, which a pack edit changes whatever it decides). A run takes about a minute: the packs are decided in parallel (--jobs)."""
 import argparse
 import glob
 import hashlib
@@ -106,13 +106,18 @@ def decisions(sample=None, jobs=None):
 
 
 def diff(before, after, out=sys.stdout):
-    """Print each decision that differs between two files, its call and verdicts; return how many."""
+    """Print each decision that differs between two files, its call and verdicts, and each pack and engine only one
+    holds; return how many."""
     a, b = (json.load(open(p, encoding="utf-8")) for p in (before, after))
     if a["calls"] != b["calls"]:
         raise SystemExit("the two files decide different corpora: run both from the same tool")
     n = 0
-    for key in sorted(a["decisions"]):
-        for call, x, y in zip(a["calls"], a["decisions"][key], b["decisions"].get(key, ())):
+    for key in sorted(a["decisions"].keys() | b["decisions"].keys()):
+        if key not in a["decisions"] or key not in b["decisions"]:
+            n += 1
+            print(f"{key}: decided in only the {'first' if key in a['decisions'] else 'second'} file", file=out)
+            continue
+        for call, x, y in zip(a["calls"], a["decisions"][key], b["decisions"][key]):
             if x != y:
                 n += 1
                 print(f"{key}: {x.rsplit(' ', 1)[0]!r} -> {y.rsplit(' ', 1)[0]!r}  {call[:300]}", file=out)
