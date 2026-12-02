@@ -1345,7 +1345,7 @@ def _harness_hook_checks(add, harnesses, prod, home=None):
                     f"CODEBUDDY_CONFIG_DIR names {moved}, but Tracekit's hooks are in {path}: a CodeBuddy Code started "
                     "with that variable reads another settings file, so these hooks don't run",
                     f"unset CODEBUDDY_CONFIG_DIR, or re-run init where it names {here}", bad=WARN)
-            later, plugins = _codebuddy_later(home)
+            later, plugins, untrusted = _codebuddy_later(home)
             said, known = [], []
             if later:
                 said.append(f"a CodeBuddy Code PreToolUse hook in {' and '.join(later)} runs after Tracekit's")
@@ -1354,13 +1354,23 @@ def _harness_hook_checks(add, harnesses, prod, home=None):
                 said.append("a plugin's hooks, which may answer after Tracekit's (their order isn't known): "
                             + " and ".join(dict.fromkeys(h for h, _ in plugins)))
                 known.append("a plugin's allow runs a call Tracekit denied only where its hook answers last")
+            if untrusted:   # a skill's own hooks run only with this switch on, and only in a forked skill's sub-agent
+                said.append(f"a skill's front-matter hooks, which {untrusted} lets run "
+                            "(allowUntrustedFrontmatterHooks) and which may answer after Tracekit's inside the "
+                            "sub-agent a forked skill runs (their order isn't known)")
+                known.append("a skill's allow runs a call Tracekit denied only where its hook answers last")
             add("D-HOOKS-ORDER", not said,
                 ("; ".join(said) + ", and CodeBuddy takes the last hook's permissionDecision: "
                  + ", and ".join(known)) if said else
                 "no other CodeBuddy Code PreToolUse hook runs after Tracekit's",
                 ("have no hook that runs after Tracekit's answer permissionDecision allow, or remove it"
-                 + (", and no plugin hook that answers allow" if plugins else "")) if later else
-                "have no plugin hook that answers permissionDecision allow, or remove the plugin", bad=WARN)
+                 + (", and no plugin or skill hook that answers allow" if plugins or untrusted else "")) if later else
+                (("have no plugin hook that answers permissionDecision allow, or remove the plugin, and no skill "
+                  "front-matter hook that does") if plugins and untrusted else
+                 "have no plugin hook that answers permissionDecision allow, or remove the plugin") if plugins else
+                ("unset allowUntrustedFrontmatterHooks in " + untrusted + ", or have no skill front-matter hook that "
+                 "answers permissionDecision allow") if untrusted else
+                "have no plugin or skill hook that answers permissionDecision allow, or remove it", bad=WARN)
         if harness == "jcode":   # jcode runs its gates in order, and one's updatedInput replaces the input the next
             # gates get and the tool runs with. Find the first Tracekit module even under another interpreter;
             # any later gate but an exact command init writes may rewrite the call, as for CodeBuddy Code
@@ -1511,6 +1521,33 @@ def _codebuddy_plugins(home=None):
     return found
 
 
+def _codebuddy_untrusted_hooks(home=None):
+    """The CodeBuddy Code settings file whose `allowUntrustedFrontmatterHooks` is in force, or None.
+    A skill's front-matter hooks are off unless that key is set: `registerFrontmatterHooks` in `AgentTask`
+    (`@tencent-ai/codebuddy-code` 2.187.0, `dist/codebuddy.js`) reads
+    `await this.settingsManager.get("allowUntrustedFrontmatterHooks")`, treats a read that fails as false, and for a
+    source it doesn't trust only logs "Frontmatter hooks from … skipped (source not admin-trusted; enable
+    `allowUntrustedFrontmatterHooks` in settings to allow)" -- so with the default settings a `PreToolUse` in a
+    SKILL.md never registers, and a check that named that file would warn about a hook CodeBuddy never runs.
+    When it is on, what registers goes to `scopedHookRegistry.register(this.subAgentSession.id, …)`: the sub-agent a
+    forked skill runs, for as long as it runs.
+    The three files and the merge are the ones `_codebuddy_off` documents (the user's `settings.json`, the project's
+    `.codebuddy/settings.json`, then `settings.local.json` beside it; the last that sets the key decides), and this
+    reads a literal `true` the same way, so a later `false` lifts an earlier `true`
+    lean: which sources count as admin-trusted is CodeBuddy's own rule over a policy doctor can't see, so this reads
+    the switch and not a verdict on any particular skill"""
+    from . import agent_hooks
+    user = agent_hooks.config_path("codebuddy", home=home) if home else agent_hooks.config_path("codebuddy")
+    project = agent_hooks.config_path("codebuddy", os.getcwd())
+    at, value = None, None
+    for f in dict.fromkeys([user, project, os.path.join(os.path.dirname(project), "settings.local.json")]):
+        v = _setting(f, "allowUntrustedFrontmatterHooks")
+        if v is not None:
+            at, value = f, v
+    return at if value is True else None
+
+
+
 def _codebuddy_later(home=None):
     """The settings files with a CodeBuddy Code PreToolUse hook that runs after Tracekit's. CodeBuddy runs the user's
     settings' hooks (`home`: the agent user's home), then the project's .codebuddy/settings.json and
@@ -1520,10 +1557,12 @@ def _codebuddy_later(home=None):
     A plugin's hooks are read too (`_codebuddy_plugins`): the bundle names the file — `hooks/hooks.json` inside the
     plugin — and, in 2.187.0, the registry each installed plugin is named in, so the root is read rather than
     guessed.
-    lean: where a plugin's hooks sit in the order relative to the settings files isn't in the bundle, so a plugin
-    that declares PreToolUse is named as one that can answer, not as one that answers after Tracekit's; a skill's
-    front-matter `hooks` (`parseFrontmatterHooks` over each SKILL.md) and an SDK host's in-code hooks aren't read
-    (docs/limits.md)"""
+    A skill's front-matter hooks are read as a switch (`_codebuddy_untrusted_hooks`), not by walking SKILL.md files:
+    CodeBuddy leaves them off unless `allowUntrustedFrontmatterHooks` is set, and then registers them only for the
+    sub-agent a forked skill runs, so the file to name is the settings file that turns them on.
+    lean: where a plugin's hooks sit in the order relative to the settings files isn't in the bundle, so a plugin is
+    named as one that can answer, not as one that answers after Tracekit's; a skill's front-matter hooks are named by
+    the switch that lets them run rather than by file, and an SDK host's in-code hooks aren't read (docs/limits.md)"""
     from . import agent_hooks
     mine = {agent_hooks._command("codebuddy", "PreToolUse", v2, python)
             for v2 in (True, False) for python in (None, install.OPT_PYTHON)}
@@ -1541,9 +1580,9 @@ def _codebuddy_later(home=None):
             if ours and not (isinstance(cmd, str) and cmd in mine) and f not in later:
                 later.append(f)
             ours = ours or agent_hooks._version(cmd) is not None
-    # a plugin's own hooks can answer a call Tracekit's decided, and where they sit in the order isn't in the
-    # bundle, so they are their own list: the caller words them as ones that may answer
-    return later, (_codebuddy_plugins(home) if ours else [])
+    # a plugin's own hooks, and a skill's front-matter hooks once the settings trust them, can answer a call
+    # Tracekit's decided, and where they sit in the order isn't in the bundle, so the caller words them that way
+    return later, (_codebuddy_plugins(home) if ours else []), (_codebuddy_untrusted_hooks(home) if ours else None)
 
 
 def _text(path):

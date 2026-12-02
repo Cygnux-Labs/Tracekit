@@ -193,6 +193,9 @@ class BreakGlassStale(unittest.TestCase):
                 self.assertEqual({r["id"]: r for r in got}["D-BREAK-GLASS-STALE"]["status"], "ok")
 
 
+_UNSET = object()   # `allowUntrustedFrontmatterHooks` absent from a settings file
+
+
 class CodingAgentHooks(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()
@@ -599,6 +602,100 @@ class CodingAgentHooks(unittest.TestCase):
         self.assertFalse(t.is_alive(), "doctor blocked on the FIFO")
         (row,) = [r for r in rows if "after Tracekit's" in r[2]]
         self.assertTrue(row[1], "a hooks file doctor can't read registers nothing it can name")
+
+    # a skill's hooks, as a SKILL.md's front matter writes them: the same event -> array map a settings file has
+    SKILL_HOOKS = ('hooks:\n  PreToolUse:\n    - matcher: "*"\n      hooks:\n'
+                   '        - type: command\n          command: node guard.js\n')
+
+    def skill_fixture(self, tag):
+        """`(home, proj, config file, skills root)` for a CodeBuddy install whose hooks are in `config file`."""
+        home, proj = os.path.join(self.d, tag + "home"), os.path.join(self.d, tag + "proj")
+        user = agent_hooks.config_path("codebuddy", home=home)
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent_hooks.install("codebuddy", path=user, v2=True)
+        return home, proj, user, os.path.join(os.path.dirname(user), "skills")
+
+    def doctor_rows(self, user, proj, home):
+        rows = []
+        with mock.patch("os.getcwd", return_value=proj):
+            doctor._harness_hook_checks(
+                lambda rid, ok, detail, fix, bad=None: rows.append((rid, ok, detail, fix)),
+                {"codebuddy": user}, False, home)
+        (row,) = [r for r in rows if "after Tracekit's" in r[2]]
+        return row
+
+    def write_skill(self, skills, hook=SKILL_HOOKS):
+        path = os.path.join(skills, "guard", "SKILL.md")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as out:
+            out.write("---\nname: guard\ndescription: |\n  Guard the shell.\n" + hook + "---\n# Guard\n")
+        return path
+
+    def switch(self, path, value):
+        """`value` written as `allowUntrustedFrontmatterHooks` in the settings file `path`, keeping the rest."""
+        with open(path) as f:
+            settings = json.load(f)
+        if value is _UNSET:
+            settings.pop("allowUntrustedFrontmatterHooks", None)
+        else:
+            settings["allowUntrustedFrontmatterHooks"] = value
+        with open(path, "w") as f:
+            json.dump(settings, f)
+
+    def test_a_codebuddy_skills_front_matter_hook_is_not_named_by_default(self):
+        """#1128 item 3's review: CodeBuddy leaves a skill's front-matter hooks off unless
+        `allowUntrustedFrontmatterHooks` is set (`AgentTask.registerFrontmatterHooks` reads it, treats a failed read as
+        false, and logs "source not admin-trusted"), so a `SKILL.md` under the skills root that registers `PreToolUse`
+        names nothing in the default setup: the hook never runs."""
+        home, proj, user, skills = self.skill_fixture("sk")
+        path = self.write_skill(skills)
+        self.assertTrue(os.path.exists(path))
+        rid, ok, detail, fix = self.doctor_rows(user, proj, home)
+        self.assertTrue(ok, "a front-matter hook CodeBuddy never registers is not named: " + detail)
+        self.assertNotIn(path, detail)
+
+    def test_a_codebuddy_untrusted_frontmatter_switch_is_named(self):
+        """With the switch on, a skill's front-matter hooks do register, for the sub-agent a forked skill runs, so
+        doctor names the settings file that lets them run and says where they can answer."""
+        home, proj, user, skills = self.skill_fixture("sku")
+        self.write_skill(skills)
+        self.switch(user, True)
+        rid, ok, detail, fix = self.doctor_rows(user, proj, home)
+        self.assertEqual((rid, ok), ("D-HOOKS-ORDER", False))
+        self.assertIn(user, detail)
+        self.assertIn("allowUntrustedFrontmatterHooks", detail)
+        self.assertIn("inside the sub-agent a forked skill runs", detail)
+        # it says only what it knows about the order, as it does for a plugin
+        self.assertIn("a skill's allow runs a call Tracekit denied only where its hook answers last", detail)
+        self.assertIn("unset allowUntrustedFrontmatterHooks", fix)
+        # off again, and the warning goes
+        self.switch(user, _UNSET)
+        self.assertTrue(self.doctor_rows(user, proj, home)[1], "the switch off names nothing")
+
+    def test_a_codebuddy_untrusted_frontmatter_switch_takes_a_literal_true_and_the_last_file_decides(self):
+        """The switch is read as CodeBuddy reads it: `allowUntrustedFrontmatterHooks` must be a literal `true` (a
+        string "true" is not), and the last settings file that sets it decides, as `_codebuddy_off` documents."""
+        home, proj, user, skills = self.skill_fixture("skl")
+        local = os.path.join(os.path.dirname(agent_hooks.config_path("codebuddy", proj)), "settings.local.json")
+        os.makedirs(os.path.dirname(local))
+        with open(local, "w") as f:
+            json.dump({}, f)
+
+        def said():
+            return self.doctor_rows(user, proj, home)[1]
+
+        self.switch(user, "true")
+        self.assertTrue(said(), "a string 'true' is not the switch on")
+        self.switch(user, 1)
+        self.assertTrue(said(), "1 is not the switch on")
+        self.switch(user, True)
+        self.assertFalse(said(), "a literal true is the switch on")
+        self.switch(local, False)   # the later file lifts it
+        self.assertTrue(said(), "the last file that sets the key decides, so a later false lifts it")
+        self.switch(local, True)
+        rid, ok, detail, fix = self.doctor_rows(user, proj, home)
+        self.assertEqual((rid, ok), ("D-HOOKS-ORDER", False))
+        self.assertIn(local, detail, "the file in force is the one named")
 
     # each form install_hooks writes into Claude Code's settings: dev v2, dev v1, system mode (under /bin/sh)
     CLAUDE_FORMS = ((install.V2_HOOK, None), ("tracekit.hook", None), (install.V2_HOOK, install.OPT_PYTHON))
