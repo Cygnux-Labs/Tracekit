@@ -59,8 +59,6 @@ ASKED = "gcloud run deploy releases --image x"   # held by the dev pack (TK-A056
 
 
 @unittest.skipUnless(os.name == "posix", "POSIX paths, signals and shells; DevSignerOverTcp (test_signer_dev.py) runs everywhere")
-
-
 class HookV2(unittest.TestCase):
     maxDiff = None   # a hook's whole stderr in a failure, a crash's stacks included
 
