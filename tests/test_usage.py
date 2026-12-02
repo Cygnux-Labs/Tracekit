@@ -133,6 +133,14 @@ class Cost(unittest.TestCase):
             result = cost.main(["--home", home, "--format", "json", *args])
         return result, json.loads(out.getvalue()), err.getvalue()
 
+    def _formatted(self, home, fmt, *args):
+        import io
+        from unittest import mock
+        from tracekit import cost
+        with mock.patch("sys.stderr", io.StringIO()) as err, mock.patch("sys.stdout", io.StringIO()) as out:
+            result = cost.main(["--home", home, "--format", fmt, *args])
+        return result, out.getvalue(), err.getvalue()
+
     def test_cli_groups_cost_by_agent_and_identity(self):
         alice = run_start(run="alice")
         alice["data"].update({"agent": {"name": "codex"}, "os_user": "alice", "os_user_attested": True})
@@ -156,10 +164,14 @@ class Cost(unittest.TestCase):
         _, by_run, run_err = self._cost(home, "--by", "run", "--prices", prices, "--since", "2026-12-02")
         _, by_agent, agent_err = self._cost(home, "--by", "agent", "--prices", prices, "--since", "2026-12-02")
         _, by_identity, identity_err = self._cost(home, "--by", "identity", "--prices", prices, "--since", "2026-12-02")
-        self.assertEqual({r["agent"] for r in by_agent}, {"codex", "claude", "?"})
-        self.assertEqual({r["identity"] for r in by_identity}, {"alice", "bob (not attested)", "?"})
-        self.assertAlmostEqual(sum(r["cost_usd"] for r in by_agent), sum(r["cost_usd"] for r in by_run))
-        self.assertAlmostEqual(sum(r["cost_usd"] for r in by_identity), sum(r["cost_usd"] for r in by_run))
+        self.assertEqual({r["agent"] for r in by_agent[:-1]}, {"codex", "claude", "?"})
+        self.assertEqual({r["identity"] for r in by_identity[:-1]}, {"alice", "bob (not attested)", "?"})
+        for rows, key in ((by_run, "run"), (by_agent, "agent"), (by_identity, "identity")):
+            self.assertIsNone(rows[-1][key])
+            for col in ("calls", "input", "output", "cache_read", "cache_write", "reasoning", "unpriced"):
+                self.assertEqual(rows[-1][col], sum(r[col] for r in rows[:-1]))
+        self.assertAlmostEqual(by_agent[-1]["cost_usd"], by_run[-1]["cost_usd"])
+        self.assertAlmostEqual(by_identity[-1]["cost_usd"], by_run[-1]["cost_usd"])
         self.assertEqual(run_err + agent_err + identity_err, "")
 
     def test_cli_since_excludes_old_exchanges_and_rejects_future(self):
@@ -181,8 +193,9 @@ class Cost(unittest.TestCase):
         home = self._ledger([old_client, old_signed, fallback, bad])
         _, all_rows, _ = self._cost(home)
         _, recent_rows, recent_err = self._cost(home, "--since", "1d")
-        self.assertEqual({r["run"] for r in all_rows}, {"old-client", "old-signed", "fallback", "bad-ts"})
-        self.assertEqual({r["run"] for r in recent_rows}, {"old-client", "fallback"})
+        self.assertEqual({r["run"] for r in all_rows[:-1]}, {"old-client", "old-signed", "fallback", "bad-ts"})
+        self.assertEqual({r["run"] for r in recent_rows[:-1]}, {"old-client", "fallback"})
+        self.assertIsNone(recent_rows[-1]["run"])
         self.assertIn("tracekit cost: 1 model exchange without a readable time left out of --since\n", recent_err)
         future = (now + datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         with mock.patch("sys.stderr", io.StringIO()) as err, self.assertRaises(SystemExit) as raised:
@@ -206,7 +219,8 @@ class Cost(unittest.TestCase):
         home = self._ledger([attested_first, unattested_later, unattested_first, attested_later,
                              exchange_one, exchange_two])
         _, rows, _ = self._cost(home, "--by", "identity")
-        self.assertEqual({row["identity"] for row in rows}, {"signed-first", "signed-later"})
+        self.assertEqual({row["identity"] for row in rows[:-1]}, {"signed-first", "signed-later"})
+        self.assertIsNone(rows[-1]["identity"])
 
     def test_cli_without_prices_explains_tokens_only(self):
         event = ev("model.exchange", {"phase": "response", "model": "m",
@@ -216,6 +230,7 @@ class Cost(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertEqual((rows[0]["input"], rows[0]["output"]), (12, 3))
         self.assertNotIn("cost_usd", rows[0])
+        self.assertIsNone(rows[-1]["run"])
         self.assertEqual(err, "tracekit cost: tokens only: pass --prices FILE for cost\n")
         _, priced, priced_err = self._cost(home, "--prices", self._prices(home))
         self.assertIn("cost_usd", priced[0])
@@ -234,6 +249,154 @@ class Cost(unittest.TestCase):
         self.assertIn("signer's time", out.getvalue())
         self.assertIn("signer-recorded OS user", out.getvalue())
         self.assertIn("(not attested)", out.getvalue())
+        self.assertIn("self-reported", out.getvalue())
+        self.assertIn("run.start", out.getvalue())
+        self.assertIn("UTC unless", out.getvalue())
+        self.assertIn("client's time", out.getvalue())
+        self.assertIn("'?' row", out.getvalue())
+        self.assertIn("total", out.getvalue())
+        self.assertIn("null in JSON", out.getvalue())
+        self.assertIn("empty in CSV", out.getvalue())
+        self.assertIn("no call in that row has a price", out.getvalue())
+
+    def test_cli_totals_in_json_csv_and_table(self):
+        import csv
+        import io
+        starts = []
+        exchanges = []
+        for run, agent, n in (("r1", "planner", 10), ("r2", "reviewer", 20)):
+            start = run_start(run=run)
+            start["data"]["agent"]["name"] = agent
+            starts.append(start)
+            exchanges.append(ev("model.exchange", {"phase": "response", "model": "m", "usage": {
+                "input_tokens": n, "output_tokens": n // 2, "cache_read_tokens": n + 1,
+                "cache_write_tokens": n + 2, "reasoning_tokens": n + 3}}, run=run))
+        home = self._ledger(starts + exchanges)
+        prices = self._prices(home)
+        _, rows, _ = self._cost(home, "--by", "agent", "--prices", prices)
+        self.assertIsNone(rows[-1]["agent"])
+        for col in ("calls", "input", "output", "cache_read", "cache_write", "reasoning", "unpriced"):
+            self.assertEqual(rows[-1][col], sum(row[col] for row in rows[:-1]))
+        self.assertAlmostEqual(rows[-1]["cost_usd"], sum(row["cost_usd"] for row in rows[:-1]))
+
+        _, text, _ = self._formatted(home, "csv", "--by", "agent", "--prices", prices)
+        csv_rows = list(csv.DictReader(io.StringIO(text)))
+        self.assertEqual(csv_rows[-1]["agent"], "")
+        for col in ("calls", "input", "output", "cache_read", "cache_write", "reasoning", "unpriced"):
+            self.assertEqual(int(csv_rows[-1][col]), sum(int(row[col]) for row in csv_rows[:-1]))
+        self.assertAlmostEqual(float(csv_rows[-1]["cost_usd"]), sum(float(row["cost_usd"]) for row in csv_rows[:-1]))
+
+        _, text, _ = self._formatted(home, "table", "--by", "agent", "--prices", prices)
+        lines = text.splitlines()
+        self.assertEqual(lines[-3], lines[1])
+        self.assertTrue(lines[-2].startswith("total"))
+        self.assertEqual(lines[-1], "(2 rows)")
+
+    def test_cli_total_does_not_collide_with_agent_named_total(self):
+        events = []
+        for run, agent, tokens in (("r1", "total", 10), ("r2", "other", 20)):
+            start = run_start(run=run)
+            start["data"]["agent"]["name"] = agent
+            events += [start, ev("model.exchange", {"phase": "response", "model": "m",
+                                                     "usage": {"input_tokens": tokens, "output_tokens": 1}}, run=run)]
+        home = self._ledger(events)
+        _, rows, _ = self._cost(home, "--by", "agent", "--prices", self._prices(home))
+        self.assertEqual(sum(row["agent"] is None for row in rows), 1)
+        self.assertIsNone(rows[-1]["agent"])
+        self.assertEqual(next(row for row in rows[:-1] if row["agent"] == "total")["calls"], 1)
+        for col in ("calls", "input", "output", "cache_read", "cache_write", "reasoning", "unpriced"):
+            self.assertEqual(rows[-1][col], sum(row[col] for row in rows[:-1]))
+
+    def test_cli_total_cost_sums_visible_rounded_row_costs(self):
+        events = []
+        for n in range(3):
+            run = "r" + str(n)
+            events.append(ev("model.exchange", {"phase": "response", "model": "m",
+                                                  "usage": {"input_tokens": 1, "output_tokens": 0}}, run=run))
+        home = self._ledger(events)
+        prices = os.path.join(home, "rounding-prices.json")
+        with open(prices, "w", encoding="utf-8") as f:
+            json.dump({"currency": "USD", "per": 3000000, "models": {"m": {"input": 1}}}, f)
+        _, rows, _ = self._cost(home, "--prices", prices)
+        self.assertEqual(rows[-1]["cost_usd"], round(sum(row["cost_usd"] for row in rows[:-1]), 6))
+
+    def test_cli_priced_and_unpriced_calls_stay_typed(self):
+        import csv
+        import io
+        mixed = run_start(run="mixed")
+        mixed["data"]["agent"]["name"] = "mixed"
+        unknown = run_start(run="unknown")
+        unknown["data"]["agent"]["name"] = "unknown"
+        home = self._ledger([
+            mixed, unknown,
+            ev("model.exchange", {"phase": "response", "model": "m",
+                                  "usage": {"input_tokens": 10, "output_tokens": 2}}, run="mixed"),
+            ev("model.exchange", {"phase": "response", "model": "x",
+                                  "usage": {"input_tokens": 20, "output_tokens": 3}}, run="mixed"),
+            ev("model.exchange", {"phase": "response", "model": "x",
+                                  "usage": {"input_tokens": 30, "output_tokens": 4}}, run="unknown"),
+        ])
+        prices = self._prices(home)
+        _, rows, _ = self._cost(home, "--by", "agent", "--prices", prices)
+        groups = {row["agent"]: row for row in rows[:-1]}
+        self.assertIsInstance(groups["mixed"]["cost_usd"], (int, float))
+        self.assertNotIsInstance(groups["mixed"]["cost_usd"], str)
+        self.assertEqual(groups["mixed"]["unpriced"], 1)
+        self.assertIsNone(groups["unknown"]["cost_usd"])
+        self.assertEqual(groups["unknown"]["unpriced"], groups["unknown"]["calls"])
+        self.assertEqual(rows[-1]["cost_usd"], groups["mixed"]["cost_usd"])
+        self.assertEqual(rows[-1]["unpriced"], sum(row["unpriced"] for row in rows[:-1]))
+
+        _, text, _ = self._formatted(home, "csv", "--by", "agent", "--prices", prices)
+        csv_rows = {row["agent"]: row for row in csv.DictReader(io.StringIO(text))}
+        self.assertEqual(csv_rows["unknown"]["cost_usd"], "")
+        self.assertEqual(int(csv_rows["unknown"]["unpriced"]), 1)
+
+        _, text, _ = self._formatted(home, "table", "--by", "agent", "--prices", prices)
+        self.assertNotIn("(+", text)
+        self.assertNotIn("unpriced)", text)
+        header = text.splitlines()[0].split()
+        self.assertIn("unpriced", header)
+        unknown_line = next(line for line in text.splitlines() if line.startswith("unknown"))
+        self.assertEqual(dict(zip(header, unknown_line.split()))["cost_usd"], "-")
+
+        unpriced_home = self._ledger([ev("model.exchange", {"phase": "response", "model": "x",
+                                                             "usage": {"input_tokens": 1, "output_tokens": 1}})])
+        _, unpriced_rows, _ = self._cost(unpriced_home, "--prices", self._prices(unpriced_home))
+        self.assertIsNone(unpriced_rows[-1]["cost_usd"])
+        _, unpriced_table, _ = self._formatted(unpriced_home, "table", "--prices", self._prices(unpriced_home))
+        self.assertIn("-", unpriced_table.splitlines()[-2].split())
+
+    def test_cli_fully_priced_table_hides_unpriced_and_fits_80_columns(self):
+        events = []
+        for run, agent in (("r1", "reviewer"), ("r2", "planner")):
+            start = run_start(run=run)
+            start["data"]["agent"]["name"] = agent
+            events += [start, ev("model.exchange", {"phase": "response", "model": "m",
+                                                     "usage": {"input_tokens": 10, "output_tokens": 2}}, run=run)]
+        home = self._ledger(events)
+        prices = self._prices(home)
+        _, rows, _ = self._cost(home, "--by", "agent", "--prices", prices)
+        self.assertTrue(all(row["unpriced"] == 0 for row in rows))
+        _, text, _ = self._formatted(home, "table", "--by", "agent", "--prices", prices)
+        self.assertNotIn("unpriced", text.splitlines()[0])
+        self.assertTrue(all(len(line) <= 80 for line in text.splitlines()))
+
+    def test_cli_total_without_prices_for_every_grouping(self):
+        start = run_start(run="r")
+        home = self._ledger([start, ev("model.exchange", {"phase": "response", "model": "m",
+                                                          "usage": {"input_tokens": 10, "output_tokens": 2}}, run="r")])
+        for by in ("run", "model", "agent", "identity"):
+            with self.subTest(by=by):
+                _, rows, _ = self._cost(home, "--by", by)
+                self.assertIsNone(rows[-1][by])
+                self.assertEqual(rows[-1]["calls"], sum(row["calls"] for row in rows[:-1]))
+
+    def test_cli_no_groups_has_no_total(self):
+        home = self._ledger([run_start()])
+        _, rows, err = self._cost(home, "--prices", self._prices(home))
+        self.assertEqual(rows, [])
+        self.assertEqual(err, "tracekit cost: no model exchanges with token usage recorded\n")
 
     def test_prices_match_and_never_guess(self):
         p = usage.Prices({"per": 1_000_000, "models": {"gpt-4o*": {"input": 2, "output": 10, "cache_read": 1}, "gpt-4o-mini*": {"input": 1, "output": 1}}})

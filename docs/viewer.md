@@ -447,9 +447,15 @@ footer says how many of the calls have one.
 `tracekit cost --prices` takes, [usage.py](../tracekit/usage.py)) and the page shows dollars for the models the table
 names and "-" for any other, never a guess; without it the page shows tokens only and says so. Cost is the price table
 times signed token counts, not an invoice.
-From the v1 ledger, `tracekit cost --by agent --since 7d` and `tracekit cost --by identity --since 7d` add up its
-signed `model.exchange` responses per agent name from `run.start`, or per OS user the signer recorded. Those totals can
-differ from this page. Without `--prices`, the CLI shows tokens only and says so.
+From the v1 ledger's signed `model.exchange` responses, `tracekit cost --by agent` uses the agent name self-reported
+by the agent in `run.start`, and `--by identity` uses the OS user the signer recorded there, marked "(not attested)"
+when it could not attest it. `?` means no `run.start`, or no agent name or OS user in it; with `--by model`, it means
+no model. `--since` accepts 7d, 24h, 30m or an ISO date or time (UTC unless it names an offset), using the signer's
+time and falling back to the client's time only for imported or older records without it; `--run RUN` limits the
+result to one run. The last table, CSV or JSON row is the total; the table labels it `total`, while its group is empty
+in CSV and `null` in JSON. With `--prices`, cost is a number, or empty (`null` in JSON, `-` in the table) when no call
+in that row has a price, and `unpriced` counts calls without a price. Without `--prices`, the CLI shows tokens only.
+These totals can differ from the FLEET page.
 
 Where a store has no such records (no AI approver decisions, no model exchanges, no findings), the panel says so
 instead of showing zeros. `/api/fleet?range=24h|7d|30d&tz=ZONE` answers the page, for the token only.
