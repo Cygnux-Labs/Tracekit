@@ -76,6 +76,12 @@ class SaidVsDid(unittest.TestCase):
         lines = self.last()
         self.assertEqual(lines[:2], [CONTRADICTED, f"run {run_id} (claude-code)"])
         self.assertTrue(lines[2].startswith("VERIFIED: 2 tool calls"), lines)
+        # The agent's words reach the terminal: a bidi override or an escape sequence in them must not.
+        session(self.client, "Fixed the off-by-one in pager.py. All tests‮ pass.\x1b[2J\x1b[31m")
+        said = self.last()[0]
+        self.assertTrue(said.startswith("Said vs did: the agent said “All tests"), said)
+        self.assertNotIn("‮", said)
+        self.assertNotIn("\x1b", said)
 
     def test_last_says_claims_match_the_record_and_nothing_when_none_was_made(self):
         session(self.client, "Fixed the off-by-one in pager.py. All tests pass.", PASSED)
