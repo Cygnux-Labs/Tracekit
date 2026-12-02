@@ -92,6 +92,22 @@ class TestImport(Signer):
         for r in ts.records(self.dir):
             self.assertEqual(schema.validate(r["event"]), [], r["event"]["type"])
 
+    def test_a_name_an_exporter_gives_is_clean_before_it_is_written(self):
+        """A lone surrogate in the agent name raised in the writer: the request got no answer and none of its spans were
+        written. Each bad character, in the agent's name, the service's and the tool's, in a tool span."""
+        for n, (bad, clean) in enumerate((("a\ud800b", "a�b"), ("a\x1bb", "a\\u001bb"), ("a‮b", "a\\u202eb"),
+                                          ("a\nb", "a\\u000ab"))):
+            with self.subTest(bad=bad):
+                s = self.open()
+                trace = f"{n + 1:032x}"
+                tool = dict(TOOL, **{"gen_ai.agent.name": bad, "gen_ai.tool.name": bad})
+                data = json.dumps(payload(span("aaaaaaaaaaaaaaaa", "t", tool, trace=trace), service=bad)).encode()
+                self.assertEqual(self.post(s, data), (200, {}))
+                [reg] = [e for e in self.events("run.registered") if e["run_id"] == f"otel:{trace}"]
+                [call] = [e for e in self.events("tool.call") if e["run_id"] == f"otel:{trace}"]
+                self.assertEqual((reg["data"]["agent"]["name"], call["data"]["name"]), (clean, clean))
+                s.close()
+
     def test_a_run_registered_over_rpc_is_never_written_to(self):
         s = self.open(authorize={"token:http": ["otlp_import", "register_run"]})
         s.call(APP, "register_run", {"request_id": "r", "run_id": f"otel:{TRACE}", "agent": {"name": "a"}})

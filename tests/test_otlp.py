@@ -320,6 +320,20 @@ class Mapping(unittest.TestCase):
 
 
 class ReceiverSemantics(unittest.TestCase):
+    def test_a_name_an_exporter_gives_is_clean_before_it_is_recorded(self):
+        """A lone surrogate (it can't be canonicalised) is replaced and a control or bidi character written out."""
+        for bad, clean in (("a\ud800b", "a�b"), ("a\x1bb", "a\\u001bb"), ("a‮b", "a\\u202eb"), ("a\nb", "a\\u000ab")):
+            with self.subTest(bad=bad):
+                sink = FakeSink()
+                data = json.dumps(payload(span("3333333333333333", "t", {"gen_ai.operation.name": "execute_tool",
+                                                                          "gen_ai.tool.name": bad, "gen_ai.agent.name": bad},
+                                               parent=None), service=bad)).encode()
+                code, _, _ = otlp.handle_traces(otlp.Receiver(sink, mapper()), data, "application/json", None)
+                self.assertEqual(code, 200)
+                [start] = [e for e, _ in sink.events if e["type"] == "run.start"]
+                [call] = [e for e, _ in sink.events if e["type"] == "tool.call"]
+                self.assertEqual((start["data"]["agent"]["name"], call["data"]["name"]), (clean, clean))
+
     def test_retries_do_not_duplicate_evidence(self):
         sink = FakeSink()
         r = otlp.Receiver(sink, mapper())

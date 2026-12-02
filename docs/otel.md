@@ -44,7 +44,9 @@ OTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer%20tk_..." python my_agen
 | Anything else | HTTP, DB, framework internals | counted and skipped |
 
 Each trace is one run, `otel:<service.name>:<trace_id>` (prefixed `remote:<client>:` through the gateway). A
-`run.start` is written the first time a trace is seen, with the policy snapshot attached.
+`run.start` is written the first time a trace is seen, with the policy snapshot attached. A name an exporter gives (the
+agent's, the service's, a tool's) is recorded with a lone surrogate replaced by U+FFFD and each control or bidi-override
+character written out as visible text (`‮`).
 
 The Vercel AI SDK's spans need no mapping: with `experimental_telemetry` enabled they go to the receiver unchanged.
 Provider calls (`ai.*.doGenerate`, `ai.*.doStream`) become model exchanges with the tool calls they requested and token

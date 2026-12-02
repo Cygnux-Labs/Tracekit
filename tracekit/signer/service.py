@@ -6811,8 +6811,8 @@ class SignerService:
                 res["errors"].append(f"span {sp['span_id']}: {type(e).__name__}")
                 continue
             traces.setdefault(sp["trace_id"], []).append(recs)
-            agents.setdefault(sp["trace_id"], str(sp["attrs"].get("gen_ai.agent.name") or
-                                                  sp["resource"].get("service.name") or "otel")[:128] or "otel")
+            agents.setdefault(sp["trace_id"], otlp.label(sp["attrs"].get("gen_ai.agent.name") or
+                                                         sp["resource"].get("service.name") or "otel", 128) or "otel")
         own = owner(identity)
         tenant = self._tenant_of(identity)
         try:
