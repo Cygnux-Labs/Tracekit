@@ -24,6 +24,7 @@ author can read it (including the "Asked" prompt) before posting with `gh pr com
 import argparse
 import bisect
 import collections
+import functools
 import html
 import io
 import json
@@ -65,7 +66,7 @@ _RISKY_FAMS = frozenset(("privilege escalation", "database migration or drop", "
 _GIT_FAMS = frozenset(("commit", "push", "merge", "history rewrite"))
 _CONTRADICTED_RULES = frozenset(("TK-X205", *findings_text.CLAIMED, *findings_text.DENIED))
 _RECORD_REF = re.compile(r"\s*\(record \d+\)")
-_HOME_BOUND = r"(?=[/\\]|[\s'\"`()\[\]{}<>,;:|&]|\.(?=\s|\Z)|\Z)"
+_HOME_BOUND = r"(?=/|\\(?! )|[\s'\"`()\[\]{}<>,;:|&]|\.(?=\s|\Z)|\Z)"
 _TMP_HOMES = frozenset(("/var/tmp", "/private/tmp", "/private/var/tmp"))
 _STDOUT_QUOTE_MARKERS = (
     ("failed: its output in the transcript reads “", "failed: its transcript output showed a failure"),
@@ -75,24 +76,37 @@ _KNOWN_HOLD_OUTCOMES = frozenset((view.OPEN, "not answered", "within a grant", "
                                   *view.OUTCOMES.values(), *view.ANSWERS.values()))
 
 
-def _home_qualifies(path):
-    """True when `path` is a real home directory (>= 2 path parts and not a shared temp dir)."""
+@functools.lru_cache(maxsize=16)
+def _home_regexes(path):
+    """Compiled patterns matching a qualifying home dir (>= 2 parts, non-temp) and alternate spellings of it."""
     p = path.replace("\\", "/").rstrip("/")
-    body = p[2:] if len(p) >= 2 and p[1] == ":" else p
-    return len([part for part in body.split("/") if part]) >= 2 and p not in _TMP_HOMES
+    is_drive = len(p) >= 3 and p[0].isalpha() and p[1] == ":" and p[2] == "/"
+    body = p[2:] if is_drive else p
+    parts = [part for part in body.split("/") if part]
+    if len(parts) < 2 or p in _TMP_HOMES:
+        return ()
+    segs = [re.escape(part).replace(r"\ ", r"\\? ") for part in parts]
+    if is_drive:
+        d, sep = re.escape(p[0]), r"(?:/|\\{1,2})"
+        return (
+            re.compile(rf"(?:(?<=file:///)|(?<=file://)|(?<![A-Za-z0-9_./\\-])){d}:{sep}"
+                       + sep.join(segs) + _HOME_BOUND, re.I),
+            re.compile(rf"(?:(?<=file://)|(?<![A-Za-z0-9_./\\-]))/(?:mnt/)?{d}/"
+                       + "/".join(segs) + _HOME_BOUND, re.I),
+        )
+    if not p.startswith("/"):
+        return ()
+    return (re.compile(r"(?:(?<=file://)|(?<![A-Za-z0-9_./\\-]))/" + "/".join(segs) + _HOME_BOUND),)
 
 
 def _strip_home(text):
-    """Replace your own qualifying home prefix with `~`; print all other paths as recorded."""
+    """Replace your own qualifying home prefix (including alternate spellings of it) with `~`."""
     raw = os.path.expanduser("~")
-    if not raw or not (os.path.isabs(raw) or (len(raw) >= 3 and raw[1] == ":" and raw[2] in "/\\")):
-        return text
-    s = text
     paths = (raw, os.path.realpath(raw)) if os.path.isabs(raw) else (raw,)
-    candidates = sorted({os.path.normpath(p).rstrip("/\\") for p in paths}, key=len, reverse=True)
-    for h in candidates:
-        if _home_qualifies(h) and h in s:
-            s = re.sub(r"(?:(?<=file://)|(?<![A-Za-z0-9_./\\-]))" + re.escape(h) + _HOME_BOUND, "~", s)
+    s = text
+    for h in sorted({os.path.normpath(p).rstrip("/\\") for p in paths}, key=len, reverse=True):
+        for pat in _home_regexes(h):
+            s = pat.sub("~", s)
     return s
 
 
@@ -728,20 +742,27 @@ def _render_single_run(run, heading=None):
     return "\n".join(lines)
 
 
-def _render_doc(doc):
+def _omitted_note(count, kind):
+    return f"+{count} more {kind}{'s' * (count != 1)} not shown (GitHub's {MAX_COMMENT_CHARS:,}-character limit)"
+
+
+def _render_doc(doc, all_runs=None, dropped_runs=0):
     runs = doc["runs"]
-    if len(runs) == 1:
+    if len(runs) == 1 and not dropped_runs:
         return MARKER + "\n" + _render_single_run(runs[0])
-    bad = [r for r in runs if r["verdict"] != "verified"]
+    header_runs = all_runs if all_runs is not None else runs
+    bad = [r for r in header_runs if r["verdict"] != "verified"]
     if bad:
         return "\n".join([
-            MARKER, f"**Tracekit run proof ({len(runs)} runs)** — {len(bad)} of {len(runs)} runs did not verify:",
+            MARKER, f"**Tracekit run proof ({len(header_runs)} runs)** — {len(bad)} of {len(header_runs)} runs did not verify:",
             *(f"- {r['verdict'].upper()} ({_code(r['run_id'][:12])}): {_code(r['failure'])}" for r in bad),
         ])
-    total_calls = sum(r["total_calls"] for r in runs)
-    total_files = sum(r["workspace"]["total"] for r in runs)
-    lines = [MARKER, f"**Tracekit run proof ({len(runs)} runs)** (an author-side summary, not evidence) — "
-             f"All {len(runs)} runs verified ({total_calls} tool calls, {total_files} file changes across runs).", ""]
+    total_calls = sum(r["total_calls"] for r in header_runs)
+    total_files = sum(r["workspace"]["total"] for r in header_runs)
+    lines = [MARKER, f"**Tracekit run proof ({len(header_runs)} runs)** (an author-side summary, not evidence) — "
+             f"All {len(header_runs)} runs verified ({total_calls} tool calls, {total_files} file changes across runs).", ""]
+    if dropped_runs:
+        lines += [_omitted_note(dropped_runs, "run"), ""]
     for i, r in enumerate(runs):
         if i:
             lines += ["", "---", ""]
@@ -755,55 +776,62 @@ def markdown(doc):
     if len(md) <= MAX_COMMENT_CHARS:
         return md
 
-    # Fit within MAX_COMMENT_CHARS by dropping whole command entries rather than cutting risky lines.
-    trimmed = {
-        **doc,
-        "runs": [
-            r if r["verdict"] != "verified" else {
-                **r,
-                "commands": {
-                    **r["commands"],
-                    "groups": [{**g, "commands": [], "omitted": g["omitted"] + len(g["commands"])}
-                               for g in r["commands"]["groups"]],
-                },
-            }
-            for r in doc["runs"]
-        ],
-    }
+    # Fit within MAX_COMMENT_CHARS by dropping whole runs/commands rather than cutting risky lines.
+    all_runs = doc["runs"]
+    trimmed_runs = [
+        r if r["verdict"] != "verified" else {
+            **r,
+            "commands": {
+                **r["commands"],
+                "groups": [{**g, "commands": [], "omitted": g["omitted"] + len(g["commands"])}
+                           for g in r["commands"]["groups"]],
+            },
+        }
+        for r in all_runs
+    ]
+
+    def _state(n_kept):
+        kept = trimmed_runs[:n_kept]
+        om = sum(g["omitted"] for r in kept if r["verdict"] == "verified" for g in r["commands"]["groups"])
+        cap = sum(len(g["commands"]) for r in all_runs[:n_kept] if r["verdict"] == "verified"
+                  for g in r["commands"]["groups"])
+        return kept, om, cap
+
+    def _render_capped(kept, dropped_runs, om, cap):
+        body = _render_doc({**doc, "runs": kept}, all_runs=all_runs, dropped_runs=dropped_runs)
+        return body + (f"\n\n{_omitted_note(om, 'command')}" if cap else "")
+
+    n_kept = len(trimmed_runs)
+    kept, omitted, cap_dropped = _state(n_kept)
+    cur = _render_capped(kept, 0, omitted, cap_dropped)
+    while n_kept > 1 and len(cur) > MAX_COMMENT_CHARS:
+        n_kept -= 1
+        kept, omitted, cap_dropped = _state(n_kept)
+        cur = _render_capped(kept, len(all_runs) - n_kept, omitted, cap_dropped)
+    dropped_runs = len(all_runs) - n_kept
+
     items = [
         (_GROUP_RANK.get(orig_g["key"], len(_GROUP_ORDER)), r_idx, e_idx, new_g, entry)
-        for r_idx, (orig_r, new_r) in enumerate(zip(doc["runs"], trimmed["runs"]))
+        for r_idx, (orig_r, new_r) in enumerate(zip(all_runs[:n_kept], kept))
         if orig_r["verdict"] == "verified"
         for orig_g, new_g in zip(orig_r["commands"]["groups"], new_r["commands"]["groups"])
         for e_idx, entry in enumerate(orig_g["commands"])
     ]
     items.sort(key=lambda x: (x[0], x[1], x[2]))
-    omitted = sum(g["omitted"] for r in trimmed["runs"] if r["verdict"] == "verified"
-                  for g in r["commands"]["groups"])
-    footer = lambda n: f"\n\n+{n} more command{'s' * (n != 1)}: see the bundle" if n else ""  # noqa: E731
-    cur = _render_doc(trimmed) + footer(omitted)
     for _, _, _, g, entry in items:
-        if len(cur) + len(entry["command"]) - 64 > MAX_COMMENT_CHARS:
+        slack = (19 if not g["commands"] else 0) + (80 if cap_dropped == 1 else 2)
+        if len(cur) + len(entry["command"]) - slack > MAX_COMMENT_CHARS:
             continue
         g["commands"].append(entry)
         g["omitted"] -= 1
-        cand = _render_doc(trimmed) + footer(omitted - 1)
+        cand = _render_capped(kept, dropped_runs, omitted - 1, cap_dropped - 1)
         if len(cand) <= MAX_COMMENT_CHARS:
             omitted -= 1
+            cap_dropped -= 1
             cur = cand
         else:
             g["commands"].pop()
             g["omitted"] += 1
-    if len(cur) <= MAX_COMMENT_CHARS:
-        return cur
-    kept_runs = list(trimmed["runs"])
-    dropped_runs = 0
-    while len(kept_runs) > 1 and len(cur) > MAX_COMMENT_CHARS:
-        kept_runs.pop()
-        dropped_runs += 1
-        cur = _render_doc({**trimmed, "runs": kept_runs}) + (
-            f"\n\n+{dropped_runs} more run{'s' * (dropped_runs != 1)}: see the bundle"
-        )
     return cur
 
 

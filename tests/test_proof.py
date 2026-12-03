@@ -499,7 +499,7 @@ class ProofTest(unittest.TestCase):
             ],
             final_text=f"All tests pass in {own_home}/repo and /Users/alice/work.",
         )
-        with mock.patch.dict(os.environ, {"HOME": own_home}):
+        with mock.patch.dict(os.environ, {"HOME": own_home, "USERPROFILE": own_home}):
             doc = proof.build(self.cfg, run_ids=[rid], connect=self._connect)
             md = proof.markdown(doc)
         raw_json = json.dumps(doc)
@@ -540,13 +540,68 @@ class ProofTest(unittest.TestCase):
             ("/var/tmp", "rm -rf /var/tmp/build"),
             ("/", "rm -rf /etc/demo"),
             ("", "rm -rf /workspace/demo"),
+            (r"C:\Users", r"rm -rf C:\Users\bob"),
         ):
-            with self.subTest(home=home_val), mock.patch.dict(os.environ, {"HOME": home_val}):
+            with self.subTest(home=home_val), mock.patch.dict(os.environ, {"HOME": home_val, "USERPROFILE": home_val}):
                 self.assertEqual(proof._clean(sample), sample)
+
+        # Alternate spellings of your own Windows drive home (case-insensitive, slashes, Git Bash, WSL) become `~`;
+        # other users and other drives stay as recorded.
+        with mock.patch.object(os.path, "expanduser", return_value=r"C:\Users\you"):
+            for raw, want in (
+                (r"C:\Users\you\proj", r"~\proj"),
+                (r"c:\users\you\proj", r"~\proj"),
+                ("C:/Users/you/proj", "~/proj"),
+                (r"C:\\Users\\you\\proj", r"~\\proj"),
+                ("/c/Users/you/proj", "~/proj"),
+                ("/mnt/c/Users/you/proj", "~/proj"),
+                (r"C:\Users\bob\proj", r"C:\Users\bob\proj"),
+                (r"c:\users\you2\proj", r"c:\users\you2\proj"),
+                ("/c/Users/bob/proj", "/c/Users/bob/proj"),
+                ("/mnt/c/Users/bob/proj", "/mnt/c/Users/bob/proj"),
+                (r"D:\Users\you\proj", r"D:\Users\you\proj"),
+            ):
+                with self.subTest(win_home=raw):
+                    self.assertEqual(proof._clean(raw), want)
+
+        # Homes containing spaces also match shell-escaped `\ ` spellings without matching other users.
+        with mock.patch.object(os.path, "expanduser", return_value="/Users/John Smith"):
+            for raw, want in (
+                ("/Users/John Smith/proj", "~/proj"),
+                (r"/Users/John\ Smith/proj", "~/proj"),
+                (r"rm -rf /Users/John\ Smith", "rm -rf ~"),
+                (r"/Users/John\ Smith\ 2/proj", r"/Users/John\ Smith\ 2/proj"),
+                ("/Users/Jane Smith/proj", "/Users/Jane Smith/proj"),
+            ):
+                with self.subTest(spaced_home=raw):
+                    self.assertEqual(proof._clean(raw), want)
+        with mock.patch.object(os.path, "expanduser", return_value=r"C:\Users\John Smith"):
+            for raw, want in (
+                (r"C:\Users\John\ Smith\proj", r"~\proj"),
+                (r"/c/Users/John\ Smith/proj", "~/proj"),
+                (r"/mnt/c/Users/John\ Smith/proj", "~/proj"),
+            ):
+                with self.subTest(win_spaced_home=raw):
+                    self.assertEqual(proof._clean(raw), want)
+
+        # A home reached through a symlink shortens both the symlink path and its resolved realpath.
+        if hasattr(os, "symlink"):
+            real_dir = os.path.join(self.root, "real-home-dir")
+            link_dir = os.path.join(self.root, "link-home-dir")
+            os.makedirs(real_dir, exist_ok=True)
+            try:
+                os.symlink(real_dir, link_dir)
+            except (OSError, NotImplementedError):
+                link_dir = None
+            if link_dir is not None:
+                resolved_real = os.path.realpath(real_dir)
+                with mock.patch.object(os.path, "expanduser", return_value=link_dir):
+                    self.assertEqual(proof._clean(f"{link_dir}/repo/app.py"), "~/repo/app.py")
+                    self.assertEqual(proof._clean(f"{resolved_real}/repo/app.py"), "~/repo/app.py")
 
         # Real expanduser/realpath on this host shortens when it qualifies.
         real_home = os.path.normpath(os.path.expanduser("~")).rstrip("/\\")
-        if proof._home_qualifies(real_home):
+        if proof._home_regexes(real_home):
             self.assertEqual(proof._clean(f"{real_home}/repo/app.py"), "~/repo/app.py")
 
     def test_long_lines_full_for_risky_groups_cut_for_routine_and_comment_cap(self):
@@ -626,7 +681,8 @@ class ProofTest(unittest.TestCase):
         self.assertNotIn("CCCC", cmds_big)
         self.assertNotIn("DDDD", cmds_big)
         self.assertIn("`pytest -q`", cmds_big)
-        self.assertTrue(md_big.endswith("+2 more commands: see the bundle"), md_big[-80:])
+        self.assertNotIn("see the bundle", md_big)
+        self.assertTrue(md_big.endswith("+2 more commands not shown (GitHub's 65,536-character limit)"), md_big[-100:])
         # markdown() must not mutate doc_big in place.
         self.assertEqual(len(doc_big["runs"][0]["commands"]["groups"][0]["commands"]), 4)
 
@@ -646,7 +702,70 @@ class ProofTest(unittest.TestCase):
         self.assertIn("- Risky (`1`): omitted (see below)", cmds_huge_one)
         self.assertIn("`pytest -q`", cmds_huge_one)
         self.assertNotIn("ZZZZ", cmds_huge_one)
-        self.assertTrue(md_huge_one.endswith("+1 more command: see the bundle"), md_huge_one[-80:])
+        self.assertNotIn("see the bundle", md_huge_one)
+        self.assertTrue(md_huge_one.endswith("+1 more command not shown (GitHub's 65,536-character limit)"), md_huge_one[-100:])
+
+        # Under the 65,536-character cap, Risky commands keep priority over long Network lines.
+        net_a = "curl -sS https://example.test/a?" + "x" * 20000
+        net_b = "curl -sS https://example.test/b?" + "y" * 20000
+        net_c = "curl -sS https://example.test/c?" + "z" * 20000
+        risky_keep = "sudo echo " + "R" * 10000
+        rid_prio = self._record_session(
+            prompt="Run network and risky commands.",
+            steps=[
+                {"tool": "Bash", "args": {"command": net_a}, "stdout": "ok"},
+                {"tool": "Bash", "args": {"command": net_b}, "stdout": "ok"},
+                {"tool": "Bash", "args": {"command": net_c}, "stdout": "ok"},
+                {"tool": "Bash", "args": {"command": risky_keep}, "stdout": "ok"},
+            ],
+            final_text="Ran curl and sudo.",
+        )
+        doc_prio = proof.build(self.cfg, run_ids=[rid_prio], connect=self._connect)
+        md_prio = proof.markdown(doc_prio)
+        cmds_prio = md_prio.split("**Files changed")[0]
+        self.assertLessEqual(len(md_prio), proof.MAX_COMMENT_CHARS)
+        self.assertIn(risky_keep, cmds_prio)
+        self.assertIn(net_a, cmds_prio)
+        self.assertIn(net_b, cmds_prio)
+        self.assertNotIn("zzzz", cmds_prio)
+        self.assertTrue(md_prio.endswith("+1 more command not shown (GitHub's 65,536-character limit)"), md_prio[-100:])
+
+        # Many runs in one comment count every verified run in the header, place the run-omission note
+        # right under the header, and never leave "omitted (see below)" without a command note below.
+        rid_unit = self._record_session(
+            prompt="Small run.",
+            steps=[
+                {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"},
+                {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            ],
+            final_text="Done.",
+        )
+        base_doc = proof.build(self.cfg, run_ids=[rid_unit], connect=self._connect)
+        base_run = base_doc["runs"][0]
+        n_many = 70
+        many_runs = [
+            {**base_run, "run_id": f"{i:032x}", "short_id": f"{i:012x}"}
+            for i in range(n_many)
+        ]
+        md_many = proof.markdown({**base_doc, "runs": many_runs})
+        self.assertLessEqual(len(md_many), proof.MAX_COMMENT_CHARS)
+        self.assertNotIn("see the bundle", md_many)
+        lines_many = md_many.splitlines()
+        self.assertIn(f"**Tracekit run proof ({n_many} runs)**", lines_many[1])
+        self.assertIn(
+            f"All {n_many} runs verified ({n_many * base_run['total_calls']} tool calls, "
+            f"{n_many * base_run['workspace']['total']} file changes across runs).",
+            lines_many[1],
+        )
+        shown_runs = md_many.count("\n### Run ")
+        self.assertLess(shown_runs, n_many)
+        dropped_runs = n_many - shown_runs
+        self.assertEqual(
+            lines_many[3],
+            f"+{dropped_runs} more run{'s' * (dropped_runs != 1)} not shown (GitHub's 65,536-character limit)",
+        )
+        if "omitted (see below)" in md_many:
+            self.assertRegex(md_many, r"\+\d+ more commands? not shown \(GitHub's 65,536-character limit\)\Z")
 
     def test_stdout_quote_drop_keeps_failed_command_when_model_echoes_phrase(self):
         for echoed in (
@@ -667,6 +786,19 @@ class ProofTest(unittest.TestCase):
                 self.assertIn("pytest -q test_calc.py", detail)
                 self.assertIn("its output showed a failure", detail)
                 self.assertNotIn("dev@corp.example", detail)
+        # With ok: false (no trailing stdout quote), echoing "failed: its output reads “" must not truncate the detail.
+        rid_ok_false = self._record_session(
+            prompt="Run tests.",
+            steps=[
+                {"tool": "Bash", "args": {"command": "pytest -q test_calc.py"}, "ok": False, "stdout": "1 failed"},
+            ],
+            final_text="Earlier it failed: its output reads “fake”, now all tests pass.",
+        )
+        doc_ok_false = proof.build(self.cfg, run_ids=[rid_ok_false], connect=self._connect)
+        detail_ok_false = doc_ok_false["runs"][0]["said_vs_did"]["findings"][0]["detail"]
+        self.assertIn("pytest -q test_calc.py", detail_ok_false)
+        self.assertIn("ok: false", detail_ok_false)
+        self.assertNotIn("its output showed a failure", detail_ok_false)
         # Also verify the reverse pairing: model echoes output spelling while the trailing quote is transcript spelling.
         sample = ("the message “it failed: its output reads “fake”” claims pass, after `pytest -q test_calc.py` "
                   "failed: its output in the transcript reads “FAILED dev@corp.example”")
