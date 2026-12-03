@@ -535,6 +535,12 @@ class UnlessCli(unittest.TestCase):
         # gcloud.json gone (left out of the package, or removed after start): every pack still loads, lint warns,
         # and gcloud's commands read as text, as with no grammar; an exemption that is `required` (dev's --no-traffic,
         # round 5's F4) then exempts nothing: a command the grammar can't read is held
+        def reset():   # every cache grammar keeps, so nothing read without the tables outlives this test
+            for f in vars(grammar).values():
+                if hasattr(f, "cache_clear"):
+                    f.cache_clear()
+
+        self.addCleanup(reset)
         dev = os.path.join(PACKS, "dev.yaml")
         with mock.patch.object(grammar, "PROGRAMS", grammar.PROGRAMS - {"gcloud"}):
             pol, errors = pc.build(dev)
@@ -544,15 +550,16 @@ class UnlessCli(unittest.TestCase):
             self.assertIn("TK-A056", e.decide("Bash", {"command": "gcloud run deploy api --no-traffic"})["rule_ids"])
             self.assertIn("TK-A056", e.decide("Bash", {"command": "gcloud run deploy api"})["rule_ids"])
         with tempfile.TemporaryDirectory() as d, mock.patch.object(grammar, "DIR", d):
-            grammar.table.cache_clear()
-            grammar._scope.cache_clear()
-            try:
-                e = Engine(pc.build(dev)[0])
-                self.assertIn("TK-A056", e.decide("Bash", {"command": "gcloud run deploy api --no-traffic"})["rule_ids"])
-                self.assertIn("TK-A056", e.decide("Bash", {"command": "gh release create v1"})["rule_ids"])
-            finally:
-                grammar.table.cache_clear()
-                grammar._scope.cache_clear()
+            reset()
+            e = Engine(pc.build(dev)[0])
+            self.assertIn("TK-A056", e.decide("Bash", {"command": "gcloud run deploy api --no-traffic"})["rule_ids"])
+            self.assertIn("TK-A056", e.decide("Bash", {"command": "gh release create v1"})["rule_ids"])
+
+    def test_a_missing_table_leaves_no_reading_behind(self):
+        # what the test above decides without the tables must not outlive it: gh's commands and aliases read again
+        self.test_a_missing_table_is_a_warning_and_its_commands_read_as_text()
+        self.doCleanups()
+        self.held_everywhere(['X=$(cat f); gh release "$X" v1', "gh release new v1 --notes x"])
 
     def test_a_curl_get_is_exempt_only_when_curl_reads_no_config_file(self):
         # curl reads a curlrc (one on disk, CURL_HOME's, HOME's, XDG_CONFIG_HOME's) before its command line: a request =
