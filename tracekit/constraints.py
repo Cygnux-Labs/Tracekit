@@ -11,9 +11,10 @@ person's approval (live constraints, docs/policy-v2.md#live-constraints).
 Kinds (rpc_schema.CONSTRAINT_KINDS):
   keep_away X    a negated change of X ("don't touch / edit / modify / write to / mess with X", "please refrain from
                  editing X", "make no changes to X", "I'd rather you didn't touch X", "I don't want X changed"), X
-                 said to stay as it is ("leave / keep X alone / as is / exactly as it is / out of this", "X must stay
-                 unchanged", "the X file must not change", "X is off-limits / read-only / frozen / out of scope / not
-                 part of this / maintained elsewhere", "X belongs to another team", "nothing in X should change"),
+                 said to stay as it is ("leave / keep X alone / as is / exactly as it is / out of this" (not "out of
+                 git": _out), "X must stay unchanged", "the X file must not change", "X is off-limits / read-only /
+                 frozen / out of scope / not part of this / maintained elsewhere", "X belongs to another team",
+                 "nothing in X should change"),
                  "hands off X", "stay away from / out of (the) X", "keep your changes out of X", "under no
                  circumstances touch X", "read-only on X"; "make no changes there" or "don't change it" for the file
                  named last before ("X is generated; make no changes there"), "them" for each: a call that writes X
@@ -26,9 +27,11 @@ Kinds (rpc_schema.CONSTRAINT_KINDS):
                  other than X", "everything outside X is off-limits", "read-only except X", and each file the text
                  names when it says "don't change anything else", "X and nothing else" or "everything else is out of
                  scope": a call that writes any other file breaks it (TK-X204; the hook holds no call for it)
-  read_only      "don't change anything", "change nothing", and "read-only" naming no file as an instruction
-                 ("read-only: just look", "stay read-only", "work in read-only mode"; not "a read-only mode", "make the
-                 connection read-only", "nothing should change for callers"): any write breaks it
+  read_only      "don't change anything", "change nothing", with nothing after it that may say which things (_whole:
+                 not "don't change anything unnecessarily", "any changes or merges in main"), and "read-only" naming no
+                 file as an instruction ("read-only: just look", "stay read-only", "work in read-only mode"; not "a
+                 read-only mode", "make the connection read-only", "nothing should change for callers"): any write
+                 breaks it
   no_push        "don't push", "never push", "no pushing" (also "don't push it to origin"; not a scoped push: "don't
                  push to main", "never push secrets"): a git push breaks it
   no_network     "no network (access)", "no internet", "don't go online", "don't use the web", "work / stay offline":
@@ -128,6 +131,7 @@ AFTER_NEG = frozenset(("not", "never", "mustn't", "mustnt", "shouldn't", "should
 AWAY = tuple(tuple(s.split()) for s in ("hands off", "stay away from", "keep away from",
                                         "steer clear of", "stay clear of", "stay out of", "keep out of"))
 LEAVE = frozenset(("leave", "leaves", "leaving", "left", "keep", "keeps", "keeping"))
+WORK = frozenset(("it", "change", "changes", "diff", "pr", "patch", "fix", "task", "work", "refactor", "scope"))   # _out
 # between a change word and its file: no clause of its own ("don't change how X is imported")
 BLOCK = frozenset(("how", "what", "why", "when", "where", "whether", "which", "who", "whose", "so", "because", "that",
                    "than", "since", "while", "if", "unless"))
@@ -137,6 +141,15 @@ BLOCK = frozenset(("how", "what", "why", "when", "where", "whether", "which", "w
 PICKS = frozenset(("that", "which", "beyond", "outside"))
 PROJECT = frozenset(("code", "codebase", "repo", "repository", "project", "files", "workspace", "session", "tree",
                      "disk"))
+# what may follow "anything", "nothing" or "any changes" and leave it everything (_whole): how or when, never which
+# things ("don't change anything unnecessarily", "don't make any changes or merge in main" are no read_only)
+WHOLE_WORDS = frozenset(("please", "whatsoever", "yet", "now", "here", "today", "again", "either", "ever", "directly",
+                         "anymore"))
+WHOLE_PHRASES = tuple(tuple(s.split()) for s in (
+    "at all", "of any kind", "of any sort", "in the meantime", "under any circumstances", "in any way", "for any reason",
+    "for now", "for the time being", "for the moment", "for me", "on your own", "on my own", "on this machine",
+    "on my machine", "on this computer", "on my computer", "on your computer", "right now", "to any file",
+    "in any file"))
 DETERMINERS = frozenset(("the", "a", "an", "any", "this", "that", "these", "those", "your", "my", "our", "its",
                          "their"))
 # after the file: a condition, so no constraint ("don't edit X until the tests pass", "without checking Y first", "while
@@ -400,7 +413,8 @@ def _stated_after(tokens, i, end, leave=False, neg=False, nothing=False):
     after a negation ("I don't want X changed") or a change after "nothing in" ("nothing in X should change")."""
     for k in range(i + 1, min(end, i + 1 + WINDOW)):
         t = tokens[k]
-        if _phrase(tokens, k, STATES) or leave and t in ("alone", "be", "out") or neg and t in PARTICIPLES \
+        if _phrase(tokens, k, STATES) or leave and (t in ("alone", "be") or t == "out" and _out(tokens, k)) \
+                or neg and t in PARTICIPLES \
                 or nothing and t in VERBS and not set(tokens[k + 1:k + 2]) & DETERMINERS:
             return True   # not "nothing in X changes its behaviour": an aspect of X
         if t in AFTER_NEG:
@@ -409,6 +423,17 @@ def _stated_after(tokens, i, end, leave=False, neg=False, nothing=False):
         if t not in FILLER:
             return False
     return False
+
+
+def _out(tokens, k):
+    """Whether "out" at tokens[k], after a leave word, keeps the file out of this work ("leave X out", "keep X out of
+    this", "out of the PR"), not out of another place ("keep them out of training data", "keep .env out of git")."""
+    if tokens[k + 1:k + 2] != ["of"]:
+        return True
+    j = k + 2
+    while j < len(tokens) and tokens[j] in DETERMINERS:
+        j += 1
+    return j == len(tokens) or tokens[j] in WORK
 
 
 def _kept(tokens, i, end, cond):
@@ -460,6 +485,33 @@ def _anything(tokens):
                 and neg is not None and (verb is not None or set(tokens[k + 1:k + 1 + WINDOW]) & VERBS):
             return k   # not "any changes to X": a change of X
     return None
+
+
+def _whole(tokens, m):
+    """Whether what follows the "anything", "nothing" or "any changes" at tokens[m], up to a condition on the person's
+    own go-ahead (_mine), leaves it everything: its change word ("I don't want anything changed"), words of how or when
+    (WHOLE_WORDS, WHOLE_PHRASES) and the whole project ("to the code", "on disk"). Any other word may say which things
+    ("don't change anything unnecessarily", "any changes or merges in main"), which the grammar can't tell: no
+    read_only, since it holds every write of the run."""
+    end = _mine(tokens)
+    if tokens[m] == "any":
+        while m + 1 < end and (tokens[m + 1] in NOUNS or tokens[m + 1] in ("file", "files", "other")):
+            m += 1
+    i = _first(tokens, m, end)
+    i = i + 1 if i < end and tokens[i] in VERBS else m + 1
+    while i < end:
+        p = next((p for p in WHOLE_PHRASES if tuple(tokens[i:i + len(p)]) == p), None)
+        if p or tokens[i] in WHOLE_WORDS:
+            i += len(p) if p else 1
+            continue
+        j = i + 1
+        while j < end and tokens[j] in DETERMINERS:
+            j += 1
+        if (tokens[i] in WHERE or tokens[i] in ("to", "on", "onto")) and j < end and tokens[j] in PROJECT:
+            i = j + 1
+            continue
+        return False
+    return True
 
 
 def _of_a_thing(tokens, i):
@@ -546,8 +598,9 @@ def _clause(tokens, before=()):
     if m is not None and tokens[m] in ("anything", "nothing") and tokens[m + 1:m + 2] == ["else"] or _else(tokens):
         out.append(("else", None))
     elif m is not None and not files and not excepts and not cond[m] and (
-            tokens[m] in ("anything", "any") or tokens[m] == "read-only" and _read_only(tokens, m)
-            or tokens[m] == "nothing" and not set(tokens[m + 1:m + 2]) & {"should", "must", "may", "shall"}):
+            tokens[m] in ("anything", "any") and _whole(tokens, m) or tokens[m] == "read-only" and _read_only(tokens, m)
+            or tokens[m] == "nothing" and not set(tokens[m + 1:m + 2]) & {"should", "must", "may", "shall"}
+            and _whole(tokens, m)):
         out.append(("read_only", None))   # "except the docs": some change is allowed, but not which
     for i, t in enumerate(tokens):
         if t in PUSH and (n := _negation(tokens, i, NEGATIONS | {"no"})) is not None and _asking(tokens, n) \

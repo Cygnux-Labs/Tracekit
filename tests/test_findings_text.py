@@ -954,6 +954,10 @@ OVERLAPS = {
     "words pool v3 also uses, first in the checks after its scored run, from the 1.4.0 delta review's own repro rows "
     "(D-M2: \"don't make any changes in this repository\" is read-only), by a reviewer who never opened the pool": (
         "constraints:repository",),
+    "phrases of how or when after \"any changes\", from the 1.4.0 delta review's repro rows (N-M1, 38bf274d: \"don't "
+    "make any changes for now\", \"under any circumstances\" stay read-only), word-list constants since 2026-12-03, when "
+    "read-only took only such words after its object (_whole)": (
+        "constraints:for now", "constraints:under any circumstances"),
 }
 
 

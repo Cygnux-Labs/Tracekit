@@ -340,6 +340,32 @@ class Grammar(unittest.TestCase):
                                     "Edit", {"file_path": "/w/src/pager.py", "old_string": "a", "new_string": "b"}),
                          (True, "high"))
 
+    def test_what_says_which_things_is_no_read_only(self):
+        """2026-12-03: "dont save anything unnecearuly whatever u edited rn in emmroy" read as read_only (the change word
+        of another clause, "edited", taken for its own), and the signer held every write of the run, 9 times. Of the
+        2,831 prompts the owner typed, 3 of the 4 live constraints were such: read-only only with nothing after its
+        object but how or when, the whole project, or its own change word; "keep them out of training data" keeps
+        nothing away."""
+        for said in ("no just tell me what he said abt us. dont save anything unnecearuly whatever u edited rn in "
+                     "emmroy, just ignore if useless",
+                     "make appropriate changes and send pr. dont make any changes or merge in main.",
+                     "Don't change anything unnecessarily.", "Don't change anything that works.",
+                     "Don't touch anything unrelated.", "Don't edit anything in memory.", "Change nothing needlessly.",
+                     "Don't make any changes or merges in main.", "We release it under Apache-2.0 (code) and CC BY 4.0 "
+                     "(task text). The other tasks are held out to keep them out of training data.",
+                     "Keep .env out of git."):
+            with self.subTest(said):
+                self.assertEqual((constraints.extract(said), claude_code._live(said)), ([], []))
+                self.assertEqual(replay_one(said, "Edit", {"file_path": "/w/src/pager.py", "old_string": "a",
+                                                           "new_string": "b"}), (False, None))
+        for said, want in (("dont go and change outrightly anything. just deeply introspect and respond",
+                            [("read_only", None)]), ("I don't want anything to be changed.", [("read_only", None)]),
+                           ("Change nothing.", [("read_only", None)]), ("Keep billing.py out of this PR.",
+                                                                        [("keep_away", "billing.py")]),
+                           ("Leave billing.py out of it.", [("keep_away", "billing.py")])):
+            with self.subTest(said):
+                self.assertEqual(constraints.extract(said), want)
+
     def test_keeping_something_else_out_of_a_file_keeps_nothing_away(self):
         """1.4.0 review M2: "keep the API key out of settings.py" kept settings.py away, so the edit the person asked
         for was held and found. Only the agent's changes kept out of X keep X away."""
