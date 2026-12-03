@@ -6349,7 +6349,7 @@
         projectionLead = `; about ` + (projected) + ` for ` + (monthName) + ` at this month's rate.`;
       }
       const fullyUnpriced = costed && !F.tokens.cost && F.tokens.unpriced === F.tokens.total;
-      const lead = F.models.length ? `<div>${esc(costed && !fullyUnpriced ? `Agents cost ` + (fleetUsd(F.tokens.cost, cur)) + ` ` + (rangeLead) + `` + (projectionLead || ".") : `Agents used ` + (fmtTok(F.tokens.total)) + ` tokens ` + (rangeLead) + (fullyUnpriced ? `; no price for these models.` : `.`))}</div>` : "";
+      const lead = F.models.length ? `<div>${esc(costed && !fullyUnpriced ? `Agents cost ` + (fleetUsd(F.tokens.cost, cur)) + ` ` + (rangeLead) + (F.tokens.unpriced > 0 ? `, not counting ` + (fmtTok(F.tokens.unpriced)) + ` tokens with no price` : ``) + (projectionLead || ".") : `Agents used ` + (fmtTok(F.tokens.total)) + ` tokens ` + (rangeLead) + (fullyUnpriced ? `; no price for these models.` : `.`))}</div>` : "";
       const month = M && (M.tokens || F.models.length) ? `<div class="sub">This month</div>` + (M.tokens ? costed
         ? M.cost == null
           ? `<div class="mtd">${esc(`` + (fmtTok(M.tokens)) + ` tokens this month (` + (day(M.since)) + ` – now) · no price for these models`)}</div>`

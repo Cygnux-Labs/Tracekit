@@ -450,9 +450,9 @@ times signed token counts, not an invoice.
 The month total is this calendar month in the page's time zone, from the verified runs this viewer holds; a store or
 live view that starts mid-month counts less. After a full day, the projection carries the priced models' total forward
 at the same rate per day to the month's end. It is a projection, not a bill; models with no price contribute tokens
-only to the month. The panel opens with the selected range's cost and, when available, a monthly projection rounded
-to whole dollars when it is at least one dollar; without a price table, it opens with the range's token count instead.
-An agent trend that must compare
+only to the month. The panel opens with the selected range's cost, the range's tokens with no price if any, and,
+when available, a monthly projection rounded to whole dollars when it is at least one dollar;
+without a price table, it opens with the range's token count instead. An agent trend that must compare
 tokens because either range lacks a price says "tokens" and explains the fallback in its tooltip.
 From the v1 ledger's signed `model.exchange` responses, `tracekit cost --by agent` uses the agent name self-reported
 by the agent in `run.start`, and `--by identity` uses the OS user the signer recorded there, marked "(not attested)"

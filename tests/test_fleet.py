@@ -736,6 +736,17 @@ class Page(unittest.TestCase):
         priced = Run("priced", "a", NOW - 100).turn("p", "m", (1_000_000, 0, 0, 0))
         html = self.render(ready(fleet.build(runs_of(priced), NOW, "7d", "UTC", prices), True))["html"]
         self.assertIn("Agents cost $1.00 in the last 7 days; about $1 for November at this month&#39;s rate.", html)
+        priced_lead = html.split("This month", 1)[0].rsplit("TOKENS AND COST", 1)[-1]
+        self.assertNotIn("not counting", priced_lead)
+
+        projected_mixed = (Run("projected-mixed", "a", NOW - 100)
+                           .turn("p", "m", (1_000_000, 0, 0, 0))
+                           .turn("u", "unpriced", (1_000_000, 0, 0, 0)))
+        projected_mixed_html = self.render(ready(
+            fleet.build(runs_of(projected_mixed), NOW, "7d", "UTC", prices), True))["html"]
+        self.assertIn(
+            "Agents cost $1.00 in the last 7 days, not counting 1.00M tokens with no price; "
+            "about $1 for November at this month&#39;s rate.", projected_mixed_html)
 
         no_prices = self.render(ready(fleet.build(runs_of(priced), NOW, "7d", "UTC"), False))["html"]
         self.assertIn("Agents used 1.00M tokens in the last 7 days.", no_prices)
@@ -768,7 +779,9 @@ class Page(unittest.TestCase):
                          (None, None))
         cross_month_html = self.render(ready(cross_month, True))["html"]
         cross_month_lead = cross_month_html.split("This month", 1)[0].rsplit("TOKENS AND COST", 1)[-1]
-        self.assertIn("Agents cost $1.00 in the last 7 days.", cross_month_lead)
+        self.assertIn(
+            "Agents cost $1.00 in the last 7 days, not counting 1.00M tokens with no price.",
+            cross_month_lead)
         self.assertNotIn("; about ", cross_month_lead)
         self.assertNotIn("at this month", cross_month_lead)
 
@@ -777,7 +790,9 @@ class Page(unittest.TestCase):
                  .turn("u", "unpriced", (1_000_000, 0, 0, 0)))
         mixed_html = self.render(ready(fleet.build(runs_of(mixed), nov1, "7d", "UTC", prices), True))["html"]
         mixed_lead = mixed_html.split("This month", 1)[0].rsplit("TOKENS AND COST", 1)[-1]
-        self.assertIn("Agents cost $1.00 in the last 7 days.", mixed_lead)
+        self.assertIn(
+            "Agents cost $1.00 in the last 7 days, not counting 1.00M tokens with no price.",
+            mixed_lead)
         self.assertNotIn("at this month", mixed_lead)
 
     def test_empty_store_has_one_model_exchange_explanation_and_cut_agent_name_has_a_title(self):
