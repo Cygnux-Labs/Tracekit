@@ -132,9 +132,13 @@ Under each run: calls, **blocked** (red: the policy
 denied them), held for a person, and signed gaps. Panel 2, the tape, has one row per signed record: `BLOCK` a denied
 call (red), `TOOL` an allowed one (`⚑` flagged by a rule), `HOLD` a call held for a person, with its approvals folded
 under it and its final state (`APPROVED · RAN`, `REJECTED`, `EXPIRED`, `TO ANSWER`) in STATUS, `RUN` the run's start and
-end, `NOTE` a record of something else the run did (a state write, a message sent). A denied call, or a hold nobody
-approved, whose result the signer signed under that decision ran anyway: its STATUS and PERMISSIONS row say so in red
-(`BLOCKED · RAN ANYWAY`, `NOT ANSWERED · RAN ANYWAY`, `REJECTED · RAN ANYWAY`, ...), and the run review counts it so.
+end, `NOTE` a record of something else the run did (a state write, a message sent). Under a call's STATUS, its rules
+in words ("force push · side effect"), their ids in that line's tooltip; a rule the viewer's policy gives no reason for
+(a v1 run's, or a v2 run's whose policy the viewer doesn't have) keeps showing its id. A hold's APPROVAL REQUESTED row
+says what it was held for the same way, and `CALL NOT RUN` is a call that tried to run after its approval had ended.
+A denied call, or a hold nobody approved, whose result the signer signed under that decision ran anyway: its STATUS
+and PERMISSIONS row say so in red (`BLOCKED · RAN ANYWAY`, `NOT ANSWERED · RAN ANYWAY`, `REJECTED · RAN ANYWAY`, ...),
+and the run review counts it so.
 The signer's own records (`LOG`:
 content it read for the viewer, its keys) are left out of **All**; **Tracekit's own** lists them. A row marked
 `ANALYSIS` is the viewer's own work, not a record: `VERIFY` (the verifier's report) and the `CHECK` findings
@@ -447,6 +451,16 @@ footer says how many of the calls have one.
 `tracekit cost --prices` takes, [usage.py](../tracekit/usage.py)) and the page shows dollars for the models the table
 names and "-" for any other, never a guess; without it the page shows tokens only and says so. Cost is the price table
 times signed token counts, not an invoice.
+From the v1 ledger's signed `model.exchange` responses, `tracekit cost --by agent` uses the agent name self-reported
+by the agent in `run.start`, and `--by identity` uses the OS user the signer recorded there, marked "(not attested)"
+when it could not attest it. `?` means no `run.start`, or no agent name or OS user in it; with `--by model`, it means
+no model. `--since` accepts 7d, 24h, 30m or an ISO date or time (UTC unless it names an offset), using the signer's
+time and falling back to the client's time only for imported or older records without it; `--run RUN` limits the
+result to one run. The last table, CSV or JSON row is the total; the table labels it `(total)`, while its group is empty
+in CSV and `null` in JSON. The table leaves out token columns that are 0 in every row; JSON and CSV keep every column.
+With `--prices`, cost is a number, or empty (`null` in JSON, `-` in the table) when no call
+in that row has a price, and `unpriced` counts calls without a price. Without `--prices`, the CLI shows tokens only.
+These totals can differ from the FLEET page.
 
 Where a store has no such records (no AI approver decisions, no model exchanges, no findings), the panel says so
 instead of showing zeros. `/api/fleet?range=24h|7d|30d&tz=ZONE` answers the page, for the token only.

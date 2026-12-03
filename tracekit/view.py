@@ -666,15 +666,15 @@ class Translator(observe.Translator):
             if "TK-APPROVAL-VETO" in (d.get("rule_ids") or ()):   # still approved: usable once the delay has passed
                 return alert("low", f"APPROVAL NOT USABLE YET · {tool}", f"{d.get('reason')}: the call did not run",
                              "HOLD", approval="veto")
-            return alert("low", f"APPROVAL ALREADY ENDED · {tool}", f"{was} before the call tried to run: the call "
-                         "did not run", "HOLD", approval="ended")
+            return alert("low", f"CALL NOT RUN · {tool}", f"it tried to run after its approval had ended ({was})",
+                         "HOLD", approval="ended")
         if t == "approval.request":
             tool = (d.get("binding") or {}).get("tool", "")
             self.requests[aid] = (tool, d.get("rule_ids") or [], (d.get("binding") or {}).get("tool_call_id"))
             rules = self.rules(d)
             return alert("med", f"APPROVAL REQUESTED · {tool}",
-                         f"requested by {d.get('requester')} · rules "
-                         + ", ".join(f"{x['id']} {x['reason']}".strip() for x in rules)
+                         f"requested by {d.get('requester')} · held for "
+                         + ", ".join(dict.fromkeys(x["reason"] or x["id"] for x in rules))
                          + (" · signer executes (t2)" if d.get("executor") == "t2" else ""), "HOLD",
                          approval="requested", rules=rules, binding_digest=d.get("binding_digest"), approval_id=aid,
                          expires=d.get("expires_at"), **({"agents": {k: d["agent"].get(k) for k in ("eligible", "reason")}}

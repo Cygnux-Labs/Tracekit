@@ -6,7 +6,8 @@ the branches that read a wrapped, quoted, built or crafted line: `X='*'; cat $X`
 `$'...'`, process substitution, eval, functions. So each Bash call of the fixed corpus is also decided in a few of
 these forms (`variants`), every pack rule's pattern and `unless` is sampled and carried by the tools that can carry it
 (`rule_calls`), and the crafted class (text the line writes and then runs or reads again) is built around each held
-command (`crafted`)."""
+command (`crafted`). Each line a pack holds or denies, and each pattern sample, is also decided behind two fillers that
+pass a prefilter's limits (`fillers`)."""
 import random
 import re
 import shlex
@@ -124,6 +125,13 @@ def _prefix_free(text):
     return tail if colon and head.isupper() and head.replace("_", "").isalpha() else text
 
 
+def fillers(c):
+    """`c` behind a filler that passes a prefilter's limits: 70 repeats of a pack literal (past a cap of 64 matches) and
+    5,000 characters (past a cap of 4,096). A prefilter that skips either leaves every plain call as it was and loosens
+    these."""
+    return ["echo " + "git " * 70 + "; " + c, "echo " + "x" * 5000 + "; " + c]
+
+
 def _carriers(text):
     """The calls that can carry `text` as a command, a path or a name."""
     plain = _prefix_free(text)
@@ -157,4 +165,7 @@ def rule_calls(policies, per=3):
                         [f"{g}; {e}" for g, e in zip(good, exempt)]:
                     if text.strip():
                         calls += _carriers(text)
+                for text in good:
+                    if text.strip():
+                        calls += [("Bash", {"command": f}) for f in fillers(text)]
     return calls

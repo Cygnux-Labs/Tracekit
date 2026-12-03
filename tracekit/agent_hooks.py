@@ -141,6 +141,7 @@ import contextlib
 import hashlib
 import io
 import json
+import ntpath
 import os
 import posixpath
 import re
@@ -159,7 +160,7 @@ AGENT_NAMES = {"codex": "codex", "cursor": "cursor", "gemini": "gemini-cli", "op
                "goose": "goose", "qwen": "qwen-code", "droid": "droid", "antigravity": "antigravity", "crush": "crush",
                "devin": "devin", "cline": "cline", "gptme": "gptme", "openhands": "openhands",
                "copilot": "copilot", "codebuddy": "codebuddy-code", "jcode": "jcode", "kiro": "kiro-cli",
-               "interpreter": "open-interpreter"}
+               "interpreter": "open-interpreter", "openclaw": "openclaw"}
 HARNESSES = tuple(AGENT_NAMES)
 V2_MODULE = "tracekit.integrations.harness_hooks"
 CURSOR_SAID = ("afterAgentThought", "afterAgentResponse")   # Cursor's events with what its model said (v2 records them)
@@ -275,6 +276,9 @@ CRUSH_PATH_TOOLS = ("lsp_rename", "ls", "grep", "glob")   # they read `path`, th
 DEVIN_TOOLS = {"exec": "Bash", "write_to_process": "Bash", "read": "Read", "write": "Write", "edit": "Edit",
                "apply_patch": "Edit", "grep": "Grep", "glob": "Glob", "webfetch": "WebFetch"}
 DEVIN_EVENTS = ("PreToolUse", "PostToolUse", "UserPromptSubmit", "SessionStart", "SessionEnd")
+# OpenClaw's built-in tools (recorded on 2026.11.10). exec is Bash unless the Gateway identifies it as Code Mode.
+OPENCLAW_TOOLS = {"exec": "Bash", "read": "Read", "write": "Write", "edit": "Edit", "apply_patch": "Edit",
+                  "web_fetch": "WebFetch"}
 # a key Devin's read, write or edit may read its path from. Devin is closed source, and its decoder may match a key
 # ignoring case, as Go's encoding/json does (K and ſ fold to k and s; so does str.casefold): the key casefolded and
 # without `_` ends in path, paths or file
@@ -337,7 +341,7 @@ TYPED = {"write_to_process": re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]|!(?![ \t
 TYPED_INTO = {("codex", "write_stdin"): "session_id", ("interpreter", "write_stdin"): "session_id",
               ("devin", "write_to_process"): "shell_id",
               ("antigravity", "manage_task"): "TaskId", ("copilot", "write_bash"): "shellId",
-              ("copilot", "write_powershell"): "shellId"}
+              ("copilot", "write_powershell"): "shellId", ("openclaw", "process"): "sessionId"}
 LINE_END = re.compile(r"[\n\x0f\x04]")   # a line end, readline's Ctrl-O (operate-and-get-next), a ^D that flushes
 # keys alone, which a line editor acts on: control characters and the escape sequences an arrow or a function key sends
 KEYS = re.compile(r"(?:\x1b(?:\[[0-?]*[ -/]*[@-~]|O[ -~])?|[\x00-\x09\x0b-\x1f\x7f-\x9f])+")
@@ -833,7 +837,155 @@ def _kilo_remote(repository):
     return f"https://github.com/{'/'.join(parts)}.git" if len(parts) == 2 else s
 
 
-def tool(harness, name, ti):
+def _openclaw_url_path(url, windows):
+    # lean: only local file URLs with unambiguous separators; refuse other forms until they can be resolved safely
+    try:
+        u = urllib.parse.urlsplit(_url_text(url.replace("\\", "/")))
+        if u.netloc.lower() not in ("", "localhost") or not u.path.startswith("/") or re.search(
+                r"%(?![0-9a-f]{2})|%(?:2f|5c|00)", u.path, re.I):
+            return None
+        path = urllib.parse.unquote(u.path, errors="strict")
+    except ValueError:
+        return None
+    if windows:
+        return path[1:] if re.match(r"^/[A-Za-z]:/", path) else None
+    return path
+
+
+def _openclaw_path(path, cwd, *, file_input=True, decode_url=False):
+    """Resolve the tool's path against the workspace the Gateway supplied, never the hook process's directory."""
+    if not isinstance(path, str) or not path:
+        return None
+    if file_input:
+        path = path.removeprefix("@")
+    paths = ntpath if ntpath.splitdrive(cwd if isinstance(cwd, str) and cwd else path)[0] else posixpath
+    if decode_url and path.startswith("file://"):
+        path = _openclaw_url_path(path, paths is ntpath)
+    elif file_input and (path == "~" or path.startswith("~/") or paths is ntpath and path.startswith("~\\")):
+        path = os.path.expanduser(path)
+    if not path or "\x00" in path:
+        return None
+    if paths.isabs(path):
+        return paths.normpath(path)
+    return paths.normpath(paths.join(cwd, path)) if isinstance(cwd, str) and paths.isabs(cwd) else None
+
+
+def _openclaw_file_paths(path, cwd, *, patch=False):
+    if not isinstance(path, str):
+        return []
+    if not patch:   # read/write/edit validate inside execute(), after before_tool_call; apply_patch reads its paths as-is
+        path = re.sub(r"</arg_value>>+\Z", "", path)
+        path = re.sub(r"\.(doc|ppt|xls)(?:odex|codex|xodex|xcodex)\Z", lambda m: f".{m[1].lower()}x", path, flags=re.I)
+    resolved = _openclaw_path(path, cwd, decode_url=not patch)
+    if not resolved:
+        return []
+    untagged = path[1:]
+    if path.startswith("@") and untagged and untagged != "~" and not (
+            untagged.lower().startswith(("~/", "~\\", "file://")) or posixpath.isabs(untagged)
+            or ntpath.isabs(untagged)):
+        # OpenClaw can keep a literal @ relative path if it or its first directory exists. Decide both readings.
+        return [resolved, _openclaw_path("./" + path, cwd)]
+    return [resolved]
+
+
+_OPENCLAW_NAMED_KEYS = {"enter": "\r", "return": "\r", "tab": "\t", "space": " ", "escape": "\x1b", "esc": "\x1b",
+                        "bspace": "\x7f", "backspace": "\x7f"}
+_OPENCLAW_ESCAPE_KEYS = (frozenset(("up down right left home end pageup pgup ppage pagedown pgdn npage "
+                                  "insert ic delete del dc btab kpenter").split())
+                         | {f"f{i}" for i in range(1, 13)} | {f"kp{c}" for c in "0123456789/*-+."})
+
+
+def _openclaw_ctrl(char):
+    if char == "?":
+        return "\x7f"
+    if char == " ":
+        return "\x00"
+    upper = char.upper()[0]
+    return chr(ord(upper) & 31) if "@" <= upper <= "_" else char
+
+
+def _openclaw_key(key):
+    key = key.strip(JS_SPACE)
+    if len(key) == 2 and key.startswith("^"):
+        control = _openclaw_ctrl(key[1])
+        if control != key[1]:
+            return control
+    modifiers = set()
+    while len(key) > 2 and key[1] == "-" and key[0].lower() in ("c", "m", "s"):
+        modifiers.add(key[0].lower())
+        key = key[2:]
+    # OpenClaw's normalizeLowercaseStringOrEmpty (packages/normalization-core/src/string-coerce.ts)
+    # trims in normalizeNullableString before lowercasing both the key name and each hex byte.
+    name = key.strip(JS_SPACE).lower()
+    # lean: render literal keys and fixed controls; escape sequences need only ESC until the guard can model them
+    if name in _OPENCLAW_ESCAPE_KEYS or name == "tab" and "s" in modifiers:
+        return "\x1b"
+    text = _OPENCLAW_NAMED_KEYS.get(name, key)
+    if len(text) != 1 or ord(text) > 0xffff:   # OpenClaw sends unknown multi-character tokens literally (UTF-16 length)
+        return text
+    if "s" in modifiers and "a" <= text <= "z":
+        text = text.upper()
+    if "c" in modifiers:
+        text = _openclaw_ctrl(text)
+    return ("\x1b" if "m" in modifiers else "") + text
+
+
+def _openclaw_key_text(ti):
+    """The input sent by send-keys: literal UTF-8 text, encoded bytes, then keys."""
+    literal, hex_bytes, keys = (ti.get(k) for k in ("literal", "hex", "keys"))
+    literal = "" if literal is None else literal
+    hex_bytes = [] if hex_bytes is None else hex_bytes
+    keys = [] if keys is None else keys
+    if not isinstance(literal, str) or any(not isinstance(v, list) or any(not isinstance(x, str) for x in v)
+                                          for v in (hex_bytes, keys)):
+        return None
+    tokens = [item.strip(JS_SPACE).lower().removeprefix("0x") for item in hex_bytes]
+    if not all(re.fullmatch(r"[0-9a-f]{1,2}", item) for item in tokens):
+        return None
+    try:
+        decoded = bytes(int(item, 16) for item in tokens).decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    typed = "".join(_openclaw_key(key) for key in keys)
+    return (literal + decoded + typed).replace("\r", "\n")
+
+
+_OPENCLAW_FAILURE_STATUSES = frozenset(("error", "failed", "failure", "timeout", "timed_out", "blocked", "denied",
+                                      "forbidden", "unavailable", "approval-unavailable", "disabled", "aborted",
+                                      "cancelled", "canceled", "killed", "invalid"))
+
+
+def _openclaw_result_error(result):
+    """OpenClaw 2026.11.10's resolveToolResultFailureKind, plus absent results and old hook envelopes."""
+    if result is None:
+        return "OpenClaw did not supply a tool result"
+    if not isinstance(result, dict):
+        return None
+    if result.keys() == {"error"}:   # plugins installed before the separate error field
+        return result["error"]
+    details = result.get("details")
+    if not isinstance(details, dict):
+        return None
+    status = details.get("status")
+    status = status.strip(JS_SPACE).lower() if isinstance(status, str) else ""
+    ok, success, error = details.get("ok"), details.get("success"), details.get("error")
+    exit_code = details.get("exitCode")
+    bad_exit = status != "completed" and type(exit_code) in (int, float) and 0 < abs(exit_code) < float("inf")
+    if isinstance(error, str) and error:
+        return error
+    if details.get("timedOut") is True:
+        return "OpenClaw reported a tool timeout"
+    unsuccessful = ok is False or success is False
+    if status in _OPENCLAW_FAILURE_STATUSES and (unsuccessful or ok is not True and success is not True):
+        return f"OpenClaw reported tool status: {status}"
+    if bad_exit:
+        return f"OpenClaw reported exit code {exit_code}"
+    if unsuccessful or error or isinstance(error, (dict, list)):
+        return "OpenClaw reported an unsuccessful tool result"
+    return None
+
+
+def tool(harness, name, ti, *, cwd=None, code_mode=False):
     """-> (tracekit tool name, normalised input)."""
     ti = dict(_input(ti))
     if harness == "gptme":
@@ -1095,6 +1247,39 @@ def tool(harness, name, ti):
             ti["paths"] = files
             ti["file_path"] = files[0] if files else None
         return tools.get(name, name), ti
+    if harness == "openclaw":
+        action = ti.get("action")
+        if name == "exec":
+            if code_mode:
+                if not isinstance(ti.get("code"), str):
+                    raise UnreadableCall("OpenClaw's Code Mode call has no code Tracekit can read")
+                ti.pop("command", None)   # omit the JavaScript alias from what Tracekit decides
+                return "code_mode", ti
+            workdir = ti.get("workdir", "")
+            if workdir == "":
+                workdir = cwd
+            elif isinstance(workdir, str):
+                workdir = workdir.strip(JS_SPACE)
+            ti["workdir"] = _openclaw_path(workdir, cwd, file_input=False)
+        elif name in ("read", "write", "edit"):
+            files = _openclaw_file_paths(ti.get("path"), cwd)
+            ti["paths"], ti["file_path"] = files, files[0] if files else None
+        elif name == "apply_patch":   # Codex's patch format, in `input`
+            targets = [_openclaw_file_paths(f, cwd, patch=True) for f in _patch_files(str(ti.get("input") or ""))]
+            files = [f for paths in targets for f in paths] if all(targets) else []   # decide on every target or none
+            ti["paths"], ti["file_path"] = files, files[0] if files else None
+        elif name == "process" and action in ("write", "paste"):   # text typed into a running process, as Devin's
+            text = ti.get("data" if action == "write" else "text")   # write_to_process
+            ti["command"] = text.replace("\r", "\n") if isinstance(text, str) else None
+            return "Bash", ti
+        elif name == "process" and action == "send-keys":
+            ti["command"] = _openclaw_key_text(ti)
+            ti["typed"] = True
+            return "Bash", ti
+        elif name == "process" and action == "submit":   # sends Enter to input the hook can't see
+            ti["command"], ti["typed"] = "\n", True
+            return "Bash", ti
+        return OPENCLAW_TOOLS.get(name, name), ti
     if harness == "goose":
         if name == "read_image":
             # decided by scheme, as goose's url::Url::parse reads the source: tabs and newlines dropped, outer spaces and
@@ -1453,6 +1638,29 @@ def normalise(harness, p):
             return dict(out, hook_event_name="UserPromptSubmit", prompt=p.get("prompt"), source="prompt")
         if ev == "session.deleted":   # OpenCode 2.x: the session was deleted
             return dict(out, hook_event_name="SessionEnd", reason="session deleted")
+        return None
+    if harness == "openclaw":
+        # the plugin sends OpenClaw's before_tool_call / after_tool_call as tool.execute.before / .after (PRE holds
+        # those names: an event named otherwise would be read as a post-event and its call allowed), toolName as
+        # tool_name, params as tool_input, toolCallId as tool_use_id and the context's sessionId as session_id
+        if ev in ("before_tool_call", "after_tool_call"):
+            raise ValueError(f"the OpenClaw plugin must send {ev} as tool.execute.before or tool.execute.after")
+        out["session_id"] = p.get("session_id")
+        if ev in ("tool.execute.before", "tool.execute.after"):
+            out["hook_event_name"] = "PreToolUse" if ev == "tool.execute.before" else "PostToolUse"
+            name, ti = p.get("tool_name") or "?", _input(p.get("tool_input"))
+            # Only the Gateway's discriminator can select Code Mode at a gate. The post hook may omit it; a
+            # command-less exec can only have passed the pre hook as a Code Mode wrapper.
+            code_mode = p.get("tool_kind") == "code_mode_exec" or (
+                ev == "tool.execute.after" and name == "exec" and "command" not in ti and isinstance(ti.get("code"), str))
+            out["tool_name"], out["tool_input"] = tool(harness, name, ti, cwd=p.get("cwd"), code_mode=code_mode)
+            out["tool_use_id"] = p.get("tool_use_id")
+            if ev == "tool.execute.after":
+                out["tool_response"] = result = p.get("tool_response")
+                error = p.get("error") or _openclaw_result_error(result)
+                if error:
+                    out.update(hook_event_name="PostToolUseFailure", error=error)
+            return out
         return None
     if harness == "goose":
         # goose names its event `event`, not `hook_event_name` (the v2 hook's command-line event arrives as the
@@ -1929,6 +2137,35 @@ def _blocked(harness, p, raw="", line=None):
             return (f"Blocked by Tracekit: jcode's mcp connect sets the environment variable {str(odd)[:64]!r}, which "
                     "isn't a shell name, so Tracekit can't decide the command it starts as a shell line; use names "
                     "of letters, digits and _ that don't start with a digit.")
+    if harness == "openclaw":   # a call that sends nothing Tracekit decides it on is denied here, as Devin's and Kiro's are
+        mapped, ti = tool(harness, name, p.get("tool_input"), cwd=p.get("cwd"),
+                          code_mode=p.get("tool_kind") == "code_mode_exec")
+        if name == "terminal" and ti.get("action") not in ("list", "close"):
+            return ("Blocked by Tracekit: OpenClaw's terminal action is not recorded well enough to decide it; "
+                    "only list and close are supported. Run commands in an exec call instead.")
+        need = None
+        if name in ("read", "write", "edit", "apply_patch") and not (isinstance(ti.get("file_path"), str)
+                                                                    and ti["file_path"]):
+            need = "path Tracekit can resolve against the workspace"
+        elif name == "web_fetch" and not (isinstance(ti.get("url"), str) and ti["url"]):
+            need = "url"
+        elif mapped == "Bash" and not (isinstance(ti.get("command"), str) and ti["command"]):
+            need = "command or text"
+        elif name == "exec" and mapped == "Bash" and not ti.get("workdir"):
+            need = "working directory Tracekit can resolve"
+        elif name == "process" and mapped == "Bash" and not (isinstance(ti.get("sessionId"), str) and ti["sessionId"]):
+            need = "process sessionId"
+        if need:
+            return (f"Blocked by Tracekit: OpenClaw's {name[:64]} call names no {need}, which Tracekit decides it "
+                    "on, so it can't decide this call.")
+        if name == "process" and ti.get("action") in ("write", "paste", "send-keys"):
+            action = "process " + ti["action"]
+            instead = ("send plain text, each line ending in \\n. Use process kill to stop the process, or "
+                       "process write with eof: true to end input after the write.")
+            why = _typed("OpenClaw's", action, ti["command"], devin=True, instead=instead) or line and _typed(
+                "OpenClaw's", action, line.replace(UNKNOWN, ""), devin=True, instead=instead)
+            if why:
+                return why
     return _blocked_tool(harness, name, raw)
 
 
@@ -1942,12 +2179,13 @@ def _twice(harness, name, ti):
     return None
 
 
-def _typed(who, name, text, devin=False):
+def _typed(who, name, text, devin=False, *, instead=None):
     """The reason text typed into a live terminal (Devin's write_to_process, Codex's write_stdin, agy's send_input,
     Hermes's process_manage, Copilot's write_bash and write_powershell; and a Devin exec command, should Devin type it)
     is denied in the hook, else None: a control character its line editor acts on or a history expansion (TYPED), or
     state it sets in the shell (_sets_state). Called on a call's own text and on the line it may complete
-    (typed_line). Devin's and Copilot's are read as they type (`devin`); the others' once a line ends (\n, a Ctrl-O, a ^D that flushes it), so a key typed alone (q, y,
+    (typed_line). Devin's, Copilot's and OpenClaw's are read as they type (`devin`); the others' once a line ends
+    (\n, a Ctrl-O, a ^D that flushes it), so a key typed alone (q, y,
     Esc, Tab, an arrow) isn't held here, nor a ^C or ^D alone, which only interrupts or ends the program; the line a
     key alone left UNKNOWN (typed_rest) is the signer's to hold (the callers read it without that mark)."""
     typing = name != "exec"
@@ -1965,10 +2203,11 @@ def _typed(who, name, text, devin=False):
                 "option, PATH or a sourced file) that changes what a later line runs, and Tracekit decides each call "
                 "alone; type the commands themselves.")
     if typed:
+        instead = instead or ("send plain text, each line ending in \\n "
+                              "(a ^C clears a line an earlier call left such a key in).")
         return (f"Blocked by Tracekit: {who} {name} {'types' if typing else 'sends'} a control character "
                 f"({typed.group()!r}), which a terminal's line editor acts on (erasing, discarding or completing "
-                "text), so Tracekit can't read the line that runs; send plain text, each line ending in \\n (a ^C "
-                "clears a line an earlier call left such a key in).")
+                f"text), so Tracekit can't read the line that runs; {instead}")
     return None
 
 
@@ -2081,12 +2320,14 @@ def run(harness, raw, stdout=None, stderr=None, event=None):
     if typed and typed[1] != typed[2]:   # also decided as the line a shell there would read it into
         q["tool_input"]["typed_line"] = typed[1]
     reason = (_blocked(harness, p, raw, typed and typed[1]) or _not_text(q)) if is_pre else None
-    if reason is None and is_pre and harness == "openhands" and (q.get("tool_input") or {}).get("typed") is True:
+    if (reason is None and is_pre and harness in ("openhands", "openclaw")
+            and (q.get("tool_input") or {}).get("typed") is True):
         # the v2 engine holds a call marked typed for a person (TK-SHELL-PARSE); the v1 policy doesn't read the mark
-        reason = ("Blocked by Tracekit: this OpenHands terminal call is text typed into a command already running, a "
+        kind = "OpenHands terminal" if harness == "openhands" else "OpenClaw process"
+        reason = (f"Blocked by Tracekit: this {kind} call is text typed into a command already running, a "
                   "key, a control character or a line left open, which runs with what came before or comes after it, "
                   "and Tracekit's v1 hook can't hold it for a person. Send the whole command in one call, or use the "
-                  "v2 hook (tracekit init --dev --v2 --agent openhands), which holds it for approval.")
+                  f"v2 hook (tracekit init --dev --v2 --agent {harness}), which holds it for approval.")
     err = Tee(stderr)
     if reason is not None:   # a call the hook can't decide as it runs: denied before the pipeline
         print(one_line(reason), file=err)
@@ -2257,6 +2498,12 @@ def config_path(harness, project=None, home=None):
             "goose": os.path.join(base, ".agents", "plugins", "tracekit", "hooks", "hooks.json"),
             "qwen": os.path.join(qwen, "settings.json"),
             "droid": os.path.join(base, ".factory", "hooks.json"),
+            # OpenClaw loads a plugin from <state dir>/extensions/<plugin id>/ (openclaw plugins list: "global:
+            # tracekit-recorder/dist/index.js" for a plugin there; 2026.11.10). `openclaw plugins install --help`
+            # and `plugins --help` show no project or workspace scope, so a project and a user share this path
+            # lean: another state directory (if OpenClaw has a way to move it) is not read here
+            "openclaw": os.path.join(home or os.path.expanduser("~"), ".openclaw", "extensions", "tracekit",
+                                     "index.js"),
             "antigravity": os.path.join(base, ".agents", "hooks.json") if project else
                            os.path.join(base, ".gemini", "config", "hooks.json"),
             "opencode": os.path.join(base, ".opencode", "plugin", "tracekit.js") if project else
@@ -2581,6 +2828,148 @@ def _install_opencode(path, uninstall=False, v2=False, python=None, harness="ope
     except (files.UnsafePath, OSError) as e:
         raise SettingsError(f"{path}: {e}") from e
     _said(path, {old} - {None}, uninstall, v2)
+    return path
+
+
+OPENCLAW_PLUGIN = r"""__MARKER__
+import { spawn } from "node:child_process";
+const commands = __COMMANDS__;
+// The hook's approval wait fits inside this budget. OpenClaw also uses it for the handler unless the operator
+// overrides the timeout in plugin settings.
+const KILL_MS = 600000;
+
+function tracekit(event, payload) {
+  return new Promise((resolve) => {
+    let done = false, timer, stderr = "";
+    const finish = (result) => { if (!done) { done = true; clearTimeout(timer); resolve(result); } };
+    try {
+      const argv = commands[event];
+      // a held call's hook waits for its approval only when it is told how long (TRACEKIT_APPROVAL_WAIT, seconds)
+      const env = { TRACEKIT_APPROVAL_WAIT: "__WAIT__", ...process.env };
+      const child = spawn(argv[0], argv.slice(1), { cwd: process.cwd(), env, stdio: ["pipe", "ignore", "pipe"] });
+      timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        finish({ code: 1, message: `[tracekit] the hook did not answer in ${KILL_MS / 1000} s: stopped` });
+      }, KILL_MS);
+      child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-4096); });
+      child.on("error", (error) => finish({ code: 1, message: `[tracekit] hook error (${error})` }));
+      child.on("close", (code) => finish({ code: code === null ? 1 : code, message: stderr.trim() }));
+      child.stdin.on("error", () => {});
+      child.stdin.end(JSON.stringify({ hook_event_name: event, ...payload }));
+    } catch (error) {
+      finish({ code: 1, message: `[tracekit] hook error (${error})` });
+    }
+  });
+}
+
+export default {
+  id: "tracekit",
+  name: "Tracekit",
+  description: "Tracekit hooks: policy gates and signed records for OpenClaw tool calls.",
+  register(api) {
+    // lean: the public tool context has no cwd; use the configured workspace until it exposes the run's cwd.
+    const context = (event, ctx) => ({
+      session_id: ctx?.sessionId, tool_use_id: event.toolCallId, tool_name: event.toolName,
+      tool_kind: event.toolKind ?? ctx?.toolKind,
+      cwd: ctx?.agentId ? api.runtime?.agent?.resolveAgentWorkspaceDir?.(api.config, ctx.agentId) : undefined,
+    });
+    api.on("before_tool_call", async (event, ctx) => {
+      const fields = context(event, ctx);
+      const codeMode = event.toolName === "exec" && fields.tool_kind === "code_mode_exec";
+      const params = { ...event.params };
+      if (codeMode) delete params.command;
+      const result = await tracekit("tool.execute.before", { ...fields, tool_input: params });
+      if (result.code !== 0) {   // blocked (2), or the hook could not decide the call: it doesn't run
+        return { block: true, blockReason: result.message || "Blocked by Tracekit: the hook could not decide this call" };
+      }
+    }, { timeoutMs: KILL_MS });
+    api.on("after_tool_call", async (event, ctx) => {   // observes only; a result is optional, so none is not success
+      const result = await tracekit("tool.execute.after", {
+        ...context(event, ctx),
+        tool_input: event.params, tool_response: event.result, error: event.error,
+      });
+      if (result.code !== 0) console.error(result.message);
+    });
+  },
+};
+"""
+OPENCLAW_SIBLINGS = ("openclaw.plugin.json", "package.json")
+
+
+def _openclaw_plugin(python, v2):
+    """OpenClaw's plugin index.js: before_tool_call spawns the hook without blocking the Gateway and returns
+    {block: true, blockReason} unless it exits 0, and blocks on any error or after 600 s (OpenClaw runs this handler
+    fail-closed). The hook runs as install._hook_command does (python, or this interpreter)."""
+    from .install import _dev_hook_argv
+    module = V2_MODULE if v2 else "tracekit.agent_hooks"
+    commands = {ev: [python, "-I", "-m", module, "openclaw", ev] if python else
+                _dev_hook_argv(module, "entry", ("openclaw", ev)) for ev in ("tool.execute.before", "tool.execute.after")}
+    from .integrations.claude_code import APPROVAL_WAIT_S
+    return OPENCLAW_PLUGIN.replace("__WAIT__", str(APPROVAL_WAIT_S)).replace(
+        "__MARKER__", _plugin_marker("openclaw")).replace("__COMMANDS__",
+                                                                                      json.dumps(commands))
+
+
+def _openclaw_files(main, python, v2):
+    manifest = {"id": "tracekit", "name": "Tracekit",
+                "description": "Tracekit hooks: policy gates and signed records for OpenClaw tool calls.",
+                "configSchema": {"type": "object", "additionalProperties": False, "properties": {}},
+                "activation": {"onStartup": True, "onCapabilities": ["hook"]}}
+    package = {"name": "openclaw-plugin-tracekit", "version": __version__, "type": "module", "private": True,
+               "openclaw": {"extensions": ["./" + main], "compat": {"pluginApi": ">=2026.5.17"}}}
+    return {main: _openclaw_plugin(python, v2), "openclaw.plugin.json": json.dumps(manifest, indent=2) + "\n",
+            "package.json": json.dumps(package, indent=2) + "\n"}
+
+
+def _install_openclaw(path, uninstall=False, v2=False, python=None):
+    """Write (or remove) Tracekit's OpenClaw plugin folder: `path` (index.js, which carries the marker), its manifest
+    and package.json. A folder whose index.js isn't Tracekit's, or that holds a manifest without one, is left alone.
+    Init prints the commands to refresh OpenClaw's registry and enable the plugin."""
+    from .deploy import files
+    from .install import SettingsError
+    path = os.path.abspath(path)
+    folder, main = os.path.split(path)
+    if uninstall and not os.path.lexists(path):   # nothing to remove: no directory made for it either
+        return path
+    try:
+        os.makedirs(folder, exist_ok=True)
+        d = files.open_dir(folder)
+        try:
+            raw = files.read(d, main)
+            try:
+                text = raw.decode("utf-8") if raw is not None else ""
+            except UnicodeDecodeError as e:
+                raise SettingsError(f"{path} is not UTF-8; Tracekit did not change it.") from e
+            if raw is not None and _plugin_marker("openclaw") not in text or raw is None and any(
+                    files.read(d, n) is not None for n in OPENCLAW_SIBLINGS):
+                raise SettingsError(f"{folder} holds an OpenClaw plugin that is not Tracekit's; Tracekit did not "
+                                    "change it.")
+            old = _version(text)
+            wanted = {} if uninstall else {n: t.encode("utf-8") for n, t in _openclaw_files(main, python, v2).items()}
+            for name, data in wanted.items():
+                current = files.read(d, name)
+                if current not in (None, data):
+                    files.backup(d, name, current)
+                if current != data:
+                    files.write(d, name, data, 0o600)
+            if uninstall:
+                for name in (main, *OPENCLAW_SIBLINGS):
+                    if files.read(d, name) is not None:
+                        os.unlink(name if isinstance(d, int) else os.path.join(folder, name),
+                                  **({"dir_fd": d} if isinstance(d, int) else {}))
+        finally:
+            files.close(d)
+        if uninstall:
+            with contextlib.suppress(OSError):   # only if nothing else is in it
+                os.rmdir(folder)
+    except (files.UnsafePath, OSError) as e:
+        raise SettingsError(f"{path}: {e}") from e
+    _said(path, {old} - {None}, uninstall, v2)
+    if not uninstall:
+        print("OpenClaw: stop the Gateway, then run:\n"
+              "  openclaw plugins registry --refresh\n"
+              "  openclaw plugins enable tracekit\n"
+              "Restart the Gateway and run tracekit doctor.")
     return path
 
 
@@ -3381,6 +3770,8 @@ def install(harness, project=None, uninstall=False, v2=False, python=None, path=
         return _install_cline(path, uninstall, v2, python)
     if harness == "kiro":
         return _install_kiro(path, uninstall, v2, python)
+    if harness == "openclaw":
+        return _install_openclaw(path, uninstall, v2, python)
     if harness in ("droid", "copilot") and uninstall and not os.path.exists(path):   # nothing to remove: no file made
         if harness == "copilot" and project:
             _copilot_exclude(path, project, uninstall, False)
