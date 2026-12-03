@@ -898,7 +898,9 @@ tracekit view --config viewer.yaml --host 0.0.0.0 --tls-cert tls.crt --tls-key t
 ```
 
 Each DSN's role holds `tracekit.storage.postgres.READ_GRANTS` (SELECT only), so the viewer can't write a log even by
-mistake. Each log's verdicts pin the log vkey that log's store holds (or `--log-vkey`, for every log).
+mistake. Each log's verdicts pin the log vkey that log's store holds (or `--log-vkey`, for every log). To have Slack,
+Discord and email notices link to this viewer instead of `127.0.0.1`, set `notices.view_url` in `signer.yaml`
+([notices](notices.md#the-links)).
 
 ### Who sees what
 

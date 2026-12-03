@@ -1417,7 +1417,7 @@ class SignerService:
             for w in webhooks if "incident" in w["events"]]
         self._webhooks += [webhook.Sender(address, events, None, self.metrics.webhook_dropped, fmt=fmt, home=data_dir,
                                            person_wait_s=(approvals or {}).get("person_wait_s", PERSON_WAIT_S),
-                                           holds=self._notice_info)
+                                           holds=self._notice_info, view_url=(notices or {}).get("view_url"))
                            for fmt, address, events in notice.targets(notices, data_dir)]   # what the person is told
         # before the startup checks, so their records go out too; then the containment's own follow-up
         self.log.observers += [w.put for w in self._webhooks] + [self._after_write]
