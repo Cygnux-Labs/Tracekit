@@ -1717,7 +1717,9 @@ class Config(unittest.TestCase):
             "https://view.example.org/\u200b",
             "https://vi\u00ebw.example.org/",
             "https://",
+            "https://view.example.org:0/",
             "https://view.example.org:99999/",
+            *[f"https://view.example.org/a{ch}b" for ch in '[]<>|^`"{}\\'],
         )
         for value in bad:
             with self.subTest(value=value), self.assertRaises(ValueError) as raised:

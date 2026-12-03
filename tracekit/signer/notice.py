@@ -447,14 +447,21 @@ def _channel_events(entry, path, name):
     return events
 
 
+_BAD_VIEW_URL_CHARS = '[]<>|^`"{}\\'
+
+
 def _load_view_url(url, path):
-    """Validate optional `notices.view_url`: an https URL without userinfo, query, fragment, whitespace, control or non-ASCII chars."""
+    """Validate optional `notices.view_url`: an https URL without userinfo, query, fragment, port 0, unsafe or non-ASCII chars."""
     if not isinstance(url, str) or not url:
         raise ValueError(f"{path}: notices.view_url must be a non-empty https URL")
     if has_bad_url_chars(url):
         raise ValueError(f"{path}: notices.view_url contains non-ASCII, whitespace or control characters")
+    if any(c in _BAD_VIEW_URL_CHARS for c in url):
+        raise ValueError(f"{path}: notices.view_url contains disallowed characters")
     if not url.startswith("https://") or remote_url_error(url):
         raise ValueError(f"{path}: notices.view_url must be an https URL without user credentials")
+    if urlsplit(url).port == 0:
+        raise ValueError(f"{path}: notices.view_url must not use port 0")
     if "?" in url or "#" in url:
         raise ValueError(f"{path}: notices.view_url must not contain a query or fragment")
     return url

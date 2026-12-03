@@ -109,6 +109,7 @@ signer.yaml:
                secret_file: webhook.secret}]  # OCSF events, HMAC-signed, off the writer (tracekit.signer.webhook);
                                              # incident records at least once, also to Slack ({format: slack})
     notices: {events: [ask, deny, doing, did, gap, incident], desktop: true, feed: true,
+              view_url: https://view.example.org/,   # optional: base URL for remote channel links (no token)
               slack: {secret_file: slack.url},
               discord: {secret_file: discord.url, events: [ask]},   # chmod 600; holds the Discord webhook URL
               email: {server: smtp.example.org, port: 587, from: tracekit@example.org, to: ops@example.org,
