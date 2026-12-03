@@ -861,7 +861,7 @@ function checkOtel(rep: Report, events: J[]) {
     `${good.length} record(s) carry ext.otel (${n.get("agent") ?? 0} agent, ${n.get("link") ?? 0} link, `
     + `${n.get("call") ?? 0} call parent): the application's report of its span tree, not checked for truth`,
     bad.map((e) => `seq ${str(get(e, "seq"))}: ext.otel is not an OpenTelemetry import the signer records`)
-      .slice(0, 20), bad.length > 0);
+      .slice(0, 20), true);
 }
 
 /**

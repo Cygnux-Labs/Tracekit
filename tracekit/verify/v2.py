@@ -378,7 +378,7 @@ def _otel(rep, events):
               f"{len(good)} record(s) carry ext.otel ({n.get('agent', 0)} agent, {n.get('link', 0)} link, "
               f"{n.get('call', 0)} call parent): the application's report of its span tree, not checked for truth",
               [f"seq {e.get('seq')}: ext.otel is not an OpenTelemetry import the signer records" for e in bad][:20],
-              warn=bool(bad))
+              warn=True)
 
 
 def _approval_harness(rep, events):

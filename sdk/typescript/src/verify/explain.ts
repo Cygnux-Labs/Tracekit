@@ -303,6 +303,12 @@ export const MEANING: Record<string, Partial<Record<Check["status"], string>>> =
     warn: "A record carries an app approval where or how the signer never writes one. The record verified like every "
       + "other.",
   },
+  "otel import": {
+    pass: "What an OpenTelemetry import recorded of the application's agent tree: which span began under which and which "
+      + "agent each call was reported in. The application's word (tier T3), not checked for truth.",
+    warn: "A record carries OpenTelemetry tree data where or how the signer never writes it. The record verified like "
+      + "every other.",
+  },
   "signer outages": {
     pass: "While the signer was down, the Claude Code hook (or another harness's) kept what the agent did and sent it when "
       + "the signer answered again; the signer signed it after the gap the missing events left. It is the hook's account, "
