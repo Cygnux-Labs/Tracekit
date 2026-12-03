@@ -723,6 +723,11 @@ def _hook_argv(cmd):
         except (ValueError, AttributeError):
             return None
         cmd = [w.strip('"') if os.name == "nt" else w for w in cmd if w != "&"]   # POSIX's split took its quotes off
+    if os.name == "nt" and len(cmd) > 4 and cmd[1:4] == ["-S", "-E", "-c"]:
+        # Windows' wrapper keeps shell-sensitive fallback arguments as Python
+        # literals; inspect the vector it passes to hook_client.main.
+        from .install import _windows_hook_fallback
+        cmd = _windows_hook_fallback(cmd[4]) or []
     if cmd[1:3] == ["-S", "-E"] and "--" in cmd:   # the thin client's: the hook it falls back to is what runs the code
         cmd = cmd[cmd.index("--") + 1:]
     ok = len(cmd) > 3 and all(isinstance(w, str) for w in cmd) and cmd[1:3] in (["-I", "-m"], ["-I", "-c"])
@@ -917,6 +922,9 @@ def _hook_helper(add):
     call that skipped it did (the thin client's note in the runtime dir). Where it isn't used (Windows, the plugin's
     hook, the other coding agents' hooks), nothing."""
     from . import install
+    if os.name == "nt" and install.WINDOWS_HOOK_HELPER:
+        _windows_hook_helper(add)
+        return
     if not install.HELPER_PLATFORM:   # before the import: the helper needs fcntl, which Windows hasn't
         return
     from .integrations import hook_client, hook_helper
@@ -960,6 +968,53 @@ def _hook_helper(add):
     elif log:
         add("D-HOOK-HELPER", False, f"the resident hook helper did not start ({log[-1][:200]}): every hook call "
             "starts its own Python, as before it", f"read {os.path.join(d, hook_client.LOG)}; {fix}", bad=WARN)
+    else:
+        add("D-HOOK-HELPER", True, f"no resident hook helper runs (a hook call starts one for the next){last}", fix)
+
+
+def _windows_hook_helper(add):
+    """Inspect the Windows named-pipe helper without starting it or sending hook data."""
+    from .integrations import hook_client, hook_windows_pipe
+    from .sdk import autospawn
+    fix = "TRACEKIT_HOOK_HELPER=0 turns it off; `tracekit down` stops a verified helper"
+    if os.environ.get(hook_client.ON) == "0":
+        add("D-HOOK-HELPER", True, f"the resident hook helper is off ({hook_client.ON}=0): every hook call starts "
+            "its own Python", fix)
+        return
+    try:
+        runtime = autospawn.runtime_dir(create=False)
+    except (OSError, autospawn.SignerUnavailable):
+        return
+    try:
+        state, pid, reason = hook_windows_pipe.probe(runtime)
+    except Exception as e:  # doctor should report a broken pipe probe, not abort every other check
+        state, pid, reason = "unavailable", None, f"{type(e).__name__}: {e}"
+    notes = []
+    for name in (hook_client.FALLBACK_NOTE, hook_client.LOG):
+        try:
+            with open(os.path.join(runtime, name), encoding="utf-8", errors="replace") as f:
+                notes.append(f.read(2000).strip().splitlines())
+        except OSError:
+            notes.append([])
+    fell, log = (notes[0] or [""])[-1], notes[1]
+    when, _, why = fell.partition(" ")
+    last = f"; the last call that ran its own hook was {_ago(when)} ago: {why[:200]}" if when.isdigit() else ""
+    if state == "verified":
+        add("D-HOOK-HELPER", True, f"the resident hook helper runs (pid {pid}) on verified Windows named pipes"
+            f"{last}", fix)
+    elif state == "unverified":
+        add("D-HOOK-HELPER", False, f"an unverified process (pid {pid}) listens on the hook named pipe; the client "
+            f"refuses it and runs the full hook ({reason[:200]}){last}", "inspect the listener; `tracekit down` will not "
+            "signal or remove an unverified endpoint", bad=FAIL)
+    elif state == "lock-only":
+        add("D-HOOK-HELPER", False, f"pid {pid} holds the helper lifetime pipe but no request listener is available; "
+            f"hooks run their own Python ({reason[:200]}){last}", fix, bad=WARN)
+    elif state == "unavailable":
+        add("D-HOOK-HELPER", False, f"the Windows helper pipes are unavailable ({reason[:200]}); hook calls run "
+            f"their own Python{last}", fix, bad=WARN)
+    elif log:
+        add("D-HOOK-HELPER", False, f"the resident hook helper did not start ({log[-1][:200]}): every hook call "
+            "starts its own Python", f"read {os.path.join(runtime, hook_client.LOG)}; {fix}", bad=WARN)
     else:
         add("D-HOOK-HELPER", True, f"no resident hook helper runs (a hook call starts one for the next){last}", fix)
 

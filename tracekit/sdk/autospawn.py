@@ -57,7 +57,7 @@ def _short(d):
     """`d`, or when its socket path is too long to bind (macOS caps socket paths at 104 bytes) a short dir of its own,
     /tmp/tk-<uid>.<12 hex of its path>: the same for every client and signer given `d`, and never another dir's (a
     side dir is `<dir>-<hex>`)."""
-    if not hasattr(socket, "AF_UNIX") or len(os.path.join(d, SOCK).encode()) <= 103:
+    if os.name == "nt" or not hasattr(socket, "AF_UNIX") or len(os.path.join(d, SOCK).encode()) <= 103:
         return d
     return f"/tmp/tk-{os.getuid()}.{hashlib.sha256(os.path.realpath(d).encode()).hexdigest()[:12]}"
 

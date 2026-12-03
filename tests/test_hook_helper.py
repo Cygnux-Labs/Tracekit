@@ -983,16 +983,27 @@ class Command(unittest.TestCase):
     """What `tracekit init --dev --v2` writes."""
 
     def test_the_claude_code_hook_runs_the_client_with_todays_hook_as_its_fallback(self):
-        with mock.patch.object(install, "HELPER_PLATFORM", True):
-            cmd = install._hook_command(install.V2_HOOK, args=("PreToolUse",), pre=True)
-        self.assertIn(f"-S -E {CLIENT} PreToolUse -- ", cmd)
+        cmd = install._hook_command(install.V2_HOOK, args=("PreToolUse",), pre=True)
+        if os.name == "nt":
+            self.assertIn("-S -E -c", cmd)
+            self.assertIn("hook_client.main", cmd)
+            self.assertEqual(doctor._hook_argv(cmd), install._dev_hook_argv(install.V2_HOOK, "_entry",
+                                                                            ("PreToolUse",)))
+        else:
+            with mock.patch.object(install, "HELPER_PLATFORM", True), \
+                    mock.patch.object(install, "WINDOWS_HOOK_HELPER", False):
+                cmd = install._hook_command(install.V2_HOOK, args=("PreToolUse",), pre=True)
+            self.assertIn(f"-S -E {CLIENT} PreToolUse -- ", cmd)
         self.assertEqual(install._cmd_version(cmd), "v2")   # init and uninstall still know it as theirs
         self.assertEqual(doctor._probe_target(doctor._hook_argv(cmd))[0], sys.executable)   # D-VERSIONS probes the fallback
 
+    def test_a_quoted_module_name_in_an_unrelated_command_is_not_our_hook(self):
+        self.assertIsNone(install._cmd_version('echo "tracekit.integrations.claude_code"'))
+
     def test_windows_system_mode_and_the_other_agents_keep_todays_hook(self):
-        with mock.patch.object(install, "HELPER_PLATFORM", False):
+        with mock.patch.object(install, "HELPER_PLATFORM", False), mock.patch.object(install, "WINDOWS_HOOK_HELPER", False):
             self.assertNotIn("hook_client", install._hook_command(install.V2_HOOK, args=("Stop",)))
-        with mock.patch.object(install, "HELPER_PLATFORM", True):
+        with mock.patch.object(install, "HELPER_PLATFORM", True), mock.patch.object(install, "WINDOWS_HOOK_HELPER", False):
             system = install._hook_command(install.V2_HOOK, args=("Stop",), python="/opt/tracekit/bin/python")
             other = install._hook_command("tracekit.integrations.harness_hooks", "entry", ("cursor", "x"))
         self.assertNotIn("hook_client", system)
@@ -1003,6 +1014,7 @@ class Command(unittest.TestCase):
         code = ("import sys; sys.modules['fcntl'] = None\n"
                 "from tracekit import cli, doctor, install\n"
                 "install.HELPER_PLATFORM = False\n"
+                "install.WINDOWS_HOOK_HELPER = False\n"
                 "rows = []\n"
                 "doctor._hook_helper(lambda *row, **kw: rows.append(row))\n"
                 "assert rows == [], rows\n"

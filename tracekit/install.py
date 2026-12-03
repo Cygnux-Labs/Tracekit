@@ -5,6 +5,7 @@ ledger; tracekitd runs as that user under systemd (launchd on macOS).
 Dev mode (--dev): the signer runs as *your* user. Convenient, but the agent could rewrite the
 ledger, so every run is labelled signer_isolation=same-user and verify says so.
 """
+import ast
 import errno
 import json
 import os
@@ -272,7 +273,8 @@ MANAGED_SETTINGS = {"linux": "/etc/claude-code/managed-settings.json",
                     "darwin": "/Library/Application Support/ClaudeCode/managed-settings.json"}
 HOOK_TIMEOUT = {"PreToolUse": 600, "SessionEnd": 15}   # PreToolUse may hold a call for approval (C8)
 V2_HOOK = "tracekit.integrations.claude_code"
-HELPER_PLATFORM = sys.platform == "darwin" or sys.platform.startswith("linux")   # where the dev hook runs the thin client
+HELPER_PLATFORM = sys.platform == "darwin" or sys.platform.startswith("linux")   # POSIX helper and its fcntl-based tests
+WINDOWS_HOOK_HELPER = os.name == "nt"   # named-pipe helper; only the Claude Code v2 hook uses it
 SIGNER_ENV = ("TRACEKIT_SIGNER", "TRACEKIT_SIGNER_TOKEN_FILE", "TRACEKIT_SIGNER_CA")   # what init --remote --v2 sets
 V2_HOOKS = (V2_HOOK, "tracekit.integrations.harness_hooks")   # Claude Code's, the other harnesses' (agent_hooks.V2_MODULE)
 PLUGIN = "tracekit@tracekit"   # the Claude Code plugin, as enabledPlugins names it
@@ -299,7 +301,8 @@ def _blocking(run, unless="", pre=True, json_deny=False):
     return f"/bin/sh -c {shlex.quote(script)}"
 
 
-def _hook_command(module="tracekit.hook", func="_entry", args=(), python=None, pre=True, json_deny=False):
+def _hook_command(module="tracekit.hook", func="_entry", args=(), python=None, pre=True, json_deny=False,
+                  helper=True):
     """Shell command that runs `module.func(*args)`. Python runs isolated (-I): the working directory, user
     site-packages and PYTHON* variables are not on the import path, so the harness's cwd cannot shadow tracekit.
     python: an interpreter that has tracekit installed (system mode: OPT_PYTHON). If it cannot run the hook (the
@@ -312,7 +315,7 @@ def _hook_command(module="tracekit.hook", func="_entry", args=(), python=None, p
                          f"grep -Eq '\"fail_mode\"[[:space:]]*:[[:space:]]*\"open\"' {client.SYSTEM_CONFIG} 2>/dev/null "
                          "&& { echo 'tracekit: the hook could not run; call NOT recorded (fail_mode open)' >&2; "
                          "exit 1; }; ", pre, json_deny)
-    cmd = _dev_hook_command(module, func, args)
+    cmd = _dev_hook_command(module, func, args, helper=helper)
     # lean: on Windows a dev hook that cannot start fails open (no POSIX shell to wrap it in), a v1 one whatever
     # TRACEKIT_FAIL_CLOSED says; wrap it in PowerShell when Windows dev mode must fail closed
     if os.name == "nt":
@@ -400,9 +403,19 @@ def _branch(root):
     return None
 
 
-def _dev_hook_command(module, func, args):
+def _dev_hook_command(module, func, args, helper=True):
     argv = _dev_hook_argv(module, func, args)
     py = f'"{argv[0]}"' if os.name == "nt" else shlex.quote(argv[0])
+    if module == V2_HOOK and func == "_entry" and helper and WINDOWS_HOOK_HELPER:
+        # Keep every argument inside Python literals. Claude Code may pass this
+        # command through cmd.exe, PowerShell or Git Bash, each of which parses
+        # shell metacharacters differently inside a command string.
+        client_args = [*args, "--", *argv]
+        literals = ", ".join(map(_literal, client_args))
+        code = (f"import sys; sys.path.insert(0, {_literal(ROOT)}); "
+                "from tracekit.integrations import hook_client; "
+                f"raise SystemExit(hook_client.main([{literals}]))")
+        return f'{py} -S -E -c "{code}"'
     if argv[2] == "-m":
         run = " ".join([py, *argv[1:]])
     elif os.name == "nt":   # the values are in the code (_dev_hook_argv): nothing after it for a shell to read
@@ -431,8 +444,23 @@ def _hook_version(group):
 _HOOK_CMD = re.compile(rf"(?:-m |from )(tracekit\.hook|{re.escape(V2_HOOK)})(?![\w.])|(?<![\w.-])tracekit[/\\]hook\.py\b")
 
 
+def _windows_hook_fallback(code):
+    match = re.search(r"hook_client\.main\(\[(.*?)\]\)\)\Z", code, re.S)
+    if not match:
+        return None
+    try:
+        wrapped = ast.literal_eval("[" + match.group(1) + "]")
+        return wrapped[wrapped.index("--") + 1:]
+    except (ValueError, SyntaxError):
+        return None
+
+
 def _cmd_version(cmd):
     """"v2" for a command that runs Tracekit's v2 hook, "v1" for its v1 hook, else None (a person's own)."""
+    if isinstance(cmd, str) and ' -S -E -c "' in cmd and cmd.endswith('"'):
+        fallback = _windows_hook_fallback(cmd.split(' -S -E -c "', 1)[1][:-1])
+        if fallback and len(fallback) > 3 and fallback[1:4] == ["-I", "-m", V2_HOOK]:
+            return "v2"
     m = _HOOK_CMD.search(cmd) if isinstance(cmd, str) else None
     return m and ("v2" if m.group(1) == V2_HOOK else "v1")
 
@@ -780,8 +808,8 @@ def _install_hooks_at(d, settings_path, uninstall, proxy_url, extra, mode, pytho
             if rest:   # a person's own hooks filed into Tracekit's group stay; Tracekit's go
                 groups.append({**g, "hooks": rest})
         if not uninstall:
-            cmd = _hook_command(module, args=(ev,) if module == V2_HOOK else (), python=python,   # v2: names its event
-                                pre=ev == "PreToolUse")
+            cmd = _hook_command(module, args=(ev,) if module == V2_HOOK else (), python=python,
+                                pre=ev == "PreToolUse", helper=python is None and signer is None)
             e = {"hooks": [{"type": "command", "command": cmd, "timeout": HOOK_TIMEOUT.get(ev, 30)}]}
             groups.append({"matcher": "*", **e} if ev in TOOL_EVENTS else e)
         if groups:

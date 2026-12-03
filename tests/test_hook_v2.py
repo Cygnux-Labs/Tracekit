@@ -2365,6 +2365,8 @@ class InitV2(unittest.TestCase):
             self.assertEqual(install.plugin_enabled([user]), (managed, install.PLUGIN))
 
     def test_init_dev_v2_writes_the_hook(self):
+        from tracekit import doctor
+
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
         with mock.patch("os.getcwd", return_value=d):
@@ -2376,8 +2378,10 @@ class InitV2(unittest.TestCase):
         self.assertEqual(cmd, install._hook_command(install.V2_HOOK, args=("PreToolUse",)))
         self.assertEqual(hooks["Stop"][0]["hooks"][0]["command"],   # never blocks: Stop would send Claude back to work
                          install._hook_command(install.V2_HOOK, args=("Stop",), pre=False))
-        self.assertIn(" -I ", cmd)
-        self.assertTrue(os.path.isabs(shlex.split(cmd)[0]), cmd)
+        argv = doctor._hook_argv(cmd)
+        self.assertIsNotNone(argv)
+        self.assertEqual(argv[1], "-I")
+        self.assertTrue(os.path.isabs(argv[0]), cmd)
         self.assertTrue(all(install._is_ours(g) for gs in hooks.values() for g in gs))
         # #587: init gave the agent nothing on what to do when a call is stopped; it points to the lines that do
         self.assertIn("\n" + cli.guidance() + "\n", self.out)
