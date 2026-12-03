@@ -7,6 +7,7 @@ made the call, because the sentence comes from the signer's records and not from
               view_url: https://view.example.org/,   # optional public viewer base URL for remote channels (no token)
               slack: {secret_file: slack.url},   # the Slack incoming-webhook URL (https) is the secret
               discord: {secret_file: discord.url, events: [ask]},   # the Discord webhook URL (https)
+              teams: {secret_file: teams.url, events: [ask]},   # the Teams Workflows webhook URL (https)
               email: {server: smtp.example.org, port: 587, from: tracekit@example.org, to: me@example.org,
                       security: starttls, events: [ask], secret_file: smtp.secret}}   # optional AUTH over TLS
 
@@ -53,7 +54,7 @@ def dev():
     feed."""
     on = os.environ.get(OFF_ENV, "").strip().lower() in ("1", "on", "true", "yes")
     return {"events": list(KINDS), "desktop": on, "feed": True, "slack": None, "email": None, "discord": None,
-            "view_url": None}
+            "teams": None, "view_url": None}
 
 
 @functools.lru_cache(maxsize=1)
@@ -468,10 +469,10 @@ def _load_view_url(url, path):
 
 
 def load(section, base, path):
-    """The checked `notices` section of signer.yaml: desktop, feed, Slack, Discord and email channels."""
+    """The checked `notices` section of signer.yaml: desktop, feed, Slack, Discord, Teams and email channels."""
     if section is None:
         return None
-    keys = {"events", "desktop", "feed", "slack", "discord", "email", "view_url"}
+    keys = {"events", "desktop", "feed", "slack", "discord", "teams", "email", "view_url"}
     if not (isinstance(section, dict) and set(section) <= keys and isinstance(section.get("events", []), list)
             and set(section.get("events", [])) <= set(KINDS) and all(
                 isinstance(section.get(k, False), bool) for k in ("desktop", "feed"))
@@ -481,6 +482,7 @@ def load(section, base, path):
                          "view_url (https URL for remote channel links), "
                          "slack: {secret_file (holding the Slack webhook URL)}, "
                          "discord: {secret_file (holding the Discord webhook URL), events}, "
+                         "teams: {secret_file (holding the Teams Workflows webhook URL), events}, "
                          "email: {server, port, from, to, security, events, secret_file}}")
     view_url = _load_view_url(section["view_url"], path) if "view_url" in section else None
     url = _load_webhook_url(section["slack"], base, path, "slack") if section.get("slack") else None
@@ -489,6 +491,10 @@ def load(section, base, path):
         discord_url = _load_webhook_url(
             section["discord"], base, path, "discord", private=True, extra_keys=("events",))
         discord = {"url": discord_url, "events": _channel_events(section["discord"], path, "discord")}
+    teams = None
+    if "teams" in section:   # https and the start checks only: Microsoft moves the Workflows hosts
+        teams = {"url": _load_webhook_url(section["teams"], base, path, "teams", private=True, extra_keys=("events",)),
+                 "events": _channel_events(section["teams"], path, "teams")}
     email = None
     if section.get("email"):
         email = dict(section["email"])
@@ -525,12 +531,12 @@ def load(section, base, path):
         email = {"server": server, "port": port, "from": email["from"], "to": email["to"],
                  "security": security, "credentials": credentials, "events": events}
     return {"events": section.get("events") or list(KINDS), "desktop": section.get("desktop", False),
-            "feed": section.get("feed", False), "slack": url, "discord": discord, "email": email,
-            "view_url": view_url}
+            "feed": section.get("feed", False), "slack": url, "discord": discord, "teams": teams,
+            "email": email, "view_url": view_url}
 
 
 def targets(notices, data_dir):
-    """[(format, address, events)] for enabled desktop, feed, Slack, Discord and email notice channels."""
+    """[(format, address, events)] for enabled desktop, feed, Slack, Discord, Teams and email notice channels."""
     if not notices:
         return []
     events = set(notices["events"])
@@ -541,6 +547,8 @@ def targets(notices, data_dir):
     if notices.get("discord"):
         discord = notices["discord"]
         targets.append(("discord", discord["url"], set(discord["events"])))
+    if notices.get("teams"):
+        targets.append(("teams", notices["teams"]["url"], set(notices["teams"]["events"])))
     if notices.get("email"):
         email = dict(notices["email"])
         targets.append(("email", email, set(email.pop("events"))))

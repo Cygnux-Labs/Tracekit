@@ -112,6 +112,7 @@ signer.yaml:
               view_url: https://view.example.org/,   # optional: base URL for remote channel links (no token)
               slack: {secret_file: slack.url},
               discord: {secret_file: discord.url, events: [ask]},   # chmod 600; holds the Discord webhook URL
+              teams: {secret_file: teams.url, events: [ask]},   # chmod 600; holds the Teams Workflows webhook URL
               email: {server: smtp.example.org, port: 587, from: tracekit@example.org, to: ops@example.org,
                       security: starttls, secret_file: smtp.secret}}   # chmod 600; username and password, one per line
     suspensions: /shared/suspensions.json    # the operator-managed suspension list, shared by replicas (default

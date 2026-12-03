@@ -3,7 +3,7 @@ call, and every output function the model calls through an output tool, before i
 and records the outcome after.
 
     from tracekit.integrations.pydantic_ai import Tracekit
-    agent = Agent("openai:gpt-5", tools=[...], capabilities=[Tracekit(run)])
+    agent = Agent("openai:gpt-6.2-sol", tools=[...], capabilities=[Tracekit(run)])
 
 The signer decides the model's own arguments (`call.args`, its raw JSON or dict). A refused tool call never runs: the
 model gets Tracekit's reason as a denied tool result and the run goes on. A refused output function never runs either:
