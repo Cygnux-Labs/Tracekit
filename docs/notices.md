@@ -57,6 +57,7 @@ By default the dev signer tells you in two places, both with the link: **the age
 | Desktop | text only, no link: a notification on the machine the signer runs on, `osascript` on macOS, `notify-send` on Linux where it is installed; none on Windows. A click on it opens nothing (macOS gives it to Script Editor), so it ends `Open it: tracekit view --dev` (an ask names its own command) and is cut at a word, 200 characters | `TRACEKIT_NOTIFY=1` (also `on`, `true`, `yes`) for the dev signer; `desktop: true` in `signer.yaml` | the dev signer: leave it off, as it is by default; `TRACEKIT_NOTIFY=0` (also `off`, `false`, `no`) in the signer's environment turns it off whatever `signer.yaml` says |
 | Slack | the sentences as a Slack message, escaped, through an incoming-webhook URL | `slack: {secret_file: slack.url}` | leave `slack` out |
 | Discord | the sentences as a Discord webhook message, without the viewer token, Markdown/mention-escaped (`allowed_mentions` disabled, `flags: 4` suppressing embeds, split at 2,000 characters), through an `https://` webhook URL | `discord: {secret_file: discord.url}` | leave `discord` out |
+| Teams | the sentences as an Adaptive Card in a Teams channel or chat, without the viewer token, through a Workflows webhook URL (a flow that starts with "When a Teams webhook request is received"; the Office 365 connector webhooks are retired). Each sentence is a `TextRun`, which Microsoft documents as plain text; Tracekit breaks link and tag syntax anyway (a word joiner, U+2060, after every `]` and `<`), so a tool name like `[Approve](https://…)` reads the same but never becomes a link or a mention ([setup](#teams)). A batch over 20 KB goes out as several messages (Teams refuses one over 28 KB), and a sentence over 2,000 characters is cut in the middle | `teams: {secret_file: teams.url}` | leave `teams` out |
 | Email | the selected sentences as plain-text lines in an email, without the viewer token | `email: {server: smtp.example.org, from: tracekit@example.org, to: ops@example.org}` | leave `email` out |
 
 In `signer.yaml`:
@@ -66,10 +67,14 @@ notices:
   events: [ask, deny, doing, did, gap, incident]   # default: all six
   desktop: true
   feed: true
+  view_url: https://view.example.org/   # optional: base URL for Slack, Discord, Teams and email links (no token)
   slack:
     secret_file: slack.url     # relative to signer.yaml; holds the Slack incoming-webhook URL (https)
   discord:
     secret_file: discord.url   # relative to signer.yaml; holds the Discord webhook URL (https), chmod 600 on Unix
+    events: [ask]              # default: [ask]; any non-empty subset of the six kinds above
+  teams:
+    secret_file: teams.url     # relative to signer.yaml; holds the Teams Workflows webhook URL (https), chmod 600 on Unix
     events: [ask]              # default: [ask]; any non-empty subset of the six kinds above
   email:
     server: smtp.example.org
@@ -84,17 +89,34 @@ notices:
 Paths are relative to `signer.yaml`. SMTP credentials are accepted only from `secret_file`, never inline; on Unix the
 file must not be readable by group or other users (`chmod 600 smtp.secret`). A `secret_file` cannot be used with
 `security: none`: a loopback relay needs no AUTH, and AUTH is allowed only over TLS. Email uses verified TLS by default;
-`security: none` is accepted only for `localhost`, `127.0.0.1` or `::1`. Email and Discord each take their own non-empty
-`events` list, defaulting to `[ask]`; the top-level `notices.events` list does not apply to them, so a top-level
-`events: [deny]` still sends asks to email and Discord. After every email batch, the sender waits 30 seconds before taking the next batch,
+`security: none` is accepted only for `localhost`, `127.0.0.1` or `::1`. Email, Discord and Teams each take their own
+non-empty `events` list, defaulting to `[ask]`; the top-level `notices.events` list does not apply to them, so a top-level
+`events: [deny]` still sends asks to email, Discord and Teams. After every email batch, the sender waits 30 seconds before taking the next batch,
 so up to 100 waiting notices can share it; a newly queued ask ends that wait, and asks come first in each email. SMTP
 5xx refusal is permanent; 4xx, connection and TLS failures are retried. The signer warns once when delivery starts
 failing and again only after a successful delivery has cleared the failure.
 
+### Teams
+
+1. In Teams, open the channel's **⋯** menu and choose **Workflows**.
+2. Pick the template **Send webhook alerts to a channel** (for a chat, **Send webhook alerts to a chat**), choose where
+   it posts, and **Save**.
+3. Copy the URL the workflow shows into the file `teams.url` names, next to `signer.yaml`, and on Unix
+   `chmod 600 teams.url`. The URL is the secret: anyone holding it can post to the channel.
+
+Don't use the templates that take a request only from specific people or from people in your organization. They expect
+a signed-in caller, and the signer's posts carry no sign-in, so Workflows refuses every one (401 or 403) and every notice
+is dropped, with no line in the signer's log. To check delivery, open the flow's run history in the Workflows app (each
+batch of notices is one run), and watch `tracekit_signer_webhook_dropped_total` ([observability](observability.md)): a
+refused post is counted there as `failed`. A `202` from Workflows means it took the post, not that the card reached the
+channel ([limits](limits.md#signer-and-capture)).
+
 With no `notices` section a signer tells no one. With one, each channel is off unless named (`desktop` and `feed` default to
-false). The signer refuses to start on an unknown key or kind, when `discord:` has no value or empty `events`, when the Slack or
-Discord file holds non-ASCII/whitespace/control characters or doesn't hold an https URL (for Discord,
-`/api/webhooks/<id>/<token>`), when on Unix the Discord or SMTP secret file is readable by group or other users (`chmod 600`),
+false). The signer refuses to start on an unknown key or kind, on a `view_url` that isn't an `https://` URL or holds user
+credentials, a query, a fragment or non-ASCII/whitespace/control characters, when `discord:` or `teams:` has no value or
+empty `events`, when the Slack, Discord or Teams file holds non-ASCII/whitespace/control characters or doesn't hold an
+https URL (for Discord, `/api/webhooks/<id>/<token>`; any https host for Teams, since Microsoft moves the Workflows
+hosts), when on Unix the Discord, Teams or SMTP secret file is readable by group or other users (`chmod 600`),
 `security: none` is off loopback, or a server or address is not one host or one mailbox. The dev signer (`tracekit up`, or the first hook) has no `signer.yaml`: it tells with the feed, all six kinds, and with the desktop only under `TRACEKIT_NOTIFY=1`.
 
 `tracekit watch` follows the feed of the dev signer (`--data-dir DIR` another signer's) and prints each sentence as it comes,
@@ -102,9 +124,10 @@ as `HH:MM:SS sentence`, from the end of the file. `tracekit watch --all` prints 
 either with Ctrl-C. It first says on stderr which file it follows and whether anything has been told yet, so an empty feed isn't silence. Nothing in Tracekit trims the feed file.
 
 Delivery is the [webhook](webhooks.md) sender's: a queue off the signer's writer, so a slow channel never holds up a call;
-Slack and Discord are retried as a webhook is (a large Discord batch goes out as several messages of at most 2,000 characters
-each, cutting overlong lines in the middle so the sentence tail and `[see it: …]` link stay intact, retrying from the failed
-chunk rather than resending earlier ones, and waiting the server's `Retry-After` capped at 30 s on HTTP `429`), and email is
+Slack, Discord and Teams are retried as a webhook is (a large Discord or Teams batch goes out as several messages, of at
+most 2,000 characters for Discord and 20 KB for Teams, cutting overlong lines in the middle so the sentence tail and
+`[see it: …]` link stay intact, retrying from the failed chunk rather than resending earlier ones, and waiting the
+server's `Retry-After` capped at 30 s on HTTP `429`; Teams answers `429` past four requests a second), and email is
 retried too except for a permanent SMTP 5xx, counted as `refused`; only undelivered notices are counted in
 `tracekit_signer_webhook_dropped_total` ([observability](observability.md)). Delivery is best effort: the signed log is
 the evidence, the notice is a pointer to it.
@@ -120,8 +143,7 @@ The dev signer starts that viewer for you, in the background, when it starts:
 - It listens on `127.0.0.1` only, on port 7778 (`TRACEKIT_VIEW_PORT` changes it). A viewer already answering on the port is
   reused; if something else holds the port there is no viewer and no link.
 - Every request needs a token. The signer makes it once, in `<data_dir>/view.token` (0600), and writes the address with it to
-  `<data_dir>/view.url`. The feed's and the agent's window's links carry the token, so a link opens straight away on a click; Slack, Discord and email links have none,
-  because shared or remote channels aren't where a token belongs (and `127.0.0.1` only opens on your own machine).
+  `<data_dir>/view.url`. The feed's and the agent's window's links always keep this local URL with its token, so a link opens straight away on a click. Slack, Discord, Teams and email links never carry a token, because shared or remote channels aren't where a token belongs: when `notices.view_url` is set (for example `https://view.example.org/`, pointing at a [central viewer](viewer.md#central-viewer) or a TLS-fronted `tracekit view`), those remote channels link to `<view_url><fragment>` instead of `http://127.0.0.1:<port>/` and the person signs in to that viewer; without `notices.view_url`, they link to `http://127.0.0.1:<port>/<fragment>` (which only opens on your own machine).
 - The viewer's own output goes to `<data_dir>/view.log`: read it when no link appears. Starting can take up to 60 s on a slow
   machine; until the address file exists, sentences say ``[see it: run `tracekit view --dev`]``, the command that opens the
   same view.
@@ -129,7 +151,7 @@ The dev signer starts that viewer for you, in the background, when it starts:
 - It is read-only: it shows runs and approvals and answers nothing. Answering a held call is the approvals page with a
   signed-in approver, or `tracekit approvals approve` ([approvals](approvals.md)).
 
-A signer that isn't the dev signer starts no viewer, so its sentences carry the `run tracekit view --dev` pointer, not a link.
+A signer that isn't the dev signer starts no viewer, so without `notices.view_url` its sentences carry the `run tracekit view --dev` pointer, not a link; with `notices.view_url`, Slack, Discord, Teams and email still link directly to that viewer.
 
 ## Claude Code's own lines
 

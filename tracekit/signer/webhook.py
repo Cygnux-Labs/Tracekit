@@ -16,9 +16,9 @@ instead: a cursor over the record log that moves only once the endpoint took a b
 once, across outages and restarts, as OCSF Incident Findings (class 2005, `finding_info_list[0].uid` the incident id) or
 Slack messages. Operator notes (`reason`) never leave.
 
-The same Sender delivers signer notices to desktop, feed, Slack, Discord and email channels. Email uses SMTP with verified TLS,
-or plaintext to a loopback relay with `security: none`; its credentials come from notice.py's checked secret file
-settings.
+The same Sender delivers signer notices to desktop, feed, Slack, Discord, Teams and email channels. Email uses SMTP
+with verified TLS, or plaintext to a loopback relay with `security: none`; its credentials come from notice.py's checked
+secret file settings.
 """
 import hashlib
 import hmac
@@ -181,6 +181,43 @@ def _discord_chunks_counted(lines, limit=DISCORD_MAX):
     return chunks
 
 
+TEAMS_MAX, TEAMS_LINE = 20000, 2000   # bytes of one Teams message (Teams refuses one over 28 KB); characters of a line
+
+
+_TEAMS_BREAK = str.maketrans({"]": "]\u2060", "<": "<\u2060"})   # a word joiner: reads the same, never parses
+
+
+def _teams_text(text):
+    """`text` with Markdown link and tag syntax broken: a word joiner after every `]` and `<`, so `[x](url)`, `<url>`
+    and `<at>` never parse. Microsoft documents a TextRun as plain text, but its Workflows page says card text supports
+    basic Markdown, and a TextRun has rendered it on iOS: a tool name must not become a link either way."""
+    return text.translate(_TEAMS_BREAK)
+
+
+def _teams(lines):
+    """One Teams message: an Adaptive Card of one RichTextBlock per line, each a single TextRun (no mention without
+    the entities this never sends, and no button: nothing but text)."""
+    body = [{"type": "RichTextBlock", "inlines": [{"type": "TextRun", "text": line}]} for line in lines]
+    return json.dumps({"type": "message", "attachments": [{
+        "contentType": "application/vnd.microsoft.card.adaptive",
+        "content": {"$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "type": "AdaptiveCard",
+                    "version": "1.2", "body": body}}]},
+        ensure_ascii=False).encode("utf-8", "replace")   # a line stays < 8 KB; a lone surrogate can't drop a batch
+
+
+def _teams_parts(lines, limit=TEAMS_MAX):
+    """[(message, line count)] of `lines`, each at most `limit` bytes, so a retry resumes at the part that failed."""
+    parts, current = [], []
+    for line in lines:
+        if current and len(_teams(current + [line])) > limit:
+            parts.append((_teams(current), len(current)))
+            current = []
+        current.append(line)
+    if current:
+        parts.append((_teams(current), len(current)))
+    return parts
+
+
 class _Status(int):
     """HTTP status integer carrying optional capped `retry_after` seconds from a 429 response."""
 
@@ -308,11 +345,13 @@ class Sender:
     """POSTs the OCSF events of the records given to `put` that fall under `events` to `url`. `dropped`: a metrics
     Counter by reason (queue_full, failed, refused, shutdown)."""
 
-    def __init__(self, url, events, secret, dropped, fmt="ocsf", home=None, person_wait_s=None, holds=None):
-        """`fmt`: ocsf, or a notice.py channel (desktop, feed, slack, discord, email): `events` are then notice kinds,
-        and `url` the channel's address (a file, URL, or email settings)."""
+    def __init__(self, url, events, secret, dropped, fmt="ocsf", home=None, person_wait_s=None, holds=None,
+                 view_url=None):
+        """`fmt`: ocsf, or a notice.py channel (desktop, feed, slack, discord, teams, email): `events` are then notice
+        kinds, and `url` the channel's address (a file, URL, or email settings)."""
         self.url, self.events, self.secret, self.dropped, self.fmt = url, set(events), secret, dropped, fmt
         self.home = home   # the data dir whose viewer a notice links to (notice.see)
+        self.view_url = view_url   # explicit https viewer base URL for remote channels (never carries a token)
         self.words = notice.Words(person_wait_s, holds) if fmt != "ocsf" else None
         self._email_warned = self._send_warned = False
         self._q, self._stop, self._wake = queue.Queue(QUEUE), threading.Event(), threading.Event()
@@ -421,28 +460,36 @@ class Sender:
         return json.dumps([r["said"] for r in batch]).encode()   # [sentence, viewer fragment]
 
     def _parts(self, batch):
-        """List of `(body_bytes, record_count)` to send for `batch`; Discord chunks once so retries resume per chunk."""
+        """List of `(body_bytes, record_count)` to send for `batch`; Discord and Teams chunk once so retries resume per
+        chunk."""
         if self.fmt == "discord":
-            lines = [_discord_line(t, notice.see(self.home, frag, token=False)) for t, frag in (r["said"] for r in batch)]
+            lines = [_discord_line(t, notice.see(self.home, frag, token=False, view_url=self.view_url))
+                     for t, frag in (r["said"] for r in batch)]
             return [(json.dumps({"content": chunk, "allowed_mentions": {"parse": []},
                                  "flags": DISCORD_FLAGS}).encode(), n) for chunk, n in _discord_chunks_counted(lines)]
+        if self.fmt == "teams":   # Discord's middle cut, unescaped: the sentence's end and its link stay
+            return _teams_parts([_discord_truncate(
+                _teams_text(t), f" {notice.see(self.home, frag, token=False, view_url=self.view_url)}", TEAMS_LINE)
+                for t, frag in (r["said"] for r in batch)])
         return [(self._body(batch), len(batch))]
 
     def _send(self, body):
         """The status of delivering `body`: a POST, or 200 once a local channel has it (a failure there is 500: retried)."""
         if self.fmt == "ocsf":
             return post(self.url, body, self.secret)
-        if self.fmt == "discord":
+        if self.fmt in ("discord", "teams"):
             return post(self.url, body)
         said = json.loads(body)
         if self.fmt == "email":
             config = dict(self.url, subject=EMAIL_ASK_SUBJECT if any(kind == "ask" for _, _, kind in said)
                           else EMAIL_SUBJECT)
-            texts = [f"{text} {notice.see(self.home, frag, token=False)}" for text, frag, _ in said]
+            texts = [f"{text} {notice.see(self.home, frag, token=False, view_url=self.view_url)}"
+                     for text, frag, _ in said]
             return email(config, texts, self._email_failure)
-        # Only local channels carry the viewer token; shared channels never do.
-        token = self.fmt in ("desktop", "feed")
-        texts = [f"{t} {notice.see(self.home, frag, token=token)}" for t, frag in said]
+        # Only local channels carry the viewer token; shared channels never do, and use view_url when configured.
+        local = self.fmt in ("desktop", "feed")
+        texts = [f"{t} {notice.see(self.home, frag, token=local, view_url=None if local else self.view_url)}"
+                 for t, frag in said]
         if self.fmt == "slack":
             return post(self.url, json.dumps({"text": "\n".join(_slack(t) for t in texts)}).encode())
         try:

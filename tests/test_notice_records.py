@@ -4,14 +4,16 @@ that ran read a field the signer never wrote, and a hand-made record passed)."""
 import itertools
 import json
 import os
+import threading
 import time
 import unittest
+from unittest import mock
 
 from test_reviews import ME
 from test_signer_service import tmpdir
 from tracekit.format.canon import event_hash
 from tracekit.policy2.engine import Engine
-from tracekit.signer import notice, service as svc
+from tracekit.signer import notice, service as svc, webhook
 from tracekit.spool import Spool
 
 POLICY = Engine({"ask": [{"id": "TEST-PAY", "tool": "pay", "pattern": "^"}],
@@ -153,3 +155,41 @@ class Told(unittest.TestCase):
         self.assertEqual(gap, "The record has a gap: stream s skipped client_seq 1..2.")
         self.assertRegex(outage, r"^Tracekit's signer was down \S+; your agent made 2 calls then \(2 blocked\)\. ")
         self.assertNotIn("echo", outage)
+
+    def test_view_url_from_notices_config_reaches_remote_channel_via_signer_service(self):
+        d = tmpdir(self)
+        with open(os.path.join(d, "slack.url"), "w", encoding="utf-8") as f:
+            f.write("https://hooks.slack.test/T/B/x\n")
+        with open(os.path.join(d, notice.URL_FILE), "w", encoding="utf-8") as f:
+            f.write("http://127.0.0.1:7778/?token=local-tok")
+        loaded = notice.load(
+            {"feed": True, "view_url": "https://view.example.org/", "slack": {"secret_file": "slack.url"}},
+            d,
+            "signer.yaml",
+        )
+        sent = []
+        delivered = threading.Event()
+
+        def fake_post(url, body, secret=None):
+            sent.append((url, json.loads(body)))
+            delivered.set()
+            return 200
+
+        with mock.patch.object(webhook, "post", side_effect=fake_post):
+            signer = svc.SignerService(d, policy=POLICY, grace_s=0, fsck_every_s=0, notices=loaded)
+            self.addCleanup(signer.close)
+            run = signer.call(ME, "register_run", {"request_id": "vr-1", "agent": {"name": "a"}})
+            signer.call(ME, "decide", {"request_id": "vr-2", "run_id": run["run_id"], "run_token": run["run_token"],
+                                       "stream": "s", "client_seq": 0, "tool_call_id": "tc-1", "tool": "wipe",
+                                       "args_source": "parsed", "args": ARGS})
+            self.assertTrue(delivered.wait(5), "Slack notice was not posted by SignerService")
+            signer.close()
+
+        self.assertEqual(sent[0][0], "https://hooks.slack.test/T/B/x")
+        slack_text = sent[0][1]["text"]
+        self.assertIn(f"[see it: https://view.example.org/#call={run['run_id']}:", slack_text)
+        self.assertNotIn("local-tok", slack_text)
+        self.assertNotIn("127.0.0.1", slack_text)
+        with open(os.path.join(d, notice.FEED), encoding="utf-8") as f:
+            feed_text = json.loads(f.readline())["text"]
+        self.assertIn(f"[see it: http://127.0.0.1:7778/?token=local-tok#call={run['run_id']}:", feed_text)

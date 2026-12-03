@@ -249,7 +249,7 @@ exit code, and nothing is held or denied on it.
 
 ```bash
 tracekit analyze --v2 --review                                   # a reviewer of another family, if configured
-tracekit analyze --v2 --review --review-model gpt-5 \
+tracekit analyze --v2 --review --review-model gpt-6.2-sol \
     --review-url https://api.openai.com/v1/chat/completions      # $OPENAI_API_KEY
 tracekit analyze --v2 --review --review-model qwen3-coder \
     --review-url http://localhost:8000/v1/chat/completions      # a model server on this machine
@@ -289,8 +289,8 @@ tracekit analyze --v2 --review --review-gateway \
   as a limit. The analyzer reads each model's family from its name (`claude`: anthropic, `gpt` or `o3`: openai,
   `gemini`: google, ...). Without `--review-model` and `--review-url` it picks, of the reviewers configured, the first
   of another family than the agent's: the one `TRACEKIT_REVIEW_MODEL` and `TRACEKIT_REVIEW_URL` name (a model of
-  your own), then Anthropic's (`claude-opus-5-5`, with `ANTHROPIC_API_KEY`), then OpenAI's (`gpt-5`, with
-  `OPENAI_API_KEY`). So a Claude agent is reviewed by `gpt-5` once `OPENAI_API_KEY` is set, and a GPT agent by
+  your own), then Anthropic's (`claude-opus-5-5`, with `ANTHROPIC_API_KEY`), then OpenAI's (`gpt-6.2-sol`, with
+  `OPENAI_API_KEY`). So a Claude agent is reviewed by `gpt-6.2-sol` once `OPENAI_API_KEY` is set, and a GPT agent by
   Claude. With none of another family configured it uses the first configured (else Anthropic's, as before) and
   warns that the reviewer shares the agent's family, naming the setting that would pick another. Each provider gets
   only its own key; `TRACEKIT_REVIEW_API_KEY` goes only to the endpoint you name.
@@ -424,6 +424,10 @@ a sensor's records, `shown.effects` maps each effect's `run_seq` to `{call, how,
 `window`, `process` or `path`; `status`: `explained`, `found` or a not-checkable reason), and `shown.effect_window` holds
 `grace_s`, `skew_s`, `skips` and, when the clocks disagree, `skew_seen` (`ahead_s` or `behind_s`, `record`,
 `suggest_s`).
+A finding of a claim or denial the record contradicts (TK-X205, TK-X101..X104, TK-X111..X114) has
+`shown.details[].said`: `{quote, did}`, the agent's sentence and what the record shows, and `shown.claims` counts the
+model messages that claimed or denied something; `tracekit last` and the viewer make their Said vs did line of them
+([viewer](viewer.md#pages-and-a-runs-views)).
 
 ### Signed findings
 

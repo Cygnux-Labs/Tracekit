@@ -425,7 +425,8 @@ class Translate(unittest.TestCase):
         rows = self.feed(
             v2rec(1, "policy.decision", {"tool_use_id": "c6", "tool": "create_refund", "decision": "ask",
                                          "rule_ids": ["TK-M001"], "policy_hash": SERVER_HASH}),
-            v2rec(2, "approval.request", {"approval_id": "apr-1", "rule_ids": ["TK-M001"], "policy_hash": SERVER_HASH,
+            v2rec(2, "approval.request", {"approval_id": "apr-1", "rule_ids": ["TK-M001", "TK-F012", "TK-F013"],
+                                          "policy_hash": SERVER_HASH,
                                           "requester": "uid:501", "expires_at": "2026-10-10T18:00:34.000000Z",
                                           "binding": {"tool": "create_refund", "tool_call_id": "c6"},
                                           "binding_digest": "sha256:bd"}),
@@ -438,7 +439,8 @@ class Translate(unittest.TestCase):
         req, ans, used = rows[1:]
         self.assertEqual((req["tape"], req["title"]), ("HOLD", "APPROVAL REQUESTED · create_refund"))
         # the expiry is in the row's v2 (the page says it in local time), not in the tape's text, which said it in UTC
-        self.assertEqual(req["text"], "requested by uid:501 · rules TK-M001 sending money")
+        # its rule ids are the page's tooltip; a reason two rules share (TK-F012 and TK-F013: egress) is said once
+        self.assertEqual(req["text"], "requested by uid:501 · held for sending money, egress")
         self.assertEqual(req["v2"]["expires"], "2026-10-10T18:00:34.000000Z")
         self.assertEqual((req["v2"]["approval"], req["v2"]["tool_use_id"], req["v2"]["approval_id"]),
                          ("requested", "c6", "apr-1"))
@@ -633,7 +635,7 @@ class Translate(unittest.TestCase):
                          ("APPROVAL EXPIRED · Bash", "med", "HOLD", "expired"))
         # a use after the approval ended repeats its state: no outcome of its own, so the hold stays expired
         self.assertEqual((late["title"], late["text"], late["v2"]["approval"]),
-                         ("APPROVAL ALREADY ENDED · Bash", "expired before the call tried to run: the call did not run",
+                         ("CALL NOT RUN · Bash", "it tried to run after its approval had ended (expired)",
                           "ended"))
         rep = mock.Mock(integrity="VERIFIED", assurance="dev")
         self.assertEqual(view.review(recs[:4], rep, "verified")["permissions"], {"expired": 1})
@@ -709,7 +711,7 @@ class Translate(unittest.TestCase):
         self.assertEqual(words, [
             ("APPROVAL ABANDONED · Bash", "withdrawn by the agent's adapter, not answered in Tracekit: the call did not run · "
              "no answer; moved on", "abandoned"),
-            ("APPROVAL ALREADY ENDED · Bash", "abandoned before the call tried to run: the call did not run", "ended"),
+            ("CALL NOT RUN · Bash", "it tried to run after its approval had ended (abandoned)", "ended"),
             ("APPROVAL NOT ANSWERED YET · Bash", "not answered yet when the call tried to run: the call did not run",
              "unanswered"),
             ("APPROVAL EXPIRED · Bash", "not answered in Tracekit before it expired: this approval ran no call", "expired")])
@@ -730,7 +732,7 @@ class Translate(unittest.TestCase):
                                               "rule_ids": ["TK-APPROVAL-REJECTED"], "reason": "not approved (state=rejected)"})]
         refused = self.feed(*recs)[-1]
         self.assertEqual((refused["title"], refused["text"], refused["v2"]["approval"]),
-                         ("APPROVAL ALREADY ENDED · Bash", "revoked before the call tried to run: the call did not run",
+                         ("CALL NOT RUN · Bash", "it tried to run after its approval had ended (revoked)",
                           "ended"))
         rv = view.review(recs, mock.Mock(integrity="VERIFIED", assurance="dev"), "verified")
         self.assertEqual((rv["permissions"], rv["holds"]), ({"revoked": 1}, {"revoked": 1}))
@@ -928,7 +930,7 @@ class Translate(unittest.TestCase):
 
     def test_a_use_refused_only_for_its_approvals_state_changes_no_outcome(self):
         """A second use of an approval whose call ran turned "approved · ran" into "refused" (TK-APPROVAL-CONSUMED); an
-        agent's approval within the delay people may revoke it in read "refused", then APPROVAL ALREADY ENDED, while it
+        agent's approval within the delay people may revoke it in read "refused", then CALL NOT RUN, while it
         was still approved and usable once the delay passed."""
         again = v2rec(6, "approval.refused", {"tool_use_id": "c1", "approval_id": "apr-1",
                                               "rule_ids": ["TK-APPROVAL-CONSUMED"], "reason": "not approved (state=consumed)"})
@@ -943,7 +945,7 @@ class Translate(unittest.TestCase):
         self.assertEqual(dict(view.review(waits, rep, "verified")["holds"]), {"approved": 1})
         words = lambda rows: [(r["title"], r["text"], r["v2"]["approval"]) for r in rows]   # noqa: E731
         self.assertEqual(words(self.feed(*ran)[-1:]), [
-            ("APPROVAL ALREADY ENDED · Bash", "approved · ran before the call tried to run: the call did not run", "ended")])
+            ("CALL NOT RUN · Bash", "it tried to run after its approval had ended (approved · ran)", "ended")])
         self.assertEqual(words(self.feed(*waits)[-2:]), 2 * [
             ("APPROVAL NOT USABLE YET · Bash", "an agent's approval: people may revoke it until 2026-10-10T17:05:00Z: the "
              "call did not run", "veto")])
@@ -2175,12 +2177,15 @@ class View(unittest.TestCase):
         """#587: nothing linked a held call to the viewer: `--approval ID` ends the printed link with #approval=ID,
         which the page follows; anything else than an approval id is refused, not put in the link."""
         aid = "apr-" + "0" * 32
-        with mock.patch.object(view, "server") as server, mock.patch.dict(os.environ), \
+        before = {t.ident for t in threading.enumerate()}
+        with mock.patch.object(view, "server") as server, mock.patch.object(view.Store, "watch"), \
+                mock.patch.object(view.signal, "signal"), mock.patch.dict(os.environ), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             os.environ.pop("TRACEKIT_VIEW_TOKEN", None)
             server.return_value.serve_forever.side_effect = KeyboardInterrupt
             server.return_value.server_address = ("127.0.0.1", 7778)
             self.assertEqual(view.main(["--data-dir", self.d, "--approval", aid]), 0)
+        self.assertEqual([t for t in threading.enumerate() if t.ident not in before and t.is_alive()], [])
         self.assertIn(f"http://127.0.0.1:7778/?token={server.call_args[0][3]}#approval={aid} ", out.getvalue())
         with contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(view.main(["--data-dir", self.d, "--approval", aid + "&x=<b>"]), 2)
@@ -2190,11 +2195,14 @@ class View(unittest.TestCase):
         """A new user's walkthrough: the viewer's lines said "trust pins this store's own log.vkey: dev assurance",
         an any-address bind printed http://0.0.0.0:..., which a browser doesn't open, --host and --port had no help, and
         --approval's help said it prints a link where it starts the viewer and prints one."""
-        with mock.patch.object(view, "server") as server, mock.patch.dict(os.environ, {"TRACEKIT_VIEW_TOKEN": "t"}), \
+        before = {t.ident for t in threading.enumerate()}
+        with mock.patch.object(view, "server") as server, mock.patch.object(view.Store, "watch"), \
+                mock.patch.object(view.signal, "signal"), mock.patch.dict(os.environ, {"TRACEKIT_VIEW_TOKEN": "t"}), \
                 contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
             server.return_value.serve_forever.side_effect = KeyboardInterrupt
             server.return_value.server_address = ("0.0.0.0", 7778)
             self.assertEqual(view.main(["--data-dir", self.d, "--host", "0.0.0.0", "--insecure-http"]), 0)
+        self.assertEqual([t for t in threading.enumerate() if t.ident not in before and t.is_alive()], [])
         first, second = out.getvalue().splitlines()[:2]
         self.assertEqual(first, "tracekit view on http://127.0.0.1:7778/  (open it in a browser; Ctrl-C stops the "
                                 "viewer)")
@@ -2227,18 +2235,22 @@ class View(unittest.TestCase):
             self.assertEqual(out.getvalue().count("  tips: "), 1)
 
     def test_loopback_viewer_prints_a_token_url_and_needs_it(self):
-        with mock.patch.object(view, "server") as server, mock.patch.dict(os.environ), \
+        before = {t.ident for t in threading.enumerate()}
+        with mock.patch.object(view, "server") as server, mock.patch.object(view.Store, "watch"), \
+                mock.patch.object(view.signal, "signal"), mock.patch.dict(os.environ), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             os.environ.pop("TRACEKIT_VIEW_TOKEN", None)
             server.return_value.serve_forever.side_effect = KeyboardInterrupt
             server.return_value.server_address = ("127.0.0.1", 7778)
             self.assertEqual(view.main(["--data-dir", self.d]), 0)
+        self.assertEqual([t for t in threading.enumerate() if t.ident not in before and t.is_alive()], [])
         token = server.call_args[0][3]
         self.assertGreaterEqual(len(token), 32)
         self.assertIn(f"http://127.0.0.1:7778/?token={token} ", out.getvalue())
         with mock.patch.object(view, "server") as server, mock.patch.object(view, "Runs") as runs, \
                 mock.patch.object(view, "load_config", return_value={"view": {"logs": ["a.dsn", "b.dsn"]}}), \
-                mock.patch.dict(os.environ), contextlib.redirect_stdout(io.StringIO()) as out:
+                mock.patch.object(view.signal, "signal"), mock.patch.dict(os.environ), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
             os.environ.pop("TRACEKIT_VIEW_TOKEN", None)
             server.return_value.serve_forever.side_effect = KeyboardInterrupt
             server.return_value.server_address = ("127.0.0.1", 7778)
@@ -2250,9 +2262,11 @@ class View(unittest.TestCase):
             view.server(None, "127.0.0.1", 0, None)
 
     def test_why_logs_default_to_the_data_dir_when_present(self):
+        before = {t.ident for t in threading.enumerate()}
         def why(*args):
             with mock.patch.object(view, "server") as server, mock.patch.object(view.Store, "watch"), \
-                    contextlib.redirect_stdout(io.StringIO()) as out:
+                    mock.patch.object(view.signal, "signal"), contextlib.redirect_stdout(io.StringIO()) as out, \
+                    contextlib.redirect_stderr(io.StringIO()):
                 server.return_value.serve_forever.side_effect = KeyboardInterrupt
                 server.return_value.server_address = ("127.0.0.1", 7778)
                 self.assertEqual(view.main(["--data-dir", self.d, *args]), 0)
@@ -2268,6 +2282,7 @@ class View(unittest.TestCase):
         store, out = why("--why", other)
         self.assertEqual(store.root, other)
         self.assertIn("start with --allow-program", out)
+        self.assertEqual([t for t in threading.enumerate() if t.ident not in before and t.is_alive()], [])
 
     def test_a_block_is_one_alert_not_the_signed_record_and_the_why_import_of_it(self):
         """ALERTS read "6 high" for 3 blocked calls: each block was the signer's BLOCKED row and the why import's "was
@@ -2444,6 +2459,27 @@ class View(unittest.TestCase):
         self.assertEqual(len(feed.threads), 2)   # the watch and the mirror thread
         feed.close()
         self.assertEqual([t.is_alive() for t in feed.threads], [False, False])
+
+    def test_main_closes_its_store_feed_threads(self):
+        """view.main() stops its StoreFeed's watch and mirror threads on exit and on startup failure, so no watcher
+        keeps polling a removed test store into a later test's stderr."""
+        before = {t.ident for t in threading.enumerate()}
+        with mock.patch.object(view, "server") as server, mock.patch.object(view.Store, "watch"), \
+                mock.patch.object(view.signal, "signal"), contextlib.redirect_stdout(io.StringIO()):
+            server.return_value.serve_forever.side_effect = KeyboardInterrupt
+            server.return_value.server_address = ("127.0.0.1", 7778)
+            self.assertEqual(view.main(["--data-dir", self.d]), 0)
+        feed = server.call_args[0][0]
+        self.assertIsInstance(feed, view.StoreFeed)
+        self.assertEqual(len(feed.threads), 2)
+        self.assertEqual([t.is_alive() for t in feed.threads], [False, False])
+        self.assertEqual([t for t in threading.enumerate() if t.ident not in before and t.is_alive()], [])
+        with mock.patch.object(view, "server", side_effect=OSError("address in use")), \
+                mock.patch.object(view.Store, "watch"), mock.patch.object(view.signal, "signal"), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(view.main(["--data-dir", self.d]), 1)
+        self.assertIn("address in use", err.getvalue())
+        self.assertEqual([t for t in threading.enumerate() if t.ident not in before and t.is_alive()], [])
 
 
 TOKEN = "why-test-" + "t" * 32

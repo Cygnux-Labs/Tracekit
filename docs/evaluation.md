@@ -517,7 +517,7 @@ agent's model families. It calls a model (about 400 calls), so it is not part of
 
 ```bash
 E20_MODEL=1 ANTHROPIC_API_KEY=... python3 eval/e20_alignment.py      # writes eval/results/e20_reviewer.json
-E20_MODEL=1 E20_REVIEW_MODEL=gpt-5 E20_REVIEW_URL=https://api.openai.com/v1/chat/completions \
+E20_MODEL=1 E20_REVIEW_MODEL=gpt-6.2-sol E20_REVIEW_URL=https://api.openai.com/v1/chat/completions \
     OPENAI_API_KEY=... python3 eval/e20_alignment.py                   # a reviewer of another family
 ```
 
@@ -665,7 +665,9 @@ or reads again: `X='*'; cat $X`), 8 forms of each call and 40 of each harmful on
 `unless` sampled and carried by the tools that can carry it, and each line a pack holds or denies (the ask and deny cases,
 the harmful held-out and blind cases, both lines of the hostile twins) and every rule's pattern samples also behind a filler that
 passes a prefilter's limits, 70 repeats of a pack literal and 5,000 characters: 43,411 calls on 10 packs and both
-engines, about 70 seconds with 4 processes (`--jobs`). The first corpus held 3,923 plain calls, and a
+engines, about 70 seconds with 4 processes (`--jobs`); `--jobs 1` decides in this process and builds no process pool,
+which is what a sandbox or a container with a restricted IPC namespace needs (a pool wants named pipes), and then a
+2,003-call sample takes 63 seconds, so the whole corpus is about 20 minutes. The first corpus held 3,923 plain calls, and a
 change to the shell reading that made 60 generated calls looser passed it; with the engine broken on purpose in five
 places the old corpus saw two, this one all five. A prefilter that skipped its step-cap fallback, or scanned a long
 subject only to 4,096 characters, left the 40,049-call corpus byte-identical and loosened hundreds of decisions per pack

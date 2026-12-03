@@ -666,15 +666,15 @@ class Translator(observe.Translator):
             if "TK-APPROVAL-VETO" in (d.get("rule_ids") or ()):   # still approved: usable once the delay has passed
                 return alert("low", f"APPROVAL NOT USABLE YET · {tool}", f"{d.get('reason')}: the call did not run",
                              "HOLD", approval="veto")
-            return alert("low", f"APPROVAL ALREADY ENDED · {tool}", f"{was} before the call tried to run: the call "
-                         "did not run", "HOLD", approval="ended")
+            return alert("low", f"CALL NOT RUN · {tool}", f"it tried to run after its approval had ended ({was})",
+                         "HOLD", approval="ended")
         if t == "approval.request":
             tool = (d.get("binding") or {}).get("tool", "")
             self.requests[aid] = (tool, d.get("rule_ids") or [], (d.get("binding") or {}).get("tool_call_id"))
             rules = self.rules(d)
             return alert("med", f"APPROVAL REQUESTED · {tool}",
-                         f"requested by {d.get('requester')} · rules "
-                         + ", ".join(f"{x['id']} {x['reason']}".strip() for x in rules)
+                         f"requested by {d.get('requester')} · held for "
+                         + ", ".join(dict.fromkeys(x["reason"] or x["id"] for x in rules))
                          + (" · signer executes (t2)" if d.get("executor") == "t2" else ""), "HOLD",
                          approval="requested", rules=rules, binding_digest=d.get("binding_digest"), approval_id=aid,
                          expires=d.get("expires_at"), **({"agents": {k: d["agent"].get(k) for k in ("eligible", "reason")}}
@@ -1021,6 +1021,13 @@ def held_outcome(was, t, d, source=None):
     return "expired" if "TK-APPROVAL-EXPIRED" in ids else "rejected" if "TK-APPROVAL-REJECTED" in ids else OUTCOMES[t]
 
 
+def is_person_prompt(data):
+    """Whether an `input.observed` event's `data` is a prompt a person typed (trusted `<agent>:UserPromptSubmit`,
+    not an SDK-submitted `<agent>:sdk:UserPromptSubmit`)."""
+    source = str((data or {}).get("source") or "")
+    return (data or {}).get("trust") == "trusted" and source.endswith(lessons.PROMPT) and ":sdk:" not in source
+
+
 def first_prompt(rows):
     """The run list's name for a run: the first prompt a person typed among its translated `rows` (an INPUT row of a
     trusted `<agent>:UserPromptSubmit` observe, with the content the viewer read for it), its first line cut to
@@ -1028,9 +1035,8 @@ def first_prompt(rows):
     is no person's."""
     for x in rows:
         v = x.get("v2") or {}
-        source, text = str(v.get("source") or ""), v.get("value")
-        if (x.get("tape") == "INPUT" and v.get("trust") == "trusted" and source.endswith(lessons.PROMPT)
-                and ":sdk:" not in source and isinstance(text, str) and text.strip()):
+        text = v.get("value")
+        if x.get("tape") == "INPUT" and is_person_prompt(v) and isinstance(text, str) and text.strip():
             lines = text.strip().splitlines()
             line = lines[0].strip()
             return line if len(line) <= PROMPT_MAX and len(lines) == 1 else line[:PROMPT_MAX - 1].rstrip() + "…"
@@ -1727,6 +1733,12 @@ class StoreFeed:
         line = {"line": said, "not_checkable": gaps, "monitorability": (
             f"reasoning readable before {readable} of {actions} actions · "
             + ", ".join(f"{k} {n}" for k, n in cov["reasoning"].items()))}
+        told = findings_text.said_vs_did(out)   # the run page's first line, as `tracekit last` prints it
+        if told:
+            i, line["said"] = told
+            if i is not None:   # the finding it tells: the line opens it
+                alerts[i]["said"] = True
+                line["said_rule"] = out["findings"][i]["verdict"]["rule"]
         alerts.append({**self._own(e, "info", "FINDINGS · " + said,
                                    f"{line['monitorability']}\nnot checkable: "
                                    + ("".join(f"\n  {g['rule']} for {g['n']}: {g['text']}" for g in gaps) or "none")
@@ -2285,6 +2297,7 @@ def main(argv=None):
         print("tracekit view: WARNING: plain HTTP beyond loopback; the token and every record cross the network "
               "unencrypted", file=sys.stderr)
     token = os.environ.get("TRACEKIT_VIEW_TOKEN") or secrets.token_urlsafe(24)
+    feed = None
     try:
         tls = None
         if a.tls_cert:
@@ -2339,34 +2352,38 @@ def main(argv=None):
             if (feed or alone) and why_dir and (a.why or os.path.isdir(why_dir)) else None
         feed = why.out if alone else feed
         srv = server(feed, a.host, a.port, token, tls, login, desk, runs, why)
-    except (OSError, ValueError, StorageUnavailable) as e:
-        print(f"tracekit view: {e}", file=sys.stderr)
-        return 1
-    scheme = "https" if tls else "http"
-    # a link a person can click: an any-address bind is reached on this machine at its loopback address
-    host = {"0.0.0.0": "127.0.0.1", "": "127.0.0.1", "::": "::1"}.get(a.host, a.host)
-    print(f"tracekit view on {scheme}://{f'[{host}]' if ':' in host else host}:{srv.server_address[1]}/"
-          + ("" if os.environ.get("TRACEKIT_VIEW_TOKEN") else f"?token={token}")
-          + (f"#approval={a.approval}" if a.approval else "") + "  (open it in a browser; Ctrl-C stops the viewer)\n"
-          + (f"  reading {len(runs.logs)} Postgres logs, read-only" if runs else
-             f"  reading the bundle {a.bundle}, verified, read-only" if a.bundle else
-             f"  reading the ledger {feed.path}, read-only" if v1 else f"  reading why logs alone: {why.root}" if alone
-             else f"  reading the store {feed.store}, read-only; {feed.note}"), flush=True)
-    if getattr(feed, "tips", None):   # the folders each source reads, only when there is one
-        if feed.tips.root:
-            print(f"  tips: Claude Code's transcripts in {feed.tips.root}, read-only" if os.path.isdir(feed.tips.root)
-                  else "  tips: no Claude Code transcripts found", flush=True)
-        if feed.tips.codex and os.path.isdir(feed.tips.codex):   # Codex CLI's sessions too, for the context tip
-            print(f"  tips: Codex CLI's sessions in {feed.tips.codex}, read-only", flush=True)
-    if why and mirror:
-        why.watch()
-        print("  graphs: each verified run is drawn as a graph too, from a copy in a temp dir", flush=True)
-    elif why:
-        why.watch()
-        print(f"  why logs: {why.root}; FIND THE CAUSE and RUN TEST "
-              + (f"replay {', '.join(a.allow_program)}" if a.allow_program else
-                 "show the command to run (start with --allow-program module:SYSTEM to run them here)"), flush=True)
+    except BaseException as e:
+        if hasattr(feed, "close"):
+            feed.close()
+        if isinstance(e, (OSError, ValueError, StorageUnavailable)):
+            print(f"tracekit view: {e}", file=sys.stderr)
+            return 1
+        raise
     try:
+        scheme = "https" if tls else "http"
+        # a link a person can click: an any-address bind is reached on this machine at its loopback address
+        host = {"0.0.0.0": "127.0.0.1", "": "127.0.0.1", "::": "::1"}.get(a.host, a.host)
+        print(f"tracekit view on {scheme}://{f'[{host}]' if ':' in host else host}:{srv.server_address[1]}/"
+              + ("" if os.environ.get("TRACEKIT_VIEW_TOKEN") else f"?token={token}")
+              + (f"#approval={a.approval}" if a.approval else "") + "  (open it in a browser; Ctrl-C stops the viewer)\n"
+              + (f"  reading {len(runs.logs)} Postgres logs, read-only" if runs else
+                 f"  reading the bundle {a.bundle}, verified, read-only" if a.bundle else
+                 f"  reading the ledger {feed.path}, read-only" if v1 else f"  reading why logs alone: {why.root}" if alone
+                 else f"  reading the store {feed.store}, read-only; {feed.note}"), flush=True)
+        if getattr(feed, "tips", None):   # the folders each source reads, only when there is one
+            if feed.tips.root:
+                print(f"  tips: Claude Code's transcripts in {feed.tips.root}, read-only" if os.path.isdir(feed.tips.root)
+                      else "  tips: no Claude Code transcripts found", flush=True)
+            if feed.tips.codex and os.path.isdir(feed.tips.codex):   # Codex CLI's sessions too, for the context tip
+                print(f"  tips: Codex CLI's sessions in {feed.tips.codex}, read-only", flush=True)
+        if why and mirror:
+            why.watch()
+            print("  graphs: each verified run is drawn as a graph too, from a copy in a temp dir", flush=True)
+        elif why:
+            why.watch()
+            print(f"  why logs: {why.root}; FIND THE CAUSE and RUN TEST "
+                  + (f"replay {', '.join(a.allow_program)}" if a.allow_program else
+                     "show the command to run (start with --allow-program module:SYSTEM to run them here)"), flush=True)
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
@@ -2374,6 +2391,8 @@ def main(argv=None):
         srv.server_close()
         if why:
             why.stop(wait=0)   # its watcher may be analysing a run for seconds: it ends with the process
+        if hasattr(feed, "close"):
+            feed.close()
     return 0
 
 
