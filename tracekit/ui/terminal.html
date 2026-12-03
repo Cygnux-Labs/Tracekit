@@ -4765,6 +4765,11 @@
       font-size: 10.5px
     }
 
+    #fleetp .mtd {
+      color: var(--faint);
+      font-size: 10.5px
+    }
+
     #fleetp .sp {
       flex: 1
     }
@@ -5145,6 +5150,15 @@
       height: 26px
     }
 
+    #fleetp .mbar.ag {
+      grid-template-columns: minmax(0, 92px) minmax(40px, 1fr) 80px minmax(10ch, max-content);
+      gap: 8px
+    }
+
+    #fleetp .mbar.ag>span:last-child {
+      white-space: nowrap
+    }
+
     #fleetp .tr {
       height: 10px;
       background: var(--track);
@@ -5245,6 +5259,11 @@
 
       #fleetp .mbar {
         grid-template-columns: minmax(0, 96px) minmax(40px, 1fr) 70px
+      }
+
+      #fleetp .mbar.ag {
+        grid-template-columns: minmax(0, 70px) minmax(20px, 1fr) 62px minmax(10ch, max-content);
+        gap: 6px
       }
 
       #fleetp .hint {
@@ -6220,7 +6239,7 @@
     const fleetUsd = (n, cur) => { try { return new Intl.NumberFormat("en-US", { style: "currency", currency: cur, maximumFractionDigits: n < 1 ? 4 : 2 }).format(n); } catch { return cur + " " + n.toFixed(2); } };
     const fleetMs = ms => ms == null ? "–" : ms >= 1000 ? (ms / 1000).toFixed(1) + " s" : ms + " ms";
     // a day or hour of the range in the zone the server counted days in
-    const fleetLabel = (R, t, long) => { try { return new Intl.DateTimeFormat("en-GB", { timeZone: R.tz, ...(R.bucket === "hour" ? { hour: "2-digit", minute: "2-digit", hour12: false } : long ? { day: "numeric", month: "short" } : { weekday: "short", day: "numeric" }) }).format(t * 1000); } catch { return fmtD(t); } };
+    const fleetLabel = (R, t, long) => { try { return new Intl.DateTimeFormat("en-GB", { timeZone: R.tz, ...(long ? { day: "numeric", month: "short" } : R.bucket === "hour" ? { hour: "2-digit", minute: "2-digit", hour12: false } : { weekday: "short", day: "numeric" }) }).format(t * 1000); } catch { return fmtD(t); } };
     function renderFleetPage() {
       if (PAGE !== "fleet") return;
       // only with the token, as TIPS: a sign-in's 403 would end the page's session
@@ -6253,7 +6272,7 @@
       const trend = (c, p, lowGood) => {
         if (!p) return `<span class="neu">` + (c ? "new" : "–") + `</span>`;
         const d = (c - p) / p * 100, up = d >= 0, cls = d === 0 || lowGood == null ? "neu" : up ? "bad" : "good";
-        return `<span class="` + (cls) + `">` + (d === 0 ? "0%" : (up ? "▲ +" : "▼ −") + Math.abs(d).toFixed(1) + "%") + `</span>`;
+        return `<span class="` + (cls) + `">` + (d === 0 ? "0%" : (up ? "▲ +" : "▼ −") + (d > 999 ? ">999" : Math.abs(d).toFixed(1)) + "%") + `</span>`;
       };
       const tile = (label, value, c, p, lowGood, arr, color, was) => `<div class="k"><div class="l">${esc(label)}</div><div class="v">` + (value) + `</div><div class="d">` + (trend(c, p, lowGood)) + `<span>${esc("vs " + was)}</span></div>` + (spark(arr, color)) + `</div>`;
       const costTile = F.prices ? tile("Cost", flink(F.tokens.link, "model exchanges", fleetUsd(F.tokens.cost, cur)), F.tokens.cost, F.tokens.previous_cost, true, series("cost"), "var(--cyan)", fleetUsd(F.tokens.previous_cost, cur))
@@ -6312,10 +6331,22 @@
       const byModel = F.models.map(m => { const tk = m.tokens.reduce((s, x) => s + x, 0), k = wfModelMark(m.model), v = costed ? m.cost : tk;
         return `<div class="mbar"><span class="nm">` + (mark(m.model)) + `${esc(m.model)}</span><span class="tr"><i style="width:` + (share(v || 0, modelAll)) + `%;background:` + (k ? `var(--mc-${esc(k.tone)})` : "var(--faint)") + `"></i></span><span class="v">` + (flink(m.runs, m.model + ": runs with model exchanges", costed ? (m.cost == null ? "–" : fleetUsd(m.cost, cur)) : fmtTok(tk))) + `</span></div>`
           + `<div class="hint" style="margin:-4px 0 4px 26px">${esc(`` + (fmtTok(m.tokens[0])) + ` in · ` + (fmtTok(m.tokens[1])) + ` out · ` + (fmtTok(m.tokens[2])) + ` cache read · ` + (fmtTok(m.tokens[3])) + ` cache write`)}` + (costed && !m.priced ? " · no price: no cost" : "") + `</div>`; }).join("");
-      const agentTok = F.agents.filter(a => a.tokens), agentAll = Math.max(0, ...agentTok.map(a => costed ? a.cost || 0 : a.tokens));
-      const byAgent = agentTok.slice().sort((a, b) => (costed ? (b.cost || 0) - (a.cost || 0) : 0) || b.tokens - a.tokens).map(a => `<div class="mbar" style="grid-template-columns:minmax(0,92px) minmax(60px,1fr) 80px"><span class="nm">${esc(a.agent)}</span><span class="tr"><i style="width:` + (share(costed ? a.cost || 0 : a.tokens, agentAll)) + `%;background:var(--cyan)"></i></span><span class="v">${esc(costed ? (a.cost == null ? "–" : fleetUsd(a.cost, cur)) : fmtTok(a.tokens))}</span></div>`).join("");
-      const cost = F.models.length ? `<div class="sub">By model</div>` + (byModel) + `<div class="sub">By agent</div>` + (byAgent) + `<div class="hint" style="margin-top:6px">${esc(costed ? `total ` + (fleetUsd(F.tokens.cost, cur)) + `` + (F.tokens.unpriced ? ` + ` + (fmtTok(F.tokens.unpriced)) + ` tokens with no price` : "") + ` · ` + (fmtTok(F.tokens.total)) + ` tokens` : `` + (fmtTok(F.tokens.total)) + ` tokens · no price table, so no cost: start tracekit view with --prices FILE`)}</div>`
-        : `<div class="empty">No model exchange with token counts in this range: a gateway, an SDK integration or the transcript reader signs them.</div>`;
+      const agentTok = F.agents.filter(a => a.tokens || a.previous_tokens), agentAll = Math.max(0, ...agentTok.map(a => costed ? a.cost || 0 : a.tokens));
+      const byAgent = agentTok.slice().sort((a, b) => (costed ? (b.cost || 0) - (a.cost || 0) : 0) || b.tokens - a.tokens).map(a => {
+        const pricedTrend = costed && a.cost != null && a.previous_cost != null;
+        return `<div class="mbar ag"><span class="nm">${esc(a.agent)}</span><span class="tr"><i style="width:` + (share(costed ? a.cost || 0 : a.tokens, agentAll)) + `%;background:var(--cyan)"></i></span><span class="v">${esc(costed ? (a.cost == null ? "–" : fleetUsd(a.cost, cur)) : fmtTok(a.tokens))}</span>` + trend(pricedTrend ? a.cost : a.tokens, pricedTrend ? a.previous_cost : a.previous_tokens) + `</div>`;
+      }).join("");
+      const M = F.month;
+      const month = M ? `<div class="sub">This month</div>` + (M.tokens ? costed
+        ? M.cost == null
+          ? `<div class="mtd">${esc(`` + (fmtTok(M.tokens)) + ` tokens this month (` + (day(M.since)) + ` – now) · no price for these models`)}</div>`
+          : `<div class="mtd">` + flink(M.link, "model exchanges this month", fleetUsd(M.cost, cur)) + ` · ${esc(`` + (day(M.since)) + ` – now`)}</div><div class="mtd">${esc(M.projection == null ? "Too early to project: less than a day of this month so far." : `At this rate, about ` + (fleetUsd(M.projection, cur)) + ` by ` + (day(M.until - 1)) + `: a projection from the ` + ((M.elapsed / 86400).toFixed(1)) + ` days so far, not a bill.`)}</div>` + (M.unpriced ? `<div class="mtd">${esc(`` + (fmtTok(M.unpriced)) + ` tokens with no price are in neither number.`)}</div>` : "")
+        : `<div class="mtd">${esc(`` + (fmtTok(M.tokens)) + ` tokens this month (` + (day(M.since)) + ` – now) · tokens only: pass --prices FILE for cost`)}</div>`
+        : `<div class="mtd">No model exchange with token counts this month yet.</div>`) : "";
+      const cost = month + (F.models.length ? `<div class="sub">By model</div>` + (byModel)
+        : `<div class="empty">No model exchange with token counts in this range: a gateway, an SDK integration or the transcript reader signs them.</div>`)
+        + (agentTok.length ? `<div class="sub">By agent · vs the range before</div>` + (byAgent) : "")
+        + (F.models.length ? `<div class="hint" style="margin-top:6px">${esc(costed ? `total ` + (fleetUsd(F.tokens.cost, cur)) + `` + (F.tokens.unpriced ? ` + ` + (fmtTok(F.tokens.unpriced)) + ` tokens with no price` : "") + ` · ` + (fmtTok(F.tokens.total)) + ` tokens` : `` + (fmtTok(F.tokens.total)) + ` tokens · tokens only: pass --prices FILE for cost`)}</div>` : "");
       // 6: tools
       const hi = Math.max(1000, ...F.tools.map(t => t.p99 || 0)), tmax = 10 ** Math.ceil(Math.log10(hi)), lx = ms => (Math.log10(Math.max(1, Math.min(ms, tmax))) / Math.log10(tmax) * 100).toFixed(2);
       const tools = F.tools.length ? `<table style="min-width:640px"><thead><tr><th>Tool</th><th>Calls</th><th>Held</th><th>Denied</th><th>Errors</th><th>p50</th><th>p99</th><th style="text-align:left;min-width:150px">latency</th></tr></thead><tbody>`
@@ -6348,7 +6379,7 @@
         + panel("c7", 1, R.bucket === "hour" ? "PER HOUR" : "PER DAY", "a call is counted once", perDay, false, foot(`from ` + (fmtInt(T.calls)) + ` policy.decision records, one per call, and the tool.result of each call that ran`, flink(F.links.calls, "calls", `open ` + (plural(F.links.calls ? F.links.calls.n : 0, "run")) + ``)))
         + panel("c5", 2, "ISSUES", "findings and held or denied calls, by rule", issues, "issues", foot(`from ` + (fmtInt(F.findings)) + ` findings and the ` + (fmtInt(T.held + T.denied)) + ` held or denied policy.decision records, grouped by rule across runs` + (F.issues_total > F.issues.length ? `; the first ` + (F.issues.length) + ` of ` + (F.issues_total) + `` : "") + ``, ""))
         + panel("c7", 3, "AGENTS", `` + (plural(F.agents.length, "agent")) + ` · ` + (plural(F.runs, "run")) + ``, agents, true, foot("from run.registered and policy.decision records of the verified runs; the agent is the name each run registered under, the agent's own claim" + (F.agents.some(a => a.cost != null && a.unpriced) ? "; a + after a cost: the agent also used models with no price" : ""), flink(F.links.runs, "runs in this range", "open runs")))
-        + panel("c5", 4, "TOKENS AND COST", "by model, then agent", cost, false, foot(`from ` + (plural(F.tokens.turns, "model.exchange response")) + ` (their signed token counts), each model turn once`, ""))
+        + panel("c5", 4, "TOKENS AND COST", "this month, then by model and agent", cost, false, foot(`this range: from ` + (plural(F.tokens.turns, "model.exchange response")) + ` (their signed token counts), each model turn once`, ""))
         + panel("c7", 5, "TOOLS", "latency p50 / p99, log scale", tools, true, foot(`latency of ` + (fmtInt(F.timed)) + ` of ` + (fmtInt(T.calls)) + ` calls: the time between a call's policy.decision and its tool.result records as the signer stamped them (the result's time is when the agent reported it, not the agent's own timing figure); held, denied and result-less calls are left out`, ""))
         + panel("c5", 6, "AI APPROVER vs PEOPLE", "per rule, where both decided", approver, true, foot(`from ` + (plural(A.both, "hold")) + ` with an AI approver's and a person's signed approval records`, flink(A.disagree, "holds the AI approver and a person answered differently", "open disagreements")))
         + `</div>` + hon);

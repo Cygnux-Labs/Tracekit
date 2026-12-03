@@ -226,6 +226,62 @@ class Build(unittest.TestCase):
         out = fleet.build({**runs, ("default", "r2"): r2.summary()}, NOW, "7d", "UTC", prices)
         self.assertEqual({a["agent"]: (a["cost"], a["unpriced"]) for a in out["agents"]}, {"a": (12.0, 505), "b": (None, 55)})
 
+    def test_agent_cost_and_tokens_compare_with_the_range_before(self):
+        prices = Prices({"models": {"m": {"input": 2, "output": 10}}})
+        old = Run("old", "steady", NOW - 9 * DAY).turn("o", "m", (1_000_000, 100_000, 0, 0))
+        steady = Run("steady", "steady", NOW - 100).turn("s", "m", (2_000_000, 200_000, 0, 0))
+        new = Run("new", "new", NOW - 90).turn("n", "m", (500_000, 50_000, 0, 0))
+        out = fleet.build(runs_of(old, steady, new), NOW, "7d", "UTC", prices)
+        agents = {a["agent"]: a for a in out["agents"]}
+        self.assertEqual((agents["steady"]["previous_tokens"], agents["steady"]["previous_cost"]), (1_100_000, 3.0))
+        self.assertEqual((agents["new"]["previous_tokens"], agents["new"]["previous_cost"]), (0, None))
+        self.assertAlmostEqual(sum(a["cost"] for a in out["agents"]), out["tokens"]["cost"])
+
+    def test_month_uses_the_pages_time_zone_and_projects_to_its_end(self):
+        prices = Prices({"models": {"m": {"input": 1}}})
+
+        def turn(run, at):
+            return Run(run, "a", at - 2).turn(run, "m", (1_000_000, 0, 0, 0))
+
+        oct31 = datetime.datetime(2026, 10, 31, 12, tzinfo=datetime.timezone.utc).timestamp()
+        nov1 = datetime.datetime(2026, 11, 1, 1, tzinfo=datetime.timezone.utc).timestamp()
+        nov28 = datetime.datetime(2026, 11, 28, 1, tzinfo=datetime.timezone.utc).timestamp()
+        old = datetime.datetime(2026, 10, 1, 1, tzinfo=datetime.timezone.utc).timestamp()
+        future = NOW + 1
+        runs = runs_of(turn("oct31", oct31), turn("nov1", nov1), turn("nov28", nov28), turn("old", old),
+                       turn("future", future))
+        utc = fleet.build(runs, NOW, "24h", "UTC", prices)["month"]
+        m0 = datetime.datetime(2026, 11, 1, tzinfo=datetime.timezone.utc).timestamp()
+        self.assertEqual((utc["tokens"], utc["cost"], utc["unpriced"]), (2_000_000, 2.0, 0))
+        self.assertNotIn("turns", utc)
+        self.assertAlmostEqual(utc["projection"], 2.0 * 30 * DAY / (NOW - m0))
+        nz = fleet.build(runs, NOW, "24h", "Pacific/Auckland", prices)["month"]
+        self.assertEqual((nz["tokens"], nz["cost"]), (3_000_000, 3.0))
+
+    def test_month_is_independent_of_range_and_needs_a_day_and_prices_to_project(self):
+        prices = Prices({"models": {"m": {"input": 1}}})
+        nov2 = datetime.datetime(2026, 11, 2, 1, tzinfo=datetime.timezone.utc).timestamp()
+        old = Run("old", "a", nov2 - 2).turn("x", "m", (1_000_000, 0, 0, 0))
+        out = fleet.build(runs_of(old), NOW, "24h", "UTC", prices)
+        self.assertEqual((out["models"], out["month"]["tokens"], out["month"]["cost"]), ([], 1_000_000, 1.0))
+        none = fleet.build(runs_of(old), NOW, "24h", "UTC")
+        self.assertEqual((none["month"]["tokens"], none["month"]["cost"], none["month"]["projection"]),
+                         (1_000_000, None, None))
+        early_now = datetime.datetime(2026, 11, 1, 10, tzinfo=datetime.timezone.utc).timestamp()
+        early = Run("early", "a", early_now - 3600).turn("e", "m", (1_000_000, 0, 0, 0))
+        month = fleet.build(runs_of(early), early_now, "24h", "UTC", prices)["month"]
+        self.assertEqual((month["cost"], month["projection"]), (1.0, None))
+
+        unpriced = Run("unpriced", "a", nov2 - 2).turn("u", "not-in-table", (1_000_000, 0, 0, 0))
+        month = fleet.build(runs_of(unpriced), NOW, "24h", "UTC", prices)["month"]
+        self.assertEqual((month["tokens"], month["cost"], month["projection"]), (1_000_000, None, None))
+
+    def test_an_agent_named_month_does_not_share_a_turn_counter_with_the_month(self):
+        r = Run("r1", "month", NOW - 100).turn("x", "m", (10, 5, 0, 0))
+        out = fleet.build(runs_of(r), NOW, "7d", "UTC")
+        self.assertEqual(out["agents"][0]["turns"], 1)
+        self.assertNotIn("turns", out["month"])
+
     def test_a_trend_compares_ranges_of_the_same_length_on_steady_traffic(self):
         """A call every 10 minutes, for 70 days: the 7d range is 6 days and the day so far, so the range before it is as
         long as that, not 7 whole days (a trend of -13.7% at half past midnight)."""
@@ -569,6 +625,98 @@ class Page(unittest.TestCase):
         text = self.render(out)["html"]
         self.assertIn("no price table", text)
         self.assertNotIn("$", text)
+
+    def test_month_projection_and_agent_cost_trend_are_plain_on_the_page(self):
+        prices = Prices({"models": {"m": {"input": 1}}})
+        old = Run("old", "a", NOW - 9 * DAY).turn("o", "m", (1_000_000, 0, 0, 0))
+        now = Run("now", "a", NOW - 100).turn("n", "m", (2_000_000, 0, 0, 0)).turn("u", "unpriced", (12_000, 0, 0, 0))
+        runs = runs_of(old, now)
+
+        def ready(out, has_prices):
+            out.update(not_counted={"failed": [], "pending": [], "unread": [], "unchecked": 0},
+                       seal={"chain": True, "runs": out["runs"], "records": out["records"]},
+                       prices={"source": "p.json", "currency": "USD", "models": 1} if has_prices else None)
+            return out
+
+        html = self.render(ready(fleet.build(runs, NOW, "7d", "UTC", prices), True))["html"]
+        self.assertIn("At this rate, about $", html)
+        self.assertIn("by 30 Nov", html)
+        self.assertIn("days so far, not a bill", html)
+        month_html = html.split("This month", 1)[1].split("By model", 1)[0]
+        self.assertIn("12.0K tokens with no price are in neither number.", month_html)
+        self.assertNotIn("+ 12.0K tokens with no price", month_html)
+        self.assertIn('class="mtd"', html)
+        self.assertTrue(any(x in html for x in ("▲", "▼", "new")))
+        text = self.render(ready(fleet.build(runs, NOW, "7d", "UTC"), False))["html"]
+        self.assertIn("tokens only: pass --prices FILE for cost", text)
+        self.assertNotIn("$", text)
+        early_now = datetime.datetime(2026, 11, 1, 10, tzinfo=datetime.timezone.utc).timestamp()
+        early = Run("early", "a", early_now - 3600).turn("e", "m", (1_000_000, 0, 0, 0))
+        early_html = self.render(ready(fleet.build(runs_of(early), early_now, "24h", "UTC", prices), True))["html"]
+        self.assertIn("Too early to project", early_html)
+
+    def test_agent_cost_trends_fall_back_to_tokens_when_either_cost_is_missing(self):
+        prices = Prices({"models": {"m": {"input": 1}}})
+        runs = runs_of(
+            Run("ao", "a", NOW - 9 * DAY).turn("ao", "unpriced", (1_000_000, 0, 0, 0)),
+            Run("an", "a", NOW - 100).turn("an", "m", (2_000_000, 0, 0, 0)),
+            Run("bo", "b", NOW - 9 * DAY).turn("bo", "m", (1_000_000, 0, 0, 0)),
+            Run("bn", "b", NOW - 100).turn("bn", "unpriced", (2_000_000, 0, 0, 0)))
+        out = fleet.build(runs, NOW, "7d", "UTC", prices)
+        out.update(not_counted={"failed": [], "pending": [], "unread": [], "unchecked": 0},
+                   seal={"chain": True, "runs": out["runs"], "records": out["records"]},
+                   prices={"source": "p.json", "currency": "USD", "models": 1})
+        agent_html = self.render(out)["html"].split("By agent · vs the range before", 1)[1].split("total ", 1)[0]
+        self.assertEqual(agent_html.count("▲ +100.0%"), 2)
+        self.assertNotIn("new", agent_html)
+        self.assertNotIn("▼ −100.0%", agent_html)
+
+    def test_an_agents_trend_is_neutral_and_a_huge_change_stays_short(self):
+        """A cost going up is no stop, so the agent rows' trend is never red; a change past 999% is said as >999%, so
+        the column stays narrow on a phone."""
+        runs = runs_of(Run("o", "a", NOW - 9 * DAY).turn("o", "m", (1, 0, 0, 0)),
+                       Run("n", "a", NOW - 100).turn("n", "m", (10_000_000, 0, 0, 0)))
+        out = fleet.build(runs, NOW, "7d", "UTC")
+        out.update(not_counted={"failed": [], "pending": [], "unread": [], "unchecked": 0},
+                   seal={"chain": True, "runs": out["runs"], "records": out["records"]}, prices=None)
+        agent_html = self.render(out)["html"].split("By agent · vs the range before", 1)[1].split("total ", 1)[0]
+        self.assertIn('<span class="neu">▲ +>999%</span>', agent_html.replace("&gt;", ">"))
+        self.assertNotIn('class="bad"', agent_html)
+
+    def test_by_agent_includes_a_previous_range_agent_with_no_current_tokens(self):
+        prices = Prices({"models": {"m": {"input": 1}}})
+        old = Run("old", "went-away", NOW - 9 * DAY).turn("o", "m", (1_000_000, 0, 0, 0))
+        current = Run("current", "went-away", NOW - 100).call("c", "Read", ok=True)
+        out = fleet.build(runs_of(old, current), NOW, "7d", "UTC", prices)
+        out.update(not_counted={"failed": [], "pending": [], "unread": [], "unchecked": 0},
+                   seal={"chain": True, "runs": out["runs"], "records": out["records"]},
+                   prices={"source": "p.json", "currency": "USD", "models": 1})
+        agent_html = self.render(out)["html"].split("By agent · vs the range before", 1)[1].split("total ", 1)[0]
+        self.assertIn("went-away", agent_html)
+        self.assertIn("▼ −100.0%", agent_html)
+
+    def test_an_unpriced_month_has_no_dollar_amount_and_panel_copy_names_its_ranges(self):
+        prices = Prices({"models": {"m": {"input": 1}}})
+        now = datetime.datetime(2026, 12, 2, 14, tzinfo=datetime.timezone.utc).timestamp()
+        r = Run("r1", "a", now - 100).turn("u", "unpriced", (1_000_000, 0, 0, 0))
+        out = fleet.build(runs_of(r), now, "7d", "UTC", prices)
+        out.update(not_counted={"failed": [], "pending": [], "unread": [], "unchecked": 0},
+                   seal={"chain": True, "runs": out["runs"], "records": out["records"]},
+                   prices={"source": "p.json", "currency": "USD", "models": 1})
+        html = self.render(out)["html"]
+        month = html.split("This month", 1)[1].split("By model", 1)[0]
+        self.assertIn("1.00M tokens this month (1 Dec – now) · no price for these models", month)
+        self.assertNotIn("$", month)
+        self.assertIn("this month, then by model and agent", html)
+        self.assertIn("this range: from 1 model.exchange response (their signed token counts), each model turn once", html)
+        self.assertNotIn("by model, then agent", html)
+
+    def test_fleet_month_lines_and_agent_trends_stay_visible_and_unwrapped_on_a_phone(self):
+        page = observe.read_text(observe.UI)
+        self.assertIn("#fleetp .mtd {", page)
+        self.assertIn("#fleetp .mbar.ag>span:last-child {\n      white-space: nowrap", page)
+        self.assertIn("grid-template-columns: minmax(0, 92px) minmax(40px, 1fr) 80px minmax(10ch, max-content)", page)
+        self.assertIn("grid-template-columns: minmax(0, 70px) minmax(20px, 1fr) 62px minmax(10ch, max-content)", page)
 
     def test_the_page_has_a_fleet_tab_only_where_the_server_has_it(self):
         page = observe.read_text(observe.UI)
