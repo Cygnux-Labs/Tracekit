@@ -6269,10 +6269,12 @@
         const mx = Math.max(1, ...arr), h = 22, pts = arr.map((v, i) => ((arr.length < 2 ? 0 : i * 100 / (arr.length - 1)).toFixed(1)) + "," + (h - 2 - v / mx * (h - 4)).toFixed(1)).join(" ");
         return `<svg width="100%" height="` + (h) + `" viewBox="0 0 100 ` + (h) + `" preserveAspectRatio="none" aria-hidden="true"><polyline points="` + (pts) + `" fill="none" stroke="` + (color) + `" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>`;
       };
-      const trend = (c, p, lowGood) => {
-        if (!p) return `<span class="neu">` + (c ? "new" : "–") + `</span>`;
+      const trend = (c, p, lowGood, tokenFallback) => {
+        const title = tokenFallback ? ` title="change in tokens; no price for this agent's models"` : "";
+        if (!p) return `<span class="neu"` + (title) + `>` + (c ? "new" : "–") + `</span>`;
         const d = (c - p) / p * 100, up = d >= 0, cls = d === 0 || lowGood == null ? "neu" : up ? "bad" : "good";
-        return `<span class="` + (cls) + `">` + (d === 0 ? "0%" : (up ? "▲ +" : "▼ −") + (d > 999 ? ">999" : Math.abs(d).toFixed(1)) + "%") + `</span>`;
+        const text = d === 0 ? "0%" : d > 900 ? "▲ more than 10×" : (up ? "▲ +" : "▼ −") + (Math.abs(d).toFixed(1)) + "%";
+        return `<span class="` + (cls) + `"` + (title) + `>` + (text) + (tokenFallback ? " tokens" : "") + `</span>`;
       };
       const tile = (label, value, c, p, lowGood, arr, color, was) => `<div class="k"><div class="l">${esc(label)}</div><div class="v">` + (value) + `</div><div class="d">` + (trend(c, p, lowGood)) + `<span>${esc("vs " + was)}</span></div>` + (spark(arr, color)) + `</div>`;
       const costTile = F.prices ? tile("Cost", flink(F.tokens.link, "model exchanges", fleetUsd(F.tokens.cost, cur)), F.tokens.cost, F.tokens.previous_cost, true, series("cost"), "var(--cyan)", fleetUsd(F.tokens.previous_cost, cur))
@@ -6334,16 +6336,27 @@
       const agentTok = F.agents.filter(a => a.tokens || a.previous_tokens), agentAll = Math.max(0, ...agentTok.map(a => costed ? a.cost || 0 : a.tokens));
       const byAgent = agentTok.slice().sort((a, b) => (costed ? (b.cost || 0) - (a.cost || 0) : 0) || b.tokens - a.tokens).map(a => {
         const pricedTrend = costed && a.cost != null && a.previous_cost != null;
-        return `<div class="mbar ag"><span class="nm">${esc(a.agent)}</span><span class="tr"><i style="width:` + (share(costed ? a.cost || 0 : a.tokens, agentAll)) + `%;background:var(--cyan)"></i></span><span class="v">${esc(costed ? (a.cost == null ? "–" : fleetUsd(a.cost, cur)) : fmtTok(a.tokens))}</span>` + trend(pricedTrend ? a.cost : a.tokens, pricedTrend ? a.previous_cost : a.previous_tokens) + `</div>`;
+        return `<div class="mbar ag"><span class="nm" title="${esc(a.agent)}">${esc(a.agent)}</span><span class="tr"><i style="width:` + (share(costed ? a.cost || 0 : a.tokens, agentAll)) + `%;background:var(--cyan)"></i></span><span class="v">${esc(costed ? (a.cost == null ? "–" : fleetUsd(a.cost, cur)) : fmtTok(a.tokens))}</span>` + trend(pricedTrend ? a.cost : a.tokens, pricedTrend ? a.previous_cost : a.previous_tokens, null, costed && !pricedTrend) + `</div>`;
       }).join("");
       const M = F.month;
-      const month = M ? `<div class="sub">This month</div>` + (M.tokens ? costed
+      const rangeLead = R.span === "24h" ? "in the last 24 hours" : R.span === "30d" ? "in the last 30 days" : "in the last 7 days";
+      let projectionLead = "";
+      if (M && M.projection != null) {
+        let monthName; try { monthName = new Intl.DateTimeFormat("en-US", { timeZone: R.tz, month: "long" }).format(M.since * 1000); } catch { monthName = day(M.since).replace(/^\d+\s+/, ""); }
+        let projected;
+        if (M.projection < 1) projected = fleetUsd(M.projection, cur);
+        else try { projected = new Intl.NumberFormat("en-US", { style: "currency", currency: cur, maximumFractionDigits: 0 }).format(M.projection); } catch { projected = cur + " " + Math.round(M.projection); }
+        projectionLead = `; about ` + (projected) + ` for ` + (monthName) + ` at this month's rate.`;
+      }
+      const fullyUnpriced = costed && !F.tokens.cost && F.tokens.unpriced === F.tokens.total;
+      const lead = F.models.length ? `<div>${esc(costed && !fullyUnpriced ? `Agents cost ` + (fleetUsd(F.tokens.cost, cur)) + ` ` + (rangeLead) + `` + (projectionLead || ".") : `Agents used ` + (fmtTok(F.tokens.total)) + ` tokens ` + (rangeLead) + (fullyUnpriced ? `; no price for these models.` : `.`))}</div>` : "";
+      const month = M && (M.tokens || F.models.length) ? `<div class="sub">This month</div>` + (M.tokens ? costed
         ? M.cost == null
           ? `<div class="mtd">${esc(`` + (fmtTok(M.tokens)) + ` tokens this month (` + (day(M.since)) + ` – now) · no price for these models`)}</div>`
-          : `<div class="mtd">` + flink(M.link, "model exchanges this month", fleetUsd(M.cost, cur)) + ` · ${esc(`` + (day(M.since)) + ` – now`)}</div><div class="mtd">${esc(M.projection == null ? "Too early to project: less than a day of this month so far." : `At this rate, about ` + (fleetUsd(M.projection, cur)) + ` by ` + (day(M.until - 1)) + `: a projection from the ` + ((M.elapsed / 86400).toFixed(1)) + ` days so far, not a bill.`)}</div>` + (M.unpriced ? `<div class="mtd">${esc(`` + (fmtTok(M.unpriced)) + ` tokens with no price are in neither number.`)}</div>` : "")
+          : `<div class="mtd">` + flink(M.link, "model exchanges this month", fleetUsd(M.cost, cur)) + ` · ${esc(`` + (day(M.since)) + ` – now`)}</div><div class="mtd">${esc(M.projection == null ? "Too early to project: less than a day of this month so far." : `At this rate, about ` + (fleetUsd(M.projection, cur)) + ` by ` + (day(M.until - 1)) + `: a projection from the ` + ((M.elapsed / 86400).toFixed(1)) + ` days so far, not a bill.`)}</div>` + (M.unpriced ? `<div class="mtd">${esc(`` + (fmtTok(M.unpriced)) + ` tokens have no price, so neither figure counts them.`)}</div>` : "")
         : `<div class="mtd">${esc(`` + (fmtTok(M.tokens)) + ` tokens this month (` + (day(M.since)) + ` – now) · tokens only: pass --prices FILE for cost`)}</div>`
-        : `<div class="mtd">No model exchange with token counts this month yet.</div>`) : "";
-      const cost = month + (F.models.length ? `<div class="sub">By model</div>` + (byModel)
+        : F.models.length ? `<div class="mtd">No model exchange with token counts this month yet.</div>` : "") : "";
+      const cost = lead + month + (F.models.length ? `<div class="sub">By model</div>` + (byModel)
         : `<div class="empty">No model exchange with token counts in this range: a gateway, an SDK integration or the transcript reader signs them.</div>`)
         + (agentTok.length ? `<div class="sub">By agent · vs the range before</div>` + (byAgent) : "")
         + (F.models.length ? `<div class="hint" style="margin-top:6px">${esc(costed ? `total ` + (fleetUsd(F.tokens.cost, cur)) + `` + (F.tokens.unpriced ? ` + ` + (fmtTok(F.tokens.unpriced)) + ` tokens with no price` : "") + ` · ` + (fmtTok(F.tokens.total)) + ` tokens` : `` + (fmtTok(F.tokens.total)) + ` tokens · tokens only: pass --prices FILE for cost`)}</div>` : "");
