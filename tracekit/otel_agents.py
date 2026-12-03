@@ -12,7 +12,6 @@ It records what each span says about its parent instead, and this module builds 
 
 Everything here is what the application reported (T3 import), not a finding.
 """
-import json
 
 EXT = "otel"
 MAX_DEPTH = 32    # nesting of agents the tree keeps: an agent nested deeper is shown at this depth
@@ -51,17 +50,6 @@ def fingerprint(e):
     kind, d = got
     return [e["type"] if kind == "call" else f"ext.{kind}", str(d.get("agent"))[:128] if kind == "agent" else None,
             parent_of(e)]
-
-
-def stored(fp):
-    """A fingerprint as the run state holds it: the array, or None. A state written while the fingerprint was a JSON
-    string (`'["tool.call",null,"ab"]'`) is read as the array it holds; any other string is no fingerprint."""
-    if isinstance(fp, str):
-        try:
-            fp = json.loads(fp)
-        except ValueError:
-            return None
-    return fp if isinstance(fp, list) and len(fp) == 3 else None
 
 
 def conflict(had, now):

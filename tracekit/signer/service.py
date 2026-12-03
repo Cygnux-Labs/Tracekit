@@ -6858,7 +6858,7 @@ class SignerService:
                     sid = sp["span_id"]
                     prints = [otel_agents.fingerprint({"type": typ, "data": data, "ext": ext, "span_id": sid})
                               for typ, data, ext, _ in recs]
-                    had, now = otel_agents.stored(run["spans"].get(f"{sid}:@")), next((x for x in prints if x), None)
+                    had, now = run["spans"].get(f"{sid}:@"), next((x for x in prints if x), None)
                     if had and now and had != now:   # a span id again as another kind, name or parent: no copy
                         if counted:
                             out["rejected"] += 1

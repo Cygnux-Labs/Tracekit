@@ -891,8 +891,7 @@ class RecordLog:
             if "span_id" in e:   # an imported record: its span and type are written once per run
                 run["spans"][f"{e['span_id']}:{e['type']}"] = True
                 if fp := otel_agents.fingerprint(e):   # what the span said it was, to refuse a second span id as another
-                    if not otel_agents.stored(run["spans"].get(f"{e['span_id']}:@")):   # a string from older state is replaced
-                        run["spans"][f"{e['span_id']}:@"] = fp
+                    run["spans"].setdefault(f"{e['span_id']}:@", fp)
                 if parent := otel_agents.parent_of(e):   # the spans a later request may need to record as links
                     run["refs"][parent] = True
             if e["type"] == "run.registered":

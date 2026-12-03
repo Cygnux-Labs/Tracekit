@@ -211,6 +211,16 @@ class Panels(unittest.TestCase):
         self.assertNotIn("<orchestrator>", out["rows"])
         self.assertEqual(out["none"], ["", ""])
 
+    def test_an_imported_runs_call_count_says_what_it_counts(self):
+        """The run said "0 calls" over an agent tree that lists 7: the signer decided none, the application reported seven."""
+        needs_node(self)
+        out = json.loads(page_js(["plural", "otelCalls", "runCalls"], """
+            const o = { agents: [{ calls: 2 }, { calls: 2 }, { calls: 1 }, { calls: 2 }], more: 0, top: 0, unseen: 0 };
+            process.stdout.write(JSON.stringify([runCalls({ otel: o }, 0), runCalls({ otel: { ...o, more: 3, top: 1 } }, 2),
+                                                 runCalls({}, 1), runCalls({ otel: { agents: [], more: 0, top: 0, unseen: 0 } }, 0)]));"""))
+        self.assertEqual(out, ["0 decided · 7 reported by the application", "2 decided · 8+ reported by the application",
+                               "1 call", "0 calls"])
+
     def test_the_tree_puts_each_after_its_parent_and_keeps_orphans_and_loops(self):
         """Panel 1 listed runs by time and sub-agents one level under main: who started whom was not shown."""
         needs_node(self)
@@ -4081,7 +4091,7 @@ class ApproveThenRetry(unittest.TestCase):
     def test_a_runs_held_count_is_its_reviews_held_calls(self):
         """RUNS, panel 1, the run header and the review's POLICY counted HELD by decisions: two for one held call."""
         needs_node(self)
-        out = page_js(["esc", "plural", "runHeld", "runLength", "runName", "otelRows", "renderRuns"], """
+        out = page_js(["esc", "plural", "runHeld", "runLength", "runName", "otelCalls", "runCalls", "otelRows", "renderRuns"], """
             const RUNS = new Map([["r1", { id: "r1", agent: "claude-code", first_ts: "2026-10-29T08:00:00Z", last_ts: "2026-10-29T08:01:00Z",
                                            state: "final", verdict: "verified", decisions: { ask: 2 }, holds: { "approved · ran": 1 } }]]);
             let PAGE = "desk", scope = null; const el = {}, $ = id => el[id] ??= {}, put = (id, h) => { el[id] = { innerHTML: h }; };
@@ -4381,7 +4391,7 @@ class FinalQA(unittest.TestCase):
 
     def test_a_runs_list_says_1_gap_and_1_call(self):
         needs_node(self)
-        out = page_js(["esc", "plural", "runHeld", "runLength", "runName", "otelRows", "renderRuns"], """
+        out = page_js(["esc", "plural", "runHeld", "runLength", "runName", "otelCalls", "runCalls", "otelRows", "renderRuns"], """
             const RUNS = new Map([["r1", { id: "r1", agent: "coder", first_ts: "2026-10-29T08:00:00Z", last_ts: "2026-10-29T08:01:00Z",
                                            state: "final", verdict: "verified", decisions: { allow: 1 }, gaps: { signer_unavailable: 1 } }]]);
             let PAGE = "desk", scope = null; const el = {}, $ = id => el[id] ??= {}, put = (id, h) => { el[id] = { innerHTML: h }; };

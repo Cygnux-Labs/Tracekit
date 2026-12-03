@@ -725,18 +725,22 @@ class TestAgents(Signer):
                      rejected="0", written=2)
         self.assertEqual([e["span_id"] for e in self.events("tool.call")], [RUNNING, "00000000000000d1"])
 
-    def test_the_first_claim_of_a_span_id_is_kept_as_an_array_and_a_string_from_older_state_is_read(self):
+    def test_the_first_claim_of_a_span_id_is_kept_as_an_array(self):
         s = self.open()
         self.assertEqual(self.post(s, body(agent(RESEARCH, "researcher", ORCH, 10, 40), tool("00000000000000d1", RESEARCH, 17, 20))),
                          (200, {}))
         spans = s.log.runs[("acme", signer_otel.run_id(TRACE))]["spans"]
         self.assertEqual((spans[f"{RESEARCH}:@"], spans["00000000000000d1:@"]),
                          (["ext.agent", "researcher", ORCH], ["tool.call", None, RESEARCH]))
-        spans[f"{RESEARCH}:@"] = json.dumps(["ext.agent", "impostor", ORCH])   # as 80847e7 kept it
-        status, out = self.post(s, body(agent(RESEARCH, "researcher", ORCH, 10, 40)))
-        self.assertEqual(out["partialSuccess"]["rejectedSpans"], "1")
-        self.assertIn("as agent 'impostor', not as agent 'researcher'", out["partialSuccess"]["errorMessage"])
 
+    def test_a_run_an_importer_registers_over_rpc_takes_an_otlp_import_later(self):
+        s = self.open(authorize={"token:http": ["otlp_import", "register_run"]}, importers=["token:http"])
+        s.call(APP, "register_run", {"request_id": "r", "run_id": f"otel:{TRACE}", "agent": {"name": "a"}})
+        self.assertEqual(self.post(s, body(span("aaaaaaaaaaaaaaaa", "t", TOOL))), (200, {}))
+        self.assertEqual(len(self.events("tool.call")), 1)
+
+
+class TestHttp(Signer):
     def test_unauthenticated_and_ungranted_otlp_is_refused(self):
         token = os.path.join(self.dir, "bearer")
         with open(token, "w") as f:

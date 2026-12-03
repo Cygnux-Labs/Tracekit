@@ -148,7 +148,7 @@ authorize: {"mtls:spiffe://acme/collector": [otlp_import]}
   parent_span_id}` (`parent_span_id` is null for a root span), so a chain of parents has no gap. A span id that arrives
   again as another kind, as an agent of another name, or under another parent, is not a copy: the first span to claim an
   id wins, and the later one is refused with a message in `errorMessage` and nothing written for it (a call or an agent
-  span is counted in `rejectedSpans`; a link is not, as it is no span of the exporter's batch to count). Only the
+  span is counted in `rejectedSpans`; a refused link is not, as a span of no kind is never counted). Only the
   exporter sees the message, so the run's reader is not told that a span was refused.
   Whoever reads the run builds the tree: each call belongs to the nearest agent above it, found by walking the parents
   (each span once, so the result does not depend on the order the records are in; loops cut), and agents show nested to
