@@ -36,7 +36,7 @@ def agent_name(sp):
     a = sp["attrs"]
     name = (a.get("gen_ai.agent.name") or a.get("gen_ai.agent.id") or a.get("traceloop.entity.name")
             or re.sub(r"^(invoke_agent|create_agent)\s*", "", sp["name"]))
-    return clean(str(name))[:128] or "otel"
+    return str(name)[:128] or "otel"
 
 
 def tree_records(kind, sp, content):
@@ -55,7 +55,7 @@ def tree_records(kind, sp, content):
         d = {"name": otel_agents.EXT, "kind": "agent", "agent": agent_name(sp),
              "operation": op if op in ("invoke_agent", "create_agent") else "agent", "parent_span_id": pid}
         if a.get("gen_ai.agent.id"):
-            d["agent_id"] = clean(str(a["gen_ai.agent.id"]))[:128]
+            d["agent_id"] = str(a["gen_ai.agent.id"])[:128]
         return [("ext", d, {})]
     return [("ext", {"name": otel_agents.EXT, "kind": "link", "parent_span_id": pid}, {})]
 
@@ -74,20 +74,10 @@ def links(parents, skipped, refs):
     return out
 
 
-_SURROGATES = re.compile("[\ud800-\udfff]")
-
-
-def clean(text):
-    """`text` with lone surrogates (which canonical JSON refuses, and a span's attributes can hold) as U+FFFD."""
-    return _SURROGATES.sub("\ufffd", text)
-
-
 def plain(v):
-    """`v` with what canonical JSON refuses (NaN, infinities, integers past 2**53, lone surrogates) as strings or U+FFFD."""
-    if isinstance(v, str):
-        return clean(v)
+    """`v` with what canonical JSON refuses (NaN, infinities, integers past 2**53) as strings."""
     if isinstance(v, dict):
-        return {clean(str(k)): plain(x) for k, x in v.items()}
+        return {str(k): plain(x) for k, x in v.items()}
     if isinstance(v, list):
         return [plain(x) for x in v]
     if (isinstance(v, float) and not math.isfinite(v)

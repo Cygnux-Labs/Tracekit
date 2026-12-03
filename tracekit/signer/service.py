@@ -6813,8 +6813,8 @@ class SignerService:
                 res["errors"].append(f"span {sp['span_id']}: {type(e).__name__}")
                 continue
             traces.setdefault(sp["trace_id"], []).append((sp, recs))
-            agents.setdefault(sp["trace_id"], signer_otel.clean(str(sp["attrs"].get("gen_ai.agent.name") or
-                                                                    sp["resource"].get("service.name") or "otel"))[:128] or "otel")
+            agents.setdefault(sp["trace_id"], str(sp["attrs"].get("gen_ai.agent.name") or
+                                                  sp["resource"].get("service.name") or "otel")[:128] or "otel")
         own = owner(identity)
         tenant = self._tenant_of(identity)
         try:
@@ -6859,12 +6859,10 @@ class SignerService:
                     prints = [otel_agents.fingerprint({"type": typ, "data": data, "ext": ext, "span_id": sid})
                               for typ, data, ext, _ in recs]
                     had, now = run["spans"].get(f"{sid}:@"), next((x for x in prints if x), None)
-                    if isinstance(had, str) and now and had != now:   # a span id again as another kind or agent: no copy
+                    if isinstance(had, str) and now and had != now:   # a span id again as another kind, name or parent: no copy
                         if counted:
                             out["rejected"] += 1
-                        out["errors"].append(f"span {sid}: already recorded in this trace as {had.split(':')[0]}"
-                                             + (f" {had.split(':', 1)[1]!r}" if ":" in had else "")
-                                             + f", not as {now.split(':')[0]}" + (f" {now.split(':', 1)[1]!r}" if ":" in now else ""))
+                        out["errors"].append(f"span {sid}: " + otel_agents.conflict(had, now))
                         continue
                     new = [r for r in recs if f"{r[3]}:{r[0]}" not in run["spans"]]
                     if counted:

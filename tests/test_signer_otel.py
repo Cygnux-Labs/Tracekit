@@ -558,6 +558,16 @@ class TestAgents(Signer):
         view = self.tree()
         self.assertEqual(view["calls"]["00000000000000d2"], ("unseen", WRITER))
 
+    def test_an_exported_agent_whose_orchestrator_span_never_arrived_keeps_the_parent_the_application_named(self):
+        """nested() without the orchestrator's span: its sub-agents, its calls and the span of no kind keep the
+        orchestrator's id as their parent (a missing parent), and are not moved under the run's root."""
+        s = self.open()
+        self.post(s, body(*[x for x in nested() if x["spanId"] != ORCH]))
+        parent = self.exported()
+        self.assertNotIn(ORCH, parent)
+        self.assertEqual((parent[RESEARCH], parent[WRITER], parent["00000000000000d0"]), (ORCH, ORCH, ORCH))
+        self.assertEqual(parent[CHECKER], RESEARCH)
+
     HTTP = "00000000000000ff"
 
     def under_http_root(self):
@@ -660,6 +670,32 @@ class TestAgents(Signer):
                 s = self.open()
                 status, out = self.post(s, body(*[x for x in nested() if x["spanId"] == RESEARCH]))
                 self.assertEqual(out["partialSuccess"]["rejectedSpans"], "1")
+
+    def test_a_span_id_sent_again_under_another_parent_or_as_another_kind_is_refused_also_after_a_restart(self):
+        """The fingerprint is the record's type, the agent's name and the parent: a forged researcher with the same name
+        and kind under the writer, and a chat span with a tool's span id, are refused, not taken as copies."""
+        real = [x for x in nested() if x["spanId"] == RESEARCH]
+        forged_parent = agent(RESEARCH, "researcher", WRITER, 10, 40)
+        as_chat = chat("00000000000000d0", ORCH, 6, 9)
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                self.dir = ts.tmpdir(self)
+                s = self.open()
+                self.assertEqual(self.post(s, body(forged_parent, tool("00000000000000d0", ORCH, 6, 9, "delegate"))),
+                                 (200, {}))
+                if restart:
+                    s.close()
+                    s = self.open()
+                status, out = self.post(s, body(*real))
+                self.assertEqual((status, out["partialSuccess"]["rejectedSpans"]), (200, "1"))
+                self.assertIn(f"as agent 'researcher' under {WRITER}, not as agent 'researcher' under {ORCH}",
+                              out["partialSuccess"]["errorMessage"])
+                status, out = self.post(s, body(as_chat))
+                self.assertEqual(out["partialSuccess"]["rejectedSpans"], "1")
+                self.assertIn("as a tool call, not as a model call", out["partialSuccess"]["errorMessage"])
+                self.assertEqual(self.post(s, body(forged_parent)), (200, {}))   # a real copy is still a copy
+                self.assertEqual(self.events("model.exchange"), [])
+                self.assertEqual({e["span_id"]: otel_agents.parent_of(e) for e in self.events("ext")}, {RESEARCH: WRITER})
 
     def test_a_run_an_importer_registers_over_rpc_takes_an_otlp_import_later(self):
         s = self.open(authorize={"token:http": ["otlp_import", "register_run"]}, importers=["token:http"])

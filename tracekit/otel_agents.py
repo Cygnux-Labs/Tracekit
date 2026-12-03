@@ -12,6 +12,8 @@ It records what each span says about its parent instead, and this module builds 
 
 Everything here is what the application reported (T3 import), not a finding.
 """
+import json
+
 EXT = "otel"
 MAX_DEPTH = 32    # nesting of agents the tree keeps: an agent nested deeper is shown at this depth
 MAX_SHOWN = 100   # agents `summary` lists
@@ -39,12 +41,29 @@ def info(e):
 
 
 def fingerprint(e):
-    """What an imported record `e` says its span is (the kind, and an agent's name), or None for a record that is no
-    part of the tree. A span id that arrives again as something else is a conflict, not a copy."""
+    """What an imported record `e` says its span is, as a JSON array of the record's type (an agent or a link is
+    "ext.agent" or "ext.link"), the agent's name (null for the rest) and the parent span id (null for a root); None for
+    a record that is no part of the tree. A span id that arrives again as something else, another kind, name or parent,
+    is a conflict, not a copy."""
     got = info(e) if isinstance(e.get("span_id"), str) else None
     if got is None:
         return None
-    return f"agent:{got[1].get('agent')}" if got[0] == "agent" else got[0]
+    kind, d = got
+    return json.dumps([e["type"] if kind == "call" else f"ext.{kind}",
+                       str(d.get("agent"))[:128] if kind == "agent" else None, parent_of(e)], separators=(",", ":"))
+
+
+def conflict(had, now):
+    """The words for a span id recorded as `had` that comes again as `now` (two `fingerprint`s): what each says, and
+    the parent only when it is all that differs."""
+    a, b = json.loads(had), json.loads(now)
+    names = {"tool.call": "a tool call", "model.exchange": "a model call", "ext.link": "a span of no kind"}
+
+    def say(f, with_parent):
+        what = f"agent {f[1]!r}" if f[0] == "ext.agent" else names.get(f[0], f[0])
+        return what + (f" under {f[2]}" if with_parent and f[2] else "")
+    both = a[:2] == b[:2]
+    return f"already recorded in this trace as {say(a, both)}, not as {say(b, both)}"
 
 
 def parent_of(e):
@@ -66,7 +85,7 @@ def build(events):
 
     Walks are iterative, each span is walked once (memoised), so the cost is linear in the spans whatever the trace is and the
     result does not depend on the order of the records. A create_agent span builds an agent rather than runs one: it is an agent only when a call or an agent is
-    under it. Agents past MAX_DEPTH, and agents that name each other as parents, are shown at the top of the trace."""
+    under it. Agents past MAX_DEPTH, and agents that name each other as parents, are shown at the cap or beside the agent above, never at the top."""
     kind, parent, data = {}, {}, {}
     for e in events:
         sid = e.get("span_id")
