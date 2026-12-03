@@ -439,6 +439,7 @@ PERSON_WAIT_S = 60
 # anti-shopping: approvals routed to agents per run, and per tenant per window; past them, people answer
 # lean: fixed caps; make them approvals.* keys if deployments need others
 AGENT_REVIEWS_PER_RUN, AGENT_REVIEWS_PER_TENANT, AGENT_REVIEWS_WINDOW_S = 10, 1000, 3600
+MAX_LINK_CANDIDATES = 16   # the open calls a parent_link lists when it is ambiguous; `more` counts the rest
 RECENT_CALLS = 10   # the run's last calls an AI approver's review shows (tool, decision, rule ids)
 # the AI approver (docs/approvals.md#the-ai-approver): the precedents a request or answer names per decision, and the
 # playbook's window and the human answers, all one way, a proposal needs
@@ -3609,7 +3610,7 @@ class SignerService:
             raise RPCError("invalid_request", "a box run has no `parent`")
         if ("replay_of" in req) != ("investigation" in req):
             raise RPCError("invalid_request", "a replay run names both `replay_of` and `investigation`")
-        harness = None
+        harness, procs = None, []
         if self._harnesses:
             procs = self._chain(identity)
             harness, why = harness_helper.match(procs, self._harnesses) if procs else (
@@ -3712,6 +3713,8 @@ class SignerService:
             data.update({k: req[k] for k in ("analyzes", "replay_of", "investigation", "caller") if k in req})
             if up:
                 data.update(parent_run=parent["run_id"], session=run["session"])
+            elif link := self._parent_link(tenant, run_id, procs, harness, req.get("parent_claim")):
+                data["parent_link"] = link
             if harness:
                 data["harness"] = dict(harness, attested=True)
             if self.posture:
@@ -3756,6 +3759,41 @@ class SignerService:
                 if t == out["tenant"] and time.monotonic() - at < TAILER_LOST_S and (not sensor or own in callers):
                     self._beats.setdefault((t, out["run_id"], obs), at)
         return out
+
+    def _parent_link(self, tenant, run_id, procs, harness, claim):
+        """run.registered's `parent_link` (on the writer): the open call that started this run, with how it is known.
+
+        observed: the run's harness process descends from the harness process of an open run of this tenant (above
+        its own, the nearest first), and that run has exactly one open call that can start a process (a shell
+        tool's); ambiguous: it has several, or several runs of that harness process are open, all listed, none
+        picked; claimed: the caller names a run and call (`parent_claim`), which nothing here checks, `contradicted`
+        when this signer knows that run and its harness process is not above this one. Without harness binding
+        (dev mode, no process chain) only a claim is recorded. None when there is neither."""
+        seen = {}
+        if harness:
+            above = procs[[p["pid"] for p in procs].index(harness["pid"]) + 1:]
+            for p in above:
+                for key in self.log.live:
+                    r = self.log.runs[key]
+                    if (key[0] == tenant and key[1] != run_id and not r["closed"] and r.get("harness")
+                            and tuple(r["harness"]) == (p["pid"], p.get("start_time"))):
+                        seen[key[1]] = r
+                if seen:
+                    break
+        open_calls = [(rid, c["tool_call_id"]) for rid, r in seen.items() for c in r["decisions"].values()
+                      if c["decision"] in ("allow", "flag") and c.get("tool") and self.policy.tool_class(c["tool"]) == "shell"]
+        if len(open_calls) == 1:
+            return {"basis": "observed", "run_id": open_calls[0][0], "tool_call_id": open_calls[0][1]}
+        if len(open_calls) > 1:
+            return {"basis": "ambiguous", "candidates": [{"run_id": r, "tool_call_id": t}
+                                                         for r, t in open_calls[:MAX_LINK_CANDIDATES]],
+                    **({"more": len(open_calls) - MAX_LINK_CANDIDATES} if len(open_calls) > MAX_LINK_CANDIDATES
+                       else {})}
+        if not claim:
+            return None
+        known = self.log.runs.get((tenant, claim["run_id"]))
+        return {"basis": "claimed", **claim, **({"contradicted": True} if known and known.get("harness") and procs
+                                                and claim["run_id"] not in seen else {})}
 
     def _overlapping(self, tenant, run_id, own, harness, session):
         """An open run of `own` in `tenant`, of the same harness process, in another session than run `run_id`'s, or

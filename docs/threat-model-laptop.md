@@ -57,6 +57,7 @@ can verify without showing it. **Out of scope**: Tracekit does not try.
 | A1 | Fabricate events into the live run from inside the harness session, with the model proxy on | detected | `capture.gap` `proxy_missing` |
 | A1 | Fabricate events into the live run from inside the harness session, without the proxy | not detected | Signed as coming from the agent's user |
 | A1 | Start a second fabricated run from inside the harness session | detected | `concurrent_run` gap (E8.7) |
+| A1 | Claim that a run was started by another run's call, to hang it under that run | not proven | `parent_link` says `claimed` unless the signer saw the process tree (`observed`, Linux system mode with `--harness`); the parent's run token is never handed to the child |
 | A1 | Start a run, or write into the live run, from a process outside the registered harness | detected | Refused and recorded (E8.6, E8.8; Linux system mode with `--harness`) |
 | A1 | Fake command output by shadowing commands (shell functions, `PATH`) | not detected | Tool results are whatever the harness reports; visible shadowing is flagged `shell_shadowing` / `env_tamper` |
 | A1 | Act inside subprocesses or background processes | not detected | Only the command line is observed (flagged `background_spawn`, `network`) |

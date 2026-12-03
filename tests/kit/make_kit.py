@@ -410,6 +410,27 @@ def vectors():
         case(name, closed(slug, *tb.spool_records(**over)), t, 0, "VERIFIED", "witnessed",
              decided_by="§9 (ext.spool.window, ext.spool.event: non-critical, a warning when the account doesn't add up)")
 
+    # a run started by another run's call (1.9): the link and how it is known
+    call = {"run_id": "run-p", "tool_call_id": "t1"}
+    for slug, name, link in (("parent-link-observed", "a run.registered with an observed parent_link", {"basis": "observed", **call}),
+                             ("parent-link-claimed", "a run.registered with a claimed parent_link",
+                              {"basis": "claimed", **call, "contradicted": True}),
+                             ("parent-link-ambiguous", "a run.registered with an ambiguous parent_link",
+                              {"basis": "ambiguous", "candidates": [call, {**call, "tool_call_id": "t2"}], "more": 1})):
+        lg = log()
+        lg.add("run.registered", {"agent": {"name": "agent"}, "parent_link": link,
+                                  "identity": {"scheme": "token", "subject": "svc", "attested": True}})
+        lg.final()
+        case(name, bundle_of(lg, slug), t, 0, "VERIFIED", "witnessed", needs="1.9.0",
+             decided_by="§3 (run.registered: parent_link, format 1.9), §11 step 6")
+    lg = log()
+    lg.add("run.registered", {"agent": {"name": "agent"}, "parent_link": {"basis": "ambiguous", "candidates": [call]},
+                              "identity": {"scheme": "token", "subject": "svc", "attested": True}})
+    lg.final()
+    case("a run.registered whose ambiguous parent_link lists one call", bundle_of(lg, "parent-link-one-candidate"), t, 1,
+         "FAILED", failed_check=["signatures", "run chain"], needs="1.9.0",
+         decided_by="§3 (run.registered: parent_link), §11 step 6")
+
     # open definitions: another field passes their schema
     for name, (typ, data) in {
             "error-data": ("error", {"message": "x", "zz": 1}),

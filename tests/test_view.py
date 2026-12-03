@@ -538,6 +538,28 @@ class Translate(unittest.TestCase):
         with open(os.path.join(os.path.dirname(view.__file__), "ui", "terminal.html"), encoding="utf-8") as f:
             self.assertIn('line(r.constraints[0].seq, "CONSTRAINTS"', f.read())   # the review's first line after it
 
+    def test_a_run_started_by_another_runs_call_says_how_that_is_known(self):
+        ident = {"scheme": "uid", "subject": "501", "attested": True}
+        links = [{"basis": "observed", "run_id": "run-p", "tool_call_id": "c1"},
+                 {"basis": "claimed", "run_id": "run-p", "tool_call_id": "c1"},
+                 {"basis": "claimed", "run_id": "run-p", "tool_call_id": "c1", "contradicted": True},
+                 {"basis": "ambiguous", "candidates": [{"run_id": "run-p", "tool_call_id": t} for t in "ab"],
+                  "more": 1}]
+        starts = [self.feed(v2rec(1, "run.registered", {"agent": {"name": "a"}, "identity": ident,
+                                                        "signer_isolation": "separate-user", "parent_link": link}))[0]
+                  for link in links]
+        self.assertEqual([x["source"].split(" · started by ")[1] for x in starts], [
+            "call c1 of run run-p (observed by the signer)",
+            "call c1 of run run-p (claimed by the caller, not proven)",
+            "call c1 of run run-p (claimed by the caller, not proven; the signer saw this run is not its child)",
+            "one of 3 open calls (ambiguous: the signer could not tell which)"])
+        runs = [view.review([v2rec(1, "run.registered", {"agent": {"name": "a"}, "identity": ident,
+                                                         "signer_isolation": "separate-user", "parent_link": link})],
+                            mock.Mock(integrity="VERIFIED", assurance="dev; records ed25519"), "verified")
+                for link in links]
+        self.assertEqual([r.get("parent") for r in runs], ["run-p", None, None, None])   # only what the signer saw
+        self.assertEqual([r["parent_link"] for r in runs], links)
+
     def test_gaps_and_signer_records_in_words_and_the_signer_is_no_agent(self):
         gap, child, final = self.feed(
             v2rec(1, "capture.gap", {"kind": "client_counter_gap", "missed_events": 3, "reason": "stream s skipped"}),

@@ -743,6 +743,28 @@ decided: no Tracekit v2 hook is on the pre-tool event, Cursor's `preToolUse` hoo
 `PreToolUse` hook has no `on_failure: "block"`. Without those two, Cursor and goose let a call through when its hook
 can't run. Re-run init to put them back.
 
+### A child agent's run and the call that started it
+
+A coding agent can start another agent as a program: a Bash call that runs `claude -p "…"`, `codex exec "…"` or
+`gemini -p "…"`. Each session registers its own run, so the child's run is a second one. When the child's run is
+registered, the signer records in `run.registered` which call of which run started it (`parent_link`), and
+`tracekit view` shows it under STARTED BY:
+
+- **observed**: with harness binding (Linux system mode), the child's harness process descends from the harness process
+  of an open run, and that run has exactly one open call that can start a process (a shell tool's: Bash, PowerShell, an
+  MCP shell server's). Only this the signer finds itself, and only this nests the child under that run in the viewer.
+  The parent's run token is never given to the child.
+- **ambiguous**: that run has several such calls open at once (or several runs of that harness process are open): all of
+  them are listed, none is picked.
+- **claimed**: whatever started the child set `TRACEKIT_PARENT_RUN` and `TRACEKIT_PARENT_CALL` in its environment, and
+  the hook sent them as `parent_claim`. Nothing checks them. `contradicted` is added when the signer knows that run and
+  its harness process is not above the child's. In dev mode the signer has no process chain it trusts, so a link there
+  is only ever claimed. Nothing sets the two variables for you: a wrapper script or the agent's own command does.
+
+A run started with `parent` (a parent's run token) is the proven link, `parent_run`, and has no `parent_link`. A parent
+call that is recorded after the child registers gives no link. What is not covered is listed in
+[limits](limits.md#signer-and-capture).
+
 ### What the signer records as a gap
 
 Without anything else installed, the signer turns what it saw and then never heard about into signed gaps

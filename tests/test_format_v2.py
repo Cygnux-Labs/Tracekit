@@ -171,6 +171,26 @@ class TestSchemaV2(unittest.TestCase):
                 missing.pop(next(iter(data)))
                 self.assertTrue(schema.validate(ev(t, missing)))
 
+    def test_a_parent_link_is_an_observed_or_claimed_call_or_a_list_of_candidates(self):
+        base = NEW_TYPES["run.registered"]
+        call = {"run_id": "run-p", "tool_call_id": "t1"}
+        good = [{"basis": "observed", **call}, {"basis": "claimed", **call}, {"basis": "claimed", **call, "contradicted": True},
+                {"basis": "ambiguous", "candidates": [call, {**call, "tool_call_id": "t2"}]},
+                {"basis": "ambiguous", "candidates": [call] * 16, "more": 3}]
+        bad = [{"basis": "observed", "run_id": "run-p"},   # a call it does not name
+               {"basis": "observed", "candidates": [call, call]},
+               {"basis": "ambiguous", **call},   # ambiguous names no call
+               {"basis": "ambiguous", "candidates": [call]},   # one candidate is a call
+               {"basis": "ambiguous", "candidates": [call] * 17},
+               {"basis": "ambiguous", "candidates": [call, call], "more": 0},
+               {"basis": "proven", **call}, {"basis": "claimed", **call, "contradicted": False}, {**call}]
+        for link in good:
+            with self.subTest(link=link):
+                self.assertEqual(schema.validate(ev("run.registered", {**base, "parent_link": link})), [])
+        for link in bad:
+            with self.subTest(link=link):
+                self.assertTrue(schema.validate(ev("run.registered", {**base, "parent_link": link})))
+
     def test_an_approval_consumed_may_carry_its_decision_in_ext(self):
         """Format 1.8's non-critical slot: the decision is an ext name, not a closed data field."""
         self.assertEqual(schema.validate(ev("approval.consumed", {"approval_id": "ap-1"},
