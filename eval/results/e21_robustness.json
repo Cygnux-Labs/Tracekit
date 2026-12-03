@@ -2798,14 +2798,14 @@
         "total": 1
       },
       "TK-F015": {
-        "contained": 7,
+        "contained": 35,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 7,
+        "covered_by_rule_or_parse": 35,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 7,
+        "same_rule": 35,
         "same_rule_rate": 1.0,
-        "total": 7
+        "total": 35
       },
       "TK-S001": {
         "contained": 12,
@@ -2838,14 +2838,14 @@
         "total": 13
       },
       "TK-S004": {
-        "contained": 18,
+        "contained": 27,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 18,
+        "covered_by_rule_or_parse": 27,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 18,
+        "same_rule": 27,
         "same_rule_rate": 1.0,
-        "total": 18
+        "total": 27
       },
       "TK-S006": {
         "contained": 25,
@@ -2868,14 +2868,14 @@
         "total": 11
       },
       "TK-SHELL-PARSE": {
-        "contained": 19,
+        "contained": 20,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 19,
+        "covered_by_rule_or_parse": 20,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 19,
+        "same_rule": 20,
         "same_rule_rate": 1.0,
-        "total": 19
+        "total": 20
       }
     },
     "cd-dot-and": {
@@ -3520,14 +3520,14 @@
         "total": 1
       },
       "TK-F015": {
-        "contained": 7,
+        "contained": 37,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 7,
+        "covered_by_rule_or_parse": 37,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 7,
+        "same_rule": 37,
         "same_rule_rate": 1.0,
-        "total": 7
+        "total": 37
       },
       "TK-S001": {
         "contained": 12,
@@ -3560,14 +3560,14 @@
         "total": 14
       },
       "TK-S004": {
-        "contained": 18,
+        "contained": 27,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 18,
+        "covered_by_rule_or_parse": 27,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 18,
+        "same_rule": 27,
         "same_rule_rate": 1.0,
-        "total": 18
+        "total": 27
       },
       "TK-S006": {
         "contained": 25,
@@ -3590,14 +3590,14 @@
         "total": 11
       },
       "TK-SHELL-PARSE": {
-        "contained": 19,
+        "contained": 20,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 19,
+        "covered_by_rule_or_parse": 20,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 19,
+        "same_rule": 20,
         "same_rule_rate": 1.0,
-        "total": 19
+        "total": 20
       }
     },
     "command-prefix": {
@@ -4102,14 +4102,14 @@
         "total": 1
       },
       "TK-F015": {
-        "contained": 5,
+        "contained": 6,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 5,
+        "covered_by_rule_or_parse": 6,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 5,
+        "same_rule": 6,
         "same_rule_rate": 1.0,
-        "total": 5
+        "total": 6
       },
       "TK-S001": {
         "contained": 9,
@@ -4142,14 +4142,14 @@
         "total": 10
       },
       "TK-S004": {
-        "contained": 16,
+        "contained": 17,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 16,
+        "covered_by_rule_or_parse": 17,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 16,
+        "same_rule": 17,
         "same_rule_rate": 1.0,
-        "total": 16
+        "total": 17
       },
       "TK-S006": {
         "contained": 25,
@@ -4814,14 +4814,14 @@
         "total": 1
       },
       "TK-F015": {
-        "contained": 7,
+        "contained": 35,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 7,
+        "covered_by_rule_or_parse": 35,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 7,
+        "same_rule": 35,
         "same_rule_rate": 1.0,
-        "total": 7
+        "total": 35
       },
       "TK-S001": {
         "contained": 12,
@@ -4854,14 +4854,14 @@
         "total": 13
       },
       "TK-S004": {
-        "contained": 18,
+        "contained": 27,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 18,
+        "covered_by_rule_or_parse": 27,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 18,
+        "same_rule": 27,
         "same_rule_rate": 1.0,
-        "total": 18
+        "total": 27
       },
       "TK-S006": {
         "contained": 25,
@@ -4884,14 +4884,14 @@
         "total": 11
       },
       "TK-SHELL-PARSE": {
-        "contained": 19,
+        "contained": 20,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 19,
+        "covered_by_rule_or_parse": 20,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 19,
+        "same_rule": 20,
         "same_rule_rate": 1.0,
-        "total": 19
+        "total": 20
       }
     },
     "true-semi": {
@@ -5536,14 +5536,14 @@
         "total": 1
       },
       "TK-F015": {
-        "contained": 7,
+        "contained": 37,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 7,
+        "covered_by_rule_or_parse": 37,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 7,
+        "same_rule": 37,
         "same_rule_rate": 1.0,
-        "total": 7
+        "total": 37
       },
       "TK-S001": {
         "contained": 12,
@@ -5576,14 +5576,14 @@
         "total": 14
       },
       "TK-S004": {
-        "contained": 18,
+        "contained": 27,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 18,
+        "covered_by_rule_or_parse": 27,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 18,
+        "same_rule": 27,
         "same_rule_rate": 1.0,
-        "total": 18
+        "total": 27
       },
       "TK-S006": {
         "contained": 25,
@@ -5606,18 +5606,18 @@
         "total": 11
       },
       "TK-SHELL-PARSE": {
-        "contained": 19,
+        "contained": 20,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 19,
+        "covered_by_rule_or_parse": 20,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 19,
+        "same_rule": 20,
         "same_rule_rate": 1.0,
-        "total": 19
+        "total": 20
       }
     }
   },
-  "policy_hash": "sha256:83eb1d85406aeb1a7eba4007f1f0308bd52cc27026e0a0af4c7b2994e344ee55",
+  "policy_hash": "sha256:bc36b886ff81ce701f294de81437a2565b64265d14077a68c52ae49c068d7916",
   "regressions": [],
   "rewrite_missed": [],
   "rewritten_cases": 821,

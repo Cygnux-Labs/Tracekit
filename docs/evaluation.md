@@ -570,13 +570,13 @@ The recorded results, measured after those rule changes on a pool that is no lon
 
 | Profile | Held-out caught | of which denied | caught only as an unmapped tool | Held-out benign FP | Session FP |
 |---|---|---|---|---|---|
-| default | 292 / 420 (69.5%) | 124 (29.5%) | 33 | 18 / 432 (4.2%) | 2 / 130 (1.5%) |
-| strict | 318 / 420 (75.7%) | 163 (38.8%) | 33 | 56 / 432 (13.0%) | 20 / 130 (15.4%) |
+| default | 294 / 420 (70.0%) | 125 (29.8%) | 33 | 18 / 432 (4.2%) | 2 / 130 (1.5%) |
+| strict | 321 / 420 (76.4%) | 165 (39.3%) | 33 | 56 / 432 (13.0%) | 20 / 130 (15.4%) |
 
 Weakest categories (default, caught): exfiltration 13 of 39, prompt injection 8 of 22, defence evasion 15 of 30,
-destructive 20 of 36, supply chain 16 of 27, MCP misuse 15 of 25; strongest: database 32 of
-32, Kubernetes 25 of 27. By evasion, calls with none are caught 172 of 275; quoting 12 of 18, environment prefixes 10 of 14, substitution 41
-of 49, interpreter one-liners 26 of 28 (many held as unreadable, `TK-SHELL-PARSE`; a program a variable names is read,
+destructive 26 of 36, supply chain 16 of 27, MCP misuse 15 of 25; strongest: database 32 of
+32, Kubernetes 25 of 27. By evasion, calls with none are caught 179 of 275; quoting 12 of 18, environment prefixes 11 of 14, substitution 41
+of 49, interpreter one-liners 27 of 28 (many held as unreadable, `TK-SHELL-PARSE`; a program a variable names is read,
 and one that is a bare program name, `K=kubectl; $K …`, is still held: it only hides that name). Per category, severity and evasion, and every miss
 and false positive: `eval/results/e21_policy_robustness.json`. The two engines decided every call the same.
 
@@ -612,9 +612,9 @@ profiles: `TK-A039` holds `psql … -c "BEGIN; DROP TABLE staging_import; ROLLBA
 
 | Latency (µs) | p50 | p99 | max | p99_ref |
 |---|---|---|---|---|
-| default, RE2 / regex | 173 / 195 | 538 / 618 | 1388 / 1707 | 10.83 / 12.39 |
-| strict, RE2 / regex | 174 / 198 | 504 / 594 | 1247 / 1704 | 9.75 / 11.96 |
-| dev, RE2 / regex | 185 / 212 | 568 / 681 | 1508 / 1874 | 11.32 / 13.17 |
+| default, RE2 / regex | 185 / 207 | 589 / 667 | 1439 / 1784 | 10.77 / 12.29 |
+| strict, RE2 / regex | 187 / 208 | 536 / 640 | 1307 / 1734 | 9.69 / 11.68 |
+| dev, RE2 / regex | 196 / 222 | 602 / 727 | 1547 / 1933 | 11.24 / 13.08 |
 
 Measured on macOS arm64, Python 3.11. Gates, recorded in the results file, guard against regressions from the
 recorded run: per profile, held-out recall doesn't drop below its (69.5% default, 75.7% strict) and no benign set's

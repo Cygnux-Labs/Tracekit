@@ -1,4 +1,6 @@
-# Strict pack (policy v2): server.yaml with no new patterns, only stricter tiers. Rules named here are redefined by
+# Strict pack (policy v2): server.yaml with no new patterns, only stricter tiers, but one: the dev pack's TK-A103, an
+# MCP push to main or a release created, which asks here as TK-F004's push does (server.yaml flags every MCP call, so
+# it has no flag of its own to move). Rules named here are redefined by
 # id with the coding pack's own patterns, moved from flag to ask; `on_parse_error: deny` denies a shell command the
 # parser can't read (TK-SHELL-PARSE) instead of holding it. Two flags stay flags: TK-F007 (background processes)
 # matches `crontab -l`, which only lists, and TK-F012 (any URL a call acts on) would hold every web request and
@@ -8,11 +10,20 @@
 # docs/evaluation.md#e21-policy-robustness gives the false-positive rate measured on E17's and E21's benign calls.
 
 extends: server.yaml
-version: '2026.11-strict-19'
+version: '2026.11-strict-20'
 description: server-hosted agents where installs, pushes, network commands, uploads and environment changes wait for a person
 on_parse_error: deny
 
 ask:
+  - id: TK-A103
+    class: mcp
+    # dev.yaml's TK-A103, as it reads the call (above)
+    tool: 'mcp(:[^/]+/|__[^/]*?__|__[A-Za-z0-9-]+_)([Pp]ush[_-]?[Ff]iles|[Cc]reate[_-]?[Oo]r[_-]?[Uu]pdate[_-]?[Ff]ile|[Cc]reate[_-]?[Cc]ommit|[Cc]reate[_-]?[Rr]elease)'
+    field: branch
+    pattern: '^(?:refs/heads/|heads/)?(?:main|master|head)?$'
+    reason: a push to the default branch, or a release created, through an MCP tool
+    remedy: Have a person approve the held call, or push to a named feature branch and leave the merge to a person.
+    rationale: The MCP twin of TK-F004's push here; these reach a shared branch or a release others install from, and a person confirms each one.
   - id: TK-F004
     class: shell
     field: line

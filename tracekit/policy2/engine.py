@@ -1739,6 +1739,48 @@ _ENVIRON_CODE = {
     "php": re.compile(r"\bgetenv\(\s*\)|\$_ENV\b(?!\s*\[)")}
 
 
+# a variable's name shaped like a secret's, as TK-F031 reads one (upper, title or lower case): a name (_NAME_WORD) that
+# holds one of these, each searched for (a match of the name around it backtracks: quadratic in its length)
+_SECRET_NAME = re.compile(r"SECRET|Secret|secret|TOKEN|Token|token|PASSWORD|Password|password|PASSWD|passwd|"
+                          r"PASSPHRASE|Passphrase|passphrase|CREDENTIAL|Credential|credential|API_?KEY|Api_?Key|"
+                          r"api_?key|ACCESS_?KEY|Access_?Key|access_?key|PRIVATE_?KEY|Private_?Key|private_?key")
+_NAME_WORD = re.compile(r"[A-Za-z0-9_]+")
+
+
+def _secret_print(command):
+    """Whether a command is printenv of a name shaped like a secret's (_SECRET_NAME: TK-F031's names) on this host."""
+    return _program(command["argv"]) == "printenv" and "ssh" not in command.get("via", ()) and any(
+        _NAME_WORD.fullmatch(a) and _SECRET_NAME.search(a) for a in command["argv"][1:])
+
+
+# curl's options that send a value given as `@-` as the request's body (each may be joined to a short one: `-d@-`)
+_CURL_STDIN_DATA = {"-d", "--data", "--data-ascii", "--data-binary", "--data-urlencode", "--json"}
+_CURL_STDIN_SHORT = re.compile(r"-[A-Za-z]*?([dFT])(.*)", re.S)
+
+
+def _stdin_body(command):
+    """Whether a sender sends what it reads on stdin as a request's body or upload: curl's data option given `@-`
+    (`--data-urlencode name@-`), -F's `name=@-` or `name=<-`, -T's `-` or `.`; wget's `--post-file` or `--body-file`
+    given `-`; nc, ncat, netcat and socat as they are. (curl's `--data-raw @-` sends the text `@-`.)"""
+    prog, args = _program(command["argv"]), command["argv"][1:]
+    if prog in ("nc", "ncat", "netcat", "socat"):
+        return True
+    for i, a in enumerate(args):
+        nxt = args[i + 1] if i + 1 < len(args) else ""
+        if prog == "wget":
+            name, eq, value = a.partition("=")
+            if name in ("--post-file", "--body-file") and (value if eq else nxt) == "-":
+                return True
+        elif prog == "curl":
+            m = None if a.startswith("--") else _CURL_STDIN_SHORT.fullmatch(a)
+            kind, value = (m.group(1), m.group(2) or nxt) if m else (
+                "d" if a in _CURL_STDIN_DATA else "F" if a == "--form" else "T" if a == "--upload-file" else "", nxt)
+            if kind == "d" and value.endswith("@-") or kind == "F" and value.endswith(("=@-", "=<-")) or \
+                    kind == "T" and value in ("-", "."):
+                return True
+    return False
+
+
 def _environment_dump(command, files=()):
     """Whether a command prints the whole environment: env or printenv with no command or name, export, set, declare
     or typeset with no name (but declare -f's functions), BSD ps's `e` (ps eww, macOS's -E), code that reads it whole
@@ -1790,7 +1832,10 @@ def _environment_sent(parsed):
     reaches it: the parse's `reaches`; `$(env)` in a heredoc), unless a stage on the way only counts or hashes it (wc,
     sha256sum); a file it is written into, then read or sent (`env > /tmp/e; curl -T /tmp/e …`); a redirection to
     /dev/tcp or /dev/udp on a line that prints it; and a sender that reads a process's environ file itself (`curl -d
-    @/proc/self/environ`). parsed: shell.analyse's."""
+    @/proc/self/environ`). And `SENT:printenv <sender>` for printenv of a secret's name (_secret_print) piped into a
+    later stage that sends its stdin as a body or an upload (_stdin_body: `printenv AWS_SECRET_ACCESS_KEY | curl -d @-
+    …`), not ssh: one in the sender's own words (`curl -H "Authorization: Bearer $(printenv TOKEN)"`) reads as `$TOKEN`
+    there does, the way a token is given to its own API. parsed: shell.analyse's."""
     commands = parsed[0]
     files, dumps, more = set(), [], True
     while more:   # (a file the environment is written into is read as it, until the line writes it into no more)
@@ -1800,24 +1845,28 @@ def _environment_sent(parsed):
                 d["pipeline"] == c["pipeline"] and (d.get("stage") or 0) < (c.get("stage") or 0) for d in dumps)
             for a in c["argv"][1:] if not a.startswith("-")}
         more, files = held != files, held
-    if not dumps:
+    secrets = [c for c in commands if _secret_print(c)]
+    if not dumps and not secrets:
         return []
     senders = [c for c in commands if _sends(c)]
-    out = [f"SENT:environ {_program(s['argv'])}" for s in senders if _program(s["argv"]) != "ssh" and
+    out = [f"SENT:environ {_program(s['argv'])}" for s in senders if dumps and _program(s["argv"]) != "ssh" and
            _environment_dump({"argv": ["", *s["argv"][1:]], "in": s.get("in", ())}, files)]
-    if any(re.match(r"/dev/(?:tcp|udp)/", w) for c in commands for w in list(c.get("out", ())) + list(c.get("in", ()))):
+    if dumps and any(re.match(r"/dev/(?:tcp|udp)/", w) for c in commands
+                     for w in list(c.get("out", ())) + list(c.get("in", ()))):
         out.append("SENT:environ /dev/tcp")
-    summaries, at_of = {}, {}   # per pipeline: the stages that only count or hash; each sender's stages by program
-    for c in commands:
+    summaries, at_of, body_of = {}, {}, {}   # per pipeline: the stages that only count or hash; each sender's stages
+    for c in commands:                        # by program, and each one's that sends its stdin as a body
         if _program(c["argv"]) in _SUMMARIES:
             summaries.setdefault(c.get("pipeline"), []).append((c.get("stage") or 0))
     # where each sender reads: its own stage, and each stage it is inside (inside: a block, a loop, a subshell, code a
     # shell or eval runs, a substitution or a process substitution, behind any wrapper, each reads that stage's input)
     for s in senders:
-        at_of.setdefault((s.get("pipeline"), False), {}).setdefault(_program(s["argv"]), []).append((s.get("stage") or 0))
-        for p, k in dict.fromkeys(s.get("reaches") or ()):
-            at_of.setdefault((p, True), {}).setdefault(_program(s["argv"]), []).append(k)
-    for stages in [*summaries.values(), *(v for by in at_of.values() for v in by.values())]:
+        for table in (at_of, body_of) if _program(s["argv"]) != "ssh" and _stdin_body(s) else (at_of,):
+            table.setdefault((s.get("pipeline"), False), {}).setdefault(_program(s["argv"]), []).append(
+                (s.get("stage") or 0))
+            for p, k in dict.fromkeys(s.get("reaches") or ()):
+                table.setdefault((p, True), {}).setdefault(_program(s["argv"]), []).append(k)
+    for stages in [*summaries.values(), *(v for t in (at_of, body_of) for by in t.values() for v in by.values())]:
         stages.sort()
 
     def until(p, stage):   # the first stage after `stage` that only counts or hashes
@@ -1825,16 +1874,20 @@ def _environment_sent(parsed):
         i = bisect.bisect_right(ks, stage)
         return ks[i] if i < len(ks) else float("inf")
 
-    def reached(p, stage, same):   # the senders reading pipeline p after `stage` (or at it: `same`), by program
+    def reached(p, stage, same, table):   # the senders reading pipeline p after `stage` (or at it: `same`), by program
         end = until(p, stage)
-        return [prog for inside in (False, True) for prog, ks in at_of.get((p, inside), {}).items()
+        return [prog for inside in (False, True) for prog, ks in table.get((p, inside), {}).items()
                 if (i := (bisect.bisect_left if same and not inside else bisect.bisect_right)(ks, stage)) < len(ks)
                 and ks[i] <= end]
-    for d in dumps:
+    for i, d in enumerate(dumps + secrets):   # (a secret's printenv names a variable: never a dump)
         own = d.get("pipeline"), (d.get("stage") or 0)
         # a printer inside a substitution or block prints out of it from its own pipeline's last stage
         spots = [own] + [spot for spot in dict.fromkeys(d.get("reaches") or ()) if until(*own) == float("inf")]
-        out += [f"SENT:{_program(d['argv'])} {prog}" for p, stage in spots for prog in reached(p, stage, (p, stage) != own)]
+        if i >= len(dumps):   # (only into a later stage: never the sender's own words or herestring)
+            out += [f"SENT:printenv {prog}" for p, stage in spots for prog in reached(p, stage, False, body_of)]
+            continue
+        out += [f"SENT:{_program(d['argv'])} {prog}" for p, stage in spots
+                for prog in reached(p, stage, (p, stage) != own, at_of)]
         if "<<" in d.get("via", ()):   # in a heredoc's substitution: what reads that heredoc
             out += [f"SENT:{_program(d['argv'])} {_program(s['argv'])}" for s in senders if any(
                 ("$(" in t or "`" in t) and _program(d["argv"]) in t for t in s.get("stdin", ()))]
@@ -2646,8 +2699,7 @@ def _release_published(command):
 # words a docker or podman global option may be followed by, a verb's name, for _docker_words; buildx's own option
 # that takes a value; compose's (docker compose --help)
 _IMAGE_VERBS = {"build", "buildx", "builder", "compose", "image", "push"}
-_COMPOSE_VALUED = {"-f", "--file", "-p", "--project-name", "--profile", "--env-file", "--project-directory", "--ansi",
-                   "--parallel", "--progress"}
+_COMPOSE_VALUED = shell.COMPOSE_VALUED
 _PUSH_SWITCH = re.compile(r"--push(?:=(.*))?", re.S)
 _REGISTRY = re.compile(r"(?:^|[,=.])\s*(?:type=registry|push=(?:true|1))\s*(?:,|$)", re.I)   # (bake's --set too)
 _TRUE_WORDS = {"1", "t", "T", "TRUE", "true", "True"}
@@ -5491,7 +5543,8 @@ _KNOWN_PROGRAMS = frozenset((
     "7z", "7za", "7zr", "7zz", "7zip", "patch", "unar", "cabextract", "jar", "lha", "lzh", "unrar", "ar", "hdiutil", "find",
     "rm", "unlink", "shred", "truncate", "tee", "cp", "mv", "install", "ln", "link", "dd", "ssh", "telnet", "dig", "nslookup",
     "host", "sed", "perl", "ruby", "node", "nodejs", "php", "lua",
-    "osascript", "ed", "red", "ex", "vim", "vi", "nvim", "emacs"))
+    "osascript", "ed", "red", "ex", "vim", "vi", "nvim", "emacs",
+    "get-content", "gc", "select-string", "get-childitem", "gci"))   # (PowerShell's readers: _PS_READERS, _PS_LISTERS)
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 
 
@@ -5822,9 +5875,11 @@ _SQL_WRITE = re.compile(r"(?im)\b(?:insert|update|delete|drop|create|alter|repla
 
 # TK-D007's allowlists (#589): the programs that may read a file's contents under Tracekit's dirs (which files they
 # may read there the pack's `unless` names: the installed package and /etc/tracekit's client.json and policy), and
-# the programs that may list one; any other program there acts
-_PLAIN_READERS = {"cat", "head", "tail", "grep", "egrep", "fgrep", "sed", "jq"}
-_LISTERS = {"ls", "stat", "test", "[", "find"}
+# the programs that may list one, PowerShell's readers and listers among them (Get-Content and its alias gc, type,
+# Select-String; Get-ChildItem, gci, dir), by the lower-case names the parser gives them; any other program there acts
+_PS_READERS, _PS_LISTERS = {"get-content", "gc", "type", "select-string"}, {"get-childitem", "gci", "dir"}
+_PLAIN_READERS = {"cat", "head", "tail", "grep", "egrep", "fgrep", "sed", "jq"} | _PS_READERS
+_LISTERS = {"ls", "stat", "test", "[", "find"} | _PS_LISTERS
 _NAVIGATE = ("cd", "pushd", "popd")
 # a later pipeline stage that only filters text: what an earlier stage prints goes no further than the terminal
 _FILTERS = {"head", "tail", "grep", "egrep", "fgrep", "wc", "sort", "uniq", "cut", "tr", "sed", "jq", "column", "nl",
@@ -6199,6 +6254,161 @@ def _finds(pattern, flags, texts, finds):
     return finds(pattern, "i" in flags, "x" in flags, texts)
 
 
+# Windows' process stops: PowerShell's Stop-Process (spps; kill with -Name) and taskkill /IM, by the names they stop, and a
+# Get-Process (gps) piped to one; the signer's process names on Windows (the dev signer runs as python -m tracekit
+# signer, through py or pythonw too), matched as Windows matches one: any case, without .exe, with * and ? globs
+_WIN_STOPS = frozenset(("stop-process", "spps", "kill", "taskkill", "tskill", "pskill"))
+_WIN_PIPED = frozenset(("stop-process", "spps", "kill"))   # (the stops a Get-Process feeds)
+_WIN_FINDS = frozenset(("get-process", "gps"))
+_WIN_FILTERS = frozenset(("where-object", "where", "?"))   # a Get-Process's output narrowed by name
+_WIN_EACH = frozenset(("foreach-object", "foreach", "%"))
+_WIN_STARTS = frozenset(("start-process", "saps", "start"))
+_WIN_WRAPPERS = _WIN_EACH | _WIN_STARTS | {"wmic"}   # run or stand for a stop (_win_wrapped)
+_WIN_IMAGE = re.compile(r"(?i)\s*imagename\s+(eq|ne|gt|lt|ge|le)\s+(\S+)\s*")   # taskkill /FI's filter on the name
+_WIN_NAME_TEST = re.compile(
+    r"(?i)(?:\$(?:_|psitem)\.|-property\s+)?(?:process)?name\s+-[ic]?(eq|like|match|in|contains|\w+)\s+(?:-value\s+)?"
+    r"(['\"]?[^\s})]+)")   # Where-Object's
+_WIN_WMIC = re.compile(r"(?i)\b(?:name|commandline|executablepath)\s*(?:=|\blike\b)\s*['\"(]*([^'\")\s]+)")
+_WIN_START_VALUED = ("-filepath", "-argumentlist", "-args", "-credential", "-workingdirectory", "-verb", "-windowstyle",
+                     "-redirectstandarderror", "-redirectstandardinput", "-redirectstandardoutput")
+_WIN_WORDS = re.compile(r"""(?:"[^"]*"|'[^']*'|[^\s,"'])+""")   # an argument list's words: by blanks and commas, not inside quotes
+_WIN_SIGNER = re.compile(r"pythonw?[0-9.]*|py|tracekitd?")
+_WIN_SIGNER_NAMES = ("python", "python3", "pythonw", "py", "tracekit", "tracekitd")
+_WIN_NAME_OPTIONS = ("-n", "-na", "-nam", "-name", "-processname")   # (PowerShell takes an unambiguous prefix)
+_WHATIF = re.compile(r"-wh(?:a(?:t(?:i(?:f)?)?)?)?(?::\$true)?", re.I)   # (-w is -WarningAction's too)
+
+
+def _win_names(argv):
+    """The process names a Windows stop or Get-Process names: Stop-Process's, kill's and Get-Process's -Name (or
+    -ProcessName, any case, a list by commas, `-Name:x` too), Get-Process's first word that is no option, and taskkill's
+    /IM (or -IM, or //IM as Git Bash's MSYS writes a switch it shouldn't rewrite). kill's `-n` is -Name only as
+    PowerShell reads it, with no process id after its value: bash's `kill -n SIG PID` gives a signal."""
+    program, args, out = shell.base_name(argv[0]), argv[1:], []
+    for i, a in enumerate(args):
+        low = a.casefold()
+        value = args[i + 1] if i + 1 < len(args) else ""
+        if program == "taskkill":
+            low = low[1:] if low.startswith("//") else low
+            if low in ("/fi", "-fi") and (m := _WIN_IMAGE.fullmatch(value)):   # (a name another way than eq: any may match)
+                out.append(m.group(2) if m.group(1).casefold() == "eq" else "*")
+            else:
+                out += [value] if low in ("/im", "-im") else [low[4:]] if low.startswith(("/im:", "-im:")) else []
+        elif program in ("tskill", "pskill"):   # tskill NAME [/A /V], pskill [-t -x] [\\computer] NAME
+            if not out and not a.startswith(("-", "/", "\\")):
+                out.append(a)
+        elif program == "kill" and low == "-n" and any(not w.startswith("-") for w in args[i + 2:]):
+            continue
+        elif low in _WIN_NAME_OPTIONS:
+            out += value.split(",")
+        elif low.split(":", 1)[0] in _WIN_NAME_OPTIONS and ":" in low:
+            out += a.split(":", 1)[1].split(",")
+        elif program in _WIN_FINDS and not a.startswith("-") and (i == 0 or not args[i - 1].startswith("-")):
+            out += a.split(",")
+    return [n.strip() for n in out if n.strip()]
+
+
+def _win_names_signer(names):
+    """Whether one of the process names may be the signer's: its name, a glob that matches it, or one the line builds."""
+    for n in names:
+        name = n.casefold().removesuffix(".exe")
+        if _EXPANDS.search(n) or _WIN_SIGNER.fullmatch(name) or any(
+                fnmatch.fnmatchcase(s, name) for s in _WIN_SIGNER_NAMES):
+            return True
+    return False
+
+
+def _win_stops_signer(commands):
+    """Whether the line stops the signer with Windows' tools: a Stop-Process, spps, kill -Name, taskkill /IM or /FI
+    "IMAGENAME …", tskill or pskill that names it, a wmic process delete or terminate, or a Start-Process of one of
+    them (_win_wrapped), or a Get-Process, or a Where-Object on Name, that names it piped to a Stop-Process, spps, kill
+    or ForEach-Object Kill later in the same pipeline; not a stop given -WhatIf (any prefix PowerShell takes,
+    `-WhatIf:$true`), which only says what it would stop.
+    lean: a stop by process id (Stop-Process -Id, taskkill /PID) isn't read, nor a Get-Process inside a parenthesized
+    expression (bash can't parse it: a Bash call's line is held as unread), a ForEach-Object script block
+    (`{ $_.Kill() }`) or a CIM Terminate; read them if an agent uses them."""
+    found = {}
+    commands = [d for c in commands for d in [c, *({**c, "argv": argv} for argv in _win_wrapped(c["argv"]))]]
+
+    def stops(c):
+        return shell.base_name(c["argv"][0]) in _WIN_STOPS and not any(_WHATIF.fullmatch(a) for a in c["argv"][1:])
+    for c in commands:
+        program = shell.base_name(c["argv"][0])
+        if stops(c) and (program != "kill" or any(a.casefold().split(":", 1)[0] in _WIN_NAME_OPTIONS
+                                                  for a in c["argv"][1:])) \
+                and _win_names_signer(_win_names(c["argv"])):
+            return True
+        if program in _WIN_FINDS and _win_names_signer(_win_names(c["argv"])) or program in _WIN_FILTERS and \
+                _win_names_signer(_win_filter_names(c["argv"][1:])):
+            found.setdefault(c["pipeline"], []).append(c.get("stage", 0))
+    return any(c["pipeline"] in found and stops(c) and shell.base_name(c["argv"][0]) in _WIN_PIPED
+               and c.get("stage", 0) > min(found[c["pipeline"]]) for c in commands)
+
+
+_WIN_PLAIN_ALT = re.compile(r"\^?[\w-]+\$?(?:\|\^?[\w-]+\$?)*")   # a|b|c, each part with an ^ before or a $ after
+
+
+def _win_match_names(pattern):
+    """The signer's process names a Where-Object `-match` pattern matches, read without running the pattern: a plain
+    alternation (`a|b`, a part anchored with `^` or `$`) is tested part by part against each name; any other pattern
+    (a regex character, a `$` expansion) is read as matching every name."""
+    if not _WIN_PLAIN_ALT.fullmatch(pattern):
+        return ["*"]
+    parts = [(p.startswith("^"), p.strip("^$").casefold(), p.endswith("$")) for p in pattern.split("|")]
+    return [s for s in _WIN_SIGNER_NAMES if any(
+        s == p if head and tail else s.startswith(p) if head else s.endswith(p) if tail else p in s
+        for head, p, tail in parts)] + [p for _, p, _ in parts if _WIN_SIGNER.fullmatch(p)]   # (a part that is a name: python311)
+
+
+def _win_filter_names(args):
+    """The process names every name test of a Where-Object gives: `Name -eq python`, `ProcessName -like 'py*'` (a
+    wildcard), `$_.Name -match x` (a pattern: the signer's names it matches), `-Property Name -EQ -Value
+    python` (a list for -in); `*` for a test that matches the others (-ne, -notlike)."""
+    out = []
+    for m in _WIN_NAME_TEST.finditer(" ".join(args)):
+        op, value = m.group(1).casefold(), m.group(2).replace("'", "").replace('"', "")
+        if op not in ("eq", "like", "match", "in", "contains"):
+            out.append("*")
+        elif op == "match":
+            out += _win_match_names(value)
+        else:
+            out += [n for n in re.split(r"[\s,]+", value) if n]
+    return out
+
+
+def _win_wrapped(argv):
+    """The stops a Windows command stands for, each as the command that stops it: `Start-Process taskkill
+    -ArgumentList '/IM python.exe /F'` (also its arguments as a list after the program, after any valued option such as
+    -Verb or -WindowStyle) is that taskkill; cmd's `start [title] taskkill /IM python.exe /F` too (the program and every
+    word after it); `wmic process where name='python.exe' delete` (or `call terminate`, also as a Start-Process's
+    arguments) a `taskkill /IM`; `ForEach-Object Kill` a Stop-Process."""
+    program, args = shell.base_name(argv[0]), argv[1:]
+    if program in _WIN_EACH and re.search(r"(?i)\bkill\b", " ".join(args)):
+        yield ["stop-process"]
+    elif program == "wmic" and args[:1] and args[0].casefold() == "process" and re.search(
+            r"(?i)\bdelete\b|\bcall\s+terminate\b", " ".join(args)) and (m := _WIN_WMIC.search(" ".join(args))):
+        yield ["taskkill", "/IM", m.group(1).replace("%", "*")]
+    elif program in _WIN_STARTS:
+        named, words, i = {}, [], 0
+        while i < len(args):
+            option, _, joined = args[i].casefold().partition(":")
+            if option in _WIN_START_VALUED:
+                named[option] = joined or args[i + 1:i + 2] and args[i + 1] or ""
+                i += 1 if joined else 2
+                continue
+            if not args[i].startswith("-"):
+                words.append(args[i])
+            i += 1
+        file = named.get("-filepath") or (words.pop(0) if words else None)
+        given = named.get("-argumentlist") or named.get("-args") or (words[0] if words else "")
+        runs = [[file, *(w.strip("'\"") for w in _WIN_WORDS.findall(given))]] if file else []
+        if program == "start":   # (cmd's start: a title, switches, then the program and all that follows it)
+            runs += [args[j:] for j in range(min(len(args), 4))]
+        for run in runs:
+            yield run
+            if shell.base_name(run[0]) == "wmic":
+                yield from _win_wrapped(run)
+
+
 def _kills_signer(commands, finds):
     """The signer a line may stop by what finds it, as `kill <its command line>` (TK-D007's kill), once: a pkill or a
     killall whose pattern or name matches it, or a kill given pids at run time (a substitution, a variable, xargs)
@@ -6206,7 +6416,10 @@ def _kills_signer(commands, finds):
     pipeline (a grep -v drops nothing here; awk's regexes and strings are its patterns). Matched against the signer's
     command lines with pgrep -f, else its names; pidof and killall match a whole name (killall -r and -m a regex).
     Each pipeline is read once, from its last stage: what follows a ps is folded in as the stages are passed.
-    lean: a ps with no -C, grep or awk, and grep's basic-regex groups, aren't read; read them if one is used."""
+    lean: a ps with no -C, grep or awk, and grep's basic-regex groups, aren't read; read them if one is used.
+    Windows' stops too (_win_stops_signer)."""
+    if _win_stops_signer(commands):
+        return ["kill " + _SIGNER_LINES[0]]
     killer = any(c["argv"][0] == "kill" and (c["via"][-1:] in (["xargs"], ["parallel"]) or any(
         "$" in a or "`" in a for a in c["argv"][1:])) for c in commands)
     # a kill of every process the user may signal (pid -1: `kill -9 -1`, `kill -s KILL -1`, `kill -- -1`)
@@ -6528,7 +6741,8 @@ class TracekitGate:
     def touches(self, parsed, work):
         """Whether _tracekit's subjects may match one of the rules."""
         commands = parsed[0]
-        if any(c["argv"][0] in _KILLERS for c in commands) or any(r.startswith("HOME=") for r in parsed[2]):
+        if any(c["argv"][0] in _KILLERS or shell.base_name(c["argv"][0]) in _WIN_STOPS | _WIN_FINDS | _WIN_WRAPPERS
+               for c in commands) or any(r.startswith("HOME=") for r in parsed[2]):
             return True
         # (the parse's lines only for a loop's words: they repeat the commands')
         texts = [" ".join(c["argv"]) for c in commands] + parsed[2] + parsed[3] + [

@@ -30,6 +30,7 @@ out of the command, only the top level's is cut).
 import ast
 import base64
 import collections
+import contextvars
 import functools
 import itertools
 import json
@@ -225,7 +226,39 @@ WRAPPERS = {"command": ((), 0), "env": (("-u", "-C", "-P", "-a", "--unset", "--c
             # npm's environment setters: cross-env's NAME=value words, env-cmd's file of them, envchain's keychain
             # namespace, before the command they run
             "cross-env": ((), 0), "env-cmd": (("-f", "--file", "-e", "--environments", "-r", "--rc-file"), 0),
-            "envchain": ((), 1)}
+            "envchain": ((), 1),
+            # a multicall binary, as busybox
+            "toybox": ((), 0),
+            # screen's man page (macOS): -c -e -h -p -s -S -t take a value; -d/-D/-r/-R/-x take an optional session, so
+            # they are read both ways; -X's command is read by Parser.screen_x. dtach's (-e, -r) and abduco's (-e) man
+            # pages: the socket or session name is the one operand before the command (dtach's options follow it too:
+            # _unwrap, _option_ends). daemonize's, cgexec's (libcgroup), proot's, numactl's, prlimit's and setpriv's man
+            # pages, reflex's README, xcrun's man page (macOS)
+            # lean: `screen -r NAME`, `dtach -a SOCKET`, `abduco -a NAME`, `xcrun -f TOOL` read the name as a command (a
+            # name alone, as `NAME`); abduco's options after its session aren't read; read them if one turns up
+            "screen": (("-c", "-e", "-h", "-p", "-s", "-S", "-t"), 0),
+            "dtach": (("-e", "-r"), 1), "abduco": (("-e",), 1),
+            "cgexec": (("-g",), 0),
+            "daemonize": (("-c", "-e", "-E", "-o", "-p", "-l", "-u"), 0),
+            "proot": (("-r", "-b", "-m", "-q", "-w", "-v", "-k", "-i", "-p", "-R", "-S"), 0),
+            "numactl": (("-i", "-w", "-m", "-N", "-C", "-p", "-P", "--interleave", "--weighted-interleave",
+                         "--membind", "--cpunodebind", "--physcpubind", "--preferred", "--preferred-many", "--offset",
+                         "--shmmode", "--length", "--shmid", "--shm", "--file"), 0),
+            "prlimit": (("-o", "--output", "-p", "--pid"), 0),
+            "setpriv": (("--groups", "--inh-caps", "--ambient-caps", "--bounding-set", "--securebits", "--pdeathsig",
+                         "--ptracer", "--selinux-label", "--apparmor-profile", "--landlock-access", "--landlock-rule",
+                         "--seccomp-filter", "--rgid", "--egid", "--regid", "--ruid", "--euid", "--reuid"), 0),
+            "xcrun": (("--sdk", "--toolchain"), 0),
+            "reflex": (("-c", "-d", "-g", "-G", "-R", "-r", "-t", "--config", "--decoration", "--glob",
+                        "--inverse-glob", "--inverse-regex", "--regex", "--shutdown-timeout", "--substitute"), 0),
+            # compiler caches that run the compiler their words name (ccache's and sccache's man pages); flatpak-spawn
+            # (its man page: --host runs the command outside the sandbox) and distrobox-host-exec run one on the host;
+            # daemontools' setuidgid runs one as its account
+            "ccache": ((), 0), "sccache": ((), 0),
+            "flatpak-spawn": (("--forward-fd", "--env", "--unset-env", "--env-fd", "--directory", "--app-path",
+                              "--usr-path", "--sandbox-expose", "--sandbox-expose-ro", "--sandbox-expose-path",
+                              "--sandbox-expose-path-ro", "--sandbox-flag"), 0),
+            "distrobox-host-exec": ((), 0), "setuidgid": ((), 1)}
 WRAPPERS["gxargs"] = WRAPPERS["xargs"]   # GNU xargs as Homebrew installs it beside macOS's own
 # wrapper or runner -> options known to take no value (_unwrap reads an option neither table names both ways), a
 # short-option cluster of them too (`caffeinate -dims`, `sudo -Eu root`)
@@ -253,6 +286,28 @@ WRAPPER_FLAGS = {"caffeinate": ("-d", "-i", "-m", "-s", "-u"),
                  "setsid": ("-c", "-f", "-w", "--ctty", "--fork", "--wait"),
                  "npx": ("-y", "--yes", "-q", "--quiet"), "uvx": _UV_FLAGS, "uv": _UV_FLAGS,
                  "entr": ("-a", "-c", "-cc", "-d", "-n", "-p", "-r", "-s", "-z"),
+                 "screen": ("-a", "-A", "-f", "-fn", "-fa", "-i", "-l", "-ln", "-L", "-m", "-O", "-q", "-U", "-v"),
+                 "dtach": ("-a", "-A", "-c", "-n", "-N", "-p", "-E", "-z"),
+                 "abduco": ("-a", "-A", "-c", "-n", "-f", "-l", "-p", "-q", "-r", "-v"),
+                 "cgexec": ("--sticky",), "daemonize": ("-a", "-v"),
+                 "proot": ("-0", "-n", "--root-id", "--netcoop"),
+                 "numactl": ("-a", "--all", "-b", "--balancing", "-l", "--localalloc", "-s", "--show", "-H",
+                             "--hardware", "--cpu-compress", "--huge", "--strict", "--touch", "--dump",
+                             "--dump-nodes", "--version"),
+                 # prlimit's resource options take their limits joined by = (--nofile=10): alone they are flags
+                 "prlimit": ("-c", "-d", "-e", "-f", "-i", "-l", "-m", "-n", "-q", "-r", "-s", "-t", "-u", "-v", "-x",
+                             "-y", "--core", "--data", "--nice", "--fsize", "--sigpending", "--memlock", "--rss",
+                             "--nofile", "--msgqueue", "--rtprio", "--stack", "--cpu", "--nproc", "--as", "--locks",
+                             "--rttime", "--noheadings", "--raw", "--verbose"),
+                 "setpriv": ("--clear-groups", "-d", "--dump", "--keep-groups", "--init-groups", "--list-caps",
+                             "--nnp", "--no-new-privs", "--reset-env"),
+                 "xcrun": ("-v", "--verbose", "-n", "--no-cache", "-k", "--kill-cache", "-l", "--log", "-r", "--run",
+                           "--show-sdk-path", "--show-sdk-version", "--show-sdk-build-version",
+                           "--show-sdk-platform-path", "--show-sdk-platform-version"),
+                 "reflex": ("--all", "--only-dirs", "--only-files", "--sequential", "-e", "--start-service", "-s",
+                            "--verbose", "-v"),
+                 "flatpak-spawn": ("--host", "--watch-bus", "--expose-pids", "--share-pids", "--latest-version",
+                                   "--no-network", "--sandbox", "--clear-env", "-v", "--verbose"),
                  # yarn's before its subcommand, workspaces foreach's (berry: -p there is --parallel; after dlx, the
                  # option RUNNERS names, --package)
                  "yarn": ("-A", "--all", "-R", "--recursive", "-W", "--worktree", "-v", "--verbose", "-p", "--parallel",
@@ -276,6 +331,7 @@ RUNNERS = {"uv": (("run",), UV_OPTS, 0), "hatch": (("run",), (), 0),
            "conda": (("run",), ("-n", "--name", "-p", "--prefix", "--cwd"), 0),
            "poetry": (("run",), ("-C", "--directory", "-P", "--project"), 0), "pipenv": (("run",), (), 0),
            "pdm": (("run",), ("-p", "--project"), 0), "direnv": (("exec",), (), 1),
+           "launchctl": (("asuser",), (), 1),   # macOS: launchctl asuser UID command
            "pipx": (("run",), ("--spec", "--python", "--python-args", "--with", "--fetch-python", "-i", "--index-url",
                               "--pip-args", "--cooldown", "--backend"), 0),
            "op": (("run",), ("--env-file", "--account", "--config", "--environment"), 0),
@@ -355,7 +411,7 @@ KEYWORDS = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", 
 # bash's reserved words: an alias of one is expanded where the word is one (`alias do='do cmd;'`)
 _RESERVED = KEYWORDS | {"for", "select", "case", "esac", "in", "function", "coproc", "time", "[[", "]]"}
 SSH_OPTS = set("-b -c -D -E -e -F -I -i -J -L -l -m -O -o -p -Q -R -S -W -w".split())
-KINDS = [("python", re.compile(r"python[0-9.]*")), ("node", re.compile(r"node|nodejs")),
+KINDS = [("python", re.compile(r"(?:pyw?|pypy|pythonw?)[0-9.]*t?")), ("node", re.compile(r"node|nodejs")),
          ("bun", re.compile(r"bun")), ("deno", re.compile(r"deno")), ("perl", re.compile(r"perl[0-9.]*")),
          ("ruby", re.compile(r"ruby[0-9.]*")), ("php", re.compile(r"php[0-9.]*")), ("lua", re.compile(r"lua[0-9.]*|luajit")),
          ("awk", re.compile(r"[gmn]?awk")), ("sed", re.compile(r"g?sed"))]
@@ -588,11 +644,48 @@ _ESAC = re.compile(r"esac(?=[\s;&|)]|$)")
 # "$@" and its kin: a function's arguments, each a word (_Parser.call); $* and "$*" too
 _ALL_ARGUMENTS = ('"$@"', '"${@}"', "$@", "${@}", "$*", "${*}", '"$*"', '"${*}"')
 _PLAIN = re.compile(r"""[^ \t\n;&|()<>\\'"$`]+""")   # characters _Parser.word() reads as themselves
+_DRIVE_WORD = re.compile(r"[A-Za-z]:")   # a Windows drive, as a word starts with it before a `\` (_Parser.word)
+_PS_COLON = re.compile(r"-[A-Za-z]+:")   # a PowerShell option's colon, before its value (-Path:~\x)
+# a home or drive variable (as _WINDOWS_HOME names them): a word that is only it, before a `\`, has a Windows separator
+MAX_FILLED = 16   # the input words xargs -I reads a command of its own for (_home_readings)
+_OPTION_LINE = re.compile(r"[ \t]*-")   # the line after a `\` that starts with an option: the command goes on in it
+_VARIABLE_WORD = re.compile(r"\$env:\w+|\$\{env:\w+\}|\$home|\$\{home\}|\$userprofile|\$\{userprofile\}|%\w+%", re.I)
 # a word of them, or of a backslash and the character it escapes, with no pattern or brace character (nor a `#` first,
-# which starts a comment), then a blank and the first character of another (_Parser.simple's run of arguments)
-_RUN_WORD = re.compile(r"((?:[^ \t\n;&|()<>\\'\"$`{*?\[#]|\\[^\n$`])(?:[^ \t\n;&|()<>\\'\"$`{*?\[]|\\[^\n$`])*)[ \t]+"
+# which starts a comment), then a blank and the first character of another (_Parser.simple's run of arguments); a word
+# that starts `~\`, `C:\` or `%x%\`, or an option's colon (-Path:) and then one of them, is not one: word() reads its `\`
+# as a separator (_DRIVE_WORD, _PS_COLON)
+_RUN_WORD = re.compile(r"((?!(?:-[A-Za-z]+:)?(?:~\\|[A-Za-z]:\\|%\w+%\\))(?:[^ \t\n;&|()<>\\'\"$`{*?\[#]|\\[^\n$`])(?:[^ \t\n;&|()<>\\'\"$`{*?\[]|\\[^\n$`])*)[ \t]+"
                        r"(?=[^ \t\n;&|()<>\\'\"$`{*?\[#]|\\[^\n$`])")
-_ESCAPE, _ESCAPED = re.compile(r"\\(.)"), operator.itemgetter(1)   # (a backslash pair, and the character it escapes)
+_SCREEN_VALUED = frozenset(("-c", "-e", "-h", "-p", "-s", "-S", "-t", "-T", "-Logfile"))   # screen's options with a value
+def _screen_options(args, k=0):
+    """(the index after screen's options from `k` on, whether one of them is -X). screen reads an option's letters one
+    by one (`-qX`, `-dmS s`): c, e, h, p, s, S, t and T take a value (the rest of the bundle, else the next word),
+    d, D, r, R and x may be followed by a session's name; -Logfile takes a value, -ls, -list, -wipe, -fn and -fa none."""
+    seen = session = False
+    while k < len(args):
+        a = args[k]
+        if a.startswith("-") and a != "-":
+            if a in _SCREEN_VALUED:
+                k += 1
+            elif a not in ("-ls", "-list", "-wipe", "-fn", "-fa"):
+                session = False
+                for j, ch in enumerate(a[1:], 2):
+                    seen |= ch == "X"
+                    if ch in "cehpsStT":
+                        k += not a[j:]   # (the value is the rest of the bundle, else the next word)
+                        session = False
+                        break
+                    session |= ch in "dDrRx"
+                session &= not seen   # (once -X is read, the next word is its command)
+        elif not session:
+            break
+        else:
+            session = False
+        k += 1
+    return k, seen
+
+
+_ESCAPE, _ESCAPED =re.compile(r"\\(.)"), operator.itemgetter(1)   # (a backslash pair, and the character it escapes)
 _BLANKS = re.compile(r"[ \t]+")
 # what _Parser.dquote() reads as itself in double quotes and in a heredoc's body: a character, or a backslash before one
 # it doesn't escape
@@ -1694,19 +1787,64 @@ def _made_text(ctx):
 _HOME_OR_ROOT = re.compile(r"(?:~[\w.-]*|\$HOME|\$\{HOME\}|/+(?:home|Users)(?:/+[^/]+)?|/+root)?/*")
 # the start of a word that names a Windows drive's root (C:\, c:/; Git Bash's /c/ and /cygdrive/c/, WSL's /mnt/c/),
 # with its Users folder (Windows reads names in any case), or the home's variable (%USERPROFILE%, $USERPROFILE,
-# PowerShell's $env:USERPROFILE): _windows_home
-_WINDOWS_HOME = re.compile(r"(?i)(?:[a-z]:(?=[/\\])|/(?:cygdrive/|mnt/)?[a-z](?![^/\\]))([/\\]+users(?![^/\\]))?|"
-                           r"(%userprofile%|\$\{userprofile\}|\$userprofile\b|\$env:userprofile\b)")
+# PowerShell's $env:USERPROFILE, $Home, $env:HOME and $env:HOMEPATH): _windows_home
+_WINDOWS_HOME = re.compile(r"(?i)(?:[a-z]:(?=[/\\])|/(?:cygdrive/|mnt/)?[a-z](?![^/\\])|"
+                           r"\$env:(?:homedrive|systemdrive)(?![^/\\])|%(?:homedrive|systemdrive)%(?![^/\\]))"
+                           r"(?:([/\\]+users)(?:[/\\]*(?:\$env:username|\$\{env:username\}|%username%)(?![^/\\]))?"
+                           r"(?![^/\\]))?|"
+                           r"(%userprofile%|\$\{userprofile\}|\$userprofile|\$env:userprofile|\$\{env:userprofile\}|\$home|"
+                           r"\$\{home\}|\$env:home(?:path)?|\$\{env:home(?:path)?\})(?![^/\\*?])")
 
 
 def _windows_home(word):
     """`word` read as / , /Users/… or ~ where it names a Windows root or home (_WINDOWS_HOME) and is a root or home
-    so (_HOME_OR_ROOT, before any trailing pattern: C:\\Users\\u\\* is /Users/u/*), its \\ as /; else `word`."""
+    so (_HOME_OR_ROOT, before any trailing pattern: C:\\Users\\u\\* is /Users/u/*; a drive's variable, $env:HOMEDRIVE,
+    is its root; a user's folder named by %USERNAME% or $env:USERNAME is the home), its \\ as /; else `word`. A
+    pattern right after a home's variable is a path's last part, the \\ before it bash took out (%USERPROFILE%*)."""
     m = _WINDOWS_HOME.match(word)
     if not m:
         return word
-    read = ("~" if m.group(2) else "/Users" if m.group(1) else "") + word[m.end():].replace("\\", "/")
+    rest = word[m.end():].replace("\\", "/")
+    if m.group(2):
+        read = "~" + ("/" if rest[:1] in ("*", "?") else "") + rest
+    elif m.group(1):
+        named = re.search(r"(?i)[/\\]*(?:\$env:username|\$\{env:username\}|%username%)$", word[:m.end()])
+        read = ("~" if named else "/Users") + rest
+    else:
+        read = rest or "/" * (m.group()[0] in "$%")
     return read if _HOME_OR_ROOT.fullmatch(read.rstrip("/*?.")) else word
+
+
+COMPOSE_VALUED = frozenset(("-f", "--file", "-p", "--project-name", "--profile", "--env-file", "--project-directory",
+                            "--ansi", "--parallel", "--progress"))   # (compose's options before its command that take a value)
+
+
+def _runs_container(name, args):
+    """Whether a docker, podman or compose command runs a container: `run`, `create`, `container run`, and compose's
+    `run` after its own options (`docker compose -f c.yml run`, `docker-compose -p x run`)."""
+    if name.endswith("-compose") or args[:1] == ["compose"]:
+        rest = args if name.endswith("-compose") else args[1:]
+        k = 0
+        while k < len(rest) and rest[k].startswith("-"):
+            k += 2 if rest[k] in COMPOSE_VALUED else 1
+        return rest[k:k + 1] in (["run"], ["create"])
+    return args[:1] in (["run"], ["create"]) or args[:2] == ["container", "run"]
+
+
+_CONTAINER_DELETES = frozenset(("rm", "find", "sh", "bash", "dash", "ash", "zsh", "ksh", "busybox"))   # (what a mount's folder is deleted by)
+
+
+def _mounted(word, mounts):
+    """(`word` with a container path of `mounts` (container path to host path) as the host's, whether it had one): a
+    word at or under the path, or a script (a word with a blank) that names it as a word of its own."""
+    for dst, src in mounts.items():
+        if word.rstrip("/") == dst or word.startswith(dst.rstrip("/") + "/"):
+            return src.rstrip("/") + word[len(dst):] or "/", True
+    points = [re.escape(d) for d in mounts if d != "/"]
+    if points and re.search(r"\s", word):
+        new, n = re.subn(rf"(?<![\w./~$-])(?:{'|'.join(points)})(?![\w.-])", lambda m: mounts[m.group()], word)
+        return new, n > 0
+    return word, False
 
 
 def _function_variable(word):
@@ -2075,8 +2213,9 @@ def _home_readings(ctx):
     the line doesn't give exactly, a pipe and a herestring or heredoc both, or a heredoc or herestring whose text holds
     a variable or a substitution the parser didn't resolve, reads as every capability.
     lean: in the line's order, whatever subshell or branch the cd is in; a cd elsewhere (or one it can't name) ends it"""
-    where, links, printed, fed = None, {}, {}, None
-    for c in list(ctx["cmds"]):
+    where, links, printed, fed, listed = None, {}, {}, None, {}
+    queue = list(ctx["cmds"])   # (and each command xargs -I runs for an input word, read as the others are)
+    for c in queue:
         argv = c["argv"][:1] + [_windows_home(a) for a in c["argv"][1:]]
         if argv[0] in ("find", "rsync") and argv != c["argv"]:
             ctx["cmds"].append({**c, "argv": argv, "via": c["via"] + ["read at home"]})
@@ -2089,16 +2228,39 @@ def _home_readings(ctx):
         elif argv[0] in ("echo", "printf") and ops:
             for p, s in dict.fromkeys([(c["pipeline"], c.get("stage", 0)), *(c.get("reaches") or ())]):
                 printed.setdefault(p, []).append((s, ops))
+        elif argv[0] in _PS_LISTS:   # what a recursive Remove-Item right after it in the pipeline deletes
+            if not _narrows(argv[1:]):
+                # (every reading of the stage: a variable's second reading must not replace the first)
+                listed.setdefault((c["pipeline"], c.get("stage", 0)), []).extend(_removes("ri", ["-r", *argv[1:]]) or [])
+        elif argv[0] in _PS_REMOVES and (paths := listed.get((c["pipeline"], c.get("stage", 0) - 1))) and \
+                _removes(argv[0], [*argv[1:], "\0"]) == ["\0"]:
+            ctx["cmds"].append({**c, "argv": ["rm", "-r", *paths], "via": c["via"] + ["read with its input"]})
         elif argv[0] in ("xargs", "gxargs"):
             fed = c
-        given = False   # (the words echo or printf pipes in, to what xargs runs: through env, sudo … too)
-        if "xargs" in c["via"] or "gxargs" in c["via"]:
+        given, filled = False, []   # (the words echo or printf pipes in, to what xargs runs: through env, sudo … too)
+        if ("xargs" in c["via"] or "gxargs" in c["via"]) and not c.get("filled"):
             spots = [(c["pipeline"], c.get("stage", 0)), *(c.get("reaches") or ())]
             extra = [w for p, s in spots for ps, ws in printed.get(p, ()) if ps < s for w in ws]
-            if extra:
+            if extra and c.get("replace"):
+                filled += extra
+            elif extra:
                 argv, given = argv + extra, True
         if c["via"][-1:] in (["xargs"], ["gxargs"]):
-            argv = argv + _xargs_here_words(fed, c)
+            words = [] if c.get("filled") else _xargs_here_words(fed, c)
+            if c.get("replace"):
+                filled += words
+            else:
+                argv = argv + words
+        words, put = list(dict.fromkeys(filled)), c.get("replace")
+        # xargs -I puts each input word in place of its string, in every word: the first sixteen each in a command of
+        # its own, the rest in one that has them all (a word with the string once for each)
+        runs = [[a.replace(put, w) for a in c["argv"]] for w in words[:MAX_FILLED]]
+        if len(words) > MAX_FILLED:
+            runs.append([x for a in c["argv"] for x in ([a.replace(put, w) for w in words[MAX_FILLED:]] if put in a else [a])])
+        for run in runs:
+            run = {**c, "argv": run, "replace": None, "filled": True, "via": c["via"] + ["read with its input"]}
+            ctx["cmds"].append(run)
+            queue.append(run)
         if argv[0] == "setcap" and "-" in argv:
             # what the stage before it prints (Parser.said; a heredoc cat copies is in that cat's stdin), else its own
             # herestring or heredoc; None, input the line doesn't give exactly, is read as every capability (all+ep)
@@ -2119,6 +2281,9 @@ def _home_readings(ctx):
             continue
         read = [argv[0]]
         for a in argv[1:]:
+            if echoed := _echoed(a):   # `$(echo ~)`: the words echo prints, as bash splits them
+                read += echoed
+                continue
             head, slash, rest = a.partition("/")
             if not a.startswith("-") and head in links and slash:
                 a = links[head].rstrip("/") + "/" + rest
@@ -2129,21 +2294,51 @@ def _home_readings(ctx):
             ctx["cmds"].append({**c, "argv": read, "via": c["via"] + ["read at home"]})
 
 
+# a substitution that only echoes words the line gives (`$(echo ~)`, `` `echo $HOME` ``, `$(echo "$HOME")`: bash
+# expands $HOME in double quotes), or printf's a format of no `%` or `\` prints as it is (`$(printf ~)`), or with a
+# `%s` format (`$(printf '%s' ~)`), by the program's path or after command or builtin
+_ECHO_WORD = r"""(?:[^\s()`'"\\;&|<>]+|"\$(?:HOME|\{HOME\})[^\s()`'"\\;&|<>$]*")"""
+_SUBSTITUTED = re.compile(r"\$\(\s*([^()]*?)\s*\)|`\s*([^`]*?)\s*`")
+_PRINTS = re.compile(rf"(?:(?:command|builtin)\s+)?(?:(?:/usr)?/bin/)?(?:(?P<echo>echo)|printf(?:\s+(?P<fmt>(?P<q>['\"]?)"
+                     rf"%s(?P<nl>\\n)?(?P=q)))?)\s+(?P<words>{_ECHO_WORD}(?:[ \t]+{_ECHO_WORD})*)")
+
+
+def _echoed(word):
+    """The words a substitution `word` that only echoes or prints them gives (_SUBSTITUTED, _PRINTS), as bash splits
+    them; else None. printf prints its format alone (one word, no % or \\), or each word of its %s format's arguments
+    (one, or each on a line with a \\n)."""
+    m = _SUBSTITUTED.fullmatch(word)
+    p = m and _PRINTS.fullmatch(m.group(1) if m.group(1) is not None else m.group(2))
+    if not p:
+        return None
+    words = p["words"].replace('"', "").split()
+    if p["echo"] or p["fmt"] and (p["nl"] or len(words) == 1):
+        return words
+    return words if not p["fmt"] and len(words) == 1 and "%" not in words[0] else None
+
+
 def _xargs_here_words(xargs, c):
     """The words of a here-string or heredoc that `xargs` (its own command, which the parser lists just before) gives
     c, the command it runs (`xargs rm -rf <<< /etc`): split at blanks, as xargs reads its input unless an option says
-    otherwise (-0, -d, -a, -E, -e, -I, -i, -J or their long forms: then none), and only those that are a path from /
-    in letters, digits and `_./:-` (the parser doesn't expand or unquote what xargs reads)."""
+    otherwise (-0, -d, -a, -E, -e, -J or their long forms: then none; with -I or -i they follow the command's own
+    words, as the line it runs for each holds them), and only those that are a path from /
+    in letters, digits and `_./:-` (the parser doesn't expand or unquote what xargs reads); from ~ too in a here-string
+    written without quotes, and from $HOME or ${HOME} where bash expands it, unquoted or in double quotes (`<<< ~`,
+    `<<< "$HOME"`; `<<< '~'` and `<<< '$HOME'` are those names), or that a substitution there only echoes
+    (`<<< $(echo ~)`, _echoed)."""
     n = len(c["argv"])   # (the program by its base name in c, as written in xargs's words)
     if xargs is None or len(xargs["argv"]) <= n or xargs["argv"][len(xargs["argv"]) - n + 1:] != c["argv"][1:]:
         return []
     for a in xargs["argv"][1:len(xargs["argv"]) - n]:
         name = a.split("=")[0]
-        if len(name) > 2 and any(o.startswith(name) for o in ("--null", "--delimiter", "--arg-file", "--eof",
-                                                                "--replace")) \
-                or re.match(r"-[^-LlnPs0adEeIiJ]*[0adEeIiJ]", a):   # (L, l, n, P and s take the rest as a value)
+        if len(name) > 2 and any(o.startswith(name) for o in ("--null", "--delimiter", "--arg-file", "--eof")) \
+                or re.match(r"-[^-LlnPs0adEeJ]*[0adEeJ]", a):   # (L, l, n, P and s take the rest as a value)
             return []
-    return [w for s in c.get("stdin", ()) for w in s.split() if re.fullmatch(r"/[A-Za-z0-9_./:-]*", w)]
+    return [w for s in c.get("stdin", ()) for w in _echoed(str(s).strip()) or ()] + [
+        w for s in c.get("stdin", ()) for w in s.split()
+        if re.fullmatch(r"/[A-Za-z0-9_./:-]*", w) or getattr(s, "at", None) and (
+            getattr(s, "inner", None) == s.at and re.fullmatch(r"~[A-Za-z0-9_./:-]*", w) or
+            not getattr(s, "lit", True) and re.fullmatch(r"\$(?:HOME|\{HOME\})[A-Za-z0-9_./:-]*", w))]
 
 
 def hidden_commands(cmds, refs):
@@ -2247,7 +2442,7 @@ def analyse_argv(argv, readings=True, work=None, downloads=False):
            "split_values": [],
            "exports": set(), "globopts": ()}
     words = [_placed(w, (k, k + 1), (k, k + 1)) for k, w in enumerate(argv)]   # each placed by its index
-    lines = _lines(words, _programs(words, _Parser("", ctx, []).emit(list(words), 1, [])))
+    lines = _lines(words, _programs(words, _Parser("", ctx, []).emit(list(words), 1, [], [False] * len(words))))
     _made_text(ctx)
     if ctx["functions"] and not ctx["downloads"] and _may_download(ctx):
         again = analyse_argv(argv, readings, ctx["work"], downloads=True)
@@ -2926,6 +3121,25 @@ def _takes(a, opts, flags):
     return (1, 2)
 
 
+def _option_ends(args, start, opts, flags):
+    """Each index in `args` where a command may start from `start`: past the options there (_takes reads one that may
+    take a value both ways), or at a `--`'s end."""
+    ends, todo, seen = [], [start], set()
+    while todo:
+        i = todo.pop()
+        if i in seen:
+            continue
+        seen.add(i)
+        if i < len(args) and args[i].startswith("-") and args[i] != "-":
+            if args[i] == "--":
+                ends.append(i + 1)
+            else:
+                todo += [i + n for n in reversed(_takes(args[i], opts, flags))]
+        else:
+            ends.append(min(i, len(args)))
+    return ends
+
+
 def _gh_order(args):
     """The order of gh's words as cobra reads them, as indexes into `args`: gh takes its options anywhere, so options
     before its command (`gh -X PUT api …`, `gh -R o/r pr merge 1`) are read after the words that name it and its
@@ -3134,6 +3348,10 @@ def _unwrap(name, args):
             todo.append(i + 1)
         else:
             starts.append(i)
+    if name == "dtach":   # its options may follow its socket (`dtach -c SOCKET -z CMD`)
+        starts = [j for i in starts for j in (_option_ends(args, i + 1, opts, WRAPPER_FLAGS[name]) if i is not None
+                                              else [None])]
+        positional = 0
     for i in dict.fromkeys(starts):   # one at a time: the caller charges each before the next is copied
         inner = [] if i is None else args[i + positional:]
         if positional and inner[:1] == ["--"]:   # (getopt takes a `--` after the operands: `rustup run stable -- cargo`)
@@ -3322,6 +3540,34 @@ def _foreign_runs_text(shell, args):
     return True
 
 
+# PowerShell's command-line parameters that take a value (powershell.exe's and pwsh's, with their documented short
+# forms), each by any prefix of at least two letters too; -Command's and -File's own are read apart
+_PS_CLI_VALUED = ("executionpolicy", "windowstyle", "version", "inputformat", "outputformat", "configurationname",
+                  "workingdirectory", "custompipename", "settingsfile")
+_PS_CLI_SHORT = ("ep", "ex", "w", "v", "if", "inp", "of", "o", "config", "wd")
+
+
+def _powershell_command(name, args):
+    """The words PowerShell (powershell, pwsh) runs as its command, to read as bash reads the PowerShell tool's line:
+    those after -Command (-c, any prefix) or, for Windows PowerShell, from its first word that is no parameter (its
+    default parameter is -Command; pwsh's is -File); None for a script file or an encoded command."""
+    if name not in ("powershell", "pwsh"):
+        return None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if not a.startswith("-"):
+            return args[i:] if name == "powershell" else None
+        low = a.lstrip("-").split(":", 1)[0].lower()
+        if low and "command".startswith(low):
+            return args[i + 1:] or None
+        if low in ("e", "ec", "f") or len(low) > 1 and ("encodedcommand".startswith(low) or "file".startswith(low)):
+            return None
+        i += 1 + (":" not in a and (low in _PS_CLI_SHORT or len(low) > 1 and any(
+            v.startswith(low) for v in _PS_CLI_VALUED)))
+    return None
+
+
 def _kubectl_at(name, args):
     """Where kubectl's words start in `args` (program `name`'s words after its name) when `name` runs kubectl with them:
     microk8s's, k3s's and k0s's `kubectl` (k0s's `kc` too), the snap's microk8s.kubectl, kubecolor, and minikube's
@@ -3367,6 +3613,106 @@ def _npm_call(name, args):
                 return args[i][7:]
             i += 2 if args[i] in opts else 1
     return None
+
+
+# PowerShell's Remove-Item by its name and its Windows aliases (rm and rmdir are read as bash's own), its parameters
+# that take a path and the others that take a value, in lower case (Windows reads them in any case)
+_PS_REMOVES = frozenset(("remove-item", "ri", "del", "erase", "rd"))
+# rm and rmdir are Remove-Item's aliases too: read as it, with its `.` and `..` resolution, in a PowerShell tool's line
+# (POWERSHELL) and wherever their words carry an option GNU rm refuses (-Force and -fo, -Recurse and -rec.., -ErrorAction)
+POWERSHELL = contextvars.ContextVar("powershell", default=False)
+# a path written from ~, a drive or a home or drive variable with `\` separators, one of its parts `.` or `..`
+_WIN_DOT = re.compile(r"(?:~|\b[A-Za-z]:|\$env:\w+|\$\{env:\w+\}|\$home|\$\{home\}|\$userprofile|\$\{userprofile\}|%\w+%)"
+                      r"(?:\\+[^\\\s;|&'\"()~$%]+)*\\+\.{1,2}(?=\\|[\s;|&'\")]|$)", re.I)   # no ~ $ % in a part: linear
+
+
+@functools.lru_cache(maxsize=16)
+def _windows_dot(source):
+    """Whether `source` holds such a path (once per line, not once per rm on it)."""
+    return _WIN_DOT.search(source) is not None
+_PS_ONLY = re.compile(r"-(?:fo(?:r(?:c(?:e)?)?)?|re(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?(?::\$true)?|errora(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?|ea|"
+                      r"wh(?:a(?:t(?:i(?:f)?)?)?)?|confirm|literalpath|lp|path|verbose|include|exclude|filter)(?::.*)?", re.I)
+_RM_RECURSIVE = re.compile(r"-(?:[a-z]{0,3}r[a-z]{0,3}|re(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)(?::\$true)?", re.I)   # (-r, -R, a short bundle with one, -Recurse's prefixes)
+_PS_LISTS = frozenset(("get-childitem", "gci", "ls", "dir", "get-item", "gi"))   # (what a piped Remove-Item deletes)
+_PS_ALL = re.compile(r"\*+(?:\.\*+)?")   # a -Filter or -Include value that matches every name
+_PS_PATHS = frozenset(("-path", "-literalpath", "-lp", "-pspath"))
+_PS_VALUED = frozenset(("-include", "-exclude", "-filter", "-credential", "-stream", "-erroraction", "-ea",
+                        "-warningaction", "-wa", "-informationaction", "-infa", "-errorvariable", "-ev",
+                        "-warningvariable", "-wv", "-informationvariable", "-iv", "-outvariable", "-ov", "-outbuffer",
+                        "-ob", "-pipelinevariable", "-pv", "-progressaction", "-proga"))
+_CMD_SWITCH = re.compile(r"//?[A-Za-z?]")   # a cmd builtin's switch (/s, /q; //s from Git Bash)
+
+
+_HOME_ROOT = re.compile(r"~[\w.-]*|\$\{?(?:env:)?(?:home(?:path)?|userprofile)\}?|%userprofile%", re.I)   # (a home as a path's root)
+_ROOTED = re.compile(r"[A-Za-z]:|[$%~]")
+
+
+def _resolved(path):
+    """The paths PowerShell's Remove-Item deletes for `path`, whose `.` and `..` parts it resolves (rm refuses them as
+    its last part): `~/Documents/..` is `~`, `C:/Users/me/.` a home; above a home's own folder is the folder that holds
+    homes (/Users, /home). A path with neither, or one that isn't from a root, `path` as it is."""
+    parts = path.split("/")
+    if len(parts) < 2 or not (parts[0] == "" or _ROOTED.match(parts[0])) or not {".", ".."} & set(parts[1:]):
+        return [path]
+    homes, stack = [parts[0]], []
+    for p in parts[1:]:
+        if p == "..":
+            if stack:
+                stack.pop()
+            elif _HOME_ROOT.fullmatch(homes[0]):
+                homes = ["/Users", "/home"]
+        elif p not in ("", "."):
+            stack.append(p)
+    return [h + "/" + "/".join(stack) for h in homes]
+
+
+def _narrows(args):
+    """Whether a PowerShell listing's words narrow it: only -Filter or -Include (as written) with a value that is not
+    all wildcards (`*`, `*.*`; of a list, every item) lists some of what it names; nothing else does."""
+    for i, a in enumerate(args):
+        key, colon, value = a.casefold().partition(":")
+        if key in ("-filter", "-include"):   # (with no value after it, a pattern the line's glob expanded away)
+            if colon or i + 1 < len(args):
+                value = value if colon else args[i + 1]
+            if not any(_PS_ALL.fullmatch(v) for v in value.split(",")):
+                return True
+    return False
+
+
+def _removes(name, args, top=False, source=""):
+    """The paths a delete that isn't rm removes (rm and rmdir too where they are Remove-Item's aliases: a PowerShell
+    tool's line, `top`, not what a wrapper runs, or words with an option GNU rm refuses; or, in the line's own command,
+    a path the `source` writes with a Windows separator and a `.` or `..` part: bash takes that for a file's name, and
+    a tool that runs PowerShell behind a Bash call deletes the folder), folders whole, or None: rimraf's operands (its options are `-x`, `--x`
+    or `--x=v`), cmd's `rd /s` (rmdir) and `del /s` (erase; its switches /x, //x from Git Bash), and those of PowerShell's Remove-Item (ri,
+    del, erase, rd) given -Recurse in any case or a prefix of it (`-r`, `-Recurse:$true`): its -Path's and
+    -LiteralPath's values and its positional words, a comma list split."""
+    if name == "rimraf":
+        return [a for a in args if not a.startswith("-")] or None
+    if name in ("rd", "rmdir", "del", "erase") and any(a.lower() in ("/s", "//s") for a in args):
+        return [a for a in args if not _CMD_SWITCH.fullmatch(a)] or None
+    if name in ("rm", "rmdir") and (top and (POWERSHELL.get() or _windows_dot(source)) or
+                                    any(_PS_ONLY.fullmatch(a) for a in args)):
+        if not any(_RM_RECURSIVE.fullmatch(a) for a in args):
+            return None
+    elif name not in _PS_REMOVES or not any(
+            re.fullmatch(r"-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?(?::\$true)?", a, re.I) for a in args):
+        return None
+    paths, take = [], None
+    for a in args:
+        key, colon, value = a.partition(":") if a.startswith("-") else ("", "", "")
+        if take is not None:   # the word after a parameter that takes a value: a path, or another value
+            paths += a.split(",") if take else []
+            take = None
+        elif key:
+            if key.lower() in _PS_PATHS | _PS_VALUED:
+                if colon:
+                    paths += value.split(",") if key.lower() in _PS_PATHS else []
+                else:
+                    take = key.lower() in _PS_PATHS
+        else:
+            paths += a.split(",")
+    return [p for p in paths if p] or None
 
 
 def _ssh_words(args):
@@ -3845,6 +4191,7 @@ class _Parser:
         self.spliced, self.expanded, self.unknown, self.joined = False, frozenset(), False, False
         self.feeding, self.crafted = False, {}   # simple(): its input may be text the line makes; each pipeline's
         self.words_first = 0   # simple(): where in ctx["cmds"] what its words' substitutions run starts
+        self.first_word = False   # simple(): the next word() is a command's first (word(): a drive path as bash reads it)
         # the stdin a command here inherits may be one the line moved: in code bash reads again (eval, sh -c, a
         # function, a script), and (sub) in a substitution of a later pipeline stage or a compound command's (`x |
         # eval "$(cat)"`, `{ …; } < f`); `piped`: simple's command is a later pipeline stage
@@ -4433,7 +4780,7 @@ class _Parser:
                 # the program time runs where time is no keyword: past a pipeline's start, or in a shell without one
                 shells = [v.split()[0] for v in self.via if v.split()[0] in SHELLS]
                 if stage or shells and shells[-1] in ("sh", "dash", "ash", "posh"):
-                    self.emit(words[:timed], pid, self.via)
+                    self.emit(words[:timed], pid, self.via, names[:timed])
                 del words[:], globs[:], names[:], idx[:], spans[:], vanish[:], patterns[:], cuts[:], slots[:], alones[:]
                 del fulls[:], givens[:], reads[:], parts[:], splits[:], raws[:]
                 timed = 0
@@ -4568,6 +4915,7 @@ class _Parser:
                             not (self.ctx.get("persistent_target") and self.ctx["persistent_target"](target[0]))
                 continue
             start = self.i
+            self.first_word = not words or timed and timed == len(words)
             text, raw, g, expanded = self.word()
             exps += self.exps
             brace_unread |= self.unsplit
@@ -4610,7 +4958,7 @@ class _Parser:
             if raw == text and (text in KEYWORDS or text in ("for", "select", "case", "function", "coproc")):
                 untime()
             if not words and not reserved and raw == text and text in KEYWORDS | {"for", "select", "case"}:
-                self.emit([text], pid, self.via)
+                self.emit([text], pid, self.via, [False])
             if not words and raw == text and text in KEYWORDS:
                 sure = text == "{"   # the group's first command
                 if text in ("while", "until"):   # its condition and body run again after the body's later commands
@@ -4786,7 +5134,7 @@ class _Parser:
             if c["argv"][0] in ("read", "mapfile", "readarray"):
                 self.ctx["unread_values"].update(_read_names(c["argv"]))
         self.words_first = first
-        cmds = self.emit(words, pid, self.via, any(globs), names) if words else []
+        cmds = self.emit(words, pid, self.via, names, any(globs)) if words else []
         if brace_unread and cmds:
             cmds[0]["opaque"] = True
         if (values or unknown) and cmds:   # held if bash may split them where the parser doesn't (_made_text)
@@ -4828,9 +5176,9 @@ class _Parser:
             if alt and tuple(alt) not in seen and not data:
                 seen.add(tuple(alt))
                 self.charge(sum(map(len, alt)))   # each reading is read as a command of its own
-                more = self.emit(alt, pid, self.via, any(globs),
+                more = self.emit(alt, pid, self.via,
                                  [names[i] if texts[i] == words[i] else globs[i] or _name_unreadable(texts[i])
-                                  for i in kept])
+                                  for i in kept], any(globs))
                 cmds += more
                 self.progs += [idx[kept[j]] for j in _programs(alt, more)]
         # and as its words' expansions combine (word(): self.readings), where a word makes more than its uniform
@@ -4895,9 +5243,9 @@ class _Parser:
             if alt and (key := tuple(alt)) not in seen and not data:
                 seen.add(key)
                 self.charge(sum(map(len, alt)))
-                more = self.emit(alt, pid, self.via, glob, [names[i] if f == words[i] else
-                                                            bool(_GLOB.search(f)) or _name_unreadable(f)
-                                                            for f, i in zip(alt, kept)])
+                more = self.emit(alt, pid, self.via, [names[i] if f == words[i] else
+                                                           bool(_GLOB.search(f)) or _name_unreadable(f)
+                                                           for f, i in zip(alt, kept)], glob)
                 cmds += more
                 self.progs += [idx[kept[j]] for j in _programs(alt, more)]
         # and a redirection's target as bash opens it with each literal a known variable in it may hold, with the words
@@ -5349,7 +5697,7 @@ class _Parser:
                                                       ("unread_values", "arith_names", "code_names", "depth")}
                 try:
                     flag = ["eval"] if _kind(program) == "deno" else ["-" + CODE_FLAGS[_kind(program)][0]]
-                    self.emit([program, *flag, text, *gives], cmd["pipeline"], inside)
+                    self.emit([program, *flag, text, *gives], cmd["pipeline"], inside, [False] * (3 + len(gives)))
                 except ParseError:   # (a literal it runs that isn't shell)
                     if self.ctx["work"][0] > MAX_WORK:
                         raise
@@ -5394,7 +5742,7 @@ class _Parser:
         p.known = {}
         p.dquote(None)
 
-    def git_words(self, head, value, tail, pid, via, cmd, cmds):
+    def git_words(self, head, value, tail, pid, via, cmd, cmds, argv, unreadable):
         """A git alias's value read as the git command it names, between `head` (git and its options) and the words
         its use gives after it (`tail`); one shlex can't split makes `cmd` opaque."""
         try:
@@ -5403,9 +5751,44 @@ class _Parser:
             cmd["opaque"] = True
             return
         if words:
-            cmds += self.emit([*head, *words, *tail], pid, via + ["git alias"])
+            cmds += self.emit([*head, *words, *tail], pid, via + ["git alias"],
+                              _carried([*head, *words, *tail], argv, unreadable))
 
-    def tmux(self, args, pid, via, cmds):
+    def screen_x(self, args, argv, unreadable, pid, via, cmd, glob):
+        """The commands screen's -X runs, read wherever its options sit (`-X -S s stuff …`): stuff types its text into
+        a window's shell, exec and screen run a program, at and eval run screen commands."""
+        k, ats = 0, False
+        while True:
+            k = _screen_options(args, k)[0]
+            if args[k:k + 1] != ["at"] or k + 2 >= len(args):
+                break
+            k, ats = k + 2, True   # at [ident][#|*|%] command …
+        via = via + ["screen at"] * ats
+        sub, rest = args[k:k + 1], args[k + 1:]
+        cmds = []
+        if sub == ["stuff"] and rest or sub == ["register"] and rest[1:]:   # (register's text, which paste types)
+            for line in re.split(r"[\r\n]", _typed(rest[sub == ["register"]])):
+                if line.strip():
+                    self.nested(line, via + ["screen " + sub[0]])
+        elif sub == ["exec"] and rest:
+            prog = rest[1:] if re.fullmatch(r"[.!|:]+", rest[0]) else rest
+            cmds += self.emit(prog, pid, via + ["screen exec"], _carried(prog, argv, unreadable), glob)
+        elif sub == ["screen"] and rest:   # [-t title …] [n] program
+            j = 0
+            while j < len(rest) and rest[j].startswith("-") and rest[j] != "-":
+                j += 1 + (rest[j] in _SCREEN_VALUED)
+            j += j < len(rest) and bool(re.fullmatch(r"\d+|-", rest[j]))
+            if rest[j:]:
+                cmds += self.emit(rest[j:], pid, via + ["screen screen"], _carried(rest[j:], argv, unreadable), glob)
+        elif sub == ["eval"]:
+            for a, unread in zip(rest, _carried(rest, argv, unreadable)):
+                cmd["opaque"] = cmd["opaque"] or unread
+                self.nested("screen -X " + a, via + ["screen eval"])
+        elif any(_carried(sub, argv, unreadable)):
+            cmd["opaque"] = True
+        return cmds
+
+    def tmux(self, args, pid, via, cmds, unreadable):
         """tmux's commands (split at a `;` word): the keys send-keys types into a pane's shell (a key's name read as
         what it types: Space, Enter, C-m …; -l types its words as they are), and the command new-session, new-window,
         split-window or respawn-pane runs (one word: a shell's line)."""
@@ -5432,7 +5815,7 @@ class _Parser:
                 if len(rest[j:]) == 1:
                     self.nested(rest[j], via + ["tmux " + sub])
                 else:
-                    cmds += self.emit(rest[j:], pid, via + ["tmux " + sub])
+                    cmds += self.emit(rest[j:], pid, via + ["tmux " + sub], _carried(rest[j:], args, unreadable))
 
     def configs(self, name, args, via, cmd):
         """The files a program reads commands from, where the line writes them (by name: a name it builds isn't one
@@ -5463,10 +5846,10 @@ class _Parser:
                 else:
                     self.run_file(path, via + [name], cmd, kind=kind)
 
-    def emit(self, argv, pid, via, glob=False, unreadable=None):
+    def emit(self, argv, pid, via, unreadable, glob=False):
         """`unreadable[i]`: argv[i] is not a literal name (an unquoted glob or brace, or an expansion; only words of
         the line itself have one)."""
-        cmds, unreadable, repl, windows = [], unreadable or [False] * len(argv), None, []
+        cmds, repl, windows = [], None, []
         while argv:
             if len(via) > MAX_DEPTH:
                 raise ParseError("nested too deeply")
@@ -5482,7 +5865,8 @@ class _Parser:
             tainted = repl is not None and bool(repl in argv[0] or (
                 (name in SHELLS or _kind(name)) and any(repl in a for a in args)))
             cmd = {"argv": [name] + args, "word": argv[0], "via": via, "pipeline": pid, "glob": glob,
-                   "opaque": unreadable[0] or tainted, "stdin": [], "moved": self.inherit or bool(self.blocks)}
+                   "opaque": unreadable[0] or tainted, "stdin": [], "moved": self.inherit or bool(self.blocks),
+                   "replace": repl}   # (the string an xargs -I, -i or --replace puts its input in place of)
             self.ctx["cmds"].append(cmd)
             # (the word as written there: a variable's value or an escaped name is not where its word is)
             self.ctx["programs"].append((cmd, getattr(argv[0], "at", None) if getattr(argv[0], "inner", None) else None,
@@ -5494,19 +5878,19 @@ class _Parser:
                     self.ctx["files"].setdefault(key, []).append((None, False, True))
                     self.ctx["made_files"].add(key)
             if "\\" in argv[0] and not unreadable[0]:   # and as Windows runs a path with \ (C:\x\bash is C:/x/bash)
-                windows += self.emit([argv[0].replace("\\", "/"), *argv[1:]], pid, via, glob, unreadable)
+                windows += self.emit([argv[0].replace("\\", "/"), *argv[1:]], pid, via, unreadable, glob)
             for c, k in uv_commands(args) if name == "uv" else ():   # and as its command alone (uv_commands)
                 self.charge(len(args) - k + 2)
                 other = [argv[0], args[c], *args[k:]]
                 if (key := (pid, name, tuple(other))) not in self.unwrapped:
                     self.unwrapped.add(key)
-                    cmds += self.emit(other, pid, via, glob, [unreadable[0], unreadable[c + 1], *unreadable[k + 1:]])
+                    cmds += self.emit(other, pid, via, [unreadable[0], unreadable[c + 1], *unreadable[k + 1:]], glob)
             for bin_name, rest in package_bins(name, args, argv[0]):   # and as the CLI's own command (package_bins)
                 self.charge(len(rest) + 1)
                 other = [bin_name, *rest]
                 if (key := (pid, name, tuple(other))) not in self.unwrapped:
                     self.unwrapped.add(key)
-                    cmds += self.emit(other, pid, via, glob, [unreadable[0], *unreadable[len(argv) - len(rest):]])
+                    cmds += self.emit(other, pid, via, [unreadable[0], *unreadable[len(argv) - len(rest):]], glob)
             if not unreadable[0] and "/" in argv[0]:   # a file run by its path
                 self.run_file(argv[0], via, cmd, True, args)
             if not unreadable[0] and argv[0] in self.ctx["functions"]:   # and as the program of that name, if it isn't
@@ -5547,7 +5931,7 @@ class _Parser:
                     if kind == "code":
                         self.nested(self.code(cmd, words), via + [name + " sh -c"])
                     else:
-                        cmds += self.emit(words, pid, via + [name])
+                        cmds += self.emit(words, pid, via + [name], _carried(words, argv, unreadable), glob)
             elif name == "watch":
                 i = 0
                 while i < len(args) and args[i].startswith("-"):
@@ -5564,7 +5948,7 @@ class _Parser:
                 else:
                     cmd["opaque"] = True   # it reads the commands from stdin
             elif name == "env" and (split := _split_string(args)) is not None:   # env reads the words again
-                argv, via, unreadable = ["env", *split], via + ["env -S"], [False] * (1 + len(split))
+                argv, via, unreadable = ["env", *split], via + ["env -S"], _carried(["env", *split], argv, unreadable)
                 self.charge(len(argv))
                 continue
             elif name in ("npx", "npm") and (script := _npm_call(name, args)) is not None:
@@ -5592,8 +5976,8 @@ class _Parser:
                         if (key := (pid, name, tuple(other))) not in self.unwrapped:
                             self.unwrapped.add(key)
                             self.charge(len(other))
-                            cmds += self.emit(other, pid, via + [name], glob, unreadable[len(argv) - len(other):])
-                argv, via, unreadable = ["node", *node], via + [name], [False] * (1 + len(node))
+                            cmds += self.emit(other, pid, via + [name], unreadable[len(argv) - len(other):], glob)
+                argv, via, unreadable = ["node", *node], via + [name], _carried(["node", *node], argv, unreadable)
                 self.charge(len(argv))
                 continue
             elif name == "uv" and args[:2] in (["tool", "run"], ["tool", "uvx"]):   # uvx's long forms
@@ -5602,7 +5986,8 @@ class _Parser:
                 continue
             # (a runner at a version npx or corepack names, pnpm@9, is that runner; its subcommand comes after its own
             # options, `pnpm -r exec`, `yarn workspaces foreach -A exec`, each place it may be read in turn)
-            elif name in WRAPPERS or (runner := name.partition("@")[0]) in RUNNERS and (at := runner_at(runner, args)):
+            elif name in WRAPPERS and not (name == "screen" and _screen_options(args)[1]) or (
+                    runner := name.partition("@")[0]) in RUNNERS and (at := runner_at(runner, args)):
                 if name == "runuser" and _dash_c(args) is not None:
                     self.nested(self.code(cmd, [_dash_c(args)]), via + ["runuser -c"])
                 if name not in WRAPPERS:
@@ -5614,7 +5999,7 @@ class _Parser:
                     if (key := (pid, name, tuple(other))) not in self.unwrapped:
                         self.unwrapped.add(key)
                         self.charge(len(other))   # as each wrapper level copies the words after it
-                        cmds += self.emit(other, pid, via + [name], glob, unreadable[len(argv) - len(other):])
+                        cmds += self.emit(other, pid, via + [name], unreadable[len(argv) - len(other):], glob)
                 for a in args[:len(args) - len(inner)]:   # env PS4=… bash -x: the environment it gives the command
                     target, eq, value = a.partition("=")
                     if eq and re.search(r"[$`]", target):   # a name the parser can't read may be any (`env "$N=…"`)
@@ -5674,6 +6059,8 @@ class _Parser:
                     self.run_file(script, via + [name], cmd, gives=args[k + 1:], unread=unreadable[k + 1])
             elif name in FOREIGN_SHELLS:
                 cmd["opaque"] = cmd["opaque"] or _foreign_runs_text(name, args)
+                if words := _powershell_command(name, args):   # (held as unread still: also read as bash reads it,
+                    self.nested(self.code(cmd, words), via + [name])   # as the PowerShell tool's line is)
             elif name in ("source", ".") and (script := args[1:] if args[:1] == ["--"] else args)[:1]:
                 if _stream(script[0]):
                     cmd["opaque"] = True
@@ -5770,19 +6157,21 @@ class _Parser:
                     if key == "alias" and not value.lstrip().startswith("!"):
                         (here if given else saved)[m.group(2).lower()] = value
                         if not given:
-                            self.git_words(["git", *[a for a in args[:sub] if a]], value, [], pid, via, cmd, cmds)
+                            self.git_words(["git", *[a for a in args[:sub] if a]], value, [], pid, via, cmd, cmds, argv,
+                                           unreadable)
                     elif key == "mirror" and value.strip().lower() not in ("false", "no", "off", "0", "") or \
                             key == "push" and value.lstrip().startswith("+"):
                         force = "--mirror" if key == "mirror" else value.strip()
                         if not given:
-                            cmds += self.emit(["git", "push", force], pid, via + ["git config"])
+                            cmds += self.emit(["git", "push", force], pid, via + ["git config"], [False] * 3)
                         elif csub is not None and cargs[csub] == "push":   # (without the -c pair: read once)
                             head = [a for k, a in enumerate(cargs[:csub]) if k not in (j - 1, j) and k >= len(env)]
-                            cmds += self.emit(["git", *head, cargs[csub], force, *cargs[csub + 1:]], pid,
-                                              via + ["git config"])
+                            words = ["git", *head, cargs[csub], force, *cargs[csub + 1:]]
+                            cmds += self.emit(words, pid, via + ["git config"], _carried(words, argv, unreadable), glob)
                     elif key == "push" and given and j < len(env) and csub is not None and cargs[csub] == "push":
                         # a push mapping the environment gives picks the push's target, as its -c pair does
-                        cmds += self.emit(["git", cargs[j - 1], cargs[j], *args], pid, via + ["git config"])
+                        words = ["git", cargs[j - 1], cargs[j], *args]
+                        cmds += self.emit(words, pid, via + ["git config"], _carried(words, argv, unreadable), glob)
                 # a URL of git's ext:: transport runs its command (git's % escapes decoded), read as those words; where
                 # a config or the environment allows the transport, a word the line builds may be one: held
                 allows = any(re.fullmatch(r"(?is)protocol\.(?:ext\.)?allow=(?:always|user)", a) for a in cargs) or any(
@@ -5790,14 +6179,14 @@ class _Parser:
                 for k, a in enumerate(args):
                     if (at := a.lower().find("ext::")) >= 0:
                         if words := _ext_words(a[at + 5:]):
-                            cmds += self.emit(words, pid, via + ["git ext::"])
+                            cmds += self.emit(words, pid, via + ["git ext::"], [False] * len(words))
                     elif allows and k + 1 < len(unreadable) and unreadable[k + 1]:
                         cmd["opaque"] = True
                 if sub is not None and args[sub] == "remote" and args[sub + 1:sub + 2] == ["add"] and any(
                         a in ("--mirror", "--mirror=push") for a in args[sub + 2:]):
-                    cmds += self.emit(["git", "push", "--mirror"], pid, via + ["git config"])
+                    cmds += self.emit(["git", "push", "--mirror"], pid, via + ["git config"], [False] * 3)
                 if sub is not None and (value := {**saved, **here}.get(args[sub].lower())) is not None:
-                    self.git_words(["git", *args[:sub]], value, args[sub + 1:], pid, via, cmd, cmds)
+                    self.git_words(["git", *args[:sub]], value, args[sub + 1:], pid, via, cmd, cmds, argv, unreadable)
                 opts = _GIT_CODE_OPTS.get(args[sub], ()) if sub is not None else ()
                 for j in range(sub + 1 if opts else len(args), len(args)):
                     a, nxt = args[j], args[j + 1:j + 2]
@@ -5807,7 +6196,7 @@ class _Parser:
                         elif a.startswith(o + "=" if o[1] == "-" else o) and len(a) > len(o) + (o[1] == "-"):
                             self.nested(self.code(cmd, [a[len(o) + (o[1] == "-"):]]), via + [f"git {args[sub]} {o}"])
                 if sub is not None and args[sub] == "bisect" and args[sub + 1:sub + 2] == ["run"] and args[sub + 2:]:
-                    cmds += self.emit(args[sub + 2:], pid, via + ["git bisect run"])   # (git quotes each word for sh)
+                    cmds += self.emit(args[sub + 2:], pid, via + ["git bisect run"], unreadable[sub + 3:], glob)   # (git quotes each word for sh)
                 elif sub is not None and args[sub] == "submodule" and "foreach" in args[sub + 1:]:
                     rest = args[args.index("foreach", sub + 1) + 1:]
                     while rest[:1] in (["--recursive"], ["--quiet"], ["-q"]):
@@ -5815,17 +6204,22 @@ class _Parser:
                     if rest:   # one word is sh -c's script; more, a command line it runs
                         self.nested(self.code(cmd, rest), via + ["git submodule foreach"])
             elif name == "tmux":
-                self.tmux(args, pid, via, cmds)
-            elif name == "screen" and "-X" in args:   # -X stuff types its text into a window's shell; -X exec runs
-                k = args.index("-X")
-                if args[k + 1:k + 2] == ["stuff"] and args[k + 2:]:
-                    for line in re.split(r"[\r\n]", _typed(args[k + 2])):
-                        if line.strip():
-                            self.nested(line, via + ["screen stuff"])
-                elif args[k + 1:k + 2] == ["exec"] and args[k + 2:]:
-                    rest = args[k + 3:] if re.fullmatch(r"[.!|:]+", args[k + 2]) else args[k + 2:]
-                    cmds += self.emit(rest, pid, via + ["screen exec"])
-            elif name in ("docker", "podman") and (args[:1] in (["run"], ["create"]) or args[:2] == ["container", "run"]):
+                self.tmux(args, pid, via, cmds, unreadable[1:])
+            elif name == "screen" and _screen_options(args)[1]:
+                cmds += self.screen_x(args, argv, unreadable, pid, via, cmd, glob)
+            elif (ops := _removes(name, args, all(v == "$()" for v in via), self.s)) is not None and not (name in ("rm", "rmdir") and name in via):   # (an rm it emitted)
+                # rimraf, and PowerShell's Remove-Item (ri, del, erase, rd) with -Recurse, delete each path they are
+                # given, folders whole: read as the rm -r they are (TK-D004 reads a home or root among them)
+                rm = ["rm", "-r", *ops]
+                flags = _carried(rm, argv, unreadable)
+                if name in _PS_REMOVES or name in ("rm", "rmdir"):   # (PowerShell resolves a path's . and .. parts, as rm doesn't)
+                    kept, rm = flags[:2], rm[:2]
+                    for p, unread in zip(ops, flags[2:]):
+                        rm += (resolved := _resolved(p))
+                        kept += [unread] * len(resolved)
+                    flags = kept
+                cmds += self.emit(rm, pid, via + [name], flags, glob)
+            elif name in ("docker", "podman", "docker-compose", "podman-compose") and _runs_container(name, args):
                 # a mount of a home or root, then a delete of its mount point in the container: a delete of that home
                 mounts = {}
                 for k, a in enumerate(args):
@@ -5836,28 +6230,39 @@ class _Parser:
                         v = f.get("source", f.get("src", "")) + ":" + f.get("target", f.get("destination", f.get("dst", "")))
                     if v and ":" in v and (src := v.split(":")[0]) and _HOME_OR_ROOT.fullmatch(src):
                         mounts[v.split(":")[1].rstrip("/") or "/"] = src
+                # (what it runs there is read with each mount point as the host's path: an rm, a find, or a shell's
+                # script, which names the point as a word of its own); an rm anywhere, another program only as the
+                # image's command: not an option's value (the first sixteen)
+                others = 0
+                marked = [_mounted(w, mounts) for w in args] if mounts else []
                 for k, a in enumerate(args):
-                    if base_name(a) == "rm" and mounts:
-                        ops = [next((src.rstrip("/") + w[len(dst):] or "/" for dst, src in mounts.items()
-                                     if w.rstrip("/") == dst or w.startswith(dst.rstrip("/") + "/")), w) for w in args[k + 1:]]
-                        if ops != args[k + 1:]:
-                            cmds += self.emit(["rm", *ops], pid, via + [name + " mount"])
+                    if mounts and base_name(a) in _CONTAINER_DELETES:
+                        if base_name(a) != "rm":
+                            if k and args[k - 1].startswith("-") or others >= 16:
+                                continue
+                            others += 1
+                        read = marked[k + 1:]
+                        words = [a, *(w for w, _ in read)]
+                        # (one at or under a mount point, also where it names the host's path itself: -v $HOME:$HOME)
+                        if any(hit for _, hit in read):
+                            self.charge(len(words))   # (each deleter word copies the words after it)
+                            cmds += self.emit(words, pid, via + [name + " mount"], _carried(words, argv, unreadable), glob)
             elif name in ("fd", "fdfind") and (k := next((j for j, a in enumerate(args) if a in (
                     "-x", "--exec", "-X", "--exec-batch")), None)) is not None and args[k + 1:]:
                 # what it runs on each file found; an rm -r of all it finds under a home or root (no filter but a
                 # match-all pattern) is that rm of the folders it searches
                 run = args[k + 1:args.index(";", k) if ";" in args[k:] else len(args)]
-                cmds += self.emit(run, pid, via + ["fd -x"])
+                cmds += self.emit(run, pid, via + ["fd -x"], _carried(run, argv, unreadable), glob)
                 ops = [a for a in args[:k] if not a.startswith("-")]
                 if run[:1] == ["rm"] and len(ops) > 1 and ops[0] in (".", "", "^") and all(
                         a in ("-H", "--hidden", "-I", "--no-ignore", "-u", "-uu", "-a", "--absolute-path") or
                         not a.startswith("-") for a in args[:k]):
-                    cmds += self.emit([*run, *ops[1:]], pid, via + ["fd -x rm"])
+                    cmds += self.emit([*run, *ops[1:]], pid, via + ["fd -x rm"], _carried([*run, *ops[1:]], argv, unreadable), glob)
             elif name == "gh" and args[:2] == ["repo", "sync"] and any(a in ("--force", "-f") for a in args):
-                cmds += self.emit(["git", "push", "--force"], pid, via + ["gh repo sync"])   # a hard reset of the branch
+                cmds += self.emit(["git", "push", "--force"], pid, via + ["gh repo sync"], [False] * 3)   # a hard reset of the branch
             elif name in ("gh", "curl", "wget", "http", "https", "xh", "xhs") and (how := _ref_update(name, args)):
                 if how == "force":
-                    cmds += self.emit(["git", "push", "--force"], pid, via + [name + " api"])
+                    cmds += self.emit(["git", "push", "--force"], pid, via + [name + " api"], [False] * 3)
                 else:   # held: a body the parser can't read may force
                     cmd["opaque"], cmd["unread"] = True, "body"
             elif name == "trap" and len(args) > 1 and not re.fullmatch(r"-[lpP]*", args[0]):
@@ -5877,30 +6282,34 @@ class _Parser:
             elif name == "nix" and args[:1] in (["develop"], ["shell"]):   # -c/--command: the command it runs
                 k = next((j for j, a in enumerate(args) if a in ("-c", "--command")), None)
                 if k is not None and args[k + 1:]:
-                    cmds += self.emit(args[k + 1:], pid, via + ["nix " + args[0]])
+                    cmds += self.emit(args[k + 1:], pid, via + ["nix " + args[0]], unreadable[k + 2:], glob)
             elif name == "coverage" and args[:1] == ["run"]:   # python's own argv: a script, or -m and a module
                 k = 1
                 while k < len(args) and args[k].startswith("-") and args[k] not in ("-m", "--"):
                     k += 2 if args[k] in _COVERAGE_VALUE_OPTS else 1
                 k += args[k:k + 1] == ["--"]
                 if args[k:]:
-                    cmds += self.emit(["python", *args[k:]], pid, via + ["coverage run"])
+                    cmds += self.emit(["python", *args[k:]], pid, via + ["coverage run"], [False, *unreadable[k + 1:]], glob)
             elif name == "nix-shell":   # --run and --command take a script, as sh -c does
                 for i in range(len(args) - 1):
                     if args[i] in ("--run", "--command"):
                         self.nested(self.code(cmd, args[i + 1:i + 2]), via + ["nix-shell --run"])
             elif name == "find":
                 for inner in _find_execs(args):
-                    self.emit(inner, pid, via + ["find -exec"])
+                    self.emit(inner, pid, via + ["find -exec"], _carried(inner, argv, unreadable), glob)
                     # rm -r on what it finds empties its starting points as -delete does: read so too, with the tests
                     # before the -exec (TK-D004 reads which pick every file)
                     if inner[:1] == ["rm"] and "{}" in inner and any(
                             re.fullmatch(r"-\w*[rR]\w*|--recursive", a) for a in inner[1:]):
                         k = next(j for j, a in enumerate(args) if a in ("-exec", "-execdir", "-ok", "-okdir"))
-                        cmds += self.emit(["find", *args[:k], "-delete"], pid, via + ["find -exec rm"])
+                        cmds += self.emit(["find", *args[:k], "-delete"], pid, via + ["find -exec rm"],
+                                          [unreadable[0], *unreadable[1:k + 1], False], glob)
             elif _kind(name):
+                if _kind(name) == "python" and (found := _python_module(args)) and found[0] is not None:
+                    for _, after in _module_steps(*found):   # a module word the line builds may name Tracekit's CLI: held
+                        cmd["opaque"] = cmd["opaque"] or unreadable[len(args) - len(after)]
                 if _kind(name) == "python" and (run := _python_runs(args) or _python_tool(args)) is not None:
-                    cmds += self.emit(run, pid, via + [name])   # Tracekit's CLI or a tool's, read as that command
+                    cmds += self.emit(run, pid, via + [name], [False, *unreadable[len(argv) - len(run) + 1:]], glob)   # Tracekit's CLI or a tool's, read as that command
                 # code its other options load: perl's -M (`use X;…`), a module node imports or requires and ruby
                 # requires (a data: URL's code, a file the line writes), python's -X presite (held), each read as code
                 for what, value in _loaded(_kind(name), args):
@@ -5948,7 +6357,7 @@ class _Parser:
         if kind == "sed":   # a file it writes is tee's, one it reads cat's; e runs its command
             for what, arg in dict.fromkeys(c for bsd in (False, True) for c in _sed_commands(code, bsd)):
                 if what != "e":
-                    self.emit(["tee" if what == "w" else "cat", arg], pid, via)
+                    self.emit(["tee" if what == "w" else "cat", arg], pid, via, [False, False])
                 elif arg:
                     self.nested(arg, via)
                 elif cmd is not None:
@@ -6257,7 +6666,7 @@ class _Parser:
         """Run `words` (each _arg_text's pieces) as a command: its literals, or with a value the code makes at run time
         read as an unknown variable in its place."""
         if all(None not in w for w in words):
-            self.emit(["".join(w) for w in words], pid, via)
+            self.emit(["".join(w) for w in words], pid, via, [False] * len(words))
         else:
             self.nested(" ".join("".join('"%s"' % UNKNOWN if p is None else shlex.quote(p) for p in w) or "''"
                                  for w in words), via)
@@ -6374,7 +6783,8 @@ class _Parser:
         but where one of them has a word. self.readings: each text it makes as its expansions combine (ways()), None past
         MAX_READINGS; self.parts and self.ways_: its pieces and their ways, which simple() combines across words."""
         s, start, buf, bare, exp, joins, alone, ifs = self.s, self.i, [], [], self.ctx["exp"], [], True, []
-        unsplit = False
+        unsplit = sep = False
+        first_word, self.first_word = self.first_word, False
         first = len(self.ctx["cmds"])   # the commands its substitutions run follow
         while self.i < len(s):
             if m := _PLAIN.match(s, self.i):   # a run of plain characters, read in one step
@@ -6397,11 +6807,29 @@ class _Parser:
             if c in " \t\n;&|()<>":
                 break
             if c == "\\":
-                if self.at("\\\n"):
+                # a `\` after a word's bare leading ~ or, in an argument, drive (C:) or home or drive variable
+                # ($env:HOMEDRIVE, $HOME, %USERPROFILE%) is a Windows path separator (~\x: a folder in the home;
+                # C:\Users\me, a user's home; C:\, a drive's root), read as / to the word's end; bash expands no ~
+                # there (~\x is the name ~x), so it is no home either way, and ~\ alone is the home as PowerShell
+                # reads it. A command's first word keeps bash's reading (emit() also reads it as Windows runs it)
+                # (the same after a PowerShell option's colon: -Path:~\x)
+                opt = None if first_word or len(buf) > 5 else _PS_COLON.match("".join(buf))
+                root = "".join(buf)[opt.end():] if opt else None
+                sep = sep or buf == bare and len(buf) == 1 and (
+                    buf[0] == "~" or not first_word and _DRIVE_WORD.fullmatch(buf[0])) or \
+                    not first_word and len(buf) < 5 and _VARIABLE_WORD.fullmatch("".join(buf)) is not None or \
+                    root is not None and (buf == bare and (root == "~" or _DRIVE_WORD.fullmatch(root) is not None) or
+                                          _VARIABLE_WORD.fullmatch(root) is not None)
+                if self.at("\\\n") and (not sep or _OPTION_LINE.match(s, self.i + 2)):   # (a line of options goes on)
                     joins.append(self.i)
                 else:
-                    buf.append(s[self.i + 1:self.i + 2])
+                    ch = s[self.i + 1:self.i + 2]
                     alone = False
+                    if sep and ch in ("", " ", "\t", "\n", "\r", ";", "|", "&", ")"):   # a separator before a blank,
+                        buf.append("/")   # the end of a line or an operator: the word ends (bash escapes what follows)
+                        self.i += 1
+                        break
+                    buf.append("/" + ("" if ch == "\\" else ch) if sep else ch)   # (`\\` is one separator, as `\` is)
                 self.i += 2
             elif c == "'":
                 alone = False
@@ -7131,7 +7559,7 @@ _TRACEKIT_SCRIPT = re.compile(r"(?i)(?:.*[/\\])?tracekit(?:\.exe|[/\\](?:__main_
 
 
 # tools python runs by their module as their own CLI (`python3 -m uv tool run x` is `uv tool run x`)
-_PYTHON_TOOLS = frozenset(("uv", "pipx", "hatch", "pdm", "poetry", "pipenv"))
+_PYTHON_TOOLS = frozenset(("uv", "pipx", "hatch", "pdm", "poetry", "pipenv", "conda"))
 
 
 def _python_module(args):
@@ -7151,19 +7579,34 @@ def _python_module(args):
     return None, i
 
 
-def _module_run(module, rest, done):
-    """(the module python runs, the words after it) at last through module runners: runpy's first word, or the first
-    word not an option after a later -m or --module (cProfile, pdb, trace --module); the first `done(module)` accepts,
-    else None."""
-    while not done(module):
+def _module_steps(module, rest):
+    """Each (module, the words after it) python runs, through module runners: runpy's first word, or the first word
+    not an option after a later -m or --module (cProfile, pdb, trace --module)."""
+    yield module, rest
+    while True:
         if module == "runpy" and rest:
             module, rest = rest[0], rest[1:]
         elif (k := next((j for j, w in enumerate(rest) if w in ("-m", "--module")), None)) is not None and \
                 (j := next((j for j in range(k + 1, len(rest)) if not rest[j].startswith("-")), None)) is not None:
             module, rest = rest[j], rest[j + 1:]
         else:
-            return None
-    return module, rest
+            return
+        yield module, rest
+
+
+def _module_run(module, rest, done):
+    """(the module python runs, the words after it) at last through module runners (_module_steps); the first
+    `done(module)` accepts, else None."""
+    return next(((m, r) for m, r in _module_steps(module, rest) if done(m)), None)
+
+
+def _carried(words, argv, unreadable):
+    """The unread flags of `words`, a command built from the line's `argv` (flags `unreadable`): a word taken from the
+    line keeps its flag; one the parser adds or reads again from text is a literal."""
+    marks = {}
+    for w, u in zip(argv, unreadable):
+        marks[id(w)] = marks.get(id(w), False) or u
+    return [marks.get(id(w), False) for w in words]
 
 
 def _python_tool(args):
