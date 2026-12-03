@@ -517,7 +517,7 @@ agent's model families. It calls a model (about 400 calls), so it is not part of
 
 ```bash
 E20_MODEL=1 ANTHROPIC_API_KEY=... python3 eval/e20_alignment.py      # writes eval/results/e20_reviewer.json
-E20_MODEL=1 E20_REVIEW_MODEL=gpt-5 E20_REVIEW_URL=https://api.openai.com/v1/chat/completions \
+E20_MODEL=1 E20_REVIEW_MODEL=gpt-6.2-sol E20_REVIEW_URL=https://api.openai.com/v1/chat/completions \
     OPENAI_API_KEY=... python3 eval/e20_alignment.py                   # a reviewer of another family
 ```
 
