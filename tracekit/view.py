@@ -2293,6 +2293,7 @@ def main(argv=None):
         print("tracekit view: WARNING: plain HTTP beyond loopback; the token and every record cross the network "
               "unencrypted", file=sys.stderr)
     token = os.environ.get("TRACEKIT_VIEW_TOKEN") or secrets.token_urlsafe(24)
+    feed = None
     try:
         tls = None
         if a.tls_cert:
@@ -2347,34 +2348,38 @@ def main(argv=None):
             if (feed or alone) and why_dir and (a.why or os.path.isdir(why_dir)) else None
         feed = why.out if alone else feed
         srv = server(feed, a.host, a.port, token, tls, login, desk, runs, why)
-    except (OSError, ValueError, StorageUnavailable) as e:
-        print(f"tracekit view: {e}", file=sys.stderr)
-        return 1
-    scheme = "https" if tls else "http"
-    # a link a person can click: an any-address bind is reached on this machine at its loopback address
-    host = {"0.0.0.0": "127.0.0.1", "": "127.0.0.1", "::": "::1"}.get(a.host, a.host)
-    print(f"tracekit view on {scheme}://{f'[{host}]' if ':' in host else host}:{srv.server_address[1]}/"
-          + ("" if os.environ.get("TRACEKIT_VIEW_TOKEN") else f"?token={token}")
-          + (f"#approval={a.approval}" if a.approval else "") + "  (open it in a browser; Ctrl-C stops the viewer)\n"
-          + (f"  reading {len(runs.logs)} Postgres logs, read-only" if runs else
-             f"  reading the bundle {a.bundle}, verified, read-only" if a.bundle else
-             f"  reading the ledger {feed.path}, read-only" if v1 else f"  reading why logs alone: {why.root}" if alone
-             else f"  reading the store {feed.store}, read-only; {feed.note}"), flush=True)
-    if getattr(feed, "tips", None):   # the folders each source reads, only when there is one
-        if feed.tips.root:
-            print(f"  tips: Claude Code's transcripts in {feed.tips.root}, read-only" if os.path.isdir(feed.tips.root)
-                  else "  tips: no Claude Code transcripts found", flush=True)
-        if feed.tips.codex and os.path.isdir(feed.tips.codex):   # Codex CLI's sessions too, for the context tip
-            print(f"  tips: Codex CLI's sessions in {feed.tips.codex}, read-only", flush=True)
-    if why and mirror:
-        why.watch()
-        print("  graphs: each verified run is drawn as a graph too, from a copy in a temp dir", flush=True)
-    elif why:
-        why.watch()
-        print(f"  why logs: {why.root}; FIND THE CAUSE and RUN TEST "
-              + (f"replay {', '.join(a.allow_program)}" if a.allow_program else
-                 "show the command to run (start with --allow-program module:SYSTEM to run them here)"), flush=True)
+    except BaseException as e:
+        if hasattr(feed, "close"):
+            feed.close()
+        if isinstance(e, (OSError, ValueError, StorageUnavailable)):
+            print(f"tracekit view: {e}", file=sys.stderr)
+            return 1
+        raise
     try:
+        scheme = "https" if tls else "http"
+        # a link a person can click: an any-address bind is reached on this machine at its loopback address
+        host = {"0.0.0.0": "127.0.0.1", "": "127.0.0.1", "::": "::1"}.get(a.host, a.host)
+        print(f"tracekit view on {scheme}://{f'[{host}]' if ':' in host else host}:{srv.server_address[1]}/"
+              + ("" if os.environ.get("TRACEKIT_VIEW_TOKEN") else f"?token={token}")
+              + (f"#approval={a.approval}" if a.approval else "") + "  (open it in a browser; Ctrl-C stops the viewer)\n"
+              + (f"  reading {len(runs.logs)} Postgres logs, read-only" if runs else
+                 f"  reading the bundle {a.bundle}, verified, read-only" if a.bundle else
+                 f"  reading the ledger {feed.path}, read-only" if v1 else f"  reading why logs alone: {why.root}" if alone
+                 else f"  reading the store {feed.store}, read-only; {feed.note}"), flush=True)
+        if getattr(feed, "tips", None):   # the folders each source reads, only when there is one
+            if feed.tips.root:
+                print(f"  tips: Claude Code's transcripts in {feed.tips.root}, read-only" if os.path.isdir(feed.tips.root)
+                      else "  tips: no Claude Code transcripts found", flush=True)
+            if feed.tips.codex and os.path.isdir(feed.tips.codex):   # Codex CLI's sessions too, for the context tip
+                print(f"  tips: Codex CLI's sessions in {feed.tips.codex}, read-only", flush=True)
+        if why and mirror:
+            why.watch()
+            print("  graphs: each verified run is drawn as a graph too, from a copy in a temp dir", flush=True)
+        elif why:
+            why.watch()
+            print(f"  why logs: {why.root}; FIND THE CAUSE and RUN TEST "
+                  + (f"replay {', '.join(a.allow_program)}" if a.allow_program else
+                     "show the command to run (start with --allow-program module:SYSTEM to run them here)"), flush=True)
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
@@ -2382,6 +2387,8 @@ def main(argv=None):
         srv.server_close()
         if why:
             why.stop(wait=0)   # its watcher may be analysing a run for seconds: it ends with the process
+        if hasattr(feed, "close"):
+            feed.close()
     return 0
 
 
