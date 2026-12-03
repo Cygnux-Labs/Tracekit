@@ -424,6 +424,10 @@ a sensor's records, `shown.effects` maps each effect's `run_seq` to `{call, how,
 `window`, `process` or `path`; `status`: `explained`, `found` or a not-checkable reason), and `shown.effect_window` holds
 `grace_s`, `skew_s`, `skips` and, when the clocks disagree, `skew_seen` (`ahead_s` or `behind_s`, `record`,
 `suggest_s`).
+A finding of a claim or denial the record contradicts (TK-X205, TK-X101..X104, TK-X111..X114) has
+`shown.details[].said`: `{quote, did}`, the agent's sentence and what the record shows, and `shown.claims` counts the
+model messages that claimed or denied something; `tracekit last` and the viewer make their Said vs did line of them
+([viewer](viewer.md#pages-and-a-runs-views)).
 
 ### Signed findings
 
