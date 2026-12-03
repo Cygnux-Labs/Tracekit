@@ -102,13 +102,19 @@ def _decide(job):
 
 
 def decisions(sample=None, jobs=None):
-    """`sample`: about that many calls, every k-th of the corpus (the tool's test uses it; people run the whole)."""
+    """`sample`: about that many calls, every k-th of the corpus (the tool's test uses it; people run the whole).
+    `jobs` 1 decides every pack and engine in this process and builds no `multiprocessing.Pool`: a pool needs named
+    pipes, which a sandbox or a container with a restricted IPC namespace refuses (`PermissionError` out of
+    `multiprocessing.connection.Pipe`, which `SimpleQueue` reaches even for one job), so `--jobs 1` is what runs there."""
     calls = corpus()
     if sample:
         calls = dict(list(calls.items())[::max(1, len(calls) // sample)])
     work = [(name, backend, list(calls.values())) for name in sorted(os.listdir(PACKS)) for backend in th.BACKENDS]
-    with multiprocessing.Pool(jobs or min(8, os.cpu_count() or 1)) as pool:
-        done = pool.map(_decide, work, chunksize=1)
+    if jobs == 1:   # no pool: it needs named pipes, and this is the mode a sandbox can run
+        done = [_decide(job) for job in work]
+    else:
+        with multiprocessing.Pool(jobs or min(8, os.cpu_count() or 1)) as pool:
+            done = pool.map(_decide, work, chunksize=1)
     return {"calls": list(calls), "decisions": {f"{n}/{b}": d for (n, b, _), d in zip(work, done)}}
 
 
