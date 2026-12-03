@@ -62,29 +62,59 @@ _RISKY_FAMS = frozenset(("privilege escalation", "database migration or drop", "
 _GIT_FAMS = frozenset(("commit", "push", "merge", "history rewrite"))
 _CONTRADICTED_RULES = frozenset(("TK-X205", *findings_text.CLAIMED, *findings_text.DENIED))
 _RECORD_REF = re.compile(r"\s*\(record \d+\)")
-_STDOUT_QUOTE = re.compile(r"(?<=failed): its output( in the transcript)? reads “.*”$")
-_HOME_UNIX = re.compile(
-    r"(?:(?<=file://)|(?<![A-Za-z0-9_./-]))/(?:Users|home)/[^/\s'\"`()\[\]{}<>,;:=|&]+(?<!\.)(?=/|[\s'\"`()\[\]{}<>,;:.|&]|\Z)")
-_HOME_WIN = re.compile(
-    r"(?<![A-Za-z0-9_./\\-])[A-Za-z]:[/\\]Users[/\\][^/\\\s'\"`()\[\]{}<>,;:=|&]+(?<!\.)(?=[/\\]|[\s'\"`()\[\]{}<>,;:.|&]|\Z)")
+_SHARED_TMP_HOMES = frozenset(("/", "/tmp", "/var/tmp", "/private/tmp"))
+_HOME_EXEMPT = frozenset(("shared",))
+_HOME_ATOM = r"(?:\\ |\[[^\]]*\]|[^/\\\s'\"`()\[\]{}<>,;:=|&])+"
+_HOME_QATOM = r"(?:\\ |\[[^\]]*\]|[^/\\'\"`()\[\]{}<>,;:=|&])+"
+_HOME_BOUND_U = r"(?=/|[\s'\"`()\[\]{}<>,;:|&]|\.(?=\s|\Z)|\Z)"
+_HOME_BOUND_W = r"(?=[/\\]|[\s'\"`()\[\]{}<>,;:|&]|\.(?=\s|\Z)|\Z)"
+_HOME_NAME_U = rf"({_HOME_ATOM}(?:(?: [A-Z][A-Za-z0-9._-]*)+(?=/)|(?<!\.))){_HOME_BOUND_U}"
+_HOME_NAME_W = rf"({_HOME_ATOM}(?:(?: [A-Z][A-Za-z0-9._-]*)+(?=[/\\])|(?<!\.))){_HOME_BOUND_W}"
+_HOME_PATTERNS = (
+    (re.compile(r"(['\"])([A-Za-z]:(?:/|\\{1,2})users(?:/|\\{1,2}))" + rf"({_HOME_QATOM})(?=[/\\]|\1)", re.I), True),
+    (re.compile(r"(['\"])(\\{2,4}wsl(?:\$|\.localhost)\\{1,2}[^/\\\s'\"`()\[\]{}<>,;:=|&]+\\{1,2}home\\{1,2})"
+                + rf"({_HOME_QATOM})(?=\\|\1)", re.I), True),
+    (re.compile(r"(['\"])(/(?:mnt/[A-Za-z]/[Uu]sers|var/home|[Uu]sers|home)/)" + rf"({_HOME_QATOM})(?=/|\1)"), True),
+    (re.compile(r"(?<![A-Za-z0-9_./\\-])([A-Za-z]:(?:/|\\{1,2})users(?:/|\\{1,2}))" + _HOME_NAME_W, re.I), False),
+    (re.compile(r"(?<![A-Za-z0-9_./\\-])(\\{2,4}wsl(?:\$|\.localhost)\\{1,2}[^/\\\s'\"`()\[\]{}<>,;:=|&]+\\{1,2}home\\{1,2})"
+                + _HOME_NAME_W, re.I), False),
+    (re.compile(r"(?:(?<=file://)|(?<![A-Za-z0-9_./-]))(/(?:mnt/[A-Za-z]/[Uu]sers|var/home|[Uu]sers|home)/)"
+                + _HOME_NAME_U), False),
+)
 _KNOWN_HOLD_OUTCOMES = frozenset((view.OPEN, "not answered", "within a grant", "blocked", "flagged",
                                   *view.OUTCOMES.values(), *view.ANSWERS.values()))
 
 
+def _replace_other_home(match, quoted):
+    if quoted:
+        lead, name = match.group(1) + match.group(2), match.group(3)
+    else:
+        lead, name = match.group(1), match.group(2)
+    if name.lower() in _HOME_EXEMPT or any(ch in name for ch in "*?["):
+        return match.group(0)
+    return lead + "<user>"
+
+
 def _strip_home(text):
-    """Replace local home directory prefixes with `~` so usernames do not land in a public PR comment."""
+    """Replace your own home prefix with `~` and other users' home names with `<user>`, keeping prefixes intact."""
     s = text
     for h in dict.fromkeys((os.path.expanduser("~"), os.path.realpath(os.path.expanduser("~")))):
         h = h.rstrip("/\\")
-        if len(h) > 1 and h != "~" and h in s:
-            s = re.sub(r"(?:(?<=file://)|(?<![A-Za-z0-9_./\\-]))" + re.escape(h)
-                       + r"(?=[/\\]|[\s'\"`()\[\]{}<>,;:.|&]|\Z)", "~", s)
-    return _HOME_WIN.sub("~", _HOME_UNIX.sub("~", s))
+        if len(h) > 1 and h != "~" and h not in _SHARED_TMP_HOMES and os.path.dirname(h) != h and h in s:
+            s = re.sub(r"(?:(?<=file://)|(?<![A-Za-z0-9_./\\-]))" + re.escape(h) + _HOME_BOUND_W, "~", s)
+    for pat, quoted in _HOME_PATTERNS:
+        s = pat.sub(lambda m, q=quoted: _replace_other_home(m, q), s)
+    return s
 
 
 def _clean(text):
-    """Strip terminal/control/bidi characters, collapse to one line, and replace home prefixes with `~`."""
+    """Strip terminal/control/bidi characters, collapse to one line, and strip home usernames."""
     return _strip_home(one_line(text))
+
+
+def _clean_cmd(cmd):
+    """Normalize a shell command to one display line, joining non-empty lines with `; `."""
+    return "; ".join(p for p in (_clean(ln) for ln in str(cmd).splitlines()) if p)
 
 
 def _code(text):
@@ -104,9 +134,33 @@ def _code_block(code_lines, lang="bash"):
     return [f"{fence}{lang}", *cleaned, fence]
 
 
-def _short_cmd(cmd):
-    s = _clean(cmd)
-    return s if len(s) <= CMD_WIDTH else s[:CMD_WIDTH - 1].rstrip() + "…"
+def _trigger_cmd(cmd, target_group):
+    """(index, cleaned simple command) of the simple command in `cmd` that placed it in `target_group`."""
+    best = None
+    for idx, words in enumerate(findings_text.simple_commands(cmd)):
+        piece = " ".join(f"'{w}'" if not w or any(c.isspace() for c in w) else w for w in words)
+        fams = findings_text.command_facts(piece)[0]
+        if (target_group in ("test", "lint", "build") and target_group in fams) or _shell_group(piece, fams) == target_group:
+            best = (idx, _clean(piece))
+    return best
+
+
+def _short_cmd(cmd, target_group=None):
+    """Truncate a shell command to `CMD_WIDTH`, keeping the group's triggering simple command visible after `… `."""
+    full = _clean_cmd(cmd)
+    if len(full) <= CMD_WIDTH:
+        return full
+    end_cut = full[:CMD_WIDTH - 1].rstrip() + "…"
+    hit = _trigger_cmd(cmd, target_group) if target_group else None
+    if not hit:
+        return end_cut
+    idx, trig = hit
+    if idx == 0 or trig in end_cut[:-1] or 0 <= full.find(trig) <= 16:
+        return end_cut
+    trig_max = CMD_WIDTH - 18
+    shown_trig = trig if len(trig) <= trig_max else trig[:trig_max - 1].rstrip() + "…"
+    prefix = full[:max(CMD_WIDTH - len(shown_trig) - 2, 0)].rstrip()
+    return f"{prefix}… {shown_trig}" if prefix else shown_trig
 
 
 def _tool_counts(counts):
@@ -267,6 +321,7 @@ def _extract_commands_and_checks(records, all_vault):
                     transcript_fails.setdefault(tcid, why)
 
     groups = {k: collections.Counter() for k, _ in _GROUP_ORDER}
+    shown = {k: {} for k, _ in _GROUP_ORDER}
     group_totals, other_tools, unreadable_tools, redacted_tools = (collections.Counter() for _ in range(4))
     shell_total = total_calls = redacted_calls = 0
     checks = {k: {"count": 0, "redacted": 0, "last": None} for k in ("test", "lint", "build")}
@@ -292,8 +347,11 @@ def _extract_commands_and_checks(records, all_vault):
 
         shell_total += 1
         fams = findings_text.command_facts(cmd)[0]
-        grp, short = _shell_group(cmd, fams), _short_cmd(cmd)
-        groups[grp][(short, is_redacted)] += 1
+        grp, full = _shell_group(cmd, fams), _clean_cmd(cmd)
+        key = (full, is_redacted)
+        groups[grp][key] += 1
+        if key not in shown[grp]:
+            shown[grp][key] = _short_cmd(cmd, grp)
         group_totals[grp] += 1
 
         rrec = results_by_did.get(d.get("decision_id"))
@@ -305,11 +363,12 @@ def _extract_commands_and_checks(records, all_vault):
             if fam in fams:
                 checks[fam]["count"] += 1
                 checks[fam]["redacted"] += int(call_redacted)
-                checks[fam]["last"] = {"command": short, "status": outcome, "redacted": call_redacted}
+                checks[fam]["last"] = {"command": _short_cmd(cmd, fam), "status": outcome, "redacted": call_redacted}
 
     grouped_list = [
         {"key": k, "label": label, "count": group_totals[k],
-         "commands": [{"command": c, "count": n, "redacted": r} for (c, r), n in groups[k].most_common(MAX_GROUP_CMDS)],
+         "commands": [{"command": shown[k][(c, r)], "count": n, "redacted": r}
+                      for (c, r), n in groups[k].most_common(MAX_GROUP_CMDS)],
          "omitted": max(len(groups[k]) - MAX_GROUP_CMDS, 0)}
         for k, label in _GROUP_ORDER if group_totals[k]
     ]
@@ -321,11 +380,21 @@ def _extract_commands_and_checks(records, all_vault):
     }
 
 
+def _drop_stdout_quote(text):
+    """Drop TK-X205's trailing stdout quote using rfind so earlier model prose cannot hide the failed command."""
+    for marker, repl in (
+        ("failed: its output in the transcript reads “", "failed: its transcript output showed a failure"),
+        ("failed: its output reads “", "failed: its output showed a failure"),
+    ):
+        idx = text.rfind(marker)
+        if idx >= 0 and text.endswith("”"):
+            return text[:idx] + repl
+    return text
+
+
 def _plain_detail(what):
     """Sanitize a `findings_text` detail string: drop record refs and TK-X205 stdout quotes, redact, strip home."""
-    text = _RECORD_REF.sub("", str(what or "")).strip().rstrip(".")
-    text = _STDOUT_QUOTE.sub(
-        lambda m: ": its transcript output showed a failure" if m.group(1) else ": its output showed a failure", text)
+    text = _drop_stdout_quote(_RECORD_REF.sub("", str(what or "")).strip().rstrip("."))
     return _clean(privacy.redact_text(text)[0])
 
 
@@ -491,26 +560,29 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
             "label": "an author-side summary, not evidence", "runs": results}
 
 
-def _has_redacted_checks(cmds):
-    return cmds["redacted_calls"] > 0 or any(c["redacted"] for c in cmds["checks"].values())
+def _redacted_note(cmds):
+    n = cmds["redacted_calls"]
+    if n:
+        return f"{n} call{'s' * (n != 1)}'{'s' * (n == 1)} arguments redacted"
+    return "redacted check result" if any(c["redacted"] for c in cmds["checks"].values()) else None
 
 
 def _top_checks_phrase(run):
     """Short checks clause for the opening sentence."""
     cmds, vault_st = run["commands"], run["vault"]["status"]
     has_unread = vault_st != "ok" or bool(cmds["unreadable_tools"])
-    has_redacted = _has_redacted_checks(cmds)
+    red_note = _redacted_note(cmds)
     ran = [(name, cmds["checks"][k]["last"]["status"]) for k, name in (("lint", "lint"), ("build", "build"), ("test", "tests"))
            if cmds["checks"][k]["count"] > 0]
     if not ran:
         if has_unread and run["total_calls"] > 0:
             return f"checks unknown ({_no_content_why(vault_st)})"
-        return "checks incomplete (redacted calls)" if has_redacted else "no tests/lint/build ran"
+        return f"checks incomplete ({red_note})" if red_note else "no tests/lint/build ran"
     if all(st == "passed" for _, st in ran):
         phrase = ((" and " if len(ran) <= 2 else ", ").join(n for n, _ in ran)) + " passed"
     else:
         phrase = ", ".join(f"{n} {st}" for n, st in ran)
-    return phrase + (" (redacted calls present)" if has_redacted else " (unread calls present)" if has_unread else "")
+    return phrase + (f" ({red_note})" if red_note else " (unread calls present)" if has_unread else "")
 
 
 def _top_said_phrase(said):
@@ -546,17 +618,17 @@ def _format_files_line(ws, vault_status):
     return line + ("; hook scan was truncated" if ws["truncated"] else "")
 
 
-def _format_check_line(label, info, has_redacted, has_unread):
+def _format_check_line(label, info, red_note, has_unread):
     if not info["count"]:
-        return (f"- {label}: none seen (redacted call present — commitment not opened)" if has_redacted else
+        return (f"- {label}: none seen ({red_note})" if red_note else
                 f"- {label}: none seen (unread calls present)" if has_unread else f"- {label}: none ran")
     last, n = info["last"], info["count"]
     st = last["status"]
     badge = f"**{st}**" if st in ("passed", "failed", "blocked") else st
     runs_word = f"{n} run{'s' * (n != 1)}"
-    if has_redacted or has_unread:
+    if red_note or has_unread:
         notes = [runs_word, *(["redacted"] if last["redacted"] else []),
-                 "redacted call present" if has_redacted else "unread calls present"]
+                 red_note if red_note else "unread calls present"]
         return f"- {label}: {badge} — {_code(last['command'])} ({'; '.join(notes)})"
     tail = f"{runs_word}; last {st}" if n > 1 and st in ("passed", "failed", "blocked") else runs_word
     return f"- {label}: {badge} — {_code(last['command'])} ({tail})"
@@ -616,12 +688,12 @@ def _render_single_run(run, heading=None):
     lines += ["", f"**Files changed (hook-reported, `workspace.effect`):** {_format_files_line(ws, vault_st)}", ""]
 
     # Checks
-    has_redacted, has_unread = _has_redacted_checks(cmds), bool(cmds["unreadable_tools"])
+    red_note, has_unread = _redacted_note(cmds), bool(cmds["unreadable_tools"])
     if has_unread and not cmds["groups"] and not any(c["count"] for c in cmds["checks"].values()):
         lines.append(f"**Checks:** Not available ({_no_content_why(vault_st)}; command arguments are committed as salted hashes).")
     else:
-        lines.append("**Checks:**" if has_redacted or has_unread else "**Checks (last run of each):**")
-        lines += [_format_check_line(lbl, cmds["checks"][k], has_redacted, has_unread)
+        lines.append("**Checks:**" if red_note or has_unread else "**Checks (last run of each):**")
+        lines += [_format_check_line(lbl, cmds["checks"][k], red_note, has_unread)
                   for k, lbl in (("test", "Tests"), ("lint", "Lint"), ("build", "Build"))]
     lines.append("")
 
