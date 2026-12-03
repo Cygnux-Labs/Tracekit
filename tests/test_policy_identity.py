@@ -91,6 +91,19 @@ class PolicyIdentity(unittest.TestCase):
         self.assertEqual(len(moved.stdout.splitlines()), 1)
         self.assertIn(doc["calls"][3][:50], moved.stdout)
 
+    def test_jobs_one_decides_in_this_process_and_builds_no_pool(self):
+        """`--jobs 1` is the mode a sandbox or a container with a restricted IPC namespace can run: a
+        `multiprocessing.Pool` needs named pipes, which those refuse (`PermissionError` out of
+        `multiprocessing.connection.Pipe`), and `SimpleQueue` reaches that with one job as well. So one job decides in
+        this process -- and this test fails if a Pool is built at all, which is what the code did before."""
+        import policy_identity as tool
+        with mock.patch("multiprocessing.Pool", side_effect=AssertionError("a process pool was built")):
+            got = tool.decisions(sample=20, jobs=1)
+        self.assertTrue(got["calls"])
+        self.assertEqual(set(got["decisions"]),
+                         {f"{n}/{b}" for n in sorted(os.listdir(tool.PACKS)) for b in th.BACKENDS})
+        self.assertEqual({len(v) for v in got["decisions"].values()}, {len(got["calls"])})
+
 
 class Corpus(unittest.TestCase):
     def test_a_call_is_decided_in_the_forms_the_fixed_corpus_never_held(self):
