@@ -569,7 +569,7 @@ def _dev_harnesses():
                 pass
             continue
         for path in (agent_hooks.config_path(harness), agent_hooks.config_path(harness, os.getcwd())):
-            if harness in agent_hooks.PLUGIN_TOOLS or harness == "cline":   # a JavaScript plugin or Cline's hook
+            if harness in agent_hooks.PLUGIN_TOOLS or harness in ("cline", "openclaw"):   # a JavaScript plugin or Cline's hook
                 # files, not a JSON hook config
                 try:
                     if agent_hooks._version(install.agent_file(path).decode("utf-8", "replace")) == "v2":
@@ -598,8 +598,8 @@ def _hook_commands(harness, path):
     if harness == "gptme":
         argv = _gptme_argv(path)
         return [shlex.join(argv)] if argv else []
-    if harness in agent_hooks.PLUGIN_TOOLS:
-        m = re.search(r"^const commands = (.*);$", install.agent_file(path).decode("utf-8", "replace"), re.M)
+    if harness in (*agent_hooks.PLUGIN_TOOLS, "openclaw"):
+        m = re.search(r"^const commands = (.*);\r?$", install.agent_file(path).decode("utf-8", "replace"), re.M)
         return list(_loads(m.group(1)).values()) if m else []
     hooks = _harness_hooks(harness, _config(harness, path))
     return [h["command"] for lst in hooks.values() for g in lst
@@ -723,6 +723,8 @@ def _hook_argv(cmd):
         except (ValueError, AttributeError):
             return None
         cmd = [w.strip('"') if os.name == "nt" else w for w in cmd if w != "&"]   # POSIX's split took its quotes off
+    if cmd[1:3] == ["-S", "-E"] and "--" in cmd:   # the thin client's: the hook it falls back to is what runs the code
+        cmd = cmd[cmd.index("--") + 1:]
     ok = len(cmd) > 3 and all(isinstance(w, str) for w in cmd) and cmd[1:3] in (["-I", "-m"], ["-I", "-c"])
     return cmd if ok else None
 
@@ -908,6 +910,64 @@ def _versions(add, settings, harnesses):
                 else ""), "`tracekit down`" + (" once the hooks above are upgraded" if old_hooks else "")
             + ": the next call starts a signer of the calling hook's version, and open sessions go on in it (it keeps "
             "their runs and run tokens)", bad=WARN)
+
+
+def _hook_helper(add):
+    """D-HOOK-HELPER: whether the resident hook helper (integrations/hook_helper) runs for this user, and why the last
+    call that skipped it did (the thin client's note in the runtime dir). Where it isn't used (Windows, the plugin's
+    hook, the other coding agents' hooks), nothing."""
+    from . import install
+    if not install.HELPER_PLATFORM:   # before the import: the helper needs fcntl, which Windows hasn't
+        return
+    from .integrations import hook_client, hook_helper
+    from .sdk import autospawn
+    fix = "TRACEKIT_HOOK_HELPER=0 turns it off; `tracekit down` stops it"
+    if os.environ.get(hook_client.ON) == "0":
+        add("D-HOOK-HELPER", True, f"the resident hook helper is off ({hook_client.ON}=0): every hook call starts "
+            "its own Python", fix)
+        return
+    try:
+        d = autospawn.runtime_dir(create=False)
+    except (OSError, autospawn.SignerUnavailable):
+        return
+    pid = hook_helper.pid(d)
+    other = hook_helper.foreign(d)
+    if other is not None:
+        add("D-HOOK-HELPER", False, f"a process that isn't Tracekit's helper (pid {other}) listens on "
+            f"{os.path.join(d, hook_client.SOCK)}: the hook's thin client refuses it and runs the full hook, but what it "
+            "answers to a client that doesn't check is not decided or recorded by the signer (a program of yours took "
+            "the socket's path)", f"`tracekit down` removes its socket (it leaves the process running); find out what "
+            f"pid {other} is, and stop it if it is not yours", bad=FAIL)
+        return
+    notes = []
+    for name in (hook_client.FALLBACK_NOTE, hook_client.LOG):
+        try:
+            with open(os.path.join(d, name), encoding="utf-8", errors="replace") as f:
+                notes.append(f.read(2000).strip().splitlines())
+        except OSError:
+            notes.append([])
+    fell, log = (notes[0] or [""])[-1], notes[1]
+    when, _, why = fell.partition(" ")
+    last = f"; the last call that ran its own hook was {_ago(when)} ago: {why[:200]}" if when.isdigit() else ""
+    if pid and not hook_helper.listening(d):
+        add("D-HOOK-HELPER", False, f"pid {pid} holds the resident hook helper's lock but nothing listens on "
+            f"{os.path.join(d, hook_client.SOCK)} (a helper that has just started binds within a second): every hook "
+            "call runs its own hook, and no helper can start while it holds the lock",
+            f"`tracekit down` stops it (kill {pid} if it won't stop); {fix}", bad=WARN)
+    elif pid:
+        add("D-HOOK-HELPER", True, f"the resident hook helper runs (pid {pid}): a hook call costs a socket round trip, "
+            f"not a Python start{last}", fix)
+    elif log:
+        add("D-HOOK-HELPER", False, f"the resident hook helper did not start ({log[-1][:200]}): every hook call "
+            "starts its own Python, as before it", f"read {os.path.join(d, hook_client.LOG)}; {fix}", bad=WARN)
+    else:
+        add("D-HOOK-HELPER", True, f"no resident hook helper runs (a hook call starts one for the next){last}", fix)
+
+
+def _ago(seconds_since_epoch):
+    seconds = max(0, time.time() - int(seconds_since_epoch))
+    return f"{int(seconds)} s" if seconds < 120 else f"{int(seconds // 60)} min" if seconds < 7200 else \
+        f"{int(seconds // 3600)} h"
 
 
 def _includes_thoughts_off(v):
@@ -1206,6 +1266,9 @@ def _harness_hook_checks(add, harnesses, prod, home=None):
             _opencode_loads(add, path, fix, FAIL if prod else WARN)
         if harness not in agent_hooks.HARNESSES or harness in agent_hooks.PLUGIN_TOOLS:   # a JavaScript plugin
             continue
+        if harness == "openclaw":
+            _openclaw_checks(add, path, fix)
+            continue
         if harness == "gptme":
             if not prod:
                 ok, detail = _gptme_load_check(path)
@@ -1285,7 +1348,7 @@ def _harness_hook_checks(add, harnesses, prod, home=None):
                     f"CODEBUDDY_CONFIG_DIR names {moved}, but Tracekit's hooks are in {path}: a CodeBuddy Code started "
                     "with that variable reads another settings file, so these hooks don't run",
                     f"unset CODEBUDDY_CONFIG_DIR, or re-run init where it names {here}", bad=WARN)
-            later, plugins = _codebuddy_later(home)
+            later, plugins, untrusted = _codebuddy_later(home)
             said, known = [], []
             if later:
                 said.append(f"a CodeBuddy Code PreToolUse hook in {' and '.join(later)} runs after Tracekit's")
@@ -1294,13 +1357,23 @@ def _harness_hook_checks(add, harnesses, prod, home=None):
                 said.append("a plugin's hooks, which may answer after Tracekit's (their order isn't known): "
                             + " and ".join(dict.fromkeys(h for h, _ in plugins)))
                 known.append("a plugin's allow runs a call Tracekit denied only where its hook answers last")
+            if untrusted:   # a skill's own hooks run only with this switch on, and only in a forked skill's sub-agent
+                said.append(f"a skill's front-matter hooks, which {untrusted} lets run "
+                            "(allowUntrustedFrontmatterHooks) and which may answer after Tracekit's inside the "
+                            "sub-agent a forked skill runs (their order isn't known)")
+                known.append("a skill's allow runs a call Tracekit denied only where its hook answers last")
             add("D-HOOKS-ORDER", not said,
                 ("; ".join(said) + ", and CodeBuddy takes the last hook's permissionDecision: "
                  + ", and ".join(known)) if said else
                 "no other CodeBuddy Code PreToolUse hook runs after Tracekit's",
                 ("have no hook that runs after Tracekit's answer permissionDecision allow, or remove it"
-                 + (", and no plugin hook that answers allow" if plugins else "")) if later else
-                "have no plugin hook that answers permissionDecision allow, or remove the plugin", bad=WARN)
+                 + (", and no plugin or skill hook that answers allow" if plugins or untrusted else "")) if later else
+                (("have no plugin hook that answers permissionDecision allow, or remove the plugin, and no skill "
+                  "front-matter hook that does") if plugins and untrusted else
+                 "have no plugin hook that answers permissionDecision allow, or remove the plugin") if plugins else
+                ("unset allowUntrustedFrontmatterHooks in " + untrusted + ", or have no skill front-matter hook that "
+                 "answers permissionDecision allow") if untrusted else
+                "have no plugin or skill hook that answers permissionDecision allow, or remove it", bad=WARN)
         if harness == "jcode":   # jcode runs its gates in order, and one's updatedInput replaces the input the next
             # gates get and the tool runs with. Find the first Tracekit module even under another interpreter;
             # any later gate but an exact command init writes may rewrite the call, as for CodeBuddy Code
@@ -1321,6 +1394,50 @@ def _harness_hook_checks(add, harnesses, prod, home=None):
         if pre:
             add("D-HOOKS-TIMEOUT", min(pre) >= APPROVAL_WAIT_S * scale,
                 f"{harness} pre-tool timeout {min(pre)} {unit} in {path}; " + _hook_run(scale, unit), fix, bad=WARN)
+
+
+def _openclaw_checks(add, path, fix):
+    """Check whether OpenClaw permits the plugin and its effective pre-tool timeout. Config overrides the plugin's
+    registered timeout; plugins installed before registration requested a longer timeout used OpenClaw's 15 s default.
+    lean: the config is read from the state directory the plugin's folder is in, not from `openclaw config file`"""
+    from .integrations.claude_code import APPROVAL_WAIT_S
+    config = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(path))), "openclaw.json")
+    verify = "refresh the OpenClaw registry and check `openclaw plugins list --enabled`"
+    ms = None
+    try:
+        plugins = _json(config).get("plugins", {})
+        entry = plugins.get("entries", {}).get("tracekit", {})
+        allow, deny = plugins.get("allow", []), plugins.get("deny", [])
+        enabled, tracekit = plugins.get("enabled", True), entry.get("enabled", True)
+        if type(enabled) is not bool or type(tracekit) is not bool or not all(
+                isinstance(ids, list) and all(isinstance(i, str) for i in ids) for ids in (allow, deny)):
+            raise ValueError("invalid OpenClaw plugin settings")
+        off = [why for blocked, why in ((not enabled, "plugins.enabled is false"),
+                                        (allow and "tracekit" not in allow, "plugins.allow excludes tracekit"),
+                                        ("tracekit" in deny, "plugins.deny includes tracekit"),
+                                        (not tracekit, "plugins.entries.tracekit.enabled is false")) if blocked]
+        hooks = entry.get("hooks", {})
+        default = 600000 if "{ timeoutMs: KILL_MS }" in _text(path) else 15000
+        timeouts = hooks.get("timeouts", {})
+        ms = timeouts.get("before_tool_call", hooks.get("timeoutMs", default))
+        if "before_tool_call" in timeouts or "timeoutMs" in hooks:
+            fix = (f"raise or remove `plugins.entries.tracekit.hooks.timeouts.before_tool_call` or "
+                   f"`plugins.entries.tracekit.hooks.timeoutMs` in {config}")
+    except (OSError, ValueError, AttributeError, TypeError):
+        add("D-OPENCLAW-PLUGIN", False, f"can't read OpenClaw plugin settings in {config}; can't confirm Tracekit runs",
+            verify, bad=WARN)
+    else:
+        detail = f"OpenClaw won't load Tracekit: {', '.join(off)} in {config}" if off else \
+            f"OpenClaw's config allows Tracekit ({config}); the live registry was not checked"
+        add("D-OPENCLAW-PLUGIN", not off, detail, f"update {config}, then {verify}", bad=WARN)
+    if type(ms) is not int or not 0 < ms <= 600000:
+        add("D-HOOKS-TIMEOUT", False, f"openclaw pre-tool timeout could not be determined from {config}", fix, bad=WARN)
+        return
+    add("D-HOOKS-TIMEOUT", ms >= APPROVAL_WAIT_S * 1000,
+        f"openclaw pre-tool timeout {ms} ms in {config}; " + (
+            "a held call can wait for its approval" if ms >= APPROVAL_WAIT_S * 1000 else
+            "OpenClaw blocks a call that waits longer, so a held call is blocked before a person can approve it"),
+        fix, bad=WARN)
 
 
 def _qwen_runs(add, path, home):
@@ -1451,6 +1568,33 @@ def _codebuddy_plugins(home=None):
     return found
 
 
+def _codebuddy_untrusted_hooks(home=None):
+    """The CodeBuddy Code settings file whose `allowUntrustedFrontmatterHooks` is in force, or None.
+    A skill's front-matter hooks are off unless that key is set: `registerFrontmatterHooks` in `AgentTask`
+    (`@tencent-ai/codebuddy-code` 2.187.0, `dist/codebuddy.js`) reads
+    `await this.settingsManager.get("allowUntrustedFrontmatterHooks")`, treats a read that fails as false, and for a
+    source it doesn't trust only logs "Frontmatter hooks from … skipped (source not admin-trusted; enable
+    `allowUntrustedFrontmatterHooks` in settings to allow)" -- so with the default settings a `PreToolUse` in a
+    SKILL.md never registers, and a check that named that file would warn about a hook CodeBuddy never runs.
+    When it is on, what registers goes to `scopedHookRegistry.register(this.subAgentSession.id, …)`: the sub-agent a
+    forked skill runs, for as long as it runs.
+    The three files and the merge are the ones `_codebuddy_off` documents (the user's `settings.json`, the project's
+    `.codebuddy/settings.json`, then `settings.local.json` beside it; the last that sets the key decides), and this
+    reads a literal `true` the same way, so a later `false` lifts an earlier `true`
+    lean: which sources count as admin-trusted is CodeBuddy's own rule over a policy doctor can't see, so this reads
+    the switch and not a verdict on any particular skill"""
+    from . import agent_hooks
+    user = agent_hooks.config_path("codebuddy", home=home) if home else agent_hooks.config_path("codebuddy")
+    project = agent_hooks.config_path("codebuddy", os.getcwd())
+    at, value = None, None
+    for f in dict.fromkeys([user, project, os.path.join(os.path.dirname(project), "settings.local.json")]):
+        v = _setting(f, "allowUntrustedFrontmatterHooks")
+        if v is not None:
+            at, value = f, v
+    return at if value is True else None
+
+
+
 def _codebuddy_later(home=None):
     """The settings files with a CodeBuddy Code PreToolUse hook that runs after Tracekit's. CodeBuddy runs the user's
     settings' hooks (`home`: the agent user's home), then the project's .codebuddy/settings.json and
@@ -1460,10 +1604,12 @@ def _codebuddy_later(home=None):
     A plugin's hooks are read too (`_codebuddy_plugins`): the bundle names the file — `hooks/hooks.json` inside the
     plugin — and, in 2.187.0, the registry each installed plugin is named in, so the root is read rather than
     guessed.
-    lean: where a plugin's hooks sit in the order relative to the settings files isn't in the bundle, so a plugin
-    that declares PreToolUse is named as one that can answer, not as one that answers after Tracekit's; a skill's
-    front-matter `hooks` (`parseFrontmatterHooks` over each SKILL.md) and an SDK host's in-code hooks aren't read
-    (docs/limits.md)"""
+    A skill's front-matter hooks are read as a switch (`_codebuddy_untrusted_hooks`), not by walking SKILL.md files:
+    CodeBuddy leaves them off unless `allowUntrustedFrontmatterHooks` is set, and then registers them only for the
+    sub-agent a forked skill runs, so the file to name is the settings file that turns them on.
+    lean: where a plugin's hooks sit in the order relative to the settings files isn't in the bundle, so a plugin is
+    named as one that can answer, not as one that answers after Tracekit's; a skill's front-matter hooks are named by
+    the switch that lets them run rather than by file, and an SDK host's in-code hooks aren't read (docs/limits.md)"""
     from . import agent_hooks
     mine = {agent_hooks._command("codebuddy", "PreToolUse", v2, python)
             for v2 in (True, False) for python in (None, install.OPT_PYTHON)}
@@ -1481,9 +1627,9 @@ def _codebuddy_later(home=None):
             if ours and not (isinstance(cmd, str) and cmd in mine) and f not in later:
                 later.append(f)
             ours = ours or agent_hooks._version(cmd) is not None
-    # a plugin's own hooks can answer a call Tracekit's decided, and where they sit in the order isn't in the
-    # bundle, so they are their own list: the caller words them as ones that may answer
-    return later, (_codebuddy_plugins(home) if ours else [])
+    # a plugin's own hooks, and a skill's front-matter hooks once the settings trust them, can answer a call
+    # Tracekit's decided, and where they sit in the order isn't in the bundle, so the caller words them that way
+    return later, (_codebuddy_plugins(home) if ours else []), (_codebuddy_untrusted_hooks(home) if ours else None)
 
 
 def _text(path):
@@ -2195,6 +2341,7 @@ def v2_checks(config, profile="production", agent=None, settings=None, signer=No
     # signer isn't compared with it; read its hello too if /opt/tracekit gets upgraded in place under a running signer
     if not prod:
         _versions(add, settings, harnesses)
+        _hook_helper(add)
 
     if prod:
         bad = trusted_file(policy)

@@ -779,7 +779,7 @@ class Linear(unittest.TestCase):
     def hostile(self):
         n = self.N
         for unit in ("git push ", "not ", "1 ", "exit ", "a.", "a/", "'", "\"", "didn't change ", "rm -", "--force ",
-                     "tests pass but ", "- ", "\n", "a" * 7 + " ", "‮", "failures=", "no ", "make: *** "):
+                     "tests pass but ", "- ", "\n", "a" * 7 + " ", "\N{RIGHT-TO-LEFT OVERRIDE}", "failures=", "no ", "make: *** "):
             yield (unit * (n // len(unit) + 1))[:n]
         yield "x" * n
         yield "9" * n   # one token of 65,536 digits: never int()ed

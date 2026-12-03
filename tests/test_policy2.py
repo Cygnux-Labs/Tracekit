@@ -8202,6 +8202,134 @@ class SearchParts(unittest.TestCase):
             self.assertEqual(by_parts.decide(*call), whole.decide(*call), command)
 
 
+class DecideFastPaths(unittest.TestCase):
+    """Tests for Engine.decide() fast paths using benign synthetic inputs: public RE2/regex parity on long & Unicode
+    text, separated bitmask/known_held vs unmasked reference checks, unless_lits guard vs direct unless checks, and
+    plain shell parser skipped-work paths."""
+
+    def test_public_re2_backend_matches_regex_on_long_and_unicode(self):
+        if not HAVE_RE2:
+            self.skipTest("google-re2 not installed")
+        self.assertFalse(hasattr(engine, "_re2_fast_match"))
+        _, re2_compile, re2_match = engine._backend("re2")
+        _, rx_compile, rx_match = engine._backend("regex")
+        long_ascii = ("alpha beta gamma " * 140) + "needle-end"
+        long_unicode = ("café résumé 東京 🚀 " * 90) + "終端-match"
+        cases = (
+            (r"(?:foo|bar)\s+(baz)", "prefix bar   baz suffix", False),
+            (r"(?:foo|bar)\s+(baz)", "bar baz", True),
+            (r"", "", False),
+            (r"", "", True),
+            (r"needle-end$", long_ascii, False),
+            (r"missing-token", long_ascii, False),
+            (r"終端-(match)", long_unicode, False),
+            (r"café.*終端-match", long_unicode, True),
+            (r"café", "le café!", False),
+            (r"café", "cafe", False),
+        )
+        for pat, text, full in cases:
+            with self.subTest(pat=pat, full=full, n=len(text)):
+                c_re2 = re2_compile(pat, anycase=False)
+                c_rx = rx_compile(pat, anycase=False)
+                self.assertEqual(
+                    bool(re2_match(c_re2, text, full, [1.0])),
+                    bool(rx_match(c_rx, text, full, [1.0])),
+                )
+
+    def test_bitmask_and_known_held_match_unmasked_decide(self):
+        pol = {
+            "tools": {"Bash": "shell", "Read": "fs", "WebFetch": "web"},
+            "deny": [
+                {"id": "SYN-A", "class": "shell", "pattern": r"\balpha-task\b"},
+                {"id": "SYN-B", "class": "shell", "pattern": r"\bbeta-task\b"},
+                {"id": "SYN-C", "class": "shell", "pattern": r"\b(?:gamma|delta)-report\b"},
+                {"id": "SYN-U", "class": "shell", "pattern": r"café-deploy"},
+                {"id": "SYN-F", "class": "fs", "field": "path", "pattern": r"notes/archive\.txt"},
+                {"id": "SYN-W", "class": "web", "field": "url", "pattern": r"example\.invalid/status"},
+            ],
+            "ask": [
+                {"id": "SYN-ASK", "class": "shell", "pattern": r"\bbuild-release\b"},
+            ],
+        }
+        long_pad = " ".join(["item"] * 120)
+        calls = (
+            ("Bash", {"command": "echo hello && pwd"}),
+            ("Bash", {"command": "alpha-task --dry-run"}),
+            ("Bash", {"command": f"echo {long_pad} && beta-task --ok"}),
+            ("Bash", {"command": f"echo {'café résumé ' * 20} && café-deploy --check"}),
+            ("Bash", {"command": "delta-report --summary && build-release"}),
+            ("Read", {"file_path": "README.md"}),
+            ("Read", {"file_path": "notes/archive.txt"}),
+            ("Read", {"file_path": f"docs/{'résumé-' * 20}guide.md"}),
+            ("WebFetch", {"url": "https://example.com/docs"}),
+            ("WebFetch", {"url": "https://example.invalid/status?lang=ja"}),
+        )
+        for backend in BACKENDS:
+            eng_opt = Engine(pol, backend)
+            opt_results = [eng_opt.decide(tool, args) for tool, args in calls]
+            eng_ref = Engine(pol, backend)
+            with mock.patch.object(engine, "_masks", return_value={}):
+                ref_results = [eng_ref.decide(tool, args) for tool, args in calls]
+            self.assertEqual(opt_results, ref_results, backend)
+            # Confirm the under-test engine built real masks while the reference engine ran with masks disabled.
+            self.assertTrue(bool(eng_opt._of[("shell", False, "bash")][1]), backend)
+            self.assertEqual(eng_ref._of[("shell", False, "bash")][1], {}, backend)
+
+    def test_unless_lits_guard_matches_direct_unless_search(self):
+        pol = {
+            "tools": {"Bash": "shell"},
+            "deny": [
+                {"id": "R-LIT", "class": "shell", "pattern": r"\bdemo\b", "unless": r"--help"},
+                {"id": "R-ALT", "class": "shell", "pattern": r"\bcheck\b", "unless": r"--help|--version"},
+                {"id": "R-UNI", "class": "shell", "pattern": r"\bnotes\b", "unless": r"café-ok"},
+                {"id": "R-NOLIT", "class": "shell", "pattern": r"\brun\b", "unless": r"^$"},
+            ],
+        }
+        long_args = " ".join(["arg"] * 80)
+        cmds = (
+            "demo start",
+            "demo --help",
+            "demo '--help'",
+            f"demo {long_args} --help",
+            f"demo {long_args} run",
+            "check --version",
+            "check now",
+            "notes café-ok",
+            "notes résumé",
+            "run job",
+        )
+        for backend in BACKENDS:
+            eng_opt = Engine(pol, backend)
+            eng_ref = Engine(pol, backend)
+            # Disable unless_lits on eng_ref before populating _of so cached (class, hidden, tool) tuples have None.
+            eng_ref._unless_lits.clear()
+            for cmd in cmds:
+                with self.subTest(backend=backend, cmd=cmd):
+                    self.assertEqual(
+                        eng_opt.decide("Bash", {"command": cmd}),
+                        eng_ref.decide("Bash", {"command": cmd}),
+                    )
+            opt_cached = {e.rid: e.unless_lits for e in eng_opt._of[("shell", False, "bash")][0]}
+            ref_cached = {e.rid: e.unless_lits for e in eng_ref._of[("shell", False, "bash")][0]}
+            self.assertIsNotNone(opt_cached["R-LIT"])
+            self.assertIsNotNone(opt_cached["R-ALT"])
+            self.assertIsNotNone(opt_cached["R-UNI"])
+            self.assertTrue(all(v is None for v in ref_cached.values()), ref_cached)
+
+    def test_shell_parser_skipped_work_on_plain_commands(self):
+        # Plain commands with no redirections or expansions leave written/read lists empty and preserve command argv.
+        cmds, _, _, written, _, info = shell.analyse("echo hello && pwd")
+        self.assertEqual([c["argv"] for c in cmds], [["echo", "hello"], ["pwd"]])
+        self.assertEqual(written, [])
+        self.assertEqual(info["read"], [])
+        self.assertFalse(info["more"])
+
+        # Ordinary redirections still record written targets in order.
+        cmds_redir, _, _, written_redir, _, _ = shell.analyse("echo hello > a.txt && cat a.txt > b.txt")
+        self.assertEqual([c["argv"][0] for c in cmds_redir], ["echo", "cat"])
+        self.assertEqual(written_redir, ["a.txt", "b.txt"])
+
+
 class TestPushAndDeployRemedy(unittest.TestCase):
     def test_a_held_publish_or_deploy_is_not_told_to_push_a_branch(self):
         """TK-A056 holds a push to main, a publish and a deploy; its remedy said "push a named feature branch" for a

@@ -4,7 +4,10 @@ made the call, because the sentence comes from the signer's records and not from
     notices: {events: [ask, deny, doing, did, gap, incident],   # default: all of them
               desktop: true,                  # a desktop notification on the signer's machine
               feed: true,                     # data_dir/notices.jsonl, what `tracekit watch` prints
-              slack: {secret_file: slack.url}}   # the Slack incoming-webhook URL (https) is the secret
+              slack: {secret_file: slack.url},   # the Slack incoming-webhook URL (https) is the secret
+              discord: {secret_file: discord.url, events: [ask]},   # the Discord webhook URL (https)
+              email: {server: smtp.example.org, port: 587, from: tracekit@example.org, to: me@example.org,
+                      security: starttls, events: [ask], secret_file: smtp.secret}}   # optional AUTH over TLS
 
 `Words` turns a record into (kind, sentence): `ask`: the agent is trying to do something and waits for a person
 (approval.request), `deny`: it tried and Tracekit stopped it, `doing`: it is doing something risky now (a call that
@@ -16,6 +19,7 @@ rules' own reasons), never the call's arguments, which the record keeps only as 
 import collections
 import functools
 import glob
+import ipaddress
 import json
 import os
 import re
@@ -25,6 +29,8 @@ import subprocess
 import sys
 import threading
 import time
+from email.utils import parseaddr
+from urllib.parse import urlsplit
 
 from tracekit import spool
 from tracekit.client import remote_url_error
@@ -45,7 +51,7 @@ def dev():
     $TRACEKIT_NOTIFY=1: a desktop notification can't be clicked open, so the links live in the agent's window and the
     feed."""
     on = os.environ.get(OFF_ENV, "").strip().lower() in ("1", "on", "true", "yes")
-    return {"events": list(KINDS), "desktop": on, "feed": True, "slack": None}
+    return {"events": list(KINDS), "desktop": on, "feed": True, "slack": None, "email": None, "discord": None}
 
 
 @functools.lru_cache(maxsize=1)
@@ -222,7 +228,7 @@ class Words:
     def __init__(self, person_wait_s=None, lookup=None):
         self.person_wait_s = person_wait_s   # the signer's approvals.person_wait_s: how long the person has before an agent may answer
         self.lookup = lookup   # approval_id -> the signer's own record of that approval (service._notice_info), or None
-        self.calls = collections.OrderedDict()   # tool_use_id -> [tool, what it is, whether it ran under an approval or the app's allow, the app]
+        self.calls = collections.OrderedDict()   # (run id, tool_use_id) -> [tool, what it is, whether it ran under an approval or the app's allow, the app]
         self.decisions = {}                      # decision_id -> (tool, rule_ids), until its approval request
         self.windows = {}                        # (run, spool.window's run_seq) -> [window, its lines' tally, lines seen]
         self.asked = collections.OrderedDict()   # approval_id -> what is known of a hold, for what happens to it after
@@ -249,13 +255,14 @@ class Words:
     def _say(self, e):
         t, d = e["type"], e["data"]
         if t == "policy.decision":
+            self.calls.pop((e.get("run_id"), d.get("tool_use_id")), None)   # an earlier decision's words are not this one's
             ids, tool = d.get("rule_ids") or [], d.get("tool", "a tool")
             if d["decision"] == "deny":
                 return ("deny", f"Your agent tried this and Tracekit stopped it: {_why(ids)} ({_where(d)}).{_ids(ids)}",
                         call_frag(e))
             if d["decision"] == "ask":
                 self._keep(self.decisions, d.get("decision_id"), (tool, ids))
-                self._keep(self.calls, d.get("tool_use_id"), [tool, _why(ids), False])
+                self._keep(self.calls, (e.get("run_id"), d.get("tool_use_id")), [tool, _why(ids), False])
                 return None
             grant = (e.get("ext") or {}).get("grant")
             if "TK-GRANT" in ids and isinstance(grant, dict) and grant.get("id"):
@@ -266,7 +273,7 @@ class Words:
             risky = secret or any(known.get(i, {}).get("when") for i in ids)
             if risky:
                 what = "reading a secret" if secret else _why([i for i in ids if known.get(i, {}).get("when")])
-                self._keep(self.calls, d.get("tool_use_id"), [tool, what, True])
+                self._keep(self.calls, (e.get("run_id"), d.get("tool_use_id")), [tool, what, True])
                 return ("doing", f"Your agent is {what if secret else 'doing something risky: ' + what} ({_where(d)}).{_ids(ids)}",
                         call_frag(e))
             return None
@@ -313,11 +320,12 @@ class Words:
                 return "doing", (f"{who} allowed this: {why} ({tool}).{basis}{said} Undo it before it runs: "
                                  f"`tracekit approvals revoke {aid}`."), frag
             return "deny", f"{who} rejected this and it did not run: {why} ({tool}).{said} `tracekit approvals show {aid}`.", frag
-        if t == "approval.consumed" and d.get("tool_use_id") in self.calls:
-            self.calls[d["tool_use_id"]][2] = True
+        if t == "approval.consumed" and (e.get("run_id"), e.get("tool_call_id")) in self.calls:
+            self.calls[e["run_id"], e["tool_call_id"]][2] = True
             return None
-        if t == "ext" and d.get("name") == "approval.harness" and d.get("in_place_of_gap") and d.get("tool_call_id") in self.calls:
-            self.calls[d["tool_call_id"]][2:] = [True, APPS.get(d.get("harness"), "the app")]
+        if t == "ext" and d.get("name") == "approval.harness" and d.get("in_place_of_gap") and \
+                (e.get("run_id"), d.get("tool_call_id")) in self.calls:
+            self.calls[e["run_id"], d["tool_call_id"]][2:] = [True, APPS.get(d.get("harness"), "the app")]
             return None
         if t == "ext" and d.get("name") == "spool.window" and isinstance(d.get("lines"), int):
             self._keep(self.windows, (e.get("run_id"), e.get("run_seq")), [d, {"allowed": 0, "blocked": 0, "asked": 0}, 0])
@@ -333,10 +341,14 @@ class Words:
                     return self._window(e, key)
             return None
         if t == "tool.result":
-            call = self.calls.pop(d.get("tool_use_id"), None)
-            if call and call[2] and d.get("ok"):
-                after = f" after you allowed it in {call[3]}" if len(call) > 3 else ""
-                return "did", f"Your agent just did this{after}: {call[1]} ({call[0]}).", call_frag(e)
+            call = self.calls.pop((e.get("run_id"), d.get("tool_use_id")), None)
+            if call and call[2]:
+                if d.get("ok"):
+                    after = f" after you allowed it in {call[3]}" if len(call) > 3 else ""
+                    return "did", f"Your agent just did this{after}: {call[1]} ({call[0]}).", call_frag(e)
+                if len(call) > 3:
+                    return "did", (f"Your agent ran this after you allowed it in {call[3]}, and it returned an error: "
+                                   f"{call[1]} ({call[0]})."), call_frag(e)
             return None
         if t == "capture.gap":
             if d.get("kind") == "executed_against_policy":
@@ -360,36 +372,151 @@ class Words:
             f"#run={e.get('run_id')}&seq={key[1]}"
 
 
+def _email_address(value):
+    """Whether `value` is one plain mailbox, not a list or a header."""
+    if not isinstance(value, str) or not value or not value.isascii() or not value.isprintable():
+        return False
+    name, address = parseaddr(value)
+    local, _, domain = value.rpartition("@")
+    return bool(value == value.strip() and not name and address == value and local and domain
+                and value.count("@") == 1 and all(domain.split(".")))
+
+
+def _smtp_host(server):
+    """Whether `server` is one SMTP host name or IP address."""
+    if not (isinstance(server, str) and server and server == server.strip()
+            and not any(c.isspace() or c in "/@?#[]" for c in server)):
+        return False
+    if ":" in server:
+        try:
+            ipaddress.ip_address(server)
+        except ValueError:
+            return False
+    else:
+        try:
+            if any(not label or len(label.encode("idna")) > 63 for label in server.split(".")):
+                return False
+        except UnicodeError:
+            return False
+    return True
+
+
+def has_bad_url_chars(url):
+    return (not url.isascii()) or any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7f for c in url)
+
+
+def _read_secret_file(secret_file, base, path, private=False):
+    """Open and read `secret_file` under `base`, refusing group/other permissions on Unix when `private`."""
+    secret_path = os.path.join(base, secret_file)
+    with open(secret_path, encoding="utf-8") as f:
+        if private and os.name != "nt" and os.fstat(f.fileno()).st_mode & 0o077:
+            raise ValueError(f"{path}: {secret_file} is readable by other users; chmod 600 {secret_file}")
+        return f.read()
+
+
+def _load_webhook_url(entry, base, path, name, private=False, extra_keys=()):
+    """Read and validate an incoming-webhook URL (`https`, ASCII, no userinfo/whitespace/control chars) from `{secret_file}`."""
+    if not (isinstance(entry, dict) and "secret_file" in entry and set(entry) <= {"secret_file", *extra_keys}
+            and isinstance(entry["secret_file"], str) and entry["secret_file"]):
+        extra = "".join(f", {k}" for k in extra_keys)
+        raise ValueError(f"{path}: notices.{name} is {{secret_file (holding the {name.capitalize()} webhook URL){extra}}}")
+    url = _read_secret_file(entry["secret_file"], base, path, private=private).strip()
+    if has_bad_url_chars(url):
+        raise ValueError(f"{path}: {entry['secret_file']} contains non-ASCII, whitespace or control characters in the "
+                         f"{name.capitalize()} webhook URL")
+    if not url.startswith("https://") or remote_url_error(url):
+        raise ValueError(f"{path}: {entry['secret_file']} does not hold an https {name.capitalize()} webhook URL")
+    if name == "discord":
+        parts = urlsplit(url).path.split("/")
+        if not (len(parts) == 5 and parts[:3] == ["", "api", "webhooks"]
+                and parts[3] not in ("", ".", "..") and parts[4] not in ("", ".", "..")):
+            raise ValueError(f"{path}: {entry['secret_file']} does not hold a Discord webhook URL "
+                             "(/api/webhooks/<id>/<token>)")
+    return url
+
+
+def _channel_events(entry, path, name):
+    events = entry.get("events", ["ask"])
+    if not (isinstance(events, list) and events and set(events) <= set(KINDS)):
+        raise ValueError(f"{path}: notices.{name}.events is a non-empty list of {', '.join(KINDS)}")
+    return events
+
+
 def load(section, base, path):
-    """The `notices` section of signer.yaml, checked: {events, desktop, feed, slack: URL or None}."""
+    """The checked `notices` section of signer.yaml: desktop, feed, Slack, Discord and email channels."""
     if section is None:
         return None
-    keys = {"events", "desktop", "feed", "slack"}
+    keys = {"events", "desktop", "feed", "slack", "discord", "email"}
     if not (isinstance(section, dict) and set(section) <= keys and isinstance(section.get("events", []), list)
             and set(section.get("events", [])) <= set(KINDS) and all(
                 isinstance(section.get(k, False), bool) for k in ("desktop", "feed"))
-            and isinstance(section.get("slack", {}), dict) and set(section.get("slack", {})) <= {"secret_file"}):
+            and isinstance(section.get("slack", {}), dict) and set(section.get("slack", {})) <= {"secret_file"}
+            and isinstance(section.get("email", {}), dict)):
         raise ValueError(f"{path}: notices is {{events (of {', '.join(KINDS)}), desktop, feed (true or false), "
-                         "slack: {secret_file (holding the Slack webhook URL)}}")
-    url = None
-    if section.get("slack"):
-        with open(os.path.join(base, section["slack"]["secret_file"]), encoding="utf-8") as f:
-            url = f.read().strip()
-        if not url.startswith("https://") or remote_url_error(url):
-            raise ValueError(f"{path}: {section['slack']['secret_file']} does not hold an https Slack webhook URL")
+                         "slack: {secret_file (holding the Slack webhook URL)}, "
+                         "discord: {secret_file (holding the Discord webhook URL), events}, "
+                         "email: {server, port, from, to, security, events, secret_file}}")
+    url = _load_webhook_url(section["slack"], base, path, "slack") if section.get("slack") else None
+    discord = None
+    if "discord" in section:
+        discord_url = _load_webhook_url(
+            section["discord"], base, path, "discord", private=True, extra_keys=("events",))
+        discord = {"url": discord_url, "events": _channel_events(section["discord"], path, "discord")}
+    email = None
+    if section.get("email"):
+        email = dict(section["email"])
+        allowed = {"server", "port", "from", "to", "security", "events", "secret_file"}
+        if set(email) - allowed:
+            unknown = sorted((str(key) for key in set(email) - allowed))
+            raise ValueError(f"{path}: notices.email has unknown keys: {', '.join(unknown)}")
+        server, security = email.get("server"), email.get("security", "starttls")
+        if not _smtp_host(server):
+            raise ValueError(f"{path}: notices.email.server is one SMTP host name or IP address")
+        if security not in ("starttls", "tls", "none"):
+            raise ValueError(f"{path}: notices.email.security is starttls, tls or none")
+        events = _channel_events(email, path, "email")
+        port = email.get("port", 465 if security == "tls" else 25 if security == "none" else 587)
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise ValueError(f"{path}: notices.email.port is an integer from 1 to 65535")
+        for key in ("from", "to"):
+            if not _email_address(email.get(key)):
+                raise ValueError(f"{path}: notices.email.{key} is one non-empty email address without newlines")
+        if security == "none" and server.lower() not in ("localhost", "127.0.0.1", "::1"):
+            raise ValueError(f"{path}: notices.email.security none is allowed only for a loopback server")
+        if security == "none" and "secret_file" in email:
+            raise ValueError(f"{path}: notices.email.secret_file is not allowed with security none: "
+                             "a loopback relay needs no AUTH; AUTH is allowed only over TLS")
+        credentials = None
+        if "secret_file" in email:
+            secret_file = email["secret_file"]
+            if not isinstance(secret_file, str) or not secret_file:
+                raise ValueError(f"{path}: notices.email.secret_file is a non-empty file name")
+            credentials = _read_secret_file(secret_file, base, path, private=True).splitlines()
+            if len(credentials) != 2 or not all(credentials) or not all(value.isascii() for value in credentials):
+                raise ValueError(f"{path}: {secret_file} must hold a username and password, one per line")
+            credentials = tuple(credentials)
+        email = {"server": server, "port": port, "from": email["from"], "to": email["to"],
+                 "security": security, "credentials": credentials, "events": events}
     return {"events": section.get("events") or list(KINDS), "desktop": section.get("desktop", False),
-            "feed": section.get("feed", False), "slack": url}
+            "feed": section.get("feed", False), "slack": url, "discord": discord, "email": email}
 
 
 def targets(notices, data_dir):
-    """[(format, address, events)] of the channels a notices section turns on: desktop, feed (a file), slack (a URL)."""
+    """[(format, address, events)] for enabled desktop, feed, Slack, Discord and email notice channels."""
     if not notices:
         return []
     events = set(notices["events"])
-    return [(fmt, address, events) for fmt, address in (
+    targets = [(fmt, address, events) for fmt, address in (
         ("desktop", "") if notices["desktop"] else (None, None),
         ("feed", os.path.join(data_dir, FEED)) if notices["feed"] else (None, None),
         ("slack", notices["slack"]) if notices["slack"] else (None, None)) if fmt]
+    if notices.get("discord"):
+        discord = notices["discord"]
+        targets.append(("discord", discord["url"], set(discord["events"])))
+    if notices.get("email"):
+        email = dict(notices["email"])
+        targets.append(("email", email, set(email.pop("events"))))
+    return targets
 
 
 SEE = re.compile(r"\s*\[see it: [^\]]*\]\s*$")

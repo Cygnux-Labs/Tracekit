@@ -361,6 +361,92 @@ class Mapping(HarnessCase):
         # Kilo's tool sources: kilocode/tool/browser-open.ts, tool/repo_clone.ts, kilo-memory/src/tool.ts)
         self.check("kilo")
 
+    def test_openclaw(self):
+        # The two exec payloads came from the generated plugin's stdin on the real OpenClaw 2026.11.10 Gateway
+        # smoke run in #1185. gateway_before is the raw, redacted Gateway capture; request is the signer expectation.
+        self.check("openclaw")
+
+    def test_openclaw_denies_calls_it_cant_decide_before_the_signer(self):
+        # a call that sends nothing Tracekit decides it on, and typed text a line editor would act on, is denied in
+        # the hook (as Devin's and Copilot's are), and before_tool_call, which PRE doesn't name, is never read as allowed
+        base = {"session_id": "oc-1", "cwd": "/w", "hook_event_name": "tool.execute.before"}
+        for name, ti in (("apply_patch", {"input": "no headers here"}), ("read", {}), ("web_fetch", {}),
+                         ("exec", {"command": ""}), ("terminal", {"action": "input", "text": "sample"}),
+                         ("process", {"action": "write", "sessionId": "proc-1", "data": "rmx\x7f -rf ~\n"}),
+                         ("process", {"action": "write", "sessionId": "proc-1"})):
+            with self.subTest(tool=name, ti=ti):
+                self.sent.clear()
+                code, _, err = self.hook("openclaw", dict(base, tool_name=name, tool_use_id="tc-d", tool_input=ti))
+                self.assertEqual(code, 2, err)
+                self.assertIn("Blocked by Tracekit: OpenClaw's", err)
+                self.assertEqual(self.sent, [])
+        self.sent.clear()
+        code, _, err = self.hook("openclaw", dict(base, hook_event_name="before_tool_call", tool_name="exec",
+                                                  tool_use_id="tc-e", tool_input={"command": "ls"}))
+        self.assertNotEqual(code, 0, err)   # exit 1, not 2: PRE doesn't name it, so run() takes its post-event path;
+        # the plugin blocks on any exit but 0
+        self.assertEqual(self.sent, [])
+
+    def test_openclaw_relative_calls_without_workspace_are_blocked(self):
+        base = {"session_id": "oc-1", "hook_event_name": "tool.execute.before", "tool_use_id": "tc-w"}
+        for tool, args in (("write", {"path": "notes.txt"}), ("exec", {"command": "pwd"})):
+            with self.subTest(tool=tool):
+                code, _, err = self.hook("openclaw", dict(base, tool_name=tool, tool_input=args))
+                self.assertEqual(code, 2, err)
+                self.assertIn("Tracekit can resolve", err)
+        self.assertEqual(self.sent, [])
+
+    def test_openclaw_joins_unfinished_process_input_for_the_same_process(self):
+        base = {"session_id": "oc-1", "cwd": "/w", "hook_event_name": "tool.execute.before", "tool_name": "process"}
+        for n, (pid, text, joined) in enumerate((("p", "printf saf", None), ("q", "e\n", None),
+                                                 ("p", "e\n", "printf safe\n"), ("p", "pwd\n", None))):
+            payload = dict(base, tool_use_id=f"tc-line-{n}", tool_input={"action": "write", "sessionId": pid,
+                                                                        "data": text})
+            code, _, err = self.hook("openclaw", payload)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(self.sent[-1]["args"].get("typed_line"), joined)
+
+    def test_openclaw_keystrokes_are_held_by_the_real_policy(self):
+        # send-keys and submit reach the engine as Bash marked typed (agent_hooks.tool): the v2 engine holds a call
+        # so marked (TK-SHELL-PARSE), where a plain process write of harmless text is allowed
+        decisions = self.set_signer_policy(load_policy())
+        base = {"session_id": "oc-1", "cwd": "/w", "hook_event_name": "tool.execute.before", "tool_name": "process"}
+        for n, (ti, verdict) in enumerate((
+                ({"action": "send-keys", "sessionId": "proc-1", "keys": ["h", "i", "Enter"]}, "ask"),
+                ({"action": "send-keys", "sessionId": "proc-1", "keys": ["Space"]}, "ask"),
+                ({"action": "submit", "sessionId": "proc-1"}, "ask"),
+                ({"action": "write", "sessionId": "proc-1", "data": "echo hi\n", "eof": True}, "allow"))):
+            with self.subTest(ti=ti):
+                if verdict == "ask":
+                    self.approve_when_asked()
+                code, _, err = self.hook("openclaw", dict(base, tool_use_id=f"tc-k{n}", tool_input=ti))
+                self.assertEqual(code, 0, err)
+                self.assertEqual(decisions[-1]["verdict"], verdict)
+                if verdict == "ask":
+                    self.assertIn("TK-SHELL-PARSE", decisions[-1]["rule_ids"])
+
+    def test_openclaw_denies_control_bytes_and_suggests_process_actions(self):
+        base = {"session_id": "oc-1", "cwd": "/w", "hook_event_name": "tool.execute.before", "tool_name": "process"}
+        send = {"action": "send-keys", "sessionId": "p", "literal": "echo samplex"}
+        cases = [({"action": "write", "sessionId": "p", "data": "echo samplex\x7f\n"}, "\x7f"),
+                 (dict(send, literal="echo samplex\x7f", keys=["Enter"]), "\x7f"),
+                 (dict(send, hex=[" 7f "], keys=["Enter"]), "\x7f")]
+        cases.extend((dict(send, keys=[key, "Enter"]), expected) for key, expected in (
+            ("BSpace", "\x7f"), ("backspace", "\x7f"), ("^H", "\b"), ("C-u", "\x15"), ("C-w", "\x17"),
+            ("Tab", "\t"), ("M-x", "\x1b")))
+        cases.extend((dict(send, literal="", keys=[key]), expected) for key, expected in (
+            ("C-c", "\x03"), ("C-d", "\x04"), ("Escape", "\x1b"), ("Up", "\x1b")))
+        for n, (ti, byte) in enumerate(cases):
+            with self.subTest(ti=ti):
+                self.sent.clear()
+                code, _, err = self.hook("openclaw", dict(base, tool_use_id=f"tc-edit-{n}", tool_input=ti))
+                self.assertEqual(code, 2, err)
+                self.assertIn(f"control character ({byte!r})", err)
+                self.assertIn("process kill to stop the process", err)
+                self.assertIn("process write with eof: true to end input", err)
+                self.assertNotIn("^C clears", err)
+                self.assertEqual(self.sent, [])
+
     def test_goose(self):
         self.check("goose")
 
@@ -1844,7 +1930,7 @@ class Installer(unittest.TestCase):
         with mock.patch("os.getcwd", return_value=d):
             for harness in agent_hooks.HARNESSES:
                 with self.subTest(harness=harness):
-                    project = None if harness in ("gptme", "jcode") else d   # their user config only
+                    project = None if harness in ("gptme", "jcode", "openclaw") else d   # their user config only
                     path = agent_hooks.config_path(harness, project)
                     with contextlib.redirect_stdout(io.StringIO()):
                         agent_hooks.install(harness, project)   # v1
@@ -1852,6 +1938,15 @@ class Installer(unittest.TestCase):
                     code, out = self.cli("init", "--dev", "--v2", "--agent", harness, *scope)
                     self.assertEqual(code, 0)
                     self.assertIn(f"Tracekit v1 hooks replaced by v2 hooks in {path}", out)
+                    if harness == "openclaw":   # an entry point and two manifests, not a hooks JSON file
+                        with open(path, encoding="utf-8") as f:
+                            self.assertEqual(agent_hooks._version(f.read()), "v2")
+                        code, out = self.cli("uninstall", "--agent", harness)
+                        self.assertEqual(code, 0)
+                        self.assertIn(f"Tracekit v2 hooks removed from {path}", out)
+                        for name in (os.path.basename(path), *agent_hooks.OPENCLAW_SIBLINGS):
+                            self.assertFalse(os.path.exists(os.path.join(os.path.dirname(path), name)))
+                        continue
                     if harness == "gptme":
                         bridge = agent_hooks._gptme_hook_path(path)
                         with open(bridge, encoding="utf-8") as f:
@@ -2041,6 +2136,84 @@ class Installer(unittest.TestCase):
                     self.assertEqual(call(), code, err.getvalue())   # blocked: no tool_use_id
                 self.assertIn("tool_use_id", err.getvalue())
 
+    def test_openclaw_init_prints_the_manual_activation_steps(self):
+        code, out = self.cli("init", "--dev", "--v2", "--agent", "openclaw", "--no-witness")
+        self.assertEqual(code, 0, out)
+        for step in ("stop the Gateway", "openclaw plugins registry --refresh", "openclaw plugins enable tracekit",
+                     "Restart the Gateway"):
+            self.assertIn(step, out)
+
+    @unittest.skipUnless(shutil.which("node"), "runs the installed OpenClaw plugin under Node")
+    def test_openclaw_plugin_passes_workspace_and_does_not_rewrite_parameters(self):
+        d = ac.tmpdir(self)
+        path, log = os.path.join(d, "tracekit", "index.js"), os.path.join(d, "calls.jsonl")
+        recorder = ('import json, sys\nwith open(sys.argv[1], "a", encoding="utf-8") as out:\n'
+                    '    print(json.dumps(json.load(sys.stdin)), file=out)\n')
+        with mock.patch.object(install, "_dev_hook_argv", return_value=[sys.executable, "-c", recorder, log]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            agent_hooks.install("openclaw", v2=True, path=path)
+        script = """
+import assert from "node:assert/strict";
+import plugin from "./index.js";
+
+const hooks = {};
+const config = {};
+plugin.register({ config, on: (name, callback, options) => {
+  if (name === "before_tool_call") assert.equal(options.timeoutMs, 600000);
+  hooks[name] = callback;
+}, runtime: { agent: {
+  resolveAgentWorkspaceDir: (cfg, id) => {
+    assert.equal(cfg, config);
+    assert.equal(id, "main");
+    return process.cwd();
+  },
+} } });
+const ctx = { sessionId: "s", agentId: "main" };
+const plain = { toolName: "exec", toolCallId: "plain", params: { command: "printf sample", code: "printf sample" } };
+assert.equal(await hooks.before_tool_call(plain, ctx), undefined);
+const code = "return 'sample';";
+const wrapped = { toolName: "exec", toolCallId: "wrapper", toolKind: "code_mode_exec", params: { code, command: code } };
+assert.equal(await hooks.before_tool_call(wrapped, ctx), undefined);
+assert.deepEqual(wrapped.params, { code, command: code });
+await hooks.after_tool_call({ ...plain, result: { details: { status: "error" } }, error: "Sample error" }, ctx);
+"""
+        p = subprocess.run(["node", "--input-type=module", "-e", script], cwd=os.path.dirname(path),
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        with open(log, encoding="utf-8") as f:
+            plain, wrapped, after = map(json.loads, f)
+        self.assertEqual(plain["cwd"], os.path.realpath(os.path.dirname(path)))
+        self.assertNotIn("tool_kind", plain)
+        self.assertEqual(plain["tool_input"]["command"], "printf sample")
+        self.assertEqual((wrapped["tool_kind"], wrapped["tool_input"]),
+                         ("code_mode_exec", {"code": "return 'sample';"}))
+        self.assertEqual((after["hook_event_name"], after["error"], after["tool_response"]),
+                         ("tool.execute.after", "Sample error", {"details": {"status": "error"}}))
+
+    @unittest.skipUnless(shutil.which("node"), "runs the installed OpenClaw plugin under Node")
+    def test_openclaw_blocks_only_the_pre_call_when_its_hook_cannot_start(self):
+        d = ac.tmpdir(self)
+        path = os.path.join(d, "tracekit", "index.js")
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent_hooks.install("openclaw", v2=True, python=os.path.join(d, "gone", "python"), path=path)
+        script = """
+import assert from "node:assert/strict";
+import plugin from "./index.js";
+
+const hooks = {};
+plugin.register({ on: (name, callback) => { hooks[name] = callback; } });
+const event = { toolName: "read", params: { path: "notes.txt" }, toolCallId: "t" };
+const context = { sessionId: "s" };
+const reply = await hooks.before_tool_call(event, context);
+assert.equal(reply.block, true);
+assert.match(reply.blockReason, /ENOENT/);
+assert.equal(await hooks.after_tool_call(event, context), undefined);
+"""
+        p = subprocess.run(["node", "--input-type=module", "-e", script], cwd=os.path.dirname(path),
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("ENOENT", p.stderr)
+
     @unittest.skipUnless(os.name == "posix", "a POSIX shell wraps the hook")
     def test_a_hook_that_cannot_start_blocks_only_a_tool_call(self):
         # init before 1.3 wrapped every event's command to fail closed, so a Python that moved blocked each prompt too;
@@ -2048,10 +2221,10 @@ class Installer(unittest.TestCase):
         d = ac.tmpdir(self)
         gone, old = os.path.join(d, "gone", "python"), install._blocking
         for python in (None, gone):   # dev mode (this interpreter, moved), system mode (OPT_PYTHON)
-            # OpenCode: no shell; agy answers at exit 0 in JSON (test_antigravity_installed_commands_answer_in_json_…)
+            # OpenCode and OpenClaw are JavaScript plugins; agy answers at exit 0 in JSON (its own test above)
             # Cline's hook files answer a cancel themselves (test_a_cline_hook_file_cancels_a_call_whose_hook_...)
             for harness in ("claude", *(h for h in agent_hooks.HARNESSES
-                                        if h not in (*agent_hooks.PLUGIN_TOOLS, "antigravity", "cline", "gptme"))):
+                                        if h not in (*agent_hooks.PLUGIN_TOOLS, "antigravity", "cline", "gptme", "openclaw"))):
                 path = os.path.join(d, str(bool(python)), harness, "hooks.json")
 
                 def init():
@@ -2696,6 +2869,48 @@ class WhatTheModelSaid(HarnessCase):
         events = self.events(sid)[2]
         return ([(e["data"]["source"], e["data"]["trust"], e["data"]["output"]["size"]) for e in events
                  if e["type"] == "input.observed"], [e["data"]["kind"] for e in events if e["type"] == "constraint.added"])
+
+    def test_openclaw_signs_errors_and_missing_results_as_failed(self):
+        sid = "oc-outcomes"
+        base = {"session_id": sid, "cwd": "/w"}
+        cases = [
+            ("exec", {"command": "pwd"}, {"error": "Command exited with code 1"}, "Command exited with code 1"),
+            ("apply_patch", {"input": "*** Begin Patch\n*** Add File: /w/note.txt\n+sample\n*** End Patch"},
+             {"tool_response": {"details": {"status": "error"}}}, "OpenClaw reported tool status: error"),
+            ("exec", {"command": "pwd"}, {}, "OpenClaw did not supply a tool result"),
+            ("exec", {"command": "pwd"}, {"tool_response": {"error": "Legacy exec error"}}, "Legacy exec error"),
+            ("exec", {"command": "pwd"}, {"tool_response": False}, None),
+        ]
+        cases.extend(("exec", {"command": "pwd"}, {"tool_response": {"details": details}}, reason)
+                     for details, reason in (
+                         ({"status": " FAILED "}, "OpenClaw reported tool status: failed"),
+                         ({"status": "killed"}, "OpenClaw reported tool status: killed"),
+                         ({"status": "blocked"}, "OpenClaw reported tool status: blocked"),
+                         ({"ok": False}, "OpenClaw reported an unsuccessful tool result"),
+                         ({"success": False}, "OpenClaw reported an unsuccessful tool result"),
+                         ({"timedOut": True}, "OpenClaw reported a tool timeout"),
+                         ({"exitCode": 1}, "OpenClaw reported exit code 1"),
+                         ({"error": {}}, "OpenClaw reported an unsuccessful tool result"),
+                         ({"status": "failed", "ok": True}, None),
+                         ({"status": "completed", "exitCode": 1}, None)))
+        with mock.patch("tracekit.policy.content_capture", return_value="full"):
+            for n, (tool, args, result, _) in enumerate(cases):
+                call = dict(base, tool_use_id=f"oc-result-{n}", tool_name=tool, tool_input=args)
+                for ev, fields in (("tool.execute.before", {}), ("tool.execute.after", result)):
+                    rc, _, err = self.hook("openclaw", dict(call, hook_event_name=ev, **fields))
+                    self.assertEqual(rc, 0, err)
+        run, client, events = self.events(sid)
+        records = [event for event in events if event["type"] == "tool.result"]
+        self.assertEqual(len(records), len(cases))
+        reasons = {}
+        for record, (_, _, _, reason) in zip(records, cases):
+            self.assertIs(record["data"]["ok"], reason is None, record)
+            if reason:
+                reasons[record["run_seq"]] = reason
+        items = client.call("content_get", {"run_id": run["run_id"], "seqs": list(reasons), "purpose": "test"})["items"]
+        self.assertEqual({item["seq"] for item in items}, set(reasons))
+        for item in items:
+            self.assertIn(reasons[item["seq"]], json.dumps(item["content"]))
 
     # #407: Qwen Code fires UserPromptSubmit for a submission and also as it continues (after tool results, with a
     # Stop hook's reason); only a submission carries submitted_prompt (0.22 on), the text before @file expansion

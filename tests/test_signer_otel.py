@@ -92,6 +92,47 @@ class TestImport(Signer):
         for r in ts.records(self.dir):
             self.assertEqual(schema.validate(r["event"]), [], r["event"]["type"])
 
+    def test_a_name_an_exporter_gives_is_recorded_as_sent_but_for_a_lone_surrogate(self):
+        """A lone surrogate in the agent name raised in the writer: the request got no answer and none of its spans were
+        written. It is replaced (it can't be signed); a control or bidi character is kept as sent (the viewer shows it
+        escaped). In the agent's name, the service's and the tool's, in a tool span."""
+        for n, (bad, clean) in enumerate((("a\ud800b", "a\N{REPLACEMENT CHARACTER}b"), ("a\x1bb", "a\x1bb"),
+                                          ("a\N{RIGHT-TO-LEFT OVERRIDE}b", "a\N{RIGHT-TO-LEFT OVERRIDE}b"),
+                                          ("a\nb", "a\nb"))):
+            with self.subTest(bad=bad):
+                s = self.open()
+                trace = f"{n + 1:032x}"
+                tool = dict(TOOL, **{"gen_ai.agent.name": bad, "gen_ai.tool.name": bad})
+                data = json.dumps(payload(span("aaaaaaaaaaaaaaaa", "t", tool, trace=trace), service=bad)).encode()
+                self.assertEqual(self.post(s, data), (200, {}))
+                [reg] = [e for e in self.events("run.registered") if e["run_id"] == f"otel:{trace}"]
+                [call] = [e for e in self.events("tool.call") if e["run_id"] == f"otel:{trace}"]
+                self.assertEqual((reg["data"]["agent"]["name"], call["data"]["name"]), (clean, clean))
+                s.close()
+
+    def test_a_lone_surrogate_in_a_key_a_value_or_the_arguments_text_keeps_the_span(self):
+        lone = "\ud800"
+        tool = dict(TOOL, **{"gen_ai.tool.call.arguments": json.dumps({"command": "ls" + lone}),
+                             "gen_ai.tool.call.result": "x" + lone, "k" + lone: "v" + lone})
+        s = self.open()
+        self.assertEqual(self.post(s, body(span("aaaaaaaaaaaaaaaa", "t", tool))), (200, {}))
+        self.assertEqual([e["data"]["name"] for e in self.events("tool.call")], ["Bash"])
+
+    def test_a_body_that_is_not_utf8_is_refused_and_the_signer_goes_on(self):
+        """OTLP/JSON is UTF-8; json.loads(bytes) also read UTF-16 and UTF-32, where a lone surrogate's check on the raw
+        bytes found nothing and the request failed in the writer."""
+        s = self.open()
+        text = json.dumps(payload(span("aaaaaaaaaaaaaaaa", "t", dict(TOOL, **{"gen_ai.agent.name": "a\ud800b"})),
+                                  service="s\ud800"))
+        for enc in ("utf-16-le", "utf-16", "utf-32"):
+            with self.subTest(enc=enc):
+                status, out = self.post(s, text.encode(enc))
+                self.assertEqual((status, out["code"]), (400, 3))
+                self.assertIn("UTF-8", out["message"])
+        self.assertEqual(self.events("run.registered"), [])
+        self.assertEqual(self.post(s, body(span("bbbbbbbbbbbbbbbb", "t", TOOL, trace="2" * 32))), (200, {}))
+        self.assertEqual(len(self.events("tool.call")), 1)
+
     def test_a_run_registered_over_rpc_is_never_written_to(self):
         s = self.open(authorize={"token:http": ["otlp_import", "register_run"]})
         s.call(APP, "register_run", {"request_id": "r", "run_id": f"otel:{TRACE}", "agent": {"name": "a"}})
@@ -294,8 +335,14 @@ class TestExport(Signer):
                 self.assertEqual(attrs["tracekit.policy.decision"], "allow")
 
     def test_export_v2_otel_writes_the_spans_next_to_the_bundle(self):
-        s = self.open()
+        """The trace's root span closes its run, and export waits for the run's run.final. The test took its checkpoint
+        before that (5 s of grace later), leaving the one covering run.final to the signer's checkpointer, which a
+        run.final nudges: an export that read the log before it had noted it, naming no socket to ask for another,
+        failed (twice on CI). So the run is finalised first (no grace to wait out), then checkpointed here."""
+        s = self.open(grace_s=0)
         self.post(s, json.dumps(agent_trace()).encode())
+        s.sweep(now=time.monotonic() + 1)
+        self.assertEqual(len(self.events("run.final")), 1)
         s.checkpoint()
         cfg = os.path.join(self.dir, "signer.yaml")
         with open(cfg, "w") as f:

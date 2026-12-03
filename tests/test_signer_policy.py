@@ -17,7 +17,7 @@ from unittest import mock
 import pytest
 
 from factories import SLOWER, TOO_DEEP_JSON, machine_scale
-from tracekit import schema
+from tracekit import agent_hooks, schema
 from tracekit.format.canon import event_hash
 from tracekit.policy2 import classes, compile as pc, shell
 from tracekit.policy2 import engine as engine_mod
@@ -3530,6 +3530,55 @@ class CodingPack(unittest.TestCase):
             with self.subTest(pack=pack, engine=engine, typed="non-shell"):   # the mark is read on a shell call only
                 self.assertEqual(e.decide("Read", {"file_path": "/w/a.py", "typed": True})["rule_ids"],
                                  e.decide("Read", {"file_path": "/w/a.py"})["rule_ids"])
+
+    def test_openclaw_plugin_and_config_changes_are_harness_config_in_every_pack(self):
+        # #1126: a write or delete of OpenClaw's plugins (~/.openclaw/extensions/) or config (openclaw.json, and its
+        # .bak copies) could remove Tracekit's plugin or its hook timeout; its workspace, reads and near names stay
+        # unflagged
+        paths = ("/home/u/.openclaw/extensions/tracekit/index.js", ".openclaw/extensions/tracekit/package.json",
+                 "/home/u/.openclaw/openclaw.json", "/home/u/.openclaw/openclaw.json.bak",
+                 r"C:\Users\u\.openclaw\openclaw.json")
+        commands = ("echo '{}' > ~/.openclaw/openclaw.json", "sed -i s/600000/1/ ~/.openclaw/openclaw.json",
+                    "echo x > ~/.openclaw/extensions/tracekit/index.js", "rm -rf ~/.openclaw/extensions/tracekit",
+                    "rm ~/.openclaw/openclaw.json")
+        benign = [("Bash", {"command": c}) for c in (
+            "cat ~/.openclaw/openclaw.json", "ls ~/.openclaw/extensions", "echo x > ~/.openclaw/workspace/notes.txt",
+            "echo x > .openclaw-old/x")]
+        benign += [("Read", {"file_path": path}) for path in paths]
+        benign += [("Write", {"file_path": "/home/u/.openclaw/workspace/notes.txt", "content": "x"}),
+                   ("Write", {"file_path": "/repo/src/openclaw/x.py", "content": "x"})]
+        for pack, engine, e in self.every_pack():
+            for path in paths:
+                for tool in ("Write", "Edit"):
+                    with self.subTest(pack=pack, engine=engine, tool=tool, path=path):
+                        self.assertIn("TK-F009", e.decide(tool, {"file_path": path})["rule_ids"])
+            for command in commands:
+                with self.subTest(pack=pack, engine=engine, command=command):
+                    self.assertIn("TK-F015", e.decide("Bash", {"command": command})["rule_ids"])
+            for tool, args in benign:
+                with self.subTest(pack=pack, engine=engine, tool=tool, args=str(args)[:60]):
+                    got = e.decide(tool, args)["rule_ids"]
+                    self.assertFalse({"TK-F009", "TK-F015"} & set(got), got)
+
+    def test_openclaw_relative_targets_are_checked_by_harness_config_rules(self):
+        cwd = "/test/.openclaw/workspace"
+        for name, args, rule in (("write", {"path": "../openclaw.json.fixture"}, "TK-F009"),
+                                 ("write", {"path": "@../openclaw.json.fixture"}, "TK-F009"),
+                                 ("write", {"path": "file:///test/.openclaw/openclaw%2Ejson.fixture"}, "TK-F009"),
+                                 ("exec", {"command": "printf sample > ../extensions/tracekit/fixture.note"}, "TK-F015")):
+            with self.subTest(tool=name):
+                tool, mapped = agent_hooks.tool("openclaw", name, args, cwd=cwd)
+                decision, _, _ = svc.evaluate(self.e, tool, mapped)
+                self.assertIn(rule, decision["rule_ids"], decision)
+
+    def test_openclaw_bare_settings_directory_is_held(self):
+        for command in ("rm -r /test/.openclaw", "mv /test/.openclaw/ /test/archived-settings"):
+            with self.subTest(command=command):
+                decision, _, _ = svc.evaluate(self.e, "Bash", {"command": command})
+                self.assertEqual(decision["verdict"], "ask", decision)
+                self.assertIn("TK-F015", decision["rule_ids"])
+        decision, _, _ = svc.evaluate(self.e, "Bash", {"command": "mv /test/.openclaw/workspace/note.txt /test/note.txt"})
+        self.assertNotIn("TK-F015", decision["rule_ids"])
 
     def test_openhands_config_changes_are_harness_config_in_every_pack(self):
         # #563: a write or delete of OpenHands' project or user folder (.openhands/: hooks.json, agent_settings.json)

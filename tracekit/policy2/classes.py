@@ -180,18 +180,26 @@ _C0 = "".join(map(chr, range(0x21)))
 _BAD = object()   # a host that looks like an address and is not a valid one
 
 
+_TAB_OR_NL = str.maketrans("", "", "\t\n\r")
+_VIEW_OR_BLOB = re.compile(r"(?i)(?:(?:view-source|blob):[\x00-\x20]*)*")
+_URL_SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*):")
+_TWO_SLASHES = re.compile(r"[/\\]{2}")
+_HOST_END = re.compile(r"[/?#]")
+_WITH_SCHEME = re.compile(r"(?i)[\x00-\x20]*((https?|wss?|ftp|file):|[a-z][a-z0-9+.-]*:(?![0-9])|[/\\]{2})")
+
+
 def _whatwg_host(url):
     """(scheme, host) as a browser (WHATWG URL) reads `url`: leading and trailing controls and spaces and every tab
     and newline dropped, view-source: and blob: peeled, `\\` a `/`, any number of slashes after the scheme, the host
     after the last `@`. The host is None for a scheme that has none; the scheme is None for //host."""
-    u = re.sub(r"[\t\n\r]", "", url).strip(_C0)
-    u = u[re.match(r"(?i)(?:(?:view-source|blob):[\x00-\x20]*)*", u).end():]
-    m = re.match(r"([A-Za-z][A-Za-z0-9+.-]*):", u)
+    u = (url.translate(_TAB_OR_NL) if ("\t" in url or "\n" in url or "\r" in url) else url).strip(_C0)
+    u = u[_VIEW_OR_BLOB.match(u).end():]
+    m = _URL_SCHEME.match(u)
     scheme = m.group(1).lower() if m else None
-    if scheme not in SPECIAL and (scheme or not re.match(r"[/\\]{2}", u)):
+    if scheme not in SPECIAL and (scheme or not _TWO_SLASHES.match(u)):
         return scheme, None
     rest = u[m.end():] if m else u
-    host = re.split(r"[/?#]", rest.replace("\\", "/").lstrip("/"), maxsplit=1)[0].rpartition("@")[2]
+    host = _HOST_END.split(rest.replace("\\", "/").lstrip("/"), maxsplit=1)[0].rpartition("@")[2]
     return scheme, (host[:host.find("]") + 1] if host.startswith("[") and "]" in host else host.split(":")[0])
 
 
@@ -274,8 +282,8 @@ def _special_address(host):
 def with_scheme(url):
     """`url`, with http:// in front when it has no scheme: a browser's address bar, and curl, read host[:port]/path as
     http."""
-    if re.match(r"(?i)[\x00-\x20]*((https?|wss?|ftp|file):|[a-z][a-z0-9+.-]*:(?![0-9])|[/\\]{2})",
-                re.sub(r"[\t\n\r]", "", url)):
+    clean = url.translate(_TAB_OR_NL) if ("\t" in url or "\n" in url or "\r" in url) else url
+    if _WITH_SCHEME.match(clean):
         return url
     return "http://" + url
 

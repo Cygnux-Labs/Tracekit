@@ -25,7 +25,7 @@ HASH_S = 0.02   # seconds the changed files' hashing may take after a call
 GIT = ("git", "-c", "core.untrackedCache=false")
 STATUS = ("status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignored=matching", "--no-renames")
 TRUE = frozenset(("true", "yes", "on", "1"))   # git's spellings of a boolean true
-_ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
+_FORCED = {"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}   # git's environment: ours, with these
 
 
 def _stat(path):
@@ -135,7 +135,8 @@ def _git(cwd, fsmonitor, *args):
     line, above the folder's config and any `GIT_CONFIG_*` in the environment."""
     try:
         return subprocess.Popen([*GIT, "-c", "core.fsmonitor=%s" % ("true" if fsmonitor else "false"), "-C", cwd,
-                                 *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=_ENV,
+                                 *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                env={**os.environ, **_FORCED},
                                 stdin=subprocess.DEVNULL)
     except OSError:
         return None
