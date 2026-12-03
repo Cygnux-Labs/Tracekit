@@ -532,9 +532,14 @@ class Translate(unittest.TestCase):
         self.assertEqual([(r["tape"], r["title"]) for r in added],
                          [("HOLD", "CONSTRAINT · keep a file unchanged"), ("HOLD", "CONSTRAINT · don't push")])
         self.assertIn("the file is kept privately, not named", added[0]["text"])
+        recs.append(v2rec(4, "ext", {"name": "constraint.lifted", "kind": "no_push", "constraint_seq": 2, "cites": 3}))
+        [lifted] = self.feed(recs[-1])
+        self.assertEqual((lifted["tape"], lifted["title"]), ("STATE", "CONSTRAINT LIFTED · don't push"))
+        self.assertIn("by the person's prompt at run seq 3", lifted["text"])
         rv = view.review(recs, mock.Mock(integrity="VERIFIED", assurance="dev; records ed25519"), "verified")
         self.assertEqual((rv["constraints"], rv["constraint_holds"]),
-                         ([{"kind": "keep a file unchanged", "seq": 1}, {"kind": "don't push", "seq": 2}], 1))
+                         ([{"kind": "keep a file unchanged", "seq": 1, "run_seq": 1},
+                           {"kind": "don't push", "seq": 2, "run_seq": 2, "lifted": True}], 1))
         with open(os.path.join(os.path.dirname(view.__file__), "ui", "terminal.html"), encoding="utf-8") as f:
             self.assertIn('line(r.constraints[0].seq, "CONSTRAINTS"', f.read())   # the review's first line after it
 

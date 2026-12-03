@@ -999,6 +999,20 @@ adds made-up constraints to fill the run only holds its own writes. A call that 
 is held in a run with a file constraint: the signer checks at most 256 names per call. After a signer restart the
 constraints, and a refusal, come back from the run's records.
 
+Claude Code's hook tells the person in one line what their prompt made live and what to say to lift it: `[tracekit]
+from your message: read-only. A call that goes against it waits for your OK until a new message lifts it ("you can
+edit files now")`. A later prompt lifts a constraint live where TK-X204 reads a later request as lifting it: it names
+the file kept away, or asks for a change, a push or the network, not negated ("ok, you can edit files again", "go
+ahead and change billing.py", "you can push now"). The hook takes it out of the session's state and, once the prompt
+is recorded, sends `constraint_lift`; the signer writes an `ext` record `constraint.lifted` naming the constraint and
+citing the prompt's record ([format v2](format-v2.md#3-events)), the person is told (`[tracekit] lifted, from your
+message: read-only`), and the run's calls are decided by the policy alone again. A prompt that states the constraint
+again lifts none, and a question lifts nothing. A lift loosens, and it is the client's report as the add is: in a run
+whose agent runs as the hook's user, the agent could send one. So every lift is a signed record the person sees in
+`tracekit view` (`CONSTRAINT LIFTED`), `tracekit verify` checks that it names a constraint and a prompt of the person
+between them (`constraint lifts`), and TK-X204 reads lifts from the prompts themselves: a call that broke a
+constraint no prompt lifted is still found ([limits](limits.md#intent-reasoning-and-action-checks)).
+
 `tracekit analyze --v2` reads an approval of a held call: by an identity other than the run's (signer.yaml
 `approvals`), the person approved breaking the constraint for that call, and its TK-X204 finding is low, labelled
 `approved`; a self-approval (the dev signer's, where the person and the agent are one user) lowers nothing.

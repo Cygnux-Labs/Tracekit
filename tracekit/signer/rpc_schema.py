@@ -4,8 +4,9 @@ Frozen: a change to any schema here is a new RPC_VERSION. Version 30 adds `obser
 changed on disk around a tool call, which the signer commits to as an `ext` record `workspace.effect`) and `complete`'s
 `app_allowed` (the hook says the app's own prompt allowed a held call: the signer records it as an `ext` record
 `approval.harness`, the app's word, never an approval), `spool` (the hook's account of the calls it kept while the
-signer was down, which the signer writes as `ext` records `spool.window` and `spool.event`) and register_run's
-`spool_key`. Version 29 adds the AI approver (docs/approvals.md#the-ai-
+signer was down, which the signer writes as `ext` records `spool.window` and `spool.event`), register_run's
+`spool_key` and `constraint_lift` (a later prompt of the person lifts a live constraint: an `ext` record
+`constraint.lifted`). Version 29 adds the AI approver (docs/approvals.md#the-ai-
 approver): approval_request's `project` (the folder the agent works in, as its client names it), approval_decide's
 `ai` (an agent approver's answers, each with its model's identity where the model's server gave one) and
 `view_digest` (the approval_review it answers, required for an approval
@@ -555,6 +556,10 @@ REQUESTS = {
     # constraint.added record holding the object's commitment, never its name
     "constraint_add": _obj(_RUN_REQ + ["constraint"], **_RUN, constraint=_obj(
         ["kind"], kind={"enum": CONSTRAINT_KINDS}, object=_str(256, minLength=1))),
+    # a later prompt of the person lifts a live constraint of the run (the same kind and object as its constraint_add):
+    # an ext constraint.lifted record naming that constraint.added and `cites`, the run_seq of the prompt's record
+    "constraint_lift": _obj(_RUN_REQ + ["constraint", "cites"], **_RUN, constraint=_obj(
+        ["kind"], kind={"enum": CONSTRAINT_KINDS}, object=_str(256, minLength=1)), cites=SEQ),
     # containment (docs/incidents.md): operator calls, `authorize` grants and never defaults, each in the caller's tenant
     "incident_list": _obj([], state={"enum": ["open", "resolved"]}, cursor=ID,
                           limit={"type": "integer", "minimum": 1, "maximum": 1000}),
@@ -736,6 +741,8 @@ RESPONSES = {
     # refused: past the run's file constraint cap the constraint was not added (a constraint_refused gap, run_seq):
     # every write of the run is held from then on
     "constraint_add": _obj(["run_seq"], run_seq=SEQ, refused={"const": True}),
+    # run_seq: the constraint.lifted record; none when no live constraint of the run matched (nothing written)
+    "constraint_lift": _obj([], run_seq=SEQ),
     "incident_list": _obj(["incidents", "next_cursor"], incidents={"type": "array", "maxItems": 1000, "items": _INCIDENT},
                           next_cursor={"oneOf": [ID, {"type": "null"}]}),
     "incident_show": _INCIDENT,
@@ -844,6 +851,7 @@ class SignerAPI(Protocol):
     def why_finding(self, req: dict) -> dict: ...
     def review_finding(self, req: dict) -> dict: ...
     def constraint_add(self, req: dict) -> dict: ...
+    def constraint_lift(self, req: dict) -> dict: ...
     def incident_list(self, req: dict) -> dict: ...
     def incident_show(self, req: dict) -> dict: ...
     def incident_resolve(self, req: dict) -> dict: ...

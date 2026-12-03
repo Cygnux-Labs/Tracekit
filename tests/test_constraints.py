@@ -452,6 +452,9 @@ class Grammar(unittest.TestCase):
         self.assertTrue(constraints.lifts("no_push", constraints.mentions("OK, push it."), keep))
         self.assertFalse(constraints.lifts("no_push", constraints.mentions("Never push."), keep))
         self.assertTrue(constraints.lifts("read_only", constraints.mentions("Go ahead and fix it."), keep))
+        for kind, say in claude_code.LIFT_SAY.items():   # what the hook tells the person to say lifts it
+            with self.subTest(kind):
+                self.assertTrue(constraints.lifts(kind, constraints.mentions(say.format("billing.py")), keep))
 
     def test_what_a_call_does(self):
         bash = lambda c: constraints.facts("Bash", {"command": c})   # noqa: E731
@@ -741,6 +744,49 @@ class Live(Signed):
         out = self.decide(run, "Write", {"file_path": "/w/billing.py", "content": "x"})
         self.assertEqual((out["decision"], out["rule_ids"]), ("ask", ["TK-CONSTRAINT"]))
 
+    def prompt(self, run, text):
+        """The person's prompt recorded as the Claude Code hook records it: -> its run_seq."""
+        self.seq += 1
+        return self.call(ME, "observe", **run, stream="s", client_seq=self.seq - 1,
+                         source="claude-code:UserPromptSubmit", trust="trusted", value=text)["run_seq"]
+
+    def lift(self, run, kind, obj=None, cites=0):
+        return self.call(ME, "constraint_lift", **run, constraint={"kind": kind, **({"object": obj} if obj else {})},
+                         cites=cites)
+
+    def test_a_later_prompt_lifts_the_constraint_it_names_and_the_record_cites_it(self):
+        """2026-12-03: a false read-only held every write of the run, and no later prompt could end it. A lift ends
+        the one live constraint it names (a file's by its commitment), once, citing the prompt between them; the run's
+        calls are then the policy's alone, also after a restart, and the run verifies with a constraint lifts line."""
+        run = self.run_()
+        ro = self.add(run, "read_only")["run_seq"]
+        self.add(run, "keep_away", "billing.py")
+        write, billing = {"file_path": "/w/pager.py", "content": "x"}, {"file_path": "/w/billing.py", "content": "x"}
+        self.assertEqual(self.decide(run, "Write", write)["decision"], "ask")
+        said = self.prompt(run, "ok, you can edit files again")
+        for kind, obj, cites in (("read_only", None, ro), ("read_only", None, said + 100), ("keep_away", "other.py", said),
+                                 ("no_push", None, said)):
+            with self.subTest(kind=kind, obj=obj, cites=cites):   # no such constraint, or a cite out of its range
+                self.assertEqual(self.lift(run, kind, obj, cites), {})
+        out = self.lift(run, "read_only", cites=said)
+        lifted = next(e for e in self.records(run) if e["run_seq"] == out["run_seq"])
+        self.assertEqual((lifted["type"], lifted["data"]), ("ext", {"name": "constraint.lifted", "kind": "read_only",
+                                                                    "constraint_seq": ro, "cites": said}))
+        self.assertEqual(self.lift(run, "read_only", cites=said), {})   # once
+        self.assertEqual(self.decide(run, "Write", write)["decision"], "allow")
+        self.assertEqual(self.decide(run, "Write", billing)["rule_ids"], ["TK-CONSTRAINT"])   # the other one holds
+        self.s.close()
+        self.s = svc.SignerService(os.path.join(self.dir, "data"), grace_s=0, fsck_every_s=0)
+        self.addCleanup(self.s.close)
+        self.assertEqual(self.decide(run, "Write", write)["decision"], "allow")
+        self.assertEqual(self.decide(run, "Write", billing)["decision"], "ask")
+        self.call(ME, "close_run", **run)
+        rep, code = v2.verify(*self.export(run))
+        self.assertEqual(code, 0, rep.checks)
+        line = next(c for c in rep.checks if c["check"] == "constraint lifts")
+        self.assertEqual((line["status"], line["detail"]), (
+            "pass", "1 live constraint(s) lifted by a later prompt of the person, as their client reported it"))
+
     def test_refusals(self):
         run = self.run_()
         for bad in ({"kind": "keep_away"}, {"kind": "no_push", "object": "x.py"}, {"kind": "keep_away", "object": "/"},
@@ -825,6 +871,32 @@ def misplaced_bundle(log, out, decision="ask", before=True):
 
 
 class Verify(unittest.TestCase):
+    def test_a_lift_no_constraint_and_prompt_back_is_a_warning(self):
+        """ext.constraint.lifted is client-reported: one that names no earlier constraint of its run of that kind,
+        cites no trusted prompt of the person between them, or lifts one twice warns."""
+        added = {"type": "constraint.added", "run_id": "r", "run_seq": 1, "data": {"kind": "read_only"}}
+        said = {"type": "input.observed", "run_id": "r", "run_seq": 2,
+                "data": {"source": "claude-code:UserPromptSubmit", "trust": "trusted"}}
+
+        def lift(seq, **d):
+            return {"type": "ext", "run_id": "r", "run_seq": seq, "seq": seq, "data": {
+                "name": "constraint.lifted", "kind": "read_only", "constraint_seq": 1, "cites": 2, **d}}
+        for name, events, status in (
+                ("as the signer writes it", [added, said, lift(3)], "pass"),
+                ("twice", [added, said, lift(3), lift(4)], "warn"), ("no constraint", [said, lift(3)], "warn"),
+                ("another kind", [added, said, lift(3, kind="no_push")], "warn"),
+                ("another run", [dict(added, run_id="q"), said, lift(3)], "warn"),
+                ("text the agent read", [added, dict(said, data={**said["data"], "trust": "untrusted"}), lift(3)],
+                 "warn"),
+                ("a tool's output", [added, dict(said, data={**said["data"], "source": "claude-code:bash-output"}),
+                                     lift(3)], "warn"),
+                ("a cite before the constraint", [added, dict(said, run_seq=0), lift(3, cites=0)], "warn"),
+                ("a cite after the lift", [added, dict(said, run_seq=4), lift(3, cites=4)], "warn")):
+            with self.subTest(name):
+                rep = v2.Report()
+                v2._constraint_lifted(rep, events)
+                self.assertEqual(rep.checks[-1]["status"], status, rep.checks)
+
     @unverified_bundles   # a hold no signer writes, on purpose
     def test_a_hold_before_its_constraint_or_no_ask_fails(self):
         d = tempfile.mkdtemp()

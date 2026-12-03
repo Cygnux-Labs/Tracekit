@@ -898,6 +898,10 @@ class Translator(observe.Translator):
             return note(f"HELD CALL ALLOWED IN {app.upper()}", f"{word} · not a Tracekit approval"
                         + ("" if d.get("in_place_of_gap") else " · its gap record stands"), "STATE",
                         **({"app_allowed": word} if d.get("in_place_of_gap") else {}))
+        if t == "ext" and d.get("name") == "constraint.lifted":   # a later prompt of the person ended a live constraint
+            return note(f"CONSTRAINT LIFTED · {CONSTRAINTS.get(d.get('kind'), d.get('kind'))}",
+                        f"by the person's prompt at run seq {d.get('cites')}, as their client reported it: calls "
+                        "that broke it are decided by the policy alone again", "STATE", constraint=d.get("kind"))
         if t == "ext" and d.get("name") == "pcm.sent":   # a proof-carrying message the signer signed: a row, not an alert
             return note("PCM · MESSAGE SENT", f"to {d.get('to')} · message {d.get('id')} · intent {d.get('intent')}",
                         "STATE")
@@ -1104,7 +1108,12 @@ def review(records, rep, verdict, outcomes=None):
         elif t == "ext" and d.get("name") == "spool.event" and d.get("event") == "pre" and not d.get("differs"):
             out["hook"][d.get("decision")] += 1   # the calls the hook kept while the signer was down: its word, apart
         elif t == "constraint.added":
-            out["constraints"].append({"kind": CONSTRAINTS.get(d.get("kind"), d.get("kind")), "seq": e.get("seq")})
+            out["constraints"].append({"kind": CONSTRAINTS.get(d.get("kind"), d.get("kind")), "seq": e.get("seq"),
+                                       "run_seq": e.get("run_seq")})
+        elif t == "ext" and d.get("name") == "constraint.lifted":
+            for c in out["constraints"]:
+                if c["run_seq"] == d.get("constraint_seq"):
+                    c["lifted"] = True
         elif t == "approval":
             who = _who(d["approver_identity"]) if d.get("approver_identity") else d.get("approver")
             out["approvals"].append({"decision": d.get("decision"), "tool_use_id": d.get("tool_use_id"),

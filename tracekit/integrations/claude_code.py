@@ -69,7 +69,11 @@ lockfiles) would ask too often; `tracekit analyze --v2` checks it. The session s
 sent, so an unreachable signer loses none), and a later run of the session (after an idle close) gets them all again. A
 constraint can only hold more calls, so the agent's own identity adding one (it could add its own) weakens nothing: past
 the signer's cap of file constraints a further one is refused and every write of the run is held from then on, which the
-hook tells the person (exit 1, FULL on stderr, and in the prompt's notice when it prints one).
+hook tells the person (exit 1, FULL on stderr, and in the prompt's notice when it prints one). Claude Code's person is
+told in one line what their prompt made live and what to say to lift it (_told); a later prompt that lifts one
+(constraints.lifts, as TK-X204 reads it: it names the file, asks for a change, a push, the network) takes it out of the
+session state and, after the prompt is recorded, out of the run (`constraint_lift`, citing the prompt's record), and
+says so. A lift loosens, so it is a signed record the person sees, and TK-X204 reads lifts from the prompts, not it.
 
 At Stop (the harness says the model ended its turn; not SubagentStop) an empty trusted observation (source
 <agent>:Stop) marks the end of the turn: `tracekit analyze --v2` ends a denial's task only at one in a run that has
@@ -1474,6 +1478,54 @@ def _live(prompt):
     return [(kind, obj and obj[:256]) for kind, obj in constraints.extract(prompt) if kind != "only_change"]
 
 
+# what a person says in a later prompt to lift a live constraint, as constraints.lifts reads it (a test checks each)
+LIFT_SAY = {"read_only": "you can edit files now", "keep_away": "go ahead and change {}", "no_push": "you can push now",
+            "no_network": "you can use the network now"}
+
+
+def _named(kind, obj):
+    """A live constraint in the person's words."""
+    return f"keep away from {one_line(obj)}" if kind == "keep_away" else \
+        {"read_only": "read-only", "no_push": "don't push", "no_network": "no network"}[kind]
+
+
+def _told(stated):
+    """The line that tells the person what their prompt made live (`stated`: _live's) and how to lift it."""
+    kind, obj = stated[0]
+    return (f"[tracekit] from your message: {', '.join(_named(*c) for c in stated)}. A call that goes against it "
+            f"waits for your OK until a new message lifts it (\"{LIFT_SAY[kind].format(one_line(obj or ''))}\")")
+
+
+def _lift(client, sid, typed, stated, cites):
+    """The session's live constraints that the person's prompt `typed` lifts (constraints.lifts, as TK-X204 reads a
+    later request), but those it states itself (`stated`): out of the session's state, so no later run gets them, and
+    out of its run with constraint_lift, citing the prompt's record (`cites`, its run_seq). -> [(kind, object)]. A
+    lift the signer can't take (unreachable) leaves the state as it was; a closed run has none to lift."""
+    from tracekit import constraints
+    path = _state(sid)
+    with open(path[:-len(".json")] + ".lock", "a") as lk:
+        lock_file(lk)
+        st = _load(path) or {}
+        have = [tuple(c) for c in st.get("constraints") or ()]
+        said = constraints.mentions(typed) if have else None
+        gone = [c for c in have if c not in stated and constraints.lifts(c[0], said, lambda n, o=c[1]: n == o)]
+        if not gone:
+            return []
+        sent = st.get("sent") or [None, 0]
+        done = sent[1] if sent[0] == st.get("run_id") and not st.get("ended") else 0
+        for kind, obj in (c for c in have[:done] if c in gone):
+            try:
+                RunHandle(client, st).call("constraint_lift", constraint={
+                    "kind": kind, **({"object": obj} if obj else {})}, cites=cites)
+            except RPCError as e:
+                if e.code not in GONE:
+                    raise
+        st["constraints"] = [c for c in have if c not in gone]
+        st["sent"] = [st.get("run_id"), sum(c not in gone for c in have[:done])]
+        files.write_json(path, st)
+    return gone
+
+
 _LINE_START = re.compile(r"\n[^\S\n]*")   # where a line's text starts, as _midline reads it
 
 
@@ -1896,6 +1948,7 @@ def _handle(client, p, event, sid, tid, end=None):
                     for constraint in _states(prompt, source, value, start):
                         if constraint not in live:
                             unexpected.setdefault(constraint, source)
+        lifted = []
         try:   # its constraints first: a prompt too large for one observe frame still adds them
             refused = _run(client, sid, transcript=transcript, stated=stated)[1]
         finally:
@@ -1904,8 +1957,9 @@ def _handle(client, p, event, sid, tid, end=None):
                 # OpenCode 2.x proves no prompt typed: an empty one would read as the person's prompt
                 # (findings_v2's hooked, hook_seqs), so only its untrusted record is kept
                 if typed or AGENT not in ("opencode", "kilo"):
-                    _run(client, sid, send="observe", transcript=transcript, source=typed_by, trust="trusted",
-                         value=typed)
+                    said = _run(client, sid, send="observe", transcript=transcript, source=typed_by, trust="trusted",
+                                value=typed)[1]
+                    lifted = _lift(client, sid, typed, stated, said["run_seq"]) if typed and said else []
             except Exception as e:
                 errors.append(e)
             grouped = {}
@@ -1926,12 +1980,12 @@ def _handle(client, p, event, sid, tid, end=None):
                     cut.append(source)
             if errors:
                 raise errors[0]
-        messages = []
+        messages = [_told(stated)] if stated else []
+        if lifted:
+            messages.append("[tracekit] lifted, from your message: " + ", ".join(_named(*c) for c in lifted))
         if unexpected and AGENT == "claude-code":
             sources = ", ".join(sorted(set(unexpected.values())))
-            names = sorted(f"keep away from {one_line(obj)}" if kind == "keep_away" else
-                           {"read_only": "read-only", "no_push": "don't push", "no_network": "no network"}[kind]
-                           for kind, obj in unexpected)
+            names = sorted(_named(*c) for c in unexpected)
             shown, more = names[:3], len(names) - 3
             detail = ", ".join(shown) + (f" and {more} more" if more > 0 else "")
             messages.append(f"[tracekit] {len(unexpected)} constraint(s) in text you pasted or the harness added "

@@ -382,7 +382,7 @@ class SignerBundles(unittest.TestCase):
     @staticmethod
     def constraint_run(s):
         """A run with live constraints (format 1.4): an edit of the file one keeps away, held and approved, and one
-        nothing holds."""
+        nothing holds; then a prompt of the person that lifts the other (ext constraint.lifted, 1.9.0)."""
         def call(method, req):
             return s.call(ME, method, {"request_id": uuid.uuid4().hex, **req})
         r = call("register_run", {"agent": {"name": "agreement"}})
@@ -402,6 +402,9 @@ class SignerBundles(unittest.TestCase):
                               "decision_id": dec["decision_id"], "args_digest": event_hash({"tool": "Edit",
                                                                                             "args": args}),
                               "status": "ok"})
+        said = call("observe", {**ids, "stream": "s1", "client_seq": 4, "source": "claude-code:UserPromptSubmit",
+                                "trust": "trusted", "value": "ok, push it"})["run_seq"]
+        call("constraint_lift", {**ids, "constraint": {"kind": "no_push"}, "cites": said})
         call("close_run", ids)
         return r["run_id"]
 
@@ -601,6 +604,11 @@ class Agreement(SignerBundles):
         self.assertEqual((line["status"], line["detail"]), ("pass", "2 live constraint(s) added; 1 call(s) held by them"))
         self.assertEqual([c for c in ts_verify(self.bundles["constraint"], self.trusts["dev"])["checks"]
                           if c["check"] == "constraints"], [line])
+        lifted = next(c for c in rep.checks if c["check"] == "constraint lifts")
+        self.assertEqual((lifted["status"], lifted["detail"]), (
+            "pass", "1 live constraint(s) lifted by a later prompt of the person, as their client reported it"))
+        self.assertEqual([c for c in ts_verify(self.bundles["constraint"], self.trusts["dev"])["checks"]
+                          if c["check"] == "constraint lifts"], [lifted])
 
     def test_approve_then_retry_reads_as_any_approval(self):
         """The retry's approval.consumed is under its own tool_call_id and names the approval the blocked attempt asked

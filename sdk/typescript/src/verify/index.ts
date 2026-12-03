@@ -825,6 +825,37 @@ function checkApprovalHarness(rep: Report, events: J[]) {
     .slice(0, 20), true);
 }
 
+/**
+ * ext.constraint.lifted (1.9.0): a later prompt of the person ended a live constraint, as the hook reported it
+ * (SignerService._constraint_lift). Each names a constraint.added of its run of the same kind (constraint_seq), lifted
+ * once, and cites the person's prompt: a trusted input.observed of a UserPromptSubmit in its run, after that
+ * constraint and before the lift (`events` holds both kinds too). Client-reported, so the agent's own process could
+ * have sent one: TK-X204 reads lifts from the prompts, not from this record. Any other shape is a warning.
+ */
+function checkConstraintLifted(rep: Report, events: J[]) {
+  const key = (run: J, seq: J) => JSON.stringify([run ?? null, seq ?? null]);
+  const by = new Map(events.filter((e) => ["constraint.added", "input.observed"].includes(get(e, "type")))
+    .map((e) => [key(get(e, "run_id"), get(e, "run_seq")), e]));
+  const lifts = events.filter((e) => get(e, "type") === "ext" && get(get(e, "data") ?? {}, "name") === "constraint.lifted");
+  const seen = new Set<string>(), bad: J[] = [];
+  for (const e of lifts) {
+    const d = get(e, "data"), at = get(e, "run_seq"), k = key(get(e, "run_id"), get(d, "constraint_seq"));
+    const added = by.get(k), said = by.get(key(get(e, "run_id"), get(d, "cites")));
+    const ok = added !== undefined && get(added, "type") === "constraint.added"
+      && get(get(added, "data") ?? {}, "kind") === get(d, "kind") && said !== undefined
+      && get(said, "type") === "input.observed" && get(get(said, "data") ?? {}, "trust") === "trusted"
+      && String(get(get(said, "data") ?? {}, "source")).endsWith(":UserPromptSubmit")
+      && Number.isInteger(at) && get(added, "run_seq") < get(said, "run_seq") && get(said, "run_seq") < at
+      && !seen.has(k);
+    seen.add(k);
+    if (!ok) bad.push(e);
+  }
+  rep.check("constraint lifts", bad.length === 0,
+    `${lifts.length - bad.length} live constraint(s) lifted by a later prompt of the person, as their client reported it`,
+  bad.map((e) => `seq ${str(get(e, "seq"))}: ext.constraint.lifted names no earlier constraint of its run with a `
+    + "person's prompt between them").slice(0, 20), true);
+}
+
 const SP_INTEGRITY = /^(ok|seal bad|(truncated|edited) at \d+)$/u, SP_TS = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/u;
 const spInt = (v: J, low = 0): boolean => typeof v === "number" && Number.isInteger(v) && v >= low;
 const spTs = (v: J): boolean => v === null || v === undefined || typeof v === "string" && SP_TS.test(v);
@@ -1339,7 +1370,7 @@ const EXT_CHECKS = new Map<string, ExtCheck>([["amended", checkAmended], ["opens
   ["box", checkBox], ["approval.decision", checkApprovalDecision], ["intent.grant", checkGrants],
   ["intent.revoked", checkGrants], ["grant", checkGrants], ["workspace.effect", checkWorkspaceEffect],
   ["approval.harness", checkApprovalHarness], ["spool.window", checkSpoolRecords],
-  ["spool.event", checkSpoolRecords]]);
+  ["spool.event", checkSpoolRecords], ["constraint.lifted", checkConstraintLifted]]);
 const MAX_UNREAD = 20;   // `not interpreted` lines, one per ext name; the rest on one line
 /** A run's problems past which its later records go unchecked: forged records cost a verifier little. */
 const RUN_PROBLEMS = 20;
@@ -1424,7 +1455,9 @@ export async function checkExt(rep: Report, events: J[], full: J, floats: Floats
   const also = new Map<ExtCheck, J[]>([[checkGrants, events.filter(tkGrant)],
     [checkSpoolRecords, carry.has("spool.window") || carry.has("spool.event")
       ? events.filter((e) => get(e, "type") === "capture.gap") : []],
-    [checkApprovalDecision, events.filter((e) => get(e, "type") === "policy.decision")]]);
+    [checkApprovalDecision, events.filter((e) => get(e, "type") === "policy.decision")],
+    [checkConstraintLifted, carry.has("constraint.lifted")
+      ? events.filter((e) => ["constraint.added", "input.observed"].includes(get(e, "type"))) : []]]);
   const run = async (f: ExtCheck) => {   // once, over the records of every name it reads and what it reads beside them
     done.add(f);
     await f(rep, [...new Set([...[...carry].filter(([k]) => EXT_CHECKS.get(k) === f).flatMap(([, v]) => v),

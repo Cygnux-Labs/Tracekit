@@ -245,7 +245,13 @@ sends what the person's prompt states at UserPromptSubmit, tracekit.constraints)
 the kind and, for a file, only the file name's commitment. After the policy engine, a call of the run that breaks one
 (the commitment of a file it writes opens it; a push; the network; any write) is raised to an ask (TK-CONSTRAINT) a
 person answers as any ask; a deny stays a deny and nothing is ever lowered, so a made-up constraint can only hold more.
-The agent is told why with the file name from its own arguments.
+The agent is told why with the file name from its own arguments. `constraint_lift` (the hook, when a later prompt of
+the person lifts one: constraints.lifts) ends a live constraint of the run: an ext constraint.lifted record naming its
+constraint.added and the prompt's record (`cites`), after which the run's calls are decided by the policy alone, as
+before the constraint. It is client-reported as the add is, and it loosens: in a run whose agent runs as the hook's
+user, the agent can lift a constraint itself (a box's agent channel can't: CHANNEL_METHODS has no constraint_lift).
+The record shows every lift, and `tracekit analyze --v2` (TK-X204) reads lifts from the person's own prompts, never
+from this record, so a call that breaks a constraint no prompt lifted is still found.
 
 Containment (docs/incidents.md): an incident of a `respond: {mode: enforce}` trigger acts in the writer item of the
 record that fired it (_respond): `hold` makes every further call of each live run its scope reaches an ask a person
@@ -5876,12 +5882,9 @@ class SignerService:
         constraint_refused (its run_seq, and `refused` for the hook to warn), never dropped unrecorded, and the run
         fails closed: every later write is held (_constrained), so made-up constraints only make the agent wait."""
         key, c = self._authorize(identity, req), req["constraint"]
-        if (c["kind"] in constraints.OBJECT_KINDS) != ("object" in c) or "object" in c and not constraints.norm(
-                c["object"]):
-            raise RPCError("invalid_request", "keep_away and only_change name the file (`object`); the other kinds "
-                                              "name none")
+        name = self._constraint_name(c)
         self.quotas.take_event(identity)
-        data, name = {"kind": c["kind"]}, constraints.digest(c["object"]) if "object" in c else None
+        data = {"kind": c["kind"]}
         if name:
             data["salt_id"] = secrets.token_hex(16)
             data["object_commitment"] = self._commit(salt_label({"type": "constraint.added", "data": data}), name)
@@ -5903,6 +5906,36 @@ class SignerService:
                                                                  "run_seq": seq})])
             return {"run_seq": seq}
         return self.log.submit(identity, "constraint_add", req, fn, key)
+
+    @staticmethod
+    def _constraint_name(c):
+        """The digest a constraint's file name is committed as (constraints.digest), None for a kind that names none."""
+        if (c["kind"] in constraints.OBJECT_KINDS) != ("object" in c) or "object" in c and not constraints.norm(
+                c["object"]):
+            raise RPCError("invalid_request", "keep_away and only_change name the file (`object`); the other kinds "
+                                              "name none")
+        return constraints.digest(c["object"]) if "object" in c else None
+
+    def _constraint_lift(self, identity, req):
+        """A later prompt of the person lifts the live constraint of the caller's run equal to `constraint` (as
+        _constraint_add matches one): an ext constraint.lifted record with its kind, its constraint.added's run_seq
+        and `cites`, the prompt's record, which comes after that constraint.added and before this record; the run then
+        holds no call for it (module docstring). None live that matches, or a cite out of that range: nothing
+        written, no run_seq."""
+        key, c = self._authorize(identity, req), req["constraint"]
+        name = self._constraint_name(c)
+        self.quotas.take_event(identity)
+
+        def fn(tx, run):
+            have = run.get("constraints") or []
+            hit = next((x for x in have if x[0] == c["kind"] and (not name or self._opens(x[2], x[1], name))), None)
+            if hit is None or not hit[3] < req["cites"] < run["run_seq"]:
+                return {}
+            seq = tx.emit(run, "ext", {"name": "constraint.lifted", "kind": c["kind"], "constraint_seq": hit[3],
+                                       "cites": req["cites"]}, request_id=req["request_id"])
+            tx.set(run, "constraints", [x for x in have if x is not hit])
+            return {"run_seq": seq}
+        return self.log.submit(identity, "constraint_lift", req, fn, key)
 
     def _facts(self, key, tool, args, cls, run=None):
         """What run `key`'s live constraints look at in a call (constraints.facts), or None when it has none: its
