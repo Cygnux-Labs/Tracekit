@@ -481,7 +481,7 @@ def _parser():
     p = sub.add_parser("graph", help="what agents did across verified bundles: `graph build|query|verify`", add_help=False)
     p.add_argument("rest", nargs=argparse.REMAINDER)
     p = sub.add_parser("proof", help="short Markdown summary of one or more verified v2 runs for a pull request: "
-                       "commands, changed files, checks, said against did (--run, --out, --json)",
+                       "commands, changed files, checks, said against did (--run, --commits, --out, --json)",
                        add_help=False)
     p.add_argument("rest", nargs=argparse.REMAINDER)
     p = sub.add_parser("report", help="what the agents did this week, on one page, from the v2 signer's store: runs, "

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import socket
+import subprocess
 import sys
 import time
 import unittest
@@ -180,15 +181,26 @@ class ProofTest(unittest.TestCase):
             if not step.get("skip_complete"):
                 ok = step.get("ok", True)
                 out_text = step.get("stdout", "ok")
-                run.complete(tid, status="ok" if ok else "error",
-                             result={"stdout": out_text, "exit_code": 0 if ok else 1})
+                res_payload = step["result"] if "result" in step else {"stdout": out_text, "exit_code": 0 if ok else 1}
+                run.complete(tid, status="ok" if ok else "error", result=res_payload)
                 if step.get("workspace"):
                     run.call("observe_workspace", tool_call_id=tid, scan="git",
                              changes=step["workspace"], more=step.get("ws_more", 0),
                              truncated=step.get("ws_truncated", False), elapsed_ms=3)
-                line({"type": "user", "cwd": cwd, "message": {"role": "user", "content": [
-                    {"type": "tool_result", "tool_use_id": tid, "content": out_text,
-                     **({"is_error": True} if not ok else {})}]}})
+                if step.get("gateway_request_stdout"):
+                    req_body = {"messages": [{"role": "user", "content": [
+                        {"type": "tool_result", "tool_use_id": tid, "content": step["gateway_request_stdout"],
+                         **({"is_error": True} if not ok else {})}]}]}
+                    send(provider="anthropic", model="claude-sonnet-4-5", phase="request",
+                         exchange_id=f"gw_{i}", content_digest=f"sha256:{i:064x}", **send.body(req_body))
+                user_blocks = [
+                    {"type": "tool_result", "tool_use_id": tid, "content": step.get("transcript_stdout", out_text),
+                     **({"is_error": True} if not ok else {})},
+                ]
+                if step.get("transcript_user_text"):
+                    user_blocks.append({"type": "text", "text": step["transcript_user_text"]})
+                line({"type": "user", "uuid": f"ur-{run.run_id[:6]}-{i}", "cwd": cwd,
+                      "message": {"role": "user", "content": user_blocks}})
 
         if final_text is not None:
             line({"type": "assistant", "cwd": cwd,
@@ -1023,4 +1035,527 @@ class ProofTest(unittest.TestCase):
         code, out, err = _run_cli(["help", "proof"])
         self.assertEqual((code, err), (0, ""))
         self.assertIn("usage: tracekit proof", out)
+        self.assertNotIn("--pr", out)
+        self.assertIn("--commits", out)
         self.assertIn("tracekit proof is experimental", out)
+
+    def _init_git_repo(self):
+        repo = os.path.join(self.root, "demo-repo")
+        os.makedirs(repo)
+        env = {**os.environ, "GIT_AUTHOR_NAME": "Demo", "GIT_AUTHOR_EMAIL": "demo@example.invalid",
+               "GIT_COMMITTER_NAME": "Demo", "GIT_COMMITTER_EMAIL": "demo@example.invalid"}
+
+        def git(*args):
+            p = subprocess.run(["git", *args], cwd=repo, env=env, capture_output=True, text=True, check=True)
+            return p.stdout.strip()
+
+        git("init", "-b", "main")
+        with open(os.path.join(repo, "calc.py"), "w", encoding="utf-8") as f:
+            f.write("def add(a, b):\n    return a - b\n")
+        git("add", "calc.py")
+        git("commit", "-m", "Initial demo calc")
+        return repo, git
+
+    def test_commits_single_match_short_and_full_sha_and_bundle_export(self):
+        full_sha = "cae85af1234567890abcdef1234567890abcdef1"
+        other_sha = "1111111222222233333334444444555555566666"
+        self._record_session(
+            prompt="Other unrelated task.",
+            steps=[{"tool": "Bash", "args": {"command": "git commit -m 'Other'"},
+                    "stdout": f"[main {other_sha[:7]}] Other\n 1 file changed"}],
+            final_text="Done.",
+        )
+        rid = self._record_session(
+            prompt="Fix add() in calc.py.",
+            steps=[
+                {"tool": "Edit", "args": {"file_path": "calc.py"},
+                 "workspace": [_ws_change("modified", "calc.py")]},
+                {"tool": "Bash", "args": {"command": "git add calc.py && git commit -m 'Fix add()'"},
+                 "stdout": f"[feat/fix-calc {full_sha[:7]}] Fix add()\n 1 file changed, 1 insertion(+)"},
+            ],
+            final_text="Committed the fix.",
+        )
+        out_tkb = os.path.join(self.root, "matched.tkb")
+        doc = proof.build(self.cfg, commits=[full_sha], out_bundle=out_tkb, connect=self._connect)
+        self.assertEqual(len(doc["runs"]), 1)
+        self.assertEqual(doc["runs"][0]["run_id"], rid)
+        self.assertEqual(doc["runs"][0]["matched_commits"], [full_sha])
+        self.assertEqual(doc["runs"][0]["unmatched_commits"], [])
+        self.assertEqual(doc["match"]["by"], "commits")
+        self.assertEqual(doc["match"]["commits"], [full_sha])
+        self.assertEqual(doc["match"]["matched_commits"], [full_sha])
+        self.assertEqual(doc["match"]["unmatched_commits"], [])
+        self.assertEqual(doc["match"]["source"], proof._MATCH_SOURCE)
+        md = proof.markdown(doc)
+        self.assertIn(
+            f"· commit <code>{full_sha[:7]}</code> (named in this run's own <code>git commit</code> output; "
+            "not checked against the repository))</summary>",
+            md,
+        )
+        self.assertIn(
+            f"- Matched PR commit: `{full_sha}` (named in this run's own `git commit` output; "
+            "not checked against the repository)",
+            md,
+        )
+        self.assertNotIn("not matched by any scanned run", md)
+        self.assertTrue(os.path.exists(out_tkb))
+        trust = view.write_trust(os.path.join(self.root, "match-trust.json"), view.store_trust(self.cfg)[0])
+        self.assertEqual(verify_v2.verify(out_tkb, trust)[1], 0)
+
+        # Matching by 7-char prefix also succeeds.
+        doc_short = proof.build(self.cfg, commits=[full_sha[:7]], connect=self._connect)
+        self.assertEqual(doc_short["runs"][0]["run_id"], rid)
+        self.assertEqual(doc_short["runs"][0]["matched_commits"], [full_sha[:7]])
+
+    def test_commits_single_run_with_multiple_commits_and_exchange_fallback(self):
+        sha1 = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+        sha2 = "b2c3d4e5f60718293a4b5c6d7e8f901234567890"
+        sha3 = "c3d4e5f60718293a4b5c6d7e8f90123456789012"
+        # Cover all retained output paths: privacy.content(..., "full") envelope in tool.result,
+        # digest-only tool.result + gateway request tool_result, and digest-only tool.result + tailer request line.
+        rid = self._record_session(
+            prompt="Make three commits.",
+            steps=[
+                {"tool": "Bash", "args": {"command": "git commit -m 'First'"},
+                 "result": {"kind": "value", "value": {"stdout": f"[main (root-commit) {sha1[:7]}] First\n 1 file changed"},
+                            "sha256": "0" * 64, "bytes": 42, "redacted": False}},
+                {"tool": "Bash", "args": {"command": "git commit -m 'Second'"},
+                 "result": {"kind": "hash", "sha256": "1" * 64, "bytes": 43, "redacted": False},
+                 "gateway_request_stdout": f"[detached HEAD {sha2[:7]}] Second\n 1 file changed"},
+                {"tool": "Bash", "args": {"command": "git commit -m 'Third'"},
+                 "result": {"kind": "hash", "sha256": "2" * 64, "bytes": 44, "redacted": False},
+                 "transcript_stdout": f"[feat/three {sha3[:7]}] Third\n 1 file changed",
+                 "transcript_user_text": "Continue."},
+            ],
+            final_text="Committed all three changes.",
+        )
+        doc = proof.build(self.cfg, commits=[f"{sha1},{sha2},{sha3}"], connect=self._connect)
+        self.assertEqual(doc["runs"][0]["run_id"], rid)
+        self.assertEqual(doc["runs"][0]["matched_commits"], [sha1, sha2, sha3])
+        md = proof.markdown(doc)
+        self.assertIn(
+            f"· commits <code>{sha1[:7]}</code>, <code>{sha2[:7]}</code>, <code>{sha3[:7]}</code> "
+            "(named in this run's own <code>git commit</code> output; not checked against the repository))</summary>",
+            md,
+        )
+        self.assertIn(f"- Matched PR commits: `{sha1}`, `{sha2}`, `{sha3}` ({proof._MATCH_SOURCE})", md)
+
+    def test_commits_range_excludes_base_branch_and_uses_merge_base_files(self):
+        repo, git = self._init_git_repo()
+        with open(os.path.join(repo, "base_only.py"), "w", encoding="utf-8") as f:
+            f.write("BASE = 1\n")
+        git("add", "base_only.py")
+        git("commit", "-m", "Add base_only.py")
+
+        # Feature branch modifies calc.py only.
+        git("checkout", "-b", "feat/calc")
+        with open(os.path.join(repo, "calc.py"), "w", encoding="utf-8") as f:
+            f.write("def add(a, b):\n    return a + b\n")
+        git("add", "calc.py")
+        feat_out = git("commit", "-m", "Fix add()")
+        sha_feat = git("rev-parse", "HEAD")
+
+        # Advance main on base_only.py AFTER feat/calc branched off.
+        git("checkout", "main")
+        with open(os.path.join(repo, "base_only.py"), "w", encoding="utf-8") as f:
+            f.write("BASE = 2\n")
+        git("add", "base_only.py")
+        main_out = git("commit", "-m", "Advance main")
+        git("checkout", "feat/calc")
+
+        rid_main = self._record_session(
+            prompt="Advance base_only.py on main.",
+            steps=[
+                {"tool": "Edit", "args": {"file_path": "base_only.py"},
+                 "workspace": [_ws_change("modified", os.path.join(repo, "base_only.py"))]},
+                {"tool": "Bash", "args": {"command": "git add base_only.py && git commit -m 'Advance main'"},
+                 "stdout": main_out},
+            ],
+            final_text="Advanced main.",
+        )
+        rid_feat = self._record_session(
+            prompt="Fix calc.py on feat/calc.",
+            steps=[
+                {"tool": "Edit", "args": {"file_path": "calc.py"},
+                 "workspace": [_ws_change("modified", os.path.join(repo, "calc.py"))]},
+                {"tool": "Bash", "args": {"command": "git add calc.py && git commit -m 'Fix add()'"},
+                 "stdout": feat_out},
+            ],
+            final_text="Fixed and committed.",
+        )
+
+        # Three-dot symmetric difference must be rejected (suggesting base..HEAD) and never match main commits.
+        with self.assertRaises(ValueError) as ctx_triple:
+            proof.build(self.cfg, commits=["main...feat/calc"], repo_dir=repo, connect=self._connect)
+        self.assertIn("base..HEAD", str(ctx_triple.exception))
+
+        # Two-dot range selects only PR-side commits (feat/calc), ignoring main's commit.
+        doc = proof.build(self.cfg, commits=["main..feat/calc"], repo_dir=repo, connect=self._connect)
+        self.assertEqual(doc["runs"][0]["run_id"], rid_feat)
+        self.assertEqual(doc["runs"][0]["matched_commits"], [sha_feat])
+
+        # Amend feat/calc (simulating manual rebase/squash) -> 0 matches; overlap hints use merge-base diff
+        # (main...feat/calc) so only rid_feat (calc.py) is hinted, NOT rid_main (base_only.py).
+        git("commit", "--amend", "-m", "Fix add() (rebased)")
+        with self.assertRaises(ValueError) as ctx:
+            proof.build(self.cfg, commits=["main..feat/calc"], repo_dir=repo, connect=self._connect)
+        msg = str(ctx.exception)
+        self.assertIn("no verified run matched", msg)
+        self.assertIn(rid_feat, msg)
+        self.assertIn("calc.py", msg)
+        self.assertNotIn(rid_main, msg)
+        self.assertNotIn("base_only.py", msg)
+
+        # Empty git range fails closed.
+        with self.assertRaises(ValueError) as ctx_empty:
+            proof.build(self.cfg, commits=["HEAD..HEAD"], repo_dir=repo, connect=self._connect)
+        self.assertIn("matched no commits", str(ctx_empty.exception))
+
+    def test_commit_subjects_and_hook_output_with_failure_words_still_match(self):
+        # Real commit outputs whose subject or pre-commit hook contains failure-like words must NOT be skipped.
+        cases = (
+            ("1111aaa1234567890abcdef1234567890abcdef1",
+             "[feat/calc 1111aaa] Fix 2 failed tests in calc\n 1 file changed"),
+            ("2222bbb1234567890abcdef1234567890abcdef2",
+             "[feat/win 2222bbb] Handle build failed on Windows\n 1 file changed"),
+            ("3333ccc1234567890abcdef1234567890abcdef3",
+             "Found 2 errors (2 fixed, 0 remaining)\n[feat/lint 3333ccc] Apply lint autofixes\n 1 file changed"),
+        )
+        rids = []
+        for sha, stdout in cases:
+            rid = self._record_session(
+                prompt=f"Commit {sha[:7]}.",
+                steps=[{"tool": "Bash", "args": {"command": "git commit -m 'msg'"}, "stdout": stdout}],
+                final_text="Committed.",
+            )
+            rids.append((sha, rid))
+        for sha, rid in rids:
+            doc = proof.build(self.cfg, commits=[sha], connect=self._connect)
+            self.assertEqual(doc["runs"][0]["run_id"], rid)
+            self.assertEqual(doc["runs"][0]["matched_commits"], [sha])
+
+    def test_partial_single_match_reports_unmatched_commits_and_stderr_caveats(self):
+        sha_x = "aaaa1111234567890abcdef1234567890abcdef1"
+        sha_y = "bbbb2222234567890abcdef1234567890abcdef2"
+        rid_x = self._record_session(
+            prompt="Commit X.",
+            steps=[{"tool": "Bash", "args": {"command": "git commit -m 'Commit X'"},
+                    "stdout": f"[feat/xy {sha_x[:7]}] Commit X\n 1 file changed"}],
+            final_text="Committed X.",
+        )
+        self._record_session(
+            prompt="Open commit Y.",
+            steps=[{"tool": "Bash", "args": {"command": "git commit -m 'Commit Y'"},
+                    "stdout": f"[feat/xy {sha_y[:7]}] Commit Y\n 1 file changed"}],
+            close=False,
+        )
+        with mock.patch.object(proof, "signer_config", return_value=self.cfg), \
+             mock.patch.object(proof.report, "running", self._connect):
+            code, out, err = _run_cli(["proof", "--commits", f"{sha_x},{sha_y}"])
+        self.assertEqual(code, 0, err)
+        self.assertIn(rid_x[:12], out)
+        self.assertIn("1 of 2 PR commits", out)
+        self.assertIn(f"- Matched 1 of 2 PR commits; not matched by any scanned run: `{sha_y}`", out)
+        self.assertIn("1 open run skipped (pass --open to include)", err)
+
+        # Also check stderr reports open, capped, and unreadable-vault caveats on a single match.
+        rid_old = self._record_session(prompt="Old filler.", steps=[{"tool": "Read", "args": {"file_path": "a.py"}}])
+        rid_unreadable = self._record_session(prompt="Unreadable vault run.", steps=[{"tool": "Read", "args": {"file_path": "b.py"}}])
+        rid_hit = self._record_session(
+            prompt="Newest commit X2.",
+            steps=[{"tool": "Bash", "args": {"command": "git commit -m 'X2'"},
+                    "stdout": f"[feat/x2 {sha_x[:7]}] X2"}],
+        )
+        self._record_session(prompt="Newest open run.", steps=[{"tool": "Read", "args": {"file_path": "c.py"}}], close=False)
+        real_read = proof._read_vault
+
+        def fake_read(records, connect):
+            if records and records[0]["event"]["run_id"] == rid_unreadable:
+                return {}, {}, "refused", "denied"
+            return real_read(records, connect)
+
+        notes = []
+        with mock.patch.object(proof, "_read_vault", side_effect=fake_read):
+            doc = proof.build(self.cfg, commits=[sha_x], connect=self._connect, max_scan_runs=2, wait_s=0.05, say=notes.append)
+        self.assertEqual(doc["runs"][0]["run_id"], rid_hit)
+        self.assertNotEqual(rid_old, rid_hit)
+        joined = " ".join(notes)
+        self.assertIn("1 open run skipped", joined)
+        self.assertIn("scan stopped at 2 newest eligible runs", joined)
+        self.assertIn("1 verified run had unreadable vault content", joined)
+        self.assertEqual(doc["match"]["scan"]["skipped_open"], 1)
+        self.assertTrue(doc["match"]["scan"]["capped"])
+        self.assertEqual(doc["match"]["scan"]["vault_unreadable"], 1)
+
+    def test_verification_failure_during_scan_refuses_even_when_another_run_matches(self):
+        sha = "cafebabe1234567890abcdef1234567890abcdef"
+        rid_other = self._record_session(
+            prompt="Other run naming same commit.",
+            steps=[{"tool": "Bash", "args": {"command": "git commit -m 'other'"},
+                    "stdout": f"[main {sha[:7]}] other"}],
+        )
+        rid_tampered = self._record_session(
+            prompt="Real run (later fails verification).",
+            steps=[{"tool": "Bash", "args": {"command": "git commit -m 'real'"},
+                    "stdout": f"[main {sha[:7]}] real"}],
+        )
+        real_check = view.check
+
+        def fail_tampered(r, tenant, run_id, *args, **kwargs):
+            if run_id == rid_tampered:
+                return mock.Mock(integrity="FAILED", assurance="none"), 1, None, []
+            return real_check(r, tenant, run_id, *args, **kwargs)
+
+        with mock.patch.object(proof, "signer_config", return_value=self.cfg), \
+             mock.patch.object(proof.report, "running", self._connect), \
+             mock.patch.object(view, "check", side_effect=fail_tampered):
+            code, out, err = _run_cli(["proof", "--commits", sha])
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("failed verification", err)
+        self.assertIn(rid_tampered, err)
+        self.assertIn(f"tracekit proof --run {rid_tampered}", err)
+        self.assertNotIn(rid_other, err)
+
+    def test_uncovered_run_is_counted_separately_from_verification_failures(self):
+        sha = "77777771234567890abcdef1234567890abcdef7"
+        rid_ok = self._record_session(
+            prompt="Covered commit run.",
+            steps=[{"tool": "Bash", "args": {"command": "git commit -m 'ok'"},
+                    "stdout": f"[main {sha[:7]}] ok"}],
+        )
+        r0 = view.reader(self.cfg)
+        try:
+            cp_before = r0.checkpoint_latest()
+        finally:
+            r0.close()
+        self._record_session(
+            prompt="Uncovered newer run.",
+            steps=[{"tool": "Read", "args": {"file_path": "a.py"}}],
+        )
+        real_reader = view.reader
+
+        def reader_with_earlier_cp(cfg):
+            rd = real_reader(cfg)
+            rd.checkpoint_latest = lambda: cp_before
+            return rd
+
+        notes = []
+        with mock.patch.object(view, "reader", side_effect=reader_with_earlier_cp):
+            doc = proof.build(self.cfg, commits=[sha], connect=self._connect, say=notes.append)
+        self.assertEqual(doc["runs"][0]["run_id"], rid_ok)
+        self.assertEqual(doc["match"]["scan"]["skipped_uncovered"], 1)
+        self.assertIn("1 uncovered run skipped", " ".join(notes))
+
+    def test_multiple_matching_runs_fail_closed_with_ordered_run_flags(self):
+        sha1 = "1234567890abcdef1234567890abcdef12345678"
+        sha2 = "fedcba0987654321fedcba0987654321fedcba09"
+        r1 = self._record_session(
+            prompt="First half of PR.",
+            steps=[{"tool": "Bash", "args": {"command": "git commit -m 'Part 1'"},
+                    "stdout": f"[feat/multi {sha1[:7]}] Part 1\n 1 file changed"}],
+            final_text="Committed part 1.",
+        )
+        r2 = self._record_session(
+            prompt="Second half of PR.",
+            steps=[{"tool": "Bash", "args": {"command": "git commit -m 'Part 2'"},
+                    "stdout": f"[feat/multi {sha2[:7]}] Part 2\n 1 file changed"}],
+            final_text="Committed part 2.",
+        )
+        with mock.patch.object(proof, "signer_config", return_value=self.cfg), \
+             mock.patch.object(proof.report, "running", self._connect):
+            code, out, err = _run_cli(["proof", "--commits", sha1, "--commits", sha2])
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("2 verified runs matched", err)
+        self.assertIn("refusing to guess", err)
+        self.assertLess(err.index(r1), err.index(r2))
+        self.assertIn(f"tracekit proof --run {r1} --run {r2}", err)
+
+        # Following the printed --run command succeeds and renders both runs in order.
+        doc = proof.build(self.cfg, run_ids=[r1, r2], connect=self._connect)
+        self.assertEqual([r["run_id"] for r in doc["runs"]], [r1, r2])
+
+    def test_zero_matches_ranks_top_three_workspace_overlaps_without_false_suffix_hits(self):
+        repo, git = self._init_git_repo()
+        git("checkout", "-b", "feat/overlap")
+        os.makedirs(os.path.join(repo, "src"), exist_ok=True)
+        os.makedirs(os.path.join(repo, "tests"), exist_ok=True)
+        with open(os.path.join(repo, "src", "calc.py"), "w", encoding="utf-8") as f:
+            f.write("x = 1\n")
+        with open(os.path.join(repo, "tests", "test_calc.py"), "w", encoding="utf-8") as f:
+            f.write("y = 2\n")
+        git("add", "src/calc.py", "tests/test_calc.py")
+        git("commit", "-m", "Add src and tests")
+
+        # Unrelated and suffix-trap runs must NOT appear in overlap hints.
+        rid_other = self._record_session(
+            prompt="Unrelated.",
+            steps=[{"tool": "Edit", "args": {"file_path": "other.py"},
+                    "workspace": [_ws_change("modified", "other.py")]}],
+        )
+        rid_suffix = self._record_session(
+            prompt="Suffix trap.",
+            steps=[{"tool": "Edit", "args": {"file_path": "xcalc.py"},
+                    "workspace": [_ws_change("modified", "xcalc.py")]}],
+        )
+        # Four overlapping runs: 3 with 1 file overlap, 1 with 2 files overlap -> cap at 3, 2-file run ranked first.
+        rid_old_1 = self._record_session(
+            prompt="Overlap 1 oldest.",
+            steps=[{"tool": "Edit", "args": {"file_path": "calc.py"},
+                    "workspace": [_ws_change("modified", "src/calc.py")]}],
+        )
+        rid_best_2 = self._record_session(
+            prompt="Overlap 2 files.",
+            steps=[{"tool": "Edit", "args": {"file_path": "calc.py"},
+                    "workspace": [_ws_change("modified", "/workspace/repo/src/calc.py"),
+                                  _ws_change("modified", "/workspace/repo/tests/test_calc.py")]}],
+        )
+        rid_mid_1 = self._record_session(
+            prompt="Overlap 1 mid.",
+            steps=[{"tool": "Edit", "args": {"file_path": "calc.py"},
+                    "workspace": [_ws_change("modified", "src/calc.py")]}],
+        )
+        rid_new_1 = self._record_session(
+            prompt="Overlap 1 newest.",
+            steps=[{"tool": "Edit", "args": {"file_path": "test_calc.py"},
+                    "workspace": [_ws_change("modified", "tests/test_calc.py")]}],
+        )
+
+        with self.assertRaises(ValueError) as ctx:
+            proof.build(self.cfg, commits=["main..feat/overlap"], repo_dir=repo, connect=self._connect)
+        msg = str(ctx.exception)
+        self.assertIn("no verified run matched", msg)
+        self.assertIn(rid_best_2, msg)
+        self.assertIn(rid_new_1, msg)
+        self.assertIn(rid_mid_1, msg)
+        self.assertNotIn(rid_old_1, msg)    # capped at MAX_OVERLAP_HINTS (3)
+        self.assertNotIn(rid_other, msg)
+        self.assertNotIn(rid_suffix, msg)   # xcalc.py must not match src/calc.py
+        self.assertNotIn("/workspace/repo", msg)  # PR-relative paths shown, not raw local prefix
+        self.assertLess(msg.index(rid_best_2), msg.index(rid_new_1))
+        self.assertLess(msg.index(rid_new_1), msg.index(rid_mid_1))
+
+    def test_commit_matching_ignores_non_commit_dry_run_failed_redacted_and_open_runs(self):
+        target = "deadbeef1234567890abcdef1234567890abcdef"
+        # 1. Non-commit / wrapped / dry-run / cherry-pick / revert shell commands.
+        for cmd in (
+            f"echo '[main {target[:7]}] fake'",
+            f"git commit --dry-run -m 'dry'; echo '[main {target[:7]}] fake'",
+            "bash -c \"git commit -m 'wrapped'\"",
+            "git cherry-pick abc1234",
+            "git revert abc1234",
+        ):
+            self._record_session(
+                prompt=f"Non-matching: {cmd[:24]}",
+                steps=[{"tool": "Bash", "args": {"command": cmd},
+                        "stdout": f"[main {target[:7]}] fake"}],
+            )
+        # 2. Failed git commit (ok=False).
+        self._record_session(
+            prompt="Failed commit.",
+            steps=[{"tool": "Bash", "args": {"command": "git commit -m 'fail'"},
+                    "ok": False, "stdout": f"[main {target[:7]}] fail"}],
+        )
+        # 3. Redacted git commit args (SECRET triggers signer redaction -> opened=False).
+        self._record_session(
+            prompt="Redacted commit.",
+            steps=[{"tool": "Bash", "args": {"command": f"git commit -m 'token {SECRET}'"},
+                    "stdout": f"[main {target[:7]}] redacted"}],
+        )
+        # 4. Open run with a real commit: skipped by default, matched only with --open.
+        rid_open = self._record_session(
+            prompt="Open commit run.",
+            steps=[{"tool": "Bash", "args": {"command": "git commit -m 'open'"},
+                    "stdout": f"[main {target[:7]}] open"}],
+            close=False,
+        )
+        with self.assertRaises(ValueError) as ctx:
+            proof.build(self.cfg, commits=[target], connect=self._connect, wait_s=0.05)
+        self.assertIn("no verified run matched", str(ctx.exception))
+        self.assertIn("1 open run skipped", str(ctx.exception))
+
+        doc_open = proof.build(self.cfg, commits=[target], include_open=True, connect=self._connect)
+        self.assertEqual(doc_open["runs"][0]["run_id"], rid_open)
+        self.assertEqual(doc_open["runs"][0]["matched_commits"], [target])
+
+    def test_commit_matching_rejects_vaultless_modes_and_stops_run_state_at_scan_cap(self):
+        sha = "55555551234567890abcdef1234567890abcdef1"
+        rid_old = self._record_session(
+            prompt="Older commit run.",
+            steps=[{"tool": "Bash", "args": {"command": "git commit -m 'old'"},
+                    "stdout": f"[main {sha[:7]}] old"}],
+        )
+        for i in range(4):
+            self._record_session(prompt=f"Newer run {i}.", steps=[{"tool": "Read", "args": {"file_path": f"f{i}.py"}}])
+
+        # --data-dir refuses commit matching immediately (no content vault).
+        code, out, err = _run_cli(["proof", "--data-dir", self.cfg["data_dir"], "--commits", sha])
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("cannot match commits without retained content", err)
+
+        # --pr flag was removed so tracekit proof makes zero network requests.
+        code_pr, _, err_pr = _run_cli(["proof", "--pr", "42"])
+        self.assertNotEqual(code_pr, 0)
+        self.assertIn("--pr", err_pr)
+
+        # Dev signer unavailable fails cleanly rather than reporting false 0-match.
+        with self.assertRaises(ValueError) as ctx_unavail:
+            proof.build(self.cfg, commits=[sha], connect=lambda: (_ for _ in ()).throw(OSError("down")))
+        self.assertIn("dev signer content vault is unavailable", str(ctx_unavail.exception))
+
+        # _run_state pass stops once max_scan_runs (2) eligible runs are found instead of reading all 5 runs.
+        with mock.patch.object(cli, "_run_state", wraps=cli._run_state) as m_state:
+            with self.assertRaises(ValueError) as ctx_cap:
+                proof.build(self.cfg, commits=[sha], connect=self._connect, max_scan_runs=2)
+        self.assertIn("cap 2", str(ctx_cap.exception))
+        # 1 call in cli.recent_runs (newest run is final) + 2 calls in _match_runs_by_commits (stopped at cap 2).
+        self.assertEqual(m_state.call_count, 3)
+
+        doc = proof.build(self.cfg, commits=[sha], connect=self._connect, max_scan_runs=10)
+        self.assertEqual(doc["runs"][0]["run_id"], rid_old)
+
+
+class ProofCommitMatchingInputTests(unittest.TestCase):
+    """Pure unit tests for commit parsing, option-injection guards, newline splitting, and overlap matching."""
+
+    def test_flag_conflicts_and_invalid_inputs_fail_closed(self):
+        dummy_cfg = {"data_dir": "/nonexistent"}
+        with self.assertRaises(ValueError):
+            proof.build(dummy_cfg, run_ids=["r1"], commits=["abcdef1"], connect=lambda: None)
+        for bad_commit in ("", "abc123", "zzzzzzz", "--all", "-n1", "main..--all", "..", "...",
+                           "main...HEAD", "main..", "..HEAD", "a..b..c", "main..HEAD\n"):
+            with self.subTest(bad_commit=bad_commit), self.assertRaises(ValueError):
+                proof._parse_commit_tokens([bad_commit])
+        # Valid two-dot range produces merge-base diff spec for overlap hints.
+        self.assertEqual(proof._parse_commit_tokens(["origin/main..HEAD"]),
+                         [("range", "origin/main..HEAD", "origin/main...HEAD")])
+
+    def test_git_commit_line_newline_splitting_and_helpers(self):
+        self.assertEqual(proof._result_texts({"kind": "hash", "sha256": "a" * 64, "bytes": 42}), [])
+        self.assertEqual(
+            proof._result_texts({"kind": "value", "value": {"stdout": "[main abcdef1] ok"}, "sha256": "b" * 64}),
+            ["[main abcdef1] ok"],
+        )
+        # Split strictly on \n: CR, U+0085, and U+2028 inside a commit subject must NOT start a new commit line.
+        sample = "\n".join([
+            "[main abcdef1] Subject\u2028[main deadbee] spoofed\u0085[main cafebab] spoofed\r[main 1111111] spoofed",
+            "[feat/a.b-1 (root-commit) 12345678] Root commit\r",
+            "[detached HEAD 9abcdef012] Detached commit",
+            "[main 2222222]no-space-after-bracket",
+            "[main abc123] Too short (6 hex)",
+            "prefix [main fedcba9] Not start of line",
+        ])
+        self.assertEqual(proof._commit_shas_from_texts([sample]), ["abcdef1", "12345678", "9abcdef012"])
+        self.assertTrue(proof._has_git_commit("git commit -m '--dry-run'"))
+        self.assertFalse(proof._has_git_commit("git commit --dry-run -m 'x'"))
+        self.assertFalse(proof._has_git_commit("bash -c \"git commit -m 'x'\""))
+        self.assertFalse(proof._has_git_commit("git cherry-pick abc1234"))
+        self.assertFalse(proof._has_git_commit("git revert abc1234"))
+        self.assertEqual(
+            proof._overlapping_files(
+                ["/workspace/proj/src/calc.py", "xcalc.py", r"C:\repo\tests\test_calc.py"],
+                ["src/calc.py", "tests/test_calc.py", "README.md"],
+            ),
+            ["src/calc.py", "tests/test_calc.py"],
+        )
