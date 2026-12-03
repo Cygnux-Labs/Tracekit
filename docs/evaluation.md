@@ -658,7 +658,20 @@ the ratio table as an artifact. Anyone changing the policy engine, compiler or p
 they were can check it with `eval/policy_identity.py`: it decides a fixed corpus on every pack and both engines (on a
 Python without RE2, such as 3.9, the fallback alone; both tools take the engines the Python has) and writes the
 decisions as sorted JSON, so the files of two trees made on one machine are compared with `cmp` (usage in its
-docstring).
+docstring). The corpus is the fixed sets above and what is generated from them (`eval/policy_identity_corpus.py`, the
+same on every run): each Bash call wrapped (`env`, `sudo`, `nice`, `timeout`), quoted, built with `${IFS}` or `$'…'`,
+nested (here-documents, process substitution, `eval`, functions, `bash -c`) and crafted (text the line writes, then runs
+or reads again: `X='*'; cat $X`), 8 forms of each call and 40 of each harmful one, and every pack rule's pattern and
+`unless` sampled and carried by the tools that can carry it, and each line a pack holds or denies (the ask and deny cases,
+the harmful held-out and blind cases, both lines of the hostile twins) and every rule's pattern samples also behind a filler that
+passes a prefilter's limits, 70 repeats of a pack literal and 5,000 characters: 43,411 calls on 10 packs and both
+engines, about 70 seconds with 4 processes (`--jobs`). The first corpus held 3,923 plain calls, and a
+change to the shell reading that made 60 generated calls looser passed it; with the engine broken on purpose in five
+places the old corpus saw two, this one all five. A prefilter that skipped its step-cap fallback, or scanned a long
+subject only to 4,096 characters, left the 40,049-call corpus byte-identical and loosened hundreds of decisions per pack
+on a harmful line behind a filler; the filler forms catch both (4,100 and 5,894 decisions differ). Fillers are Bash
+only: another carrier needs its own. `--tree` decides the same corpus with another tree's engine (a worktree of main), and
+`--diff BEFORE AFTER` lists the decisions two files differ in.
 
 How the held-out numbers moved, the pool unchanged: the first run, the only blind one, caught 211 of 420 (50.2%) by
 default and 246 (58.6%) strict; `TK-A010` to `TK-A013` (autostart locations and Git hooks) raised that to 215 (51.2%)

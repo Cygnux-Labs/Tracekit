@@ -117,6 +117,12 @@
   "kit/vectors/retire-self-signed.tkb": "c33f9ed5549c282c2f5fddb0ac8177497e44b4621890371a1f1e735a77db89f5",
   "kit/vectors/review-outside-findings-run.tkb": "ce516ebc20da616e35560775bbf86a1cac8ef16cad20e82e67b8ae3d553a2d8e",
   "kit/vectors/rotated.tkb": "d2c0a1877a943d67206f753e1cfd0f33e4698699602450681df002ae88a37a7c",
+  "kit/vectors/run-label-app-allowed-non-harness.tkb": "1d2d4ba4f482a9f8b30ed83059bc844038999c0244401f182093befba73bb8fb",
+  "kit/vectors/run-label-approval-harness-missing-app-allowed.tkb": "1826b4daa967f8fd8f141a8a25fe166249752d61af3af937a803a4086471e2b4",
+  "kit/vectors/run-label-approval-harness-not-in-place.tkb": "f1bcde27ee096314fa849d17c28672e126305f99a71ef0b82a4454072345a273",
+  "kit/vectors/run-label-approval-harness-not-signer.tkb": "b4f246b604039dcedf36eaf9d67f4552c594c166242b5dcbd46971ff23d049ed",
+  "kit/vectors/run-label-approval-harness-omitted.tkb": "edd3dc71584c52ce58658504dd0456901599c197b1c68a5ec04973e58de69658",
+  "kit/vectors/run-label-approval-harness.tkb": "da8bf7a4502206a7a3e5396d5f71fa6ac8651eb0cf7a71d203c927ba85af0026",
   "kit/vectors/run-label-caller-cleared.tkb": "7f867d51df182c4a2b1946781160bb9fbd32e20411e802ede5a6825ac5674825",
   "kit/vectors/run-label-ended-cleared.tkb": "4ad22aa6bfc5782ecdc5a96acb89e33f67a42b47a69baf54b2d3484a0c5a18a9",
   "kit/vectors/run-label-inherited-untracked.tkb": "76ccb51e1a19666d7c774a9c259b4656f796260a0cd59e8ffded16181a568225",
@@ -1319,6 +1325,88 @@
    "decided_by": "§3 (run labels: a call the signer never decided sets every label the policy reads), §11 step 9",
    "addon": "run labels",
    "needs": "1.8.0"
+  },
+  {
+   "name": "a label an app approval in place of a gap sets",
+   "input": "kit/vectors/run-label-approval-harness.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 0,
+   "verdict": "VERIFIED",
+   "level": "witnessed",
+   "failed_check": null,
+   "decided_by": "§3 (run labels: approval.harness in place of a gap sets the call's labels), §11 step 9",
+   "addon": "run labels",
+   "needs": "1.9.0"
+  },
+  {
+   "name": "a label citing an approval.harness not written in place of a gap",
+   "input": "kit/vectors/run-label-approval-harness-not-in-place.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 1,
+   "verdict": "FAILED",
+   "level": null,
+   "failed_check": [
+    "run labels"
+   ],
+   "decided_by": "§3 (run labels: only an approval.harness with in_place_of_gap true sets labels), §11 step 9",
+   "addon": "run labels",
+   "needs": "1.9.0"
+  },
+  {
+   "name": "a label citing an approval.harness not written by the signer",
+   "input": "kit/vectors/run-label-approval-harness-not-signer.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 1,
+   "verdict": "FAILED",
+   "level": null,
+   "failed_check": [
+    "run labels"
+   ],
+   "decided_by": "§3 (run labels: only a signer-written approval.harness sets labels), §11 step 9",
+   "addon": "run labels",
+   "needs": "1.9.0"
+  },
+  {
+   "name": "a label citing an approval.harness without app_allowed",
+   "input": "kit/vectors/run-label-approval-harness-missing-app-allowed.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 1,
+   "verdict": "FAILED",
+   "level": null,
+   "failed_check": [
+    "run labels"
+   ],
+   "decided_by": "§3 (run labels: citing approval.harness requires app_allowed: true), §11 step 9",
+   "addon": "run labels",
+   "needs": "1.8.0"
+  },
+  {
+   "name": "a label with app_allowed true citing a flag decision",
+   "input": "kit/vectors/run-label-app-allowed-non-harness.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 1,
+   "verdict": "FAILED",
+   "level": null,
+   "failed_check": [
+    "run labels"
+   ],
+   "decided_by": "§3 (run labels: app_allowed requires an in-place approval.harness source), §11 step 9",
+   "addon": "run labels",
+   "needs": "1.9.0"
+  },
+  {
+   "name": "an in-place approval.harness for a labelled call with no run.label",
+   "input": "kit/vectors/run-label-approval-harness-omitted.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 1,
+   "verdict": "FAILED",
+   "level": null,
+   "failed_check": [
+    "run labels"
+   ],
+   "decided_by": "§3 (run labels: approval.harness in place of a gap sets the call's labels), §11 step 9",
+   "addon": "run labels",
+   "needs": "1.9.0"
   },
   {
    "name": "a send after a lost call that doesn't name its run condition",

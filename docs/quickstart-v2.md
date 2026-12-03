@@ -289,7 +289,7 @@ Assurance: dev; records ed25519; checkpoint Ed25519 only (...); no witness cosig
 
 The signer finalises a run a few seconds after it closes; `tracekit export --v2 --run` waits up to 15 s for a run
 that is closing. A bundle exported before that verifies as `VERIFIED TO HEAD n (open)`, and the export says so (a
-line of text; `--json` has `"final": false`). A record signed by a key after the log retired that key fails the bundle and names the
+line of text; `--json` has `"final": false` and `"head_run_seq"`, the `n`). A record signed by a key after the log retired that key fails the bundle and names the
 record.
 
 The report (and `--json`) also lists tool calls by evidence tier (`tiers`), records by `args_source` (raw, parsed,

@@ -2370,11 +2370,14 @@ def _exit(harness, code, is_pre):
 
 def _person_options(line):
     """The ways a Person line (sdk.client.stopped's: look, allow once, refuse, each a command in backticks) can be
-    shown, longest first: all of it, without the look, then the allow alone. Whole commands only."""
+    shown, longest first: all of it, without the look, the allow with the refuse said as a change to it (a command with
+    a long interpreter path twice is more than fits), then the allow alone. Whole commands only."""
     clauses = re.split(r"(?<=`); ", line[len("Person: "):].removesuffix("."))
     allow = [c for c in clauses if c.startswith("allow once")]
+    refuse = ["refuse with `reject` in place of `approve`"] if allow and any(
+        c.startswith("refuse") for c in clauses) else []
     return list(dict.fromkeys(f"Person: {'; '.join(c)}." for c in (
-        clauses, [c for c in clauses if not c.startswith("look")], allow) if c))
+        clauses, [c for c in clauses if not c.startswith("look")], allow + refuse, allow) if c))
 
 
 def _unlook(line):

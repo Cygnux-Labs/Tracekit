@@ -943,7 +943,7 @@ class Bounded(unittest.TestCase):
 
     @pytest.mark.serial
     def test_hostile_text_is_read_in_linear_time(self):
-        for text in ("a/" * 300_000, "." * 600_000, "don't " * 100_000 + "billing.py", "‮" * 100_000,
+        for text in ("a/" * 300_000, "." * 600_000, "don't " * 100_000 + "billing.py", "\N{RIGHT-TO-LEFT OVERRIDE}" * 100_000,
                      "x" * 1_000_000, "<think>" * 50_000):
             recs, content = self.synthetic(2, text)
             t0 = time.perf_counter()

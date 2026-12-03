@@ -13,7 +13,7 @@ Each sentence is one of six kinds. Most calls are none of them: an ordinary allo
 | `ask` | a call is held and waits for you; or an agent approver handed a hold back to you | `Your agent is trying this and waits for you: <why> (<tool>). Are you sure? tracekit approvals show apr-…. Rules: <rule ids>.` A hold an agent approver may answer adds `If you don't answer within <N> s, an agent approver may decide; you will be told.` (`If you don't answer within <N> s, the AI approver may decide, relying on your approval of apr-…; you will be told.` when a precedent of yours covers it; N is `approvals.person_wait_s`); a rule in shadow mode says `An agent approver will only suggest what to do; you decide.` instead, and its suggestion comes as `An agent approver suggests you approve this: <why> (<tool>). It said: "<reason>" (model output). You decide: tracekit approvals show apr-….` ("The AI approver" names only the AI approver, `approval_agent`; any other agent approver is "An agent approver"). After it went back to you: `The AI approver handed this to you, saying "<reason>" (model output): <why> (<tool>). Are you sure? …` or `This is yours to decide (<the signer's reason>): <why> (<tool>). Are you sure? …`, the reason being the budget used up, the answers disagreeing, the earlier approval no longer counting, no agent answering within `agent_timeout_s`, and so on |
 | `deny` | the policy stopped a call; a hold expired with nobody's answer; or the AI approver said no | `Your agent tried this and Tracekit stopped it: <why> (<tool>). Rules: <rule ids>.` / `The AI approver rejected this and it did not run: <why> (<tool>). It said: "<reason>" (model output). …`. A hold that expired says one of four things, from the expiry's `reason` and who allowed it: `Nobody answered in time, so this call did not run: <why> (<tool>). …`; `A person (<id>) allowed this, but the agent didn't run it in time, so it did not run: …` (or `A break-glass approver (<id>)`, `The AI approver`, `An agent approver`); `The run ended before anyone answered, so this call did not run: …` (`<who> allowed this, but the run ended before the agent ran it, so it did not run: …` once someone had allowed it); `An incident hold ended this approval, so this call did not run: …` |
 | `doing` | a call that reads a secret, or that a run-condition rule names, is allowed to run; the AI approver allowed a held call; or a grant of yours released a call | `Your agent is reading a secret (<tool>). Rules: <rule ids>.` or `Your agent is doing something risky: <why> (<tool>). Rules: <rule ids>.` / `The AI approver allowed this: <why> (<tool>). It relied on your earlier approval apr-…. It said: "<reason>" (model output). Undo it before it runs: tracekit approvals revoke apr-….` (`An agent approver allowed this: …` for a rule's agent approver) / `Your agent is doing this without a stop: your grant <id> covers it (<tool>). Rules: <rule ids>.` |
-| `did` | that call, or a held call you approved, came back ok | `Your agent just did this: <what> (<tool>).` |
+| `did` | that call, or a held call you approved, came back ok (or a held call you allowed in the app came back, ok or with an error) | `Your agent just did this: <what> (<tool>).` (or `Your agent ran this after you allowed it in <app>, and it returned an error: <what> (<tool>).`) |
 | `gap` | the record has a gap | `The record has a gap: <reason>.` A call that ran against a hold or a deny says so. |
 | `incident` | an incident opened, a run held or quarantined, or an identity suspended ([incidents](incidents.md)) | `Tracekit incident opened: <trigger>. Rules: <rule ids>.` |
 
@@ -45,8 +45,7 @@ word (`approval.harness`, [format](format-v2.md#3-events)), not as an approval: 
 allowed it in Claude Code, and the viewer says "allowed by you in Claude Code (the app's word)". No gap and no incident
 are written for it, and the hold's approval request is closed, so nothing is left to answer. That holds for a same-user signer (the dev signer): there nothing is proof against the agent anyway, and only when no one answered the hold in Tracekit and no incident holds the call; a rejected hold or an incident's keeps its gap and incident.
 A signer that is not same-user (system mode, a server) still writes the call's `executed_against_policy` gap and
-incident, and the record keeps the claim beside them; so does a call whose rules set a run label (the label is set from
-the gap's record).
+incident, and the record keeps the claim beside them.
 
 ## Where it goes
 
@@ -57,6 +56,8 @@ By default the dev signer tells you in two places, both with the link: **the age
 | Feed | each sentence as a JSON line (`ts`, `text`) in `<data_dir>/notices.jsonl` (0600), which `tracekit watch` prints, with the whole link; on a terminal each link is a hyperlink that opens whole even where it wraps | the dev signer has it on; `feed: true` | `feed: false` (the dev signer's feed stays on) |
 | Desktop | text only, no link: a notification on the machine the signer runs on, `osascript` on macOS, `notify-send` on Linux where it is installed; none on Windows. A click on it opens nothing (macOS gives it to Script Editor), so it ends `Open it: tracekit view --dev` (an ask names its own command) and is cut at a word, 200 characters | `TRACEKIT_NOTIFY=1` (also `on`, `true`, `yes`) for the dev signer; `desktop: true` in `signer.yaml` | the dev signer: leave it off, as it is by default; `TRACEKIT_NOTIFY=0` (also `off`, `false`, `no`) in the signer's environment turns it off whatever `signer.yaml` says |
 | Slack | the sentences as a Slack message, escaped, through an incoming-webhook URL | `slack: {secret_file: slack.url}` | leave `slack` out |
+| Discord | the sentences as a Discord webhook message, without the viewer token, Markdown/mention-escaped (`allowed_mentions` disabled, `flags: 4` suppressing embeds, split at 2,000 characters), through an `https://` webhook URL | `discord: {secret_file: discord.url}` | leave `discord` out |
+| Email | the selected sentences as plain-text lines in an email, without the viewer token | `email: {server: smtp.example.org, from: tracekit@example.org, to: ops@example.org}` | leave `email` out |
 
 In `signer.yaml`:
 
@@ -67,18 +68,44 @@ notices:
   feed: true
   slack:
     secret_file: slack.url     # relative to signer.yaml; holds the Slack incoming-webhook URL (https)
+  discord:
+    secret_file: discord.url   # relative to signer.yaml; holds the Discord webhook URL (https), chmod 600 on Unix
+    events: [ask]              # default: [ask]; any non-empty subset of the six kinds above
+  email:
+    server: smtp.example.org
+    port: 587                    # default: 587 for starttls, 465 for tls, 25 for none
+    from: tracekit@example.org
+    to: ops@example.org
+    events: [ask]                # default: ask; any of the six kinds above
+    security: starttls           # starttls (default), tls, or none (loopback only)
+    secret_file: smtp.secret     # optional AUTH; chmod 600; username then password, one per line
 ```
 
+Paths are relative to `signer.yaml`. SMTP credentials are accepted only from `secret_file`, never inline; on Unix the
+file must not be readable by group or other users (`chmod 600 smtp.secret`). A `secret_file` cannot be used with
+`security: none`: a loopback relay needs no AUTH, and AUTH is allowed only over TLS. Email uses verified TLS by default;
+`security: none` is accepted only for `localhost`, `127.0.0.1` or `::1`. Email and Discord each take their own non-empty
+`events` list, defaulting to `[ask]`; the top-level `notices.events` list does not apply to them, so a top-level
+`events: [deny]` still sends asks to email and Discord. After every email batch, the sender waits 30 seconds before taking the next batch,
+so up to 100 waiting notices can share it; a newly queued ask ends that wait, and asks come first in each email. SMTP
+5xx refusal is permanent; 4xx, connection and TLS failures are retried. The signer warns once when delivery starts
+failing and again only after a successful delivery has cleared the failure.
+
 With no `notices` section a signer tells no one. With one, each channel is off unless named (`desktop` and `feed` default to
-false). The signer refuses to start on an unknown key or kind, or when the Slack file doesn't hold an https URL. The dev
-signer (`tracekit up`, or the first hook) has no `signer.yaml`: it tells with the feed, all six kinds, and with the desktop only under `TRACEKIT_NOTIFY=1`.
+false). The signer refuses to start on an unknown key or kind, when `discord:` has no value or empty `events`, when the Slack or
+Discord file holds non-ASCII/whitespace/control characters or doesn't hold an https URL (for Discord,
+`/api/webhooks/<id>/<token>`), when on Unix the Discord or SMTP secret file is readable by group or other users (`chmod 600`),
+`security: none` is off loopback, or a server or address is not one host or one mailbox. The dev signer (`tracekit up`, or the first hook) has no `signer.yaml`: it tells with the feed, all six kinds, and with the desktop only under `TRACEKIT_NOTIFY=1`.
 
 `tracekit watch` follows the feed of the dev signer (`--data-dir DIR` another signer's) and prints each sentence as it comes,
 as `HH:MM:SS sentence`, from the end of the file. `tracekit watch --all` prints what was told before, then follows too; stop
 either with Ctrl-C. It first says on stderr which file it follows and whether anything has been told yet, so an empty feed isn't silence. Nothing in Tracekit trims the feed file.
 
 Delivery is the [webhook](webhooks.md) sender's: a queue off the signer's writer, so a slow channel never holds up a call;
-Slack is retried as a webhook is, and a sentence that is not delivered is counted in
+Slack and Discord are retried as a webhook is (a large Discord batch goes out as several messages of at most 2,000 characters
+each, cutting overlong lines in the middle so the sentence tail and `[see it: …]` link stay intact, retrying from the failed
+chunk rather than resending earlier ones, and waiting the server's `Retry-After` capped at 30 s on HTTP `429`), and email is
+retried too except for a permanent SMTP 5xx, counted as `refused`; only undelivered notices are counted in
 `tracekit_signer_webhook_dropped_total` ([observability](observability.md)). Delivery is best effort: the signed log is
 the evidence, the notice is a pointer to it.
 
@@ -93,8 +120,8 @@ The dev signer starts that viewer for you, in the background, when it starts:
 - It listens on `127.0.0.1` only, on port 7778 (`TRACEKIT_VIEW_PORT` changes it). A viewer already answering on the port is
   reused; if something else holds the port there is no viewer and no link.
 - Every request needs a token. The signer makes it once, in `<data_dir>/view.token` (0600), and writes the address with it to
-  `<data_dir>/view.url`. The feed's and the agent's window's links carry the token, so a link opens straight away on a click; a Slack link has none,
-  because Slack isn't where a token belongs (and `127.0.0.1` only opens on your own machine).
+  `<data_dir>/view.url`. The feed's and the agent's window's links carry the token, so a link opens straight away on a click; Slack, Discord and email links have none,
+  because shared or remote channels aren't where a token belongs (and `127.0.0.1` only opens on your own machine).
 - The viewer's own output goes to `<data_dir>/view.log`: read it when no link appears. Starting can take up to 60 s on a slow
   machine; until the address file exists, sentences say ``[see it: run `tracekit view --dev`]``, the command that opens the
   same view.

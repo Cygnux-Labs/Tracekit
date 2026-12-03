@@ -44,7 +44,11 @@ OTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer%20tk_..." python my_agen
 | Anything else | HTTP, DB, framework internals | counted and skipped |
 
 Each trace is one run, `otel:<service.name>:<trace_id>` (prefixed `remote:<client>:` through the gateway). A
-`run.start` is written the first time a trace is seen, with the policy snapshot attached.
+`run.start` is written the first time a trace is seen, with the policy snapshot attached. A name an exporter gives (the
+agent's, the service's, a tool's) is recorded as sent, cut at 200 characters (the agent's name at 128), except that a
+lone surrogate in an imported name or value is recorded as U+FFFD (it can't be signed). Control and direction characters (an escape, U+202E) are kept in the record;
+the viewer shows them escaped. OTLP/JSON is UTF-8: a JSON body in any other encoding (UTF-16, UTF-32) is refused with
+HTTP 400.
 
 The Vercel AI SDK's spans need no mapping: with `experimental_telemetry` enabled they go to the receiver unchanged.
 Provider calls (`ai.*.doGenerate`, `ai.*.doStream`) become model exchanges with the tool calls they requested and token

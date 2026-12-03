@@ -84,7 +84,7 @@ text (lessons.verified). TRACEKIT_LESSONS=0 turns it off; a failure gives nothin
 Claude Code's person is told what the policy's decisions don't say by themselves, one systemMessage line per call (the
 first of TOLD): a read of a secret that ran, a held call that ran after a person approved it, the signer not answering
 and answering again; at Stop, the session's summary (_summary). Every harness's person is told by the signer's own
-notices as well (tracekit.signer.notice: a desktop notification, `tracekit watch`, Slack).
+notices as well (tracekit.signer.notice: a desktop notification, `tracekit watch`, Slack or email).
 
 A signer of another Tracekit version than this hook's is told to the person once per session (_skew), on an event the
 hook lets through, with what to run (skew_notice); the client's warning about it is not printed.
@@ -361,14 +361,41 @@ def _may_ask(client, p):
         and not system_signer(client.signer)
 
 
+def _read(path):
+    """A session state file (the tally, a call's state), or None. The agent can write these files: one that doesn't
+    parse reads as missing, never as the hook's own error."""
+    try:
+        return _load(path)
+    except (ValueError, RecursionError):
+        return None
+
+
+def _tally(sid):
+    """The session's tally (TALLY); one that isn't a JSON object reads as empty."""
+    t = _read(_state(sid, TALLY))
+    return t if isinstance(t, dict) else {}
+
+
 def _bump(sid, change):
     """Change the session's tally (TALLY) under the session lock, as _run sends under it."""
     with open(_state(sid)[:-len(".json")] + ".lock", "a") as lk:
         lock_file(lk)
-        path = _state(sid, TALLY)
-        t = _load(path) or {}
+        t = _tally(sid)
         change(t)
-        files.write_json(path, t)
+        files.write_json(_state(sid, TALLY), t)
+
+
+def _count_stopped(t, tid, tool, args):
+    """Add one stopped call to the tally `t`, once per call: a harness may decide one call twice under one tool call id
+    (CodeBuddy Code's deferred tools). Two different calls that share an id (a model that writes its own) count as two;
+    the same call under the same id counts once, as the harness gives the two no other difference.
+    lean: it remembers the last 1,000 calls, so one decided again after 1,000 others counts again; never in practice"""
+    key = [tid, event_hash({"tool": tool, "args": args})]   # (_event refuses an event without a tool_use_id)
+    ids, n = t.get("stopped_ids"), t.get("stopped")
+    ids = ids if isinstance(ids, list) else []   # the tally is a file the agent can write
+    if key not in ids:
+        t["stopped"] = (n if isinstance(n, int) else 0) + 1
+        t["stopped_ids"] = [*ids, key][-1000:]
 
 
 def _count(t, tool, args, risky, ok=True):
@@ -392,7 +419,7 @@ def _open_calls(sid):
     st = _load(_state(sid))
     if not st:
         return []
-    calls = [(path, _load(path)) for path in glob.glob(glob.escape(_state(sid)[:-len(".json")]) + ".*.json")]
+    calls = [(path, _read(path)) for path in glob.glob(glob.escape(_state(sid)[:-len(".json")]) + ".*.json")]
     return [(path, c) for path, c in calls if isinstance(c, dict) and c.get("run_id") == st["run_id"]
             and "tool_call_id" in c]
 
@@ -405,7 +432,7 @@ def _unanswered(sid):
 
 def _so_far(sid):
     """What `_summary` reads from the session's own state files: its tally and the calls its prompt left unanswered."""
-    return _load(_state(sid, TALLY)) or {}, _unanswered(sid)
+    return _tally(sid), _unanswered(sid)
 
 
 def _summary(client, run, sid, so_far=None):
@@ -684,7 +711,8 @@ def _spool_outage(sid, p, name, seq, decision, why):
         kept = _spool_keep(sid, _spool_fields(p, name, decision, why), used, seq if used else None)
         with contextlib.suppress(OSError):   # (the turn's summary counts the call the hook stopped, or let run, as a live one)
             if decision == "blocked":
-                _bump(sid, lambda t: t.update(stopped=t.get("stopped", 0) + 1))
+                _bump(sid, lambda t: _count_stopped(t, p.get("tool_use_id"), p.get("tool_name") or "?",
+                                                    p.get("tool_input")))
             elif name in ("PostToolUse", "PostToolUseFailure") and kept[0] and _outcome(p)[1]:
                 _bump(sid, lambda t: _count(t, p.get("tool_name"), p.get("tool_input"), None))
         return kept
@@ -1115,7 +1143,7 @@ def _pre(client, p, sid, tid, end=None):
         cap()
         _not_run(client, sid, tid, msg, event_hash({"tool": tool, "args": args}), refused)
         with contextlib.suppress(OSError):   # (the summary's count: no reason to let the call run)
-            _bump(sid, lambda t: t.update(stopped=t.get("stopped", 0) + 1))
+            _bump(sid, lambda t: _count_stopped(t, tid, tool, args))
         return _block(msg, _what(tool, args), _at(run, d))
 
     def keep(**more):
@@ -1726,7 +1754,7 @@ def _unfinished(client, sid):
     or whose transcript can't be read) is completed as an error, so the signer doesn't write a decided_not_completed
     gap for each; a prompted one that ran gets the signer's executed_against_policy gap."""
     for path in glob.glob(glob.escape(_state(sid)[:-len(".json")]) + ".*.json"):
-        call, st = _load(path), _load(_state(sid))
+        call, st = _read(path), _load(_state(sid))
         if isinstance(call, dict) and st and call.get("run_id") == st["run_id"] and "tool_call_id" in call:
             try:
                 why = call.get("prompted") and call.get("approval_id") and _unrun_reason(

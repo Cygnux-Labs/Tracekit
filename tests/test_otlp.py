@@ -320,6 +320,35 @@ class Mapping(unittest.TestCase):
 
 
 class ReceiverSemantics(unittest.TestCase):
+    def test_a_json_body_that_is_not_utf8_is_a_bad_request(self):
+        text = json.dumps(payload(span("3333333333333333", "t", {"gen_ai.agent.name": "a\ud800b"}, parent=None)))
+        for enc in ("utf-16-le", "utf-16", "utf-32"):
+            with self.subTest(enc=enc):
+                sink = FakeSink()
+                code, _, out = otlp.handle_traces(otlp.Receiver(sink, mapper()), text.encode(enc), "application/json", None)
+                self.assertEqual(code, 400)
+                self.assertIn(b"UTF-8", out)
+                self.assertEqual(sink.events, [])
+        code, _, out = otlp.handle_traces(otlp.Receiver(FakeSink(), mapper()), b'{"resourceSpans": [],}',
+                                          "application/json", None)
+        self.assertEqual(code, 400)
+        self.assertNotIn(b"UTF-8", out)   # a UTF-8 body's syntax error isn't blamed on its encoding
+
+    def test_a_name_an_exporter_gives_is_kept_as_sent_but_for_a_lone_surrogate(self):
+        """A lone surrogate (it can't be canonicalised) is replaced; a control or bidi character is kept as sent."""
+        for bad, clean in (("a\ud800b", "a\N{REPLACEMENT CHARACTER}b"), ("a\x1bb", "a\x1bb"),
+                           ("a\N{RIGHT-TO-LEFT OVERRIDE}b", "a\N{RIGHT-TO-LEFT OVERRIDE}b"), ("a\nb", "a\nb")):
+            with self.subTest(bad=bad):
+                sink = FakeSink()
+                data = json.dumps(payload(span("3333333333333333", "t", {"gen_ai.operation.name": "execute_tool",
+                                                                          "gen_ai.tool.name": bad, "gen_ai.agent.name": bad},
+                                               parent=None), service=bad)).encode()
+                code, _, _ = otlp.handle_traces(otlp.Receiver(sink, mapper()), data, "application/json", None)
+                self.assertEqual(code, 200)
+                [start] = [e for e, _ in sink.events if e["type"] == "run.start"]
+                [call] = [e for e, _ in sink.events if e["type"] == "tool.call"]
+                self.assertEqual((start["data"]["agent"]["name"], call["data"]["name"]), (clean, clean))
+
     def test_retries_do_not_duplicate_evidence(self):
         sink = FakeSink()
         r = otlp.Receiver(sink, mapper())

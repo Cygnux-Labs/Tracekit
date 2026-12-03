@@ -21,6 +21,7 @@ tracekit report --share --since 7d     # the week's counts, to post
 
 ```text
 Tracekit 1.8.1 field report (tracekit report --share): 7 days
+claude-code, codex and other agents ran 31 runs and 18,204 calls over 7 days. They were asked 58 times, and you answered none; the run's own user approved 12 and rejected 5; 12 ran and 46 did not run. Tracekit denied 92 calls. The record of every run checks out, with 14 gaps noted (something may be missing).
 Integrity: the store verified, 31 of 31 runs verify
 Runs that verify, by agent: claude-code 27, codex 2, other 2
 Tool calls: 18,204   allow 15,733, flag 2,318, ask 61, deny 92
@@ -67,7 +68,7 @@ of the calls it matched, marked as `report --share` marks it.
 
 | `--share` prints | It never prints |
 |---|---|
-| The Tracekit version, and the window's length in days (no date or time) | The store's or the transcripts' path, the policy file, the trust note, the tenant |
+| The Tracekit version, the window's length in days (no date or time), and an opening summary built only from these counts | The store's or the transcripts' path, the policy file, the trust note, the tenant |
 | Whether the store verifies, and how many runs do (`report`) | A run id, a session id, a user id or any identity |
 | The runs that verify, by agent: Tracekit's own names, every other as `other` (`report`); the number of sessions (`audit`) | A tool's arguments, a command, a path or a URL it touched |
 | Tool calls by decision: allow, flag, ask, deny | An example call, a rule's description, a hold's reason or who answered it |

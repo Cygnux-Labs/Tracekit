@@ -145,8 +145,9 @@ class WorkingTree(unittest.TestCase):
         self.git("add", ".")
         self.git("commit", "-qm", "hook")
         elsewhere = {"GIT_DIR": os.path.join(d, "another repository")}   # as a git hook sets it: git ignores it here
+        # the thin client is in the real tree and would start its helper from there: this tests the hook it falls back to
         with mock.patch.object(install, "ROOT", self.tree), mock.patch("importlib.util.find_spec", return_value=None), \
-                mock.patch.dict(os.environ, elsewhere):
+                mock.patch.dict(os.environ, elsewhere), mock.patch.object(install, "HELPER_PLATFORM", False):
             pre, stop = (install._hook_command(install.V2_HOOK, args=(ev,), pre=ev == "PreToolUse")
                          for ev in ("PreToolUse", "Stop"))
             for module, args, flags in ((install.V2_HOOKS[1], ("codex", "PreToolUse"), "--dev --v2 --agent codex"),

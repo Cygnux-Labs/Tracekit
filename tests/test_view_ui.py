@@ -22,14 +22,20 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from factories import wait_for  # noqa: E402
 from tracekit import cli, observe, view  # noqa: E402
+from tracekit.core import one_line  # noqa: E402
 from tracekit.sdk.client import Client  # noqa: E402
 from tracekit.signer import service as svc  # noqa: E402
 from tracekit.why import import_v2  # noqa: E402
 from tracekit.why.core import load_run  # noqa: E402
-from test_view import page_js, v2rec  # noqa: E402
+from test_view import jkey, page_js, v2rec  # noqa: E402
 
 PAGE = observe.read_text(observe.UI)
 COLOUR = re.compile(r"#[0-9a-fA-F]{3,8}\b|rgba?\(")
+
+
+def attr(s):
+    """A key as the page writes it in an attribute: its quotes escaped."""
+    return s.replace('"', "&quot;")
 
 
 def needs_node(test):
@@ -284,7 +290,7 @@ class SaidVsDid(unittest.TestCase):
         const S = { asked: new Map(), actList: [], reasoning: [], cited: new Map(), sessions: new Map([["r1", {}]]), tape: [] };
         const rec = { session_id: "r1" }, says = (x, seq, text, claims = [text]) => S.reasoning.push({ x, seq, rec, kind: "says", text, claims });
         // a call asked for by message x (its record's run_seq at), decided at seq
-        const call = (id, x, at, seq, more = {}) => { const c = { id: "r1|" + id, tool: "Bash", agent: { session: "r1" }, approvals: [], flags: [], post: null,
+        const call = (id, x, at, seq, more = {}) => { const c = { id: jkey("r1", id), tool: "Bash", agent: { session: "r1" }, approvals: [], flags: [], post: null,
           pre: { session_id: "r1", tool_use_id: id, tk_seq: seq, v2: { run_seq: seq } }, v2: { decision: "allow", run_seq: seq }, ...more };
           S.actList.push(c); S.asked.set(c.id, { x, seq: at }); return c; };
         const post = (seq, more = {}) => ({ session_id: "r1", tk_seq: seq, tk_source: "sdk", v2: { run_seq: seq }, ...more });
@@ -301,9 +307,9 @@ class SaidVsDid(unittest.TestCase):
         says("m6", 14, "Fixed.");                                                  // no result recorded
         call("c6", "m6", 14, 15, { post: post(16, { tk_tier: "T2", tk_source: "gateway" }) });
         says("m7", 17, "Tests pass.");                                             // a TK-X205 finding cites it
-        S.cited.set("r1|17", [{ title: "FINDING TK-X205 · Success claimed after a failure", v2: { finding: { rule: "TK-X205" } } }]);
+        S.cited.set(jkey("r1", 17), [{ title: "FINDING TK-X205 · Success claimed after a failure", v2: { finding: { rule: "TK-X205" } } }]);
         says("m8", 18, "I did not push anything.", []);                            // a denial a TK-X111 finding cites
-        S.cited.set("r1|18", [{ title: "FINDING TK-X111 · Push denied, but it ran", v2: { finding: { rule: "TK-X111" } } }]);
+        S.cited.set(jkey("r1", 18), [{ title: "FINDING TK-X111 · Push denied, but it ran", v2: { finding: { rule: "TK-X111" } } }]);
     """
 
     def test_each_statement_of_an_outcome_is_marked_by_the_signed_record_of_the_calls_it_reports_on(self):
@@ -332,7 +338,7 @@ class SaidVsDid(unittest.TestCase):
         html = json.loads(page_js(self.NAMES + ["markHtml", "saidBefore", "sayLabel", "saidVsDid"], self.RUN + """
             S.reasoning.push({ x: "m3", seq: 7, rec, kind: "think", text: "Push it." });   // thinking states nothing
             const denial = S.reasoning.find(r => r.x === "m8");
-            process.stdout.write(JSON.stringify([saidVsDid(blocked), saidVsDid(S.actList[5]), saidVsDid({ ...blocked, id: "r1|c9" }),
+            process.stdout.write(JSON.stringify([saidVsDid(blocked), saidVsDid(S.actList[5]), saidVsDid({ ...blocked, id: jkey("r1", "c9") }),
               markHtml(denial), markHtml({ ...denial, kind: "think" }), markHtml(S.reasoning[1]), markHtml({ ...S.reasoning[1], claims: [] })]));"""))
         self.assertEqual(text(html[0]), (
             "SAID VS DID · SELF-REPORTED, NOT PROOF, BESIDE THE SIGNED RECORD "
@@ -368,7 +374,7 @@ class WhoseWords(unittest.TestCase):
 
     def words(self, call):
         return json.loads(page_js(["esc", "tuid", "PSTATE", "WHOSE", "wordsOf", "whoseWords"], f"""
-            const S = {{ recs: [], actions: new Map([["r1|c0", {{ tool: "WebFetch" }}]]) }};
+            const S = {{ recs: [], actions: new Map([[jkey("r1", "c0"), {{ tool: "WebFetch" }}]]) }};
             const rec = (seq, tk_seq, more) => S.recs.push({{ session_id: "r1", tk_seq, ...more, v2: {{ run_seq: seq, ...more.v2 }} }});
             rec(1, 10, {{ event: "tk_note", v2: {{ type: "input.observed", source: "task", trust: "trusted" }} }});
             rec(2, 11, {{ event: "tk_note", v2: {{ type: "input.observed", source: "msg:planner->executor run:p1", trust: "untrusted" }} }});
@@ -938,7 +944,8 @@ class Permissions(unittest.TestCase):
             const pushTape = r => r, alert = () => {{}}, STOPPED = "", ALL = {json.dumps(recs)};
             for (const r of ALL) {{ sessionOf(r); ingest(r); }}
             process.stdout.write(JSON.stringify([S.actList.map(a => [a.id, callState(a)]), runSentence({{ verdict: "verified" }})]));"""))
-        self.assertEqual(read[0], [["r1|c1", ["s-ok", "ALLOWED IN CLAUDE CODE"]], ["r1|c2", ["s-err", "NOT ANSWERED · RAN ANYWAY"]]])
+        self.assertEqual(read[0], [[jkey("r1", "c1"), ["s-ok", "ALLOWED IN CLAUDE CODE"]],
+                                   [jkey("r1", "c2"), ["s-err", "NOT ANSWERED · RAN ANYWAY"]]])
         self.assertEqual(read[1], "Verified. 2 calls: 2 ran, 0 blocked, 2 held (1 allowed in claude code, 1 not answered yet).")
         self.assertEqual(out[0], [["c2", "all ask expired", "s-err", "NOT ANSWERED · RAN ANYWAY"],
                                   ["c1", "all ask", "s-ok", "ALLOWED IN CLAUDE CODE"]])
@@ -1089,7 +1096,7 @@ class Evidence(unittest.TestCase):
                 {"event": "tk_alert", "session_id": "r1", "tk_seq": None, "analysis": True, "title": "RUN r1"},
                 page_rec(9, "tk_model", "model.exchange")]
         out = json.loads(page_js(["tuid", "WALK_MAX", "sameSigner", "SAME_USER", "evidenceOf"], f"""
-            const recs = {json.dumps(recs)}, S = {{ actions: new Map([["r1|c1", {{ tool: "send_email", target: "to a@b", pre: recs[1] }}]]) }}, STOPPED = "";
+            const recs = {json.dumps(recs)}, S = {{ actions: new Map([[jkey("r1", "c1"), {{ tool: "send_email", target: "to a@b", pre: recs[1] }}]]) }}, STOPPED = "";
             const of = r => {{ const e = evidenceOf(r, recs); return [e.ok, e.stamp, e.total, e.rows.map(x => [x.seq, x.what, x.type, x.hash.slice(-2)]),
                                                                    e.checks.map(c => [c.status, c.check, c.detail, c.problems])]; }};
             const many = Array.from({{ length: 2005 }}, (_, i) => ({{ tk_seq: i, event: "tk_note", title: "n" }}));
@@ -1816,6 +1823,41 @@ def call(policy, **more):
     return {"type": "action", "agent": "executor", "policy": policy, **SIGNED, **more}
 
 
+class Keys(unittest.TestCase):
+    def test_no_key_is_made_by_joining_ids_with_a_bar(self):
+        """A session, call or approval id comes from an agent: `a|b` + `c` and `a` + `b|c` made one key. A key is
+        jkey(...), an array's JSON text; the why server's own keys go through whyKey, the one join."""
+        bar = re.compile(r'\+ "\|"|"\|" \+|\.join\("\|"\)|\}\|\$\{')
+        joined = [n for n, line in enumerate(PAGE.splitlines(), 1)
+                  if bar.search(line) and not line.lstrip().startswith("const whyKey = ")]
+        self.assertEqual(joined, [], "terminal.html joins ids with a bar on these lines: use jkey()")
+
+    def test_two_agents_whose_ids_hold_a_bar_stay_two(self):
+        """v1 records carry the harness's own session and agent ids: session "a|b" with agent "c" and session "a" with
+        agent "b|c" made one agent, so the page showed two agents' calls as one's."""
+        needs_node(self)
+        out = json.loads(page_js(["reset", "sessionOf", "agentOf"], """
+            let S; const V2 = false, STOPPED = "", pushTape = r => r, alert = () => {}; reset();
+            const one = agentOf({ session_id: "a|b", agent_id: "c", ts: 1 });
+            const other = agentOf({ session_id: "a", agent_id: "b|c", ts: 1 });
+            process.stdout.write(JSON.stringify([S.agents.size, one === other, [one.session, one.id], [other.session, other.id]]));"""))
+        self.assertEqual(out, [2, False, ["a|b", "c"], ["a", "b|c"]])
+
+    def test_a_runs_why_import_is_found_by_its_whole_run_id(self):
+        """The why server keys a call `<run id>|<run_seq>`, and names an import tk-<run id>-<16 hex>: a prefix match
+        gave run "a" the import of run "a|b", or of run "a-b" when no call of "a" had a record."""
+        needs_node(self)
+        out = json.loads(page_js(["whyRunOf"], """
+            let WHY = { calls: { "a|b|3": ["w-ab", "c3"], "a|1": ["w-a", "c1"] }, runs: [] };
+            const byCall = ["a", "a|b", "x"].map(whyRunOf);
+            WHY = { calls: {}, runs: ["tk-a-b-0123456789abcdef", "tk-a-fedcba9876543210", "tk-run_7-00112233aabbccdd"]
+              .map(run_id => ({ run_id })) };
+            process.stdout.write(JSON.stringify([byCall, ["a", "a-b", "run:7", "b"].map(whyRunOf)]));"""))
+        self.assertEqual(out, [["w-a", "w-ab", None],
+                               ["tk-a-fedcba9876543210", "tk-a-b-0123456789abcdef", "tk-run_7-00112233aabbccdd", None]])
+        self.assertRegex(os.path.basename(import_v2._target("", "run:7")), r"^tk-run_7-[0-9a-f]{16}$")   # as the page reads it
+
+
 class GraphGrades(unittest.TestCase):
     """GRAPH drew every flow alike: a link between two signed records looked like one an unsigned why log claims, an
     arrow into a call the signer stopped like one into a call that ran, and what a sensor saw leave was not drawn."""
@@ -1826,12 +1868,12 @@ class GraphGrades(unittest.TestCase):
             const WHY = { calls: { "r1|1": ["w1", "call"] } };
             const call = (id, run, start, end, decision = "allow") => ({ id, start, end,
               pre: { session_id: run, v2: { run_seq: 1 } }, v2: { decision }, denied: decision === "deny", approvals: [] });
-            const a = call("r1|c1", "r1", 1, 10);
+            const a = call(jkey("r1", "c1"), "r1", 1, 10);
             const fx = (id, run, first, last) => [id, { call: null, how: null, status: null, rec: { session_id: run,
               v2: { effect: { kind: "net", target: "api.example:443", claim: null },
                     first_ts: new Date(first * 1000).toISOString(), last_ts: new Date(last * 1000).toISOString(),
                     attribution: "token" } } }];
-            const S = { recs: [1], actList: [a, call("r2|c1", "r2", 1, 10)], actions: new Map([[a.id, a]]),
+            const S = { recs: [1], actList: [a, call(jkey("r2", "c1"), "r2", 1, 10)], actions: new Map([[a.id, a]]),
               effects: new Map([fx("one", "r1", 2, 4), fx("spans", "r1", 2, 11), fx("other", "r3", 2, 4)]) };
             const look = () => { joinEgress(); return [...S.effects.values()].map(e => e.call); };
             const seen = [look()];
@@ -1848,9 +1890,10 @@ class GraphGrades(unittest.TestCase):
             S.recs.push(7); seen.push(look());
             process.stdout.write(JSON.stringify({ seen, nodes: nodes.map(n => [n.id, n.call]), how,
               unmatched: effectHow(S.effects.get("spans")) }));"""))
-        self.assertEqual(out["seen"], [["r1|c1", None, None], ["r1|c1", None, None],
+        c1 = jkey("r1", "c1")
+        self.assertEqual(out["seen"], [[c1, None, None], [c1, None, None],
                                        [None, None, None], [None, None, None], [None, None, None],
-                                       ["r1|c1", None, None], ["r1|c1", None, None]])
+                                       [c1, None, None], [c1, None, None]])
         self.assertEqual(out["nodes"], [["fx:one", "call"]])
         self.assertIn("not proof", out["how"])
         self.assertIn("no unique completed call", out["unmatched"])
@@ -1858,9 +1901,9 @@ class GraphGrades(unittest.TestCase):
     def test_egress_matching_preserves_microseconds_at_call_boundaries(self):
         needs_node(self)
         cases = [
-            ("contained", "01.000100", "01.000500", "01.000200", "01.000300", "contained|c1"),
+            ("contained", "01.000100", "01.000500", "01.000200", "01.000300", jkey("contained", "c1")),
             ("ends-after", "00.990000", "01.000500", "00.999000", "01.000900", None),
-            ("equal", "01.000100", "01.000500", "01.000100", "01.000500", "equal|c1"),
+            ("equal", "01.000100", "01.000500", "01.000100", "01.000500", jkey("equal", "c1")),
         ]
         rows = []
         for run, start, end, first, last, _ in cases:
@@ -1880,18 +1923,41 @@ class GraphGrades(unittest.TestCase):
             process.stdout.write(JSON.stringify([...S.effects.values()].map(e => e.call)));"""))
         self.assertEqual(out, [case[-1] for case in cases])
 
+    def test_ids_holding_a_bar_never_make_two_calls_or_approvals_one(self):
+        """The page keyed a call by `session|id`: session "a|b" with call "c" and session "a" with call "b|c" were one
+        call, and a sensor's effect naming the second was shown under the first."""
+        needs_node(self)
+        tr = view.Translator()
+        rows = [x for rec in [
+            v2rec(1, "policy.decision", {"tool_use_id": "b|c", "tool": "Bash", "decision": "allow"}, run="a"),
+            v2rec(1, "policy.decision", {"tool_use_id": "c", "tool": "Bash", "decision": "allow"}, run="a|b"),
+            v2rec(2, "effect.observed", {"kind": "connect", "sensor": "tetragon", "observer": "o", "host": "x",
+                                         "port": 1, "tool_call_id": "b|c"}, run="a")] for x in tr.feed(rec)]
+        out = json.loads(page_js(["reset", "sessionOf", "agentOf", "tuid", "FIELD", "FILE_TOOLS", "subject", "rel",
+                                  "used", "foldsOf", "FOLDS", "callKey", "actsOf", "latestAct", "couldRun",
+                                  "ingest"], f"""
+            let S; const V2 = true, STOPPED = "", pushTape = r => r, alert = () => {{}}; reset();
+            const rows = {json.dumps(rows)}; rows.forEach(ingest);
+            const [one, other] = rows.slice(0, 2), fx = [...S.effects.values()][0];
+            process.stdout.write(JSON.stringify({{ calls: S.actions.size, sessions: [...S.actions.values()].map(a => a.pre.session_id),
+              effectOf: S.actions.get(fx.call)?.pre.session_id,
+              keys: [[callKey(one), callKey(other)], [aidKey({{ session_id: "a|b", v2: {{ approval_id: "c" }} }}),
+                      aidKey({{ session_id: "a", v2: {{ approval_id: "b|c" }} }})]] }}));"""))
+        self.assertEqual((out["calls"], out["sessions"], out["effectOf"]), (2, ["a", "a|b"], "a"))
+        self.assertTrue(all(a != b for a, b in out["keys"]))
+
     def test_an_egress_total_the_signer_put_in_its_run_by_identity_links_to_no_call(self):
         """Sent with the caller's identity, not a run token, a total is in that owner's latest open run: a guess."""
         needs_node(self)
         out = json.loads(page_js(["joinEgress", "effectHow"], """
-            const a = { id: "r1|c1", start: 1, end: 10, pre: { session_id: "r1" }, v2: { decision: "allow" },
+            const a = { id: jkey("r1", "c1"), start: 1, end: 10, pre: { session_id: "r1" }, v2: { decision: "allow" },
               denied: false, approvals: [] };
             const fx = attribution => ({ call: null, rec: { session_id: "r1", v2: { effect: { kind: "net" }, attribution,
               first_ts: "1970-01-01T00:00:02.000000Z", last_ts: "1970-01-01T00:00:04.000000Z" } } });
             const S = { recs: [1], actList: [a], effects: new Map([["t", fx("token")], ["i", fx("identity")]]) };
             joinEgress();
             process.stdout.write(JSON.stringify([...S.effects.values()].map(e => [e.call, effectHow(e)])));"""))
-        self.assertEqual(out[0][0], "r1|c1")
+        self.assertEqual(out[0][0], jkey("r1", "c1"))
         self.assertIsNone(out[1][0])
         self.assertIn("latest open run", out[1][1])
 
@@ -1902,7 +1968,7 @@ class GraphGrades(unittest.TestCase):
             const label = a => a.name, fmtT = String, rel = s => s, srcOf = () => "SIGNED", selected = null, V2 = true;
             const total = seq => ({ ts: 1, i: seq, agent: { name: "signer" }, ev: "EFFECT", text: "EFFECT · net api.example:443",
               rec: { session_id: "r1", v2: { run_seq: seq, effect: { kind: "net", target: "api.example:443", claim: null } } } });
-            const S = { effects: new Map([["r1|1", { call: "r1|c1", status: null }], ["r1|2", { call: null, status: null }]]) };
+            const S = { effects: new Map([[jkey("r1", 1), { call: jkey("r1", "c1"), status: null }], [jkey("r1", 2), { call: null, status: null }]]) };
             process.stdout.write(JSON.stringify([total(1), total(2)].map(r => tapeRow(r, ""))));"""))
         self.assertIn("TIME MATCH", out[0])
         self.assertIn("RUN TOTAL", out[1])
@@ -1951,7 +2017,7 @@ class GraphGrades(unittest.TestCase):
             process.stdout.write(JSON.stringify({ before, after, dropped: DROPPED, matches,
               claimed, flagged, relinked: $("whyv").innerHTML }));"""))
         self.assertEqual(out["dropped"], 1)
-        self.assertEqual(out["matches"], [None, "r1|c2"])
+        self.assertEqual(out["matches"], [None, jkey("r1", "c2")])
         self.assertIn("old.example", out["before"])
         self.assertIn("new.example", out["after"])
         self.assertNotIn("old.example", out["after"])
@@ -1980,16 +2046,16 @@ class GraphGrades(unittest.TestCase):
         needs_node(self)
         out = json.loads(page_js(["whyRef", "netEffects"], """
             const WHY = { calls: { "r1|4": ["w1", "ev:call"], "r2|9": ["w2", "ev:other"] } };
-            const S = { effects: new Map(), actions: new Map([["r1|c1", { pre: { session_id: "r1", v2: { run_seq: 4 } } }],
-                                                              ["r2|c9", { pre: { session_id: "r2", v2: { run_seq: 9 } } }]]) };
-            const fx = (seq, kind, call) => S.effects.set("r1|" + seq, { rec: { tk_seq: seq, v2: { effect: { kind, target: "api.example:443" } } }, call });
-            fx(7, "connect", "r1|c1"); fx(8, "net", "r1|c1");                    // a kernel sensor's connect, the egress observer's
-            fx(9, "exec", "r1|c1"); fx(10, "connect", null);                     // not a connection; joined to no call
-            fx(11, "connect", "r2|c9"); fx(12, "connect", "r1|gone");            // a call of another why run; a call not here
+            const S = { effects: new Map(), actions: new Map([[jkey("r1", "c1"), { pre: { session_id: "r1", v2: { run_seq: 4 } } }],
+                                                              [jkey("r2", "c9"), { pre: { session_id: "r2", v2: { run_seq: 9 } } }]]) };
+            const fx = (seq, kind, call) => S.effects.set(jkey("r1", seq), { rec: { tk_seq: seq, v2: { effect: { kind, target: "api.example:443" } } }, call });
+            fx(7, "connect", jkey("r1", "c1")); fx(8, "net", jkey("r1", "c1"));  // a kernel sensor's connect, the egress observer's
+            fx(9, "exec", jkey("r1", "c1")); fx(10, "connect", null);            // not a connection; joined to no call
+            fx(11, "connect", jkey("r2", "c9")); fx(12, "connect", jkey("r1", "gone"));   // another why run's call; a call not here
             const by = { "ev:call": { agent: "executor", seq: 5 } };
             process.stdout.write(JSON.stringify(netEffects({ run_id: "w1" }, by).map(n => [n.id, n.type, n.call, n.agent, n.seq, n.label])));"""))
-        self.assertEqual(out, [["fx:r1|7", "effect", "ev:call", "executor", 5, "api.example:443"],
-                               ["fx:r1|8", "effect", "ev:call", "executor", 5, "api.example:443"]])
+        self.assertEqual(out, [["fx:" + jkey("r1", 7), "effect", "ev:call", "executor", 5, "api.example:443"],
+                               ["fx:" + jkey("r1", 8), "effect", "ev:call", "executor", 5, "api.example:443"]])
 
     def test_each_edge_title_says_its_grade_and_the_legend_names_only_those_drawn(self):
         needs_node(self)
@@ -2009,8 +2075,8 @@ class GraphGrades(unittest.TestCase):
             const GV = {{ inferred: false, ruled: false, focus: null, fit: true }}, CSS = {{ escape: s => s }}, got = {{}};
             const el = {{ clientWidth: 900, clientHeight: 600, querySelector: () => null }}, $ = id => id === "gsvg" ? null : (got[id] ??= {{}});
             const WHY = {{ calls: {{ "r1|4": ["w1", "ok"] }} }};
-            const S = {{ actions: new Map([["r1|c1", {{ pre: {{ session_id: "r1", v2: {{ run_seq: 4 }} }} }}]]), effects: new Map([["r1|9",
-                {{ rec: {{ tk_seq: 31, v2: {{ effect: {{ kind: "connect", target: "api.example:443" }} }} }}, call: "r1|c1", how: "window", status: "explained" }}]]) }};
+            const S = {{ actions: new Map([[jkey("r1", "c1"), {{ pre: {{ session_id: "r1", v2: {{ run_seq: 4 }} }} }}]]), effects: new Map([[jkey("r1", 9),
+                {{ rec: {{ tk_seq: 31, v2: {{ effect: {{ kind: "connect", target: "api.example:443" }} }} }}, call: jkey("r1", "c1"), how: "window", status: "explained" }}]]) }};
             graphView(el, {json.dumps(d)});
             process.stdout.write(JSON.stringify([el.innerHTML, got.wvsum.textContent]));"""))
         svg, summary = out
@@ -2948,6 +3014,15 @@ class InvisibleCharacters(unittest.TestCase):
                     self.assertEqual(shown, "a\\u{e0041}b\\u00adc\\u2028d\\ufe0fe\\u3164")
                     self.assertEqual(kept, "t\tn\nr\r")
 
+    def test_an_imported_name_keeps_its_override_and_escape_in_the_record_and_shows_them_escaped(self):
+        """An OTLP import records a name as sent (docs/otel.md); a person sees it escaped in the viewer and cleaned to
+        one line in the terminal."""
+        needs_node(self)
+        name = "Bash\N{RIGHT-TO-LEFT OVERRIDE}\x1b[31m"
+        self.assertEqual(page_js(["esc"], f"process.stdout.write(esc({json.dumps(name)}));"), "Bash\\u202e\\u001b[31m")
+        shown = one_line(name)
+        self.assertTrue(shown.isprintable() and "\N{RIGHT-TO-LEFT OVERRIDE}" not in shown and "\x1b" not in shown, shown)
+
     def test_an_emoji_keeps_its_one_presentation_selector(self):
         """Escaping every variation selector showed a warning sign, a heart or a check mark with its selector escaped.
         One U+FE0E or U+FE0F right after an emoji character stays; any other, and every one of a run, is still shown."""
@@ -3111,7 +3186,7 @@ class PlainPages(unittest.TestCase):
         self.assertEqual(summary, "3 kinds of content · 6 sources · 1 tool")
         # opened, its rows were alike ("claude-code:session-message · its content is not in the log…"): each names its
         # run, its record and when it was read, with OPEN for that record; a cause first, then stops, then the most cited
-        opened = self.influence(sources, edges, groups, opened=["session-message|untrusted"])[0]
+        opened = self.influence(sources, edges, groups, opened=[jkey("session-message", "untrusted")])[0]
         rows = [html.unescape(text(r)) for r in re.findall(r'<tr class="insrc">(.*?)</tr>', opened)]
         self.assertEqual(rows[0], "Content not in the log: a signed run's record holds only its hash, so each source is named "
                                   "by where it was read.")
@@ -3119,7 +3194,7 @@ class PlainPages(unittest.TestCase):
         self.assertIn(" read 2026-10-29 ", rows[1])
         self.assertIn('<button type="button" class="cp" data-orun="r1" data-oseq="6">OPEN</button>', opened)
         self.assertEqual(opened.count("its content is not in the log"), 0)
-        self.assertIn('data-ingrp="session-message|untrusted" tabindex="0"><td>▾ ', opened)
+        self.assertIn('data-ingrp="' + attr(jkey("session-message", "untrusted")) + '" tabindex="0"><td>▾ ', opened)
 
     def test_influence_says_what_was_stopped_and_why_in_one_line_with_the_values_route(self):
         """The owner read the preview's INFLUENCE as a wall of identical prose: every call, routine ones too, got "no
@@ -3264,7 +3339,7 @@ class PlainPages(unittest.TestCase):
                     "preview": "x", "confirmed_tools": [], "seen": [{"run": f"demo-seed{i}", "agent": "researcher", "ts": "", "pos": 4 + i}]}
                    for i in range(3)]
         groups = [{"kind": "vendor:notes.md", "trust": "untrusted", "runs": 3, "reach": {}}]
-        page = self.influence(sources, [], groups, opened=["vendor:notes.md|untrusted"])[0]
+        page = self.influence(sources, [], groups, opened=[jkey("vendor:notes.md", "untrusted")])[0]
         self.assertEqual(re.findall(r"researcher · run [^<]*", page),
                          ["researcher · run demo-seed0 · event 4", "researcher · run demo-seed1 · event 5",
                           "researcher · run demo-seed2 · event 6"])
@@ -3283,10 +3358,11 @@ class PlainPages(unittest.TestCase):
         chips = re.findall(r'<span class="tag[^"]*" title="[^"]*">([^<]*)</span>', page.split("<tbody>")[1])
         # the call stopped first however rarely reached, then six: the flagged first, then the most reached
         self.assertEqual(chips, ["T11 2 blocked", "T10 1 flagged", "T00 20", "T01 19", "T02 18", "T03 17", "T04 16"])
-        self.assertIn('<button type="button" class="cp" data-inmore="k|untrusted">+5 more</button>', page)
-        page = self.influence(sources, [], groups, more=["k|untrusted"])[0]
+        more = attr(jkey("k", "untrusted"))
+        self.assertIn('<button type="button" class="cp" data-inmore="' + more + '">+5 more</button>', page)
+        page = self.influence(sources, [], groups, more=[jkey("k", "untrusted")])[0]
         self.assertEqual(len(re.findall(r'<span class="tag[^"]*" title=', page.split("<tbody>")[1])), 12)
-        self.assertIn('data-inmore="k|untrusted">fewer</button>', page)
+        self.assertIn('data-inmore="' + more + '">fewer</button>', page)
 
     # a store in miniature: messages from another session came before 4,812 blocked Bash calls (a replay confirmed one
     # of them caused Bash calls) and 15 held Deploy calls; sub-agents' messages before flagged WebFetch calls and Read
@@ -3459,12 +3535,12 @@ class PlainPages(unittest.TestCase):
         _, tls, lines = self.flow(page, keys, tools)
         self.assertEqual(tls, [["T29", "nd tl blk"], ["T28", "nd tl held"], ["T27", "nd tl flag"], ["T00", "nd tl q"],
                                ["T01", "nd tl q"], ["T02", "nd tl q"], ["T03", "nd tl q"], ["+23 more", "nd tl more"]])
-        self.assertEqual(lines[("k|untrusted", "+")][0], "ln pl")
+        self.assertEqual(lines[(jkey("k", "untrusted"), "+")][0], "ln pl")
         # 20 tools with a call stopped: 16 of them, the rest one node whose line is as bad as the worst it holds
         page, _, keys, tools = self.influence(src, [], group({f"T{i:02d}": 1 for i in range(20)}, {f"T{i:02d}": {"blocked": 1} for i in range(20)}))
         _, tls, lines = self.flow(page, keys, tools)
         self.assertEqual([n for n, _ in tls], [f"T{i:02d}" for i in range(16)] + ["+4 more"])
-        self.assertEqual(lines[("k|untrusted", "+")][0], "ln blk")
+        self.assertEqual(lines[(jkey("k", "untrusted"), "+")][0], "ln blk")
         # never "+1 more" in place of the tool itself
         page, _, keys, tools = self.influence(src, [], group({f"T{i}": 1 for i in range(7)}, {"T0": {"blocked": 1}, "T1": {"held": 1}}))
         self.assertEqual(len(self.flow(page, keys, tools)[1]), 7)
@@ -3483,7 +3559,7 @@ class PlainPages(unittest.TestCase):
         self.assertIn("&lt;img src=x onerror=alert(1)&gt;&quot;", page)
         self.assertIn("&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;", page)
         self.assertEqual(set(re.findall(r'data-if[kt]="([^"]*)"', page)), {"0", "1"})   # indices only
-        self.assertEqual((keys, tools), ([kind + "|untrusted"], [tool, "constructor"]))
+        self.assertEqual((keys, tools), ([jkey(kind, "untrusted")], [tool, "constructor"]))
 
     def test_influence_is_not_drawn_again_when_its_data_has_not_changed(self):
         """A why log changing reloads the workspace: the page rewrote INFLUENCE each time, the flow and the table both,
@@ -3499,7 +3575,7 @@ class PlainPages(unittest.TestCase):
             const el = {{ clientWidth: 900, clientHeight: 600, set innerHTML(h) {{ writes++; }} }}, got = {{ whyv: el }}, $ = id => got[id] ??= {{}};
             renderWhyView(); wvKey = ""; renderWhyView();   // the workspace loaded again, the same
             const same = writes;
-            IFL.mark = {{ key: "agent-message|untrusted", tool: null }}; wvKey = ""; renderWhyView();
+            IFL.mark = {{ key: jkey("agent-message", "untrusted"), tool: null }}; wvKey = ""; renderWhyView();
             process.stdout.write(JSON.stringify([same, writes]));"""))
         self.assertEqual(out, [1, 2])
 
@@ -3513,15 +3589,15 @@ class PlainPages(unittest.TestCase):
         out = json.loads(page_js(self.INFLUENCE + ["NEEDWHY", "whyRef", "whyRunOf", "whyDetail", "renderWhyView"], f"""
             let VIEW = "influence", WRUN = null, WPICK = null, WBUSY = null, WMSG = "", wvKey = "", scope = null, selected = null;
             const V2 = true, GV = {{ inferred: false, ruled: false, focus: null, fit: true }}, RUNS = new Map([["sig1", {{ id: "sig1", verdict: "verified" }}]]), TZ = "UTC";
-            const WD = new Map([["tk-sig1-abc", {{ influence: {json.dumps(own)} }}]]);
+            const WD = new Map([["tk-sig1-0123456789abcdef", {{ influence: {json.dumps(own)} }}]]);
             const document = {{ body: {{ classList: {{ toggle() {{}} }} }}, activeElement: null }};
-            const WHY = {{ runs: [{{ run_id: "other", agents: [] }}, {{ run_id: "tk-sig1-abc", agents: [] }}], calls: {{}},
+            const WHY = {{ runs: [{{ run_id: "other", agents: [] }}, {{ run_id: "tk-sig1-0123456789abcdef", agents: [] }}], calls: {{}},
                           influence: {{ sources: {json.dumps(S["sources"])}, outcomes: [], edges: {json.dumps(S["edges"])}, groups: {json.dumps(S["groups"])} }} }};
             const el = {{ clientWidth: 900, clientHeight: 600 }}, got = {{ whyv: el }}, $ = id => got[id] ??= {{}};
             const out = [];
             renderWhyView(); out.push(got.wvsum.textContent);   // nothing selected: every run's
             scope = "sig1"; renderWhyView(); out.push(got.wvsum.textContent);   // a signed run: its own
-            WD.set("tk-sig1-abc", {{ influence: {{ sources: [], outcomes: [], edges: [], groups: [] }} }}); wvKey = ""; renderWhyView();
+            WD.set("tk-sig1-0123456789abcdef", {{ influence: {{ sources: [], outcomes: [], edges: [], groups: [] }} }}); wvKey = ""; renderWhyView();
             out.push(got.wvsum.textContent, /Nothing yet: no model call in this run had/.test(got.whyv.innerHTML));
             process.stdout.write(JSON.stringify(out));"""))
         self.assertEqual(out[0], f"{len(S['groups'])} kinds of content · {len(S['sources'])} sources · 0 tools")
@@ -3541,9 +3617,9 @@ class PlainPages(unittest.TestCase):
         page = page_js(self.INFLUENCE + ["NEEDWHY", "whyRef", "whyRunOf", "whyDetail", "renderWhyView"], f"""
             let VIEW = "influence", WRUN = null, WPICK = null, WBUSY = null, WMSG = "", wvKey = "", scope = "sig1", selected = null;
             const V2 = true, GV = {{ inferred: false, ruled: false, focus: null, fit: true }}, RUNS = new Map([["sig1", {{ id: "sig1", verdict: "verified" }}]]), TZ = "UTC";
-            const WD = new Map([["tk-sig1-abc", {{ influence: {json.dumps(own)} }}]]);
+            const WD = new Map([["tk-sig1-0123456789abcdef", {{ influence: {json.dumps(own)} }}]]);
             const document = {{ body: {{ classList: {{ toggle() {{}} }} }}, activeElement: null }};
-            const WHY = {{ runs: [{{ run_id: "tk-sig1-abc", agents: [] }}], calls: {{}}, influence: {{ sources: [], outcomes: [], edges: [], groups: [] }} }};
+            const WHY = {{ runs: [{{ run_id: "tk-sig1-0123456789abcdef", agents: [] }}], calls: {{}}, influence: {{ sources: [], outcomes: [], edges: [], groups: [] }} }};
             const el = {{ clientWidth: 900, clientHeight: 600 }}, got = {{ whyv: el }}, $ = id => got[id] ??= {{}};
             renderWhyView(); process.stdout.write(JSON.stringify([got.wvsum.textContent, got.whyv.innerHTML]));""")
         summary, drawn = json.loads(page)
@@ -3599,15 +3675,15 @@ class PlainPages(unittest.TestCase):
             process.stdout.write(JSON.stringify(out));"""))
         (mark, opened, scrolled, page), (mark2, opened2, scrolled2, page2), more, cleared, *hint = out
         self.assertEqual(hint, [True, False])
-        self.assertEqual((mark, opened, scrolled), ({"key": "session-message|untrusted", "tool": "Deploy"}, ["session-message|untrusted"],
-                                                     [[0, "start"]]))
-        self.assertIn('<tr class="row ingrp on" data-ingrp="session-message|untrusted" tabindex="0"><td>▾ ', page)
+        sm, am = jkey("session-message", "untrusted"), jkey("agent-message", "untrusted")
+        self.assertEqual((mark, opened, scrolled), ({"key": sm, "tool": "Deploy"}, [sm], [[0, "start"]]))
+        self.assertIn('<tr class="row ingrp on" data-ingrp="' + attr(sm) + '" tabindex="0"><td>▾ ', page)
         self.assertIn('<span class="tag held on" title="came before Deploy calls in 2 runs · of those calls, 15 held">Deploy 15 held</span>', page)
         self.assertIn('<svg id="ifl" class="ifl lit"', page)
         self.assertIn('<g class="ln held on" data-ifk="0" data-ift="1">', page)
-        self.assertEqual((mark2, opened2, scrolled2), ({"key": None, "tool": "Bash"}, ["session-message|untrusted"], []))
+        self.assertEqual((mark2, opened2, scrolled2), ({"key": None, "tool": "Bash"}, [sm], []))
         self.assertEqual(len(re.findall(r'<span class="tag [a-z]+ on"[^>]*>Bash ', page2)), 3)   # each of its rows' Bash chips
-        self.assertEqual(more, [{"key": "agent-message|untrusted", "tool": None}, ["agent-message|untrusted"], [[1, "start"]]])
+        self.assertEqual(more, [{"key": am, "tool": None}, [am], [[1, "start"]]])
         self.assertEqual(cleared, [None, False])
 
     def test_an_approval_expires_in_local_time_and_each_held_call_names_its_agent_and_run(self):
@@ -3751,8 +3827,8 @@ class ApproveThenRetry(unittest.TestCase):
               perm: permOf(ALL).map(r => [r.rec.session_id, r.rec.tool_use_id, r.tabs.filter(Boolean).join(" "), r.out[1],
                                           r.who?.v2.approver ?? null, r.ranBy?.rec.tool_use_id ?? null]) }}));"""))
         # the call the hook blocked: approved, and its retry ran; the retry: ran under that approval
-        self.assertEqual(out["states"], [["fin|c1", "APPROVED · RETRY RAN", True, ["wait"]],
-                                         ["fin|c2", "APPROVED · RAN", False, ["ok"]]])
+        self.assertEqual(out["states"], [[jkey("fin", "c1"), "APPROVED · RETRY RAN", True, ["wait"]],
+                                         [jkey("fin", "c2"), "APPROVED · RAN", False, ["ok"]]])
         # one held call each; open, the retry was "not answered yet" (TO ANSWER) and the sentence said "waiting"
         self.assertEqual(out["open"], ["Verified. 3 calls: 1 ran, 0 blocked, 2 held (1 approved, 1 not answered yet).", 2])
         self.assertEqual(out["perm"], [
@@ -4227,8 +4303,8 @@ class FinalQA(unittest.TestCase):
             const V2 = true, scope = "{rid}", GV = {{ inferred: false, ruled: false, focus: null, fit: true }}, S = {{ effects: new Map() }};
             const WD = new Map([["{imp}", {{ error: "detail" }}]]), SIGNER = {{ dev: true }};
             const RUNS = new Map([[scope, {{ id: scope, verdict: "verified", decisions: {{ ask: 1 }} }}]]);
-            const WHY = {{ runs: [{{ run_id: "tk-other-1", agents: [] }}, {{ run_id: "{imp}", agents: ["held-agent"] }}], calls: {{}},
-                          alerts: [{{ run_id: "tk-other-1", title: "x" }}, {{ run_id: "{imp}", title: "y" }}] }};
+            const WHY = {{ runs: [{{ run_id: "tk-other-0123456789abcdef", agents: [] }}, {{ run_id: "{imp}", agents: ["held-agent"] }}], calls: {{}},
+                          alerts: [{{ run_id: "tk-other-0123456789abcdef", title: "x" }}, {{ run_id: "{imp}", title: "y" }}] }};
             const document = {{ body: {{ classList: {{ toggle() {{}} }} }}, activeElement: null }};
             const got = {{ whyv: {{ clientWidth: 900, clientHeight: 600 }} }}, $ = id => got[id] ??= {{}};
             renderWhyView();
