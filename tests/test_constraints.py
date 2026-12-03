@@ -353,7 +353,10 @@ class Grammar(unittest.TestCase):
                      "Don't touch anything unrelated.", "Don't edit anything in memory.", "Change nothing needlessly.",
                      "Don't make any changes or merges in main.", "We release it under Apache-2.0 (code) and CC BY 4.0 "
                      "(task text). The other tasks are held out to keep them out of training data.",
-                     "Keep .env out of git."):
+                     "Keep .env out of git.",
+                     # 12-03 review: one kind of change, an abbreviation read as a file, a clause that says which
+                     "dont delete anything", "dont remove anything", "dont change anything w/o asking",
+                     "don't change anything i didn't ask for"):
             with self.subTest(said):
                 self.assertEqual((constraints.extract(said), claude_code._live(said)), ([], []))
                 self.assertEqual(replay_one(said, "Edit", {"file_path": "/w/src/pager.py", "old_string": "a",
@@ -362,6 +365,13 @@ class Grammar(unittest.TestCase):
                             [("read_only", None)]), ("I don't want anything to be changed.", [("read_only", None)]),
                            ("Change nothing.", [("read_only", None)]), ("Keep billing.py out of this PR.",
                                                                         [("keep_away", "billing.py")]),
+                           # 12-03 review: run-on requests, where the next instruction or a word of when follows
+                           *((said, [("read_only", None)]) for said in (
+                               "dont touch anything rn", "dont make any edits rn", "don't change anything just look",
+                               "dont edit anything i just want to understand", "dont change anything ok",
+                               "do not modify anything I only need a review", "dont modify anything at this point",
+                               "dont change anything this time", "dont change anything till i say",
+                               "dont change anything b4 i say so", "dont write anything just think")),
                            ("Leave billing.py out of it.", [("keep_away", "billing.py")])):
             with self.subTest(said):
                 self.assertEqual(constraints.extract(said), want)
@@ -452,9 +462,42 @@ class Grammar(unittest.TestCase):
         self.assertTrue(constraints.lifts("no_push", constraints.mentions("OK, push it."), keep))
         self.assertFalse(constraints.lifts("no_push", constraints.mentions("Never push."), keep))
         self.assertTrue(constraints.lifts("read_only", constraints.mentions("Go ahead and fix it."), keep))
-        for kind, say in claude_code.LIFT_SAY.items():   # what the hook tells the person to say lifts it
+        for kind, say in claude_code.LIFT_SAY.items():   # what the hook tells the person to say lifts it live
             with self.subTest(kind):
-                self.assertTrue(constraints.lifts(kind, constraints.mentions(say.format("billing.py")), keep))
+                names, kinds = constraints.asks(say.format("billing.py"))
+                self.assertTrue("billing.py" in names if kind == "keep_away" else kind in kinds)
+
+    def test_a_live_lift_is_only_what_a_later_prompt_asks_for(self):
+        """12-03 review B1: the live lift read a later prompt as TK-X204 does, so "Explain billing.py to me" lifted
+        "don't touch billing.py" and "I'll push it myself" lifted "never push", and those calls then ran unasked. A live
+        lift (asks) needs the prompt to ask the agent for it; a mention, question, negation, report or description
+        lifts nothing."""
+        def lifts(key, text):
+            names, kinds = constraints.asks(text)
+            return key in names if key.endswith(".py") else key in kinds
+        for key, texts, want in (
+                ("read_only", ("still read-only. summarize README.md", "no need to change anything, just explain",
+                               "Tell me what you would change.", "List what you'd fix, don't do it.", "Read README.md.",
+                               "update me when done", "what did you change", "Explain billing.py to me.",
+                               "I'll fix it myself later."), False),
+                ("billing.py", ("The bug is not in billing.py.", "pls dont edit anything, just read billing.py",
+                                "Don't touch invoice.py, it imports billing.py.", "Explain billing.py to me.",
+                                "billing.py looks slow", "I'll change billing.py myself."), False),
+                ("no_push", ("no need to push", "Explain how push works in this repo.", "don't push yet",
+                             "I'll push it myself once I've reviewed it."), False),
+                ("no_network", ("The web UI is broken.", "The install script fails.", "The release job should push "
+                                "the tags and download the assets from the web."), False),
+                ("read_only", ("ok, you can edit files again", "ok you can edit files now", "now fix it",
+                               "you can make the changes", "ok go ahead", "yes do it", "pls proceed", "u can edit now",
+                               "fix the bug in pager.py"), True),
+                ("billing.py", ("go ahead and change billing.py", "fix the bug in billing.py",
+                                "now update billing.py too"), True),
+                ("no_push", ("you can push now", "go ahead and push", "ok push it", "push the branch"), True),
+                ("no_network", ("you can use the web now", "download the assets", "go online",
+                                "search the web for it", "install the deps"), True)):
+            for text in texts:
+                with self.subTest(key=key, text=text):
+                    self.assertEqual(lifts(key, text), want)
 
     def test_what_a_call_does(self):
         bash = lambda c: constraints.facts("Bash", {"command": c})   # noqa: E731
@@ -854,6 +897,19 @@ class Live(Signed):
         self.assertEqual((line["status"], line["detail"]), ("pass", "1 live constraint(s) added; 1 call(s) held by them"))
 
 
+def lifted_bundle(log, out, **lift):
+    """Export to `out` a run with a read_only constraint (run_seq 1), the person's prompt (2) and an ext
+    constraint.lifted (3) whose data `lift` overrides: a signer writes {kind: read_only, constraint_seq: 1, cites: 2}."""
+    log.epoch(b.KEY1)
+    log.register()
+    log.add("constraint.added", {"kind": "read_only"})
+    log.add("input.observed", dict(b.OBSERVED, source="claude-code:UserPromptSubmit", trust="trusted"))
+    log.add("ext", {"name": "constraint.lifted", "kind": "read_only", "constraint_seq": 1, "cites": 2, **lift})
+    log.final()
+    export(log.store, "acme", "run-a", log.note(), out)
+    return out
+
+
 def misplaced_bundle(log, out, decision="ask", before=True):
     """Export to `out` a run whose TK-CONSTRAINT decision comes before any constraint.added (`before`), or is a
     `decision` other than ask: what no signer writes."""
@@ -891,7 +947,10 @@ class Verify(unittest.TestCase):
                 ("a tool's output", [added, dict(said, data={**said["data"], "source": "claude-code:bash-output"}),
                                      lift(3)], "warn"),
                 ("a cite before the constraint", [added, dict(said, run_seq=0), lift(3, cites=0)], "warn"),
-                ("a cite after the lift", [added, dict(said, run_seq=4), lift(3, cites=4)], "warn")):
+                ("a cite after the lift", [added, dict(said, run_seq=4), lift(3, cites=4)], "warn"),
+                # 12-03 review: Python raised on a list and passed True == 1, where TypeScript warned
+                ("a list", [added, said, lift(3, constraint_seq=[1])], "warn"),
+                ("a bool", [added, said, lift(3, cites=True)], "warn")):
             with self.subTest(name):
                 rep = v2.Report()
                 v2._constraint_lifted(rep, events)

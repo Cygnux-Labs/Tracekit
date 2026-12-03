@@ -840,6 +840,10 @@ function checkConstraintLifted(rep: Report, events: J[]) {
   const seen = new Set<string>(), bad: J[] = [];
   for (const e of lifts) {
     const d = get(e, "data"), at = get(e, "run_seq"), k = key(get(e, "run_id"), get(d, "constraint_seq"));
+    if (!Number.isInteger(get(d, "constraint_seq")) || !Number.isInteger(get(d, "cites"))) {   // no bool, no list
+      bad.push(e);
+      continue;
+    }
     const added = by.get(k), said = by.get(key(get(e, "run_id"), get(d, "cites")));
     const ok = added !== undefined && get(added, "type") === "constraint.added"
       && get(get(added, "data") ?? {}, "kind") === get(d, "kind") && said !== undefined

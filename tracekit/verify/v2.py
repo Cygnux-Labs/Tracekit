@@ -356,6 +356,9 @@ def _constraint_lifted(rep, events):
     seen, bad = set(), []
     for e in lifts:
         d, at = e.get("data"), e.get("run_seq")
+        if not (type(d.get("constraint_seq")) is int and type(d.get("cites")) is int):   # no bool, no list
+            bad.append(e)
+            continue
         added = by.get((e.get("run_id"), d.get("constraint_seq")))
         said = by.get((e.get("run_id"), d.get("cites")))
         ok = added is not None and added.get("type") == "constraint.added" \

@@ -70,10 +70,11 @@ sent, so an unreachable signer loses none), and a later run of the session (afte
 constraint can only hold more calls, so the agent's own identity adding one (it could add its own) weakens nothing: past
 the signer's cap of file constraints a further one is refused and every write of the run is held from then on, which the
 hook tells the person (exit 1, FULL on stderr, and in the prompt's notice when it prints one). Claude Code's person is
-told in one line what their prompt made live and what to say to lift it (_told); a later prompt that lifts one
-(constraints.lifts, as TK-X204 reads it: it names the file, asks for a change, a push, the network) takes it out of the
-session state and, after the prompt is recorded, out of the run (`constraint_lift`, citing the prompt's record), and
-says so. A lift loosens, so it is a signed record the person sees, and TK-X204 reads lifts from the prompts, not it.
+told in one line what their prompt made live and what to say to lift it (_told); a later prompt that asks the agent for
+what one keeps away (constraints.asks, read strictly: "go ahead and change X", "you can push now"; a mention, question
+or report lifts nothing) takes it out of the session state and, after the prompt is recorded, out of the run
+(`constraint_lift`, citing the prompt's record), and says which were lifted and which the signer took no lift for. A
+lift loosens, so it is a signed record the person sees, and TK-X204 reads lifts from the prompts, not from it.
 
 At Stop (the harness says the model ended its turn; not SubagentStop) an empty trusted observation (source
 <agent>:Stop) marks the end of the turn: `tracekit analyze --v2` ends a denial's task only at one in a run that has
@@ -1490,40 +1491,51 @@ def _named(kind, obj):
 
 
 def _told(stated):
-    """The line that tells the person what their prompt made live (`stated`: _live's) and how to lift it."""
-    kind, obj = stated[0]
+    """The line that tells the person what their prompt made live (`stated`: _live's) and how to lift each."""
+    say = " / ".join(f'"{LIFT_SAY[kind].format(one_line(obj or ""))}"' for kind, obj in dict.fromkeys(
+        (kind, obj if kind == "keep_away" else None) for kind, obj in stated[:3]))
     return (f"[tracekit] from your message: {', '.join(_named(*c) for c in stated)}. A call that goes against it "
-            f"waits for your OK until a new message lifts it (\"{LIFT_SAY[kind].format(one_line(obj or ''))}\")")
+            f"waits for your OK until a new message lifts it ({say})")
 
 
 def _lift(client, sid, typed, stated, cites):
-    """The session's live constraints that the person's prompt `typed` lifts (constraints.lifts, as TK-X204 reads a
-    later request), but those it states itself (`stated`): out of the session's state, so no later run gets them, and
-    out of its run with constraint_lift, citing the prompt's record (`cites`, its run_seq). -> [(kind, object)]. A
-    lift the signer can't take (unreachable) leaves the state as it was; a closed run has none to lift."""
+    """The session's live constraints that the person's prompt `typed` asks for what they keep away (constraints.asks,
+    read strictly: a mention, a question or a report lifts nothing), but those it states itself (`stated`): out of the
+    session's state, so no later run gets them, and out of its run with constraint_lift, citing the prompt's record
+    (`cites`, its run_seq). -> (the lifted ones, [(one, why)] those the run's signer took no lift for). One the signer
+    refuses (an identity not granted constraint_lift) stays in the state; one the run holds no longer (no run_seq) or
+    a closed run's leaves it."""
     from tracekit import constraints
     path = _state(sid)
     with open(path[:-len(".json")] + ".lock", "a") as lk:
         lock_file(lk)
         st = _load(path) or {}
         have = [tuple(c) for c in st.get("constraints") or ()]
-        said = constraints.mentions(typed) if have else None
-        gone = [c for c in have if c not in stated and constraints.lifts(c[0], said, lambda n, o=c[1]: n == o)]
+        names, kinds = constraints.asks(typed) if have else (set(), set())
+        gone = [c for c in have if c not in stated and (c[1] in names if c[0] == "keep_away" else c[0] in kinds)]
         if not gone:
-            return []
+            return [], []
         sent = st.get("sent") or [None, 0]
         done = sent[1] if sent[0] == st.get("run_id") and not st.get("ended") else 0
-        for kind, obj in (c for c in have[:done] if c in gone):
+        lifted, not_lifted = [c for c in gone if c not in have[:done]], []
+        for c in (c for c in have[:done] if c in gone):
             try:
-                RunHandle(client, st).call("constraint_lift", constraint={
-                    "kind": kind, **({"object": obj} if obj else {})}, cites=cites)
+                out = RunHandle(client, st).call("constraint_lift", constraint={
+                    "kind": c[0], **({"object": c[1]} if c[1] else {})}, cites=cites)
             except RPCError as e:
                 if e.code not in GONE:
-                    raise
+                    gone.remove(c)
+                    not_lifted.append((c, f"the signer refused it ({e.code})"))
+                    continue
+                out = {"run_seq": None}   # the run is gone: the next one never gets it
+            if "run_seq" in out:
+                lifted.append(c)
+            else:
+                not_lifted.append((c, "the signer holds no such constraint in this run"))
         st["constraints"] = [c for c in have if c not in gone]
         st["sent"] = [st.get("run_id"), sum(c not in gone for c in have[:done])]
         files.write_json(path, st)
-    return gone
+    return lifted, not_lifted
 
 
 _LINE_START = re.compile(r"\n[^\S\n]*")   # where a line's text starts, as _midline reads it
@@ -1948,7 +1960,7 @@ def _handle(client, p, event, sid, tid, end=None):
                     for constraint in _states(prompt, source, value, start):
                         if constraint not in live:
                             unexpected.setdefault(constraint, source)
-        lifted = []
+        lifted, not_lifted = [], []
         try:   # its constraints first: a prompt too large for one observe frame still adds them
             refused = _run(client, sid, transcript=transcript, stated=stated)[1]
         finally:
@@ -1960,7 +1972,8 @@ def _handle(client, p, event, sid, tid, end=None):
                     said = _run(client, sid, send="observe", transcript=transcript, source=typed_by, trust="trusted",
                                 value=typed)[1]
                     cites = said.get("run_seq") if isinstance(said, dict) else None
-                    lifted = _lift(client, sid, typed, stated, cites) if typed and cites is not None else []
+                    if typed and cites is not None:
+                        lifted, not_lifted = _lift(client, sid, typed, stated, cites)
             except Exception as e:
                 errors.append(e)
             grouped = {}
@@ -1984,6 +1997,7 @@ def _handle(client, p, event, sid, tid, end=None):
         messages = [_told(stated)] if stated else []
         if lifted:
             messages.append("[tracekit] lifted, from your message: " + ", ".join(_named(*c) for c in lifted))
+        messages += [f"[tracekit] not lifted: {_named(*c)}: {why}" for c, why in not_lifted]
         if unexpected and AGENT == "claude-code":
             sources = ", ".join(sorted(set(unexpected.values())))
             names = sorted(_named(*c) for c in unexpected)

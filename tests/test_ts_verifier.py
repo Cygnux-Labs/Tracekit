@@ -642,6 +642,28 @@ class Agreement(SignerBundles):
                 self.assertEqual([c for c in ts_verify(bundle, trust)["checks"] if c["check"] == "constraints"],
                                  [c for c in rep.checks if c["check"] == "constraints"])
 
+    @unverified_bundles   # lifts no signer writes, on purpose
+    def test_both_verifiers_read_a_constraint_lift_alike(self):
+        """12-03 review: a lift whose seqs are a list or a bool made Python fail the bundle's structure (a list) or pass
+        it (True == 1) where TypeScript warned. Both warn on every lift no signer writes, and pass the one it does."""
+        import test_bundle_v2 as b
+        from test_constraints import lifted_bundle
+        trust = os.path.join(self.d, "lift-trust.json")
+        with open(trust, "w") as f:
+            json.dump(b.trust_config(), f)
+        for name, lift, status in (("as written", {}, "pass"), ("a list", {"constraint_seq": [1]}, "warn"),
+                                   ("a bool", {"cites": True}, "warn"), ("another kind", {"kind": "no_push"}, "warn"),
+                                   ("a cite of the constraint", {"cites": 1}, "warn")):
+            with self.subTest(name):
+                log = b.Log(os.path.join(self.d, f"lift-{uuid.uuid4().hex}"))
+                self.addCleanup(log.store.close)
+                bundle = lifted_bundle(log, os.path.join(self.d, f"lift-{uuid.uuid4().hex}.tkb"), **lift)
+                code, rep = self.agree(bundle, trust)
+                [line] = [c for c in rep.checks if c["check"] == "constraint lifts"]
+                self.assertEqual((code, line["status"]), (0, status), rep.checks)
+                self.assertEqual([c for c in ts_verify(bundle, trust)["checks"] if c["check"] == "constraint lifts"],
+                                 [line])
+
     def test_mutations(self):
         cases = self.mutations()
         for name, (bundle, trust, code) in cases.items():

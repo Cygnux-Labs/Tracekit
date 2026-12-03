@@ -997,6 +997,8 @@ class HookV2(unittest.TestCase):
         self.assertIn("TK-CONSTRAINT", self.held_edit("pager.py", "t1"))
         self.assertEqual(self.answer("UserPromptSubmit", prompt="Thanks, that helps.")[:2], (0, {}))
         self.assertIn("TK-CONSTRAINT", self.held_edit("pager.py", "t2"))
+        self.assertEqual(self.answer("UserPromptSubmit", prompt="Explain pager.py to me.")[:2], (0, {}))   # a mention
+        self.assertIn("TK-CONSTRAINT", self.held_edit("pager.py", "t2b"))
         code, out, _ = self.answer("UserPromptSubmit", prompt="ok, you can edit files again")
         self.assertEqual((code, out["systemMessage"]), (0, "[tracekit] lifted, from your message: read-only"))
         edit = {"file_path": os.path.join(self.dir, "pager.py"), "old_string": "a", "new_string": "b"}
@@ -1007,6 +1009,31 @@ class HookV2(unittest.TestCase):
         said = next(e for e in evs if e["run_seq"] == lifted["data"]["cites"])
         self.assertEqual((lifted["data"]["constraint_seq"], said["type"], said["data"]["source"]),
                          (added["run_seq"], "input.observed", "claude-code:UserPromptSubmit"))
+
+    def test_a_lift_the_signer_does_not_take_is_told_and_never_breaks_the_prompt(self):
+        """12-03 review S3, S4: a refused constraint_lift (an identity not granted it) broke the prompt's hook, and one
+        the run held no such constraint for (past its cap) was told as lifted. The person is told it wasn't, and why; a
+        refused one stays in the session, so later runs still hold it; one never sent to the run is simply lifted."""
+        path = claude_code._state("lift-1")
+        st = {"run_id": "r1", "run_token": "t", "stream": "s", "seq": 0, "sent": ["r1", 1],
+              "constraints": [["keep_away", "f69.py"], ["keep_away", "new.py"]]}
+        for reply, kept, why in ((RPCError("forbidden", "not authorized"), [["keep_away", "f69.py"]],
+                                  "the signer refused it (forbidden)"),
+                                 ({}, [], "the signer holds no such constraint in this run")):
+            with self.subTest(why):
+                claude_code.files.write_json(path, st)
+
+                def call(method, **kw):
+                    if isinstance(reply, Exception):
+                        raise reply
+                    return reply
+                with mock.patch.object(claude_code, "RunHandle", lambda client, s: mock.Mock(call=call)):
+                    lifted, not_lifted = claude_code._lift(
+                        None, "lift-1", "go ahead and change f69.py and new.py", [], 5)
+                self.assertEqual((lifted, not_lifted), ([("keep_away", "new.py")], [(("keep_away", "f69.py"), why)]))
+                with open(path) as f:
+                    left = json.load(f)
+                self.assertEqual((left["constraints"], left["sent"]), (kept, ["r1", len(kept)]))
 
     def held_edit(self, name, tid):
         """A PreToolUse Edit of `name`, held: -> the line the agent reads; the person rejects it."""
