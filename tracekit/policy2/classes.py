@@ -78,6 +78,12 @@ BODY_KEYS = ("body", "data", "json", "files", "form", "content")   # an http cal
 TYPING = ("input", "upload_file", "send_keys", "select_dropdown")
 NAVIGATE = ("navigate", "go_to_url")   # Browser Use actions that load a URL: a query string in it is data sent to its host
 RECIPIENT_KEYS = ("to", "cc", "bcc", "recipients")
+_UNSEEN = re.compile("[\\s​-‏⁠﻿]")   # blanks and zero-width characters, which a name doesn't show
+# an MCP server that hosts git repositories, by its name: GitHub, GitLab, Gitea, Bitbucket, or one whose name has a word
+# starting with git (my-git, git_server; not digitalocean)
+_GIT_HOST = re.compile(r"(?:^|[^a-z])git|bitbucket", re.I)
+_RELEASE_TOOL = re.compile(r"mcp(?::[^/]+/|__[^/]*?__|__[A-Za-z0-9-]+_)create[_-]?release", re.I)   # (TK-A103's tool word)
+_BRANCH_KEYS = frozenset(("branch", "ref", "branchname", "targetbranch", "base", "head"))   # (in lower case, without _ and -)
 PAYEE_KEYS = ("payee", "to", "recipient", "destination", "account", "account_number", "iban")
 FS_OPS = {"Write": "write", "Edit": "edit", "MultiEdit": "edit", "NotebookEdit": "edit", "Read": "read",
           "Grep": "read", "Glob": "read"}
@@ -438,6 +444,24 @@ def _name(v):
     return v.lower() if isinstance(v, str) and A2A_NAME.fullmatch(v) else None
 
 
+def _mcp_branch(tool, server, args):
+    """The `branch` TK-A103 reads, for the call of `tool` on `server` (None: the rule reads no branch). On a git host's
+    server (_GIT_HOST) a create_release is "" whatever its arguments say, and so is a call that names no branch or none
+    as a string (a list, an object, a number): "" is read as the repository's default branch. Else the branch the keys
+    that name one agree on (_BRANCH_KEYS), in lower case with its blanks and zero-width characters taken out ("Main ",
+    "m​ain": main); keys that disagree, one a string and one not too, are read as the default branch: a decoy key beside
+    the real one decides nothing. None where no branch is named off a git host (an S3 or notes server's push_files)."""
+    git = bool(_GIT_HOST.search(server or ""))
+    if git and _RELEASE_TOOL.fullmatch(tool):
+        return ""
+    named = {_UNSEEN.sub("", v).casefold() if isinstance(v, str) else None
+             for k, v in args.items() if re.sub(r"[-_]", "", str(k)).casefold() in _BRANCH_KEYS}
+    if len({v and re.sub(r"^(?:refs/)?heads/", "", v) for v in named}) > 1:
+        return "main"
+    name = next(iter(named), None)
+    return name if name is not None else "" if git else None
+
+
 def extract(cls, tool, args, limit=None):
     """{field: value} for `cls`; a missing value is left out. SQL longer than `limit` characters (the engine's
     MAX_SUBJECT) isn't lexed: its `code` is the text as written, which every rule on it takes as TK-OVERSIZE."""
@@ -518,7 +542,7 @@ def extract(cls, tool, args, limit=None):
             server, _, name = tool[5:].partition("__")
         elif tool.startswith("mcp:"):
             server, _, name = tool[4:].partition("/")
-        out = {"server": server, "tool": name, "args": args}
+        out = {"server": server, "tool": name, "args": args, "branch": _mcp_branch(tool, server, args)}
     elif cls == "a2a":
         out = a2a_fields(args)
     else:
