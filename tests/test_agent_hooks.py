@@ -1870,6 +1870,120 @@ class OpenHandsTools(unittest.TestCase):
                 typed, d = decide(command)
                 self.assertEqual((typed, d["verdict"]), (None, verdict))
 
+    def test_openclaw_exec_uses_the_gateway_kind_to_recognise_code_mode(self):
+        payload = {"session_id": "oc", "cwd": "/w", "hook_event_name": "tool.execute.before", "tool_name": "exec"}
+        command = "printf sample"
+        q = agent_hooks.normalise("openclaw", dict(payload, tool_input={"command": command, "code": command}))
+        self.assertEqual((q["tool_name"], q["tool_input"]["command"]), ("Bash", command))
+        code = "return 'sample';"
+        q = agent_hooks.normalise("openclaw", dict(payload, tool_kind="code_mode_exec", tool_input={"code": code}))
+        self.assertEqual((q["tool_name"], q["tool_input"]), ("code_mode", {"code": code}))
+
+    def test_openclaw_resolves_relative_file_paths_and_exec_workdir_against_workspace(self):
+        cwd = "/w/workspace"
+        for tool, expected in (("read", "Read"), ("write", "Write"), ("edit", "Edit")):
+            with self.subTest(tool=tool):
+                name, ti = agent_hooks.tool("openclaw", tool, {"path": "../notes.txt"}, cwd=cwd)
+                self.assertEqual((name, ti["file_path"], ti["paths"]), (expected, "/w/notes.txt", ["/w/notes.txt"]))
+        for extra, want in (({}, cwd), ({"workdir": "../other"}, "/w/other"),
+                            ({"workdir": "~"}, "/w/workspace/~"), ({"workdir": " /\t"}, "/"),
+                            ({"workdir": " \t"}, None)):
+            with self.subTest(extra=extra):
+                name, ti = agent_hooks.tool("openclaw", "exec", {"command": "pwd", **extra}, cwd=cwd)
+                self.assertEqual((name, ti["workdir"]), ("Bash", want))
+
+    def test_openclaw_file_tools_resolve_markers_urls_and_late_path_cleanup(self):
+        cwd = "/fixture/.openclaw/workspace"
+        for tool, path, paths in (
+                ("write", "@../openclaw.json", ["/fixture/.openclaw/openclaw.json", cwd + "/@../openclaw.json"]),
+                ("edit", "@.env", [cwd + "/.env", cwd + "/@.env"]),
+                ("write", "file:///fixture/.openclaw/openclaw%2Ejson", ["/fixture/.openclaw/openclaw.json"]),
+                ("read", "file:///fixture/%2Essh/id_rsa", ["/fixture/.ssh/id_rsa"]),
+                ("read", "notes.txt</arg_value>>>", [cwd + "/notes.txt"]),
+                ("edit", "notes.docodex", [cwd + "/notes.docx"]),
+                ("read", "file:///fixture/notes%zz.txt", [])):
+            with self.subTest(tool=tool, path=path):
+                _, ti = agent_hooks.tool("openclaw", tool, {"path": path}, cwd=cwd)
+                self.assertEqual((ti["file_path"], ti["paths"]), (paths[0] if paths else None, paths))
+
+    def test_openclaw_process_input_is_typed_text_and_keys_are_marked_typed(self):
+        t = lambda ti: agent_hooks.tool("openclaw", "process", ti)
+        self.assertEqual(t({"action": "write", "sessionId": "p", "data": "a\r"})[1]["command"], "a\n")
+        self.assertEqual(t({"action": "paste", "sessionId": "p", "text": "ls\n"})[0], "Bash")
+        for enter in ("Enter", "Return", "^M", "C-m", "C-j", "^J", "C- enter"):
+            with self.subTest(enter=enter):
+                name, ti = t({"action": "send-keys", "sessionId": "p", "keys": ["h", "i", enter]})
+                self.assertEqual((name, ti["command"], ti["typed"]), ("Bash", "hi\n", True))
+        args = {"action": "send-keys", "sessionId": "p", "literal": "echo caf", "hex": [" 0XC3 ", "a9"],
+                "keys": ["Space", "x", "enter"]}
+        name, ti = t(args)
+        self.assertEqual((name, ti["command"], ti["typed"]), ("Bash", "echo café x\n", True))
+        self.assertIsNone(t(dict(args, hex=["ff"]))[1]["command"])   # not UTF-8 text
+        self.assertIs(t({"action": "send-keys", "sessionId": "p", "keys": ["Tab"]})[1]["typed"], True)
+        name, ti = t({"action": "submit", "sessionId": "p"})
+        self.assertEqual((name, ti["command"], ti["typed"]), ("Bash", "\n", True))
+        for action in ("kill", "list", "poll", "log", "clear", "remove"):
+            self.assertEqual(t({"action": action, "sessionId": "p"})[0], "process")
+
+    def test_openclaw_v1_blocks_typed_process_actions_it_cannot_hold(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        patch_env(self, TRACEKIT_CLIENT_HOME=d)
+        for args in ({"action": "send-keys", "keys": ["h", "i", "Enter"]}, {"action": "submit"}):
+            with self.subTest(args=args), mock.patch.object(agent_hooks.H, "main") as hook:
+                payload = {"hook_event_name": "tool.execute.before", "tool_name": "process", "session_id": "oc",
+                           "tool_use_id": "t", "tool_input": {"sessionId": "p", **args}}
+                err = io.StringIO()
+                self.assertEqual(agent_hooks.run("openclaw", json.dumps(payload), stderr=err), 2)
+                self.assertIn("v1 hook can't hold it for a person", err.getvalue())
+                hook.assert_not_called()
+
+    def test_openclaw_plugin_blocks_unless_the_hook_exits_zero_and_the_installer_refuses_a_foreign_folder(self):
+        import re
+        from tracekit.install import SettingsError
+        text = agent_hooks._openclaw_plugin("/usr/bin/python3", True)
+        self.assertEqual(text.splitlines()[0], agent_hooks._plugin_marker("openclaw"))
+        self.assertEqual(json.loads(re.search(r"^const commands = (.*);$", text, re.M).group(1)),
+                         {ev: ["/usr/bin/python3", "-I", "-m", agent_hooks.V2_MODULE, "openclaw", ev]
+                          for ev in ("tool.execute.before", "tool.execute.after")})
+        # a held call's hook waits for its approval only when told how long, and a handler that fails or doesn't
+        # answer blocks the call
+        self.assertIn('TRACEKIT_APPROVAL_WAIT: "540"', text)
+        self.assertIn("if (result.code !== 0)", text)
+        self.assertIn("block: true", text)
+        self.assertIn("KILL_MS = 600000", text)
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        folder = os.path.join(d, "extensions", "tracekit")
+        path = os.path.join(folder, "index.js")
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent_hooks.install("openclaw", v2=True, python="/usr/bin/python3", path=path)
+            agent_hooks.install("openclaw", v2=True, python="/usr/bin/python3", path=path)   # again: nothing changes
+        self.assertEqual(sorted(os.listdir(folder)), ["index.js", "openclaw.plugin.json", "package.json"])
+        with open(os.path.join(folder, "package.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["openclaw"]["extensions"], ["./index.js"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent_hooks.install("openclaw", uninstall=True, path=path)
+        self.assertFalse(os.path.exists(folder))
+        # a folder that isn't Tracekit's is left alone: an index.js without the marker, and a manifest with no index.js
+        for files in ({"index.js": "export default {};\n"}, {"openclaw.plugin.json": "{}\n"}):
+            os.makedirs(folder)
+            for name, body in files.items():
+                with open(os.path.join(folder, name), "w", encoding="utf-8") as f:
+                    f.write(body)
+            with self.subTest(files=sorted(files)):
+                with self.assertRaises(SettingsError):
+                    agent_hooks.install("openclaw", v2=True, python="/usr/bin/python3", path=path)
+                self.assertEqual(sorted(os.listdir(folder)), sorted(files))
+            shutil.rmtree(folder)
+
+    def test_openclaw_apply_patch_is_an_edit_of_every_file_it_names(self):
+        patch = "*** Begin Patch\n*** Add File: file:///w/a%2Etxt\n+x\n*** Delete File: @../notes.txt\n*** End Patch"
+        name, ti = agent_hooks.tool("openclaw", "apply_patch", {"input": patch}, cwd="/w/workspace")
+        literal_url = "/w/workspace/file:/w/a%2Etxt"
+        self.assertEqual((name, ti["file_path"], ti["paths"]),
+                         ("Edit", literal_url, [literal_url, "/w/notes.txt", "/w/workspace/@../notes.txt"]))
+
     def test_apply_patch_is_an_edit_of_every_file_it_names(self):
         tool, ti = agent_hooks.tool("openhands", "apply_patch", {"patch": PATCH.format(".env"), "kind": "ApplyPatchAction"})
         self.assertEqual((tool, ti["file_path"], ti["paths"]), ("Edit", "notes.txt", ["notes.txt", ".env"]))
@@ -3662,7 +3776,7 @@ class Installer(unittest.TestCase):
     def test_install_merge_idempotent_uninstall(self):
         d = tempfile.mkdtemp()
         try:
-            for h in (x for x in agent_hooks.HARNESSES if x not in (*agent_hooks.PLUGIN_TOOLS, "cline", "gptme", "jcode", "kiro")):   # JSON (Kiro's file is Tracekit's own)
+            for h in (x for x in agent_hooks.HARNESSES if x not in (*agent_hooks.PLUGIN_TOOLS, "cline", "gptme", "jcode", "kiro", "openclaw")):   # JSON (Kiro's file is Tracekit's own)
                 path = agent_hooks.config_path(h, d)
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 mine = {"hooks": {"SessionStart" if h != "cursor" else "sessionStart": [{"hooks": [{"type": "command", "command": "echo mine"}]}
@@ -3837,7 +3951,7 @@ class Installer(unittest.TestCase):
         from tracekit.install import SettingsError
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
-        for h in (x for x in agent_hooks.HARNESSES if x not in (*agent_hooks.PLUGIN_TOOLS, "cline", "gptme", "jcode", "kiro")):   # JSON configs (Kiro's file is Tracekit's own)
+        for h in (x for x in agent_hooks.HARNESSES if x not in (*agent_hooks.PLUGIN_TOOLS, "cline", "gptme", "jcode", "kiro", "openclaw")):   # JSON configs (Kiro's file is Tracekit's own)
             ev, bad = {"cursor": "preToolUse", "codex": "PreToolUse", "gemini": "BeforeTool", "goose": "PreToolUse", "qwen": "PreToolUse",
                        "droid": "PreToolUse", "antigravity": "PreToolUse", "crush": "PreToolUse",
                        "devin": "PreToolUse", "openhands": "PreToolUse", "codebuddy": "PreToolUse",
