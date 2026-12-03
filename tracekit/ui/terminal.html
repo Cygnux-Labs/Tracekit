@@ -4455,6 +4455,37 @@
 
     /* phones: every page stacks, a tape row is a two-line card, nothing scrolls the page sideways */
     @media (max-width:700px) {
+      /* TIMELINE filter chips: wrap so Held, Denied and the rest stay tappable at 390px.
+         overflow:hidden on the chip row was cutting the row after Tools. */
+      #wf .tn-bar {
+        flex-wrap: wrap
+      }
+
+      #wf .tn-chips {
+        flex: 1 1 100%;
+        flex-wrap: wrap;
+        overflow: visible
+      }
+
+      #wf .tn-q {
+        flex: 1 1 100%;
+        min-width: 0
+      }
+
+      /* CALLS table: a grid item's min-width:auto was the table's nowrap min-content
+         (~401px), so the last column was cut inside the panel. Shrink, and if a
+         row still overflows, scroll inside the panel with a scrollbar as the cue. */
+      .pg-run .tape,
+      .tape .body,
+      .tape table {
+        min-width: 0;
+        max-width: 100%
+      }
+
+      .tape .body {
+        overflow-x: auto
+      }
+
       .tbars {
         grid-template-columns: minmax(0, 1fr)
       }

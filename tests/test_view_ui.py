@@ -4520,6 +4520,25 @@ class NothingLost(unittest.TestCase):
                 self.assertIn(rule, phone)
         self.assertIn("tickStep(t1 - t0, Math.max(2, (W - labelW) / 90))", PAGE)   # the lanes: a tick per 90px at most
 
+    def test_a_phones_timeline_chips_wrap_and_the_calls_table_stays_in_the_page(self):
+        """At 390px the TIMELINE chip row was cut after Tools (overflow:hidden, no wrap) and the
+        CALLS table was ~401px in a 375px page, so Held, Denied and the last column were unreachable."""
+        css = PAGE[PAGE.index("<style>"):PAGE.index("</style>")]
+        desktop = css[:css.index("@media (max-width:900px)")]
+        self.assertIn("#wf .tn-chips {\n      display: flex;\n      gap: 2px;\n      padding: 3px;\n"
+                      "      border-radius: 11px;\n      background: var(--t-soft);\n      overflow: hidden;\n"
+                      "      min-width: 0\n    }", desktop)
+        phone = css[css.index("/* phones: every page stacks"):]
+        for rule in ("#wf .tn-bar {\n        flex-wrap: wrap",
+                     "#wf .tn-chips {\n        flex: 1 1 100%;\n        flex-wrap: wrap;\n        overflow: visible",
+                     "#wf .tn-q {\n        flex: 1 1 100%;\n        min-width: 0",
+                     ".pg-run .tape,\n      .tape .body,\n      .tape table {\n        min-width: 0;\n"
+                     "        max-width: 100%",
+                     ".tape .body {\n        overflow-x: auto"):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, phone)
+        self.assertNotIn("#wf .tn-chips {\n        flex: 1 1 100%", desktop)  # laptop layout unchanged
+
     def test_the_why_logs_timeline_is_a_click_away_on_calls_and_back(self):
         """v7 left the why log's TIMELINE (agent select, type segments, flagged only, search) reachable only by a
         #view=timeline link: CALLS has a button to it, and it a button back."""
