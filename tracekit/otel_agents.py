@@ -41,22 +41,33 @@ def info(e):
 
 
 def fingerprint(e):
-    """What an imported record `e` says its span is, as a JSON array of the record's type (an agent or a link is
-    "ext.agent" or "ext.link"), the agent's name (null for the rest) and the parent span id (null for a root); None for
-    a record that is no part of the tree. A span id that arrives again as something else, another kind, name or parent,
-    is a conflict, not a copy."""
+    """What an imported record `e` says its span is, as a list (a JSON array in the run's state) of the record's type (an
+    agent or a link is "ext.agent" or "ext.link"), the agent's name (null for the rest) and the parent span id (null for
+    a root); None for a record that is no part of the tree. A span id that arrives again as something else, another kind,
+    name or parent, is a conflict, not a copy."""
     got = info(e) if isinstance(e.get("span_id"), str) else None
     if got is None:
         return None
     kind, d = got
-    return json.dumps([e["type"] if kind == "call" else f"ext.{kind}",
-                       str(d.get("agent"))[:128] if kind == "agent" else None, parent_of(e)], separators=(",", ":"))
+    return [e["type"] if kind == "call" else f"ext.{kind}", str(d.get("agent"))[:128] if kind == "agent" else None,
+            parent_of(e)]
+
+
+def stored(fp):
+    """A fingerprint as the run state holds it: the array, or None. A state written while the fingerprint was a JSON
+    string (`'["tool.call",null,"ab"]'`) is read as the array it holds; any other string is no fingerprint."""
+    if isinstance(fp, str):
+        try:
+            fp = json.loads(fp)
+        except ValueError:
+            return None
+    return fp if isinstance(fp, list) and len(fp) == 3 else None
 
 
 def conflict(had, now):
-    """The words for a span id recorded as `had` that comes again as `now` (two `fingerprint`s): what each says, and
+    """The words for a span id recorded as `had` that comes again as `now` (two `fingerprint` arrays): what each says, and
     the parent only when it is all that differs."""
-    a, b = json.loads(had), json.loads(now)
+    a, b = had, now
     names = {"tool.call": "a tool call", "model.exchange": "a model call", "ext.link": "a span of no kind"}
 
     def say(f, with_parent):

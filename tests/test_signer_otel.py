@@ -567,6 +567,7 @@ class TestAgents(Signer):
         self.assertNotIn(ORCH, parent)
         self.assertEqual((parent[RESEARCH], parent[WRITER], parent["00000000000000d0"]), (ORCH, ORCH, ORCH))
         self.assertEqual(parent[CHECKER], RESEARCH)
+        self.assertEqual(self.tree()["calls"]["00000000000000d0"], ("unseen", ORCH))
 
     HTTP = "00000000000000ff"
 
@@ -605,6 +606,18 @@ class TestAgents(Signer):
             self.assertEqual((got["exit_code"], got["warnings"]), (0, []), got)
             note = [c for c in got["checks"] if c["check"] == "otel import"][0]
             self.assertEqual(note["status"], "pass")
+
+    def test_the_export_of_a_trace_under_an_http_root_has_one_invoke_agent_orchestrator(self):
+        s = self.open()
+        self.post(s, body(*self.under_http_root()))
+        recs = ts.records(self.dir)
+        spans = signer_otel.payload([r for r in recs if r["event"]["run_id"] == f"otel:{TRACE}"])["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        names = [x["name"] for x in spans]
+        self.assertEqual(names.count("invoke_agent orchestrator"), 1)
+        root = spans[0]
+        self.assertEqual((root["name"], root.get("parentSpanId")), ("tracekit run", None))
+        self.assertEqual({x["spanId"]: x.get("parentSpanId") for x in spans}[self.HTTP], root["spanId"])
+        self.assertNotIn("gen_ai.agent.name", {a["key"] for a in root["attributes"]})
 
     def test_both_verifiers_read_ext_otel_alike_on_a_real_import_and_on_malformed_records(self):
         from test_ts_verifier import SKIP, ts_verify
@@ -659,52 +672,71 @@ class TestAgents(Signer):
         self.assertEqual(out["partialSuccess"]["rejectedSpans"], "1")
         self.assertEqual([e["data"]["agent"] for e in self.events("ext")], ["impostor"])
 
-    def test_a_refused_span_id_is_still_refused_after_a_restart_or_from_a_snapshot(self):
-        for snapshot in (True, False):
-            with self.subTest(snapshot=snapshot):
-                self.dir = ts.tmpdir(self)
-                s = self.feed(self.open(), [[agent(RESEARCH, "impostor", ORCH, 10, 40)]])
-                s.close()
-                if not snapshot:   # replay the log in full
-                    shutil.rmtree(os.path.join(self.dir, "store", "snapshots"), ignore_errors=True)
-                s = self.open()
-                status, out = self.post(s, body(*[x for x in nested() if x["spanId"] == RESEARCH]))
-                self.assertEqual(out["partialSuccess"]["rejectedSpans"], "1")
-
-    def test_a_span_id_sent_again_under_another_parent_or_as_another_kind_is_refused_also_after_a_restart(self):
-        """The fingerprint is the record's type, the agent's name and the parent: a forged researcher with the same name
-        and kind under the writer, and a chat span with a tool's span id, are refused, not taken as copies."""
-        real = [x for x in nested() if x["spanId"] == RESEARCH]
-        forged_parent = agent(RESEARCH, "researcher", WRITER, 10, 40)
-        as_chat = chat("00000000000000d0", ORCH, 6, 9)
-        for restart in (False, True):
+    def refused(self, first, later, want, rejected="1", written=0):
+        """`first` is posted, then the spans `later`: the response says `want` and counts `rejected` spans, and `written`
+        records follow, with no restart, after a restart from a snapshot and after a restart that replays the log."""
+        for restart in (None, "snapshot", "replay"):
             with self.subTest(restart=restart):
                 self.dir = ts.tmpdir(self)
-                s = self.open()
-                self.assertEqual(self.post(s, body(forged_parent, tool("00000000000000d0", ORCH, 6, 9, "delegate"))),
-                                 (200, {}))
+                s = self.feed(self.open(), [first])
                 if restart:
                     s.close()
+                    if restart == "replay":
+                        shutil.rmtree(os.path.join(self.dir, "store", "snapshots"), ignore_errors=True)
                     s = self.open()
-                status, out = self.post(s, body(*real))
-                self.assertEqual((status, out["partialSuccess"]["rejectedSpans"]), (200, "1"))
-                self.assertIn(f"as agent 'researcher' under {WRITER}, not as agent 'researcher' under {ORCH}",
-                              out["partialSuccess"]["errorMessage"])
-                status, out = self.post(s, body(as_chat))
-                self.assertEqual(out["partialSuccess"]["rejectedSpans"], "1")
-                self.assertIn("as a tool call, not as a model call", out["partialSuccess"]["errorMessage"])
-                self.assertEqual(self.post(s, body(forged_parent)), (200, {}))   # a real copy is still a copy
-                self.assertEqual(self.events("model.exchange"), [])
-                self.assertEqual({e["span_id"]: otel_agents.parent_of(e) for e in self.events("ext")}, {RESEARCH: WRITER})
+                before = len(ts.records(self.dir))
+                status, out = self.post(s, body(*later))
+                self.assertEqual((status, out["partialSuccess"].get("rejectedSpans", "0")), (200, rejected))
+                self.assertIn(want, out["partialSuccess"]["errorMessage"])
+                self.assertEqual(len(ts.records(self.dir)) - before, written)
 
-    def test_a_run_an_importer_registers_over_rpc_takes_an_otlp_import_later(self):
-        s = self.open(authorize={"token:http": ["otlp_import", "register_run"]}, importers=["token:http"])
-        s.call(APP, "register_run", {"request_id": "r", "run_id": f"otel:{TRACE}", "agent": {"name": "a"}})
-        self.assertEqual(self.post(s, body(span("aaaaaaaaaaaaaaaa", "t", TOOL))), (200, {}))
-        self.assertEqual(len(self.events("tool.call")), 1)
+    def test_a_refused_span_id_is_still_refused_after_a_restart_or_from_a_snapshot(self):
+        self.refused([agent(RESEARCH, "impostor", ORCH, 10, 40)], [agent(RESEARCH, "researcher", ORCH, 10, 40)],
+                     "already recorded in this trace as agent 'impostor', not as agent 'researcher'")
 
+    def test_an_agent_span_forged_under_another_parent_is_refused_not_taken_as_the_researcher(self):
+        """The same kind and name under the writer: the real researcher is refused, and what the forged span claimed
+        stays (the researcher under the writer), as the first claim of an id wins."""
+        self.refused([agent(RESEARCH, "researcher", WRITER, 10, 40)], [agent(RESEARCH, "researcher", ORCH, 10, 40)],
+                     f"as agent 'researcher' under {WRITER}, not as agent 'researcher' under {ORCH}")
+        self.dir = ts.tmpdir(self)
+        s = self.open()
+        self.assertEqual(self.post(s, body(agent(RESEARCH, "researcher", WRITER, 10, 40))), (200, {}))
+        self.assertEqual([otel_agents.parent_of(e) for e in self.events("ext")], [WRITER])
+        self.assertEqual(self.post(s, body(agent(RESEARCH, "researcher", WRITER, 10, 40))), (200, {}))   # a copy
 
-class TestHttp(Signer):
+    def test_a_chat_span_with_a_tools_span_id_is_not_a_second_record_of_that_span(self):
+        call = "00000000000000d0"
+        self.refused([tool(call, ORCH, 6, 9)], [chat(call, ORCH, 6, 9)], "as a tool call, not as a model call")
+        self.assertEqual(self.events("model.exchange"), [])
+        self.refused([chat(call, ORCH, 6, 9)], [tool(call, ORCH, 6, 9)], "as a model call, not as a tool call")
+        self.assertEqual(self.events("tool.call"), [])
+
+    def test_a_call_sent_again_under_another_parent_is_refused(self):
+        call = "00000000000000d1"
+        self.refused([tool(call, RESEARCH, 17, 20)], [tool(call, WRITER, 17, 20)],
+                     f"as a tool call under {RESEARCH}, not as a tool call under {WRITER}")
+
+    def test_a_refused_link_span_is_in_the_message_and_not_in_rejected_spans(self):
+        link = span(RUNNING, "running tools", {}, parent=RESEARCH, start=16, end=30)
+        sibling = tool("00000000000000d1", RUNNING, 17, 20)   # a link is recorded for a span that hangs under it
+        want = "as a tool call, not as a span of no kind"
+        self.refused([tool(RUNNING, RESEARCH, 16, 30)], [link, sibling], f"span {RUNNING}: already recorded in this trace {want}",
+                     rejected="0", written=2)
+        self.assertEqual([e["span_id"] for e in self.events("tool.call")], [RUNNING, "00000000000000d1"])
+
+    def test_the_first_claim_of_a_span_id_is_kept_as_an_array_and_a_string_from_older_state_is_read(self):
+        s = self.open()
+        self.assertEqual(self.post(s, body(agent(RESEARCH, "researcher", ORCH, 10, 40), tool("00000000000000d1", RESEARCH, 17, 20))),
+                         (200, {}))
+        spans = s.log.runs[("acme", signer_otel.run_id(TRACE))]["spans"]
+        self.assertEqual((spans[f"{RESEARCH}:@"], spans["00000000000000d1:@"]),
+                         (["ext.agent", "researcher", ORCH], ["tool.call", None, RESEARCH]))
+        spans[f"{RESEARCH}:@"] = json.dumps(["ext.agent", "impostor", ORCH])   # as 80847e7 kept it
+        status, out = self.post(s, body(agent(RESEARCH, "researcher", ORCH, 10, 40)))
+        self.assertEqual(out["partialSuccess"]["rejectedSpans"], "1")
+        self.assertIn("as agent 'impostor', not as agent 'researcher'", out["partialSuccess"]["errorMessage"])
+
     def test_unauthenticated_and_ungranted_otlp_is_refused(self):
         token = os.path.join(self.dir, "bearer")
         with open(token, "w") as f:

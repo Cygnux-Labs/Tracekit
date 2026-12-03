@@ -440,7 +440,7 @@ agent tree, with `source: import`, `tier: T3` and the span's `span_id`. On a `to
 `ext: {otel: {parent}}`, the parent span's id, on the span's first record. As an `ext` record it is
 `{name: otel, kind: agent, agent, agent_id?, operation, parent_span_id?}` for an agent span (`operation` is `invoke_agent`
 or `create_agent`), or `{name: otel, kind: link, parent_span_id}` for a span of no kind that a recorded span hangs under (`parent_span_id`
-is null when the span is a root). A span id is one kind and, for an agent, one name: the signer refuses a span id that
+is null when the span is a root). A span id is one kind and, for an agent, one name, with one parent: the signer refuses a span id that
 arrives again as another.
 The span ids are the application's, with the tier's weight: it says what the application reported of which span began
 under which, and nothing more. A verifier that reads it adds an `otel import` informational line; the bundle needs a

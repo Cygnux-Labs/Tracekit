@@ -136,16 +136,22 @@ def payload(recs):
         return [_attr("tracekit.entry_hash", r["hash"]), _attr("tracekit.run_seq", e["run_seq"]),
                 _attr("tracekit.tier", e.get("tier", "T1"))]
     agent = first["data"]["agent"]["name"] if first["type"] == "run.registered" else "agent"
+    adopted = False
     if imported:   # the one span of the trace with no parent, when it is an agent's, is the run's span as the application sent it
         tops = {e["span_id"]: otel_agents.info(e) for e in (r["event"] for r in recs)
                 if isinstance(e.get("span_id"), str) and otel_agents.info(e) and not otel_agents.parent_of(e)
                 and (e["type"] == "ext" or e["type"] in ("tool.call", "model.exchange"))}
         if len(tops) == 1 and (only := next(iter(tops.items())))[1][0] == "agent":
-            root, agent = only[0], only[1][1]["agent"]
-    spans = [{"traceId": trace, "spanId": root, "name": f"invoke_agent {agent}", "kind": 1,
+            root, agent, adopted = only[0], only[1][1]["agent"], True
+    named = {e["data"].get("agent") for e in (r["event"] for r in recs if imported)
+             if e["type"] == "ext" and isinstance(e.get("span_id"), str) and otel_agents.info(e)
+             and otel_agents.info(e)[0] == "agent"}
+    # the run's own root, named after the registered agent, would be a second invoke_agent of the same name beside the
+    # application's own agent span (under an HTTP root span, say), so it is the run's, not an agent's
+    own = [_attr("gen_ai.operation.name", "invoke_agent"), _attr("gen_ai.agent.name", agent)] if adopted or agent not in named else []
+    spans = [{"traceId": trace, "spanId": root, "name": f"invoke_agent {agent}" if own else "tracekit run", "kind": 1,
               "startTimeUnixNano": otel._ns(first["ts"]), "endTimeUnixNano": otel._ns(recs[-1]["event"]["ts"]),
-              "attributes": [_attr("gen_ai.operation.name", "invoke_agent"), _attr("gen_ai.agent.name", agent),
-                             _attr("tracekit.run_id", rid), _attr("tracekit.tenant", first["tenant"]),
+              "attributes": [*own, _attr("tracekit.run_id", rid), _attr("tracekit.tenant", first["tenant"]),
                              _attr("tracekit.source", first["source"]), *marks(recs[0])],
               "status": {"code": 1}}]
     seen = {root}

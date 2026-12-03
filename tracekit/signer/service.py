@@ -6858,8 +6858,8 @@ class SignerService:
                     sid = sp["span_id"]
                     prints = [otel_agents.fingerprint({"type": typ, "data": data, "ext": ext, "span_id": sid})
                               for typ, data, ext, _ in recs]
-                    had, now = run["spans"].get(f"{sid}:@"), next((x for x in prints if x), None)
-                    if isinstance(had, str) and now and had != now:   # a span id again as another kind, name or parent: no copy
+                    had, now = otel_agents.stored(run["spans"].get(f"{sid}:@")), next((x for x in prints if x), None)
+                    if had and now and had != now:   # a span id again as another kind, name or parent: no copy
                         if counted:
                             out["rejected"] += 1
                         out["errors"].append(f"span {sid}: " + otel_agents.conflict(had, now))
@@ -6867,7 +6867,7 @@ class SignerService:
                     new = [r for r in recs if f"{r[3]}:{r[0]}" not in run["spans"]]
                     if counted:
                         out["accepted" if new else "duplicate"] += 1
-                    if now and not had:
+                    if now and not had:   # no first claim, or a string form of one that is no fingerprint
                         tx.set(run["spans"], f"{sid}:@", now)
                     for typ, data, ext, sid in new:
                         tx.emit(run, typ, data, tier=signer_otel.TIER, span_id=sid, **({"ext": ext} if ext else {}))

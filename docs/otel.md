@@ -186,6 +186,6 @@ carries `tracekit.entry_hash` (the hash of its first signed record), `tracekit.r
 add `tracekit.policy.decision`, `tracekit.policy.rule_ids`, `tracekit.args_commitment` and `tracekit.result.hash`.
 Argument and result content is never exported: v2 records hold commitments only. An imported run keeps its trace id and
 its tool spans their span ids, and every tool, agent and link span the parent the application named; a span with no
-parent hangs under the `invoke_agent` root span Tracekit adds. A call whose parent span was never received keeps that
+parent hangs under the root span Tracekit adds (an `invoke_agent` span named after the run's agent; `tracekit run`, with no agent name, when the application's own agent span has that name and sits under a span of no kind, such as an HTTP root, so the export holds one agent of that name). A call whose parent span was never received keeps that
 parent id, so a collector shows it as an orphan; it is never exported under an agent its spans do not name. Link spans are
 exported as `span` spans so the parents resolve. Model spans are not exported.
