@@ -2177,12 +2177,15 @@ class View(unittest.TestCase):
         """#587: nothing linked a held call to the viewer: `--approval ID` ends the printed link with #approval=ID,
         which the page follows; anything else than an approval id is refused, not put in the link."""
         aid = "apr-" + "0" * 32
-        with mock.patch.object(view, "server") as server, mock.patch.dict(os.environ), \
+        before = {t.ident for t in threading.enumerate()}
+        with mock.patch.object(view, "server") as server, mock.patch.object(view.Store, "watch"), \
+                mock.patch.object(view.signal, "signal"), mock.patch.dict(os.environ), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             os.environ.pop("TRACEKIT_VIEW_TOKEN", None)
             server.return_value.serve_forever.side_effect = KeyboardInterrupt
             server.return_value.server_address = ("127.0.0.1", 7778)
             self.assertEqual(view.main(["--data-dir", self.d, "--approval", aid]), 0)
+        self.assertEqual([t for t in threading.enumerate() if t.ident not in before and t.is_alive()], [])
         self.assertIn(f"http://127.0.0.1:7778/?token={server.call_args[0][3]}#approval={aid} ", out.getvalue())
         with contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(view.main(["--data-dir", self.d, "--approval", aid + "&x=<b>"]), 2)
@@ -2192,11 +2195,14 @@ class View(unittest.TestCase):
         """A new user's walkthrough: the viewer's lines said "trust pins this store's own log.vkey: dev assurance",
         an any-address bind printed http://0.0.0.0:..., which a browser doesn't open, --host and --port had no help, and
         --approval's help said it prints a link where it starts the viewer and prints one."""
-        with mock.patch.object(view, "server") as server, mock.patch.dict(os.environ, {"TRACEKIT_VIEW_TOKEN": "t"}), \
+        before = {t.ident for t in threading.enumerate()}
+        with mock.patch.object(view, "server") as server, mock.patch.object(view.Store, "watch"), \
+                mock.patch.object(view.signal, "signal"), mock.patch.dict(os.environ, {"TRACEKIT_VIEW_TOKEN": "t"}), \
                 contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
             server.return_value.serve_forever.side_effect = KeyboardInterrupt
             server.return_value.server_address = ("0.0.0.0", 7778)
             self.assertEqual(view.main(["--data-dir", self.d, "--host", "0.0.0.0", "--insecure-http"]), 0)
+        self.assertEqual([t for t in threading.enumerate() if t.ident not in before and t.is_alive()], [])
         first, second = out.getvalue().splitlines()[:2]
         self.assertEqual(first, "tracekit view on http://127.0.0.1:7778/  (open it in a browser; Ctrl-C stops the "
                                 "viewer)")
@@ -2229,18 +2235,22 @@ class View(unittest.TestCase):
             self.assertEqual(out.getvalue().count("  tips: "), 1)
 
     def test_loopback_viewer_prints_a_token_url_and_needs_it(self):
-        with mock.patch.object(view, "server") as server, mock.patch.dict(os.environ), \
+        before = {t.ident for t in threading.enumerate()}
+        with mock.patch.object(view, "server") as server, mock.patch.object(view.Store, "watch"), \
+                mock.patch.object(view.signal, "signal"), mock.patch.dict(os.environ), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             os.environ.pop("TRACEKIT_VIEW_TOKEN", None)
             server.return_value.serve_forever.side_effect = KeyboardInterrupt
             server.return_value.server_address = ("127.0.0.1", 7778)
             self.assertEqual(view.main(["--data-dir", self.d]), 0)
+        self.assertEqual([t for t in threading.enumerate() if t.ident not in before and t.is_alive()], [])
         token = server.call_args[0][3]
         self.assertGreaterEqual(len(token), 32)
         self.assertIn(f"http://127.0.0.1:7778/?token={token} ", out.getvalue())
         with mock.patch.object(view, "server") as server, mock.patch.object(view, "Runs") as runs, \
                 mock.patch.object(view, "load_config", return_value={"view": {"logs": ["a.dsn", "b.dsn"]}}), \
-                mock.patch.dict(os.environ), contextlib.redirect_stdout(io.StringIO()) as out:
+                mock.patch.object(view.signal, "signal"), mock.patch.dict(os.environ), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
             os.environ.pop("TRACEKIT_VIEW_TOKEN", None)
             server.return_value.serve_forever.side_effect = KeyboardInterrupt
             server.return_value.server_address = ("127.0.0.1", 7778)
@@ -2252,9 +2262,11 @@ class View(unittest.TestCase):
             view.server(None, "127.0.0.1", 0, None)
 
     def test_why_logs_default_to_the_data_dir_when_present(self):
+        before = {t.ident for t in threading.enumerate()}
         def why(*args):
             with mock.patch.object(view, "server") as server, mock.patch.object(view.Store, "watch"), \
-                    contextlib.redirect_stdout(io.StringIO()) as out:
+                    mock.patch.object(view.signal, "signal"), contextlib.redirect_stdout(io.StringIO()) as out, \
+                    contextlib.redirect_stderr(io.StringIO()):
                 server.return_value.serve_forever.side_effect = KeyboardInterrupt
                 server.return_value.server_address = ("127.0.0.1", 7778)
                 self.assertEqual(view.main(["--data-dir", self.d, *args]), 0)
@@ -2270,6 +2282,7 @@ class View(unittest.TestCase):
         store, out = why("--why", other)
         self.assertEqual(store.root, other)
         self.assertIn("start with --allow-program", out)
+        self.assertEqual([t for t in threading.enumerate() if t.ident not in before and t.is_alive()], [])
 
     def test_a_block_is_one_alert_not_the_signed_record_and_the_why_import_of_it(self):
         """ALERTS read "6 high" for 3 blocked calls: each block was the signer's BLOCKED row and the why import's "was
@@ -2446,6 +2459,27 @@ class View(unittest.TestCase):
         self.assertEqual(len(feed.threads), 2)   # the watch and the mirror thread
         feed.close()
         self.assertEqual([t.is_alive() for t in feed.threads], [False, False])
+
+    def test_main_closes_its_store_feed_threads(self):
+        """view.main() stops its StoreFeed's watch and mirror threads on exit and on startup failure, so no watcher
+        keeps polling a removed test store into a later test's stderr."""
+        before = {t.ident for t in threading.enumerate()}
+        with mock.patch.object(view, "server") as server, mock.patch.object(view.Store, "watch"), \
+                mock.patch.object(view.signal, "signal"), contextlib.redirect_stdout(io.StringIO()):
+            server.return_value.serve_forever.side_effect = KeyboardInterrupt
+            server.return_value.server_address = ("127.0.0.1", 7778)
+            self.assertEqual(view.main(["--data-dir", self.d]), 0)
+        feed = server.call_args[0][0]
+        self.assertIsInstance(feed, view.StoreFeed)
+        self.assertEqual(len(feed.threads), 2)
+        self.assertEqual([t.is_alive() for t in feed.threads], [False, False])
+        self.assertEqual([t for t in threading.enumerate() if t.ident not in before and t.is_alive()], [])
+        with mock.patch.object(view, "server", side_effect=OSError("address in use")), \
+                mock.patch.object(view.Store, "watch"), mock.patch.object(view.signal, "signal"), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(view.main(["--data-dir", self.d]), 1)
+        self.assertIn("address in use", err.getvalue())
+        self.assertEqual([t for t in threading.enumerate() if t.ident not in before and t.is_alive()], [])
 
 
 TOKEN = "why-test-" + "t" * 32
