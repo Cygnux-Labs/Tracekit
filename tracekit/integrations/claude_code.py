@@ -1959,7 +1959,8 @@ def _handle(client, p, event, sid, tid, end=None):
                 if typed or AGENT not in ("opencode", "kilo"):
                     said = _run(client, sid, send="observe", transcript=transcript, source=typed_by, trust="trusted",
                                 value=typed)[1]
-                    lifted = _lift(client, sid, typed, stated, said["run_seq"]) if typed and said else []
+                    cites = said.get("run_seq") if isinstance(said, dict) else None
+                    lifted = _lift(client, sid, typed, stated, cites) if typed and cites is not None else []
             except Exception as e:
                 errors.append(e)
             grouped = {}
