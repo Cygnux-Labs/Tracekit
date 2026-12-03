@@ -1021,6 +1021,13 @@ def held_outcome(was, t, d, source=None):
     return "expired" if "TK-APPROVAL-EXPIRED" in ids else "rejected" if "TK-APPROVAL-REJECTED" in ids else OUTCOMES[t]
 
 
+def is_person_prompt(data):
+    """Whether an `input.observed` event's `data` is a prompt a person typed (trusted `<agent>:UserPromptSubmit`,
+    not an SDK-submitted `<agent>:sdk:UserPromptSubmit`)."""
+    source = str((data or {}).get("source") or "")
+    return (data or {}).get("trust") == "trusted" and source.endswith(lessons.PROMPT) and ":sdk:" not in source
+
+
 def first_prompt(rows):
     """The run list's name for a run: the first prompt a person typed among its translated `rows` (an INPUT row of a
     trusted `<agent>:UserPromptSubmit` observe, with the content the viewer read for it), its first line cut to
@@ -1028,9 +1035,8 @@ def first_prompt(rows):
     is no person's."""
     for x in rows:
         v = x.get("v2") or {}
-        source, text = str(v.get("source") or ""), v.get("value")
-        if (x.get("tape") == "INPUT" and v.get("trust") == "trusted" and source.endswith(lessons.PROMPT)
-                and ":sdk:" not in source and isinstance(text, str) and text.strip()):
+        text = v.get("value")
+        if x.get("tape") == "INPUT" and is_person_prompt(v) and isinstance(text, str) and text.strip():
             lines = text.strip().splitlines()
             line = lines[0].strip()
             return line if len(line) <= PROMPT_MAX and len(lines) == 1 else line[:PROMPT_MAX - 1].rstrip() + "…"

@@ -840,29 +840,33 @@ laptop): to hand evidence to an auditor, export the runs that matter and have th
 ## Proof on a pull request
 
 `tracekit proof` verifies one or more runs from the v2 signer's store and prints a short Markdown summary for a pull
-request reviewer: what the agent was asked, the commands it ran (grouped), the files it changed (from
-`workspace.effect`), the last result of each test/lint/build command, "Said against did" from the text checks in
-`tracekit analyze --v2`, and the commands to verify its bundle offline.
+request reviewer: what the agent was asked, the commands it ran (grouped by riskiest family, cut from the end), the
+files it changed (from `workspace.effect`), the outcome of test/lint/build commands, "Said against did" from the text
+checks in `tracekit analyze --v2`, and separate verification commands for the reviewer and the author.
 
 ```bash
 tracekit proof                                          # the dev signer's last finished run
+tracekit proof <run_id>                                 # positional RUN_ID (or repeatable --run)
 tracekit proof --run <run_id> --out run.tkb > proof.md  # name a run and also write its verified .tkb bundle
 tracekit proof --run <id1> --run <id2> > proof.md       # repeatable --run renders one section per run
 tracekit proof --open                                   # inspect the newest run even while still open
-tracekit proof --data-dir DIR --run <id> --json         # structured JSON output from a data dir
+tracekit proof --config signer.yaml --tenant T <id>     # read a configured signer's store (no content vault)
+tracekit proof --data-dir DIR --run <id> --json         # structured JSON output from a data dir (no content vault)
 ```
 
 Every run is verified first (`verify.v2` against the store's pinned log key or `--log-vkey`). A run that fails
 verification or has no checkpoint covering it yet prints only its verdict and exits `1`: unverified records are never
-summarised. Counts come from `view.review()`, so every number matches `tracekit view`.
+summarised. Counts (calls, decisions, holds, gaps, records and `workspace.effect` file changes) come from the signed
+records (`view.review()` and `workspace.effect`), so every number matches `tracekit view` with or without the vault.
+`--tenant` scopes selection to one tenant when multiple tenants exist in the store.
 
 Example output from a synthetic demo run:
 
 ```markdown
 <!-- tracekit-proof -->
-**Tracekit run proof** — Verified (`dev, same-user signer, no witness`): 7 tool calls (7 allowed, 0 blocked, 0 held, 0 gaps), 2 files changed, lint and tests passed, no claim contradicted the record.
+**Tracekit run proof** (an author-side summary, not evidence) — Verified (`dev, same-user signer, no witness`): 7 tool calls (7 allowed, 0 blocked, 0 held, 0 gaps), 2 files changed, lint and tests passed, no claim contradicted the record.
 
-**Asked:** Fix add() in calc.py so test_calc.py passes, add a negative-number test, lint, and commit.
+**Asked:** `Fix add() in calc.py so test_calc.py passes, add a negative-number test, lint, and commit.`
 
 **Commands (4 shell; 7 tool calls total):**
 - Tests (`2`): `python -m pytest -q test_calc.py` (×2)
@@ -874,18 +878,21 @@ Example output from a synthetic demo run:
 
 **Checks (last run of each):**
 - Tests: **passed** — `python -m pytest -q test_calc.py` (2 runs; last passed)
-- Lint: **passed** — `ruff check calc.py test_calc.py` (1 run; last passed)
+- Lint: **passed** — `ruff check calc.py test_calc.py` (1 run)
 - Build: none ran
 
 **Said against did:** No claim contradicted the record.
 ```
 
-Each summary ends with a collapsed `<details>` block naming the agent, assurance level, full run ID, and exact
-`tracekit export --v2` / `tracekit signer trust` / `tracekit verify` commands.
+Each summary ends with a collapsed `<details>` block naming the agent, assurance level, full run ID, the reviewer's
+offline verify command (`tracekit verify <bundle> --trust <the base branch's trust.json>`), and the author's separate
+export and trust commands (`tracekit export --v2` / `tracekit signer trust`).
 
-- **Review before posting (`gh`)**: `tracekit proof` has no GitHub client and makes no network requests. Because a PR
-  comment is public and the **Asked** line carries the prompt, write the output to a file, read it first, then post it
-  with `gh`:
+- **Review before posting (`gh`)**: `tracekit proof` has no GitHub client and makes no network requests. Every agent-
+  or person-written string (prompt, agent name, commands, paths, finding details) is rendered inside a code span,
+  home-directory prefixes are replaced with `~`, workspace paths pass through `privacy.redact_text`, and `TK-X205` drops
+  tool stdout quotes. Because a PR comment is public and the **Asked** line carries the prompt, write the output to a
+  file, read it first, then post it with `gh`:
 
   ```bash
   tracekit proof --run <run_id> --out run.tkb > proof.md
@@ -909,7 +916,7 @@ Each summary ends with a collapsed `<details>` block naming the agent, assurance
       steps:
         - uses: actions/checkout@v4
         - name: Verify run bundle against base-branch trust config
-          uses: Cygnux-Labs/Tracekit@v1
+          uses: Cygnux-Labs/Tracekit@v1.8.1   # a release tag or its commit SHA, not main
           with:
             bundle: .tracekit/run.tkb
             trust: .tracekit/trust.json
@@ -921,12 +928,15 @@ Each summary ends with a collapsed `<details>` block naming the agent, assurance
             path: .tracekit/run.tkb
   ```
 
-- **Evidence labels and no-vault runs**: the Markdown comment is an **author-side summary, not evidence**; reviewers
-  verify the `.tkb` bundle against their own pinned `trust.json`. `workspace.effect` file changes are labelled
-  **hook-reported** (`source: hook`, not independently verified against disk). Without retained content (for example
-  `--data-dir`, a stopped dev signer, or `TRACEKIT_DEV_CONTENT=0`), commands and file paths degrade to signed counts
-  only and **Said against did** reports `Could not check claims (no retained content).` instead of claiming no
-  contradiction.
+- **Evidence labels, redacted calls and no-vault runs**: the Markdown comment is **an author-side summary, not
+  evidence** (stated on the opening line); reviewers verify the `.tkb` bundle against the base branch's `trust.json`.
+  `workspace.effect` file changes are labelled **hook-reported** (`source: hook`, not independently verified against
+  disk). Retained content is read only with `--dev` while the dev signer runs; `--config` and `--data-dir` read the
+  store alone (no content vault). Without retained content (or with `TRACEKIT_DEV_CONTENT=0`), commands and file paths
+  degrade to signed counts only and **Said against did** reports `Could not check claims (no retained content).`
+  instead of claiming no contradiction. Calls whose arguments were redacted by the signer (commitment not opened) are
+  classified from the signer's redacted copy and marked `redacted`; while a redacted call exists, **Checks** never
+  claims `none ran` or `last …`. Its limits are in [limits](limits.md#viewer).
 
 ## Why
 

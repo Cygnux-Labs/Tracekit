@@ -110,6 +110,20 @@ def _running():
     return Client(path, token=token)
 
 
+def running():
+    """Public entrypoint to connect to an already-running dev signer without starting one."""
+    return _running()
+
+
+def store_flags(config, data_dir, public=False):
+    """`--config` or `--data-dir` flags for a follow-up CLI command (`public`: omit local directory paths)."""
+    if config:
+        return f" --config {shlex.quote(os.path.basename(config) if public else config)}"
+    if data_dir:
+        return " --data-dir <data-dir>" if public else f" --data-dir {shlex.quote(os.path.abspath(data_dir))}"
+    return ""
+
+
 def _check_store(r, size, root):
     """Every record of reader `r`, checked against the signer's checkpoint of `size` records and root `root` before any
     run is placed or counted, in every tenant and the signer's own runs, as verify.v2 checks a record: its hash is its
@@ -700,8 +714,7 @@ def text(rep, config=None, data_dir=None):
                    "the latest checkpoint")
     out += [f"  {a}" for a in rep["alerts"]]
     # tracekit export --v2 and tracekit signer trust name the store as the report was given it
-    where = f" --config {shlex.quote(config)}" if config else \
-        f" --data-dir {shlex.quote(os.path.abspath(data_dir))}" if data_dir else ""
+    where = store_flags(config, data_dir)
     out += ["", "This is an operator summary, not evidence. To hand evidence to someone, export the run (a full run id "
                 "from above) and a trust file that pins the signer's log key:",
             f"  tracekit export --v2{where}" + (f" --tenant {shlex.quote(rep['tenant'])}" if rep["tenant"] else "")

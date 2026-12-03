@@ -359,7 +359,7 @@ class _Lexer(shlex.shlex):
     commenters = property(lambda self: "#" if self.state == " " else "", lambda self, _: None)
 
 
-def _simple(cmd):
+def simple_commands(cmd):
     """The simple commands of a shell command line, each a list of words."""
     for line in _clip(cmd).split("\n"):
         if not line.strip():
@@ -382,7 +382,10 @@ def _simple(cmd):
             yield cur
 
 
-def _argv(words):
+_simple = simple_commands
+
+
+def command_argv(words):
     """(program, its arguments) of one simple command, past variable assignments and wrappers (sudo, env, timeout,
     `uv run`, `bundle exec`, ...); and whether a wrapper was sudo or doas."""
     i, sudo = 0, False
@@ -404,6 +407,9 @@ def _argv(words):
     if i >= len(words):
         return "", [], sudo
     return posixpath.basename(words[i]).lower(), words[i + 1:], sudo
+
+
+_argv = command_argv
 
 
 def _force(args):
@@ -1008,7 +1014,8 @@ def _from(items, k):
     return map(items.__getitem__, range(k, len(items)))
 
 
-def _shell(args):
+def shell_command(args):
+    """Shell command string extracted from tool arguments `args`, or None if `args` is not a shell call."""
     if not isinstance(args, dict):
         return None
     for k in SHELL_KEYS:
@@ -1020,7 +1027,10 @@ def _shell(args):
     return None
 
 
-def _transcript_results(body):
+_shell = shell_command
+
+
+def transcript_results(body):
     """{tool_use_id: (why it failed or None)} of the tool results in a transcript line."""
     from .findings_v2 import _tailer
     if not _tailer(body) or not isinstance(body["entry"].get("message"), dict):
@@ -1031,6 +1041,9 @@ def _transcript_results(body):
             out[b["tool_use_id"]] = "the transcript marks it an error" if b.get("is_error") is True else \
                 result_failure(b.get("content"))
     return out
+
+
+_transcript_results = transcript_results
 
 
 class _Pass:
