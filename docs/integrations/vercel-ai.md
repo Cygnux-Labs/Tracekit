@@ -34,7 +34,7 @@ import { tracekitAI } from "@cygnuxlabs/tracekit/v2/vercel-ai";
 const client = new Client();                       // the local signer; a dev signer is started if none answers
 const run = await client.registerRun("assistant");
 const tk = tracekitAI(run);
-const model = wrapLanguageModel({ model: openai("gpt-5"), middleware: tk.middleware });
+const model = wrapLanguageModel({ model: openai("gpt-6.2-sol"), middleware: tk.middleware });
 const r = await generateText({ model, tools: tk.tools({ pay }), toolApproval: tk.toolApproval, messages });
 // asks end the step with tool-approval-request parts; once decided in the signer:
 messages.push(...r.response.messages, { role: "tool", content: await tk.approvalResponses(r.content) });

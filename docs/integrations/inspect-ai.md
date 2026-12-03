@@ -29,13 +29,13 @@ from tracekit.integrations.inspect_ai import tracekit
 from tracekit.sdk.client import Client
 
 with Client().run(agent="my-eval") as run:
-    eval(task, model="openai/gpt-5", approval=[ApprovalPolicy(tracekit(run), "*")])
+    eval(task, model="openai/gpt-6.2-sol", approval=[ApprovalPolicy(tracekit(run), "*")])
 ```
 
 Or pass a client and ask for one run per sample, so two samples with the same tool-call ids no longer share a run:
 
 ```python
-eval(task, model="openai/gpt-5", approval=[ApprovalPolicy(tracekit(client=Client(), per_sample=True), "*")])
+eval(task, model="openai/gpt-6.2-sol", approval=[ApprovalPolicy(tracekit(client=Client(), per_sample=True), "*")])
 ```
 
 A sample's run opens at its first tool call and closes when the sample ends, a cancelled one too, once the outcomes of

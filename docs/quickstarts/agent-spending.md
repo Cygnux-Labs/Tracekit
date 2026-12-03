@@ -48,7 +48,7 @@ def send_payment(payee: str, amount: int, currency: str) -> str:
 
 client = Client()
 tk = TracekitAgents(client, client.register_run({"agent": {"name": "bills"}}))
-agent = Agent(name="bills", model="gpt-5", tools=[tk.tool(send_payment)])   # the example: a scripted model
+agent = Agent(name="bills", model="gpt-6.2-sol", tools=[tk.tool(send_payment)])   # the example: a scripted model
 result = await Runner.run(agent, "pay this month's print and hosting bills", context={}, hooks=tk)
 ```
 
