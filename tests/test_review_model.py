@@ -392,6 +392,11 @@ class Calls(Base):
         self.assertEqual(out["coverage"]["verdict"]["checks"]["TK-X210"]["checked"], 1)
         self.assertEqual([e for e in run.records() if e["type"] == "model.exchange"], [])   # the gateway records it
 
+    def test_the_openai_default_reviewer_is_a_model_openai_still_serves(self):
+        # OpenAI shuts gpt-5 down on 2026-12-11 and names gpt-6.2-sol as its replacement (platform deprecations page)
+        self.assertEqual(review_model.OPENAI_MODEL, "gpt-6.2-sol")
+        self.assertEqual(review_model.family(review_model.OPENAI_MODEL), "openai")   # still of another family
+
     def test_the_default_reviewer_is_of_another_family_than_the_agent_when_one_is_configured(self):
         _, records, _ = e20.replay(self.signer, self.fault()[0].lines)   # the agent: claude-opus-5-5
         keys = {"ANTHROPIC_API_KEY": "a-key", "OPENAI_API_KEY": "o-key", "TRACEKIT_REVIEW_API_KEY": "r-key"}

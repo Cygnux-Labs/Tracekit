@@ -52,7 +52,7 @@ from .signer import rpc_schema
 
 RULE = "TK-X210"
 URL = "https://api.anthropic.com/v1/messages"
-OPENAI_URL, OPENAI_MODEL = "https://api.openai.com/v1/chat/completions", "gpt-5"
+OPENAI_URL, OPENAI_MODEL = "https://api.openai.com/v1/chat/completions", "gpt-6.2-sol"
 # the reviewers `--review` picks from without --review-model or --review-url: (model, endpoint, the API key that
 # configures it), after one TRACEKIT_REVIEW_MODEL and TRACEKIT_REVIEW_URL name (choose)
 DEFAULTS = ((reviewer.DEFAULT_MODEL, URL, "ANTHROPIC_API_KEY"), (OPENAI_MODEL, OPENAI_URL, "OPENAI_API_KEY"))
