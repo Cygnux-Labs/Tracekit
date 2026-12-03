@@ -930,8 +930,8 @@ export and trust commands (`tracekit export --v2` / `tracekit signer trust`).
   includes base-branch commits). To feed commit SHAs from an open GitHub PR without giving Tracekit network access, run
   `gh` in your shell and pass its output to `--commits`:
   `tracekit proof --commits "$(gh pr view 42 --json commits --jq '[.commits[].oid] | join(",")')"`. Tracekit verifies
-  up to the 50 newest eligible finished runs first (pass `--open` to include open runs), refuses immediately if any
-  scanned run fails verification (naming it so you can inspect it with `tracekit proof --run <id>`), and matches
+  up to the 50 newest eligible finished runs first (pass `--open` to include open runs), refuses if any scanned run
+  fails verification (naming every failed run so you can inspect it with `tracekit proof --run <id>`), and matches
   succeeded `git commit` calls whose opened outputs (retained `tool.result` values such as `content_capture: full`, or
   opened gateway/transcript request `tool_result` blocks) contain git's `[<branch> <sha>]` line prefix-matching a target
   commit (at least 7 hex chars). Because the commit SHA comes from the run's own command output rather than checking the
@@ -942,7 +942,7 @@ export and trust commands (`tracekit export --v2` / `tracekit signer trust`).
   matches (for example after a manual commit, rebase, squash, `git commit -q`, `bash -c "git commit ..."`, cherry-pick,
   revert, or a run with hashed-only tool results) exit `1` without guessing and list up to 3 recent verified runs whose
   hook-reported `workspace.effect` paths overlap the PR's changed files (computed from the merge base via
-  `git diff --name-only <base>...<head>`). Because commit matching reads retained content from the dev signer's content
+  `git diff --name-only <base>...<head>` for a range, or from each listed commit via `git diff-tree` for a list of SHAs). Because commit matching reads retained content from the dev signer's content
   vault, `--config` and `--data-dir` require explicit `--run` IDs.
 
 - **Review before posting (`gh`)**: `tracekit proof` has no GitHub client and makes no network requests. Every agent-
