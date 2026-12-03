@@ -443,7 +443,7 @@ Held and in Errors, and in the first chart's errors alone; the second chart (own
 | 1 PER DAY | calls by day (or hour), by class; a bar opens that day's runs | `policy.decision`, `tool.result` |
 | 2 ISSUES | findings, and held or denied calls, grouped by rule across runs, with severity (findings' own; denied high, held med), run count and example runs | `policy.decision` rule ids; the viewer's analysis of final runs (`tracekit analyze --v2`, dev signer) and signed findings runs |
 | 3 AGENTS | runs, calls, held, denied, errors, tokens, cost and last seen by the name each run registered under (the agent's own claim) | `run.registered`, `policy.decision`, `model.exchange` |
-| 4 TOKENS AND COST | tokens by model, then agent; each model turn once (a response signed twice, or by the gateway and the transcript reader, counts once) | `model.exchange` responses' `usage` |
+| 4 TOKENS AND COST | a plain range cost/token summary and, when available, a rounded month projection; month-to-date details; tokens or cost by model, then agent with the change against the range before (labeled as tokens when missing prices force that fallback); each model turn once (a response signed twice, or by the gateway and the transcript reader, counts once) | `model.exchange` responses' `usage` |
 | 5 TOOLS | calls, held, denied, errors, p50 and p99 latency by tool | `policy.decision`, `tool.result` |
 | 6 AI APPROVER vs PEOPLE | per rule, how often the AI approver's verdict and a person's answer agree, over the holds both answered, and how many holds that is of all holds | `approval.suggested` and `approval` of an AI approver, and a person's `approval` |
 
@@ -463,6 +463,13 @@ footer says how many of the calls have one.
 `tracekit cost --prices` takes, [usage.py](../tracekit/usage.py)) and the page shows dollars for the models the table
 names and "-" for any other, never a guess; without it the page shows tokens only and says so. Cost is the price table
 times signed token counts, not an invoice.
+The month total is this calendar month in the page's time zone, from the verified runs this viewer holds; a store or
+live view that starts mid-month counts less. After a full day, the projection carries the priced models' total forward
+at the same rate per day to the month's end. It is a projection, not a bill; models with no price contribute tokens
+only to the month. The panel opens with the selected range's cost, the range's tokens with no price if any, and,
+when available, a monthly projection rounded to whole dollars when it is at least one dollar;
+without a price table, it opens with the range's token count instead. An agent trend that must compare
+tokens because either range lacks a price says "tokens" and explains the fallback in its tooltip.
 From the v1 ledger's signed `model.exchange` responses, `tracekit cost --by agent` uses the agent name self-reported
 by the agent in `run.start`, and `--by identity` uses the OS user the signer recorded there, marked "(not attested)"
 when it could not attest it. `?` means no `run.start`, or no agent name or OS user in it; with `--by model`, it means
