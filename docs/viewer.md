@@ -882,6 +882,8 @@ from the text checks in `tracekit analyze --v2`, and separate verification comma
 ```bash
 tracekit proof                                          # the dev signer's last finished run
 tracekit proof <run_id>                                 # positional RUN_ID (or repeatable --run)
+tracekit proof --pr 42 --out run.tkb > proof.md         # match one verified run to PR #42's commits (via gh)
+tracekit proof --commits main..HEAD > proof.md          # match one verified run to a local git range (or SHA list)
 tracekit proof --run <run_id> --out run.tkb > proof.md  # name a run and also write its verified .tkb bundle
 tracekit proof --run <id1> --run <id2> > proof.md       # repeatable --run renders one section per run
 tracekit proof --open                                   # inspect the newest run even while still open
@@ -923,7 +925,20 @@ Each summary ends with a collapsed `<details>` block naming the agent, assurance
 offline verify command (`tracekit verify <bundle> --trust <the base branch's trust.json>`), and the author's separate
 export and trust commands (`tracekit export --v2` / `tracekit signer trust`).
 
-- **Review before posting (`gh`)**: `tracekit proof` has no GitHub client and makes no network requests. Every agent-
+- **Match a run to a PR (`--pr`, `--commits`)**: instead of naming a run ID, pass `--pr <NUMBER>` (reads the PR's
+  commits and changed files through your installed `gh` CLI; read-only, no GitHub token held by Tracekit) or
+  `--commits <SHA>[,...]` / `--commits <base>..HEAD` (local `git rev-list`, no network). Tracekit verifies up to the 50
+  newest finished runs first (pass `--open` to include open runs) and matches succeeded `commit`-family shell calls
+  whose opened tool outputs (from retained `tool.result` values, such as `content_capture: full`, or opened
+  gateway/transcript request `tool_result` blocks) contain git's `[<branch> <sha>]` line prefix-matching a PR commit
+  (at least 7 hex chars). Matching fails closed: `1` match prints that run's summary and records `Matched PR commit` in
+  `<details>`; `>1` matches exit `1` with the matched run IDs and a ready-to-run `--run ... --run ...` command rather
+  than guessing; `0` matches (for example after a manual commit, rebase, squash, or a run with hashed-only tool results)
+  exit `1` without guessing and list up to 3 recent verified runs whose hook-reported `workspace.effect` paths overlap
+  the PR's changed files. Because commit matching reads retained content from the dev signer's content vault, `--config`
+  and `--data-dir` require explicit `--run` IDs.
+
+- **Review before posting (`gh`)**: `tracekit proof` has no GitHub client and makes no network writes. Every agent-
   or person-written string (prompt, agent name, commands, paths, finding details) is rendered inside a code span,
   your own home-directory prefix becomes `~` when it has two or more path parts and is not a shared temp directory
   (including alternate drive, slash, Git Bash, WSL, and escaped-space spellings of your own home; every other path

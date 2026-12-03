@@ -16,9 +16,11 @@ Without retained content, commands and file paths degrade to signed counts and "
 could not be checked rather than saying none was contradicted.
 
 No GitHub client and no network writes: `tracekit proof` prints Markdown starting with `<!-- tracekit-proof -->` so the
-author can read it (including the "Asked" prompt) before posting with `gh pr comment`.
+author can read it (including the "Asked" prompt) before posting with `gh pr comment`. `--pr` reads PR commits through
+the user's own `gh` CLI (read-only); `--commits` accepts commit SHAs or a local git range (`base..HEAD`) with no network.
 
-    tracekit proof [RUN_ID ...] [--run RUN_ID ...] [--dev | --config signer.yaml | --data-dir DIR]
+    tracekit proof [RUN_ID ...] [--run RUN_ID ...] [--pr NUMBER | --commits SPEC ...]
+                   [--dev | --config signer.yaml | --data-dir DIR]
                    [--log-vkey VKEY] [--tenant T] [--open] [--out FILE] [--json]
 """
 import argparse
@@ -32,6 +34,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -52,7 +55,13 @@ MAX_GROUP_CMDS = 5       # distinct commands shown per shell group; rest collaps
 MAX_FILES = 12           # changed paths listed inline (matches view.py's named[:12])
 MAX_FINDINGS = 5         # text-check findings listed inline; rest summarised as "+N more"
 MAX_COMMENT_CHARS = 65536  # GitHub pull request comment body limit
+MAX_SCAN_RUNS = 50       # newest eligible runs scanned when matching --pr / --commits
+MAX_OVERLAP_HINTS = 3    # recent verified runs suggested on 0-match by workspace.effect overlap
+MIN_COMMIT_SHA = 7       # minimum hex prefix length for matching git commits
 CMD_WIDTH = report.CALL_WIDTH
+_HEX_SHA = re.compile(r"^[0-9a-fA-F]{7,40}$")
+_PR_NUM = re.compile(r"^#?([1-9][0-9]*)$")
+_GIT_COMMIT_LINE = re.compile(r"^\[(?:detached HEAD|[^\s\[\]]+)(?: \(root-commit\))? ([0-9a-fA-F]{7,40})\]")
 
 # Display order for shell groups: high-attention groups first, then routine checks and git/shell.
 _GROUP_ORDER = (
@@ -443,17 +452,448 @@ def _source_label(cfg, config, data_dir):
             "data-dir" if data_dir else "dev store")
 
 
+def _run_cmd(argv, cwd=None, timeout=30):
+    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False, timeout=timeout)
+
+
+def _validate_range(spec):
+    """Validate a git revision range like `main..HEAD` or `origin/main...HEAD` against option injection."""
+    if not spec or spec.startswith("-") or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in spec):
+        raise ValueError(f"invalid commit range {spec!r}")
+    sep = "..." if "..." in spec else ".."
+    left, right = spec.split(sep, 1)
+    if (not left and not right) or ".." in right or left.startswith("-") or right.startswith("-"):
+        raise ValueError(f"invalid commit range {spec!r}")
+    return spec
+
+
+def _parse_pr_num(pr):
+    text = str(pr)
+    if any(ord(c) < 32 or ord(c) == 127 for c in text):
+        raise ValueError(f"invalid PR number {pr!r}: expected a positive integer (e.g. --pr 42)")
+    m = _PR_NUM.fullmatch(text.strip(" "))
+    if not m:
+        raise ValueError(f"invalid PR number {pr!r}: expected a positive integer (e.g. --pr 42)")
+    return m.group(1)
+
+
+def _parse_commit_tokens(commits):
+    """Split and syntax-validate `--commits` specs before running any subprocess."""
+    tokens = []
+    for raw in commits:
+        text = str(raw)
+        if any(ord(c) < 32 or ord(c) == 127 for c in text):
+            raise ValueError(f"invalid commit {raw!r}: expected {MIN_COMMIT_SHA}-40 hex characters or a git range like main..HEAD")
+        for part in text.split(","):
+            tok = part.strip(" ")
+            if not tok:
+                continue
+            if ".." in tok:
+                tokens.append(("range", _validate_range(tok)))
+            elif _HEX_SHA.fullmatch(tok):
+                tokens.append(("sha", tok.lower()))
+            else:
+                raise ValueError(f"invalid commit {tok!r}: expected {MIN_COMMIT_SHA}-40 hex characters or a git range like main..HEAD")
+    if not tokens:
+        raise ValueError("--commits requires at least one commit SHA (7-40 hex chars) or git range (e.g. main..HEAD)")
+    return tokens
+
+
+def _resolve_commits(pr=None, commits=(), cwd=None):
+    """Resolve `--pr` (read-only `gh pr view`) or `--commits` (SHAs / local `git rev-list`) to
+    `(commit_shas, changed_files, label, pr_num)`. Never writes to git or the network."""
+    if pr is not None:
+        num = _parse_pr_num(pr)
+        try:
+            proc = _run_cmd(["gh", "pr", "view", num, "--json", "commits,files"], cwd=cwd)
+        except FileNotFoundError:
+            raise ValueError("gh CLI not found; install gh or pass --commits <sha>[,...] / <base>..HEAD") from None
+        except subprocess.TimeoutExpired:
+            raise ValueError(f"gh pr view {num} timed out; pass --commits <sha>[,...] / <base>..HEAD") from None
+        if proc.returncode != 0:
+            err = one_line(proc.stderr or proc.stdout or f"exit {proc.returncode}")
+            raise ValueError(f"gh pr view {num} failed ({err}); pass --commits <sha>[,...] / <base>..HEAD")
+        try:
+            data = json.loads(proc.stdout or "{}")
+        except ValueError:
+            raise ValueError(f"gh pr view {num} returned invalid JSON") from None
+        raw_commits = data.get("commits") if isinstance(data, dict) else None
+        shas = []
+        if isinstance(raw_commits, list):
+            for entry in raw_commits:
+                oid = (entry.get("oid") or entry.get("sha") or "").strip() if isinstance(entry, dict) else ""
+                if _HEX_SHA.fullmatch(oid):
+                    shas.append(oid.lower())
+        shas = list(dict.fromkeys(shas))
+        if not shas:
+            raise ValueError(f"PR #{num} returned no commits")
+        raw_files = data.get("files") if isinstance(data, dict) else None
+        files = list(dict.fromkeys(
+            entry["path"] for entry in (raw_files or ())
+            if isinstance(entry, dict) and isinstance(entry.get("path"), str) and entry["path"].strip()
+        ))
+        return shas, files, f"PR #{num}", int(num)
+
+    tokens = _parse_commit_tokens(commits)
+    shas, files = [], []
+    for kind, tok in tokens:
+        if kind == "range":
+            try:
+                proc = _run_cmd(["git", "rev-list", "--reverse", tok, "--"], cwd=cwd)
+            except FileNotFoundError:
+                raise ValueError("git not found; pass explicit commit SHAs with --commits <sha>[,...]") from None
+            except subprocess.TimeoutExpired:
+                raise ValueError(f"git rev-list {tok} timed out") from None
+            if proc.returncode != 0:
+                err = one_line(proc.stderr or proc.stdout or f"exit {proc.returncode}")
+                raise ValueError(f"git rev-list {tok!r} failed ({err})")
+            found = [ln.strip().lower() for ln in proc.stdout.splitlines() if _HEX_SHA.fullmatch(ln.strip())]
+            if not found:
+                raise ValueError(f"commit range {tok!r} matched no commits")
+            shas.extend(found)
+            try:
+                diff = _run_cmd(["git", "-c", "core.quotepath=false", "diff", "--name-only", tok, "--"], cwd=cwd)
+                if diff.returncode == 0:
+                    files.extend(ln.strip() for ln in diff.stdout.splitlines() if ln.strip())
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        else:
+            shas.append(tok)
+            try:
+                diff = _run_cmd(["git", "-c", "core.quotepath=false", "diff-tree", "--no-commit-id",
+                                 "--name-only", "-r", "--root", tok, "--"], cwd=cwd)
+                if diff.returncode == 0:
+                    files.extend(ln.strip() for ln in diff.stdout.splitlines() if ln.strip())
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+    shas = list(dict.fromkeys(shas))
+    files = list(dict.fromkeys(files))
+    short = ", ".join(s[:7] for s in shas[:3]) + ("…" if len(shas) > 3 else "")
+    label = f"commit {shas[0][:7]}" if len(shas) == 1 else f"{len(shas)} commits ({short})"
+    return shas, files, label, None
+
+
+def _result_texts(body):
+    """Extract bounded text outputs from an opened tool result or request `tool_result` content."""
+    if isinstance(body, dict):
+        if body.get("kind") == "hash" and "sha256" in body:
+            return []
+        if body.get("kind") == "value" and "value" in body:
+            body = body["value"]
+    if isinstance(body, str):
+        return [body[:findings_text.MAX_TEXT]]
+    if isinstance(body, dict):
+        direct = [body[k][:findings_text.MAX_TEXT] for k in ("stdout", "output") if isinstance(body.get(k), str)]
+        if direct:
+            return direct
+    out = []
+    findings_text._strings(body, out, findings_text.MAX_TEXT)
+    return out
+
+
+def _exchange_tool_outputs(records, opened_vault):
+    """`(outputs_by_tcid, failed_tcids)` from opened non-response `model.exchange` tool results
+    (tailer transcript entries or gateway/provider request payloads)."""
+    outputs, failed = {}, set()
+
+    def record(tcid, content, is_error=False):
+        if not isinstance(tcid, str) or not tcid:
+            return
+        if is_error or findings_text.result_failure(content):
+            failed.add(tcid)
+            return
+        texts = _result_texts(content)
+        if texts:
+            outputs.setdefault(tcid, []).extend(texts)
+
+    for r in records:
+        e = r["event"]
+        if (e["type"] != "model.exchange" or (e.get("data") or {}).get("phase") == "response"
+                or e["run_seq"] not in opened_vault):
+            continue
+        body = opened_vault[e["run_seq"]]
+        if findings_v2._tailer(body):
+            msg = body["entry"].get("message")
+            if isinstance(msg, dict):
+                for b in msg.get("content") or ():
+                    if isinstance(b, dict) and b.get("type") == "tool_result":
+                        record(b.get("tool_use_id"), b.get("content"), b.get("is_error") is True)
+            continue
+        if not isinstance(body, dict):
+            continue
+        if isinstance(body.get("messages"), list):
+            for m in body["messages"]:
+                if not isinstance(m, dict):
+                    continue
+                if m.get("role") == "tool":
+                    record(m.get("tool_call_id"), m.get("content"))
+                if isinstance(m.get("content"), list):
+                    for b in m["content"]:
+                        if not isinstance(b, dict):
+                            continue
+                        if b.get("type") == "tool_result":
+                            record(b.get("tool_use_id"), b.get("content"), b.get("is_error") is True)
+                        elif isinstance(b.get("toolResult"), dict):
+                            tr = b["toolResult"]
+                            record(tr.get("toolUseId"), tr.get("content"), tr.get("status") == "error")
+        if isinstance(body.get("input"), list):
+            for item in body["input"]:
+                if isinstance(item, dict) and str(item.get("type", "")).endswith("_output"):
+                    record(item.get("call_id"), item.get("output"))
+    return outputs, failed
+
+
+def _commit_shas_from_texts(texts):
+    shas = []
+    for text in texts:
+        for line in text.splitlines():
+            m = _GIT_COMMIT_LINE.match(line)
+            if m:
+                shas.append(m.group(1).lower())
+    return shas
+
+
+def _extract_run_commits(records, opened_vault, all_vault):
+    """Extract lowercase git commit SHAs produced by executed, succeeded `commit`-family shell calls whose
+    arguments and outputs opened their signed commitments (`opened=True`)."""
+    folds, _ = held_calls(records)
+    results_by_did = {r["event"]["data"]["decision_id"]: r for r in records
+                      if r["event"]["type"] == "tool.result" and r["event"]["data"].get("decision_id")}
+    transcript_fails = {}
+    for r in records:
+        if r["event"]["type"] == "model.exchange" and r["event"]["run_seq"] in all_vault:
+            for tcid, why in findings_text.transcript_results(all_vault[r["event"]["run_seq"]][0]).items():
+                if why:
+                    transcript_fails.setdefault(tcid, why)
+    exchange_outputs, exchange_fails = _exchange_tool_outputs(records, opened_vault)
+
+    found = []
+    for rec in records:
+        e = rec["event"]
+        if e["type"] != "policy.decision" or e.get("run_seq") in folds:
+            continue
+        d, seq = e.get("data") or {}, e["run_seq"]
+        if d.get("decision") == "deny":
+            continue
+        rrec = results_by_did.get(d.get("decision_id"))
+        if rrec is None or rrec["event"]["data"].get("ok") is False:
+            continue
+        dec_body = opened_vault.get(seq)
+        if dec_body is None:
+            continue
+        cmd = findings_text.shell_command(dec_body)
+        if cmd is None or "commit" not in findings_text.command_facts(cmd)[0]:
+            continue
+        tcid = d.get("tool_use_id")
+        res_seq = rrec["event"]["run_seq"]
+        res_item = all_vault.get(res_seq)
+        if res_item is not None and findings_text.result_failure(res_item[0]):
+            continue
+        if transcript_fails.get(tcid) or tcid in exchange_fails:
+            continue
+        if res_seq not in opened_vault:
+            continue
+        shas = _commit_shas_from_texts(_result_texts(opened_vault[res_seq]))
+        if not shas and tcid in exchange_outputs:
+            shas = _commit_shas_from_texts(exchange_outputs[tcid])
+        found.extend(shas)
+    return list(dict.fromkeys(found))
+
+
+def _match_commits(run_shas, target_shas):
+    """Return canonical matched commit SHAs (in `target_shas` order) where prefix length >= `MIN_COMMIT_SHA`."""
+    hits = []
+    for target in target_shas:
+        for rec in run_shas:
+            if len(rec) >= MIN_COMMIT_SHA and len(target) >= MIN_COMMIT_SHA and (
+                    target.startswith(rec) or rec.startswith(target)):
+                hits.append(target if len(target) >= len(rec) else rec)
+                break
+    return list(dict.fromkeys(hits))
+
+
+def _extract_opened_ws_paths(records, opened_vault):
+    paths = []
+    for rec in records:
+        e, d = rec["event"], rec["event"].get("data") or {}
+        if not (e["type"] == "ext" and d.get("name") == "workspace.effect" and isinstance(d.get("changes"), list)):
+            continue
+        kept = opened_vault.get(e["run_seq"])
+        kept_paths = kept.get("paths") if isinstance(kept, dict) else None
+        if isinstance(kept_paths, list) and len(kept_paths) == len(d["changes"]):
+            paths.extend(p for p in kept_paths if isinstance(p, str) and p)
+    return paths
+
+
+def _norm_rel(path):
+    p = str(path).replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    return p.rstrip("/")
+
+
+def _overlapping_files(ws_paths, pr_files):
+    """Repo-relative `pr_files` matched by any opened `workspace.effect` path on a path-segment boundary."""
+    norm_ws = [_norm_rel(p) for p in ws_paths if p]
+    if not norm_ws:
+        return []
+    hits = []
+    for pf in pr_files:
+        npf = _norm_rel(pf).lstrip("/")
+        if not npf:
+            continue
+        suffix = "/" + npf
+        if any(w == npf or w.endswith(suffix) for w in norm_ws):
+            hits.append(npf)
+    return list(dict.fromkeys(hits))
+
+
+def _match_runs_by_commits(r, cp, size, trust, target_shas, pr_files, match_label, tenant=None,
+                           include_open=False, connect=None, config=None, data_dir=None, max_runs=MAX_SCAN_RUNS):
+    """Scan up to `max_runs` newest verified runs for `target_shas`; fail closed unless exactly one matches."""
+    ordered = sorted(
+        ((run["seqs"][-1], key) for key, run in r.runs.items()
+         if key[1] != SIGNER_RUN[1] and (tenant is None or key[0] == tenant)),
+        reverse=True,
+    )
+    if not ordered:
+        raise ValueError("no runs in store yet")
+
+    eligible, skipped_open = [], 0
+    for last_seq, key in ordered:
+        kinds, _, _ = cli._run_state(r, key)
+        if not include_open and "run.final" not in kinds:
+            skipped_open += 1
+            continue
+        eligible.append((last_seq, key))
+
+    capped = len(eligible) > max_runs
+    to_scan = eligible[:max_runs]
+    scanned_verified = skipped_unverified = vault_unreadable = vault_unavailable = 0
+    matches, overlaps = [], []
+
+    for last_seq, (key_tenant, run_id) in to_scan:
+        seqs = r.runs[(key_tenant, run_id)]["seqs"]
+        covered = bisect.bisect_left(seqs, size)
+        if not cp or covered == 0:
+            skipped_unverified += 1
+            continue
+        rep, code, _, records = view.check(r, key_tenant, run_id, cp[1], trust)
+        if code != 0:
+            skipped_unverified += 1
+            continue
+        scanned_verified += 1
+        rv = view.review(records, rep, "verified", {})
+        opened_vault, all_vault, vault_status, vault_msg = _read_vault(records, connect)
+        if vault_status != "ok":
+            vault_unreadable += 1
+            if vault_status == "unavailable":
+                vault_unavailable += 1
+            continue
+        hits = _match_commits(_extract_run_commits(records, opened_vault, all_vault), target_shas)
+        if hits:
+            matches.append({
+                "key": (key_tenant, run_id), "first_seq": seqs[0], "last_seq": last_seq, "covered": covered,
+                "agent": _clean(rv["agent"] or "agent"), "state": rv["state"], "hits": hits,
+                "rep": rep, "records": records, "rv": rv, "opened_vault": opened_vault,
+                "all_vault": all_vault, "vault_status": vault_status, "vault_msg": vault_msg,
+            })
+        elif pr_files:
+            ov = _overlapping_files(_extract_opened_ws_paths(records, opened_vault), pr_files)
+            if ov:
+                overlaps.append({
+                    "run_id": run_id, "agent": _clean(rv["agent"] or "agent"), "state": rv["state"],
+                    "overlap": ov, "last_seq": last_seq,
+                })
+
+    if scanned_verified == 0:
+        notes = []
+        if skipped_open:
+            notes.append(f"{skipped_open} open run{'s' * (skipped_open != 1)} skipped (pass --open to include)")
+        if skipped_unverified:
+            notes.append(f"{skipped_unverified} unverified or uncovered run{'s' * (skipped_unverified != 1)} skipped")
+        tail = f" ({'; '.join(notes)})" if notes else ""
+        raise ValueError(f"no verified runs available to match {match_label}{tail}; pass --run ID to inspect a run")
+
+    if vault_unavailable == scanned_verified:
+        raise ValueError("cannot match commits: dev signer content vault is unavailable "
+                         "(start it with `tracekit up --wait` or pass --run ID)")
+    if vault_unreadable == scanned_verified:
+        raise ValueError("cannot match commits: vault content was unreadable for all scanned verified runs "
+                         "(enable content retention or pass --run ID)")
+
+    if len(matches) == 1:
+        return matches[0]
+
+    where = report.store_flags(config, data_dir, public=True)
+    tflag = f" --tenant {shlex.quote(tenant)}" if tenant else ""
+    if len(matches) > 1:
+        matches.sort(key=lambda m: m["first_seq"])
+        lines = [f"{len(matches)} verified runs matched {match_label} (refusing to guess):"]
+        for m in matches:
+            commits_str = ", ".join(c[:7] for c in m["hits"])
+            lbl = "commit" if len(m["hits"]) == 1 else "commits"
+            lines.append(f"  - {m['key'][1]} ({m['agent']}, {m['state']}, matched {lbl} {commits_str})")
+        run_flags = " ".join(f"--run {shlex.quote(m['key'][1])}" for m in matches)
+        lines.append("Pass explicit --run flags to summarize them in order:")
+        lines.append(f"  tracekit proof{where}{tflag} {run_flags}")
+        raise ValueError("\n".join(lines))
+
+    scan_desc = (f"scanned the {scanned_verified} newest verified runs (cap {max_runs})" if capped else
+                 f"scanned {scanned_verified} verified run{'s' * (scanned_verified != 1)}")
+    notes = [scan_desc]
+    if skipped_open:
+        notes.append(f"{skipped_open} newer open run{'s' * (skipped_open != 1)} skipped (pass --open to include)")
+    if skipped_unverified:
+        notes.append(f"{skipped_unverified} unverified/pending run{'s' * (skipped_unverified != 1)} skipped")
+    if vault_unreadable:
+        notes.append(f"{vault_unreadable} verified run{'s' * (vault_unreadable != 1)} had unreadable vault content")
+    header = f"no verified run matched {match_label} ({'; '.join(notes)})."
+    if overlaps:
+        overlaps.sort(key=lambda o: (-len(o["overlap"]), -o["last_seq"]))
+        lines = [header, "Recent verified runs with overlapping hook-reported workspace files (pass --run ID to select one):"]
+        for cand in overlaps[:MAX_OVERLAP_HINTS]:
+            shown_f = ", ".join(_clean(p) for p in cand["overlap"][:4])
+            if len(cand["overlap"]) > 4:
+                shown_f += f", +{len(cand['overlap']) - 4} more"
+            n = len(cand["overlap"])
+            lines.append(f"  - {cand['run_id']} ({cand['agent']}, {cand['state']}, {n} overlapping file{'s' * (n != 1)}: {shown_f})")
+        raise ValueError("\n".join(lines))
+    raise ValueError(f"{header} No recent verified run had overlapping workspace files; pass --run ID to name a run explicitly.")
+
+
 def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_bundle=None,
-          connect=None, config=None, data_dir=None, wait_s=None, say=None):
+          connect=None, config=None, data_dir=None, wait_s=None, say=None,
+          pr=None, commits=(), repo_dir=None, max_scan_runs=MAX_SCAN_RUNS):
     """Build the structured proof report for one or more runs from signer config `cfg`.
 
     Verifies every selected run first (`view.check`). A run that fails verification or has no checkpoint covering it
     returns only its verdict fields (never its records or vault content).
     """
+    matching = pr is not None or bool(commits)
+    if matching and run_ids:
+        raise ValueError("pass either --run / RUN_ID or --pr / --commits, not both")
+    if pr is not None and commits:
+        raise ValueError("pass either --pr or --commits, not both")
+    if pr is not None:
+        _parse_pr_num(pr)
+    elif commits:
+        _parse_commit_tokens(commits)
+    if matching and connect is None:
+        raise ValueError("cannot match commits without retained content "
+                         "(--config and --data-dir do not read the content vault; use --dev with the dev signer running, or pass --run ID)")
+
     vkeys, trust_note = view.store_trust(cfg, log_vkey)
-    keys = _select_runs(cfg, run_ids, tenant=tenant, include_open=include_open, wait_s=wait_s, say=say)
-    if out_bundle and len(keys) > 1:
-        raise ValueError("--out writes one bundle; omit --out when passing multiple --run ids")
+    match_meta = None
+    if matching:
+        target_shas, pr_files, match_label, pr_num = _resolve_commits(pr=pr, commits=commits, cwd=repo_dir)
+        if not include_open:
+            cli.recent_runs(cfg, tenant=tenant, wait_s=wait_s, say=say)
+        keys = None
+    else:
+        keys = _select_runs(cfg, run_ids, tenant=tenant, include_open=include_open, wait_s=wait_s, say=say)
+        if out_bundle and len(keys) > 1:
+            raise ValueError("--out writes one bundle; omit --out when passing multiple --run ids")
 
     results = []
     with tempfile.TemporaryDirectory(prefix="tk-proof-") as tmp:
@@ -473,6 +913,17 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
             else:
                 size = 0
 
+            cached_match = None
+            if matching:
+                cached_match = _match_runs_by_commits(
+                    r, cp, size, trust, target_shas, pr_files, match_label, tenant=tenant,
+                    include_open=include_open, connect=connect, config=config, data_dir=data_dir,
+                    max_runs=max_scan_runs)
+                keys = [cached_match["key"]]
+                match_meta = {"by": "pr" if pr_num is not None else "commits",
+                              **({"pr": pr_num} if pr_num is not None else {}),
+                              "commits": target_shas, "matched_commits": cached_match["hits"]}
+
             for key_tenant, run_id in keys:
                 seqs = r.runs[(key_tenant, run_id)]["seqs"]
                 covered = bisect.bisect_left(seqs, size)
@@ -483,12 +934,25 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                     continue
 
                 tmp_bundle = os.path.join(tmp, f"{run_id}.tkb") if out_bundle else None
-                rep, code, _, records = view.check(r, key_tenant, run_id, cp[1], trust, out=tmp_bundle)
-                if code != 0:
-                    results.append({"run_id": run_id, "tenant": key_tenant, "verdict": "failed",
-                                    "integrity": rep.integrity, "assurance": rep.assurance.split(";")[0],
-                                    "failure": _failure_summary(rep, code)})
-                    continue
+                if cached_match is not None and cached_match["key"] == (key_tenant, run_id) and not tmp_bundle:
+                    rep, records = cached_match["rep"], cached_match["records"]
+                    rv = cached_match["rv"]
+                    opened_vault, all_vault = cached_match["opened_vault"], cached_match["all_vault"]
+                    vault_status, vault_msg = cached_match["vault_status"], cached_match["vault_msg"]
+                else:
+                    rep, code, _, records = view.check(r, key_tenant, run_id, cp[1], trust, out=tmp_bundle)
+                    if code != 0:
+                        results.append({"run_id": run_id, "tenant": key_tenant, "verdict": "failed",
+                                        "integrity": rep.integrity, "assurance": rep.assurance.split(";")[0],
+                                        "failure": _failure_summary(rep, code)})
+                        continue
+                    if cached_match is not None and cached_match["key"] == (key_tenant, run_id):
+                        rv = cached_match["rv"]
+                        opened_vault, all_vault = cached_match["opened_vault"], cached_match["all_vault"]
+                        vault_status, vault_msg = cached_match["vault_status"], cached_match["vault_msg"]
+                    else:
+                        rv = view.review(records, rep, "verified", {})
+                        opened_vault, all_vault, vault_status, vault_msg = _read_vault(records, connect)
 
                 written_bundle = None
                 if out_bundle and tmp_bundle and os.path.exists(tmp_bundle):
@@ -498,8 +962,6 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                     shutil.move(tmp_bundle, out_bundle)
                     written_bundle = os.path.basename(out_bundle)
 
-                rv = view.review(records, rep, "verified", {})
-                opened_vault, all_vault, vault_status, vault_msg = _read_vault(records, connect)
                 prompt, prompt_state = _extract_prompt(records, opened_vault, all_vault)
                 short_id = run_id[:12]
                 bundle_label = written_bundle or f"run-{short_id}.tkb"
@@ -509,7 +971,7 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                                [f"tracekit export --v2{where}{tflag} --run {shlex.quote(run_id)} -o {shlex.quote(bundle_label)}"])
                 author_cmds.append(f"tracekit signer trust{where} -o trust.json")
 
-                results.append({
+                entry = {
                     "run_id": run_id, "short_id": short_id, "tenant": key_tenant, "verdict": "verified",
                     "integrity": rv["integrity"], "assurance": rv["assurance"],
                     "assurance_label": _assurance_label(rv), "same_user": rv["same_user"],
@@ -528,12 +990,18 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                         "reviewer": [f"tracekit verify {shlex.quote(bundle_label)} --trust <the base branch's trust.json>"],
                         "author": author_cmds,
                     },
-                })
+                }
+                if cached_match is not None and cached_match["key"] == (key_tenant, run_id):
+                    entry["matched_commits"] = list(cached_match["hits"])
+                results.append(entry)
         finally:
             r.close()
 
-    return {"marker": MARKER, "source": _source_label(cfg, config, data_dir), "trust": trust_note,
-            "label": "an author-side summary, not evidence", "runs": results}
+    doc = {"marker": MARKER, "source": _source_label(cfg, config, data_dir), "trust": trust_note,
+           "label": "an author-side summary, not evidence", "runs": results}
+    if match_meta is not None:
+        doc["match"] = match_meta
+    return doc
 
 
 def _redacted_note(cmds):
@@ -716,11 +1184,20 @@ def _render_single_run(run, heading=None):
             analyze_cmd = _code("tracekit analyze --v2 --run " + run["run_id"])
             lines.append(f"- +{more} more finding{'s' * (more != 1)} (run {analyze_cmd})")
 
+    mc = run.get("matched_commits") or ()
+    commit_note = ""
+    if mc:
+        lbl = "commit" if len(mc) == 1 else "commits"
+        shown_c = ", ".join(f"<code>{html.escape(_clean(c[:7]), quote=False)}</code>" for c in mc[:3])
+        if len(mc) > 3:
+            shown_c += f", +{len(mc) - 3} more"
+        commit_note = f" · {lbl} {shown_c}"
+
     lines += [
         "",
         "<details>",
         f"<summary>Verify this run (<code>{html.escape(_clean(run['short_id']), quote=False)}</code> · "
-        f"{run['records']} signed records)</summary>",
+        f"{run['records']} signed records{commit_note})</summary>",
         "",
         "This comment is an author-side summary, not evidence.",
         "",
@@ -736,6 +1213,7 @@ def _render_single_run(run, heading=None):
         f"- Agent: {_code(run['agent'])} ({_code(run['state'])})",
         f"- Integrity: {_code(run['integrity'])} · Assurance: {_code(run['assurance_label'])}",
         f"- Run ID: {_code(run['run_id'])}",
+        *([f"- Matched PR commit{'s' * (len(mc) != 1)}: {', '.join(_code(c) for c in mc)}"] if mc else []),
         *([f"- Newer records not yet covered by a checkpoint: `{run['uncovered']}`"] if run["uncovered"] else []),
         "</details>",
     ]
@@ -845,13 +1323,17 @@ def main(argv=None):
                     help="run id(s) to summarise (default: the dev signer's last finished run)")
     ap.add_argument("--run", dest="runs", action="append", default=[], metavar="RUN_ID",
                     help="run id to summarise (repeatable for multi-run PRs)")
+    ap.add_argument("--pr", metavar="NUMBER",
+                    help="match a verified run to pull request NUMBER's commits (reads commits via `gh pr view`; fails closed if 0 or >1 runs match)")
+    ap.add_argument("--commits", action="append", default=[], metavar="SPEC",
+                    help="match a verified run to commit SHA(s) (comma-separated or repeatable) or a local git range like main..HEAD (fails closed if 0 or >1 runs match)")
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--dev", action="store_true", help="the same-user dev signer's store (the default)")
     g.add_argument("--config", help="signer.yaml: read its store (reads no content vault)")
     g.add_argument("--data-dir", help="a signer data dir (holds store/ and log.vkey; reads no content vault)")
     ap.add_argument("--log-vkey", help="pin this log vkey (`tracekit signer vkey`) instead of the store's")
     ap.add_argument("--tenant", help="this tenant's runs only")
-    ap.add_argument("--open", action="store_true", help="when defaulting to the last run, allow a run that is still open")
+    ap.add_argument("--open", action="store_true", help="allow runs that are still open (for default selection or --pr/--commits matching)")
     ap.add_argument("--out", metavar="FILE", help="also export the verified .tkb bundle to FILE (single run only)")
     ap.add_argument("--json", action="store_true", help="print the summary as one JSON object")
     a = ap.parse_args(argv)
@@ -864,7 +1346,8 @@ def main(argv=None):
         doc = build(signer_config(a.config, a.data_dir), run_ids=[*a.runs, *a.run_ids], tenant=a.tenant,
                     log_vkey=a.log_vkey, include_open=a.open, out_bundle=a.out,
                     connect=report.running if dev else None, config=a.config, data_dir=a.data_dir,
-                    say=lambda s: print(f"tracekit proof: {s}", file=sys.stderr))
+                    say=lambda s: print(f"tracekit proof: {s}", file=sys.stderr),
+                    pr=a.pr, commits=a.commits)
     except (OSError, ValueError, StorageCorrupt, StorageUnavailable) as e:
         print(f"tracekit proof: {e}", file=sys.stderr)
         return 1
