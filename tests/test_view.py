@@ -1022,6 +1022,18 @@ class Translate(unittest.TestCase):
         self.assertEqual((rv["first_ts"], rv["last_ts"]), ("2026-10-10T17:00:01.000000Z", "2026-10-10T17:00:10.000000Z"))
         json.dumps(rv)   # served to the page as is
 
+    def test_coverage_without_the_models_requests_says_nothing_was_matched_against(self):
+        # #1206: "0 matched between them" with only the signer's decisions read as a result; nothing was compared
+        self.assertEqual(view.coverage_words({"layers": ["L2"], "reconciled": 0}),
+                         "calls seen only through the signer's decisions, so there was nothing to match them against")
+        self.assertEqual(view.coverage_words({"layers": ["L1", "L2"], "reconciled": 0}, 2),
+                         "calls seen only through the run's state writes and the signer's decisions, so there was "
+                         "nothing to match them against · 2 run by the model provider")
+        self.assertEqual(view.coverage_words({}), "nothing recorded what saw the calls")
+        self.assertEqual(view.coverage_words({"layers": ["L2", "L3"], "reconciled": 3}),
+                         "calls seen through the signer's decisions and the model's own tool requests · 3 matched "
+                         "between them")
+
     def test_policy_reasons_of_a_configured_policy_by_its_hash(self):
         path = os.path.join(ts.tmpdir(self), "p.yaml")
         with open(path, "w", encoding="utf-8") as f:
@@ -1742,7 +1754,11 @@ class View(unittest.TestCase):
         self.assertEqual(reviews["r1"]["findings"]["line"], "nothing found in what could be checked · reasoning "
                                                             "readable before 0 of 1 actions (0%)")
         self.assertEqual(reviews["r1"]["findings"]["not_checkable"], [
-            {"rule": "TK-X201", "code": "no_response", "n": 1, "text": findings_v2.REASONS["no_response"][0]}])
+            {"rule": "TK-X201", "title": findings_v2.TITLES["TK-X201"], "code": "no_response", "n": 1,
+             "text": findings_v2.REASONS["no_response"][0]}])
+        # the review's plain reasoning line reads the counts (#1206)
+        self.assertEqual({k: reviews["r1"]["findings"]["reasoning"][k] for k in ("actions", "readable")},
+                         {"actions": 1, "readable": 0})
 
     def test_a_run_still_being_written_shows_up_to_each_checkpoint(self):
         """A large run reached the page only once it stopped (~50 s late): a run whose records kept arriving was never

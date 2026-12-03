@@ -174,8 +174,9 @@ draw says so in its place.
 
 With a run selected and no row, panel 8 is the run review. It opens with one sentence ("Verified. 8 calls: 5 ran, 1
 blocked, 3 held (1 rejected, 1 approved, 1 expired). 2 findings, 1 high."), then Integrity, Assurance, how many calls
-were allowed, flagged, denied and held, who approved, gaps in words (the gap's kind is the line's tooltip), coverage in
-words (what saw the calls and how many matched between them; the layers are its tooltip) and anchoring (a dev run, which has
+were allowed, flagged, denied and held, who approved, gaps in words (the gap's kind is the line's tooltip), CROSS-CHECK
+(what saw the calls and how many matched between them, or that there was nothing to match them against when only
+the signer's decisions saw them; the coverage layers are its tooltip) and anchoring (a dev run, which has
 no outside witness, says so as a fact, not as a warning; a run that should have one still shows the verifier's line in amber).
 A client gap marks the run "may have read a secret" as a low note: the record can't rule it out, and no call is known to have done it.
 An open run's EVIDENCE shows the verifier's report of the head its header names. Click a line to jump to its first record. Every verdict here is operator-side: for evidence, verify the
@@ -701,10 +702,13 @@ run with the code `tracekit verify` runs. The page is the observer's terminal, f
   call" only when its record is older than the decision. It is the model's account: self-reported, not proof. Without
   content, a line shows as said, its text not kept here (the record holds only its commitment).
 - **Run review** (detail, with a run selected and no row): Integrity and Assurance, allowed / flagged / denied / held
-  and who approved, gaps by kind, coverage. Each line opens its first record. Once a dev run is final, its
+  and who approved, gaps by kind, the cross-check (its coverage terms the tooltip). Each line opens its first record.
+  Once a dev run is final, its
   [findings](findings.md#v2-runs-what-was-asked-said-and-done-tracekit-analyze---v2) (`tracekit analyze --v2`) are
-  `FINDING` alerts with links to the records they cite, and the review's FINDINGS, MONITORABILITY and NOT CHECKABLE
-  lines, beside the integrity line, never in it.
+  `FINDING` alerts with links to the records they cite, and the review's FINDINGS, REASONING (for how many actions
+  you can read why the agent acted; its monitorability counts are the tooltip) and COULDN'T CHECK (each check that
+  could not run, led by its title, its rule id and reason code the tooltip) lines, beside the integrity line, never in
+  it.
 - **Replay** (with a run selected): `SPACE` plays or pauses, `←` `→` step one record, `D` `H` `G` jump to the next deny,
   hold or gap, `L` or `ESC` returns to live. The header and tape show the run as of the playhead; the timeline marks
   it.
