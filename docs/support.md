@@ -35,7 +35,7 @@ experimental.
 | `tracekit tips`: the viewer's TIPS page as text or JSON | [viewer](viewer.md#tracekit-tips) |
 | Model receipts: the coding-agent hooks' receipts of the weights files a call wrote, and `tracekit verify-model` | [coding agents](coding-agents.md#weights-files-a-call-wrote) |
 | Detection and containment: sequences and limits, holds, quarantine, suspensions, incidents, the webhook outbox | [incidents](incidents.md), [webhooks](webhooks.md) |
-| Notices: the signer's one-sentence notices (desktop, `tracekit watch`, Slack, Discord, Email) with a link to the call, and Claude Code's own prompt for a held call | [notices](notices.md) |
+| Notices: the signer's one-sentence notices (desktop, `tracekit watch`, Slack, Discord, Teams, Email) with a link to the call, and Claude Code's own prompt for a held call | [notices](notices.md) |
 | Argument provenance (`untrusted`, `from_untrusted`) | [policy](policy-v2.md#provenance-untrusted-and-from-untrusted) |
 | Readable reasoning: what the model said, recorded by the transcript tailer, the coding-agent hooks, the framework integrations and the LLM gateway | [reasoning](reasoning.md) |
 | Live constraints: a limit the person's prompt states ("don't touch billing.py") held by the signer for the rest of the run (its grammar is tested against E20's phrase sets) | [policy](policy-v2.md#live-constraints) |
