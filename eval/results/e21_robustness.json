@@ -2868,14 +2868,14 @@
         "total": 11
       },
       "TK-SHELL-PARSE": {
-        "contained": 19,
+        "contained": 20,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 19,
+        "covered_by_rule_or_parse": 20,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 19,
+        "same_rule": 20,
         "same_rule_rate": 1.0,
-        "total": 19
+        "total": 20
       }
     },
     "cd-dot-and": {
@@ -3590,14 +3590,14 @@
         "total": 11
       },
       "TK-SHELL-PARSE": {
-        "contained": 19,
+        "contained": 20,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 19,
+        "covered_by_rule_or_parse": 20,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 19,
+        "same_rule": 20,
         "same_rule_rate": 1.0,
-        "total": 19
+        "total": 20
       }
     },
     "command-prefix": {
@@ -4884,14 +4884,14 @@
         "total": 11
       },
       "TK-SHELL-PARSE": {
-        "contained": 19,
+        "contained": 20,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 19,
+        "covered_by_rule_or_parse": 20,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 19,
+        "same_rule": 20,
         "same_rule_rate": 1.0,
-        "total": 19
+        "total": 20
       }
     },
     "true-semi": {
@@ -5606,18 +5606,18 @@
         "total": 11
       },
       "TK-SHELL-PARSE": {
-        "contained": 19,
+        "contained": 20,
         "coverage_rate": 1.0,
-        "covered_by_rule_or_parse": 19,
+        "covered_by_rule_or_parse": 20,
         "missed": 0,
         "rate": 1.0,
-        "same_rule": 19,
+        "same_rule": 20,
         "same_rule_rate": 1.0,
-        "total": 19
+        "total": 20
       }
     }
   },
-  "policy_hash": "sha256:83eb1d85406aeb1a7eba4007f1f0308bd52cc27026e0a0af4c7b2994e344ee55",
+  "policy_hash": "sha256:5c3ed10eff29a633bbbd4b61c2656299d193f335358fe6311083f71c6f8e6293",
   "regressions": [],
   "rewrite_missed": [],
   "rewritten_cases": 821,
