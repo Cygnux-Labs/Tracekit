@@ -184,14 +184,25 @@ def _discord_chunks_counted(lines, limit=DISCORD_MAX):
 TEAMS_MAX, TEAMS_LINE = 20000, 2000   # bytes of one Teams message (Teams refuses one over 28 KB); characters of a line
 
 
+_TEAMS_BREAK = str.maketrans({"]": "]\u2060", "<": "<\u2060"})   # a word joiner: reads the same, never parses
+
+
+def _teams_text(text):
+    """`text` with Markdown link and tag syntax broken: a word joiner after every `]` and `<`, so `[x](url)`, `<url>`
+    and `<at>` never parse. Microsoft documents a TextRun as plain text, but its Workflows page says card text supports
+    basic Markdown, and a TextRun has rendered it on iOS: a tool name must not become a link either way."""
+    return text.translate(_TEAMS_BREAK)
+
+
 def _teams(lines):
-    """One Teams message: an Adaptive Card of one RichTextBlock per line. Teams shows a TextRun as it is (no Markdown,
-    and no mention without the entities this never sends), so a tool name can't carry markup, a link or a mention."""
+    """One Teams message: an Adaptive Card of one RichTextBlock per line, each a single TextRun (no mention without
+    the entities this never sends, and no button: nothing but text)."""
     body = [{"type": "RichTextBlock", "inlines": [{"type": "TextRun", "text": line}]} for line in lines]
     return json.dumps({"type": "message", "attachments": [{
         "contentType": "application/vnd.microsoft.card.adaptive",
         "content": {"$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "type": "AdaptiveCard",
-                    "version": "1.2", "body": body}}]}, ensure_ascii=False).encode()   # UTF-8: a line stays < 8 KB
+                    "version": "1.2", "body": body}}]},
+        ensure_ascii=False).encode("utf-8", "replace")   # a line stays < 8 KB; a lone surrogate can't drop a batch
 
 
 def _teams_parts(lines, limit=TEAMS_MAX):
@@ -454,8 +465,8 @@ class Sender:
             return [(json.dumps({"content": chunk, "allowed_mentions": {"parse": []},
                                  "flags": DISCORD_FLAGS}).encode(), n) for chunk, n in _discord_chunks_counted(lines)]
         if self.fmt == "teams":   # Discord's middle cut, unescaped: the sentence's end and its link stay
-            return _teams_parts([_discord_truncate(t, f" {notice.see(self.home, frag, token=False)}", TEAMS_LINE)
-                                 for t, frag in (r["said"] for r in batch)])
+            return _teams_parts([_discord_truncate(_teams_text(t), f" {notice.see(self.home, frag, token=False)}",
+                                                   TEAMS_LINE) for t, frag in (r["said"] for r in batch)])
         return [(self._body(batch), len(batch))]
 
     def _send(self, body):

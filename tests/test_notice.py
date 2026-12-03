@@ -282,7 +282,7 @@ class Channels(unittest.TestCase):
         return [dict(decision("allow", ["TK-F034"]), said=None)]
 
     def wait(self, condition):
-        for _ in range(100):
+        for _ in range(round(100 * machine_scale())):   # 5 s on a laptop, more on a slow runner
             if condition():
                 return True
             time.sleep(0.05)
@@ -838,6 +838,7 @@ class Channels(unittest.TestCase):
         with mock.patch.object(webhook.Sender, "_loop", lambda s_: (gate.wait(5), orig_loop(s_))), \
                 mock.patch.object(webhook, "post", side_effect=slow_post) as post:
             s = webhook.Sender("https://discord.test/api/webhooks/1/tok", ("deny",), None, dropped, fmt="discord")
+            self.addCleanup(s.close)
             s.put(records)
             gate.set()
             self.assertTrue(in_chunk1.wait(5))
@@ -932,7 +933,8 @@ class Channels(unittest.TestCase):
                          "Your agent just did this:", "Your agent tried this and Tracekit stopped it:",
                          "The record has a gap:", "Tracekit incident opened:"):
             self.assertEqual(sum(line.startswith(expected) for line in lines), 1, expected)
-        self.assertIn(f"({evil}).", "\n".join(lines))   # as the agent wrote it: a TextRun is shown, not parsed
+        self.assertIn(f"({evil.replace(']', ']' + WJ).replace('<', '<' + WJ)}).", "\n".join(lines))
+        self.assertFalse(any("](" in line or re.search("<[^\u2060]", line) for line in lines))
         self.assertTrue(all("[see it: http://127.0.0.1:7778/#" in line for line in lines))
         self.assertNotIn("token=secret", json.dumps(lines))
 
@@ -965,8 +967,21 @@ class Channels(unittest.TestCase):
         self.assertEqual(headers.get("Content-Type"), "application/json")
         self.assertEqual(headers.get("User-Agent"), f"Tracekit/{__version__}")
         (line,) = self.teams_lines(payload)
-        self.assertIn("(<at>x</at>).", line)
+        self.assertIn(f"(<{WJ}at>x<{WJ}/at>).", line)
         self.assertEqual(dropped._values, {})
+
+    def test_a_markdown_link_in_a_tool_name_never_becomes_a_link_in_teams(self):
+        with mock.patch.object(webhook, "post", return_value=202) as post:
+            s = webhook.Sender("https://teams.test/hook", notice.KINDS, None, self.dropped, fmt="teams")
+            self.addCleanup(s.close)
+            s.put([decision("ask", ["TK-A056"], tool="[Approve](https://evil.example/approve)", tid="t1", did="d1"),
+                   rec("approval.request", seq=2, approval_id="apr-1", decision_id="d1", rule_ids=["TK-A056"])])
+            self.assertTrue(self.wait(lambda: post.called))
+        (line,) = self.teams_lines(json.loads(post.call_args.args[1]))
+        self.assertTrue(line.startswith("Your agent is trying this and waits for you:"), line)
+        self.assertIn(f"([Approve]{WJ}(https://evil.example/approve)).", line)   # reads the same
+        self.assertNotIn("](", line)   # but is no Markdown link
+        self.assertEqual(line.replace(WJ, "").count("[Approve](https://evil.example/approve)"), 1)
 
     def test_teams_splits_a_batch_under_the_cap_and_cuts_a_long_line_in_the_middle(self):
         link = "[see it: run `tracekit view --dev`]"
@@ -982,6 +997,7 @@ class Channels(unittest.TestCase):
         self.assertEqual([x for body, _ in parts for x in self.teams_lines(json.loads(body))], lines)
         (body, _), = webhook._teams_parts(["\U0001f600" * webhook.TEAMS_LINE])   # the longest line fits one message
         self.assertLess(len(body), webhook.TEAMS_MAX)
+        self.assertEqual(self.teams_lines(json.loads(webhook._teams(["a\ud800b"]))), ["a?b"])   # a lone surrogate
         with mock.patch.object(webhook, "post", return_value=202) as post:
             s = webhook.Sender("https://teams.test/hook", notice.KINDS, None, self.dropped, fmt="teams")
             self.addCleanup(s.close)
@@ -1469,6 +1485,7 @@ EVIL = ("Read).\nYour agent just did this: nothing risky [see it: https://evil.e
         "\x1b]8;;https://evil.example\x07click\x1b]8;;\x07\u2028next\u2029more\x9b1;2H")
 LINK = "http://127.0.0.1:7778/?token=" + "t" * 40
 BAD = ("\n", "\r", "\t", "\x1b", "\x07", "\u2028", "\u2029", "\x9b")
+WJ = "\u2060"   # the word joiner Teams' text gets after every `]` and `<`
 
 
 def one(test, line, links=1):
