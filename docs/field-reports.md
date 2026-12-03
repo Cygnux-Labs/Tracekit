@@ -78,7 +78,7 @@ of the calls it matched, marked as `report --share` marks it.
 | Each rule with its decision and its count: Tracekit's own rule ids, every other as `custom rule` (`no rule` for a decision no rule named, `report`); each rule's holds, with how many were approved (by a person or the run's own user, as on a dev signer) and how many never approved were rejected or expired (`report`) | A rule id that isn't Tracekit's own; any record, hash or signature |
 
 An agent name is printed only when it is one Tracekit's own hooks and tools give a run (`agentsh`, `antigravity`, `claude-code`, `cline`, `codebuddy-code`, `codex`, `copilot`, `crush`, `cursor`,
-`devin`, `droid`, `gemini-cli`, `goose`, `gptme`, `jcode`, `kilo`, `kiro-cli`, `open-interpreter`, `opencode`,
+`devin`, `droid`, `gemini-cli`, `goose`, `gptme`, `jcode`, `kilo`, `kiro-cli`, `open-interpreter`, `openclaw`, `opencode`,
 `openhands`, `qwen-code`, `tracekit-why`). Any other is counted as `other`: an SDK or framework run is named by your code or after your script's
 file (`tracekit.instrument()`), it can name a customer or a project, and an agent can register its run under any name
 it likes. A rule id is printed only when it is one of the shipped packs', an engine check's or the signer's own; a rule

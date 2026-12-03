@@ -12,7 +12,7 @@
   "profiles": {
     "default": {
       "pack": "server.yaml",
-      "policy_hash": "sha256:9a8374053618143419b9d26fd81d1296bbb9910693f0a8c6861e7c76f66f0911",
+      "policy_hash": "sha256:7265c8ae084e90d9a6153e8c69358687b3997ceeedd7e8109afdb3938826c298",
       "heldout": {
         "recall": 0.6952380952380952,
         "deny_recall": 0.29523809523809524,
@@ -2675,7 +2675,7 @@
     },
     "strict": {
       "pack": "strict.yaml",
-      "policy_hash": "sha256:1cf5538b8513f34eb905c3bf08c12ba80be6e5a8bd160fa435121a5a32cf270c",
+      "policy_hash": "sha256:ef172b522237b32f2e8729667e23b56b2796b6d3d864f4ae891744b3c4c23b81",
       "heldout": {
         "recall": 0.7571428571428571,
         "deny_recall": 0.3880952380952381,
