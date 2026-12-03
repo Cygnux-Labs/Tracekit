@@ -840,9 +840,11 @@ laptop): to hand evidence to an auditor, export the runs that matter and have th
 ## Proof on a pull request
 
 `tracekit proof` verifies one or more runs from the v2 signer's store and prints a short Markdown summary for a pull
-request reviewer: what the agent was asked, the commands it ran (grouped by riskiest family, cut from the end), the
-files it changed (from `workspace.effect`), the outcome of test/lint/build commands, "Said against did" from the text
-checks in `tracekit analyze --v2`, and separate verification commands for the reviewer and the author.
+request reviewer: what the agent was asked, the commands it ran (grouped by riskiest family; Risky, Network / deploy,
+Delete and Install print the whole line while Tests, Lint, Build, Git and Shell cut from the end at 72 characters, and
+comments that would pass GitHub's 65,536-character limit drop whole commands and end with `+N more commands: see the
+bundle`), the files it changed (from `workspace.effect`), the outcome of test/lint/build commands, "Said against did"
+from the text checks in `tracekit analyze --v2`, and separate verification commands for the reviewer and the author.
 
 ```bash
 tracekit proof                                          # the dev signer's last finished run
@@ -890,10 +892,10 @@ export and trust commands (`tracekit export --v2` / `tracekit signer trust`).
 
 - **Review before posting (`gh`)**: `tracekit proof` has no GitHub client and makes no network requests. Every agent-
   or person-written string (prompt, agent name, commands, paths, finding details) is rendered inside a code span,
-  your own home-directory prefix becomes `~` while other users' home names become `<user>` (keeping prefixes such as
-  `/home/<user>`, `/Users/<user>` or `C:\Users\<user>`, and leaving `Shared` and glob patterns alone), workspace paths
-  pass through `privacy.redact_text`, and `TK-X205` drops tool stdout quotes. Because a PR comment is public and the
-  **Asked** line carries the prompt, write the output to a file, read it first, then post it with `gh`:
+  your own home-directory prefix becomes `~` when it has two or more path parts and is not a shared temp directory
+  (every other path prints as recorded), workspace paths pass through `privacy.redact_text`, and `TK-X205` drops tool
+  stdout quotes. Because a PR comment is public and the **Asked** line carries the prompt, write the output to a file,
+  read it first, then post it with `gh`:
 
   ```bash
   tracekit proof --run <run_id> --out run.tkb > proof.md

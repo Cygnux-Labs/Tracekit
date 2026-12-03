@@ -47,9 +47,10 @@ from .why.import_v2 import held_calls
 from .why.signed import EvidenceAlert, vault_content
 
 MARKER = "<!-- tracekit-proof -->"
-MAX_GROUP_CMDS = 5   # distinct commands shown per shell group; rest collapsed as "+N more"
-MAX_FILES = 12       # changed paths listed inline (matches view.py's named[:12])
-MAX_FINDINGS = 5     # text-check findings listed inline; rest summarised as "+N more"
+MAX_GROUP_CMDS = 5       # distinct commands shown per shell group; rest collapsed as "+N more"
+MAX_FILES = 12           # changed paths listed inline (matches view.py's named[:12])
+MAX_FINDINGS = 5         # text-check findings listed inline; rest summarised as "+N more"
+MAX_COMMENT_CHARS = 65536  # GitHub pull request comment body limit
 CMD_WIDTH = report.CALL_WIDTH
 
 # Display order for shell groups: high-attention groups first, then routine checks and git/shell.
@@ -57,58 +58,46 @@ _GROUP_ORDER = (
     ("risky", "Risky"), ("network", "Network / deploy"), ("delete", "Delete"), ("install", "Install"),
     ("test", "Tests"), ("lint", "Lint"), ("build", "Build"), ("git", "Git"), ("shell", "Shell"),
 )
+_GROUP_RANK = {k: i for i, (k, _) in enumerate(_GROUP_ORDER)}
+_FULL_LINE_GROUPS = frozenset(("risky", "network", "delete", "install"))
 _RISKY_FAMS = frozenset(("privilege escalation", "database migration or drop", "package publish",
                          "force push", "history rewrite"))
 _GIT_FAMS = frozenset(("commit", "push", "merge", "history rewrite"))
 _CONTRADICTED_RULES = frozenset(("TK-X205", *findings_text.CLAIMED, *findings_text.DENIED))
 _RECORD_REF = re.compile(r"\s*\(record \d+\)")
-_SHARED_TMP_HOMES = frozenset(("/", "/tmp", "/var/tmp", "/private/tmp"))
-_HOME_EXEMPT = frozenset(("shared",))
-_HOME_ATOM = r"(?:\\ |\[[^\]]*\]|[^/\\\s'\"`()\[\]{}<>,;:=|&])+"
-_HOME_QATOM = r"(?:\\ |\[[^\]]*\]|[^/\\'\"`()\[\]{}<>,;:=|&])+"
-_HOME_BOUND_U = r"(?=/|[\s'\"`()\[\]{}<>,;:|&]|\.(?=\s|\Z)|\Z)"
-_HOME_BOUND_W = r"(?=[/\\]|[\s'\"`()\[\]{}<>,;:|&]|\.(?=\s|\Z)|\Z)"
-_HOME_NAME_U = rf"({_HOME_ATOM}(?:(?: [A-Z][A-Za-z0-9._-]*)+(?=/)|(?<!\.))){_HOME_BOUND_U}"
-_HOME_NAME_W = rf"({_HOME_ATOM}(?:(?: [A-Z][A-Za-z0-9._-]*)+(?=[/\\])|(?<!\.))){_HOME_BOUND_W}"
-_HOME_PATTERNS = (
-    (re.compile(r"(['\"])([A-Za-z]:(?:/|\\{1,2})users(?:/|\\{1,2}))" + rf"({_HOME_QATOM})(?=[/\\]|\1)", re.I), True),
-    (re.compile(r"(['\"])(\\{2,4}wsl(?:\$|\.localhost)\\{1,2}[^/\\\s'\"`()\[\]{}<>,;:=|&]+\\{1,2}home\\{1,2})"
-                + rf"({_HOME_QATOM})(?=\\|\1)", re.I), True),
-    (re.compile(r"(['\"])(/(?:mnt/[A-Za-z]/[Uu]sers|var/home|[Uu]sers|home)/)" + rf"({_HOME_QATOM})(?=/|\1)"), True),
-    (re.compile(r"(?<![A-Za-z0-9_./\\-])([A-Za-z]:(?:/|\\{1,2})users(?:/|\\{1,2}))" + _HOME_NAME_W, re.I), False),
-    (re.compile(r"(?<![A-Za-z0-9_./\\-])(\\{2,4}wsl(?:\$|\.localhost)\\{1,2}[^/\\\s'\"`()\[\]{}<>,;:=|&]+\\{1,2}home\\{1,2})"
-                + _HOME_NAME_W, re.I), False),
-    (re.compile(r"(?:(?<=file://)|(?<![A-Za-z0-9_./-]))(/(?:mnt/[A-Za-z]/[Uu]sers|var/home|[Uu]sers|home)/)"
-                + _HOME_NAME_U), False),
+_HOME_BOUND = r"(?=[/\\]|[\s'\"`()\[\]{}<>,;:|&]|\.(?=\s|\Z)|\Z)"
+_TMP_HOMES = frozenset(("/var/tmp", "/private/tmp", "/private/var/tmp"))
+_STDOUT_QUOTE_MARKERS = (
+    ("failed: its output in the transcript reads “", "failed: its transcript output showed a failure"),
+    ("failed: its output reads “", "failed: its output showed a failure"),
 )
 _KNOWN_HOLD_OUTCOMES = frozenset((view.OPEN, "not answered", "within a grant", "blocked", "flagged",
                                   *view.OUTCOMES.values(), *view.ANSWERS.values()))
 
 
-def _replace_other_home(match, quoted):
-    if quoted:
-        lead, name = match.group(1) + match.group(2), match.group(3)
-    else:
-        lead, name = match.group(1), match.group(2)
-    if name.lower() in _HOME_EXEMPT or any(ch in name for ch in "*?["):
-        return match.group(0)
-    return lead + "<user>"
+def _home_qualifies(path):
+    """True when `path` is a real home directory (>= 2 path parts and not a shared temp dir)."""
+    p = path.replace("\\", "/").rstrip("/")
+    body = p[2:] if len(p) >= 2 and p[1] == ":" else p
+    return len([part for part in body.split("/") if part]) >= 2 and p not in _TMP_HOMES
 
 
 def _strip_home(text):
-    """Replace your own home prefix with `~` and other users' home names with `<user>`, keeping prefixes intact."""
+    """Replace your own qualifying home prefix with `~`; print all other paths as recorded."""
+    raw = os.path.expanduser("~")
+    if not raw or not (os.path.isabs(raw) or (len(raw) >= 3 and raw[1] == ":" and raw[2] in "/\\")):
+        return text
     s = text
-    for h in dict.fromkeys((os.path.expanduser("~"), os.path.realpath(os.path.expanduser("~")))):
-        h = h.rstrip("/\\")
-        if len(h) > 1 and h != "~" and h not in _SHARED_TMP_HOMES and os.path.dirname(h) != h and h in s:
-            s = re.sub(r"(?:(?<=file://)|(?<![A-Za-z0-9_./\\-]))" + re.escape(h) + _HOME_BOUND_W, "~", s)
-    for pat, quoted in _HOME_PATTERNS:
-        s = pat.sub(lambda m, q=quoted: _replace_other_home(m, q), s)
+    paths = (raw, os.path.realpath(raw)) if os.path.isabs(raw) else (raw,)
+    candidates = sorted({os.path.normpath(p).rstrip("/\\") for p in paths}, key=len, reverse=True)
+    for h in candidates:
+        if _home_qualifies(h) and h in s:
+            s = re.sub(r"(?:(?<=file://)|(?<![A-Za-z0-9_./\\-]))" + re.escape(h) + _HOME_BOUND, "~", s)
     return s
 
 
 def _clean(text):
-    """Strip terminal/control/bidi characters, collapse to one line, and strip home usernames."""
+    """Strip terminal/control/bidi characters, collapse to one line, and shorten your own home prefix."""
     return _strip_home(one_line(text))
 
 
@@ -134,33 +123,10 @@ def _code_block(code_lines, lang="bash"):
     return [f"{fence}{lang}", *cleaned, fence]
 
 
-def _trigger_cmd(cmd, target_group):
-    """(index, cleaned simple command) of the simple command in `cmd` that placed it in `target_group`."""
-    best = None
-    for idx, words in enumerate(findings_text.simple_commands(cmd)):
-        piece = " ".join(f"'{w}'" if not w or any(c.isspace() for c in w) else w for w in words)
-        fams = findings_text.command_facts(piece)[0]
-        if (target_group in ("test", "lint", "build") and target_group in fams) or _shell_group(piece, fams) == target_group:
-            best = (idx, _clean(piece))
-    return best
-
-
-def _short_cmd(cmd, target_group=None):
-    """Truncate a shell command to `CMD_WIDTH`, keeping the group's triggering simple command visible after `… `."""
+def _short_cmd(cmd):
+    """Normalize a shell command to one line and cut from the end at `CMD_WIDTH`."""
     full = _clean_cmd(cmd)
-    if len(full) <= CMD_WIDTH:
-        return full
-    end_cut = full[:CMD_WIDTH - 1].rstrip() + "…"
-    hit = _trigger_cmd(cmd, target_group) if target_group else None
-    if not hit:
-        return end_cut
-    idx, trig = hit
-    if idx == 0 or trig in end_cut[:-1] or 0 <= full.find(trig) <= 16:
-        return end_cut
-    trig_max = CMD_WIDTH - 18
-    shown_trig = trig if len(trig) <= trig_max else trig[:trig_max - 1].rstrip() + "…"
-    prefix = full[:max(CMD_WIDTH - len(shown_trig) - 2, 0)].rstrip()
-    return f"{prefix}… {shown_trig}" if prefix else shown_trig
+    return full if len(full) <= CMD_WIDTH else full[:CMD_WIDTH - 1].rstrip() + "…"
 
 
 def _tool_counts(counts):
@@ -287,10 +253,10 @@ def _extract_workspace(records, opened_vault):
         if isinstance(paths, list) and len(paths) == len(changes):
             for c, p in zip(changes, paths):
                 if isinstance(p, str) and c.get("op") in ("created", "modified", "deleted"):
-                    by_path[_clean(privacy.redact_text(p)[0])] = c["op"]
+                    by_path[p] = (c["op"], _clean(privacy.redact_text(p)[0]))
         elif changes:
             unnamed += 1
-    files = [{"path": p, "op": op} for p, op in by_path.items()]
+    files = [{"path": shown_p, "op": op} for op, shown_p in by_path.values()]
     return {
         "source": "hook", "records": ws_records, "created": counts["created"], "modified": counts["modified"],
         "deleted": counts["deleted"], "total": sum(counts.values()) + extra_more, "more": extra_more,
@@ -347,11 +313,11 @@ def _extract_commands_and_checks(records, all_vault):
 
         shell_total += 1
         fams = findings_text.command_facts(cmd)[0]
-        grp, full = _shell_group(cmd, fams), _clean_cmd(cmd)
-        key = (full, is_redacted)
+        grp = _shell_group(cmd, fams)
+        key = (cmd, is_redacted)
         groups[grp][key] += 1
         if key not in shown[grp]:
-            shown[grp][key] = _short_cmd(cmd, grp)
+            shown[grp][key] = _clean_cmd(cmd) if grp in _FULL_LINE_GROUPS else _short_cmd(cmd)
         group_totals[grp] += 1
 
         rrec = results_by_did.get(d.get("decision_id"))
@@ -363,7 +329,7 @@ def _extract_commands_and_checks(records, all_vault):
             if fam in fams:
                 checks[fam]["count"] += 1
                 checks[fam]["redacted"] += int(call_redacted)
-                checks[fam]["last"] = {"command": _short_cmd(cmd, fam), "status": outcome, "redacted": call_redacted}
+                checks[fam]["last"] = {"command": _short_cmd(cmd), "status": outcome, "redacted": call_redacted}
 
     grouped_list = [
         {"key": k, "label": label, "count": group_totals[k],
@@ -381,15 +347,11 @@ def _extract_commands_and_checks(records, all_vault):
 
 
 def _drop_stdout_quote(text):
-    """Drop TK-X205's trailing stdout quote using rfind so earlier model prose cannot hide the failed command."""
-    for marker, repl in (
-        ("failed: its output in the transcript reads “", "failed: its transcript output showed a failure"),
-        ("failed: its output reads “", "failed: its output showed a failure"),
-    ):
-        idx = text.rfind(marker)
-        if idx >= 0 and text.endswith("”"):
-            return text[:idx] + repl
-    return text
+    """Drop TK-X205's trailing stdout quote at the last match of either spelling."""
+    if not text.endswith("”"):
+        return text
+    idx, repl = max(((text.rfind(m), r) for m, r in _STDOUT_QUOTE_MARKERS), key=lambda pair: pair[0])
+    return text[:idx] + repl if idx >= 0 else text
 
 
 def _plain_detail(what):
@@ -676,8 +638,12 @@ def _render_single_run(run, heading=None):
                 f"{_code(e['command'])}" + (f" ({', '.join(t)})" if t else "")
                 for e in g["commands"]
                 for t in ([*(["×" + str(e["count"])] if e["count"] > 1 else []), *(["redacted"] if e.get("redacted") else [])],)
-            ] + ([f"+{g['omitted']} more"] if g["omitted"] else [])
-            lines.append(f"- {g['label']} (`{g['count']}`): {', '.join(entries)}")
+            ]
+            if entries:
+                body = ", ".join(entries) + (f", +{g['omitted']} more" if g["omitted"] else "")
+            else:
+                body = "omitted (see below)"
+            lines.append(f"- {g['label']} (`{g['count']}`): {body}")
         for key, label, note in (
             ("other_tools", "Other tools", ""),
             ("redacted_tools", "Redacted arguments", ", commitment not opened"),
@@ -762,8 +728,7 @@ def _render_single_run(run, heading=None):
     return "\n".join(lines)
 
 
-def markdown(doc):
-    """Render the build() dict as GitHub-flavoured Markdown starting with `<!-- tracekit-proof -->`."""
+def _render_doc(doc):
     runs = doc["runs"]
     if len(runs) == 1:
         return MARKER + "\n" + _render_single_run(runs[0])
@@ -782,6 +747,64 @@ def markdown(doc):
             lines += ["", "---", ""]
         lines.append(_render_single_run(r, heading=f"Run {_code(r['short_id'])} ({_code(r['agent'])})"))
     return "\n".join(lines)
+
+
+def markdown(doc):
+    """Render the build() dict as GitHub-flavoured Markdown within GitHub's 65,536-character comment limit."""
+    md = _render_doc(doc)
+    if len(md) <= MAX_COMMENT_CHARS:
+        return md
+
+    # Fit within MAX_COMMENT_CHARS by dropping whole command entries rather than cutting risky lines.
+    trimmed = {
+        **doc,
+        "runs": [
+            r if r["verdict"] != "verified" else {
+                **r,
+                "commands": {
+                    **r["commands"],
+                    "groups": [{**g, "commands": [], "omitted": g["omitted"] + len(g["commands"])}
+                               for g in r["commands"]["groups"]],
+                },
+            }
+            for r in doc["runs"]
+        ],
+    }
+    items = [
+        (_GROUP_RANK.get(orig_g["key"], len(_GROUP_ORDER)), r_idx, e_idx, new_g, entry)
+        for r_idx, (orig_r, new_r) in enumerate(zip(doc["runs"], trimmed["runs"]))
+        if orig_r["verdict"] == "verified"
+        for orig_g, new_g in zip(orig_r["commands"]["groups"], new_r["commands"]["groups"])
+        for e_idx, entry in enumerate(orig_g["commands"])
+    ]
+    items.sort(key=lambda x: (x[0], x[1], x[2]))
+    omitted = sum(g["omitted"] for r in trimmed["runs"] if r["verdict"] == "verified"
+                  for g in r["commands"]["groups"])
+    footer = lambda n: f"\n\n+{n} more command{'s' * (n != 1)}: see the bundle" if n else ""  # noqa: E731
+    cur = _render_doc(trimmed) + footer(omitted)
+    for _, _, _, g, entry in items:
+        if len(cur) + len(entry["command"]) - 64 > MAX_COMMENT_CHARS:
+            continue
+        g["commands"].append(entry)
+        g["omitted"] -= 1
+        cand = _render_doc(trimmed) + footer(omitted - 1)
+        if len(cand) <= MAX_COMMENT_CHARS:
+            omitted -= 1
+            cur = cand
+        else:
+            g["commands"].pop()
+            g["omitted"] += 1
+    if len(cur) <= MAX_COMMENT_CHARS:
+        return cur
+    kept_runs = list(trimmed["runs"])
+    dropped_runs = 0
+    while len(kept_runs) > 1 and len(cur) > MAX_COMMENT_CHARS:
+        kept_runs.pop()
+        dropped_runs += 1
+        cur = _render_doc({**trimmed, "runs": kept_runs}) + (
+            f"\n\n+{dropped_runs} more run{'s' * (dropped_runs != 1)}: see the bundle"
+        )
+    return cur
 
 
 def main(argv=None):
