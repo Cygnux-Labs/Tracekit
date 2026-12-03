@@ -336,7 +336,7 @@ class WeeklyReport(unittest.TestCase):
         self.assertIn("Gaps (signed records that something may be missing): 3   tailer_lost 2, other 1\n", odd)
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(weekly.autospawn, "data_dir", return_value=self.cfg["data_dir"]), \
-                mock.patch.object(weekly, "_running", lambda: Client(self.cfg["socket"])), \
+                mock.patch.object(weekly, "running", lambda: Client(self.cfg["socket"])), \
                 mock.patch.object(view, "dev_content_source", wraps=view.dev_content_source) as content, \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):   # the dev signer's store
             code = cli.main(["report", "--share", "--since",
@@ -899,7 +899,7 @@ class DevContent(unittest.TestCase):
         recs = [{"event": {"log_id": "0" * 32, "seq": 1, "run_id": "r1", "run_seq": 1, "type": "policy.decision",
                            "data": {"tool": "Bash", "args_commitment": "hmac-sha256:a"}}, "hash": "sha256:1"}]
         with mock.patch.object(autospawn, "spawn") as spawn:
-            self.assertEqual(view.dev_content_source("tracekit report", weekly._running)("r1", recs), {})
+            self.assertEqual(view.dev_content_source("tracekit report", weekly.running)("r1", recs), {})
         spawn.assert_not_called()
         notes = []
         read = view.dev_content_source("tracekit report", OtherProtocol, notes.append)
@@ -907,7 +907,7 @@ class DevContent(unittest.TestCase):
         self.assertEqual(notes, ["calls show their rules, not their arguments: protocol 99"])   # said once
         # Windows: an endpoint.json without a port and token is no running signer, not an error of the report
         with mock.patch.object(autospawn, "address", side_effect=ValueError("endpoint.json has no port and token yet")):
-            self.assertEqual(view.dev_content_source("tracekit report", weekly._running)("r1", recs), {})
+            self.assertEqual(view.dev_content_source("tracekit report", weekly.running)("r1", recs), {})
 
 
 class When(unittest.TestCase):

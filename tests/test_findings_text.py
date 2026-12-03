@@ -903,7 +903,7 @@ class ShellComments(unittest.TestCase):
                           ("echo '#' a\\#b \"#\"x a'#'; ls", [["echo", "#", "a#b", "#x", "a#"], ["ls"]]),
                           ("#ls\nls x#y", [["ls", "x#y"]])):
             with self.subTest(cmd):
-                self.assertEqual(list(findings_text._simple(cmd)), want)
+                self.assertEqual(list(findings_text.simple_commands(cmd)), want)
         self.assertEqual(findings_text.command_facts("echo a#b; npm test")[0], {"test"})
 
 

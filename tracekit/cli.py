@@ -142,7 +142,7 @@ _DELEGATED = {"observe": "observe", "analyze": "findings", "otel": "otlp", "cost
               "why": "why.cli", "reviewer": "reviewer", "srt-decider": "srt_decider",
               "openshell-middleware": "openshell", "follow": "follow",
               "sensor": "sensor", "ingest": "ingest", "graph": "graph", "pcm": "pcm.cli",
-              "report": "report", "audit": "audit", "tips": "tips",
+              "report": "report", "proof": "proof", "audit": "audit", "tips": "tips",
               "verify-model": "model_receipt", "feedback": "feedback"}  # subcommands with their own parsers
 # delegated subcommands that are experimental (docs/support.md); otel has its own --experimental gate
 _EXPERIMENTAL = {"why": "tracekit why", "gateway": "the LLM gateway", "egress": "the egress observer",
@@ -155,7 +155,7 @@ _EXPERIMENTAL = {"why": "tracekit why", "gateway": "the LLM gateway", "egress": 
                  "analyze": "tracekit analyze", "observe": "tracekit observe (the v1 ledger)",
                  "srt-decider": "the srt-proxy decider", "follow": "tracekit follow",
                  "sensor": "the kernel sensor import", "graph": "tracekit graph", "pcm": "tracekit pcm",
-                 "report": "tracekit report", "audit": "tracekit audit", "tips": "tracekit tips",
+                 "report": "tracekit report", "proof": "tracekit proof", "audit": "tracekit audit", "tips": "tracekit tips",
                  "verify-model": "tracekit verify-model"}
 _MOVED = {"sql": "query", "proofpack": "proofpack", "causeway": "causeway"}  # now separate packages under contrib/
 GRANTS = "intent grants (tracekit grant, approvals approve --grant)"   # experimental, as their --help ends
@@ -241,7 +241,7 @@ def main(argv=None):
 # every command is in exactly one group), then what Tracekit does that is not a command of its own
 _GROUPS = (
     ("Start here", "init up down status doctor demo feedback"),
-    ("See what agents did", "view watch last report audit tips why graph cost analyze"),
+    ("See what agents did", "view watch last proof report audit tips why graph cost analyze"),
     ("Approvals", "approvals grant pending approve reject"),
     ("Evidence", "export verify verify-model pcm"),
     ("Policy", "policy"),
@@ -479,6 +479,10 @@ def _parser():
     p = sub.add_parser("view", help="the viewer: the v2 signer's runs, each verified; --why DIR, --ledger, --bundle (read-only web UI)")
     p.add_argument("rest", nargs=argparse.REMAINDER)
     p = sub.add_parser("graph", help="what agents did across verified bundles: `graph build|query|verify`", add_help=False)
+    p.add_argument("rest", nargs=argparse.REMAINDER)
+    p = sub.add_parser("proof", help="short Markdown summary of one or more verified v2 runs for a pull request: "
+                       "commands, changed files, checks, said against did (--run, --out, --json)",
+                       add_help=False)
     p.add_argument("rest", nargs=argparse.REMAINDER)
     p = sub.add_parser("report", help="what the agents did this week, on one page, from the v2 signer's store: runs, "
                        "calls, holds, denies and flags by rule, gaps, integrity (--since, --json, --share)",
@@ -1543,6 +1547,48 @@ def _run_state(r, key):
     return kinds, first, asked
 
 
+def recent_runs(cfg, tenant=None, wait_s=None, say=None):
+    """Newest runs of `cfg`'s store (skipping the signer's own run) up to the newest `run.final`, waiting up to
+    `wait_s` (default LAST_WAIT_S) while the newest run is still `run.closing`.
+
+    Returns `(runs, held, deadline)` where `runs` is `[(key, state, agent), ...]` (`state` in `"run.final"`,
+    `"run.closing"`, `"open"`), `held` maps `run_id -> {approval_id: decision or None}`, and `deadline` is the
+    monotonic deadline used for waiting.
+    """
+    import time
+
+    from .signer.pipeline import SIGNER_RUN
+    from .signer.service import reader as open_reader
+
+    wait = LAST_WAIT_S if wait_s is None else wait_s
+    deadline, waiting, held = time.monotonic() + wait, False, {}
+    while True:
+        r = open_reader(cfg)
+        try:   # newest first, by their last record; each with its state (run.final, run.closing: closed, which
+            # late records, a tailer's model events, may follow until it is final; else open) and its agent's name
+            runs = []
+            for _, key in sorted(((run["seqs"][-1], key) for key, run in r.runs.items()
+                                  if key[1] != SIGNER_RUN[1] and (tenant is None or key[0] == tenant)),
+                                 reverse=True):
+                kinds, first, asked = _run_state(r, key)
+                held[key[1]] = asked
+                runs.append((key, next((k for k in ("run.final", "run.closing") if k in kinds), "open"),
+                             ((first.get("data") or {}).get("agent") or {}).get("name") or "?"))
+                if runs[-1][1] == "run.final":
+                    break
+        finally:
+            r.close()
+        if not (runs and runs[0][1] == "run.closing" and time.monotonic() < deadline):
+            break
+        if not waiting:
+            if say:
+                say(f"run {runs[0][0][1]} ({runs[0][2]}) just closed; waiting up to {wait:g} s "
+                    "while the signer finalises it")
+            waiting = True
+        time.sleep(0.25)   # the signer finalises a closed run once its grace window has passed
+    return runs, held, deadline
+
+
 def _last(a):
     """`tracekit last`: the dev signer's most recent finished run, exported, checked against a trust config that pins
     the dev signer's own log key (dev assurance: the same user holds that key), and verified. A newer run that is
@@ -1551,13 +1597,12 @@ def _last(a):
     import argparse
     import time
 
-    from .signer.pipeline import SIGNER_RUN
-    from .signer.service import read_vkeys, reader as open_reader, signer_config
+    from .signer.service import read_vkeys, signer_config
     from .storage.base import StorageCorrupt, StorageUnavailable
     from .verify import v2
     from .view import write_trust
     from .sdk.autospawn import data_dir
-    deadline, waiting, held = time.monotonic() + LAST_WAIT_S, False, {}
+    deadline, held = time.monotonic() + LAST_WAIT_S, {}
     who = "the signer's" if a.config else "the dev signer's"
     if not a.config and os.environ.get("TRACEKIT_SIGNER"):
         print(f"tracekit last: TRACEKIT_SIGNER names {os.environ['TRACEKIT_SIGNER']}, but last reads the dev signer's "
@@ -1567,28 +1612,7 @@ def _last(a):
     try:
         cfg = signer_config(a.config)
         store = os.path.join(cfg["data_dir"], "store")
-        while True:
-            r = open_reader(cfg)
-            try:   # newest first, by their last record; each with its state (run.final, run.closing: closed, which
-                # late records, a tailer's model events, may follow until it is final; else open) and its agent's name
-                runs = []
-                for _, key in sorted(((run["seqs"][-1], key) for key, run in r.runs.items() if key[1] != SIGNER_RUN[1]),
-                                     reverse=True):
-                    kinds, first, asked = _run_state(r, key)
-                    held[key[1]] = asked
-                    runs.append((key, next((k for k in ("run.final", "run.closing") if k in kinds), "open"),
-                                 ((first.get("data") or {}).get("agent") or {}).get("name") or "?"))
-                    if runs[-1][1] == "run.final":
-                        break
-            finally:
-                r.close()
-            if not (runs and runs[0][1] == "run.closing" and time.monotonic() < deadline):
-                break
-            if not waiting:
-                print(f"tracekit last: run {runs[0][0][1]} ({runs[0][2]}) just closed; waiting up to {LAST_WAIT_S:g} s "
-                      "while the signer finalises it", file=sys.stderr)
-                waiting = True
-            time.sleep(0.25)   # the signer finalises a closed run once its grace window has passed
+        runs, held, deadline = recent_runs(cfg, say=lambda s: print(f"tracekit last: {s}", file=sys.stderr))
     except FileNotFoundError as e:
         if a.config and not os.path.exists(a.config):
             print(f"tracekit last: cannot read {a.config}: {e.strerror}", file=sys.stderr)

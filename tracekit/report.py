@@ -100,7 +100,7 @@ def call_text(tool, args):
     return f"{one_line(tool)} {middle(one_line(subject(tool, args)), CALL_WIDTH, '…')}"
 
 
-def _running():
+def running():
     """A client of the dev signer that is running (autospawn.status's lookup): one that starts none, so a report with
     no signer running reads the store alone."""
     try:
@@ -108,6 +108,15 @@ def _running():
     except ValueError as e:   # Windows: an endpoint.json without a port and token, or not JSON: no signer to read
         raise SignerUnavailable(str(e)) from None
     return Client(path, token=token)
+
+
+def store_flags(config, data_dir, public=False):
+    """`--config` or `--data-dir` flags for a follow-up CLI command (`public`: omit local directory paths)."""
+    if config:
+        return f" --config {shlex.quote(os.path.basename(config) if public else config)}"
+    if data_dir:
+        return " --data-dir <data-dir>" if public else f" --data-dir {shlex.quote(os.path.abspath(data_dir))}"
+    return ""
 
 
 def _check_store(r, size, root):
@@ -700,8 +709,7 @@ def text(rep, config=None, data_dir=None):
                    "the latest checkpoint")
     out += [f"  {a}" for a in rep["alerts"]]
     # tracekit export --v2 and tracekit signer trust name the store as the report was given it
-    where = f" --config {shlex.quote(config)}" if config else \
-        f" --data-dir {shlex.quote(os.path.abspath(data_dir))}" if data_dir else ""
+    where = store_flags(config, data_dir)
     out += ["", "This is an operator summary, not evidence. To hand evidence to someone, export the run (a full run id "
                 "from above) and a trust file that pins the signer's log key:",
             f"  tracekit export --v2{where}" + (f" --tenant {shlex.quote(rep['tenant'])}" if rep["tenant"] else "")
@@ -822,7 +830,7 @@ def main(argv=None):
         dev, notes = not (a.config or a.data_dir), []
         rep = build(cfg, a.since, time.time() if a.until is None else a.until, a.tenant, a.log_vkey,
                     # --share shows no call, so it reads none: each read is a signed content.accessed record
-                    view.dev_content_source("tracekit report", _running, notes.append) if dev and not a.share else None,
+                    view.dev_content_source("tracekit report", running, notes.append) if dev and not a.share else None,
                     lambda s: print(f"tracekit report: {s}", file=sys.stderr, flush=True), notes)
     except (OSError, ValueError, StorageCorrupt, StorageUnavailable) as e:
         print(f"tracekit report: {e}", file=sys.stderr)

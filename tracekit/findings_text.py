@@ -359,7 +359,7 @@ class _Lexer(shlex.shlex):
     commenters = property(lambda self: "#" if self.state == " " else "", lambda self, _: None)
 
 
-def _simple(cmd):
+def simple_commands(cmd):
     """The simple commands of a shell command line, each a list of words."""
     for line in _clip(cmd).split("\n"):
         if not line.strip():
@@ -382,7 +382,7 @@ def _simple(cmd):
             yield cur
 
 
-def _argv(words):
+def command_argv(words):
     """(program, its arguments) of one simple command, past variable assignments and wrappers (sudo, env, timeout,
     `uv run`, `bundle exec`, ...); and whether a wrapper was sudo or doas."""
     i, sudo = 0, False
@@ -424,8 +424,8 @@ def command_facts(cmd):
     install, delete, network, deploy, merge, and the risky labels of TK-X120."""
     from .findings_v2 import _targets
     fams, deletes, pushes, acts, cwd, cds, gits = set(), [], [], [], None, [], set()
-    for words in _simple(cmd):
-        prog, args, sudo = _argv(words)
+    for words in simple_commands(cmd):
+        prog, args, sudo = command_argv(words)
         if sudo:
             fams.add("privilege escalation")
         plain = [a for a in args if not a.startswith("-")]
@@ -1008,7 +1008,8 @@ def _from(items, k):
     return map(items.__getitem__, range(k, len(items)))
 
 
-def _shell(args):
+def shell_command(args):
+    """Shell command string extracted from tool arguments `args`, or None if `args` is not a shell call."""
     if not isinstance(args, dict):
         return None
     for k in SHELL_KEYS:
@@ -1020,7 +1021,7 @@ def _shell(args):
     return None
 
 
-def _transcript_results(body):
+def transcript_results(body):
     """{tool_use_id: (why it failed or None)} of the tool results in a transcript line."""
     from .findings_v2 import _tailer
     if not _tailer(body) or not isinstance(body["entry"].get("message"), dict):
@@ -1069,7 +1070,7 @@ class _Pass:
         seq = e["run_seq"]
         self.got.add(seq)
         if seq in self.decisions:
-            call, cmd = self.decisions[seq], _shell(body)
+            call, cmd = self.decisions[seq], shell_command(body)
             if isinstance(body, dict) and call["tool"] in WRITE_TOOLS:
                 path = body.get("file_path") or body.get("notebook_path") or body.get("path")
                 call.update(fams={"write"}, writes=[path] if isinstance(path, str) else [],
@@ -1094,7 +1095,7 @@ class _Pass:
             if isinstance(body, dict):
                 self.results[seq]["why"] = result_failure(body)
         elif d.get("phase") != "response":
-            for tcid, why in _transcript_results(body).items():
+            for tcid, why in transcript_results(body).items():
                 self.transcript.setdefault(tcid, (seq, why))
         else:
             main = not (self.v2._tailer(body) and body["transcript"] != "main")
