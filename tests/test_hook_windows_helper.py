@@ -13,12 +13,9 @@ from unittest import mock
 
 import pytest
 
-if sys.platform != "win32":
-    pytest.skip("requires native Win32 named pipes", allow_module_level=True)
-
 from factories import machine_scale, start_dev_signer
 from tracekit import install
-from tracekit.integrations import hook_client, hook_windows_pipe as pipe
+from tracekit.integrations import hook_client
 from tracekit.integrations import hook_windows_protocol as protocol
 from tracekit.sdk import autospawn
 from test_hook_helper import same
@@ -27,7 +24,12 @@ ROOT = Path(__file__).resolve().parents[1]
 EVENTS = ("SessionStart", "PreToolUse", "PostToolUse")
 
 
+if sys.platform == "win32":
+    from tracekit.integrations import hook_windows_pipe as pipe
+
+
 @pytest.mark.serial
+@unittest.skipUnless(sys.platform == "win32", "requires native Win32 named pipes")
 class WindowsHelper(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory(prefix="tk1234-")

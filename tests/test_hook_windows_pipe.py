@@ -7,9 +7,6 @@ import unittest
 
 import pytest
 
-if sys.platform != "win32":
-    pytest.skip("requires native Win32 named pipes", allow_module_level=True)
-
 import ctypes as C
 import subprocess
 import threading
@@ -17,10 +14,14 @@ import time
 from unittest import mock
 
 from factories import machine_scale
-from tracekit.integrations import hook_windows_pipe as pipe
+
+
+if sys.platform == "win32":
+    from tracekit.integrations import hook_windows_pipe as pipe
 
 
 @pytest.mark.serial
+@unittest.skipUnless(sys.platform == "win32", "requires native Win32 named pipes")
 class NativePipe(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
