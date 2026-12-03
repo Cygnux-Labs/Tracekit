@@ -345,11 +345,13 @@ class Sender:
     """POSTs the OCSF events of the records given to `put` that fall under `events` to `url`. `dropped`: a metrics
     Counter by reason (queue_full, failed, refused, shutdown)."""
 
-    def __init__(self, url, events, secret, dropped, fmt="ocsf", home=None, person_wait_s=None, holds=None):
+    def __init__(self, url, events, secret, dropped, fmt="ocsf", home=None, person_wait_s=None, holds=None,
+                 view_url=None):
         """`fmt`: ocsf, or a notice.py channel (desktop, feed, slack, discord, teams, email): `events` are then notice
         kinds, and `url` the channel's address (a file, URL, or email settings)."""
         self.url, self.events, self.secret, self.dropped, self.fmt = url, set(events), secret, dropped, fmt
         self.home = home   # the data dir whose viewer a notice links to (notice.see)
+        self.view_url = view_url   # explicit https viewer base URL for remote channels (never carries a token)
         self.words = notice.Words(person_wait_s, holds) if fmt != "ocsf" else None
         self._email_warned = self._send_warned = False
         self._q, self._stop, self._wake = queue.Queue(QUEUE), threading.Event(), threading.Event()
@@ -461,12 +463,14 @@ class Sender:
         """List of `(body_bytes, record_count)` to send for `batch`; Discord and Teams chunk once so retries resume per
         chunk."""
         if self.fmt == "discord":
-            lines = [_discord_line(t, notice.see(self.home, frag, token=False)) for t, frag in (r["said"] for r in batch)]
+            lines = [_discord_line(t, notice.see(self.home, frag, token=False, view_url=self.view_url))
+                     for t, frag in (r["said"] for r in batch)]
             return [(json.dumps({"content": chunk, "allowed_mentions": {"parse": []},
                                  "flags": DISCORD_FLAGS}).encode(), n) for chunk, n in _discord_chunks_counted(lines)]
         if self.fmt == "teams":   # Discord's middle cut, unescaped: the sentence's end and its link stay
-            return _teams_parts([_discord_truncate(_teams_text(t), f" {notice.see(self.home, frag, token=False)}",
-                                                   TEAMS_LINE) for t, frag in (r["said"] for r in batch)])
+            return _teams_parts([_discord_truncate(
+                _teams_text(t), f" {notice.see(self.home, frag, token=False, view_url=self.view_url)}", TEAMS_LINE)
+                for t, frag in (r["said"] for r in batch)])
         return [(self._body(batch), len(batch))]
 
     def _send(self, body):
@@ -479,11 +483,13 @@ class Sender:
         if self.fmt == "email":
             config = dict(self.url, subject=EMAIL_ASK_SUBJECT if any(kind == "ask" for _, _, kind in said)
                           else EMAIL_SUBJECT)
-            texts = [f"{text} {notice.see(self.home, frag, token=False)}" for text, frag, _ in said]
+            texts = [f"{text} {notice.see(self.home, frag, token=False, view_url=self.view_url)}"
+                     for text, frag, _ in said]
             return email(config, texts, self._email_failure)
-        # Only local channels carry the viewer token; shared channels never do.
-        token = self.fmt in ("desktop", "feed")
-        texts = [f"{t} {notice.see(self.home, frag, token=token)}" for t, frag in said]
+        # Only local channels carry the viewer token; shared channels never do, and use view_url when configured.
+        local = self.fmt in ("desktop", "feed")
+        texts = [f"{t} {notice.see(self.home, frag, token=local, view_url=None if local else self.view_url)}"
+                 for t, frag in said]
         if self.fmt == "slack":
             return post(self.url, json.dumps({"text": "\n".join(_slack(t) for t in texts)}).encode())
         try:

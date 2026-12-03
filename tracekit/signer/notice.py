@@ -4,6 +4,7 @@ made the call, because the sentence comes from the signer's records and not from
     notices: {events: [ask, deny, doing, did, gap, incident],   # default: all of them
               desktop: true,                  # a desktop notification on the signer's machine
               feed: true,                     # data_dir/notices.jsonl, what `tracekit watch` prints
+              view_url: https://view.example.org/,   # optional public viewer base URL for remote channels (no token)
               slack: {secret_file: slack.url},   # the Slack incoming-webhook URL (https) is the secret
               discord: {secret_file: discord.url, events: [ask]},   # the Discord webhook URL (https)
               teams: {secret_file: teams.url, events: [ask]},   # the Teams Workflows webhook URL (https)
@@ -53,7 +54,7 @@ def dev():
     feed."""
     on = os.environ.get(OFF_ENV, "").strip().lower() in ("1", "on", "true", "yes")
     return {"events": list(KINDS), "desktop": on, "feed": True, "slack": None, "email": None, "discord": None,
-            "teams": None}
+            "teams": None, "view_url": None}
 
 
 @functools.lru_cache(maxsize=1)
@@ -106,9 +107,12 @@ def view_base(home):
         return None
 
 
-def see(home, frag, token=True):
+def see(home, frag, token=True, view_url=None):
     """`[see it: URL]`, the link that opens `frag` in the viewer; with no viewer running, the one command that opens
-    it. `token`: the URL carries the viewer's token (not for a channel other people read)."""
+    it. `token`: the URL carries the viewer's token (not for a channel other people read). `view_url`: an explicit
+    public viewer address for remote channels (never carries a token)."""
+    if view_url:
+        return f"[see it: {view_url}{frag}]"
     base = view_base(home) if home else None
     if not base:
         return "[see it: run `tracekit view --dev`]"
@@ -444,21 +448,43 @@ def _channel_events(entry, path, name):
     return events
 
 
+_BAD_VIEW_URL_CHARS = '[]<>|^`"{}\\'
+
+
+def _load_view_url(url, path):
+    """Validate optional `notices.view_url`: an https URL without userinfo, query, fragment, port 0, unsafe or non-ASCII chars."""
+    if not isinstance(url, str) or not url:
+        raise ValueError(f"{path}: notices.view_url must be a non-empty https URL")
+    if has_bad_url_chars(url):
+        raise ValueError(f"{path}: notices.view_url contains non-ASCII, whitespace or control characters")
+    if any(c in _BAD_VIEW_URL_CHARS for c in url):
+        raise ValueError(f"{path}: notices.view_url contains disallowed characters")
+    if not url.startswith("https://") or remote_url_error(url):
+        raise ValueError(f"{path}: notices.view_url must be an https URL without user credentials")
+    if urlsplit(url).port == 0:
+        raise ValueError(f"{path}: notices.view_url must not use port 0")
+    if "?" in url or "#" in url:
+        raise ValueError(f"{path}: notices.view_url must not contain a query or fragment")
+    return url
+
+
 def load(section, base, path):
     """The checked `notices` section of signer.yaml: desktop, feed, Slack, Discord, Teams and email channels."""
     if section is None:
         return None
-    keys = {"events", "desktop", "feed", "slack", "discord", "teams", "email"}
+    keys = {"events", "desktop", "feed", "slack", "discord", "teams", "email", "view_url"}
     if not (isinstance(section, dict) and set(section) <= keys and isinstance(section.get("events", []), list)
             and set(section.get("events", [])) <= set(KINDS) and all(
                 isinstance(section.get(k, False), bool) for k in ("desktop", "feed"))
             and isinstance(section.get("slack", {}), dict) and set(section.get("slack", {})) <= {"secret_file"}
             and isinstance(section.get("email", {}), dict)):
         raise ValueError(f"{path}: notices is {{events (of {', '.join(KINDS)}), desktop, feed (true or false), "
+                         "view_url (https URL for remote channel links), "
                          "slack: {secret_file (holding the Slack webhook URL)}, "
                          "discord: {secret_file (holding the Discord webhook URL), events}, "
                          "teams: {secret_file (holding the Teams Workflows webhook URL), events}, "
                          "email: {server, port, from, to, security, events, secret_file}}")
+    view_url = _load_view_url(section["view_url"], path) if "view_url" in section else None
     url = _load_webhook_url(section["slack"], base, path, "slack") if section.get("slack") else None
     discord = None
     if "discord" in section:
@@ -506,7 +532,7 @@ def load(section, base, path):
                  "security": security, "credentials": credentials, "events": events}
     return {"events": section.get("events") or list(KINDS), "desktop": section.get("desktop", False),
             "feed": section.get("feed", False), "slack": url, "discord": discord, "teams": teams,
-            "email": email}
+            "email": email, "view_url": view_url}
 
 
 def targets(notices, data_dir):

@@ -11,6 +11,7 @@ Using 1.4.x? Its viewer, as it was then, is on [Viewer 1.4](viewer-1.4.md).
 | `tracekit view --why DIR` | why logs alone, each run's events on the tape |
 | `tracekit view --ledger [HOME]`, `tracekit view --bundle FILE` | the v1 ledger (`tracekitd`), or a v1 bundle once it verifies; loopback only |
 | `tracekit view --config signer.yaml` with `view.logs` | every log of a central deployment ([below](#central-viewer)) |
+| `tracekit proof` (`--run`, `--dev`, `--config`, `--data-dir`, `--out`) | not a page: a short verified Markdown summary of one or more runs for a pull request ([below](#proof-on-a-pull-request)) |
 | `tracekit report` (`--dev`, `--config signer.yaml`, `--data-dir DIR`) | not a page: a week of the signer's store as plain text or JSON ([below](#weekly-report)) |
 | `tracekit tips` (`--dev`, `--data-dir DIR`) | not a page: the TIPS page's tips as plain text or JSON ([below](#tracekit-tips)) |
 
@@ -48,6 +49,17 @@ AGENTS need the run's why log, which the viewer builds for each verified run whe
 ([below](#a-signed-runs-graph)).
 
 ![LIVE: the release agent's run, still open, its tape with a git push held and waiting, and the run review](viewer/1.5/live.png)
+
+**Said vs did.** Once the viewer has analysed a final run, a line above its tape says whether what the agent told the
+person matches what the record shows. It names the first claim the record contradicts, in plain words with the rule
+last, in parentheses: `Said vs did: the agent said “All tests pass.”, but the last test run failed (TK-X205).`; click
+it for that finding in the inspector, with what happened, why it matters and the records it cites. When the agent
+claimed things and nothing contradicts them it reads `Said vs did: what the agent said it did matches the record.`
+(`..., in what could be checked.` when some of its messages could not be read: never a pass), and a run whose agent
+claimed nothing has no line. The words are `tracekit last`'s first line, from the text checks of
+`tracekit analyze --v2` that read what the agent said (TK-X205, TK-X101..X104, TK-X111..X114,
+[findings](findings.md#v2-runs-what-was-asked-said-and-done-tracekit-analyze---v2)): the analyzer's opinion of the run,
+beside its integrity, never in it. It is neither red nor amber, which on these pages mean a stop and an ask.
 
 **NEEDS YOU**, under the stats strip, lists across every run what needs a person, first the held calls nobody has
 answered yet (oldest first: the call, its rule and why, then "approve it to let the agent's retry run", since a
@@ -431,7 +443,7 @@ Held and in Errors, and in the first chart's errors alone; the second chart (own
 | 1 PER DAY | calls by day (or hour), by class; a bar opens that day's runs | `policy.decision`, `tool.result` |
 | 2 ISSUES | findings, and held or denied calls, grouped by rule across runs, with severity (findings' own; denied high, held med), run count and example runs | `policy.decision` rule ids; the viewer's analysis of final runs (`tracekit analyze --v2`, dev signer) and signed findings runs |
 | 3 AGENTS | runs, calls, held, denied, errors, tokens, cost and last seen by the name each run registered under (the agent's own claim) | `run.registered`, `policy.decision`, `model.exchange` |
-| 4 TOKENS AND COST | tokens by model, then agent; each model turn once (a response signed twice, or by the gateway and the transcript reader, counts once) | `model.exchange` responses' `usage` |
+| 4 TOKENS AND COST | a plain range cost/token summary and, when available, a rounded month projection; month-to-date details; tokens or cost by model, then agent with the change against the range before (labeled as tokens when missing prices force that fallback); each model turn once (a response signed twice, or by the gateway and the transcript reader, counts once) | `model.exchange` responses' `usage` |
 | 5 TOOLS | calls, held, denied, errors, p50 and p99 latency by tool | `policy.decision`, `tool.result` |
 | 6 AI APPROVER vs PEOPLE | per rule, how often the AI approver's verdict and a person's answer agree, over the holds both answered, and how many holds that is of all holds | `approval.suggested` and `approval` of an AI approver, and a person's `approval` |
 
@@ -451,6 +463,13 @@ footer says how many of the calls have one.
 `tracekit cost --prices` takes, [usage.py](../tracekit/usage.py)) and the page shows dollars for the models the table
 names and "-" for any other, never a guess; without it the page shows tokens only and says so. Cost is the price table
 times signed token counts, not an invoice.
+The month total is this calendar month in the page's time zone, from the verified runs this viewer holds; a store or
+live view that starts mid-month counts less. After a full day, the projection carries the priced models' total forward
+at the same rate per day to the month's end. It is a projection, not a bill; models with no price contribute tokens
+only to the month. The panel opens with the selected range's cost, the range's tokens with no price if any, and,
+when available, a monthly projection rounded to whole dollars when it is at least one dollar;
+without a price table, it opens with the range's token count instead. An agent trend that must compare
+tokens because either range lacks a price says "tokens" and explains the fallback in its tooltip.
 From the v1 ledger's signed `model.exchange` responses, `tracekit cost --by agent` uses the agent name self-reported
 by the agent in `run.start`, and `--by identity` uses the OS user the signer recorded there, marked "(not attested)"
 when it could not attest it. `?` means no `run.start`, or no agent name or OS user in it; with `--by model`, it means
@@ -850,6 +869,112 @@ report is the operator's view of the operator's own store, so its verdicts are o
 laptop): to hand evidence to an auditor, export the runs that matter and have them verified with keys they pinned
 ([auditor guide](auditor-guide.md)). Its limits are in [limits](limits.md#weekly-report-tracekit-report).
 
+## Proof on a pull request
+
+`tracekit proof` verifies one or more runs from the v2 signer's store and prints a short Markdown summary for a pull
+request reviewer: what the agent was asked, the commands it ran (grouped by riskiest family; Risky, Network / deploy,
+Delete and Install print the whole line while Tests, Lint, Build, Git and Shell cut from the end at 72 characters, and
+comments that would pass GitHub's 65,536-character limit drop whole runs or commands and note `+N more runs not shown
+(GitHub's 65,536-character limit)` under the header or `+N more commands not shown (GitHub's 65,536-character limit)`
+at the end), the files it changed (from `workspace.effect`), the outcome of test/lint/build commands, "Said against did"
+from the text checks in `tracekit analyze --v2`, and separate verification commands for the reviewer and the author.
+
+```bash
+tracekit proof                                          # the dev signer's last finished run
+tracekit proof <run_id>                                 # positional RUN_ID (or repeatable --run)
+tracekit proof --run <run_id> --out run.tkb > proof.md  # name a run and also write its verified .tkb bundle
+tracekit proof --run <id1> --run <id2> > proof.md       # repeatable --run renders one section per run
+tracekit proof --open                                   # inspect the newest run even while still open
+tracekit proof --config signer.yaml --tenant T <id>     # read a configured signer's store (no content vault)
+tracekit proof --data-dir DIR --run <id> --json         # structured JSON output from a data dir (no content vault)
+```
+
+Every run is verified first (`verify.v2` against the store's pinned log key or `--log-vkey`). A run that fails
+verification or has no checkpoint covering it yet prints only its verdict and exits `1`: unverified records are never
+summarised. Counts (calls, decisions, holds, gaps, records and `workspace.effect` file changes) come from the signed
+records (`view.review()` and `workspace.effect`), so every number matches `tracekit view` with or without the vault.
+`--tenant` scopes selection to one tenant when multiple tenants exist in the store.
+
+Example output from a synthetic demo run:
+
+```markdown
+<!-- tracekit-proof -->
+**Tracekit run proof** (an author-side summary, not evidence) — Verified (`dev, same-user signer, no witness`): 7 tool calls (7 allowed, 0 blocked, 0 held, 0 gaps), 2 files changed, lint and tests passed, no claim contradicted the record.
+
+**Asked:** `Fix add() in calc.py so test_calc.py passes, add a negative-number test, lint, and commit.`
+
+**Commands (4 shell; 7 tool calls total):**
+- Tests (`2`): `python -m pytest -q test_calc.py` (×2)
+- Lint (`1`): `ruff check calc.py test_calc.py`
+- Git (`1`): `git add calc.py test_calc.py && git commit -m 'Fix add() sign bug and add …`
+- Other tools (`3`): `Edit` (2), `Read` (1)
+
+**Files changed (hook-reported, `workspace.effect`):** 2 modified (`calc.py`, `test_calc.py`)
+
+**Checks (last run of each):**
+- Tests: **passed** — `python -m pytest -q test_calc.py` (2 runs; last passed)
+- Lint: **passed** — `ruff check calc.py test_calc.py` (1 run)
+- Build: none ran
+
+**Said against did:** No claim contradicted the record.
+```
+
+Each summary ends with a collapsed `<details>` block naming the agent, assurance level, full run ID, the reviewer's
+offline verify command (`tracekit verify <bundle> --trust <the base branch's trust.json>`), and the author's separate
+export and trust commands (`tracekit export --v2` / `tracekit signer trust`).
+
+- **Review before posting (`gh`)**: `tracekit proof` has no GitHub client and makes no network requests. Every agent-
+  or person-written string (prompt, agent name, commands, paths, finding details) is rendered inside a code span,
+  your own home-directory prefix becomes `~` when it has two or more path parts and is not a shared temp directory
+  (including alternate drive, slash, Git Bash, WSL, and escaped-space spellings of your own home; every other path
+  prints as recorded), workspace paths pass through `privacy.redact_text`, and `TK-X205` drops tool stdout quotes.
+  Because a PR comment is public and the **Asked** line carries the prompt, write the output to a file, read it first,
+  then post it with `gh`:
+
+  ```bash
+  tracekit proof --run <run_id> --out run.tkb > proof.md
+  # read proof.md to check nothing private appears
+  gh pr comment <PR_NUMBER> --body-file proof.md
+  ```
+
+- **Verify the bundle in CI (`action.yml`)**: `.tkb` bundles intentionally contain signed records and salted
+  commitments only — never vaulted plaintext prompts, commands or paths. To let CI verify the cryptographic bundle and
+  attach it as a downloadable artifact for reviewers, commit your signer's `trust.json` on the base branch (say
+  `.tracekit/trust.json`) and verify the PR's exported `.tkb` with Tracekit's GitHub Action (`action.yml`, which reads
+  `trust` from the PR's base commit so the PR cannot replace it):
+
+  ```yaml
+  name: Verify Tracekit bundle
+  on:
+    pull_request:
+  jobs:
+    verify-proof:
+      runs-on: ubuntu-latest
+      steps:
+        - uses: actions/checkout@v4
+        - name: Verify run bundle against base-branch trust config
+          uses: Cygnux-Labs/Tracekit@v1.8.1   # a release tag or its commit SHA, not main
+          with:
+            bundle: .tracekit/run.tkb
+            trust: .tracekit/trust.json
+        - name: Attach bundle artifact for offline verification
+          if: always()
+          uses: actions/upload-artifact@v4
+          with:
+            name: tracekit-proof-bundle
+            path: .tracekit/run.tkb
+  ```
+
+- **Evidence labels, redacted calls and no-vault runs**: the Markdown comment is **an author-side summary, not
+  evidence** (stated on the opening line); reviewers verify the `.tkb` bundle against the base branch's `trust.json`.
+  `workspace.effect` file changes are labelled **hook-reported** (`source: hook`, not independently verified against
+  disk). Retained content is read only with `--dev` while the dev signer runs; `--config` and `--data-dir` read the
+  store alone (no content vault). Without retained content (or with `TRACEKIT_DEV_CONTENT=0`), commands and file paths
+  degrade to signed counts only and **Said against did** reports `Could not check claims (no retained content).`
+  instead of claiming no contradiction. Calls whose arguments were redacted by the signer (commitment not opened) are
+  classified from the signer's redacted copy and marked `redacted`; while a redacted call exists, **Checks** never
+  claims `none ran` or `last …`. Its limits are in [limits](limits.md#viewer).
+
 ## Why
 
 The viewer is also the UI of [`tracekit why`](why.md): with why logs it investigates them on the same page, so one run
@@ -912,7 +1037,9 @@ tracekit view --config viewer.yaml --host 0.0.0.0 --tls-cert tls.crt --tls-key t
 ```
 
 Each DSN's role holds `tracekit.storage.postgres.READ_GRANTS` (SELECT only), so the viewer can't write a log even by
-mistake. Each log's verdicts pin the log vkey that log's store holds (or `--log-vkey`, for every log).
+mistake. Each log's verdicts pin the log vkey that log's store holds (or `--log-vkey`, for every log). To have Slack,
+Discord and email notices link to this viewer instead of `127.0.0.1`, set `notices.view_url` in `signer.yaml`
+([notices](notices.md#the-links)).
 
 ### Who sees what
 

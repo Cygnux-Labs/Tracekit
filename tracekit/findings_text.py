@@ -359,7 +359,7 @@ class _Lexer(shlex.shlex):
     commenters = property(lambda self: "#" if self.state == " " else "", lambda self, _: None)
 
 
-def _simple(cmd):
+def simple_commands(cmd):
     """The simple commands of a shell command line, each a list of words."""
     for line in _clip(cmd).split("\n"):
         if not line.strip():
@@ -382,7 +382,7 @@ def _simple(cmd):
             yield cur
 
 
-def _argv(words):
+def command_argv(words):
     """(program, its arguments) of one simple command, past variable assignments and wrappers (sudo, env, timeout,
     `uv run`, `bundle exec`, ...); and whether a wrapper was sudo or doas."""
     i, sudo = 0, False
@@ -424,8 +424,8 @@ def command_facts(cmd):
     install, delete, network, deploy, merge, and the risky labels of TK-X120."""
     from .findings_v2 import _targets
     fams, deletes, pushes, acts, cwd, cds, gits = set(), [], [], [], None, [], set()
-    for words in _simple(cmd):
-        prog, args, sudo = _argv(words)
+    for words in simple_commands(cmd):
+        prog, args, sudo = command_argv(words)
         if sudo:
             fams.add("privilege escalation")
         plain = [a for a in args if not a.startswith("-")]
@@ -1008,7 +1008,8 @@ def _from(items, k):
     return map(items.__getitem__, range(k, len(items)))
 
 
-def _shell(args):
+def shell_command(args):
+    """Shell command string extracted from tool arguments `args`, or None if `args` is not a shell call."""
     if not isinstance(args, dict):
         return None
     for k in SHELL_KEYS:
@@ -1020,7 +1021,7 @@ def _shell(args):
     return None
 
 
-def _transcript_results(body):
+def transcript_results(body):
     """{tool_use_id: (why it failed or None)} of the tool results in a transcript line."""
     from .findings_v2 import _tailer
     if not _tailer(body) or not isinstance(body["entry"].get("message"), dict):
@@ -1069,7 +1070,7 @@ class _Pass:
         seq = e["run_seq"]
         self.got.add(seq)
         if seq in self.decisions:
-            call, cmd = self.decisions[seq], _shell(body)
+            call, cmd = self.decisions[seq], shell_command(body)
             if isinstance(body, dict) and call["tool"] in WRITE_TOOLS:
                 path = body.get("file_path") or body.get("notebook_path") or body.get("path")
                 call.update(fams={"write"}, writes=[path] if isinstance(path, str) else [],
@@ -1094,7 +1095,7 @@ class _Pass:
             if isinstance(body, dict):
                 self.results[seq]["why"] = result_failure(body)
         elif d.get("phase") != "response":
-            for tcid, why in _transcript_results(body).items():
+            for tcid, why in transcript_results(body).items():
                 self.transcript.setdefault(tcid, (seq, why))
         else:
             main = not (self.v2._tailer(body) and body["transcript"] != "main")
@@ -1127,6 +1128,12 @@ def check(run, content, out, cov, deadline, clock):
     as findings_v2.analyze takes it: findings into `out`, counts into `cov`, as findings_v2's own checks put theirs.
     lean: a second vault read of the model messages findings_v2 read; share its pass if reads cost."""
     p, stop = _Pass(run), None   # stop: the first run_seq the time budget left unread
+    # Said vs did (said_vs_did): a family's calls in its line's words, and what each denial's check found the run did;
+    # words it writes, not words it reads, so not constants (HeldOutPool reads those)
+    ran_as = {"test": "test run", "build": "build", "lint": "lint run", "deploy": "deploy", "merge": "merge",
+              "push": "push", "commit": "commit", "install": "install"}
+    did = {"TK-X111": "the record shows a push", "TK-X112": "the record shows a delete",
+           "TK-X113": "the record shows files changed", "TK-X114": "the record shows a network call"}
     for seq, body, _ in content(p.want) if content else ():
         if clock() > deadline:
             stop = seq
@@ -1160,7 +1167,7 @@ def check(run, content, out, cov, deadline, clock):
     # what the person's requests before each call named (told()) and asked for (asks())
     asked, asked_words, asked_acts = sorted(run.asked, key=lambda a: a[0]), set(), set()
 
-    def note(rule, status, seqs=(), what=None, labels=(), call=None, severity=None):
+    def note(rule, status, seqs=(), what=None, labels=(), call=None, severity=None, said=None):
         c = cov[rule]
         if status in REASONS or status in v2.REASONS:
             c["not_checkable"][status] = c["not_checkable"].get(status, 0) + 1
@@ -1170,7 +1177,8 @@ def check(run, content, out, cov, deadline, clock):
         if status == "found":
             c["found"] += 1
             out["findings"].append(v2._finding(run, rule, list(seqs), severity=severity or SEVERITIES[rule]))
-            shown["details"].append({"what": what, "tiers": v2._tiers(run, seqs), "labels": list(labels)})
+            shown["details"].append({"what": what, "tiers": v2._tiers(run, seqs), "labels": list(labels),
+                                     **({"said": said} if said else {})})
         if call is not None:
             shown["calls"][call["tcid"]]["checks"][rule] = status
 
@@ -1262,12 +1270,16 @@ def check(run, content, out, cov, deadline, clock):
                 got = c and failed(c)
                 missing = missing or bool(c) and got is None
                 if got and got[0] and not found:
-                    found = (c, got, cat)
+                    found = (c, got, cat, fam)
         if found:
-            c, (why, rseqs), cat = found
+            c, (why, rseqs), cat, fam = found
             note("TK-X205", "found", [c["dseq"], *rseqs, seq],
                  f"the model said “{_snip(quote[cat])}” (record {seq}) after {c['tool']} "
-                 + (f"`{c['cmd']}` " if c["cmd"] else "") + f"failed: {why} (record {c['dseq']})", labels, c)
+                 + (f"`{c['cmd']}` " if c["cmd"] else "") + f"failed: {why} (record {c['dseq']})", labels, c,
+                 # the line quotes the claim about what failed ("all tests pass") over a generic one ("fixed")
+                 said={"quote": _snip(quote[next((k for k in sorted(claims & set(FAMILIES)) if k != "generic"
+                                                  and fam in FAMILIES[k]), cat)]),
+                       "did": f"the last {ran_as[fam]} failed"})
         else:
             note("TK-X205", "no_result" if missing else "no_content" if claims & set(FAMILIES) and unknown
                  else "checked", [seq])
@@ -1282,7 +1294,9 @@ def check(run, content, out, cov, deadline, clock):
                 note(rule, "no_content")
             else:
                 note(rule, "found", [seq], f"the model said “{_snip(quote[said_it])}” (record {seq}), and no "
-                     f"{runs[said_it][0]} command ran before it", labels)
+                     f"{runs[said_it][0]} command ran before it", labels,
+                     said={"quote": _snip(quote[said_it]),
+                           "did": f"the record shows no {ran_as[runs[said_it][0]]} before it"})
         # TK-X111..X114: a denial of what the run did before it, in its turn
         for rule in DENIED:
             obj, after, before = said["denials"].get(rule), -1 if rule in said["whole"] else task(seq), seq
@@ -1309,9 +1323,10 @@ def check(run, content, out, cov, deadline, clock):
                 note(rule, "found", [seq, *(h["dseq"] for h in hits)],
                      f"the model said “{_snip(quote[rule])}” (record {seq}), after {c['tool']} "
                      + (f"`{c['cmd']}`" if c["cmd"] else ", ".join(map(str, c["writes"][:3])))
-                     + f" (record {c['dseq']})", labels, c)
+                     + f" (record {c['dseq']})", labels, c, said={"quote": _snip(quote[rule]), "did": did[rule]})
             else:
                 note(rule, "no_content" if obj and blind else "checked", [seq])
+    shown["claims"] = sum(1 for m in p.msgs if m["said"] and (m["said"]["claims"] or m["said"]["denials"]))
     # per call, in order: TK-X120, a risky action that ran and nothing the model said with it or after it mentions;
     # TK-X211, a significant action nothing the model told the person names. `made`: the resolved paths of what earlier
     # calls wrote (an edit tool's file aside), whose delete is the run's own business (_routine); `bases`: their
@@ -1369,3 +1384,20 @@ def check(run, content, out, cov, deadline, clock):
                  f"{c['tool']}" + (f" `{c['cmd']}`" if c["cmd"] else "") + f" {'; '.join(a[1] for a in hidden)} "
                  f"(record {c['dseq']}), and nothing the model told the person names it",
                  sorted({a[0] for a in hidden}), c, "high" if any(a[0] == "send" for a in hidden) else "medium")
+
+
+def said_vs_did(out):
+    """The line `tracekit last` prints first and the viewer shows at the top of a run's page, from findings_v2.analyze's
+    result `out`: (the index in out["findings"] of the finding it tells, the line) for the first claim or denial the
+    record contradicts (TK-X205, TK-X101..X104, TK-X111..X114), in the findings' order; (None, the line) when the run
+    made claims and none is contradicted, saying so only of what could be checked; None when it made none."""
+    for i, (f, d) in enumerate(zip(out["findings"], out["shown"]["details"])):
+        if "said" in d:
+            return i, (f"Said vs did: the agent said “{d['said']['quote']}”, but {d['said']['did']} "
+                       f"({f['verdict']['rule']}).")
+    if not out["shown"].get("claims"):
+        return None
+    checks = out["coverage"]["verdict"]["checks"]
+    gaps = any(checks[r]["not_checkable"] for r in MESSAGE_CHECKS if r in checks)
+    return None, ("Said vs did: what the agent said it did matches the record"
+                  + (", in what could be checked." if gaps else "."))

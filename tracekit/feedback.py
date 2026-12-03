@@ -157,7 +157,7 @@ def main(argv=None):
               "fork of Cygnux-Labs/Tracekit and open a pull request; commit with `git commit -s`")
         return 0
     if a.harmless:
-        from .report import _running
+        from .report import running
         from .sdk import autospawn
         from .sdk.client import Client, Incompatible, SignerUnavailable
         from .signer.rpc_schema import RPCError
@@ -165,7 +165,7 @@ def main(argv=None):
         dev = not c.signer   # the dev signer: the one that runs, never one started for a printout
         kept = os.path.join(autospawn.data_dir(), "policies") if dev else None   # the policies it kept
         try:
-            c = _running() if dev else c
+            c = running() if dev else c
             title, fields = false_alarm(c.approval_get({"approval_id": a.harmless}), a.why, kept)
         except (OSError, SignerUnavailable, Incompatible) as e:
             print(f"tracekit feedback: no signer is running, so {a.harmless[:64]} can't be read; run it again while "

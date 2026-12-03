@@ -67,6 +67,7 @@ notices:
   events: [ask, deny, doing, did, gap, incident]   # default: all six
   desktop: true
   feed: true
+  view_url: https://view.example.org/   # optional: base URL for Slack, Discord, Teams and email links (no token)
   slack:
     secret_file: slack.url     # relative to signer.yaml; holds the Slack incoming-webhook URL (https)
   discord:
@@ -111,10 +112,11 @@ refused post is counted there as `failed`. A `202` from Workflows means it took 
 channel ([limits](limits.md#signer-and-capture)).
 
 With no `notices` section a signer tells no one. With one, each channel is off unless named (`desktop` and `feed` default to
-false). The signer refuses to start on an unknown key or kind, when `discord:` or `teams:` has no value or empty `events`, when
-the Slack, Discord or Teams file holds non-ASCII/whitespace/control characters or doesn't hold an https URL (for Discord,
-`/api/webhooks/<id>/<token>`; any https host for Teams, since Microsoft moves the Workflows hosts), when on Unix the
-Discord, Teams or SMTP secret file is readable by group or other users (`chmod 600`),
+false). The signer refuses to start on an unknown key or kind, on a `view_url` that isn't an `https://` URL or holds user
+credentials, a query, a fragment or non-ASCII/whitespace/control characters, when `discord:` or `teams:` has no value or
+empty `events`, when the Slack, Discord or Teams file holds non-ASCII/whitespace/control characters or doesn't hold an
+https URL (for Discord, `/api/webhooks/<id>/<token>`; any https host for Teams, since Microsoft moves the Workflows
+hosts), when on Unix the Discord, Teams or SMTP secret file is readable by group or other users (`chmod 600`),
 `security: none` is off loopback, or a server or address is not one host or one mailbox. The dev signer (`tracekit up`, or the first hook) has no `signer.yaml`: it tells with the feed, all six kinds, and with the desktop only under `TRACEKIT_NOTIFY=1`.
 
 `tracekit watch` follows the feed of the dev signer (`--data-dir DIR` another signer's) and prints each sentence as it comes,
@@ -141,8 +143,7 @@ The dev signer starts that viewer for you, in the background, when it starts:
 - It listens on `127.0.0.1` only, on port 7778 (`TRACEKIT_VIEW_PORT` changes it). A viewer already answering on the port is
   reused; if something else holds the port there is no viewer and no link.
 - Every request needs a token. The signer makes it once, in `<data_dir>/view.token` (0600), and writes the address with it to
-  `<data_dir>/view.url`. The feed's and the agent's window's links carry the token, so a link opens straight away on a click; Slack, Discord, Teams and email links have none,
-  because shared or remote channels aren't where a token belongs (and `127.0.0.1` only opens on your own machine).
+  `<data_dir>/view.url`. The feed's and the agent's window's links always keep this local URL with its token, so a link opens straight away on a click. Slack, Discord, Teams and email links never carry a token, because shared or remote channels aren't where a token belongs: when `notices.view_url` is set (for example `https://view.example.org/`, pointing at a [central viewer](viewer.md#central-viewer) or a TLS-fronted `tracekit view`), those remote channels link to `<view_url><fragment>` instead of `http://127.0.0.1:<port>/` and the person signs in to that viewer; without `notices.view_url`, they link to `http://127.0.0.1:<port>/<fragment>` (which only opens on your own machine).
 - The viewer's own output goes to `<data_dir>/view.log`: read it when no link appears. Starting can take up to 60 s on a slow
   machine; until the address file exists, sentences say ``[see it: run `tracekit view --dev`]``, the command that opens the
   same view.
@@ -150,7 +151,7 @@ The dev signer starts that viewer for you, in the background, when it starts:
 - It is read-only: it shows runs and approvals and answers nothing. Answering a held call is the approvals page with a
   signed-in approver, or `tracekit approvals approve` ([approvals](approvals.md)).
 
-A signer that isn't the dev signer starts no viewer, so its sentences carry the `run tracekit view --dev` pointer, not a link.
+A signer that isn't the dev signer starts no viewer, so without `notices.view_url` its sentences carry the `run tracekit view --dev` pointer, not a link; with `notices.view_url`, Slack, Discord, Teams and email still link directly to that viewer.
 
 ## Claude Code's own lines
 

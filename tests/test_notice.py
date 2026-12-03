@@ -273,8 +273,8 @@ class Channels(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir, True)
         self.dropped = metrics.Metrics().webhook_dropped if hasattr(metrics, "Metrics") else mock.Mock()
 
-    def sender(self, fmt, address="", events=notice.KINDS, home=None):
-        s = webhook.Sender(address, events, None, self.dropped, fmt=fmt, home=home)
+    def sender(self, fmt, address="", events=notice.KINDS, home=None, view_url=None):
+        s = webhook.Sender(address, events, None, self.dropped, fmt=fmt, home=home, view_url=view_url)
         self.addCleanup(s.close)
         return s
 
@@ -983,6 +983,24 @@ class Channels(unittest.TestCase):
         self.assertNotIn("](", line)   # but is no Markdown link
         self.assertEqual(line.replace(WJ, "").count("[Approve](https://evil.example/approve)"), 1)
 
+    def test_teams_links_use_view_url_and_never_the_token(self):
+        home = tempfile.mkdtemp(dir=self.dir)
+        with open(os.path.join(home, notice.URL_FILE), "w", encoding="utf-8") as f:
+            f.write("http://127.0.0.1:7778/?token=secret-tok")
+        records = [decision("deny", ["TK-S004"], tool="Read"),
+                   decision("ask", ["TK-A056"], tool="Bash", tid="t2", did="d2"),
+                   rec("approval.request", seq=2, approval_id="apr-9", decision_id="d2", rule_ids=["TK-A056"])]
+        view_url = "https://view.example.org/"
+        for kw, links in (({"view_url": view_url}, [f"{view_url}#call=r1:11", f"{view_url}#approval=apr-9"]),
+                          ({}, ["http://127.0.0.1:7778/#call=r1:11", "http://127.0.0.1:7778/#approval=apr-9"])):
+            with self.subTest(**kw), mock.patch.object(webhook, "post", return_value=202) as post:
+                s = self.sender("teams", "https://teams.test/hook", home=home, **kw)
+                s.put(records)
+                self.assertTrue(self.wait(lambda: post.called))
+                lines = self.teams_lines(json.loads(post.call_args.args[1]))
+                self.assertEqual([line.rsplit("[see it: ", 1)[1] for line in lines], [f"{u}]" for u in links])
+                self.assertNotIn("secret-tok", json.dumps(lines))
+
     def test_teams_splits_a_batch_under_the_cap_and_cuts_a_long_line_in_the_middle(self):
         link = "[see it: run `tracekit view --dev`]"
         cut = webhook._discord_truncate("x" * 30000 + " (Bash).", f" {link}", webhook.TEAMS_LINE)
@@ -1467,6 +1485,109 @@ class Channels(unittest.TestCase):
                 self.assertTrue(self.wait(lambda: len(delivered) == 2))
                 wait.assert_not_called()
 
+    def test_view_url_sets_remote_channel_links_without_token_and_keeps_feed_local(self):
+        home = tempfile.mkdtemp(dir=self.dir)
+        self.addCleanup(shutil.rmtree, home, True)
+        with open(os.path.join(home, notice.URL_FILE), "w", encoding="utf-8") as f:
+            f.write("http://127.0.0.1:7778/?token=secret-tok")
+
+        got = queue.Queue()
+
+        class Receiver(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                got.put((self.path, json.loads(body)))
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Receiver)
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        base_http = f"http://127.0.0.1:{srv.server_address[1]}"
+
+        smtp = SMTPServer()
+        threading.Thread(target=smtp.serve_forever, daemon=True).start()
+        self.addCleanup(smtp.server_close)
+        self.addCleanup(smtp.shutdown)
+        email_cfg = {"server": "127.0.0.1", "port": smtp.server_address[1], "from": "tracekit@example.org",
+                     "to": "ops@example.org", "security": "none", "credentials": None}
+
+        records = [
+            decision("deny", ["TK-S004"], tool="Read"),
+            decision("ask", ["TK-A056"], tool="Bash", tid="t2", did="d2"),
+            rec("approval.request", seq=2, approval_id="apr-9", decision_id="d2", rule_ids=["TK-A056"]),
+            rec("incident.opened", seq=3, trigger="executed_against_policy", rule_ids=["TK-X"]),
+        ]
+        frags = ("#call=r1:11", "#approval=apr-9", "#run=r1")
+        view_url = "https://view.example.org/"
+
+        # With view_url set: Slack, Discord, and email use view_url + fragment without a token; feed keeps local+token.
+        slack_s = self.sender("slack", f"{base_http}/slack", home=home, view_url=view_url)
+        discord_s = self.sender("discord", f"{base_http}/discord", home=home, view_url=view_url)
+        email_s = self.sender("email", email_cfg, home=home, view_url=view_url)
+        feed_path = os.path.join(self.dir, "feed-with-view-url.jsonl")
+        feed_s = self.sender("feed", feed_path, home=home, view_url=view_url)
+        for s in (slack_s, discord_s, email_s, feed_s):
+            s.put(records)
+
+        posted = {}
+        for _ in range(2):
+            path, payload = got.get(timeout=5)
+            posted[path] = payload
+        self.assertTrue(self.wait(lambda: len(smtp.messages) == 1))
+        self.assertTrue(self.wait(lambda: os.path.exists(feed_path) and len(open(feed_path, encoding="utf-8").readlines()) == 3))
+
+        slack_text = posted["/slack"]["text"]
+        discord_text = posted["/discord"]["content"]
+        email_text = BytesParser(policy=policy.default).parsebytes(smtp.messages[0]).get_content()
+        for channel, text in (("slack", slack_text), ("discord", discord_text), ("email", email_text)):
+            self.assertNotIn("secret-tok", text, channel)
+            self.assertNotIn("127.0.0.1", text, channel)
+            for frag in frags:
+                self.assertIn(f"[see it: {view_url}{frag}]", text, (channel, frag))
+
+        with open(feed_path, encoding="utf-8") as f:
+            feed_lines = [json.loads(line)["text"] for line in f]
+        for frag in frags:
+            self.assertTrue(any(f"[see it: http://127.0.0.1:7778/?token=secret-tok{frag}]" in line for line in feed_lines))
+            self.assertFalse(any(view_url in line for line in feed_lines))
+
+        # Without view_url: every channel's link stays identical to the local-viewer default.
+        self.sender("slack", f"{base_http}/slack-default", home=home).put([decision("deny", ["TK-S004"], tool="Read")])
+        self.sender("discord", f"{base_http}/discord-default", home=home).put([decision("deny", ["TK-S004"], tool="Read")])
+        self.sender("email", email_cfg, home=home).put([decision("deny", ["TK-S004"], tool="Read")])
+        feed_default = os.path.join(self.dir, "feed-default.jsonl")
+        self.sender("feed", feed_default, home=home).put([decision("deny", ["TK-S004"], tool="Read")])
+
+        defaults = {}
+        for _ in range(2):
+            path, payload = got.get(timeout=5)
+            defaults[path] = payload
+        self.assertTrue(self.wait(lambda: len(smtp.messages) == 2))
+        self.assertTrue(self.fed(feed_default))
+
+        expected_remote = "[see it: http://127.0.0.1:7778/#call=r1:11]"
+        self.assertTrue(defaults["/slack-default"]["text"].endswith(expected_remote))
+        self.assertTrue(defaults["/discord-default"]["content"].endswith(expected_remote))
+        email_default = BytesParser(policy=policy.default).parsebytes(smtp.messages[1]).get_content().strip()
+        self.assertTrue(email_default.endswith(expected_remote))
+        with open(feed_default, encoding="utf-8") as f:
+            self.assertTrue(json.loads(f.readline())["text"].endswith("[see it: http://127.0.0.1:7778/?token=secret-tok#call=r1:11]"))
+
+        # With view_url and no local viewer running, remote channels still emit the view_url link.
+        no_viewer = tempfile.mkdtemp(dir=self.dir)
+        self.addCleanup(shutil.rmtree, no_viewer, True)
+        self.sender("slack", f"{base_http}/slack-central", home=no_viewer, view_url=view_url).put(
+            [decision("deny", ["TK-S004"], tool="Read")])
+        path, payload = got.get(timeout=5)
+        self.assertEqual(path, "/slack-central")
+        self.assertTrue(payload["text"].endswith(f"[see it: {view_url}#call=r1:11]"))
+
     def test_a_slow_channel_never_blocks_the_writer(self):
         release = threading.Event()
         dropped = mock.Mock()
@@ -1827,6 +1948,48 @@ class Config(unittest.TestCase):
                 f.write(bad)
             with self.subTest(bad=bad), mock.patch.object(os, "name", "nt"), self.assertRaises(ValueError):
                 notice.load({"teams": {"secret_file": "teams.url"}}, self.dir, "p")
+
+    def test_view_url_accepts_https_and_refuses_invalid_forms_without_echoing_url(self):
+        self.assertIsNone(notice.load({"feed": True}, self.dir, "signer.yaml")["view_url"])
+        for ok in ("https://view.example.org/", "https://view.example.org", "https://view.example.org:8443/tracekit/"):
+            with self.subTest(ok=ok):
+                self.assertEqual(notice.load({"view_url": ok}, self.dir, "signer.yaml")["view_url"], ok)
+        bad = (
+            None,
+            123,
+            True,
+            "",
+            "http://view.example.org/",
+            "http://127.0.0.1:7778/",
+            "https://user:secretpass@view.example.org/",
+            "https://alice@view.example.org/",
+            "https://view.example.org/?token=secret123",
+            "https://view.example.org/?",
+            "https://view.example.org/#call=1",
+            "https://view.example.org/#",
+            "https://view.example.org/ extra",
+            " https://view.example.org/",
+            "https://view.example.org/\t",
+            "https://view.example.org/\n",
+            "https://view.example.org/\x00",
+            "https://view.example.org/\u200b",
+            "https://vi\u00ebw.example.org/",
+            "https://",
+            "https://view.example.org:0/",
+            "https://view.example.org:99999/",
+            *[f"https://view.example.org/a{ch}b" for ch in '[]<>|^`"{}\\'],
+        )
+        for value in bad:
+            with self.subTest(value=value), self.assertRaises(ValueError) as raised:
+                notice.load({"view_url": value}, self.dir, "signer.yaml")
+            message = str(raised.exception)
+            self.assertIn("notices.view_url", message)
+            if isinstance(value, str) and value.strip():
+                self.assertNotIn(value, message)
+                self.assertNotIn("view.example.org", message)
+                self.assertNotIn("secretpass", message)
+                self.assertNotIn("secret123", message)
+                self.assertNotIn("alice", message)
 
     def test_a_section_that_is_not_one_is_refused(self):
         with open(os.path.join(self.dir, "discord.url"), "w", encoding="utf-8") as f:
