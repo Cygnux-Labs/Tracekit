@@ -724,16 +724,19 @@ and check lines (the rules of `scripts/verify_page_check.py`); an honest bundle 
 
 All 63 bundles agree in all three passes. The 25 honest bundles and the 5 controls verify; none of the 33 forgeries
 (the 31 above and the two tampered copies) does, in any verifier. The page names the Python command for the v1 bundle, which only
-that verifier reads. Timings for the largest bundles, from `eval/results/e22_verifier_agreement.json`:
+that verifier reads. Timings for the largest E22 bundles (re-measured with `eval/e22_verifier_agreement.py`'s `large(50_000)`
+generator and `scripts/verify_page_check.py`):
 
 | Bundle | Records | Size | Page (Chrome, headless) | TypeScript CLI | Python CLI |
 |---|---|---|---|---|---|
-| 45,000 calls, open | 90,002 | 24.8 MB (117 MiB unzipped, two parts) | 12.8 s | 18.6 s | 47.6 s |
-| 50,000 calls, closed | 100,002 | 27.6 MB (130 MiB unzipped, three parts) | 13.9 s | 20.1 s | 53.9 s |
+| 45,000 calls, open | 90,002 | 24.8 MB (118 MiB unzipped, two parts) | 23.9 s | 33.7 s | 15.2 s |
+| 50,000 calls, closed | 100,004 | 27.6 MB (131 MiB unzipped, three parts) | 24.4 s | 37.4 s | 16.8 s |
 
-The client made 1,921 calls a second (a decide and a complete each). The page verifies in a worker: its main thread
-had no long task. On the closed run the TypeScript CLI peaked at 1.0 GB of memory and the Python CLI at 0.95 GB
-(`/usr/bin/time -l`), about 8 times the bundle unzipped. Measured on macOS arm64, Python 3.11, Node 25, Chrome.
+The client made 1,532 calls a second (a decide and a complete each). The page verifies in a worker: its main thread
+had no long task. On the closed run both the TypeScript CLI and the Python CLI peaked at 0.99 GB of memory
+(`/usr/bin/time -l`), about 7.5 times the bundle unzipped (on the same closed bundle, pre-#1295 `main` took 72.2 s on
+the Python CLI). Measured on Apple M1 Max, macOS arm64, Python 3.11.15, Node 24.18.1, Chrome 158 (full 63-bundle
+agreement remains recorded in `eval/results/e22_verifier_agreement.json`).
 E22 found two bugs, fixed in 1.4: `tracekit export` wrote a bundle every verifier called `UNUSABLE BUNDLE` once a run's
 records passed 64 MiB (it now writes the run in parts, [format v2](format-v2.md#9-bundle-layout)), and the page's
 rewrite let a log origin widen it past a phone's screen. Not in `make eval`: it takes minutes and needs node, the TypeScript build, Playwright with
