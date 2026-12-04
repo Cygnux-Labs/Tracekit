@@ -35,7 +35,7 @@ import sys
 import tempfile
 import time
 
-from . import __version__, spool, view
+from . import __version__, bundle_v2, spool, view
 from .agent_hooks import AGENT_NAMES
 from .core import local_time, middle, one_line
 from .format import canon, checkpoint
@@ -334,10 +334,17 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
                 say(f"checking {len(checked)} run{'s' * (len(checked) != 1)} ({sum(x[2] for x in checked):,} records) "
                     "with the verifier, as tracekit view does: a busy week takes minutes")
             runs = [row for row, *_ in chosen]
+            keys = None
+            if size > 0 and checked:
+                try:
+                    keys = bundle_v2.key_records(r, size)
+                except Exception:
+                    # one that fails: each run's check reads them itself, and fails or errs on its own
+                    pass
             for row, run, _ in checked:
                 key = row["tenant"], row["run_id"]
                 try:
-                    rep, code, _, records = view.check(r, *key, cp[1], trust, os.path.join(tmp, "run.tkb"))
+                    rep, code, _, records = view.check(r, *key, cp[1], trust, keys=keys)
                 except Exception as x:   # one run never stops the others being reported, as in the viewer
                     row.update(verdict="error", detail=f"not checked: {type(x).__name__}: {x}"[:200])
                     continue

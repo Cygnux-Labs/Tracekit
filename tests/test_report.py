@@ -30,6 +30,26 @@ from tracekit.sdk import autospawn  # noqa: E402
 from tracekit.sdk.client import Client, Incompatible  # noqa: E402
 from tracekit.signer import service as svc  # noqa: E402
 from tracekit.signer.pipeline import SIGNER_RUN  # noqa: E402
+from tracekit.verify import v2  # noqa: E402
+
+
+class ReaderWithoutKeyRecords:
+    """A store reader without key_records, as PostgresReader: an export reads the whole log up to the checkpoint for
+    the key records; counts those reads."""
+
+    def __init__(self, wrapped):
+        self.wrapped = wrapped
+        self.key_scans = 0
+
+    def __getattr__(self, name):
+        if name == "key_records":
+            raise AttributeError(name)
+        return getattr(self.wrapped, name)
+
+    def iter_range(self, start, stop):
+        if start == 0 and stop == self.wrapped.checkpoint_latest()[0]:
+            self.key_scans += 1
+        return self.wrapped.iter_range(start, stop)
 
 
 class Report(unittest.TestCase):
@@ -284,6 +304,54 @@ class WeeklyReport(unittest.TestCase):
             self.assertIn(line + "\n", page + "\n")
         self.assertNotIn(SECRET, page + json.dumps(rep))   # nor any part of it the redaction left
         self.assertNotIn(SECRET[4:20], page + json.dumps(rep))
+
+    def test_a_report_reads_the_key_records_once_for_all_its_runs(self):
+        """Issue #1289: a reader without key_records, as PostgresReader, scans keys once for all runs."""
+        readers, real_reader = [], view.reader
+
+        def reader(cfg):
+            wrapped = ReaderWithoutKeyRecords(real_reader(cfg))
+            readers.append(wrapped)
+            return wrapped
+
+        with mock.patch.object(weekly.view, "reader", side_effect=reader):
+            rep = self.build()
+        self.assertGreaterEqual(sum(row["verdict"] == "verified" for row in rep["runs"]), 2)
+        self.assertEqual(sum(reader.key_scans for reader in readers), 1)
+
+        with self.subTest("a read that fails"):
+            with mock.patch.object(weekly.bundle_v2, "key_records", side_effect=OSError("disk gone")):
+                failed = self.build()
+            failed_by_run = {row["run_id"]: row for row in failed["runs"]}
+            for row in rep["runs"]:
+                if row["verdict"] == "verified":
+                    self.assertEqual(failed_by_run[row["run_id"]]["verdict"], "error")
+                    self.assertTrue(failed_by_run[row["run_id"]]["detail"].startswith("not checked: OSError"))
+
+    def test_a_report_fails_an_over_limit_run_as_the_file_check_does(self):
+        """Issue #1289: a run over the bundle limits fails the report's in-memory check exactly as the exported file's
+        check fails it."""
+        work = tmpdir(self)
+        trust = view.write_trust(os.path.join(work, "trust.json"), view.store_trust(self.cfg, None)[0])
+        out = os.path.join(work, "run.tkb")
+        reader = view.reader(self.cfg)
+        self.addCleanup(reader.close)
+        note = reader.checkpoint_latest()[1]
+
+        with mock.patch.object(v2, "MAX_TOTAL", 1):
+            report = self.build()
+            file_report, file_code, file_text, _ = view.check(
+                reader, "default", self.busy, note, trust, out=out)
+            memory_report, memory_code, memory_text, _ = view.check(
+                reader, "default", self.busy, note, trust)
+
+        [row] = [row for row in report["runs"] if row["run_id"] == self.busy]
+        self.assertEqual(row["verdict"], "failed")
+        self.assertEqual(file_code, v2.EXIT_FAIL)
+        self.assertEqual((memory_code, memory_text), (file_code, file_text))
+        self.assertEqual(row["detail"], weekly._failed(file_report))
+        self.assertEqual(weekly._failed(memory_report), weekly._failed(file_report))
+        self.assertFalse(os.path.exists(out))
 
     def test_share_is_counts_only(self):
         """#521: --share, a field report a person posts where anyone reads it, holds the report's counts and the

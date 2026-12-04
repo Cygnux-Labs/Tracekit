@@ -822,12 +822,14 @@ edited record's hash no longer matches, and the run now holding it is listed `FA
 with the record's seq (a signer's run, or another tenant's under `--tenant`, is listed only then, and never counted).
 When the hashes don't make the root (a hash was rewritten too), the store and every run are `FAILED`. Either way the
 Integrity line starts `the store FAILED`. A run no checkpoint covers yet is `PENDING`; a run is placed in time by its
-first and last records the checkpoint covers. Every count comes from records that verified: each run is exported and
-checked with `tracekit verify`'s code against the store's own log key (or `--log-vkey`), as the viewer checks it, up to
-the newest checkpoint. A run that fails is listed with its first failing check and not counted, nor its agent and
-identity; an open run is verified to its latest checkpoint. Records newer than the checkpoint are not counted, and the
-last Integrity line says how many the whole store holds. The command exits 1 when the store or a run fails, or a run
-can't be checked, as `tracekit verify` does.
+first and last records the checkpoint covers. Every count comes from records that verified: each run's bundle (what
+`tracekit export --v2` writes, not zipped) is checked in memory with `tracekit verify`'s code against the store's own
+log key (or `--log-vkey`), as the viewer checks it, up to the newest checkpoint. A week of 48 scripted runs (2,550
+Read, Grep and Glob calls each: 244,993 records) takes about 2 minutes 40 seconds on an Apple M3 Max; see
+[limits](limits.md#weekly-report-tracekit-report) for what to do on a busy week. A run that fails is listed with its
+first failing check and not counted, nor its agent and identity; an open run is verified to its latest checkpoint.
+Records newer than the checkpoint are not counted, and the last Integrity line says how many the whole store holds.
+The command exits 1 when the store or a run fails, or a run can't be checked, as `tracekit verify` does.
 
 - **Holds**: each call held for a person and what became of it, as the viewer's PERMISSIONS says it (approved,
   `approved · ran`, rejected, refused, `refused: arguments changed`, revoked, expired, abandoned, or waiting: not
