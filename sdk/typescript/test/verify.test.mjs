@@ -606,6 +606,19 @@ test("compiled schema matches reference interpreter, rejects unknown keywords, a
   }
 });
 
+test("strictParse and canonicalize fast paths preserve __proto__, escapes, astral code points, floats, and bounds", () => {
+  const fl = new WeakMap();
+  const obj = strictParse('{"b":1,"a":"plain","__proto__":{"x":true},"u":"caf\\u00e9 😀","f":2.0}', fl);
+  assert.equal(Object.getPrototypeOf(obj), Object.prototype);
+  assert.equal(Object.hasOwn(obj, "__proto__"), true);
+  assert.equal(fl.get(obj)?.has("f"), true);
+  assert.equal(fl.get(obj)?.has("b"), false);
+  assert.equal(canonicalize(obj), '{"__proto__":{"x":true},"a":"plain","b":1,"f":2,"u":"café 😀"}');
+  assert.throws(() => strictParse('{"a":"\\ud800"}'), (e) => e instanceof StrictJSONError && e.code === "lone_surrogate");
+  assert.throws(() => canonicalize({ a: "\ud800" }), (e) => e instanceof StrictJSONError && e.code === "lone_surrogate");
+  assert.throws(() => strictParse("9007199254740992"), (e) => e instanceof StrictJSONError && e.code === "int_range");
+});
+
 test("verifyRecord kid Map, key-interval cache edges, and RUN_PROBLEMS batch cutoff preserve exact verdicts and order", async () => {
   const { spkiKid } = await import("../dist/verify/primitives.js");
   const gen = () => {
