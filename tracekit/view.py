@@ -1991,13 +1991,15 @@ def write_trust(path, vkeys, witnesses=()):
     return path
 
 
-def check(reader, tenant, run_id, note, trust, out=None, memo=None, kept=None, policy_dir=None):
+def check(reader, tenant, run_id, note, trust, out=None, memo=None, kept=None, policy_dir=None, keys=None):
     """(report, exit code, printed report, records) of verify.v2 on the run's bundle from `reader` with `note`, exported
     to `out`, else checked as bundle_v2.bundle builds it (not zipped); `records`: the run's records as verify.v2 read
     them ([] unless it verifies), so what is shown is what was checked, never a second read of the store; `memo`:
     verify.v2's, kept across checks; `kept`: a dict that holds bundle's `kept` of the run's last bundle that verified
     (none once one does not), so a run that grew is read from there, from a reader that still holds those records;
-    `policy_dir`: the signer's compiled policies (a file store's own beside it by default: bundle_v2.bundle)."""
+    `policy_dir`: the signer's compiled policies (a file store's own beside it by default: bundle_v2.bundle); `keys`:
+    the key records, read once by a caller checking several runs at one checkpoint (the bundle checked in memory, not
+    one exported to `out`)."""
     from .why.import_v2 import bundle_records
     records, now = [], {}
     try:
@@ -2005,7 +2007,7 @@ def check(reader, tenant, run_id, note, trust, out=None, memo=None, kept=None, p
             export(reader, tenant, run_id, note, out, policy_dir=policy_dir)
             verified, rep, code = bundle_records(out, trust, memo)
         else:
-            files, info = bundle(reader, tenant, run_id, note, kept=kept, policy_dir=policy_dir)
+            files, info = bundle(reader, tenant, run_id, note, kept=kept, policy_dir=policy_dir, keys=keys)
             verified, rep, code = bundle_records(files, trust, memo)
             now = {} if code else info.get("kept", {})
         records = verified.get(run_id, [])
