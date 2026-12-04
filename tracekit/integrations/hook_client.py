@@ -33,7 +33,7 @@ SOCK, LOCK, LOG, FALLBACK_NOTE, STARTED = (
     "hook-helper.sock", "hook-helper.lock", "hook-helper.log", "hook-helper.fallback", "hook-helper.started")
 MAGIC = b"TKH4"
 ACK_S = 0.5   # how long the helper may take to say it will run the call (a call's own work has its own deadlines)
-HANDOFF_S = 2.0   # bounded wait to submit the complete stdin frame after A
+HANDOFF_S = 1.5   # bounded wait to submit the complete stdin frame after A
 RESTART_S = 30   # a helper that was started less than this ago is not started again: one that can't start isn't forked per call
 LIMIT = 103   # macOS caps a socket path at 104 bytes
 SIGNER_SOCK = "signer.sock"   # autospawn.SOCK, whose path's length decides where the runtime dir is
@@ -417,6 +417,9 @@ def _windows_main(argv):
             write(1 if kind == b"o" else 2, data)
 
     def failed():
+        if args and args[0] == "PreToolUse":
+            write(2, b"[tracekit] the Windows hook helper ended before it answered; call blocked\n")
+            return 2
         write(2, b"[tracekit] the Windows hook helper ended before it answered; the hook did not run to its end\n")
         return 1
 

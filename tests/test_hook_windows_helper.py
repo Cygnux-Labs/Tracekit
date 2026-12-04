@@ -215,7 +215,7 @@ class WindowsHelper(unittest.TestCase):
             self.assertEqual(self.cli("down").returncode, 0)
             self.assertFalse(pipe.lock_exists(self.run_dir))
 
-    def test_down_during_held_call_returns_one_without_running_fallback(self):
+    def test_down_during_held_call_returns_blocked_without_running_fallback(self):
         start_dev_signer()
         self.start()
         ran = self.base / "fallback-ran"
@@ -246,9 +246,26 @@ class WindowsHelper(unittest.TestCase):
                     seen.extend(line)
                     if b"waiting for approval" in line:
                         break
-                down = self.cli("down")
-                self.assertEqual(down.returncode, 0, down.stderr)
-                self.assertEqual(held.wait(self.timeout), 1)
+                approval_id = line.decode("utf-8", "replace").split()[4]
+                with subprocess.Popen([sys.executable, "-m", "tracekit", "down"], cwd=self.cwd,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE) as down:
+                    try:
+                        time.sleep(0.1 * machine_scale())
+                        rejected = self.cli("approvals", "reject", approval_id)
+                        self.assertEqual(rejected.returncode, 0, rejected.stderr)
+                        _, down_err = down.communicate(timeout=self.timeout)
+                        self.assertEqual(down.returncode, 0, down_err)
+                        self.assertEqual(held.wait(self.timeout), 2)
+                        while True:
+                            line = lines.get(timeout=self.timeout)
+                            if not line:
+                                break
+                            seen.extend(line)
+                        self.assertIn(b"NOT APPROVED, nothing ran", seen)
+                    finally:
+                        if down.poll() is None:
+                            down.kill()
+                            down.communicate(timeout=self.timeout)
                 self.assertFalse(ran.exists())
                 self.assertFalse(self.note.exists())
                 self.assertFalse(pipe.lock_exists(self.run_dir))

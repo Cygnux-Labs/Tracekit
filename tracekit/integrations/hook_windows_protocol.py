@@ -16,7 +16,7 @@ class BeforeHandoff(Exception):
 
 
 class WriteNotSubmitted(OSError):
-    """The transport proved this write could not have sent bytes."""
+    """The transport proved this write did not complete; it may have sent a prefix."""
 
 
 class HandoffUncertain(Exception):
@@ -44,7 +44,7 @@ def send_handoff(write, frame, timeout, chunk_size=65536):
         try:
             count = write(part, remaining)
         except WriteNotSubmitted as exc:
-            raise BeforeHandoff("handoff write was not submitted") from exc
+            raise BeforeHandoff("handoff write did not complete the frame") from exc
         except Exception as exc:
             if final:
                 raise HandoffUncertain("final handoff write completion is unknown") from exc
@@ -61,8 +61,8 @@ def send_handoff(write, frame, timeout, chunk_size=65536):
 def hand(conn, header, stdin, ack_timeout, handoff_timeout):
     """Use the same A/G handshake as the POSIX client on a verified pipe.
 
-    A successful return means the call belongs to the helper. The caller must
-    treat *any* later failure, including a lost reply, as status 1, not fallback.
+    A successful return means the call belongs to the helper. Later failures,
+    including a lost reply, go to the caller's failed handler, never fallback.
     """
     try:
         if len(stdin) > STDIN_LIMIT:

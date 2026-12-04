@@ -67,6 +67,23 @@ class NativePipe(unittest.TestCase):
         with client:
             self.assertEqual(pipe.pid(client), os.getpid())
 
+    def test_flush_waits_for_client_to_read_written_status(self):
+        _, request = self.pair()
+        with pipe.verified_connection(self.d)[0] as client:
+            request.accept(self.timeout)
+            request.write_frame(b"x\x00\x00\x00\x011", self.timeout)
+            flushed = threading.Event()
+            thread = threading.Thread(target=lambda: (request.flush(), flushed.set()))
+            thread.start()
+            try:
+                time.sleep(0.05)
+                self.assertFalse(flushed.is_set(), "flush returned before the client read the status")
+                self.assertEqual(client.recv(8), b"x\x00\x00\x00\x011")
+                self.assertTrue(flushed.wait(self.timeout))
+            finally:
+                thread.join(self.timeout)
+            self.assertFalse(thread.is_alive())
+
     def test_descriptor_is_protected_and_only_token_user(self):
         sid = pipe.current_sid()
         lock, request = self.pair()
@@ -260,7 +277,7 @@ finally:
         _, request = self.pair()
         with pipe.verified_connection(self.d)[0] as client:
             request.accept(self.timeout)
-            with self.assertRaises(TimeoutError):
+            with self.assertRaises(pipe.WriteNotSubmitted):
                 client.write(b"x" * (8 << 20), self.timeout / 100)
             # Use the other direction: an already reaped write cannot clobber a later read.
             request.sendall(b"A")
@@ -339,6 +356,58 @@ finally:
             result.assert_called_once()
             close.assert_called_once_with(456)
 
+    def test_canceled_short_write_is_proven_not_submitted(self):
+        def pending(*_):
+            C.set_last_error(pipe.ERROR_IO_PENDING)
+            return False
+
+        def partial(_, ov, count, block):
+            C.cast(count, pipe.PDWORD).contents.value = 3
+            return True
+
+        conn = pipe.Pipe(123)
+        with mock.patch.object(pipe, "create_event", return_value=456), \
+                mock.patch.object(pipe, "wait", return_value=pipe.WAIT_TIMEOUT), \
+                mock.patch.object(pipe, "cancel"), \
+                mock.patch.object(pipe, "result", side_effect=partial), \
+                mock.patch.object(pipe, "write_file", side_effect=pending), \
+                mock.patch.object(pipe, "close_handle"):
+            with self.assertRaises(pipe.WriteNotSubmitted):
+                conn.write(b"frame", 1)
+
+    def test_disconnected_write_errors_are_proven_not_submitted(self):
+        for winerror in (pipe.ERROR_NO_DATA, pipe.ERROR_BROKEN_PIPE, pipe.ERROR_PIPE_NOT_CONNECTED):
+            with self.subTest(winerror=winerror):
+                def failed(*_):
+                    C.set_last_error(winerror)
+                    return False
+
+                conn = pipe.Pipe(123)
+                with mock.patch.object(pipe, "create_event", return_value=456), \
+                        mock.patch.object(pipe, "write_file", side_effect=failed), \
+                        mock.patch.object(pipe, "close_handle"):
+                    with self.assertRaises(pipe.WriteNotSubmitted):
+                        conn.write(b"frame", 1)
+
+    def test_pending_disconnect_is_not_proof_of_an_unsubmitted_write(self):
+        def pending(*_):
+            C.set_last_error(pipe.ERROR_IO_PENDING)
+            return False
+
+        def disconnected(*_):
+            C.set_last_error(pipe.ERROR_BROKEN_PIPE)
+            return False
+
+        conn = pipe.Pipe(123)
+        with mock.patch.object(pipe, "create_event", return_value=456), \
+                mock.patch.object(pipe, "wait", return_value=pipe.WAIT_OBJECT_0), \
+                mock.patch.object(pipe, "result", side_effect=disconnected), \
+                mock.patch.object(pipe, "write_file", side_effect=pending), \
+                mock.patch.object(pipe, "close_handle"):
+            with self.assertRaises(OSError) as error:
+                conn.write(b"frame", 1)
+        self.assertNotIsInstance(error.exception, pipe.WriteNotSubmitted)
+
     def test_cancel_race_reaps_failed_completion(self):
         def pending(*_):
             C.set_last_error(pipe.ERROR_IO_PENDING)
@@ -355,7 +424,7 @@ finally:
                 mock.patch.object(pipe, "result", side_effect=aborted) as result, \
                 mock.patch.object(pipe, "write_file", side_effect=pending), \
                 mock.patch.object(pipe, "close_handle") as close:
-            with self.assertRaises(TimeoutError):
+            with self.assertRaises(pipe.WriteNotSubmitted):
                 conn.write(b"G123", 1)
             cancel.assert_called_once()
             result.assert_called_once()

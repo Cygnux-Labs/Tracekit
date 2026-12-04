@@ -24,6 +24,8 @@ WAIT_OBJECT_0, WAIT_TIMEOUT = 0, 258
 ERROR_FILE_NOT_FOUND = 2
 ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED = 109, 232, 233
 ERROR_PIPE_BUSY = 231
+ERROR_OPERATION_ABORTED = 995
+ERROR_SEM_TIMEOUT = 121
 ERROR_PIPE_CONNECTED = 535
 ERROR_IO_PENDING, ERROR_INSUFFICIENT_BUFFER = 997, 122
 PIPE_ACCESS_DUPLEX = 3
@@ -74,6 +76,7 @@ wait_named_pipe = api(K, "WaitNamedPipeW", W.BOOL, W.LPCWSTR, W.DWORD)
 peek_pipe = api(K, "PeekNamedPipe", W.BOOL, W.HANDLE, PVOID, W.DWORD, PDWORD, PDWORD, PDWORD)
 connect_pipe = api(K, "ConnectNamedPipe", W.BOOL, W.HANDLE, C.POINTER(OVERLAPPED))
 disconnect_pipe = api(K, "DisconnectNamedPipe", W.BOOL, W.HANDLE)
+flush_pipe = api(K, "FlushFileBuffers", W.BOOL, W.HANDLE)
 create_event = api(K, "CreateEventW", W.HANDLE, PVOID, W.BOOL, W.BOOL, W.LPCWSTR)
 read_file = api(K, "ReadFile", W.BOOL, W.HANDLE, PVOID, W.DWORD, PDWORD, C.POINTER(OVERLAPPED))
 write_file = api(K, "WriteFile", W.BOOL, W.HANDLE, PVOID, W.DWORD, PDWORD, C.POINTER(OVERLAPPED))
@@ -179,14 +182,26 @@ def verified_connection(runtime_dir):
     lock_name, request_name = names(runtime_dir, sid)
     request = open_pipe(request_name)
     try:
-        with open_pipe(lock_name) as lock:
+        end = time.monotonic() + 0.05
+        while True:
+            try:
+                lock = open_pipe(lock_name)
+                break
+            except OSError as exc:
+                if getattr(exc, "winerror", None) != ERROR_PIPE_BUSY or time.monotonic() >= end:
+                    raise
+                if not wait_named_pipe(lock_name, max(1, int((end - time.monotonic()) * 1000 + 0.999))):
+                    error = C.get_last_error()
+                    if error != ERROR_SEM_TIMEOUT:
+                        raise C.WinError(error)
+        with lock:
             return request, verify(lock, request, sid)
     except BaseException:
         request.close()
         raise
 
 
-def create_listener_pair(runtime_dir):
+def create_listener_pair(runtime_dir, *, instances=255):
     """Acquire the lifetime lock first. On failure, serve nothing.
 
     The caller must keep the first handle open and recycle its connections via
@@ -199,7 +214,7 @@ def create_listener_pair(runtime_dir):
     try:
         lock = new_pipe(lock_name, sd, first=True)
         try:
-            request = new_pipe(request_name, sd, first=True, instances=255)
+            request = new_pipe(request_name, sd, first=True, instances=instances)
             return lock, request
         except BaseException:
             lock.close()
@@ -239,7 +254,7 @@ class Pipe:
     def settimeout(self, timeout):
         self.timeout = timeout
 
-    def _operation(self, begin, timeout, *, accepting=False, writing=False):
+    def _operation(self, begin, timeout, *, accepting=False, writing=False, write_size=0):
         event = create_event(None, True, False, None)
         if not event and writing:
             raise WriteNotSubmitted("could not create the write completion event")
@@ -256,6 +271,8 @@ class Pipe:
             if accepting and err == ERROR_PIPE_CONNECTED:
                 return 0  # client connected between CreateNamedPipe and ConnectNamedPipe
             if err != ERROR_IO_PENDING:
+                if writing and err in (ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED):
+                    raise WriteNotSubmitted(f"named pipe write was not submitted (Win32 {err})")
                 raise C.WinError(err)
             pending = True
             state = wait(event, milliseconds(timeout))
@@ -267,7 +284,11 @@ class Pipe:
             err = C.get_last_error()
             pending = False
             if ok:
+                if writing and state == WAIT_TIMEOUT and count.value < write_size:
+                    raise WriteNotSubmitted("canceled named pipe write sent fewer bytes than requested")
                 return count.value
+            if writing and state == WAIT_TIMEOUT and err == ERROR_OPERATION_ABORTED and count.value < write_size:
+                raise WriteNotSubmitted("canceled named pipe write sent fewer bytes than requested")
             if state == WAIT_TIMEOUT:
                 raise TimeoutError(f"named pipe I/O timed out (Win32 {err})")
             raise C.WinError(err)
@@ -286,6 +307,10 @@ class Pipe:
             err = C.get_last_error()
             if err not in (ERROR_PIPE_NOT_CONNECTED, ERROR_NO_DATA):
                 raise C.WinError(err)
+
+    def flush(self):
+        """Wait until the connected client has read all bytes written to this pipe."""
+        checked(flush_pipe(self.handle))
 
     def recv(self, size):
         if size <= 0:
@@ -307,7 +332,7 @@ class Pipe:
         except (MemoryError, OverflowError) as exc:
             raise WriteNotSubmitted("could not allocate the write buffer") from exc
         return self._operation(lambda ov, count: write_file(self.handle, buf, len(data), count, ov), timeout,
-                               writing=True)
+                               writing=True, write_size=len(data))
 
     def sendall(self, data):
         self.write_frame(data, self.timeout)

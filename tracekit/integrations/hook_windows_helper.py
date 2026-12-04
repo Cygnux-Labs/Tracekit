@@ -142,10 +142,10 @@ def fresh(loaded):
         return False
 
 
-def watch(conn, child, ending, done):
+def watch(conn, child, done):
     """Keep the pipe alive until its client has consumed the status or left."""
     try:
-        while not ending.is_set() and not done.is_set():
+        while not done.is_set():
             try:
                 if not conn.recv(1):
                     break
@@ -163,6 +163,8 @@ def answer(conn, pool, ending, stale, started, loaded):
 
     def prepare(header):
         nonlocal child
+        if ending.is_set():
+            return b"S"
         if header[4] != started or not fresh(loaded):
             return b"S"
         try:
@@ -179,7 +181,7 @@ def answer(conn, pool, ending, stale, started, loaded):
         if call is None:
             return
         conn.settimeout(POLL)
-        monitor = threading.Thread(target=watch, args=(conn, child, ending, done), daemon=True)
+        monitor = threading.Thread(target=watch, args=(conn, child, done), daemon=True)
         monitor.start()
         child.stdin.write(client.blob(call[1]))
         child.stdin.flush()
@@ -189,7 +191,7 @@ def answer(conn, pool, ending, stale, started, loaded):
             data = protocol.read_blob(output)
             conn.write_frame(frame(kind, data), REQUEST_S)
             if kind == b"x":
-                monitor.join(REQUEST_S)
+                conn.flush()
                 break
     except (OSError, EOFError, ValueError):
         pass
@@ -220,7 +222,7 @@ def serve(runtime_dir):
     ending = threading.Event()
     idle = float(os.environ.get(IDLE_ENV) or IDLE_S)
     pool = Pool(ending)
-    threads = []
+    refillers, listeners = [], []
     active = set()
     last = time.monotonic()
     warm()
@@ -239,6 +241,9 @@ def serve(runtime_dir):
             while not ending.is_set():
                 if not accept(conn):
                     continue
+                if ending.is_set():
+                    conn.disconnect()
+                    break
                 active.add(conn)
                 try:
                     answer(conn, pool, ending, stale, started, loaded)
@@ -249,7 +254,7 @@ def serve(runtime_dir):
         finally:
             ending.set()
 
-    lock, request = pipe.create_listener_pair(runtime_dir)
+    lock, request = pipe.create_listener_pair(runtime_dir, instances=LISTENERS)
     requests = [request]
     try:
         sid = pipe.current_sid()
@@ -257,14 +262,14 @@ def serve(runtime_dir):
         sd = pipe.security_descriptor(sid)
         try:
             for _ in range(LISTENERS - 1):
-                requests.append(pipe.new_pipe(request_name, sd, instances=255))
+                requests.append(pipe.new_pipe(request_name, sd, instances=LISTENERS))
         finally:
             pipe.local_free(sd)
         tasks = [(pool.fill, ())] * REFILLERS + [(listen, (conn,)) for conn in requests]
         for target, args in tasks:
             thread = threading.Thread(target=target, args=args, daemon=True)
             thread.start()
-            threads.append(thread)
+            (refillers if target == pool.fill else listeners).append(thread)
         lock.settimeout(POLL)
         while not ending.is_set() and (active or time.monotonic() - last < idle):
             if accept(lock):
@@ -278,8 +283,10 @@ def serve(runtime_dir):
                 lock.disconnect()
     finally:
         ending.set()
+        for thread in listeners:
+            thread.join()
         pool.terminate()
-        for thread in threads:
+        for thread in refillers:
             thread.join()
         for conn in requests:
             conn.close()
