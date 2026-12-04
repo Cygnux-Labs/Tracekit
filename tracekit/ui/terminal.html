@@ -1026,6 +1026,20 @@
       background: var(--amber-bg)
     }
 
+    .run.otel {
+      cursor: default;
+      padding-top: 3px;
+      padding-bottom: 3px
+    }
+
+    .run.otel:hover {
+      background: none
+    }
+
+    .run.otel .nm {
+      font-weight: 400
+    }
+
     .run .nm {
       font-weight: 600;
       overflow: hidden;
@@ -6073,7 +6087,8 @@
       const d = r.decisions || {}, gaps = Object.values(r.gaps || {}).reduce((x, y) => x + y, 0), calls = Object.values(d).reduce((x, y) => x + y, 0);
       const t0 = Date.parse(r.first_ts) / 1000, t1 = Date.parse(r.last_ts) / 1000, [exp, trust, ver] = runCmds(r);
       put("runhead", crumb + `<h1>${esc(runName(r) || r.agent || "run")}</h1><div class="meta">${esc([r.id, r.tenant && r.tenant !== "default" ? "tenant " + r.tenant : "", t0 ? `started ${fmtD(t0)} ${fmtT(t0)} ${TZ}` : "", t1 ? runLength(r) : "", r.state, r.records != null ? plural(r.records, "record") : ""].filter(Boolean).join(" · "))}</div>`
-        + `<div class="cnt">` + vchip(r) + `<span class="tag">${esc(plural(calls, "call"))}</span>${d.deny ? `<span class="tag deny">${esc(d.deny)} blocked</span>` : ""}${runHeld(r) ? `<span class="tag held">${esc(runHeld(r))} held</span>` : ""}${d.flag ? `<span class="tag flag">${esc(d.flag)} flagged</span>` : ""}${gaps ? `<span class="tag deny">${esc(plural(gaps, "gap"))}</span>` : ""}</div>`
+        + `<div class="cnt">` + vchip(r) + `<span class="tag">${esc(runCalls(r, calls))}</span>${d.deny ? `<span class="tag deny">${esc(d.deny)} blocked</span>` : ""}${runHeld(r) ? `<span class="tag held">${esc(runHeld(r))} held</span>` : ""}${d.flag ? `<span class="tag flag">${esc(d.flag)} flagged</span>` : ""}${gaps ? `<span class="tag deny">${esc(plural(gaps, "gap"))}</span>` : ""}</div>`
+        + (r.otel && r.otel.agents.length ? `<div class="meta">${esc(plural(r.otel.agents.length, "agent") + (r.otel.more ? ` and ${r.otel.more} more` : "") + " reported by the application " + (r.otel.agents.length === 1 ? "is" : "are") + " listed under the run in AGENTS, with the calls directly in each. TAPE, the lanes and the ticker count only what the signer decided.")}</div>` : "")
         + (r.decisions ? `<div class="acts"><span>EXPORT <code class="shell">${esc(exp)}</code>` + cp(exp) + `</span><span>TRUST <code class="shell">${esc(trust)}</code>` + cp(trust) + `</span><span>VERIFY <code class="shell">${esc(ver)}</code>` + cp(ver) + `</span></div>` : "") + saidLine(r));
     }
     // Said vs did (findings_text.said_vs_did, the line `tracekit last` prints first): the claim the record contradicts,
@@ -7466,6 +7481,21 @@
     const stoppedCount = () => S.alerts.filter(a => a.sev === "stopped").length + whyAlerts().filter(a => a.severity === "stopped").length;
     // the count of verified runs: muted, and saying so, while the viewer checks nothing (STOPPED)
     const verifiedCount = k => `<span class="${esc(STOPPED ? "dim" : "s-ok")}" title="${esc(STOPPED)}">${esc(k + " verified" + (STOPPED ? " · checks stopped" : ""))}</span>`;
+    // the calls an imported trace's application reported (review.otel): those in its agents, in none and under a span not received
+    const otelCalls = r => { const o = r.otel; return o ? o.agents.reduce((n, a) => n + a.calls, 0) + (o.top || 0) + (o.unseen || 0) : 0; };
+    // a run's call count in words: what the signer decided, and for an imported trace also what its application reported
+    const runCalls = (r, calls) => { const n = otelCalls(r); return n ? `${calls} decided · ${n}${r.otel.more ? "+" : ""} reported by the application` : plural(calls, "call"); };
+    // the agents an imported trace's application reported (review.otel), as rows under the run, each after its parent
+    function otelRows(r) {
+      const o = r.otel; if (!o || !(o.agents.length || o.top || o.unseen)) return "";
+      const row = (nm, dim, depth) => `<div class="run otel" style="${esc(indent(depth))}"><span class="nm"><span class="dim">└ </span>${esc(nm)}<span class="dim">${esc(dim)}</span></span><span></span><span class="meta"><span class="dim">reported by the application</span></span></div>`;
+      let html = "";
+      for (const [a, depth] of treeOrder(o.agents, a => a.id, a => a.parent)) html += row(a.name, " " + plural(a.calls, "call"), 1 + depth);
+      if (o.more) html += row("", plural(o.more, "more agent") + " not listed", 1);
+      if (o.top) html += row("", plural(o.top, "call") + " under no agent", 1);
+      if (o.unseen) html += row("", plural(o.unseen, "call") + " whose parent span was not received", 1);
+      return html;
+    }
     function renderRuns() {
       const all = [...RUNS.values()].sort((x, y) => String(y.first_ts || "").localeCompare(String(x.first_ts || "")));
       // a run's page: its family, the run that started it all and every run started from there (its agents)
@@ -7477,7 +7507,7 @@
         const gaps = Object.values(r.gaps || {}).reduce((x, y) => x + y, 0), calls = Object.values(d).reduce((x, y) => x + y, 0);
         html += `<div class="run${scope === r.id ? " sel" : ""}" data-run="${esc(r.id)}" tabindex="0" style="${esc(indent(depth))}"><span class="nm">${depth ? `<span class="dim">└ </span>` : ""}${esc(runName(r) || r.agent || "run")}</span>` + vchip(r, (r.integrity || "") + " · " + r.label) + `
           <span class="meta"><span>${esc(r.id.slice(0, 8))}</span>${t0 ? `<span>${esc(fmtD(t0))} ${esc(fmtT(t0))}</span><span>${esc(runLength(r))}</span>` : ""}${r.state ? `<span>${esc(r.state)}</span>` : ""}${r.tenant && r.tenant !== "default" ? `<span>tenant ${esc(r.tenant)}</span>` : ""}</span>
-          ${r.decisions ? `<span class="meta"><span>${esc(plural(calls, "call"))}</span><span class="${d.deny ? "s-deny" : ""}">${esc(d.deny || 0)} blocked</span><span class="${runHeld(r) ? "s-flag" : ""}">${esc(runHeld(r))} held</span><span class="${d.flag ? "s-flag" : ""}">${esc(d.flag || 0)} flagged</span><span class="${gaps ? "s-err" : ""}">${esc(plural(gaps, "gap"))}</span></span>` : ""}</div>`;
+          ${r.decisions ? `<span class="meta"><span>${esc(runCalls(r, calls))}</span><span class="${d.deny ? "s-deny" : ""}">${esc(d.deny || 0)} blocked</span><span class="${runHeld(r) ? "s-flag" : ""}">${esc(runHeld(r))} held</span><span class="${d.flag ? "s-flag" : ""}">${esc(d.flag || 0)} flagged</span><span class="${gaps ? "s-err" : ""}">${esc(plural(gaps, "gap"))}</span></span>` : ""}</div>` + otelRows(r);
       }
       put("agents", html);
       $("agtitle").textContent = fam ? "AGENTS" : "RUNS";
@@ -8609,7 +8639,7 @@
       if (r.verdict !== "verified") return "Pending: no checkpoint covers this run's last record yet.";
       const acts = S.actList, held = acts.filter(heldCall), by = new Map();
       for (const a of held) { const w = (ANSWER[lastAnswer(a)] || (a.appAllowed && a.post ? appPill(a.appAllowed) : ended(a) ? "not answered" : OPENHOLD)).toLowerCase(); by.set(w, (by.get(w) || 0) + 1); }
-      let out = "Verified" + (STOPPED ? " · checks stopped" : "") + ". " + plural(acts.length, "call") + (acts.length ? `: ${acts.filter(a => a.post).length} ran, ${acts.filter(a => a.denied).length} blocked, ${held.length} held` + (held.length ? " (" + [...by].map(([w, n]) => n + " " + w).join(", ") + ")" : "") : "") + ".";
+      let out = "Verified" + (STOPPED ? " · checks stopped" : "") + ". " + runCalls(r, acts.length) + (acts.length ? `: ${acts.filter(a => a.post).length} ran, ${acts.filter(a => a.denied).length} blocked, ${held.length} held` + (held.length ? " (" + [...by].map(([w, n]) => n + " " + w).join(", ") + ")" : "") : "") + ".";
       const kept = r.hook ? Object.values(r.hook).reduce((s, n) => s + n, 0) : 0;   // the hook's account of an outage: its word, not signed calls
       if (kept) out += ` The hook also kept ${plural(kept, "call")} while the signer was down (${Object.entries(r.hook).filter(([, n]) => n).map(([k, n]) => n + " " + k).join(", ")}): its account, not signed decisions.`;
       const fs = S.recs.filter(x => x.v2?.finding?.kind === "finding"), hi = fs.filter(x => x.severity === "high").length;

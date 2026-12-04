@@ -171,7 +171,7 @@ import sys
 import zipfile
 import zlib
 
-from tracekit import __version__, crypto, grants, pcm
+from tracekit import __version__, crypto, grants, otel_agents, pcm
 from tracekit.bundle import EXIT_BAD, EXIT_FAIL, EXIT_OK, NOT_RATED, Report, _load_trusted_key
 from tracekit.bundle_v2 import FORMAT, KEY_TYPES, PART, VERIFIER_MIN_VERSION, VERSIONS, ext_names, needs, raised_by, \
     run_files, run_name
@@ -327,6 +327,58 @@ def _harness_shape(e):
             and isinstance(d.get("harness"), str) and 1 <= len(d["harness"]) <= 64 and d.get("via") == "prompt" \
             and type(d.get("in_place_of_gap")) is bool:
         return d
+
+
+def _otel_shape(e):
+    """Whether `e` carries ext.otel as the OTLP import signer writes it (tracekit.signer.otel)."""
+    got = otel_agents.info(e) if isinstance(e.get("span_id"), str) else None
+    if got is None:
+        return None
+    kind, d = got
+    if kind == "call":
+        if e.get("type") not in ("tool.call", "model.exchange") or e.get("source") != "import":
+            return None
+        ext = e.get("ext")
+        if not isinstance(ext, dict) or otel_agents.EXT not in ext:
+            return "call" if not d.get("parent_span_id") else None
+        ot = ext[otel_agents.EXT]
+        if not isinstance(ot, dict) or set(ot) - {"parent"}:
+            return None
+        p = ot.get("parent")
+        return "call" if p is None or otel_agents.span_id_ok(p) else None
+    if kind == "agent":
+        if e.get("type") != "ext" or e.get("source") != "import" or not isinstance(d.get("agent"), str) or not d["agent"]:
+            return None
+        op = d.get("operation")
+        if op not in ("invoke_agent", "create_agent", "agent") or len(d["agent"]) > 128:
+            return None
+        p = d.get("parent_span_id")
+        if p is not None and not otel_agents.span_id_ok(p):
+            return None
+        aid = d.get("agent_id")
+        if aid is not None and (not isinstance(aid, str) or not aid or len(aid) > 128):
+            return None
+        return "agent"
+    if kind == "link":
+        if e.get("type") != "ext" or e.get("source") != "import":
+            return None
+        p = d.get("parent_span_id", False)   # null for a root span; the key is always there
+        return "link" if p is None or otel_agents.span_id_ok(p) else None
+    return None
+
+
+def _otel(rep, events):
+    """ext.otel (1.9.0): what an OTLP import records of a trace's agent tree. It is the application's report (T3), not
+    checked for truth; a record in any other shape is a warning."""
+    good = [(e, _otel_shape(e)) for e in events]
+    bad = [e for e, s in good if s is None]
+    good = [(e, s) for e, s in good if s]
+    n = collections.Counter(s for _, s in good)
+    rep.check("otel import", not bad,
+              f"{len(good)} record(s) carry ext.otel ({n.get('agent', 0)} agent, {n.get('link', 0)} link, "
+              f"{n.get('call', 0)} call parent): the application's report of its span tree, not checked for truth",
+              [f"seq {e.get('seq')}: ext.otel is not an OpenTelemetry import the signer records" for e in bad][:20],
+              warn=True)
 
 
 def _approval_harness(rep, events):
@@ -732,7 +784,8 @@ def _approval_decision(rep, events):
 EXT_CHECKS = {"amended": _amended, "openshell.policy": _openshell_policy, "box": _box, "approval.decision":
               _approval_decision, "intent.grant": _grants, "intent.revoked": _grants, "grant": _grants,
               "workspace.effect": _workspace_effect, "approval.harness": _approval_harness,
-              "spool.window": _spool_records, "spool.event": _spool_records, "constraint.lifted": _constraint_lifted}
+              "spool.window": _spool_records, "spool.event": _spool_records, "otel": _otel,
+              "constraint.lifted": _constraint_lifted}
 MAX_UNREAD = 20   # `not interpreted` lines, one per ext name; the rest on one line
 RUN_PROBLEMS = 20   # a run's problems past which its later records go unchecked: forged records cost a verifier little
 
