@@ -229,6 +229,52 @@ class TestSchemaV2(unittest.TestCase):
         s = {"type": "string", "maxLenght": 3}
         with self.assertRaisesRegex(ValueError, "maxLenght"):
             schema._check("abcd", s, s, "v", [])
+        with self.assertRaisesRegex(ValueError, "maxLenght"):
+            schema._compile(s, s, "v", True)
+
+    def test_compiled_validator_matches_reference_check(self):
+        cases = [
+            ev(),
+            {k: v for k, v in ev().items() if k != "type"},
+            ev(type_=123),
+            ev(type_="not.a.real.type"),
+            ev(data={"tool_use_id": "t1"}),
+            ev(extra_field=1),
+            ev(seq=True),
+            ev(seq=-1),
+            ev(id="not-hex"),
+            as_v1(ev(ts="2026-10-09T12:00:00.000000Z\n")),
+            "not-an-object",
+        ]
+        for case in cases:
+            with self.subTest(case=repr(case)[:80]):
+                v2 = isinstance(case, dict) and case.get("schema_version") == schema.V2
+                root = schema.schema(schema.V2 if v2 else schema.V1)
+                w_fast, w_ref, e_ref = [], [], []
+                e_fast = schema.validate(case, None if v2 else w_fast)
+                schema._check(case, root, root, "event", e_ref, None if v2 else w_ref, v2)
+                self.assertEqual(e_fast, e_ref)
+                self.assertEqual(w_fast, w_ref)
+
+    def test_verify_record_kid_dict_and_strict_json_edges(self):
+        from tracekit.format.canon import MAX_DEPTH, MAX_SAFE_INT, StrictJSONError, loads_strict
+
+        r = make_record(ev(tenant="acme", run_seq=0, run_prev_hash=H, log_id="0" * 32), SECRET)
+        verify_record(r, {crypto.spki_kid(KEY): KEY}, ALGS)
+        with self.assertRaisesRegex(RecordError, "unknown kid"):
+            verify_record(r, {"sha256:" + "0" * 64: KEY}, ALGS)
+
+        self.assertEqual(loads_strict(f"[{MAX_SAFE_INT}, {-MAX_SAFE_INT}]"), [MAX_SAFE_INT, -MAX_SAFE_INT])
+        for bad in (f"{MAX_SAFE_INT + 1}", f"{-MAX_SAFE_INT - 1}"):
+            with self.assertRaises(StrictJSONError) as ctx:
+                loads_strict(bad)
+            self.assertEqual(ctx.exception.code, "int_range")
+        with self.assertRaises(StrictJSONError) as ctx:
+            loads_strict('{"s":"\\ud800"}')
+        self.assertEqual(ctx.exception.code, "lone_surrogate")
+        with self.assertRaises(StrictJSONError) as ctx:
+            loads_strict("[" * (MAX_DEPTH + 1) + "]" * (MAX_DEPTH + 1))
+        self.assertEqual(ctx.exception.code, "depth")
 
 
 if __name__ == "__main__":
