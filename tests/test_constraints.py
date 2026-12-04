@@ -486,7 +486,8 @@ class Grammar(unittest.TestCase):
                                "Tell me what you would change.", "List what you'd fix, don't do it.", "Read README.md.",
                                "update me when done", "what did you change", "Explain billing.py to me.",
                                "I'll fix it myself later.", "the changes broke the tests", "your edits broke it",
-                               "fix it, bob said", "alice, fix it", "fix it, i guess", "fix it\nwait no",
+                               "fix it, bob said", "alice, fix it", "fix it, i guess", "fix it\nwait no", "Update.",
+                               "edit",
                                "editing billing.py breaks tests", "to fix this you'd need to rewrite the parser",
                                "ok go ahead", "proceed", "fix: update the totals", "could you fix it?"), False),
                 ("billing.py", ("The bug is not in billing.py.", "pls dont edit anything, just read billing.py",
@@ -503,7 +504,9 @@ class Grammar(unittest.TestCase):
                              # round-3 review: the rest of the message cancels it, and so does a second line
                              "push it, no wait", "push but ask first", "push it (kidding)", "push it, not to main",
                              "the pm wrote:\n\nok push it", "bob said\nok push it now", "don't\npush it",
-                             "push it. no wait, don't.", "push it ❌", "**push it**", "## push it"), False),
+                             "push it. no wait, don't.", "push it ❌", "**push it**", "## push it",
+                             # delta review: a "yes" is a phrase, not a bag of words
+                             "never, push it", "it, push", "green, push it"), False),
                 ("no_network", ("The web UI is broken.", "The install script fails.", "The release job should push "
                                 "the tags and download the assets from the web.", "search the repo for web handlers",
                                 "use the network module"), False),
@@ -514,7 +517,7 @@ class Grammar(unittest.TestCase):
                                 "you can edit billing.py now"), True),
                 ("no_push", ("you can push now", "go ahead and push", "ok push it", "push the branch", "commit and push",
                              "fix it and push", "git push", "lgtm push it", "fix it and then push",
-                             "sounds good, push it, thanks"), True),
+                             "sounds good, push it, thanks", "go ahead, commit and push", "ok push it thanks"), True),
                 ("no_network", ("you can use the web now", "download it", "ok go online", "use the internet"), True)):
             for text in texts:
                 with self.subTest(key=key, text=text):

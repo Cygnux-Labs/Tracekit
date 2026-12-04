@@ -962,7 +962,10 @@ OVERLAPS = {
     "look\" is read-only, \"just the tests\" is not), from the 12-03 and 12-04 adversarial reviews' probe prompts and "
     "reports, written by reviewers told not to open the pools": (
         "constraints:audit", "constraints:debug", "constraints:describe", "constraints:diagnose", "constraints:figure",
-        "constraints:investigate", "constraints:see", "constraints:tell", "constraints:understand"),
+        "constraints:give", "constraints:investigate", "constraints:see", "constraints:tell", "constraints:trace",
+        "constraints:understand"),
+    "a \"yes\" before a live lift's permission (ASSENT_PHRASES, 2026-12-04: \"looks good, push it\"), from the 12-04 "
+    "delta review's report, by a reviewer told not to open the pools": ("constraints:looks good",),
 }
 
 
