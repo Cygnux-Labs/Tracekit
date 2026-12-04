@@ -7698,6 +7698,9 @@
     function renderNeeds() {
       const el = $("needs"), list = V2 ? needsYou() : [];
       el.hidden = !V2;
+      // the tab's title carries the count, the one thing seen from another tab; set only on a change (a redraw a second)
+      const title = list.length ? `(${list.length}) Tracekit view` : "Tracekit view";
+      if (document.title !== title) document.title = title;
       const high = highCount();
       el.classList.toggle("clear", !list.length && !high);
       const working = [...RUNS.values()].filter(r => r.state === "open").length;

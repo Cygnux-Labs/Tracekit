@@ -70,7 +70,7 @@ with the command that answers it. With nothing to do it reads `ALL CLEAR · N ag
 reading the store's runs (on start, one at a time) it says how many are left instead, since it can't know yet. The
 stats strip's **SPAN** on DESK runs from the first record of the earliest run to the last of the latest; on a run's
 page, over that run's records. A new hold or high alert also shows for a few seconds in the corner. **THEME** (or `T`) picks auto (this
-computer's setting), light or dark, kept in this browser.
+computer's setting), light or dark, kept in this browser. The browser tab's title carries how many things need you, `(3) Tracekit view`, so a viewer left in a background tab still says so.
 
 ![DESK: NEEDS YOU under the stats strip with a held git push and the commands that answer it; the runs, the tape across runs and the alerts](viewer/1.5/desk.png)
 

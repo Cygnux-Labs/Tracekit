@@ -685,7 +685,7 @@ class NeedsYou(unittest.TestCase):
         needs_node(self)
         out = json.loads(page_js(["esc", "plural", "renderNeeds"], """
             const el = {}, $ = id => el[id] ??= { classList: { toggle() {} } }, html = {}, put = (id, h) => { html[id] = h; };
-            const RUNS = new Map([["r1", { id: "r1", state: "open" }]]), V2 = true;
+            const RUNS = new Map([["r1", { id: "r1", state: "open" }]]), V2 = true, document = { title: "Tracekit view" };
             let CHECKING = 24, items = [], high = 0;
             const needsYou = () => items, highCount = () => high, seen = [];
             renderNeeds(); seen.push(html.needs); CHECKING = 0; renderNeeds(); seen.push(html.needs);
@@ -701,6 +701,26 @@ class NeedsYou(unittest.TestCase):
         self.assertNotIn("ALL CLEAR", out[3])   # never beside high alerts: they got through
         self.assertIn("NOTHING WAITING FOR YOU · 2 high alerts got through: see ALERTS", out[3])
 
+
+    def test_the_tab_title_carries_how_many_things_need_you(self):
+        """A viewer left in a background tab said nothing outside its NEEDS YOU line: the title stayed `Tracekit view`
+        with a held call waiting. The count is the list's only, not the high alerts, and it is written only on a change."""
+        needs_node(self)
+        out = json.loads(page_js(["esc", "plural", "renderNeeds"], """
+            const el = {}, $ = id => el[id] ??= { classList: { toggle() {} } }, put = () => {};
+            const RUNS = new Map([["r1", { id: "r1", state: "open" }]]), V2 = true, CHECKING = 0;
+            let title = "Tracekit view", writes = 0;
+            const document = { get title() { return title; }, set title(t) { title = t; writes++; } };
+            const need = what => ({ kind: "HOLD", sev: "med", what, detail: "d", cmds: [], open: null });
+            let items = [], high = 0;
+            const needsYou = () => items, highCount = () => high, seen = [];
+            const draw = () => { renderNeeds(); seen.push(title); };
+            draw(); items = [need("a")]; draw(); draw(); items = [need("a"), need("b")]; draw();
+            items = []; high = 3; draw();
+            process.stdout.write(JSON.stringify({ seen, writes }));"""))
+        self.assertEqual(out["seen"], ["Tracekit view", "(1) Tracekit view", "(1) Tracekit view", "(2) Tracekit view",
+                                       "Tracekit view"])
+        self.assertEqual(out["writes"], 3)   # to (1), to (2), back: never on a redraw that changed nothing
 
 class Span(unittest.TestCase):
     def test_desk_spans_its_runs_and_a_run_its_own_rows(self):
