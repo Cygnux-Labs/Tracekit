@@ -364,7 +364,7 @@ def _windows_main(argv):
     import msvcrt
     for fd in (0, 1, 2):
         try:
-            msvcrt.setmode(fd, os.O_BINARY)
+            msvcrt.setmode(fd, getattr(os, "O_BINARY", 0))
         except (OSError, ValueError):
             pass
     if os.environ.get(ON) == "0":
