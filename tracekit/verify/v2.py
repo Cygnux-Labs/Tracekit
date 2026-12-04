@@ -1316,6 +1316,18 @@ def _verify(rep, manifest, files, trust, v1_ledger, v1_key, monitor_reports, rev
                       f"{str(e['data'].get('tool_use_id'))[:200]}: the arguments differ from the approved ones"
                       if e["type"] == "approval.binding_mismatch" else
                       str(e["data"].get("reason", e["data"].get("path")))[:200]) for e in alarms][:20], warn=True)
+    linked = [r["event"] for r in every if r["event"].get("type") == "run.registered"
+              and isinstance((r["event"].get("data") or {}).get("parent_link"), dict)]
+    if linked:
+        bases = collections.Counter(str(e["data"]["parent_link"].get("basis"))[:16] for e in linked)
+        contradicted = [f"seq {e['seq']}: run {str(e['run_id'])[:64]} claims call "
+                        f"{str(e['data']['parent_link'].get('tool_call_id'))[:128]} of run "
+                        f"{str(e['data']['parent_link'].get('run_id'))[:64]}, which the signer saw is not its parent"
+                        for e in linked if e["data"]["parent_link"].get("contradicted") is True]
+        rep.check("parent links", not contradicted,
+                  f"{len(linked)} run(s) record the call that started them: "
+                  + ", ".join(f"{k} {n}" for k, n in sorted(bases.items())) + f"; {len(contradicted)} contradicted",
+                  contradicted[:20], warn=True)
     external = [r["event"]["data"] for r in every if r["event"].get("type") == "policy.external"]
     mismatched = [f"seq {r['event']['seq']}: {str(r['event']['data'].get('reason'))[:200]}" for r in every
                   if r["event"].get("type") == "capture.gap" and r["event"]["data"].get("kind") == "decision_mismatch"]

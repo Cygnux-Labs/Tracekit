@@ -2807,7 +2807,7 @@
           }
         },
         "parent_link": {
-          "description": "format 1.9: the open call of another run that started this one, without that run's token (parent_run is the proven link, by token). observed: the signer saw this run's harness process descend from the run's, during that one open shell call; ambiguous: several open calls could be the one (candidates, `more` counts the rest), none picked; claimed: the caller said so, the signer did not check (contradicted: the signer knows that run and its harness process is not above this one). Only observed is the signer's own finding.",
+          "description": "format 1.9: the open call of another run that started this one, without that run's token (parent_run is the proven link, by token). observed: the signer saw this run's harness process descend from the run's, during that one open shell call; ambiguous: several open calls could be the one (candidates, `more` counts the rest, only with all 16 listed), none picked; claimed: the caller said so, the signer did not check (`contradicted`, only on claimed: the signer knows that run and its harness process is not above this one). Only observed is the signer's own finding.",
           "oneOf": [
             {
               "type": "object",
@@ -2819,10 +2819,27 @@
               ],
               "properties": {
                 "basis": {
-                  "enum": [
-                    "observed",
-                    "claimed"
-                  ]
+                  "const": "observed"
+                },
+                "run_id": {
+                  "$ref": "#/$defs/id"
+                },
+                "tool_call_id": {
+                  "$ref": "#/$defs/id"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "basis",
+                "run_id",
+                "tool_call_id"
+              ],
+              "properties": {
+                "basis": {
+                  "const": "claimed"
                 },
                 "run_id": {
                   "$ref": "#/$defs/id"
@@ -2849,6 +2866,41 @@
                 "candidates": {
                   "type": "array",
                   "minItems": 2,
+                  "maxItems": 16,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "run_id",
+                      "tool_call_id"
+                    ],
+                    "properties": {
+                      "run_id": {
+                        "$ref": "#/$defs/id"
+                      },
+                      "tool_call_id": {
+                        "$ref": "#/$defs/id"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "basis",
+                "candidates",
+                "more"
+              ],
+              "properties": {
+                "basis": {
+                  "const": "ambiguous"
+                },
+                "candidates": {
+                  "type": "array",
+                  "minItems": 16,
                   "maxItems": 16,
                   "items": {
                     "type": "object",

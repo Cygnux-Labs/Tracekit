@@ -176,13 +176,16 @@ class TestSchemaV2(unittest.TestCase):
         call = {"run_id": "run-p", "tool_call_id": "t1"}
         good = [{"basis": "observed", **call}, {"basis": "claimed", **call}, {"basis": "claimed", **call, "contradicted": True},
                 {"basis": "ambiguous", "candidates": [call, {**call, "tool_call_id": "t2"}]},
-                {"basis": "ambiguous", "candidates": [call] * 16, "more": 3}]
+                {"basis": "ambiguous", "candidates": [call] * 16}, {"basis": "ambiguous", "candidates": [call] * 16, "more": 3}]
         bad = [{"basis": "observed", "run_id": "run-p"},   # a call it does not name
                {"basis": "observed", "candidates": [call, call]},
                {"basis": "ambiguous", **call},   # ambiguous names no call
                {"basis": "ambiguous", "candidates": [call]},   # one candidate is a call
                {"basis": "ambiguous", "candidates": [call] * 17},
                {"basis": "ambiguous", "candidates": [call, call], "more": 0},
+               {"basis": "ambiguous", "candidates": [call, call], "more": 1},   # more only when all 16 are listed
+               {"basis": "ambiguous", "candidates": [call] * 15, "more": 1},
+               {"basis": "observed", **call, "contradicted": True},   # contradicted only on a claim
                {"basis": "proven", **call}, {"basis": "claimed", **call, "contradicted": False}, {**call}]
         for link in good:
             with self.subTest(link=link):

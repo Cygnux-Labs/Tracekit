@@ -750,16 +750,21 @@ A coding agent can start another agent as a program: a Bash call that runs `clau
 registered, the signer records in `run.registered` which call of which run started it (`parent_link`), and
 `tracekit view` shows it under STARTED BY:
 
-- **observed**: with harness binding (Linux system mode), the child's harness process descends from the harness process
-  of an open run, and that run has exactly one open call that can start a process (a shell tool's: Bash, PowerShell, an
-  MCP shell server's). Only this the signer finds itself, and only this nests the child under that run in the viewer.
-  The parent's run token is never given to the child.
+- **observed**: with harness binding (a signer that binds runs to harness processes: Linux system mode with
+  `--harness`), the child's harness process descends from the harness process of an open run, and that run has exactly
+  one open call that can start a process and was decided before the child's process started. An open call is one the
+  policy allowed or flagged, or a person approved and the harness consumed, and not yet completed. A process-starting
+  call is a shell tool's (Bash), an MCP server's tool (`mcp`) or a tool the policy has no class for (PowerShell is
+  one); a call that reads or writes a file starts none. Only this the signer finds itself, and only this nests the
+  child under that run in the viewer. The parent's run token is never given to the child.
 - **ambiguous**: that run has several such calls open at once (or several runs of that harness process are open): all of
   them are listed, none is picked.
 - **claimed**: whatever started the child set `TRACEKIT_PARENT_RUN` and `TRACEKIT_PARENT_CALL` in its environment, and
   the hook sent them as `parent_claim`. Nothing checks them. `contradicted` is added when the signer knows that run and
-  its harness process is not above the child's. In dev mode the signer has no process chain it trusts, so a link there
-  is only ever claimed. Nothing sets the two variables for you: a wrapper script or the agent's own command does.
+  its harness process is nowhere in the child's process chain, and `tracekit verify` (both verifiers) says so as a
+  `parent links` warning. Without harness binding (the dev signer's default) the signer has no process chain it trusts,
+  so a link there is only ever claimed. Nothing sets the two variables for you: a wrapper script or the agent's own
+  command does.
 
 A run started with `parent` (a parent's run token) is the proven link, `parent_run`, and has no `parent_link`. A parent
 call that is recorded after the child registers gives no link. What is not covered is listed in

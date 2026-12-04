@@ -575,6 +575,16 @@ async function check(rep: Report, manifest: J, files: Map<string, Uint8Array>, t
         + ": the arguments differ from the approved ones"
       : cut(str(get(e.data, "reason", get(e.data, "path"))), 200))).slice(0, 20), true);
   }
+  const linked = typed("run.registered").filter((e) => isObj(get(at(e, "data"), "parent_link")));
+  if (linked.length) {
+    const link = (e: any) => at(at(e, "data"), "parent_link");
+    const contradicted = linked.filter((e) => get(link(e), "contradicted") === true).map((e) =>
+      `seq ${e.seq}: run ${cut(str(get(e, "run_id")), 64)} claims call ${cut(str(get(link(e), "tool_call_id")), 128)} of run `
+      + `${cut(str(get(link(e), "run_id")), 64)}, which the signer saw is not its parent`);
+    rep.check("parent links", !contradicted.length, `${linked.length} run(s) record the call that started them: `
+      + count(linked.map((e) => cut(str(get(link(e), "basis")), 16))).map(([k, n]) => `${k} ${n}`).join(", ")
+      + `; ${contradicted.length} contradicted`, contradicted.slice(0, 20), true);
+  }
   const external = typed("policy.external").map((e) => at(e, "data")), mismatched = gaps("decision_mismatch");
   if (external.length || mismatched.length) {
     const systems = count(external.map((d) => cut(str(at(d, "system")), 64)));

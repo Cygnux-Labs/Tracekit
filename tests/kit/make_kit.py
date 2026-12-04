@@ -9,7 +9,7 @@ here from fixed keys, with the verdict docs/format-v2.md rules for it) as a case
 
 plus `addon` (a verifier without that add-on may answer UNVERIFIABLE instead), `needs` (the case's manifest asks for
 that format version: a verifier implementing an older one answers UNVERIFIABLE) and `proposed` (the format text is
-silent and the case holds the rule proposed for it). No report text is compared: `verdict` is the integrity line
+silent and the case holds the rule proposed for it), `warns` (checks that must be warnings). No report text is compared: `verdict` is the integrity line
 without its wording, `level` the first word of the assurance line when the bundle verifies, `failed_check` the checks
 of which a failing verifier's first failed one must be one. Paths are relative to tests/. The primitive vectors
 (tests/vectors) are listed under `primitives`: each implementation's own tests reproduce them. run_kit.py scores
@@ -414,9 +414,12 @@ def vectors():
     call = {"run_id": "run-p", "tool_call_id": "t1"}
     for slug, name, link in (("parent-link-observed", "a run.registered with an observed parent_link", {"basis": "observed", **call}),
                              ("parent-link-claimed", "a run.registered with a claimed parent_link",
-                              {"basis": "claimed", **call, "contradicted": True}),
+                              {"basis": "claimed", **call}),
                              ("parent-link-ambiguous", "a run.registered with an ambiguous parent_link",
-                              {"basis": "ambiguous", "candidates": [call, {**call, "tool_call_id": "t2"}], "more": 1})):
+                              {"basis": "ambiguous", "candidates": [call, {**call, "tool_call_id": "t2"}]}),
+                             ("parent-link-ambiguous-more", "an ambiguous parent_link of 16 candidates and `more`",
+                              {"basis": "ambiguous", "candidates": [{**call, "tool_call_id": f"t{i}"} for i in range(16)],
+                               "more": 1})):
         lg = log()
         lg.add("run.registered", {"agent": {"name": "agent"}, "parent_link": link,
                                   "identity": {"scheme": "token", "subject": "svc", "attested": True}})
@@ -424,12 +427,24 @@ def vectors():
         case(name, bundle_of(lg, slug), t, 0, "VERIFIED", "witnessed", needs="1.9.0",
              decided_by="§3 (run.registered: parent_link, format 1.9), §11 step 6")
     lg = log()
-    lg.add("run.registered", {"agent": {"name": "agent"}, "parent_link": {"basis": "ambiguous", "candidates": [call]},
+    lg.add("run.registered", {"agent": {"name": "agent"}, "parent_link": {"basis": "claimed", **call, "contradicted": True},
                               "identity": {"scheme": "token", "subject": "svc", "attested": True}})
     lg.final()
-    case("a run.registered whose ambiguous parent_link lists one call", bundle_of(lg, "parent-link-one-candidate"), t, 1,
-         "FAILED", failed_check=["signatures", "run chain"], needs="1.9.0",
-         decided_by="§3 (run.registered: parent_link), §11 step 6")
+    case("a run.registered with a contradicted claimed parent_link: a warning", bundle_of(lg, "parent-link-contradicted"),
+         t, 0, "VERIFIED", "witnessed", needs="1.9.0", warns=["parent links"],
+         decided_by="§3 (run.registered: parent_link), §11 step 6 (a contradicted claim is a warning, as a gap is)")
+    for slug, name, link in (("parent-link-one-candidate", "an ambiguous parent_link that lists one call",
+                              {"basis": "ambiguous", "candidates": [call]}),
+                             ("parent-link-observed-contradicted", "an observed parent_link marked contradicted",
+                              {"basis": "observed", **call, "contradicted": True}),
+                             ("parent-link-more-short", "an ambiguous parent_link with `more` and fewer than 16 candidates",
+                              {"basis": "ambiguous", "candidates": [call, {**call, "tool_call_id": "t2"}], "more": 1})):
+        lg = log()
+        lg.add("run.registered", {"agent": {"name": "agent"}, "parent_link": link,
+                                  "identity": {"scheme": "token", "subject": "svc", "attested": True}})
+        lg.final()
+        case(name, bundle_of(lg, slug), t, 1, "FAILED", failed_check=["signatures", "run chain"], needs="1.9.0",
+             decided_by="§3 (run.registered: parent_link), §11 step 6")
 
     # open definitions: another field passes their schema
     for name, (typ, data) in {

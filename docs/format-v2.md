@@ -283,10 +283,13 @@ A run bound to a harness process that registers with `parent` writes a `run.chil
 A run that registers without a parent's token may carry `parent_link` in `run.registered` (format 1.9): the open call
 of another run that started it, and how that is known. `basis: observed` (with `run_id` and `tool_call_id`): the signer
 saw the run's harness process descend from the harness process of that run, which had exactly that one open call that
-can start a process; it is the only basis the signer itself establishes. `basis: ambiguous` (with `candidates`, 2 to 16
+can start a process (a shell, an MCP server's tool or a tool the policy has no class for), decided before the run's harness
+process started; it is the only basis the signer itself establishes. `basis: ambiguous` (with `candidates`, 2 to 16
 `{run_id, tool_call_id}`, and `more`, the number past them): several open calls could be the one, and none is picked.
 `basis: claimed` (with `run_id` and `tool_call_id`): the caller named them in `register_run`'s `parent_claim` and nothing
-was checked; `contradicted: true` says the signer knows that run and its harness process is not above this run's.
+was checked; `contradicted: true`, only on a claim, says the signer knows that run and its harness process is not in the caller's
+process chain. `more` comes only with all 16 candidates listed, and both verifiers warn (`parent links`) for each
+contradicted claim.
 `parent_run`, which a parent's run token proves, never comes with `parent_link`. A bundle with the field needs
 `verifier_min_version` 1.9.0.
 
