@@ -1518,16 +1518,22 @@ def _lift(client, sid, typed, stated, cites):
         sent = st.get("sent") or [None, 0]
         done = sent[1] if sent[0] == st.get("run_id") and not st.get("ended") else 0
         lifted, not_lifted = [c for c in gone if c not in have[:done]], []
-        for c in (c for c in have[:done] if c in gone):
+        todo, closed = [c for c in have[:done] if c in gone], False
+        for n, c in enumerate(todo):
             try:
-                out = RunHandle(client, st).call("constraint_lift", constraint={
+                out = {"run_seq": None} if closed else RunHandle(client, st).call("constraint_lift", constraint={
                     "kind": c[0], **({"object": c[1]} if c[1] else {})}, cites=cites)
+            except SignerUnavailable:   # these stay, for the person to lift again
+                for left in todo[n:]:
+                    gone.remove(left)
+                    not_lifted.append((left, "the signer can't be reached"))
+                break
             except RPCError as e:
                 if e.code not in GONE:
                     gone.remove(c)
                     not_lifted.append((c, f"the signer refused it ({e.code})"))
                     continue
-                out = {"run_seq": None}   # the run is gone: the next one never gets it
+                closed, out = True, {"run_seq": None}   # the run is gone: the next one never gets it
             if "run_seq" in out:
                 lifted.append(c)
             else:

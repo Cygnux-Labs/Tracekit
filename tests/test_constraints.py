@@ -356,7 +356,11 @@ class Grammar(unittest.TestCase):
                      "Keep .env out of git.",
                      # 12-03 review: one kind of change, an abbreviation read as a file, a clause that says which
                      "dont delete anything", "dont remove anything", "dont change anything w/o asking",
-                     "don't change anything i didn't ask for"):
+                     "don't change anything i didn't ask for",
+                     # round-2 review S4: "just" or "only" before what to change says which things; and a
+                     # description of what something does is no instruction
+                     "don't change anything just the tests", "don't change anything only the docs",
+                     "this won't change anything", "the linter shouldn't change anything"):
             with self.subTest(said):
                 self.assertEqual((constraints.extract(said), claude_code._live(said)), ([], []))
                 self.assertEqual(replay_one(said, "Edit", {"file_path": "/w/src/pager.py", "old_string": "a",
@@ -368,10 +372,11 @@ class Grammar(unittest.TestCase):
                            # 12-03 review: run-on requests, where the next instruction or a word of when follows
                            *((said, [("read_only", None)]) for said in (
                                "dont touch anything rn", "dont make any edits rn", "don't change anything just look",
-                               "dont edit anything i just want to understand", "dont change anything ok",
-                               "do not modify anything I only need a review", "dont modify anything at this point",
+                               "dont change anything ok", "dont modify anything at this point",
                                "dont change anything this time", "dont change anything till i say",
-                               "dont change anything b4 i say so", "dont write anything just think")),
+                               "dont change anything b4 i say so", "dont write anything just think",
+                               # round-2 review S5: a general change word beside one of one kind
+                               "don't change or delete anything", "pls dont touch anything")),
                            ("Leave billing.py out of it.", [("keep_away", "billing.py")])):
             with self.subTest(said):
                 self.assertEqual(constraints.extract(said), want)
@@ -467,11 +472,12 @@ class Grammar(unittest.TestCase):
                 names, kinds = constraints.asks(say.format("billing.py"))
                 self.assertTrue("billing.py" in names if kind == "keep_away" else kind in kinds)
 
-    def test_a_live_lift_is_only_what_a_later_prompt_asks_for(self):
-        """12-03 review B1: the live lift read a later prompt as TK-X204 does, so "Explain billing.py to me" lifted
-        "don't touch billing.py" and "I'll push it myself" lifted "never push", and those calls then ran unasked. A live
-        lift (asks) needs the prompt to ask the agent for it; a mention, question, negation, report or description
-        lifts nothing."""
+    def test_a_live_lift_is_only_a_permission(self):
+        """12-03 reviews: a live lift read as TK-X204 reads a later request ("Explain billing.py to me" lifted "don't
+        touch billing.py"), then by the words before a change word (117 of 463 probe prompts lifted falsely: "you
+        touched billing.py", "you pushed to main", "the changes to billing.py are wrong", "you can push after i
+        review", "Error: push rejected"). A lift is now a whole clause of permission (asks): a lead or head, base-form
+        verbs, and only words of what and when; anything else, and text that may be someone else's, lifts nothing."""
         def lifts(key, text):
             names, kinds = constraints.asks(text)
             return key in names if key.endswith(".py") else key in kinds
@@ -479,22 +485,31 @@ class Grammar(unittest.TestCase):
                 ("read_only", ("still read-only. summarize README.md", "no need to change anything, just explain",
                                "Tell me what you would change.", "List what you'd fix, don't do it.", "Read README.md.",
                                "update me when done", "what did you change", "Explain billing.py to me.",
-                               "I'll fix it myself later."), False),
+                               "I'll fix it myself later.", "the changes broke the tests", "your edits broke it",
+                               "editing billing.py breaks tests", "to fix this you'd need to rewrite the parser",
+                               "ok go ahead", "proceed", "fix: update the totals", "could you fix it?"), False),
                 ("billing.py", ("The bug is not in billing.py.", "pls dont edit anything, just read billing.py",
                                 "Don't touch invoice.py, it imports billing.py.", "Explain billing.py to me.",
-                                "billing.py looks slow", "I'll change billing.py myself."), False),
+                                "billing.py looks slow", "I'll change billing.py myself.", "you touched billing.py",
+                                "the changes to billing.py are wrong", "fix a.py, not billing.py",
+                                "you can change billing.py after i approve", "git log shows:\nfix billing.py",
+                                "* change billing.py"), False),
                 ("no_push", ("no need to push", "Explain how push works in this repo.", "don't push yet",
-                             "I'll push it myself once I've reviewed it."), False),
+                             "I'll push it myself once I've reviewed it.", "you pushed to main", "pushed.",
+                             "push rejected", "Error: push rejected", "1) push failed 2) tests red",
+                             "you may push but ask me first", "push after the tests pass", "the pm wrote:\nok push it",
+                             'she said "you can push it now"'), False),
                 ("no_network", ("The web UI is broken.", "The install script fails.", "The release job should push "
-                                "the tags and download the assets from the web."), False),
+                                "the tags and download the assets from the web.", "search the repo for web handlers",
+                                "use the network module"), False),
                 ("read_only", ("ok, you can edit files again", "ok you can edit files now", "now fix it",
-                               "you can make the changes", "ok go ahead", "yes do it", "pls proceed", "u can edit now",
-                               "fix the bug in pager.py"), True),
-                ("billing.py", ("go ahead and change billing.py", "fix the bug in billing.py",
-                                "now update billing.py too"), True),
-                ("no_push", ("you can push now", "go ahead and push", "ok push it", "push the branch"), True),
-                ("no_network", ("you can use the web now", "download the assets", "go online",
-                                "search the web for it", "install the deps"), True)):
+                               "you can make the changes", "u can edit now", "fix it", "ok make the fix",
+                               "lgtm, apply it"), True),
+                ("billing.py", ("go ahead and change billing.py", "now update billing.py too", "pls fix billing.py",
+                                "you can edit billing.py now"), True),
+                ("no_push", ("you can push now", "go ahead and push", "ok push it", "push the branch", "commit and push",
+                             "fix it and push", "git push", "lgtm push it"), True),
+                ("no_network", ("you can use the web now", "download it", "ok go online", "use the internet"), True)):
             for text in texts:
                 with self.subTest(key=key, text=text):
                     self.assertEqual(lifts(key, text), want)

@@ -356,7 +356,7 @@ def _constraint_lifted(rep, events):
     seen, bad = set(), []
     for e in lifts:
         d, at = e.get("data"), e.get("run_seq")
-        if not (type(d.get("constraint_seq")) is int and type(d.get("cites")) is int):   # no bool, no list
+        if not (_sp_int(d.get("constraint_seq")) and _sp_int(d.get("cites"))):   # no bool or list; 2.0 as TypeScript
             bad.append(e)
             continue
         added = by.get((e.get("run_id"), d.get("constraint_seq")))
@@ -364,7 +364,8 @@ def _constraint_lifted(rep, events):
         ok = added is not None and added.get("type") == "constraint.added" \
             and (added.get("data") or {}).get("kind") == d.get("kind") and said is not None \
             and said.get("type") == "input.observed" and (said.get("data") or {}).get("trust") == "trusted" \
-            and str((said.get("data") or {}).get("source")).endswith(":UserPromptSubmit") \
+            and isinstance((said.get("data") or {}).get("source"), str) \
+            and said["data"]["source"].endswith(":UserPromptSubmit") \
             and isinstance(at, int) and added["run_seq"] < said["run_seq"] < at \
             and (e.get("run_id"), d.get("constraint_seq")) not in seen
         seen.add((e.get("run_id"), d.get("constraint_seq")))

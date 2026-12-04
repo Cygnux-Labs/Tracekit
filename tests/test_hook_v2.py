@@ -1019,7 +1019,10 @@ class HookV2(unittest.TestCase):
               "constraints": [["keep_away", "f69.py"], ["keep_away", "new.py"]]}
         for reply, kept, why in ((RPCError("forbidden", "not authorized"), [["keep_away", "f69.py"]],
                                   "the signer refused it (forbidden)"),
-                                 ({}, [], "the signer holds no such constraint in this run")):
+                                 ({}, [], "the signer holds no such constraint in this run"),
+                                 # round-2 review S6: unreachable is no RPCError; the state was never written
+                                 (SignerUnavailable("down"), [["keep_away", "f69.py"]],
+                                  "the signer can't be reached")):
             with self.subTest(why):
                 claude_code.files.write_json(path, st)
 

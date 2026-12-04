@@ -848,7 +848,8 @@ function checkConstraintLifted(rep: Report, events: J[]) {
     const ok = added !== undefined && get(added, "type") === "constraint.added"
       && get(get(added, "data") ?? {}, "kind") === get(d, "kind") && said !== undefined
       && get(said, "type") === "input.observed" && get(get(said, "data") ?? {}, "trust") === "trusted"
-      && String(get(get(said, "data") ?? {}, "source")).endsWith(":UserPromptSubmit")
+      && typeof get(get(said, "data") ?? {}, "source") === "string"
+      && get(get(said, "data") ?? {}, "source").endsWith(":UserPromptSubmit")
       && Number.isInteger(at) && get(added, "run_seq") < get(said, "run_seq") && get(said, "run_seq") < at
       && !seen.has(k);
     seen.add(k);
