@@ -21,11 +21,11 @@ export class StrictJSONError extends Error {
   }
 }
 
-const WS = /[ \t\n\r]*/y;
 const ESC = /\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})/y;
 const NUM = /-?(?:0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?/y;
 export const MAX_DEPTH = 128;
 const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /** Where number tokens with a fraction or exponent sit (container -> keys): JSON Schema's "integer" excludes them. */
 export type Floats = WeakMap<object, Set<string | number>>;
@@ -35,10 +35,14 @@ export function strictParse(text: string, floats?: Floats): unknown {
   let float = false;   // the last value read was a number token with a fraction or exponent
   const mark = (o: object, k: string | number) => {
     if (!float || !floats) return;
-    if (!floats.has(o)) floats.set(o, new Set());
-    floats.get(o)!.add(k);
+    let s = floats.get(o);
+    if (!s) floats.set(o, s = new Set());
+    s.add(k);
   };
   const fail = (code: string, msg: string): never => { throw new StrictJSONError(code, msg); };
+  const ws = () => {
+    for (let c; (c = text.charCodeAt(i)) === 0x20 || c === 0x0a || c === 0x0d || c === 0x09;) i++;
+  };
   const match = (re: RegExp) => {
     re.lastIndex = i;
     const m = re.exec(text);
@@ -47,57 +51,74 @@ export function strictParse(text: string, floats?: Floats): unknown {
   };
   const str = (): string => {   // a loop, not one regex: V8 runs out of regex stack on strings of millions of characters
     const start = i;
-    if (text[i++] !== '"') fail("syntax", `string expected at ${start}`);
+    if (text.charCodeAt(i++) !== 0x22) fail("syntax", `string expected at ${start}`);
+    let simple = true;
     for (let c; (c = text.charCodeAt(i)) !== 0x22;) {
-      if (c === 0x5c) match(ESC) ?? fail("syntax", `bad escape at ${i}`);
-      else if (c < 0x20 || Number.isNaN(c)) fail("syntax", `unterminated string at ${start}`);
-      else i++;
+      if (c === 0x5c) {
+        simple = false;
+        match(ESC) ?? fail("syntax", `bad escape at ${i}`);
+      } else if (c < 0x20 || Number.isNaN(c)) {
+        fail("syntax", `unterminated string at ${start}`);
+      } else {
+        if (c >= 0x80) simple = false;
+        i++;
+      }
+    }
+    if (simple) {
+      const end = i++;
+      // V8 SlicedStrings (len >= 13) pin the full parent JSONL line in memory; JSON.parse allocates a flat string.
+      return end - start - 1 < 13 ? text.slice(start + 1, end) : JSON.parse(text.slice(start, end + 1));
     }
     const raw = text.slice(start, ++i), s: string = JSON.parse(raw);
     if (LONE.test(s)) fail("lone_surrogate", raw.slice(0, 80));
     return s;
   };
-  const expect = (c: string) => {
-    match(WS);
-    if (text[i++] !== c) fail("syntax", `${c} expected at ${i - 1}`);
+  const expect = (code: number, ch: string) => {
+    ws();
+    if (text.charCodeAt(i++) !== code) fail("syntax", `${ch} expected at ${i - 1}`);
   };
   const value = (depth: number): unknown => {
     float = false;
-    match(WS);
-    const c = text[i];
-    if ((c === "{" || c === "[") && depth === MAX_DEPTH) fail("depth", `nesting deeper than ${MAX_DEPTH}`);
-    if (c === "{") {
+    ws();
+    const c = text.charCodeAt(i);
+    if ((c === 0x7b || c === 0x5b) && depth === MAX_DEPTH) fail("depth", `nesting deeper than ${MAX_DEPTH}`);
+    if (c === 0x7b) {
       i++;
       const o: Record<string, unknown> = {};
-      match(WS);
-      if (text[i] === "}") return i++, o;
+      ws();
+      if (text.charCodeAt(i) === 0x7d) return i++, o;
       do {
-        match(WS);
+        ws();
         const k = str();
         if (Object.hasOwn(o, k)) fail("duplicate_key", repr(k));
-        expect(":");
-        Object.defineProperty(o, k, { value: value(depth + 1), enumerable: true, writable: true, configurable: true });   // "__proto__" too
+        expect(0x3a, ":");
+        const v = value(depth + 1);
+        if (k === "__proto__") Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true });
+        else o[k] = v;
         mark(o, k);
-        match(WS);
-      } while (text[i] === "," && ++i);
-      expect("}");
+        ws();
+      } while (text.charCodeAt(i) === 0x2c && ++i);
+      expect(0x7d, "}");
       float = false;
       return o;
     }
-    if (c === "[") {
+    if (c === 0x5b) {
       i++;
       const a: unknown[] = [];
-      match(WS);
-      if (text[i] === "]") return i++, a;
-      do a.push(value(depth + 1)), mark(a, a.length - 1); while ((match(WS), text[i] === ",") && ++i);
-      expect("]");
+      ws();
+      if (text.charCodeAt(i) === 0x5d) return i++, a;
+      do a.push(value(depth + 1)), mark(a, a.length - 1); while ((ws(), text.charCodeAt(i) === 0x2c) && ++i);
+      expect(0x5d, "]");
       float = false;
       return a;
     }
-    if (c === '"') return str();
-    for (const [lit, v] of [["true", true], ["false", false], ["null", null]] as const)
-      if (text.startsWith(lit, i)) return (i += lit.length), v;
-    for (const lit of ["NaN", "Infinity", "-Infinity"]) if (text.startsWith(lit, i)) fail("non_finite", lit);
+    if (c === 0x22) return str();
+    if (c === 0x74 && text.startsWith("true", i)) return (i += 4), true;
+    if (c === 0x66 && text.startsWith("false", i)) return (i += 5), false;
+    if (c === 0x6e && text.startsWith("null", i)) return (i += 4), null;
+    if (c === 0x4e && text.startsWith("NaN", i)) fail("non_finite", "NaN");
+    if (c === 0x49 && text.startsWith("Infinity", i)) fail("non_finite", "Infinity");
+    if (c === 0x2d && text.startsWith("-Infinity", i)) fail("non_finite", "-Infinity");
     const m = match(NUM) ?? fail("syntax", `value expected at ${i}`);
     const n = Number(m[0]);
     if (!Number.isFinite(n)) fail("non_finite", m[0]);
@@ -106,26 +127,48 @@ export function strictParse(text: string, floats?: Floats): unknown {
     return n;
   };
   const v = value(0);
-  match(WS);
+  ws();
   if (i < text.length) fail("syntax", `extra data at ${i}`);
   return v;
 }
 
+function canonString(v: string): string {
+  for (let i = 0; i < v.length; i++) {
+    const c = v.charCodeAt(i);
+    if (c < 0x20 || c === 0x22 || c === 0x5c || c >= 0x80) {
+      if (LONE.test(v)) throw new StrictJSONError("lone_surrogate", JSON.stringify(v));
+      return JSON.stringify(v);
+    }
+  }
+  return `"${v}"`;
+}
+
 /** JCS text of a JSON value; StrictJSONError for anything JCS can't encode. */
 export function canonicalize(v: unknown): string {
-  if (typeof v === "string") {
-    if (LONE.test(v)) throw new StrictJSONError("lone_surrogate", JSON.stringify(v));
-    return JSON.stringify(v);
-  }
+  if (typeof v === "string") return canonString(v);
   if (typeof v === "number") {
     if (!Number.isFinite(v)) throw new StrictJSONError("non_finite", String(v));
     return JSON.stringify(v);   // ECMAScript Number::toString, -0 as 0: what JCS specifies
   }
   if (v === null || typeof v === "boolean") return String(v);
-  if (Array.isArray(v)) return `[${v.map(canonicalize).join(",")}]`;
+  if (Array.isArray(v)) {
+    let out = "[";
+    for (let i = 0; i < v.length; i++) {
+      if (i) out += ",";
+      out += canonicalize(v[i]);
+    }
+    return out + "]";
+  }
   if (typeof v === "object") {
     const o = v as Record<string, unknown>;
-    return `{${Object.keys(o).sort().map((k) => `${canonicalize(k)}:${canonicalize(o[k])}`).join(",")}}`;   // UTF-16 order
+    const keys = Object.keys(o).sort();   // UTF-16 order
+    let out = "{";
+    for (let i = 0; i < keys.length; i++) {
+      if (i) out += ",";
+      const k = keys[i];
+      out += `${canonString(k)}:${canonicalize(o[k])}`;
+    }
+    return out + "}";
   }
   throw new StrictJSONError("syntax", `${typeof v} is not JSON`);
 }
@@ -134,7 +177,7 @@ export function canonicalize(v: unknown): string {
 export function strictParseBytes(data: Uint8Array, floats?: Floats): unknown {
   let text: string;
   try {
-    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
+    text = UTF8_FATAL.decode(data);
   } catch {
     throw new StrictJSONError("invalid_utf8", "not UTF-8");
   }
