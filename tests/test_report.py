@@ -330,7 +330,8 @@ class WeeklyReport(unittest.TestCase):
 
     def test_a_report_fails_an_over_limit_run_as_the_file_check_does(self):
         """Issue #1289: a run over the bundle limits fails the report's in-memory check exactly as the exported file's
-        check fails it."""
+        check fails it. This pins that the in-memory and file checks agree; it passes on the old code too, so it is not
+        a regression test for a bug."""
         work = tmpdir(self)
         trust = view.write_trust(os.path.join(work, "trust.json"), view.store_trust(self.cfg, None)[0])
         out = os.path.join(work, "run.tkb")

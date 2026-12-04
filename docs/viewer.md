@@ -825,7 +825,11 @@ Integrity line starts `the store FAILED`. A run no checkpoint covers yet is `PEN
 first and last records the checkpoint covers. Every count comes from records that verified: each run's bundle (what
 `tracekit export --v2` writes, not zipped) is checked in memory with `tracekit verify`'s code against the store's own
 log key (or `--log-vkey`), as the viewer checks it, up to the newest checkpoint. A week of 48 scripted runs (2,550
-Read, Grep and Glob calls each: 244,993 records) takes about 2 minutes 40 seconds on an Apple M3 Max; see
+Read, Grep and Glob calls each: 244,993 records) takes about 45 seconds on an Apple M3 Max. Reading the key records
+once and checking each run in memory saves about 3 seconds of 48 on a file store, against exporting each run to a
+file and reading its key records per run. It avoids each run's zip-to-temporary-file round trip and repeated indexed
+key-record lookups; the saving is larger without a key-record index, such as on Postgres, where each run's bundle
+otherwise reads the whole log for those records. See
 [limits](limits.md#weekly-report-tracekit-report) for what to do on a busy week. A run that fails is listed with its
 first failing check and not counted, nor its agent and identity; an open run is verified to its latest checkpoint.
 Records newer than the checkpoint are not counted, and the last Integrity line says how many the whole store holds.
