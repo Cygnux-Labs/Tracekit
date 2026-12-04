@@ -58,3 +58,55 @@ export class KeyCache {
     return map;
   }
 }
+
+/**
+ * Collects keys retired strictly before `seq` for the post-failure
+ * `signed by key ... after its key.retire` diagnostic.
+ *
+ * Uses `Number.isSafeInteger(seq)` rather than `Number.isInteger(seq)` so
+ * integer values past 2^53 (which lose precision in JS numbers and are parsed
+ * as floats where Python's `isinstance(seq, int)` is false) produce the same
+ * `unknown kid` wording as the Python verifier (`tracekit/verify/v2.py`).
+ */
+export function retiredKeysAt(timeline: Iterable<TimedKey>, seq: unknown): Map<string, Uint8Array> {
+  const retired = new Map<string, Uint8Array>();
+  if (Number.isSafeInteger(seq)) {
+    for (const k of timeline) if (k.until !== null && toNum(k.until) < (seq as number)) retired.set(k.kid, k.spki);
+  }
+  return retired;
+}
+
+/**
+ * Commits one pre-verified batch of run records in strict `run_seq` order,
+ * enforcing the per-run `limit` (`RUN_PROBLEMS`) before each record so
+ * bounded async batching stops at the exact same `run_seq` and reports the
+ * exact same `unchecked` count and cutoff message as sequential verification.
+ */
+export function commitRunBatch(
+  start: number,
+  totalRecords: number,
+  runLabel: () => string,
+  marks: number,
+  limit: number,
+  chainErrs: readonly (string | null)[],
+  probs: readonly (readonly string[])[],
+  errs: readonly unknown[],
+  syncErr: unknown,
+  noErr: unknown,
+  problems: string[],
+  chain: string[],
+): { stopped: boolean; unchecked: number } {
+  for (let k = 0; k < chainErrs.length; k++) {
+    const i = start + k;
+    if (problems.length + chain.length - marks >= limit) {
+      const rem = totalRecords - i;
+      chain.push(`run ${runLabel()}: ${rem} record(s) from run_seq ${i} on not checked, after ${limit} problems in the run`);
+      return { stopped: true, unchecked: rem };
+    }
+    if (chainErrs[k] !== null) chain.push(chainErrs[k]!);
+    if (syncErr !== noErr && k === chainErrs.length - 1) throw syncErr;
+    if (errs[k] !== noErr) throw errs[k];
+    for (const p of probs[k]) problems.push(p);
+  }
+  return { stopped: false, unchecked: 0 };
+}

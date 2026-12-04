@@ -26,7 +26,7 @@ import {
   parseVkey, registryOrigin, runHash, sha256hex, spkiKid, unhex, verifyConsistency, verifyInclusion, verifyV2, vkey,
 } from "./primitives.js";
 import { Detector } from "./detect.js";
-import { KeyCache, type TimedKey } from "./keycache.js";
+import { KeyCache, type TimedKey, commitRunBatch, retiredKeysAt } from "./keycache.js";
 import { Sources, byCodePoint, runLabels } from "./labels.js";
 import { Budget, Spent } from "./rx.js";
 import { same, validateEvent } from "./schema.js";
@@ -405,10 +405,8 @@ async function check(rep: Report, manifest: J, files: Map<string, Uint8Array>, t
     const err = await verifyRecordWithKeys(r, keys, trust.algs, floats);
     if (err) {
       const seq = err === "unknown kid" ? get(r.event, "seq") : null;   // a well-formed record by then
-      const retired = new Map<string, Uint8Array>();
-      if (Number.isSafeInteger(seq)) {
-        for (const k of timeline.values()) if (k.until !== null && num(k.until) < seq) retired.set(k.kid, k.spki);
-      }
+      // Safe integers only: aligns diagnostic wording past 2^53 (`unknown kid`) with the Python verifier.
+      const retired = retiredKeysAt(timeline.values(), seq);
       if (retired.size && !await verifyRecordWithKeys(r, retired, trust.algs, floats))
         problems.push(`seq ${seq}: signed by key ${cut(r.kid, 80)} after its key.retire`);
       else problems.push(`seq ${repr(get(get(r, "event", {}), "seq"))}: ${err}`);
@@ -519,22 +517,12 @@ async function check(rep: Report, manifest: J, files: Map<string, Uint8Array>, t
         }
       }
       if (tasks.length) await Promise.all(tasks);
-      let stopped = false;
-      for (let k = 0; k < chainErrs.length; k++) {
-        const i = start + k;
-        if (problems.length + chain.length - marks >= RUN_PROBLEMS) {
-          unchecked += records.length - i;
-          chain.push(`run ${repr(cut(str(get(head, "run_id")), 200))}: ${records.length - i} record(s) from run_seq ${i} on `
-            + `not checked, after ${RUN_PROBLEMS} problems in the run`);
-          stopped = true;
-          break;
-        }
-        if (chainErrs[k] !== null) chain.push(chainErrs[k]!);
-        if (syncErr !== NO_ERR && k === chainErrs.length - 1) throw syncErr;
-        if (errs[k] !== NO_ERR) throw errs[k];
-        if (probs[k].length) extend(problems, probs[k]);
-      }
-      if (stopped) break;
+      const batch = commitRunBatch(
+        start, records.length, () => repr(cut(str(get(head, "run_id")), 200)), marks, RUN_PROBLEMS,
+        chainErrs, probs, errs, syncErr, NO_ERR, problems, chain,
+      );
+      unchecked += batch.unchecked;
+      if (batch.stopped) break;
     }
     if (!(await included(records[0]) && await included(records.at(-1))))
       outside.push(`run ${repr(cut(str(get(head, "run_id")), 200))}` + (!whole && await included(records[0])

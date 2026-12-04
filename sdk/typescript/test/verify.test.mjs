@@ -614,8 +614,8 @@ test("strictParse and canonicalize fast paths preserve tabs, whitespace, __proto
   assert.throws(() => strictParse("9007199254740992"), (e) => e instanceof StrictJSONError && e.code === "int_range");
 });
 
-test("KeyCache safe-integer & interval edges, SPKI kid length handling, and verify() public contract", async () => {
-  const { KeyCache } = await import("../dist/verify/keycache.js");
+test("KeyCache safe-integer & interval edges, Python-aligned retired-key wording, batch cutoff, SPKI kid, and verify() contract", async () => {
+  const { KeyCache, commitRunBatch, retiredKeysAt } = await import("../dist/verify/keycache.js");
   const { spkiKid } = await import("../dist/verify/primitives.js");
   const gen = () => {
     const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -665,6 +665,90 @@ test("KeyCache safe-integer & interval edges, SPKI kid length handling, and veri
   const maxSafeCache = new KeyCache();
   assert.deepEqual([...maxSafeCache.at(maxSafeTimeline, Number.MAX_SAFE_INTEGER).keys()].sort(), [kid1, kid2].sort());
   assert.deepEqual([...maxSafeCache.at(maxSafeTimeline, 9007199254740992).keys()], [kid2]);
+
+  // 3b) KeyCache hit check must require Number.isSafeInteger(seq), not Number.isInteger(seq):
+  //     with an open-ended cached interval [0, null], safe integers hit while >= 2^53 / -2^53 bypass cache and rescan.
+  let openScans = 0;
+  const openKeys = [{ spki: k2.spki, kid: kid2, from: 0, until: null }];
+  const countingOpen = { [Symbol.iterator]() { openScans++; return openKeys[Symbol.iterator](); } };
+  const openCache = new KeyCache();
+  assert.deepEqual([...openCache.at(countingOpen, 1).keys()], [kid2]);
+  assert.equal(openScans, 1);
+  assert.deepEqual([...openCache.at(countingOpen, Number.MAX_SAFE_INTEGER).keys()], [kid2]);
+  assert.equal(openScans, 1);   // cache hit within safe integers
+  for (const unsafeSeq of [2 ** 53, 2 ** 53 + 2, 1e20]) {
+    assert.equal(Number.isInteger(unsafeSeq), true);
+    assert.equal(Number.isSafeInteger(unsafeSeq), false);
+    const before = openScans;
+    assert.deepEqual([...openCache.at(countingOpen, unsafeSeq).keys()], [kid2]);
+    assert.equal(openScans, before + 1);   // must bypass cache (fails if hit check uses Number.isInteger)
+  }
+  let negScans = 0;
+  const countingNeg = { [Symbol.iterator]() { negScans++; return openKeys[Symbol.iterator](); } };
+  const negCache = new KeyCache();
+  assert.deepEqual([...negCache.at(countingNeg, -1).keys()], []);   // caches [null, -1]
+  assert.equal(negScans, 1);
+  assert.deepEqual([...negCache.at(countingNeg, -(2 ** 53)).keys()], []);
+  assert.equal(negScans, 2);   // -(2^53) also bypasses cache despite being <= -1 and Number.isInteger
+
+  // 3c) retiredKeysAt aligns post-failure wording past 2^53 with Python (`unknown kid` instead of `after its key.retire`):
+  //     safe integers strictly past `until` collect the retired key; non-safe integers (>= 2^53 / -2^53 / 1e20) and non-integers return empty.
+  const retiredEdgeTimeline = [
+    { spki: k1.spki, kid: kid1, from: 0, until: 10 },
+    { spki: k2.spki, kid: kid2, from: 0, until: Number.MAX_SAFE_INTEGER - 1 },
+  ];
+  assert.deepEqual([...retiredKeysAt(retiredEdgeTimeline, 10).keys()], []);
+  assert.deepEqual([...retiredKeysAt(retiredEdgeTimeline, 11).keys()], [kid1]);
+  assert.deepEqual([...retiredKeysAt(retiredEdgeTimeline, Number.MAX_SAFE_INTEGER).keys()].sort(), [kid1, kid2].sort());
+  for (const nonSafe of [2 ** 53, 2 ** 53 + 2, 1e20, -(2 ** 53), 10.5, Number.NaN, Number.POSITIVE_INFINITY, null, "11"]) {
+    assert.deepEqual([...retiredKeysAt(retiredEdgeTimeline, nonSafe).keys()], []);
+  }
+
+  // 3d) Per-record cutoff inside commitRunBatch matches sequential record-by-record verification:
+  //     stops mid-batch at the exact run_seq where (problems + chain - marks) reaches RUN_PROBLEMS,
+  //     respects prior-run `marks`, preserves error ordering before cutoff, and ignores records after cutoff.
+  {
+    const NO_ERR = Symbol("no-err");
+    const total = 40;
+    const limit = 100;
+    const chainErrs = Array.from({ length: 32 }, (_, k) => (k === 3 ? "chain-err-3" : null));
+    const probs = Array.from({ length: 32 }, (_, k) => Array.from({ length: 5 }, (_, j) => `p-${k}-${j}`));
+    const errs = Array.from({ length: 32 }, () => NO_ERR);
+    // Error placed AFTER the cutoff index (record 20) must not throw once cutoff stops the loop.
+    errs[25] = new Error("unreachable-after-cutoff");
+
+    // Batch commit (32 records at once) with 7 prior-run entries already in `problems`/`chain` (marks = 7).
+    const bProblems = ["prior-p1", "prior-p2", "prior-p3", "prior-p4"];
+    const bChain = ["prior-c1", "prior-c2", "prior-c3"];
+    const marks = bProblems.length + bChain.length;
+    const bRes = commitRunBatch(0, total, () => "'r1'", marks, limit, chainErrs, probs, errs, NO_ERR, NO_ERR, bProblems, bChain);
+    // Records 0..19 add 20*5 = 100 problems + 1 chainErr (at k=3) = 101 >= 100, so cutoff fires right before run_seq 20.
+    assert.deepEqual(bRes, { stopped: true, unchecked: 20 });
+    assert.equal(bProblems.length - 4, 100);
+    assert.equal(bChain.at(-1), "run 'r1': 20 record(s) from run_seq 20 on not checked, after 100 problems in the run");
+
+    // Sequential commit (batch size 1) over the same 32 records must match byte-for-byte.
+    const sProblems = ["prior-p1", "prior-p2", "prior-p3", "prior-p4"];
+    const sChain = ["prior-c1", "prior-c2", "prior-c3"];
+    let sUnchecked = 0, sStopped = false;
+    for (let i = 0; i < 32; i++) {
+      const r = commitRunBatch(i, total, () => "'r1'", marks, limit, [chainErrs[i]], [probs[i]], [errs[i]], NO_ERR, NO_ERR, sProblems, sChain);
+      sUnchecked += r.unchecked;
+      if (r.stopped) { sStopped = true; break; }
+    }
+    assert.deepEqual({ stopped: sStopped, unchecked: sUnchecked }, bRes);
+    assert.deepEqual(sProblems, bProblems);
+    assert.deepEqual(sChain, bChain);
+
+    // An async error before the cutoff must still propagate in strict run_seq order.
+    const eProblems = [], eChain = [];
+    const eErrs = [NO_ERR, new Error("rec-1-err"), NO_ERR];
+    assert.throws(
+      () => commitRunBatch(0, 3, () => "'r2'", 0, limit, [null, null, null], [["p0"], [], ["p2"]], eErrs, NO_ERR, NO_ERR, eProblems, eChain),
+      /rec-1-err/,
+    );
+    assert.deepEqual(eProblems, ["p0"]);
+  }
 
   // 4) Public verify() keeps 3-arg signature (extra args cannot disable record checks) & normal multi-batch rotated run verifies
   assert.equal(verify.length, 2);
