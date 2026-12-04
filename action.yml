@@ -28,6 +28,22 @@ inputs:
     description: "Tracekit version to install from PyPI (empty: install from this action's repository checkout)"
     required: false
     default: ""
+  comment:
+    description: "Opt-in: post or update a single github-actions[bot] pull request comment with the verification verdict and optional author-reviewed summary"
+    required: false
+    default: "false"
+  summary:
+    description: "Optional path to an author-reviewed proof.md from tracekit proof (regular file inside $GITHUB_WORKSPACE, no .. or symlinks); posted only when verification passes"
+    required: false
+    default: ""
+  artifact-name:
+    description: "Workflow artifact name shown in the comment's offline-verification note"
+    required: false
+    default: "tracekit-proof-bundle"
+  github-token:
+    description: "GitHub token used by gh api when comment is true (requires pull-requests: write; read-only fork tokens degrade to a notice)"
+    required: false
+    default: ""
 outputs:
   json:
     description: "The verifier's report (tracekit verify --json)"
@@ -130,25 +146,48 @@ runs:
         print(dst)
         PY
         }
-        if [ -n "$TK_TRUST" ]; then TK_TRUST=$(from_base trust "$TK_TRUST") || { echo "$TK_TRUST"; exit 1; }; fi
-        if [ -f "$TK_KEY" ]; then TK_KEY=$(from_base key "$TK_KEY") || { echo "$TK_KEY"; exit 1; }; fi
+        report="$RUNNER_TEMP/tracekit-verify.json"
+        errfile="$RUNNER_TEMP/tracekit-verify.err"
+        codefile="$RUNNER_TEMP/tracekit-verify.code"
+        rm -f "$report" "$errfile" "$codefile"
+        fail_base() { printf '%s\n' "$1" > "$errfile"; printf '%s\n' "$1"; printf '1\n' > "$codefile"; exit 1; }
+        if [ -n "$TK_TRUST" ]; then TK_TRUST=$(from_base trust "$TK_TRUST") || fail_base "$TK_TRUST"; fi
+        if [ -f "$TK_KEY" ]; then TK_KEY=$(from_base key "$TK_KEY") || fail_base "$TK_KEY"; fi
         case "$TK_WITNESS" in
-          file:*) w=$(from_base witness "${TK_WITNESS#file:}") || { echo "$w"; exit 1; }; TK_WITNESS="file:$w" ;;
-          git:*) w=$(from_base "witness repository" "${TK_WITNESS#git:}") || { echo "$w"; exit 1; } ;;
+          file:*) w=$(from_base witness "${TK_WITNESS#file:}") || fail_base "$w"; TK_WITNESS="file:$w" ;;
+          git:*) w=$(from_base "witness repository" "${TK_WITNESS#git:}") || fail_base "$w" ;;
         esac
         args=("$TK_BUNDLE" --json)
         [ -n "$TK_KEY" ] && args+=(--key "$TK_KEY")
         [ -n "$TK_WITNESS" ] && args+=(--witness "$TK_WITNESS")
         [ -n "$TK_TRUST" ] && args+=(--trust "$TK_TRUST")
         [ "$TK_STRICT" = "true" ] && args+=(--strict)
-        report="$RUNNER_TEMP/tracekit-verify.json"
         code=0
-        tracekit verify "${args[@]}" > "$report" || code=$?
+        tracekit verify "${args[@]}" > "$report" 2> "$errfile" || code=$?
+        if [ -s "$errfile" ]; then cat "$errfile" >&2; fi
         cat "$report"
         delim="tracekit_$(python -I -c 'import secrets; print(secrets.token_hex(16))')"
         { echo "json<<$delim"; cat "$report"; echo "$delim"; } >> "$GITHUB_OUTPUT"
         if [ "$code" = 0 ] && [ "$TK_REQUIRE_ANCHOR" = "true" ]; then
           [ -n "$TK_TRUST" ] || python -I -c 'import json, sys; r = json.load(open(sys.argv[1])); sys.exit(not any(c["check"] == "trust root" and c["status"] == "pass" for c in r["checks"]))' "$report" \
-            || { echo "::error::bundle is unanchored: pass key, witness, or v2 trust, or set require-anchor: false"; code=1; }
+            || { msg="::error::bundle is unanchored: pass key, witness, or v2 trust, or set require-anchor: false"; echo "$msg"; printf '%s\n' "$msg" >> "$errfile"; code=1; }
         fi
+        printf '%s\n' "$code" > "$codefile"
         exit "$code"
+    - name: Update pull request comment
+      if: always() && inputs.comment == 'true' && github.event_name == 'pull_request' && steps.verify.outcome != 'skipped'
+      shell: bash
+      env:
+        TK_ACTION_PATH: ${{ github.action_path }}
+        TK_BUNDLE: ${{ inputs.bundle }}
+        TK_KEY: ${{ inputs.key }}
+        TK_WITNESS: ${{ inputs.witness }}
+        TK_TRUST: ${{ inputs.trust }}
+        TK_SUMMARY: ${{ inputs.summary }}
+        TK_ARTIFACT_NAME: ${{ inputs.artifact-name }}
+        TK_VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+        TK_REPO: ${{ github.repository }}
+        TK_PR_NUMBER: ${{ github.event.pull_request.number }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        python -I "$TK_ACTION_PATH/scripts/pr_proof_comment.py"

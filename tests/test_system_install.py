@@ -1,6 +1,7 @@
 """System mode runs from a root-owned virtualenv, refuses privileged agent users, keeps the ledger 0640;
 `tracekit doctor` flags agent-modifiable code; action.yml passes inputs to shell only through env."""
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -837,6 +838,324 @@ class ActionInputs(unittest.TestCase):
             rejected_v1_trust = verify(v1, trust=trust)
             self.assertNotEqual(rejected_v1_trust.returncode, 0,
                                 rejected_v1_trust.stdout + rejected_v1_trust.stderr)
+
+    @staticmethod
+    def _load_comment_helper():
+        path = os.path.join(ROOT, "scripts", "pr_proof_comment.py")
+        spec = importlib.util.spec_from_file_location("tracekit_pr_proof_comment", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_comment_inputs_are_opt_in_and_passed_through_env(self):
+        with open(os.path.join(ROOT, "action.yml"), encoding="utf-8") as f:
+            text = f.read()
+        comment_block = text.split("  comment:", 1)[1].split("\n  summary:", 1)[0]
+        self.assertIn('default: "false"', comment_block)
+        self.assertIn("TK_SUMMARY: ${{ inputs.summary }}", text)
+        self.assertIn("TK_ARTIFACT_NAME: ${{ inputs.artifact-name }}", text)
+        self.assertIn("GH_TOKEN: ${{ inputs.github-token }}", text)
+        self.assertIn("github.event_name == 'pull_request'", text)
+        self.assertNotIn("pull_request_target", text.split("- name: Update pull request comment", 1)[1])
+        self.assertIn('python -I "$TK_ACTION_PATH/scripts/pr_proof_comment.py"',
+                      self.run_block("Update pull request comment"))
+
+    def test_pr_proof_comment_helper_escaping_matching_and_summary_bounds(self):
+        mod = self._load_comment_helper()
+
+        # Failure reason: backtick fence is strictly longer than any backtick run inside, and lines are capped.
+        tricky = [
+            "record 1: ```` nested ``` fence and <script>alert(1)</script>",
+            "line 2",
+            "line 3",
+            "line 4",
+            "line 5",
+            "line 6 should be cut",
+            "line 7 should be cut",
+        ]
+        rendered = mod.render_comment(
+            verified=False,
+            exit_code=1,
+            bundle="run.tkb",
+            report={"failures": tricky},
+            summary_text="SECRET AUTHOR TEXT MUST NEVER APPEAR",
+        )
+        self.assertTrue(rendered.startswith(mod.MARKER + "\n"))
+        self.assertIn("Tracekit CI verification: FAILED", rendered)
+        self.assertNotIn("SECRET AUTHOR TEXT", rendered)
+        self.assertIn("`````text\n", rendered)
+        self.assertIn("\n`````\n", rendered)
+        self.assertIn("... (+2 more lines)", rendered)
+        self.assertNotIn("line 6 should be cut", rendered)
+
+        # Strict mode (exit 3) falls back to warnings when failures is empty.
+        strict_md = mod.render_comment(
+            verified=False,
+            exit_code=3,
+            bundle="run.tkb",
+            report={"failures": [], "warnings": ["unanchored run"]},
+        )
+        self.assertIn("warning (--strict): unanchored run", strict_md)
+
+        # Bot matching: only github-actions[bot] with the exact marker line matches (across pages).
+        pages = [
+            [
+                {"id": 10, "user": {"login": "alice"}, "body": "<!-- tracekit-proof -->\nhuman summary"},
+                {"id": 11, "user": {"login": "bob"}, "body": f"{mod.MARKER}\nhuman spoof"},
+                {"id": 12, "user": {"login": "other-bot[bot]"}, "body": f"{mod.MARKER}\nother bot"},
+            ],
+            [
+                {"id": 13, "user": {"login": "github-actions[bot]"}, "body": "no marker here"},
+                {"id": 14, "user": {"login": "github-actions[bot]"}, "body": f"{mod.MARKER}\nverified"},
+            ],
+        ]
+        self.assertEqual(mod.find_bot_comment_id(pages), 14)
+        self.assertIsNone(mod.find_bot_comment_id(pages[:1]))
+
+        # Summary reading keeps the proof's own "an author-side summary, not evidence" line at top,
+        # prepends it when missing, and refuses traversal / symlinks / outside-workspace paths.
+        with tempfile.TemporaryDirectory() as temp:
+            temp = os.path.realpath(temp)
+            ws = os.path.join(temp, "ws")
+            os.makedirs(ws)
+            outside = os.path.join(temp, "outside.md")
+            with open(outside, "w", encoding="utf-8") as f:
+                f.write("outside")
+            proof = os.path.join(ws, "proof.md")
+            with open(proof, "w", encoding="utf-8") as f:
+                f.write("<!-- tracekit-proof -->\n**Tracekit run proof** (an author-side summary, not evidence) — ok\n\nBody.\n")
+            kept = mod.read_safe_summary(proof, ws)
+            self.assertTrue(kept.startswith("**Tracekit run proof** (an author-side summary, not evidence) — ok"))
+            self.assertNotIn("<!-- tracekit-proof -->", kept)
+
+            edited = os.path.join(ws, "edited.md")
+            with open(edited, "w", encoding="utf-8") as f:
+                f.write("Custom summary body without disclaimer.\n")
+            guarded = mod.read_safe_summary(edited, ws)
+            self.assertIn(mod.AUTHOR_SUMMARY_NOTE, guarded.splitlines()[0].lower())
+            self.assertIn("Custom summary body", guarded)
+
+            with self.assertRaisesRegex(ValueError, "without `..`"):
+                mod.read_safe_summary(os.path.join(ws, "..", "outside.md"), ws)
+            with self.assertRaisesRegex(ValueError, "inside \\$GITHUB_WORKSPACE"):
+                mod.read_safe_summary(outside, ws)
+            if os.name != "nt":
+                link = os.path.join(ws, "link.md")
+                os.symlink(outside, link)
+                with self.assertRaisesRegex(ValueError, "symlink"):
+                    mod.read_safe_summary(link, ws)
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("bash"),
+                         "the composite action run block is exercised by Linux CI")
+    def test_comment_step_upserts_verified_and_failed_against_fake_gh_api(self):
+        """End-to-end action.yml Verify bundle + Update pull request comment under python -I with an offline fake gh."""
+        with tempfile.TemporaryDirectory() as temp:
+            temp = os.path.realpath(temp)
+            verify = self.runner(temp)
+            ws = os.path.join(temp, "ws")
+            os.makedirs(ws)
+            state_file = os.path.join(temp, "fake-gh-state.json")
+            bin_dir = os.path.join(temp, "bin")
+
+            # Seed comments: human proof, human spoofing CI marker, and another bot — none may be edited.
+            initial_state = {
+                "next_id": 20,
+                "calls": [],
+                "comments": [
+                    {"id": 10, "user": {"login": "alice"}, "body": "<!-- tracekit-proof -->\nhuman summary"},
+                    {"id": 11, "user": {"login": "bob"}, "body": "<!-- tracekit-proof-ci -->\nhuman quote"},
+                    {"id": 12, "user": {"login": "dependabot[bot]"}, "body": "<!-- tracekit-proof-ci -->\nother"},
+                ],
+            }
+            with open(state_file, "w", encoding="utf-8") as f:
+                json.dump(initial_state, f)
+
+            # Fake offline `gh` CLI emulating `gh api` against state_file (no network).
+            fake_gh = os.path.join(bin_dir, "gh")
+            with open(fake_gh, "w", encoding="utf-8", newline="\n") as f:
+                f.write(
+                    f"#!{sys.executable}\n"
+                    "import json, os, sys\n"
+                    "args = sys.argv[1:]\n"
+                    "assert args and args[0] == 'api', args\n"
+                    "if not os.environ.get('GH_TOKEN'):\n"
+                    "    sys.stderr.write('HTTP 401 Unauthorized\\n')\n"
+                    "    sys.exit(1)\n"
+                    "if os.environ.get('FAKE_GH_STATUS') == '403':\n"
+                    "    sys.stderr.write('gh: Resource not accessible by integration (HTTP 403)\\n')\n"
+                    "    sys.exit(1)\n"
+                    "state_path = os.environ['FAKE_GH_STATE']\n"
+                    "with open(state_path, encoding='utf-8') as fh:\n"
+                    "    state = json.load(fh)\n"
+                    "method, paginate, slurp, use_stdin, endpoint = 'GET', False, False, False, ''\n"
+                    "i = 1\n"
+                    "while i < len(args):\n"
+                    "    a = args[i]\n"
+                    "    if a == '--method': method = args[i + 1]; i += 2\n"
+                    "    elif a == '--paginate': paginate = True; i += 1\n"
+                    "    elif a == '--slurp': slurp = True; i += 1\n"
+                    "    elif a == '--input': use_stdin = (args[i + 1] == '-'); i += 2\n"
+                    "    else: endpoint = a; i += 1\n"
+                    "state['calls'].append({'method': method, 'endpoint': endpoint})\n"
+                    "if method == 'GET':\n"
+                    "    comments = state['comments']\n"
+                    "    # Return two pages when --paginate --slurp is passed to test flattening.\n"
+                    "    out = [comments[:2], comments[2:]] if (paginate and slurp) else comments\n"
+                    "    with open(state_path, 'w', encoding='utf-8') as fh:\n"
+                    "        json.dump(state, fh)\n"
+                    "    print(json.dumps(out))\n"
+                    "elif method == 'POST':\n"
+                    "    assert use_stdin\n"
+                    "    payload = json.loads(sys.stdin.read())\n"
+                    "    cid = state['next_id']\n"
+                    "    state['next_id'] += 1\n"
+                    "    rec = {'id': cid, 'user': {'login': 'github-actions[bot]'}, 'body': payload['body']}\n"
+                    "    state['comments'].append(rec)\n"
+                    "    with open(state_path, 'w', encoding='utf-8') as fh:\n"
+                    "        json.dump(state, fh)\n"
+                    "    print(json.dumps(rec))\n"
+                    "elif method == 'PATCH':\n"
+                    "    assert use_stdin\n"
+                    "    payload = json.loads(sys.stdin.read())\n"
+                    "    cid = int(endpoint.rsplit('/', 1)[1])\n"
+                    "    rec = next(c for c in state['comments'] if c['id'] == cid)\n"
+                    "    rec['body'] = payload['body']\n"
+                    "    with open(state_path, 'w', encoding='utf-8') as fh:\n"
+                    "        json.dump(state, fh)\n"
+                    "    print(json.dumps(rec))\n"
+                    "else:\n"
+                    "    sys.exit(2)\n"
+                )
+            os.chmod(fake_gh, 0o755)
+
+            # Plant shadow stdlib modules in $GITHUB_WORKSPACE to verify python -I ignores the checkout.
+            planted = os.path.join(temp, "planted")
+            for mod_name in ("json", "subprocess"):
+                with open(os.path.join(ws, mod_name + ".py"), "w", encoding="utf-8") as f:
+                    f.write(f"open({planted!r}, 'a').write({mod_name!r})\n")
+
+            proof_path = os.path.join(ws, "proof.md")
+            with open(proof_path, "w", encoding="utf-8") as f:
+                f.write(
+                    "<!-- tracekit-proof -->\n"
+                    "**Tracekit run proof** (an author-side summary, not evidence) — Verified (`v2`): 3 tool calls.\n\n"
+                    "**Asked:** `Synthetic demo task.`\n"
+                )
+
+            sample = os.path.join(ROOT, "sdk/typescript/src/verify/sample")
+            v2 = os.path.join(sample, "sample.tkb")
+            v2_tampered = os.path.join(sample, "sample-tampered.tkb")
+            trust = os.path.join(sample, "sample.trust.json")
+
+            def run_comment(outcome, *, bundle, trust_arg=trust, summary=proof_path, extra_env=()):
+                env = dict(
+                    os.environ,
+                    PATH=bin_dir + os.pathsep + os.environ.get("PATH", ""),
+                    RUNNER_TEMP=os.path.join(temp, "runner"),
+                    GITHUB_WORKSPACE=ws,
+                    TK_ACTION_PATH=ROOT,
+                    TK_BUNDLE=bundle,
+                    TK_KEY="",
+                    TK_WITNESS="",
+                    TK_TRUST=trust_arg,
+                    TK_SUMMARY=summary,
+                    TK_ARTIFACT_NAME="tracekit-proof-bundle",
+                    TK_VERIFY_OUTCOME=outcome,
+                    TK_REPO="example/demo",
+                    TK_PR_NUMBER="7",
+                    GH_TOKEN="fake-token",
+                    FAKE_GH_STATE=state_file,
+                )
+                env.update(dict(extra_env))
+                return subprocess.run(
+                    [shutil.which("bash"), "-e", "-o", "pipefail", "-c",
+                     self.run_block("Update pull request comment")],
+                    cwd=ws, env=env, capture_output=True, text=True,
+                )
+
+            # 1) Verified pass: creates a single github-actions[bot] comment.
+            v_ok = verify(v2, trust=trust)
+            self.assertEqual(v_ok.returncode, 0, v_ok.stdout + v_ok.stderr)
+            c1 = run_comment("success", bundle=v2)
+            self.assertEqual(c1.returncode, 0, c1.stdout + c1.stderr)
+            with open(state_file, encoding="utf-8") as f:
+                st = json.load(f)
+            self.assertEqual(len(st["comments"]), 4)
+            bot = st["comments"][-1]
+            self.assertEqual(bot["id"], 20)
+            self.assertEqual(bot["user"]["login"], "github-actions[bot]")
+            self.assertTrue(bot["body"].startswith("<!-- tracekit-proof-ci -->\n"))
+            self.assertIn("**Tracekit CI verification: VERIFIED**", bot["body"])
+            self.assertIn("tracekit-proof-bundle", bot["body"])
+            after_sep = bot["body"].split("\n---\n\n", 1)[1]
+            self.assertTrue(after_sep.startswith("**Tracekit run proof** (an author-side summary, not evidence)"))
+            self.assertIn("Synthetic demo task.", after_sep)
+
+            # 2) Re-run on pass: patches comment 20 in place; human & other-bot comments untouched.
+            with open(proof_path, "w", encoding="utf-8") as f:
+                f.write(
+                    "<!-- tracekit-proof -->\n"
+                    "**Tracekit run proof** (an author-side summary, not evidence) — Verified (`v2`): 4 tool calls.\n"
+                )
+            c2 = run_comment("success", bundle=v2)
+            self.assertEqual(c2.returncode, 0, c2.stdout + c2.stderr)
+            with open(state_file, encoding="utf-8") as f:
+                st = json.load(f)
+            self.assertEqual(len(st["comments"]), 4)
+            self.assertEqual(st["comments"][0]["body"], initial_state["comments"][0]["body"])
+            self.assertEqual(st["comments"][1]["body"], initial_state["comments"][1]["body"])
+            self.assertEqual(st["comments"][2]["body"], initial_state["comments"][2]["body"])
+            self.assertIn("4 tool calls", st["comments"][3]["body"])
+            self.assertEqual(st["calls"][-1]["method"], "PATCH")
+            self.assertEqual(st["calls"][-1]["endpoint"], "repos/example/demo/issues/comments/20")
+
+            # 3) Failed verify: verify fails closed (rc != 0) and comment updates to FAILED without author summary.
+            v_bad = verify(v2_tampered, trust=trust)
+            self.assertNotEqual(v_bad.returncode, 0, v_bad.stdout + v_bad.stderr)
+            c3 = run_comment("failure", bundle=v2_tampered)
+            self.assertEqual(c3.returncode, 0, c3.stdout + c3.stderr)
+            with open(state_file, encoding="utf-8") as f:
+                st = json.load(f)
+            self.assertEqual(len(st["comments"]), 4)
+            failed_body = st["comments"][3]["body"]
+            self.assertIn("**Tracekit CI verification: FAILED**", failed_body)
+            self.assertIn("Author summary withheld", failed_body)
+            self.assertNotIn("4 tool calls", failed_body)
+            self.assertIn("```text\n", failed_body)
+
+            # 4) Read-only fork token (HTTP 403): logs ::notice:: and exits 0 without changing verify outcome.
+            self.assertEqual(verify(v2, trust=trust).returncode, 0)
+            c4 = run_comment("success", bundle=v2, extra_env={"FAKE_GH_STATUS": "403"})
+            self.assertEqual(c4.returncode, 0, c4.stdout + c4.stderr)
+            self.assertIn("::notice::", c4.stdout)
+
+            # 5) Omitting summary on a passing verify posts the verdict and offline command alone.
+            c5 = run_comment("success", bundle=v2, summary="")
+            self.assertEqual(c5.returncode, 0, c5.stdout + c5.stderr)
+            with open(state_file, encoding="utf-8") as f:
+                st = json.load(f)
+            self.assertIn("**Tracekit CI verification: VERIFIED**", st["comments"][3]["body"])
+            self.assertNotIn("\n---\n", st["comments"][3]["body"])
+
+            # 6) Unsafe summary path on pass fails closed.
+            c6 = run_comment("success", bundle=v2, summary=os.path.join(ws, "..", "escape.md"))
+            self.assertEqual(c6.returncode, 1)
+            self.assertIn("::error::", c6.stdout)
+
+            # 7) from_base refusal before tracekit verify still updates the bot comment to FAILED.
+            v_base_fail = verify(v2, trust="../outside-trust.json",
+                                 env={"TK_BASE_SHA": "0" * 40, "GITHUB_WORKSPACE": ws})
+            self.assertEqual(v_base_fail.returncode, 1)
+            c7 = run_comment("failure", bundle=v2, trust_arg="../outside-trust.json")
+            self.assertEqual(c7.returncode, 0, c7.stdout + c7.stderr)
+            with open(state_file, encoding="utf-8") as f:
+                st = json.load(f)
+            self.assertIn("**Tracekit CI verification: FAILED**", st["comments"][3]["body"])
+            self.assertIn("without `..`", st["comments"][3]["body"])
+            self.assertNotIn("4 tool calls", st["comments"][3]["body"])
+
+            # Confirm python -I never executed planted modules in $GITHUB_WORKSPACE.
+            self.assertFalse(os.path.exists(planted))
 
 
 @unittest.skipIf(os.name == "nt", "system mode is POSIX-only")
