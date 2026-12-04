@@ -276,6 +276,47 @@ class TestSchemaV2(unittest.TestCase):
             loads_strict("[" * (MAX_DEPTH + 1) + "]" * (MAX_DEPTH + 1))
         self.assertEqual(ctx.exception.code, "depth")
 
+    def test_loads_strict_reports_first_problem_in_text_order(self):
+        from tracekit.format.canon import StrictJSONError, loads_strict
+
+        for text in ('{"a":"\\ud800","b":"\\udc01"}', '["\\ud800","\\udc01"]', '{"\\ud800":"\\udc01"}'):
+            with self.subTest(text=text):
+                with self.assertRaises(StrictJSONError) as ctx:
+                    loads_strict(text)
+                self.assertEqual(ctx.exception.code, "lone_surrogate")
+                self.assertIn("\\ud800", str(ctx.exception))
+                self.assertNotIn("\\udc01", str(ctx.exception))
+
+    def test_crypto_verify_requires_bytes_public_key(self):
+        pub = crypto.public_from_secret(SECRET)
+        sig = crypto.sign(SECRET, b"hello")
+        self.assertTrue(crypto.verify(pub, b"hello", sig))
+        if crypto.BACKEND == "cryptography" and not crypto.FORCE_PURE:
+            for bad in (32, bytearray(pub)):
+                with self.subTest(public_type=type(bad).__name__):
+                    with self.assertRaises(TypeError):
+                        crypto.verify(bad, b"hello", sig)
+                    with self.assertRaises(TypeError):
+                        crypto._verify_ed25519_strict(bad, b"hello", sig)
+
+    def test_compiled_schema_handles_recursive_ref(self):
+        rec = {
+            "$defs": {
+                "node": {
+                    "type": "object",
+                    "properties": {"v": {"type": "integer"}, "next": {"$ref": "#/$defs/node"}},
+                    "additionalProperties": False,
+                }
+            },
+            "$ref": "#/$defs/node",
+        }
+        fn = schema._compile(rec, rec, "root", True)
+        for sample in ({"v": 1, "next": {"v": 2}}, {"v": 1, "next": {"v": "bad"}}):
+            e_fast, e_ref = [], []
+            fn(sample, "root", e_fast)
+            schema._check(sample, rec, rec, "root", e_ref, None, True)
+            self.assertEqual(e_fast, e_ref)
+
 
 if __name__ == "__main__":
     unittest.main()

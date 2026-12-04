@@ -79,14 +79,18 @@ def _dispatch_if(sub):
     return prop, ps["const"], sub["then"]
 
 
-def _compile(s, root, static_path, strict):
+def _compile(s, root, static_path, strict, _refs=()):
     """Compile schema node `s` once into `fn(v, path, errs, warns)` with identical semantics to `_check`."""
     if not KEYWORDS.issuperset(s):
         raise ValueError(f"unknown schema keyword(s) {sorted(s.keys() - KEYWORDS)} at {static_path or '$'}")
     if "$ref" in s:
         ref = s["$ref"]
         assert ref.startswith("#/$defs/"), ref
-        return _compile(root["$defs"][ref[8:]], root, static_path, strict)
+        target = root["$defs"][ref[8:]]
+        if ref in _refs:
+            return lambda v, path, errs, warns=None: _check(
+                v, target, root, static_path if static_path is not None else path, errs, warns, strict)
+        return _compile(target, root, static_path, strict, _refs + (ref,))
 
     has_type = "type" in s
     if has_type:
@@ -118,21 +122,21 @@ def _compile(s, root, static_path, strict):
 
     max_items = s.get("maxItems")
     min_items = s.get("minItems")
-    items_fn = _compile(s["items"], root, None, strict) if "items" in s else None
+    items_fn = _compile(s["items"], root, None, strict, _refs) if "items" in s else None
     has_list_checks = max_items is not None or min_items is not None or items_fn is not None
 
     required = tuple(s.get("required", ()))
-    props = {k: (_compile(ps, root, f"{static_path}.{k}" if static_path is not None else None, strict),
+    props = {k: (_compile(ps, root, f"{static_path}.{k}" if static_path is not None else None, strict, _refs),
                  f"{static_path}.{k}" if static_path is not None else None)
              for k, ps in s.get("properties", {}).items()}
     ap = s.get("additionalProperties", True)
     ap_false = ap is False
-    ap_fn = _compile(ap, root, None, strict) if isinstance(ap, dict) else None
-    pn_fn = _compile(s["propertyNames"], root, None, strict) if "propertyNames" in s else None
+    ap_fn = _compile(ap, root, None, strict, _refs) if isinstance(ap, dict) else None
+    pn_fn = _compile(s["propertyNames"], root, None, strict, _refs) if "propertyNames" in s else None
     check_dict_items = bool(props) or ap_false or ap_fn is not None or pn_fn is not None
     has_dict_checks = bool(required) or check_dict_items
 
-    one_of = tuple(_compile(sub, root, static_path, strict) for sub in s["oneOf"]) if "oneOf" in s else None
+    one_of = tuple(_compile(sub, root, static_path, strict, _refs) for sub in s["oneOf"]) if "oneOf" in s else None
 
     # Group consecutive if-properties-const allOf branches into O(1) dispatch tables while preserving exact order.
     all_of_steps = []
@@ -148,18 +152,18 @@ def _compile(s, root, static_path, strict):
                     d2 = _dispatch_if(raw_all[i])
                     if d2 is None or d2[0] != prop:
                         break
-                    fn = _compile(d2[2], root, static_path, strict)
+                    fn = _compile(d2[2], root, static_path, strict, _refs)
                     table.setdefault(d2[1], []).append(fn)
                     all_branches.append(fn)
                     i += 1
                 all_of_steps.append(("dispatch", prop, {k: tuple(v) for k, v in table.items()}, tuple(all_branches)))
             else:
-                all_of_steps.append(("sub", _compile(raw_all[i], root, static_path, strict)))
+                all_of_steps.append(("sub", _compile(raw_all[i], root, static_path, strict, _refs)))
                 i += 1
     all_of_steps = tuple(all_of_steps)
 
-    if_fn = _compile(s["if"], root, static_path, strict) if "if" in s else None
-    then_fn = _compile(s["then"], root, static_path, strict) if if_fn is not None and "then" in s else None
+    if_fn = _compile(s["if"], root, static_path, strict, _refs) if "if" in s else None
+    then_fn = _compile(s["then"], root, static_path, strict, _refs) if if_fn is not None and "then" in s else None
 
     # Fast leaf specializations for the hottest scalar patterns in v2 events
     if (strict and has_type and ts == ["string"] and not has_const and not has_enum

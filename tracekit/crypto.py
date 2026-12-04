@@ -186,8 +186,6 @@ def _ed25519_key(public):
 def verify(public, msg, sig):
     if _use_pure():
         return _pure_verify(public, msg, sig)
-    if type(public) is not bytes:
-        public = bytes(public)
     key = _ed25519_key(public)
     if key is None:
         return False
@@ -238,8 +236,6 @@ def _verify_ed25519_strict(public, msg, sig):
     order, and the cofactorless equation [S]B = R + [k]A (both backends check it that way)."""
     if len(public) != 32 or len(sig) != 64 or int.from_bytes(sig[32:], "little") >= _L:
         return False
-    if type(public) is not bytes:
-        public = bytes(public)
     if not _ed25519_public_valid(public):
         return False
     return verify(public, msg, sig)

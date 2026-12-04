@@ -1279,7 +1279,6 @@ def _verify(rep, manifest, files, trust, v1_ledger, v1_key, monitor_reports, rev
                 key_problems.append(f"seq {e['seq']}: retires an unknown key")
             else:
                 timeline[e["data"]["kid"]]["until"] = e["data"]["last_seq"]
-                key_cache = None
         check_record(r, {**keys_at(e["seq"]), **{crypto.spki_kid(k["spki"]): k["spki"] for k in declared.values()}},
                      key_problems)
         timeline.update(declared)
