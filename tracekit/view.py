@@ -383,7 +383,7 @@ def policy_reasons(paths=(), kept=None):
     out = Reasons()
     out.policies = {}
     for p in sorted(glob.glob(os.path.join(os.path.dirname(policy_compile.__file__), "packs", "*.yaml"))) + list(paths):
-        pol, errors = policy_compile.build(p)
+        pol, errors = policy_compile.build_cached(p)
         if not errors:
             out.policies[policy_compile.policy_hash(pol)] = pol
     for p in sorted(glob.glob(os.path.join(glob.escape(kept), "*.json"))) if kept else ():

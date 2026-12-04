@@ -12,6 +12,7 @@ import ntpath
 import os
 import posixpath
 import re
+import tempfile
 
 from .. import privacy, yamlmini
 from ..policy import PolicyError, _sre_c, _sre_p, check_regex
@@ -1033,3 +1034,136 @@ def unbound_payments(pol):
     return [r["id"] for r in pol.get("ask", []) if isinstance(r, dict) and isinstance(r.get("approval"), dict)
             and "agent" in r["approval"] and _money(r, pol) and r["approval"].get("executor") != "t2"]
 
+
+
+_MEMO_BUILD = {}
+
+
+def _compiler_fingerprint():
+    from .. import __version__, yamlmini
+    h = hashlib.sha256(__version__.encode("utf-8"))
+    for mod_path in (__file__, yamlmini.__file__):
+        try:
+            with open(mod_path, "rb") as f:
+                h.update(f.read())
+        except OSError:
+            pass
+    return f"{__version__}:{h.hexdigest()[:16]}"
+
+
+def _cache_dir():
+    base = os.environ.get("TRACEKIT_CACHE_DIR")
+    if base:
+        return base
+    xdg = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(xdg, "tracekit", "policy2")
+
+
+def _file_sha256(path):
+    with open(path, "rb") as f:
+        data = f.read()
+    return hashlib.sha256(data).hexdigest(), data
+
+
+def _collect_deps(path, seen=()):
+    """Return ordered list of [realpath, sha256] for `path` and its transitive `extends:` parents, or None."""
+    try:
+        real = os.path.realpath(path)
+        if real in seen:
+            return None
+        digest, data = _file_sha256(real)
+        text = data.decode("utf-8")
+        pol = yamlmini.loads(text) if real.endswith((".yaml", ".yml")) else json.loads(text)
+    except Exception:
+        return None
+    if not isinstance(pol, dict):
+        return None
+    deps = [[real, digest]]
+    base = pol.get("extends")
+    for b in base if isinstance(base, list) else [] if base is None else [base]:
+        if not isinstance(b, str) or posixpath.isabs(b) or ntpath.isabs(b) or b.startswith("~"):
+            return None
+        child_deps = _collect_deps(os.path.join(os.path.dirname(real), b), seen + (real,))
+        if child_deps is None:
+            return None
+        deps.extend(child_deps)
+    return deps
+
+
+def _verify_deps(deps):
+    if not isinstance(deps, list) or not deps:
+        return False
+    for item in deps:
+        if not (isinstance(item, list) and len(item) == 2 and isinstance(item[0], str) and isinstance(item[1], str)):
+            return False
+        try:
+            digest, _ = _file_sha256(item[0])
+        except OSError:
+            return False
+        if digest != item[1]:
+            return False
+    return True
+
+
+def build_cached(path):
+    """Cached wrapper around `build(path)` keyed by Tracekit version + compiler fingerprint and the SHA-256 bytes of
+    `path` and every transitive `extends:` file. Stale, corrupt or unreadable cache entries are ignored."""
+    try:
+        real = os.path.realpath(path)
+        root_sha, _ = _file_sha256(real)
+    except OSError:
+        return build(path)
+
+    fp = _compiler_fingerprint()
+    mem_key = (fp, real, root_sha)
+    hit = _MEMO_BUILD.get(mem_key)
+    if hit is not None:
+        deps, pol, errors = hit
+        if _verify_deps(deps):
+            return pol, list(errors)
+        _MEMO_BUILD.pop(mem_key, None)
+
+    key_hash = hashlib.sha256(f"{fp}\0{real}\0{root_sha}".encode("utf-8")).hexdigest()
+    cdir = _cache_dir()
+    cpath = os.path.join(cdir, f"{root_sha[:16]}-{key_hash[:24]}.json")
+
+    try:
+        with open(cpath, "r", encoding="utf-8") as f:
+            entry = json.load(f)
+        if (isinstance(entry, dict) and entry.get("fp") == fp
+                and _verify_deps(entry.get("deps"))
+                and entry["deps"][0] == [real, root_sha]
+                and isinstance(entry.get("pol"), dict)
+                and isinstance(entry.get("errors"), list)
+                and all(isinstance(e, str) for e in entry["errors"])):
+            pol, errors = entry["pol"], entry["errors"]
+            _MEMO_BUILD[mem_key] = (entry["deps"], pol, errors)
+            return pol, list(errors)
+    except Exception:
+        pass
+
+    deps = _collect_deps(path)
+    pol, errors = build(path)
+    if deps is not None:
+        _MEMO_BUILD[mem_key] = (deps, pol, list(errors))
+        try:
+            os.makedirs(cdir, mode=0o700, exist_ok=True)
+            payload = json.dumps({"fp": fp, "deps": deps, "pol": pol, "errors": list(errors)},
+                                 separators=(",", ":"))
+            fd, tmp_path = tempfile.mkstemp(prefix=".pol-", suffix=".tmp", dir=cdir)
+            try:
+                if hasattr(os, "fchmod"):
+                    os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as tf:
+                    tf.write(payload)
+                os.replace(tmp_path, cpath)
+            except Exception:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+                raise
+        except Exception:
+            pass
+
+    return pol, list(errors)
