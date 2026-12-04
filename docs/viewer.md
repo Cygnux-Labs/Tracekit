@@ -942,8 +942,9 @@ export and trust commands (`tracekit export --v2` / `tracekit signer trust`).
   matches (for example after a manual commit, rebase, squash, `git commit -q`, `bash -c "git commit ..."`, cherry-pick,
   revert, or a run with hashed-only tool results) exit `1` without guessing and list up to 3 recent verified runs whose
   hook-reported `workspace.effect` paths overlap the PR's changed files (computed from the merge base via
-  `git diff --name-only <base>...<head>` for a range, or from each listed commit via `git diff-tree` for a list of SHAs). Because commit matching reads retained content from the dev signer's content
-  vault, `--config` and `--data-dir` require explicit `--run` IDs.
+  `git diff --name-only <base>...<head>` for a range, or from each listed commit via `git diff-tree` for a list of
+  SHAs). Because commit matching reads retained content from the dev signer's content vault, `--config` and `--data-dir`
+  require explicit `--run` IDs.
 
 - **Review before posting (`gh`)**: `tracekit proof` has no GitHub client and makes no network requests. Every agent-
   or person-written string (prompt, agent name, commands, paths, finding details) is rendered inside a code span,

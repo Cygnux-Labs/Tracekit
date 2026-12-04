@@ -63,7 +63,7 @@ CMD_WIDTH = report.CALL_WIDTH
 _HEX_SHA = re.compile(r"^[0-9a-fA-F]{7,40}$")
 _GIT_COMMIT_LINE = re.compile(r"^\[(?:detached HEAD|[^\s\[\]]+)(?: \(root-commit\))? ([0-9a-fA-F]{7,40})\](?: |$)")
 _COMMIT_NONCREATE_OPTS = frozenset(("--dry-run", "--short", "--long", "--porcelain", "--null", "--help"))
-_GIT_INFO_OPTS = frozenset(("--help", "--version", "--html-path", "--man-path", "--info-path"))
+_GIT_INFO_OPTS = frozenset(("-h", "--help", "-v", "--version", "--html-path", "--man-path", "--info-path"))
 _MATCH_SOURCE = "named in this run's own `git commit` output; not checked against the repository"
 
 # Display order for shell groups: high-attention groups first, then routine checks and git/shell.
@@ -613,16 +613,21 @@ def _exchange_tool_outputs(records, opened_vault):
 @functools.lru_cache(maxsize=1)
 def _git_commit_scopes():
     """Return `(root_scope, commit_scope)` from `policy2/grammars/git.json`, adding `-h`/`--help`."""
-    cmds = grammar.table("git")["commands"]
-    root_scope = dict(cmds[""]["f"])
-    commit_scope = {**cmds["commit"]["f"], "-h": "--help", "--help": 0}
+    table = grammar.table("git")
+    cmds = table.get("commands") if isinstance(table, dict) else None
+    root = cmds.get("") if isinstance(cmds, dict) else None
+    commit = cmds.get("commit") if isinstance(cmds, dict) else None
+    root_f = root.get("f") if isinstance(root, dict) else None
+    commit_f = commit.get("f") if isinstance(commit, dict) else None
+    root_scope = dict(root_f) if isinstance(root_f, dict) else {}
+    commit_scope = {**commit_f, "-h": "--help", "--help": 0} if isinstance(commit_f, dict) else {"-h": "--help", "--help": 0}
     return root_scope, commit_scope
 
 
-def _resolve_git_opt(scope, spelling):
-    """Resolve exact option or unique git long-option prefix to `(canonical, kind, negated)`, or `None`."""
+def _resolve_git_opt(scope, spelling, *, allow_prefix=True):
+    """Resolve exact option or (when allowed) unique long-option prefix to `(canon, kind, negated)`."""
     spec = scope.get(spelling)
-    if spec is None and spelling.startswith("--"):
+    if spec is None and allow_prefix and spelling.startswith("--"):
         matches = [opt for opt in scope if opt.startswith(spelling)]
         if len(matches) != 1:
             return None
@@ -630,7 +635,7 @@ def _resolve_git_opt(scope, spelling):
         spec = scope[spelling]
     if spec is None:
         return None
-    if isinstance(spec, str):
+    if isinstance(spec, str) and spec.startswith(("-", "!")):
         negated = spec.startswith("!")
         canon = spec.lstrip("!")
         return canon, scope.get(canon, 0), negated
@@ -649,19 +654,26 @@ def _has_git_commit(cmd):
             arg = args[j]
             if arg.startswith("--"):
                 name, eq, _ = arg.partition("=")
-                got = _resolve_git_opt(root_scope, name)
-                if got is not None and got[0] in _GIT_INFO_OPTS:
+                got = _resolve_git_opt(root_scope, name, allow_prefix=False)
+                if got is None or got[0] in _GIT_INFO_OPTS or (got[0] == "--exec-path" and not eq):
                     skipped_subcmd = True
                     break
-                j += 2 if (got is not None and got[1] == 1 and not eq) else 1
+                j += 2 if (got[1] == 1 and not eq) else 1
             else:
-                # Short global options (-C, -c, -h, ...): -h exits; kind 1 with no attached value takes next arg.
-                opt = "-" + arg[1]
-                got = _resolve_git_opt(root_scope, opt)
-                if got is not None and got[0] in _GIT_INFO_OPTS:
-                    skipped_subcmd = True
+                idx, step = 1, 1
+                while idx < len(arg):
+                    got = _resolve_git_opt(root_scope, "-" + arg[idx], allow_prefix=False)
+                    if got is None or got[0] in _GIT_INFO_OPTS:
+                        skipped_subcmd = True
+                        break
+                    if got[1] == 1:
+                        if idx + 1 >= len(arg):
+                            step = 2
+                        break
+                    idx += 1
+                if skipped_subcmd:
                     break
-                j += 2 if (got is not None and got[1] == 1 and len(arg) == 2) else 1
+                j += step
         if skipped_subcmd or j >= len(args) or args[j] != "commit":
             continue
         rest, k, noncreate = args[j + 1:], 0, {}
