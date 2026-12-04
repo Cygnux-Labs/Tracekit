@@ -959,33 +959,63 @@ export and trust commands (`tracekit export --v2` / `tracekit signer trust`).
   gh pr comment <PR_NUMBER> --body-file proof.md
   ```
 
-- **Verify the bundle in CI (`action.yml`)**: `.tkb` bundles intentionally contain signed records and salted
-  commitments only — never vaulted plaintext prompts, commands or paths. To let CI verify the cryptographic bundle and
-  attach it as a downloadable artifact for reviewers, commit your signer's `trust.json` on the base branch (say
-  `.tracekit/trust.json`) and verify the PR's exported `.tkb` with Tracekit's GitHub Action (`action.yml`, which reads
-  `trust` from the PR's base commit so the PR cannot replace it):
+- **Verify the bundle and post/update the PR summary in CI (`action.yml`)**: `.tkb` bundles intentionally contain signed
+  records and salted commitments only — never vaulted plaintext prompts, commands or paths. Commit your signer's
+  `trust.json` on the base branch (say `.tracekit/trust.json`) and verify the PR's exported `.tkb` with Tracekit's
+  GitHub Action (`action.yml`, which reads `trust`, `key`, and `witness` from the PR's base commit so the PR cannot
+  replace them). To have CI also maintain a single `github-actions[bot]` comment (`<!-- tracekit-proof-ci -->`) with the
+  verdict and your human-reviewed `proof.md`, opt in with `comment: "true"`, `summary:`, `artifact-name:`, and
+  `github-token:`:
 
   ```yaml
   name: Verify Tracekit bundle
   on:
     pull_request:
+  permissions:
+    contents: read
   jobs:
     verify-proof:
       runs-on: ubuntu-latest
+      permissions:
+        contents: read
+        pull-requests: write
       steps:
-        - uses: actions/checkout@v4
-        - name: Verify run bundle against base-branch trust config
-          uses: Cygnux-Labs/Tracekit@v1.8.1   # a release tag or its commit SHA, not main
+        - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        - name: Verify run bundle and update PR comment
+          uses: Cygnux-Labs/Tracekit@<release-tag-or-sha>   # a release that includes comment: (or its commit SHA), not main
           with:
             bundle: .tracekit/run.tkb
             trust: .tracekit/trust.json
+            summary: .tracekit/proof.md       # optional: human-reviewed output of `tracekit proof`
+            comment: "true"                   # opt-in; defaults to "false"
+            artifact-name: tracekit-proof-bundle
+            github-token: ${{ secrets.GITHUB_TOKEN }}
         - name: Attach bundle artifact for offline verification
           if: always()
-          uses: actions/upload-artifact@v4
+          uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
           with:
             name: tracekit-proof-bundle
             path: .tracekit/run.tkb
   ```
+
+  - **Fail-closed verification**: `tracekit verify` runs first. When verification fails (bad signature, tampered chain,
+    untrusted or missing anchor, or `--strict` warnings), CI updates its own comment to a **FAILED** verdict (including
+    the PR head's short commit SHA) with the bounded failure reason inside a dynamically fenced code block,
+    **withholds** the unverified `summary`, and exits non-zero so the check fails closed. When verification passes, the
+    comment records the verified head short SHA and keeps `proof.md`'s own `"an author-side summary, not evidence"`
+    line at the top of the posted summary.
+  - **Self-owned comment upsert**: `action.yml` uses `gh api --paginate --slurp` (no extra dependencies; `--slurp`
+    needs a recent `gh` CLI, which is preinstalled on GitHub-hosted runners) and only patches a comment authored by
+    `github-actions[bot]` whose first line is `<!-- tracekit-proof-ci -->`; human comments (including manually posted
+    `<!-- tracekit-proof -->` comments) are never edited.
+  - **Minimal permissions & fork PRs**: trigger strictly on `pull_request` — never `pull_request_target` checking out
+    untrusted PR head code. If `gh api` returns `403` (either on a fork PR where GitHub gives `GITHUB_TOKEN` read-only
+    permissions, or on a same-repo PR whose job is missing `pull-requests: write`), the action logs a `::notice::`
+    naming both causes while `tracekit verify`'s pass/fail exit code and artifact upload still run unchanged.
+  - **Public artifacts vs. private files**: only commit or upload human-reviewed public artifacts — the exported `.tkb`
+    bundle, the verifier's JSON report, and the author-reviewed `proof.md` (read it first because **Asked** carries the
+    prompt). Never commit or upload signer private keys (`*.key`), raw signer data directories/stores, content vaults,
+    unredacted transcripts, or tokens.
 
 - **Evidence labels, redacted calls and no-vault runs**: the Markdown comment is **an author-side summary, not
   evidence** (stated on the opening line); reviewers verify the `.tkb` bundle against the base branch's `trust.json`.
