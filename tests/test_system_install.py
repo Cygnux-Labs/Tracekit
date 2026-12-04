@@ -854,6 +854,7 @@ class ActionInputs(unittest.TestCase):
         self.assertIn('default: "false"', comment_block)
         self.assertIn("TK_SUMMARY: ${{ inputs.summary }}", text)
         self.assertIn("TK_ARTIFACT_NAME: ${{ inputs.artifact-name }}", text)
+        self.assertIn("TK_HEAD_SHA: ${{ github.event.pull_request.head.sha }}", text)
         self.assertIn("GH_TOKEN: ${{ inputs.github-token }}", text)
         self.assertIn("github.event_name == 'pull_request'", text)
         self.assertNotIn("pull_request_target", text.split("- name: Update pull request comment", 1)[1])
@@ -877,39 +878,43 @@ class ActionInputs(unittest.TestCase):
             verified=False,
             exit_code=1,
             bundle="run.tkb",
+            head_sha="ABCDEF0123456789abcdef0123456789abcdef01",
             report={"failures": tricky},
             summary_text="SECRET AUTHOR TEXT MUST NEVER APPEAR",
         )
         self.assertTrue(rendered.startswith(mod.MARKER + "\n"))
-        self.assertIn("Tracekit CI verification: FAILED", rendered)
+        self.assertIn("**Tracekit CI verification: FAILED** at `abcdef0`", rendered)
         self.assertNotIn("SECRET AUTHOR TEXT", rendered)
         self.assertIn("`````text\n", rendered)
         self.assertIn("\n`````\n", rendered)
         self.assertIn("... (+2 more lines)", rendered)
         self.assertNotIn("line 6 should be cut", rendered)
 
-        # Strict mode (exit 3) falls back to warnings when failures is empty.
+        # Strict mode (exit 3) falls back to warnings when failures is empty; non-hex head_sha is ignored.
         strict_md = mod.render_comment(
             verified=False,
             exit_code=3,
             bundle="run.tkb",
+            head_sha="not-a-sha",
             report={"failures": [], "warnings": ["unanchored run"]},
         )
+        self.assertIn("**Tracekit CI verification: FAILED** —", strict_md)
         self.assertIn("warning (--strict): unanchored run", strict_md)
 
-        # Bot matching: only github-actions[bot] with the exact marker line matches (across pages).
+        # Bot matching: only github-actions[bot] whose first line is the exact marker matches (across pages).
         pages = [
             [
                 {"id": 10, "user": {"login": "alice"}, "body": "<!-- tracekit-proof -->\nhuman summary"},
                 {"id": 11, "user": {"login": "bob"}, "body": f"{mod.MARKER}\nhuman spoof"},
                 {"id": 12, "user": {"login": "other-bot[bot]"}, "body": f"{mod.MARKER}\nother bot"},
+                {"id": 13, "user": {"login": "github-actions[bot]"}, "body": f"other comment\n{mod.MARKER}\nnot first"},
             ],
             [
-                {"id": 13, "user": {"login": "github-actions[bot]"}, "body": "no marker here"},
-                {"id": 14, "user": {"login": "github-actions[bot]"}, "body": f"{mod.MARKER}\nverified"},
+                {"id": 14, "user": {"login": "github-actions[bot]"}, "body": "no marker here"},
+                {"id": 15, "user": {"login": "github-actions[bot]"}, "body": f"{mod.MARKER}\nverified"},
             ],
         ]
-        self.assertEqual(mod.find_bot_comment_id(pages), 14)
+        self.assertEqual(mod.find_bot_comment_id(pages), 15)
         self.assertIsNone(mod.find_bot_comment_id(pages[:1]))
 
         # Summary reading keeps the proof's own "an author-side summary, not evidence" line at top,
@@ -944,6 +949,9 @@ class ActionInputs(unittest.TestCase):
                 os.symlink(outside, link)
                 with self.assertRaisesRegex(ValueError, "symlink"):
                     mod.read_safe_summary(link, ws)
+            with mock.patch("builtins.open", side_effect=PermissionError(13, "Permission denied")):
+                with self.assertRaisesRegex(ValueError, "could not read file"):
+                    mod.read_safe_summary(proof, ws)
 
     @unittest.skipUnless(os.name != "nt" and shutil.which("bash"),
                          "the composite action run block is exercised by Linux CI")
@@ -1047,7 +1055,8 @@ class ActionInputs(unittest.TestCase):
             v2_tampered = os.path.join(sample, "sample-tampered.tkb")
             trust = os.path.join(sample, "sample.trust.json")
 
-            def run_comment(outcome, *, bundle, trust_arg=trust, summary=proof_path, extra_env=()):
+            def run_comment(outcome, *, bundle, head_sha="1111111222222233333334444444555555566666",
+                            trust_arg=trust, summary=proof_path, extra_env=()):
                 env = dict(
                     os.environ,
                     PATH=bin_dir + os.pathsep + os.environ.get("PATH", ""),
@@ -1061,6 +1070,7 @@ class ActionInputs(unittest.TestCase):
                     TK_SUMMARY=summary,
                     TK_ARTIFACT_NAME="tracekit-proof-bundle",
                     TK_VERIFY_OUTCOME=outcome,
+                    TK_HEAD_SHA=head_sha,
                     TK_REPO="example/demo",
                     TK_PR_NUMBER="7",
                     GH_TOKEN="fake-token",
@@ -1073,10 +1083,10 @@ class ActionInputs(unittest.TestCase):
                     cwd=ws, env=env, capture_output=True, text=True,
                 )
 
-            # 1) Verified pass: creates a single github-actions[bot] comment.
+            # 1) Verified pass: creates a single github-actions[bot] comment with head short SHA.
             v_ok = verify(v2, trust=trust)
             self.assertEqual(v_ok.returncode, 0, v_ok.stdout + v_ok.stderr)
-            c1 = run_comment("success", bundle=v2)
+            c1 = run_comment("success", bundle=v2, head_sha="abcdef1234567890abcdef1234567890abcdef12")
             self.assertEqual(c1.returncode, 0, c1.stdout + c1.stderr)
             with open(state_file, encoding="utf-8") as f:
                 st = json.load(f)
@@ -1085,7 +1095,7 @@ class ActionInputs(unittest.TestCase):
             self.assertEqual(bot["id"], 20)
             self.assertEqual(bot["user"]["login"], "github-actions[bot]")
             self.assertTrue(bot["body"].startswith("<!-- tracekit-proof-ci -->\n"))
-            self.assertIn("**Tracekit CI verification: VERIFIED**", bot["body"])
+            self.assertIn("**Tracekit CI verification: VERIFIED** at `abcdef1`", bot["body"])
             self.assertIn("tracekit-proof-bundle", bot["body"])
             after_sep = bot["body"].split("\n---\n\n", 1)[1]
             self.assertTrue(after_sep.startswith("**Tracekit run proof** (an author-side summary, not evidence)"))
@@ -1097,7 +1107,7 @@ class ActionInputs(unittest.TestCase):
                     "<!-- tracekit-proof -->\n"
                     "**Tracekit run proof** (an author-side summary, not evidence) — Verified (`v2`): 4 tool calls.\n"
                 )
-            c2 = run_comment("success", bundle=v2)
+            c2 = run_comment("success", bundle=v2, head_sha="2222222333333344444445555555666666677777")
             self.assertEqual(c2.returncode, 0, c2.stdout + c2.stderr)
             with open(state_file, encoding="utf-8") as f:
                 st = json.load(f)
@@ -1105,6 +1115,7 @@ class ActionInputs(unittest.TestCase):
             self.assertEqual(st["comments"][0]["body"], initial_state["comments"][0]["body"])
             self.assertEqual(st["comments"][1]["body"], initial_state["comments"][1]["body"])
             self.assertEqual(st["comments"][2]["body"], initial_state["comments"][2]["body"])
+            self.assertIn("at `2222222`", st["comments"][3]["body"])
             self.assertIn("4 tool calls", st["comments"][3]["body"])
             self.assertEqual(st["calls"][-1]["method"], "PATCH")
             self.assertEqual(st["calls"][-1]["endpoint"], "repos/example/demo/issues/comments/20")
@@ -1112,24 +1123,26 @@ class ActionInputs(unittest.TestCase):
             # 3) Failed verify: verify fails closed (rc != 0) and comment updates to FAILED without author summary.
             v_bad = verify(v2_tampered, trust=trust)
             self.assertNotEqual(v_bad.returncode, 0, v_bad.stdout + v_bad.stderr)
-            c3 = run_comment("failure", bundle=v2_tampered)
+            c3 = run_comment("failure", bundle=v2_tampered, head_sha="deadbeef0123456789deadbeef0123456789dead")
             self.assertEqual(c3.returncode, 0, c3.stdout + c3.stderr)
             with open(state_file, encoding="utf-8") as f:
                 st = json.load(f)
             self.assertEqual(len(st["comments"]), 4)
             failed_body = st["comments"][3]["body"]
-            self.assertIn("**Tracekit CI verification: FAILED**", failed_body)
+            self.assertIn("**Tracekit CI verification: FAILED** at `deadbee`", failed_body)
             self.assertIn("Author summary withheld", failed_body)
             self.assertNotIn("4 tool calls", failed_body)
             self.assertIn("```text\n", failed_body)
             self.assertIn("signatures: 1 problem(s) in 12 record(s)", failed_body)
             self.assertIn("seq 8: hash does not match the event", failed_body)
 
-            # 4) Read-only fork token (HTTP 403): logs ::notice:: and exits 0 without changing verify outcome.
+            # 4) HTTP 403 (fork read-only token OR missing pull-requests: write): names both causes and exits 0.
             self.assertEqual(verify(v2, trust=trust).returncode, 0)
             c4 = run_comment("success", bundle=v2, extra_env={"FAKE_GH_STATUS": "403"})
             self.assertEqual(c4.returncode, 0, c4.stdout + c4.stderr)
             self.assertIn("::notice::", c4.stdout)
+            self.assertIn("fork PR", c4.stdout)
+            self.assertIn("pull-requests: write", c4.stdout)
 
             # 5) Omitting summary on a passing verify posts the verdict and offline command alone.
             c5 = run_comment("success", bundle=v2, summary="")

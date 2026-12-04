@@ -27,8 +27,17 @@ MAX_SUMMARY_CHARS = 55_000
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 _PR_RE = re.compile(r"^[1-9][0-9]*$")
+_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
 _BACKTICK_RUN_RE = re.compile(r"`+")
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
+
+
+def short_sha(sha: str) -> str:
+    """Return a validated 7-character lowercase short commit SHA, or empty string."""
+    cleaned = sha.strip()
+    if _SHA_RE.fullmatch(cleaned):
+        return cleaned[:7].lower()
+    return ""
 
 
 def code_span(text: str) -> str:
@@ -137,11 +146,17 @@ def read_safe_summary(summary_path: str, workspace: str) -> str:
             raise ValueError(f"summary {summary_path}: escapes $GITHUB_WORKSPACE")
     if not os.path.lexists(given):
         raise ValueError(f"summary {summary_path}: file not found")
-    st = os.lstat(given)
+    try:
+        st = os.lstat(given)
+    except OSError as exc:
+        raise ValueError(f"summary {summary_path}: could not inspect file ({exc.strerror or exc})") from None
     if not stat.S_ISREG(st.st_mode):
         raise ValueError(f"summary {summary_path}: must be a regular file (not a symlink or directory)")
-    with open(given, "rb") as f:
-        data = f.read(MAX_SUMMARY_BYTES + 1)
+    try:
+        with open(given, "rb") as f:
+            data = f.read(MAX_SUMMARY_BYTES + 1)
+    except OSError as exc:
+        raise ValueError(f"summary {summary_path}: could not read file ({exc.strerror or exc})") from None
     truncated = len(data) > MAX_SUMMARY_BYTES
     text = data[:MAX_SUMMARY_BYTES].decode("utf-8", errors="replace")
     text = text.replace("\r\n", "\n").replace("\r", "\n")
@@ -184,6 +199,7 @@ def render_comment(
     verified: bool,
     exit_code: int,
     bundle: str,
+    head_sha: str = "",
     trust: str = "",
     key: str = "",
     witness: str = "",
@@ -194,10 +210,12 @@ def render_comment(
 ) -> str:
     """Render the complete Markdown body for the CI-owned PR comment."""
     bundle_label = code_span(bundle or "bundle.tkb")
+    commit = short_sha(head_sha)
+    at_commit = f" at {code_span(commit)}" if commit else ""
     if not verified or exit_code != 0:
         reason = extract_failure_reason(report, err_text, exit_code)
         header = (
-            f"**Tracekit CI verification: FAILED** — {bundle_label} failed verification "
+            f"**Tracekit CI verification: FAILED**{at_commit} — {bundle_label} failed verification "
             f"(exit {code_span(str(exit_code))}). Author summary withheld until the bundle verifies."
         )
         return f"{MARKER}\n{header}\n\n{fenced_block(reason, 'text')}\n"
@@ -226,7 +244,7 @@ def render_comment(
     else:
         artifact_note = f" Verify offline with {code_span(verify_cmd)}."
 
-    header = f"**Tracekit CI verification: VERIFIED** — {bundle_label} {target}{assurance}.{artifact_note}"
+    header = f"**Tracekit CI verification: VERIFIED**{at_commit} — {bundle_label} {target}{assurance}.{artifact_note}"
     if summary_text.strip():
         return f"{MARKER}\n{header}\n\n---\n\n{summary_text.strip()}\n"
     return f"{MARKER}\n{header}\n"
@@ -248,7 +266,7 @@ def _iter_comments(payload: Any) -> list[Mapping[str, Any]]:
 
 
 def find_bot_comment_id(payload: Any) -> int | None:
-    """Return the id of an existing ``github-actions[bot]`` comment carrying *MARKER*."""
+    """Return the id of an existing ``github-actions[bot]`` comment whose first line is *MARKER*."""
     for comment in _iter_comments(payload):
         cid = comment.get("id")
         if isinstance(cid, bool) or not isinstance(cid, int):
@@ -260,7 +278,8 @@ def find_bot_comment_id(payload: Any) -> int | None:
         body = comment.get("body")
         if not isinstance(body, str):
             continue
-        if any(line.strip() == MARKER for line in body.splitlines()):
+        first_line = body.lstrip("\ufeff").split("\n", 1)[0].strip()
+        if first_line == MARKER:
             return cid
     return None
 
@@ -418,6 +437,7 @@ def main(environ: Mapping[str, str] | None = None) -> int:
         verified=verified,
         exit_code=exit_code,
         bundle=env.get("TK_BUNDLE", ""),
+        head_sha=env.get("TK_HEAD_SHA", ""),
         trust=env.get("TK_TRUST", ""),
         key=env.get("TK_KEY", ""),
         witness=env.get("TK_WITNESS", ""),
@@ -433,8 +453,9 @@ def main(environ: Mapping[str, str] | None = None) -> int:
         action, comment_id = upsert_comment(repo, pr_number, body, env=env)
     except ReadOnlyTokenError:
         print(
-            "::notice::Tracekit CI could not post or update the pull request comment "
-            "(read-only token, e.g. fork PR); keeping verification verdict as-is without pull_request_target."
+            "::notice::Tracekit CI could not post or update the pull request comment (HTTP 403): "
+            "either this is a fork PR with a read-only GITHUB_TOKEN, or the workflow job is missing "
+            "`permissions: { pull-requests: write }`. Keeping verification verdict as-is without pull_request_target."
         )
         return 0
     except (ValueError, RuntimeError) as exc:

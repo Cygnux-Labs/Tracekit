@@ -982,7 +982,7 @@ export and trust commands (`tracekit export --v2` / `tracekit signer trust`).
       steps:
         - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         - name: Verify run bundle and update PR comment
-          uses: Cygnux-Labs/Tracekit@v1.8.1   # a release tag or its commit SHA, not main
+          uses: Cygnux-Labs/Tracekit@<release-tag-or-sha>   # a release that includes comment: (or its commit SHA), not main
           with:
             bundle: .tracekit/run.tkb
             trust: .tracekit/trust.json
@@ -999,16 +999,19 @@ export and trust commands (`tracekit export --v2` / `tracekit signer trust`).
   ```
 
   - **Fail-closed verification**: `tracekit verify` runs first. When verification fails (bad signature, tampered chain,
-    untrusted or missing anchor, or `--strict` warnings), CI updates its own comment to a **FAILED** verdict with the
-    bounded failure reason inside a dynamically fenced code block, **withholds** the unverified `summary`, and exits
-    non-zero so the check fails closed. When verification passes, the comment keeps `proof.md`'s own `"an author-side
-    summary, not evidence"` line at the top of the posted summary.
-  - **Self-owned comment upsert**: `action.yml` uses `gh api` (no extra dependencies) and only patches a comment
-    carrying `<!-- tracekit-proof-ci -->` authored by `github-actions[bot]`; human comments (including manually posted
+    untrusted or missing anchor, or `--strict` warnings), CI updates its own comment to a **FAILED** verdict (including
+    the PR head's short commit SHA) with the bounded failure reason inside a dynamically fenced code block,
+    **withholds** the unverified `summary`, and exits non-zero so the check fails closed. When verification passes, the
+    comment records the verified head short SHA and keeps `proof.md`'s own `"an author-side summary, not evidence"`
+    line at the top of the posted summary.
+  - **Self-owned comment upsert**: `action.yml` uses `gh api --paginate --slurp` (no extra dependencies; `--slurp`
+    needs a recent `gh` CLI, which is preinstalled on GitHub-hosted runners) and only patches a comment authored by
+    `github-actions[bot]` whose first line is `<!-- tracekit-proof-ci -->`; human comments (including manually posted
     `<!-- tracekit-proof -->` comments) are never edited.
   - **Minimal permissions & fork PRs**: trigger strictly on `pull_request` — never `pull_request_target` checking out
-    untrusted PR head code. On fork PRs where GitHub gives `GITHUB_TOKEN` read-only permissions, `gh api` returns `403`,
-    the action logs a `::notice::`, and `tracekit verify`'s pass/fail exit code and artifact upload still run unchanged.
+    untrusted PR head code. If `gh api` returns `403` (either on a fork PR where GitHub gives `GITHUB_TOKEN` read-only
+    permissions, or on a same-repo PR whose job is missing `pull-requests: write`), the action logs a `::notice::`
+    naming both causes while `tracekit verify`'s pass/fail exit code and artifact upload still run unchanged.
   - **Public artifacts vs. private files**: only commit or upload human-reviewed public artifacts — the exported `.tkb`
     bundle, the verifier's JSON report, and the author-reviewed `proof.md` (read it first because **Asked** carries the
     prompt). Never commit or upload signer private keys (`*.key`), raw signer data directories/stores, content vaults,
