@@ -85,21 +85,28 @@ def extract_failure_reason(
     """Collect a bounded, readable failure reason from the verifier report and stderr."""
     lines: list[str] = []
     if isinstance(report, Mapping):
+        failed_checks: set[str] = set()
+        checks = report.get("checks")
+        if isinstance(checks, list):
+            for check in checks:
+                if isinstance(check, Mapping) and check.get("status") == "fail":
+                    name = str(check.get("check") or "check")
+                    failed_checks.add(name)
+                    detail = str(check.get("detail") or "failed")
+                    lines.append(f"{name}: {detail}")
+                    problems = check.get("problems")
+                    if isinstance(problems, list):
+                        lines.extend(str(p) for p in problems if p)
         failures = report.get("failures")
         if isinstance(failures, list):
-            lines.extend(str(item) for item in failures if item)
+            for item in failures:
+                text = str(item)
+                if text and text not in failed_checks:
+                    lines.append(text)
         if not lines and exit_code == 3:
             warnings = report.get("warnings")
             if isinstance(warnings, list):
                 lines.extend(f"warning (--strict): {item}" for item in warnings if item)
-        if not lines:
-            checks = report.get("checks")
-            if isinstance(checks, list):
-                for check in checks:
-                    if isinstance(check, Mapping) and check.get("status") == "fail":
-                        name = str(check.get("check") or "check")
-                        detail = str(check.get("detail") or "failed")
-                        lines.append(f"{name}: {detail}")
     if err_text.strip():
         lines.append(err_text)
     reason = trim_reason(lines)

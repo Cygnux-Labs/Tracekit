@@ -1122,6 +1122,8 @@ class ActionInputs(unittest.TestCase):
             self.assertIn("Author summary withheld", failed_body)
             self.assertNotIn("4 tool calls", failed_body)
             self.assertIn("```text\n", failed_body)
+            self.assertIn("signatures: 1 problem(s) in 12 record(s)", failed_body)
+            self.assertIn("seq 8: hash does not match the event", failed_body)
 
             # 4) Read-only fork token (HTTP 403): logs ::notice:: and exits 0 without changing verify outcome.
             self.assertEqual(verify(v2, trust=trust).returncode, 0)
