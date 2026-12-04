@@ -1759,6 +1759,8 @@ ENTRIES = {
                               ("ext", harness_data(), "run-a"),
                               ("run.label", {"label": "secrets_access", "action": "add", "by": "signer", "source": 2,
                                              "app_allowed": True}, "run-a")],
+    "run.registered.parent_link": [registered(parent_link={"basis": "observed", "run_id": "run-p",
+                                                           "tool_call_id": "t1"})],
 }
 
 

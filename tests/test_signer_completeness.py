@@ -523,6 +523,166 @@ class TestConcurrentRun(Completeness):
         self.assertEqual(self.concurrent(second), [first["run_id"]])   # once
 
 
+class TestParentLink(Completeness):
+    """run.registered's parent_link: the open call of another run that started this one, observed, ambiguous or only
+    claimed. Under the shipped policy: PowerShell is `unknown`, an MCP server's exec tool `mcp`."""
+
+    PARENT = {"name": "claude", "exe": "/usr/bin/claude", "pid": 100, "start_time": 1}
+    OTHER = {"name": "claude", "exe": "/usr/bin/claude", "pid": 900, "start_time": 1}
+
+    def open(self):
+        super().open()
+        self.s.policy = svc.load_policy(svc.DEFAULT_POLICY)
+
+    def bound(self, pid, method="register_run", **req):
+        return TestConcurrentRun.bound(self, pid, method, **req)
+
+    def child(self, pid=200, above=(PARENT,), started=None, shell_started=None, **req):
+        """register_run from harness process `pid`, started at `started` (default: later than any call decided so
+        far; the kernel's clock is patched to read start times as Unix times), with a shell between it and each
+        process in `above`, nearest first."""
+        me = {"name": "claude", "exe": "/usr/bin/claude", "pid": pid, "start_time": started or time.time() + 5}
+        procs = [{"pid": 1}, me, {"pid": 150, "start_time": shell_started or me["start_time"]}, *above]
+        with mock.patch.object(self.s, "_harnesses", ["claude"]), \
+                mock.patch.object(self.s, "_chain", lambda identity: procs), \
+                mock.patch.object(svc.harness_helper, "started_at", lambda start_time: start_time), \
+                mock.patch.object(svc.harness_helper, "match", lambda ps, harnesses: (me, None)):
+            return self.call("register_run", {"agent": {"name": "a"}, **req})
+
+    def shell(self, run, seq, tcid, tool="Bash", args=None):
+        return self.bound(100, "decide", **self.ev({k: run[k] for k in ("run_id", "run_token")}, seq,
+                                                   tool_call_id=tcid, tool=tool, args_source="parsed", args=args or {}))
+
+    def links(self, *runs):
+        """Each run's parent_link (None for none): reads the records, so after the last call."""
+        return [self.events(r["run_id"])[0]["data"].get("parent_link") for r in runs]
+
+    def test_one_open_shell_call_of_the_parents_harness_process_is_observed(self):
+        parent = self.bound(100)
+        self.shell(parent, 0, "ls")
+        done = self.shell(parent, 1, "done")
+        self.bound(100, "complete", **self.ev({k: parent[k] for k in ("run_id", "run_token")}, 2, tool_call_id="done",
+                                              decision_id=done["decision_id"], status="ok",
+                                              args_digest=event_hash({"tool": "Bash", "args": {}})))
+        self.shell(parent, 3, "read", tool="Read")   # open, but it starts no process
+        child = self.child()
+        self.assertEqual(self.links(child), [{"basis": "observed", "run_id": parent["run_id"],
+                                              "tool_call_id": "ls"}])
+        self.assertNotIn("parent_run", self.events(child["run_id"])[0]["data"])   # that one is proven by a token
+
+    def test_a_call_a_person_approved_and_that_is_running_counts_as_open(self):
+        self.s.policy = Engine({"tools": {"Bash": "shell"}, "ask": [{"id": "TEST-ASK", "tool": "Bash", "pattern": "^"}]})
+        parent = self.bound(100)
+        run = {k: parent[k] for k in ("run_id", "run_token")}
+        self.assertEqual(self.shell(parent, 0, "deploy", args={"command": "deploy"})["decision"], "ask")
+        asked = self.child()   # asked, not approved: it runs nothing
+        aid = self.bound(100, "approval_request", **{**run, "tool_call_id": "deploy"})["approval_id"]
+        self.call("approval_decide", {"approval_id": aid, "decision": "approve"}, OTHER)
+        self.assertTrue(self.bound(100, "approval_consume", **{**run, "tool_call_id": "deploy", "tool": "Bash",
+                                                               "args_source": "parsed",
+                                                               "args": {"command": "deploy"}})["ok"])
+        self.assertEqual(self.links(asked, self.child()), [None, {"basis": "observed", "run_id": parent["run_id"],
+                                                                  "tool_call_id": "deploy"}])
+
+    def test_a_tool_the_policy_cannot_class_or_an_mcp_exec_can_start_a_process_too(self):
+        parent = self.bound(100)
+        self.shell(parent, 0, "ps", tool="PowerShell")
+        one = self.child()
+        self.shell(parent, 1, "ssh", tool="mcp:ssh/exec")
+        self.shell(parent, 2, "edit", tool="Write")   # a file write starts none
+        two = self.child()
+        self.assertEqual(self.links(one, two), [
+            {"basis": "observed", "run_id": parent["run_id"], "tool_call_id": "ps"},
+            {"basis": "ambiguous", "candidates": [{"run_id": parent["run_id"], "tool_call_id": "ps"},
+                                                  {"run_id": parent["run_id"], "tool_call_id": "ssh"}]}])
+
+    def test_a_claim_naming_another_call_does_not_replace_what_the_signer_saw(self):
+        parent = self.bound(100)
+        self.shell(parent, 0, "ls")
+        child = self.child(parent_claim={"run_id": parent["run_id"], "tool_call_id": "other"})
+        self.assertEqual(self.links(child), [{"basis": "observed", "run_id": parent["run_id"], "tool_call_id": "ls"}])
+
+    def test_two_open_shell_calls_are_ambiguous_and_none_is_picked(self):
+        parent = self.bound(100)
+        self.shell(parent, 0, "a")
+        self.shell(parent, 1, "b", tool="PowerShell")
+        self.assertEqual(self.links(self.child()), [{"basis": "ambiguous", "candidates": [
+            {"run_id": parent["run_id"], "tool_call_id": "a"}, {"run_id": parent["run_id"], "tool_call_id": "b"}]}])
+
+    def test_calls_decided_after_the_child_started_cannot_have_started_it(self):
+        parent = self.bound(100)
+        run = {k: parent[k] for k in ("run_id", "run_token")}
+        self.shell(parent, 0, "background")   # `run_in_background`: it started the child and returned
+        self.shell(parent, 1, "later")   # decided while the child was already running, and still open
+        decided = self.s.log.runs[("default", parent["run_id"])]["decisions"]
+        started = time.time() - 30
+        for call in decided.values():
+            call["at"] = started - 5 if call["tool_call_id"] == "background" else started + 10
+        before = self.child(started=started)
+        self.bound(100, "complete", **self.ev(run, 2, tool_call_id="background",
+                                              decision_id=next(d for d, c in decided.items()
+                                                               if c["tool_call_id"] == "background"),
+                                              status="ok", args_digest=event_hash({"tool": "Bash", "args": {}})))
+        after = self.child(started=started)   # `later` is open, and is not linked to
+        self.assertEqual(self.links(before, after), [{"basis": "observed", "run_id": parent["run_id"],
+                                                      "tool_call_id": "background"}, None])
+
+    def test_a_call_decided_after_the_command_that_ran_the_child_began_is_not_its_starter(self):
+        parent = self.bound(100)
+        run = {k: parent[k] for k in ("run_id", "run_token")}
+        self.shell(parent, 0, "bg")   # `make build && codex exec`: run in the background, it returns at once
+        starter = next(iter(self.s.log.runs[("default", parent["run_id"])]["decisions"].items()))
+        self.bound(100, "complete", **self.ev(run, 1, tool_call_id="bg", decision_id=starter[0], status="ok",
+                                              args_digest=event_hash({"tool": "Bash", "args": {}})))
+        self.shell(parent, 2, "npm-test")   # decided next and still open when the codex it started registers
+        began = time.time() - 30
+        starter[1]["at"] = began - 1
+        self.s.log.runs[("default", parent["run_id"])]["decisions"][
+            next(d for d, c in self.s.log.runs[("default", parent["run_id"])]["decisions"].items()
+                 if c["tool_call_id"] == "npm-test")]["at"] = began + 10
+        child = self.child(started=began + 20, shell_started=began)   # its command began after bg, before npm-test
+        self.assertEqual(self.links(child), [None])
+
+    def test_no_open_shell_call_or_no_parent_above_is_no_link(self):
+        parent = self.bound(100)
+        nothing_open = self.child()
+        self.shell(parent, 0, "ls")
+        runs = [nothing_open,
+                self.child(above=(self.OTHER,)),   # another harness process
+                self.child(above=(dict(self.PARENT, start_time=2),)),   # a pid that was reused
+                self.child(pid=100, above=()),   # a run's own harness process is no parent
+                self.register()]   # not bound to a harness
+        self.assertEqual(self.links(*runs), [None] * 5)
+
+    def test_a_claim_is_recorded_as_claimed_and_marked_when_the_signer_saw_otherwise(self):
+        parent = self.bound(100)
+        self.shell(parent, 0, "ls")
+        claim = {"run_id": parent["run_id"], "tool_call_id": "ls"}
+        runs = [self.register(parent_claim=claim),   # dev mode: nothing here tells what started it
+                self.child(above=(self.OTHER,), parent_claim=claim),   # bound, and not under that run's harness process
+                self.child(above=(self.OTHER,), parent_claim={"run_id": "elsewhere", "tool_call_id": "x"})]
+        self.assertEqual(self.links(*runs), [{"basis": "claimed", **claim},
+                                             {"basis": "claimed", **claim, "contradicted": True},
+                                             {"basis": "claimed", "run_id": "elsewhere", "tool_call_id": "x"}])
+
+    def test_a_claim_is_not_contradicted_when_the_claimed_runs_harness_is_anywhere_above(self):
+        parent = self.bound(100)   # no open call: the signer links nothing, and the claim stands
+        claim = {"run_id": parent["run_id"], "tool_call_id": "ls"}
+        self.bound(900)   # an open run on the nearer harness process, with no open call
+        grandchild = self.child(above=(self.OTHER, self.PARENT), parent_claim=claim)   # the nearer run is another's
+        # a child bound to its parent's harness (an unregistered binary such as codex under a claude-only binding)
+        bound_to_parent = self.child(pid=100, started=1, above=(), parent_claim=claim)
+        self.assertEqual(self.links(grandchild, bound_to_parent), [{"basis": "claimed", **claim}] * 2)
+
+    def test_a_run_with_the_parents_token_has_parent_run_and_no_link(self):
+        parent = self.bound(100)
+        self.shell(parent, 0, "ls")
+        child = self.child(parent={k: parent[k] for k in ("run_id", "run_token")})
+        data = self.events(child["run_id"])[0]["data"]
+        self.assertEqual(data["parent_run"], parent["run_id"])
+        self.assertNotIn("parent_link", data)
+
+
 class TestTailerHeartbeat(Completeness):
     def test_a_tailer_whose_heartbeats_stop_is_a_gap(self):
         run, quiet = self.register(), self.register()
