@@ -83,6 +83,17 @@ class Theme(unittest.TestCase):
                                ["dark", "THEME DARK", ["tracekit-theme", "light"]],
                                [None, "THEME AUTO", ["tracekit-theme", "light"]]])
 
+    def test_head_has_inline_icon_and_no_favicon_request(self):
+        from urllib.parse import unquote
+        head = PAGE[PAGE.index("<head>"):PAGE.index("</head>")]
+        icons = re.findall(r'<link\b[^>]*\brel="icon"[^>]*>', head)
+        self.assertEqual(len(icons), 1)
+        href = re.search(r'\bhref="([^"]+)"', icons[0]).group(1)
+        self.assertTrue(href.startswith("data:image/svg+xml,"))
+        svg = unquote(href.split(",", 1)[1])
+        self.assertLess(len(svg.encode("utf-8")), 400)
+        self.assertNotIn("/favicon.ico", PAGE)
+
 
 class DeepLinks(unittest.TestCase):
     def test_a_link_opens_its_run_view_and_record_and_back_steps_through_what_was_opened(self):
