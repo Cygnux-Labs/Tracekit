@@ -1,0 +1,176 @@
+[
+ {
+  "name": "Codex 0.173.0-alpha.4.1, recorded: a rollout of three model calls, each followed by its token_usage_record",
+  "rollout": [
+   {
+    "type": "turn_context",
+    "payload": {
+     "turn_id": "turn-1",
+     "model": "gpt-6.2-sol"
+    }
+   },
+   {
+    "type": "response_item",
+    "payload": {
+     "type": "message",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "output_text",
+       "text": "I\u2019ll run the two shell commands separately."
+      }
+     ]
+    }
+   },
+   {
+    "type": "response_item",
+    "payload": {
+     "type": "custom_tool_call",
+     "name": "exec",
+     "input": "text(await tools.exec_command({cmd:\"ls\"}))\n",
+     "call_id": "call_fixture_1"
+    }
+   },
+   {
+    "type": "token_usage_record",
+    "payload": {
+     "thread_id": "id-1",
+     "turn_id": "id-1",
+     "session_id": "id-1",
+     "root_turn_id": "id-1",
+     "response_id": "resp_fixture_1",
+     "usage": {
+      "input_tokens": 16097,
+      "cached_input_tokens": 13696,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 37,
+      "reasoning_output_tokens": 0,
+      "total_tokens": 16134
+     },
+     "turn_token_usage": {
+      "input_tokens": 16097,
+      "cached_input_tokens": 13696,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 37,
+      "reasoning_output_tokens": 0,
+      "total_tokens": 16134
+     },
+     "thread_token_usage": {
+      "input_tokens": 16097,
+      "cached_input_tokens": 13696,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 37,
+      "reasoning_output_tokens": 0,
+      "total_tokens": 16134
+     }
+    }
+   },
+   {
+    "type": "response_item",
+    "payload": {
+     "type": "custom_tool_call_output",
+     "call_id": "call_fixture_1",
+     "output": "ok"
+    }
+   },
+   {
+    "type": "response_item",
+    "payload": {
+     "type": "custom_tool_call",
+     "name": "exec",
+     "input": "text(await tools.exec_command({cmd:\"pwd\"}))\n",
+     "call_id": "call_fixture_2"
+    }
+   },
+   {
+    "type": "token_usage_record",
+    "payload": {
+     "thread_id": "id-1",
+     "turn_id": "id-1",
+     "session_id": "id-1",
+     "root_turn_id": "id-1",
+     "response_id": "resp_fixture_2",
+     "usage": {
+      "input_tokens": 16191,
+      "cached_input_tokens": 13696,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 21,
+      "reasoning_output_tokens": 0,
+      "total_tokens": 16212
+     },
+     "turn_token_usage": {
+      "input_tokens": 32288,
+      "cached_input_tokens": 27392,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 58,
+      "reasoning_output_tokens": 0,
+      "total_tokens": 32346
+     },
+     "thread_token_usage": {
+      "input_tokens": 32288,
+      "cached_input_tokens": 27392,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 58,
+      "reasoning_output_tokens": 0,
+      "total_tokens": 32346
+     }
+    }
+   },
+   {
+    "type": "response_item",
+    "payload": {
+     "type": "custom_tool_call_output",
+     "call_id": "call_fixture_2",
+     "output": "ok"
+    }
+   },
+   {
+    "type": "response_item",
+    "payload": {
+     "type": "message",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "output_text",
+       "text": "done"
+      }
+     ]
+    }
+   },
+   {
+    "type": "token_usage_record",
+    "payload": {
+     "thread_id": "id-1",
+     "turn_id": "id-1",
+     "session_id": "id-1",
+     "root_turn_id": "id-1",
+     "response_id": "resp_fixture_3",
+     "usage": {
+      "input_tokens": 16292,
+      "cached_input_tokens": 16000,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 5,
+      "reasoning_output_tokens": 0,
+      "total_tokens": 16297
+     },
+     "turn_token_usage": {
+      "input_tokens": 48580,
+      "cached_input_tokens": 43392,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 63,
+      "reasoning_output_tokens": 0,
+      "total_tokens": 48643
+     },
+     "thread_token_usage": {
+      "input_tokens": 48580,
+      "cached_input_tokens": 43392,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 63,
+      "reasoning_output_tokens": 0,
+      "total_tokens": 48643
+     }
+    }
+   }
+  ]
+ }
+]

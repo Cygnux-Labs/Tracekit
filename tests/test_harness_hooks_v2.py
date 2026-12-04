@@ -2825,6 +2825,22 @@ ROLLOUT = [{"timestamp": "t", "type": "session_meta", "payload": {"id": "cx-s"}}
            *({"timestamp": "t", "type": "response_item", "payload": i} for i in (REASONING, SAID, CALL))]
 
 
+def token_record(response_id, usage, total=None):
+    """The rollout line Codex writes after each model call: that call's usage, beside the running totals."""
+    total = total or usage
+    return {"type": "token_usage_record", "payload": {"response_id": response_id, "usage": usage,
+                                                      "turn_token_usage": total, "thread_token_usage": total}}
+
+
+USAGE_A = {"input_tokens": 16097, "cached_input_tokens": 13696, "cache_write_input_tokens": 0, "output_tokens": 38,
+           "reasoning_output_tokens": 0, "total_tokens": 16135}
+USAGE_B = {"input_tokens": 500, "cached_input_tokens": 100, "cache_write_input_tokens": 50, "output_tokens": 20,
+           "reasoning_output_tokens": 8, "total_tokens": 520}
+SIGNED_A = {"input_tokens": 2401, "output_tokens": 38, "cache_read_tokens": 13696, "reasoning_tokens": 0}
+SIGNED_B = {"input_tokens": 350, "output_tokens": 20, "cache_read_tokens": 100, "cache_write_tokens": 50,
+            "reasoning_tokens": 8}
+
+
 @unittest.skipIf(os.name == "nt", "the content vault test reads as the socket's uid")
 class WhatTheModelSaid(HarnessCase):
     """Each harness hook records what the model said since the session's last hook, before deciding: Codex's rollout
@@ -3009,6 +3025,55 @@ class WhatTheModelSaid(HarnessCase):
         recs = [r["event"]["type"] for r in self.service.log.storage.iter_run("default", st["run_id"])]
         self.assertIn("run.final", recs)
         self.assertEqual([t for t in recs if t.startswith("reconcile.")], [])
+
+    def codex_hook(self, path, event="PreToolUse", sid="cx-usage"):
+        pre = {"session_id": sid, "hook_event_name": event, "tool_name": "Bash", "tool_use_id": "call_1",
+               "tool_input": {"command": "ls -la"}, "transcript_path": path, "model": "gpt-5-codex"}
+        self.assertEqual(self.hook("codex", pre)[0], 0)
+        return [e["data"] for e in self.events(sid)[2] if e["type"] == "model.exchange"]
+
+    def test_codex_signs_each_calls_usage_and_response_id_by_the_record_that_closes_its_items(self):
+        self.serve()
+        path = self.transcript({"type": "turn_context", "payload": {"model": "gpt-5-codex"}}, *ROLLOUT[2:],
+                               token_record("resp_a", USAGE_A))
+        self.assertEqual([(d["usage"], d["exchange_id"]) for d in self.codex_hook(path)], [(SIGNED_A, "resp_a")])
+        self.transcript({"type": "response_item", "payload": {"type": "function_call_output", "call_id": "call_1",
+                                                              "output": "a.txt"}},
+                        {"type": "response_item", "payload": SAID}, token_record("resp_b", USAGE_B))
+        self.assertEqual([(d["usage"], d["exchange_id"]) for d in self.codex_hook(path, "PostToolUse")],
+                         [(SIGNED_A, "resp_a"), (SIGNED_B, "resp_b")])
+        self.assertEqual([(f["usage"], f["exchange_id"]) for f in self.frames],
+                         [(SIGNED_A, "resp_a"), (SIGNED_B, "resp_b")])
+
+    def test_codex_signs_the_calls_usage_never_the_running_totals_a_rollout_starts_with(self):
+        self.serve()
+        total = dict(USAGE_A, input_tokens=220_000_000, output_tokens=52_000_000, total_tokens=272_000_000)
+        path = self.transcript(*ROLLOUT[2:], token_record("resp_a", USAGE_A, total))
+        (said,) = self.codex_hook(path)
+        self.assertEqual(said["usage"], SIGNED_A)
+        self.assertLess(max(said["usage"].values()), 1_000_000)
+
+    def test_codex_usage_edge_cases_never_cost_the_response_its_record(self):
+        self.serve()
+        items = [{"type": "response_item", "payload": i} for i in (REASONING, SAID)]
+        path = self.transcript(*items)   # older Codex: no record
+        self.assertEqual(len(self.codex_hook(path)), 1)
+        self.assertEqual([("usage" in f, "exchange_id" in f) for f in self.frames], [(False, False)])   # else the signer's own
+        self.transcript(token_record("resp_late", USAGE_A))   # a later read finds a record with no items before it
+        self.assertEqual(len(self.codex_hook(path, "PostToolUse")), 1)
+        for bad in ("resp b", "resp/b", "", 7, "x" * 129):
+            self.transcript({"type": "response_item", "payload": {"type": "function_call_output", "call_id": "c",
+                                                                  "output": "o"}}, *items, token_record(bad, USAGE_B))
+        self.assertEqual(len(self.codex_hook(path, "PostToolUse")), 6)
+        self.assertEqual([(f["usage"], "exchange_id" in f) for f in self.frames[1:]], [(SIGNED_B, False)] * 5)
+
+    def test_codex_usage_of_a_recorded_rollout_is_signed_per_call(self):
+        self.serve()
+        path = self.transcript(*cases("codex_rollout")[0]["rollout"])
+        self.assertEqual([(d["exchange_id"], d["usage"]) for d in self.codex_hook(path)], [
+            ("resp_fixture_1", {"input_tokens": 2401, "output_tokens": 37, "cache_read_tokens": 13696, "reasoning_tokens": 0}),
+            ("resp_fixture_2", {"input_tokens": 2495, "output_tokens": 21, "cache_read_tokens": 13696, "reasoning_tokens": 0}),
+            ("resp_fixture_3", {"input_tokens": 292, "output_tokens": 5, "cache_read_tokens": 16000, "reasoning_tokens": 0})])
 
     def test_codex_returning_to_a_rollout_reads_only_new_messages(self):
         """A path-switch regression for linked Codex call IDs; the native sub-agent recording is Open Interpreter."""
