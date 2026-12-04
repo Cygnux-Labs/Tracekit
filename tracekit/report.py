@@ -332,7 +332,7 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
             checked = [x for x in chosen if x[2]]
             if say and checked:
                 say(f"checking {len(checked)} run{'s' * (len(checked) != 1)} ({sum(x[2] for x in checked):,} records) "
-                    "with the verifier, as tracekit view does: a busy week takes minutes")
+                    "with the verifier, as tracekit view does: a busy week can take a minute")
             runs = [row for row, *_ in chosen]
             keys = None
             if size > 0 and checked:

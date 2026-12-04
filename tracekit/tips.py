@@ -1150,7 +1150,7 @@ def signed_rows(cfg, since, say=None, content=None, known=None):
                 known.update(k[1] for k in r.runs)
             if say and keys:
                 say(f"checking {len(keys)} run{'s' * (len(keys) != 1)} with the verifier, as tracekit view does: a "
-                    "busy week takes minutes")
+                    "busy week can take a minute")
             for key in keys:
                 _, code, _, records = view.check(r, *key, note[1], trust)
                 failed += bool(code)
