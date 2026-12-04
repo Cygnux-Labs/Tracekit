@@ -229,6 +229,93 @@ class TestSchemaV2(unittest.TestCase):
         s = {"type": "string", "maxLenght": 3}
         with self.assertRaisesRegex(ValueError, "maxLenght"):
             schema._check("abcd", s, s, "v", [])
+        with self.assertRaisesRegex(ValueError, "maxLenght"):
+            schema._compile(s, s, "v", True)
+
+    def test_compiled_validator_matches_reference_check(self):
+        cases = [
+            ev(),
+            {k: v for k, v in ev().items() if k != "type"},
+            ev(type_=123),
+            ev(type_="not.a.real.type"),
+            ev(data={"tool_use_id": "t1"}),
+            ev(extra_field=1),
+            ev(seq=True),
+            ev(seq=-1),
+            ev(id="not-hex"),
+            as_v1(ev(ts="2026-10-09T12:00:00.000000Z\n")),
+            "not-an-object",
+        ]
+        for case in cases:
+            with self.subTest(case=repr(case)[:80]):
+                v2 = isinstance(case, dict) and case.get("schema_version") == schema.V2
+                root = schema.schema(schema.V2 if v2 else schema.V1)
+                w_fast, w_ref, e_ref = [], [], []
+                e_fast = schema.validate(case, None if v2 else w_fast)
+                schema._check(case, root, root, "event", e_ref, None if v2 else w_ref, v2)
+                self.assertEqual(e_fast, e_ref)
+                self.assertEqual(w_fast, w_ref)
+
+    def test_verify_record_kid_dict_and_strict_json_edges(self):
+        from tracekit.format.canon import MAX_DEPTH, MAX_SAFE_INT, StrictJSONError, loads_strict
+
+        r = make_record(ev(tenant="acme", run_seq=0, run_prev_hash=H, log_id="0" * 32), SECRET)
+        verify_record(r, {crypto.spki_kid(KEY): KEY}, ALGS)
+        with self.assertRaisesRegex(RecordError, "unknown kid"):
+            verify_record(r, {"sha256:" + "0" * 64: KEY}, ALGS)
+
+        self.assertEqual(loads_strict(f"[{MAX_SAFE_INT}, {-MAX_SAFE_INT}]"), [MAX_SAFE_INT, -MAX_SAFE_INT])
+        for bad in (f"{MAX_SAFE_INT + 1}", f"{-MAX_SAFE_INT - 1}"):
+            with self.assertRaises(StrictJSONError) as ctx:
+                loads_strict(bad)
+            self.assertEqual(ctx.exception.code, "int_range")
+        with self.assertRaises(StrictJSONError) as ctx:
+            loads_strict('{"s":"\\ud800"}')
+        self.assertEqual(ctx.exception.code, "lone_surrogate")
+        with self.assertRaises(StrictJSONError) as ctx:
+            loads_strict("[" * (MAX_DEPTH + 1) + "]" * (MAX_DEPTH + 1))
+        self.assertEqual(ctx.exception.code, "depth")
+
+    def test_loads_strict_reports_first_problem_in_text_order(self):
+        from tracekit.format.canon import StrictJSONError, loads_strict
+
+        for text in ('{"a":"\\ud800","b":"\\udc01"}', '["\\ud800","\\udc01"]', '{"\\ud800":"\\udc01"}'):
+            with self.subTest(text=text):
+                with self.assertRaises(StrictJSONError) as ctx:
+                    loads_strict(text)
+                self.assertEqual(ctx.exception.code, "lone_surrogate")
+                self.assertIn("\\ud800", str(ctx.exception))
+                self.assertNotIn("\\udc01", str(ctx.exception))
+
+    def test_crypto_verify_requires_bytes_public_key(self):
+        pub = crypto.public_from_secret(SECRET)
+        sig = crypto.sign(SECRET, b"hello")
+        self.assertTrue(crypto.verify(pub, b"hello", sig))
+        if crypto.BACKEND == "cryptography" and not crypto.FORCE_PURE:
+            for bad in (32, bytearray(pub)):
+                with self.subTest(public_type=type(bad).__name__):
+                    with self.assertRaises(TypeError):
+                        crypto.verify(bad, b"hello", sig)
+                    with self.assertRaises(TypeError):
+                        crypto._verify_ed25519_strict(bad, b"hello", sig)
+
+    def test_compiled_schema_handles_recursive_ref(self):
+        rec = {
+            "$defs": {
+                "node": {
+                    "type": "object",
+                    "properties": {"v": {"type": "integer"}, "next": {"$ref": "#/$defs/node"}},
+                    "additionalProperties": False,
+                }
+            },
+            "$ref": "#/$defs/node",
+        }
+        fn = schema._compile(rec, rec, "root", True)
+        for sample in ({"v": 1, "next": {"v": 2}}, {"v": 1, "next": {"v": "bad"}}):
+            e_fast, e_ref = [], []
+            fn(sample, "root", e_fast)
+            schema._check(sample, rec, rec, "root", e_ref, None, True)
+            self.assertEqual(e_fast, e_ref)
 
 
 if __name__ == "__main__":
