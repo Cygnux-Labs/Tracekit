@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import sys
 import zipfile
 
@@ -30,7 +31,7 @@ VECTORS = os.path.join(KIT, "vectors")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, TESTS)
 import test_bundle_v2 as tb  # noqa: E402
-from factories import rewrite_bundle  # noqa: E402
+from factories import damage_crc, rewrite_bundle  # noqa: E402
 from tracekit import crypto  # noqa: E402
 from tracekit.bundle_v2 import export  # noqa: E402
 from tracekit.format import checkpoint, registry  # noqa: E402
@@ -783,6 +784,59 @@ def vectors():
     lg.final()
     case("a consume names the decision it ran under", bundle_of(lg, "approval-decision"), t, 0, "VERIFIED",
          "witnessed", decided_by="§10 (ext.approval.decision), §11 step 10")
+
+    # zip-layout rules of §9 (one bundle per rule)
+    bad_crc = os.path.join(VECTORS, "zip-bad-crc.tkb")
+    damage_crc(every, bad_crc)
+    case("entry whose bytes fail its CRC-32", bad_crc, t, 2, "UNUSABLE BUNDLE",
+         failed_check=["bundle readable"], decided_by="§9 (zip layout and limits), §11 step 2")
+
+    def zip_bytes(name, edit):
+        out = os.path.join(VECTORS, name + ".tkb")
+        with open(every, "rb") as f:
+            buf = bytearray(f.read())
+        out_bytes = edit(buf)
+        with open(out, "wb") as f:
+            f.write(out_bytes)
+        return out
+
+    def with_gap(buf):
+        cd_off = struct.unpack_from("<I", buf, len(buf) - 6)[0]
+        n0 = struct.unpack_from("<H", buf, cd_off + 28)[0]
+        second_off = struct.unpack_from("<I", buf, cd_off + 46 + n0 + 42)[0]
+        out = bytearray(buf[:second_off] + b"\x00" + buf[second_off:])
+        pos = cd_off + 1
+        end = len(out) - 22
+        idx = 0
+        while pos < end:
+            n = struct.unpack_from("<H", out, pos + 28)[0]
+            if idx >= 1:
+                old_off = struct.unpack_from("<I", out, pos + 42)[0]
+                struct.pack_into("<I", out, pos + 42, old_off + 1)
+            pos += 46 + n
+            idx += 1
+        struct.pack_into("<I", out, len(out) - 6, cd_off + 1)
+        return out
+
+    def bad_local_header(buf):
+        usize = struct.unpack_from("<I", buf, 22)[0]
+        struct.pack_into("<I", buf, 22, usize ^ 1)
+        return buf
+
+    def wrong_eocd_count(buf):
+        count = struct.unpack_from("<H", buf, len(buf) - 12)[0]
+        struct.pack_into("<HH", buf, len(buf) - 14, count + 1, count + 1)
+        return buf
+
+    for cname, vname, edit in (
+            ("a gap between two zip entries", "zip-entry-gap", with_gap),
+            ("a local header disagreeing with its central directory entry", "zip-local-header-mismatch",
+             bad_local_header),
+            ("an end record whose entry counts differ from the central directory", "zip-eocd-wrong-count",
+             wrong_eocd_count)):
+        case(cname, zip_bytes(vname, edit), t, 2, "UNUSABLE BUNDLE",
+             failed_check=["bundle readable"], decided_by="§9 (zip layout and limits), §11 step 2")
+
     shutil.rmtree(os.path.join(VECTORS, ".stores"))
 
 

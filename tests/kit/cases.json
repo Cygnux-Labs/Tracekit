@@ -156,7 +156,11 @@
   "kit/vectors/trust.json": "b0c81d58854284eaca0e2cec37846b53fd0beecb37f541ef2176566a7f1302de",
   "kit/vectors/v-float.tkb": "85a7dc87f46994a42c41510e438d2ff72f34ab723a6a6e12ea0a841d466943bd",
   "kit/vectors/workspace-effect-odd.tkb": "967d09d9d62d2b4814713a04d78b8728f348c4580d4e46d92d9b0f2e6232295b",
-  "kit/vectors/workspace-effect.tkb": "eddbc0b3c19686e349f8212e5dc497257f02e04a36e8d3d3ff3b71dc9aef40ed"
+  "kit/vectors/workspace-effect.tkb": "eddbc0b3c19686e349f8212e5dc497257f02e04a36e8d3d3ff3b71dc9aef40ed",
+  "kit/vectors/zip-bad-crc.tkb": "2f66600f4014f76b5aa399740566fa5d9790d669c6b408e4ba31515f19f999a5",
+  "kit/vectors/zip-entry-gap.tkb": "9271b997974241db1aebf82a15ba8848a96eb2503c63433967f8a386ebef8272",
+  "kit/vectors/zip-eocd-wrong-count.tkb": "906698fb1162d9b362a68476946585ced8c03076f621a1292a3356d91f1dd72b",
+  "kit/vectors/zip-local-header-mismatch.tkb": "062e8185d93194670cbd436ed794cffe313120bbff84616355f3c12191ac781c"
  },
  "cases": [
   {
@@ -1946,6 +1950,54 @@
    "level": "witnessed",
    "failed_check": null,
    "decided_by": "§10 (ext.approval.decision), §11 step 10"
+  },
+  {
+   "name": "entry whose bytes fail its CRC-32",
+   "input": "kit/vectors/zip-bad-crc.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 2,
+   "verdict": "UNUSABLE BUNDLE",
+   "level": null,
+   "failed_check": [
+    "bundle readable"
+   ],
+   "decided_by": "§9 (zip layout and limits), §11 step 2"
+  },
+  {
+   "name": "a gap between two zip entries",
+   "input": "kit/vectors/zip-entry-gap.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 2,
+   "verdict": "UNUSABLE BUNDLE",
+   "level": null,
+   "failed_check": [
+    "bundle readable"
+   ],
+   "decided_by": "§9 (zip layout and limits), §11 step 2"
+  },
+  {
+   "name": "a local header disagreeing with its central directory entry",
+   "input": "kit/vectors/zip-local-header-mismatch.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 2,
+   "verdict": "UNUSABLE BUNDLE",
+   "level": null,
+   "failed_check": [
+    "bundle readable"
+   ],
+   "decided_by": "§9 (zip layout and limits), §11 step 2"
+  },
+  {
+   "name": "an end record whose entry counts differ from the central directory",
+   "input": "kit/vectors/zip-eocd-wrong-count.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 2,
+   "verdict": "UNUSABLE BUNDLE",
+   "level": null,
+   "failed_check": [
+    "bundle readable"
+   ],
+   "decided_by": "§9 (zip layout and limits), §11 step 2"
   }
  ],
  "primitives": [
