@@ -19,7 +19,7 @@ import re
 import secrets
 import threading
 
-from tracekit import otel, otlp, privacy
+from tracekit import otel, otlp, otel_agents, privacy
 from tracekit.format.canon import MAX_SAFE_INT
 from tracekit.usage import from_otel
 
@@ -30,6 +30,48 @@ _attr = otel._attr
 
 def run_id(trace_id):
     return "otel:" + trace_id
+
+
+def agent_name(sp):
+    a = sp["attrs"]
+    name = (a.get("gen_ai.agent.name") or a.get("gen_ai.agent.id") or a.get("traceloop.entity.name")
+            or re.sub(r"^(invoke_agent|create_agent)\s*", "", sp["name"]))
+    return str(name)[:128] or "otel"
+
+
+def tree_records(kind, sp, content):
+    """[(type, data, ext)] of span `sp` for the agent tree (tracekit.otel_agents): a call's records, the first with
+    the span's parent in `ext`; for an agent span, one `ext` record with its name, id and parent; for a span of no kind
+    the signer records (`kind` None), the link `ext` record that lets a walk go through it."""
+    pid = sp["parent_span_id"]
+    if kind in ("tool", "llm"):
+        recs = [(typ, plain(data), {}) for typ, data in records(kind, sp, content)]
+        if pid:
+            recs[0] = (*recs[0][:2], {otel_agents.EXT: {"parent": pid}})
+        return recs
+    if kind == "agent":
+        a = sp["attrs"]
+        op = str(a.get("gen_ai.operation.name") or "").lower()
+        d = {"name": otel_agents.EXT, "kind": "agent", "agent": agent_name(sp),
+             "operation": op if op in ("invoke_agent", "create_agent") else "agent", "parent_span_id": pid}
+        if a.get("gen_ai.agent.id"):
+            d["agent_id"] = str(a["gen_ai.agent.id"])[:128]
+        return [("ext", d, {})]
+    return [("ext", {"name": otel_agents.EXT, "kind": "link", "parent_span_id": pid}, {})]
+
+
+def links(parents, skipped, refs):
+    """The spans of `skipped` ({span id: span} of one request: the spans the signer records no calls of) to record as
+    links: those a recorded span of the trace hangs under, directly or through other skipped spans. `parents`: the
+    parent span ids of the request's recorded spans; `refs`: the span ids earlier records of the trace name as parents."""
+    out, todo = {}, [p for p in parents if p in skipped] + [s for s in skipped if s in refs]
+    while todo:
+        s = todo.pop()
+        if s not in out:
+            out[s] = skipped[s]
+            if skipped[s]["parent_span_id"] in skipped:
+                todo.append(skipped[s]["parent_span_id"])
+    return out
 
 
 def plain(v):
@@ -79,28 +121,61 @@ def _hex(text, n):
 
 def payload(recs):
     """OTLP/JSON of one run's v2 records, in run_seq order: an invoke_agent root span and one execute_tool span per
-    (tool_use_id, attempt). An imported run keeps its trace id and its tool spans their span ids."""
+    (tool_use_id, attempt). An imported run keeps its trace id and its tool spans their span ids, and shows the agent
+    tree it recorded as the application sent it: an invoke_agent span for each agent span and a span for each link, each tool span, under the parent the
+    application named (a parent that was never received stays a missing parent, never another agent); a span with no
+    parent hangs under the run's root."""
     first = recs[0]["event"]
     rid, key = first["run_id"], f"{first['tenant']}/{first['run_id']}"
     trace = rid[5:] if first["source"] == "import" and re.fullmatch(r"otel:[0-9a-f]{32}", rid) else _hex(key, 32)
     root = _hex(key + "/root", 16)
+    imported = trace == rid[5:]
 
     def marks(r):
         e = r["event"]
         return [_attr("tracekit.entry_hash", r["hash"]), _attr("tracekit.run_seq", e["run_seq"]),
                 _attr("tracekit.tier", e.get("tier", "T1"))]
     agent = first["data"]["agent"]["name"] if first["type"] == "run.registered" else "agent"
-    spans = [{"traceId": trace, "spanId": root, "name": f"invoke_agent {agent}", "kind": 1,
+    adopted = False
+    if imported:   # the one span of the trace with no parent, when it is an agent's, is the run's span as the application sent it
+        tops = {e["span_id"]: otel_agents.info(e) for e in (r["event"] for r in recs)
+                if isinstance(e.get("span_id"), str) and otel_agents.info(e) and not otel_agents.parent_of(e)
+                and (e["type"] == "ext" or e["type"] in ("tool.call", "model.exchange"))}
+        if len(tops) == 1 and (only := next(iter(tops.items())))[1][0] == "agent":
+            root, agent, adopted = only[0], only[1][1]["agent"], True
+    named = {e["data"].get("agent") for e in (r["event"] for r in recs if imported)
+             if e["type"] == "ext" and isinstance(e.get("span_id"), str) and otel_agents.info(e)
+             and otel_agents.info(e)[0] == "agent"}
+    # the run's own root, named after the registered agent, would be a second invoke_agent of the same name beside the
+    # application's own agent span (under an HTTP root span, say), so it is the run's, not an agent's
+    own = [_attr("gen_ai.operation.name", "invoke_agent"), _attr("gen_ai.agent.name", agent)] if adopted or agent not in named else []
+    spans = [{"traceId": trace, "spanId": root, "name": f"invoke_agent {agent}" if own else "tracekit run", "kind": 1,
               "startTimeUnixNano": otel._ns(first["ts"]), "endTimeUnixNano": otel._ns(recs[-1]["event"]["ts"]),
-              "attributes": [_attr("gen_ai.operation.name", "invoke_agent"), _attr("gen_ai.agent.name", agent),
-                             _attr("tracekit.run_id", rid), _attr("tracekit.tenant", first["tenant"]),
+              "attributes": [*own, _attr("tracekit.run_id", rid), _attr("tracekit.tenant", first["tenant"]),
                              _attr("tracekit.source", first["source"]), *marks(recs[0])],
               "status": {"code": 1}}]
+    seen = {root}
+    for r in recs if imported else ():   # the application's agent and link spans, each under the parent it named
+        e = r["event"]
+        got = otel_agents.info(e) if e["type"] == "ext" and isinstance(e.get("span_id"), str) else None
+        if got is None or got[0] == "call" or e["span_id"] in seen:
+            continue
+        seen.add(e["span_id"])
+        d, up = got[1], otel_agents.parent_of(e) or root
+        if got[0] == "agent":
+            op = d["operation"] if d.get("operation") in ("invoke_agent", "create_agent") else "invoke_agent"
+            name, attrs = f"{op} {d['agent']}", [_attr("gen_ai.operation.name", op), _attr("gen_ai.agent.name", d["agent"])]
+        else:
+            name, attrs = "span", []
+        spans.append({"traceId": trace, "spanId": e["span_id"], "parentSpanId": up, "name": name, "kind": 1,
+                      "startTimeUnixNano": otel._ns(first["ts"]), "endTimeUnixNano": otel._ns(recs[-1]["event"]["ts"]),
+                      "attributes": [*attrs, _attr("tracekit.source", first["source"]), *marks(r)], "status": {"code": 1}})
     calls = collections.OrderedDict()
     for r in recs:
         e = r["event"]
         if e["type"] in ("policy.decision", "tool.call", "tool.result"):
             calls.setdefault((e["data"]["tool_use_id"], e.get("attempt", 0)), []).append(r)
+
     for (use, attempt), rs in calls.items():
         by = {r["event"]["type"]: r["event"]["data"] for r in rs}
         dec, call, res = by.get("policy.decision"), by.get("tool.call"), by.get("tool.result")
@@ -117,7 +192,7 @@ def payload(recs):
         status = {"code": 1} if res and res["ok"] else {"code": 2, "message": "error" if res else "blocked by policy"
                                                         if dec and dec["decision"] == "deny" else "no result recorded"}
         spans.append({"traceId": trace, "spanId": rs[0]["event"].get("span_id") or _hex(f"{key}/{use}/{attempt}", 16),
-                      "parentSpanId": root, "name": f"execute_tool {name}", "kind": 1,
+                      "parentSpanId": (otel_agents.parent_of(rs[0]["event"]) if imported else None) or root, "name": f"execute_tool {name}", "kind": 1,
                       "startTimeUnixNano": otel._ns(rs[0]["event"]["ts"]),
                       "endTimeUnixNano": otel._ns(rs[-1]["event"]["ts"]), "attributes": attrs, "status": status})
     return {"resourceSpans": [{"resource": {"attributes": [_attr("service.name", "tracekit")]},

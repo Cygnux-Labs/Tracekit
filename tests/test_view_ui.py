@@ -180,6 +180,56 @@ class Panels(unittest.TestCase):
             rep = mock.Mock(integrity="VERIFIED", assurance="dev", isolation=isolation, anchoring=anchored)
             self.assertIs(view.review([], rep, "verified")["same_user"], want, (isolation, anchored))
 
+    def test_an_imported_runs_review_lists_the_agents_its_application_reported_and_the_calls_in_none(self):
+        """One run per trace holds every span: the agents are read from the records, not from runs of their own."""
+        a, b, c, d = "00000000000000a1", "00000000000000a2", "00000000000000c1", "00000000000000d1"
+        recs = [v2rec(1, "run.registered", {"agent": {"name": "orchestrator"}}),
+                v2rec(2, "tool.call", {"name": "search"}, span_id=c, ext={"otel": {"parent": b}}),
+                v2rec(3, "ext", {"name": "otel", "kind": "agent", "agent": "researcher", "agent_id": None,
+                                 "operation": "invoke_agent", "parent_span_id": a}, span_id=b),
+                v2rec(4, "tool.call", {"name": "orphan"}, span_id=d, ext={"otel": {"parent": "00000000000000ff"}}),
+                v2rec(5, "ext", {"name": "otel", "kind": "agent", "agent": "orchestrator", "agent_id": None,
+                                 "operation": "invoke_agent", "parent_span_id": None}, span_id=a)]
+        rev = view.review(recs, mock.Mock(integrity="VERIFIED", assurance="dev"), "verified")
+        self.assertEqual(rev["otel"], {"agents": [{"id": b, "name": "researcher", "parent": a, "depth": 1, "calls": 1},
+                                                  {"id": a, "name": "orchestrator", "parent": None, "depth": 0, "calls": 0}],
+                                       "more": 0, "top": 0, "unseen": 1})
+        self.assertNotIn("otel", view.review(recs[:1], mock.Mock(integrity="VERIFIED", assurance="dev"), "verified"))
+
+    def test_the_run_list_shows_an_imported_runs_agents_as_rows_under_it(self):
+        needs_node(self)
+        out = json.loads(page_js(["esc", "plural", "indent", "treeOrder", "otelRows"], """
+            const o = { agents: [{ id: "b", name: "researcher", parent: "a", depth: 1, calls: 3 },
+                                 { id: "a", name: "<orchestrator>", parent: null, depth: 0, calls: 5 }], more: 2, top: 1, unseen: 4 };
+            const rows = otelRows({ otel: o }), none = [otelRows({}), otelRows({ otel: { agents: [], more: 0, top: 0, unseen: 0 } })];
+            process.stdout.write(JSON.stringify({ rows, none }));"""))
+        rows = [(m[0], html.unescape(re.sub(r"<[^>]+>", "", m[1])).replace("└ ", "").split("reported by")[0].strip())
+                for m in re.findall(r'<div class="run otel" style="padding-left:(\d+)px">(.*?)</div>', out["rows"])]
+        self.assertEqual(rows, [("22", "<orchestrator> 5 calls"), ("36", "researcher 3 calls"),
+                                ("22", "2 more agents not listed"), ("22", "1 call under no agent"),
+                                ("22", "4 calls whose parent span was not received")])
+        self.assertNotIn("<orchestrator>", out["rows"])
+        self.assertEqual(out["none"], ["", ""])
+
+    def test_an_imported_runs_call_count_says_what_it_counts(self):
+        """The run said "0 calls" over an agent tree that lists 7: the signer decided none, the application reported seven."""
+        needs_node(self)
+        out = json.loads(page_js(["plural", "otelCalls", "runCalls"], """
+            const o = { agents: [{ calls: 2 }, { calls: 2 }, { calls: 1 }, { calls: 2 }], more: 0, top: 0, unseen: 0 };
+            process.stdout.write(JSON.stringify([runCalls({ otel: o }, 0), runCalls({ otel: { ...o, more: 3, top: 1 } }, 2),
+                                                 runCalls({}, 1), runCalls({ otel: { agents: [], more: 0, top: 0, unseen: 0 } }, 0)]));"""))
+        self.assertEqual(out, ["0 decided · 7 reported by the application", "2 decided · 8+ reported by the application",
+                               "1 call", "0 calls"])
+
+    def test_an_imported_runs_review_sentence_counts_the_same_way_as_its_header(self):
+        """The run's DETAIL said "Verified. 0 calls." while its header said 7 reported by the application."""
+        needs_node(self)
+        out = json.loads(page_js(["plural", "otelCalls", "runCalls", "runSentence"], """
+            const S = { actList: [], recs: [] }, STOPPED = "", heldCall = () => false, ANSWER = {}, lastAnswer = () => "", ended = () => false, appPill = x => x, OPENHOLD = "";
+            const o = { agents: [{ calls: 2 }, { calls: 2 }, { calls: 1 }, { calls: 2 }], more: 0, top: 0, unseen: 0 };
+            process.stdout.write(JSON.stringify([runSentence({ verdict: "verified", otel: o }), runSentence({ verdict: "verified" })]));"""))
+        self.assertEqual(out, ["Verified. 0 decided · 7 reported by the application.", "Verified. 0 calls."])
+
     def test_the_tree_puts_each_after_its_parent_and_keeps_orphans_and_loops(self):
         """Panel 1 listed runs by time and sub-agents one level under main: who started whom was not shown."""
         needs_node(self)
@@ -961,7 +1011,7 @@ class Permissions(unittest.TestCase):
                                                  callState(ok), didFact(ok)[0], callSentence(ok)]));"""))
         # read as the page reads records as they arrive: the note files the word with its call, before the result
         read = json.loads(page_js(["tuid", "FIELD", "FILE_TOOLS", "subject", "rel", "ANSWER", "lastAnswer", "ended", "heldCall", "used", "foldsOf",
-                                   "FOLDS", "callKey", "actsOf", "latestAct", "couldRun", "callState", "ingest", "appPill", "OPENHOLD", "plural", "runSentence"], f"""
+                                   "FOLDS", "callKey", "actsOf", "latestAct", "couldRun", "callState", "ingest", "appPill", "OPENHOLD", "plural", "otelCalls", "runCalls", "runSentence"], f"""
             const S = {{ recs: [], sessions: new Map(), agents: new Map(), actions: new Map(), actList: [], alerts: [], tape: [], files: new Map(),
                         tools: new Map(), spawnQ: [], cited: new Map(), effects: new Map(), gaps: 0, firstTs: null, lastTs: null }};
             const agents = {{}}, agentOf = r => agents[r.session_id] ??= {{ session: r.session_id, actions: 0, blocked: 0, flags: 0, errors: 0 }};
@@ -3837,7 +3887,7 @@ class ApproveThenRetry(unittest.TestCase):
         needs_node(self)
         recs = retried("fin") + retried("open", final=False)
         out = json.loads(page_js(["tuid", "FIELD", "FILE_TOOLS", "subject", "rel", "ANSWER", "lastAnswer", "ended", "heldCall",
-                                  "used", "foldsOf", "FOLDS", "callKey", "actsOf", "latestAct", "couldRun", "callState", "ingest", "wfBars", "OPENHOLD", "plural", "runSentence", "permOf"], f"""
+                                  "used", "foldsOf", "FOLDS", "callKey", "actsOf", "latestAct", "couldRun", "callState", "ingest", "wfBars", "OPENHOLD", "plural", "otelCalls", "runCalls", "runSentence", "permOf"], f"""
             const S = {{ recs: [], sessions: new Map(), agents: new Map(), actions: new Map(), actList: [], alerts: [], tape: [], files: new Map(),
                         tools: new Map(), spawnQ: [], cited: new Map(), effects: new Map(), gaps: 0, firstTs: null, lastTs: null }};
             const agents = {{}}, agentOf = r => agents[r.session_id] ??= {{ session: r.session_id, actions: 0, blocked: 0, flags: 0, errors: 0 }};
@@ -3872,7 +3922,7 @@ class ApproveThenRetry(unittest.TestCase):
         recs = retried("lg", again="c1")
         out = json.loads(page_js(["reset", "tuid", "FIELD", "FILE_TOOLS", "subject", "rel", "ANSWER", "lastAnswer", "ended",
                                   "heldCall", "used", "foldsOf", "FOLDS", "callKey", "actsOf", "latestAct", "couldRun", "callState", "ingest", "accept", "rebuild", "runRows",
-                                  "inScope", "OPENHOLD", "plural", "runSentence", "permOf"], f"""
+                                  "inScope", "OPENHOLD", "plural", "otelCalls", "runCalls", "runSentence", "permOf"], f"""
             let S; reset();
             const agents = {{}}, agentOf = r => agents[r.session_id] ??= {{ session: r.session_id, actions: 0, blocked: 0, flags: 0, errors: 0 }};
             const sessionOf = r => S.sessions.get(r.session_id) ?? S.sessions.set(r.session_id, {{ prompts: [], end: null }}).get(r.session_id);
@@ -4075,7 +4125,7 @@ class ApproveThenRetry(unittest.TestCase):
     def test_a_runs_held_count_is_its_reviews_held_calls(self):
         """RUNS, panel 1, the run header and the review's POLICY counted HELD by decisions: two for one held call."""
         needs_node(self)
-        out = page_js(["esc", "plural", "runHeld", "runLength", "runName", "renderRuns"], """
+        out = page_js(["esc", "plural", "runHeld", "runLength", "runName", "otelCalls", "runCalls", "otelRows", "renderRuns"], """
             const RUNS = new Map([["r1", { id: "r1", agent: "claude-code", first_ts: "2026-10-29T08:00:00Z", last_ts: "2026-10-29T08:01:00Z",
                                            state: "final", verdict: "verified", decisions: { ask: 2 }, holds: { "approved · ran": 1 } }]]);
             let PAGE = "desk", scope = null; const el = {}, $ = id => el[id] ??= {}, put = (id, h) => { el[id] = { innerHTML: h }; };
@@ -4375,7 +4425,7 @@ class FinalQA(unittest.TestCase):
 
     def test_a_runs_list_says_1_gap_and_1_call(self):
         needs_node(self)
-        out = page_js(["esc", "plural", "runHeld", "runLength", "runName", "renderRuns"], """
+        out = page_js(["esc", "plural", "runHeld", "runLength", "runName", "otelCalls", "runCalls", "otelRows", "renderRuns"], """
             const RUNS = new Map([["r1", { id: "r1", agent: "coder", first_ts: "2026-10-29T08:00:00Z", last_ts: "2026-10-29T08:01:00Z",
                                            state: "final", verdict: "verified", decisions: { allow: 1 }, gaps: { signer_unavailable: 1 } }]]);
             let PAGE = "desk", scope = null; const el = {}, $ = id => el[id] ??= {}, put = (id, h) => { el[id] = { innerHTML: h }; };
@@ -4455,7 +4505,7 @@ class RunChip(unittest.TestCase):
         """A run waiting for its re-check after the store's bytes changed read "Pending: no checkpoint covers this run's
         last record yet", as a run no checkpoint covers does."""
         needs_node(self)
-        out = json.loads(page_js(["runSentence"], """
+        out = json.loads(page_js(["plural", "otelCalls", "runCalls", "runSentence"], """
             process.stdout.write(JSON.stringify([
               runSentence({ verdict: "pending", integrity: "RE-CHECKING: the store's bytes changed after they were read" }),
               runSentence({ verdict: "pending" })]));"""))
@@ -4468,7 +4518,7 @@ class RunChip(unittest.TestCase):
         needs_node(self)
         changed = ("the witness's (witness.example.org/w1) cosignature doesn't match this log: the log was changed after "
                    "the witness saw it, or the cosignature is damaged")
-        out = json.loads(page_js(["failLines", "runSentence"], f"""
+        out = json.loads(page_js(["failLines", "plural", "otelCalls", "runCalls", "runSentence"], f"""
             process.stdout.write(JSON.stringify([
               runSentence({{ verdict: "failed", anchoring: {json.dumps("FAILED: " + changed + ".")},
                              report: "[FAIL] checkpoint — bad cosignature from pinned witness.example.org/w1\\n" }}),
@@ -4481,7 +4531,7 @@ class RunChip(unittest.TestCase):
         review), EVIDENCE's stamp, HORIZON's HUD, ALL RUNS' count and the review's summary still read VERIFIED."""
         needs_node(self)
         out = json.loads(page_js(["esc", "sameSigner", "SAME_USER", "vchip", "tuid", "WALK_MAX", "evidenceOf", "hzChain", "plural", "verifiedCount",
-                                  "heldCall", "runSentence"], """
+                                  "heldCall", "otelCalls", "runCalls", "runSentence"], """
             const S = { actions: new Map(), actList: [], recs: [] }, seen = [];
             let STOPPED = "";
             for (const s of ["", "verification stopped: the store can't be checked"]) {

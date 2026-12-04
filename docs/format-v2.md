@@ -435,6 +435,17 @@ the `approval.harness` record sets the call's run labels itself, and the `run.la
 `app_allowed: true` (a format 1.9 field, which raises `verifier_min_version` to `1.9.0` through the version table
 because older verifiers do not read `ext.approval.harness` as a label source).
 
+`ext.otel` (1.9.0, [OpenTelemetry](otel.md#receiving-traces-tier-t3-import)): what an OTLP import records of a trace's
+agent tree, with `source: import`, `tier: T3` and the span's `span_id`. On a `tool.call` or `model.exchange` it is
+`ext: {otel: {parent}}`, the parent span's id, on the span's first record. As an `ext` record it is
+`{name: otel, kind: agent, agent, agent_id?, operation, parent_span_id?}` for an agent span (`operation` is `invoke_agent`
+or `create_agent`), or `{name: otel, kind: link, parent_span_id}` for a span of no kind that a recorded span hangs under (`parent_span_id`
+is null when the span is a root). A span id is one kind and, for an agent, one name, with one parent: the signer refuses a span id that
+arrives again as another.
+The span ids are the application's, with the tier's weight: it says what the application reported of which span began
+under which, and nothing more. A verifier that reads it adds an `otel import` informational line; the bundle needs a
+verifier from 1.4.0 for the `ext` slot.
+
 ## 4. Records and the signature message
 
 A record is one line of JSON:
@@ -799,6 +810,9 @@ a new critical row, so a verifier from 1.4.0 on keeps verifying later bundles:
   `verifier_min_version` on `1.9.0` and older verifiers report `UNVERIFIABLE`, keeping `ext` non-critical); a verifier
   that reads it adds an `app approvals` line (`n held call(s) ran after the person allowed them in the app's own
   prompt`, a warning when a record is not as the signer writes it).
+- `otel` is non-critical: it is the application's report of its own span tree, beside records that stay true without it
+  (each span was received and recorded in the trace's run); a verifier that reads it adds an `otel import` informational
+  line (`n record(s) carry ext.otel`, a warning when a record is not as the signer writes it).
 - `box` is non-critical: a box channel's run records `signer_isolation: unknown`, so a verifier that doesn't read the
   label claims nothing for it; one that reads it adds a `boxed agent` line, which narrows what the run proves (against
   the boxed agent only) and never widens it.

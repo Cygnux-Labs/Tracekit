@@ -102,9 +102,12 @@ VERSIONS = {
     # run.label.app_allowed, when a run.label cites it in place of an executed_against_policy gap (older verifiers do
     # not read ext.approval.harness as a label source; a signer that is not same-user still writes the gap);
     # spool.window and spool.event: the hook's account of the calls it kept while the signer was down (the signer writes
-    # them from the hook's spool call, after the gap the skipped client_seq values make)
+    # them from the hook's spool call, after the gap the skipped client_seq values make); otel, what an OTLP import
+    # records of its span tree (ext.otel on calls, ext otel agent and link records), the application's report beside the
+    # signed records
     "1.9.0": {"types": [], "fields": {"run.label": ["app_allowed"]}, "values": {},
-              "ext": ["workspace.effect", "approval.harness", "spool.window", "spool.event"]},
+              "ext": ["workspace.effect", "approval.harness", "spool.window", "spool.event",
+              "otel"]},
 }
 # the version that added the non-critical slot: an `ext` field on any record, and the `ext` record type. A record that
 # uses it needs that version (an older one fails its schema); a verifier from it on checks the record's signature, chain
