@@ -37,7 +37,7 @@ def bash(command: str) -> str:
     """Run a shell command."""
     return f"ran {command}"
 
-agent = create_agent("openai:gpt-5", [bash])
+agent = create_agent("openai:gpt-6.2-sol", [bash])
 print(agent.invoke({"messages": [("user", "Use the Bash tool to list the files here.")]})["messages"][-1].content)
 ```
 

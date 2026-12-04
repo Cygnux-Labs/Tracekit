@@ -30,7 +30,7 @@ VECTORS = os.path.join(KIT, "vectors")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, TESTS)
 import test_bundle_v2 as tb  # noqa: E402
-from factories import rewrite_bundle  # noqa: E402
+from factories import damage_crc, rewrite_bundle  # noqa: E402
 from tracekit import crypto  # noqa: E402
 from tracekit.bundle_v2 import export  # noqa: E402
 from tracekit.format import checkpoint, registry  # noqa: E402
@@ -819,6 +819,13 @@ def vectors():
     lg.final()
     case("a consume names the decision it ran under", bundle_of(lg, "approval-decision"), t, 0, "VERIFIED",
          "witnessed", decided_by="§10 (ext.approval.decision), §11 step 10")
+
+    # zip layout (§9)
+    bad_crc = os.path.join(VECTORS, "zip-bad-crc.tkb")
+    damage_crc(every, bad_crc)
+    case("an entry whose data doesn't match its CRC-32", bad_crc, t, 2, "UNUSABLE BUNDLE",
+         failed_check=["bundle readable"],
+         decided_by="§9 (zip layout: each entry's data matches its CRC-32), §11 step 2")
     shutil.rmtree(os.path.join(VECTORS, ".stores"))
 
 

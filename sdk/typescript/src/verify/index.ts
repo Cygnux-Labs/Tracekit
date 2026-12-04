@@ -15,8 +15,8 @@
  * per name; it interprets `amended` (the fields an LLM gateway changed in a request to show reasoning),
  * `openshell.policy` (OpenShell's sandbox policy changes, from the OpenShell middleware's OCSF import), `box` (a
  * Tracekit Box box's run label) and `intent.grant`, `intent.revoked` and `grant` (intent grants and the calls they
- * released), `workspace.effect` (the files the hook saw change around a call) and `approval.harness` (a held call the
- * app's own prompt allowed, as the app said).
+ * released), `workspace.effect` (the files the hook saw change around a call), `approval.harness` (a held call the
+ * app's own prompt allowed, as the app said) and `otel` (what an OTLP import records of its span tree).
  * `verify(bundle, null)` (no trust config) checks what needs no pinned key and is never VERIFIED. web.ts is this
  * verifier as a browser page (verify.html).
  */
@@ -805,6 +805,75 @@ function checkWorkspaceEffect(rep: Report, events: J[]) {
     .slice(0, 20), true);
 }
 
+const OTEL_EXT = "otel";
+const SPAN_ID = /^[0-9a-f]{16}$/u;
+
+/** What an imported record `e` says about the span tree (tracekit/otel_agents.py `info`). */
+function otelInfo(e: J): [string, J] | null {
+  const t = get(e, "type"), d = get(e, "data");
+  if (!isObj(d)) return null;
+  if (t === "ext") {
+    if (get(d, "name") === OTEL_EXT && (get(d, "kind") === "agent" || get(d, "kind") === "link")) return [str(d.kind), d];
+    return null;
+  }
+  if (t === "tool.call" || t === "model.exchange") {
+    const x = isObj(get(e, "ext")) ? get(e, "ext") : null;
+    const ot = x && isObj(x[OTEL_EXT]) ? x[OTEL_EXT] : null;
+    const parent = ot && typeof get(ot, "parent") === "string" ? ot.parent : null;
+    return ["call", { parent_span_id: parent }];
+  }
+  return null;
+}
+
+/** Whether `e` carries ext.otel as the OTLP import signer writes it. */
+export function otelShape(e: J): string | null {
+  if (typeof get(e, "span_id") !== "string") return null;
+  const got = otelInfo(e);
+  if (got === null) return null;
+  const [kind, d] = got;
+  if (kind === "call") {
+    if (get(e, "type") !== "tool.call" && get(e, "type") !== "model.exchange") return null;
+    if (get(e, "source") !== "import") return null;
+    const ext = get(e, "ext");
+    if (!isObj(ext) || !Object.hasOwn(ext, OTEL_EXT))
+      return d.parent_span_id ? null : "call";
+    const ot = ext[OTEL_EXT];
+    if (!isObj(ot) || Object.keys(ot).some((k) => k !== "parent")) return null;
+    const p = get(ot, "parent");
+    return p === undefined || p === null || (typeof p === "string" && SPAN_ID.test(p)) ? "call" : null;
+  }
+  if (kind === "agent") {
+    if (get(e, "type") !== "ext" || get(e, "source") !== "import") return null;
+    const agent = get(d, "agent");
+    const op = get(d, "operation");
+    if (typeof agent !== "string" || !agent || [...agent].length > 128) return null;
+    if (op !== "invoke_agent" && op !== "create_agent" && op !== "agent") return null;
+    const p = get(d, "parent_span_id");
+    if (p !== undefined && p !== null && (typeof p !== "string" || !SPAN_ID.test(p))) return null;
+    const aid = get(d, "agent_id");
+    if (aid !== undefined && aid !== null && (typeof aid !== "string" || !aid || [...aid].length > 128)) return null;
+    return "agent";
+  }
+  const parent = get(d, "parent_span_id");
+  return get(e, "type") === "ext" && get(e, "source") === "import"
+    && isObj(d) && Object.hasOwn(d, "parent_span_id")
+    && (parent === null || (typeof parent === "string" && SPAN_ID.test(parent))) ? "link" : null;
+}
+
+/** ext.otel (1.9.0): what an OTLP import records of a trace's agent tree. */
+function checkOtel(rep: Report, events: J[]) {
+  const shaped = events.map((e) => ({ e, s: otelShape(e) }));
+  const bad = shaped.filter(({ s }) => s === null).map(({ e }) => e);
+  const good = shaped.filter(({ s }) => s !== null);
+  const n = new Map<string, number>();
+  for (const { s } of good) n.set(s!, (n.get(s!) ?? 0) + 1);
+  rep.check("otel import", bad.length === 0,
+    `${good.length} record(s) carry ext.otel (${n.get("agent") ?? 0} agent, ${n.get("link") ?? 0} link, `
+    + `${n.get("call") ?? 0} call parent): the application's report of its span tree, not checked for truth`,
+    bad.map((e) => `seq ${str(get(e, "seq"))}: ext.otel is not an OpenTelemetry import the signer records`)
+      .slice(0, 20), true);
+}
+
 /**
  * The data of `e` when it is an approval.harness record as the signer writes it (SignerService._complete): an `ext`
  * record, source signer, with the call's tool_call_id, source `hook`, the app's name, via `prompt` and whether the
@@ -833,6 +902,42 @@ function checkApprovalHarness(rep: Report, events: J[]) {
     + "Tracekit approval",
   bad.map((e) => `seq ${str(get(e, "seq"))}: ext.approval.harness is not an app approval the signer writes`)
     .slice(0, 20), true);
+}
+
+/**
+ * ext.constraint.lifted (1.9.0): a later prompt of the person ended a live constraint, as the hook reported it
+ * (SignerService._constraint_lift). Each names a constraint.added of its run of the same kind (constraint_seq), lifted
+ * once, and cites the person's prompt: a trusted input.observed of a UserPromptSubmit in its run, after that
+ * constraint and before the lift (`events` holds both kinds too). Client-reported, so the agent's own process could
+ * have sent one: TK-X204 reads lifts from the prompts, not from this record. Any other shape is a warning.
+ */
+function checkConstraintLifted(rep: Report, events: J[]) {
+  const key = (run: J, seq: J) => JSON.stringify([run ?? null, seq ?? null]);
+  const by = new Map(events.filter((e) => ["constraint.added", "input.observed"].includes(get(e, "type")))
+    .map((e) => [key(get(e, "run_id"), get(e, "run_seq")), e]));
+  const lifts = events.filter((e) => get(e, "type") === "ext" && get(get(e, "data") ?? {}, "name") === "constraint.lifted");
+  const seen = new Set<string>(), bad: J[] = [];
+  for (const e of lifts) {
+    const d = get(e, "data"), at = get(e, "run_seq"), k = key(get(e, "run_id"), get(d, "constraint_seq"));
+    if (!Number.isInteger(get(d, "constraint_seq")) || !Number.isInteger(get(d, "cites"))) {   // no bool, no list
+      bad.push(e);
+      continue;
+    }
+    const added = by.get(k), said = by.get(key(get(e, "run_id"), get(d, "cites")));
+    const ok = added !== undefined && get(added, "type") === "constraint.added"
+      && get(get(added, "data") ?? {}, "kind") === get(d, "kind") && said !== undefined
+      && get(said, "type") === "input.observed" && get(get(said, "data") ?? {}, "trust") === "trusted"
+      && typeof get(get(said, "data") ?? {}, "source") === "string"
+      && get(get(said, "data") ?? {}, "source").endsWith(":UserPromptSubmit")
+      && Number.isInteger(at) && get(added, "run_seq") < get(said, "run_seq") && get(said, "run_seq") < at
+      && !seen.has(k);
+    seen.add(k);
+    if (!ok) bad.push(e);
+  }
+  rep.check("constraint lifts", bad.length === 0,
+    `${lifts.length - bad.length} live constraint(s) lifted by a later prompt of the person, as their client reported it`,
+  bad.map((e) => `seq ${str(get(e, "seq"))}: ext.constraint.lifted names no earlier constraint of its run with a `
+    + "person's prompt between them").slice(0, 20), true);
 }
 
 const SP_INTEGRITY = /^(ok|seal bad|(truncated|edited) at \d+)$/u, SP_TS = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/u;
@@ -1349,7 +1454,7 @@ const EXT_CHECKS = new Map<string, ExtCheck>([["amended", checkAmended], ["opens
   ["box", checkBox], ["approval.decision", checkApprovalDecision], ["intent.grant", checkGrants],
   ["intent.revoked", checkGrants], ["grant", checkGrants], ["workspace.effect", checkWorkspaceEffect],
   ["approval.harness", checkApprovalHarness], ["spool.window", checkSpoolRecords],
-  ["spool.event", checkSpoolRecords]]);
+  ["spool.event", checkSpoolRecords], ["otel", checkOtel], ["constraint.lifted", checkConstraintLifted]]);
 const MAX_UNREAD = 20;   // `not interpreted` lines, one per ext name; the rest on one line
 /** A run's problems past which its later records go unchecked: forged records cost a verifier little. */
 const RUN_PROBLEMS = 20;
@@ -1434,7 +1539,9 @@ export async function checkExt(rep: Report, events: J[], full: J, floats: Floats
   const also = new Map<ExtCheck, J[]>([[checkGrants, events.filter(tkGrant)],
     [checkSpoolRecords, carry.has("spool.window") || carry.has("spool.event")
       ? events.filter((e) => get(e, "type") === "capture.gap") : []],
-    [checkApprovalDecision, events.filter((e) => get(e, "type") === "policy.decision")]]);
+    [checkApprovalDecision, events.filter((e) => get(e, "type") === "policy.decision")],
+    [checkConstraintLifted, carry.has("constraint.lifted")
+      ? events.filter((e) => ["constraint.added", "input.observed"].includes(get(e, "type"))) : []]]);
   const run = async (f: ExtCheck) => {   // once, over the records of every name it reads and what it reads beside them
     done.add(f);
     await f(rep, [...new Set([...[...carry].filter(([k]) => EXT_CHECKS.get(k) === f).flatMap(([, v]) => v),

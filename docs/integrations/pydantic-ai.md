@@ -25,7 +25,7 @@ from tracekit.integrations.pydantic_ai import Tracekit
 from tracekit.sdk.client import Client
 
 with Client().run(agent="support-agent") as run:
-    agent = Agent("openai:gpt-5", tools=[close_account], capabilities=[Tracekit(run)])
+    agent = Agent("openai:gpt-6.2-sol", tools=[close_account], capabilities=[Tracekit(run)])
     agent.run_sync("close ACC-9")
 ```
 

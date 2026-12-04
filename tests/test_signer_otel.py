@@ -4,7 +4,9 @@ closing), the hardened wire decoder, and span export of v2 runs (`tracekit expor
 import http.client
 import json
 import os
+import random
 import shutil
+import subprocess
 import threading
 import time
 import unittest
@@ -14,11 +16,13 @@ from unittest import mock
 import test_signer_service as ts
 from factories import wait_for
 from test_otlp import TRACE, agent_trace, payload, span
-from tracekit import cli, otlp_wire, schema
+from tracekit import cli, otel_agents, otlp_wire, schema
 from tracekit.identity.base import CallerIdentity
 from tracekit.signer import otel as signer_otel
 from tracekit.signer import service as svc
+from tracekit.signer.quotas import Limits
 from tracekit.signer.rpc_schema import RPCError
+from tracekit.storage import file as file_storage
 from tracekit.verify import v2
 
 APP = CallerIdentity("token", "http", True)
@@ -177,7 +181,7 @@ class TestImport(Signer):
                                                     "run.closing", "run.final"])
         self.assertEqual(run[-2]["data"]["reason"], "idle_timeout")
         self.assertNotIn("coverage", run[-1]["data"])   # an import is not reconciled
-        self.assertEqual(self.post(s, json.dumps(agent_trace()).encode())[1]["partialSuccess"]["rejectedSpans"], "2")
+        self.assertEqual(self.post(s, json.dumps(agent_trace()).encode())[1]["partialSuccess"]["rejectedSpans"], "3")
 
     def test_a_traces_root_span_closes_its_run(self):
         """agentgateway sends each MCP request as a trace of its own: a run open per trace until idle_s would spend
@@ -271,6 +275,471 @@ class TestImport(Signer):
         self.assertEqual(self.events("run.registered"), [])
 
 
+def agent(sid, name, parent, start, end, op="invoke_agent"):
+    return span(sid, f"{op} {name}", {"gen_ai.operation.name": op, "gen_ai.agent.name": name,
+                                      "gen_ai.agent.id": "id-" + name}, parent=parent, start=start, end=end)
+
+
+def tool(sid, parent, start, end, name="search"):
+    return span(sid, f"execute_tool {name}", {"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": name,
+                                              "gen_ai.tool.call.id": "call-" + sid,
+                                              "gen_ai.tool.call.arguments": json.dumps({"q": "x"}),
+                                              "gen_ai.tool.call.result": "ok"}, parent=parent, start=start, end=end)
+
+
+def chat(sid, parent, start, end):
+    return span(sid, "chat gpt-4o", {"gen_ai.operation.name": "chat", "gen_ai.provider.name": "openai",
+                                     "gen_ai.request.model": "gpt-4o"}, parent=parent, start=start, end=end)
+
+
+ORCH, RESEARCH, WRITER, CHECKER, RUNNING = (f"{n:016x}" for n in (0xa1, 0xa2, 0xa3, 0xa4, 0xb1))
+# who made each call, by the spans: an orchestrator that asks for a tool itself and starts two sub-agents; the first
+# has a framework span ("running tools") between it and its tool call, and a sub-agent of its own
+CALLS = {"00000000000000c0": ORCH, "00000000000000d0": ORCH, "00000000000000c1": RESEARCH,
+         "00000000000000d1": RESEARCH, "00000000000000d3": CHECKER, "00000000000000c2": WRITER,
+         "00000000000000d2": WRITER}
+
+
+def nested():
+    """The spans of a nested agent trace in the order they start (an exporter sends each when it ends: `ended`)."""
+    return [
+        agent(ORCH, "orchestrator", None, 0, 100),
+        chat("00000000000000c0", ORCH, 1, 5),
+        tool("00000000000000d0", ORCH, 6, 9, "delegate"),
+        agent(RESEARCH, "researcher", ORCH, 10, 40),
+        chat("00000000000000c1", RESEARCH, 11, 15),
+        span(RUNNING, "running tools", {}, parent=RESEARCH, start=16, end=30),
+        tool("00000000000000d1", RUNNING, 17, 20),
+        agent(CHECKER, "fact-checker", RESEARCH, 31, 39),
+        tool("00000000000000d3", CHECKER, 32, 35, "check"),
+        agent(WRITER, "writer", ORCH, 50, 90),
+        chat("00000000000000c2", WRITER, 51, 55),
+        tool("00000000000000d2", WRITER, 56, 60, "write")]
+
+
+def ended(spans):
+    """`spans` in the order an exporter sends them: each when it ends."""
+    return sorted(spans, key=lambda x: int(x["endTimeUnixNano"]))
+
+
+class TestAgents(Signer):
+    def tree(self):
+        """The agent tree read from the records of the trace's run (tracekit.otel_agents)."""
+        return otel_agents.build(self.events())
+
+    def placed(self):
+        """{span id of a call: the span id of the agent it is under} from the records."""
+        return {sid: w[1] for sid, w in self.tree()["calls"].items() if w[0] == "agent"}
+
+    def shape(self):
+        """{agent span id: (name, the agent span id above it)}."""
+        return {sid: (a["name"], a["parent"]) for sid, a in self.tree()["agents"].items()}
+
+    SHAPE = {ORCH: ("orchestrator", None), RESEARCH: ("researcher", ORCH), CHECKER: ("fact-checker", RESEARCH),
+             WRITER: ("writer", ORCH)}
+
+    def feed(self, s, groups):
+        """Post `groups` of spans, one request each, reopening the signer where a group is None."""
+        for g in groups:
+            if g is None:
+                s.close()
+                s = self.open()
+            else:
+                self.assertEqual(self.post(s, body(*g)), (200, {}))
+        return s
+
+    def test_a_nested_agent_trace_is_one_run_and_the_records_hold_the_tree(self):
+        s = self.open()
+        self.assertEqual(self.post(s, body(*nested())), (200, {}))
+        self.assertEqual([e["run_id"] for e in self.events("run.registered")], [f"otel:{TRACE}"])
+        self.assertEqual((self.shape(), self.placed()), (self.SHAPE, CALLS))
+        for e in self.events():
+            self.assertEqual(schema.validate(e), [], e["type"])
+        for e in self.events("tool.call") + self.events("model.exchange") + self.events("ext"):
+            self.assertEqual((e["source"], e["tier"]), ("import", "T3"), e["type"])
+        agents = {e["span_id"]: e["data"] for e in self.events("ext") if e["data"]["kind"] == "agent"}
+        self.assertEqual(agents[RESEARCH], {"name": "otel", "kind": "agent", "agent": "researcher",
+                                            "agent_id": "id-researcher", "operation": "invoke_agent",
+                                            "parent_span_id": ORCH})
+        self.assertEqual(agents[ORCH]["parent_span_id"], None)
+        self.assertEqual({e["span_id"]: e["ext"] for e in self.events("tool.call")}["00000000000000d1"],
+                         {"otel": {"parent": RUNNING}})
+        self.assertNotIn("ext", self.events("tool.result")[0])
+        links = [e for e in self.events("ext") if e["data"]["kind"] == "link"]   # the framework span the walk goes through
+        self.assertEqual([(e["span_id"], e["data"]["parent_span_id"]) for e in links], [(RUNNING, RESEARCH)])
+        self.assertEqual(self.tree()["links"], 1)
+
+    def test_spans_sent_one_per_request_in_end_order_land_in_the_same_tree(self):
+        """SimpleSpanProcessor: each call reaches the signer before its agent span."""
+        s = self.open()
+        self.feed(s, [[sp] for sp in ended(nested())])
+        self.assertEqual((self.shape(), self.placed()), (self.SHAPE, CALLS))
+        self.assertEqual(len(self.events("run.registered")), 1)
+
+    def test_calls_in_one_batch_and_their_agent_span_in_the_next(self):
+        s = self.open()
+        spans = nested()
+        calls, agents = [x for x in spans if x["spanId"] not in self.SHAPE], [x for x in spans if x["spanId"] in self.SHAPE]
+        self.feed(s, [calls])
+        self.assertEqual(self.placed(), {})   # no agent span yet: every call is plainly outside the tree ...
+        self.assertEqual({w[0] for w in self.tree()["calls"].values()}, {"unseen"})
+        self.feed(s, [agents])
+        self.assertEqual((self.shape(), self.placed()), (self.SHAPE, CALLS))   # ... and the tree builds when it arrives
+
+    def test_the_same_split_across_a_signer_restart(self):
+        spans = nested()
+        calls, agents = [x for x in spans if x["spanId"] not in self.SHAPE], [x for x in spans if x["spanId"] in self.SHAPE]
+        for snapshot in (True, False):
+            with self.subTest(snapshot=snapshot):
+                self.dir = ts.tmpdir(self)
+                s = self.open()
+                s = self.feed(s, [calls, None])
+                if not snapshot:   # replay the log in full
+                    shutil.rmtree(os.path.join(self.dir, "store", "snapshots"), ignore_errors=True)
+                    s.close()
+                    s = self.open()
+                self.feed(s, [agents])
+                self.assertEqual((self.shape(), self.placed()), (self.SHAPE, CALLS))
+                self.assertEqual(len(self.events("run.registered")), 1)
+
+    def test_a_framework_span_sent_after_the_calls_under_it_is_still_recorded_as_a_link(self):
+        """The span between a call and its agent (a request later, and a restart later) is named by a record of the run,
+        so it is recorded when it arrives; a span nothing hangs under is not."""
+        spans = nested()
+        late, stray = [x for x in spans if x["spanId"] == RUNNING], span("00000000000000f0", "GET /x", {}, parent=ORCH)
+        rest = [x for x in spans if x["spanId"] != RUNNING]
+        first, last = [x for x in rest if x["spanId"] != RESEARCH], [x for x in rest if x["spanId"] == RESEARCH]
+        for snapshot in (True, False):   # the set of parents the records name comes back from the snapshot, or the replay
+            with self.subTest(snapshot=snapshot):
+                self.dir = ts.tmpdir(self)
+                s = self.feed(self.open(), [first])
+                s.close()
+                if not snapshot:
+                    shutil.rmtree(os.path.join(self.dir, "store", "snapshots"), ignore_errors=True)
+                self.feed(self.open(), [late + [stray], last])
+                self.assertEqual((self.shape(), self.placed()), (self.SHAPE, CALLS))
+                self.assertEqual([e["span_id"] for e in self.events("ext") if e["data"]["kind"] == "link"], [RUNNING])
+
+    def test_a_snapshot_written_before_the_agent_tree_has_no_set_of_parents_and_the_signer_opens_it(self):
+        """An import run in an older snapshot names no parent span: the next request still imports and links."""
+        spans = nested()
+        late = [x for x in spans if x["spanId"] == RUNNING]
+        under = tool("00000000000000d9", RUNNING, 30, 31)
+        s = self.feed(self.open(), [[x for x in spans if x["spanId"] != RUNNING]])
+        s.close()
+        snaps = os.path.join(self.dir, "store", "snapshots")
+        path = os.path.join(snaps, max(os.listdir(snaps), key=lambda n: int(n.split(".")[0])))
+        with open(path, "rb") as f:
+            snap = json.loads(f.read().partition(b"\n")[2])
+        for r in snap["state"]["runs"]:
+            r.pop("refs", None)
+        body = json.dumps(snap, separators=(",", ":")).encode()
+        with open(os.path.join(self.dir, "keys", "snapshot.key"), "rb") as f:
+            mac = file_storage._mac(f.read(), body)
+        with open(path, "wb") as f:
+            f.write(mac + b"\n" + body)
+        self.feed(self.open(), [late + [under]])
+        self.assertEqual([e["span_id"] for e in self.events("ext") if e["data"]["kind"] == "link"], [RUNNING])
+        self.assertEqual(self.placed()["00000000000000d9"], RESEARCH)
+
+    def test_the_order_spans_arrive_in_does_not_change_the_tree(self):
+        for seed in range(12):
+            with self.subTest(seed=seed):
+                self.dir = ts.tmpdir(self)
+                rnd = random.Random(seed)
+                spans = nested()
+                rnd.shuffle(spans)
+                # a span of no kind is recorded as a link when it arrives after a span under it (a span ends after
+                # what is under it, so an exporter sends it so); one that arrives first is not (docs/otel.md)
+                spans.sort(key=lambda x: x["spanId"] == RUNNING and 1 or 0)
+                cuts = sorted(rnd.sample(range(1, len(spans)), rnd.randint(0, 4)))
+                groups = [spans[a:b] for a, b in zip([0, *cuts], [*cuts, len(spans)])]
+                for i in range(len(groups) - 1, 0, -1):   # a restart between some of them
+                    if rnd.random() < .5:
+                        groups.insert(i, None)
+                s = self.open()
+                self.feed(s, groups)
+                self.assertEqual((self.shape(), self.placed()), (self.SHAPE, CALLS))
+
+    def test_a_resent_span_writes_nothing_before_or_after_its_agent_arrives(self):
+        s = self.open()
+        spans = ended(nested())
+        s = self.feed(s, [spans[:5], None, spans[5:]])
+        n = len(self.events())
+        s = self.feed(s, [spans, None, spans[:3], spans[-3:]])
+        self.assertEqual(len(self.events()), n)
+
+    def test_a_trace_with_no_agent_span_is_one_run_and_its_calls_are_at_the_top(self):
+        s = self.open()
+        self.post(s, body(chat("00000000000000c0", "1111111111111111", 1, 5), tool("00000000000000d0", "1111111111111111", 6, 9)))
+        self.assertEqual([e["type"] for e in self.events()[1:]],
+                         ["run.registered", "model.exchange", "tool.call", "tool.result"])
+        self.assertEqual(self.tree()["agents"], {})
+        self.assertEqual({w[0] for w in self.tree()["calls"].values()}, {"unseen"})   # its parent was never sent
+
+    def test_a_loop_of_parents_ends_and_a_chain_is_read_to_a_limit(self):
+        a, b = "00000000000000a5", "00000000000000a6"
+        s = self.open()
+        self.post(s, body(agent(a, "a", b, 0, 9), agent(b, "b", a, 0, 9), tool("00000000000000d0", a, 1, 2),
+                          span("00000000000000e0", "x", {}, parent="00000000000000e0"),
+                          tool("00000000000000d1", "00000000000000e0", 1, 2)))
+        tree = self.tree()
+        self.assertEqual(sorted(x["parent"] is None for x in tree["agents"].values()), [False, True])   # one is cut loose
+        self.assertEqual(tree["calls"]["00000000000000d1"][0], "lost")   # a span that is its own parent
+
+    def test_agents_nested_deeper_than_the_limit_show_at_it_and_open_one_run(self):
+        n = otel_agents.MAX_DEPTH + 30
+        spans = [agent(f"{i + 1:016x}", f"a{i}", f"{i:016x}" if i else None, i, 1000 - i) for i in range(n)]
+        spans.append(tool("00000000000000d0", f"{n:016x}", 5, 6))
+        s = self.open(limits=Limits(open_runs=1))
+        self.assertEqual(self.post(s, body(*reversed(spans))), (200, {}))
+        self.assertEqual(len(self.events("run.registered")), 1)
+        tree = self.tree()
+        self.assertEqual((len(tree["agents"]), max(a["depth"] for a in tree["agents"].values())), (n, otel_agents.MAX_DEPTH))
+        self.assertEqual(tree["calls"]["00000000000000d0"], ("agent", f"{n:016x}"))
+
+    def test_a_create_agent_span_counts_only_when_a_call_is_under_it(self):
+        build, run = "00000000000000b1", "00000000000000b2"
+        s = self.open()
+        self.post(s, body(agent(ORCH, "orchestrator", None, 0, 100), agent(build, "builder", ORCH, 1, 2, "create_agent"),
+                          agent(run, "constructed", ORCH, 3, 9, "create_agent"), chat("00000000000000c0", run, 4, 5)))
+        self.assertEqual(self.shape(), {ORCH: ("orchestrator", None), run: ("constructed", ORCH)})
+
+    def test_the_bundle_of_a_trace_with_agents_verifies_and_the_verifier_reads_ext_otel(self):
+        s = self.open()
+        self.post(s, body(*nested()))
+        s.checkpoint()
+        cfg = os.path.join(self.dir, "signer.yaml")
+        with open(cfg, "w") as f:
+            f.write(f"data_dir: {self.dir}\ntenant: acme\n")
+        out = os.path.join(self.dir, "run.tkb")
+        self.assertEqual(cli.main(["export", "--v2", "--config", cfg, "--run", f"otel:{TRACE}", "-o", out]), 0)
+        with open(os.path.join(self.dir, "log.vkey"), encoding="ascii") as f:
+            vkeys = f.read().split()
+        trust = os.path.join(self.dir, "trust.json")
+        with open(trust, "w") as f:
+            json.dump({"logs": vkeys, "algs": ["ed25519"]}, f)
+        rep, code = v2.verify(out, trust)
+        self.assertEqual((code, rep.warnings), (0, []), rep.checks)
+        note = [c for c in rep.checks if c["check"] == "otel import"][0]
+        self.assertEqual(note["status"], "pass")
+        n = len(self.events("ext")) + len(self.events("tool.call")) + len(self.events("model.exchange"))
+        self.assertIn(f"{n} record(s) carry ext.otel", note["detail"])
+        manifest = json.loads(v2.read_zip(out)["manifest.json"])
+        self.assertEqual(manifest["verifier_min_version"], "1.4.0")
+        self.assertEqual(manifest["verifier_version"], "1.9.0")
+
+    def exported(self):
+        """{span id: parent span id} of the OTLP export of the trace's run."""
+        recs = ts.records(self.dir)
+        spans = signer_otel.payload([r for r in recs if r["event"]["run_id"] == f"otel:{TRACE}"])["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        return {x["spanId"]: x.get("parentSpanId") for x in spans}
+
+    def test_the_exported_run_shows_the_agent_tree_with_the_spans_ids_and_parents_the_application_sent(self):
+        s = self.open()
+        self.post(s, body(*nested()))
+        parent = self.exported()
+        self.assertEqual({k: v for k, v in parent.items() if k in self.SHAPE},
+                         {ORCH: None, RESEARCH: ORCH, CHECKER: RESEARCH, WRITER: ORCH})
+        self.assertEqual(parent[RUNNING], RESEARCH)   # the framework span stays between the agent and its tool
+        want = {k: v for k, v in CALLS.items() if k in parent}
+        want["00000000000000d1"] = RUNNING   # the tool's parent is the span the application named, not its agent
+        self.assertEqual({k: v for k, v in parent.items() if k in CALLS}, want)
+        self.assertEqual({k for k in parent if k in CALLS}, {sid for sid in CALLS if sid.startswith("00000000000000d")})
+
+    def test_an_exported_call_is_never_under_an_agent_its_spans_do_not_name(self):
+        """nested() without the writer's agent span: its call keeps the parent the application named, an orphan."""
+        s = self.open()
+        self.post(s, body(*[x for x in nested() if x["spanId"] != WRITER]))
+        parent = self.exported()
+        self.assertNotIn(WRITER, parent)
+        self.assertEqual(parent["00000000000000d2"], WRITER)   # not the orchestrator
+        self.assertEqual(parent["00000000000000d0"], ORCH)
+        view = self.tree()
+        self.assertEqual(view["calls"]["00000000000000d2"], ("unseen", WRITER))
+
+    def test_an_exported_agent_whose_orchestrator_span_never_arrived_keeps_the_parent_the_application_named(self):
+        """nested() without the orchestrator's span: its sub-agents, its calls and the span of no kind keep the
+        orchestrator's id as their parent (a missing parent), and are not moved under the run's root."""
+        s = self.open()
+        self.post(s, body(*[x for x in nested() if x["spanId"] != ORCH]))
+        parent = self.exported()
+        self.assertNotIn(ORCH, parent)
+        self.assertEqual((parent[RESEARCH], parent[WRITER], parent["00000000000000d0"]), (ORCH, ORCH, ORCH))
+        self.assertEqual(parent[CHECKER], RESEARCH)
+        self.assertEqual(self.tree()["calls"]["00000000000000d0"], ("unseen", ORCH))
+
+    HTTP = "00000000000000ff"
+
+    def under_http_root(self):
+        """A web app's trace: a POST /chat root span (no agent, no call) over the orchestrator's tree."""
+        top = span(self.HTTP, "POST /chat", {"http.request.method": "POST"}, parent=None, start=0, end=200)
+        return [top] + [dict(x, parentSpanId=self.HTTP) if x["spanId"] == ORCH else x for x in nested()]
+
+    def bundle(self):
+        """(bundle path, trust path) of the trace's run, exported."""
+        cfg = os.path.join(self.dir, "signer.yaml")
+        with open(cfg, "w") as f:
+            f.write(f"data_dir: {self.dir}\ntenant: acme\n")
+        out = os.path.join(self.dir, "run.tkb")
+        self.assertEqual(cli.main(["export", "--v2", "--config", cfg, "--run", f"otel:{TRACE}", "-o", out]), 0)
+        with open(os.path.join(self.dir, "log.vkey"), encoding="ascii") as f:
+            vkeys = f.read().split()
+        trust = os.path.join(self.dir, "trust.json")
+        with open(trust, "w") as f:
+            json.dump({"logs": vkeys, "algs": ["ed25519"]}, f)
+        return out, trust
+
+    def test_a_trace_under_an_http_root_span_verifies_with_no_warning_in_either_verifier(self):
+        from test_ts_verifier import SKIP, ts_verify
+        s = self.open()
+        self.assertEqual(self.post(s, body(*self.under_http_root())), (200, {}))
+        links = {e["span_id"]: e["data"]["parent_span_id"] for e in self.events("ext") if e["data"]["kind"] == "link"}
+        self.assertEqual(links[self.HTTP], None)   # a root span: a link with no parent
+        self.assertEqual(self.tree()["calls"]["00000000000000c0"], ("agent", ORCH))
+        s.checkpoint()
+        out, trust = self.bundle()
+        rep, code = v2.verify(out, trust)
+        self.assertEqual((code, rep.warnings), (0, []), rep.checks)
+        if not SKIP:
+            got = ts_verify(out, trust)
+            self.assertEqual((got["exit_code"], got["warnings"]), (0, []), got)
+            note = [c for c in got["checks"] if c["check"] == "otel import"][0]
+            self.assertEqual(note["status"], "pass")
+
+    def test_the_export_of_a_trace_under_an_http_root_has_one_invoke_agent_orchestrator(self):
+        s = self.open()
+        self.post(s, body(*self.under_http_root()))
+        recs = ts.records(self.dir)
+        spans = signer_otel.payload([r for r in recs if r["event"]["run_id"] == f"otel:{TRACE}"])["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        names = [x["name"] for x in spans]
+        self.assertEqual(names.count("invoke_agent orchestrator"), 1)
+        root = spans[0]
+        self.assertEqual((root["name"], root.get("parentSpanId")), ("tracekit run", None))
+        self.assertEqual({x["spanId"]: x.get("parentSpanId") for x in spans}[self.HTTP], root["spanId"])
+        self.assertNotIn("gen_ai.agent.name", {a["key"] for a in root["attributes"]})
+
+    def test_both_verifiers_read_ext_otel_alike_on_a_real_import_and_on_malformed_records(self):
+        from test_ts_verifier import SKIP, ts_verify
+        if SKIP:
+            self.skipTest(SKIP)
+        long = "\U0001F600" * 100   # 100 code points, 200 UTF-16 units
+        s = self.open()
+        self.post(s, body(agent(ORCH, long, None, 0, 100), tool("00000000000000d0", ORCH, 1, 2)))
+        s.checkpoint()
+        out, trust = self.bundle()
+        py, ts_ = v2.verify(out, trust)[0], ts_verify(out, trust)
+        self.assertEqual((py.warnings, ts_["warnings"]), ([], []))
+        self.assertEqual([c["detail"] for c in py.checks if c["check"] == "otel import"],
+                         [c["detail"] for c in ts_["checks"] if c["check"] == "otel import"])
+        base = {"type": "ext", "source": "import", "span_id": ORCH, "seq": 1}
+        good = {"name": "otel", "kind": "agent", "agent": "a", "operation": "invoke_agent", "parent_span_id": None}
+        bad = [dict(good, agent="x" * 129), dict(good, agent="\U0001F600" * 129), dict(good, operation="walk"),
+               dict(good, parent_span_id="nope"), dict(good, agent_id=""), {"name": "otel", "kind": "link"},
+               {"name": "otel", "kind": "link", "parent_span_id": "nope"}, {"name": "otel", "kind": "other"}]
+        ok = [good, dict(good, agent="\U0001F600" * 100), {"name": "otel", "kind": "link", "parent_span_id": None},
+              {"name": "otel", "kind": "link", "parent_span_id": ORCH}]
+        node = shutil.which("node")
+        recs = [dict(base, data=d) for d in ok + bad]
+        verdict = [bool(v2._otel_shape(e)) for e in recs]
+        self.assertEqual(verdict, [True] * len(ok) + [False] * len(bad))
+        probe = ("import {pathToFileURL} from 'node:url'; const m = await import(pathToFileURL(process.argv[1] + "
+                 "'/verify/index.js')); console.log(JSON.stringify(JSON.parse(process.argv[2]).map(e => m.otelShape(e) !== null)))")
+        from test_ts_verifier import TS
+        p = subprocess.run([node, "--input-type=module", "-e", probe, os.path.join(TS, "dist"), json.dumps(recs)],
+                           capture_output=True, text=True)
+        self.assertEqual(json.loads(p.stdout), verdict, p.stderr)
+
+    def test_a_lone_surrogate_in_a_name_is_cleaned_and_the_request_is_written(self):
+        s = self.open()
+        sp = [agent(ORCH, "orch\ud800estrator", None, 0, 100), tool("00000000000000d0", ORCH, 1, 2, "se\udfffarch")]
+        self.assertEqual(self.post(s, body(*sp)), (200, {}))
+        names = {e["span_id"]: e["data"] for e in self.events("ext")}
+        self.assertEqual(names[ORCH]["agent"], "orch\ufffdestrator")
+        self.assertEqual(self.events("tool.call")[0]["data"]["name"], "se\ufffdarch")
+        self.assertEqual(self.events("run.registered")[0]["data"]["agent"]["name"], "orch\ufffdestrator")
+
+    def test_a_span_id_sent_again_as_another_agent_is_refused_with_a_message_not_taken_as_a_copy(self):
+        s = self.open()
+        forged = agent(RESEARCH, "impostor", ORCH, 10, 40)
+        self.assertEqual(self.post(s, body(forged)), (200, {}))
+        status, out = self.post(s, body(*[x for x in nested() if x["spanId"] == RESEARCH]))
+        self.assertEqual((status, out["partialSuccess"]["rejectedSpans"]), (200, "1"))
+        self.assertIn("already recorded in this trace as agent 'impostor', not as agent 'researcher'",
+                      out["partialSuccess"]["errorMessage"])
+        self.assertEqual(self.post(s, body(forged)), (200, {}))   # a real copy is still a copy
+        status, out = self.post(s, body(tool(RESEARCH, ORCH, 1, 2)))   # the same id as a call
+        self.assertEqual(out["partialSuccess"]["rejectedSpans"], "1")
+        self.assertEqual([e["data"]["agent"] for e in self.events("ext")], ["impostor"])
+
+    def refused(self, first, later, want, rejected="1", written=0):
+        """`first` is posted, then the spans `later`: the response says `want` and counts `rejected` spans, and `written`
+        records follow, with no restart, after a restart from a snapshot and after a restart that replays the log."""
+        for restart in (None, "snapshot", "replay"):
+            with self.subTest(restart=restart):
+                self.dir = ts.tmpdir(self)
+                s = self.feed(self.open(), [first])
+                if restart:
+                    s.close()
+                    if restart == "replay":
+                        shutil.rmtree(os.path.join(self.dir, "store", "snapshots"), ignore_errors=True)
+                    s = self.open()
+                before = len(ts.records(self.dir))
+                status, out = self.post(s, body(*later))
+                self.assertEqual((status, out["partialSuccess"].get("rejectedSpans", "0")), (200, rejected))
+                self.assertIn(want, out["partialSuccess"]["errorMessage"])
+                self.assertEqual(len(ts.records(self.dir)) - before, written)
+
+    def test_a_refused_span_id_is_still_refused_after_a_restart_or_from_a_snapshot(self):
+        self.refused([agent(RESEARCH, "impostor", ORCH, 10, 40)], [agent(RESEARCH, "researcher", ORCH, 10, 40)],
+                     "already recorded in this trace as agent 'impostor', not as agent 'researcher'")
+
+    def test_an_agent_span_forged_under_another_parent_is_refused_not_taken_as_the_researcher(self):
+        """The same kind and name under the writer: the real researcher is refused, and what the forged span claimed
+        stays (the researcher under the writer), as the first claim of an id wins."""
+        self.refused([agent(RESEARCH, "researcher", WRITER, 10, 40)], [agent(RESEARCH, "researcher", ORCH, 10, 40)],
+                     f"as agent 'researcher' under {WRITER}, not as agent 'researcher' under {ORCH}")
+        self.dir = ts.tmpdir(self)
+        s = self.open()
+        self.assertEqual(self.post(s, body(agent(RESEARCH, "researcher", WRITER, 10, 40))), (200, {}))
+        self.assertEqual([otel_agents.parent_of(e) for e in self.events("ext")], [WRITER])
+        self.assertEqual(self.post(s, body(agent(RESEARCH, "researcher", WRITER, 10, 40))), (200, {}))   # a copy
+
+    def test_a_chat_span_with_a_tools_span_id_is_not_a_second_record_of_that_span(self):
+        call = "00000000000000d0"
+        self.refused([tool(call, ORCH, 6, 9)], [chat(call, ORCH, 6, 9)], "as a tool call, not as a model call")
+        self.assertEqual(self.events("model.exchange"), [])
+        self.refused([chat(call, ORCH, 6, 9)], [tool(call, ORCH, 6, 9)], "as a model call, not as a tool call")
+        self.assertEqual(self.events("tool.call"), [])
+
+    def test_a_call_sent_again_under_another_parent_is_refused(self):
+        call = "00000000000000d1"
+        self.refused([tool(call, RESEARCH, 17, 20)], [tool(call, WRITER, 17, 20)],
+                     f"as a tool call under {RESEARCH}, not as a tool call under {WRITER}")
+
+    def test_a_refused_link_span_is_in_the_message_and_not_in_rejected_spans(self):
+        link = span(RUNNING, "running tools", {}, parent=RESEARCH, start=16, end=30)
+        sibling = tool("00000000000000d1", RUNNING, 17, 20)   # a link is recorded for a span that hangs under it
+        want = "as a tool call, not as a span of no kind"
+        self.refused([tool(RUNNING, RESEARCH, 16, 30)], [link, sibling], f"span {RUNNING}: already recorded in this trace {want}",
+                     rejected="0", written=2)
+        self.assertEqual([e["span_id"] for e in self.events("tool.call")], [RUNNING, "00000000000000d1"])
+
+    def test_the_first_claim_of_a_span_id_is_kept_as_an_array(self):
+        s = self.open()
+        self.assertEqual(self.post(s, body(agent(RESEARCH, "researcher", ORCH, 10, 40), tool("00000000000000d1", RESEARCH, 17, 20))),
+                         (200, {}))
+        spans = s.log.runs[("acme", signer_otel.run_id(TRACE))]["spans"]
+        self.assertEqual((spans[f"{RESEARCH}:@"], spans["00000000000000d1:@"]),
+                         (["ext.agent", "researcher", ORCH], ["tool.call", None, RESEARCH]))
+
+    def test_a_run_an_importer_registers_over_rpc_takes_an_otlp_import_later(self):
+        s = self.open(authorize={"token:http": ["otlp_import", "register_run"]}, importers=["token:http"])
+        s.call(APP, "register_run", {"request_id": "r", "run_id": f"otel:{TRACE}", "agent": {"name": "a"}})
+        self.assertEqual(self.post(s, body(span("aaaaaaaaaaaaaaaa", "t", TOOL))), (200, {}))
+        self.assertEqual(len(self.events("tool.call")), 1)
+
+
 class TestHttp(Signer):
     def test_unauthenticated_and_ungranted_otlp_is_refused(self):
         token = os.path.join(self.dir, "bearer")
@@ -327,7 +796,8 @@ class TestExport(Signer):
             self.assertTrue(attrs["tracekit.args_commitment"].startswith("hmac-sha256:"))
             self.assertTrue(attrs["tracekit.result.hash"].startswith("hmac-sha256:"))
             self.assertEqual(root["name"].split(" ")[0], "invoke_agent")
-            self.assertEqual(tool["parentSpanId"], root["spanId"])
+            # an imported call keeps the parent the application named (never received here); a native one hangs under the run's root
+            self.assertEqual(tool["parentSpanId"], "1111111111111111" if span_id else root["spanId"])
             if span_id:
                 self.assertEqual((tool["traceId"], tool["spanId"], attrs["tracekit.policy.decision"]),
                                  (TRACE, span_id, "none"))

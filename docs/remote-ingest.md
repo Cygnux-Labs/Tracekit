@@ -20,6 +20,8 @@ http:
 authorize:   # + approval_list for the TypeScript OpenAI Agents and Vercel AI adapters
   "token:*": [register_run, decide, approval_consume, complete, close_run, model_event, approval_request, approval_wait,
               state_write, status, read, observe, constraint_add, approval_get]   # observe, constraint_add: the coding-agent hooks
+  # no constraint_lift: a constraint a prompt sets then lasts the run (the hook says "not lifted"); add it to let a later
+  # prompt lift one (docs/policy-v2.md#live-constraints)
   # approval_get: the Claude Code hook, to run an approved command the model retried with a new description
 tenants:
   "token:build-agent": acme    # or give the token a tenant with --tenant

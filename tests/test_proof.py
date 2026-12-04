@@ -9,6 +9,7 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -1547,11 +1548,50 @@ class ProofCommitMatchingInputTests(unittest.TestCase):
             "prefix [main fedcba9] Not start of line",
         ])
         self.assertEqual(proof._commit_shas_from_texts([sample]), ["abcdef1", "12345678", "9abcdef012"])
-        self.assertTrue(proof._has_git_commit("git commit -m '--dry-run'"))
-        self.assertFalse(proof._has_git_commit("git commit --dry-run -m 'x'"))
-        self.assertFalse(proof._has_git_commit("bash -c \"git commit -m 'x'\""))
-        self.assertFalse(proof._has_git_commit("git cherry-pick abc1234"))
-        self.assertFalse(proof._has_git_commit("git revert abc1234"))
+        cmds = proof.grammar.table("git")["commands"]
+        self.assertIn("-h", cmds[""]["f"])
+        self.assertIn("-v", cmds[""]["f"])
+        self.assertIn("--exec-path", cmds[""]["f"])
+        self.assertIn("--dry-run", cmds["commit"]["f"])
+        self.assertIn("--long", cmds["commit"]["f"])
+        self.assertIn("--porcelain", cmds["commit"]["f"])
+        self.assertIn("--null", cmds["commit"]["f"])
+        for cmd in (
+            "git commit -m '--dry-run'",
+            "git commit -m x",
+            "git commit -am x",
+            "git commit -uno -m x",
+            "git commit --untracked-files=no -m x",
+            "git commit --amend --no-edit",
+            "git --git-dir .git commit -m x",
+            "git --no-pager commit -m x",
+            "git --exec-path=/usr/lib/git-core commit -m x",
+            "git -C repo commit -m x",
+            "git --literal-pathspecs commit -m x",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(proof._has_git_commit(cmd))
+        for cmd in (
+            "git commit --dry-run -m 'x'",
+            "git commit --long",
+            "git commit -z",
+            "git commit --null",
+            "git commit --dry",
+            "git commit --porc",
+            "git commit --sho",
+            "git commit --lon",
+            "git commit -u --dry-run",
+            "git COMMIT -m x",
+            "git -h commit -m x",
+            "git -v commit -m x",
+            "git --git-d .git commit -m x",
+            "git --exec-path commit -m x",
+            "bash -c \"git commit -m 'x'\"",
+            "git cherry-pick abc1234",
+            "git revert abc1234",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertFalse(proof._has_git_commit(cmd))
         self.assertEqual(
             proof._overlapping_files(
                 ["/workspace/proj/src/calc.py", "xcalc.py", r"C:\repo\tests\test_calc.py"],
@@ -1559,3 +1599,21 @@ class ProofCommitMatchingInputTests(unittest.TestCase):
             ),
             ["src/calc.py", "tests/test_calc.py"],
         )
+
+    def test_missing_or_malformed_git_grammar_returns_false(self):
+        with tempfile.TemporaryDirectory() as empty_dir:
+            proof.grammar.table.cache_clear()
+            proof._git_commit_scopes.cache_clear()
+            try:
+                with mock.patch.object(proof.grammar, "DIR", empty_dir):
+                    self.assertFalse(proof._has_git_commit("git commit -m x"))
+            finally:
+                proof.grammar.table.cache_clear()
+                proof._git_commit_scopes.cache_clear()
+        for bad_table in ({"commands": {"": {"f": {}}}}, "not-a-dict"):
+            proof._git_commit_scopes.cache_clear()
+            try:
+                with mock.patch.object(proof.grammar, "table", return_value=bad_table):
+                    self.assertFalse(proof._has_git_commit("git commit --dry-run"))
+            finally:
+                proof._git_commit_scopes.cache_clear()

@@ -29,7 +29,7 @@ def transfer_funds(to: str, amount_cents: int) -> str:
 
 run = signer.register_run({"request_id": "run-start-1", "agent": {"name": "billing-agent"}})
 tk = TracekitAgents(signer, run)
-agent = Agent(name="billing-agent", model="gpt-5", tools=[tk.tool(transfer_funds)])
+agent = Agent(name="billing-agent", model="gpt-6.2-sol", tools=[tk.tool(transfer_funds)])
 result = await Runner.run(agent, "pay acct-42 $15", context={}, hooks=tk)
 ```
 

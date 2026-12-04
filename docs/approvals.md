@@ -745,7 +745,7 @@ keeps the precise terms:
 
 ```
 ai          approved by the AI reviewer: it matched the call alice approved on 11-22 (pip --index-url https://pypi.internal/…); take it back before its call runs: `tracekit approvals revoke apr-7c1e…`
-details     model output "same internal index"; answers "claude-opus-5-5" approve, "gpt-5" approve; by "uid:990299"; view_digest sha256:5838c1aa…; matched apr-59d3…
+details     model output "same internal index"; answers "claude-opus-5-5" approve, "gpt-6.2-sol" approve; by "uid:990299"; view_digest sha256:5838c1aa…; matched apr-59d3…
 ```
 
 The model's reason is printed JSON-escaped. The view is the `view_digest` of the view it answered; after a restart
@@ -855,7 +855,7 @@ it: the agent's user could point it at a server of its own.
 signer: /run/tracekit-signer/signer.sock   # the system signer's socket (macOS: /Library/Application Support/tracekit-signer/signer.sock)
 url: https://api.anthropic.com/v1/messages # or https://api.openai.com/v1/chat/completions, or a local server
 key_file: anthropic.key                    # your own key, chmod 600, owned by the reviewer's user
-model: [claude-opus-5-5, gpt-5]            # two keys from two model families; one name is asked twice
+model: [claude-opus-5-5, gpt-6.2-sol]      # two keys from two model families; one name is asked twice
 ```
 
 ```

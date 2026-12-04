@@ -214,7 +214,10 @@ class TestBoxIdentity(Signer):
         for method, req in (("approval_decide", {"request_id": rid(), "approval_id": "a", "decision": "approve"}),
                             ("delegate_run", {**child, "identity": "uid:1001"}), ("read", dict(child)),
                             ("approval_list", {}), ("channel_open", dict(run)), ("tailer_heartbeat", dict(child)),
-                            ("checkpoint_nudge", {})):
+                            ("checkpoint_nudge", {}),
+                            # a lift loosens: the boxed agent never ends a constraint the person's prompt set
+                            ("constraint_lift", {**child, "request_id": rid(), "constraint": {"kind": "no_push"},
+                                                 "cites": 1})):
             with self.subTest(method):
                 self.assertIn("not authorized", self.refused("forbidden", s, box, method, req).message)
         self.assertEqual(svc.CHANNEL_METHODS, {"register_run", "decide", "complete", "observe", "model_event",

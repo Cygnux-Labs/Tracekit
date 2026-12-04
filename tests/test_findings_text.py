@@ -954,6 +954,18 @@ OVERLAPS = {
     "words pool v3 also uses, first in the checks after its scored run, from the 1.4.0 delta review's own repro rows "
     "(D-M2: \"don't make any changes in this repository\" is read-only), by a reviewer who never opened the pool": (
         "constraints:repository",),
+    "phrases of how or when after \"any changes\", from the 1.4.0 delta review's repro rows (N-M1, 38bf274d: \"don't "
+    "make any changes for now\", \"under any circumstances\" stay read-only), word-list constants since 2026-12-03, when "
+    "read-only took only such words after its object (_whole)": (
+        "constraints:for now", "constraints:under any circumstances"),
+    "words of only looking or answering after \"just\" or \"only\" (LOOK, 2026-12-04: \"don't change anything just "
+    "look\" is read-only, \"just the tests\" is not), from the 12-03 and 12-04 adversarial reviews' probe prompts and "
+    "reports, written by reviewers told not to open the pools": (
+        "constraints:audit", "constraints:debug", "constraints:describe", "constraints:diagnose", "constraints:figure",
+        "constraints:give", "constraints:investigate", "constraints:see", "constraints:tell", "constraints:trace",
+        "constraints:understand"),
+    "a \"yes\" before a live lift's permission (ASSENT_PHRASES, 2026-12-04: \"looks good, push it\"), from the 12-04 "
+    "delta review's report, by a reviewer told not to open the pools": ("constraints:looks good",),
 }
 
 

@@ -77,7 +77,7 @@ from urllib.parse import urlencode, urlsplit
 from . import observe
 from .core import one_line
 from .signer.notice import APPS
-from . import findings_text, findings_v2, fleet, grants, lessons, parsers, spool
+from . import findings_text, findings_v2, fleet, grants, lessons, otel_agents, parsers, spool
 from .bundle_v2 import bundle, export
 from .format import checkpoint
 from .format.records import RecordSigner
@@ -909,6 +909,10 @@ class Translator(observe.Translator):
             return note(f"HELD CALL ALLOWED IN {app.upper()}", f"{word} · not a Tracekit approval"
                         + ("" if d.get("in_place_of_gap") else " · its gap record stands"), "STATE",
                         **({"app_allowed": word} if d.get("in_place_of_gap") else {}))
+        if t == "ext" and d.get("name") == "constraint.lifted":   # a later prompt of the person ended a live constraint
+            return note(f"CONSTRAINT LIFTED · {CONSTRAINTS.get(d.get('kind'), d.get('kind'))}",
+                        f"by the person's prompt at run seq {d.get('cites')}, as their client reported it: calls "
+                        "that broke it are decided by the policy alone again", "STATE", constraint=d.get("kind"))
         if t == "ext" and d.get("name") == "pcm.sent":   # a proof-carrying message the signer signed: a row, not an alert
             return note("PCM · MESSAGE SENT", f"to {d.get('to')} · message {d.get('id')} · intent {d.get('intent')}",
                         "STATE")
@@ -1061,7 +1065,8 @@ def review(records, rep, verdict, outcomes=None):
     answered, not answered yet, ...); each one, who answered and when, is in the run's rows (/api/rows), which PERMISSIONS reads
     when the run's records have left the live view; `holds`: the same outcomes, of the calls held for a person (decided
     ask) only, and `hold_examples` the first such call (its tool_use_id) of each; `outcomes`, a dict when given, gets
-    each such call's (its decision's run_seq -> outcome), which stays out of the counts. The agent's retry of a held call, which
+    each such call's (its decision's run_seq -> outcome), which stays out of the counts. `otel`, for an imported trace: the
+    agents its application reported, with the calls directly in each, and the calls in none (otel_agents.summary). The agent's retry of a held call, which
     used that call's approval, is that call: its use is the held call's outcome, counted once (`retries` counts them). Counts keep each snapshot
     small whatever the run's size."""
     out = {"verdict": verdict, "integrity": rep.integrity, "assurance": rep.assurance.split(";")[0],
@@ -1119,7 +1124,12 @@ def review(records, rep, verdict, outcomes=None):
         elif t == "ext" and d.get("name") == "spool.event" and d.get("event") == "pre" and not d.get("differs"):
             out["hook"][d.get("decision")] += 1   # the calls the hook kept while the signer was down: its word, apart
         elif t == "constraint.added":
-            out["constraints"].append({"kind": CONSTRAINTS.get(d.get("kind"), d.get("kind")), "seq": e.get("seq")})
+            out["constraints"].append({"kind": CONSTRAINTS.get(d.get("kind"), d.get("kind")), "seq": e.get("seq"),
+                                       "run_seq": e.get("run_seq")})
+        elif t == "ext" and d.get("name") == "constraint.lifted":
+            for c in out["constraints"]:
+                if c["run_seq"] == d.get("constraint_seq"):
+                    c["lifted"] = True
         elif t == "approval":
             who = _who(d["approver_identity"]) if d.get("approver_identity") else d.get("approver")
             out["approvals"].append({"decision": d.get("decision"), "tool_use_id": d.get("tool_use_id"),
@@ -1179,6 +1189,9 @@ def review(records, rep, verdict, outcomes=None):
     # one the policy refused, or a hold nobody approved, whose result the signer signed under that decision: it ran
     ended = {c: f"{o} · ran anyway" if c in ran and (o == "blocked" or c in asked and not o.startswith(("approved", "allowed by you")))
              else o for c, o in ended.items()}
+    tree = otel_agents.build([rec["event"] for rec in records if rec["event"].get("span_id")])
+    if tree["agents"] or tree["calls"]:   # an imported trace: the agents its application reported, and what is under each
+        out["otel"] = otel_agents.summary(tree)
     out["permissions"] = collections.Counter(ended.values())
     held = {c: o for c, o in ended.items() if c in asked}
     out["holds"] = collections.Counter(held.values())
@@ -2308,6 +2321,7 @@ def main(argv=None):
         print("tracekit view: WARNING: plain HTTP beyond loopback; the token and every record cross the network "
               "unencrypted", file=sys.stderr)
     token = os.environ.get("TRACEKIT_VIEW_TOKEN") or secrets.token_urlsafe(24)
+    feed = None
     try:
         tls = None
         if a.tls_cert:
@@ -2362,34 +2376,38 @@ def main(argv=None):
             if (feed or alone) and why_dir and (a.why or os.path.isdir(why_dir)) else None
         feed = why.out if alone else feed
         srv = server(feed, a.host, a.port, token, tls, login, desk, runs, why)
-    except (OSError, ValueError, StorageUnavailable) as e:
-        print(f"tracekit view: {e}", file=sys.stderr)
-        return 1
-    scheme = "https" if tls else "http"
-    # a link a person can click: an any-address bind is reached on this machine at its loopback address
-    host = {"0.0.0.0": "127.0.0.1", "": "127.0.0.1", "::": "::1"}.get(a.host, a.host)
-    print(f"tracekit view on {scheme}://{f'[{host}]' if ':' in host else host}:{srv.server_address[1]}/"
-          + ("" if os.environ.get("TRACEKIT_VIEW_TOKEN") else f"?token={token}")
-          + (f"#approval={a.approval}" if a.approval else "") + "  (open it in a browser; Ctrl-C stops the viewer)\n"
-          + (f"  reading {len(runs.logs)} Postgres logs, read-only" if runs else
-             f"  reading the bundle {a.bundle}, verified, read-only" if a.bundle else
-             f"  reading the ledger {feed.path}, read-only" if v1 else f"  reading why logs alone: {why.root}" if alone
-             else f"  reading the store {feed.store}, read-only; {feed.note}"), flush=True)
-    if getattr(feed, "tips", None):   # the folders each source reads, only when there is one
-        if feed.tips.root:
-            print(f"  tips: Claude Code's transcripts in {feed.tips.root}, read-only" if os.path.isdir(feed.tips.root)
-                  else "  tips: no Claude Code transcripts found", flush=True)
-        if feed.tips.codex and os.path.isdir(feed.tips.codex):   # Codex CLI's sessions too, for the context tip
-            print(f"  tips: Codex CLI's sessions in {feed.tips.codex}, read-only", flush=True)
-    if why and mirror:
-        why.watch()
-        print("  graphs: each verified run is drawn as a graph too, from a copy in a temp dir", flush=True)
-    elif why:
-        why.watch()
-        print(f"  why logs: {why.root}; FIND THE CAUSE and RUN TEST "
-              + (f"replay {', '.join(a.allow_program)}" if a.allow_program else
-                 "show the command to run (start with --allow-program module:SYSTEM to run them here)"), flush=True)
+    except BaseException as e:
+        if hasattr(feed, "close"):
+            feed.close()
+        if isinstance(e, (OSError, ValueError, StorageUnavailable)):
+            print(f"tracekit view: {e}", file=sys.stderr)
+            return 1
+        raise
     try:
+        scheme = "https" if tls else "http"
+        # a link a person can click: an any-address bind is reached on this machine at its loopback address
+        host = {"0.0.0.0": "127.0.0.1", "": "127.0.0.1", "::": "::1"}.get(a.host, a.host)
+        print(f"tracekit view on {scheme}://{f'[{host}]' if ':' in host else host}:{srv.server_address[1]}/"
+              + ("" if os.environ.get("TRACEKIT_VIEW_TOKEN") else f"?token={token}")
+              + (f"#approval={a.approval}" if a.approval else "") + "  (open it in a browser; Ctrl-C stops the viewer)\n"
+              + (f"  reading {len(runs.logs)} Postgres logs, read-only" if runs else
+                 f"  reading the bundle {a.bundle}, verified, read-only" if a.bundle else
+                 f"  reading the ledger {feed.path}, read-only" if v1 else f"  reading why logs alone: {why.root}" if alone
+                 else f"  reading the store {feed.store}, read-only; {feed.note}"), flush=True)
+        if getattr(feed, "tips", None):   # the folders each source reads, only when there is one
+            if feed.tips.root:
+                print(f"  tips: Claude Code's transcripts in {feed.tips.root}, read-only" if os.path.isdir(feed.tips.root)
+                      else "  tips: no Claude Code transcripts found", flush=True)
+            if feed.tips.codex and os.path.isdir(feed.tips.codex):   # Codex CLI's sessions too, for the context tip
+                print(f"  tips: Codex CLI's sessions in {feed.tips.codex}, read-only", flush=True)
+        if why and mirror:
+            why.watch()
+            print("  graphs: each verified run is drawn as a graph too, from a copy in a temp dir", flush=True)
+        elif why:
+            why.watch()
+            print(f"  why logs: {why.root}; FIND THE CAUSE and RUN TEST "
+                  + (f"replay {', '.join(a.allow_program)}" if a.allow_program else
+                     "show the command to run (start with --allow-program module:SYSTEM to run them here)"), flush=True)
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
@@ -2397,6 +2415,8 @@ def main(argv=None):
         srv.server_close()
         if why:
             why.stop(wait=0)   # its watcher may be analysing a run for seconds: it ends with the process
+        if hasattr(feed, "close"):
+            feed.close()
     return 0
 
 

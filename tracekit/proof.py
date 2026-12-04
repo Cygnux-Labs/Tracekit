@@ -41,6 +41,7 @@ import tempfile
 from . import cli, findings_text, findings_v2, privacy, report, view
 from .core import one_line
 from .format import checkpoint
+from .policy2 import grammar
 from .sdk.client import Incompatible, SignerUnavailable
 from .signer.pipeline import SIGNER_RUN
 from .signer.rpc_schema import RPCError
@@ -61,11 +62,8 @@ MIN_COMMIT_SHA = 7       # minimum hex prefix length for matching git commits
 CMD_WIDTH = report.CALL_WIDTH
 _HEX_SHA = re.compile(r"^[0-9a-fA-F]{7,40}$")
 _GIT_COMMIT_LINE = re.compile(r"^\[(?:detached HEAD|[^\s\[\]]+)(?: \(root-commit\))? ([0-9a-fA-F]{7,40})\](?: |$)")
-_GIT_VALUE_OPTS = frozenset(("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"))
-_COMMIT_VALUE_OPTS = frozenset(("-m", "-F", "-C", "-c", "-t", "-u", "--message", "--file", "--reuse-message",
-                                "--reedit-message", "--fixup", "--squash", "--template", "--author", "--date",
-                                "--cleanup", "--trailer", "--pathspec-from-file"))
-_COMMIT_NONCREATE_OPTS = frozenset(("--dry-run", "--short", "--porcelain", "-h", "--help"))
+_COMMIT_NONCREATE_OPTS = frozenset(("--dry-run", "--short", "--long", "--porcelain", "--null", "--help"))
+_GIT_INFO_OPTS = frozenset(("-h", "--help", "-v", "--version", "--html-path", "--man-path", "--info-path"))
 _MATCH_SOURCE = "named in this run's own `git commit` output; not checked against the repository"
 
 # Display order for shell groups: high-attention groups first, then routine checks and git/shell.
@@ -612,30 +610,116 @@ def _exchange_tool_outputs(records, opened_vault):
     return outputs, failed
 
 
+@functools.lru_cache(maxsize=1)
+def _git_commit_scopes():
+    """Return `(root_scope, commit_scope)` from `policy2/grammars/git.json`, or `None` if missing/malformed."""
+    try:
+        table = grammar.table("git")
+        cmds = table["commands"]
+        root_f = cmds[""]["f"]
+        commit_f = cmds["commit"]["f"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(root_f, dict) or not isinstance(commit_f, dict):
+        return None
+    return dict(root_f), {**commit_f, "-h": "--help", "--help": 0}
+
+
+def _resolve_git_opt(scope, spelling, *, allow_prefix=True):
+    """Resolve exact option or (when allowed) unique long-option prefix to `(canon, kind, negated)`."""
+    spec = scope.get(spelling)
+    if spec is None and allow_prefix and spelling.startswith("--"):
+        matches = [opt for opt in scope if opt.startswith(spelling)]
+        if len(matches) != 1:
+            return None
+        spelling = matches[0]
+        spec = scope[spelling]
+    if spec is None:
+        return None
+    if isinstance(spec, str) and spec.startswith(("-", "!")):
+        negated = spec.startswith("!")
+        canon = spec.lstrip("!")
+        return canon, scope.get(canon, 0), negated
+    return spelling, spec, False
+
+
 def _has_git_commit(cmd):
-    """Whether any simple command in `cmd` invokes `git commit` (excluding dry-run/short/porcelain/help flags)."""
+    """Whether any simple command in `cmd` invokes `git commit` (excluding dry-run/short/long/porcelain/null/help)."""
+    scopes = _git_commit_scopes()
+    if scopes is None:
+        return False
+    root_scope, commit_scope = scopes
     for words in findings_text.simple_commands(cmd):
         prog, args, _ = findings_text.command_argv(words)
         if prog != "git":
             continue
-        j = 0
-        while j < len(args) and args[j].startswith("-"):
-            j += 2 if args[j] in _GIT_VALUE_OPTS else 1
-        if j >= len(args) or args[j].lower() != "commit":
+        j, skipped_subcmd = 0, False
+        while j < len(args) and args[j].startswith("-") and args[j] != "-":
+            arg = args[j]
+            if arg.startswith("--"):
+                name, eq, _ = arg.partition("=")
+                got = _resolve_git_opt(root_scope, name, allow_prefix=False)
+                if got is None:
+                    j += 1
+                    continue
+                if got[0] in _GIT_INFO_OPTS or (got[0] == "--exec-path" and not eq):
+                    skipped_subcmd = True
+                    break
+                j += 2 if (got[1] == 1 and not eq) else 1
+            else:
+                idx, step = 1, 1
+                while idx < len(arg):
+                    got = _resolve_git_opt(root_scope, "-" + arg[idx], allow_prefix=False)
+                    if got is None or got[0] in _GIT_INFO_OPTS:
+                        skipped_subcmd = True
+                        break
+                    if got[1] == 1:
+                        if idx + 1 >= len(arg):
+                            step = 2
+                        break
+                    idx += 1
+                if skipped_subcmd:
+                    break
+                j += step
+        if skipped_subcmd or j >= len(args) or args[j] != "commit":
             continue
-        rest, k, noncreate = args[j + 1:], 0, False
+        rest, k, noncreate = args[j + 1:], 0, {}
         while k < len(rest):
             a = rest[k]
             if a == "--":
                 break
-            if a in _COMMIT_VALUE_OPTS:
-                k += 2
+            if a.startswith("--"):
+                name, eq, _ = a.partition("=")
+                got = _resolve_git_opt(commit_scope, name)
+                if got is not None:
+                    canon, kind, negated = got
+                    if canon in _COMMIT_NONCREATE_OPTS:
+                        noncreate[canon] = not negated
+                    if kind == 1 and not eq:
+                        k += 2
+                        continue
+                k += 1
                 continue
-            if a in _COMMIT_NONCREATE_OPTS:
-                noncreate = True
-                break
+            if a.startswith("-") and len(a) > 1:
+                idx, step = 1, 1
+                while idx < len(a):
+                    got = _resolve_git_opt(commit_scope, "-" + a[idx])
+                    if got is not None:
+                        canon, kind, negated = got
+                        if canon in _COMMIT_NONCREATE_OPTS:
+                            noncreate[canon] = not negated
+                        if kind == 1:
+                            if idx + 1 >= len(a):
+                                step = 2
+                            break
+                        if kind == "?" and idx + 1 < len(a):
+                            # Optional values (-u, -S) are attached only; never consume the next word.
+                            break
+                    idx += 1
+                k += step
+                continue
             k += 1
-        if not noncreate:
+        if not any(noncreate.values()):
             return True
     return False
 

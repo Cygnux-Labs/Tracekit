@@ -12,7 +12,7 @@ from unittest import mock
 
 import pytest
 
-from factories import machine_scale
+from factories import machine_scale, serial
 from test_reviews import AGENT, ME, Signed
 from tracekit import workspace
 from tracekit.identity.base import CallerIdentity
@@ -167,6 +167,7 @@ class Look(unittest.TestCase):
         self.assertEqual(got[("modified", "c.txt")]["digest"], sha("edited\n"))
         self.assertNotIn("digest", got[("deleted", "b.txt")])
 
+    @serial   # git must finish within the 0.5 s the test waits: on a loaded parallel run it doesn't (12-03 gate)
     def test_a_look_is_cut_only_for_time_spent_waiting_on_it(self):
         """A look began before the hook's other work (the signer calls, its imports) is a finished look when the hook
         comes for it, however long that work took; git's 100 ms was counted from the start, so a first look in a busy
