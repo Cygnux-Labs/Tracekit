@@ -947,6 +947,8 @@ class RecordLog:
                 run["states"][e["data"]["key"]] = (salt_label(e), e["data"]["digest"])
             elif e["type"] == "constraint.added":
                 run["constraints"] = [*(run.get("constraints") or ()), constraint_state(e)]
+            elif e["type"] == "ext" and e["data"].get("name") == "constraint.lifted":   # SignerService._constraint_lift
+                run["constraints"] = [c for c in run.get("constraints") or () if c[3] != e["data"]["constraint_seq"]]
             elif e["type"] == "capture.gap" and e["data"].get("kind") == "constraint_refused":
                 run["constraints_full"] = True   # SignerService._constraint_add: every write is held
             elif e["type"] == "capture.gap" and e["data"].get("kind") == "executed_against_policy" \

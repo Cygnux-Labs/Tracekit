@@ -396,6 +396,40 @@ def _approval_harness(rep, events):
               warn=True)
 
 
+def _constraint_lifted(rep, events):
+    """ext.constraint.lifted (1.9.0): a later prompt of the person ended a live constraint, as the hook reported it
+    (SignerService._constraint_lift). Each names a constraint.added of its run of the same kind (constraint_seq), lifted
+    once, and cites the person's prompt: a trusted input.observed of a UserPromptSubmit in its run, after that
+    constraint and before the lift (`events` holds both kinds too). Client-reported, so the agent's own process could
+    have sent one: TK-X204 reads lifts from the prompts, not from this record. Any other shape is a warning."""
+    by = {(e.get("run_id"), e.get("run_seq")): e for e in events if e.get("type") in ("constraint.added",
+                                                                                     "input.observed")}
+    lifts = [e for e in events if e.get("type") == "ext" and (e.get("data") or {}).get("name") == "constraint.lifted"]
+    seen, bad = set(), []
+    for e in lifts:
+        d, at = e.get("data"), e.get("run_seq")
+        if not (_sp_int(d.get("constraint_seq")) and _sp_int(d.get("cites"))):   # no bool or list; 2.0 as TypeScript
+            bad.append(e)
+            continue
+        added = by.get((e.get("run_id"), d.get("constraint_seq")))
+        said = by.get((e.get("run_id"), d.get("cites")))
+        ok = added is not None and added.get("type") == "constraint.added" \
+            and (added.get("data") or {}).get("kind") == d.get("kind") and said is not None \
+            and said.get("type") == "input.observed" and (said.get("data") or {}).get("trust") == "trusted" \
+            and isinstance((said.get("data") or {}).get("source"), str) \
+            and said["data"]["source"].endswith(":UserPromptSubmit") \
+            and _sp_int(at) and added["run_seq"] < said["run_seq"] < at \
+            and (e.get("run_id"), d.get("constraint_seq")) not in seen
+        seen.add((e.get("run_id"), d.get("constraint_seq")))
+        if not ok:
+            bad.append(e)
+    rep.check("constraint lifts", not bad,
+              f"{len(lifts) - len(bad)} live constraint(s) lifted by a later prompt of the person, as their client "
+              "reported it",
+              [f"seq {e.get('seq')}: ext.constraint.lifted names no earlier constraint of its run with a person's "
+               "prompt between them" for e in bad][:20], warn=True)
+
+
 _SP_INTEGRITY = re.compile(r"ok|seal bad|(?:truncated|edited) at \d+")
 _SP_COMMIT = re.compile(r"hmac-sha256:[0-9a-f]{64}")
 _SP_TS = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z")
@@ -750,7 +784,8 @@ def _approval_decision(rep, events):
 EXT_CHECKS = {"amended": _amended, "openshell.policy": _openshell_policy, "box": _box, "approval.decision":
               _approval_decision, "intent.grant": _grants, "intent.revoked": _grants, "grant": _grants,
               "workspace.effect": _workspace_effect, "approval.harness": _approval_harness,
-              "spool.window": _spool_records, "spool.event": _spool_records, "otel": _otel}
+              "spool.window": _spool_records, "spool.event": _spool_records, "otel": _otel,
+              "constraint.lifted": _constraint_lifted}
 MAX_UNREAD = 20   # `not interpreted` lines, one per ext name; the rest on one line
 RUN_PROBLEMS = 20   # a run's problems past which its later records go unchecked: forged records cost a verifier little
 
@@ -1024,7 +1059,9 @@ def _ext(rep, events, full):
     also = {_grants: [e for e in events if _tk_grant(e)],   # records a check reads beside its names' own
             _spool_records: [e for e in events if e.get("type") == "capture.gap"] if carry.keys() & {
                 "spool.window", "spool.event"} else [],
-            _approval_decision: [e for e in events if e.get("type") == "policy.decision"]}
+            _approval_decision: [e for e in events if e.get("type") == "policy.decision"],
+            _constraint_lifted: [e for e in events if e.get("type") in ("constraint.added", "input.observed")]
+            if "constraint.lifted" in carry else []}
 
     def run(f):   # once, over the records of every name it reads and what it reads beside them
         done.add(f)

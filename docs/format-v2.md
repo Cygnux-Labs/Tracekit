@@ -446,6 +446,14 @@ The span ids are the application's, with the tier's weight: it says what the app
 under which, and nothing more. A verifier that reads it adds an `otel import` informational line; the bundle needs a
 verifier from 1.4.0 for the `ext` slot.
 
+`ext.constraint.lifted` (format 1.9, [live constraints](policy-v2.md#live-constraints)): a later prompt of the person
+ended a live constraint, an `ext` record the signer writes from the hook's `constraint_lift`:
+`{name: constraint.lifted, kind, constraint_seq, cites}`. `constraint_seq` is the `run_seq` of the run's live
+`constraint.added` of that `kind` (and, for a file, whose commitment the reported name opens); `cites` is the `run_seq`
+of the person's prompt, an `input.observed` between the two. From it on the signer holds no call for that constraint.
+It is the client's report, as the add is: in a run whose agent runs as the hook's user, the agent could send one, so the
+after-run check (TK-X204) reads lifts from the person's prompts, never from this record.
+
 ## 4. Records and the signature message
 
 A record is one line of JSON:
@@ -725,7 +733,7 @@ them, all critical; from 1.4.0 the bundle layouts it reads, critical too (`layou
 | 1.8.0 | `playbook.entry`, `precedent.revoked`, `approver.enabled`, `approver.switched` | `approval.request`: `ai`; `approval.revoked`: `person`; `approval`: `relied_on`, `run_clean`; `approval.suggested`, `approval.escalated`: `relied_on` | — | — |
 | 1.6.0 | — | — | `ext` `self_approved`: `true` (an `intent.grant` the run's own user issued: a self-approval, which makes the assurance `dev`) | `box`: on `run.registered`, `{id, image_digest, allow, engine, channel?}`, the label of a Tracekit Box box's run (a `box_daemons` uid's) and, copied with `parent_run`, of each run its agent channel registered; the signer takes the engine from its config. Read as `boxed agent`: `PROOF AGAINST THE BOXED AGENT (micro-VM)` and no more; `intent.grant` and `intent.revoked` (`ext` records of source `signer`) and `grant` (on a `policy.decision`), a person's [intent grant](intent-grants.md) and the payments it released |
 | 1.8.0 | `run.label`, `run.writer` | `policy.decision`: `run_labels`; `run.registered`: `caller` | — | `approval.decision`: on `approval.consumed`, the `policy.decision` of the same run, `tool_call_id` and attempt that the approval was used for (a string id); checked by `approval decision` (warning when the bundle doesn't hold it before the consume) |
-| 1.9.0 | — | `run.label`: `app_allowed` | — | `workspace.effect`, `approval.harness` |
+| 1.9.0 | — | `run.label`: `app_allowed` | — | `workspace.effect`, `approval.harness`, `spool.window`, `spool.event`, `otel`, `constraint.lifted` |
 
 Layouts (critical): 1.4.0 adds `run parts`, a run in parts (above).
 
@@ -813,6 +821,11 @@ a new critical row, so a verifier from 1.4.0 on keeps verifying later bundles:
 - `otel` is non-critical: it is the application's report of its own span tree, beside records that stay true without it
   (each span was received and recorded in the trace's run); a verifier that reads it adds an `otel import` informational
   line (`n record(s) carry ext.otel`, a warning when a record is not as the signer writes it).
+- `constraint.lifted` is non-critical: no record says the constraint was in force after it (a call it no longer held
+  is an ordinary decision), and the `constraints` line stays true without it; a verifier that reads it adds a
+  `constraint lifts` line (`n live constraint(s) lifted by a later prompt of the person, as their client reported it`,
+  a warning for one that names no earlier constraint of its run of that kind, cites no trusted prompt of the person
+  between them, or lifts one twice).
 - `box` is non-critical: a box channel's run records `signer_isolation: unknown`, so a verifier that doesn't read the
   label claims nothing for it; one that reads it adds a `boxed agent` line, which narrows what the run proves (against
   the boxed agent only) and never widens it.
