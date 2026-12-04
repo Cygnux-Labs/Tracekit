@@ -415,7 +415,7 @@ def _dev_hook_command(module, func, args, helper=True):
         code = (f"import sys; sys.path.insert(0, {_literal(ROOT)}); "
                 "from tracekit.integrations import hook_client; "
                 f"raise SystemExit(hook_client.main([{literals}]))")
-        return f'{py} -S -E -c "{code}"'
+        return f'{py} -I -S -c "{code}"'
     if argv[2] == "-m":
         run = " ".join([py, *argv[1:]])
     elif os.name == "nt":   # the values are in the code (_dev_hook_argv): nothing after it for a shell to read
@@ -457,8 +457,9 @@ def _windows_hook_fallback(code):
 
 def _cmd_version(cmd):
     """"v2" for a command that runs Tracekit's v2 hook, "v1" for its v1 hook, else None (a person's own)."""
-    if isinstance(cmd, str) and ' -S -E -c "' in cmd and cmd.endswith('"'):
-        fallback = _windows_hook_fallback(cmd.split(' -S -E -c "', 1)[1][:-1])
+    if isinstance(cmd, str) and cmd.endswith('"'):
+        marker = next((part for part in (' -I -S -c "', ' -S -E -c "') if part in cmd), None)
+        fallback = _windows_hook_fallback(cmd.split(marker, 1)[1][:-1]) if marker else None
         if fallback and len(fallback) > 3 and fallback[1:4] == ["-I", "-m", V2_HOOK]:
             return "v2"
     m = _HOOK_CMD.search(cmd) if isinstance(cmd, str) else None

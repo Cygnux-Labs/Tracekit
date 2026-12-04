@@ -985,10 +985,14 @@ class Command(unittest.TestCase):
     def test_the_claude_code_hook_runs_the_client_with_todays_hook_as_its_fallback(self):
         cmd = install._hook_command(install.V2_HOOK, args=("PreToolUse",), pre=True)
         if os.name == "nt":
-            self.assertIn("-S -E -c", cmd)
+            self.assertIn("-I -S -c", cmd)
             self.assertIn("hook_client.main", cmd)
             self.assertEqual(doctor._hook_argv(cmd), install._dev_hook_argv(install.V2_HOOK, "_entry",
                                                                             ("PreToolUse",)))
+            old_cmd = cmd.replace("-I -S -c", "-S -E -c", 1)
+            self.assertEqual(install._cmd_version(old_cmd), "v2")
+            self.assertEqual(doctor._hook_argv(old_cmd), install._dev_hook_argv(install.V2_HOOK, "_entry",
+                                                                                ("PreToolUse",)))
         else:
             with mock.patch.object(install, "HELPER_PLATFORM", True), \
                     mock.patch.object(install, "WINDOWS_HOOK_HELPER", False):

@@ -723,7 +723,7 @@ def _hook_argv(cmd):
         except (ValueError, AttributeError):
             return None
         cmd = [w.strip('"') if os.name == "nt" else w for w in cmd if w != "&"]   # POSIX's split took its quotes off
-    if os.name == "nt" and len(cmd) > 4 and cmd[1:4] == ["-S", "-E", "-c"]:
+    if os.name == "nt" and len(cmd) > 4 and cmd[1:4] in (["-I", "-S", "-c"], ["-S", "-E", "-c"]):
         # Windows' wrapper keeps shell-sensitive fallback arguments as Python
         # literals; inspect the vector it passes to hook_client.main.
         from .install import _windows_hook_fallback
