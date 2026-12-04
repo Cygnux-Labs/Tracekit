@@ -156,7 +156,8 @@
   "kit/vectors/trust.json": "b0c81d58854284eaca0e2cec37846b53fd0beecb37f541ef2176566a7f1302de",
   "kit/vectors/v-float.tkb": "85a7dc87f46994a42c41510e438d2ff72f34ab723a6a6e12ea0a841d466943bd",
   "kit/vectors/workspace-effect-odd.tkb": "967d09d9d62d2b4814713a04d78b8728f348c4580d4e46d92d9b0f2e6232295b",
-  "kit/vectors/workspace-effect.tkb": "eddbc0b3c19686e349f8212e5dc497257f02e04a36e8d3d3ff3b71dc9aef40ed"
+  "kit/vectors/workspace-effect.tkb": "eddbc0b3c19686e349f8212e5dc497257f02e04a36e8d3d3ff3b71dc9aef40ed",
+  "kit/vectors/zip-bad-crc.tkb": "f54257173c5fb5a720b7e7184cca1eec06601f6590a5c8015927af0603ba3c3b"
  },
  "cases": [
   {
@@ -1946,6 +1947,18 @@
    "level": "witnessed",
    "failed_check": null,
    "decided_by": "§10 (ext.approval.decision), §11 step 10"
+  },
+  {
+   "name": "an entry whose data doesn't match its CRC-32",
+   "input": "kit/vectors/zip-bad-crc.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 2,
+   "verdict": "UNUSABLE BUNDLE",
+   "level": null,
+   "failed_check": [
+    "bundle readable"
+   ],
+   "decided_by": "§9 (zip layout: each entry's data matches its CRC-32), §11 step 2"
   }
  ],
  "primitives": [
