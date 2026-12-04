@@ -33,6 +33,7 @@ from tracekit.format import checkpoint  # noqa: E402
 from tracekit.format.canon import event_hash  # noqa: E402
 from tracekit.format.records import make_record  # noqa: E402
 from tracekit.identity.base import CallerIdentity  # noqa: E402
+from tracekit.locking import lock_file  # noqa: E402
 from tracekit.policy2.engine import Engine  # noqa: E402
 from tracekit.signer import service as svc  # noqa: E402
 from tracekit.storage.base import registry_tree  # noqa: E402
@@ -63,11 +64,22 @@ _BUILT = []
 
 def _build():
     """Compile the TypeScript once per session (a compile error fails the tests that need it, not the whole suite's
-    collection)."""
-    if os.path.exists(TSC) and not _BUILT:
-        subprocess.run(["node", TSC, "-p", TS], check=True)
-        subprocess.run(["node", os.path.join(TS, "scripts", "verify-page.mjs")], check=True)
-        _BUILT.append(True)
+    collection). Under pytest-xdist the session is every worker of a run: the compiler writes dist/ in place, so a
+    second build would rewrite files a worker's node is loading. The first to ask builds while the others wait on the
+    lock, and a stamp says the run's build is done."""
+    if not os.path.exists(TSC) or _BUILT:
+        return
+    run = os.environ.get("PYTEST_XDIST_TESTRUNUID")   # one id for all of a run's workers; none without xdist
+    stamp = os.path.join(tempfile.gettempdir(), f"tk-tsbuild-{run}")
+    with open(stamp + ".lock", "a") if run else contextlib.nullcontext() as lock:
+        if lock:
+            lock_file(lock)
+        if not (run and os.path.exists(stamp)):
+            subprocess.run(["node", TSC, "-p", TS], check=True)
+            subprocess.run(["node", os.path.join(TS, "scripts", "verify-page.mjs")], check=True)
+            if run:
+                open(stamp, "w").close()
+    _BUILT.append(True)
 
 
 SKIP = _node()
@@ -370,7 +382,7 @@ class SignerBundles(unittest.TestCase):
     @staticmethod
     def constraint_run(s):
         """A run with live constraints (format 1.4): an edit of the file one keeps away, held and approved, and one
-        nothing holds."""
+        nothing holds; then a prompt of the person that lifts the other (ext constraint.lifted, 1.9.0)."""
         def call(method, req):
             return s.call(ME, method, {"request_id": uuid.uuid4().hex, **req})
         r = call("register_run", {"agent": {"name": "agreement"}})
@@ -390,6 +402,9 @@ class SignerBundles(unittest.TestCase):
                               "decision_id": dec["decision_id"], "args_digest": event_hash({"tool": "Edit",
                                                                                             "args": args}),
                               "status": "ok"})
+        said = call("observe", {**ids, "stream": "s1", "client_seq": 4, "source": "claude-code:UserPromptSubmit",
+                                "trust": "trusted", "value": "ok, push it"})["run_seq"]
+        call("constraint_lift", {**ids, "constraint": {"kind": "no_push"}, "cites": said})
         call("close_run", ids)
         return r["run_id"]
 
@@ -589,6 +604,11 @@ class Agreement(SignerBundles):
         self.assertEqual((line["status"], line["detail"]), ("pass", "2 live constraint(s) added; 1 call(s) held by them"))
         self.assertEqual([c for c in ts_verify(self.bundles["constraint"], self.trusts["dev"])["checks"]
                           if c["check"] == "constraints"], [line])
+        lifted = next(c for c in rep.checks if c["check"] == "constraint lifts")
+        self.assertEqual((lifted["status"], lifted["detail"]), (
+            "pass", "1 live constraint(s) lifted by a later prompt of the person, as their client reported it"))
+        self.assertEqual([c for c in ts_verify(self.bundles["constraint"], self.trusts["dev"])["checks"]
+                          if c["check"] == "constraint lifts"], [lifted])
 
     def test_approve_then_retry_reads_as_any_approval(self):
         """The retry's approval.consumed is under its own tool_call_id and names the approval the blocked attempt asked
@@ -621,6 +641,28 @@ class Agreement(SignerBundles):
                 self.assertEqual((code, rep.failures), (1, ["constraints"]))
                 self.assertEqual([c for c in ts_verify(bundle, trust)["checks"] if c["check"] == "constraints"],
                                  [c for c in rep.checks if c["check"] == "constraints"])
+
+    @unverified_bundles   # lifts no signer writes, on purpose
+    def test_both_verifiers_read_a_constraint_lift_alike(self):
+        """12-03 review: a lift whose seqs are a list or a bool made Python fail the bundle's structure (a list) or pass
+        it (True == 1) where TypeScript warned. Both warn on every lift no signer writes, and pass the one it does."""
+        import test_bundle_v2 as b
+        from test_constraints import lifted_bundle
+        trust = os.path.join(self.d, "lift-trust.json")
+        with open(trust, "w") as f:
+            json.dump(b.trust_config(), f)
+        for name, lift, status in (("as written", {}, "pass"), ("a list", {"constraint_seq": [1]}, "warn"),
+                                   ("a bool", {"cites": True}, "warn"), ("another kind", {"kind": "no_push"}, "warn"),
+                                   ("a cite of the constraint", {"cites": 1}, "warn")):
+            with self.subTest(name):
+                log = b.Log(os.path.join(self.d, f"lift-{uuid.uuid4().hex}"))
+                self.addCleanup(log.store.close)
+                bundle = lifted_bundle(log, os.path.join(self.d, f"lift-{uuid.uuid4().hex}.tkb"), **lift)
+                code, rep = self.agree(bundle, trust)
+                [line] = [c for c in rep.checks if c["check"] == "constraint lifts"]
+                self.assertEqual((code, line["status"]), (0, status), rep.checks)
+                self.assertEqual([c for c in ts_verify(bundle, trust)["checks"] if c["check"] == "constraint lifts"],
+                                 [line])
 
     def test_mutations(self):
         cases = self.mutations()
@@ -960,6 +1002,77 @@ class Agreement(SignerBundles):
                 [line] = [c for c in rep.checks if c["check"] == "app approvals"]
                 self.assertEqual([c for c in ts_verify(bundle, trust)["checks"] if c["check"] == "app approvals"], [line])
                 self.assertEqual(line["status"], "pass" if name in ("as the signer writes it", "beside a gap") else "warn")
+
+    def test_both_verifiers_read_ext_spool_alike(self):
+        import test_bundle_v2 as b   # the hook's account of an outage as the signer writes it, and in each way it fails
+        trust = os.path.join(self.d, "spool-trust.json")
+        with open(trust, "w") as f:
+            json.dump(b.trust_config(), f)
+        for name, kw in b.SPOOLS.items():
+            with self.subTest(name):
+                log = b.Log(os.path.join(self.d, f"spool-{uuid.uuid4().hex}"))
+                self.addCleanup(log.store.close)
+                bundle = b.spool_bundle(log, os.path.join(self.d, f"spool-{uuid.uuid4().hex}.tkb"), **kw)
+                _, rep = self.agree(bundle, trust)
+                [line] = [c for c in rep.checks if c["check"] == "signer outages"]
+                [theirs] = [c for c in ts_verify(bundle, trust)["checks"] if c["check"] == "signer outages"]
+                self.assertEqual(theirs, line)
+                self.assertEqual(line["status"], "pass" if name in b.SPOOL_PASSES else "warn")
+
+    def test_both_verifiers_read_a_whole_number_spelled_as_a_float_in_a_spool_window_alike(self):
+        import test_bundle_v2 as b
+        trust = os.path.join(self.d, "float-trust.json")
+        with open(trust, "w") as f:
+            json.dump(b.trust_config(), f)
+        log = b.Log(os.path.join(self.d, f"float-{uuid.uuid4().hex}"))
+        self.addCleanup(log.store.close)
+        plain = b.spool_bundle(log, os.path.join(self.d, f"float-{uuid.uuid4().hex}.tkb"))
+        floaty = os.path.join(self.d, f"floaty-{uuid.uuid4().hex}.tkb")
+
+        def respell(files, manifest):
+            k = next(x for x in files if x.startswith("runs/"))
+            files[k] = files[k].replace(b'"next":2', b'"next":2.0', 1).replace(b'"epoch":0', b'"epoch":0.0', 1)
+        rewrite_bundle(plain, floaty, respell)
+        _, rep = self.agree(floaty, trust)
+        [line] = [c for c in rep.checks if c["check"] == "signer outages"]
+        self.assertEqual([c for c in ts_verify(floaty, trust)["checks"] if c["check"] == "signer outages"], [line])
+        self.assertEqual(line["status"], "pass")
+
+    def test_both_verifiers_word_a_float_spelled_whole_number_in_a_spool_window_alike(self):
+        import test_bundle_v2 as b
+        trust = os.path.join(self.d, "float-trust2.json")
+        with open(trust, "w") as f:
+            json.dump(b.trust_config(), f)
+        log = b.Log(os.path.join(self.d, f"float-{uuid.uuid4().hex}"))
+        self.addCleanup(log.store.close)
+        plain = b.spool_bundle(log, os.path.join(self.d, f"float-{uuid.uuid4().hex}.tkb"), window={"dropped": 3},
+                               gap_data={"missed_events": 5})
+        floaty = os.path.join(self.d, f"floaty-{uuid.uuid4().hex}.tkb")
+
+        def respell(files, manifest):
+            k = next(x for x in files if x.startswith("runs/"))
+            files[k] = files[k].replace(b'"dropped":3', b'"dropped":3.0', 1)
+        rewrite_bundle(plain, floaty, respell)
+        _, rep = self.agree(floaty, trust)
+        [line] = [c for c in rep.checks if c["check"] == "signer outages"]
+        self.assertEqual([c for c in ts_verify(floaty, trust)["checks"] if c["check"] == "signer outages"], [line])
+        self.assertEqual(line["status"], "warn")
+
+    def test_both_verifiers_read_a_gap_count_spelled_as_a_whole_float_alike(self):
+        import test_bundle_v2 as b
+        trust = os.path.join(self.d, "float-trust3.json")
+        with open(trust, "w") as f:
+            json.dump(b.trust_config(), f)
+        for name, kw, status in (("one gap", {}, "pass"), ("a cut flush", {"cut": {}}, "pass"),
+                                 ("a count that is no whole number", {"spelled": b"2.5"}, "warn")):
+            with self.subTest(name):
+                log = b.Log(os.path.join(self.d, f"fg-{uuid.uuid4().hex}"))
+                self.addCleanup(log.store.close)
+                out = b.float_gap_bundle(log, os.path.join(self.d, f"fg-{uuid.uuid4().hex}.tkb"), **kw)
+                _, rep = self.agree(out, trust)
+                [line] = [c for c in rep.checks if c["check"] == "signer outages"]
+                self.assertEqual([c for c in ts_verify(out, trust)["checks"] if c["check"] == "signer outages"], [line])
+                self.assertEqual(line["status"], status)
 
     def test_both_verifiers_say_the_same_of_a_boxed_agent(self):
         """#602: a box's runs get the same `boxed agent` lines from both (proof against the boxed agent, its own
@@ -1657,6 +1770,34 @@ class AgreementScripts(unittest.TestCase):
                           for n, o in pinned.items()},
                          {n: e22._origin(n, corpus) if not cp.KEY_ORIGIN.match(e22._origin(n, corpus)) else True
                           for n in bundles})
+
+
+class BuildOnce(unittest.TestCase):
+    CHILD = (
+        "import os, sys, time\n"
+        "from unittest import mock\n"
+        "import test_ts_verifier as tv\n"
+        "def run(cmd, **kw):\n"
+        "    with open(sys.argv[1], 'a') as f:\n"
+        "        f.write(os.path.basename(cmd[1]) + '\\n')\n"
+        "    time.sleep(0.3)\n"
+        "with mock.patch.object(tv, 'TSC', tv.__file__), mock.patch.object(tv.subprocess, 'run', run):\n"
+        "    tv._build()\n")
+
+    def test_workers_of_one_run_build_the_verifier_once_between_them(self):
+        """Each xdist worker is a process, and tsc writes dist/ in place: a worker's build rewrote files another's node
+        was loading (a flaky test_bundle_v2 test). The first worker builds, the others wait for it."""
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        log = os.path.join(d, "builds")
+        run = uuid.uuid4().hex
+        self.addCleanup(lambda: [os.path.exists(p) and os.remove(p) for p in
+                                 (os.path.join(tempfile.gettempdir(), f"tk-tsbuild-{run}{x}") for x in ("", ".lock"))])
+        env = dict(os.environ, PYTEST_XDIST_TESTRUNUID=run, PYTHONPATH=os.pathsep.join((TESTS, ROOT)))
+        procs = [subprocess.Popen([sys.executable, "-c", self.CHILD, log], cwd=TESTS, env=env) for _ in range(3)]
+        self.assertEqual([p.wait(timeout=120) for p in procs], [0, 0, 0])
+        with open(log) as f:
+            self.assertEqual(len(f.read().split()), 2)   # tsc, then verify-page.mjs: once, not three times
 
 
 if __name__ == "__main__":

@@ -20,7 +20,7 @@ A mock model drives a real `Runner`: `ls` is allowed, `sudo rm -rf /` is denied 
 
 ```sh
 pip install tracekit-ai 'openai-agents>=0.23.1,<0.24'
-export OPENAI_API_KEY=...        # the agent below calls OpenAI's gpt-5
+export OPENAI_API_KEY=...        # the agent below calls OpenAI's gpt-6.2-sol
 ```
 
 ## 2. One line in your agent
@@ -34,7 +34,7 @@ def transfer_funds(to: str, cents: int) -> str:
     """Send money."""
     return f"sent {cents} to {to}"
 
-agent = Agent(name="payer", model="gpt-5", tools=[transfer_funds])
+agent = Agent(name="payer", model="gpt-6.2-sol", tools=[transfer_funds])
 print(Runner.run_sync(agent, "pay acct-42 $15").final_output)
 ```
 
@@ -85,7 +85,7 @@ from tracekit.sdk.client import Client
 
 client = Client()
 tk = TracekitAgents(client, client.register_run({"agent": {"name": "my-agent"}}))
-agent = Agent(name="payer", model="gpt-5", tools=[tk.tool(transfer_funds)])
+agent = Agent(name="payer", model="gpt-6.2-sol", tools=[tk.tool(transfer_funds)])
 result = await Runner.run(agent, "pay acct-42 $15", context={}, hooks=tk)   # any run context works
 while result.interruptions:                       # an ask: once a person decided in the signer
     state = result.to_state()

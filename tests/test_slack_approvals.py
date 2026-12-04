@@ -297,6 +297,16 @@ class Bridge(unittest.TestCase):
         self.assertEqual(sorted(b.posted), ["apr-1", "apr-2"])
         self.assertEqual(b.posted["apr-1"]["state"], "requested")
 
+    def test_a_hold_an_agent_approver_may_answer_later_is_posted_at_once(self):
+        b = self.bridge()
+        a = {"approval_id": "apr-1", "state": "requested", "agent": True}
+        b.signer = mock.Mock(approval_list=mock.Mock(return_value={"approvals": [a], "next_cursor": None}),
+                             approval_get=mock.Mock(return_value=a))
+        with mock.patch.object(b, "slack", return_value={"ts": "1"}), \
+                mock.patch.object(slack.Bridge, "blocks", return_value=[]):
+            b.poll()
+        self.assertIn("apr-1", b.posted)
+
     def test_a_replay_stays_refused_while_slacks_clock_runs_ahead(self):
         b, now = self.bridge(), 1_000_000
         ts = str(now + 200)   # Slack's clock 200 s ahead of the bridge's

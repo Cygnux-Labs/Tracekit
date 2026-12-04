@@ -142,7 +142,7 @@ What `init --v2` sets up ([system mode](quickstart-v2.md#system-mode-linux-macos
 An agent that runs through the SDK, such as a daemon that calls `tracekit.instrument()`, needs no hook: add
 `--no-hooks`. Another coding agent gets its own hook with `--agent` (`codex`, `cursor`, `gemini`, `opencode`, `kilo`,
 `goose`, `qwen`, `droid`, `antigravity`, `crush`, `devin`, `cline`, `gptme`, `openhands`, `copilot`, `codebuddy`,
-`jcode`, `kiro` or `interpreter`; [coding agents](coding-agents.md)). The SDK finds the system signer through
+`jcode`, `kiro`, `interpreter` or `openclaw`; [coding agents](coding-agents.md)). The SDK finds the system signer through
 `/etc/tracekit/client.json`. Init still sets up the tailer's user, ACL and sudo rule, but only the Claude Code hook
 starts the tailer, so the SDK's runs record no `tailer_lost` gap. Doctor's `D-HOOKS-PRESENT` check warns `no hooks
 recorded in client.json`; that is expected.
@@ -336,7 +336,7 @@ http:
   tokens: /var/lib/tracekit-signer/tokens.json
 tenants: {"token:*": default}
 authorize: {"token:*": [register_run, decide, approval_consume, complete, close_run, model_event, approval_request, approval_wait,
-                       state_write, status, observe, observe_workspace, constraint_add, approval_get]}   # observe, observe_workspace,
+                       state_write, status, observe, observe_workspace, spool, constraint_add, approval_get]}   # observe, observe_workspace, spool,
                        # constraint_add: the coding-agent hooks
 # approval_get: the Claude Code hook, to run an approved command the model retried with a new description
 # + approval_list for the TypeScript OpenAI Agents and Vercel AI adapters

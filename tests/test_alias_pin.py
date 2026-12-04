@@ -363,6 +363,28 @@ class TestAliasDecides(ta.Case):
         self.assertEqual(self.s.log.approvals[row["approval_id"]]["escalation"]["reason"], reason)
 
 
+class TestAliasAfterTheWait(ta.Case):
+    """person_wait_s decides when an agent may answer. After it, an echoed alias still cannot decide."""
+    WAIT = 2
+    approvals = dict(ta.Case.approvals, person_wait_s=WAIT)
+
+    def test_an_echoed_alias_after_the_wait_still_cannot_decide(self):
+        """Two answers with the same identity, once the wait has passed: the hold stays with a person."""
+        self.precedent()
+        aid, _ = self.ask()
+        ident = "gpt-4o fp_1"
+        ai = {"answers": [{"model": "gpt-4o", "decision": "approve", "identity": ident},
+                          {"model": "gpt-4o", "decision": "approve", "identity": ident}]}
+        time.sleep(self.WAIT + 0.1)
+        out = self.ai(aid, ai=ai)
+        self.assertEqual((out["state"], out.get("escalated")), ("requested", True))
+        self.assertEqual(self.s.log.approvals[aid]["escalation"]["reason"], pipeline.alias_hold_reason("gpt-4o"))
+        people = self.s.call(ta.ALICE, "approval_list", {"for": "person", "state": "requested"})["approvals"]
+        agents = self.s.call(ta.REVIEWER, "approval_list", {"for": "agent", "state": "requested"})["approvals"]
+        self.assertIn(aid, [r["approval_id"] for r in people])
+        self.assertEqual(agents, [])
+
+
 class TestAllowAlias(ta.Case):
     policy = {"allow_alias": True}
 

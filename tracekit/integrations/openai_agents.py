@@ -3,7 +3,7 @@
     from tracekit.integrations.openai_agents import TracekitAgents
     run = signer.register_run({"request_id": "r1", "agent": {"name": "my-agent"}})
     tk = TracekitAgents(signer, run)
-    agent = Agent(name="payer", model="gpt-5", tools=[tk.tool(transfer_funds)])
+    agent = Agent(name="payer", model="gpt-6.2-sol", tools=[tk.tool(transfer_funds)])
     result = await Runner.run(agent, "pay acct-42 $15", context={}, hooks=tk)
 
 `deny` gives the model a refusal as the tool output and the run goes on. `ask` interrupts the run; once a person has

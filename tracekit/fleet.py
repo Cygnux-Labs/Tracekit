@@ -19,7 +19,8 @@ was held, denied or has no result is not in the latency numbers: a hold's wait i
 
 Tokens come from model.exchange responses' usage, each model turn once (as the live view counts it). Dollars only from
 a price table the person passes (`tracekit view --prices FILE`, as `tracekit cost` takes it): Tracekit ships no prices
-here, and a model the table doesn't name has none, never a guess.
+here, and a model the table doesn't name has none, never a guess. The month total uses only the verified runs this
+viewer holds; its projection carries the days so far forward at the same rate, and is never an invoice.
 """
 import collections
 import datetime
@@ -39,6 +40,7 @@ TOOLS_MAX = 25
 RANGES = {"24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400}
 SEVERITY = {"critical": "high", "high": "high", "medium": "med"}
 MATCH_S = 300   # a signed model turn and one the other source signed with the same token counts this close are one
+PROJECT_AFTER_S = 86400   # less than one day of a month is noise, not a useful projection
 
 
 def _turns(records):
@@ -217,6 +219,11 @@ def build(runs, now, span, tz_name, prices=None):
     tz, tz_name = _tz(tz_name)
     since, prev, starts = window(now, span, tz)
     until = now
+    today = datetime.datetime.fromtimestamp(now, tz).date()
+    m0_date = today.replace(day=1)
+    m1_date = (m0_date.replace(day=28) + datetime.timedelta(days=4)).replace(day=1)
+    m0 = datetime.datetime.combine(m0_date, datetime.time(), tz).timestamp()
+    m1 = datetime.datetime.combine(m1_date, datetime.time(), tz).timestamp()
     day = lambda t: bisect.bisect_right(starts, t) - 1   # noqa: E731
     mine = {k: s for k, s in runs.items() if not s["analyzes"] and not s["replay_of"]}   # no agent's runs: analysis and replay
     sets, names, at = collections.defaultdict(set), [], {}   # (what, *scope) -> the runs it counts; the runs linked
@@ -236,8 +243,9 @@ def build(runs, now, span, tz_name, prices=None):
     buckets, agents, tools = [collections.Counter() for _ in starts], collections.defaultdict(collections.Counter), \
         collections.defaultdict(collections.Counter)
     total, before, latency = collections.Counter(), collections.Counter(), collections.defaultdict(list)
-    # token counts: by model, by agent and model, by bucket and model, and by model in the previous range
-    by_model, by_agent, by_day, before_model = (collections.defaultdict(lambda: [0, 0, 0, 0]) for _ in range(4))
+    # token counts: by model, agent and bucket in this range, by model and agent before it, and this calendar month
+    by_model, by_agent, by_day, before_model, before_agent, by_month = \
+        (collections.defaultdict(lambda: [0, 0, 0, 0]) for _ in range(6))
     turns = collections.Counter()
     for k, s in runs.items():
         if s["replay_of"] and s["first"] < until and s["last"] >= since:
@@ -267,8 +275,12 @@ def build(runs, now, span, tz_name, prices=None):
             if ms is not None:
                 latency[tool].append(ms)
         for t, model, *n in s["tokens"]:
+            if m0 <= t < until:
+                _add(by_month[model], n)
+                sets["month",].add(k)
             if prev <= t < since:
                 _add(before_model[model], n)
+                _add(before_agent[a, model], n)
             elif since <= t < until:
                 _add(by_model[model], n)
                 _add(by_agent[a, model], n)
@@ -335,6 +347,9 @@ def build(runs, now, span, tz_name, prices=None):
     by_cost, by_unpriced = priced(by_agent)
     day_cost, _ = priced(by_day)
     prev_cost, _ = priced(before_model)
+    before_cost, _ = priced(before_agent)
+    month_cost, month_unpriced = priced(by_month)
+    month_elapsed = until - m0
     rate = lambda m: prices and prices.rate(m)   # noqa: E731
     out = {
         "range": {"span": span, "since": since, "until": until, "previous": prev, "tz": tz_name, "starts": starts,
@@ -347,6 +362,8 @@ def build(runs, now, span, tz_name, prices=None):
         "links": {k: link(k) for k in ("calls", "held", "denied", "errors", "runs")},
         "agents": sorted(({"agent": a, "runs": link("runs", a), "last": c["last"], "turns": turns[a],
                            "cost": by_cost[a] if prices and a in by_cost else None, "unpriced": by_unpriced[a],
+                           "previous_cost": before_cost[a] if prices and a in before_cost else None,
+                           "previous_tokens": sum(sum(n) for (agent, _), n in before_agent.items() if agent == a),
                            **{k: c[k] for k in ("calls", "held", "denied", "errors", "tokens")},
                            "links": {k: link(k, "agent", a) for k in ("calls", "held", "denied", "errors")}}
                           for a, c in agents.items() if a is not None and (c["runs"] or c["calls"])),
@@ -359,6 +376,13 @@ def build(runs, now, span, tz_name, prices=None):
         "tokens": {"turns": turns["all"], "total": sum(sum(n) for n in by_model.values()),
                    "cost": cost[None] if prices else None, "previous_cost": prev_cost[None] if prices else None,
                    "unpriced": unpriced[None], "link": link("model", "all")},
+        "month": {"since": m0, "until": m1, "elapsed": month_elapsed,
+                  "tokens": sum(sum(n) for n in by_month.values()),
+                  "cost": month_cost[None] if prices and None in month_cost else None,
+                  "unpriced": month_unpriced[None],
+                  "projection": month_cost[None] * (m1 - m0) / month_elapsed
+                  if prices and None in month_cost and month_elapsed >= PROJECT_AFTER_S else None,
+                  "link": link("month")},
         "names": names}   # filled as the links below are made
     for tool, c in sorted(tools.items(), key=lambda x: (-x[1]["calls"], x[0])):
         ms = sorted(latency[tool])

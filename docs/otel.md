@@ -44,7 +44,11 @@ OTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer%20tk_..." python my_agen
 | Anything else | HTTP, DB, framework internals | counted and skipped |
 
 Each trace is one run, `otel:<service.name>:<trace_id>` (prefixed `remote:<client>:` through the gateway). A
-`run.start` is written the first time a trace is seen, with the policy snapshot attached.
+`run.start` is written the first time a trace is seen, with the policy snapshot attached. A name an exporter gives (the
+agent's, the service's, a tool's) is recorded as sent, cut at 200 characters (the agent's name at 128), except that a
+lone surrogate in an imported name or value is recorded as U+FFFD (it can't be signed). Control and direction characters (an escape, U+202E) are kept in the record;
+the viewer shows them escaped. OTLP/JSON is UTF-8: a JSON body in any other encoding (UTF-16, UTF-32) is refused with
+HTTP 400.
 
 The Vercel AI SDK's spans need no mapping: with `experimental_telemetry` enabled they go to the receiver unchanged.
 Provider calls (`ai.*.doGenerate`, `ai.*.doStream`) become model exchanges with the tool calls they requested and token
@@ -134,6 +138,24 @@ authorize: {"mtls:spiffe://acme/collector": [otlp_import]}
 - **One run per (tenant, trace id).** The caller's tenant comes from `tenants`, as for RPCs; the run id is
   `otel:<trace id>`, never derived from `service.name`, so two services in one trace share a run and one service's two
   traces are two runs. The signer registers it (`run.registered`, `source: import`, `tier: T3`, `fidelity: none`).
+- **The agent tree is recorded, not placed.** Every span of a trace is recorded in the trace's run, whatever order it
+  arrives in. A tool or model span's first record carries `ext.otel.parent`, the span id of its parent (none for a root
+  span). A span that says an agent ran (`gen_ai.operation.name` `invoke_agent`, or `create_agent` with something under
+  it; OpenInference `AGENT`; OpenLLMetry `agent`) is one `ext` record, `{name: otel, kind: agent, agent, agent_id,
+  operation, parent_span_id}`, named by `gen_ai.agent.name` (else `gen_ai.agent.id`, else `traceloop.entity.name`, else
+  the span's name). A span of no kind that a recorded span hangs under (a framework's "running tools" span between an
+  agent and its tool, or the HTTP root span above the application's agent) is one `ext` record `{name: otel, kind: link,
+  parent_span_id}` (`parent_span_id` is null for a root span), so a chain of parents has no gap. A span id that arrives
+  again as another kind, as an agent of another name, or under another parent, is not a copy: the first span to claim an
+  id wins, and the later one is refused with a message in `errorMessage` and nothing written for it (a call or an agent
+  span is counted in `rejectedSpans`; a refused link is not, as a span of no kind is never counted). Only the
+  exporter sees the message, so the run's reader is not told that a span was refused.
+  Whoever reads the run builds the tree: each call belongs to the nearest agent above it, found by walking the parents
+  (each span once, so the result does not depend on the order the records are in; loops cut), and agents show nested to
+  depth 32. A call whose chain ends at a span the signer never
+  recorded is shown under the trace as unseen, and goes under its agent when that agent's span arrives, with no record
+  changed. `tracekit view` shows the agents and their calls as a tree, and `tracekit export --otel` writes the
+  application's span ids and parents. The tree is what the application reported (T3), not a finding.
 - **Records.** A tool span becomes `tool.call` + `tool.result`, a model span one `model.exchange`, all `source: import`,
   `tier: T3`, with the span id in `span_id`. Arguments, results and messages are redacted and kept only as commitments
   (`hmac-sha256:`), as for the RPC. Other spans are counted and skipped. Imported runs are not reconciled.
@@ -163,4 +185,7 @@ One trace per run: an `invoke_agent` root span and an `execute_tool` span per ca
 carries `tracekit.entry_hash` (the hash of its first signed record), `tracekit.run_seq` and `tracekit.tier`; tool spans
 add `tracekit.policy.decision`, `tracekit.policy.rule_ids`, `tracekit.args_commitment` and `tracekit.result.hash`.
 Argument and result content is never exported: v2 records hold commitments only. An imported run keeps its trace id and
-its tool spans their span ids.
+its tool spans their span ids, and every tool, agent and link span the parent the application named; a span with no
+parent hangs under the root span Tracekit adds (an `invoke_agent` span named after the run's agent; `tracekit run`, with no agent name, when the application's own agent span has that name and sits under a span of no kind, such as an HTTP root, so the export holds one agent of that name). A call whose parent span was never received keeps that
+parent id, so a collector shows it as an orphan; it is never exported under an agent its spans do not name. Link spans are
+exported as `span` spans so the parents resolve. Model spans are not exported.

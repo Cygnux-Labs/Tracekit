@@ -44,7 +44,7 @@ import weakref
 
 import rfc8785
 
-from tracekit import __version__, provenance
+from tracekit import __version__
 from tracekit.core import jsonable, one_line
 from tracekit.format.canon import StrictJSONError, canonical, event_hash, loads_strict
 from tracekit.signer import rpc_schema
@@ -700,6 +700,7 @@ def parts(value, key=None):
     items, each in a copy of the page, that one observe carries and the signer indexes whole: sendable, with at most
     provenance.MAX_VALUES values (counted per item, so a part never holds more). An item too large alone is a part of
     its own; sent as its digest (result_field) or read past MAX_VALUES, it makes the run's index partial or truncated."""
+    from tracekit import provenance   # only an observe of a page of items needs it (it loads the policy engine's classes)
     items = value if key is None else value.get(key)
     if not isinstance(items, (list, dict)):
         yield value

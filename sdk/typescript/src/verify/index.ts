@@ -15,8 +15,8 @@
  * per name; it interprets `amended` (the fields an LLM gateway changed in a request to show reasoning),
  * `openshell.policy` (OpenShell's sandbox policy changes, from the OpenShell middleware's OCSF import), `box` (a
  * Tracekit Box box's run label) and `intent.grant`, `intent.revoked` and `grant` (intent grants and the calls they
- * released), `workspace.effect` (the files the hook saw change around a call) and `approval.harness` (a held call the
- * app's own prompt allowed, as the app said).
+ * released), `workspace.effect` (the files the hook saw change around a call), `approval.harness` (a held call the
+ * app's own prompt allowed, as the app said) and `otel` (what an OTLP import records of its span tree).
  * `verify(bundle, null)` (no trust config) checks what needs no pinned key and is never VERIFIED. web.ts is this
  * verifier as a browser page (verify.html).
  */
@@ -629,7 +629,7 @@ async function check(rep: Report, manifest: J, files: Map<string, Uint8Array>, t
   const order: J[] = [null, "T3", "T1", "T2"];
   const tiers = new Map<string, J>(), claims = new Map<string, J>(), paths = new Map<string, Set<string>>();
   for (const e of events) {
-    if (get(e, "tool_call_id") === null) continue;
+    if (get(e, "tool_call_id") === null || get(e, "type") === "ext" && get(get(e, "data"), "name") === "spool.event") continue;
     const k = JSON.stringify([get(e, "run_id"), e.tool_call_id]);
     const decided = ["policy.decision", "tool.result"].includes(get(e, "type"));
     const tier = order.includes(get(e, "tier")) ? get(e, "tier") : null;
@@ -795,6 +795,75 @@ function checkWorkspaceEffect(rep: Report, events: J[]) {
     .slice(0, 20), true);
 }
 
+const OTEL_EXT = "otel";
+const SPAN_ID = /^[0-9a-f]{16}$/u;
+
+/** What an imported record `e` says about the span tree (tracekit/otel_agents.py `info`). */
+function otelInfo(e: J): [string, J] | null {
+  const t = get(e, "type"), d = get(e, "data");
+  if (!isObj(d)) return null;
+  if (t === "ext") {
+    if (get(d, "name") === OTEL_EXT && (get(d, "kind") === "agent" || get(d, "kind") === "link")) return [str(d.kind), d];
+    return null;
+  }
+  if (t === "tool.call" || t === "model.exchange") {
+    const x = isObj(get(e, "ext")) ? get(e, "ext") : null;
+    const ot = x && isObj(x[OTEL_EXT]) ? x[OTEL_EXT] : null;
+    const parent = ot && typeof get(ot, "parent") === "string" ? ot.parent : null;
+    return ["call", { parent_span_id: parent }];
+  }
+  return null;
+}
+
+/** Whether `e` carries ext.otel as the OTLP import signer writes it. */
+export function otelShape(e: J): string | null {
+  if (typeof get(e, "span_id") !== "string") return null;
+  const got = otelInfo(e);
+  if (got === null) return null;
+  const [kind, d] = got;
+  if (kind === "call") {
+    if (get(e, "type") !== "tool.call" && get(e, "type") !== "model.exchange") return null;
+    if (get(e, "source") !== "import") return null;
+    const ext = get(e, "ext");
+    if (!isObj(ext) || !Object.hasOwn(ext, OTEL_EXT))
+      return d.parent_span_id ? null : "call";
+    const ot = ext[OTEL_EXT];
+    if (!isObj(ot) || Object.keys(ot).some((k) => k !== "parent")) return null;
+    const p = get(ot, "parent");
+    return p === undefined || p === null || (typeof p === "string" && SPAN_ID.test(p)) ? "call" : null;
+  }
+  if (kind === "agent") {
+    if (get(e, "type") !== "ext" || get(e, "source") !== "import") return null;
+    const agent = get(d, "agent");
+    const op = get(d, "operation");
+    if (typeof agent !== "string" || !agent || [...agent].length > 128) return null;
+    if (op !== "invoke_agent" && op !== "create_agent" && op !== "agent") return null;
+    const p = get(d, "parent_span_id");
+    if (p !== undefined && p !== null && (typeof p !== "string" || !SPAN_ID.test(p))) return null;
+    const aid = get(d, "agent_id");
+    if (aid !== undefined && aid !== null && (typeof aid !== "string" || !aid || [...aid].length > 128)) return null;
+    return "agent";
+  }
+  const parent = get(d, "parent_span_id");
+  return get(e, "type") === "ext" && get(e, "source") === "import"
+    && isObj(d) && Object.hasOwn(d, "parent_span_id")
+    && (parent === null || (typeof parent === "string" && SPAN_ID.test(parent))) ? "link" : null;
+}
+
+/** ext.otel (1.9.0): what an OTLP import records of a trace's agent tree. */
+function checkOtel(rep: Report, events: J[]) {
+  const shaped = events.map((e) => ({ e, s: otelShape(e) }));
+  const bad = shaped.filter(({ s }) => s === null).map(({ e }) => e);
+  const good = shaped.filter(({ s }) => s !== null);
+  const n = new Map<string, number>();
+  for (const { s } of good) n.set(s!, (n.get(s!) ?? 0) + 1);
+  rep.check("otel import", bad.length === 0,
+    `${good.length} record(s) carry ext.otel (${n.get("agent") ?? 0} agent, ${n.get("link") ?? 0} link, `
+    + `${n.get("call") ?? 0} call parent): the application's report of its span tree, not checked for truth`,
+    bad.map((e) => `seq ${str(get(e, "seq"))}: ext.otel is not an OpenTelemetry import the signer records`)
+      .slice(0, 20), true);
+}
+
 /**
  * The data of `e` when it is an approval.harness record as the signer writes it (SignerService._complete): an `ext`
  * record, source signer, with the call's tool_call_id, source `hook`, the app's name, via `prompt` and whether the
@@ -823,6 +892,166 @@ function checkApprovalHarness(rep: Report, events: J[]) {
     + "Tracekit approval",
   bad.map((e) => `seq ${str(get(e, "seq"))}: ext.approval.harness is not an app approval the signer writes`)
     .slice(0, 20), true);
+}
+
+/**
+ * ext.constraint.lifted (1.9.0): a later prompt of the person ended a live constraint, as the hook reported it
+ * (SignerService._constraint_lift). Each names a constraint.added of its run of the same kind (constraint_seq), lifted
+ * once, and cites the person's prompt: a trusted input.observed of a UserPromptSubmit in its run, after that
+ * constraint and before the lift (`events` holds both kinds too). Client-reported, so the agent's own process could
+ * have sent one: TK-X204 reads lifts from the prompts, not from this record. Any other shape is a warning.
+ */
+function checkConstraintLifted(rep: Report, events: J[]) {
+  const key = (run: J, seq: J) => JSON.stringify([run ?? null, seq ?? null]);
+  const by = new Map(events.filter((e) => ["constraint.added", "input.observed"].includes(get(e, "type")))
+    .map((e) => [key(get(e, "run_id"), get(e, "run_seq")), e]));
+  const lifts = events.filter((e) => get(e, "type") === "ext" && get(get(e, "data") ?? {}, "name") === "constraint.lifted");
+  const seen = new Set<string>(), bad: J[] = [];
+  for (const e of lifts) {
+    const d = get(e, "data"), at = get(e, "run_seq"), k = key(get(e, "run_id"), get(d, "constraint_seq"));
+    if (!Number.isInteger(get(d, "constraint_seq")) || !Number.isInteger(get(d, "cites"))) {   // no bool, no list
+      bad.push(e);
+      continue;
+    }
+    const added = by.get(k), said = by.get(key(get(e, "run_id"), get(d, "cites")));
+    const ok = added !== undefined && get(added, "type") === "constraint.added"
+      && get(get(added, "data") ?? {}, "kind") === get(d, "kind") && said !== undefined
+      && get(said, "type") === "input.observed" && get(get(said, "data") ?? {}, "trust") === "trusted"
+      && typeof get(get(said, "data") ?? {}, "source") === "string"
+      && get(get(said, "data") ?? {}, "source").endsWith(":UserPromptSubmit")
+      && Number.isInteger(at) && get(added, "run_seq") < get(said, "run_seq") && get(said, "run_seq") < at
+      && !seen.has(k);
+    seen.add(k);
+    if (!ok) bad.push(e);
+  }
+  rep.check("constraint lifts", bad.length === 0,
+    `${lifts.length - bad.length} live constraint(s) lifted by a later prompt of the person, as their client reported it`,
+  bad.map((e) => `seq ${str(get(e, "seq"))}: ext.constraint.lifted names no earlier constraint of its run with a `
+    + "person's prompt between them").slice(0, 20), true);
+}
+
+const SP_INTEGRITY = /^(ok|seal bad|(truncated|edited) at \d+)$/u, SP_TS = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/u;
+const spInt = (v: J, low = 0): boolean => typeof v === "number" && Number.isInteger(v) && v >= low;
+const spTs = (v: J): boolean => v === null || v === undefined || typeof v === "string" && SP_TS.test(v);
+const spHas = (d: J, k: string): boolean => d[k] !== undefined && d[k] !== null;
+
+/**
+ * The data of `e` when it is a spool.window or spool.event record as the signer writes it (SignerService._spool): an `ext`
+ * record, source signer, the hook's word (`source: hook`) and the fields of its kind; else null.
+ */
+function spoolShape(e: J): J | null {
+  const d = get(e, "data");
+  if (!(get(e, "type") === "ext" && get(e, "source") === "signer" && isObj(d) && get(d, "source") === "hook")) return null;
+  if (get(d, "name") === "spool.window") {
+    return typeof get(d, "agent") === "string" && typeof get(d, "spooled_under") === "string" && WS_ID.test(d.spooled_under)
+      && (!spHas(d, "first") || spInt(d.first)) && ["lines", "next", "epoch", "sealed", "missed_events", "duplicates", "outside_bound",
+        "dropped"].every((k) => spInt(get(d, k))) && spInt(get(d, "base"), -1) && typeof get(d, "last") === "boolean" && spTs(get(d, "from_ts"))
+      && spTs(get(d, "to_ts")) && (!spHas(d, "gap_seq") || spInt(d.gap_seq)) && typeof get(d, "integrity") === "string"
+      && SP_INTEGRITY.test(d.integrity) && spTs(get(d, "signer_up_since")) ? d : null;
+  }
+  if (get(d, "name") !== "spool.event") return null;
+  const ev = get(d, "event");
+  return typeof get(d, "salt_id") === "string" && spInt(get(d, "window_seq")) && spInt(get(d, "i")) && spTs(get(d, "ts"))
+    && (ev === "pre" || ev === "post" || ev === "observe") && (get(d, "mac") === "ok" || get(d, "mac") === "bad")
+    && (!spHas(d, "tool_call_id") || typeof d.tool_call_id === "string" && WS_ID.test(d.tool_call_id))
+    && (!spHas(d, "decision") || ["allowed", "blocked", "asked"].includes(d.decision as string))
+    && (!spHas(d, "status") || d.status === "ok" || d.status === "error")
+    && (!spHas(d, "client_seq") || spInt(d.client_seq)) && (!spHas(d, "events") || spInt(d.events, 2))
+    && ["args_commitment", "result_commitment", "value_commitment"].every((k) => !spHas(d, k)
+      || typeof d[k] === "string" && WS_COMMIT.test(d[k] as string))
+    && ["prompted", "differs", "late"].every((k) => !spHas(d, k) || d[k] === true)
+    && (ev !== "pre" || spHas(d, "decision") && spHas(d, "tool_call_id"))
+    && (ev !== "post" || spHas(d, "status") && spHas(d, "tool_call_id"))
+    && (ev !== "observe" || typeof get(d, "input_source") === "string") ? d : null;
+}
+
+/**
+ * ext.spool.window and ext.spool.event (1.9.0): the hook's account of the calls it kept while the signer was down, which the
+ * signer wrote after the client_counter_gap the missing client_seq values made: the hook's word, never a decision or a
+ * result. A warning for a record in another shape, an integrity that isn't ok, a line whose MAC failed, a time outside the
+ * window's bound, a window with no gap before it or one that disagrees with its gap's count, any events the hook left
+ * undescribed (whether a cap was reached is its word), a signer that was already running when the window began, a window
+ * whose seal counts fewer lines than the spool had reached, and a spool whose seal counts more lines than the windows
+ * hold. `events` holds the run's gaps too.
+ */
+function checkSpoolRecords(rep: Report, events: J[]) {
+  const windows: [J, J][] = [], lines: [J, J][] = [], bad: J[] = [], problems: string[] = [];
+  for (const e of events) {
+    const name = get(get(e, "data"), "name");
+    if (get(e, "type") !== "ext" || typeof name !== "string" || !name.startsWith("spool.")) continue;
+    const d = spoolShape(e);
+    if (d === null) bad.push(e);
+    else (d.name === "spool.window" ? windows : lines).push([e, d]);
+  }
+  const gaps = new Map<string, J>(events.filter((g) => get(g, "type") === "capture.gap"
+    && get(get(g, "data"), "kind") === "client_counter_gap").map((g) => [`${str(get(g, "run_id"))}/${str(get(g, "run_seq"))}`, g]));
+  const own = new Map<string, J[]>();
+  for (const [e, d] of lines) {
+    const k = `${str(get(e, "run_id"))}/${str(d.window_seq)}`;
+    own.set(k, [...own.get(k) ?? [], d]);
+  }
+  const weight = (x: J): number => x.late === true || x.differs === true ? 0 : spHas(x, "events") ? x.events as number : 1;
+  const sealed = new Map<string, number>(), next = new Map<string, number>(), byEpoch = new Map<string, [string, J, J[]][]>();
+  for (const [e, d] of windows) {
+    const where = `seq ${str(get(e, "seq"))}`, run = str(get(e, "run_id"));
+    const mine = own.get(`${run}/${str(get(e, "run_seq"))}`) ?? [];
+    const gap = spHas(d, "gap_seq") ? gaps.get(`${run}/${str(d.gap_seq)}`) : undefined;
+    if (d.integrity !== "ok") problems.push(`${where}: the hook's account says ${d.integrity as string}`);
+    if ((d.outside_bound as number) > 0) {
+      problems.push(`${where}: ${d.outside_bound as number} line(s) are timed outside the window the signer's own records bound`);
+    }
+    if (!spHas(d, "gap_seq")) {   // a result that came after the signer was back (of a call already kept), or a spool sent
+      // again (nothing written, nothing counted), needs none
+      if (!(d.lines === 0 && d.dropped === 0) && (mine.length === 0 || !mine.every((x) => x.late === true))) {
+        problems.push(`${where}: the window has no client_counter_gap before it`);
+      }
+    } else if (gap === undefined || (get(gap, "run_seq") as number) >= (get(e, "run_seq") as number)) {
+      problems.push(`${where}: the window has no client_counter_gap before it`);
+    } else {
+      const k = `${run}/${d.spooled_under as string}/${str(d.epoch)}`;
+      byEpoch.set(k, [...byEpoch.get(k) ?? [], [where, d, mine]]);
+    }
+    if ((d.dropped as number) > 0) {
+      problems.push(`${where}: ${d.dropped as number} event(s) of this outage aren't in the record: the hook left them `
+        + "undescribed (it keeps at most 1,000 lines or 8 MiB unsent; that a cap was reached is the hook's word)");
+    }
+    if ((d.sealed as number) < (d.next as number)) {
+      problems.push(`${where}: the seal counts ${d.sealed as number} line(s), fewer than the ${d.next as number} the spool had reached`);
+    }
+    if (mine.length !== d.lines) problems.push(`${where}: the window says ${d.lines as number} line(s), the run holds ${mine.length}`);
+    if (typeof d.signer_up_since === "string" && typeof d.from_ts === "string" && d.signer_up_since <= d.from_ts) {
+      problems.push(`${where}: the signer was already running when the window began: the hook couldn't reach it, or this `
+        + "account isn't what it says");
+    }
+    const k = `${run}/${d.spooled_under as string}`;
+    sealed.set(k, Math.max(sealed.get(k) ?? 0, d.sealed as number));
+    next.set(k, Math.max(next.get(k) ?? 0, d.next as number));
+  }
+  for (const [k, ws] of byEpoch) {   // an epoch's windows, together, hold what its gaps counted missed (one gap; more when a
+    // second outage cut the flush: its first outage's lines then come in a window of the later gap)
+    const run = k.slice(0, k.indexOf("/")), seqs = [...new Set(ws.map(([, d]) => d.gap_seq as number))];
+    const miss = seqs.map((g) => get(get(gaps.get(`${run}/${str(g)}`) as J, "data"), "missed_events"));
+    const counted = miss.every((m) => spInt(m)) ? (miss as number[]).reduce((t, m) => t + m, 0) : undefined;
+    const held = ws.reduce((t, [, , mine]) => t + mine.reduce((u, x) => u + weight(x), 0), 0)
+      + ws.reduce((t, [, d]) => t + (d.dropped as number), 0);
+    if (counted !== held) problems.push(`${ws[0][0]}: the gap counts ${counted ?? "None"} missed event(s), the account ${held}`);
+  }
+  for (const [e, d] of lines) {
+    if (d.differs === true) problems.push(`seq ${str(get(e, "seq"))}: a line differs from the event the run recorded at its client_seq`);
+  }
+  for (const [e, d] of lines) {
+    if (d.mac === "bad") problems.push(`seq ${str(get(e, "seq"))}: a line's MAC failed: the line was edited after the hook wrote it`);
+  }
+  for (const [k, n] of next) {
+    if (n < (sealed.get(k) as number)) {
+      const cut = k.indexOf("/");
+      problems.push(`run ${k.slice(0, cut)}: the spool for ${k.slice(cut + 1)} holds ${n} of ${sealed.get(k) as number} line(s) its seal counts`);
+    }
+  }
+  for (const e of bad) problems.push(`seq ${str(get(e, "seq"))}: ext.${str(get(get(e, "data"), "name"))} is not a record the signer writes`);
+  rep.check("signer outages", problems.length === 0, `the hook's account of signer outages: ${windows.length} window(s), `
+    + `${lines.reduce((t, [, d]) => t + (spHas(d, "events") ? d.events as number : 1), 0)} event(s); the signer signed them `
+    + "after the gap, the hook's word and not a decision or a result", problems.slice(0, 20), true);
 }
 
 /** A Tracekit Box engine, as verify names what its box is (tracekit/signer/service.py ENGINES). */
@@ -1214,7 +1443,8 @@ export function checkApprovalDecision(rep: Report, events: J[]): void {
 const EXT_CHECKS = new Map<string, ExtCheck>([["amended", checkAmended], ["openshell.policy", checkOpenshellPolicy],
   ["box", checkBox], ["approval.decision", checkApprovalDecision], ["intent.grant", checkGrants],
   ["intent.revoked", checkGrants], ["grant", checkGrants], ["workspace.effect", checkWorkspaceEffect],
-  ["approval.harness", checkApprovalHarness]]);
+  ["approval.harness", checkApprovalHarness], ["spool.window", checkSpoolRecords],
+  ["spool.event", checkSpoolRecords], ["otel", checkOtel], ["constraint.lifted", checkConstraintLifted]]);
 const MAX_UNREAD = 20;   // `not interpreted` lines, one per ext name; the rest on one line
 /** A run's problems past which its later records go unchecked: forged records cost a verifier little. */
 const RUN_PROBLEMS = 20;
@@ -1297,7 +1527,11 @@ export async function checkExt(rep: Report, events: J[], full: J, floats: Floats
   // records a check reads beside its names' own: the decisions TK-GRANT names, ext.grant or not; the decisions
   // ext.approval.decision names
   const also = new Map<ExtCheck, J[]>([[checkGrants, events.filter(tkGrant)],
-    [checkApprovalDecision, events.filter((e) => get(e, "type") === "policy.decision")]]);
+    [checkSpoolRecords, carry.has("spool.window") || carry.has("spool.event")
+      ? events.filter((e) => get(e, "type") === "capture.gap") : []],
+    [checkApprovalDecision, events.filter((e) => get(e, "type") === "policy.decision")],
+    [checkConstraintLifted, carry.has("constraint.lifted")
+      ? events.filter((e) => ["constraint.added", "input.observed"].includes(get(e, "type"))) : []]]);
   const run = async (f: ExtCheck) => {   // once, over the records of every name it reads and what it reads beside them
     done.add(f);
     await f(rep, [...new Set([...[...carry].filter(([k]) => EXT_CHECKS.get(k) === f).flatMap(([, v]) => v),

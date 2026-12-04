@@ -277,16 +277,15 @@ class Summary(unittest.TestCase):
             json.dump({"run_id": "r1"}, f)
         with open(claude_code._state("s1", "t2"), "w") as f:   # asked in Claude Code's prompt, no PostToolUse since
             json.dump({"run_id": "r1", "tool_call_id": "t2", "prompted": True, "said": "git push origin main"}, f)
-        claude_code._hook_decided("s1", "t3", "Bash", {"command": "rm -rf x"}, "blocked", "a deletion")
+        claude_code._bump("s1", lambda t: t.update(stopped=1))   # (what the hook blocked while the signer was down)
         said = claude_code._summary(self.client, self.run_, "s1")
-        self.assertIn("1 not run, refused or unanswered in Claude Code's prompt (git push origin main) · 1 blocked while "
-                      "the signer was down · recording", said)
+        self.assertIn("1 stopped · 1 not run, refused or unanswered in Claude Code's prompt (git push origin main) · "
+                      "recording", said)
         self.assertIsNone(claude_code._summary(self.client, self.run_, "s1"))   # not said again
 
-    def test_a_session_end_after_the_signer_was_down_settles_the_calls_and_clears_the_hook_decided_list(self):
+    def test_a_session_end_leaves_no_call_state_behind(self):
         with open(claude_code._state("s1"), "w") as f:
             json.dump({"run_id": "r1"}, f)
-        claude_code._hook_decided("s1", "t3", "Bash", {"command": "rm -rf x"}, "blocked", "a deletion")
         claude_code._unfinished(self.client, "s1")
         self.assertEqual(glob.glob(glob.escape(claude_code._state("s1")[:-len(".json")]) + ".*.json"), [])
 
@@ -500,7 +499,11 @@ class RealSigner(unittest.TestCase):
                 self.tearDown()
                 self.setUp()
                 events = self.session_end_events(transcript)
-                self.assertEqual([e["data"]["kind"] for e in events if e["type"] == "capture.gap"],
+                # a transcript that never appears is a tailer_lost gap too, sent by the tailer (only a named transcript
+                # starts one) once it sees the session end, within a second: whether it lands before this read is the
+                # tailer's timing, not what the test asserts
+                self.assertEqual([e["data"]["kind"] for e in events
+                                  if e["type"] == "capture.gap" and (transcript is None or e["data"]["kind"] != "tailer_lost")],
                                  ["executed_against_policy"])
                 self.assertEqual([e["type"] for e in events if e["type"] == "approval.abandoned"], [])
                 self.assertEqual([e["data"]["ok"] for e in events if e["type"] == "tool.result"], [False])

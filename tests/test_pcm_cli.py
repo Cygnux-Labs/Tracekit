@@ -124,13 +124,13 @@ class TestVerify(Case):
     def test_sender_text_is_printed_escaped(self):
         """Characters a terminal acts on, and `\\`, so a literal `\\u001b` the sender wrote can't pass for an escaped
         ESC."""
-        path = "/x/\x1b[2J‮\\u001b/.."
+        path = "/x/\x1b[2J\N{RIGHT-TO-LEFT OVERRIDE}\\u001b/.."
         msg = self.call("pcm_sign", message=self.body(claims=[
             {"type": "file_written", "args": {"path": path, "digest": "sha256:" + "0" * 64}}]))["message"]
         code, out, _ = self.verify(msg)
         self.assertEqual(code, 1)
         self.assertNotIn("\x1b", out)
-        self.assertNotIn("‮", out)
+        self.assertNotIn("\N{RIGHT-TO-LEFT OVERRIDE}", out)
         self.assertIn("/x/\\u001b[2J\\u202e\\\\u001b/.. has a `..`", out)
 
     def test_proven_evidence_is_printed_with_its_age(self):

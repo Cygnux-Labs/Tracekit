@@ -449,6 +449,87 @@ class DevSignerEndToEnd(unittest.TestCase):
         info = json.loads(self.cli("export", "--v2", "--run", run.run_id, "-o", "again.tkb", "--json"))
         self.assertEqual((info["bundle"], info["verifier_min_version"] in said), ("again.tkb", True))
 
+    def test_export_of_a_run_with_no_run_final_says_so_in_text_and_json(self):
+        """#956: a run's export ended wherever its last record was, and nothing said that the bundle would verify only
+        as open."""
+        c = Client()
+        self.addCleanup(c.close)
+        with c.run("e2e") as run:
+            run.decide("c1", "Bash", '{"command": "ls"}')
+            run.complete("c1")
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(self.dir)
+            said = self.cli("export", "--v2", "--run", run.run_id, "-o", "open.tkb")
+            info = json.loads(self.cli("export", "--v2", "--run", run.run_id, "-o", "open2.tkb", "--json"))
+            trust, verify = [shlex.split(x)[1:] for x in said.splitlines() if x.startswith("  tracekit ")]
+            self.cli(*trust)
+            verdict = json.loads(self.cli(*verify, "--json"))
+        head = info["head_run_seq"]
+        self.assertIn(f"\nrun {run.run_id} has no run.final yet, so the bundle verifies only to its head (VERIFIED TO "
+                      f"HEAD {head} (open)), not as complete: export again once the run is final.\n", said)
+        self.assertEqual(verdict["integrity"], f"VERIFIED TO HEAD {head} (open)")   # the number the verifier prints
+        self.assertIs(info["final"], False)
+
+    def test_an_open_runs_export_with_its_findings_names_no_head_the_verifier_wont_print(self):
+        """With findings runs bundled the verifier says VERIFIED (k run(s) open), never TO HEAD n: the note says no
+        verdict and --json has no head_run_seq (the batch's review)."""
+        c = Client()
+        self.addCleanup(c.close)
+        store = os.path.join(service.dev_data_dir(), "store")
+        with c.run("e2e") as run:
+            run.decide("c1", "Bash", {"command": "ls"})
+            run.complete("c1")
+            cites = [{"run_seq": r["event"]["run_seq"], "hash": r["hash"]} for r in FileReader(store).iter_run(
+                "default", run.run_id)]
+            with c.run("tracekit-analyze", analyzes=run.run_id) as findings:
+                findings.review_finding("tracekit-analyze/1.4.0", {"kind": "finding", "rule": "TK-X201",
+                                                                   "severity": "low"}, cites)
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(self.dir)
+            said = self.cli("export", "--v2", "--run", run.run_id, "--dev", "--with-findings", "-o", "open.tkb")
+            info = json.loads(self.cli("export", "--v2", "--run", run.run_id, "--dev", "--with-findings", "-o",
+                                       "open2.tkb", "--json"))
+            trust, verify = [shlex.split(x)[1:] for x in said.splitlines() if x.startswith("  tracekit ")]
+            self.cli(*trust)
+            verdict = json.loads(self.cli(*verify, "--json"))
+        self.assertNotIn("head_run_seq", info)
+        self.assertIn(f"\nrun {run.run_id} has no run.final yet, so the bundle verifies only to its head, not as "
+                      "complete: export again once the run is final.\n", said)
+        self.assertRegex(verdict["integrity"], r"^VERIFIED \(\d+ run\(s\) open\)$")
+
+    def test_export_waits_for_a_run_that_is_closing_and_says_final(self):
+        with mock.patch.dict(os.environ, {"TRACEKIT_DEV_GRACE": "2"}):
+            c = Client()   # starts the dev signer, with a grace window the export has to wait out
+        self.addCleanup(c.close)
+        with c.run("e2e") as run:
+            run.decide("c1", "Bash", '{"command": "ls"}')
+            run.complete("c1")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.dir)
+        info = json.loads(self.cli("export", "--v2", "--run", run.run_id, "-o", "closed.tkb", "--json"))
+        self.assertIs(info["final"], True)
+        self.cli("signer", "trust", "--dev", "-o", "trust.json")
+        self.assertIn("Integrity: VERIFIED.", self.cli("verify", "closed.tkb", "--trust", "trust.json", "--detail"))
+        self.assertNotIn("has no run.final", self.cli("export", "--v2", "--run", run.run_id, "-o", "again.tkb"))
+
+    @pytest.mark.serial
+    def test_an_export_given_a_deadline_that_passed_waits_no_more(self):
+        """#1228's review: `tracekit last` hands the export its own deadline, so the two wait 15 s in all, not 30."""
+        with mock.patch.dict(os.environ, {"TRACEKIT_DEV_GRACE": "60"}):
+            c = Client()   # a grace window longer than any wait: the run stays closing
+        self.addCleanup(c.close)
+        with c.run("e2e") as run:
+            run.decide("c1", "Bash", '{"command": "ls"}')
+            run.complete("c1")
+        a = mock.Mock(run=run.run_id, run_set=False, dev=True, config=None, tenant="default", otel=False,
+                      otel_endpoint=None, with_findings=False, json=True, data_dir=None,
+                      out=os.path.join(self.dir, "late.tkb"), deadline=time.monotonic())
+        start = time.monotonic()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli._export_v2(a), 0)
+        self.assertLess(time.monotonic() - start, cli.LAST_WAIT_S / 2)
+        self.assertIs(json.loads(out.getvalue())["final"], False)
+
     def test_the_dev_user_signs_findings_about_its_runs_and_they_read_self_asserted(self):
         """The dev signer lists its user in analyzers (#309): a findings run about the user's own run signs a finding,
         which the verifier labels self-asserted, the dev user being the agent too."""

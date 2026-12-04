@@ -163,6 +163,7 @@ import contextlib
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
 import struct
@@ -170,7 +171,7 @@ import sys
 import zipfile
 import zlib
 
-from tracekit import __version__, crypto, grants, pcm
+from tracekit import __version__, crypto, grants, otel_agents, pcm
 from tracekit.bundle import EXIT_BAD, EXIT_FAIL, EXIT_OK, NOT_RATED, Report, _load_trusted_key
 from tracekit.bundle_v2 import FORMAT, KEY_TYPES, PART, VERIFIER_MIN_VERSION, VERSIONS, ext_names, needs, raised_by, \
     run_files, run_name
@@ -328,6 +329,58 @@ def _harness_shape(e):
         return d
 
 
+def _otel_shape(e):
+    """Whether `e` carries ext.otel as the OTLP import signer writes it (tracekit.signer.otel)."""
+    got = otel_agents.info(e) if isinstance(e.get("span_id"), str) else None
+    if got is None:
+        return None
+    kind, d = got
+    if kind == "call":
+        if e.get("type") not in ("tool.call", "model.exchange") or e.get("source") != "import":
+            return None
+        ext = e.get("ext")
+        if not isinstance(ext, dict) or otel_agents.EXT not in ext:
+            return "call" if not d.get("parent_span_id") else None
+        ot = ext[otel_agents.EXT]
+        if not isinstance(ot, dict) or set(ot) - {"parent"}:
+            return None
+        p = ot.get("parent")
+        return "call" if p is None or otel_agents.span_id_ok(p) else None
+    if kind == "agent":
+        if e.get("type") != "ext" or e.get("source") != "import" or not isinstance(d.get("agent"), str) or not d["agent"]:
+            return None
+        op = d.get("operation")
+        if op not in ("invoke_agent", "create_agent", "agent") or len(d["agent"]) > 128:
+            return None
+        p = d.get("parent_span_id")
+        if p is not None and not otel_agents.span_id_ok(p):
+            return None
+        aid = d.get("agent_id")
+        if aid is not None and (not isinstance(aid, str) or not aid or len(aid) > 128):
+            return None
+        return "agent"
+    if kind == "link":
+        if e.get("type") != "ext" or e.get("source") != "import":
+            return None
+        p = d.get("parent_span_id", False)   # null for a root span; the key is always there
+        return "link" if p is None or otel_agents.span_id_ok(p) else None
+    return None
+
+
+def _otel(rep, events):
+    """ext.otel (1.9.0): what an OTLP import records of a trace's agent tree. It is the application's report (T3), not
+    checked for truth; a record in any other shape is a warning."""
+    good = [(e, _otel_shape(e)) for e in events]
+    bad = [e for e, s in good if s is None]
+    good = [(e, s) for e, s in good if s]
+    n = collections.Counter(s for _, s in good)
+    rep.check("otel import", not bad,
+              f"{len(good)} record(s) carry ext.otel ({n.get('agent', 0)} agent, {n.get('link', 0)} link, "
+              f"{n.get('call', 0)} call parent): the application's report of its span tree, not checked for truth",
+              [f"seq {e.get('seq')}: ext.otel is not an OpenTelemetry import the signer records" for e in bad][:20],
+              warn=True)
+
+
 def _approval_harness(rep, events):
     """ext.approval.harness (1.9.0): the app's word that its own prompt allowed a call the policy held. It is never a
     Tracekit approval: no approval accounting reads it. Where `in_place_of_gap` is true the signer wrote it instead of the
@@ -341,6 +394,168 @@ def _approval_harness(rep, events):
               "approval",
               [f"seq {e.get('seq')}: ext.approval.harness is not an app approval the signer writes" for e in bad][:20],
               warn=True)
+
+
+def _constraint_lifted(rep, events):
+    """ext.constraint.lifted (1.9.0): a later prompt of the person ended a live constraint, as the hook reported it
+    (SignerService._constraint_lift). Each names a constraint.added of its run of the same kind (constraint_seq), lifted
+    once, and cites the person's prompt: a trusted input.observed of a UserPromptSubmit in its run, after that
+    constraint and before the lift (`events` holds both kinds too). Client-reported, so the agent's own process could
+    have sent one: TK-X204 reads lifts from the prompts, not from this record. Any other shape is a warning."""
+    by = {(e.get("run_id"), e.get("run_seq")): e for e in events if e.get("type") in ("constraint.added",
+                                                                                     "input.observed")}
+    lifts = [e for e in events if e.get("type") == "ext" and (e.get("data") or {}).get("name") == "constraint.lifted"]
+    seen, bad = set(), []
+    for e in lifts:
+        d, at = e.get("data"), e.get("run_seq")
+        if not (_sp_int(d.get("constraint_seq")) and _sp_int(d.get("cites"))):   # no bool or list; 2.0 as TypeScript
+            bad.append(e)
+            continue
+        added = by.get((e.get("run_id"), d.get("constraint_seq")))
+        said = by.get((e.get("run_id"), d.get("cites")))
+        ok = added is not None and added.get("type") == "constraint.added" \
+            and (added.get("data") or {}).get("kind") == d.get("kind") and said is not None \
+            and said.get("type") == "input.observed" and (said.get("data") or {}).get("trust") == "trusted" \
+            and isinstance((said.get("data") or {}).get("source"), str) \
+            and said["data"]["source"].endswith(":UserPromptSubmit") \
+            and _sp_int(at) and added["run_seq"] < said["run_seq"] < at \
+            and (e.get("run_id"), d.get("constraint_seq")) not in seen
+        seen.add((e.get("run_id"), d.get("constraint_seq")))
+        if not ok:
+            bad.append(e)
+    rep.check("constraint lifts", not bad,
+              f"{len(lifts) - len(bad)} live constraint(s) lifted by a later prompt of the person, as their client "
+              "reported it",
+              [f"seq {e.get('seq')}: ext.constraint.lifted names no earlier constraint of its run with a person's "
+               "prompt between them" for e in bad][:20], warn=True)
+
+
+_SP_INTEGRITY = re.compile(r"ok|seal bad|(?:truncated|edited) at \d+")
+_SP_COMMIT = re.compile(r"hmac-sha256:[0-9a-f]{64}")
+_SP_TS = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z")
+
+
+def _sp_int(v, low=0):
+    """A whole number >= `low`: an int, or a finite float with a whole value (`10.0` signs the same canonical bytes as 10,
+    and the TypeScript verifier cannot tell them apart)."""
+    return (type(v) is int or type(v) is float and math.isfinite(v) and v == int(v)) and v >= low
+
+
+def _sp_ts(v):
+    return v is None or isinstance(v, str) and bool(_SP_TS.fullmatch(v))
+
+
+def _spool_shape(e):
+    """`e`'s data when it is a spool.window or spool.event record as the signer writes it (SignerService._spool): an `ext`
+    record, source signer, the hook's word (`source: hook`) and the fields of its kind; else None."""
+    d = e.get("data")
+    if not (e.get("type") == "ext" and e.get("source") == "signer" and isinstance(d, dict) and d.get("source") == "hook"
+            and isinstance(d.get("salt_id") if d.get("name") == "spool.event" else "", str)):
+        return None
+    if d["name"] == "spool.window":
+        ok = (isinstance(d.get("agent"), str) and isinstance(d.get("spooled_under"), str)
+              and _WS_ID.fullmatch(d["spooled_under"]) and (d.get("first") is None or _sp_int(d["first"]))
+              and all(_sp_int(d.get(k)) for k in ("lines", "next", "epoch", "sealed", "missed_events", "duplicates",
+                                                   "outside_bound", "dropped"))
+              and _sp_int(d.get("base"), -1) and type(d.get("last")) is bool and _sp_ts(d.get("from_ts")) and _sp_ts(d.get("to_ts"))
+              and (d.get("gap_seq") is None or _sp_int(d["gap_seq"])) and isinstance(d.get("integrity"), str)
+              and bool(_SP_INTEGRITY.fullmatch(d["integrity"])) and _sp_ts(d.get("signer_up_since")))
+    elif d["name"] == "spool.event":
+        ok = (_sp_int(d.get("window_seq")) and _sp_int(d.get("i")) and _sp_ts(d.get("ts")) and d.get("event") in
+              ("pre", "post", "observe") and d.get("mac") in ("ok", "bad")
+              and ("tool_call_id" not in d or isinstance(d["tool_call_id"], str) and _WS_ID.fullmatch(d["tool_call_id"]))
+              and d.get("decision", "allowed") in ("allowed", "blocked", "asked")
+              and d.get("status", "ok") in ("ok", "error") and all(
+                  d.get(k) is None or _sp_int(d[k]) for k in ("client_seq",)) and (d.get("events") is None
+                                                                                       or _sp_int(d["events"], 2))
+              and all(k not in d or isinstance(d[k], str) and _SP_COMMIT.fullmatch(d[k])
+                      for k in ("args_commitment", "result_commitment", "value_commitment"))
+              and all(d.get(k) in (None, True) for k in ("prompted", "differs", "late"))
+              and (d["event"] != "pre" or "decision" in d and "tool_call_id" in d)
+              and (d["event"] != "post" or "status" in d and "tool_call_id" in d)
+              and (d["event"] != "observe" or isinstance(d.get("input_source"), str)))
+    else:
+        ok = False
+    return {k: int(v) if type(v) is float else v for k, v in d.items()} if ok else None   # (a whole float reads as its int)
+
+
+def _spool_records(rep, events):
+    """ext.spool.window and ext.spool.event (1.9.0): the hook's account of the calls it kept while the signer was down,
+    which the signer wrote after the client_counter_gap the missing client_seq values made. The agent's own process can
+    influence it (source `hook`), so it is the hook's word, never a decision or a result. Each window names the gap it
+    comes with (a capture.gap earlier in its run, `events` holds them too), and its lines number the window's events;
+    an epoch's windows (a flush's, from the first outage's lines to the last call) together, with the events past the
+    hook's caps, hold what its gaps counted missed. A warning for a
+    record in another shape, an integrity that isn't ok, a line whose MAC failed or that differs from the event the run
+    recorded at its client_seq, a time outside the window's bound, a window with no gap (but a late result's, or a
+    spool sent again that wrote and counted nothing), a window
+    whose lines aren't the number it says, gaps whose windows don't add up to their count, any events the hook left
+    undescribed (whether a cap was reached is the hook's word, so each such window warns), a signer that was running
+    when the window began, a window whose seal counts fewer lines than the spool had reached, and a spool whose seal
+    counts more lines than the windows hold."""
+    windows, lines, bad, problems = [], [], [], []
+    for e in events:
+        if e.get("type") == "ext" and isinstance((e.get("data") or {}).get("name"), str) \
+                and e["data"]["name"].startswith("spool."):
+            d = _spool_shape(e)
+            if d is None:
+                bad.append(e)
+            else:
+                (windows if d["name"] == "spool.window" else lines).append((e, d))
+    gaps = {(g.get("run_id"), g.get("run_seq")): g for g in events
+            if g.get("type") == "capture.gap" and (g.get("data") or {}).get("kind") == "client_counter_gap"}
+    own = {}
+    for e, d in lines:
+        own.setdefault((e.get("run_id"), d["window_seq"]), []).append(d)
+    sealed, nxt, by_epoch = {}, {}, {}
+    weight = lambda x: 0 if x.get("late") or x.get("differs") else x.get("events", 1)   # noqa: E731
+    for e, d in windows:
+        at, run = f"seq {e.get('seq')}", e.get("run_id")
+        mine = own.get((run, e.get("run_seq")), [])
+        gap = gaps.get((run, d["gap_seq"])) if d["gap_seq"] is not None else None
+        if d["integrity"] != "ok":
+            problems.append(f"{at}: the hook's account says {d['integrity']}")
+        if d["outside_bound"]:
+            problems.append(f"{at}: {d['outside_bound']} line(s) are timed outside the window the signer's own records bound")
+        if d["gap_seq"] is None:   # a result that came after the signer was back (of a call already kept), or a spool
+            # sent again (nothing written, nothing counted), needs none
+            if not (d["lines"] == 0 and d["dropped"] == 0) and (not mine or not all(x.get("late") for x in mine)):
+                problems.append(f"{at}: the window has no client_counter_gap before it")
+        elif gap is None or gap["run_seq"] >= e.get("run_seq", 0):
+            problems.append(f"{at}: the window has no client_counter_gap before it")
+        else:
+            by_epoch.setdefault((run, d["spooled_under"], d["epoch"]), []).append((at, d, mine))
+        if d["dropped"]:
+            problems.append(f"{at}: {d['dropped']} event(s) of this outage aren't in the record: the hook left them "
+                            "undescribed (it keeps at most 1,000 lines or 8 MiB unsent; that a cap was reached is the "
+                            "hook's word)")
+        if d["sealed"] < d["next"]:
+            problems.append(f"{at}: the seal counts {d['sealed']} line(s), fewer than the {d['next']} the spool had reached")
+        if len(mine) != d["lines"]:
+            problems.append(f"{at}: the window says {d['lines']} line(s), the run holds {len(mine)}")
+        if d["signer_up_since"] and d["from_ts"] and d["signer_up_since"] <= d["from_ts"]:
+            problems.append(f"{at}: the signer was already running when the window began: the hook couldn't reach it, "
+                            "or this account isn't what it says")
+        key = (run, d["spooled_under"])
+        sealed[key], nxt[key] = max(sealed.get(key, 0), d["sealed"]), max(nxt.get(key, 0), d["next"])
+    for (run, _, _), ws in by_epoch.items():   # an epoch's windows, together, hold what its gaps counted missed (one gap; more
+        # when a second outage cut the flush: its first outage's lines then come in a window of the later gap)
+        miss = [gaps[(run, g)]["data"].get("missed_events") for g in sorted({d["gap_seq"] for _, d, _ in ws})]
+        counted = sum(int(m) for m in miss) if all(_sp_int(m) for m in miss) else None
+        held = sum(weight(x) for _, _, mine in ws for x in mine) + sum(d["dropped"] for _, d, _ in ws)
+        if counted != held:
+            problems.append(f"{ws[0][0]}: the gap counts {counted} missed event(s), the account {held}")
+    problems += [f"seq {e.get('seq')}: a line differs from the event the run recorded at its client_seq"
+                 for e, d in lines if d.get("differs")]
+    problems += [f"seq {e.get('seq')}: a line's MAC failed: the line was edited after the hook wrote it"
+                 for e, d in lines if d["mac"] == "bad"]
+    problems += [f"run {k[0]}: the spool for {k[1]} holds {n} of {sealed[k]} line(s) its seal counts"
+                 for k, n in nxt.items() if n < sealed[k]]
+    problems += [f"seq {e.get('seq')}: ext.{e['data']['name']} is not a record the signer writes" for e in bad]
+    rep.check("signer outages", not problems,
+              f"the hook's account of signer outages: {len(windows)} window(s), "
+              f"{sum(x.get('events', 1) for _, x in lines)} event(s); the signer signed them after the gap, the hook's "
+              "word and not a decision or a result", problems[:20], warn=True)
 
 
 # a Tracekit Box engine, as verify names what its box is (tracekit.signer.service.ENGINES)
@@ -568,7 +783,9 @@ def _approval_decision(rep, events):
 # share a check are read together, once: a grant, its revocation and the calls it released
 EXT_CHECKS = {"amended": _amended, "openshell.policy": _openshell_policy, "box": _box, "approval.decision":
               _approval_decision, "intent.grant": _grants, "intent.revoked": _grants, "grant": _grants,
-              "workspace.effect": _workspace_effect, "approval.harness": _approval_harness}
+              "workspace.effect": _workspace_effect, "approval.harness": _approval_harness,
+              "spool.window": _spool_records, "spool.event": _spool_records, "otel": _otel,
+              "constraint.lifted": _constraint_lifted}
 MAX_UNREAD = 20   # `not interpreted` lines, one per ext name; the rest on one line
 RUN_PROBLEMS = 20   # a run's problems past which its later records go unchecked: forged records cost a verifier little
 
@@ -840,7 +1057,11 @@ def _ext(rep, events, full):
         and _version(full) > _version(READS) else ""
     shown, more, done = 0, 0, set()
     also = {_grants: [e for e in events if _tk_grant(e)],   # records a check reads beside its names' own
-            _approval_decision: [e for e in events if e.get("type") == "policy.decision"]}
+            _spool_records: [e for e in events if e.get("type") == "capture.gap"] if carry.keys() & {
+                "spool.window", "spool.event"} else [],
+            _approval_decision: [e for e in events if e.get("type") == "policy.decision"],
+            _constraint_lifted: [e for e in events if e.get("type") in ("constraint.added", "input.observed")]
+            if "constraint.lifted" in carry else []}
 
     def run(f):   # once, over the records of every name it reads and what it reads beside them
         done.add(f)
@@ -1241,8 +1462,8 @@ def _verify(rep, manifest, files, trust, v1_ledger, v1_key, monitor_reports, rev
     order, tiers, claims, paths = (None, "T3", "T1", "T2"), {}, {}, {}
     for r in every:
         e = r["event"]
-        if e.get("tool_call_id") is None:
-            continue
+        if e.get("tool_call_id") is None or e.get("type") == "ext" and (e.get("data") or {}).get("name") == "spool.event":
+            continue   # (a spool line names a call the hook says it saw: the hook's word, no call of the run's records)
         # a JSON key: a schema-invalid record's id may be a list or an object, which the TS verifier counts too
         k, decided = json.dumps([e.get("run_id"), e["tool_call_id"]]), e.get("type") in ("policy.decision", "tool.result")
         tier, tiers[k] = e.get("tier") if e.get("tier") in order else None, None
@@ -1702,13 +1923,17 @@ def _run_labels(events, srcs, inherited, budget=None):
     one without), raising linear.Spent when it runs out."""
     from tracekit.policy2 import linear
     budget = budget or linear.Budget()
-    problems, carried, owed, may, asked, decided, owner, seqs, callers = [], set(), {}, {}, {}, {}, None, {}, set()
+    problems, carried, owed, may, asked, decided, owner, seqs, callers, harness_seqs = \
+        [], set(), {}, {}, {}, {}, None, {}, set(), set()
     key = lambda x: x if isinstance(x, str) else None   # noqa: E731 (a schema-invalid id names nothing)
     for e, cands in zip(events, _policies_at(events, srcs)):
         t, d, where, src = e.get("type"), e["data"], f"seq {e.get('seq')}", cands[0]
         if not isinstance(e.get("run_seq"), int):   # schema-invalid: its schema check fails it
             continue
         seqs[e["run_seq"]] = e.get("seq")
+        if t == "ext" and e.get("source") == "signer" and isinstance(d, dict) and d.get("name") == "approval.harness" \
+                and d.get("in_place_of_gap") is True:
+            harness_seqs.add(e["run_seq"])
         if t == "run.registered" and isinstance(d.get("identity"), dict):
             owner = f"{d['identity'].get('scheme')}:{d['identity'].get('subject')}"
         if t in ("run.registered", "run.writer"):   # the client a gateway registered it for, a writer: requesters
@@ -1727,6 +1952,12 @@ def _run_labels(events, srcs, inherited, budget=None):
                 elif x is None or d.get("source") not in (owed.get(x), may.get(x)) or d.get("source") is None:
                     problems.append(f"{where}: adds {str(x)[:32]} citing run_seq {str(d.get('source'))[:20]}, which "
                                     "doesn't set it under the run's policy")
+                elif d.get("source") in harness_seqs and d.get("app_allowed") is not True:
+                    problems.append(f"{where}: adds {x[:32]} citing approval.harness at run_seq {d.get('source')} "
+                                    "without app_allowed: true")
+                elif d.get("app_allowed") is True and d.get("source") not in harness_seqs:
+                    problems.append(f"{where}: sets app_allowed, but run_seq {d.get('source')} is not an in-place "
+                                    "approval.harness")
                 if x is not None:
                     owed.pop(x, None)
                     may.pop(x, None)

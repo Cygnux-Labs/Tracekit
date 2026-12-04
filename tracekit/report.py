@@ -35,7 +35,7 @@ import sys
 import tempfile
 import time
 
-from . import __version__, view
+from . import __version__, spool, view
 from .agent_hooks import AGENT_NAMES
 from .core import local_time, middle, one_line
 from .format import canon, checkpoint
@@ -100,7 +100,7 @@ def call_text(tool, args):
     return f"{one_line(tool)} {middle(one_line(subject(tool, args)), CALL_WIDTH, '…')}"
 
 
-def _running():
+def running():
     """A client of the dev signer that is running (autospawn.status's lookup): one that starts none, so a report with
     no signer running reads the store alone."""
     try:
@@ -108,6 +108,15 @@ def _running():
     except ValueError as e:   # Windows: an endpoint.json without a port and token, or not JSON: no signer to read
         raise SignerUnavailable(str(e)) from None
     return Client(path, token=token)
+
+
+def store_flags(config, data_dir, public=False):
+    """`--config` or `--data-dir` flags for a follow-up CLI command (`public`: omit local directory paths)."""
+    if config:
+        return f" --config {shlex.quote(os.path.basename(config) if public else config)}"
+    if data_dir:
+        return " --data-dir <data-dir>" if public else f" --data-dir {shlex.quote(os.path.abspath(data_dir))}"
+    return ""
 
 
 def _check_store(r, size, root):
@@ -240,11 +249,14 @@ def _oversight(holds, waits, span):
     people = [w for w in waits if w["by"] == "person"]
     took = sorted(w["took"] for w in people)
     approved = sum(w["approved"] for w in people)
+    ag_app = sum(w["by"] == "agent" and w["approved"] for w in waits)
+    ag_rej = sum(w["by"] == "agent" and not w["approved"] for w in waits)
     return {"total": total, "span_s": round(span), "per_day": round(total * 86400 / span, 1) if span >= 86400 else None,
             "approved": approved, "rejected": len(people) - approved,
             "self_answered": {"approved": sum(w["by"] == "self" and w["approved"] for w in waits),
                               "rejected": sum(w["by"] == "self" and not w["approved"] for w in waits)},
-            "by_agent": sum(w["by"] == "agent" for w in waits),
+            "agent_answered": {"approved": ag_app, "rejected": ag_rej},
+            "by_agent": ag_app + ag_rej,
             "unanswered": total - len(waits),
             "median_s": statistics.median(took) if took else None,
             "p90_s": took[math.ceil(0.9 * len(took)) - 1] if took else None,
@@ -270,6 +282,7 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
     rules, waits, alerts, unread, hold_examples = {}, [], [], collections.Counter(), {}
     totals = {k: collections.Counter() for k in ("decisions", "holds", "answered", "gaps", "retries")}
     words, first_ts = {}, None   # first_ts: the first record in the window, of any run
+    outages = collections.Counter()   # the hooks' accounts of signer outages: windows, events, windows that failed their check
     with tempfile.TemporaryDirectory(prefix="tk-report-") as tmp:
         trust = view.write_trust(os.path.join(tmp, "trust.json"), vkeys)
         r = view.reader(cfg)
@@ -351,6 +364,13 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
                 totals["answered"].update(_answer(a) for a in rv["approvals"]
                                           if a["decision"] in ("approve", "reject") and a["tool_use_id"] in held)
                 totals["gaps"].update(rv["gaps"])
+                lacks = spool.read(mine)[1]
+                for x in mine:
+                    d = x["event"].get("data") or {}
+                    if x["event"]["type"] == "ext" and d.get("name") == "spool.window" and type(d.get("lines")) is int:
+                        cut = any(n.startswith("the seal counts")
+                                  for n in lacks.get((x["event"]["run_id"], x["event"].get("run_seq")), []))
+                        outages.update(windows=1, events=d["lines"], failed=d.get("integrity") != "ok" or cut)
                 words.update(rv.get("gap_words", {}))
         finally:
             r.close()
@@ -379,7 +399,8 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
     ok = [x for x in runs if x["verdict"] == "verified"]   # a run that doesn't verify names no agent or identity
     return {"window": {"since": _iso(since), "until": _iso(until)}, "source": view.store_name(cfg), "trust": note,
             "tenant": tenant, "store": store, "runs": runs,
-            "by_agent": dict(collections.Counter(x["agent"] or "?" for x in ok).most_common()),
+            "by_agent": dict(sorted(collections.Counter(x["agent"] or "?" for x in ok).items(),
+                                    key=lambda x: (-x[1], x[0]))),
             "by_identity": dict(collections.Counter(x["identity"] for x in ok if x["identity"]).most_common()),
             "calls": {"total": sum(totals["decisions"].values()), **{k: totals["decisions"][k] for k in DECISIONS}},
             "holds": {"total": sum(totals["holds"].values()), "outcomes": dict(totals["holds"].most_common()),
@@ -393,6 +414,7 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
             "rules": sorted(rules.values(), key=lambda g: (-g["count"], g["decision"], g["rule"], str(g["why"]))),
             "gaps": {"total": sum(totals["gaps"].values()), "by_kind": dict(totals["gaps"].most_common()),
                      "words": words},
+            "outages": {k: outages[k] for k in ("windows", "events", "failed")},
             "notes": [f"{n:,} {'denied' if dec == 'deny' else 'flagged'} call{'s cite' if n != 1 else ' cites'} a "
                       "policy this report can't read (not shipped, not the --config policy, not kept readable in the "
                       "data dir's policies/), so none of their rules is placed as why: run it as the signer's user, or "
@@ -418,11 +440,13 @@ def _oversight_lines(o):
     rate = f"{o['per_day']:g} holds a day" if o["per_day"] is not None else f"{o['total']:,} in {_wait(o['span_s'])}"
     out = [f"  oversight: {rate}; a person approved {pct(o['approved'])}, rejected {pct(o['rejected'])}; "
            f"{pct(o['unanswered'])} with no answer (expired, abandoned or still waiting)"]
-    me = o["self_answered"]
-    if me["approved"] or me["rejected"]:
-        out.append(f"  answered by the run's own user (which the agent can be: not a person's check): approved "
-                   f"{me['approved']:,}, rejected {me['rejected']:,}")
-    if o["by_agent"]:
+    for key, label in (("self_answered", "the run's own user (which the agent can be: not a person's check)"),
+                       ("agent_answered", "an agent approver (model output, not a person's check)")):
+        c = o.get(key) or {}
+        if c.get("approved") or c.get("rejected"):
+            out.append(f"  answered by {label}: approved {c['approved']:,}, rejected {c['rejected']:,}")
+    ag = o.get("agent_answered") or {}
+    if o.get("by_agent") and not (ag.get("approved") or ag.get("rejected")):
         out.append(f"  answered by an agent approver {o['by_agent']:,} (model output, not a person's check)")
     if o["median_s"] is not None:
         out.append(f"  time from hold to a person's answer: median {_wait(round(o['median_s']))}, 90th percentile "
@@ -446,6 +470,173 @@ def _counts(counter):
     return ", ".join(f"{k} {n:,}" for k, n in counter.items())
 
 
+def _who(agents, ok, capitalize=True):
+    """(subject phrase, pronoun) for the opening sentence from verified-run `agents` counts."""
+    names = list(agents)
+    disp = [("another agent" if agents[n] == 1 else "other agents") if n in ("?", "other") else n for n in names]
+    if len(names) == 1:
+        who = disp[0].capitalize() if capitalize and names[0] in ("?", "other") else disp[0]
+        return who, "It" if names[0] not in ("?", "other") or ok == 1 else "They"
+    who = f"{', '.join(disp[:-1])} and {disp[-1]}" if len(names) <= 3 \
+        else f"{disp[0]}, {disp[1]} and {len(names) - 2:,} others"
+    if capitalize and names[0] in ("?", "other"):
+        who = who[0].upper() + who[1:]
+    return who, "They"
+
+
+def _answered(holds):
+    """How many holds a person answered (`oversight`: neither self-answered nor an agent approver's)."""
+    o = holds.get("oversight") or {}
+    return o.get("approved", 0) + o.get("rejected", 0)
+
+
+# Every outcome label `view.review` writes into `holds["outcomes"]`, grouped by whether the call ran, is waiting, or did not run.
+_HOLD_KINDS = {
+    view.OUTCOMES["approval.consumed"]: "ran",
+    view.OPEN: "waiting",
+    view.ANSWERS["approve"]: "waiting",
+    **{view.OUTCOMES[k]: "not_run" for k in (
+        "approval.expired", "approval.abandoned", "approval.refused", "approval.binding_mismatch", "approval.revoked")},
+    **{view.ANSWERS[k]: "not_run" for k in ("reject", "timeout", "self_approval_refused")},
+    "not answered": "not_run",
+}
+_ANYWAY_SUFFIX = " · ran anyway"
+_ANYWAY_WHY = {
+    view.ANSWERS["reject"]: ("after it was rejected", "after they were rejected"),
+    view.OUTCOMES["approval.expired"]: ("after it expired", "after they expired"),
+    view.OUTCOMES["approval.revoked"]: ("after it was revoked", "after they were revoked"),
+    view.OUTCOMES["approval.refused"]: ("after it was refused", "after they were refused"),
+    view.OUTCOMES["approval.binding_mismatch"]: ("after its arguments changed", "after their arguments changed"),
+    view.OUTCOMES["approval.abandoned"]: ("after it was abandoned", "after they were abandoned"),
+    view.ANSWERS["timeout"]: ("after it timed out", "after they timed out"),
+    view.ANSWERS["self_approval_refused"]: ("after self-approval was refused", "after self-approval was refused"),
+    "not answered": ("with no answer", "with no answer"),
+}
+
+
+def _who_answered(who, counts):
+    app, rej = counts.get("approved", 0), counts.get("rejected", 0)
+    if app and rej:
+        return f"{who} approved {app:,} and rejected {rej:,}"
+    return f"{who} approved {app:,}" if app else f"{who} rejected {rej:,}" if rej else ""
+
+
+def _held_sentence(holds, pron):
+    """Plain sentence for holds, who answered (including self and agent), and what ran, plus whether any are blocked."""
+    asked = holds["total"]
+    if not asked:
+        return "No calls needed approval.", False
+    answered = _answered(holds)
+    verb = "was" if pron == "It" else "were"
+    ans = f"{answered:,}" if answered else "none"
+    clauses = [f"{pron} {verb} asked {asked:,} time{'s' * (asked != 1)}, and you answered {ans}"]
+    o = holds.get("oversight") or {}
+    ag = _who_answered("an agent approver", o.get("agent_answered") or {}) or (
+        f"an agent approver answered {o['by_agent']:,}" if o.get("by_agent") else "")
+    extra = [x for x in (_who_answered("the run's own user", o.get("self_answered") or {}), ag) if x]
+    if extra:
+        clauses.append(" and ".join(extra))
+    outcomes = holds.get("outcomes") or {}
+    ran = waiting = not_run = 0
+    anyway = []
+    for k, n in outcomes.items():
+        if k.endswith(_ANYWAY_SUFFIX):
+            anyway.append((n, k[:-len(_ANYWAY_SUFFIX)]))
+        elif (k.startswith("allowed by you in ") and k.endswith(" (the app's word)")) or _HOLD_KINDS.get(k) == "ran":
+            ran += n
+        elif _HOLD_KINDS.get(k) == "waiting":
+            waiting += n
+        else:
+            not_run += n
+    if outcomes:
+        anyway_bits = []
+        for n, base in anyway:
+            sg, pl = _ANYWAY_WHY.get(base, ("without approval", "without approval"))
+            anyway_bits.append(f"{n:,} ran anyway {sg if n == 1 else pl}")
+        if not anyway_bits and ran and not not_run and not waiting:
+            out_phrase = "it ran" if asked == 1 else "both ran" if asked == 2 else f"all {ran:,} ran"
+        elif not anyway_bits and not_run and not ran and not waiting:
+            out_phrase = "it did not run" if asked == 1 else "none ran"
+        elif not anyway_bits and waiting and not ran and not not_run:
+            out_phrase = "still waiting" if asked == 1 else f"{waiting:,} still waiting"
+        elif len(anyway_bits) == 1 and asked == 1 and not ran and not not_run and not waiting:
+            sg, _ = _ANYWAY_WHY.get(anyway[0][1], ("without approval", "without approval"))
+            out_phrase = f"it ran anyway {sg}"
+        else:
+            bits = ([f"{ran:,} ran"] if ran else []) + anyway_bits + \
+                ([f"{not_run:,} did not run"] if not_run else []) + ([f"{waiting:,} still waiting"] if waiting else [])
+            out_phrase = f"{', '.join(bits[:-1])} and {bits[-1]}" if len(bits) > 1 else bits[0]
+        clauses.append(out_phrase)
+    return "; ".join(clauses) + ".", bool(not_run or waiting)
+
+
+def _verif_lead(runs, ok, store_bad, share_mode):
+    """Lead sentence naming a store or per-run verification issue upfront (`None` when all runs and store verify)."""
+    total = len(runs)
+    store_msg = "The store failed verification against its checkpoint" if store_bad else ""
+    if ok == total:
+        return f"{store_msg}." if store_msg else None
+    bad = total - ok
+    run_w = "run" if total == 1 else "runs"
+    if share_mode:
+        issue = f"{bad:,} of {total:,} {run_w} did not check out"
+    else:
+        failed = sum(x["verdict"] == "failed" for x in runs)
+        error = sum(x["verdict"] == "error" for x in runs)
+        pending = sum(x["verdict"] == "pending" for x in runs)
+        kinds = ((failed, "failed verification", "failed verification"),
+                 (error, "was not checked", "were not checked"),
+                 (pending, "is pending checkpoint", "are pending checkpoint"))
+        active = [(c, sg, pl) for c, sg, pl in kinds if c]
+        if len(active) == 1 and active[0][0] == bad:
+            c, sg, pl = active[0]
+            issue = f"{c:,} of {total:,} {run_w} {sg if c == 1 else pl}"
+        else:
+            parts = ([f"{failed:,} failed verification"] if failed else []) + \
+                ([f"{error:,} not checked"] if error else []) + ([f"{pending:,} pending checkpoint"] if pending else [])
+            detail = f" ({', '.join(parts)})" if parts else ""
+            issue = f"{bad:,} of {total:,} {run_w} did not check out{detail}"
+    return f"{store_msg}; {issue}." if store_msg else f"{issue}."
+
+
+def _opening(rep, agents, share_mode=False):
+    """Plain-sentence opening built from the report's counts (`agents`: raw `by_agent` or `--share`-sanitized)."""
+    w, runs, calls, holds = rep["window"], rep["runs"], rep["calls"], rep["holds"]
+    span = f"over {_days(when(w['until']) - when(w['since']))}"
+    store_bad = rep["store"]["verdict"] != "verified"
+    newer = rep["store"].get("newer", 0)
+    out_failed = (rep.get("outages") or {}).get("failed", 0)
+    total_runs = len(runs)
+    ok = sum(x["verdict"] == "verified" for x in runs)
+    open_runs = sum(x["verdict"] == "verified" and x.get("state") not in ("final", None) for x in runs)
+    leads = [x for x in (
+        _verif_lead(runs, ok, store_bad, share_mode),
+        (("1 record is" if newer == 1 else f"{newer:,} records are")
+         + " newer than the last checkpoint and not counted yet.") if newer else None,
+        ("1 signer outage account failed its integrity check." if out_failed == 1
+         else f"{out_failed:,} signer outage accounts failed their integrity check.") if out_failed else None,
+    ) if x]
+    if not total_runs:
+        return " ".join([*leads, f"No runs were recorded {span}."]) if leads else f"No runs were recorded {span}. The store checks out."
+    if not ok:
+        return " ".join([*leads, f"No verified runs {span}."])
+    prefix = "" if ok == total_runs else ("The one that checks out: " if ok == 1 else f"The {ok:,} that check out: ")
+    who, pron = _who(agents, ok, capitalize=not prefix)
+    runs_s = f"{prefix}{who} ran {ok:,} run{'s' * (ok != 1)} and {calls['total']:,} call{'s' * (calls['total'] != 1)} {span}."
+    held, any_blocked = _held_sentence(holds, pron)
+    denied = calls["deny"]
+    if any_blocked:
+        stopped = "Tracekit denied no other calls." if not denied else f"Tracekit denied {denied:,} call{'s' * (denied != 1)}."
+    else:
+        stopped = "Tracekit stopped no calls." if not denied else f"Tracekit stopped {denied:,} call{'s' * (denied != 1)}."
+    g = rep["gaps"]["total"]
+    gap_s = f"{g:,} gap{'s' * (g != 1)} noted (something may be missing)" if g else ""
+    tail = ([f"{gap_s}."] if gap_s else []) if leads else [f"The record of every run checks out{f', with {gap_s}' if gap_s else ''}."]
+    if open_runs:
+        tail.append("1 run is still going." if open_runs == 1 else f"{open_runs:,} runs are still going.")
+    return " ".join([*leads, runs_s, held, stopped, *tail])
+
+
 def text(rep, config=None, data_dir=None):
     """The report as plain text: a terminal's or an email's. `config`, `data_dir`: the store's, as the report was given
     it, for the command that exports a run."""
@@ -453,6 +644,7 @@ def text(rep, config=None, data_dir=None):
     ok = [x for x in runs if x["verdict"] == "verified"]
     out = [f"Tracekit report: {_when(w['since'])} to {_when(w['until'])}",
            f"Source: {rep['source']}" + (f" (tenant {rep['tenant']})" if rep["tenant"] else ""), "",
+           _opening(rep, rep["by_agent"]), "",
            f"Runs: {len(runs)}" + (f"   by agent{'' if len(ok) == len(runs) else f' (the {len(ok)} that verify)'}: "
                                    f"{_counts(rep['by_agent'])}" if ok else "")]
     if rep["by_identity"]:
@@ -492,6 +684,10 @@ def text(rep, config=None, data_dir=None):
         out += [f"  {k} {n:,}: {gaps['words'].get(k, k)}" for k, n in gaps["by_kind"].items()]
         most = sorted((x for x in runs if x["gaps"]), key=lambda x: -x["gaps"])[:TOP_GAPS]
         out.append("  most: " + ", ".join(f"run {x['run_id']} ({x['agent'] or '?'}) {x['gaps']:,}" for x in most))
+    if rep["outages"]["windows"]:
+        o = rep["outages"]
+        out += ["", f"Signer outages: {o['windows']:,}, {o['events']:,} event{'s' * (o['events'] != 1)} in the hooks' "
+                f"accounts" + (f" ({o['failed']:,} failed its integrity check)" if o["failed"] else "")]
     store = rep["store"]
     out += ["", "Integrity: " + ("the store FAILED; " if store["verdict"] != "verified" else "")
             + f"{len(ok)} of {len(runs)} runs verify"
@@ -513,8 +709,7 @@ def text(rep, config=None, data_dir=None):
                    "the latest checkpoint")
     out += [f"  {a}" for a in rep["alerts"]]
     # tracekit export --v2 and tracekit signer trust name the store as the report was given it
-    where = f" --config {shlex.quote(config)}" if config else \
-        f" --data-dir {shlex.quote(os.path.abspath(data_dir))}" if data_dir else ""
+    where = store_flags(config, data_dir)
     out += ["", "This is an operator summary, not evidence. To hand evidence to someone, export the run (a full run id "
                 "from above) and a trust file that pins the signer's log key:",
             f"  tracekit export --v2{where}" + (f" --tenant {shlex.quote(rep['tenant'])}" if rep["tenant"] else "")
@@ -580,6 +775,7 @@ def share(rep):
         gaps[kind if kind in view.GAP_WORDS else "other"] += n
     days = _days(when(w["until"]) - when(w["since"]))
     out = [f"Tracekit {__version__} field report (tracekit report --share): {days}",
+           _opening(rep, agents, share_mode=True),
            f"Integrity: the store {rep['store']['verdict']}, {ok} of {len(runs)} runs verify",
            f"Runs that verify, by agent: {_counts(agents) or 'none'}",
            f"Tool calls: {calls['total']:,}   " + _counts({k: calls[k] for k in DECISIONS}),
@@ -634,7 +830,7 @@ def main(argv=None):
         dev, notes = not (a.config or a.data_dir), []
         rep = build(cfg, a.since, time.time() if a.until is None else a.until, a.tenant, a.log_vkey,
                     # --share shows no call, so it reads none: each read is a signed content.accessed record
-                    view.dev_content_source("tracekit report", _running, notes.append) if dev and not a.share else None,
+                    view.dev_content_source("tracekit report", running, notes.append) if dev and not a.share else None,
                     lambda s: print(f"tracekit report: {s}", file=sys.stderr, flush=True), notes)
     except (OSError, ValueError, StorageCorrupt, StorageUnavailable) as e:
         print(f"tracekit report: {e}", file=sys.stderr)

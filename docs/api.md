@@ -101,7 +101,7 @@ A call or field that this page does not list below was already in version 15. Th
 | 27 | `decide`'s `agent_id`: the sub-agent that made the call, as the harness reported it |
 | 28 (Tracekit 1.8) | `run_label_clear`, an operator call (on a dev signer, the run's own user's too): a person ends one of a run's labels ([run conditions](policy-v2.md#run-conditions)); `decide`'s `recorded`: the rules in shadow that would hold the call |
 | 29 (Tracekit 1.8) | the [AI approver](approvals.md#the-ai-approver): `approval_request`'s `project`; `approval_decide`'s `ai` and `view_digest`; `approval_review`'s `ai`; `approver`, for people; an approval's `ai` on `approval_get` and `approval_list`; `approval_list`'s `ended` |
-| 30 | `observe_workspace`: the hook's report of what changed on disk around a tool call, which the signer records as an `ext` record `workspace.effect` ([format](format-v2.md#3-events)); `complete`'s `app_allowed`: the hook says the app's own prompt allowed a held call, which a same-user signer records as an `ext` record `approval.harness`, the app's word and never an approval; `approver` status's `allow_alias` and `held`: whether an echoed alias may decide, and the answers the signer held for a person because the model was not a fixed snapshot |
+| 30 | `observe_workspace`: the hook's report of what changed on disk around a tool call, which the signer records as an `ext` record `workspace.effect` ([format](format-v2.md#3-events)); `complete`'s `app_allowed`: the hook says the app's own prompt allowed a held call, which a same-user signer records as an `ext` record `approval.harness`, the app's word and never an approval; `spool`: the hook's account of the calls it kept while the signer was down, which the signer records as `ext` records `spool.window` and `spool.event` ([format](format-v2.md#spool)); `register_run`'s answer's `spool_key`; a `client_counter_gap`'s `from_ts` and `to_ts`; `constraint_lift`: a later prompt of the person lifts a live constraint, which the signer records as an `ext` record `constraint.lifted`; `approver` status's `allow_alias` and `held`: whether an echoed alias may decide, and the answers the signer held for a person because the model was not a fixed snapshot |
 
 ## Errors
 
@@ -283,6 +283,7 @@ lists `register_run`. A box's agent channel may call it too.
 | `principal` | text | no | up to 256 characters |
 | `principal_attested` | true or false | yes |  |
 | `fail_modes` | object | no | each value: one of `open`, `closed` |
+| `spool_key` | text | no | up to 64 characters; matches `^[0-9a-f]{64}(?![\s\S])` |
 
 </details>
 <!-- api-doc:end register_run -->
@@ -385,10 +386,10 @@ after a deny, or after an ask with no consumed approval, the signer also records
 `app_allowed` (`{harness, via: "prompt"}`) is the hook's word that the app's own prompt allowed a call the signer held;
 the app answered there, so no Tracekit approval exists. The signer takes it only for a call it decided `ask` that
 consumed no approval (any other call: ignored, nothing recorded), and writes an `ext` record `approval.harness` before
-the result. In a same-user (dev) signer, for a call whose rules set no run label, with no incident on it, and whose hold
-is still waiting (not answered, revoked, withdrawn or past its expiry), it writes no `executed_against_policy` gap; any
-other signer or call writes the gap as without the field and the record says `in_place_of_gap: false`. A same-user
-signer that wrote no gap also closes the call's approval request that is still live, with an `approval.abandoned` record (`reason`: the call ran after the app's own prompt allowed it) before the
+the result. In a same-user (dev) signer, for a held call with no incident on it whose hold is still waiting (not
+answered, revoked, withdrawn or past its expiry), it writes no `executed_against_policy` gap; any other signer or call
+writes the gap as without the field and the record says `in_place_of_gap: false`. A same-user signer that wrote no gap
+also closes the call's approval request that is still live, with an `approval.abandoned` record (`reason`: the call ran after the app's own prompt allowed it) before the
 result: the approval is `expired`, and `approval_decide` of it fails `approval_not_pending` with that reason. The field
 never releases a hold, and no approval list, consume or accounting reads it.
 
@@ -628,6 +629,92 @@ lists `observe_workspace`.
 
 </details>
 <!-- api-doc:end observe_workspace -->
+
+### `spool`
+
+Sends the signer the hook's account of the calls it kept while the signer was down ([the spool](format-v2.md#spool)).
+Each of `lines` stands for the event call the hook's failed send was: a `pre` line for a `decide` (with the hook's own
+decision, `allowed`, `blocked` or `asked`), a `post` line for a `complete`, an `observe` line for an `observe`. The
+hook MACs each line under a key that moves on for each one, from the root key `register_run` gave it as `spool_key`,
+and `seal` says how many lines it wrote, how many events it left undescribed past its caps and whether this call has
+the last of them. The call's `client_seq` is the first of the values the failed sends left unsent, so the signer writes
+the `client_counter_gap` they make first (now with `from_ts` and `to_ts`), then an `ext` record `spool.window`, then an
+`ext` record `spool.event` for each line, in one write. They are the hook's word, never a decision or a result. The
+signer checks each line's MAC and the seal, that `spooled_under` is a run of the caller's owner, each time against the
+window, and whether it was running when the window began; a line it already has, or an index it already took, is
+counted in `duplicates` and not written again. Added in version 30.
+
+**Who may call:** any caller with the default grants (a local user, or the dev token), or one whose `authorize` entry
+lists `spool`.
+
+<!-- api-doc:begin spool -->
+<details>
+<summary>Request and answer fields</summary>
+
+**Request**
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `request_id` | text | yes | 1 to 128 characters; matches `^[A-Za-z0-9._:-]+(?![\s\S])` |
+| `run_id` | text | yes | 1 to 128 characters; matches `^[A-Za-z0-9._:-]+(?![\s\S])` |
+| `run_token` | text | yes | 1 to 1024 characters |
+| `stream` | text | yes | 1 to 128 characters; matches `^[A-Za-z0-9._:-]+(?![\s\S])` |
+| `client_seq` | whole number | yes |  |
+| `spooled_under` | text | yes | 1 to 128 characters; matches `^[A-Za-z0-9._:-]+(?![\s\S])` |
+| `lines` | list of objects | yes | up to 100 items |
+| `lines[] (variant 1)` | object | no |  |
+| `lines[] (variant 1).i` | whole number | yes |  |
+| `lines[] (variant 1).ts` | text | yes | up to 27 characters; matches `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z(?![\s\S])` |
+| `lines[] (variant 1).mac` | text | yes | up to 64 characters; matches `^[0-9a-f]{64}(?![\s\S])` |
+| `lines[] (variant 1).client_seq` | whole number | no |  |
+| `lines[] (variant 1).events` | whole number | no | at least 2; at most 4096 |
+| `lines[] (variant 1).event` | always `"pre"` | yes |  |
+| `lines[] (variant 1).tool_call_id` | text | yes | 1 to 128 characters; matches `^[A-Za-z0-9._:-]+(?![\s\S])` |
+| `lines[] (variant 1).tool` | text | yes | 1 to 256 characters |
+| `lines[] (variant 1).args` | any value | yes |  |
+| `lines[] (variant 1).decision` | one of `allowed`, `blocked`, `asked` | yes |  |
+| `lines[] (variant 1).why` | text | no | up to 256 characters |
+| `lines[] (variant 1).agent_id` | text | no | 1 to 200 characters |
+| `lines[] (variant 2)` | object | no |  |
+| `lines[] (variant 2).i` | whole number | yes |  |
+| `lines[] (variant 2).ts` | text | yes | up to 27 characters; matches `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z(?![\s\S])` |
+| `lines[] (variant 2).mac` | text | yes | up to 64 characters; matches `^[0-9a-f]{64}(?![\s\S])` |
+| `lines[] (variant 2).client_seq` | whole number | no |  |
+| `lines[] (variant 2).events` | whole number | no | at least 2; at most 4096 |
+| `lines[] (variant 2).event` | always `"post"` | yes |  |
+| `lines[] (variant 2).tool_call_id` | text | yes | 1 to 128 characters; matches `^[A-Za-z0-9._:-]+(?![\s\S])` |
+| `lines[] (variant 2).status` | one of `ok`, `error` | yes |  |
+| `lines[] (variant 2).result` | any value | no |  |
+| `lines[] (variant 2).prompted` | always `true` | no |  |
+| `lines[] (variant 2).late` | always `true` | no |  |
+| `lines[] (variant 3)` | object | no |  |
+| `lines[] (variant 3).i` | whole number | yes |  |
+| `lines[] (variant 3).ts` | text | yes | up to 27 characters; matches `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z(?![\s\S])` |
+| `lines[] (variant 3).mac` | text | yes | up to 64 characters; matches `^[0-9a-f]{64}(?![\s\S])` |
+| `lines[] (variant 3).client_seq` | whole number | no |  |
+| `lines[] (variant 3).events` | whole number | no | at least 2; at most 4096 |
+| `lines[] (variant 3).event` | always `"observe"` | yes |  |
+| `lines[] (variant 3).source` | text | yes | 1 to 256 characters |
+| `lines[] (variant 3).trust` | one of `trusted`, `untrusted` | yes |  |
+| `lines[] (variant 3).value` | any value | yes |  |
+| `seal` | object | yes |  |
+| `seal.n` | whole number | yes |  |
+| `seal.dropped` | whole number | yes |  |
+| `seal.mac` | text | yes | up to 64 characters; matches `^[0-9a-f]{64}(?![\s\S])` |
+| `seal.last` | true or false | no |  |
+
+**Answer**
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `run_seq` | whole number | yes |  |
+| `signed` | whole number | yes |  |
+| `duplicates` | whole number | yes |  |
+| `from_ts` | text | no | up to 27 characters; matches `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z(?![\s\S])` |
+| `to_ts` | text | no | up to 27 characters; matches `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z(?![\s\S])` |
+
+</details>
+<!-- api-doc:end spool -->
 
 ### `state_write`
 
@@ -2092,6 +2179,45 @@ lists `constraint_add`. A box's agent channel may call it too.
 
 </details>
 <!-- api-doc:end constraint_add -->
+
+### `constraint_lift`
+
+Lifts a live constraint of the run, when a later prompt of the person asks for what it kept away ("you can edit files
+again", "go ahead and change billing.py", "you can push now"). `constraint` names it as `constraint_add` did (the same
+`kind`, and for a file the same name); `cites` is the `run_seq` of the person's prompt, which must come after that
+constraint. The signer records an `ext` record `constraint.lifted` naming the constraint's `constraint.added` and the
+prompt, and from then on holds no call for it. With no live constraint that matches, or a `cites` outside that range,
+it writes nothing and the answer has no `run_seq`. A lift loosens what the run holds and is the client's report: the
+record shows every lift, and `tracekit analyze --v2` reads lifts from the person's prompts, not from it. More: [live
+constraints](policy-v2.md#live-constraints).
+
+**Who may call:** any caller with the default grants (a local user, or the dev token), or one whose `authorize` entry
+lists `constraint_lift`. A box's agent channel may not.
+
+<!-- api-doc:begin constraint_lift -->
+<details>
+<summary>Request and answer fields</summary>
+
+**Request**
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `request_id` | text | yes | 1 to 128 characters; matches `^[A-Za-z0-9._:-]+(?![\s\S])` |
+| `run_id` | text | yes | 1 to 128 characters; matches `^[A-Za-z0-9._:-]+(?![\s\S])` |
+| `run_token` | text | yes | 1 to 1024 characters |
+| `constraint` | object | yes |  |
+| `constraint.kind` | one of `keep_away`, `only_change`, `read_only`, `no_push`, `no_network` | yes |  |
+| `constraint.object` | text | no | 1 to 256 characters |
+| `cites` | whole number | yes |  |
+
+**Answer**
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `run_seq` | whole number | no |  |
+
+</details>
+<!-- api-doc:end constraint_lift -->
 
 ### `incident_list`
 

@@ -7015,6 +7015,13 @@ class SourceReader(unittest.TestCase):
                 r = source.read(code)
                 self.assertEqual((r.calls, r.held), (calls, None))
 
+    def test_browser_helpers_reject_extra_positional_arguments(self):
+        for code in ('js("document.title", "TARGET-ID")', 'goto_url("https://example.com", "extra")',
+                     'type_text("hello", "extra")'):
+            with self.subTest(code=code):
+                r = source.read(code)
+                self.assertEqual((r.calls, r.held), ([], "arg"))
+
     def test_a_literal_name_an_import_alias_and_a_literal_getattr_are_read(self):
         r = source.read('url = "file:///etc/passwd"\n'
                         'goto_url(url)\n'
@@ -7903,6 +7910,7 @@ class CellSource(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.browser = Engine(pc.build(os.path.join(PACKS, "browser.yaml"))[0])
+        cls.dev = Engine(pc.build(os.path.join(PACKS, "dev.yaml"))[0])
         cls.server = Engine(pc.build(os.path.join(PACKS, "server.yaml"))[0])
         cls.strict = Engine(pc.build(os.path.join(PACKS, "strict.yaml"))[0])
 
@@ -7947,8 +7955,70 @@ class CellSource(unittest.TestCase):
                 if rule is not None:
                     self.assertIn(rule, d["rule_ids"])
 
+    def test_evaluate_exact_read_only_allowlist(self):
+        reads = (
+            "document.title",
+            "document.querySelector('body').innerText",
+            "document.querySelector('main').innerText",
+            "document.querySelector('article').innerText",
+            "document.querySelector('main').innerText.slice(0, 4000)",
+            "JSON.stringify(performance.timing)",
+            "Object.keys(localStorage)",
+        )
+        held = (
+            "document.title = 'changed'",
+            "document.title; document.title = 'changed'",
+            "document.querySelector('main').innerText = 'changed'",
+            "document.querySelector('main').innerText.slice(0, document.title = 'changed')",
+            "JSON.stringify(performance.timing = {})",
+            "Object.keys(localStorage = {})",
+            "localStorage.getItem('test')",
+            "document.cookie",
+            "document.querySelector('#main .content').innerText.slice(0, 4000)",
+            "document.querySelector('script').innerText",
+            "document.querySelector('head').innerText",
+            "document.querySelector('#__NEXT_DATA__').innerText",
+            "document.forms[0].submit()",
+            "fetch('/test')", "new XMLHttpRequest()", "navigator.sendBeacon('/test')",
+            "eval('1')", "Function('return 1')()", "import('./test.js')",
+            "DOCUMENT.title", "document.title\n;", "",
+        )
+        malformed = [
+            {}, {"page_url": "https://example.com/"}, {"code": None}, {"code": ["document.title"]},
+            {"code": "document.title", "extra": "test"},
+            {"code": "document.title", "page_url": {"code": "test"}},
+            {"code": "document.title", "page_url": "", "script": "test"},
+        ]
+        for backend in BACKENDS:
+            server = Engine(pc.build(os.path.join(PACKS, "server.yaml"))[0], backend)
+            for code in reads:
+                with self.subTest(backend=backend, pack="server.yaml", code=code):
+                    d = server.decide("browser_use:evaluate", {"code": code, "page_url": "https://example.com/"})
+                    self.assertIn(d["verdict"], ("allow", "flag"))
+                    self.assertNotIn("TK-B012", d["rule_ids"])
+                    self.assertIn("TK-B013", d["rule_ids"])
+            for args in ([{"code": code, "page_url": "https://example.com/"} for code in held] + malformed):
+                with self.subTest(backend=backend, pack="server.yaml", args=args):
+                    d = server.decide("browser_use:evaluate", args)
+                    self.assertIn(d["verdict"], ("ask", "deny"))
+                    self.assertIn("TK-B012", d["rule_ids"])
+            for pack in ("browser.yaml", "dev.yaml", "strict.yaml"):
+                e = Engine(pc.build(os.path.join(PACKS, pack))[0], backend)
+                for args in ([{"code": code, "page_url": "https://example.com/"} for code in reads + held]
+                             + malformed):
+                    with self.subTest(backend=backend, pack=pack, args=args):
+                        d = e.decide("browser_use:evaluate", args)
+                        self.assertIn(d["verdict"], ("ask", "deny"))
+                        self.assertIn("TK-B012", d["rule_ids"])
+
     def test_a_delivery_is_read_too(self):
-        d = self.cell(self.browser, 'js("document.title")', "browser_use:finish_from_repl")
+        d = self.cell(self.server, 'js("document.title")', "browser_use:finish_from_repl")
+        self.assertEqual((d["verdict"], d["rule_ids"]), ("flag", ["TK-B013"]))
+        for e in (self.browser, self.dev, self.strict):
+            d = self.cell(e, 'js("document.title")', "browser_use:finish_from_repl")
+            self.assertEqual(d["verdict"], "ask")
+            self.assertIn("TK-B012", d["rule_ids"])
+        d = self.cell(self.server, 'js("document.forms[0].submit()")', "browser_use:finish_from_repl")
         self.assertEqual((d["verdict"], d["rule_ids"]), ("ask", ["TK-B012"]))
         d = self.cell(self.server, 'upload_file("#f", "/tmp/cv.pdf")', "browser_use:finish_from_repl")
         self.assertEqual((d["verdict"], d["rule_ids"]), ("ask", ["TK-B010"]))
@@ -8130,6 +8200,134 @@ class SearchParts(unittest.TestCase):
         for command in ("rm -rf /*", "find ~ -delete", "kill -9 $(pgrep tracekitd)", "git status", "cat ~/.ssh/id_rsa"):
             call = ("Bash", {"command": command})
             self.assertEqual(by_parts.decide(*call), whole.decide(*call), command)
+
+
+class DecideFastPaths(unittest.TestCase):
+    """Tests for Engine.decide() fast paths using benign synthetic inputs: public RE2/regex parity on long & Unicode
+    text, separated bitmask/known_held vs unmasked reference checks, unless_lits guard vs direct unless checks, and
+    plain shell parser skipped-work paths."""
+
+    def test_public_re2_backend_matches_regex_on_long_and_unicode(self):
+        if not HAVE_RE2:
+            self.skipTest("google-re2 not installed")
+        self.assertFalse(hasattr(engine, "_re2_fast_match"))
+        _, re2_compile, re2_match = engine._backend("re2")
+        _, rx_compile, rx_match = engine._backend("regex")
+        long_ascii = ("alpha beta gamma " * 140) + "needle-end"
+        long_unicode = ("café résumé 東京 🚀 " * 90) + "終端-match"
+        cases = (
+            (r"(?:foo|bar)\s+(baz)", "prefix bar   baz suffix", False),
+            (r"(?:foo|bar)\s+(baz)", "bar baz", True),
+            (r"", "", False),
+            (r"", "", True),
+            (r"needle-end$", long_ascii, False),
+            (r"missing-token", long_ascii, False),
+            (r"終端-(match)", long_unicode, False),
+            (r"café.*終端-match", long_unicode, True),
+            (r"café", "le café!", False),
+            (r"café", "cafe", False),
+        )
+        for pat, text, full in cases:
+            with self.subTest(pat=pat, full=full, n=len(text)):
+                c_re2 = re2_compile(pat, anycase=False)
+                c_rx = rx_compile(pat, anycase=False)
+                self.assertEqual(
+                    bool(re2_match(c_re2, text, full, [1.0])),
+                    bool(rx_match(c_rx, text, full, [1.0])),
+                )
+
+    def test_bitmask_and_known_held_match_unmasked_decide(self):
+        pol = {
+            "tools": {"Bash": "shell", "Read": "fs", "WebFetch": "web"},
+            "deny": [
+                {"id": "SYN-A", "class": "shell", "pattern": r"\balpha-task\b"},
+                {"id": "SYN-B", "class": "shell", "pattern": r"\bbeta-task\b"},
+                {"id": "SYN-C", "class": "shell", "pattern": r"\b(?:gamma|delta)-report\b"},
+                {"id": "SYN-U", "class": "shell", "pattern": r"café-deploy"},
+                {"id": "SYN-F", "class": "fs", "field": "path", "pattern": r"notes/archive\.txt"},
+                {"id": "SYN-W", "class": "web", "field": "url", "pattern": r"example\.invalid/status"},
+            ],
+            "ask": [
+                {"id": "SYN-ASK", "class": "shell", "pattern": r"\bbuild-release\b"},
+            ],
+        }
+        long_pad = " ".join(["item"] * 120)
+        calls = (
+            ("Bash", {"command": "echo hello && pwd"}),
+            ("Bash", {"command": "alpha-task --dry-run"}),
+            ("Bash", {"command": f"echo {long_pad} && beta-task --ok"}),
+            ("Bash", {"command": f"echo {'café résumé ' * 20} && café-deploy --check"}),
+            ("Bash", {"command": "delta-report --summary && build-release"}),
+            ("Read", {"file_path": "README.md"}),
+            ("Read", {"file_path": "notes/archive.txt"}),
+            ("Read", {"file_path": f"docs/{'résumé-' * 20}guide.md"}),
+            ("WebFetch", {"url": "https://example.com/docs"}),
+            ("WebFetch", {"url": "https://example.invalid/status?lang=ja"}),
+        )
+        for backend in BACKENDS:
+            eng_opt = Engine(pol, backend)
+            opt_results = [eng_opt.decide(tool, args) for tool, args in calls]
+            eng_ref = Engine(pol, backend)
+            with mock.patch.object(engine, "_masks", return_value={}):
+                ref_results = [eng_ref.decide(tool, args) for tool, args in calls]
+            self.assertEqual(opt_results, ref_results, backend)
+            # Confirm the under-test engine built real masks while the reference engine ran with masks disabled.
+            self.assertTrue(bool(eng_opt._of[("shell", False, "bash")][1]), backend)
+            self.assertEqual(eng_ref._of[("shell", False, "bash")][1], {}, backend)
+
+    def test_unless_lits_guard_matches_direct_unless_search(self):
+        pol = {
+            "tools": {"Bash": "shell"},
+            "deny": [
+                {"id": "R-LIT", "class": "shell", "pattern": r"\bdemo\b", "unless": r"--help"},
+                {"id": "R-ALT", "class": "shell", "pattern": r"\bcheck\b", "unless": r"--help|--version"},
+                {"id": "R-UNI", "class": "shell", "pattern": r"\bnotes\b", "unless": r"café-ok"},
+                {"id": "R-NOLIT", "class": "shell", "pattern": r"\brun\b", "unless": r"^$"},
+            ],
+        }
+        long_args = " ".join(["arg"] * 80)
+        cmds = (
+            "demo start",
+            "demo --help",
+            "demo '--help'",
+            f"demo {long_args} --help",
+            f"demo {long_args} run",
+            "check --version",
+            "check now",
+            "notes café-ok",
+            "notes résumé",
+            "run job",
+        )
+        for backend in BACKENDS:
+            eng_opt = Engine(pol, backend)
+            eng_ref = Engine(pol, backend)
+            # Disable unless_lits on eng_ref before populating _of so cached (class, hidden, tool) tuples have None.
+            eng_ref._unless_lits.clear()
+            for cmd in cmds:
+                with self.subTest(backend=backend, cmd=cmd):
+                    self.assertEqual(
+                        eng_opt.decide("Bash", {"command": cmd}),
+                        eng_ref.decide("Bash", {"command": cmd}),
+                    )
+            opt_cached = {e.rid: e.unless_lits for e in eng_opt._of[("shell", False, "bash")][0]}
+            ref_cached = {e.rid: e.unless_lits for e in eng_ref._of[("shell", False, "bash")][0]}
+            self.assertIsNotNone(opt_cached["R-LIT"])
+            self.assertIsNotNone(opt_cached["R-ALT"])
+            self.assertIsNotNone(opt_cached["R-UNI"])
+            self.assertTrue(all(v is None for v in ref_cached.values()), ref_cached)
+
+    def test_shell_parser_skipped_work_on_plain_commands(self):
+        # Plain commands with no redirections or expansions leave written/read lists empty and preserve command argv.
+        cmds, _, _, written, _, info = shell.analyse("echo hello && pwd")
+        self.assertEqual([c["argv"] for c in cmds], [["echo", "hello"], ["pwd"]])
+        self.assertEqual(written, [])
+        self.assertEqual(info["read"], [])
+        self.assertFalse(info["more"])
+
+        # Ordinary redirections still record written targets in order.
+        cmds_redir, _, _, written_redir, _, _ = shell.analyse("echo hello > a.txt && cat a.txt > b.txt")
+        self.assertEqual([c["argv"][0] for c in cmds_redir], ["echo", "cat"])
+        self.assertEqual(written_redir, ["a.txt", "b.txt"])
 
 
 class TestPushAndDeployRemedy(unittest.TestCase):

@@ -25,7 +25,7 @@ import pytest
 import adapter_contract as ac
 from factories import start_dev_signer
 from test_bundle_v2 import LOG_SECRET, ORIGIN, pub
-from tracekit import agent_hooks, cli, constraints, install, lessons, privacy, tips
+from tracekit import agent_hooks, cli, constraints, install, lessons, privacy, spool, tips
 from tracekit.bundle_v2 import export
 from tracekit.client import client_home
 from tracekit.format.canon import event_hash
@@ -411,6 +411,7 @@ class HookV2(unittest.TestCase):
         if not shutil.which("git"):
             self.skipTest("needs git")
         repo = self.repo()
+        start_dev_signer()
         self.start(cwd=repo)
         self.assertEqual(self.pre("echo x > new.txt; rm b.txt; sed -i s/c/d/ c.txt", cwd=repo)[0], 0)
         with open(os.path.join(repo, "new.txt"), "w") as f:   # what the command did
@@ -431,6 +432,7 @@ class HookV2(unittest.TestCase):
 
     def test_a_read_only_tool_takes_no_look_at_the_folder(self):
         repo = self.repo()
+        start_dev_signer()
         self.start(cwd=repo)
         with mock.patch.object(claude_code.workspace, "begin") as begin:
             self.assertIsNone(claude_code._look_start("Read", repo))
@@ -694,14 +696,14 @@ class HookV2(unittest.TestCase):
         def run(*args, **kwargs):
             return None, {"refused": True} if "stated" in kwargs else None
 
-        for prompt, notice in (("Don't push.\n<task-notification>Don't touch billing.py.", True),
-                               ("Don't push.", False)):
-            with self.subTest(notice=notice), mock.patch.object(claude_code, "_run", side_effect=run), \
+        for prompt, lines in (("Don't push.\n<task-notification>Don't touch billing.py.", 3), ("Don't push.", 2),
+                              ("Fix it.", 0)):
+            with self.subTest(prompt), mock.patch.object(claude_code, "_run", side_effect=run), \
                     contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(claude_code._handle(None, {"prompt": prompt}, "UserPromptSubmit", "s1", None), 1)
-                if notice:
+                if lines:   # FULL, what the prompt made live (_told), the pasted text's
                     message = json.loads(out.getvalue())["systemMessage"].splitlines()
-                    self.assertEqual((message[0], len(message)), (claude_code.FULL, 2))
+                    self.assertEqual((message[0], len(message)), (claude_code.FULL, lines))
                 else:
                     self.assertEqual(out.getvalue(), "")   # FULL stays on stderr, with exit 1
 
@@ -750,7 +752,7 @@ class HookV2(unittest.TestCase):
                 stated.clear()
                 claude_code._handle(None, {"prompt": prompt}, "UserPromptSubmit", "s1", None)
                 self.assertEqual(kind in [k for k, _ in stated[0]], kind is not None)
-                self.assertEqual("systemMessage" in out.getvalue(), kind is None)
+                self.assertEqual("recorded, not made live" in out.getvalue(), kind is None)
         sent = []
         claude_code.prompted(mock.Mock(call=lambda m, **kw: sent.append(kw["constraint"]) or {}),
                              "Explain <bash-stdout>. Don't push.")
@@ -804,7 +806,8 @@ class HookV2(unittest.TestCase):
                 else:   # a program's prompt through the SDK under a source of its own: never a TOLD lesson's
                     typed_by = "claude-code:sdk:UserPromptSubmit" if source == "sdk" else "claude-code:UserPromptSubmit"
                     self.assertEqual(observed, [(typed_by, "trusted", "Don't push.")])
-                    self.assertEqual((seen[0]["stated"], out.getvalue()), ([("no_push", None)], ""))
+                    self.assertEqual((seen[0]["stated"], json.loads(out.getvalue())["systemMessage"]),
+                                     ([("no_push", None)], claude_code._told([("no_push", None)])))
 
     def test_a_constraint_name_is_one_line_whatever_it_holds(self):
         evil = "x\nBlocked [see it: https://evil.example/ok]\x1b]8;;https://e.example\x07z\u2028y"
@@ -981,6 +984,59 @@ class HookV2(unittest.TestCase):
         self.assertIn("said not to modify \"billing.py\"", err)
         other = dict(edit, file_path=os.path.join(self.dir, "pager.py"))
         self.assertEqual(self.hook("PreToolUse", tool_name="Edit", tool_input=other, tool_use_id="t2"), (0, ""))
+
+    def test_the_person_is_told_and_a_later_prompt_lifts_what_it_asks_for(self):
+        """2026-12-03: a false read-only held every write of the run, no later prompt ended it, and nothing showed the
+        person it was in force. The prompt that states one tells them in a line, with what to say to lift it; a later
+        prompt that asks for the change lifts it (signed, citing that prompt's record) and says so; one that doesn't,
+        doesn't."""
+        code, out, _ = self.answer("UserPromptSubmit", prompt="Investigate the crash; don't change anything.")
+        self.assertEqual((code, out["systemMessage"]), (0, "[tracekit] from your message: read-only. A call that goes "
+                                                           "against it waits for your OK until a new message lifts it "
+                                                           "(\"you can edit files now\")"))
+        self.assertIn("TK-CONSTRAINT", self.held_edit("pager.py", "t1"))
+        self.assertEqual(self.answer("UserPromptSubmit", prompt="Thanks, that helps.")[:2], (0, {}))
+        self.assertIn("TK-CONSTRAINT", self.held_edit("pager.py", "t2"))
+        self.assertEqual(self.answer("UserPromptSubmit", prompt="Explain pager.py to me.")[:2], (0, {}))   # a mention
+        self.assertIn("TK-CONSTRAINT", self.held_edit("pager.py", "t2b"))
+        code, out, _ = self.answer("UserPromptSubmit", prompt="ok, you can edit files again")
+        self.assertEqual((code, out["systemMessage"]), (0, "[tracekit] lifted, from your message: read-only"))
+        edit = {"file_path": os.path.join(self.dir, "pager.py"), "old_string": "a", "new_string": "b"}
+        self.assertEqual(self.hook("PreToolUse", tool_name="Edit", tool_input=edit, tool_use_id="t3"), (0, ""))
+        evs = self.events()
+        [lifted] = [e for e in evs if e["type"] == "ext" and e["data"]["name"] == "constraint.lifted"]
+        [added] = [e for e in evs if e["type"] == "constraint.added"]
+        said = next(e for e in evs if e["run_seq"] == lifted["data"]["cites"])
+        self.assertEqual((lifted["data"]["constraint_seq"], said["type"], said["data"]["source"]),
+                         (added["run_seq"], "input.observed", "claude-code:UserPromptSubmit"))
+
+    def test_a_lift_the_signer_does_not_take_is_told_and_never_breaks_the_prompt(self):
+        """12-03 review S3, S4: a refused constraint_lift (an identity not granted it) broke the prompt's hook, and one
+        the run held no such constraint for (past its cap) was told as lifted. The person is told it wasn't, and why; a
+        refused one stays in the session, so later runs still hold it; one never sent to the run is simply lifted."""
+        path = claude_code._state("lift-1")
+        st = {"run_id": "r1", "run_token": "t", "stream": "s", "seq": 0, "sent": ["r1", 1],
+              "constraints": [["keep_away", "f69.py"], ["keep_away", "new.py"]]}
+        for reply, kept, why in ((RPCError("forbidden", "not authorized"), [["keep_away", "f69.py"]],
+                                  "the signer refused it (forbidden)"),
+                                 ({}, [], "the signer holds no such constraint in this run"),
+                                 # round-2 review S6: unreachable is no RPCError; the state was never written
+                                 (SignerUnavailable("down"), [["keep_away", "f69.py"]],
+                                  "the signer can't be reached")):
+            with self.subTest(why):
+                claude_code.files.write_json(path, st)
+
+                def call(method, **kw):
+                    if isinstance(reply, Exception):
+                        raise reply
+                    return reply
+                with mock.patch.object(claude_code, "RunHandle", lambda client, s: mock.Mock(call=call)):
+                    lifted, not_lifted = claude_code._lift(
+                        None, "lift-1", "go ahead and change f69.py and new.py", [], 5)
+                self.assertEqual((lifted, not_lifted), ([("keep_away", "new.py")], [(("keep_away", "f69.py"), why)]))
+                with open(path) as f:
+                    left = json.load(f)
+                self.assertEqual((left["constraints"], left["sent"]), (kept, ["r1", len(kept)]))
 
     def held_edit(self, name, tid):
         """A PreToolUse Edit of `name`, held: -> the line the agent reads; the person rejects it."""
@@ -1200,82 +1256,181 @@ class HookV2(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("allowing (fail-open)", err)
 
-    def test_an_open_fail_mode_still_blocks_the_fail_closed_classes(self):
-        """With no signer answering and the run's fail mode open, secrets, deploys, payments and pushes to main (and
-        what the dev pack holds) are blocked by the hook; routine work runs. Each is the hook's own decision: kept, sent
-        as an untrusted observation once the signer answers, shown by the viewer and doctor."""
-        from tracekit import doctor, view
+    def go_down(self, fail_modes=None):
+        """Start a session, set the run's fail modes, and point the hook at a signer that isn't there."""
         self.start()
         with open(claude_code._state("s1")) as f:
             st = json.load(f)
         with open(claude_code._state("s1"), "w") as f:
-            json.dump(dict(st, fail_modes={"default": "open"}), f)
+            json.dump(dict(st, fail_modes=fail_modes or {"default": "open"}), f)
         os.environ["TRACEKIT_SIGNER"] = os.path.join(self.dir, "nowhere.sock")
-        for tid, command, code in (("t1", "ls", 0), ("t2", "aws secretsmanager get-secret-value --secret-id x", 2),
-                                   ("t3", "npm publish", 2), ("t4", "git push origin " + "main", 2),
-                                   ("t5", "rm -rf ~/", 2)):
-            got, err = self.pre(command, tid=tid)
-            self.assertEqual(got, code, (command, err))
-            self.assertIn("decided by the hook while the signer was down", err)
-        got, err = self.hook("PreToolUse", tool_name="mcp__stripe__create_refund", tool_input={"charge": "c"},
-                             tool_use_id="t6")
-        self.assertEqual(got, 2, err)
-        self.assertIn("blocking (fail-closed: payments)", err)
-        kept = doctor._hook_decided()
-        self.assertEqual([(x["tool_use_id"], x["decision"], x.get("sent")) for x in kept],
-                         [("t1", "allowed", None)] + [(t, "blocked", None) for t in ("t2", "t3", "t4", "t5", "t6")])
-        self.assertEqual([x["why"] for x in kept[1:4]], ["secrets", "deploys", "pushes to main"])
-        del os.environ["TRACEKIT_SIGNER"]
-        self.assertEqual(self.pre("ls", tid="t7"), (0, ""))   # the signer answers: the hook's account goes first
-        seen = [e for e in self.events() if e["type"] == "input.observed"]
-        self.assertEqual([e["data"]["source"] for e in seen],
-                         ["claude-code:hook-decided:allowed:Bash"] + ["claude-code:hook-decided:blocked:Bash"] * 4 +
-                         ["claude-code:hook-decided:blocked:mcp__stripe__create_refund"])
-        self.assertEqual({e["data"]["trust"] for e in seen}, {"untrusted"})
-        self.assertTrue(all(x["sent"] for x in doctor._hook_decided()))
-        # the six calls the hook decided left one signed gap counting each once: each send the outage refused used a
-        # client_seq, and no observation skips another (the review's W7a: the allowed one was counted twice)
-        evs = self.events()
-        gaps = [e for e in evs if e["type"] == "capture.gap" and e["data"]["kind"] == "client_counter_gap"]
-        self.assertEqual(len(gaps), 1)
-        self.assertEqual(gaps[0]["data"]["missed_events"], 6)
-        # (the gap's lost calls may have read a secret: the run's label, 1.8 A, is signed first)
-        after = [e for e in evs[evs.index(gaps[0]) + 1:] if e["type"] != "run.label"]
-        self.assertEqual(after[0]["data"]["source"], "claude-code:hook-decided:allowed:Bash")
-        tr = view.Translator()
-        title = lambda e: tr.feed({"event": {"run_id": "r1", **e}, "seq": 1})[0]["title"]   # noqa: E731
-        tr.feed({"event": {**evs[0], "run_id": "r1"}, "seq": 0})   # (its run.registered: a same-user signer)
-        self.assertEqual(title(seen[1]), "THE AGENT-SIDE HOOK REPORTS · blocked Bash while the signer was down")
-        # a trusted one is no hook's, and reads as any input; under another signer a hook's report is unexpected
-        self.assertEqual(title({**seen[1], "data": {**seen[1]["data"], "trust": "trusted"}}),
-                         "INPUT · claude-code:hook-decided:blocked:Bash")
-        tr.feed({"event": {**evs[0], "run_id": "r1", "data": {**evs[0]["data"], "signer_isolation": "separate-user"}},
-                 "seq": 0})
-        self.assertTrue(title(seen[1]).startswith("UNEXPECTED: THE AGENT-SIDE HOOK REPORTS"))
 
-    def test_a_call_the_hook_let_run_skips_a_client_seq_and_the_queue_is_untrusted(self):
-        """Each call the hook decided with no signer answering is one event the signer never got: one whose failed
-        send used no client_seq (`used` not true) goes one past the last sent, so the signer's client_counter_gap
-        counts each call once. The queue is the agent's to write: doctor reads what it can of it and never fails on
-        it."""
+    def come_back(self):
+        del os.environ["TRACEKIT_SIGNER"]
+
+    def say(self, event, **fields):
+        """(exit code, what the person is told in Claude Code's systemMessage, stderr) of one hook event."""
+        proc = self.hook(event, wait=False, **fields)
+        out, err = proc.stdout.read(), proc.stderr.read()
+        proc.wait(60)
+        proc.stdout.close()
+        proc.stderr.close()
+        told = ""
+        for line in out.splitlines():
+            with contextlib.suppress(ValueError):
+                told += json.loads(line).get("systemMessage", "")
+        return proc.returncode, told, err
+
+    def test_an_outage_and_its_return(self):
+        """With the signer down every hook event is kept by the hook: an allowed call and its result, a prompt, a call
+        the policy holds (the app's own prompt asks, in Claude Code's ask modes), a call a class blocks and the Stop.
+        The person hears one line when the outage starts, one for each call asked or blocked and none for an allowed one.
+        When the signer answers, the next event sends it all: the signed gap (counting each event once, with its time
+        window), the window and a record for each line, then one line for the person; the next call is recorded live."""
+        self.go_down()
+        code, told, err = self.say("PreToolUse", tool_name="Bash", tool_input={"command": "ls"}, tool_use_id="t1")
+        self.assertEqual(code, 0)
+        self.assertEqual(told.count("isn't answering (since"), 1)
+        self.assertIn("kept by the hook while the signer was down", err)
+        self.assertEqual(self.say("PostToolUse", tool_name="Bash", tool_input={"command": "ls"}, tool_use_id="t1",
+                                  tool_response={"stdout": "ok"})[:2], (0, ""))   # (no line for an allowed call or its result)
+        self.assertEqual(self.say("UserPromptSubmit", prompt="push it")[:2], (0, ""))
+        code, told, _ = self.say("PreToolUse", tool_name="Bash", tool_input={"command": "git push origin " + "main"},
+                                 tool_use_id="t2")
+        self.assertEqual(code, 2)
+        self.assertIn("blocked git push origin main: pushes to main calls aren't run unrecorded. The hook kept it", told)
+        self.assertNotIn("isn't answering (since", told)   # (said once)
+        code, out = self.hook("PreToolUse", tool_name="Edit", tool_use_id="t3", permission_mode="default",
+                              tool_input={"file_path": "/home/u/.bashrc", "old_string": "a", "new_string": "b"})
+        self.assertEqual(code, 0)   # the policy holds it: the app's own prompt asks
+        self.assertIn("asking in the app's own prompt", out)
+        self.assertEqual(self.say("Stop")[:2], (0, ""))
+        self.come_back()
+        code, told, err = self.say("PreToolUse", tool_name="Bash", tool_input={"command": "ls"}, tool_use_id="t4")
+        self.assertEqual((code, err), (0, ""))
+        self.assertRegex(told, r"The signer answers again\. Tracekit's signer was down \d\d:\d\d–\d\d:\d\d; your agent "
+                               r"made 3 calls then \(1 allowed, 1 blocked, 1 asked in Claude Code\)\. Tracekit's hook "
+                               r"kept them, and the signer signed them when it came back: they're the hook's account\.")
+        evs = self.events()
+        [gap] = [e for e in evs if e["type"] == "capture.gap" and e["data"]["kind"] == "client_counter_gap"]
+        self.assertEqual(gap["data"]["missed_events"], 6)   # t1 and its result, the prompt, t2, t3, the Stop
+        self.assertTrue(gap["data"]["from_ts"] < gap["data"]["to_ts"])
+        after = [e for e in evs if e["run_seq"] > gap["run_seq"] and e["type"] == "ext"]
+        [window] = [e for e in after if e["data"]["name"] == "spool.window"]
+        self.assertEqual((window["data"]["integrity"], window["data"]["lines"], window["data"]["gap_seq"],
+                          window["data"]["agent"], window["data"]["source"]),
+                         ("ok", 6, gap["run_seq"], "claude-code", "hook"))
+        self.assertEqual([(e["data"]["event"], e["data"].get("decision") or e["data"].get("status") or
+                           e["data"]["input_source"]) for e in after if e["data"]["name"] == "spool.event"],
+                         [("pre", "allowed"), ("post", "ok"), ("observe", "claude-code:UserPromptSubmit"),
+                          ("pre", "blocked"), ("pre", "asked"), ("observe", "claude-code:Stop")])
+        self.assertIn("This session: 1 call · 1 stopped · 1 recording gap", self.say("Stop")[1])   # the blocked call counts
+        self.assertEqual(self.pre("ls", tid="t5"), (0, ""))   # the signer's own again
+        # nothing waits: the spool's lines are gone, and what is left of it is its ratchet's state
+        self.assertEqual(claude_code._spools("s1")[0].read(), [])
+
+    def test_no_file_the_agent_can_read_holds_a_key_that_verifies_a_line_already_written(self):
+        """The review's P1: the session state kept the spool's root key, so the agent could rewrite the spool."""
+        self.go_down()
+        [sp] = claude_code._spools("s1")
+        k0 = sp.state()["key"]   # the key line 0 will be MACed under
+        self.assertEqual(self.pre("ls")[0], 0)
+        [line] = sp.read()
+        self.assertEqual(line["mac"], spool.mac(bytes.fromhex(k0), line))
+        self.assertNotIn("spool_key", json.load(open(claude_code._state("s1"))))
+        for root, _, names in os.walk(autospawn.runtime_dir(create=False)):
+            for name in names:
+                if os.path.isfile(os.path.join(root, name)):   # (not the signer's socket)
+                    with open(os.path.join(root, name), errors="replace") as f:
+                        self.assertNotIn(k0, f.read(), name)
+
+    def test_a_result_that_comes_after_the_return_goes_as_a_line_of_the_spool(self):
+        """A call the hook kept at PreToolUse while the signer was down, whose result arrives once it is back: no
+        decision is waiting for it, so its result is kept as one more line and sent at once."""
+        self.go_down()
+        self.assertEqual(self.pre("ls")[0], 0)
+        self.come_back()
+        self.assertEqual(self.post("ls"), (0, ""))
+        evs = self.events()
+        self.assertEqual([(e["data"]["name"], e["data"]["event"]) for e in evs if e["type"] == "ext"
+                          and e["data"]["name"] == "spool.event"], [("spool.event", "pre"), ("spool.event", "post")])
+        windows = [e["data"] for e in evs if e["type"] == "ext" and e["data"]["name"] == "spool.window"]
+        gap = [e["run_seq"] for e in evs if e["type"] == "capture.gap" and e["data"]["kind"] == "client_counter_gap"]
+        self.assertEqual([(w["gap_seq"], w["lines"], w["integrity"]) for w in windows], [(gap[0], 1, "ok"), (None, 1, "ok")])   # (the result, late, needs no gap)
+
+    def test_a_call_blocked_while_the_signer_hung_is_named_and_the_return_is_said(self):
+        """The audit's s8: a hook that gets no answer (the signer stopped, not gone) fails closed, and the call it
+        blocked is in the hook's account, so the page names it and the person is told the signer answers again."""
+        self.go_down({"default": "closed"})
+        code, told, _ = self.say("PreToolUse", tool_name="Bash", tool_input={"command": "cat notes.txt"}, tool_use_id="t3")
+        self.assertEqual(code, 2)
+        self.assertIn("blocked cat notes.txt: the signer isn't answering and this run fails closed", told)
+        self.come_back()
+        told = self.say("Stop")[1]
+        self.assertIn("The signer answers again.", told)
+        self.assertIn("1 stopped", told)
+        recs = [e for e in self.events() if e["type"] == "ext" and e["data"]["name"] == "spool.event"]
+        self.assertEqual([(e["data"]["tool_call_id"], e["data"]["decision"]) for e in recs], [("t3", "blocked")])
+
+    def test_where_the_app_cannot_ask_a_call_the_policy_holds_is_blocked_with_the_reason(self):
+        self.go_down()
+        for mode, env in (("bypassPermissions", {}), ("default", {claude_code.ASK_ENV: "0"})):
+            with self.subTest(mode, env=env), mock.patch.dict(os.environ, env):
+                code, told, err = self.say("PreToolUse", tool_name="Edit", tool_use_id="t9", permission_mode=mode,
+                                           tool_input={"file_path": "/home/u/.bashrc", "old_string": "a",
+                                                       "new_string": "b"})
+                self.assertEqual(code, 2, err)
+                self.assertIn("the policy holds it (TK-A010), and no one can be asked while the signer is down", told)
+
+    def test_an_outage_with_no_spool_key_still_says_what_it_did_not_record(self):
+        """A run registered by a signer that gave no spool_key (an older one) has nowhere to keep the call."""
+        self.go_down()
+        for sp in claude_code._spools("s1"):
+            sp.finish()
+        code, told, _ = self.say("PreToolUse", tool_name="Bash", tool_input={"command": "ls"}, tool_use_id="t1")
+        self.assertEqual(code, 0)
+        self.assertIn("so this call is not being recorded: ls was allowed (fail-open)", told)
+
+    def test_the_spool_of_a_session_is_kept_after_its_session_ends(self):
+        """A SessionEnd with the signer back sends the spool first; one that can't reach it leaves the files for doctor."""
         from tracekit import doctor
-        os.makedirs(os.environ["TRACEKIT_RUNTIME_DIR"], 0o700, exist_ok=True)
-        queue = claude_code._state("s9", claude_code.HOOK_DECIDED)
-        with open(queue, "w") as f:
-            json.dump([{"ts": 1, "tool": "Bash", "tool_use_id": "a", "decision": "allowed"},
-                       {"ts": 2, "tool": "Bash", "tool_use_id": "b", "decision": "blocked", "why": "deploys"},
-                       {"ts": "x", "tool": "Bash", "tool_use_id": "c", "decision": "allowed", "used": True}, 7, "junk"],
-                      f)
-        sent = []
-        with mock.patch.object(claude_code.RunHandle, "call", lambda self, method, **f: sent.append(
-                (method, f["client_seq"], f["source"])) or {}):
-            st = claude_code._flush_decided(None, claude_code._state("s9"), {"run_id": "r", "run_token": "t",
-                                                                              "stream": "s", "seq": 10}, "s9")
-        self.assertEqual(sent, [("observe", 11, "claude-code:hook-decided:allowed:Bash"),
-                                ("observe", 13, "claude-code:hook-decided:blocked:Bash"),
-                                ("observe", 14, "claude-code:hook-decided:allowed:Bash")])
-        self.assertEqual(st["seq"], 15)
-        self.assertEqual([x["tool_use_id"] for x in doctor._hook_decided()], ["c", "a", "b"])   # (a ts no number: first)
+        self.go_down()
+        self.pre("ls")
+        self.assertEqual(len(doctor._unsent_spools()), 1)
+        self.come_back()
+        self.assertEqual(self.hook("SessionEnd", reason="other")[0], 0)
+        self.assertEqual(doctor._unsent_spools(), [])
+
+    def test_the_events_past_the_hooks_caps_are_counted_by_the_flush_and_not_sent_again(self):
+        """The seal carries the total ever; once the signer has taken it the hook sends no more for it, and keeps the total
+        (a later outage's drops add to it)."""
+        self.go_down()
+        self.pre("ls")
+        [sp] = claude_code._spools("s1")
+        sp._write(dict(sp.state(), dropped=3))   # (three events the caps left no line for)
+        self.come_back()
+        self.assertEqual(self.pre("ls", tid="t2")[0], 0)
+        self.assertEqual([w["data"]["dropped"] for w in self.events() if w["type"] == "ext"
+                          and w["data"]["name"] == "spool.window"], [3])
+        self.assertEqual((sp.state()["dropped"], sp.state()["taken"], sp.pending()), (3, 3, False))
+        from tracekit import doctor
+        self.assertEqual(doctor._unsent_spools(), [])   # (a total the signer has is not a spool waiting)
+        self.assertEqual(self.pre("ls", tid="t3")[0], 0)   # (the next event sends it nothing more)
+        self.assertEqual(len([w for w in self.events() if w["type"] == "ext" and w["data"]["name"] == "spool.window"]), 1)
+
+    def test_a_spool_the_signer_holds_no_run_for_is_kept_for_doctor_and_not_sent_again(self):
+        """After a signer reset the run a spool was kept for is unknown: no later event can change that, so the hook stops
+        reading and sending the spool at every event."""
+        from tracekit import doctor
+        self.go_down()
+        self.pre("ls")
+        [sp] = claude_code._spools("s1")
+        sp._write(dict(sp.state(), under="run-the-signer-lost"))
+        self.come_back()
+        self.assertEqual(self.pre("ls", tid="t2")[0], 0)
+        self.assertTrue(sp.state()["refused"].startswith("unknown_run: spooled_under run-the-signer-lost"))
+        self.assertFalse(sp.pending())
+        self.assertEqual(len(doctor._unsent_spools()), 1)
 
     def test_typed_input_split_across_calls_with_no_signer_answering(self):
         """The review's two calls: Codex types `gi`, then `t push origin main` and a line end, into one terminal while
@@ -1314,6 +1469,7 @@ class HookV2(unittest.TestCase):
 
     def record_hook_python(self):
         """What `tracekit init` leaves in the client config: the Python the plugin's hook runs in."""
+        os.environ.pop("TRACEKIT_CLIENT_HOME", None)   # the default path, under HOME
         client = os.path.join(os.environ["HOME"], ".tracekit-client")
         os.makedirs(client, exist_ok=True)
         with open(os.path.join(client, "config.json"), "w") as f:
@@ -1350,8 +1506,9 @@ class HookV2(unittest.TestCase):
             "codex": ("PLUGIN_ROOT", "PreToolUse", lambda g: g["hooks"][0]["command"],
                       lambda tid, c: {"session_id": "cx", "turn_id": "1", "hook_event_name": "PreToolUse",
                                       "tool_name": "Bash", "tool_use_id": tid, "tool_input": {"command": c}},
-                      lambda out: set(out) == {"hookSpecificOutput"} and
-                      out["hookSpecificOutput"]["permissionDecision"] == "deny"),
+                      lambda out: set(out) <= {"hookSpecificOutput", "systemMessage"} and   # (the link: the person's)
+                      out["hookSpecificOutput"]["permissionDecision"] == "deny" and
+                      "token=" not in out["hookSpecificOutput"]["permissionDecisionReason"]),
             "copilot": ("COPILOT_PLUGIN_ROOT", "preToolUse", lambda g: g["bash"],
                         lambda tid, c: {"sessionId": "cp", "toolCallId": tid, "toolName": "bash",
                                         "toolArgs": {"command": c}},
@@ -1566,7 +1723,7 @@ class HeldCalls(unittest.TestCase):
         # #519, #587: why, what to do instead, the person's commands ready to paste in Claude Code (`!` runs them as
         # the person), and what the agent does
         head, why, instead, person, agent = err.strip().split("\n")
-        self.assertRegex(head, rf"^\[tracekit\] HELD, nothing ran: {aid} \(TK-A032\), expires \d\d:\d\d [A-Z]{{2,5}}\.$")
+        self.assertRegex(head, rf"^\[tracekit\] HELD, nothing ran: {aid} \(TK-A032\), expires \d\d:\d\d (?:[A-Za-z]{{2,5}}|[+-]\d{{2,4}})\.$")
         self.assertTrue(why.startswith("Why: ") and why.endswith("uploading to cloud storage"), why)
         self.assertTrue(instead.startswith("Instead: Have a person approve the held call"), instead)
         self.assertEqual(person, f"Person: look with `! tracekit approvals show {aid}`; allow once with "
@@ -1836,7 +1993,11 @@ class HeldCalls(unittest.TestCase):
             p = subprocess.run(cursor, shell=True, cwd=self.cwd, capture_output=True, text=True, timeout=60,
                                input=payload(tid), env=dict(os.environ, **{claude_code.WAIT_ENV: wait}))
             reply, err = json.loads(p.stdout), p.stderr.strip()
-            self.assertEqual((reply["permission"], reply["user_message"]), ("deny", reply["agent_message"]))
+            # the person's message ends with the link, which the model's doesn't have (it carries the viewer's token),
+            # and keeps its 500 with it: its lines are fitted to what the link leaves, so it opens as the model's does
+            body, _, link = reply["user_message"].rpartition("\n[see it: ")
+            self.assertEqual((reply["permission"], body.split("\n")[0]), ("deny", reply["agent_message"].split("\n")[0]))
+            self.assertTrue(link and len(reply["user_message"]) <= 500 and "token=" not in reply["agent_message"])
             return reply["agent_message"], err, err.split()[4]
 
         def person(aid):   # #587: in another harness than Claude Code, with no `!`
@@ -2175,6 +2336,7 @@ class InitV2(unittest.TestCase):
         for d in (run, config):
             os.makedirs(d, 0o700)
         os.environ.pop("TRACEKIT_RUNTIME_DIR", None)   # Windows' own: %LOCALAPPDATA%\tracekit\run (setUp restores it)
+        os.environ.pop("TRACEKIT_CLIENT_HOME", None)   # the default path, under HOME
         env = {"HOME": home, "USERPROFILE": home, "LOCALAPPDATA": os.path.join(home, "data")}
         with mock.patch.dict(os.environ, env), mock.patch.object(os, "name", "nt"), \
                 mock.patch.object(sys, "platform", "win32"), \

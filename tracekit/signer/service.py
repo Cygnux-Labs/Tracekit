@@ -108,6 +108,13 @@ signer.yaml:
     webhook: [{url: https://siem.example.org/tracekit, format: ocsf, events: [deny, approval, gap, tamper, incident],
                secret_file: webhook.secret}]  # OCSF events, HMAC-signed, off the writer (tracekit.signer.webhook);
                                              # incident records at least once, also to Slack ({format: slack})
+    notices: {events: [ask, deny, doing, did, gap, incident], desktop: true, feed: true,
+              view_url: https://view.example.org/,   # optional: base URL for remote channel links (no token)
+              slack: {secret_file: slack.url},
+              discord: {secret_file: discord.url, events: [ask]},   # chmod 600; holds the Discord webhook URL
+              teams: {secret_file: teams.url, events: [ask]},   # chmod 600; holds the Teams Workflows webhook URL
+              email: {server: smtp.example.org, port: 587, from: tracekit@example.org, to: ops@example.org,
+                      security: starttls, secret_file: smtp.secret}}   # chmod 600; username and password, one per line
     suspensions: /shared/suspensions.json    # the operator-managed suspension list, shared by replicas (default
                                              # data_dir/suspensions.json); read again whenever it changes
     content: {retain: false, retention_days: 30, max_record_bytes: 1048576}   # the content vault (below)
@@ -238,7 +245,13 @@ sends what the person's prompt states at UserPromptSubmit, tracekit.constraints)
 the kind and, for a file, only the file name's commitment. After the policy engine, a call of the run that breaks one
 (the commitment of a file it writes opens it; a push; the network; any write) is raised to an ask (TK-CONSTRAINT) a
 person answers as any ask; a deny stays a deny and nothing is ever lowered, so a made-up constraint can only hold more.
-The agent is told why with the file name from its own arguments.
+The agent is told why with the file name from its own arguments. `constraint_lift` (the hook, when a later prompt of
+the person lifts one: constraints.lifts) ends a live constraint of the run: an ext constraint.lifted record naming its
+constraint.added and the prompt's record (`cites`), after which the run's calls are decided by the policy alone, as
+before the constraint. It is client-reported as the add is, and it loosens: in a run whose agent runs as the hook's
+user, the agent can lift a constraint itself (a box's agent channel can't: CHANNEL_METHODS has no constraint_lift).
+The record shows every lift, and `tracekit analyze --v2` (TK-X204) reads lifts from the person's own prompts, never
+from this record, so a call that breaks a constraint no prompt lifted is still found.
 
 Containment (docs/incidents.md): an incident of a `respond: {mode: enforce}` trigger acts in the writer item of the
 record that fired it (_respond): `hold` makes every further call of each live run its scope reaches an ask a person
@@ -336,10 +349,12 @@ import rfc8785
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from tracekit import __version__, bundle_v2, constraints, crypto, harness_helper, merkle, otlp, pcm, privacy, \
+from tracekit import __version__, bundle_v2, constraints, crypto, harness_helper, merkle, otel_agents, otlp, pcm, privacy, \
     lessons, provenance, public_witness, yamlmini
 from tracekit import grants as grantlib
+from tracekit import spool
 from tracekit.client import remote_url_error
+from tracekit.core import now_ts
 from tracekit.anchor import rekor2
 from tracekit.anchor.rekor2 import RekorAnchor
 from tracekit.deploy import files
@@ -357,9 +372,9 @@ from tracekit.signer.config_keys import CONFIG_KEYS, DECISION_IMPORT, ON_BEHALF,
 from tracekit.signer import detect, labels, logkey, metrics, notice, reconcile, rpc_schema, webhook
 from tracekit.signer import otel as signer_otel
 from tracekit.signer.pipeline import (AGREEMENT_MIN, APP_RAN, CHANGED, EXPIRED, LOST, PRECEDENT_S, RESULTS_PER_CALL, SIGNER_RUN,
-                                      RecordLog, approval, constraint_state, cooldown_key, degrade, epoch, final_run, owner,
-                                      alias_hold_reason, hold_alias, person_only_keys, pinned, prune_ended, ran, repinned, salt_label,
-                                      skipped, subject, writer)
+                                      RecordLog, SPOOL_CALLS, last_seq, approval, constraint_state, cooldown_key, degrade, epoch, final_run, owner,
+                                      alias_hold_reason, hold_alias, person_only_keys, pinned, prune_ended, ran, repinned, salt_label, skipped,
+                                      subject, writer)
 from tracekit.signer.quotas import MAX_LINE, Limits, Quotas, key as quota_key
 from tracekit.signer.rpc_schema import INSTEAD, REQUESTS, RPCError
 from tracekit.signer.runtoken import RunTokens
@@ -418,11 +433,15 @@ CHANNEL_METHODS = frozenset({"register_run", "decide", "complete", "observe", "m
                              "approval_request", "approval_wait", "approval_consume", "approval_get",
                              "approval_abandon", "constraint_add", "close_run", "tailer_lost", "status"})
 APPROVAL_KEYS = {"self_approval", "approvers", "break_glass", "persons", "webauthn", "agents", "ttl_s",
-                 "agent_consume_s", "agent_timeout_s"}
+                 "agent_consume_s", "agent_timeout_s", "person_wait_s"}
 # agent approvers (docs/approvals.md#agent-approvers): what an identity in approvals.agents may call, given an authorize
 # entry (never by default); how long its approval may wait to be consumed, and an eligible approval for its answer
 AGENT_METHODS = frozenset({"approval_list", "approval_review", "approval_decide", "status"})
 AGENT_CONSUME_S, AGENT_TIMEOUT_S = 300, 600
+# a hold an agent approver may answer is a person's first: the agent may answer after this many seconds with no person's
+# answer (0: at once); a minute is time to see a notice where the person works and answer it, and a working agent
+# doesn't stall long when they are away
+PERSON_WAIT_S = 60
 # anti-shopping: approvals routed to agents per run, and per tenant per window; past them, people answer
 # lean: fixed caps; make them approvals.* keys if deployments need others
 AGENT_REVIEWS_PER_RUN, AGENT_REVIEWS_PER_TENANT, AGENT_REVIEWS_WINDOW_S = 10, 1000, 3600
@@ -708,7 +727,9 @@ def _committed(e):
     d = e["data"]
     return {"policy.decision": d.get("args_commitment"), "tool.result": (d.get("output") or {}).get("hash"),
             "input.observed": (d.get("output") or {}).get("hash"),
-            "model.exchange": d.get("content_digest"), "ext": d.get("paths_commitment")}.get(e["type"])
+            "model.exchange": d.get("content_digest"),
+            "ext": d.get("paths_commitment") or d.get("args_commitment") or d.get("value_commitment")
+            or d.get("result_commitment")}.get(e["type"])
 
 
 def _redact(value, dotenv, claim=None):
@@ -1256,10 +1277,11 @@ class SignerService:
                 and all(isinstance(v, str) for v in approvals.get("persons", {}).values())
                 and isinstance(approvals.get("agents", []), list)
                 and all(type(approvals.get(k, 1)) is int and approvals.get(k, 1) > 0
-                        for k in ("ttl_s", "agent_consume_s", "agent_timeout_s"))):
+                        for k in ("ttl_s", "agent_consume_s", "agent_timeout_s"))
+                and type(approvals.get("person_wait_s", 0)) is int and approvals.get("person_wait_s", 0) >= 0):
             raise ValueError("approvals takes self_approval (allow|deny), approvers, break_glass and agents (identity "
-                             "lists), persons (identity -> person id) and ttl_s, agent_consume_s, agent_timeout_s "
-                             "(seconds)")
+                             "lists), persons (identity -> person id) and ttl_s, agent_consume_s, agent_timeout_s, "
+                             "person_wait_s (seconds; person_wait_s 0 or more)")
         required = harness_binding.get("required", ()) if isinstance(harness_binding, dict) else ()
         self._agents = check_identities(approvals, authorize, multi_tenant_apps, required if isinstance(
             required, list) else (), tenants)
@@ -1386,6 +1408,11 @@ class SignerService:
         # where the log stood when this process started: a consume before it may have run under a claim this process
         # never saw (_call_claim)
         self._started_at = self.log.head["seq"]
+        # (tenant, run) -> (index, key): the key at the index a spool's records reached when a call last stepped to it. One
+        # entry for each run the signer holds a spool for, which it never drops from memory (a run's final record replaces
+        # its state, never removes it): no cap and no eviction. Memory only: no record or snapshot holds a key.
+        self._spool_keys = {}
+        self._up_since = now_ts()   # a spool window says whether this process was running when it began (_spool)
         self._suspensions = Suspensions(suspensions or os.path.join(data_dir, "suspensions.json"))
         start = storage.tail_state()["tree_size"]
         self._webhooks = [webhook.Sender(w["url"], set(w["events"]) - {"incident"}, w["secret"],
@@ -1396,7 +1423,9 @@ class SignerService:
             os.path.join(data_dir, f"outbox-{hashlib.sha256(w['url'].encode()).hexdigest()[:16]}.json"),
             lambda lo, hi: self.log.storage.iter_range(lo, hi), self._cited, start, self.metrics.outbox_failures)
             for w in webhooks if "incident" in w["events"]]
-        self._webhooks += [webhook.Sender(address, events, None, self.metrics.webhook_dropped, fmt=fmt, home=data_dir)
+        self._webhooks += [webhook.Sender(address, events, None, self.metrics.webhook_dropped, fmt=fmt, home=data_dir,
+                                           person_wait_s=(approvals or {}).get("person_wait_s", PERSON_WAIT_S),
+                                           holds=self._notice_info, view_url=(notices or {}).get("view_url"))
                            for fmt, address, events in notice.targets(notices, data_dir)]   # what the person is told
         # before the startup checks, so their records go out too; then the containment's own follow-up
         self.log.observers += [w.put for w in self._webhooks] + [self._after_write]
@@ -1438,14 +1467,23 @@ class SignerService:
         # SAID_KEPT: after a restart, or for an approved call, a note says "read a secret"; keep it in the run's state
         # if notes of older labels matter
         self._said = self.log.said
-        self.ttl_s, self.agent_consume_s, self.agent_timeout_s = (
+        self.ttl_s, self.agent_consume_s, self.agent_timeout_s, self.person_wait_s = (
             (approvals or {}).get(k, d) for k, d in (("ttl_s", APPROVAL_TTL_S), ("agent_consume_s", AGENT_CONSUME_S),
-                                                     ("agent_timeout_s", AGENT_TIMEOUT_S)))
+                                                     ("agent_timeout_s", AGENT_TIMEOUT_S),
+                                                     ("person_wait_s", PERSON_WAIT_S)))
         veto = max([r["approval"]["agent"].get("veto_s", 0) for _, r, *_ in policy.rules
                     if "agent" in (r.get("approval") or {})] + [policy.policy.get("approval_agent", {}).get("veto_s", 0)])
         if veto >= self.ttl_s:
             raise ValueError(f"an approval.agent veto_s of {veto} s is not under approvals.ttl_s ({self.ttl_s} s): "
                              "every agent approval would expire before it may run")
+        if self._agents and self.person_wait_s >= self.ttl_s:
+            raise ValueError(f"approvals.person_wait_s ({self.person_wait_s} s) is not under approvals.ttl_s "
+                             f"({self.ttl_s} s): every approval would expire before an agent approver may answer it")
+        if self._agents and self.person_wait_s + self.agent_timeout_s > self.ttl_s:
+            logging.getLogger(__name__).warning(
+                "tracekit signer: approvals.person_wait_s + agent_timeout_s (%s s) is over approvals.ttl_s (%s s): an "
+                "approval no agent answers expires before it is handed back to people", self.person_wait_s +
+                self.agent_timeout_s, self.ttl_s)
         self._swept = self._noted = time.monotonic()
         self._args_dir = os.path.join(data_dir, "approvals")   # approval_id -> the encrypted args of a live approval
         # lean: passkeys live in this signer's data_dir; one store shared by replicas once a central signer has several
@@ -2046,12 +2084,11 @@ class SignerService:
         return mine
 
     def _expire(self, tx, run, aid, reason="ttl"):
-        """approval.expired; with why (`reason`) on an approval agents may answer or for a hold or quarantine, so a
-        person-only one that expired otherwise stays readable by a 1.1 verifier."""
+        """approval.expired, with why (`reason`: ttl, consume_window, run_final, hold or quarantine), so the person is
+        told what happened."""
         a = self.log.approvals[aid]
         tx.set(a, "state", "expired")
-        tx.emit(run, "approval.expired", {"approval_id": aid, **({"reason": reason} if a.get("agent") or reason in (
-            "hold", "quarantine") else {})}, source="signer")
+        tx.emit(run, "approval.expired", {"approval_id": aid, "reason": reason}, source="signer")
         return aid
 
     def _held_open(self, key, run):
@@ -2183,10 +2220,11 @@ class SignerService:
                     elif a.get("consume_by", "~") <= deadline:
                         expired.append(self._expire(tx, run, aid, "consume_window"))
                     elif a["state"] == "requested" and (a.get("agent") or {}).get("eligible") and \
-                            not a.get("escalated") and epoch(a["requested_at"]) + self.agent_timeout_s <= w:
+                            not a.get("escalated") and epoch(a["requested_at"]) + self._wait_s(a) \
+                            + self.agent_timeout_s <= w:
                         tx.emit(run, "approval.escalated", {
                             "approval_id": aid, "by": "signer",
-                            "reason": f"no agent answered within {self.agent_timeout_s} s (agent_timeout_s)"},
+                            "reason": f"no agent answered within {self.agent_timeout_s} s (agent_timeout_s) of its turn"},
                                 source="signer", tool_call_id=a["tool_call_id"])
                 if run["closed"]:
                     continue
@@ -2461,6 +2499,33 @@ class SignerService:
         return {"approval_id": pid, "by": _escaped(p.get("by", "a person"))[:256], "at": _iso(p["at"]),
                 **({"target": target[:1024]} if target else {})}
 
+    def _notice_info(self, aid):
+        """What the person's notices say of approval `aid` (notice.Words): from the signer's own record of it, live or
+        ended, so a hold asked before a restart is still told. None when the signer holds no such approval."""
+        a = self.log.approvals.get(aid) or self.log.ended.get(aid)
+        if a is None:
+            return None
+        agent = a.get("agent") or {}
+        live = aid in self.log.approvals and agent.get("eligible")
+        return {"tool": a["tool"], "rule_ids": a["rule_ids"], "ai": bool(a.get("ai")), "eligible": bool(live),
+                "shadow": bool(live and (self._demoted(a) or any(r["approval"]["agent"]["mode"] == "shadow"
+                                                                 for r in self._agent_rules(agent["rules"])))),
+                "answered": (a.get("answered") or {}).get("kind"), "by": (a.get("answered") or {}).get("by"),
+                "break_glass": bool(a.get("break_glass"))}
+
+    def _wait_s(self, a):
+        """How long a person answers approval `a` before an agent may: `person_wait_s` for any approval an agent
+        may answer, the AI approver's precedent ones too."""
+        return self.person_wait_s if (a.get("agent") or {}).get("eligible") else 0
+
+    def _person_first(self, a):
+        """Why an agent may not answer approval `a` yet, or None: a person was told when it was asked and answers
+        first; the agent's turn comes `person_wait_s` after the request."""
+        wait = self._wait_s(a)
+        return wait and time.time() < epoch(a["requested_at"]) + wait and (
+            f"a person answers first: an agent approver may answer after {wait} s with no person's answer "
+            "(person_wait_s)") or None
+
     def _agent_refusal(self, a):
         """Why an agent's answer to approval `a` is refused now (people answer it), or None."""
         return ("agent approvals are switched off: people answer it" if self.log.agent["off"] else
@@ -2473,7 +2538,7 @@ class SignerService:
                 f"{self._unclean_words(self.log.runs[a['run_key']], a['requester'], unclean)} since it was asked: a "
                 "person decides" if a.get("ai") and (unclean := self._unclean(self.log.runs[a["run_key"]],
                                                                               a["requester"])) else
-                self._switched_off(a))
+                self._switched_off(a) or self._person_first(a))
 
     def _bound_by_lesson(self, tenant, key):
         """Why an accepted lesson keeps the AI reviewer from a call of `tenant` whose precedent key's digests are `key`'s
@@ -3620,6 +3685,7 @@ class SignerService:
                 tx.set(run, "caller", caller)   # whose run it is: its labels are the client's (labels.requesters)
             tx.set(self.log.open_runs, count, n + 1)
             tx.set(run, "source", "import" if imported else req.get("source", "sdk"))
+            tx.set(run, "agent", req["agent"]["name"])
             tx.set(run, "people", (person(identity), principal if "principal_token" in req else None))
             if req.get("continues"):   # kept in the run state (and its snapshots) for the index's rebuild
                 tx.set(run, "partial_start", CONTINUES)
@@ -3628,7 +3694,7 @@ class SignerService:
             if "replay_of" in req:   # not reconciled: a replay run has model exchanges and, by design, no decisions
                 tx.set(run, "rec", None)
             if imported:   # not reconciled (as pipeline replays it), and watched for the follower's heartbeats
-                for k, v in (("rec", None), ("spans", {}), ("tailed", True)):
+                for k, v in (("rec", None), ("spans", {}), ("refs", {}), ("tailed", True)):
                     tx.set(run, k, v)
             if harness:
                 tx.set(run, "harness", (harness["pid"], harness["start_time"]))
@@ -3638,7 +3704,8 @@ class SignerService:
                 tx.set(run, "replay", True)
             attested = "principal_token" in req
             out = {"run_id": run_id, "run_token": self.tokens.issue(tenant, run_id, identity), "tenant": tenant,
-                   "tenant_attested": "tenant" not in req, "principal_attested": attested, "fail_modes": self.fail_modes}
+                   "tenant_attested": "tenant" not in req, "principal_attested": attested, "fail_modes": self.fail_modes,
+                   "spool_key": self.tokens.spool_key(tenant, run_id)}
             top = {"tenant_attested": out["tenant_attested"], "principal_attested": attested}
             if principal is not None:
                 out["principal"] = top["principal"] = principal
@@ -4004,17 +4071,15 @@ class SignerService:
             held = call["decision"] == "ask" and not approved
             allowed = held and not gw and req.get("app_allowed")   # the hook's claim, for a call this signer held
             # the app's word stands in for the gap only in a same-user signer, where nothing is proof against the agent
-            # anyway. lean: a call whose rules set a run label keeps its gap, the record that sets the label for a
-            # verifier before 1.9; give this record a label of its own once no such verifier is in use
-            # and only for a hold still waiting, nobody having answered it in Tracekit, and no incident put on the call:
-            # a rejection, a revoke, an approval, an expiry or a withdrawal (abandoned reads as expired), or an
-            # operator's or detector's hold keeps its gap, and the incident's approval its own end
+            # anyway, and only for a hold still waiting, nobody having answered it in Tracekit, and no incident put on
+            # the call: a rejection, a revoke, an approval, an expiry or a withdrawal (abandoned reads as expired), or
+            # an operator's or detector's hold keeps its gap, and the incident's approval its own end. When it stands
+            # in for the gap, the approval.harness record sets the call's run labels itself (format 1.9.0).
             appr = self.log.approvals.get(self.log.approval_index.get((*key, tcid, attempt))) or {}
             instead = allowed and (self.isolation or self._isolation(identity)) == "same-user" \
                 and not call.get("incident") and appr.get("state", "requested") == "requested" \
                 and appr.get("expires_at", "~") > _iso(time.time()) \
-                and not (appr.get("answered") or appr.get("revoked")) \
-                and not (self.log.labels and self.log.labels.of_call(call["tool"], call["rule_ids"]))
+                and not (appr.get("answered") or appr.get("revoked"))
             if allowed:
                 tx.emit(run, "ext", {"name": "approval.harness", "tool_call_id": tcid, "source": "hook",
                                      "harness": allowed["harness"], "via": allowed["via"], "in_place_of_gap": bool(instead)},
@@ -4142,6 +4207,235 @@ class SignerService:
         res = self.log.submit(identity, "observe_workspace", req, fn, key, late=True)
         if written:   # the paths, for the local viewer: what the vault keeps of a call's arguments
             self._retain(key, written[0], data["paths_commitment"], {"paths": paths})
+        return res
+
+    def _same_event(self, x, e, run):
+        """Whether record `e`, the one the run holds at the (stream, client_seq) of spool line `x`, is the event the line
+        stands for, down to what the hook decided or saw: a decision of the same call and arguments whose verdict is the
+        hook's (it let the call run: allow or flag; it blocked it: deny or ask; it left it to the app's prompt: ask), a
+        result of the same call and status whose commitment opens the line's result (redacted as `complete` redacts it),
+        an input of the same source whose commitment opens the line's value."""
+        d = e.get("data") or {}
+        if x["event"] == "pre":
+            ok = {"allowed": ("allow", "flag"), "blocked": ("deny", "ask"), "asked": ("ask",)}[x["decision"]]
+            return e["type"] == "policy.decision" and e.get("tool_call_id") == x["tool_call_id"] and d.get("tool") == x["tool"] \
+                and d.get("decision") in ok and self._opens(d.get("args_commitment"), d.get("decision_id"),
+                                                            event_hash({"tool": x["tool"], "args": x["args"]}))
+        if x["event"] == "post":
+            if not (e["type"] == "tool.result" and d.get("tool_use_id") == x["tool_call_id"]
+                    and d.get("ok") is (x["status"] == "ok")):
+                return False
+            did = d.get("decision_id")
+            try:
+                value = _redact({"result": x["result"]} if "result" in x else {},
+                                (run.get("decisions", {}).get(did) or {}).get("dotenv", True))[0]
+                digest = "sha256:" + hashlib.sha256(canonical(value)).hexdigest()
+            except rfc8785.CanonicalizationError:
+                return False
+            return self._opens((d.get("output") or {}).get("hash"), "result:" + str(did), digest)
+        if e["type"] != "input.observed" or (d.get("source"), d.get("trust")) != (x["source"], x["trust"]):
+            return False
+        try:
+            digest = "sha256:" + hashlib.sha256(canonical(_redact(x["value"], False)[0])).hexdigest()
+        except rfc8785.CanonicalizationError:
+            return False
+        return self._opens((d.get("output") or {}).get("hash"), salt_label(e), digest)
+
+    def _spool(self, identity, req):
+        """ext spool.window, then an ext spool.event for each line: the hook's account of the calls it kept while this
+        signer was down (tracekit.spool), signed into the run after the client_counter_gap its skipped client_seq values
+        make. Never a decision or a result: the hook's word (`source: hook`), which the signer checks for what it can: each
+        line's MAC and the seal (an edited or missing line is written, marked), the run's own owner, every time against
+        the window's bound, and whether this signer was running when the window began. Each window is bound by its own
+        gap: a call's later batches go on under it, a result that comes after the return is a `late` line of a call
+        already in the spool, and a spool kept for another run (one the signer closed idle) gets a gap for that run,
+        written here, counted from its lines. A line the run already has at its (stream, client_seq) or an index the
+        spool already took (a spool sent twice) is counted, not written; a line whose client_seq the run holds another
+        event at is written, marked `differs`."""
+        key = self._authorize(identity, req)
+        tenant, under, lines, seal = key[0], req["spooled_under"], req["lines"], req["seal"]
+        other = self.log.runs.get((tenant, under))
+        if other is None:
+            raise RPCError("unknown_run", f"spooled_under {under[:128]}")
+        if other["owner"] != self.log.runs[key]["owner"]:
+            raise RPCError("forbidden", "spooled_under names a run of another owner: a hook's spool is kept for its own "
+                                        "user's runs")
+        idx = [x["i"] for x in lines]
+        if any(i > spool.MAX_INDEX for i in [*idx, seal["n"]]) or idx != sorted(set(idx)):
+            raise RPCError("invalid_request", f"a spool's lines are in order, one each, at indexes up to {spool.MAX_INDEX}")
+        if idx and seal["n"] <= idx[-1]:   # (a seal that counts fewer lines than the call holds needs no key to forge)
+            raise RPCError("invalid_request", f"a spool's seal counts past its last line: it counts {seal['n']}, the last "
+                                              f"line is {idx[-1]}")
+        # the index the spool has reached, kept on the run it was kept for wherever its windows were sent, and past that
+        # run's final (pipeline.final_run). lean: a run the signer no longer holds at all is refused above (unknown_run):
+        # its owner can't be checked; a spool of such a run is lost, and its hook keeps it for `tracekit doctor`
+        # The cache is read first, once: it only ever holds an index the record had already reached when it was stored (the
+        # warm-up's `known`, or a recorded call's next), and the record only grows, so the copy's index is at or below
+        # `known` (read next) and every index this call steps from.
+        cached = self._spool_keys.get((tenant, under))
+        known = other.get("spool_next", 0)
+        if any(i > known + spool.MAX_LINES for i in [*idx, seal["n"]]):   # (a call steps at most this many keys)
+            raise RPCError("invalid_request", f"a spool call names indexes at most {spool.MAX_LINES} past the {known} "
+                                              "this run's signer holds for it")
+        self.quotas.take_event(identity)   # (before any key is stepped: a refused call costs the signer nothing)
+        if lines:
+            self.quotas.take_lines(identity, len(lines))
+        at, k = cached or (0, spool.root_key(self.tokens.secret, tenant, under))
+        newer = seal["dropped"] > other.get("spool_dropped", 0)
+
+        def remember(entry):   # (index, key) at an index the records hold, kept when it is past the one cached
+            if entry[0] > (self._spool_keys.get((tenant, under)) or (-1,))[0]:
+                self._spool_keys[(tenant, under)] = entry
+        # The most keys a call steps: the indexes it names past the record's next (at most MAX_LINES), and, for a spool the
+        # signer hasn't stepped since it started, the steps from the root to that next, which fill the cache at once, before
+        # anything the call comes to (a refusal included) can change the answer. The cache is never evicted.
+        # lean: after a restart, each call that reaches a spool before its first walk from the root has filled the cache
+        # walks too (one call alone: once), at most MAX_INDEX keys each (about 36 ms measured on an M4 Pro); the event
+        # bucket bounds those calls, as it bounds first calls to many spools, at about its rate x 36 ms of the signer's
+        # time per identity until each spool is warm; upgrade by keeping the key in the snapshot if restarts turn out to be
+        # frequent.
+        if at < known and (seal["n"] > known or seal["n"] == known and newer):
+            while at < known:
+                k, at = spool.step(k), at + 1
+            remember((at, k))
+        macs, cache = {}, None
+        for x in lines:   # the key of each line, stepped on from where the signer last was
+            if x["i"] < known:   # an index the signer took already: a replay, written no more, its MAC not checked
+                macs[x["i"]] = True
+                continue
+            while at < x["i"]:
+                k, at = spool.step(k), at + 1
+            macs[x["i"]] = hmac.compare_digest(x["mac"], spool.mac(k, x))
+            cache = True
+        if cache:   # the key at the next the record will hold, never one past it (a seal's)
+            k, at = spool.step(k), at + 1
+            cache = (at, k)
+        while at < seal["n"] and seal["n"] > known:
+            k, at = spool.step(k), at + 1
+        # a seal at or below the index the signer holds is a replay's, which writes no line: nothing to check it for, unless
+        # it names events past the caps the signer hasn't counted (the seal says the total ever: each is counted once)
+        if seal["n"] == known and newer:   # checked with the key at the record's next (the cache's, above): no step
+            sealed = hmac.compare_digest(seal["mac"], spool.seal(k, seal["n"], seal["dropped"]))
+        elif seal["n"] < known and newer:   # an honest hook's total never grows below its own count: never stepped for
+            sealed = False
+        else:
+            sealed = seal["n"] <= known or at == seal["n"] and hmac.compare_digest(
+                seal["mac"], spool.seal(k, seal["n"], seal["dropped"]))
+        stream, recorded = req["stream"], {}
+        wanted = {x["client_seq"] for x in lines if "client_seq" in x} if under == key[1] else set()
+        wanted = {s for s in wanted if s <= self.log.runs[key]["streams"].get(stream, -1)}
+        if wanted:   # lean: scans the run's records once per call that names a client_seq the run already holds
+            for r in self.log.storage.iter_run(*key):
+                e = r["event"]
+                if e.get("stream") == stream and e.get("client_seq") in wanted:
+                    recorded[e["client_seq"]] = e
+        written = []
+
+        def fn(tx, run):
+            known, own = run["spooled"].get(under), self.log.runs.get((tenant, under)) or {}
+            nxt = max(known["next"] if known else 0, own.get("spool_next", 0))   # (what counts as new: the spool's own)
+            gap, same_run, now = skipped(run, req), under == run["run_id"], now_ts()
+            # a flush still going (its last window left lines its seal counts: a fact of the lines, never the hook's `last`),
+            # a second outage's gap or not
+            cont_epoch = bool(known) and known["sealed"] > known["next"]
+            cont = cont_epoch and same_run and not gap   # (a gap's own: another run's spool, each call; a flush a second
+            # outage cut, the new gap)
+            fresh = [x for x in lines if x["i"] >= nxt]
+            problems, expect = [], nxt
+            for x in fresh:
+                if x["i"] > expect:
+                    problems.append((expect, "truncated at"))
+                if not macs[x["i"]]:
+                    problems.append((x["i"], "edited at"))
+                expect = x["i"] + 1
+            problems.sort()
+            # (a tail the seal counts and no call brought is the verifiers' to say, from the windows: a call that isn't the
+            # last holds fewer lines than its seal counts)
+            integrity = f"{problems[0][1]} {problems[0][0]}" if problems else "seal bad" if not sealed else "ok"
+            base = known["base"] if cont_epoch else last_seq(run, stream)   # the stream's last value before the flush's first call
+            dups, differs, late, todo = 0, set(), set(), []
+            for x in fresh:
+                held = same_run and x.get("client_seq") in recorded   # (one the run holds no event at is a gap's, no difference)
+                if held and self._same_event(x, recorded[x["client_seq"]], run):
+                    dups += 1
+                    continue
+                if held:
+                    differs.add(x["i"])
+                if x.get("late") and same_run and x.get("tool_call_id") in run["spool_calls"]:
+                    late.add(x["i"])
+                todo.append(x)
+            dups += len(lines) - len(fresh)
+            weight = lambda x: 0 if x["i"] in late or x["i"] in differs else x.get("events", 1)   # noqa: E731
+            # the events past the hook's caps: the seal says the total ever and the spool's own run keeps what was counted,
+            # so each is counted once, by the first call whose seal verifies, whatever lines it carries (none, duplicates, a
+            # cut tail) and whatever its `last` says
+            taken = own.get("spool_dropped", 0)
+            dropped = max(0, seal["dropped"] - taken) if sealed else 0
+            if cont:
+                epoch, new, gap_seq, missed = known["epoch"], False, known["gap"], 0
+                bound = {"from": known["from"], "to": known["to"]}
+            else:
+                epoch, new = known["epoch"] if cont_epoch else nxt, bool(todo) and not all(x["i"] in late for x in todo)
+                bound = {"from": known["from"] if cont_epoch and same_run else run["stream_ts"].get(stream) or run.get("registered"),
+                         "to": now}   # (a flush a second outage cut keeps its start: its first outage's lines are in this call)
+                gap_seq, missed = None, 0
+                if gap and same_run:
+                    gap_seq, missed = run["run_seq"], req["client_seq"] - last_seq(run, stream) - 1
+                elif not new and known and not todo:   # a spool sent again: it writes no line, and says which gap it was
+                    epoch, gap_seq, bound = known["epoch"], known["gap"], {"from": known["from"], "to": known["to"]}
+                elif (new or dropped) and not same_run:   # the run it was kept for is closed: this run records its gap
+                    missed = sum(weight(x) for x in todo) + dropped
+                    bound["from"] = max(other.get("stream_ts", {}).values(), default=None)
+                    gap_seq = tx.emit(run, "capture.gap", {
+                        "kind": "client_counter_gap", "run_id": under, "missed_events": missed,
+                        "from_ts": bound["from"], "to_ts": now,
+                        "reason": f"run {under[:128]} ended before its hook could send {missed} event(s); the hook kept "
+                                  "them (spool), and this run signs its account"}, source="signer", ts=now)
+            outside = sum(1 for x in todo if x["i"] not in late and not bound["from"] <= x["ts"] <= bound["to"]) \
+                if bound["from"] else 0
+            window = {"name": "spool.window", "source": "hook", "agent": run.get("agent", "agent"), "spooled_under": under,
+                      "first": todo[0]["i"] if todo else None, "lines": len(todo), "next": max(nxt, expect),
+                      "epoch": epoch, "base": base, "sealed": seal["n"], "last": seal.get("last") is True, "from_ts": bound["from"],
+                      "to_ts": bound["to"], "gap_seq": gap_seq, "missed_events": missed, "integrity": integrity,
+                      "duplicates": dups, "outside_bound": outside, "dropped": dropped, "signer_up_since": self._up_since}
+            wseq = tx.event(run, req, "ext", window, source="signer",
+                            gap_ts=bound["to"] if gap and same_run else None)
+            tx.set(run["spooled"], under, {"next": window["next"], "from": bound["from"], "to": bound["to"],
+                                           "gap": gap_seq, "epoch": epoch, "base": base, "sealed": seal["n"]})
+            if own:
+                tx.set(own, "spool_next", max(own.get("spool_next", 0), window["next"]))
+                tx.set(own, "spool_dropped", taken + dropped)
+            for x in todo:
+                sid = secrets.token_hex(16)
+                label = salt_label({"type": "ext", "data": {"salt_id": sid}})
+                what = {"pre": ("args", "args_commitment"), "post": ("result", "result_commitment"),
+                        "observe": ("value", "value_commitment")}[x["event"]]
+                body = {what[0]: _redact(x.get(what[0]), _dotenv(x.get("args")))[0]}   # (as the vault keeps it)
+                commit = self._commit(label, "sha256:" + hashlib.sha256(canonical(body)).hexdigest()) \
+                    if what[0] in x else None
+                data = {"name": "spool.event", "source": "hook", "window_seq": wseq, "i": x["i"], "ts": x["ts"],
+                        "event": x["event"], "mac": "ok" if macs[x["i"]] else "bad", "salt_id": sid,
+                        **{k: x[k] for k in ("tool", "tool_call_id", "decision", "why", "status", "client_seq", "events")
+                           if k in x}, **({"input_source": x["source"], "trust": x["trust"]} if x["event"] == "observe"
+                                          else {}), **({"prompted": True} if x["event"] == "post" and run["spool_calls"].get(x["tool_call_id"]) == "asked"
+                           else {}),   # (from the spool's own line for the call, never the line's claim)
+                        **({"late": True} if x["i"] in late else {}),
+                        **({"differs": True} if x["i"] in differs else {}), **({what[1]: commit} if commit else {})}
+                seq = tx.emit(run, "ext", data, source="signer",
+                              **({"tool_call_id": x["tool_call_id"]} if "tool_call_id" in x else {}))
+                if x["event"] == "pre":
+                    tx.set(run["spool_calls"], x["tool_call_id"], x["decision"])
+                    if len(run["spool_calls"]) > SPOOL_CALLS:
+                        tx.pop(run["spool_calls"], next(iter(run["spool_calls"])))
+                if commit:
+                    written.append((seq, commit, body))
+            return {"run_seq": wseq, "signed": len(todo), "duplicates": dups, "from_ts": bound["from"] or window["to_ts"],
+                    "to_ts": bound["to"]}
+        res = self.log.submit(identity, "spool", req, fn, key)
+        if cache:   # the key at the next the record now holds (a refused call leaves the cache where the record is)
+            remember(cache)
+        for seq, commit, body in written:   # what the viewer shows of a call: its command, a prompt (the vault, as observe's)
+            self._retain(key, seq, commit, body)
         return res
 
     def _state_write(self, identity, req):
@@ -4354,6 +4648,25 @@ class SignerService:
         found.sort(key=lambda aid: self.log.approvals[aid].get("not_before", "") > now)   # stable: oldest first
         return prefer if prefer in found else found[0] if found else None
 
+    def _pending_twin(self, key, call, digest):
+        """(on the writer) The approval of run `key` still waiting for an answer to exactly the call `call` (decided
+        `ask`, args digest `digest`): the agent's retry of it, under a new tool call id, joins that hold instead of
+        opening another (one notice, one agent review). The same tool, arguments (the commitment opens with the digest),
+        rules and policy, never an incident's hold, one whose own call already ran, or any when a person or an agent
+        said no to the same call (_said_no: its retry asks again, and records the gap); a different argument is a new
+        hold."""
+        if not (call and call["decision"] == "ask" and digest and self._same(call, digest)) \
+                or self._said_no(key, call["tool"], call.get("via"), digest):
+            return None
+        now, ran = _iso(time.time()), self.log.runs[key]["results"]
+        return next((aid for aid, a in self.log.approvals.items()
+                     if a["run_key"] == key and a["state"] == "requested" and not a.get("incident_id")
+                     and (a.get("agent") or {}).get("eligible")   # lean: holds an agent may answer only (the review cap)
+                     and a["tool"] == call["tool"] and a.get("via") == call.get("via")
+                     and a["policy_hash"] == self.policy.policy_hash and set(call["rule_ids"]) <= set(a["rule_ids"])
+                     and a["expires_at"] > now and a["tool_call_id"] not in ran
+                     and self._opens(a["commitment"], a["label"], digest)), None)
+
     def _said_no(self, key, tool, via, digest):
         """(on the writer) What an `ask` for `tool` with args digest `digest` in run `key` tells the agent and the
         person when the latest answer to the same call (an approval of it, as _reusable matches it) was a no, rejected
@@ -4401,6 +4714,9 @@ class SignerService:
                 a = self.log.approvals[reuse]   # an agent's veto delay has passed (_waiting)
                 return {"approval_id": reuse, "state": "requested" if _waiting(a, time.time()) else "approved",
                         "expires_at": a["expires_at"]}
+            if pending := self._pending_twin(key, call, digest):   # the same call retried while it waits: one hold,
+                return {"approval_id": pending, "state": "requested",   # one notice, one agent review
+                        "expires_at": self.log.approvals[pending]["expires_at"]}
             # a held run's approvals: answered by people only, on a budget of the run's own, not its owner's
             held = run.get("held") or []   # the hold a call was decided under, while it still holds the run
             iid = call.get("incident") if call.get("incident") in held else held[0] if held else None
@@ -4719,6 +5035,8 @@ class SignerService:
         copy = self._unseal(aid)
         if a["state"] != "requested" or a["escalated"] or copy is None:
             raise RPCError("approval_not_pending", "escalated" if a["escalated"] else a["state"])
+        if why := self._person_first(a):
+            raise RPCError("forbidden", why)
         real = loads_strict(copy["exec_args"]) if copy["args_source"] == "raw" else copy["exec_args"]
         shown = loads_strict(copy["args"]) if copy["args_source"] == "raw" else copy["args"]
         rules = self._agent_rules(a["agent"]["rules"])
@@ -5599,12 +5917,9 @@ class SignerService:
         constraint_refused (its run_seq, and `refused` for the hook to warn), never dropped unrecorded, and the run
         fails closed: every later write is held (_constrained), so made-up constraints only make the agent wait."""
         key, c = self._authorize(identity, req), req["constraint"]
-        if (c["kind"] in constraints.OBJECT_KINDS) != ("object" in c) or "object" in c and not constraints.norm(
-                c["object"]):
-            raise RPCError("invalid_request", "keep_away and only_change name the file (`object`); the other kinds "
-                                              "name none")
+        name = self._constraint_name(c)
         self.quotas.take_event(identity)
-        data, name = {"kind": c["kind"]}, constraints.digest(c["object"]) if "object" in c else None
+        data = {"kind": c["kind"]}
         if name:
             data["salt_id"] = secrets.token_hex(16)
             data["object_commitment"] = self._commit(salt_label({"type": "constraint.added", "data": data}), name)
@@ -5626,6 +5941,36 @@ class SignerService:
                                                                  "run_seq": seq})])
             return {"run_seq": seq}
         return self.log.submit(identity, "constraint_add", req, fn, key)
+
+    @staticmethod
+    def _constraint_name(c):
+        """The digest a constraint's file name is committed as (constraints.digest), None for a kind that names none."""
+        if (c["kind"] in constraints.OBJECT_KINDS) != ("object" in c) or "object" in c and not constraints.norm(
+                c["object"]):
+            raise RPCError("invalid_request", "keep_away and only_change name the file (`object`); the other kinds "
+                                              "name none")
+        return constraints.digest(c["object"]) if "object" in c else None
+
+    def _constraint_lift(self, identity, req):
+        """A later prompt of the person lifts the live constraint of the caller's run equal to `constraint` (as
+        _constraint_add matches one): an ext constraint.lifted record with its kind, its constraint.added's run_seq
+        and `cites`, the prompt's record, which comes after that constraint.added and before this record; the run then
+        holds no call for it (module docstring). None live that matches, or a cite out of that range: nothing
+        written, no run_seq."""
+        key, c = self._authorize(identity, req), req["constraint"]
+        name = self._constraint_name(c)
+        self.quotas.take_event(identity)
+
+        def fn(tx, run):
+            have = run.get("constraints") or []
+            hit = next((x for x in have if x[0] == c["kind"] and (not name or self._opens(x[2], x[1], name))), None)
+            if hit is None or not hit[3] < req["cites"] < run["run_seq"]:
+                return {}
+            seq = tx.emit(run, "ext", {"name": "constraint.lifted", "kind": c["kind"], "constraint_seq": hit[3],
+                                       "cites": req["cites"]}, request_id=req["request_id"])
+            tx.set(run, "constraints", [x for x in have if x is not hit])
+            return {"run_seq": seq}
+        return self.log.submit(identity, "constraint_lift", req, fn, key)
 
     def _facts(self, key, tool, args, cls, run=None):
         """What run `key`'s live constraints look at in a call (constraints.facts), or None when it has none: its
@@ -6517,24 +6862,27 @@ class SignerService:
 
     def _import(self, identity, spans):
         """Write decoded spans as the records of their imported runs, all in one writer item (nothing on a refusal):
-        a dict of counts for otlp.handle_traces. A trace's root span closes its run: its spans are all ended."""
+        a dict of counts for otlp.handle_traces. A trace's root span closes its run: its spans are all ended. A trace
+        is one run: where a call sits in the application's agent tree is recorded (tracekit.otel_agents) and read when
+        the run is, never decided here from the spans that happen to have arrived."""
         res = {"accepted": 0, "duplicate": 0, "skipped": 0, "rejected": 0, "errors": [], "retryable": False}
         if len(spans) > self.otlp_max_spans:
             return dict(res, rejected=len(spans), errors=[f"more than {self.otlp_max_spans} spans in one request"])
-        traces, agents = {}, {}   # trace id -> [[(type, data, span id)] per span]; trace id -> agent name
+        traces, agents, unrecorded = {}, {}, {}   # trace id -> [(span, [(type, data, ext, span id)])]; -> agent name; -> {span id: span}
         ended = {sp["trace_id"] for sp in spans if sp["parent_span_id"] is None}
         for sp in sorted(spans, key=lambda x: (x["start_ns"], x["end_ns"])):
             kind = otlp.classify(sp)
-            if kind not in ("tool", "llm"):
+            if kind not in ("tool", "llm", "agent"):
                 res["skipped"] += 1
+                unrecorded.setdefault(sp["trace_id"], {}).setdefault(sp["span_id"], sp)
                 continue
             try:
-                recs = [(typ, data, sp["span_id"]) for typ, data in signer_otel.records(kind, sp, self._content)]
+                recs = [(typ, data, ext, sp["span_id"]) for typ, data, ext in signer_otel.tree_records(kind, sp, self._content)]
             except Exception as e:   # values no record can hold (nesting past the recursion limit, say)
                 res["rejected"] += 1
                 res["errors"].append(f"span {sp['span_id']}: {type(e).__name__}")
                 continue
-            traces.setdefault(sp["trace_id"], []).append(recs)
+            traces.setdefault(sp["trace_id"], []).append((sp, recs))
             agents.setdefault(sp["trace_id"], str(sp["attrs"].get("gen_ai.agent.name") or
                                                   sp["resource"].get("service.name") or "otel")[:128] or "otel")
         own = owner(identity)
@@ -6546,14 +6894,17 @@ class SignerService:
 
         def fn(tx, _):
             out = dict(res, errors=list(res["errors"]))
-            for tid, per_span in traces.items():
+            for tid in {**traces, **dict.fromkeys(unrecorded)}:   # spans that are no call may be a link in a run
+                per_span = traces.get(tid, [])
                 key = (tenant, signer_otel.run_id(tid))
                 run = self.log.runs.get(key)
+                if not per_span and (run is None or run["source"] != "import" or run["final"] or run["owner"] != own):
+                    continue
                 if run is None:
                     n = self.log.open_runs.get(own, 0)
                     self.quotas.check_count("open_runs", n)
                     run = tx.new_run(*key)
-                    for k, v in (("owner", own), ("source", "import"), ("rec", None), ("spans", {})):
+                    for k, v in (("owner", own), ("source", "import"), ("rec", None), ("spans", {}), ("refs", {})):
                         tx.set(run, k, v)
                     tx.set(self.log.open_runs, own, n + 1)
                     tx.emit(run, "run.registered", {
@@ -6568,12 +6919,31 @@ class SignerService:
                                                              "its run was imported by another identity"))
                     continue
                 tx.set(run, "active", time.monotonic())
-                for recs in per_span:
-                    new = [(typ, data, sid) for typ, data, sid in recs if f"{sid}:{typ}" not in run["spans"]]
-                    out["accepted" if new else "duplicate"] += 1
-                    for typ, data, sid in new:
-                        tx.emit(run, typ, data, tier=signer_otel.TIER, span_id=sid)
+                linked = signer_otel.links([sp["parent_span_id"] for sp, _ in per_span if sp["parent_span_id"]],
+                                           unrecorded.get(tid, {}), run["refs"])
+                items = [(sp, recs, True) for sp, recs in per_span] + [
+                    (sp, [(typ, data, ext, sp["span_id"]) for typ, data, ext in signer_otel.tree_records(None, sp, None)],
+                     False) for sp in linked.values()]
+                for sp, recs, counted in sorted(items, key=lambda x: (x[0]["start_ns"], x[0]["end_ns"])):
+                    sid = sp["span_id"]
+                    prints = [otel_agents.fingerprint({"type": typ, "data": data, "ext": ext, "span_id": sid})
+                              for typ, data, ext, _ in recs]
+                    had, now = run["spans"].get(f"{sid}:@"), next((x for x in prints if x), None)
+                    if had and now and had != now:   # a span id again as another kind, name or parent: no copy
+                        if counted:
+                            out["rejected"] += 1
+                        out["errors"].append(f"span {sid}: " + otel_agents.conflict(had, now))
+                        continue
+                    new = [r for r in recs if f"{r[3]}:{r[0]}" not in run["spans"]]
+                    if counted:
+                        out["accepted" if new else "duplicate"] += 1
+                    if now and not had:   # no first claim, or a string form of one that is no fingerprint
+                        tx.set(run["spans"], f"{sid}:@", now)
+                    for typ, data, ext, sid in new:
+                        tx.emit(run, typ, data, tier=signer_otel.TIER, span_id=sid, **({"ext": ext} if ext else {}))
                         tx.set(run["spans"], f"{sid}:{typ}", True)
+                        if parent := otel_agents.parent_of({"type": typ, "data": data, "ext": ext, "span_id": sid}):
+                            tx.set(run["refs"], parent, True)
             for tid in ended:   # one open run per trace would spend the importer's open_runs (agentgateway: per call)
                 run = self.log.runs.get((tenant, signer_otel.run_id(tid)))
                 if run and run["source"] == "import" and run["owner"] == own and not run["closed"]:

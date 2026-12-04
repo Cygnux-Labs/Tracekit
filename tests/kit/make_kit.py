@@ -30,7 +30,7 @@ VECTORS = os.path.join(KIT, "vectors")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, TESTS)
 import test_bundle_v2 as tb  # noqa: E402
-from factories import rewrite_bundle  # noqa: E402
+from factories import damage_crc, rewrite_bundle  # noqa: E402
 from tracekit import crypto  # noqa: E402
 from tracekit.bundle_v2 import export  # noqa: E402
 from tracekit.format import checkpoint, registry  # noqa: E402
@@ -404,6 +404,12 @@ def vectors():
         case(name, closed(slug, ("ext", data, {})), t, 0, "VERIFIED", "witnessed",
              decided_by="§9 (ext.approval.harness: non-critical, a warning when read in a shape the signer never writes)")
 
+    for slug, name, over in (("spool", "a spool.window and its events: interpreted by 1.9, verified by 1.4 on", {}),
+                             ("spool-odd", "a spool.window the hook's account fails: a warning",
+                              {"window": {"integrity": "edited at 1"}, "events": {"mac": "bad"}})):
+        case(name, closed(slug, *tb.spool_records(**over)), t, 0, "VERIFIED", "witnessed",
+             decided_by="§9 (ext.spool.window, ext.spool.event: non-critical, a warning when the account doesn't add up)")
+
     # open definitions: another field passes their schema
     for name, (typ, data) in {
             "error-data": ("error", {"message": "x", "zz": 1}),
@@ -482,6 +488,43 @@ def vectors():
                                                                    policy_dir=policies),
          t, 0, "VERIFIED", "witnessed", addon="run labels", needs="1.8.0",
          decided_by="§3 (run labels: a call the signer never decided sets every label the policy reads), §11 step 9")
+    held_secret = ("policy.decision", {"tool_use_id": "t1", "decision": "ask", "rule_ids": ["SECRET"],
+                                       "tool": "read_file", "policy_hash": LABELLED_HASH}, {"tool_call_id": "t1"})
+    harness_secret = ("ext", tb.harness_data(), {"source": "signer", "tool_call_id": "t1"})
+    harness_add = (added[0], {**added[1], "source": 2, "app_allowed": True}, {})
+    case("a label an app approval in place of a gap sets", closed(
+        "run-label-approval-harness", held_secret, harness_secret, harness_add, sent,
+        policy_dir=policies), t, 0, "VERIFIED", "witnessed", addon="run labels", needs="1.9.0",
+         decided_by="§3 (run labels: approval.harness in place of a gap sets the call's labels), §11 step 9")
+    case("a label citing an approval.harness not written in place of a gap", closed(
+        "run-label-approval-harness-not-in-place", held_secret,
+        ("ext", tb.harness_data(in_place_of_gap=False), {"source": "signer", "tool_call_id": "t1"}),
+        harness_add, policy_dir=policies), t, 1, "FAILED", failed_check=["run labels"], addon="run labels",
+         needs="1.9.0",
+         decided_by="§3 (run labels: only an approval.harness with in_place_of_gap true sets labels), §11 step 9")
+    case("a label citing an approval.harness not written by the signer", closed(
+        "run-label-approval-harness-not-signer", held_secret,
+        ("ext", tb.harness_data(), {"source": "hook", "tool_call_id": "t1"}),
+        harness_add, policy_dir=policies), t, 1, "FAILED", failed_check=["run labels"], addon="run labels",
+         needs="1.9.0",
+         decided_by="§3 (run labels: only a signer-written approval.harness sets labels), §11 step 9")
+    case("a label citing an approval.harness without app_allowed", closed(
+        "run-label-approval-harness-missing-app-allowed", held_secret, harness_secret,
+        (added[0], {**added[1], "source": 2}, {}), policy_dir=policies), t, 1, "FAILED",
+         failed_check=["run labels"], addon="run labels", needs="1.8.0",
+         decided_by="§3 (run labels: citing approval.harness requires app_allowed: true), §11 step 9")
+    case("a label with app_allowed true citing a flag decision", closed(
+        "run-label-app-allowed-non-harness", secret,
+        (added[0], {**added[1], "source": 1, "app_allowed": True}, {}), policy_dir=policies), t, 1, "FAILED",
+         failed_check=["run labels"], addon="run labels", needs="1.9.0",
+         decided_by="§3 (run labels: app_allowed requires an in-place approval.harness source), §11 step 9")
+    # Synthetic negative vector omits run.label{app_allowed: true}, so raise its manifest minimum to 1.9.0 explicitly.
+    case("an in-place approval.harness for a labelled call with no run.label", mutated(
+        "run-label-approval-harness-omitted", closed(
+            "run-label-approval-harness-omitted", held_secret, harness_secret,
+            policy_dir=policies), manifest_version("1.9.0")), t, 1, "FAILED",
+         failed_check=["run labels"], addon="run labels", needs="1.9.0",
+         decided_by="§3 (run labels: approval.harness in place of a gap sets the call's labels), §11 step 9")
     unsent = (sent[0], {**{k: v for k, v in sent[1].items() if k != "run_labels"}, "decision": "flag",
                         "rule_ids": ["EGRESS"]}, sent[2])
     case("a send after a lost call that doesn't name its run condition", closed(
@@ -740,6 +783,13 @@ def vectors():
     lg.final()
     case("a consume names the decision it ran under", bundle_of(lg, "approval-decision"), t, 0, "VERIFIED",
          "witnessed", decided_by="§10 (ext.approval.decision), §11 step 10")
+
+    # zip layout (§9)
+    bad_crc = os.path.join(VECTORS, "zip-bad-crc.tkb")
+    damage_crc(every, bad_crc)
+    case("an entry whose data doesn't match its CRC-32", bad_crc, t, 2, "UNUSABLE BUNDLE",
+         failed_check=["bundle readable"],
+         decided_by="§9 (zip layout: each entry's data matches its CRC-32), §11 step 2")
     shutil.rmtree(os.path.join(VECTORS, ".stores"))
 
 

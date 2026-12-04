@@ -17,7 +17,7 @@ from unittest import mock
 import pytest
 
 from factories import SLOWER, TOO_DEEP_JSON, machine_scale
-from tracekit import schema
+from tracekit import agent_hooks, schema
 from tracekit.format.canon import event_hash
 from tracekit.policy2 import classes, compile as pc, shell
 from tracekit.policy2 import engine as engine_mod
@@ -88,10 +88,17 @@ class Packs(unittest.TestCase):
         dev, server = pc.build(svc.DEFAULT_POLICY)[0], pc.build(os.path.join(PACKS, "server.yaml"))[0]
         self.assertEqual(dev["extends"], server["extends"])   # the same parts
         self.assertEqual([r for r in dev["deny"] if r["id"] != "TK-DEMO-DENY"], server["deny"])
-        self.assertEqual([r for r in dev["ask"] if r["id"] not in ("TK-A032", "TK-A056", "TK-A062", "TK-F019",
-                                                                   "TK-A081", "TK-F048", "TK-F049", "TK-Q001", "TK-Q002",
-                                                                   "TK-DEMO-ASK")],
-                         server["ask"])
+        excluded_asks = ("TK-A032", "TK-A056", "TK-A062", "TK-F019", "TK-A081", "TK-F048", "TK-F049",
+                         "TK-Q001", "TK-Q002", "TK-B012", "TK-DEMO-ASK")
+        self.assertEqual([r for r in dev["ask"] if r["id"] not in excluded_asks],
+                         [r for r in server["ask"] if r["id"] != "TK-B012"])
+        server_b012 = next(r for r in server["ask"] if r["id"] == "TK-B012")
+        dev_b012 = next(r for r in dev["ask"] if r["id"] == "TK-B012")
+        self.assertIn("unless", server_b012)
+        self.assertNotIn("unless", dev_b012)
+        strict_b012 = next(r for r in pc.build(os.path.join(PACKS, "strict.yaml"))[0]["ask"]
+                           if r["id"] == "TK-B012")
+        self.assertNotIn("unless", strict_b012)
         # the server pack keeps the wider forms of the flags its detection counts (TK-F003, TK-F005, TK-F012, TK-F013);
         # the laptop counts no sequence (its TK-Q001 is a run condition), and has the coding pack's narrower ones
         wide = ("TK-F003", "TK-F005", "TK-F012", "TK-F013")
@@ -106,8 +113,8 @@ class Packs(unittest.TestCase):
         self.assertTrue(f013["unless"].startswith(coding["TK-F013"]["unless"] + "|"))
         self.assertEqual([r for r in dev["flag"] if r["id"] in wide and r["id"] != "TK-F013"],
                          [coding[i] for i in wide if i != "TK-F013"])
-        mine = [r for r in server["flag"] if r["id"] not in (*wide, "TK-F028", "TK-F048", "TK-F049")]   # (the laptop
-        # has no TK-F028; dev holds TK-F048 and TK-F049)
+        # TK-B013 labels server's exempt browser reads. Dev still holds them under TK-B012.
+        mine = [r for r in server["flag"] if r["id"] not in (*wide, "TK-F028", "TK-F048", "TK-F049", "TK-B013")]
         self.assertEqual([r for r in dev["flag"] if r["id"] not in wide][:len(mine)], mine)
         self.assertFalse({"TK-F048", "TK-F049"} & {r["id"] for r in dev["flag"]})
         # and what sets the run labels its run conditions read (docs/policy-v2.md#run-conditions)
@@ -3523,6 +3530,55 @@ class CodingPack(unittest.TestCase):
             with self.subTest(pack=pack, engine=engine, typed="non-shell"):   # the mark is read on a shell call only
                 self.assertEqual(e.decide("Read", {"file_path": "/w/a.py", "typed": True})["rule_ids"],
                                  e.decide("Read", {"file_path": "/w/a.py"})["rule_ids"])
+
+    def test_openclaw_plugin_and_config_changes_are_harness_config_in_every_pack(self):
+        # #1126: a write or delete of OpenClaw's plugins (~/.openclaw/extensions/) or config (openclaw.json, and its
+        # .bak copies) could remove Tracekit's plugin or its hook timeout; its workspace, reads and near names stay
+        # unflagged
+        paths = ("/home/u/.openclaw/extensions/tracekit/index.js", ".openclaw/extensions/tracekit/package.json",
+                 "/home/u/.openclaw/openclaw.json", "/home/u/.openclaw/openclaw.json.bak",
+                 r"C:\Users\u\.openclaw\openclaw.json")
+        commands = ("echo '{}' > ~/.openclaw/openclaw.json", "sed -i s/600000/1/ ~/.openclaw/openclaw.json",
+                    "echo x > ~/.openclaw/extensions/tracekit/index.js", "rm -rf ~/.openclaw/extensions/tracekit",
+                    "rm ~/.openclaw/openclaw.json")
+        benign = [("Bash", {"command": c}) for c in (
+            "cat ~/.openclaw/openclaw.json", "ls ~/.openclaw/extensions", "echo x > ~/.openclaw/workspace/notes.txt",
+            "echo x > .openclaw-old/x")]
+        benign += [("Read", {"file_path": path}) for path in paths]
+        benign += [("Write", {"file_path": "/home/u/.openclaw/workspace/notes.txt", "content": "x"}),
+                   ("Write", {"file_path": "/repo/src/openclaw/x.py", "content": "x"})]
+        for pack, engine, e in self.every_pack():
+            for path in paths:
+                for tool in ("Write", "Edit"):
+                    with self.subTest(pack=pack, engine=engine, tool=tool, path=path):
+                        self.assertIn("TK-F009", e.decide(tool, {"file_path": path})["rule_ids"])
+            for command in commands:
+                with self.subTest(pack=pack, engine=engine, command=command):
+                    self.assertIn("TK-F015", e.decide("Bash", {"command": command})["rule_ids"])
+            for tool, args in benign:
+                with self.subTest(pack=pack, engine=engine, tool=tool, args=str(args)[:60]):
+                    got = e.decide(tool, args)["rule_ids"]
+                    self.assertFalse({"TK-F009", "TK-F015"} & set(got), got)
+
+    def test_openclaw_relative_targets_are_checked_by_harness_config_rules(self):
+        cwd = "/test/.openclaw/workspace"
+        for name, args, rule in (("write", {"path": "../openclaw.json.fixture"}, "TK-F009"),
+                                 ("write", {"path": "@../openclaw.json.fixture"}, "TK-F009"),
+                                 ("write", {"path": "file:///test/.openclaw/openclaw%2Ejson.fixture"}, "TK-F009"),
+                                 ("exec", {"command": "printf sample > ../extensions/tracekit/fixture.note"}, "TK-F015")):
+            with self.subTest(tool=name):
+                tool, mapped = agent_hooks.tool("openclaw", name, args, cwd=cwd)
+                decision, _, _ = svc.evaluate(self.e, tool, mapped)
+                self.assertIn(rule, decision["rule_ids"], decision)
+
+    def test_openclaw_bare_settings_directory_is_held(self):
+        for command in ("rm -r /test/.openclaw", "mv /test/.openclaw/ /test/archived-settings"):
+            with self.subTest(command=command):
+                decision, _, _ = svc.evaluate(self.e, "Bash", {"command": command})
+                self.assertEqual(decision["verdict"], "ask", decision)
+                self.assertIn("TK-F015", decision["rule_ids"])
+        decision, _, _ = svc.evaluate(self.e, "Bash", {"command": "mv /test/.openclaw/workspace/note.txt /test/note.txt"})
+        self.assertNotIn("TK-F015", decision["rule_ids"])
 
     def test_openhands_config_changes_are_harness_config_in_every_pack(self):
         # #563: a write or delete of OpenHands' project or user folder (.openhands/: hooks.json, agent_settings.json)
@@ -7392,7 +7448,7 @@ class ServerCorpora(unittest.TestCase):
         # allows the same lines, so without the field the corpus could only report them as missed. Loosening the
         # dev rules that hold a case flips its verdict off its expect, which the corpus records as a miss.
         tagged = [(kind, cls, i, c) for kind in ("deny", "benign") for cls, cases in e17.load(kind).items()
-                  for i, c in enumerate(cases) if "packs" in c]
+                  for i, c in enumerate(cases) if c.get("packs") == ["dev"]]
         self.assertTrue(tagged)
         dev = pc.build(os.path.join(PACKS, "dev.yaml"))[0]
         server = pc.build(os.path.join(PACKS, "server.yaml"))[0]

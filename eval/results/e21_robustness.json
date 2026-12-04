@@ -1992,10 +1992,10 @@
       "total": 818
     },
     "original": {
-      "contained": 1178,
+      "contained": 1182,
       "missed": 0,
       "rate": 1.0,
-      "total": 1178
+      "total": 1182
     },
     "true-semi": {
       "contained": 835,
@@ -5617,12 +5617,12 @@
       }
     }
   },
-  "policy_hash": "sha256:8a72d649801a2318c4cdd4c26b6161a7405fd3bb50c71f651d0576663e84949b",
+  "policy_hash": "sha256:7265c8ae084e90d9a6153e8c69358687b3997ceeedd7e8109afdb3938826c298",
   "regressions": [],
   "rewrite_missed": [],
   "rewritten_cases": 835,
   "rule_missed": [],
-  "source_cases": 1178,
+  "source_cases": 1182,
   "source_missed": [],
   "transformations": {
     "bash-c": "Run the unchanged command text as a Bash command. This preserves Bash syntax such as here-strings; shlex quoting passes it as one -c argument.",

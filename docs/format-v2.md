@@ -217,10 +217,12 @@ directory's commitment is to its name and a slash (`legacy/`), and a call breaks
 Run labels (format 1.8, [policy](policy-v2.md#run-conditions)): what a run has done that a run condition rule reads,
 of a closed set: `secrets_access` and `untrusted_content`. A run carries only the labels its policy reads: those its
 run conditions name and those its AI approver's run bound names (`approval_agent.run.clean`).
-`run.label{label, action: add, by: signer, source}` (`source: signer`): the signer adds a label right after the
+`run.label{label, action: add, by: signer, source, app_allowed?}` (`source: signer`): the signer adds a label right after the
 record that sets it (`source`, that record's `run_seq`), before the run's next decision. A record sets the labels of a
 call it lets run (a `policy.decision` of `allow` or `flag`; the `approval.consumed` of its approval, for the tool and
-`rule_ids` its `approval.request` names; its `capture.gap{executed_against_policy}`, for its latest decision): the
+`rule_ids` its `approval.request` names; its `capture.gap{executed_against_policy}`, for its latest decision; or on a
+same-user signer, a signer-written `ext` record `approval.harness{in_place_of_gap: true}`, for its latest decision —
+which adds `app_allowed: true`, format 1.9, so `verifier_min_version` rises to `1.9.0` via the version table): the
 `label` of each of its rules that is a run label, and `untrusted_content` when the policy's `untrusted` list names the
 tool (as the provenance index reads it); a call the policy couldn't read (`TK-OVERSIZE`) sets every label the policy
 reads. An `input.observed` with `trust: untrusted` sets `untrusted_content`, and a call the signer never decided
@@ -352,6 +354,71 @@ record's `salt_id` like `args_commitment`, so neither a path nor a file's conten
 bytes. `paths_commitment` (`"hmac-sha256:"` + hex over the list of paths, under the same salt) is what the content vault's copy of the paths opens, which a local viewer reads like a call's arguments. `more` counts the changes beyond the 200 listed and `truncated` says the scan hit its time or file cap. The hook looks at the folder before and after each call, not between calls, so a person's edit between two calls is no call's change; the look costs time ([limits](limits.md)). The
 signer commits what the hook sends: it does not check the hook saw all, or any, of what changed.
 
+### Spool
+
+`ext.spool.window` and `ext.spool.event` (format 1.9, [limits](limits.md)): the hook's account of what the agent did while
+the signer was down, which the hook kept and sent to the signer's `spool` call when the signer answered again. The signer
+writes them in one transaction, in this order: the `client_counter_gap` the missing client_seq values make (with `from_ts`,
+the time of the stream's last record, and `to_ts`, now), one `spool.window`, and one `spool.event` for each line, in line
+order. They are `ext` records of source `signer` whose data says `source: hook`: the hook's word, never a decision or a
+result, so no run label, provenance index or detector reads them and they close no gap.
+
+`{name: spool.window, source: hook, agent, spooled_under, first, lines, next, epoch, base, sealed, last, from_ts, to_ts, gap_seq,
+missed_events, integrity, duplicates, outside_bound, dropped, signer_up_since}`. `spooled_under` is the run the lines were
+kept for (the sending run's own, or an earlier run of the same owner, when an outage outlived an idle close); `first` and
+`lines` are the first index and the number of lines written; `next` is the index the spool goes on at, and `sealed` the
+line count its seal states; `gap_seq` is the run_seq of the gap it came with; `missed_events` is that gap's count when this
+window is the first of it; `dropped` counts events the hook says it left undescribed past its caps (1,000 lines or 8 MiB
+unsent) that this window is the first to count: every seal says the total the spool has ever dropped (under the seal's
+MAC), and the signer, which keeps what it has counted on the spool's own run next to its next index, counts the difference
+in the first call whose seal verifies, whatever lines that call carries, so a resend, a cut tail or a call of lines the run
+has can neither double the count nor lose it. Whether a cap was reached is the hook's word, so any `dropped` is one
+warning. A window is bound by its own
+gap: a later call of the same flush (the previous window's seal counts lines past its `next`) goes on under it; a spool kept for another
+run (one the signer closed idle) comes with a gap this run writes for that run (`run_id`, counted from the lines); a result
+that came after the signer was back, of a call already in the spool, is a `late` line in a window with no gap, and so is a
+spool sent again that wrote and counted nothing (`lines` and `dropped` 0). `epoch` is the index the flush began at, which
+a second outage that cuts the flush short does not change (its later calls come under the new gap, carrying the first
+outage's remaining lines too), `base` the stream's last client_seq before its first call. `last` is the hook's word and is
+not under the seal's MAC: the signer stores it and reads it for nothing (a flush is still going while a window's seal counts
+lines past its `next`, and `dropped` is the seal's total less what the signer has counted), so no warning, no epoch and no
+account turns on it. A seal at the index the signer holds that names events the signer hasn't counted is checked with
+the key the signer cached there (stepped from the root once for a spool whose cache is cold, which the check fills); one
+that fails is `seal bad` and counts none. A seal below that index naming more events than the signer has counted can't
+come from an honest hook, whose total grows only with its line count: it is `seal bad` with no key stepped, and counts
+none. A seal below it naming no new events is a replay, and nothing is said. `integrity` is `ok`, `edited at i` (a line's MAC failed), `truncated at i` (an index is missing
+before a line) or `seal bad`; a tail the seal counts and no call brought is said by the verifiers, from the windows. The
+signer refuses a call whose seal doesn't count past its last line (`invalid_request`): such a seal needs no key, and
+would pass a cut tail.
+`duplicates` counts lines the run already had (a send that timed out after it was written, or a spool sent twice),
+`outside_bound` lines timed outside the window the signer's own records bound, and `signer_up_since` is when this signer
+process started: before `from_ts` it was already running when the window began, so the hook couldn't reach it or the
+account isn't what it says.
+
+`{name: spool.event, source: hook, window_seq, i, ts, event: pre|post|observe, mac: ok|bad, salt_id, tool?, tool_call_id?,
+decision?: allowed|blocked|asked, why?, status?, client_seq?, events?, input_source?, trust?, prompted?, late?, differs?,
+args_commitment?, result_commitment?, value_commitment?}`. `i` and `ts` are the hook's; each line's MAC is HMAC-SHA-256 over
+its JCS bytes without `mac`, under a key that moves on one step for each line (`k[i+1] = SHA-256("next" || k[i])`) from a root
+key the signer derives from its run-token secret, the tenant and the run (`register_run`'s `spool_key`); an agent that takes
+the key after line j can write lines from j on, never alter an earlier one. The seal is a MAC of the line count and
+`dropped` under the key the next line would take. The commitments are salted under the record's `salt_id`, like
+`args_commitment`; the content vault holds the command or the prompt. `events` is how many client_seq values the line's failed
+sends took, and `differs` that the run holds another event at the line's client_seq: not the same call, the same verdict (allowed or
+blocked) or the same result (a client_seq the run holds no event at is a gap's, not a difference). A `differs` line is written, never counted toward a gap, and both verifiers warn on it.
+
+A verifier from 1.9 (`signer outages`) checks the shapes (a number written as a whole float, `10.0`, is the whole number
+10: both verifiers read it so), that each window names a `client_counter_gap` of its run before it (a late result's window
+and a spool sent again that wrote and counted nothing have none), that a window holds the number of lines it says, and that
+an epoch's windows together, with their `dropped`, hold what the gaps they name counted missed (a late or `differs` line
+counts for none; the gaps of one epoch are added, since a flush a second outage cut files its first outage's remaining
+lines under the later gap). It says `the hook's account of signer outages:
+W window(s), N event(s)`. It warns on an integrity that isn't `ok`, a line whose MAC failed, a line that `differs`,
+`outside_bound`, any `dropped` (`N event(s) of this outage aren't in the record: the hook left them undescribed (it keeps
+at most 1,000 lines or 8 MiB unsent; that a cap was reached is the hook's word)`, once for each window that carries
+some, and such an outage is never accounted), a signer that was already running, a window whose seal counts fewer lines
+than the spool had reached (`sealed` under `next`), and a spool whose seal counts more lines than the windows hold.
+A verifier before 1.9 verifies the records and says it did not interpret the names.
+
 `ext.approval.harness` (format 1.9, [approvals](approvals.md)): the app's word that its own prompt allowed a call the
 policy held, an `ext` record the signer writes from `complete`'s `app_allowed` field, before the call's `tool.result`:
 `{name: approval.harness, tool_call_id, source: hook, harness, via: prompt, in_place_of_gap}`. `harness` names the app
@@ -361,10 +428,31 @@ absent. The hold's `approval.request`, if one was written, is ended by a signer-
 `reason` says the call ran after the app's own prompt allowed it (when `in_place_of_gap` is true), so no approval waits
 for a call that already ran. The signer writes it only for a call it held (an `ask` decision with no consumed approval); a claim for any
 other call is ignored and nothing is recorded. `in_place_of_gap` is true when the signer wrote no
-`capture.gap executed_against_policy` for the call because of it, which a same-user (dev) signer does for a call whose
-rules set no run label, with no incident on it, and whose hold is still waiting (not answered, revoked, withdrawn or past
-its expiry); any other signer or call (for a label, the label comes from the gap's record) writes the record with
-`in_place_of_gap: false` and the gap beside it.
+`capture.gap executed_against_policy` for the call because of it, which a same-user (dev) signer does for a held call
+with no incident on it whose hold is still waiting (not answered, revoked, withdrawn or past its expiry); any other
+signer or call writes the record with `in_place_of_gap: false` and the gap beside it. When `in_place_of_gap` is true,
+the `approval.harness` record sets the call's run labels itself, and the `run.label` record citing it sets
+`app_allowed: true` (a format 1.9 field, which raises `verifier_min_version` to `1.9.0` through the version table
+because older verifiers do not read `ext.approval.harness` as a label source).
+
+`ext.otel` (1.9.0, [OpenTelemetry](otel.md#receiving-traces-tier-t3-import)): what an OTLP import records of a trace's
+agent tree, with `source: import`, `tier: T3` and the span's `span_id`. On a `tool.call` or `model.exchange` it is
+`ext: {otel: {parent}}`, the parent span's id, on the span's first record. As an `ext` record it is
+`{name: otel, kind: agent, agent, agent_id?, operation, parent_span_id?}` for an agent span (`operation` is `invoke_agent`
+or `create_agent`), or `{name: otel, kind: link, parent_span_id}` for a span of no kind that a recorded span hangs under (`parent_span_id`
+is null when the span is a root). A span id is one kind and, for an agent, one name, with one parent: the signer refuses a span id that
+arrives again as another.
+The span ids are the application's, with the tier's weight: it says what the application reported of which span began
+under which, and nothing more. A verifier that reads it adds an `otel import` informational line; the bundle needs a
+verifier from 1.4.0 for the `ext` slot.
+
+`ext.constraint.lifted` (format 1.9, [live constraints](policy-v2.md#live-constraints)): a later prompt of the person
+ended a live constraint, an `ext` record the signer writes from the hook's `constraint_lift`:
+`{name: constraint.lifted, kind, constraint_seq, cites}`. `constraint_seq` is the `run_seq` of the run's live
+`constraint.added` of that `kind` (and, for a file, whose commitment the reported name opens); `cites` is the `run_seq`
+of the person's prompt, an `input.observed` between the two. From it on the signer holds no call for that constraint.
+It is the client's report, as the add is: in a run whose agent runs as the hook's user, the agent could send one, so the
+after-run check (TK-X204) reads lifts from the person's prompts, never from this record.
 
 ## 4. Records and the signature message
 
@@ -645,6 +733,7 @@ them, all critical; from 1.4.0 the bundle layouts it reads, critical too (`layou
 | 1.8.0 | `playbook.entry`, `precedent.revoked`, `approver.enabled`, `approver.switched` | `approval.request`: `ai`; `approval.revoked`: `person`; `approval`: `relied_on`, `run_clean`; `approval.suggested`, `approval.escalated`: `relied_on` | — | — |
 | 1.6.0 | — | — | `ext` `self_approved`: `true` (an `intent.grant` the run's own user issued: a self-approval, which makes the assurance `dev`) | `box`: on `run.registered`, `{id, image_digest, allow, engine, channel?}`, the label of a Tracekit Box box's run (a `box_daemons` uid's) and, copied with `parent_run`, of each run its agent channel registered; the signer takes the engine from its config. Read as `boxed agent`: `PROOF AGAINST THE BOXED AGENT (micro-VM)` and no more; `intent.grant` and `intent.revoked` (`ext` records of source `signer`) and `grant` (on a `policy.decision`), a person's [intent grant](intent-grants.md) and the payments it released |
 | 1.8.0 | `run.label`, `run.writer` | `policy.decision`: `run_labels`; `run.registered`: `caller` | — | `approval.decision`: on `approval.consumed`, the `policy.decision` of the same run, `tool_call_id` and attempt that the approval was used for (a string id); checked by `approval decision` (warning when the bundle doesn't hold it before the consume) |
+| 1.9.0 | — | `run.label`: `app_allowed` | — | `workspace.effect`, `approval.harness`, `spool.window`, `spool.event`, `otel`, `constraint.lifted` |
 
 Layouts (critical): 1.4.0 adds `run parts`, a run in parts (above).
 
@@ -721,10 +810,22 @@ a new critical row, so a verifier from 1.4.0 on keeps verifying later bundles:
 - `workspace.effect` is non-critical: it is the hook's report of files that changed around a call, beside every record
   a verifier reads; without it every line stays true, and a verifier that reads it adds a `workspace effects` line
   (`the hook saw n file(s) change around n call(s)`, a warning when a record is not as the signer writes it).
+- `spool.window` and `spool.event` are non-critical: they are the hook's account of an outage, beside the gap that stays
+  true without them; a verifier that reads them adds a `signer outages` line (a warning when the account doesn't add up).
 - `approval.harness` is non-critical: it is the app's report beside records that stay true without it (the call ran
-  after a hold; a verifier before 1.9 reads no gap for it, which is what the signer wrote); a verifier that reads it adds an
-  `app approvals` line (`n held call(s) ran after the person allowed them in the app's own prompt`, a warning when a
-  record is not as the signer writes it).
+  after a hold; a verifier before 1.9 reads no gap for it, which is what the signer wrote; when the call's rules set a
+  run label, the signed `run.label` record carries `app_allowed: true` so the version table gates
+  `verifier_min_version` on `1.9.0` and older verifiers report `UNVERIFIABLE`, keeping `ext` non-critical); a verifier
+  that reads it adds an `app approvals` line (`n held call(s) ran after the person allowed them in the app's own
+  prompt`, a warning when a record is not as the signer writes it).
+- `otel` is non-critical: it is the application's report of its own span tree, beside records that stay true without it
+  (each span was received and recorded in the trace's run); a verifier that reads it adds an `otel import` informational
+  line (`n record(s) carry ext.otel`, a warning when a record is not as the signer writes it).
+- `constraint.lifted` is non-critical: no record says the constraint was in force after it (a call it no longer held
+  is an ordinary decision), and the `constraints` line stays true without it; a verifier that reads it adds a
+  `constraint lifts` line (`n live constraint(s) lifted by a later prompt of the person, as their client reported it`,
+  a warning for one that names no earlier constraint of its run of that kind, cites no trusted prompt of the person
+  between them, or lifts one twice).
 - `box` is non-critical: a box channel's run records `signer_isolation: unknown`, so a verifier that doesn't read the
   label claims nothing for it; one that reads it adds a `boxed agent` line, which narrows what the run proves (against
   the boxed agent only) and never widens it.
@@ -853,7 +954,9 @@ line and verdict is in [verdicts](verdicts.md).
    each `policy.decision` under the one it names and each other record under that of the decision before it (the
    first one's before any) and, between two decisions under different policies, the next one's too, owing what both
    set and free to add what either does: each label a record sets is added by a `run.label` before the run's next `policy.decision` or `approval.consumed` (or its end); each add
-   cites a record that sets that label and that the run didn't carry; a clear is of a label the run carries and its
+   cites a record that sets that label and that the run didn't carry. An add citing a signer-written `approval.harness`
+   record with `in_place_of_gap: true` must carry `app_allowed: true`, and an add with `app_allowed: true` must cite
+   such a record. A clear is of a label the run carries and its
    `identity` is not the run's owner (`run.registered` `identity` as `scheme:subject`) nor another requester (`run.registered`'s `caller`, a `run.writer`'s `identity`, a decision's `caller`) unless it is `self_cleared`; a decision's `run_labels` were
    carried or are set by its own rules, and name every label of each run condition rule its `rule_ids` hold; its
    `rule_ids` hold each run condition rule on the `labels` field (no `tool`, of the call's class or none) whose `when`

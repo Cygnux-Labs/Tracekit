@@ -180,7 +180,7 @@ class HttpIssuer(unittest.TestCase):
             self.s.call(ME, "register_run", {"request_id": "r1", "agent": {"name": "a"}})
         self.assertEqual(e.exception.code, "forbidden")
         status, _, out = self.s.otlp(app, json.dumps(agent_trace()).encode(), "application/json", None)
-        self.assertEqual((status, json.loads(out)["partialSuccess"]["rejectedSpans"]), (200, "2"))   # tool and llm spans
+        self.assertEqual((status, json.loads(out)["partialSuccess"]["rejectedSpans"]), (200, "3"))   # the tool, llm and agent spans
         self.assertEqual(self.s.log.runs.keys() - {pipeline.SIGNER_RUN}, set())
 
     def test_scope_refusal_over_http(self):

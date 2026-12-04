@@ -3,9 +3,12 @@
 Frozen: a change to any schema here is a new RPC_VERSION. Version 30 adds `observe_workspace` (the hook's report of what
 changed on disk around a tool call, which the signer commits to as an `ext` record `workspace.effect`) and `complete`'s
 `app_allowed` (the hook says the app's own prompt allowed a held call: the signer records it as an `ext` record
-`approval.harness`, the app's word, never an approval), and `approver` status's `allow_alias` (the
-policy's switch) and `held` (the answers the signer handed to a person because the model was not a fixed snapshot:
-who answered and what they said). Version 29 adds the AI approver (docs/approvals.md#the-ai-
+`approval.harness`, the app's word, never an approval), `spool` (the hook's account of the calls it kept while the
+signer was down, which the signer writes as `ext` records `spool.window` and `spool.event`), register_run's
+`spool_key` and `constraint_lift` (a later prompt of the person lifts a live constraint: an `ext` record
+`constraint.lifted`), and `approver` status's `allow_alias` (the policy's switch) and `held` (the answers the signer
+handed to a person because the model was not a fixed snapshot: who answered and what they said). Version 29 adds the
+AI approver (docs/approvals.md#the-ai-
 approver): approval_request's `project` (the folder the agent works in, as its client names it), approval_decide's
 `ai` (an agent approver's answers, each with its model's identity where the model's server gave one) and
 `view_digest` (the approval_review it answers, required for an approval
@@ -71,6 +74,7 @@ MAX_RAW_ARGS = 1 << 20   # characters of a raw arguments string
 MAX_EXTERNAL_RECORD = 1 << 16   # characters of an external system's own decision record
 MAX_RESULTS_SENT = 1024
 MAX_WORKSPACE_CHANGES = 200   # the changes one observe_workspace lists
+MAX_SPOOL_LINES = 100   # the lines one spool call carries (spool.BATCH)
 MAX_CALLERS = 256   # identities a kernel sensor's import maps processes to
 
 ERROR_CODES = [
@@ -144,6 +148,20 @@ BOX = _obj(["id", "image_digest", "allow"], id=ID, image_digest=DIGEST, channel=
            allow={"type": "array", "maxItems": 256,
                   "items": _str(261, minLength=1, pattern=r"^[A-Za-z0-9.*:\[\]_-]+" + _END)})
 
+HEX64 = _str(64, pattern=r"^[0-9a-f]{64}" + _END)
+# a line of a hook's spool: the event call it stands for (`pre`: decide, `post`: complete, `observe`), its index in the
+# spool and time, the hook's own decision for a call, the client_seq its failed send took (`client_seq`; `events`: how
+# many it took), and its MAC
+_LINE = dict(i=SEQ, ts=TS, mac=HEX64, client_seq=SEQ, events={"type": "integer", "minimum": 2, "maximum": 4096})
+SPOOL_LINE = {"oneOf": [
+    _obj(["i", "ts", "mac", "event", "tool_call_id", "tool", "args", "decision"], **_LINE, event={"const": "pre"},
+         tool_call_id=ID, tool=_str(256, minLength=1), args=ANY, decision={"enum": ["allowed", "blocked", "asked"]},
+         why=_str(256), agent_id=_str(200, minLength=1)),
+    _obj(["i", "ts", "mac", "event", "tool_call_id", "status"], **_LINE, event={"const": "post"}, tool_call_id=ID,
+         status={"enum": ["ok", "error"]}, result=ANY, prompted={"const": True},
+         late={"const": True}),   # late: the result came after the signer was back, of a call already in the spool
+    _obj(["i", "ts", "mac", "event", "source", "trust", "value"], **_LINE, event={"const": "observe"},
+         source=_str(256, minLength=1), trust={"enum": ["trusted", "untrusted"]}, value=ANY)]}
 _RUN = dict(request_id=ID, run_id=ID, run_token=TOKEN)
 _EVENT = dict(_RUN, stream=ID, client_seq=SEQ)
 _RUN_REQ = ["request_id", "run_id", "run_token"]
@@ -386,6 +404,13 @@ REQUESTS = {
                                   ["op", "path", "size"], op={"enum": ["created", "modified", "deleted"]},
                                   path=_str(1024, minLength=1), size=SEQ, digest=DIGEST)},
                               more=SEQ, truncated={"type": "boolean"}, elapsed_ms=SEQ),
+    # the hook's account of the calls it kept while the signer was down (spool.py): each line stands for the event
+    # call its failed send was, MACed under a key that moves on for each line (`mac`); the signer writes ext
+    # `spool.window` and one ext `spool.event` per line. `spooled_under`: the run the lines were kept for (the caller's
+    # owner's); `seal`: the lines written so far (`n`), the events past the hook's caps (`dropped`) and their MAC
+    "spool": _obj(_EVENT_REQ + ["spooled_under", "lines", "seal"], **_EVENT, spooled_under=ID,
+                  lines={"type": "array", "maxItems": MAX_SPOOL_LINES, "items": SPOOL_LINE},
+                  seal=_obj(["n", "dropped", "mac"], n=SEQ, dropped=SEQ, mac=HEX64, last={"type": "boolean"})),
     "state_write": _obj(_EVENT_REQ + ["key", "value_digest"], **_EVENT, key=_str(256, minLength=1), value_digest=DIGEST,
                         prev_digest={"oneOf": [DIGEST, {"type": "null"}]}),   # the state the write started from
     # agent-reported (L3): what the model asked to run, and the tool results the request sent back
@@ -533,6 +558,10 @@ REQUESTS = {
     # constraint.added record holding the object's commitment, never its name
     "constraint_add": _obj(_RUN_REQ + ["constraint"], **_RUN, constraint=_obj(
         ["kind"], kind={"enum": CONSTRAINT_KINDS}, object=_str(256, minLength=1))),
+    # a later prompt of the person lifts a live constraint of the run (the same kind and object as its constraint_add):
+    # an ext constraint.lifted record naming that constraint.added and `cites`, the run_seq of the prompt's record
+    "constraint_lift": _obj(_RUN_REQ + ["constraint", "cites"], **_RUN, constraint=_obj(
+        ["kind"], kind={"enum": CONSTRAINT_KINDS}, object=_str(256, minLength=1)), cites=SEQ),
     # containment (docs/incidents.md): operator calls, `authorize` grants and never defaults, each in the caller's tenant
     "incident_list": _obj([], state={"enum": ["open", "resolved"]}, cursor=ID,
                           limit={"type": "integer", "minimum": 1, "maximum": 1000}),
@@ -595,7 +624,7 @@ RESPONSES = {
     "register_run": _obj(["run_id", "run_token", "tenant", "tenant_attested", "principal_attested"],
                          run_id=ID, run_token=TOKEN, tenant=ID, tenant_attested={"type": "boolean"},
                          principal=_str(256), principal_attested={"type": "boolean"},
-                         fail_modes=_FAIL_MODES),
+                         fail_modes=_FAIL_MODES, spool_key=HEX64),   # spool_key: the run's spool root key (spool.py)
     "decide": _obj(["decision", "decision_id", "rule_ids", "run_seq"], decision={"enum": ["allow", "deny", "ask"]},
                    decision_id=ID,   # fresh for every decide; `complete` consumes it once
                    rule_ids=RULE_IDS, reason=REASON, run_seq=SEQ, expires_at=_str(40),
@@ -610,6 +639,9 @@ RESPONSES = {
     "complete": _SEQ_ONLY,
     "observe": _SEQ_ONLY,
     "observe_workspace": _SEQ_ONLY,
+    # signed: the lines written as spool.event; duplicates: the lines the run had already (a send that timed out after
+    # the signer wrote it, or a spool sent twice); from_ts, to_ts: the window
+    "spool": _obj(["run_seq", "signed", "duplicates"], run_seq=SEQ, signed=SEQ, duplicates=SEQ, from_ts=TS, to_ts=TS),
     "state_write": _SEQ_ONLY,
     # to a gateway: fail_modes; check_results: whether the signer checks tool_results (verify_tool_results), so the
     # gateway sends none when it doesn't; refused: a tool result the request sends is not the one recorded and
@@ -720,6 +752,8 @@ RESPONSES = {
     # refused: past the run's file constraint cap the constraint was not added (a constraint_refused gap, run_seq):
     # every write of the run is held from then on
     "constraint_add": _obj(["run_seq"], run_seq=SEQ, refused={"const": True}),
+    # run_seq: the constraint.lifted record; none when no live constraint of the run matched (nothing written)
+    "constraint_lift": _obj([], run_seq=SEQ),
     "incident_list": _obj(["incidents", "next_cursor"], incidents={"type": "array", "maxItems": 1000, "items": _INCIDENT},
                           next_cursor={"oneOf": [ID, {"type": "null"}]}),
     "incident_show": _INCIDENT,
@@ -798,6 +832,7 @@ class SignerAPI(Protocol):
     def complete(self, req: dict) -> dict: ...
     def observe(self, req: dict) -> dict: ...
     def observe_workspace(self, req: dict) -> dict: ...
+    def spool(self, req: dict) -> dict: ...
     def state_write(self, req: dict) -> dict: ...
     def model_event(self, req: dict) -> dict: ...
     def approval_request(self, req: dict) -> dict: ...
@@ -827,6 +862,7 @@ class SignerAPI(Protocol):
     def why_finding(self, req: dict) -> dict: ...
     def review_finding(self, req: dict) -> dict: ...
     def constraint_add(self, req: dict) -> dict: ...
+    def constraint_lift(self, req: dict) -> dict: ...
     def incident_list(self, req: dict) -> dict: ...
     def incident_show(self, req: dict) -> dict: ...
     def incident_resolve(self, req: dict) -> dict: ...

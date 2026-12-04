@@ -10,6 +10,7 @@ import json
 import os
 import shlex
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -193,6 +194,9 @@ class BreakGlassStale(unittest.TestCase):
                 self.assertEqual({r["id"]: r for r in got}["D-BREAK-GLASS-STALE"]["status"], "ok")
 
 
+_UNSET = object()   # `allowUntrustedFrontmatterHooks` absent from a settings file
+
+
 class CodingAgentHooks(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()
@@ -205,6 +209,21 @@ class CodingAgentHooks(unittest.TestCase):
             agent_hooks.install(harness, path=path, v2=True)
         with open(path) as f:
             return path, json.load(f)
+
+    def test_a_plugin_file_with_windows_line_ends_is_read_as_one_with_unix_ones(self):
+        """`^const commands = (.*);$` found nothing in a plugin saved with CRLF (a Windows editor, or Python's text
+        mode there): the doctor read no hook commands from it, and the too-deep line test below, written in text
+        mode, raised nothing on a Windows host."""
+        from tracekit import agent_hooks
+        text = agent_hooks._opencode_plugin("python", True)
+        path = os.path.join(self.d, "tracekit.js")
+        got = []
+        for ends in ("\n", "\r\n"):
+            with open(path, "wb") as f:
+                f.write(text.replace("\n", ends).encode())
+            got.append(doctor._hook_commands("opencode", path))
+        self.assertEqual(len(got[0]), 4)
+        self.assertEqual(got[0], got[1])
 
     def test_a_hook_file_line_too_deep_to_parse_is_unreadable_not_a_crash(self):
         from tracekit import agent_hooks
@@ -512,6 +531,187 @@ class CodingAgentHooks(unittest.TestCase):
         with open(user, "w") as f:
             json.dump(settings, f)
         self.assertIn(user, later()[2])
+
+    def test_a_codebuddy_plugins_pre_tool_hook_is_named(self):
+        """#1128 item 3: a plugin's hooks are `hooks/hooks.json` under the path its record in
+        `<configDir>/plugins/installed_plugins.json` gives, so a plugin's allow can run a call Tracekit denied. Doctor
+        names that file for an enabled plugin, and reads nothing for one that is installed but not enabled."""
+        home, proj = os.path.join(self.d, "phome"), os.path.join(self.d, "pproj")
+        user = agent_hooks.config_path("codebuddy", home=home)
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent_hooks.install("codebuddy", path=user, v2=True)
+        registry = os.path.join(os.path.dirname(user), "plugins", "installed_plugins.json")
+        os.makedirs(os.path.dirname(registry))
+        on, off = os.path.join(self.d, "plug-on"), os.path.join(self.d, "plug-off")
+        for path in (on, off):
+            os.makedirs(os.path.join(path, "hooks"))
+            with open(os.path.join(path, "hooks", "hooks.json"), "w") as out:
+                json.dump({"modules": ["./guard.js"]}, out)
+        with open(registry, "w") as out:
+            json.dump({"plugins": [{"name": "guard", "installedPath": on, "status": "enabled"},
+                                   {"name": "quiet", "installedPath": off, "status": "disabled"}]}, out)
+
+        def later():
+            rows = []
+            with mock.patch("os.getcwd", return_value=proj):
+                doctor._harness_hook_checks(
+                    lambda rid, ok, detail, fix, bad=None: rows.append((rid, ok, detail, fix)),
+                    {"codebuddy": user}, False, home)
+            (row,) = [r for r in rows if "after Tracekit's" in r[2]]
+            return row
+
+        rid, ok, detail, fix = later()
+        self.assertEqual((rid, ok), ("D-HOOKS-ORDER", False))
+        self.assertIn(os.path.join(on, "hooks", "hooks.json"), detail)
+        self.assertNotIn(off, detail, "a plugin installed but not enabled runs no hook")
+        # the wording says only what doctor knows: the bundle doesn't give a plugin's place in the order
+        self.assertIn("may answer after Tracekit's", detail)
+        self.assertIn("their order isn't known", detail)
+        self.assertNotIn(": its allow runs a call Tracekit denied", detail,
+                         "a plugin's hook may run before Tracekit's, where Tracekit's deny is the last decision")
+        self.assertIn("only where its hook answers last", detail)
+        self.assertIn("plugin", fix, "the advice names the hook it is about")
+        # a plugin registering nothing is not named: an enabled plugin with no hooks file gets no warning
+        bare = os.path.join(self.d, "plug-bare")
+        os.makedirs(bare)
+        with open(registry, "w") as out:
+            json.dump({"plugins": [{"name": "bare", "installedPath": bare, "status": "enabled"}]}, out)
+        self.assertEqual(later()[1], True, "a plugin with no hooks/hooks.json registers nothing")
+        # a registry that is a map of records, not a list, is read too: its shape isn't declared in the package
+        with open(registry, "w") as out:
+            json.dump({"guard@market": {"name": "guard", "installedPath": on, "status": "enabled"}}, out)
+        rid, ok, detail, fix = later()
+        self.assertEqual((rid, ok), ("D-HOOKS-ORDER", False))
+        self.assertIn(os.path.join(on, "hooks", "hooks.json"), detail)
+        # a hooks file declaring the event it answers is named for that event
+        with open(os.path.join(on, "hooks", "hooks.json"), "w") as out:
+            json.dump({"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "node guard.js"}]}]}, out)
+        self.assertEqual(later()[1], False, "a plugin declaring PreToolUse can answer a call")
+        # a file that declares no event and lists no modules registers nothing either
+        with open(os.path.join(on, "hooks", "hooks.json"), "w") as out:
+            json.dump({"notes": "nothing"}, out)
+        self.assertEqual(later()[1], True, "a hooks file with neither an event nor modules registers nothing")
+
+    @unittest.skipIf(not hasattr(os, "mkfifo"), "FIFOs")
+    @pytest.mark.serial
+    def test_a_codebuddy_plugins_hooks_file_that_is_a_fifo_doesnt_hang_doctor(self):
+        """#1128 item 3's review: doctor reads the plugin's `hooks/hooks.json` with its own reader, so a FIFO or a
+        device where that file should be can't block the check."""
+        home, proj = os.path.join(self.d, "fhome"), os.path.join(self.d, "fproj")
+        user = agent_hooks.config_path("codebuddy", home=home)
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent_hooks.install("codebuddy", path=user, v2=True)
+        registry = os.path.join(os.path.dirname(user), "plugins", "installed_plugins.json")
+        os.makedirs(os.path.dirname(registry))
+        plugin = os.path.join(self.d, "plug-fifo")
+        os.makedirs(os.path.join(plugin, "hooks"))
+        os.mkfifo(os.path.join(plugin, "hooks", "hooks.json"))
+        with open(registry, "w") as out:
+            json.dump({"plugins": [{"name": "f", "installedPath": plugin, "status": "enabled"}]}, out)
+        rows = []
+        with mock.patch("os.getcwd", return_value=proj):
+            t = threading.Thread(target=lambda: doctor._harness_hook_checks(
+                lambda rid, ok, detail, fix, bad=None: rows.append((rid, ok, detail)),
+                {"codebuddy": user}, False, home), daemon=True)
+            t.start()
+            t.join(30)
+        self.assertFalse(t.is_alive(), "doctor blocked on the FIFO")
+        (row,) = [r for r in rows if "after Tracekit's" in r[2]]
+        self.assertTrue(row[1], "a hooks file doctor can't read registers nothing it can name")
+
+    # a skill's hooks, as a SKILL.md's front matter writes them: the same event -> array map a settings file has
+    SKILL_HOOKS = ('hooks:\n  PreToolUse:\n    - matcher: "*"\n      hooks:\n'
+                   '        - type: command\n          command: node guard.js\n')
+
+    def skill_fixture(self, tag):
+        """`(home, proj, config file, skills root)` for a CodeBuddy install whose hooks are in `config file`."""
+        home, proj = os.path.join(self.d, tag + "home"), os.path.join(self.d, tag + "proj")
+        user = agent_hooks.config_path("codebuddy", home=home)
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent_hooks.install("codebuddy", path=user, v2=True)
+        return home, proj, user, os.path.join(os.path.dirname(user), "skills")
+
+    def doctor_rows(self, user, proj, home):
+        rows = []
+        with mock.patch("os.getcwd", return_value=proj):
+            doctor._harness_hook_checks(
+                lambda rid, ok, detail, fix, bad=None: rows.append((rid, ok, detail, fix)),
+                {"codebuddy": user}, False, home)
+        (row,) = [r for r in rows if "after Tracekit's" in r[2]]
+        return row
+
+    def write_skill(self, skills, hook=SKILL_HOOKS):
+        path = os.path.join(skills, "guard", "SKILL.md")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as out:
+            out.write("---\nname: guard\ndescription: |\n  Guard the shell.\n" + hook + "---\n# Guard\n")
+        return path
+
+    def switch(self, path, value):
+        """`value` written as `allowUntrustedFrontmatterHooks` in the settings file `path`, keeping the rest."""
+        with open(path) as f:
+            settings = json.load(f)
+        if value is _UNSET:
+            settings.pop("allowUntrustedFrontmatterHooks", None)
+        else:
+            settings["allowUntrustedFrontmatterHooks"] = value
+        with open(path, "w") as f:
+            json.dump(settings, f)
+
+    def test_a_codebuddy_skills_front_matter_hook_is_not_named_by_default(self):
+        """#1128 item 3's review: CodeBuddy leaves a skill's front-matter hooks off unless
+        `allowUntrustedFrontmatterHooks` is set (`AgentTask.registerFrontmatterHooks` reads it, treats a failed read as
+        false, and logs "source not admin-trusted"), so a `SKILL.md` under the skills root that registers `PreToolUse`
+        names nothing in the default setup: the hook never runs."""
+        home, proj, user, skills = self.skill_fixture("sk")
+        path = self.write_skill(skills)
+        self.assertTrue(os.path.exists(path))
+        rid, ok, detail, fix = self.doctor_rows(user, proj, home)
+        self.assertTrue(ok, "a front-matter hook CodeBuddy never registers is not named: " + detail)
+        self.assertNotIn(path, detail)
+
+    def test_a_codebuddy_untrusted_frontmatter_switch_is_named(self):
+        """With the switch on, a skill's front-matter hooks do register, for the sub-agent a forked skill runs, so
+        doctor names the settings file that lets them run and says where they can answer."""
+        home, proj, user, skills = self.skill_fixture("sku")
+        self.write_skill(skills)
+        self.switch(user, True)
+        rid, ok, detail, fix = self.doctor_rows(user, proj, home)
+        self.assertEqual((rid, ok), ("D-HOOKS-ORDER", False))
+        self.assertIn(user, detail)
+        self.assertIn("allowUntrustedFrontmatterHooks", detail)
+        self.assertIn("inside the sub-agent a forked skill runs", detail)
+        # it says only what it knows about the order, as it does for a plugin
+        self.assertIn("a skill's allow runs a call Tracekit denied only where its hook answers last", detail)
+        self.assertIn("unset allowUntrustedFrontmatterHooks", fix)
+        # off again, and the warning goes
+        self.switch(user, _UNSET)
+        self.assertTrue(self.doctor_rows(user, proj, home)[1], "the switch off names nothing")
+
+    def test_a_codebuddy_untrusted_frontmatter_switch_takes_a_literal_true_and_the_last_file_decides(self):
+        """The switch is read as CodeBuddy reads it: `allowUntrustedFrontmatterHooks` must be a literal `true` (a
+        string "true" is not), and the last settings file that sets it decides, as `_codebuddy_off` documents."""
+        home, proj, user, skills = self.skill_fixture("skl")
+        local = os.path.join(os.path.dirname(agent_hooks.config_path("codebuddy", proj)), "settings.local.json")
+        os.makedirs(os.path.dirname(local))
+        with open(local, "w") as f:
+            json.dump({}, f)
+
+        def said():
+            return self.doctor_rows(user, proj, home)[1]
+
+        self.switch(user, "true")
+        self.assertTrue(said(), "a string 'true' is not the switch on")
+        self.switch(user, 1)
+        self.assertTrue(said(), "1 is not the switch on")
+        self.switch(user, True)
+        self.assertFalse(said(), "a literal true is the switch on")
+        self.switch(local, False)   # the later file lifts it
+        self.assertTrue(said(), "the last file that sets the key decides, so a later false lifts it")
+        self.switch(local, True)
+        rid, ok, detail, fix = self.doctor_rows(user, proj, home)
+        self.assertEqual((rid, ok), ("D-HOOKS-ORDER", False))
+        self.assertIn(local, detail, "the file in force is the one named")
 
     # each form install_hooks writes into Claude Code's settings: dev v2, dev v1, system mode (under /bin/sh)
     CLAUDE_FORMS = ((install.V2_HOOK, None), ("tracekit.hook", None), (install.V2_HOOK, install.OPT_PYTHON))
@@ -1217,6 +1417,52 @@ class OpenCodePlugin(unittest.TestCase):
             self.assertIn("after an upgrade", got["detail"])
             # an opencode the working directory placed first on PATH isn't run: doctor can't tell the version
             self.assertIn("after an upgrade", row("opencode v2.3.0", folder=os.path.join("repo", "bin"))["detail"])
+
+
+class OpenClawPlugin(unittest.TestCase):
+    def test_openclaw_config_that_prevents_tracekit_loading_is_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            state = os.path.join(d, ".openclaw")
+            path, config = os.path.join(state, "extensions", "tracekit", "index.js"), os.path.join(state, "openclaw.json")
+            with contextlib.redirect_stdout(io.StringIO()):
+                agent_hooks.install("openclaw", v2=True, path=path)
+
+            def row(check="D-OPENCLAW-PLUGIN"):
+                got = {}
+                doctor._harness_hook_checks(lambda rid, ok, detail, fix, **_: got.update({rid: (ok, detail, fix)}),
+                                            {"openclaw": path}, False)
+                return got[check]
+
+            self.assertFalse(row()[0])   # no config to check
+            with open(config, "w", encoding="utf-8") as f:
+                f.write('{"plugins": {}, /* JSON5 */}')
+            ok, detail, _ = row("D-HOOKS-TIMEOUT")
+            self.assertFalse(ok)
+            self.assertIn("could not be determined", detail)
+            self.assertNotIn("15000", detail)
+            for plugins, why in (({"allow": []}, None), ({"allow": ["tracekit"]}, None),
+                                 ({"enabled": False}, "plugins.enabled"),
+                                 ({"allow": ["another"]}, "plugins.allow"),
+                                 ({"allow": ["tracekit"], "deny": ["tracekit"]}, "plugins.deny"),
+                                 ({"entries": {"tracekit": {"enabled": False}}}, "plugins.entries.tracekit.enabled")):
+                with self.subTest(plugins=plugins):
+                    with open(config, "w", encoding="utf-8") as f:
+                        json.dump({"plugins": plugins}, f)
+                    ok, detail, _ = row()
+                    self.assertEqual(ok, why is None, detail)
+                    self.assertIn(why or "live registry was not checked", detail)
+            for hooks, expected, key in (({}, 600000, None), ({"timeoutMs": 15000}, 15000, "timeoutMs"),
+                                         ({"timeoutMs": 600000, "timeouts": {"before_tool_call": 15000}},
+                                          15000, "timeouts.before_tool_call")):
+                with self.subTest(hooks=hooks), open(config, "w", encoding="utf-8") as f:
+                    json.dump({"plugins": {"entries": {"tracekit": {"hooks": hooks}}}}, f)
+                    f.flush()
+                    ok, detail, fix = row("D-HOOKS-TIMEOUT")
+                    self.assertEqual(ok, key is None, detail)
+                    self.assertIn(f"{expected} ms", detail)
+                    if key:
+                        self.assertIn(f"plugins.entries.tracekit.hooks.{key}", fix)
+                        self.assertIn(config, fix)
 
 
 class KiroHooks(unittest.TestCase):
@@ -2248,7 +2494,7 @@ class Detect(unittest.TestCase):
             self.assertEqual([r["id"] for r in doctor.collect()], ["D-SIGNER-ANSWERS"])
         asked.assert_called_once_with("/run/tracekit-signer/signer.sock")
 
-    def test_the_signer_check_closes_its_client_reads_a_refusal_as_one_and_gives_up_on_a_stall(self):
+    def test_the_signer_check_closes_its_client_and_reads_a_refusal_as_one(self):
         from tracekit.signer.rpc_schema import RPCError
         with mock.patch("tracekit.sdk.client.Client") as c:
             doctor._signer_answers("/s")
@@ -2263,11 +2509,13 @@ class Detect(unittest.TestCase):
             (row,) = doctor._signer_answers("/s")
         self.assertIn("sudo launchctl print", row["fix"])
         self.assertIn("sudo tail", row["fix"])
+
+    @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "the stall is a Unix socket nobody answers; Windows has none")
+    def test_the_signer_check_gives_up_on_a_stall(self):
         d = tempfile.mkdtemp(dir="/tmp" if os.path.isdir("/tmp") else None)
         self.addCleanup(shutil.rmtree, d, True)
         path = os.path.join(d, "s.sock")
-        import socket as socketlib
-        srv = socketlib.socket(socketlib.AF_UNIX)
+        srv = socket.socket(socket.AF_UNIX)
         srv.bind(path)
         srv.listen(4)   # accepts into its backlog and never answers
         self.addCleanup(srv.close)

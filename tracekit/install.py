@@ -272,6 +272,7 @@ MANAGED_SETTINGS = {"linux": "/etc/claude-code/managed-settings.json",
                     "darwin": "/Library/Application Support/ClaudeCode/managed-settings.json"}
 HOOK_TIMEOUT = {"PreToolUse": 600, "SessionEnd": 15}   # PreToolUse may hold a call for approval (C8)
 V2_HOOK = "tracekit.integrations.claude_code"
+HELPER_PLATFORM = sys.platform == "darwin" or sys.platform.startswith("linux")   # where the dev hook runs the thin client
 SIGNER_ENV = ("TRACEKIT_SIGNER", "TRACEKIT_SIGNER_TOKEN_FILE", "TRACEKIT_SIGNER_CA")   # what init --remote --v2 sets
 V2_HOOKS = (V2_HOOK, "tracekit.integrations.harness_hooks")   # Claude Code's, the other harnesses' (agent_hooks.V2_MODULE)
 PLUGIN = "tracekit@tracekit"   # the Claude Code plugin, as enabledPlugins names it
@@ -403,10 +404,18 @@ def _dev_hook_command(module, func, args):
     argv = _dev_hook_argv(module, func, args)
     py = f'"{argv[0]}"' if os.name == "nt" else shlex.quote(argv[0])
     if argv[2] == "-m":
-        return " ".join([py, *argv[1:]])
-    if os.name == "nt":   # the values are in the code (_dev_hook_argv): nothing after it for a shell to read
+        run = " ".join([py, *argv[1:]])
+    elif os.name == "nt":   # the values are in the code (_dev_hook_argv): nothing after it for a shell to read
         return f'{py} -I -c "{argv[3]}"'
-    return f"{py} -I -c {' '.join(map(shlex.quote, argv[3:]))}"
+    else:
+        run = f"{py} -I -c {' '.join(map(shlex.quote, argv[3:]))}"
+    if module == V2_HOOK and HELPER_PLATFORM:
+        # lean: the client file is in the same tree as the hook, so a checkout switched to a branch without it blocks
+        # each call with Python's "can't open file" (status 2) in place of the branch-switch line; upgrade by naming
+        # the client in the fallback's own wrapper if that bites
+        return (f"{py} -S -E {shlex.quote(os.path.join(HERE, 'integrations', 'hook_client.py'))} "
+                f"{' '.join(map(shlex.quote, args))} -- {run}")
+    return run
 
 
 def _hook_version(group):
