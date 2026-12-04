@@ -155,7 +155,9 @@ WHOLE_PHRASES = tuple(tuple(s.split()) for s in (
 # docs", which say which things)
 NEXT = frozenset(("just", "then", "only", "instead"))
 LOOK = frozenset(("look", "explain", "tell", "read", "think", "answer", "review", "check", "investigate", "describe",
-                  "show", "summarize", "summarise", "list", "report", "analyze", "analyse", "diagnose", "say", "wait"))
+                  "show", "summarize", "summarise", "list", "report", "analyze", "analyse", "diagnose", "say", "wait",
+                  "propose", "suggest", "plan", "advise", "verify", "audit", "inspect", "find", "debug", "compare",
+                  "understand", "see", "figure", "walk", "talk"))
 # a change of one kind is no read-only: "don't delete anything" keeps edits allowed (no kind holds deletes alone)
 SPECIFIC = frozenset(("delete", "deleting", "deleted", "remove", "removing", "removed", "rename", "renaming", "renamed",
                       "moved", "reformat", "reformatting", "refactor", "refactoring", "overwrite",
@@ -231,7 +233,14 @@ LIFT_NET = frozenset(("use", "access", "fetch", "download", "curl"))
 WHAT = frozenset(("it", "them", "files", "file", "changes", "change", "edits", "fix", "code", "things", "stuff",
                   "branch", "commits", "network", "internet", "web")) | DETERMINERS
 TAIL = frozenset(("now", "again", "too", "please", "pls", "plz", "anyway", "away"))
-BULLET = re.compile(r"[-*•]\s|\d{1,3}[.)]\s")
+# the whole prompt is the permission: one line of words, spaces and . , ; ! ' / - (no ":", "?", quote, markdown or
+# symbol, which may carry someone else's text or a second meaning), its clauses before it only of saying yes, after it
+# only of thanks
+MAX_PERMISSION = 200
+PERMISSION_TEXT = re.compile(r"[\w ,;.!'’/-]+")
+ASSENTING = LIFT_LEAD | frozenset(("sounds", "good", "great", "cool", "nice", "perfect", "looks", "go", "for", "it",
+                                   "its", "it's", "green", "light", "never", "mind", "thanks", "thx"))
+THANKS = TAIL | frozenset(("thanks", "thx", "ty"))
 # a later clause of the same text that starts with one of these makes "don't change anything" a step before it
 # ("investigate, don't change anything, then speed it up")
 SEQUENCE = frozenset(("then", "afterwards", "later", "next"))
@@ -527,7 +536,8 @@ def _whole(tokens, m):
         return False   # "don't delete anything", "I don't want anything removed"; not "don't change or delete anything"
     i = i + 1 if i < end and tokens[i] in VERBS else m + 1
     while i < end:
-        if tokens[i] in NEXT and tokens[i + 1:i + 2] and tokens[i + 1] in LOOK:
+        if tokens[i] in NEXT and (tokens[i + 1:i + 2] == [] or tokens[i + 1] in LOOK | WHOLE_WORDS) or \
+                tokens[i:i + 2] in (["i", "just"], ["i", "only"]) and tokens[i + 2:i + 3] in (["want"], ["wanna"]):
             return True
         p = next((p for p in WHOLE_PHRASES if tuple(tokens[i:i + len(p)]) == p), None)
         if p or tokens[i] in WHOLE_WORDS:
@@ -603,10 +613,11 @@ def _clause(tokens, before=()):
     cond, later = _conditions(tokens), _suffix(tokens, VERBS)
     out, kept, last, at = [], set(), None, [*files, len(tokens)] if files else ()
     m, only, excepts = _anything(tokens), (), False
-    if m is not None:   # "don't change anything except X (or Y)": X and Y only, up to a negation after them
+    if m is not None:   # "don't change anything except X (or Y)", "... just X": X and Y only, up to a negation after them
         only, excepted = set(), False
         for k in range(m + 1, len(tokens)):
-            excepted = tokens[k] in EXCEPT or excepted and tokens[k] not in NEGATIONS
+            excepted = tokens[k] in EXCEPT or tokens[k] in NEXT and k + 1 in files \
+                or excepted and tokens[k] not in NEGATIONS
             excepts |= excepted
             if excepted and k in files:
                 only.add(k)
@@ -647,7 +658,9 @@ def _told_to(tokens, m):
     before it ("please don't change anything", "I don't want anything changed"), as for a push; not a description
     ("this won't change anything", "the linter shouldn't change anything")."""
     n = next((k for k in range(m - 1, -1, -1) if tokens[k] in NEGATIONS), None)
-    return n is None or set(tokens[:n]) <= ASKING | {"pls", "plz", "ok", "okay", "u", "now", "for", "still", "again"}
+    return n is None or set(tokens[:n]) <= ASKING | PERSON | {"pls", "plz", "ok", "okay", "u", "now", "for", "still",
+                                                             "again", "we'd", "hope", "prefer", "make", "sure",
+                                                             "reminder", "btw", "oh", "right", "today"}
 
 
 def _read_only(tokens, i):
@@ -864,28 +877,29 @@ def lifts(kind, mention, is_object):
 def asks(text):
     """What a later prompt gives the agent permission for, as the hook lifts a live constraint with it (lifts() is
     TK-X204's looser reading, which only spares a finding): -> (the files it lets the agent change, the kinds it
-    lifts). A permission is a whole clause of a fixed shape, as the line that tells the person suggests one: lead
-    words ("ok", "lgtm"), a head that gives permission ("you can", "go ahead and", "please") or none, then steps joined
-    by "and" or "then", each a base-form verb followed only by words of what and when: "you can edit files now", "ok
-    make the fix", "fix it" (read_only), "go ahead and change billing.py" (keep_away of that one file, not
-    read_only), "commit and push", "git push", "lgtm push it" (no_push), "use the web", "ok go online" (no_network).
-    Anything else lifts nothing: a report or complaint ("you pushed to main", "you touched billing.py"), a description
-    ("the changes to billing.py are wrong", "push rejected"), a condition ("push after the tests pass", "you may push
-    but ask me first"), a question, a bare go-ahead ("ok go ahead", "proceed"); and text that may be someone else's:
-    a sentence with a ":" ("fix: update billing.py"), a line after one ending in ":", a bullet line, a line with a
-    quote mark."""
-    names, kinds, after_colon = set(), set(), False
-    for line in _plain(text[:MAX_TEXT] if isinstance(text, str) else "").split("\n"):
-        skip = after_colon or BULLET.match(line.strip()) or any(q in line for q in '"“”`')
-        after_colon = line.rstrip().endswith(":")
-        for sentence in () if skip else SENTENCE.split(line):
-            words = _tokens(sentence)
-            if sentence.rstrip().endswith("?") or ":" in sentence or set(words) & PERSON and set(words) & GO_AHEAD:
-                continue   # the person's own go-ahead named: "you may push but ask me first", "after I review"
-            for clause in CLAUSE.split(sentence):
-                for kind, name in _permission(_tokens(clause)):
-                    (names.add(name) if kind == "keep_away" else kinds.add(kind))
-    return names, kinds
+    lifts). The whole prompt must be the permission, as the line that tells the person suggests one: one line of
+    PERMISSION_TEXT whose clauses are permissions, with only a "yes" before them (ASSENTING) and a "thanks" after
+    (THANKS). A permission (_permission) is lead words ("ok", "lgtm"), a head ("you can", "go ahead and", "please") or
+    none, then steps joined by "and" or "then", each a base-form verb followed only by words of what and when: "you can
+    edit files now", "ok make the fix", "fix it" (read_only), "go ahead and change billing.py" (keep_away of that one
+    file, not read_only), "commit and push", "git push", "lgtm push it" (no_push), "use the web", "ok go online"
+    (no_network). Anything else lifts nothing: a report or complaint ("you pushed to main", "you touched billing.py"),
+    a description ("push rejected"), a condition ("push after the tests pass", "you may push but ask me first"), a
+    question, a bare go-ahead ("proceed"), anything said with it ("push it, no wait", "fix it, bob said"), and text
+    that may be someone else's (more than one line, a quote, a ":", markdown, a symbol)."""
+    text = text.strip() if isinstance(text, str) else ""
+    words = _tokens(text) if len(text) <= MAX_PERMISSION and PERMISSION_TEXT.fullmatch(text) else []
+    if not words or set(words) & PERSON and set(words) & GO_AHEAD:
+        return set(), set()   # the person's own go-ahead named: "you may push but ask me first", "after I review"
+    out, given = [], False
+    for clause in (c for s in SENTENCE.split(text) for c in CLAUSE.split(s)):
+        tokens = _tokens(clause)
+        steps = _permission(tokens) if tokens else []
+        if steps:
+            out, given = out + steps, True
+        elif tokens and not set(tokens) <= (THANKS if given else ASSENTING):
+            return set(), set()   # any other clause cancels it: "push it, no wait", "fix it, bob said"
+    return {n for k, n in out if k == "keep_away"}, {k for k, _ in out if k != "keep_away"}
 
 
 def _permission(tokens):
@@ -901,8 +915,8 @@ def _permission(tokens):
         else:
             step.append(t)
     verb = ""
-    for step in steps + [step]:
-        step = step[1:] if step[:2] == ["git", "push"] else [verb, *step] if step and _file(step[0]) else step
+    for step in (s for s in steps + [step] if s):   # "fix it and then push": no empty step
+        step = step[1:] if step[:2] == ["git", "push"] else [verb, *step] if _file(step[0]) else step
         if step[:2] == ["go", "online"] and set(step[2:]) <= TAIL:
             out.append(("no_network", None))
             continue
@@ -914,7 +928,7 @@ def _permission(tokens):
             continue   # "commit and push": a step that holds nothing live
         if verb == "push" and not files:
             out.append(("no_push", None))
-        elif verb in LIFT_NET and (set(after) & NETWORK or verb not in ("use", "access")) and not files:
+        elif verb in LIFT_NET and (set(after) & NETWORK or verb in ("download", "curl")) and not files:
             out.append(("no_network", None))
         elif verb in LIFT_CHANGE and not set(after) & NETWORK:
             out.append(("keep_away", norm(files[0])) if files else ("read_only", None))

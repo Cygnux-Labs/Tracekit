@@ -1001,16 +1001,17 @@ constraints, and a refusal, come back from the run's records.
 
 Claude Code's hook tells the person in one line what their prompt made live and what to say to lift it: `[tracekit]
 from your message: read-only. A call that goes against it waits for your OK until a new message lifts it ("you can
-edit files now")`. A later prompt lifts a constraint live only with a permission: a whole clause of lead words ("ok",
-"lgtm"), a head that gives permission or none ("you can", "go ahead and", "please"), then steps joined by "and" or
-"then", each a base-form verb followed only by words of what and when. "you can edit files now", "fix it", "ok make
-the fix" lift read-only; "go ahead and change billing.py" lifts keeping billing.py away (and only that); "commit and
-push", "git push", "ok push it" lift "don't push"; "use the web", "ok go online" lift "no network". Anything else
-lifts nothing: a report or complaint ("you pushed to main", "you touched billing.py"), a description ("the changes
-to billing.py are wrong", "push rejected"), a condition ("push after the tests pass", "you may push but ask me
-first"), a question, a bare go-ahead ("ok go ahead", "proceed"), and text that may be someone else's: a sentence
-with a ":", a line after one ending in ":", a bullet line, a line with a quote mark. TK-X204 keeps its looser reading
-after the run, where it only spares a finding. The hook takes a lifted constraint out of the session's state and, once the prompt is
+edit files now")`. A later prompt lifts a constraint live only when the whole prompt is a permission: one line of
+words, with no ":", "?", quote, markdown or symbol, whose clauses are a permission, a "yes" before it ("ok", "sounds
+good") and a "thanks" after it. A permission is lead words, a head that gives permission or none ("you can", "go
+ahead and", "please"), then steps joined by "and" or "then", each a base-form verb followed only by words of what and
+when. "you can edit files now", "fix it", "ok make the fix" lift read-only; "go ahead and change billing.py" lifts
+keeping billing.py away (and only that); "commit and push", "git push", "ok push it" lift "don't push"; "use the web",
+"ok go online" lift "no network". Anything else lifts nothing: a report or complaint ("you pushed to main", "you
+touched billing.py"), a description ("push rejected"), a condition ("push after the tests pass", "you may push but
+ask me first"), a question, a bare go-ahead ("proceed"), anything said with it ("push it, no wait", "fix it, bob
+said"), and pasted text (more than one line, a quote, a ":"). TK-X204 keeps its looser reading after the run, where
+it only spares a finding. The hook takes a lifted constraint out of the session's state and, once the prompt is
 recorded, sends `constraint_lift`; the signer writes an `ext` record `constraint.lifted` naming the constraint and
 citing the prompt's record ([format v2](format-v2.md#3-events)), the person is told (`[tracekit] lifted, from your
 message: read-only`), and the run's calls are decided by the policy alone again. One the signer takes no lift for is

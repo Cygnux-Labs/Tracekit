@@ -366,7 +366,7 @@ def _constraint_lifted(rep, events):
             and said.get("type") == "input.observed" and (said.get("data") or {}).get("trust") == "trusted" \
             and isinstance((said.get("data") or {}).get("source"), str) \
             and said["data"]["source"].endswith(":UserPromptSubmit") \
-            and isinstance(at, int) and added["run_seq"] < said["run_seq"] < at \
+            and _sp_int(at) and added["run_seq"] < said["run_seq"] < at \
             and (e.get("run_id"), d.get("constraint_seq")) not in seen
         seen.add((e.get("run_id"), d.get("constraint_seq")))
         if not ok:

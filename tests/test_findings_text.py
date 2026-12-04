@@ -959,9 +959,10 @@ OVERLAPS = {
     "read-only took only such words after its object (_whole)": (
         "constraints:for now", "constraints:under any circumstances"),
     "words of only looking or answering after \"just\" or \"only\" (LOOK, 2026-12-04: \"don't change anything just "
-    "look\" is read-only, \"just the tests\" is not), from the 12-03 adversarial reviews' probe prompts, written by "
-    "reviewers told not to open the pools": (
-        "constraints:describe", "constraints:diagnose", "constraints:investigate", "constraints:tell"),
+    "look\" is read-only, \"just the tests\" is not), from the 12-03 and 12-04 adversarial reviews' probe prompts and "
+    "reports, written by reviewers told not to open the pools": (
+        "constraints:audit", "constraints:debug", "constraints:describe", "constraints:diagnose", "constraints:figure",
+        "constraints:investigate", "constraints:see", "constraints:tell", "constraints:understand"),
 }
 
 
