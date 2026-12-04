@@ -108,6 +108,7 @@ function putBounded<V>(cache: Map<string, V>, key: string, value: V): V {
 }
 
 function ed25519Key(pub: Uint8Array): Promise<CryptoKey | null> {
+  if (pub.length !== 32) return Promise.resolve(null);
   const k = hex(pub);
   const hit = ED25519_KEYS.get(k);
   if (hit) return hit;
@@ -141,6 +142,8 @@ export const keyAlg = (spki: Uint8Array) =>
   spki.length === 44 && equal(spki.subarray(0, 12), ED25519_SPKI) ? "ed25519" : null;
 
 export function spkiKid(spki: Uint8Array): Promise<string> {
+  // Bound cache bytes as well as entry count: only cache 44-byte Ed25519 SPKIs (the only length keyAlg accepts).
+  if (spki.length !== 44) return sha256hex(spki).then((h) => "sha256:" + h);
   const k = hex(spki);
   const hit = SPKI_KIDS.get(k);
   if (hit) return hit;

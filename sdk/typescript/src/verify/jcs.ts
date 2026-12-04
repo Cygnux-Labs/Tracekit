@@ -64,7 +64,11 @@ export function strictParse(text: string, floats?: Floats): unknown {
         i++;
       }
     }
-    if (simple) return text.slice(start + 1, i++);
+    if (simple) {
+      const end = i++;
+      // V8 SlicedStrings (len >= 13) pin the full parent JSONL line in memory; JSON.parse allocates a flat string.
+      return end - start - 1 < 13 ? text.slice(start + 1, end) : JSON.parse(text.slice(start, end + 1));
+    }
     const raw = text.slice(start, ++i), s: string = JSON.parse(raw);
     if (LONE.test(s)) fail("lone_surrogate", raw.slice(0, 80));
     return s;

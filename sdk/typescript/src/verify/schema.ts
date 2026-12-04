@@ -80,7 +80,7 @@ function matchTypeDispatch(sub: Schema): { prop: string; val: string; then: Sche
 }
 
 /** Reference interpreted schema checker (kept for parity tests and recursive $ref back-edges). */
-export function checkSchema(v: unknown, s: Schema, root: Schema, path: string, errs: string[], float: boolean,
+function checkSchema(v: unknown, s: Schema, root: Schema, path: string, errs: string[], float: boolean,
   floats: Floats) {
   const unknown = Object.keys(s).filter((k) => !KEYWORDS.has(k));
   if (unknown.length) throw new Error(`unknown schema keyword(s) ${unknown} at ${path}`);
@@ -136,7 +136,7 @@ export function checkSchema(v: unknown, s: Schema, root: Schema, path: string, e
 }
 
 /** Compile a schema node once into a specialized validator with identical semantics to checkSchema. */
-export function compileSchema(s: Schema, root: Schema = s, staticPath: string | null = "event",
+function compileSchema(s: Schema, root: Schema = s, staticPath: string | null = "event",
   refs: ReadonlySet<string> = new Set()): Validator {
   const unknown = Object.keys(s).filter((k) => !KEYWORDS.has(k));
   if (unknown.length) throw new Error(`unknown schema keyword(s) ${unknown} at ${staticPath ?? "$"}`);
@@ -354,12 +354,5 @@ export function validateEvent(event: unknown, floats: Floats): string[] {
   if (!COMPILED_V2) COMPILED_V2 = compileSchema(SCHEMA, SCHEMA, "event");
   const errs: string[] = [];
   COMPILED_V2(event, "event", errs, false, floats);
-  return errs;
-}
-
-/** Reference interpreted validation of a tracekit.event.v2 event (for parity tests). */
-export function validateEventRef(event: unknown, floats: Floats): string[] {
-  const errs: string[] = [];
-  checkSchema(event, SCHEMA, SCHEMA, "event", errs, false, floats);
   return errs;
 }

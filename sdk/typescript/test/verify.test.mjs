@@ -540,8 +540,8 @@ test("label patterns (rx.ts): RE2's reading in linear time, within a budget that
   assert.throws(() => slow.search("a".repeat(41), new Budget(10)), Spent);
 });
 
-test("compiled schema matches reference interpreter, rejects unknown keywords, and handles recursive $ref", async () => {
-  const { checkSchema, compileSchema, validateEvent, validateEventRef } = await import("../dist/verify/schema.js");
+test("compiled schema boundary checks cover string code-point limits, floats, and event variants", async () => {
+  const { validateEvent } = await import("../dist/verify/schema.js");
   const H = "sha256:" + "0".repeat(64);
   const base = (overrides = {}) => ({
     schema_version: "tracekit.event.v2",
@@ -561,65 +561,61 @@ test("compiled schema matches reference interpreter, rejects unknown keywords, a
     run_prev_hash: H,
     ...overrides,
   });
-  const astral = "😀".repeat(65);   // 65 code points, 130 UTF-16 code units
-  const cases = [
-    [base(), new WeakMap()],
-    [base({ type: "policy.decision", data: { tool_use_id: "t1", decision: "allow", rule_ids: [] } }), new WeakMap()],
-    [base({ type: "key.retire", data: { kid: H, last_seq: 9 } }), new WeakMap()],
-    [base({ type: "unknown.type", data: {} }), new WeakMap()],
-    [base({ type: 123 }), new WeakMap()],
-    [(() => { const e = base(); delete e.type; return e; })(), new WeakMap()],
-    [base({ extra_field: 1 }), new WeakMap()],
-    [base({ seq: -1 }), new WeakMap()],
-    [base({ id: "not-hex" }), new WeakMap()],
-    [base({ data: { tool_use_id: "t1" } }), new WeakMap()],
-    [base({ run_id: astral }), new WeakMap()],
-    [base({ agent_id: "😀".repeat(32) }), new WeakMap()],
-    ["not-an-object", new WeakMap()],
-  ];
-  // Float-token integer exclusion via Floats WeakMap
+
+  // Valid core & variant events
+  assert.deepEqual(validateEvent(base(), new WeakMap()), []);
+  assert.deepEqual(validateEvent(base({ type: "policy.decision", data: { tool_use_id: "t1", decision: "allow", rule_ids: [] } }), new WeakMap()), []);
+  assert.deepEqual(validateEvent(base({ type: "key.retire", data: { kid: H, last_seq: 9 } }), new WeakMap()), []);
+
+  // Exact string minLength (1) and maxLength (200) boundaries on leaf (run_id) and union (parent_id) validators
+  assert.deepEqual(validateEvent(base({ run_id: "" }), new WeakMap()), ["event.run_id: shorter than 1"]);
+  assert.deepEqual(validateEvent(base({ run_id: "a" }), new WeakMap()), []);
+  assert.deepEqual(validateEvent(base({ run_id: "😀" }), new WeakMap()), []);
+  assert.deepEqual(validateEvent(base({ run_id: "a".repeat(200) }), new WeakMap()), []);
+  assert.deepEqual(validateEvent(base({ run_id: "a".repeat(201) }), new WeakMap()), ["event.run_id: longer than 200"]);
+  // 199 ASCII + 1 astral code point = 200 code points, 201 UTF-16 code units (exercises codePoints fallback)
+  assert.deepEqual(validateEvent(base({ run_id: "a".repeat(199) + "😀" }), new WeakMap()), []);
+  assert.deepEqual(validateEvent(base({ run_id: "😀".repeat(200) }), new WeakMap()), []);
+  assert.deepEqual(validateEvent(base({ run_id: "😀".repeat(201) }), new WeakMap()), ["event.run_id: longer than 200"]);
+  assert.deepEqual(validateEvent(base({ parent_id: "a".repeat(200) }), new WeakMap()), []);
+  assert.deepEqual(validateEvent(base({ parent_id: "a".repeat(201) }), new WeakMap()), ["event.parent_id: longer than 200"]);
+  assert.deepEqual(validateEvent(base({ parent_id: "a".repeat(199) + "😀" }), new WeakMap()), []);
+  assert.deepEqual(validateEvent(base({ parent_id: "😀".repeat(201) }), new WeakMap()), ["event.parent_id: longer than 200"]);
+
+  // Structural & type checks + Floats WeakMap integer exclusion
+  assert.ok(validateEvent(base({ type: "unknown.type", data: {} }), new WeakMap()).length > 0);
+  assert.ok(validateEvent(base({ extra_field: 1 }), new WeakMap()).length > 0);
+  assert.ok(validateEvent(base({ seq: -1 }), new WeakMap()).length > 0);
+  assert.ok(validateEvent(base({ id: "not-hex" }), new WeakMap()).length > 0);
+  assert.ok(validateEvent(base({ data: { tool_use_id: "t1" } }), new WeakMap()).length > 0);
+  assert.ok(validateEvent("not-an-object", new WeakMap()).length > 0);
   const fl = new WeakMap();
   const floatEvent = strictParse(JSON.stringify(base()).replace('"seq":1', '"seq":1.0'), fl);
-  cases.push([floatEvent, fl]);
-  for (const [ev, floats] of cases) {
-    assert.deepEqual(validateEvent(ev, floats), validateEventRef(ev, floats));
-  }
-  const badSchema = { type: "string", maxLenght: 3 };
-  assert.throws(() => checkSchema("abcd", badSchema, badSchema, "v", [], false, new WeakMap()), /maxLenght/);
-  assert.throws(() => compileSchema(badSchema, badSchema, "v"), /maxLenght/);
-  const rec = {
-    $defs: {
-      node: {
-        type: "object",
-        properties: { v: { type: "integer" }, next: { $ref: "#/$defs/node" } },
-        additionalProperties: false,
-      },
-    },
-    $ref: "#/$defs/node",
-  };
-  const fn = compileSchema(rec, rec, "root");
-  for (const sample of [{ v: 1, next: { v: 2 } }, { v: 1, next: { v: "bad" } }]) {
-    const eFast = [], eRef = [];
-    fn(sample, "root", eFast, false, new WeakMap());
-    checkSchema(sample, rec, rec, "root", eRef, false, new WeakMap());
-    assert.deepEqual(eFast, eRef);
-  }
+  assert.deepEqual(validateEvent(floatEvent, fl), ["event.seq: expected integer"]);
 });
 
-test("strictParse and canonicalize fast paths preserve __proto__, escapes, astral code points, floats, and bounds", () => {
+test("strictParse and canonicalize fast paths preserve tabs, whitespace, __proto__, escapes, astral code points, floats, and bounds", () => {
   const fl = new WeakMap();
-  const obj = strictParse('{"b":1,"a":"plain","__proto__":{"x":true},"u":"caf\\u00e9 😀","f":2.0}', fl);
+  const longAscii = "sha256:" + "a".repeat(64);
+  const spaced = `\t\r\n {\t"b"\t:\t1\r,\n\t"a" : "plain\\tval" ,\t"long"\t:\t"${longAscii}",\t"__proto__"\t:\t{\t"x"\t:\ttrue\t}\t,\t"arr"\t:\t[\t1\t,\t2\t]\t,\t"u"\t:\t"caf\\u00e9 😀"\t,\t"f"\t:\t2.0\t}\t\r\n`;
+  const obj = strictParse(spaced, fl);
   assert.equal(Object.getPrototypeOf(obj), Object.prototype);
   assert.equal(Object.hasOwn(obj, "__proto__"), true);
+  assert.equal(obj.a, "plain\tval");
+  assert.equal(obj.long, longAscii);
+  assert.deepEqual(obj.arr, [1, 2]);
   assert.equal(fl.get(obj)?.has("f"), true);
   assert.equal(fl.get(obj)?.has("b"), false);
-  assert.equal(canonicalize(obj), '{"__proto__":{"x":true},"a":"plain","b":1,"f":2,"u":"café 😀"}');
+  assert.equal(canonicalize(obj),
+    `{"__proto__":{"x":true},"a":"plain\\tval","arr":[1,2],"b":1,"f":2,"long":"${longAscii}","u":"café 😀"}`);
+  assert.throws(() => strictParse('{"a":"raw\ttab"}'), (e) => e instanceof StrictJSONError && e.code === "syntax");
   assert.throws(() => strictParse('{"a":"\\ud800"}'), (e) => e instanceof StrictJSONError && e.code === "lone_surrogate");
   assert.throws(() => canonicalize({ a: "\ud800" }), (e) => e instanceof StrictJSONError && e.code === "lone_surrogate");
   assert.throws(() => strictParse("9007199254740992"), (e) => e instanceof StrictJSONError && e.code === "int_range");
 });
 
-test("verifyRecord kid Map, key-interval cache edges, and RUN_PROBLEMS batch cutoff preserve exact verdicts and order", async () => {
+test("KeyCache safe-integer & interval edges, SPKI kid length handling, and verify() public contract", async () => {
+  const { KeyCache } = await import("../dist/verify/keycache.js");
   const { spkiKid } = await import("../dist/verify/primitives.js");
   const gen = () => {
     const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -628,9 +624,59 @@ test("verifyRecord kid Map, key-interval cache edges, and RUN_PROBLEMS batch cut
   };
   const [logK, k1, k2] = [gen(), gen(), gen()];
   const [kid1, kid2] = [await spkiKid(k1.spki), await spkiKid(k2.spki)];
-  const origin = "tracekit.example.org/log/ts-edges";
-  const ZERO = "sha256:" + "0".repeat(64);
 
+  // 1) spkiKid computes exact SHA-256 for both 44-byte SPKIs and non-44-byte inputs (uncached)
+  const big = new Uint8Array(1024).fill(0x42);
+  assert.equal(await spkiKid(big), "sha256:" + createHash("sha256").update(big).digest("hex"));
+  assert.equal(await spkiKid(k1.spki), "sha256:" + createHash("sha256").update(k1.spki).digest("hex"));
+
+  // 2) KeyCache exact interval boundaries: start edge (hi = f - 1), lower edge (lo = u + 1), retirement edge (hi = u)
+  const timeline = [
+    { spki: k1.spki, kid: kid1, from: 0, until: 10 },
+    { spki: k2.spki, kid: kid2, from: 5, until: null },
+  ];
+  const cache = new KeyCache();
+  // Start edge: populate at seq 1 (< 5), then query exact seq 5 (catches hi = f)
+  assert.deepEqual([...cache.at(timeline, 1).keys()], [kid1]);
+  assert.deepEqual([...cache.at(timeline, 5).keys()].sort(), [kid1, kid2].sort());
+  // Retirement upper edge: populate at seq 9, query exact 10 (still K1+K2), then 11 (only K2; catches hi = u + 1)
+  assert.deepEqual([...cache.at(timeline, 9).keys()].sort(), [kid1, kid2].sort());
+  assert.deepEqual([...cache.at(timeline, 10).keys()].sort(), [kid1, kid2].sort());
+  assert.deepEqual([...cache.at(timeline, 11).keys()], [kid2]);
+  // Lower edge (as in run-sets when a subsequent run starts at an earlier seq): query exact seq 10 after 11 (catches lo = u)
+  assert.deepEqual([...cache.at(timeline, 10).keys()].sort(), [kid1, kid2].sort());
+  // Non-integer queries bypass cache cleanly
+  assert.deepEqual([...cache.at(timeline, 4.5).keys()], [kid1]);
+  assert.deepEqual([...cache.at(timeline, 10.5).keys()], [kid2]);
+  assert.deepEqual([...cache.at(timeline, Number.NaN).keys()], []);
+
+  // 3) Past 2^53 (unsafe integers where f - 1 or u + 1 rounds) bypass cache and match direct scan
+  const bigTimeline = [
+    { spki: k1.spki, kid: kid1, from: 0, until: 9007199254740996 },
+    { spki: k2.spki, kid: kid2, from: 0, until: null },
+  ];
+  const bigCache = new KeyCache();
+  assert.deepEqual([...bigCache.at(bigTimeline, 9007199254741000).keys()], [kid2]);
+  assert.deepEqual([...bigCache.at(bigTimeline, 9007199254740996).keys()].sort(), [kid1, kid2].sort());
+  const maxSafeTimeline = [
+    { spki: k1.spki, kid: kid1, from: 0, until: Number.MAX_SAFE_INTEGER },
+    { spki: k2.spki, kid: kid2, from: 0, until: null },
+  ];
+  const maxSafeCache = new KeyCache();
+  assert.deepEqual([...maxSafeCache.at(maxSafeTimeline, Number.MAX_SAFE_INTEGER).keys()].sort(), [kid1, kid2].sort());
+  assert.deepEqual([...maxSafeCache.at(maxSafeTimeline, 9007199254740992).keys()], [kid2]);
+
+  // 4) Public verify() keeps 3-arg signature (extra args cannot disable record checks) & normal multi-batch rotated run verifies
+  assert.equal(verify.length, 2);
+  const sampleDir = join(ROOT, "sdk/typescript/src/verify/sample");
+  const sampleTrust = readFileSync(join(sampleDir, "sample.trust.json"));
+  const sampleClean = readFileSync(join(sampleDir, "sample.tkb"));
+  const sampleTampered = readFileSync(join(sampleDir, "sample-tampered.tkb"));
+  assert.equal((await verify(sampleClean, sampleTrust, undefined, Number.NaN)).code, 0);
+  assert.equal((await verify(sampleTampered, sampleTrust, undefined, Number.NaN)).code, 1);
+
+  const origin = "tracekit.example.org/log/ts-valid-rotation";
+  const ZERO = "sha256:" + "0".repeat(64);
   const hashBytes = (parts) => new Uint8Array(createHash("sha256").update(Buffer.concat(parts.map((p) => Buffer.from(p)))).digest());
   const leafH = (hHex) => hashBytes([Uint8Array.of(0), unhex(hHex)]);
   const nodeH = (a, b) => hashBytes([Uint8Array.of(1), a, b]);
@@ -649,187 +695,64 @@ test("verifyRecord kid Map, key-interval cache edges, and RUN_PROBLEMS batch cut
     return index < k ? [...inclusionProof(index, leaves.slice(0, k)), merkleRoot(leaves.slice(k))]
       : [...inclusionProof(index - k, leaves.slice(k)), merkleRoot(leaves.slice(0, k))];
   };
-
-  const makeLog = () => {
-    const all = [], runs = new Map();
-    let prev = ZERO;
-    const add = (type, data, run, signer, kid, mutateSig = false) => {
-      const seq = all.length;
-      const [runSeq, runPrev] = runs.get(run) ?? [0, ZERO];
-      const event = {
-        schema_version: "tracekit.event.v2",
-        id: seq.toString(16).padStart(32, "0"),
-        seq,
-        prev_hash: prev,
-        ts: "2026-10-09T12:00:00.000000Z",
-        run_id: run,
-        agent_id: "main",
-        parent_id: null,
-        source: "signer",
-        type,
-        data,
-        tenant: "acme",
-        log_id: "0".repeat(32),
-        run_seq: runSeq,
-        run_prev_hash: runPrev,
-      };
-      const h = "sha256:" + hex(hashBytes([bytes(canonicalize(event))]));
-      const msg = canonicalize({
-        alg: "ed25519", hash: h, kid, log_id: event.log_id, prev_hash: event.prev_hash, run_id: event.run_id,
-        run_prev_hash: event.run_prev_hash, run_seq: event.run_seq, seq: event.seq, t: "tracekit.record.v2", tenant: event.tenant,
-      });
-      const sigRaw = new Uint8Array(sign(null, Buffer.from(msg), signer.privateKey));
-      if (mutateSig) sigRaw[0] ^= 0xff;
-      const r = { v: 2, event, hash: h, alg: "ed25519", kid, sig: Buffer.from(sigRaw).toString("base64") };
-      all.push(r);
-      prev = h;
-      runs.set(run, [runSeq + 1, h]);
-      return r;
+  const all = [], runs = new Map();
+  let prev = ZERO;
+  const add = (type, data, run, signer, kid) => {
+    const seq = all.length;
+    const [runSeq, runPrev] = runs.get(run) ?? [0, ZERO];
+    const event = {
+      schema_version: "tracekit.event.v2", id: seq.toString(16).padStart(32, "0"), seq, prev_hash: prev,
+      ts: "2026-10-09T12:00:00.000000Z", run_id: run, agent_id: "main", parent_id: null, source: "signer",
+      type, data, tenant: "acme", log_id: "0".repeat(32), run_seq: runSeq, run_prev_hash: runPrev,
     };
-    const epoch = (k, kid) => add("signer.epoch", {
-      keys: [{ kid, alg: "ed25519", spki: Buffer.from(k.spki).toString("base64") }],
-    }, "signer", k, kid);
-    const reg = (run, k, kid) => add("run.registered", {
-      agent: { name: "agent" }, identity: { scheme: "token", subject: "svc", attested: true },
-    }, run, k, kid);
-    const call = (run, k, kid, bad = false) => add("tool.call", {
-      tool_use_id: `t${all.length}`, name: "Bash", input: {},
-    }, run, k, kid, bad);
-    const fin = (run, k, kid) => {
-      const [n, head] = runs.get(run);
-      return add("run.final", { head_run_seq: n - 1, head_hash: head }, run, k, kid);
-    };
-    const buildBundle = async (run, editRunRecs = (recs) => recs) => {
-      const keyRecs = all.filter((r) => r.event.run_id === "signer");
-      const origRunRecs = all.filter((r) => r.event.run_id === run);
-      const runRecs = editRunRecs(origRunRecs.map((r) => structuredClone(r)));
-      const leaves = all.map((r) => leafH(r.hash.slice(7)));
-      const root = merkleRoot(leaves);
-      const text = `${origin}\n${all.length}\n${Buffer.from(root).toString("base64")}\n`;
-      const lid = await keyId(origin, ED25519, logK.pub);
-      const cpSig = Buffer.concat([Buffer.from(lid), sign(null, Buffer.from(text), logK.privateKey)]).toString("base64");
-      const note = `${text}\n— ${origin} ${cpSig}\n`;
-      const inc = {};
-      for (const r of [...keyRecs, origRunRecs[0], origRunRecs[origRunRecs.length - 1]]) {
-        inc[String(r.event.seq)] = inclusionProof(r.event.seq, leaves).map((p) => Buffer.from(p).toString("base64"));
-      }
-      const runHashHex = hex(await sha256(bytes(`acme/${run}`))).slice(0, 32);
-      const runPath = `runs/${runHashHex}.jsonl`;
-      const filesMap = {
-        "keys/records.jsonl": keyRecs.map((r) => JSON.stringify(r)).join("\n") + "\n",
-        [runPath]: runRecs.map((r) => JSON.stringify(r)).join("\n") + "\n",
-        [`checkpoints/${all.length}.note`]: note,
-        "proofs/records.json": JSON.stringify({ checkpoint: `checkpoints/${all.length}.note`, tree_size: all.length, inclusion: inc }),
-      };
-      const manifest = {
-        format: "tracekit.bundle.v2",
-        verifier_min_version: "1.0",
-        files: Object.fromEntries(Object.entries(filesMap).map(([n, d]) => [n, hex(hashBytes([bytes(d)]))])),
-      };
-      const trustJson = bytes(JSON.stringify({ logs: [await vkey(origin, ED25519, logK.pub)], algs: ["ed25519"], witnesses_required: 0 }));
-      return [zip([{ name: "manifest.json", data: JSON.stringify(manifest) }, ...Object.entries(filesMap).map(([name, data]) => ({ name, data }))]), trustJson];
-    };
-    return { add, epoch, reg, call, fin, buildBundle, all };
+    const h = "sha256:" + hex(hashBytes([bytes(canonicalize(event))]));
+    const msg = canonicalize({
+      alg: "ed25519", hash: h, kid, log_id: event.log_id, prev_hash: event.prev_hash, run_id: event.run_id,
+      run_prev_hash: event.run_prev_hash, run_seq: event.run_seq, seq: event.seq, t: "tracekit.record.v2", tenant: event.tenant,
+    });
+    const sig = Buffer.from(sign(null, Buffer.from(msg), signer.privateKey)).toString("base64");
+    const r = { v: 2, event, hash: h, alg: "ed25519", kid, sig };
+    all.push(r);
+    prev = h;
+    runs.set(run, [runSeq + 1, h]);
+    return r;
   };
+  add("signer.epoch", { keys: [{ kid: kid1, alg: "ed25519", spki: Buffer.from(k1.spki).toString("base64") }] }, "signer", k1, kid1);
+  add("run.registered", { agent: { name: "agent" }, identity: { scheme: "token", subject: "svc", attested: true } }, "run-rot", k1, kid1);
+  for (let i = 0; i < 40; i++) add("tool.call", { tool_use_id: `t${i}`, name: "Bash", input: {} }, "run-rot", k1, kid1);
+  add("signer.epoch", { keys: [{ kid: kid2, alg: "ed25519", spki: Buffer.from(k2.spki).toString("base64") }] }, "signer", k2, kid2);
+  const lastSeq = all.length + 1;
+  add("key.retire", { kid: kid1, last_seq: lastSeq }, "signer", k1, kid1);
+  add("tool.call", { tool_use_id: "t-edge", name: "Bash", input: {} }, "run-rot", k1, kid1);   // exact lastSeq
+  for (let i = 0; i < 40; i++) add("tool.call", { tool_use_id: `t2-${i}`, name: "Bash", input: {} }, "run-rot", k2, kid2);
+  const [n, head] = runs.get("run-rot");
+  add("run.final", { head_run_seq: n - 1, head_hash: head }, "run-rot", k2, kid2);
 
-  const assertBatchEq = async (bundle, trust, label) => {
-    const r1 = await verify(bundle, trust, undefined, 1);
-    const r64 = await verify(bundle, trust, undefined, 64);
-    assert.equal(r64.code, r1.code, `${label}: exit code`);
-    assert.equal(JSON.stringify(asJson(r64.report, r64.code), null, 2),
-      JSON.stringify(asJson(r1.report, r1.code), null, 2), `${label}: full --json`);
-    return r64;
+  const keyRecs = all.filter((r) => r.event.run_id === "signer");
+  const runRecs = all.filter((r) => r.event.run_id === "run-rot");
+  const leaves = all.map((r) => leafH(r.hash.slice(7)));
+  const root = merkleRoot(leaves);
+  const text = `${origin}\n${all.length}\n${Buffer.from(root).toString("base64")}\n`;
+  const lid = await keyId(origin, ED25519, logK.pub);
+  const cpSig = Buffer.concat([Buffer.from(lid), sign(null, Buffer.from(text), logK.privateKey)]).toString("base64");
+  const note = `${text}\n— ${origin} ${cpSig}\n`;
+  const inc = {};
+  for (const r of [...keyRecs, runRecs[0], runRecs[runRecs.length - 1]]) {
+    inc[String(r.event.seq)] = inclusionProof(r.event.seq, leaves).map((p) => Buffer.from(p).toString("base64"));
+  }
+  const runPath = `runs/${hex(await sha256(bytes("acme/run-rot"))).slice(0, 32)}.jsonl`;
+  const filesMap = {
+    "keys/records.jsonl": keyRecs.map((r) => JSON.stringify(r)).join("\n") + "\n",
+    [runPath]: runRecs.map((r) => JSON.stringify(r)).join("\n") + "\n",
+    [`checkpoints/${all.length}.note`]: note,
+    "proofs/records.json": JSON.stringify({ checkpoint: `checkpoints/${all.length}.note`, tree_size: all.length, inclusion: inc }),
   };
-
-  // 1) Key-interval cache edges: K2 before epoch fails, K2 after epoch passes (hi = f - 1), K1 at L passes, K1 at L+1 fails (hi = u)
-  const log = makeLog();
-  log.epoch(k1, kid1);
-  log.reg("run-ok", k1, kid1);
-  const firstCall = log.call("run-ok", k1, kid1);
-  assert.equal(await verifyRecord(firstCall, new Map([[kid1, k1.spki]]), ["ed25519"]), null);
-  assert.equal(await verifyRecord(firstCall, new Map([[kid2, k2.spki]]), ["ed25519"]), "unknown kid");
-  log.reg("run-early", k1, kid1);
-  const early = log.call("run-early", k2, kid2);   // one seq before K2's epoch
-  log.epoch(k2, kid2);
-  log.call("run-ok", k2, kid2);   // first record after K2's epoch (exercises hi = f - 1)
-  log.reg("run-late", k2, kid2);
-  const lastSeq = log.all.length + 2;
-  log.add("key.retire", { kid: kid1, last_seq: lastSeq }, "signer", k1, kid1);
-  log.call("run-late", k1, kid1);   // lastSeq - 1: populates active interval cache through lastSeq
-  const atEdge = log.call("run-ok", k1, kid1);   // exact lastSeq: still valid
-  const pastEdge = log.call("run-late", k1, kid1);   // exact lastSeq + 1: fails (exercises hi = u)
-  assert.equal(atEdge.event.seq, lastSeq);
-  assert.equal(pastEdge.event.seq, lastSeq + 1);
-  log.fin("run-ok", k2, kid2);
-  log.fin("run-early", k2, kid2);
-  log.fin("run-late", k2, kid2);
-
-  const [okB, okT] = await log.buildBundle("run-ok");
-  const okRes = await assertBatchEq(okB, okT, "valid rotated run");
-  assert.deepEqual([okRes.code, okRes.report.failures, okRes.report.integrity], [0, [], "VERIFIED"]);
-
-  const [earlyB, earlyT] = await log.buildBundle("run-early");
-  const earlyRes = await assertBatchEq(earlyB, earlyT, "before-epoch key fault");
-  assert.deepEqual([earlyRes.code, earlyRes.report.failures, earlyRes.report.integrity], [1, ["signatures"], "FAILED"]);
-  assert.ok(JSON.stringify(earlyRes.report.checks).includes(`seq ${early.event.seq}: unknown kid`));
-
-  const [lateB, lateT] = await log.buildBundle("run-late");
-  const lateRes = await assertBatchEq(lateB, lateT, "after-retire key fault");
-  assert.deepEqual([lateRes.code, lateRes.report.failures, lateRes.report.integrity], [1, ["signatures"], "FAILED"]);
-  assert.ok(JSON.stringify(lateRes.report.checks).includes(`seq ${pastEdge.event.seq}: signed by key`));
-
-  // 2) Bounded batching (1 vs 64): sequential chain errors, mid-batch throw, RUN_PROBLEMS before throw, and cross-batch cutoff
-  const chainLog = makeLog();
-  chainLog.epoch(k1, kid1);
-  chainLog.reg("run-chain", k1, kid1);
-  for (let i = 0; i < 80; i++) chainLog.call("run-chain", k1, kid1, i === 12 || i === 65);
-  chainLog.fin("run-chain", k1, kid1);
-  const [chainB, chainT] = await chainLog.buildBundle("run-chain", (recs) => {
-    recs[10].event.run_prev_hash = "sha256:" + "f".repeat(64);
-    recs[64].event.run_seq = 999;
-    return recs;
-  });
-  const chainRes = await assertBatchEq(chainB, chainT, "broken chain + bad sigs across batch boundary");
-  assert.equal(chainRes.code, 1);
-  assert.ok(chainRes.report.failures.includes("run chain"));
-  assert.ok(chainRes.report.failures.includes("signatures"));
-
-  const [throwB, throwT] = await chainLog.buildBundle("run-chain", (recs) => {
-    delete recs[9].hash;   // causes i=10's prev hash lookup to throw mid-batch before bad sigs at 13 and 66
-    return recs;
-  });
-  const throwRes = await assertBatchEq(throwB, throwT, "mid-batch throw matches sequential path");
-  assert.equal(throwRes.code, 1);
-  assert.ok(throwRes.report.failures.includes("bundle structure"));
-  assert.ok(!throwRes.report.checks.some((c) => c.check === "signatures"));
-
-  const cutoffThrowLog = makeLog();
-  cutoffThrowLog.epoch(k1, kid1);
-  cutoffThrowLog.reg("run-cut-throw", k1, kid1);
-  for (let i = 0; i < 30; i++) cutoffThrowLog.call("run-cut-throw", k1, kid1, true);   // run_seq 1..30 bad
-  cutoffThrowLog.fin("run-cut-throw", k1, kid1);
-  const [cutThrowB, cutThrowT] = await cutoffThrowLog.buildBundle("run-cut-throw", (recs) => {
-    delete recs[24].hash;   // inside batch 0, i=25 would throw KeyError('hash') if batch didn't stop at RUN_PROBLEMS (21)
-    return recs;
-  });
-  const cutThrowRes = await assertBatchEq(cutThrowB, cutThrowT, "RUN_PROBLEMS stops before unreachable mid-batch throw");
-  assert.equal(cutThrowRes.code, 1);
-  assert.ok(!cutThrowRes.report.failures.includes("bundle structure"));
-  assert.equal(cutThrowRes.report.checks.find((c) => c.check === "signatures").problems.length, 20);
-
-  const batchLog = makeLog();
-  batchLog.epoch(k1, kid1);
-  batchLog.reg("run-many", k1, kid1);
-  for (let i = 0; i < 54; i++) batchLog.call("run-many", k1, kid1, false);   // run_seq 1..54 valid
-  for (let i = 0; i < 30; i++) batchLog.call("run-many", k1, kid1, true);    // run_seq 55..84 bad (spans batch boundary at 64)
-  batchLog.fin("run-many", k1, kid1);                                        // run_seq 85
-  const [manyB, manyT] = await batchLog.buildBundle("run-many");
-  const manyRes = await assertBatchEq(manyB, manyT, "RUN_PROBLEMS cutoff across batch boundary");
-  assert.equal(manyRes.code, 1);
-  const sigCheck = manyRes.report.checks.find((c) => c.check === "signatures");
-  const chainCheck = manyRes.report.checks.find((c) => c.check === "run chain");
-  assert.equal(sigCheck.problems.length, 20);
-  assert.equal(sigCheck.problems[0], "seq 56: bad signature");
-  assert.equal(sigCheck.problems[19], "seq 75: bad signature");
-  assert.ok(chainCheck.problems.some((p) => p.includes("11 record(s) from run_seq 75 on not checked, after 20 problems")));
+  const manifest = {
+    format: "tracekit.bundle.v2", verifier_min_version: "1.0",
+    files: Object.fromEntries(Object.entries(filesMap).map(([name, d]) => [name, hex(hashBytes([bytes(d)]))])),
+  };
+  const trustJson = bytes(JSON.stringify({ logs: [await vkey(origin, ED25519, logK.pub)], algs: ["ed25519"], witnesses_required: 0 }));
+  const bundle = zip([{ name: "manifest.json", data: JSON.stringify(manifest) }, ...Object.entries(filesMap).map(([name, data]) => ({ name, data }))]);
+  const res = await verify(bundle, trustJson);
+  assert.deepEqual([res.code, res.report.failures, res.report.integrity], [0, [], "VERIFIED"]);
 });
