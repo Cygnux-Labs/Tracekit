@@ -540,6 +540,72 @@ test("label patterns (rx.ts): RE2's reading in linear time, within a budget that
   assert.throws(() => slow.search("a".repeat(41), new Budget(10)), Spent);
 });
 
+test("compiled schema matches reference interpreter, rejects unknown keywords, and handles recursive $ref", async () => {
+  const { checkSchema, compileSchema, validateEvent, validateEventRef } = await import("../dist/verify/schema.js");
+  const H = "sha256:" + "0".repeat(64);
+  const base = (overrides = {}) => ({
+    schema_version: "tracekit.event.v2",
+    id: "0".repeat(32),
+    seq: 1,
+    prev_hash: H,
+    ts: "2026-10-09T12:00:00.000000Z",
+    run_id: "run-1",
+    agent_id: "main",
+    parent_id: null,
+    source: "signer",
+    type: "tool.call",
+    data: { tool_use_id: "t1", name: "Bash", input: {} },
+    tenant: "acme",
+    log_id: "0".repeat(32),
+    run_seq: 1,
+    run_prev_hash: H,
+    ...overrides,
+  });
+  const astral = "😀".repeat(65);   // 65 code points, 130 UTF-16 code units
+  const cases = [
+    [base(), new WeakMap()],
+    [base({ type: "policy.decision", data: { tool_use_id: "t1", decision: "allow", rule_ids: [] } }), new WeakMap()],
+    [base({ type: "key.retire", data: { kid: H, last_seq: 9 } }), new WeakMap()],
+    [base({ type: "unknown.type", data: {} }), new WeakMap()],
+    [base({ type: 123 }), new WeakMap()],
+    [(() => { const e = base(); delete e.type; return e; })(), new WeakMap()],
+    [base({ extra_field: 1 }), new WeakMap()],
+    [base({ seq: -1 }), new WeakMap()],
+    [base({ id: "not-hex" }), new WeakMap()],
+    [base({ data: { tool_use_id: "t1" } }), new WeakMap()],
+    [base({ run_id: astral }), new WeakMap()],
+    [base({ agent_id: "😀".repeat(32) }), new WeakMap()],
+    ["not-an-object", new WeakMap()],
+  ];
+  // Float-token integer exclusion via Floats WeakMap
+  const fl = new WeakMap();
+  const floatEvent = strictParse(JSON.stringify(base()).replace('"seq":1', '"seq":1.0'), fl);
+  cases.push([floatEvent, fl]);
+  for (const [ev, floats] of cases) {
+    assert.deepEqual(validateEvent(ev, floats), validateEventRef(ev, floats));
+  }
+  const badSchema = { type: "string", maxLenght: 3 };
+  assert.throws(() => checkSchema("abcd", badSchema, badSchema, "v", [], false, new WeakMap()), /maxLenght/);
+  assert.throws(() => compileSchema(badSchema, badSchema, "v"), /maxLenght/);
+  const rec = {
+    $defs: {
+      node: {
+        type: "object",
+        properties: { v: { type: "integer" }, next: { $ref: "#/$defs/node" } },
+        additionalProperties: false,
+      },
+    },
+    $ref: "#/$defs/node",
+  };
+  const fn = compileSchema(rec, rec, "root");
+  for (const sample of [{ v: 1, next: { v: 2 } }, { v: 1, next: { v: "bad" } }]) {
+    const eFast = [], eRef = [];
+    fn(sample, "root", eFast, false, new WeakMap());
+    checkSchema(sample, rec, rec, "root", eRef, false, new WeakMap());
+    assert.deepEqual(eFast, eRef);
+  }
+});
+
 test("verifyRecord kid Map, key-interval cache edges, and RUN_PROBLEMS batch cutoff preserve exact verdicts and order", async () => {
   const { spkiKid } = await import("../dist/verify/primitives.js");
   const gen = () => {
