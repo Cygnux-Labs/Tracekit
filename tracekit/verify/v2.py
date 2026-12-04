@@ -1411,7 +1411,7 @@ def _verify(rep, manifest, files, trust, v1_ledger, v1_key, monitor_reports, rev
         bases = collections.Counter(str(e["data"]["parent_link"].get("basis"))[:16] for e in linked)
         contradicted = [f"seq {e['seq']}: run {str(e['run_id'])[:64]} claims call "
                         f"{str(e['data']['parent_link'].get('tool_call_id'))[:128]} of run "
-                        f"{str(e['data']['parent_link'].get('run_id'))[:64]}, which the signer saw is not its parent"
+                        f"{str(e['data']['parent_link'].get('run_id'))[:64]}, which the signer saw is not under that run's harness process"
                         for e in linked if e["data"]["parent_link"].get("contradicted") is True]
         rep.check("parent links", not contradicted,
                   f"{len(linked)} run(s) record the call that started them: "

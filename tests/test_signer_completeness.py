@@ -523,7 +523,7 @@ class TestConcurrentRun(Completeness):
         self.assertEqual(self.concurrent(second), [first["run_id"]])   # once
 
 
-class TestParentLink(TestConcurrentRun):
+class TestParentLink(Completeness):
     """run.registered's parent_link: the open call of another run that started this one, observed, ambiguous or only
     claimed. Under the shipped policy: PowerShell is `unknown`, an MCP server's exec tool `mcp`."""
 
@@ -534,12 +534,15 @@ class TestParentLink(TestConcurrentRun):
         super().open()
         self.s.policy = svc.load_policy(svc.DEFAULT_POLICY)
 
-    def child(self, pid=200, above=(PARENT,), started=None, **req):
+    def bound(self, pid, method="register_run", **req):
+        return TestConcurrentRun.bound(self, pid, method, **req)
+
+    def child(self, pid=200, above=(PARENT,), started=None, shell_started=None, **req):
         """register_run from harness process `pid`, started at `started` (default: later than any call decided so
         far; the kernel's clock is patched to read start times as Unix times), with a shell between it and each
         process in `above`, nearest first."""
         me = {"name": "claude", "exe": "/usr/bin/claude", "pid": pid, "start_time": started or time.time() + 5}
-        procs = [{"pid": 1}, me, {"pid": 150}, *above]
+        procs = [{"pid": 1}, me, {"pid": 150, "start_time": shell_started or me["start_time"]}, *above]
         with mock.patch.object(self.s, "_harnesses", ["claude"]), \
                 mock.patch.object(self.s, "_chain", lambda identity: procs), \
                 mock.patch.object(svc.harness_helper, "started_at", lambda start_time: start_time), \
@@ -624,6 +627,22 @@ class TestParentLink(TestConcurrentRun):
         self.assertEqual(self.links(before, after), [{"basis": "observed", "run_id": parent["run_id"],
                                                       "tool_call_id": "background"}, None])
 
+    def test_a_call_decided_after_the_command_that_ran_the_child_began_is_not_its_starter(self):
+        parent = self.bound(100)
+        run = {k: parent[k] for k in ("run_id", "run_token")}
+        self.shell(parent, 0, "bg")   # `make build && codex exec`: run in the background, it returns at once
+        starter = next(iter(self.s.log.runs[("default", parent["run_id"])]["decisions"].items()))
+        self.bound(100, "complete", **self.ev(run, 1, tool_call_id="bg", decision_id=starter[0], status="ok",
+                                              args_digest=event_hash({"tool": "Bash", "args": {}})))
+        self.shell(parent, 2, "npm-test")   # decided next and still open when the codex it started registers
+        began = time.time() - 30
+        starter[1]["at"] = began - 1
+        self.s.log.runs[("default", parent["run_id"])]["decisions"][
+            next(d for d, c in self.s.log.runs[("default", parent["run_id"])]["decisions"].items()
+                 if c["tool_call_id"] == "npm-test")]["at"] = began + 10
+        child = self.child(started=began + 20, shell_started=began)   # its command began after bg, before npm-test
+        self.assertEqual(self.links(child), [None])
+
     def test_no_open_shell_call_or_no_parent_above_is_no_link(self):
         parent = self.bound(100)
         nothing_open = self.child()
@@ -649,6 +668,7 @@ class TestParentLink(TestConcurrentRun):
     def test_a_claim_is_not_contradicted_when_the_claimed_runs_harness_is_anywhere_above(self):
         parent = self.bound(100)   # no open call: the signer links nothing, and the claim stands
         claim = {"run_id": parent["run_id"], "tool_call_id": "ls"}
+        self.bound(900)   # an open run on the nearer harness process, with no open call
         grandchild = self.child(above=(self.OTHER, self.PARENT), parent_claim=claim)   # the nearer run is another's
         # a child bound to its parent's harness (an unregistered binary such as codex under a claude-only binding)
         bound_to_parent = self.child(pid=100, started=1, above=(), parent_claim=claim)

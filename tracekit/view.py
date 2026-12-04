@@ -415,7 +415,7 @@ def _link_words(link):
     call = f"call {link['tool_call_id']} of run {link['run_id']}"
     if link["basis"] == "observed":
         return f"{call} (observed by the signer)"
-    return f"{call} (claimed by the caller, not proven" + ("; the signer saw this run is not its child)" if link.get("contradicted") else ")")
+    return f"{call} (claimed by the caller, not proven" + ("; the signer saw this run did not start under that run's harness process)" if link.get("contradicted") else ")")
 
 
 def _who(i):

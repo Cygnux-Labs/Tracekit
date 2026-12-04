@@ -14,6 +14,7 @@ signer's (find, match).
 import argparse
 import json
 import os
+import time
 import socket
 import socketserver
 import struct
@@ -62,13 +63,12 @@ def start_time(pid):
 
 
 def started_at(start_time):
-    """The Unix time a Linux process of kernel start time `start_time` (clock ticks since boot) started, up to a second
-    early (the boot time is whole seconds); None elsewhere."""
+    """The Unix time a Linux process of kernel start time `start_time` (clock ticks since boot) started, to a clock
+    tick; None elsewhere."""
     try:
-        with open("/proc/stat") as f:
-            boot = next(int(line.split()[1]) for line in f if line.startswith("btime "))
+        boot = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
         return boot + int(start_time) / os.sysconf("SC_CLK_TCK")
-    except (OSError, ValueError, StopIteration, TypeError):
+    except (OSError, ValueError, TypeError, AttributeError):
         return None
 
 

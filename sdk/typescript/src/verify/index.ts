@@ -580,7 +580,7 @@ async function check(rep: Report, manifest: J, files: Map<string, Uint8Array>, t
     const link = (e: any) => at(at(e, "data"), "parent_link");
     const contradicted = linked.filter((e) => get(link(e), "contradicted") === true).map((e) =>
       `seq ${e.seq}: run ${cut(str(get(e, "run_id")), 64)} claims call ${cut(str(get(link(e), "tool_call_id")), 128)} of run `
-      + `${cut(str(get(link(e), "run_id")), 64)}, which the signer saw is not its parent`);
+      + `${cut(str(get(link(e), "run_id")), 64)}, which the signer saw is not under that run's harness process`);
     rep.check("parent links", !contradicted.length, `${linked.length} run(s) record the call that started them: `
       + count(linked.map((e) => cut(str(get(link(e), "basis")), 16))).map(([k, n]) => `${k} ${n}`).join(", ")
       + `; ${contradicted.length} contradicted`, contradicted.slice(0, 20), true);

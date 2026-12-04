@@ -556,7 +556,7 @@ class Translate(unittest.TestCase):
         self.assertEqual([x["source"].split(" · started by ")[1] for x in starts], [
             "call c1 of run run-p (observed by the signer)",
             "call c1 of run run-p (claimed by the caller, not proven)",
-            "call c1 of run run-p (claimed by the caller, not proven; the signer saw this run is not its child)",
+            "call c1 of run run-p (claimed by the caller, not proven; the signer saw this run did not start under that run's harness process)",
             "one of 3 open calls (ambiguous: the signer could not tell which)"])
         runs = [view.review([v2rec(1, "run.registered", {"agent": {"name": "a"}, "identity": ident,
                                                          "signer_isolation": "separate-user", "parent_link": link})],

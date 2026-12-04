@@ -3774,26 +3774,28 @@ class SignerService:
 
         observed: the run's harness process descends from the harness process of an open run of this tenant (above
         its own, the nearest first), and that run has exactly one open call that can start a process
-        (PROCESS_CLASSES) and was decided before this harness process started; ambiguous: it has several, or several
+        (PROCESS_CLASSES) and was decided before the process just below the parent's harness process started; ambiguous: it has several, or several
         runs of that harness process are open, all listed, none picked; claimed: the caller names a run and call
         (`parent_claim`), which nothing here checks, `contradicted` when this signer knows that run and its harness
         process is nowhere in the caller's process chain. Without harness binding (no process chain) only a claim is
         recorded. None when there is neither."""
-        seen = {}
+        seen, started = {}, None
         if harness:
-            above = procs[[p["pid"] for p in procs].index(harness["pid"]) + 1:]
-            for p in above:
+            mine = [p["pid"] for p in procs].index(harness["pid"])
+            for i in range(mine + 1, len(procs)):
+                p = procs[i]
                 for key in self.log.live:
                     r = self.log.runs[key]
                     if (key[0] == tenant and key[1] != run_id and not r["closed"] and r.get("harness")
                             and tuple(r["harness"]) == (p["pid"], p.get("start_time"))):
                         seen[key[1]] = r
                 if seen:
+                    below = procs[i - 1]   # what the parent's harness spawned for its call; the call was decided first
+                    started = harness_helper.started_at(below.get("start_time"))
                     break
-        started = harness_helper.started_at(harness.get("start_time")) if harness else None
         open_calls = [(rid, c["tool_call_id"]) for rid, r in seen.items() for c in self._open_calls((tenant, rid), r)
                       if self.policy.tool_class(c.get("tool") or "") in PROCESS_CLASSES
-                      and (started is None or c.get("at") is None or c["at"] <= started + 1)]
+                      and (started is None or c.get("at") is None or c["at"] <= started)]
         if len(open_calls) == 1:
             return {"basis": "observed", "run_id": open_calls[0][0], "tool_call_id": open_calls[0][1]}
         if len(open_calls) > 1:
