@@ -16,6 +16,7 @@ import hashlib
 import json
 import logging
 import queue
+import re
 import secrets
 import threading
 import time
@@ -132,7 +133,9 @@ def approval(tenant, run_id, data, ts):
     """The signer's state for the approval an `approval.request` record (`data`, written at `ts`) opened. `agent`: the
     record's agent eligibility; `ai`: its `ai`, when the policy's approval_agent lists every rule it was held by (its
     precedent key); `via`: the gateway whose call it is; `escalated`: only people answer it now
-    (`escalation`: by whom and why); an answer adds `answered` (by, kind) and `answer` (its self_approved and person,
+    (`escalation`: by whom and why); a suggestion records `suggestion_mode` (enforce: the answer was held for an
+    unfixed model, including one the record marks shadow because of that); an answer
+    adds `answered` (by, kind) and `answer` (its self_approved and person,
     when the record has them); an agent approver's latest answer, deciding or not, `agent_answer` (decision, mode,
     by, its reason, an AI answer's `view`: the commitment to the view it answered, `precedent`: the first
     person's approval it named, and `answers`: the models' answers, and once a yes is taken back `revoked`: by whom,
@@ -305,7 +308,16 @@ def approver_state(set_, log, run, e, a, pop):
     # labels_of's inputs): when, last
     if typ == "run.label" or log.labels and log.labels.tried(e):
         set_(ag, "label_seqs", {**ag.get("label_seqs", {}), **dict.fromkeys(labels.requesters(run), e["seq"])})
-    if typ in ("approval", "approval.suggested") and ap and d.get("approver_kind") == "agent" and "relied_on" in d:
+    # a held answer (no fixed model) is mode shadow with demoted naming why (alias_held): status still lists it
+    # from suggestion_mode enforce, and it does not pin or drop the rule. A circuit-breaker suggestion is mode
+    # shadow with another demoted, or none, and that one does pin.
+    relied = d.get("relied_on") or {}
+    mode = relied.get("mode") if typ == "approval.suggested" else None
+    held = typ == "approval.suggested" and alias_held(relied.get("demoted"))
+    if mode and a is not None:
+        set_(a, "suggestion_mode", "enforce" if held else mode)
+    if typ in ("approval", "approval.suggested") and ap and d.get("approver_kind") == "agent" and "relied_on" in d \
+            and mode != "enforce" and not held:
         for r in ap["key"]["rules"]:   # what answered: a change of it runs in shadow until a person enables the rule
             k = f"{tenant}\0{r}"
             pin, changed = repinned(ag["pins"].get(k), pinned(d))
@@ -422,6 +434,102 @@ def repinned(old, new):
     if old[:3] != new[:3] or any(m in ids and ids[m] != i for m, i in new[4].items()):
         return new, True
     return new[:4] + [{**ids, **new[4]}], False
+
+
+# a hosted answer's model name. [0-9] and \Z: \d matches fullwidth digits, and $ a trailing newline.
+_DATED = re.compile(r"-(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{8})\Z")
+_NUMBERED = re.compile(r"-[0-9]{3}\Z")
+# lean: families whose dateless id is the snapshot, from the 4.6 generation on. Update the families when Anthropic
+# ships one. https://platform.claude.com/docs/en/about-claude/models/overview — dateless ids from 4.6 on are the
+# snapshot (claude-fable-5-2, claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5); before that the undated name
+# (claude-sonnet-4-5, claude-opus-4-5, claude-haiku-4-5) aliases a dated id. The shape is
+# claude-{family}-{major}[-{minor}]: https://platform.claude.com/docs/en/about-claude/models/model-ids-and-versions
+# no IGNORECASE: Claude ids are lowercase. Python's re would also fold s to ſ (U+017F) and k to K (U+212A).
+_CLAUDE_FIXED = re.compile(
+    r"claude-(?:fable|haiku|mythos|opus|sonnet)-(?:(?:[5-9]|[1-9][0-9]+)(?:-[0-9]+)?|4-(?:[6-9]|[1-9][0-9]+))\Z")
+# identity() joins the answer's model and system_fingerprint with one space. Direct.show's digest is
+# "ollama:sha256:" and 64 hex digits, and that digest is also recorded on its own. Only those two strings.
+_OLLAMA_IDENT = re.compile(r"(?:\S+ )?ollama:sha256:[0-9a-f]{64}\Z")
+# OpenAI answers these with a dated snapshot (gpt-4o -> gpt-4o-2024-08-06). -latest is not one of them.
+_OPENAI_ALIAS = re.compile(r"(?:gpt-4o|gpt-4\.1|gpt-5|o[1-9])(?:-(?:mini|nano|pro))?\Z")
+
+
+def fixed_model(name):
+    """Whether a hosted model name is a fixed snapshot: a `-YYYY-MM-DD` or `-YYYYMMDD` suffix, a `-NNN` suffix on a
+    Gemini model, or a dateless Claude id from the 4.6 generation on (`claude-opus-5-5`, `claude-sonnet-4-6`: that id
+    is the snapshot). A Claude alias of a dated id (`claude-sonnet-4-5`), `-latest`, a bare name and any shape this
+    doesn't know are not. An Ollama model is pinned by its `/api/show` digest, not by this."""
+    if not isinstance(name, str) or not name:
+        return False
+    if _DATED.search(name):
+        return True
+    base = name.rsplit("/", 1)[-1]
+    if _CLAUDE_FIXED.fullmatch(base):
+        return True
+    return base.lower().startswith("gemini") and _NUMBERED.search(name) is not None
+
+
+def openai_alias(name):
+    """Whether `name` is an OpenAI alias the API answers with a dated snapshot (`gpt-4o` answers
+    `gpt-4o-2024-08-06`), so configuring it is not an alias warning. `-latest` is a moving alias the answer may echo."""
+    if not isinstance(name, str) or name.lower().endswith("-latest"):
+        return False
+    return _OPENAI_ALIAS.fullmatch(name.rsplit("/", 1)[-1]) is not None
+
+
+def hosted_name(ident):
+    """The model name a hosted answer's identity leads with, or None: no identity, an Ollama `/api/show` digest
+    (the digest alone, or `model` then that digest, as identity() records it), a fingerprint with no model name, or
+    a leading space. A fingerprint is never a model name: identity() returns None when the response has no model, so
+    one such as `x-20250101` is not this string, and an `fp_` fingerprint that is the whole identity is not a name
+    either. `ollama:` elsewhere in a fingerprint is still a hosted name."""
+    if not isinstance(ident, str) or not ident or _OLLAMA_IDENT.fullmatch(ident):
+        return None
+    name, _, rest = ident.partition(" ")
+    # no model half, and the whole string is a fingerprint (OpenAI's fp_ prefix). Any other fingerprint is not a
+    # name either: identity() does not put it here when the response named no model.
+    return None if not name or (not rest and name.startswith("fp_")) else name
+
+
+# the escalation's reason and relied_on.demoted when a yes named no fixed model. Not a circuit-breaker sentence.
+_HELD_FOR = (", not a fixed model: a person decides; name a fixed model or set "
+             "`approval_agent.allow_alias`")
+
+
+def alias_hold_reason(name):
+    """Why a yes that named `name` ("" when it named no model) does not decide: the escalation's reason and
+    `relied_on.demoted`. The circuit breaker's demoted text does not match (alias_held)."""
+    return f"the answer named {name or 'nothing'}{_HELD_FOR}"
+
+
+def alias_held(demoted):
+    """Whether `demoted` is alias_hold_reason: the answer was held, so the rule stays unpinned."""
+    return isinstance(demoted, str) and demoted.startswith("the answer named ") and demoted.endswith(_HELD_FOR)
+
+
+def alias_name(demoted):
+    """The model alias_hold_reason names, or None when `demoted` is not that sentence."""
+    if not alias_held(demoted):
+        return None
+    return demoted[len("the answer named "):-len(_HELD_FOR)] or None
+
+
+def hold_alias(answers, allow_alias=False):
+    """None when an AI-approver answer may decide, else the model name that isn't a fixed snapshot (`""` when an
+    answer named no model). Every answer must lead with a fixed model, or be exactly the Ollama digest form. A missing
+    identity, a fingerprint alone and a leading space hold. No answers is not this hold (a yes still needs two).
+    `allow_alias`: a name that is present may decide; a missing name still holds."""
+    if not answers:
+        return None
+    for a in answers:
+        ident = a.get("identity") if isinstance(a, dict) else None
+        if isinstance(ident, str) and _OLLAMA_IDENT.fullmatch(ident):
+            continue
+        name = hosted_name(ident)
+        if name and (allow_alias or fixed_model(name)):
+            continue
+        return name or ""
+    return None
 
 
 def new_contain():

@@ -41,7 +41,9 @@ OPS = CallerIdentity("token", "ops", True)
 INDEX = "PIP_CONFIG_FILE=/dev/null pip install --isolated --index-url https://pypi.internal/simple {}"
 # a hold of a reviewed rule alone that sends nothing: after a secret read, an install (a send) is also TK-Q001's
 HELD = "$X run"
-TWO = {"answers": [{"model": "m-a", "decision": "approve"}, {"model": "m-b", "decision": "approve"}]}
+# identities a fixed model leads (pipeline.hold_alias): an answer that names no model is a person's
+TWO = {"answers": [{"model": "m-a", "decision": "approve", "identity": "claude-opus-5-5"},
+                   {"model": "m-b", "decision": "approve", "identity": "gpt-4o-2024-08-06"}]}
 _ids = itertools.count()
 
 
@@ -361,8 +363,8 @@ class TestPrecedent(Case):
         out = self.ai(aid)   # an always-approve reviewer, two keys
         self.assertEqual((out["state"], out.get("escalated")), ("requested", True))
         aid, _ = self.ask()
-        self.assertEqual(self.ai(aid, "reject", ai={"answers": [{"model": "m", "decision": "reject"}]})["state"],
-                         "rejected")
+        self.assertEqual(self.ai(aid, "reject", ai={"answers": [{"model": "m", "decision": "reject",
+                                                                "identity": "claude-opus-5-5"}]})["state"], "rejected")
 
     def test_what_counts_when_the_ai_answers_not_when_it_was_asked(self):
         p = self.precedent()
@@ -961,8 +963,10 @@ class TestVeto(Case):
 class TestTwoKeys(Case):
     def test_a_yes_needs_two_answers_that_agree(self):
         self.precedent()
-        for answers in ([{"model": "m", "decision": "approve"}], [{"model": "m", "decision": "approve"},
-                                                                  {"model": "n", "decision": "reject"}], None):
+        one = {"identity": "claude-opus-5-5"}
+        for answers in ([{"model": "m", "decision": "approve", **one}],
+                        [{"model": "m", "decision": "approve", **one}, {"model": "n", "decision": "reject", **one}],
+                        None):
             with self.subTest(answers):
                 aid, _ = self.ask()
                 out = self.ai(aid, ai=answers and {"answers": answers})
@@ -1979,7 +1983,9 @@ class FakeModel:
         a = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
         if isinstance(a, Exception):
             raise a
-        return {"type": "message", "stop_reason": "end_turn", "content": [{"type": "text", "text": json.dumps(a)}]}
+        # the answer names a fixed model, as Anthropic answers claude-opus-5-5: a response with no model is a person's
+        return {"type": "message", "stop_reason": "end_turn", "model": "claude-opus-5-5",
+                "content": [{"type": "text", "text": json.dumps(a)}]}
 
 
 def said(decision, reason="r"):
@@ -2159,14 +2165,17 @@ class TestYourKey(unittest.TestCase):
         path = os.path.join(self.d, "reviewer.yaml")
         with open(path, "w") as f:
             f.write(f"signer: /s.sock\nurl: {url}\n")
-        self.assertEqual([r["status"] for r in doctor.reviewer_checks(path)], ["ok", "ok"])
+        rows = doctor.reviewer_checks(path)
+        self.assertEqual([r["status"] for r in rows], ["ok", "ok", "warn"])
+        self.assertIn("person at once", rows[2]["detail"])
         with mock.patch.object(reviewer, "listeners", lambda port: [os.geteuid() + 1]):
             with contextlib.redirect_stderr(io.StringIO()) as err, \
                     mock.patch.object(reviewer.time, "sleep", side_effect=AssertionError("it served")):
                 self.assertEqual(reviewer.main(["serve", "--config", path]), 2)
             self.assertIn("not the reviewer's user", err.getvalue())
             rows = doctor.reviewer_checks(path)
-        self.assertEqual([(r["id"], r["status"]) for r in rows], [("D-REVIEWER-CONFIG", "ok"), ("D-REVIEWER-MODEL", "fail")])
+        self.assertEqual([(r["id"], r["status"]) for r in rows], [("D-REVIEWER-CONFIG", "ok"), ("D-REVIEWER-MODEL", "fail"),
+                                                                  ("D-REVIEWER-ALIAS", "warn")])
         os.chmod(path, 0o666)
         [row] = doctor.reviewer_checks(path)
         self.assertEqual((row["id"], row["status"]), ("D-REVIEWER-CONFIG", "fail"))
@@ -2187,6 +2196,30 @@ class TestYourKey(unittest.TestCase):
             got = reviewer.judge(reviewer.Direct(url), "", {"approval_id": "a"}, True, ("q", "q"))
         self.assertEqual((got[0], got[2]), ("escalate", None))
         self.assertIn("changed during the call", "".join(logs.output))
+
+    def test_a_remote_providers_ollama_fingerprint_cannot_decide(self):
+        """Only the reviewer's /api/show on loopback may record an ollama: digest. A provider's own is dropped, on a
+        remote endpoint and on loopback when /api/show didn't return one, so it cannot make an alias decide."""
+        forged = "ollama:sha256:" + "ab" * 32
+        digest = "ollama:sha256:" + "cd" * 32
+        body = {"choices": [{"message": {"content": json.dumps({"decision": "approve", "reason": "fine"})}}],
+                "model": "llama3", "system_fingerprint": forged}
+        with mock.patch.object(reviewer, "post", return_value=dict(body)):
+            remote = reviewer.Direct("https://llm.example/v1/chat/completions", self.key)("", {}, "llama3")
+        self.assertIsNone(remote.get("system_fingerprint"))
+        self.assertEqual(reviewer.identity(remote), "llama3")
+        self.assertEqual(pipeline.hold_alias([{"model": "llama3", "decision": "approve",
+                                               "identity": reviewer.identity(remote)}]), "llama3")
+        with mock.patch.object(reviewer, "post", return_value=dict(body)), \
+                mock.patch.object(reviewer.Direct, "show", return_value=digest):
+            local = reviewer.Direct("http://127.0.0.1:9/v1/chat/completions")("", {}, "llama3")
+        self.assertEqual(local["system_fingerprint"], digest)
+        with mock.patch.object(reviewer, "post", return_value=dict(body)), \
+                mock.patch.object(reviewer.Direct, "show", return_value=None):
+            quiet = reviewer.Direct("http://127.0.0.1:9/v1/chat/completions")("", {}, "llama3")
+        self.assertIsNone(quiet.get("system_fingerprint"))
+        self.assertEqual(reviewer.drop_ollama_fingerprint({"model": "llama3", "system_fingerprint": forged}),
+                         {"model": "llama3"})
 
 
 class As:

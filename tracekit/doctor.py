@@ -109,7 +109,10 @@ def report(results, as_json=False, verbose=False):
         print(json.dumps(results, indent=2))
     else:
         head = verdict(results)
-        shown = results if verbose else [] if head == DEV_OK else [r for r in results if r["status"] in (WARN, FAIL)]
+        # D-REVIEWER-ALIAS info (allow_alias on) is the switch a person set: say it without --verbose
+        shown = results if verbose else [] if head == DEV_OK else [
+            r for r in results if r["status"] in (WARN, FAIL)
+            or r["id"] == "D-REVIEWER-ALIAS" and r["status"] == INFO]
         print(head)
         for r in shown:
             print(f"{r['status'] if r['status'] in (OK, INFO) else r['status'].upper():<6}{r['detail']}  ({r['id']})"
@@ -164,11 +167,17 @@ def _google_re2_wheel_expected():
     return True
 
 
-def reviewer_checks(path):
+def reviewer_checks(path, config=None):
     """The AI reviewer's own checks of its reviewer.yaml `path`, as the user doctor runs as (the reviewer's: docs/
     approvals.md#the-ai-approver): D-REVIEWER-CONFIG, it loads, and it, its folder, `state_file` and `key_file` are that
     user's or root's and not writable by group or others (reviewer.load); D-REVIEWER-MODEL, a model server on this
-    machine's loopback listens as that user or root (reviewer.endpoint_problem)."""
+    machine's loopback listens as that user or root (reviewer.endpoint_problem); D-REVIEWER-ALIAS, a hosted model name
+    that isn't a fixed snapshot (a dateless Claude id from the 4.6 generation on is fixed, such as claude-opus-5-5;
+    claude-sonnet-4-5 is an alias of a dated id; an OpenAI alias such as gpt-4o is not a warning), and whether the
+    policy's approval_agent.allow_alias is on (reviewer.alias_check). With allow_alias on, that info row is listed
+    without --verbose.
+    `config` is a signer.yaml, as `tracekit doctor --config`; the alias check reads that policy, else the one
+    doctor.collect loads."""
     from . import reviewer
     try:
         cfg = reviewer.load(path)
@@ -178,18 +187,20 @@ def reviewer_checks(path):
                        "state_file and key_file to that user and chmod go-w them")]
     target = cfg.get("url") or cfg["gateway"]
     why = reviewer.endpoint_problem(target)
+    alias = reviewer.alias_check(cfg, config)
     return [result("D-REVIEWER-CONFIG", OK, f"{path} loads, and it and the files it names are this user's or root's, "
                    "not writable by group or others"),
             result("D-REVIEWER-MODEL", OK if not why else FAIL, why or (
                 f"{target} listens as this user or root" if reviewer.loopback(target) else
                 f"{target} is off this machine, called over https with a key or token"),
                 "run the model server as the reviewer's user, its model files owned by that user; or use an endpoint "
-                "off this machine with a key")]
+                "off this machine with a key"),
+            result("D-REVIEWER-ALIAS", alias[0], alias[1], alias[2])]
 
 
 def main(config=None, as_json=False, k8s=False, manifests=None, issuer_key=None, reviewer=None, verbose=False):
     if reviewer:
-        return report(reviewer_checks(reviewer), as_json, verbose)
+        return report(reviewer_checks(reviewer, config), as_json, verbose)
     if not (k8s or manifests):
         return report(collect(config, issuer_key), as_json, verbose)
     out = k8s_checks(*load_manifests(manifests)) if manifests else in_pod()

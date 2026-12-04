@@ -2444,6 +2444,16 @@ class Report(unittest.TestCase):
             doctor.report([doctor.result("D-0", "ok", "fine", ""), doctor.result("D-1", "warn", "hm", "")], verbose=True)
         self.assertEqual(out.getvalue().splitlines(), ["OK with 1 warning of 2 checks", "ok    fine  (D-0)", "WARN  hm  (D-1)"])
 
+    def test_an_alias_info_row_is_listed_without_verbose(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            doctor.report([doctor.result("D-REVIEWER-CONFIG", "ok", "loads", ""),
+                           doctor.result("D-REVIEWER-ALIAS", "info", "allow_alias is on", "")])
+        text = out.getvalue()
+        self.assertIn("allow_alias is on", text)
+        self.assertIn("(D-REVIEWER-ALIAS)", text)
+        self.assertNotIn("allow_alias is on", text.splitlines()[0])
+
     def test_exit_codes(self):
         """Warnings alone exited 2, so a dev setup, which warns that it is one, always looked broken."""
         self.assertEqual(self.run_report(["ok", "ok"])[0], 0)
