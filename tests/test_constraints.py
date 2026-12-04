@@ -487,7 +487,7 @@ class Grammar(unittest.TestCase):
                                "update me when done", "what did you change", "Explain billing.py to me.",
                                "I'll fix it myself later.", "the changes broke the tests", "your edits broke it",
                                "fix it, bob said", "alice, fix it", "fix it, i guess", "fix it\nwait no", "Update.",
-                               "edit",
+                               "edit", "update and", "Update and push", "fix and then",
                                "editing billing.py breaks tests", "to fix this you'd need to rewrite the parser",
                                "ok go ahead", "proceed", "fix: update the totals", "could you fix it?"), False),
                 ("billing.py", ("The bug is not in billing.py.", "pls dont edit anything, just read billing.py",

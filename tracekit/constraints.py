@@ -933,7 +933,7 @@ def _permission(tokens):
             out.append(("no_push", None))
         elif verb in LIFT_NET and (set(after) & NETWORK or verb in ("download", "curl")) and not files:
             out.append(("no_network", None))
-        elif verb in LIFT_CHANGE and not set(after) & NETWORK and (after or i or head or len(steps) > 0):
+        elif verb in LIFT_CHANGE and not set(after) & NETWORK and (after or i or head):
             out.append(("keep_away", norm(files[0])) if files else ("read_only", None))
         else:
             return []   # a change verb alone ("Update.", a heading) is no permission; "ok fix", "fix it" are
