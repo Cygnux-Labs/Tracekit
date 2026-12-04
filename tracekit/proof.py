@@ -612,16 +612,17 @@ def _exchange_tool_outputs(records, opened_vault):
 
 @functools.lru_cache(maxsize=1)
 def _git_commit_scopes():
-    """Return `(root_scope, commit_scope)` from `policy2/grammars/git.json`, adding `-h`/`--help`."""
-    table = grammar.table("git")
-    cmds = table.get("commands") if isinstance(table, dict) else None
-    root = cmds.get("") if isinstance(cmds, dict) else None
-    commit = cmds.get("commit") if isinstance(cmds, dict) else None
-    root_f = root.get("f") if isinstance(root, dict) else None
-    commit_f = commit.get("f") if isinstance(commit, dict) else None
-    root_scope = dict(root_f) if isinstance(root_f, dict) else {}
-    commit_scope = {**commit_f, "-h": "--help", "--help": 0} if isinstance(commit_f, dict) else {"-h": "--help", "--help": 0}
-    return root_scope, commit_scope
+    """Return `(root_scope, commit_scope)` from `policy2/grammars/git.json`, or `None` if missing/malformed."""
+    try:
+        table = grammar.table("git")
+        cmds = table["commands"]
+        root_f = cmds[""]["f"]
+        commit_f = cmds["commit"]["f"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(root_f, dict) or not isinstance(commit_f, dict):
+        return None
+    return dict(root_f), {**commit_f, "-h": "--help", "--help": 0}
 
 
 def _resolve_git_opt(scope, spelling, *, allow_prefix=True):
@@ -644,7 +645,10 @@ def _resolve_git_opt(scope, spelling, *, allow_prefix=True):
 
 def _has_git_commit(cmd):
     """Whether any simple command in `cmd` invokes `git commit` (excluding dry-run/short/long/porcelain/null/help)."""
-    root_scope, commit_scope = _git_commit_scopes()
+    scopes = _git_commit_scopes()
+    if scopes is None:
+        return False
+    root_scope, commit_scope = scopes
     for words in findings_text.simple_commands(cmd):
         prog, args, _ = findings_text.command_argv(words)
         if prog != "git":
@@ -655,7 +659,10 @@ def _has_git_commit(cmd):
             if arg.startswith("--"):
                 name, eq, _ = arg.partition("=")
                 got = _resolve_git_opt(root_scope, name, allow_prefix=False)
-                if got is None or got[0] in _GIT_INFO_OPTS or (got[0] == "--exec-path" and not eq):
+                if got is None:
+                    j += 1
+                    continue
+                if got[0] in _GIT_INFO_OPTS or (got[0] == "--exec-path" and not eq):
                     skipped_subcmd = True
                     break
                 j += 2 if (got[1] == 1 and not eq) else 1

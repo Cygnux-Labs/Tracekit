@@ -9,6 +9,7 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -1566,6 +1567,7 @@ class ProofCommitMatchingInputTests(unittest.TestCase):
             "git --no-pager commit -m x",
             "git --exec-path=/usr/lib/git-core commit -m x",
             "git -C repo commit -m x",
+            "git --literal-pathspecs commit -m x",
         ):
             with self.subTest(cmd=cmd):
                 self.assertTrue(proof._has_git_commit(cmd))
@@ -1583,7 +1585,6 @@ class ProofCommitMatchingInputTests(unittest.TestCase):
             "git -h commit -m x",
             "git -v commit -m x",
             "git --git-d .git commit -m x",
-            "git --no-p commit -m x",
             "git --exec-path commit -m x",
             "bash -c \"git commit -m 'x'\"",
             "git cherry-pick abc1234",
@@ -1598,3 +1599,21 @@ class ProofCommitMatchingInputTests(unittest.TestCase):
             ),
             ["src/calc.py", "tests/test_calc.py"],
         )
+
+    def test_missing_or_malformed_git_grammar_returns_false(self):
+        with tempfile.TemporaryDirectory() as empty_dir:
+            proof.grammar.table.cache_clear()
+            proof._git_commit_scopes.cache_clear()
+            try:
+                with mock.patch.object(proof.grammar, "DIR", empty_dir):
+                    self.assertFalse(proof._has_git_commit("git commit -m x"))
+            finally:
+                proof.grammar.table.cache_clear()
+                proof._git_commit_scopes.cache_clear()
+        for bad_table in ({"commands": {"": {"f": {}}}}, "not-a-dict"):
+            proof._git_commit_scopes.cache_clear()
+            try:
+                with mock.patch.object(proof.grammar, "table", return_value=bad_table):
+                    self.assertFalse(proof._has_git_commit("git commit --dry-run"))
+            finally:
+                proof._git_commit_scopes.cache_clear()
