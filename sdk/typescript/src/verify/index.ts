@@ -273,8 +273,10 @@ const UNANCHORED = "UNVERIFIABLE (no trust config: the records match their own c
  * when no trust config is chosen): every check that needs no pinned key, and never VERIFIED: a changed record still
  * FAILS, and an intact bundle is UNVERIFIABLE, since anyone can sign a bundle and its checkpoint with keys of their own.
  */
+export const RECORD_BATCH = 64;
+
 export async function verify(bundle: Uint8Array, trust: Uint8Array | null,
-  names = { bundle: "BUNDLE", trust: "TRUST.json" }): Promise<{ report: Report; code: number }> {
+  names = { bundle: "BUNDLE", trust: "TRUST.json" }, batchSize = RECORD_BATCH): Promise<{ report: Report; code: number }> {
   const rep = new Report();
   let t: Trust, files: Map<string, Uint8Array>, manifest: J, v1 = false;
   if (trust === null) {
@@ -317,7 +319,7 @@ export async function verify(bundle: Uint8Array, trust: Uint8Array | null,
     return { report: rep, code: EXIT_BAD };
   }
   try {
-    await check(rep, manifest, files, t, floats);
+    await check(rep, manifest, files, t, floats, batchSize);
   } catch (e) {
     rep.check("bundle structure", false, "", [`malformed and could not be fully checked: ${errorText(e)}`]);
   }
@@ -329,7 +331,8 @@ export async function verify(bundle: Uint8Array, trust: Uint8Array | null,
 
 type Key = { spki: Uint8Array; from: number; until: number | null };
 
-async function check(rep: Report, manifest: J, files: Map<string, Uint8Array>, trust: Trust, floats: Floats) {
+async function check(rep: Report, manifest: J, files: Map<string, Uint8Array>, trust: Trust, floats: Floats,
+  batchSize = RECORD_BATCH) {
   const file = (name: string) => {
     const f = files.get(name);
     if (!f) throw new KeyError(repr(name));
@@ -393,18 +396,51 @@ async function check(rep: Report, manifest: J, files: Map<string, Uint8Array>, t
   };
 
   // keys: declared and retired by records the checkpointed tree includes, so the log key vouches for them
-  const keyRecords = jsonl("keys/records.jsonl"), keyProblems: string[] = [], timeline = new Map<J, Key>();
+  const keyRecords = jsonl("keys/records.jsonl"), keyProblems: string[] = [], timeline = new Map<J, Key & { kid: string }>();
   const logId = keyRecords.length ? get(at(keyRecords[0], "event"), "log_id") : null;
-  const keysAt = (seq: number) => [...timeline.values()].filter((k) => num(k.from) <= seq
-    && (k.until === null || seq <= num(k.until))).map((k) => k.spki);
+  // Scoped strictly to this verify() call: maximal integer interval [lo, hi] where active key map is constant.
+  let keyCache: { lo: number | null; hi: number | null; map: Map<string, Uint8Array> } | null = null;
+  const keysAtMap = (seq: number): Map<string, Uint8Array> => {
+    if (keyCache !== null && Number.isInteger(seq)
+        && (keyCache.lo === null || keyCache.lo <= seq)
+        && (keyCache.hi === null || seq <= keyCache.hi))
+      return keyCache.map;
+    if (!Number.isInteger(seq)) {
+      const map = new Map<string, Uint8Array>();
+      for (const k of timeline.values()) {
+        const f = num(k.from), u = k.until === null ? null : num(k.until);
+        if (f <= seq && (u === null || seq <= u)) map.set(k.kid, k.spki);
+      }
+      return map;
+    }
+    let lo: number | null = null, hi: number | null = null;
+    const map = new Map<string, Uint8Array>();
+    for (const k of timeline.values()) {
+      const f = num(k.from), u = k.until === null ? null : num(k.until);
+      if (f <= seq && (u === null || seq <= u)) {
+        map.set(k.kid, k.spki);
+        if (lo === null || f > lo) lo = f;
+        if (u !== null && (hi === null || u < hi)) hi = u;
+      } else if (f > seq) {
+        if (hi === null || f - 1 < hi) hi = f - 1;
+      } else if (u !== null && u < seq) {
+        if (lo === null || u + 1 > lo) lo = u + 1;
+      }
+    }
+    keyCache = { lo, hi, map };
+    return map;
+  };
 
   /** Signature, schema and log membership of one record under `keys`, the SPKIs valid at its position. */
-  const checkRecord = async (r: J, keys: Uint8Array[], problems: string[]) => {
+  const checkRecord = async (r: J, keys: Uint8Array[] | Map<string, Uint8Array>, problems: string[]) => {
     const err = await verifyRecord(r, keys, trust.algs, floats);
     if (err) {
       const seq = err === "unknown kid" ? get(r.event, "seq") : null;   // a well-formed record by then
-      const retired = [...timeline.values()].filter((k) => Number.isInteger(seq) && k.until !== null && k.until < seq);
-      if (retired.length && !await verifyRecord(r, retired.map((k) => k.spki), trust.algs, floats))
+      const retired = new Map<string, Uint8Array>();
+      if (Number.isInteger(seq)) {
+        for (const k of timeline.values()) if (k.until !== null && num(k.until) < seq) retired.set(k.kid, k.spki);
+      }
+      if (retired.size && !await verifyRecord(r, retired, trust.algs, floats))
         problems.push(`seq ${seq}: signed by key ${cut(r.kid, 80)} after its key.retire`);
       else problems.push(`seq ${repr(get(get(r, "event", {}), "seq"))}: ${err}`);
       return;
@@ -423,11 +459,12 @@ async function check(rep: Report, manifest: J, files: Map<string, Uint8Array>, t
       continue;
     }
     last = e.seq;
-    const declared = new Map<J, Key>();
+    const declared = new Map<J, Key & { kid: string }>();
     if (e.type === "signer.epoch") {
       for (const k of list(get(at(e, "data"), "keys", []))) {
         const der = b64decode(at(k, "spki"));
-        if (await spkiKid(der) !== at(k, "kid") || keyAlg(der) !== at(k, "alg"))
+        const actualKid = await spkiKid(der);
+        if (actualKid !== at(k, "kid") || keyAlg(der) !== at(k, "alg"))
           keyProblems.push(`seq ${e.seq}: key ${str(k.kid)} does not match its SPKI`);
         if (!has(k, "cert") && trust.issuers.length && !truthy(get(e.data, "bridge"))) {
           keyProblems.push(`seq ${e.seq}: key ${cut(str(k.kid), 80)} has no certificate, and the trust config pins issuers`);
@@ -440,7 +477,7 @@ async function check(rep: Report, manifest: J, files: Map<string, Uint8Array>, t
         // lean: a certified key is taken as declared and the bundle left UNVERIFIABLE; port docs/issuer.md's checks
         // (issuance log notes, validity, tenants, revocations) when certified record keys are in use
         if (has(k, "cert")) rep.unsupport("record-key certificates");
-        declared.set(k.kid, { spki: der, from: e.seq, until: null });
+        declared.set(k.kid, { spki: der, kid: actualKid, from: e.seq, until: null });
       }
     }
     if (e.type === "key.retire") {   // first: a key.retire is a record too, valid only under a key valid at its seq
@@ -448,8 +485,11 @@ async function check(rep: Report, manifest: J, files: Map<string, Uint8Array>, t
       if (!timeline.has(kid)) keyProblems.push(`seq ${e.seq}: retires an unknown key`);
       else timeline.get(kid)!.until = at(e.data, "last_seq");
     }
-    await checkRecord(r, [...keysAt(e.seq), ...[...declared.values()].map((k) => k.spki)], keyProblems);
+    const allowed = new Map(keysAtMap(e.seq));
+    for (const k of declared.values()) allowed.set(k.kid, k.spki);
+    await checkRecord(r, allowed, keyProblems);
     for (const [kid, k] of declared) timeline.set(kid, k);
+    keyCache = null;
   }
 
   // the runs: one, or with a run-set any number, or one with its findings runs (and replay runs)
@@ -475,20 +515,54 @@ async function check(rep: Report, manifest: J, files: Map<string, Uint8Array>, t
       if (named !== name)
         chain.push(`run ${repr(cut(runId, 200))} of tenant ${repr(cut(tenant, 64))} in ${name}: its file is ${named}`);
     }
-    for (const [i, r] of records.entries()) {
+    // Bounded async batching keeps Web Crypto worker threads busy while committing results in strict run_seq order.
+    const batch = Math.max(1, Math.floor(batchSize));
+    for (let start = 0; start < records.length; start += batch) {
       if (problems.length + chain.length - marks >= RUN_PROBLEMS) {
-        unchecked += records.length - i;
-        chain.push(`run ${repr(cut(str(get(head, "run_id")), 200))}: ${records.length - i} record(s) from run_seq ${i} on `
+        unchecked += records.length - start;
+        chain.push(`run ${repr(cut(str(get(head, "run_id")), 200))}: ${records.length - start} record(s) from run_seq ${start} on `
           + `not checked, after ${RUN_PROBLEMS} problems in the run`);
         break;
       }
-      const e = at(r, "event"), prev = i ? records[i - 1] : null;   // its link to the one before first: it costs nothing
-      if (!same(get(e, "run_seq"), i) || !same(get(e, "run_prev_hash"), prev ? at(prev, "hash") : ZERO_HASH)
-          || !same([get(e, "tenant"), get(e, "run_id")], [get(head, "tenant"), get(head, "run_id")])
-          || prev && (num(at(e, "seq")) <= num(at(at(prev, "event"), "seq")) || get(prev.event, "type") === "run.final"))
-        chain.push(`run ${repr(cut(str(get(head, "run_id")), 200))} run_seq ${i} (seq ${repr(get(e, "seq"))}) does not `
-          + "continue the run");
-      await checkRecord(r, keysAt(num(at(e, "seq"))), problems);
+      const end = Math.min(records.length, start + batch);
+      type Slot = { i: number; chainErr: string | null; thrown?: unknown; task?: Promise<{ p: string[]; err?: unknown }> };
+      const slots: Slot[] = [];
+      for (let i = start; i < end; i++) {
+        const r = records[i], prev = i ? records[i - 1] : null;
+        let chainErr: string | null = null;
+        try {
+          const e = at(r, "event");   // its link to the one before first: it costs nothing
+          if (!same(get(e, "run_seq"), i) || !same(get(e, "run_prev_hash"), prev ? at(prev, "hash") : ZERO_HASH)
+              || !same([get(e, "tenant"), get(e, "run_id")], [get(head, "tenant"), get(head, "run_id")])
+              || prev && (num(at(e, "seq")) <= num(at(at(prev, "event"), "seq")) || get(prev.event, "type") === "run.final"))
+            chainErr = `run ${repr(cut(str(get(head, "run_id")), 200))} run_seq ${i} (seq ${repr(get(e, "seq"))}) does not `
+              + "continue the run";
+          const kmap = keysAtMap(num(at(e, "seq")));
+          const recProblems: string[] = [];
+          const task = checkRecord(r, kmap, recProblems).then(() => ({ p: recProblems }), (err) => ({ p: recProblems, err }));
+          slots.push({ i, chainErr, task });
+        } catch (err) {
+          slots.push({ i, chainErr, thrown: err });
+          break;
+        }
+      }
+      const results = await Promise.all(slots.map((s) => s.task ?? Promise.resolve({ p: [] as string[] })));
+      let stopped = false;
+      for (let k = 0; k < slots.length; k++) {
+        const s = slots[k], res = results[k];
+        if (problems.length + chain.length - marks >= RUN_PROBLEMS) {
+          unchecked += records.length - s.i;
+          chain.push(`run ${repr(cut(str(get(head, "run_id")), 200))}: ${records.length - s.i} record(s) from run_seq ${s.i} on `
+            + `not checked, after ${RUN_PROBLEMS} problems in the run`);
+          stopped = true;
+          break;
+        }
+        if (s.chainErr !== null) chain.push(s.chainErr);
+        if ("thrown" in s) throw s.thrown;
+        if ("err" in res && res.err !== undefined) throw res.err;
+        if (res.p.length) extend(problems, res.p);
+      }
+      if (stopped) break;
     }
     if (!(await included(records[0]) && await included(records.at(-1))))
       outside.push(`run ${repr(cut(str(get(head, "run_id")), 200))}` + (!whole && await included(records[0])
@@ -501,7 +575,7 @@ async function check(rep: Report, manifest: J, files: Map<string, Uint8Array>, t
   let retired: [number, string][] = [], provenTo = -1, regCosigs: [string, bigint][][] = [], pointed: J[] = [];
   if (runSet) {
     [retired, provenTo, regCosigs, pointed] = await checkRunSet(rep, json("registry/run-set.json"), jsonl, file, trust,
-      witnesses, origin, size, runs, included, (r, p) => checkRecord(r, keysAt(num(at(at(r, "event"), "seq"))), p), floats);
+      witnesses, origin, size, runs, included, (r, p) => checkRecord(r, keysAtMap(num(at(at(r, "event"), "seq"))), p), floats);
     const keyed = new Set(keyRecords.map((r) => `${at(at(r, "event"), "seq")} ${at(r, "hash")}`));
     extend(keyProblems, retired.filter(([seq, h]) => !keyed.has(`${seq} ${h}`))
       .map(([seq]) => `seq ${seq}: key.retire withheld (the registry log has it)`));
@@ -2083,7 +2157,8 @@ function honoured(events: J[], pointers: Set<string>): string[] {
 
 /** §4: null when `r` is a v2 record signed by one of `keys` (SPKI DER) with an allowed algorithm that is the key's own,
  * else why not. `floats`: where the parser read number tokens with a fraction or exponent (`v` is the integer 2). */
-export async function verifyRecord(r: J, keys: Uint8Array[], algs: string[], floats?: Floats): Promise<string | null> {
+export async function verifyRecord(r: J, keys: Uint8Array[] | Map<string, Uint8Array>, algs: string[],
+  floats?: Floats): Promise<string | null> {
   if (!isObj(r) || Object.keys(r).length !== 6 || !["v", "event", "hash", "alg", "kid", "sig"].every((k) => Object.hasOwn(r, k))
       || !same(r.v, 2) || floats?.get(r)?.has("v") || !isObj(r.event)
       || !["hash", "alg", "kid", "sig"].every((k) => typeof r[k] === "string"))
@@ -2097,7 +2172,8 @@ export async function verifyRecord(r: J, keys: Uint8Array[], algs: string[], flo
   if (r.hash !== h) return "hash does not match the event";
   if (!algs.includes(r.alg)) return `algorithm ${repr(r.alg)} is not allowed`;
   let key: Uint8Array | undefined;
-  for (const k of keys) if (await spkiKid(k) === r.kid) key = k;
+  if (keys instanceof Map) key = keys.get(r.kid);
+  else for (const k of keys) if (await spkiKid(k) === r.kid) key = k;
   if (!key) return "unknown kid";
   if (keyAlg(key) !== r.alg) return `algorithm ${repr(r.alg)} is not the key's algorithm`;
   let sig: Uint8Array;
@@ -2106,9 +2182,20 @@ export async function verifyRecord(r: J, keys: Uint8Array[], algs: string[], flo
   } catch {
     return "sig is not base64";
   }
-  const position = Object.fromEntries(["log_id", "seq", "prev_hash", "tenant", "run_id", "run_seq", "run_prev_hash"]
-    .map((k) => [k, Object.hasOwn(r.event, k) ? r.event[k] : null]));
-  const message = canonicalize({ ...position, alg: r.alg, kid: r.kid, hash: h, t: "tracekit.record.v2" });
+  const ev = r.event;
+  const message = canonicalize({
+    alg: r.alg,
+    hash: h,
+    kid: r.kid,
+    log_id: Object.hasOwn(ev, "log_id") ? ev.log_id : null,
+    prev_hash: Object.hasOwn(ev, "prev_hash") ? ev.prev_hash : null,
+    run_id: Object.hasOwn(ev, "run_id") ? ev.run_id : null,
+    run_prev_hash: Object.hasOwn(ev, "run_prev_hash") ? ev.run_prev_hash : null,
+    run_seq: Object.hasOwn(ev, "run_seq") ? ev.run_seq : null,
+    seq: Object.hasOwn(ev, "seq") ? ev.seq : null,
+    t: "tracekit.record.v2",
+    tenant: Object.hasOwn(ev, "tenant") ? ev.tenant : null,
+  });
   return await verifyV2(r.alg, key, bytes(message), sig) ? null : "bad signature";
 }
 

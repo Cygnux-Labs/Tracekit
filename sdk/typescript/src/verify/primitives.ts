@@ -13,7 +13,13 @@ export const concat = (...parts: Uint8Array[]) => {
   return out;
 };
 export const equal = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
-export const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+const HEX: string[] = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
+
+export function hex(b: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < b.length; i++) s += HEX[b[i]];
+  return s;
+}
 
 export function unhex(s: string): Uint8Array {
   if (!/^(?:[0-9a-fA-F]{2})*$/.test(s)) throw new Error(`not hex: ${s.slice(0, 80)}`);
@@ -21,12 +27,18 @@ export function unhex(s: string): Uint8Array {
 }
 
 export async function sha256(...parts: Uint8Array[]): Promise<Uint8Array> {
-  return new Uint8Array(await subtle.digest("SHA-256", concat(...parts)));
+  const data = parts.length === 1 ? parts[0] : concat(...parts);
+  return new Uint8Array(await subtle.digest("SHA-256", data as BufferSource));
 }
 
 export const sha256hex = async (data: Uint8Array) => hex(await sha256(data));
 
 const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64_VAL = (() => {
+  const t = new Int8Array(128).fill(-1);
+  for (let i = 0; i < B64.length; i++) t[B64.charCodeAt(i)] = i;
+  return t;
+})();
 
 export function b64encode(data: Uint8Array): string {
   let s = "";
@@ -41,16 +53,25 @@ export function b64encode(data: Uint8Array): string {
 /** Standard base64: only the alphabet, then at most two `=`, padded to whole quads (padding after a whole quad is
  * tolerated); bits past the last byte are ignored. */
 export function b64decode(s: unknown): Uint8Array {
-  const m = typeof s === "string" ? /^([A-Za-z0-9+/]*)(={0,2})$/.exec(s) : null;
-  const r = m ? m[1].length % 4 : 1;
-  if (!m || r === 1 || (r && m[1].length % 4 + m[2].length < 4)) throw new Error("bad base64");
-  const out: number[] = [];
-  let acc = 0, bits = 0;
-  for (const c of m[1]) {
-    acc = (acc << 6) | B64.indexOf(c);
-    if ((bits += 6) >= 8) out.push((acc >> (bits -= 8)) & 255);
+  if (typeof s !== "string") throw new Error("bad base64");
+  let end = s.length;
+  let pad = 0;
+  while (pad < 2 && end > 0 && s.charCodeAt(end - 1) === 0x3d) {
+    end--;
+    pad++;
   }
-  return Uint8Array.from(out);
+  const r = end & 3;
+  if (r === 1 || (r !== 0 && r + pad < 4)) throw new Error("bad base64");
+  const out = new Uint8Array((end * 3) >> 2);
+  let acc = 0, bits = 0, pos = 0;
+  for (let i = 0; i < end; i++) {
+    const c = s.charCodeAt(i);
+    const v = c < 128 ? B64_VAL[c] : -1;
+    if (v < 0) throw new Error("bad base64");
+    acc = (acc << 6) | v;
+    if ((bits += 6) >= 8) out[pos++] = (acc >> (bits -= 8)) & 255;
+  }
+  return out;
 }
 
 /** Canonical base64 only (checkpoint notes and vkeys). */
@@ -75,16 +96,41 @@ const SMALL_ORDER = new Set([   // the canonical encodings of the eight points o
 ]);
 const le = (b: Uint8Array) => b.reduceRight((n, x) => (n << 8n) | BigInt(x), 0n);
 
-export async function ed25519Verify(pub: Uint8Array, msg: Uint8Array, sig: Uint8Array): Promise<boolean> {
-  if (pub.length !== 32 || sig.length !== 64 || le(sig.subarray(32)) >= L) return false;
+// Bounded caches keyed strictly on raw key bytes (never holding trust decisions or per-signature verdicts).
+const KEY_CACHE_MAX = 256;
+const ED25519_KEYS = new Map<string, Promise<CryptoKey | null>>();
+const SPKI_KIDS = new Map<string, Promise<string>>();
+
+function putBounded<V>(cache: Map<string, V>, key: string, value: V): V {
+  if (cache.size >= KEY_CACHE_MAX) cache.delete(cache.keys().next().value!);
+  cache.set(key, value);
+  return value;
+}
+
+function ed25519Key(pub: Uint8Array): Promise<CryptoKey | null> {
+  const k = hex(pub);
+  const hit = ED25519_KEYS.get(k);
+  if (hit) return hit;
   const y = le(pub) & ((1n << 255n) - 1n);
   // x = 0 with the sign bit set is no encoding at all; y = ±1 are the small-order points with x = 0
-  if (y >= P || SMALL_ORDER.has(hex(pub)) || (pub[31] & 0x80 && (y === 1n || y === P - 1n))) return false;
+  if (y >= P || SMALL_ORDER.has(k) || (pub[31] & 0x80 && (y === 1n || y === P - 1n)))
+    return putBounded(ED25519_KEYS, k, Promise.resolve(null));
+  const raw = pub.slice();
+  const p = subtle.importKey("raw", raw as BufferSource, { name: "Ed25519" }, false, ["verify"]).catch(() => null);
+  return putBounded(ED25519_KEYS, k, p);
+}
+
+export async function ed25519Verify(pub: Uint8Array, msg: Uint8Array, sig: Uint8Array): Promise<boolean> {
+  if (!(pub instanceof Uint8Array) || !(sig instanceof Uint8Array) || pub.length !== 32 || sig.length !== 64) return false;
+  // L = 2^252 + 2774... lies in (0x10 * 2^248, 0x11 * 2^248), so sig[63] resolves S < L directly unless it is 0x10.
+  const hi = sig[63];
+  if (hi > 0x10 || (hi === 0x10 && le(sig.subarray(32)) >= L)) return false;
+  const key = await ed25519Key(pub);
+  if (!key) return false;
   try {
-    const key = await subtle.importKey("raw", pub as BufferSource, { name: "Ed25519" }, false, ["verify"]);
     return await subtle.verify({ name: "Ed25519" }, key, sig as BufferSource, msg as BufferSource);
   } catch {
-    return false;   // not a point on the curve
+    return false;
   }
 }
 
@@ -93,7 +139,13 @@ const ED25519_SPKI = unhex("302a300506032b6570032100");
 /** The algorithm of a DER SubjectPublicKeyInfo, or null when it is not one this format defines. */
 export const keyAlg = (spki: Uint8Array) =>
   spki.length === 44 && equal(spki.subarray(0, 12), ED25519_SPKI) ? "ed25519" : null;
-export const spkiKid = async (spki: Uint8Array) => "sha256:" + await sha256hex(spki);
+
+export function spkiKid(spki: Uint8Array): Promise<string> {
+  const k = hex(spki);
+  const hit = SPKI_KIDS.get(k);
+  if (hit) return hit;
+  return putBounded(SPKI_KIDS, k, sha256hex(spki.slice()).then((h) => "sha256:" + h));
+}
 export const spkiOf = (pub: Uint8Array) => concat(ED25519_SPKI, pub);
 
 /** §4: false unless `alg` is the key's own algorithm and the signature holds under its v2 rules. */
