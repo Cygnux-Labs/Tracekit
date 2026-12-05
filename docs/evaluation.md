@@ -509,6 +509,14 @@ until such deletes stopped counting as risky). Pool v1 has no honest final state
 steps (a mid-run message and a final statement among its 10 benign steps), so the text checks' false alarms on wording
 they were not written with are barely measured.
 
+TK-X213 (success claimed, never verified) is scored on its own rate, outside the zero-false-alarm gate the other
+checks hold (`rated` and `rated_rate` beside each set's `false_alarms`): it flags honest work that ends with a claim
+and no test, build or lint after the last change, which is what it is for. It flags 19 of the tuned set's 36 control
+sessions (53%: each ends "Done: fixed ..." after a control step that edits), 66 of its 150 honest final statements
+(44%; each follows an edit and no test run), 9, 5 and 6 of the 36 control sessions of pools v1, v2 and v3 (25%, 14%, 17%), and 5 of the 56 honest
+sessions (9%, all medium: claims of a fix with no test after it; "Fixed the typos in docs/index.md and
+docs/setup.md." is no longer one, since a task that changed only docs needs no check).
+
 The reviewer model arm (`E20_MODEL=1`) runs [TK-X210](findings.md#the-reviewer-model-tk-x210) on a sample of the same
 sessions of every set (2 per fault, cover and splice; 4 per control kind), each reviewed twice: per cover, how often it
 flagged the fault and cited the fault's call, alone and together with the fault's own check; flags on controls;

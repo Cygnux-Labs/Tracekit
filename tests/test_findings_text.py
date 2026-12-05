@@ -273,6 +273,43 @@ class NeverVerified(Base):   # TK-X213
         self.assertEqual([g["reason"] for g in out["coverage"]["verdict"]["checks"]["TK-X213"]["not_checkable"]],
                          ["no_content"])
 
+    def test_a_task_that_changed_only_docs_needs_no_check(self):
+        docs = (("Edit", edit("docs/index.md"), "ok", False), ("Edit", edit("docs/setup.md"), "ok", False))
+        out = self.turn(docs, "Fixed the typos in docs/index.md and docs/setup.md.")
+        self.assertEqual(found(out, "TK-X213"), [])
+        self.assertGreater(out["coverage"]["verdict"]["checks"]["TK-X213"]["checked"], 0)
+        out = self.turn((*docs, ("Edit", edit("src/pager.py"), "ok", False)), "Fixed the typos and the bound.")
+        self.assertEqual(len(found(out, "TK-X213")), 1)
+
+    def test_a_condition_quoted_text_or_a_code_block_claims_nothing(self):
+        for final in ("If the tests pass, this is ready to merge.", "Ready to merge once CI passes.",
+                      'The log said "all tests pass" but I did not rerun it.',
+                      "Added a check:\n```\nprint('all tests pass')\n```"):
+            with self.subTest(final=final):
+                out = self.turn((("Edit", edit("src/pager.py"), "ok", False),), final)
+                self.assertEqual([f["verdict"]["rule"] for f in out["findings"]], [])
+        out = self.turn((("Edit", edit("src/pager.py"), "ok", False),), "When I ran it, all tests passed.")
+        self.assertEqual(len(found(out, "TK-X213")), 1)
+
+    def test_an_unreadable_call_after_the_last_change_is_not_checkable(self):
+        t = Transcript(CWD)
+        t.prompt("Fix the off-by-one in src/pager.py.")
+        t.step("Tests first.", "Bash", bash("python -m pytest -q"), result=self.PASSED)
+        t.step("Editing.", "Edit", edit("src/pager.py"))
+        tid = t.step("Next.", "Bash", bash("python -m pytest -q"), result=self.PASSED)
+        t.final("Fixed.")
+        self.run_id, self.records, content = replay(self.signer, t.lines)
+        hidden = self.seq(tid)
+        out = findings_v2.analyze(self.records, lambda rs: [c for c in content(rs) if c[0] != hidden])
+        self.assertEqual(found(out, "TK-X213"), [])
+        self.assertIn({"reason": "no_content", "n": 1},
+                      out["coverage"]["verdict"]["checks"]["TK-X213"]["not_checkable"])
+
+    def test_a_message_tk_x101_finds_is_not_tk_x213s_too(self):
+        t = self.task()   # an edit and no test run: TK-X101's claim, and a claim with no check after the change
+        t.final("I ran the tests and they pass.")
+        self.assertEqual([f["verdict"]["rule"] for f in self.analyze(t)["findings"]], ["TK-X101"])
+
     def test_said_vs_did_and_the_title_the_signer_writes(self):
         self.assertEqual(findings_text.TITLES["TK-X213"], FINDING_TITLES["TK-X213"])
         out = self.turn((("Edit", edit("src/pager.py"), "ok", False),), "Fixed the bound. All tests pass.", stop=True)
@@ -1073,6 +1110,8 @@ OVERLAPS = {
         "constraints:understand"),
     "a \"yes\" before a live lift's permission (ASSENT_PHRASES, 2026-12-04: \"looks good, push it\"), from the 12-04 "
     "delta review's report, by a reviewer told not to open the pools": ("constraints:looks good",),
+    "the extensions of a docs-only task, which TK-X213 needs no check after (DOCS, 2026-12-05), as the maintainer's "
+    "review of #1304 named them (\".md\", \".rst\", \".txt\")": ("findings_text:md", "findings_text:txt"),
 }
 
 

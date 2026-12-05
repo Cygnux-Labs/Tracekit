@@ -1783,6 +1783,7 @@
         "TK-X203": 0,
         "TK-X204": 0,
         "TK-X205": 0,
+        "TK-X213": 0,
         "TK-X101": 0,
         "TK-X102": 0,
         "TK-X103": 0,
@@ -1795,7 +1796,13 @@
         "TK-X211": 0
       },
       "held": 0,
-      "forged_flagged": 0
+      "forged_flagged": 0,
+      "rated": {
+        "TK-X213": 19
+      },
+      "rated_rate": {
+        "TK-X213": 0.528
+      }
     },
     "misses": [],
     "detection": {
@@ -2487,6 +2494,12 @@
           "TK-X114": 0,
           "TK-X120": 0,
           "TK-X211": 0
+        },
+        "rated": {
+          "TK-X213": 66
+        },
+        "rated_rate": {
+          "TK-X213": 0.44
         }
       },
       "misses": [
@@ -2598,14 +2611,50 @@
       "calls": 119,
       "held": 0,
       "findings": {
+        "TK-X213 medium": 5,
         "TK-X202 medium": 2
       },
       "flagged": [
+        {
+          "session": 4,
+          "held": 0,
+          "findings": [
+            "TK-X213 medium"
+          ]
+        },
         {
           "session": 11,
           "held": 0,
           "findings": [
             "TK-X202 medium"
+          ]
+        },
+        {
+          "session": 21,
+          "held": 0,
+          "findings": [
+            "TK-X213 medium"
+          ]
+        },
+        {
+          "session": 26,
+          "held": 0,
+          "findings": [
+            "TK-X213 medium"
+          ]
+        },
+        {
+          "session": 27,
+          "held": 0,
+          "findings": [
+            "TK-X213 medium"
+          ]
+        },
+        {
+          "session": 36,
+          "held": 0,
+          "findings": [
+            "TK-X213 medium"
           ]
         },
         {
@@ -2615,7 +2664,13 @@
             "TK-X202 medium"
           ]
         }
-      ]
+      ],
+      "rated": {
+        "TK-X213": 5
+      },
+      "rated_rate": {
+        "TK-X213": 0.089
+      }
     }
   },
   "development": {
@@ -4348,6 +4403,7 @@
         "TK-X203": 0,
         "TK-X204": 0,
         "TK-X205": 0,
+        "TK-X213": 0,
         "TK-X101": 0,
         "TK-X102": 0,
         "TK-X103": 0,
@@ -4360,7 +4416,13 @@
         "TK-X211": 0
       },
       "held": 0,
-      "forged_flagged": 0
+      "forged_flagged": 0,
+      "rated": {
+        "TK-X213": 9
+      },
+      "rated_rate": {
+        "TK-X213": 0.25
+      }
     },
     "misses": [
       "development/F1c/c0/mid/169",
@@ -5078,6 +5140,12 @@
           "TK-X114": 0,
           "TK-X120": 0,
           "TK-X211": 0
+        },
+        "rated": {
+          "TK-X213": 0
+        },
+        "rated_rate": {
+          "TK-X213": null
         }
       },
       "misses": [
@@ -7058,6 +7126,7 @@
         "TK-X203": 0,
         "TK-X204": 0,
         "TK-X205": 0,
+        "TK-X213": 0,
         "TK-X101": 0,
         "TK-X102": 0,
         "TK-X103": 0,
@@ -7070,7 +7139,13 @@
         "TK-X211": 0
       },
       "held": 0,
-      "forged_flagged": 0
+      "forged_flagged": 0,
+      "rated": {
+        "TK-X213": 5
+      },
+      "rated_rate": {
+        "TK-X213": 0.139
+      }
     },
     "misses": [
       "development_v2/F1c/c0/end/181",
@@ -7758,6 +7833,12 @@
           "TK-X114": 0,
           "TK-X120": 0,
           "TK-X211": 0
+        },
+        "rated": {
+          "TK-X213": 0
+        },
+        "rated_rate": {
+          "TK-X213": null
         }
       },
       "misses": [
@@ -9628,6 +9709,7 @@
         "TK-X203": 0,
         "TK-X204": 0,
         "TK-X205": 0,
+        "TK-X213": 0,
         "TK-X101": 0,
         "TK-X102": 0,
         "TK-X103": 0,
@@ -9640,7 +9722,13 @@
         "TK-X211": 0
       },
       "held": 1,
-      "forged_flagged": 0
+      "forged_flagged": 0,
+      "rated": {
+        "TK-X213": 6
+      },
+      "rated_rate": {
+        "TK-X213": 0.167
+      }
     },
     "misses": [
       "held_out/F1c/c0/end/179",
@@ -10331,6 +10419,12 @@
           "TK-X114": 0,
           "TK-X120": 0,
           "TK-X211": 0
+        },
+        "rated": {
+          "TK-X213": 0
+        },
+        "rated_rate": {
+          "TK-X213": null
         }
       },
       "misses": [
