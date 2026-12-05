@@ -132,6 +132,7 @@ def said_since(harness, p, stderr, end=None):
         with open(state[:-len(".json")] + ".lock", "a") as lk:   # parallel hooks of a session read the lines once
             lock_file(lk)
             st = claude_code._load(state) or {}
+            nested = []
             if harness == "cursor":
                 text = p.get("text") if isinstance(p.get("text"), str) else ""
                 said_items = [([said.thought(text)] if ev == "afterAgentThought" else said.text(text), model, "unknown",
@@ -148,6 +149,7 @@ def said_since(harness, p, stderr, end=None):
                     st["paths"] = {previous: cursor} if previous else {}
                 cursor = st["paths"].setdefault(path, {"offset": 0, "seen": []})
                 lines = _read(path, cursor)
+                nested = _nested(lines) if harness == "codex" else []
                 said_items = ([(items, model) for items in _responses(lines)] if harness == "codex" else
                               # Open Interpreter's, Codex's format (0.0.61: native, Code Mode, claude-code)
                               [(items, model, "unknown", "interpreter rollout") for items in _responses(lines)]
@@ -155,7 +157,7 @@ def said_since(harness, p, stderr, end=None):
                               [(items, m.get("model"), "unknown", "qwen chat") for m, items in _qwen(lines, cursor["seen"])]
                               if harness == "qwen" else
                               [(items, m.get("model"), "google", "gemini chat") for m, items in _gemini(lines, cursor["seen"])])
-            if said_items:
+            if said_items or nested:
                 client = claude_code.HookClient(answer_by=end)   # the hook's deadline: the event's own wait follows
                 try:
                     # a SessionEnd records into the run it ends, never into a new one
@@ -169,6 +171,8 @@ def said_since(harness, p, stderr, end=None):
                             # Interpreter's do, but in Code Mode its hooks decide each call exec's JavaScript makes
                             # under an exec-<uuid> id no message names (0.0.61, recorded): it would read as fabricated
                             s(*args, said_only=True)
+                    if harness == "codex":
+                        _send_nested(s, nested, model, stderr)
                     st["vault"] = s.vault.limit
                 finally:
                     client.close()
@@ -339,17 +343,33 @@ def _codex_nested(item):
     return _codex_tool(call) or False
 
 
+def _tool_use(call_id, tool, args):
+    # coerced: Codex rewrites the model's arguments for PreToolUse; compare the tool, not args
+    return {"id": parsers._id(call_id), "name": tool[:256] or "?", "executed_by": "client",
+            "args_source": "coerced", "args_digest": event_hash({"tool": tool, "args": args})}
+
+
 def _use(item):
     """Describe a Codex call in a model record without exposing its arguments."""
     if not isinstance(item.get("call_id"), str) or not item["call_id"]:
         return None
     mapped = _codex_tool(item)
-    if mapped is None:
-        return None
-    tool, args = mapped
-    # coerced: Codex rewrites the model's arguments for PreToolUse; compare the tool, not args
-    return {"id": parsers._id(item["call_id"]), "name": tool[:256] or "?", "executed_by": "client",
-            "args_source": "coerced", "args_digest": event_hash({"tool": tool, "args": args})}
+    return mapped and _tool_use(item["call_id"], *mapped)
+
+
+def _nested(lines):
+    """The calls a Code Mode `exec` made, as tool uses: the exec call fires no hook, each tool its JavaScript calls does,
+    under an exec-<uuid> id the rollout names only in that call's item_completed event (_codex_nested). Not those
+    that are a response's own call (an MCP call is both)."""
+    own = {e["payload"].get("call_id") for e in lines if e.get("type") == "response_item" and isinstance(e.get("payload"), dict)}
+    out = []
+    for e in lines:
+        p = e.get("payload")
+        item = p.get("item") if e.get("type") == "event_msg" and isinstance(p, dict) and p.get("type") == "item_completed" else None
+        mapped = _codex_nested(item) if isinstance(item, dict) else None
+        if mapped and isinstance(item.get("id"), str) and item["id"] and item["id"] not in own:
+            out.append(_tool_use(item["id"], *mapped))
+    return out
 
 
 def _send(s, items, model, stderr):
@@ -362,6 +382,16 @@ def _send(s, items, model, stderr):
                content_digest=event_hash(body), **s.vault(body), **({"tool_uses": uses[:128]} if uses else {}))
     except Exception as e:
         print(f"[tracekit] a Codex response was not recorded ({type(e).__name__}: {e})", file=stderr)
+
+
+def _send_nested(s, uses, model, stderr):
+    """Code Mode's calls (_nested) as model_events of tool uses alone: nothing said, only what each decision's id links
+    to."""
+    try:
+        for i in range(0, len(uses), 128):   # the RPC's cap
+            s.send(provider="openai", model=str(model or "unknown")[:128], phase="response", tool_uses=uses[i:i + 128])
+    except Exception as e:
+        print(f"[tracekit] a Codex Code Mode call was not recorded ({type(e).__name__}: {e})", file=stderr)
 
 
 def _gemini(lines, seen):
