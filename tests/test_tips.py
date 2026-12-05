@@ -1197,6 +1197,8 @@ class Lessons(unittest.TestCase):
         with mock.patch.object(RunHandle, "observe", spy):
             code, out, err = self.tips("retire", fix["id"], "--because", ref)
         self.assertEqual(code, 0, err)
+        # the page reads a record only once a checkpoint covers it: until then the signed retire reads "not read"
+        self.assertTrue(wait_for(lambda: (self.st.checkpoint_latest() or (0,))[0] == self.st.tree.size, 20))
         self.assertEqual(out.splitlines()[0], f"citing record {seq} of run {run.run_id}: input.observed from "
                                               "tool.result, in a run of agent claude-code")
         self.assertIn(f"(disproved by {ref})", out)
