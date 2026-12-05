@@ -45,6 +45,7 @@ from tracekit.integrations import claude_code, said
 from tracekit.locking import lock_file
 
 MAX_READ = 1 << 22   # lean: bytes of a transcript one hook reads; the next hook of the session reads on from there
+CALLS = 256   # lean: response call ids kept across reads, so a later-read item is no second use; raise it if a turn makes more
 SEEN = 4096   # Gemini CLI message ids remembered per session: it writes a message again as its tool calls complete
 NO_HOOK = ("write_stdin", "wait")   # Codex tools that fire no PreToolUse (unified_exec/write_stdin.rs:131, code-mode
 # wait_handler.rs:216): no decide to link them to
@@ -149,7 +150,7 @@ def said_since(harness, p, stderr, end=None):
                     st["paths"] = {previous: cursor} if previous else {}
                 cursor = st["paths"].setdefault(path, {"offset": 0, "seen": []})
                 lines = _read(path, cursor)
-                nested = _nested(lines) if harness == "codex" else []
+                nested = _nested(lines, cursor["seen"]) if harness == "codex" else []
                 said_items = ([(items, model) for items in _responses(lines)] if harness == "codex" else
                               # Open Interpreter's, Codex's format (0.0.61: native, Code Mode, claude-code)
                               [(items, model, "unknown", "interpreter rollout") for items in _responses(lines)]
@@ -204,7 +205,7 @@ def _read(path, st):
     for line in data[:end].splitlines():
         try:
             e = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):   # not JSON, or nested past what json.loads takes
             continue
         if isinstance(e, dict):
             out.append(e)
@@ -357,18 +358,24 @@ def _use(item):
     return mapped and _tool_use(item["call_id"], *mapped)
 
 
-def _nested(lines):
+def _nested(lines, seen):
     """The calls a Code Mode `exec` made, as tool uses: the exec call fires no hook, each tool its JavaScript calls does,
     under an exec-<uuid> id the rollout names only in that call's item_completed event (_codex_nested). Not those
-    that are a response's own call (an MCP call is both)."""
-    own = {e["payload"].get("call_id") for e in lines if e.get("type") == "response_item" and isinstance(e.get("payload"), dict)}
+    that are a response's own call (an MCP call is both), in this read or an earlier one (`seen`)."""
+    ids = [p["call_id"] for e in lines if e.get("type") == "response_item" and isinstance(p := e.get("payload"), dict)
+           and isinstance(p.get("call_id"), str)]
+    own = {*ids, *seen}
+    seen[:] = (seen + ids)[-CALLS:]
     out = []
     for e in lines:
         p = e.get("payload")
         item = p.get("item") if e.get("type") == "event_msg" and isinstance(p, dict) and p.get("type") == "item_completed" else None
-        mapped = _codex_nested(item) if isinstance(item, dict) else None
-        if mapped and isinstance(item.get("id"), str) and item["id"] and item["id"] not in own:
-            out.append(_tool_use(item["id"], *mapped))
+        try:   # one item that can't be read must not stop the session's recording: the cursor has moved past it
+            mapped = _codex_nested(item) if isinstance(item, dict) else None
+            if mapped and isinstance(item.get("id"), str) and item["id"] and item["id"] not in own:
+                out.append(_tool_use(item["id"], *mapped))
+        except (RecursionError, TypeError, ValueError):   # an unhashable type, a path or arguments the encoders refuse
+            continue
     return out
 
 

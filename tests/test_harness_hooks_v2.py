@@ -3158,6 +3158,53 @@ class WhatTheModelSaid(HarnessCase):
         self.assertEqual([t for t in recs if t.startswith("reconcile.")], [])
         self.assertEqual(final["coverage"]["reconciled"], 2)
 
+    def test_a_rollout_line_that_cannot_be_mapped_is_skipped_and_the_rest_still_recorded(self):
+        self.serve()
+        deep = lambda n: '{"a":' * n + "1" + "}" * n   # noqa: E731
+        mcp = lambda n: ('{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"McpToolCall","id":"exec-bad",'   # noqa: E731
+                         '"server":"s","tool":"t","arguments":' + deep(n) + "}}}\n").encode()
+        done = lambda item: line({"type": "event_msg", "payload": {"type": "item_completed", "item": item}})   # noqa: E731
+        bad = {"type is a list": done({"type": ["CommandExecution"], "id": "exec-bad"}),
+               "call_id is a list": line({"type": "response_item", "payload": {
+                   "type": "function_call_output", "call_id": ["call_1"], "output": "x"}}),
+               "image path with a host": done({"type": "ImageView", "id": "exec-bad", "path": "file://[srv]/share/a.png"}),
+               "arguments nested 3000 deep": mcp(3000),
+               "line nested too deep for json": mcp(10000)}   # RecursionError in json.loads
+        ok = {"type": "CommandExecution", "id": "exec-ok", "command": ["/bin/zsh", "-lc", "echo ok"],
+              "source": "unified_exec_startup"}
+        for shape, raw in bad.items():
+            with self.subTest(shape):
+                sid = "cx-" + shape.replace(" ", "-")
+                del self.frames[:]
+                if os.path.exists(os.path.join(self.d, "rollout.jsonl")):
+                    os.remove(os.path.join(self.d, "rollout.jsonl"))
+                path = self.transcript({"type": "session_meta", "payload": {"id": sid}}, *ROLLOUT[2:])
+                with open(path, "ab") as f:
+                    f.write(raw + done(ok))
+                pre = lambda call_id, cmd: {"session_id": sid, "hook_event_name": "PreToolUse", "tool_name": "Bash",   # noqa: E731
+                                            "tool_use_id": call_id, "tool_input": {"command": cmd},
+                                            "transcript_path": path, "model": "gpt-5-codex"}
+                self.assertEqual(self.hook("codex", pre("call_1", "ls -la"))[0], 0)
+                self.assertEqual([u["id"] for u in self.uses()], ["call_1", "exec-ok"])
+                self.assertEqual(len([f for f in self.frames if "content_digest" in f]), 1)
+                sent = len(self.frames)
+                self.assertEqual(self.hook("codex", pre("exec-ok", "echo ok"))[0], 0)
+                self.assertEqual(self.hook("codex", pre("call_made_up", "echo made up"))[0], 0)
+                self.assertEqual(len(self.frames), sent)   # the cursor moved: nothing read twice
+                recs, final = self.closed(sid, pre("call_1", "ls -la"))
+                self.assertEqual(recs.count("reconcile.fabricated"), 1)
+                self.assertEqual(final["coverage"]["reconciled"], 2)
+
+    def test_a_nested_item_without_an_id_is_no_tool_use(self):
+        self.serve()
+        path = self.transcript(*ROLLOUT, {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "CommandExecution", "id": "", "command": ["/bin/zsh", "-lc", "echo hi"],
+            "source": "unified_exec_startup"}}})
+        pre = {"session_id": "cx-noid", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "call_1",
+               "tool_input": {"command": "ls -la"}, "transcript_path": path, "model": "gpt-5-codex"}
+        self.assertEqual(self.hook("codex", pre)[0], 0)
+        self.assertEqual([u["id"] for u in self.uses()], ["call_1"])
+
     def test_a_nested_item_that_is_a_response_call_adds_no_second_tool_use(self):
         """An older Codex's `exec_command`, and an MCP call (its item has its call's id): linked as before."""
         self.serve()
@@ -3185,7 +3232,7 @@ class WhatTheModelSaid(HarnessCase):
                         self.transcript(item)
                         self.assertEqual(self.hook("codex", dict(pre, hook_event_name="PostToolUse", tool_response=""))[0], 0)
                     self.assertEqual({u["args_digest"] for u in self.uses()}, {event_hash({"tool": tool, "args": args})})
-                    self.assertEqual(len(self.uses()), 1 if same_read else 2)   # the same id and digest: one use
+                    self.assertEqual(len(self.uses()), 1)   # the same id and digest: one use
                     recs, final = self.closed(sid, pre)
                     self.assertEqual([t for t in recs if t.startswith("reconcile.")], [])
                     self.assertEqual(final["coverage"]["reconciled"], 1)
