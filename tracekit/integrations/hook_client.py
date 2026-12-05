@@ -33,6 +33,7 @@ SOCK, LOCK, LOG, FALLBACK_NOTE, STARTED = (
     "hook-helper.sock", "hook-helper.lock", "hook-helper.log", "hook-helper.fallback", "hook-helper.started")
 MAGIC = b"TKH4"
 ACK_S = 0.5   # how long the helper may take to say it will run the call (a call's own work has its own deadlines)
+HANDOFF_S = 1.5   # bounded wait to submit the complete stdin frame after A
 RESTART_S = 30   # a helper that was started less than this ago is not started again: one that can't start isn't forked per call
 LIMIT = 103   # macOS caps a socket path at 104 bytes
 SIGNER_SOCK = "signer.sock"   # autospawn.SOCK, whose path's length decides where the runtime dir is
@@ -62,9 +63,19 @@ def stamp():
 
 
 def runtime_dir():
-    """The runtime dir as tracekit.sdk.autospawn.runtime_dir finds it on POSIX (the helper's, doctor's and `down`'s),
-    with its short dir for one too long for the signer's socket (autospawn._short), not created; None when it doesn't
-    exist, isn't ours or isn't private (the hook itself says what is wrong with one: its own signer needs it)."""
+    """Resolve the same runtime directory as the dev signer, without site imports on Windows."""
+    if os.name == "nt":
+        # Match autospawn.runtime_dir() with stdlib only: the installed client
+        # runs with -S -E, so importing autospawn would require site packages.
+        d = os.environ.get("TRACEKIT_RUNTIME_DIR")
+        if not d:
+            base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+            d = os.path.join(base, "tracekit", "run")
+        d = os.path.realpath(os.path.abspath(d))
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        if not os.path.isdir(d):
+            raise OSError("runtime path is not a directory")
+        return d
     d = os.environ.get("TRACEKIT_RUNTIME_DIR")
     if not d and sys.platform == "darwin":
         d = os.path.expanduser("~/Library/Application Support/tracekit/run")
@@ -191,11 +202,24 @@ def fallback(stdin, argv, d=None):
 def note(d, why):
     """Why this call did not go through the helper, for `tracekit doctor`: the last one, with its time."""
     try:
-        fd = os.open(os.path.join(d, FALLBACK_NOTE), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-        try:
-            write(fd, f"{int(time.time())} {why}\n".encode())
-        finally:
-            os.close(fd)
+        data = f"{int(time.time())} {why}\n".encode()
+        path = os.path.join(d, FALLBACK_NOTE)
+        if os.name == "nt":
+            import tempfile
+            fd, tmp = tempfile.mkstemp(dir=d, prefix=FALLBACK_NOTE + ".")
+            try:
+                with os.fdopen(fd, "wb") as out:
+                    out.write(data)
+                os.replace(tmp, path)
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+        else:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            try:
+                write(fd, data)
+            finally:
+                os.close(fd)
     except OSError:
         pass
 
@@ -208,6 +232,28 @@ def start_helper(d):
     except OSError:
         pass
     import subprocess
+    if os.name == "nt":
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); "
+                "from tracekit.integrations.hook_windows_helper import serve; serve(sys.argv[2])")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        if os.path.lexists(marker):
+            os.unlink(marker)
+        os.close(os.open(marker, flags, 0o600))
+        path = os.path.join(d, LOG)
+        if os.path.lexists(path):
+            os.unlink(path)
+        log = os.open(path, flags, 0o600)
+        try:
+            detached = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+            # The broker needs no harness credentials. A worker gets the call's environment only for that call.
+            keys = ("SYSTEMROOT", "WINDIR", "PATH", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA",
+                    "TRACEKIT_HOOK_HELPER_IDLE")
+            env = {key: os.environ[key] for key in keys if key in os.environ}
+            subprocess.Popen([sys.executable, "-I", "-c", code, root(), d], stdin=subprocess.DEVNULL,
+                             stdout=log, stderr=log, cwd=d, env=env, close_fds=True, creationflags=detached)
+        finally:
+            os.close(log)
+        return
     code = "import sys; sys.path.insert(0, sys.argv[1]); from tracekit.integrations.hook_helper import serve; serve()"
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
     os.close(os.open(marker, flags, 0o600))
@@ -276,6 +322,8 @@ def relay(sock):
 
 
 def main(argv):
+    if os.name == "nt":
+        return _windows_main(argv)
     args, fall = (argv[:argv.index("--")], argv[argv.index("--") + 1:]) if "--" in argv else (argv, [])
     d = None if os.environ.get(ON) == "0" else runtime_dir()
     if d is None:
@@ -298,6 +346,91 @@ def main(argv):
         write(2, b"[tracekit] the hook helper ended before it answered; the hook did not run to its end\n")
         return 1
     return code
+
+
+def _windows_fallback(stdin, argv):
+    """Run the original fallback command with binary stdin and inherited environment."""
+    import subprocess
+    try:
+        return subprocess.run(argv, input=stdin, check=False).returncode
+    except OSError as exc:
+        write(2, f"[tracekit] could not run hook fallback ({type(exc).__name__})\n".encode())
+        return 1
+
+
+def _windows_main(argv):
+    """Windows named-pipe client; imported lazily so the POSIX path stays untouched."""
+    args, fall = (argv[:argv.index("--")], argv[argv.index("--") + 1:]) if "--" in argv else (argv, [])
+    import msvcrt
+    for fd in (0, 1, 2):
+        try:
+            msvcrt.setmode(fd, getattr(os, "O_BINARY", 0))
+        except (OSError, ValueError):
+            pass
+    if os.environ.get(ON) == "0":
+        return _windows_fallback(None, fall)
+    stdin = read_stdin()
+    try:
+        d = runtime_dir()
+    except OSError as exc:
+        write(2, f"[tracekit] Windows hook runtime unavailable ({type(exc).__name__}); running hook directly\n".encode())
+        return _windows_fallback(stdin, fall)
+    if d is None:
+        write(2, b"[tracekit] Windows hook helper unavailable; running hook directly\n")
+        return _windows_fallback(stdin, fall)
+    if not __package__:
+        sys.path.insert(0, root())
+    try:
+        from tracekit.integrations import hook_windows_pipe, hook_windows_protocol
+    except Exception as exc:
+        note(d, f"Windows helper client unavailable ({type(exc).__name__})")
+        return _windows_fallback(stdin, fall)
+
+    def connect():
+        try:
+            conn, _ = hook_windows_pipe.verified_connection(d)
+            return conn
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == hook_windows_pipe.ERROR_FILE_NOT_FOUND:
+                start_helper(d)
+            raise
+
+    def header():
+        def utf8(value):
+            return value.encode("utf-8", "surrogatepass")
+
+        cwd = utf8(os.getcwd())
+        env = b"\0".join(utf8(key) + b"=" + utf8(value) for key, value in os.environ.items())
+        encoding = (sys.stdout.encoding or "utf-8").encode("ascii")
+        fields = (utf8(" ".join(args)), cwd, env, b"0", stamp(), encoding)
+        return MAGIC + b"".join(map(blob, fields))
+
+    def fallback(data):
+        return _windows_fallback(data, fall)
+
+    def relay(conn):
+        while True:
+            kind = hook_windows_protocol.read_exact(conn, 1)
+            data = hook_windows_protocol.read_blob(conn)
+            if kind == b"x":
+                return int(data)
+            write(1 if kind == b"o" else 2, data)
+
+    def failed():
+        if args and args[0] == "PreToolUse":
+            write(2, b"[tracekit] the Windows hook helper ended before it answered; call blocked\n")
+            return 2
+        write(2, b"[tracekit] the Windows hook helper ended before it answered; the hook did not run to its end\n")
+        return 1
+
+    def safe_note(why):
+        # Keep useful protocol diagnostics without persisting control characters
+        # or unbounded error text.
+        why = "".join(ch if ch.isprintable() else " " for ch in str(why))[:240]
+        note(d, why)
+
+    return hook_windows_protocol.dispatch(connect, header, stdin, fallback, relay,
+                                           safe_note, failed, ACK_S, HANDOFF_S)
 
 
 if __name__ == "__main__":
