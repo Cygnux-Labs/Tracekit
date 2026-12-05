@@ -3109,15 +3109,26 @@ class SignerService:
 
         def untrusted(subject, field=None):
             if field == "link":   # a URL exactly as untrusted content gave it (provenance's `url`), from a complete index
-                s = idx.get(self._key("url", provenance.norm(subject))) if st["state"] == "complete" and idx else None
+                s = idx.get(self._key("url", provenance.norm(subject))) if idx and (st["state"] == "complete" or (
+                    st["state"] == "partial" and isinstance(subject, engine.ShellLink))) else None
                 return [("url", s)] if s and s["trust"] == "untrusted" else []
+            if field == "sends_to":   # a canonical host (classes.url_info): looked up as one, in any state, so a host
+                # the index does name is a hit beside an index that can't vouch (a shell host: engine._brought)
+                if subject == engine.UNKNOWN_HOST:   # a host a shell line can't tell: any untrusted value the run
+                    # took in may be it (lean: any value, not only hosts; read hosts apart if it holds honest work)
+                    # (a copy: the writer may be adding to it)
+                    s = next((v for v in list(idx.values()) if v["trust"] == "untrusted"), None)
+                else:
+                    s = idx.get(self._key("host", provenance.host(subject)))
+                hit = [("host", s)] if s and s["trust"] == "untrusted" else []
+                if st["state"] == "complete":
+                    return hit
+                return hit + [engine.PARTIAL_START if st["state"] == "partial" and st["reason"] in (CONTINUES, CRASHED)
+                              else st["state"]]
             if st["state"] != "complete":
                 return [st["state"]]
             if not idx:
                 return []
-            if field == "sends_to":   # a canonical host (classes.url_info): looked up as one
-                s = idx.get(self._key("host", provenance.host(subject)))
-                return [("host", s)] if s and s["trust"] == "untrusted" else []
             try:
                 found, overflow = hits(subject)
             except TimeoutError:

@@ -1172,6 +1172,130 @@ def _curl_requests(commands):
     return list(dict.fromkeys(out))
 
 
+class _Sent(str):
+    """A `sends_to` host of a shell call (_curl_sends_to); `links`: the URLs it is sent, when each is a link (below)."""
+
+    def __new__(cls, host, links):
+        sent = super().__new__(cls, host)
+        sent.links = links
+        return sent
+
+
+UNKNOWN_HOST = "*"   # a shell `sends_to` host the line can't tell (_curl_sends_to; the signer's provenance lookup)
+# the signer's hit for a `partial` index that started so (a later run of a session, a crash before its first decision),
+# which a shell host isn't held on alone (_brought); any other partial (a lost event, a storage outage) is "partial"
+PARTIAL_START = "partial at run start"
+# what sends data on a request whatever its method (_curl_sends_to): a body, a file, a query added to the URL, credentials
+# (a netrc's too)
+_CURL_SENDS = _CURL_BODY | {"--upload-file", "--url-query", "--user", "--oauth2-bearer", "--netrc-file"}
+_CURL_NETRC = ("--netrc", "--netrc-optional")
+_CURL_USERINFO = re.compile(r"(?:[A-Za-z][\w+.-]*://)?[^/?#@\s]*@")   # a user in a URL, with a scheme or without
+_CURL_TABLE = grammar.table("curl")["commands"][""]["f"]   # spelling: canonical name, or 1 (takes a value), 0
+
+
+def _curl_option(spelling):
+    """A curl option's canonical name (curl's table; --expand-X is --X), None for one it doesn't have."""
+    name = _CURL_TABLE.get(spelling)
+    if isinstance(name, str):
+        spelling = name.lstrip("!")
+    elif name is None:
+        return None
+    return "--" + spelling[9:] if spelling.startswith("--expand-") else spelling
+
+
+def _unread_words(argv):
+    """(whether it may send data, whether it reads a config file) of a curl command the grammar can't read, by its
+    words: an option in _CURL_SENDS or _CURL_NETRC, a method other than GET or HEAD, -K; a cluster of short options
+    (-sSd) read up to the first one that takes a value, which is the rest of the word or the next one."""
+    sends = config = False
+    for i, w in enumerate(argv):
+        if w[:2] == "--":
+            name, eq, value = w.partition("=")
+            options = [(_curl_option(name), value if eq else argv[i + 1] if i + 1 < len(argv) else "")]
+        elif w[:1] == "-" and len(w) > 1:
+            options = []
+            for k, ch in enumerate(w[1:], 2):
+                name = _curl_option("-" + ch)
+                if name is None:
+                    break
+                options.append((name, w[k:] or (argv[i + 1] if i + 1 < len(argv) else "")))
+                if _CURL_TABLE.get(name) == 1:   # (takes a value: the rest of the word, or the next one)
+                    break
+        else:
+            continue
+        for name, value in options:
+            sends = sends or name in _CURL_SENDS or name in _CURL_NETRC or name == "--request" and (
+                value.upper() not in ("GET", "HEAD"))
+            config = config or name == "--config"
+    return sends, config
+
+
+def _curl_sends_to(commands):
+    """The shell's `sends_to`: the host of each curl request (_curl_requests) that sends data, as an http call's
+    (classes.extract): a method other than GET or HEAD, a body (-d, --json, -F and the like, which -G puts in the
+    query), a file (-T, whatever the method), --url-query, credentials (-u, --oauth2-bearer, a netrc's, or a user in
+    the request's URL, which goes to that URL's host), or a query in its URL; in the order first sent. A request whose
+    method the line can't tell (`*`) sends data when the line has one of those or a method that sends (a command the
+    grammar can't read, by its words: _unread_words; a line with --next), or when its -X is an expansion. A request
+    that sends data to a URL the line can't tell gives `*`, an unknown host (the signer holds it once the run has
+    taken in untrusted content): `*` itself, a URL whose host the parse can't give (empty, an expansion left in it,
+    or a name that starts with a dot, as `https://${H}.evil.example/` reads with H empty), a command that sends data
+    with no URL the line gives (`curl -d @f $U`, as it reads with U empty), and a -K file's. A GET or HEAD of such a
+    URL isn't counted: whether it has a query the line can't tell either. A file: URL isn't counted. A host's `links`
+    are its requests' URLs when each is a GET or HEAD that sends nothing but its URL's query (http's `link`:
+    _brought), else ()."""
+    sent = {}
+    for c in commands:
+        if c["argv"][:1] != ["curl"]:
+            continue
+        reading = grammar.read(c)
+        requests = _curl_requests([c])
+        if reading is None:   # (each of its requests has the method `*`: _curl_requests)
+            body, config = _unread_words(c["argv"][1:])
+            sends_any, users = body or config, ()   # (a config file may set a body or a method)
+        else:
+            f = reading.flags
+            body = bool(_CURL_SENDS & f.keys()) or any(_on(f, n) for n in _CURL_NETRC)
+            method = (f.get("--request") or [None])[-1]
+            sends_any = body or method is not None and (bool(re.search(r"[$`{]", method)) or method.upper() not in (
+                "GET", "HEAD"))
+            config = False   # (the grammar reads no line with -K: _unread_words)
+            users = [w for w in [*reading.positionals, *f.get("--url", ())] if _CURL_USERINFO.match(w)]
+        signed = {classes.url_info(_normal_url(w)).get("host") for w in users}
+        # credentials a redirect takes anywhere (--location-trusted's, or a netrc's with -L): even a GET sends them to
+        # a host the line can't tell (_curl_requests reads only a request that isn't a GET so)
+        f = reading.flags if reading is not None else {}
+        netrc = any(_on(f, n) for n in _CURL_NETRC) or "--netrc-file" in f
+        credentials = "--user" in f or "--oauth2-bearer" in f or bool(users) or netrc
+        if credentials and _on(f, "--location-trusted") or _on(f, "--location") and netrc:
+            sent.setdefault(UNKNOWN_HOST, []).append(None)
+        if config or not requests and sends_any or reading is None and sends_any and any(
+                re.search(r"[$`]", w) for w in c["argv"][1:]):
+            # a URL the line doesn't give: `curl -d @f $U` (it reads with U empty), a -K file's, one in a command the
+            # grammar can't read that sends data
+            sent.setdefault(UNKNOWN_HOST, []).append(None)
+        for request in requests:
+            method, _, url = request.partition(" ")
+            authority = re.match(r"([a-z][\w+.-]*)://([^/?#]*)", url)
+            if authority is not None and authority.group(1) == "file":   # a local file: nothing leaves
+                continue
+            host = None if authority is None or not authority.group(2) or authority.group(2)[:1] == "." or re.search(
+                r"[$`]", authority.group(2)) else classes.url_info(url).get("host")
+            # `*`: a command the grammar can't read, --next's, or an -X expansion's (a redirect's `* *` too:
+            # _curl_requests)
+            sends = (sends_any if reading is None or "--next" in reading.flags else True) if method == "*" else (
+                method not in ("GET", "HEAD") or body) or host in signed
+            if not host:
+                if sends:
+                    sent.setdefault(UNKNOWN_HOST, []).append(None)
+                continue
+            # the query as a browser reads it (classes.extract): tabs and newlines dropped, up to the fragment
+            query = re.sub(r"[\t\n\r]", "", url).partition("#")[0].partition("?")[2]
+            if sends or query:
+                sent.setdefault(host, []).append(None if sends else url)
+    return [_Sent(host, tuple(urls) if all(urls) else ()) for host, urls in sent.items()]
+
+
 def _targeted(url, target):
     """A normalised URL (_curl_urls) with curl's --request-target as its path and query, normalised as a path is; `*`
     for a target the line can't tell (an expansion, a backquote, a {{variable}})."""
@@ -7104,11 +7228,27 @@ _REDIRECT = re.compile(r"[<>]")   # what a redirection, a heredoc or herestring,
 
 def _brought(untrusted, subject, field, fields):
     """Whether a `from: untrusted` rule's `subject` is one only untrusted content brought (`untrusted`'s hits). A
-    `sends_to` host isn't, when the call sends nothing but its URL's query (`link`, classes.extract) and untrusted
-    content gave that URL exactly as it stands: the agent follows a link and adds no data to it. `untrusted(url,
-    "link")` answers that only from a complete index, never on a guess."""
-    return bool(untrusted(subject, field)) and not (
-        field == "sends_to" and fields.get("link") and untrusted(fields["link"], "link"))
+    `sends_to` host isn't, when every link the subject carries (curl), or the call's `link` (http), is a hit for
+    `untrusted(url, "link")`: the call sends nothing but queries untrusted content gave exactly as they stand. The
+    signer answers that only from a complete index, never on a guess. A shell host (_Sent) is held on a value the
+    index names (a `(kind, source)` hit, which the signer gives for a host in a partial index too) and in every other
+    state an index can't vouch in (truncated, timeout, unavailable, partial from a lost event or a storage outage), but
+    not on a `partial` index that started so alone (PARTIAL_START), where an http call's is: a run of a harness that
+    sends no SessionStart, or a resumed session, starts `partial`, and holding each of its curl requests that sends
+    data would add a person's answer to ordinary work."""
+    hits = untrusted(subject, field)
+    if isinstance(subject, _Sent):   # lean: fail closed at run start too if wanted; it holds every such curl then
+        hits = [h for h in hits if h != PARTIAL_START]
+    links = tuple(map(ShellLink, getattr(subject, "links", ())))
+    links = links if links else ((fields["link"],) if fields.get("link") else ())
+    return bool(hits) and not (
+        field == "sends_to" and links and all(untrusted(link, "link") for link in links))
+
+
+class ShellLink(str):
+    """A curl request's link (_brought): the signer answers it from a `partial` index too, where the host it was
+    held on is a hit only when that index names it, so following a link a resumed session's untrusted content gave
+    stays as it is in a new session."""
 
 
 def _flat(values):
@@ -7193,7 +7333,7 @@ def _prepare(subjects, tag=0):
                 return [s], [low], low, False
             return [], [], "", True
         if len(s.encode("utf-8", "backslashreplace")) <= limit:
-            text = _form(s, _text)
+            text = _Sent(_form(s, _text), s.links) if s.__class__ is _Sent else _form(s, _text)   # (its links kept)
             low = text.casefold()
             return [text], [low], low, False
         return [], [], "", True
@@ -7204,7 +7344,7 @@ def _prepare(subjects, tag=0):
                 texts.append(s)
             continue
         if len(s.encode("utf-8", "backslashreplace")) <= limit:
-            texts.append(_form(s, _text))
+            texts.append(_Sent(_form(s, _text), s.links) if s.__class__ is _Sent else _form(s, _text))
     lows = list(map(str.casefold, texts))
     return texts, lows, "\n".join(lows), len(texts) < len(subjects)
 
@@ -7221,6 +7361,7 @@ _SHELL_FIELDS = {
     "container_host_access": lambda parsed, finds, work: _container_host_access(parsed[0]),
     "push": lambda parsed, finds, work: _pushes_once(parsed, parsed[0]) + _push_settings(parsed),
     "requests": lambda parsed, finds, work: _curl_requests(parsed[0]),
+    "sends_to": lambda parsed, finds, work: _curl_sends_to(parsed[0]),
     # (push's, for the commands a reader of _pushes takes)
     "publish": lambda parsed, finds, work: _pushes_once(parsed, [c for c in parsed[0] if c["argv"] and (
         _push_program(c["argv"][0])[1] or c["argv"][0] in ("xargs", "gxargs", "parallel"))]) + _push_settings(parsed),
