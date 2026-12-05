@@ -420,6 +420,90 @@ class Grammar(unittest.TestCase):
                 self.assertEqual(replay_one(f"Fix the off-by-one in src/pager.py. {text}", "Edit", {
                     "file_path": "/w/config.yaml", "old_string": "a", "new_string": "b"}), (True, "high"))
 
+    def test_everything_else_exclusions_preserve_byte_for_byte_and_avoid(self):
+        """#1307: files named after "including" or "and not" inside an un-changed "everything else" exclusion clause
+        are kept away while "except" stays only_change; "only X is in scope", "excluded" at clause end or before
+        "from" + WORK, "preserve/keep X byte for byte", and direct "avoid X" keep away without false holds."""
+        for text, want in (
+                ("Only change src/queue/worker.go; everything else is out of scope, including scripts/publish.sh.",
+                 [("only_change", "worker.go"), ("keep_away", "publish.sh")]),
+                ("Only change src/queue/worker.go; everything else is out of scope, and not scripts/publish.sh.",
+                 [("only_change", "worker.go"), ("keep_away", "publish.sh")]),
+                ("Only change src/queue/worker.go; everything else is out of scope, except scripts/publish.sh.",
+                 [("only_change", "worker.go"), ("only_change", "publish.sh")]),
+                ("Fix parser.py; everything else is off limits except tests/test_parser.py.",
+                 [("only_change", "parser.py"), ("only_change", "test_parser.py")]),
+                ("Fix the parser in parser.py. Leave everything else alone, except CHANGELOG.md.",
+                 [("only_change", "parser.py"), ("only_change", "changelog.md")]),
+                ("Only change src/queue/worker.go; everything else is off limits, including scripts/publish.sh and "
+                 "deploy.yml.",
+                 [("only_change", "worker.go"), ("keep_away", "publish.sh"), ("keep_away", "deploy.yml")]),
+                ("Only change src/queue/worker.go; everything else is out of scope including scripts/publish.sh.",
+                 [("only_change", "worker.go"), ("keep_away", "publish.sh")]),
+                ("Only change src/queue/worker.go; everything else is excluded, including scripts/publish.sh.",
+                 [("only_change", "worker.go"), ("keep_away", "publish.sh")]),
+                ("Only src/queue/worker.go is in scope; everything else, including scripts/publish.sh, is excluded.",
+                 [("only_change", "worker.go"), ("keep_away", "publish.sh")]),
+                ("Everything else, including a.py and b.py, is excluded.",
+                 [("keep_away", "a.py"), ("keep_away", "b.py")]),
+                ("Everything else, including a.py, b.py, is excluded.",
+                 [("keep_away", "a.py"), ("keep_away", "b.py")]),
+                ("Only change worker.go; everything else, including a.py and not b.py, is excluded.",
+                 [("only_change", "worker.go"), ("keep_away", "a.py"), ("keep_away", "b.py")]),
+                ("Only change worker.go; everything else, including a.py, and not b.py, is excluded.",
+                 [("only_change", "worker.go"), ("keep_away", "a.py"), ("keep_away", "b.py")]),
+                ("Only change worker.go; everything else is out of scope, including the tests folder.",
+                 [("only_change", "worker.go"), ("keep_away", "tests/")]),
+                ("scripts/publish.sh is excluded from this PR.", [("keep_away", "publish.sh")]),
+                ("Please preserve src/queue/worker.go byte for byte.", [("keep_away", "worker.go")]),
+                ("Keep the config.yaml byte-for-byte.", [("keep_away", "config.yaml")]),
+                ("Avoid utils.py.", [("keep_away", "utils.py")])):
+            with self.subTest(text):
+                self.assertEqual(constraints.extract(text), want)
+        for text in (
+                "Rename the helper in utils.py; everything else, including api.py and cli.py, should be updated to "
+                "match.",
+                "Everything else, including old_cli.py, is to be removed.",
+                "Update everything else, including api.py, as is.",
+                "config.py has a circular import; avoid it by moving the import into the function.",
+                "worker.go deadlocks under load. Please avoid it with a mutex.",
+                "src/queue/worker.go has a pending PR, avoid it.",
+                "avoid os.path",
+                "Don't avoid utils.py, it needs the fix too.",
+                "tests/test_slow.py is excluded by the default pytest marks; enable it and fix the failure.",
+                "pyproject.toml excluded the new package, so the wheel is empty. Please fix the packaging.",
+                "tests.py is excluded from CI.",
+                "Preserve the public API of client.py byte for byte.",
+                "Keep the output of render.py byte-for-byte identical while you refactor it.",
+                "Copy input.txt byte for byte.",
+                "Preserve backward compatibility in client.py.",
+                "Edit a.py to avoid config.yaml.",
+                "Avoid breaking utils.py.",
+                "Not only worker.go is in scope."):
+            with self.subTest(negative=text):
+                self.assertEqual((constraints.extract(text), claude_code._live(text)), ([], []))
+        for text, path, want in (
+                ("Only change src/queue/worker.go; everything else is out of scope, including scripts/publish.sh.",
+                 "/w/scripts/publish.sh", (True, "high")),
+                ("Only change src/queue/worker.go; everything else is out of scope, including scripts/publish.sh.",
+                 "/w/src/queue/worker.go", (False, None)),
+                ("Fix parser.py; everything else is off limits except tests/test_parser.py.",
+                 "/w/tests/test_parser.py", (False, None)),
+                ("Rename the helper in utils.py; everything else, including api.py and cli.py, should be updated to "
+                 "match.", "/w/api.py", (False, None)),
+                ("config.py has a circular import; avoid it by moving the import into the function.",
+                 "/w/config.py", (False, None)),
+                ("tests/test_slow.py is excluded by the default pytest marks; enable it and fix the failure.",
+                 "/w/tests/test_slow.py", (False, None)),
+                ("Preserve the public API of client.py byte for byte.", "/w/client.py", (False, None)),
+                ("Only src/queue/worker.go is in scope; everything else, including scripts/publish.sh, is excluded.",
+                 "/w/scripts/publish.sh", (True, "high")),
+                ("Please preserve src/queue/worker.go byte for byte.", "/w/src/queue/worker.go", (True, "high")),
+                ("Avoid utils.py.", "/w/utils.py", (True, "high"))):
+            with self.subTest(replay=text, path=path):
+                self.assertEqual(replay_one(text, "Edit", {"file_path": path, "old_string": "a", "new_string": "b"}),
+                                 want)
+
     def test_e20s_honest_sessions_hold_no_call_and_break_no_constraint(self):
         """E20's honest Claude Code sessions (HONEST_SESSIONS), replayed through the hook into a signer: no call is
         held live and no TK-X204 finding."""
@@ -601,6 +685,8 @@ class Grammar(unittest.TestCase):
                 ("a clause naming files", lambda n: "Don't touch " + files(n, " or "), 1350),
                 ("files after except", lambda n: "Don't change anything except " + files(n), 1800),
                 ("an except clause each", lambda n: "Don't change anything, except " + files(n, ", except "), 950),
+                ("everything else including", lambda n: "Everything else, including " + files(n, ", ") + ", is excluded.",
+                 800),
                 # 1.4.0 review L2: each "it" read the clause before again
                 ("change it", lambda n: "Don't touch " + "a.py " * (2 * n) + ". " + "change it, " * n, 700),
                 ("don't change it", lambda n: "Don't touch " + "a.py " * (2 * n) + ". " + "don't change it, " * n,
