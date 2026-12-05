@@ -506,8 +506,9 @@ class TestAgents(Signer):
         self.assertEqual(self.shape(), {ORCH: ("orchestrator", None), run: ("constructed", ORCH)})
 
     def test_the_bundle_of_a_trace_with_agents_verifies_and_the_verifier_reads_ext_otel(self):
-        s = self.open()
+        s = self.open(grace_s=0)   # finalised before the note, as below
         self.post(s, body(*nested()))
+        s.sweep(now=time.monotonic() + 1)
         s.checkpoint()
         cfg = os.path.join(self.dir, "signer.yaml")
         with open(cfg, "w") as f:
