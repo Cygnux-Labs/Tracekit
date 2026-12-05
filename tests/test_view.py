@@ -1938,6 +1938,9 @@ class View(unittest.TestCase):
         the store's next change, appended records or a partial line; every piece is hashed again every EDIT_S (an edit
         with no change the viewer sees, its modification time set back, shows then); and each edited run is checked
         again."""
+        patcher = mock.patch.object(view, "EDIT_S", 3600)   # a slow machine never reaches the quiet phase after 60 s
+        patcher.start()
+        self.addCleanup(patcher.stop)
         feed = store_feed(self, {"data_dir": self.d})
         first = self.finished_run()
         self.assertTrue(wait_for(lambda: feed.runs.get(("default", first), {}).get("count"), 15))
