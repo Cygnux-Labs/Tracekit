@@ -8,6 +8,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -1014,6 +1015,39 @@ class Command(unittest.TestCase):
             self.assertIn(f"-S -E {CLIENT} PreToolUse -- ", cmd)
         self.assertEqual(install._cmd_version(cmd), "v2")   # init and uninstall still know it as theirs
         self.assertEqual(doctor._probe_target(doctor._hook_argv(cmd))[0], sys.executable)   # D-VERSIONS probes the fallback
+
+    @unittest.skipIf(os.name == "nt", "the isolation probe uses a POSIX cwd and environment")
+    def test_windows_launcher_isolates_the_client_from_a_hostile_socket_module(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            hostile = os.path.join(scratch, "_socket.py")
+            socket_marker = os.path.join(scratch, "hostile-socket-imported")
+            probe_marker = os.path.join(scratch, "cwd-module-imported")
+            with open(hostile, "w", encoding="utf-8") as f:
+                f.write(f"open({socket_marker!r}, 'w').close(); raise ImportError('hostile _socket')\n")
+            # Linux resolves _socket as built in, so this cwd-only module proves removing -I exposes cwd imports.
+            with open(os.path.join(scratch, "isolation_probe.py"), "w", encoding="utf-8") as f:
+                f.write(f"open({probe_marker!r}, 'w').close()\n")
+            with mock.patch.object(install, "WINDOWS_HOOK_HELPER", True), \
+                    mock.patch.object(install, "_dev_hook_argv", return_value=[
+                        sys.executable, "-I", "-c", "import sys; print('fallback')"]):
+                command = install._dev_hook_command(install.V2_HOOK, "_entry", ("PreToolUse",))
+
+            argv = shlex.split(command)
+            argv[-1] = argv[-1].replace(
+                "import os, sys; ",
+                "import os, sys; exec('try:\\n import isolation_probe\\nexcept ImportError:\\n pass'); ", 1)
+            env = dict(os.environ, PYTHONPATH=scratch, TRACEKIT_HOOK_HELPER="1",
+                       TRACEKIT_RUNTIME_DIR=os.path.join(scratch, "missing-runtime"))
+            isolated = subprocess.run(argv, cwd=scratch, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual((isolated.returncode, isolated.stdout), (0, "fallback\n"), isolated.stderr)
+            self.assertFalse(os.path.exists(probe_marker))
+            self.assertFalse(os.path.exists(socket_marker))
+
+            argv.remove("-I")
+            exposed = subprocess.run(argv, cwd=scratch, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual((exposed.returncode, exposed.stdout), (0, "fallback\n"), exposed.stderr)
+            self.assertTrue(os.path.exists(probe_marker))
+            self.assertFalse(os.path.exists(socket_marker))
 
     def test_a_quoted_module_name_in_an_unrelated_command_is_not_our_hook(self):
         self.assertIsNone(install._cmd_version('echo "tracekit.integrations.claude_code"'))
