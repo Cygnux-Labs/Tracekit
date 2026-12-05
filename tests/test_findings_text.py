@@ -966,6 +966,9 @@ OVERLAPS = {
         "constraints:understand"),
     "a \"yes\" before a live lift's permission (ASSENT_PHRASES, 2026-12-04: \"looks good, push it\"), from the 12-04 "
     "delta review's report, by a reviewer told not to open the pools": ("constraints:looks good",),
+    "scope exclusion and verbatim preservation words (STATES \"excluded\", BYTE_FOR_BYTE \"byte for byte\"), from "
+    "issue #1307's prompt phrasings without opening the pools": (
+        "constraints:byte for byte", "constraints:excluded"),
 }
 
 
