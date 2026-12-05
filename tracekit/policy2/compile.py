@@ -529,9 +529,12 @@ def tools(path):
         raise ValueError(f"{path}: {e}") from None
 
 
-def build(path, seen=()):
+def build(path, seen=(), _resolve=None):
     """Return (effective_policy, errors). `extends` names a relative file, or a list of them merged in order; the
-    result records each parent's policy_hash."""
+    result records each parent's policy_hash. `_resolve` is the function used to resolve each `extends:` target
+    (default: `build` itself); `build_cached` passes its own memoized resolver instead, so plain `build(path)` calls
+    keep behaving exactly as before."""
+    _resolve = _resolve or build
     try:
         pol = _read(path)
     except Exception as e:   # OSError, JSON or YAML syntax: all reported as lint errors
@@ -572,7 +575,7 @@ def build(path, seen=()):
         elif os.path.realpath(os.path.join(os.path.dirname(path), b)) in seen + (os.path.realpath(path),):
             errors.append(f"{path}: extends loop at {b}")
         else:
-            parent, perr = build(os.path.join(os.path.dirname(path), b), seen + (os.path.realpath(path),))
+            parent, perr = _resolve(os.path.join(os.path.dirname(path), b), seen + (os.path.realpath(path),))
             errors += perr
             parents.append(parent)
     if parents:
@@ -1033,3 +1036,40 @@ def unbound_payments(pol):
     return [r["id"] for r in pol.get("ask", []) if isinstance(r, dict) and isinstance(r.get("approval"), dict)
             and "agent" in r["approval"] and _money(r, pol) and r["approval"].get("executor") != "t2"]
 
+
+def _file_sha256(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def build_cached(path, memo=None):
+    """`build(path)`, remembering every file reached along the way by the exact path it was reached at (not its real
+    path) and the SHA-256 of its bytes: a parent several packs share, reached the same way, is parsed and linted once
+    instead of once per pack that reaches it. Keyed by the path as given, not `os.path.realpath`, because a file's own
+    `extends:` resolves relative to the directory it was reached through (`build`'s own `_resolve` call): two symlinks
+    to one shared file, reached from different directories, can each need a different parent for that file, and must
+    not be conflated just because the file's bytes and real path are the same.
+
+    `memo` is the cache for this call tree; recursive calls pass it along, and a fresh one is made when it is absent,
+    so nothing survives past one top-level call here and there is nothing to reset: no module-level state exists for
+    an agent-controlled process to see or outlast. A file checked on its own, via plain `build(path)`, is unaffected.
+
+    The `extends:` loop check is unaffected: `build` still threads `seen` (by real path) through every resolution, so
+    a real filesystem cycle is still caught regardless of which path reached it; this cache only decides when two
+    reachings of a file may share one already-built result, never whether a loop exists."""
+    memo = {} if memo is None else memo
+
+    def _resolve(child_path, seen):
+        key_path = os.path.normpath(child_path)
+        try:
+            digest = _file_sha256(child_path)
+        except OSError:
+            return build(child_path, seen, _resolve)
+        key = (key_path, digest)
+        hit = memo.get(key)
+        if hit is None:
+            hit = build(child_path, seen, _resolve)
+            memo[key] = hit
+        return hit
+
+    return _resolve(path, ())
