@@ -380,11 +380,11 @@ def policy_reasons(paths=(), kept=None):
     """Reasons of the shipped packs, the policy files `paths` and the compiled policies a signer kept in directory
     `kept` (its data_dir/policies, each file named by the SHA-256 of its bytes, its policy_hash: read only when it is):
     a decision's rule reasons are shown only from the policy whose hash it records, and so is how many rules it read."""
-    policy_compile.reset_build_cache()   # build_cached's memo is for one policy_reasons() call, never longer
     out = Reasons()
     out.policies = {}
+    memo = {}   # shared across every pack and path below, for this call only: a parent two packs both reach is built once
     for p in sorted(glob.glob(os.path.join(os.path.dirname(policy_compile.__file__), "packs", "*.yaml"))) + list(paths):
-        pol, errors = policy_compile.build_cached(p)
+        pol, errors = policy_compile.build_cached(p, memo)
         if not errors:
             out.policies[policy_compile.policy_hash(pol)] = pol
     for p in sorted(glob.glob(os.path.join(glob.escape(kept), "*.json"))) if kept else ():

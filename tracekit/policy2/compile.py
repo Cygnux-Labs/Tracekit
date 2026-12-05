@@ -1038,42 +1038,39 @@ def unbound_payments(pol):
 
 
 
-_MEMO_BUILD = {}   # (real path, sha256 of its bytes) -> (pol, errors): one process's worth, never written to disk
-
-
-def reset_build_cache():
-    """Drop everything `build_cached` has remembered. `view.policy_reasons()` calls this once at the start of every
-    call, so the cache never outlives one call and nothing an earlier call saw can leak into a later one."""
-    _MEMO_BUILD.clear()
-
-
 def _file_sha256(path):
     with open(path, "rb") as f:
         return hashlib.sha256(f.read()).hexdigest()
 
 
-def _memo_build(path, seen):
-    try:
-        real = os.path.realpath(path)
-        digest = _file_sha256(real)
-    except OSError:
-        return build(path, seen, _memo_build)   # let build() raise/report the read error as it always has
-    key = (real, digest)
-    hit = _MEMO_BUILD.get(key)
-    if hit is None:
-        hit = build(path, seen, _memo_build)
-        _MEMO_BUILD[key] = hit
-    return hit
+def build_cached(path, memo=None):
+    """`build(path)`, remembering every file reached along the way by the exact path it was reached at (not its real
+    path) and the SHA-256 of its bytes: a parent several packs share, reached the same way, is parsed and linted once
+    instead of once per pack that reaches it. Keyed by the path as given, not `os.path.realpath`, because a file's own
+    `extends:` resolves relative to the directory it was reached through (`build`'s own `_resolve` call): two symlinks
+    to one shared file, reached from different directories, can each need a different parent for that file, and must
+    not be conflated just because the file's bytes and real path are the same.
 
+    `memo` is the cache for this call tree; recursive calls pass it along, and a fresh one is made when it is absent,
+    so nothing survives past one top-level call here and there is nothing to reset: no module-level state exists for
+    an agent-controlled process to see or outlast. A file checked on its own, via plain `build(path)`, is unaffected.
 
-def build_cached(path):
-    """`build(path)`, remembering its own file and every transitive `extends:` parent by real path and the SHA-256 of
-    its bytes: a parent several shipped packs share is parsed and linted once instead of once per pack that reaches
-    it. Kept in memory only, for this process; nothing is written to disk, so there is nothing here an
-    agent-controlled process could plant or tamper with to make a decision's reasons go missing or change.
-    `reset_build_cache()` clears it.
+    The `extends:` loop check is unaffected: `build` still threads `seen` (by real path) through every resolution, so
+    a real filesystem cycle is still caught regardless of which path reached it; this cache only decides when two
+    reachings of a file may share one already-built result, never whether a loop exists."""
+    memo = {} if memo is None else memo
 
-    A loop among `extends:` entries is still caught exactly as uncached `build(path)` catches it: the ancestry chain
-    that guards against it is threaded through unchanged and checked at every step. A file checked on its own, via
-    plain `build(path)`, is unaffected and remains the authoritative answer for that file."""
-    return _memo_build(path, ())
+    def _resolve(child_path, seen):
+        key_path = os.path.normpath(child_path)
+        try:
+            digest = _file_sha256(child_path)
+        except OSError:
+            return build(child_path, seen, _resolve)
+        key = (key_path, digest)
+        hit = memo.get(key)
+        if hit is None:
+            hit = build(child_path, seen, _resolve)
+            memo[key] = hit
+        return hit
+
+    return _resolve(path, ())
