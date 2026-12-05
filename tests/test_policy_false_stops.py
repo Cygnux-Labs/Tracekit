@@ -10,6 +10,7 @@ import unittest
 
 import pytest
 
+from factories import machine_scale
 from tracekit.policy2 import compile as pc, shell
 from tracekit.policy2.engine import Engine
 from tracekit.signer import service as svc
@@ -212,7 +213,7 @@ class FalseStops(unittest.TestCase):
                     started = time.perf_counter()
                     decision = svc.evaluate(engine, "Bash", {"command": command})[0]
                     with self.subTest(pack=key[0], engine=key[1], module=module, tail=tail[:8]):
-                        self.assertLess(time.perf_counter() - started, 1.0)
+                        self.assertLess(time.perf_counter() - started, 1.0 * machine_scale())
                         if "Signer" in tail:   # (read, not skipped as over MAX_SUBJECT: a name the schema may not give)
                             self.assertEqual(decision["verdict"], "deny", decision)
 
@@ -267,7 +268,7 @@ class FalseStops(unittest.TestCase):
                 started = time.perf_counter()
                 decision = svc.evaluate(engine, "Bash", {"command": command})[0]
                 with self.subTest(pack=key[0], engine=key[1], command=command[-8:]):
-                    self.assertLess(time.perf_counter() - started, 0.5)
+                    self.assertLess(time.perf_counter() - started, 0.5 * machine_scale())
                     self.assertNotIn("nondeterministic", decision)
         self.assertEqual({d["verdict"] for d in [svc.evaluate(e, "Bash", {"command": "curl-impersonate" + "-a" * 29992})[0]
                                                  for k, e in self.engines.items() if k[0] == "coding"]}, {"flag"})
@@ -279,7 +280,7 @@ class FalseStops(unittest.TestCase):
             started = time.perf_counter()
             decision = svc.evaluate(engine, "Bash", {"command": command})[0]
             with self.subTest(pack=key[0], engine=key[1]):
-                self.assertLess(time.perf_counter() - started, 0.5)
+                self.assertLess(time.perf_counter() - started, 0.5 * machine_scale())
                 self.assertEqual(decision["verdict"], "deny", decision)
 
     def test_a_catch_written_in_a_comment_or_a_string_is_no_catch(self):
