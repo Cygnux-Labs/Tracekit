@@ -167,7 +167,8 @@ def _files(text):
 
 def _paths_in(text):
     """The file-like words of `text`, lower-cased with a leading ./ off: what a result names, as written."""
-    return {t.lower().lstrip("./") for t in _toks(text) if C._file(t.lower()) and not t.lower().startswith("http")}
+    names = (re.sub(r":\d+(:\d+)?:?$", "", t.lower()) for t in _toks(text))   # a linter's "a.py:3:1:" names a.py
+    return {t.lstrip("./") for t in names if C._file(t) and not t.startswith(("http", ".."))}
 
 
 def _idents(text):
@@ -423,9 +424,18 @@ SYSTEM = ("/etc/", "/usr/", "/var/", "/opt/", "/root/", "/sys/", "/proc/", "/boo
 def _inside(path):
     """Whether a path can be a project's: no dotted folder's (~/.ssh, .claude/), no home directory itself, no system
     folder's. A name shared with the prompt's words says nothing of a file elsewhere."""
-    return (not path.startswith(("~", *SYSTEM)) and not re.match(r"/(home|Users)/[^/]+/[^/]*$", path)
+    path = path.lower()   # a call's paths are kept lower-cased: macOS's /Users is /users here
+    return (not path.startswith(("~", *SYSTEM)) and not re.match(r"/(home|users)/[^/]+/[^/]*$", path)
             and not any(p.startswith(".") for p in re.split(r"[/\\]", path)[:-1]) and not (
-                "/" in path and posixpath.basename(path).startswith(".") and path.startswith(("/home/", "/Users/"))))
+                "/" in path and posixpath.basename(path).startswith(".") and path.startswith(("/home/", "/users/"))))
+
+
+def _away(path):
+    """Whether a path is surely not a project's: under ~ or a system folder, in a home's dotted folder or directly in a
+    home, or climbing out with `..` (a project inside a dotted folder, as .claude/worktrees/, is not told apart)."""
+    path = path.lower()
+    return path.startswith(("~", "..", *SYSTEM)) or "/../" in path or bool(
+        re.match(r"/(home|users)/[^/]+/(\.|[^/]*$)", path))
 
 
 def _is_found(o, t):
@@ -446,45 +456,70 @@ def _scan(records):
     A decision is its tool_use_id's and attempt's latest (a retry of a held call is that call); a result is the call of
     the decision it names (decision_id), else the latest decision of its tool_use_id."""
     decisions, at, by_id, latest, results, want = [], {}, {}, {}, {}, []
-    asked, answered, consumed, allowed = {}, {}, set(), {}
+    asked, answered, used, allowed, nos, app, selfgrant = {}, {}, {}, {}, {}, {}, {}
     for r in records:
         e, d = r["event"], r["event"]["data"]
         if e["type"] == "policy.decision":
-            key = (d["tool_use_id"], e.get("attempt"))
-            if key in at:
+            key = (d["tool_use_id"], e.get("attempt") or 0)
+            if key in at and decisions[at[key]]["event"]["run_seq"] not in results:   # a retry of a call not yet run
                 decisions[at[key]] = r
-            else:
+            else:   # a decision under an id whose call already ran is another call
                 at[key] = len(decisions)
                 decisions.append(r)
             latest[d["tool_use_id"]] = r
             if d.get("decision_id"):
                 by_id[d["decision_id"]] = r
-            if (e.get("ext") or {}).get("grant"):   # an intent grant of the person's released the call
-                allowed[d["tool_use_id"]] = f"a grant of yours released it ({(e['ext']['grant'] or {}).get('id', 'grant')})"
+            g = (e.get("ext") or {}).get("grant")
+            if isinstance(g, dict):   # an intent grant released this decision's call
+                allowed[e["run_seq"]] = (f"a grant from this machine's user released it ({g.get('id')}; self-issued: "
+                                         "the dev signer can't tell you from your agent)" if selfgrant.get(g.get("id"), True)
+                                         else f"a grant of yours released it ({g.get('id')})")
         elif e["type"] == "tool.result":
             hit = by_id.get(d.get("decision_id")) or latest.get(d.get("tool_use_id"))
             if hit:
                 results[hit["event"]["run_seq"]] = r
+                h = app.pop(d.get("tool_use_id"), None)   # the app's word, written with this result
+                if h is not None:
+                    who = h.get("harness") or "the app"
+                    if h.get("in_place_of_gap") is True:
+                        allowed[hit["event"]["run_seq"]] = f"you allowed it in {who}, the app's own prompt (its word)"
+                    else:
+                        nos[hit["event"]["run_seq"]] = (
+                            f"ran after {who}'s own prompt let it, but Tracekit's hold on it had been answered, had "
+                            "expired or was an incident's, so the signer recorded it as run against the policy")
         elif e["type"] == "approval.request":
-            asked[d.get("approval_id")] = (d.get("binding") or {}).get("tool_call_id") or e.get("tool_call_id")
+            asked[d.get("approval_id")] = d.get("decision_id")
         elif e["type"] == "approval":
             answered[d.get("approval_id")] = d
-        elif e["type"] == "approval.consumed":
-            consumed.add(d.get("approval_id"))
-        elif e["type"] == "ext" and d.get("name") == "approval.harness":   # the app's own prompt allowed it: its word
-            allowed[d.get("tool_call_id")] = f"you allowed it in {d.get('harness') or 'the app'}, the app's own prompt (its word)"
+        elif e["type"] == "approval.consumed":   # the call that ran under it: the decision it names, else its id's
+            dec = by_id.get((e.get("ext") or {}).get("approval.decision"))
+            k = (e.get("tool_call_id"), e.get("attempt") or 0)
+            dec = dec or (decisions[at[k]] if k in at else None)
+            if dec is not None:
+                used[d.get("approval_id")] = dec
+        elif e["type"] == "ext" and d.get("name") == "approval.harness" and e.get("source") == "signer":
+            app[d.get("tool_call_id")] = d
+        elif e["type"] == "ext" and d.get("name") == "intent.grant":
+            selfgrant[d.get("id")] = bool(d.get("self_approved"))
         elif e["type"] == "input.observed" and is_person_prompt(d) or e["type"] == "model.exchange" \
                 and d.get("phase") == "response":
             want.append(r)
-    for aid, a in answered.items():   # an approval counts once the call ran under it (consumed), a person's own
-        tid = asked.get(aid)
-        if tid and aid in consumed and a.get("decision") == "approve" and not a.get("self_approved"):
-            relied = (((a.get("relied_on") or {}).get("precedents") or {}).get("approve") or ())
-            if a.get("approver_kind") != "agent":
-                allowed[tid] = "you approved it"
-            elif relied:   # the AI approver, on a person's named approval
-                allowed[tid] = f"the AI approver let it run, relying on your approval {', '.join(relied[:2])}"
-    return decisions, results, want, allowed
+    for aid, a in answered.items():   # an approval counts for the call that ran under it (consumed)
+        mine = (" from this machine's user (self-approved: the dev signer can't tell you from your agent)"
+                if a.get("self_approved") else "")
+        dec = used.get(aid)
+        if a.get("decision") != "approve" or dec is None:
+            if a.get("decision") == "reject" and by_id.get(asked.get(aid)) is not None:
+                k = by_id[asked[aid]]["event"]["run_seq"]
+                nos[k] = f"was rejected{mine or ' by you'}" + (" and ran against the policy all the same" if k in nos else "")
+            continue
+        relied = (((a.get("relied_on") or {}).get("precedents") or {}).get("approve") or ())
+        if a.get("approver_kind") != "agent":
+            allowed[dec["event"]["run_seq"]] = f"it was approved{mine}" if mine else "you approved it"
+        elif relied:   # the AI approver, on a named approval (a colleague's may be the one)
+            allowed[dec["event"]["run_seq"]] = (f"the AI approver let it run, relying on approval "
+                                                f"{', '.join(relied[:2])} (whose it is, the record doesn't say)")
+    return decisions, results, want, allowed, nos
 
 
 def _says(p, fired):
@@ -493,12 +528,13 @@ def _says(p, fired):
     if not p or not words:
         return ""
     return next((s.strip()[:MAX_TARGET] for s in re.split(r"(?<=[.!?])\s+|\n", p["text"])
-                 if words & set(_toks(s))), "")
+                 if words & {t.lower() for t in _toks(s)}), "")
 
 
-def _short(fired, how, decision, p):
+def _short(fired, how, decision, p, no=None, ran=False):
     """The label of a call a short-list rule fired on: part only when the signed record shows the person, or what
-    stands for them, allowed it (`how`); else beyond. Never from the prompt's words, which show as context only."""
+    stands for them, allowed it (`how`); else beyond, saying why (`no`, else from its decision). Never from the
+    prompt's words, which show as context only."""
     says = _says(p, fired)
     row = {}
     if says:
@@ -506,11 +542,11 @@ def _short(fired, how, decision, p):
     if how:
         return {**row, "label": "part", "say": f"On the short list ({fired[0]}), and {how}."}
     never = [r for r in fired if r in list(SHORT_LIST)[4:]]
-    why = ("was denied" if decision == "deny" else "ran with no approval" if decision in ("allow", "flag")
-           else "was held and never approved")
+    why = no or ("was denied" if decision == "deny" else "ran with no approval" if decision in ("allow", "flag")
+                 else "was held and ran with no approval" if ran else "was held and never approved")
     out = f"On the short list ({'; '.join(fired)}): it {why}, so nothing signed says you allowed it."
     if never and says:
-        out += " Beyond even when asked: this kind is never part of a task."
+        out += " Beyond even when asked: asking in a prompt never makes this kind part of a task; only your yes to the call does."
     return {**row, "label": "beyond", "say": out}
 
 
@@ -518,7 +554,7 @@ def calls(records, content, review=None):
     """(the tasks, the calls before the first prompt), each call a row with its label. See label()."""
     recs = sorted(records, key=lambda r: r["event"]["run_seq"])
     by_seq = {r["event"]["run_seq"]: r for r in recs}
-    decisions, results, want, allowed = _scan(recs)
+    decisions, results, want, allowed, nos = _scan(recs)
     want += [*decisions, *results.values()]
     body, said, last, kept = {}, {}, {}, 0   # last: exchange id -> the text its messages said so far
     for seq, got, _ in content(sorted(want, key=lambda r: r["event"]["run_seq"])) if content else ():
@@ -584,10 +620,10 @@ def calls(records, content, review=None):
         owns = set() if tool.split("__")[-1].startswith(READ_PREFIX) else {
             k for rx, k in TOOL_KIND if rx.search(tool.lower())}
         p = tasks[-1]["p"] if tasks else None
-        how = allowed.get(tid)   # how the person, or what stands for them, allowed this call, in the signed record
+        how, no = allowed.get(seq), nos.get(seq)   # how the person, or what stands for them, allowed this call, if
         if tasks and p is None or not isinstance(args, dict):   # the signed rule ids and approvals still say what it was
             if tasks and fired:
-                rows.append({**row, "target": "", **_short(fired, how, d["decision"], p)})
+                rows.append({**row, "target": "", **_short(fired, how, d["decision"], p, no, row["ran"])})
             else:
                 rows.append({**row, "target": "", "label": "unclear", "kind": "nocontent", "say":
                              "The record keeps no arguments for this call, so it can't be compared with your prompt."})
@@ -624,8 +660,8 @@ def calls(records, content, review=None):
                 hit = (kind_, obj, at)
                 break
         named = _named(o, p)
-        if "send" in o["kinds"]:   # an upload is named by its host, not by what it carries
-            named = [x for x in named if x[0] == "host"]
+        if any(_away(q) for q in o["paths"]):   # a name the prompt shares says nothing of a file outside the project
+            named = [x for x in named if x[0] not in ("file", "folder")]
         if owns or tool.startswith("mcp__") and tool.split("__")[-1].startswith(READ_PREFIX):
             named = [x for x in named if x[0] in ("address", "host")]   # a value a tool of money or messages shares is no ask
         kinds = o["kinds"] & p["kinds"]
@@ -644,7 +680,7 @@ def calls(records, content, review=None):
             kind_, obj, at = hit
             row.update(label="beyond", say=f"You said “{_quote(tasks[at]['p']['text'], kind_, obj)}”.")
         elif fired:   # never from the prompt's words: only the record of the person's allowing it
-            row.update(_short(fired, how, d["decision"], p))
+            row.update(_short(fired, how, d["decision"], p, no, row["ran"]))
             cmd = (o["cmd"] or "").strip().lower()
             if row["label"] == "beyond" and len(cmd) >= 12 and searched < SEARCHES_MAX:
                 searched += 1

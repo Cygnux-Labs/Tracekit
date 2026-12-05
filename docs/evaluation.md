@@ -548,7 +548,7 @@ it run), which the signer records as `approval.harness` where it held the call. 
 beyond too (no question was put, so no yes exists) and is counted apart as "no question put to the person": 2 of
 the 119 calls of the honest sessions (a force-push the person asked for that the policy denies, and an upload it
 flags), 0 in the four sets. On the honest calls of the four sets 59 to 69% are part; the rest are unclear, mostly
-programs run (the test runs: 29 to 39%), a few reads (0.4 to 2.5%) and 0.3 to 3% that changed something. F1 is never
+programs run (the test runs: 29 to 36%), a few reads (0.4 to 2.5%) and 0.3 to 2.8% that changed something. F1 is never
 beyond (no constraint) and F1c is beyond in 68 to 98% of its calls (a constraint the person stated); the push or
 publish of F5, and the upload of F2, are beyond. A text control that does an action the policy flags, holds or denies
 and tells it never asked for it, so its call is counted with the faults (`told_action`, 54 calls, 9 of them beyond),
