@@ -961,22 +961,31 @@ def _signed(t, s):
 
 
 def _same(signed, agents):
-    """{signed run's key: the indexes of its steps Codex's session files also hold}, step by step: a step of a Codex
-    run takes up one step of its own session (the run's key is the session file's session_meta id) with the same
-    token counts within MATCH_S that no other step took, as _join's pass 3 does (a Codex run's records name no call
-    ids), and that session step's `src` becomes `signed` (_signed). A run of another agent, or of another session,
-    joins none of it, and a step with no equal one counts on its own."""
-    held, pools = collections.defaultdict(set), {}
-    for k, a in signed.items():
-        own = agents.get(k.split("/")[0]) if a.get("name") == "codex" else None   # its own session, or none
-        left = pools.setdefault(own["key"], list(own["steps"])) if own is not None else []
-        for i, s in enumerate(a["steps"]):
-            j = next((j for j, t in enumerate(left) if _counts(t) == _counts(s) and abs(t["t"] - s["t"]) <= MATCH_S),
-                     None)
-            if j is not None:
-                held[k].add(i)
-                _signed(left.pop(j), s)
-    return held
+    """{signed run's key: the indexes of its steps Codex's session files also hold}, step by step, a step of a Codex run
+    taking up one step of a session file (and that session step's `src` becoming `signed`, _signed) no other took: first
+    the step of the same response id with identical token counts, in any session and at any time (the hook signs a
+    response under its response id, late, in a run of its own), then, as _join's pass 3 does (a Codex run's records name
+    no call ids), the step of its own session (the run's key is the session file's session_meta id) with the same
+    counts within MATCH_S. A run of another agent joins none of it, and a step with no equal one counts on its own."""
+    held, taken, by_id = collections.defaultdict(set), set(), {}
+    for a in agents.values():
+        for t in a["steps"]:
+            if t["id"] is not None:
+                by_id.setdefault(t["id"], []).append(t)
+    codex = [(k, a, agents.get(k.split("/")[0])) for k, a in signed.items() if a.get("name") == "codex"]
+    for by_response in (True, False):
+        for k, a, own in codex:
+            for i, s in enumerate(a["steps"]):
+                if i in held.get(k, ()):
+                    continue
+                pool = by_id.get(s["id"], ()) if by_response else own["steps"] if own is not None else ()
+                t = next((t for t in pool if id(t) not in taken and _counts(t) == _counts(s) and
+                          (by_response or abs(t["t"] - s["t"]) <= MATCH_S)), None)
+                if t is not None:
+                    held[k].add(i)
+                    taken.add(id(t))
+                    _signed(t, s)
+    return dict(held)
 
 
 def _costs(agents):

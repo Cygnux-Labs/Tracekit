@@ -1676,6 +1676,31 @@ class Codex(unittest.TestCase):
         t = agents[sid]["steps"][0]
         self.assertEqual((t["src"], tips._counts(t)), ("codex", (0, 250, 40_000, 3_000)))
 
+    def hook_run(self, run, calls):
+        """The signed records of a Codex hook's run `run` (its id isn't the session's): one response per (response id,
+        cached tokens, seconds after the session's first record the hook signed it)."""
+        return rows(v2rec(1, "run.registered", {"agent": {"name": "codex"}}, run=run),
+                    *(v2rec(2 + n, "model.exchange",
+                            {"exchange_id": rid, "phase": "response", "model": "gpt-6-astra", "upstream": "openai",
+                             "usage": {"input_tokens": 0, "output_tokens": 200, "cache_read_tokens": cached,
+                               "cache_write_tokens": 3_000}},
+                            run=run, ts=iso(datetime(2026, 10, 10, 9, 0, 10, tzinfo=timezone.utc).timestamp() + late))
+                      for n, (rid, cached, late) in enumerate(calls)))
+
+    def test_a_hook_run_joins_its_rollouts_steps_by_response_id_whatever_the_run_and_the_time(self):
+        """The 2nd review of #1294: a hook run's key is the signer's run id, not the session's, and a record the hook
+        signs late (here 10 minutes) is past MATCH_S, so neither join held and 2 calls counted 4 times. A step joins
+        the session step of its response id, in any session, when their counts are identical."""
+        d = tmp(self)
+        write_jsonl(os.path.join(d, "2026", "10", "10", "rollout-2026-10-10T09-00-10-9f0c9a11.jsonl"),
+                    rollout("9f0c9a11-0000-4000-8000-000000000001") + [usage(0, 60_000), usage(1, 63_000)])
+        calls = [("resp_fix_0000", 60_000, 0), ("resp_fix_0001", 63_000, 600)]
+        s = tips.build(self.hook_run("run-not-the-session", calls), codex=d, now=NOW)["sources"]
+        self.assertEqual((s["signed"]["steps"], s["signed"]["also"]["steps"], s["codex"]["steps"]), (0, 2, 2))
+        # the same response id with other counts counts on its own, as a step with no id of its session's does
+        other = tips.build(self.hook_run("run-not-the-session", [("resp_fix_0000", 61_000, 0)]), codex=d, now=NOW)
+        self.assertEqual((other["sources"]["signed"]["steps"], other["sources"]["signed"]["also"]["steps"]), (1, 0))
+
     def test_a_session_step_joins_one_signed_step(self):
         """Two signed steps of one Codex session (its main lane's and a subagent lane's) with one session step's
         counts: one takes it up, the other counts on its own."""

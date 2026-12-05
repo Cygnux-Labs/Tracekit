@@ -973,6 +973,30 @@ class ImportOrder(unittest.TestCase):
             run = load_run(import_v2.convert(recs, d, {}))
         return [(a["policy"]["decision"], a["status"]) for a in run.of_type("action")]
 
+    def decisions(self, *specs):
+        """The decision events of a run of model.exchange records: one per (exchange id, phase, more data)."""
+        recs = [self.rec(0, "run.registered", {"agent": {"name": "codex"}}),
+                *(self.rec(n, "model.exchange", {"provider": "openai", "model": "gpt-5-codex", "exchange_id": x,
+                                                 "phase": phase, **more}) for n, (x, phase, more) in enumerate(specs, 1)),
+                self.rec(len(specs) + 1, "run.final", {})]
+        with tempfile.TemporaryDirectory() as d:
+            return load_run(import_v2.convert(recs, d, {})).of_type("decision")
+
+    def test_a_response_of_its_usage_alone_is_no_model_call(self):
+        """The 2nd review of #1294: Codex writes a response's token usage after its items, so the hook can sign the items
+        at PreToolUse and the usage at PostToolUse, a response of its usage alone under the response id: a call, its
+        final answer and that record imported as three model calls."""
+        usage = {"usage": {"input_tokens": 100, "output_tokens": 20}}
+        call = ("x1", "response", {"content_digest": "sha256:a", "tool_uses": [{"id": "c1", "name": "Bash"}]})
+        late = ("resp_1", "response", usage)
+        answer = ("resp_2", "response", {"content_digest": "sha256:b", **usage})
+        got = self.decisions(call, late, answer)
+        self.assertEqual([d["usage"] for d in got], [{}, usage["usage"]])   # the late record's tokens are no node's
+        # what keeps a node: a request, content, a tool use or an error
+        for kept in (("r", "response", {"error": {"kind": "timeout"}}), ("r", "response", {"content_digest": "sha256:c"})):
+            self.assertEqual(len(self.decisions(late, kept)), 1)
+        self.assertEqual(len(self.decisions(("r", "request", {}), ("r", "response", usage))), 1)
+
     def test_a_call_whose_result_comes_after_a_later_decision_under_its_id_is_kept(self):
         """The 1.7.0 review: decide A, decide B under the same id and attempt, then A's result: A and its result were
         dropped when B came, and the why log showed only B, never run."""
