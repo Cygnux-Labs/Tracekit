@@ -8651,9 +8651,10 @@
       const parts = Object.entries(m.forms).filter(([, n]) => n).map(([k, n]) => `${n} ${FORM[k] || k}`);
       return `you can read why the agent acted for ${m.readable} of its ${plural(m.actions, "action")}` + (parts.length ? ` · ${parts.join(", ")}` : "");
     }
-    // the checks the analyzer could not run: each check's title leads, its rule id and reason code are the tooltip
+    // the checks the analyzer could not run, each as what it looks for: its title names a finding, so it is what was
+    // looked for, not what was found; its rule id and reason code are the tooltip
     function uncheckedHtml(gaps) {
-      return gaps.map(g => `<div title="${esc(`${g.rule} · ${g.code}`)}">${esc(`“${g.title || g.rule}” for ${g.n}: ${g.text}`)}</div>`).join("")
+      return gaps.map(g => `<div title="${esc(`${g.rule} · ${g.code}`)}">${esc(`looking for “${g.title || g.rule}”, ${g.n} couldn't be checked: ${g.text}`)}</div>`).join("")
         + `<div class="dim">an unchecked item never counts as a pass: tracekit analyze --v2 says what each check needs</div>`;
     }
     // cmds: the export, trust and verify commands (EVIDENCE shows them above the review)

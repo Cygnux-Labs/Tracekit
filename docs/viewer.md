@@ -707,8 +707,8 @@ run with the code `tracekit verify` runs. The page is the observer's terminal, f
   [findings](findings.md#v2-runs-what-was-asked-said-and-done-tracekit-analyze---v2) (`tracekit analyze --v2`) are
   `FINDING` alerts with links to the records they cite, and the review's FINDINGS, REASONING (for how many actions
   you can read why the agent acted; its monitorability counts are the tooltip) and COULDN'T CHECK (each check that
-  could not run, led by its title, its rule id and reason code the tooltip) lines, beside the integrity line, never in
-  it.
+  could not run, as what it was looking for, its rule id and reason code the tooltip) lines, beside the integrity
+  line, never in it.
 - **Replay** (with a run selected): `SPACE` plays or pauses, `←` `→` step one record, `D` `H` `G` jump to the next deny,
   hold or gap, `L` or `ESC` returns to live. The header and tape show the run as of the playhead; the timeline marks
   it.

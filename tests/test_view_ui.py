@@ -448,13 +448,15 @@ class RunReviewWords(unittest.TestCase):
         self.assertEqual(self.js(["FORM", "reasoningWords"], 'reasoningWords({"actions": 1, "readable": 1, "forms": '
                                  '{"full": 1}})'), "you can read why the agent acted for 1 of its 1 action · 1 in full")
 
-    def test_a_check_that_could_not_run_is_led_by_its_title_its_rule_id_in_the_tooltip(self):
+    def test_a_check_that_could_not_run_says_what_it_looks_for_its_rule_id_in_the_tooltip(self):
+        # a check's title names a finding: framed as what was looked for, it doesn't read as one found
         needs_node(self)
         html = self.js(["uncheckedHtml"], 'uncheckedHtml([{"rule": "TK-X201", "title": "Action with no reasoning '
                        'before it", "code": "no_response", "n": 4, "text": "no model response was recorded for this '
                        'call"}])')
-        self.assertTrue(html.startswith('<div title="TK-X201 · no_response">“Action with no reasoning before it” for '
-                                        '4: no model response was recorded for this call</div>'))
+        self.assertTrue(html.startswith('<div title="TK-X201 · no_response">looking for “Action with no reasoning '
+                                        'before it”, 4 couldn&#39;t be checked: no model response was recorded for this '
+                                        'call</div>'))
         self.assertIn("an unchecked item never counts as a pass", html)
 
     def test_the_review_labels_its_lines_in_plain_words_the_old_terms_kept_as_tooltips(self):

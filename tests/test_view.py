@@ -1033,6 +1033,11 @@ class Translate(unittest.TestCase):
         self.assertEqual(view.coverage_words({"layers": ["L2", "L3"], "reconciled": 3}),
                          "calls seen through the signer's decisions and the model's own tool requests · 3 matched "
                          "between them")
+        # something flagged unmatched means something was compared: no L3, yet the "matched · not matched" wording stays
+        self.assertEqual(view.coverage_words({"layers": ["L2"], "reconciled": 0,
+                                              "unreconciled": {"unexplained_effect": 1}}),
+                         "calls seen through the signer's decisions · 0 matched between them · 1 not matched (the run "
+                         "reached a host that no call explains)")
 
     def test_policy_reasons_of_a_configured_policy_by_its_hash(self):
         path = os.path.join(ts.tmpdir(self), "p.yaml")
