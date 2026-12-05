@@ -7,6 +7,7 @@ minimal DER reader (stdlib), so no new dependency; signatures use `cryptography`
 import base64
 import datetime
 import hashlib
+import re
 import secrets
 import urllib.error
 import urllib.request
@@ -85,6 +86,24 @@ def valid_at(entry, at):
     return "start" in span and _time(span["start"]) <= at and ("end" not in span or at <= _time(span["end"]))
 
 
+def _generalized_time(text):
+    """Parse an RFC 3161 GeneralizedTime with exact microsecond precision.
+
+    Timestamp tokens use UTC (Z); fractions beyond six digits are rejected
+    rather than silently rounding a signed instant toward a validity boundary.
+    """
+    match = re.fullmatch(r"(\\d{14})(?:\\.(\\d{1,6}))?Z", text)
+    if match is None:
+        raise AnchorError("bad genTime")
+    try:
+        instant = datetime.datetime.strptime(match[1], "%Y%m%d%H%M%S")
+        fraction = match[2] or ""
+        return instant.replace(microsecond=int(fraction.ljust(6, "0") or "0"),
+                               tzinfo=datetime.timezone.utc)
+    except ValueError:
+        raise AnchorError("bad genTime") from None
+
+
 def request(data):
     """(DER TimeStampReq over SHA-256(data), with a nonce and the signing certificate asked for, nonce)."""
     nonce = secrets.randbits(63)
@@ -153,10 +172,7 @@ def verify(tsr, data, trusted_root, nonce=None):
     if nonce is not None and not any(t == 0x02 and int.from_bytes(v, "big") == nonce for t, v, _ in info[5:]):
         raise AnchorError("the TSA answered without our nonce")
     text = info[4][1].decode("ascii") if info[4][0] == 0x18 else ""
-    try:
-        at = datetime.datetime.strptime(text[:14], "%Y%m%d%H%M%S").replace(tzinfo=datetime.timezone.utc)
-    except ValueError:
-        raise AnchorError("bad genTime") from None
+    at = _generalized_time(text)
     for ta in trusted_root.get("timestampAuthorities") or ():
         try:
             leaf = x509.load_der_x509_certificate(base64.b64decode(ta["certChain"]["certificates"][0]["rawBytes"]))
