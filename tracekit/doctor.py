@@ -523,7 +523,7 @@ def _harness_hooks(harness, config):
                 out.setdefault(h.get("trigger"), []).append({**h, "command": h["action"].get("command")})
         return out
     if harness == "droid":
-        return {ev: config[ev] for ev in agent_hooks.DROID_EVENTS if ev in config}
+        return {ev: config[ev] for ev in agent_hooks.DROID_V2_EVENTS if ev in config}
     if harness == "devin" and "hooks" not in config:
         return {ev: config[ev] for ev in agent_hooks.DEVIN_EVENTS if ev in config}
     if harness == "openhands" and "hooks" not in config:   # its direct form, in either key style

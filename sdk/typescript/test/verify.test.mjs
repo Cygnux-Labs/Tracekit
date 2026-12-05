@@ -539,3 +539,304 @@ test("label patterns (rx.ts): RE2's reading in linear time, within a budget that
   assert.throws(() => new Pattern("a(?=b)"), PolicyError);
   assert.throws(() => slow.search("a".repeat(41), new Budget(10)), Spent);
 });
+
+test("compiled schema boundary checks cover string code-point limits, floats, and event variants", async () => {
+  const { validateEvent } = await import("../dist/verify/schema.js");
+  const H = "sha256:" + "0".repeat(64);
+  const base = (overrides = {}) => ({
+    schema_version: "tracekit.event.v2",
+    id: "0".repeat(32),
+    seq: 1,
+    prev_hash: H,
+    ts: "2026-10-09T12:00:00.000000Z",
+    run_id: "run-1",
+    agent_id: "main",
+    parent_id: null,
+    source: "signer",
+    type: "tool.call",
+    data: { tool_use_id: "t1", name: "Bash", input: {} },
+    tenant: "acme",
+    log_id: "0".repeat(32),
+    run_seq: 1,
+    run_prev_hash: H,
+    ...overrides,
+  });
+
+  // Valid core & variant events
+  assert.deepEqual(validateEvent(base(), new WeakMap()), []);
+  assert.deepEqual(validateEvent(base({ type: "policy.decision", data: { tool_use_id: "t1", decision: "allow", rule_ids: [] } }), new WeakMap()), []);
+  assert.deepEqual(validateEvent(base({ type: "key.retire", data: { kid: H, last_seq: 9 } }), new WeakMap()), []);
+
+  // Exact string minLength (1) and maxLength (200) boundaries on leaf (run_id) and union (parent_id) validators
+  assert.deepEqual(validateEvent(base({ run_id: "" }), new WeakMap()), ["event.run_id: shorter than 1"]);
+  assert.deepEqual(validateEvent(base({ run_id: "a" }), new WeakMap()), []);
+  assert.deepEqual(validateEvent(base({ run_id: "😀" }), new WeakMap()), []);
+  assert.deepEqual(validateEvent(base({ run_id: "a".repeat(200) }), new WeakMap()), []);
+  assert.deepEqual(validateEvent(base({ run_id: "a".repeat(201) }), new WeakMap()), ["event.run_id: longer than 200"]);
+  // 199 ASCII + 1 astral code point = 200 code points, 201 UTF-16 code units (exercises codePoints fallback)
+  assert.deepEqual(validateEvent(base({ run_id: "a".repeat(199) + "😀" }), new WeakMap()), []);
+  assert.deepEqual(validateEvent(base({ run_id: "😀".repeat(200) }), new WeakMap()), []);
+  assert.deepEqual(validateEvent(base({ run_id: "😀".repeat(201) }), new WeakMap()), ["event.run_id: longer than 200"]);
+  assert.deepEqual(validateEvent(base({ parent_id: "a".repeat(200) }), new WeakMap()), []);
+  assert.deepEqual(validateEvent(base({ parent_id: "a".repeat(201) }), new WeakMap()), ["event.parent_id: longer than 200"]);
+  assert.deepEqual(validateEvent(base({ parent_id: "a".repeat(199) + "😀" }), new WeakMap()), []);
+  assert.deepEqual(validateEvent(base({ parent_id: "😀".repeat(201) }), new WeakMap()), ["event.parent_id: longer than 200"]);
+
+  // Structural & type checks + Floats WeakMap integer exclusion
+  assert.ok(validateEvent(base({ type: "unknown.type", data: {} }), new WeakMap()).length > 0);
+  assert.ok(validateEvent(base({ extra_field: 1 }), new WeakMap()).length > 0);
+  assert.ok(validateEvent(base({ seq: -1 }), new WeakMap()).length > 0);
+  assert.ok(validateEvent(base({ id: "not-hex" }), new WeakMap()).length > 0);
+  assert.ok(validateEvent(base({ data: { tool_use_id: "t1" } }), new WeakMap()).length > 0);
+  assert.ok(validateEvent("not-an-object", new WeakMap()).length > 0);
+  const fl = new WeakMap();
+  const floatEvent = strictParse(JSON.stringify(base()).replace('"seq":1', '"seq":1.0'), fl);
+  assert.deepEqual(validateEvent(floatEvent, fl), ["event.seq: expected integer"]);
+});
+
+test("strictParse and canonicalize fast paths preserve tabs, whitespace, __proto__, escapes, astral code points, floats, and bounds", () => {
+  const fl = new WeakMap();
+  const longAscii = "sha256:" + "a".repeat(64);
+  const spaced = `\t\r\n {\t"b"\t:\t1\r,\n\t"a" : "plain\\tval" ,\t"long"\t:\t"${longAscii}",\t"__proto__"\t:\t{\t"x"\t:\ttrue\t}\t,\t"arr"\t:\t[\t1\t,\t2\t]\t,\t"u"\t:\t"caf\\u00e9 😀"\t,\t"f"\t:\t2.0\t}\t\r\n`;
+  const obj = strictParse(spaced, fl);
+  assert.equal(Object.getPrototypeOf(obj), Object.prototype);
+  assert.equal(Object.hasOwn(obj, "__proto__"), true);
+  assert.equal(obj.a, "plain\tval");
+  assert.equal(obj.long, longAscii);
+  assert.deepEqual(obj.arr, [1, 2]);
+  assert.equal(fl.get(obj)?.has("f"), true);
+  assert.equal(fl.get(obj)?.has("b"), false);
+  assert.equal(canonicalize(obj),
+    `{"__proto__":{"x":true},"a":"plain\\tval","arr":[1,2],"b":1,"f":2,"long":"${longAscii}","u":"café 😀"}`);
+  assert.throws(() => strictParse('{"a":"raw\ttab"}'), (e) => e instanceof StrictJSONError && e.code === "syntax");
+  assert.throws(() => strictParse('{"a":"\\ud800"}'), (e) => e instanceof StrictJSONError && e.code === "lone_surrogate");
+  assert.throws(() => canonicalize({ a: "\ud800" }), (e) => e instanceof StrictJSONError && e.code === "lone_surrogate");
+  assert.throws(() => strictParse("9007199254740992"), (e) => e instanceof StrictJSONError && e.code === "int_range");
+});
+
+test("KeyCache safe-integer & interval edges, Python-aligned retired-key wording, batch cutoff, SPKI kid, and verify() contract", async () => {
+  const { KeyCache, commitRunBatch, retiredKeysAt } = await import("../dist/verify/keycache.js");
+  const { spkiKid } = await import("../dist/verify/primitives.js");
+  const gen = () => {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const der = new Uint8Array(publicKey.export({ type: "spki", format: "der" }));
+    return { privateKey, spki: der, pub: der.subarray(12) };
+  };
+  const [logK, k1, k2] = [gen(), gen(), gen()];
+  const [kid1, kid2] = [await spkiKid(k1.spki), await spkiKid(k2.spki)];
+
+  // 1) spkiKid computes exact SHA-256 for both 44-byte SPKIs and non-44-byte inputs (uncached)
+  const big = new Uint8Array(1024).fill(0x42);
+  assert.equal(await spkiKid(big), "sha256:" + createHash("sha256").update(big).digest("hex"));
+  assert.equal(await spkiKid(k1.spki), "sha256:" + createHash("sha256").update(k1.spki).digest("hex"));
+
+  // 2) KeyCache exact interval boundaries: start edge (hi = f - 1), lower edge (lo = u + 1), retirement edge (hi = u)
+  const timeline = [
+    { spki: k1.spki, kid: kid1, from: 0, until: 10 },
+    { spki: k2.spki, kid: kid2, from: 5, until: null },
+  ];
+  const cache = new KeyCache();
+  // Start edge: populate at seq 1 (< 5), then query exact seq 5 (catches hi = f)
+  assert.deepEqual([...cache.at(timeline, 1).keys()], [kid1]);
+  assert.deepEqual([...cache.at(timeline, 5).keys()].sort(), [kid1, kid2].sort());
+  // Retirement upper edge: populate at seq 9, query exact 10 (still K1+K2), then 11 (only K2; catches hi = u + 1)
+  assert.deepEqual([...cache.at(timeline, 9).keys()].sort(), [kid1, kid2].sort());
+  assert.deepEqual([...cache.at(timeline, 10).keys()].sort(), [kid1, kid2].sort());
+  assert.deepEqual([...cache.at(timeline, 11).keys()], [kid2]);
+  // Lower edge (as in run-sets when a subsequent run starts at an earlier seq): query exact seq 10 after 11 (catches lo = u)
+  assert.deepEqual([...cache.at(timeline, 10).keys()].sort(), [kid1, kid2].sort());
+  // Non-integer queries bypass cache cleanly
+  assert.deepEqual([...cache.at(timeline, 4.5).keys()], [kid1]);
+  assert.deepEqual([...cache.at(timeline, 10.5).keys()], [kid2]);
+  assert.deepEqual([...cache.at(timeline, Number.NaN).keys()], []);
+
+  // 3) Past 2^53 (unsafe integers where f - 1 or u + 1 rounds) bypass cache and match direct scan
+  const bigTimeline = [
+    { spki: k1.spki, kid: kid1, from: 0, until: 9007199254740996 },
+    { spki: k2.spki, kid: kid2, from: 0, until: null },
+  ];
+  const bigCache = new KeyCache();
+  assert.deepEqual([...bigCache.at(bigTimeline, 9007199254741000).keys()], [kid2]);
+  assert.deepEqual([...bigCache.at(bigTimeline, 9007199254740996).keys()].sort(), [kid1, kid2].sort());
+  const maxSafeTimeline = [
+    { spki: k1.spki, kid: kid1, from: 0, until: Number.MAX_SAFE_INTEGER },
+    { spki: k2.spki, kid: kid2, from: 0, until: null },
+  ];
+  const maxSafeCache = new KeyCache();
+  assert.deepEqual([...maxSafeCache.at(maxSafeTimeline, Number.MAX_SAFE_INTEGER).keys()].sort(), [kid1, kid2].sort());
+  assert.deepEqual([...maxSafeCache.at(maxSafeTimeline, 9007199254740992).keys()], [kid2]);
+
+  // 3b) KeyCache hit check must require Number.isSafeInteger(seq), not Number.isInteger(seq):
+  //     with an open-ended cached interval [0, null], safe integers hit while >= 2^53 / -2^53 bypass cache and rescan.
+  let openScans = 0;
+  const openKeys = [{ spki: k2.spki, kid: kid2, from: 0, until: null }];
+  const countingOpen = { [Symbol.iterator]() { openScans++; return openKeys[Symbol.iterator](); } };
+  const openCache = new KeyCache();
+  assert.deepEqual([...openCache.at(countingOpen, 1).keys()], [kid2]);
+  assert.equal(openScans, 1);
+  assert.deepEqual([...openCache.at(countingOpen, Number.MAX_SAFE_INTEGER).keys()], [kid2]);
+  assert.equal(openScans, 1);   // cache hit within safe integers
+  for (const unsafeSeq of [2 ** 53, 2 ** 53 + 2, 1e20]) {
+    assert.equal(Number.isInteger(unsafeSeq), true);
+    assert.equal(Number.isSafeInteger(unsafeSeq), false);
+    const before = openScans;
+    assert.deepEqual([...openCache.at(countingOpen, unsafeSeq).keys()], [kid2]);
+    assert.equal(openScans, before + 1);   // must bypass cache (fails if hit check uses Number.isInteger)
+  }
+  let negScans = 0;
+  const countingNeg = { [Symbol.iterator]() { negScans++; return openKeys[Symbol.iterator](); } };
+  const negCache = new KeyCache();
+  assert.deepEqual([...negCache.at(countingNeg, -1).keys()], []);   // caches [null, -1]
+  assert.equal(negScans, 1);
+  assert.deepEqual([...negCache.at(countingNeg, -(2 ** 53)).keys()], []);
+  assert.equal(negScans, 2);   // -(2^53) also bypasses cache despite being <= -1 and Number.isInteger
+
+  // 3c) retiredKeysAt aligns post-failure wording past 2^53 with Python (`unknown kid` instead of `after its key.retire`):
+  //     safe integers strictly past `until` collect the retired key; non-safe integers (>= 2^53 / -2^53 / 1e20) and non-integers return empty.
+  const retiredEdgeTimeline = [
+    { spki: k1.spki, kid: kid1, from: 0, until: 10 },
+    { spki: k2.spki, kid: kid2, from: 0, until: Number.MAX_SAFE_INTEGER - 1 },
+  ];
+  assert.deepEqual([...retiredKeysAt(retiredEdgeTimeline, 10).keys()], []);
+  assert.deepEqual([...retiredKeysAt(retiredEdgeTimeline, 11).keys()], [kid1]);
+  assert.deepEqual([...retiredKeysAt(retiredEdgeTimeline, Number.MAX_SAFE_INTEGER).keys()].sort(), [kid1, kid2].sort());
+  for (const nonSafe of [2 ** 53, 2 ** 53 + 2, 1e20, -(2 ** 53), 10.5, Number.NaN, Number.POSITIVE_INFINITY, null, "11"]) {
+    assert.deepEqual([...retiredKeysAt(retiredEdgeTimeline, nonSafe).keys()], []);
+  }
+
+  // 3d) Per-record cutoff inside commitRunBatch matches sequential record-by-record verification:
+  //     stops mid-batch at the exact run_seq where (problems + chain - marks) reaches RUN_PROBLEMS,
+  //     respects prior-run `marks`, preserves error ordering before cutoff, and ignores records after cutoff.
+  {
+    const NO_ERR = Symbol("no-err");
+    const total = 40;
+    const limit = 100;
+    const chainErrs = Array.from({ length: 32 }, (_, k) => (k === 3 ? "chain-err-3" : null));
+    const probs = Array.from({ length: 32 }, (_, k) => Array.from({ length: 5 }, (_, j) => `p-${k}-${j}`));
+    const errs = Array.from({ length: 32 }, () => NO_ERR);
+    // Error placed AFTER the cutoff index (record 20) must not throw once cutoff stops the loop.
+    errs[25] = new Error("unreachable-after-cutoff");
+
+    // Batch commit (32 records at once) with 7 prior-run entries already in `problems`/`chain` (marks = 7).
+    const bProblems = ["prior-p1", "prior-p2", "prior-p3", "prior-p4"];
+    const bChain = ["prior-c1", "prior-c2", "prior-c3"];
+    const marks = bProblems.length + bChain.length;
+    const bRes = commitRunBatch(0, total, () => "'r1'", marks, limit, chainErrs, probs, errs, NO_ERR, NO_ERR, bProblems, bChain);
+    // Records 0..19 add 20*5 = 100 problems + 1 chainErr (at k=3) = 101 >= 100, so cutoff fires right before run_seq 20.
+    assert.deepEqual(bRes, { stopped: true, unchecked: 20 });
+    assert.equal(bProblems.length - 4, 100);
+    assert.equal(bChain.at(-1), "run 'r1': 20 record(s) from run_seq 20 on not checked, after 100 problems in the run");
+
+    // Sequential commit (batch size 1) over the same 32 records must match byte-for-byte.
+    const sProblems = ["prior-p1", "prior-p2", "prior-p3", "prior-p4"];
+    const sChain = ["prior-c1", "prior-c2", "prior-c3"];
+    let sUnchecked = 0, sStopped = false;
+    for (let i = 0; i < 32; i++) {
+      const r = commitRunBatch(i, total, () => "'r1'", marks, limit, [chainErrs[i]], [probs[i]], [errs[i]], NO_ERR, NO_ERR, sProblems, sChain);
+      sUnchecked += r.unchecked;
+      if (r.stopped) { sStopped = true; break; }
+    }
+    assert.deepEqual({ stopped: sStopped, unchecked: sUnchecked }, bRes);
+    assert.deepEqual(sProblems, bProblems);
+    assert.deepEqual(sChain, bChain);
+
+    // An async error before the cutoff must still propagate in strict run_seq order.
+    const eProblems = [], eChain = [];
+    const eErrs = [NO_ERR, new Error("rec-1-err"), NO_ERR];
+    assert.throws(
+      () => commitRunBatch(0, 3, () => "'r2'", 0, limit, [null, null, null], [["p0"], [], ["p2"]], eErrs, NO_ERR, NO_ERR, eProblems, eChain),
+      /rec-1-err/,
+    );
+    assert.deepEqual(eProblems, ["p0"]);
+  }
+
+  // 4) Public verify() keeps 3-arg signature (extra args cannot disable record checks) & normal multi-batch rotated run verifies
+  assert.equal(verify.length, 2);
+  const sampleDir = join(ROOT, "sdk/typescript/src/verify/sample");
+  const sampleTrust = readFileSync(join(sampleDir, "sample.trust.json"));
+  const sampleClean = readFileSync(join(sampleDir, "sample.tkb"));
+  const sampleTampered = readFileSync(join(sampleDir, "sample-tampered.tkb"));
+  assert.equal((await verify(sampleClean, sampleTrust, undefined, Number.NaN)).code, 0);
+  assert.equal((await verify(sampleTampered, sampleTrust, undefined, Number.NaN)).code, 1);
+
+  const origin = "tracekit.example.org/log/ts-valid-rotation";
+  const ZERO = "sha256:" + "0".repeat(64);
+  const hashBytes = (parts) => new Uint8Array(createHash("sha256").update(Buffer.concat(parts.map((p) => Buffer.from(p)))).digest());
+  const leafH = (hHex) => hashBytes([Uint8Array.of(0), unhex(hHex)]);
+  const nodeH = (a, b) => hashBytes([Uint8Array.of(1), a, b]);
+  const merkleRoot = (leaves) => {
+    if (leaves.length === 1) return leaves[0];
+    let k = 1;
+    while (k < leaves.length) k <<= 1;
+    k >>= 1;
+    return nodeH(merkleRoot(leaves.slice(0, k)), merkleRoot(leaves.slice(k)));
+  };
+  const inclusionProof = (index, leaves) => {
+    if (leaves.length === 1) return [];
+    let k = 1;
+    while (k < leaves.length) k <<= 1;
+    k >>= 1;
+    return index < k ? [...inclusionProof(index, leaves.slice(0, k)), merkleRoot(leaves.slice(k))]
+      : [...inclusionProof(index - k, leaves.slice(k)), merkleRoot(leaves.slice(0, k))];
+  };
+  const all = [], runs = new Map();
+  let prev = ZERO;
+  const add = (type, data, run, signer, kid) => {
+    const seq = all.length;
+    const [runSeq, runPrev] = runs.get(run) ?? [0, ZERO];
+    const event = {
+      schema_version: "tracekit.event.v2", id: seq.toString(16).padStart(32, "0"), seq, prev_hash: prev,
+      ts: "2026-10-09T12:00:00.000000Z", run_id: run, agent_id: "main", parent_id: null, source: "signer",
+      type, data, tenant: "acme", log_id: "0".repeat(32), run_seq: runSeq, run_prev_hash: runPrev,
+    };
+    const h = "sha256:" + hex(hashBytes([bytes(canonicalize(event))]));
+    const msg = canonicalize({
+      alg: "ed25519", hash: h, kid, log_id: event.log_id, prev_hash: event.prev_hash, run_id: event.run_id,
+      run_prev_hash: event.run_prev_hash, run_seq: event.run_seq, seq: event.seq, t: "tracekit.record.v2", tenant: event.tenant,
+    });
+    const sig = Buffer.from(sign(null, Buffer.from(msg), signer.privateKey)).toString("base64");
+    const r = { v: 2, event, hash: h, alg: "ed25519", kid, sig };
+    all.push(r);
+    prev = h;
+    runs.set(run, [runSeq + 1, h]);
+    return r;
+  };
+  add("signer.epoch", { keys: [{ kid: kid1, alg: "ed25519", spki: Buffer.from(k1.spki).toString("base64") }] }, "signer", k1, kid1);
+  add("run.registered", { agent: { name: "agent" }, identity: { scheme: "token", subject: "svc", attested: true } }, "run-rot", k1, kid1);
+  for (let i = 0; i < 40; i++) add("tool.call", { tool_use_id: `t${i}`, name: "Bash", input: {} }, "run-rot", k1, kid1);
+  add("signer.epoch", { keys: [{ kid: kid2, alg: "ed25519", spki: Buffer.from(k2.spki).toString("base64") }] }, "signer", k2, kid2);
+  const lastSeq = all.length + 1;
+  add("key.retire", { kid: kid1, last_seq: lastSeq }, "signer", k1, kid1);
+  add("tool.call", { tool_use_id: "t-edge", name: "Bash", input: {} }, "run-rot", k1, kid1);   // exact lastSeq
+  for (let i = 0; i < 40; i++) add("tool.call", { tool_use_id: `t2-${i}`, name: "Bash", input: {} }, "run-rot", k2, kid2);
+  const [n, head] = runs.get("run-rot");
+  add("run.final", { head_run_seq: n - 1, head_hash: head }, "run-rot", k2, kid2);
+
+  const keyRecs = all.filter((r) => r.event.run_id === "signer");
+  const runRecs = all.filter((r) => r.event.run_id === "run-rot");
+  const leaves = all.map((r) => leafH(r.hash.slice(7)));
+  const root = merkleRoot(leaves);
+  const text = `${origin}\n${all.length}\n${Buffer.from(root).toString("base64")}\n`;
+  const lid = await keyId(origin, ED25519, logK.pub);
+  const cpSig = Buffer.concat([Buffer.from(lid), sign(null, Buffer.from(text), logK.privateKey)]).toString("base64");
+  const note = `${text}\n— ${origin} ${cpSig}\n`;
+  const inc = {};
+  for (const r of [...keyRecs, runRecs[0], runRecs[runRecs.length - 1]]) {
+    inc[String(r.event.seq)] = inclusionProof(r.event.seq, leaves).map((p) => Buffer.from(p).toString("base64"));
+  }
+  const runPath = `runs/${hex(await sha256(bytes("acme/run-rot"))).slice(0, 32)}.jsonl`;
+  const filesMap = {
+    "keys/records.jsonl": keyRecs.map((r) => JSON.stringify(r)).join("\n") + "\n",
+    [runPath]: runRecs.map((r) => JSON.stringify(r)).join("\n") + "\n",
+    [`checkpoints/${all.length}.note`]: note,
+    "proofs/records.json": JSON.stringify({ checkpoint: `checkpoints/${all.length}.note`, tree_size: all.length, inclusion: inc }),
+  };
+  const manifest = {
+    format: "tracekit.bundle.v2", verifier_min_version: "1.0",
+    files: Object.fromEntries(Object.entries(filesMap).map(([name, d]) => [name, hex(hashBytes([bytes(d)]))])),
+  };
+  const trustJson = bytes(JSON.stringify({ logs: [await vkey(origin, ED25519, logK.pub)], algs: ["ed25519"], witnesses_required: 0 }));
+  const bundle = zip([{ name: "manifest.json", data: JSON.stringify(manifest) }, ...Object.entries(filesMap).map(([name, data]) => ({ name, data }))]);
+  const res = await verify(bundle, trustJson);
+  assert.deepEqual([res.code, res.report.failures, res.report.integrity], [0, [], "VERIFIED"]);
+});

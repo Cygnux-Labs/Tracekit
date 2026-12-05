@@ -41,10 +41,12 @@ def make_record(event, secret):
 
 
 def verify_record(record, keys, algs, signature_known=False):
-    """Raise RecordError unless `record` is a v2 record signed by one of `keys` (SPKI DER) with an algorithm from
-    `algs`, the verifier's pinned allow-list, that is also the key's own algorithm. `signature_known`: the caller saw
-    this record's signature hold before (record_digest): its hash, algorithm and key are checked, the signature is not."""
-    if (not isinstance(record, dict) or set(record) != KEYS or type(record["v"]) is not int or record["v"] != 2
+    """Raise RecordError unless `record` is a v2 record signed by one of `keys` (SPKI DER sequence or {kid: spki_der})
+    with an algorithm from `algs`, the verifier's pinned allow-list, that is also the key's own algorithm.
+    `signature_known`: the caller saw this record's signature hold before (record_digest): its hash, algorithm and key
+    are checked, the signature is not."""
+    if (not isinstance(record, dict) or len(record) != 6 or record.keys() != KEYS
+            or type(record["v"]) is not int or record["v"] != 2
             or not isinstance(record["event"], dict)
             or not all(isinstance(record[k], str) for k in ("hash", "alg", "kid", "sig"))):
         raise RecordError("not a v2 record")
@@ -57,7 +59,7 @@ def verify_record(record, keys, algs, signature_known=False):
     alg = record["alg"]
     if alg not in algs:
         raise RecordError(f"algorithm {alg!r} is not allowed")
-    key = {crypto.spki_kid(k): k for k in keys}.get(record["kid"])
+    key = keys.get(record["kid"]) if isinstance(keys, dict) else {crypto.spki_kid(k): k for k in keys}.get(record["kid"])
     if key is None:
         raise RecordError("unknown kid")
     if crypto.key_alg(key) != alg:

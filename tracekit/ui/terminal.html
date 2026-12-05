@@ -4503,6 +4503,23 @@
 
     /* phones: every page stacks, a tape row is a two-line card, nothing scrolls the page sideways */
     @media (max-width:700px) {
+      /* TIMELINE filter chips: wrap so Held, Denied and the rest stay tappable at 390px.
+         overflow:hidden on the chip row was cutting the row after Tools. */
+      #wf .tn-bar {
+        flex-wrap: wrap
+      }
+
+      #wf .tn-chips {
+        flex: 1 1 100%;
+        flex-wrap: wrap;
+        overflow: visible
+      }
+
+      #wf .tn-q {
+        flex: 1 1 100%;
+        min-width: 0
+      }
+
       .tbars {
         grid-template-columns: minmax(0, 1fr)
       }

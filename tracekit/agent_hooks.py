@@ -233,6 +233,7 @@ LATER = frozenset((("codex", "write_stdin"), ("interpreter", "write_stdin"), ("q
                    ("copilot", "write_bash"), ("copilot", "write_powershell")))
 DROID_TOOLS = {"Execute": "Bash", "Create": "Write", "ApplyPatch": "Edit", "FetchUrl": "WebFetch"}
 DROID_EVENTS = ("PreToolUse", "PostToolUse", "UserPromptSubmit", "SessionStart", "SessionEnd")
+DROID_V2_EVENTS = DROID_EVENTS + ("SubagentStop",)
 # Antigravity CLI's hooks reference (antigravity.google/docs/hooks): each Tracekit key is set from the argument the
 # tool itself reads, so a decoy key the model sends beside it never moves the decision. BypassSandbox runs a
 # run_command outside agy's terminal sandbox (google-antigravity/antigravity-cli#1304): TK-A003 holds it
@@ -1515,6 +1516,9 @@ def normalise(harness, p):
             pass   # an undecided tool may have run without a confirmation preview
         return dict(out, hook_event_name=ev, session_id=p.get("session_id"), tool_use_id=p.get("tool_use_id"),
                     tool_name=name, tool_input=args, tool_response=p.get("tool_response"))
+    if harness == "droid" and ev == "SubagentStop":
+        return dict(out, hook_event_name=ev, session_id=p.get("session_id"), task_name=p.get("task_name"),
+                    task_result=p.get("task_result"), task_error=p.get("task_error"))
     if harness in ("codex", "qwen", "droid", "crush", "devin", "gptme", "openhands", "codebuddy", "kiro",
                    "interpreter"):   # Claude Code's
         # payloads; Qwen Code, Crush and CodeBuddy Code add PostToolUseFailure (Crush's and CodeBuddy's payloads are
@@ -2310,9 +2314,10 @@ def run(harness, raw, stdout=None, stderr=None, event=None):
     is_pre = p.get("hook_event_name") in PRE or (harness == "goose" and p.get("event") in PRE) or (
         harness == "openhands" and not p.get("hook_event_name") and p.get("event_type") in PRE)
     q = normalise(harness, p)
-    if q and (harness == "gptme" and q["hook_event_name"] == "PromptObserved" or
+    if q and (harness == "droid" and q["hook_event_name"] == "SubagentStop" or
+              harness == "gptme" and q["hook_event_name"] == "PromptObserved" or
               harness in PLUGIN_TOOLS and q["hook_event_name"] == "UserPromptSubmit"):
-        q = None   # v1 has no untrusted prompt observation
+        q = None   # v1 has no untrusted prompt or sub-droid report observation
     if q is None:
         _reply(harness, stdout, True, "", is_pre)
         return 0
@@ -3815,7 +3820,7 @@ def install(harness, project=None, uninstall=False, v2=False, python=None, path=
             return {"type": "command", "command": _command(harness, ev, v2, python), "timeout": COPILOT_EVENTS[ev]}
         removed = _merge(hooks, path, COPILOT_EVENTS, entry, uninstall, flat=True)
     else:
-        events = (DROID_EVENTS if harness == "droid" else AGY_EVENTS if harness == "antigravity" else
+        events = (DROID_V2_EVENTS if harness == "droid" else AGY_EVENTS if harness == "antigravity" else
                   DEVIN_EVENTS if harness == "devin" else OPENHANDS_EVENTS if harness == "openhands" else
                   ["PreToolUse", "PostToolUse", "UserPromptSubmit", "SessionStart", "SessionEnd"]
                   if harness in ("codex", "interpreter")
@@ -3825,6 +3830,8 @@ def install(harness, project=None, uninstall=False, v2=False, python=None, path=
         tools = {"PreToolUse", "PostToolUse", "PostToolUseFailure", "BeforeTool", "AfterTool"}
 
         def entry(ev):
+            if harness == "droid" and ev == "SubagentStop" and not v2:
+                return None
             h = {"type": "command", "command": _command(harness, ev, v2, python)}
             # ms for Gemini CLI; newer Qwen Code reads seconds, but 1000 or more still as ms, so 600 s in both
             if harness in ("gemini", "qwen"):   # holds wait for approval (Qwen Code's default is 60 s)
