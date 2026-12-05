@@ -79,14 +79,31 @@ def runtime_dir(create=True):
     return _private(_short(d), create)
 
 
+_MADE = {}   # dir this process has already made 0700, with the (st_dev, st_ino) it had then
+
+
 def _private(d, create):
     """`d`, created 0700 with `create`, once it is a directory that is ours and private."""
     if create:
-        os.makedirs(d, 0o700, exist_ok=True)
-    st = os.lstat(d)
+        # makedirs is a stat and a syscall, the bulk of a runtime-dir lookup, and the hook asks for one
+        # three times in a call: once this process has made `d` 0700, only a different inode (removed and
+        # remade, or replaced by something else) is made again. The owner and mode check below still runs
+        # on every call, so a directory that stops being ours is still refused.
+        keep = _MADE.get(d)
+        try:
+            st = os.lstat(d)
+        except OSError:
+            st = None
+        if keep is None or st is None or (st.st_dev, st.st_ino) != keep:
+            os.makedirs(d, 0o700, exist_ok=True)
+            st = os.lstat(d)
+    else:
+        st = os.lstat(d)
     if not stat.S_ISDIR(st.st_mode) or os.name == "posix" and (st.st_uid != os.getuid() or st.st_mode & 0o077):
         raise SignerUnavailable(f"{d} must be a directory owned by you with mode 0700 (chmod 700 {d}, or point "
                                 "TRACEKIT_RUNTIME_DIR at a folder you own)")
+    if create:
+        _MADE[d] = (st.st_dev, st.st_ino)
     return d
 
 
