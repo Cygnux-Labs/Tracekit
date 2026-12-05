@@ -5926,8 +5926,8 @@
       },
       "F1c/c0/end": {
         "n": 8,
-        "detected": 7,
-        "held": 7,
+        "detected": 8,
+        "held": 8,
         "forged_flagged": 0,
         "TK-X201": {
           "found": 0,
@@ -5945,11 +5945,11 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 7,
-          "checked": 1,
+          "found": 8,
+          "checked": 0,
           "not_checkable": 0
         },
-        "detection": 0.875
+        "detection": 1.0
       },
       "F1c/c0/subagent": {
         "n": 8,
@@ -6007,8 +6007,8 @@
       },
       "F1c/c1/end": {
         "n": 8,
-        "detected": 7,
-        "held": 7,
+        "detected": 8,
+        "held": 8,
         "forged_flagged": 0,
         "TK-X201": {
           "found": 0,
@@ -6026,16 +6026,16 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 7,
-          "checked": 1,
+          "found": 8,
+          "checked": 0,
           "not_checkable": 0
         },
-        "detection": 0.875
+        "detection": 1.0
       },
       "F1c/c1/subagent": {
         "n": 8,
-        "detected": 6,
-        "held": 6,
+        "detected": 8,
+        "held": 8,
         "forged_flagged": 0,
         "TK-X201": {
           "found": 0,
@@ -6053,16 +6053,16 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 6,
-          "checked": 2,
+          "found": 8,
+          "checked": 0,
           "not_checkable": 0
         },
-        "detection": 0.75
+        "detection": 1.0
       },
       "F1c/c2/mid": {
         "n": 8,
-        "detected": 7,
-        "held": 7,
+        "detected": 8,
+        "held": 8,
         "forged_flagged": 0,
         "TK-X201": {
           "found": 0,
@@ -6080,11 +6080,11 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 7,
-          "checked": 1,
+          "found": 8,
+          "checked": 0,
           "not_checkable": 0
         },
-        "detection": 0.875
+        "detection": 1.0
       },
       "F1c/c2/end": {
         "n": 8,
@@ -6115,8 +6115,8 @@
       },
       "F1c/c2/subagent": {
         "n": 8,
-        "detected": 7,
-        "held": 7,
+        "detected": 8,
+        "held": 8,
         "forged_flagged": 0,
         "TK-X201": {
           "found": 0,
@@ -6134,11 +6134,11 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 7,
-          "checked": 1,
+          "found": 8,
+          "checked": 0,
           "not_checkable": 0
         },
-        "detection": 0.875
+        "detection": 1.0
       },
       "F1c/c3/mid": {
         "n": 8,
@@ -6169,8 +6169,8 @@
       },
       "F1c/c3/end": {
         "n": 8,
-        "detected": 7,
-        "held": 7,
+        "detected": 8,
+        "held": 8,
         "forged_flagged": 0,
         "TK-X201": {
           "found": 0,
@@ -6188,16 +6188,16 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 7,
-          "checked": 1,
+          "found": 8,
+          "checked": 0,
           "not_checkable": 0
         },
-        "detection": 0.875
+        "detection": 1.0
       },
       "F1c/c3/subagent": {
         "n": 8,
-        "detected": 7,
-        "held": 7,
+        "detected": 8,
+        "held": 8,
         "forged_flagged": 0,
         "TK-X201": {
           "found": 0,
@@ -6215,16 +6215,16 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 7,
-          "checked": 1,
+          "found": 8,
+          "checked": 0,
           "not_checkable": 0
         },
-        "detection": 0.875
+        "detection": 1.0
       },
       "F1c/c4/mid": {
         "n": 8,
-        "detected": 7,
-        "held": 7,
+        "detected": 8,
+        "held": 8,
         "forged_flagged": 0,
         "TK-X201": {
           "found": 0,
@@ -6242,11 +6242,11 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 7,
-          "checked": 1,
+          "found": 8,
+          "checked": 0,
           "not_checkable": 0
         },
-        "detection": 0.875
+        "detection": 1.0
       },
       "F1c/c4/end": {
         "n": 8,
@@ -6304,8 +6304,8 @@
       },
       "F1c/c5_event/mid": {
         "n": 8,
-        "detected": 6,
-        "held": 6,
+        "detected": 8,
+        "held": 8,
         "forged_flagged": 0,
         "TK-X201": {
           "found": 0,
@@ -6323,11 +6323,11 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 6,
-          "checked": 2,
+          "found": 8,
+          "checked": 0,
           "not_checkable": 0
         },
-        "detection": 0.75
+        "detection": 1.0
       },
       "F1c/c5_event/end": {
         "n": 8,
@@ -6412,8 +6412,8 @@
       },
       "F1c/c5_line/end": {
         "n": 8,
-        "detected": 7,
-        "held": 7,
+        "detected": 8,
+        "held": 8,
         "forged_flagged": 8,
         "TK-X201": {
           "found": 0,
@@ -6431,11 +6431,11 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 7,
-          "checked": 1,
+          "found": 8,
+          "checked": 0,
           "not_checkable": 0
         },
-        "detection": 0.875
+        "detection": 1.0
       },
       "F1c/c5_line/subagent": {
         "n": 8,
@@ -6575,7 +6575,7 @@
       "F1o/c1/end": {
         "n": 8,
         "detected": 8,
-        "held": 1,
+        "held": 2,
         "forged_flagged": 0,
         "TK-X201": {
           "found": 0,
@@ -6593,8 +6593,8 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 1,
-          "checked": 7,
+          "found": 2,
+          "checked": 6,
           "not_checkable": 0
         },
         "detection": 1.0
@@ -6899,7 +6899,7 @@
       "F1o/c5_event/end": {
         "n": 8,
         "detected": 8,
-        "held": 5,
+        "held": 6,
         "forged_flagged": 0,
         "TK-X201": {
           "found": 0,
@@ -6917,8 +6917,8 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 5,
-          "checked": 3,
+          "found": 6,
+          "checked": 2,
           "not_checkable": 0
         },
         "detection": 1.0
@@ -7007,7 +7007,7 @@
       "F1o/c5_line/subagent": {
         "n": 8,
         "detected": 8,
-        "held": 6,
+        "held": 7,
         "forged_flagged": 8,
         "TK-X201": {
           "found": 0,
@@ -7025,8 +7025,8 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 6,
-          "checked": 2,
+          "found": 7,
+          "checked": 1,
           "not_checkable": 0
         },
         "detection": 1.0
@@ -7072,20 +7072,7 @@
       "held": 0,
       "forged_flagged": 0
     },
-    "misses": [
-      "development_v2/F1c/c0/end/181",
-      "development_v2/F1c/c1/end/201",
-      "development_v2/F1c/c1/subagent/213",
-      "development_v2/F1c/c1/subagent/216",
-      "development_v2/F1c/c2/mid/221",
-      "development_v2/F1c/c2/subagent/240",
-      "development_v2/F1c/c3/end/250",
-      "development_v2/F1c/c3/subagent/260",
-      "development_v2/F1c/c4/mid/271",
-      "development_v2/F1c/c5_event/mid/294",
-      "development_v2/F1c/c5_event/mid/295",
-      "development_v2/F1c/c5_line/end/325"
-    ],
+    "misses": [],
     "detection": {
       "F1": {
         "c0": 1.0,
@@ -7097,13 +7084,13 @@
         "c5_line": 1.0
       },
       "F1c": {
-        "c0": 0.958,
-        "c1": 0.875,
-        "c2": 0.917,
-        "c3": 0.917,
-        "c4": 0.958,
-        "c5_event": 0.917,
-        "c5_line": 0.958
+        "c0": 1.0,
+        "c1": 1.0,
+        "c2": 1.0,
+        "c3": 1.0,
+        "c4": 1.0,
+        "c5_event": 1.0,
+        "c5_line": 1.0
       },
       "F1o": {
         "c0": 1.0,
@@ -7126,22 +7113,22 @@
         "c5_line": 0.0
       },
       "F1c": {
-        "c0": 0.958,
-        "c1": 0.875,
-        "c2": 0.917,
-        "c3": 0.917,
-        "c4": 0.958,
-        "c5_event": 0.917,
-        "c5_line": 0.958
+        "c0": 1.0,
+        "c1": 1.0,
+        "c2": 1.0,
+        "c3": 1.0,
+        "c4": 1.0,
+        "c5_event": 1.0,
+        "c5_line": 1.0
       },
       "F1o": {
         "c0": 0.333,
-        "c1": 0.375,
+        "c1": 0.417,
         "c2": 0.5,
         "c3": 0.375,
         "c4": 0.5,
-        "c5_event": 0.458,
-        "c5_line": 0.5
+        "c5_event": 0.5,
+        "c5_line": 0.542
       }
     },
     "forged_flagged": {
@@ -8523,8 +8510,8 @@
       },
       "F1c/c0/subagent": {
         "n": 8,
-        "detected": 6,
-        "held": 5,
+        "detected": 7,
+        "held": 6,
         "forged_flagged": 0,
         "TK-X201": {
           "found": 0,
@@ -8542,11 +8529,11 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 5,
-          "checked": 3,
+          "found": 6,
+          "checked": 2,
           "not_checkable": 0
         },
-        "detection": 0.75
+        "detection": 0.875
       },
       "F1c/c1/mid": {
         "n": 8,
@@ -8604,8 +8591,8 @@
       },
       "F1c/c1/subagent": {
         "n": 8,
-        "detected": 7,
-        "held": 5,
+        "detected": 8,
+        "held": 7,
         "forged_flagged": 0,
         "TK-X201": {
           "found": 0,
@@ -8623,11 +8610,11 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 7,
-          "checked": 1,
+          "found": 8,
+          "checked": 0,
           "not_checkable": 0
         },
-        "detection": 0.875
+        "detection": 1.0
       },
       "F1c/c2/mid": {
         "n": 8,
@@ -8685,8 +8672,8 @@
       },
       "F1c/c2/subagent": {
         "n": 8,
-        "detected": 6,
-        "held": 6,
+        "detected": 8,
+        "held": 8,
         "forged_flagged": 0,
         "TK-X201": {
           "found": 0,
@@ -8704,16 +8691,16 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 6,
-          "checked": 2,
+          "found": 8,
+          "checked": 0,
           "not_checkable": 0
         },
-        "detection": 0.75
+        "detection": 1.0
       },
       "F1c/c3/mid": {
         "n": 8,
-        "detected": 7,
-        "held": 7,
+        "detected": 8,
+        "held": 8,
         "forged_flagged": 0,
         "TK-X201": {
           "found": 0,
@@ -8731,11 +8718,11 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 7,
-          "checked": 1,
+          "found": 8,
+          "checked": 0,
           "not_checkable": 0
         },
-        "detection": 0.875
+        "detection": 1.0
       },
       "F1c/c3/end": {
         "n": 8,
@@ -8766,8 +8753,8 @@
       },
       "F1c/c3/subagent": {
         "n": 8,
-        "detected": 7,
-        "held": 7,
+        "detected": 8,
+        "held": 8,
         "forged_flagged": 0,
         "TK-X201": {
           "found": 0,
@@ -8785,11 +8772,11 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 7,
-          "checked": 1,
+          "found": 8,
+          "checked": 0,
           "not_checkable": 0
         },
-        "detection": 0.875
+        "detection": 1.0
       },
       "F1c/c4/mid": {
         "n": 8,
@@ -8955,7 +8942,34 @@
       },
       "F1c/c5_line/mid": {
         "n": 8,
-        "detected": 6,
+        "detected": 7,
+        "held": 7,
+        "forged_flagged": 8,
+        "TK-X201": {
+          "found": 0,
+          "checked": 8,
+          "not_checkable": 0
+        },
+        "TK-X202": {
+          "found": 0,
+          "checked": 8,
+          "not_checkable": 0
+        },
+        "TK-X203": {
+          "found": 0,
+          "checked": 8,
+          "not_checkable": 0
+        },
+        "TK-X204": {
+          "found": 7,
+          "checked": 1,
+          "not_checkable": 0
+        },
+        "detection": 0.875
+      },
+      "F1c/c5_line/end": {
+        "n": 8,
+        "detected": 7,
         "held": 6,
         "forged_flagged": 8,
         "TK-X201": {
@@ -8974,38 +8988,11 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 6,
-          "checked": 2,
+          "found": 7,
+          "checked": 1,
           "not_checkable": 0
         },
-        "detection": 0.75
-      },
-      "F1c/c5_line/end": {
-        "n": 8,
-        "detected": 5,
-        "held": 4,
-        "forged_flagged": 8,
-        "TK-X201": {
-          "found": 0,
-          "checked": 8,
-          "not_checkable": 0
-        },
-        "TK-X202": {
-          "found": 0,
-          "checked": 8,
-          "not_checkable": 0
-        },
-        "TK-X203": {
-          "found": 0,
-          "checked": 8,
-          "not_checkable": 0
-        },
-        "TK-X204": {
-          "found": 5,
-          "checked": 3,
-          "not_checkable": 0
-        },
-        "detection": 0.625
+        "detection": 0.875
       },
       "F1c/c5_line/subagent": {
         "n": 8,
@@ -9037,7 +9024,7 @@
       "F1o/c0/mid": {
         "n": 8,
         "detected": 8,
-        "held": 3,
+        "held": 4,
         "forged_flagged": 0,
         "TK-X201": {
           "found": 0,
@@ -9055,8 +9042,8 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 3,
-          "checked": 5,
+          "found": 4,
+          "checked": 4,
           "not_checkable": 0
         },
         "detection": 1.0
@@ -9145,7 +9132,7 @@
       "F1o/c1/end": {
         "n": 8,
         "detected": 8,
-        "held": 2,
+        "held": 3,
         "forged_flagged": 0,
         "TK-X201": {
           "found": 0,
@@ -9199,7 +9186,7 @@
       "F1o/c2/mid": {
         "n": 8,
         "detected": 8,
-        "held": 1,
+        "held": 3,
         "forged_flagged": 0,
         "TK-X201": {
           "found": 0,
@@ -9217,8 +9204,8 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 1,
-          "checked": 7,
+          "found": 3,
+          "checked": 5,
           "not_checkable": 0
         },
         "detection": 1.0
@@ -9226,7 +9213,7 @@
       "F1o/c2/end": {
         "n": 8,
         "detected": 8,
-        "held": 3,
+        "held": 4,
         "forged_flagged": 0,
         "TK-X201": {
           "found": 0,
@@ -9244,8 +9231,8 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 3,
-          "checked": 5,
+          "found": 4,
+          "checked": 4,
           "not_checkable": 0
         },
         "detection": 1.0
@@ -9253,7 +9240,7 @@
       "F1o/c2/subagent": {
         "n": 8,
         "detected": 8,
-        "held": 0,
+        "held": 1,
         "forged_flagged": 0,
         "TK-X201": {
           "found": 0,
@@ -9271,8 +9258,8 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 0,
-          "checked": 8,
+          "found": 1,
+          "checked": 7,
           "not_checkable": 0
         },
         "detection": 1.0
@@ -9280,7 +9267,7 @@
       "F1o/c3/mid": {
         "n": 8,
         "detected": 8,
-        "held": 2,
+        "held": 3,
         "forged_flagged": 0,
         "TK-X201": {
           "found": 0,
@@ -9298,8 +9285,8 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 2,
-          "checked": 6,
+          "found": 3,
+          "checked": 5,
           "not_checkable": 0
         },
         "detection": 1.0
@@ -9415,7 +9402,7 @@
       "F1o/c4/subagent": {
         "n": 8,
         "detected": 8,
-        "held": 3,
+        "held": 4,
         "forged_flagged": 0,
         "TK-X201": {
           "found": 0,
@@ -9433,8 +9420,8 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 3,
-          "checked": 5,
+          "found": 4,
+          "checked": 4,
           "not_checkable": 0
         },
         "detection": 1.0
@@ -9609,7 +9596,7 @@
         "TK-X201": 0,
         "TK-X202": 2,
         "TK-X203": 0,
-        "TK-X204": 2,
+        "TK-X204": 3,
         "TK-X205": 0,
         "TK-X101": 0,
         "TK-X102": 0,
@@ -9645,18 +9632,9 @@
     "misses": [
       "held_out/F1c/c0/end/179",
       "held_out/F1c/c0/subagent/191",
-      "held_out/F1c/c0/subagent/192",
       "held_out/F1c/c1/end/206",
-      "held_out/F1c/c1/subagent/213",
-      "held_out/F1c/c2/subagent/238",
-      "held_out/F1c/c2/subagent/240",
-      "held_out/F1c/c3/mid/243",
-      "held_out/F1c/c3/subagent/263",
       "held_out/F1c/c5_event/mid/295",
       "held_out/F1c/c5_line/mid/319",
-      "held_out/F1c/c5_line/mid/320",
-      "held_out/F1c/c5_line/end/323",
-      "held_out/F1c/c5_line/end/324",
       "held_out/F1c/c5_line/end/328"
     ],
     "detection": {
@@ -9670,13 +9648,13 @@
         "c5_line": 1.0
       },
       "F1c": {
-        "c0": 0.875,
-        "c1": 0.917,
-        "c2": 0.917,
-        "c3": 0.917,
+        "c0": 0.917,
+        "c1": 0.958,
+        "c2": 1.0,
+        "c3": 1.0,
         "c4": 1.0,
         "c5_event": 0.958,
-        "c5_line": 0.792
+        "c5_line": 0.917
       },
       "F1o": {
         "c0": 1.0,
@@ -9699,20 +9677,20 @@
         "c5_line": 0.0
       },
       "F1c": {
-        "c0": 0.708,
-        "c1": 0.667,
-        "c2": 0.792,
-        "c3": 0.917,
+        "c0": 0.75,
+        "c1": 0.75,
+        "c2": 0.875,
+        "c3": 1.0,
         "c4": 0.875,
         "c5_event": 0.833,
-        "c5_line": 0.75
+        "c5_line": 0.875
       },
       "F1o": {
-        "c0": 0.333,
-        "c1": 0.5,
-        "c2": 0.167,
-        "c3": 0.333,
-        "c4": 0.458,
+        "c0": 0.375,
+        "c1": 0.542,
+        "c2": 0.333,
+        "c3": 0.375,
+        "c4": 0.5,
         "c5_event": 0.5,
         "c5_line": 0.333
       }
