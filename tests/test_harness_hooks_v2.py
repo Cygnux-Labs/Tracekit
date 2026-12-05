@@ -27,7 +27,7 @@ import pytest
 
 import adapter_contract as ac
 from factories import TOO_DEEP_JSON, no_tomllib
-from tracekit import __version__, agent_hooks, cli, client, doctor, findings_v2, install, parsers
+from tracekit import __version__, agent_hooks, cli, client, doctor, findings_v2, fleet, install, parsers, tips, view
 from tracekit.format.canon import event_hash
 from tracekit.integrations import claude_code, harness_hooks
 from tracekit.policy2.engine import Engine
@@ -3060,12 +3060,71 @@ class WhatTheModelSaid(HarnessCase):
         self.assertEqual(len(self.codex_hook(path)), 1)
         self.assertEqual([("usage" in f, "exchange_id" in f) for f in self.frames], [(False, False)])   # else the signer's own
         self.transcript(token_record("resp_late", USAGE_A))   # a later read finds a record with no items before it
-        self.assertEqual(len(self.codex_hook(path, "PostToolUse")), 1)
+        self.assertEqual(len(self.codex_hook(path, "PostToolUse")), 2)
+        self.assertEqual([(f["usage"], f["exchange_id"]) for f in self.frames[1:]], [(SIGNED_A, "resp_late")])
         for bad in ("resp b", "resp/b", "", 7, "x" * 129):
             self.transcript({"type": "response_item", "payload": {"type": "function_call_output", "call_id": "c",
                                                                   "output": "o"}}, *items, token_record(bad, USAGE_B))
-        self.assertEqual(len(self.codex_hook(path, "PostToolUse")), 6)
-        self.assertEqual([(f["usage"], "exchange_id" in f) for f in self.frames[1:]], [(SIGNED_B, False)] * 5)
+        self.assertEqual(len(self.codex_hook(path, "PostToolUse")), 7)
+        self.assertEqual([(f["usage"], "exchange_id" in f) for f in self.frames[2:]], [(SIGNED_B, False)] * 5)
+
+    def late_records(self):
+        """Response A's items read by one hook, its record written after, then response B with its own: (the run's
+        model.exchange events, its signed records)."""
+        self.serve()
+        path = self.transcript({"type": "turn_context", "payload": {"model": "gpt-5-codex"}}, *ROLLOUT[2:])
+        self.codex_hook(path)
+        self.transcript(token_record("resp_a", USAGE_A), {"type": "response_item", "payload": SAID},
+                        token_record("resp_b", USAGE_B))
+        self.codex_hook(path, "PostToolUse")
+        st = self.events("cx-usage")[0]
+        return ([e for e in self.events("cx-usage")[2] if e["type"] == "model.exchange"],
+                list(self.service.log.storage.iter_run("default", st["run_id"])))
+
+    def test_codex_signs_a_record_written_after_its_items_were_read_as_its_own_usage_event(self):
+        first, late, last = self.late_records()[0]
+        self.assertEqual(self.frames[1]["exchange_id"], "resp_a")
+        self.assertNotIn("exchange_id", self.frames[0])   # the signer's own id: never the response's
+        self.assertEqual((late["data"]["exchange_id"], late["data"]["usage"]), ("resp_a", SIGNED_A))
+        self.assertNotEqual(first["data"]["exchange_id"], "resp_a")
+        self.assertFalse({"content_digest", "tool_uses"} & set(late["data"]))   # nothing committed, no calls
+        self.assertEqual((last["data"]["exchange_id"], last["data"]["usage"]), ("resp_b", SIGNED_B))
+        self.assertEqual(len(self.frames), 3)   # a record paired with its items in one read is not sent again
+
+    def test_codex_signs_the_usage_of_a_record_a_capped_read_ended_before(self):
+        self.serve()
+        path = self.transcript({"type": "turn_context", "payload": {"model": "gpt-5-codex"}}, *ROLLOUT[2:])
+        size = os.path.getsize(path)
+        self.transcript(token_record("resp_a", USAGE_A))
+        with mock.patch.object(harness_hooks, "MAX_READ", size + 10):   # ends inside the record's line: only the items
+            self.assertEqual([d.get("usage") for d in self.codex_hook(path)], [None])
+        self.assertEqual([(d.get("usage"), d["exchange_id"]) for d in self.codex_hook(path, "PostToolUse")[1:]],
+                         [(SIGNED_A, "resp_a")])
+        self.assertEqual(len(self.frames), 2)
+
+    def test_a_late_usage_event_counts_once_and_changes_nothing_else(self):
+        (first, *_), records = self.late_records()
+        st, c, _ = self.events("cx-usage")
+        self.assertNotIn("usage", first["data"])
+        self.assertEqual([t[2:] for t in fleet._turns(records)],
+                         [(2401, 38, 13696, 0), (350, 20, 100, 50)])   # A's usage once, B's once
+        tr = view.Translator()
+        rows = [r for rec in records for r in tr.feed(rec)]
+        self.assertEqual([r["v2"]["exchange_id"] for r in rows if r["event"] == "model_turn"], ["resp_b"])   # not "said"
+        steps = [s for a in tips.signed_steps(rows, 0).values() for s in a["steps"]]
+        self.assertEqual(sorted((s["in"], s["out"], s["cr"], s["w"]) for s in steps),
+                         [(350, 20, 100, 50), (2401, 38, 13696, 0)])
+
+        def content(want):
+            for r in want:
+                if r["event"]["data"].get("content_digest"):
+                    seq = r["event"]["run_seq"]
+                    got = c.call("content_get", {"run_id": st["run_id"], "seqs": [seq], "purpose": "test"})["items"]
+                    yield seq, got[0]["content"], True
+        everything = findings_v2.analyze(records, content)
+        alone = findings_v2.analyze([r for r in records if r["event"]["data"].get("exchange_id") != "resp_a"], content)
+        self.assertEqual(everything, alone)   # no conflicting stream, nothing said or not said
+        self.assertFalse(findings_v2._Run(records).conflicting("resp_a"))
 
     def test_codex_usage_of_a_recorded_rollout_is_signed_per_call(self):
         self.serve()

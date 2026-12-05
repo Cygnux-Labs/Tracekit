@@ -217,9 +217,8 @@ def _responses(lines):
     out, cur = [], []
     for e in lines:
         if e.get("type") == "token_usage_record" and isinstance(e.get("payload"), dict):
-            if cur:   # lean: a record with no items before it is dropped (its response was sent by an earlier read); upgrade if that usage matters
-                out.append((cur, e["payload"]))
-                cur = []
+            out.append((cur, e["payload"]))   # no items before it: they were read, and sent, before it was written
+            cur = []
             continue
         item = e.get("payload") if e.get("type") == "response_item" else None
         if not isinstance(item, dict):
@@ -363,7 +362,8 @@ def _use(item):
 def _send(s, items, model, record, stderr):
     """One Codex response as a model_event (said.Said's send and vault): the rollout's items as they are, each call as
     a tool use under its call_id (_use), not as said.Said would read the items. `record`: the response's
-    token_usage_record, whose usage (this call's, not the running totals beside it) and response_id are signed."""
+    token_usage_record, whose usage (this call's, not the running totals beside it) and response_id are signed. A record
+    that comes without items (written after the read that sent them) is signed as an event of its usage alone."""
     body = {"output": items, "source": "codex rollout"}
     try:
         uses = [u for u in map(_use, items) if u]
@@ -372,9 +372,11 @@ def _send(s, items, model, record, stderr):
         xid = record.get("response_id")
         if rpc_schema.validate(rpc_schema.ID, xid):   # a bad id is left out: the RPC refuses the whole frame
             xid = None
-        s.send(provider="openai", model=str(model or "unknown")[:128], phase="response",
-               content_digest=event_hash(body), **s.vault(body), **({"tool_uses": uses[:128]} if uses else {}),
-               **({"usage": usage} if usage else {}), **({"exchange_id": xid} if xid else {}))
+        if items or usage:
+            s.send(provider="openai", model=str(model or "unknown")[:128], phase="response",
+                   **({"content_digest": event_hash(body), **s.vault(body)} if items else {}),
+                   **({"tool_uses": uses[:128]} if uses else {}), **({"usage": usage} if usage else {}),
+                   **({"exchange_id": xid} if xid else {}))
     except Exception as e:
         print(f"[tracekit] a Codex response was not recorded ({type(e).__name__}: {e})", file=stderr)
 

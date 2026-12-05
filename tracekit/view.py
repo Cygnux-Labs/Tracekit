@@ -974,8 +974,8 @@ class Translator(observe.Translator):
             return [{**self._base(e, rec, "UserPromptSubmit"), "prompt": prompt[0], "v2": x}] if prompt else []
         calls = []   # the message's tool uses in order; each block says how many came before it (`after`)
         if body is None:
-            blocks = [] if d.get("tool_uses") else [{"kind": "committed", "text": "said something here; it is "
-                                                     "committed, and this viewer reads no content"}]
+            blocks = [{"kind": "committed", "text": "said something here; it is committed, and this viewer reads no "
+                                                    "content"}] if d.get("content_digest") and not d.get("tool_uses") else []
         else:
             blocks = []
             for s in parsers.said(*findings_v2._message(body, d)):
