@@ -28,6 +28,7 @@ import test_signer_service as tsvc  # noqa: E402
 from factories import TOO_DEEP_JSON, cc_assistant, cc_result, iso, v2rec, wait_for, write_jsonl  # noqa: E402
 from test_view import page_js  # noqa: E402
 from tracekit import cli, hook, lessons, observe, tips, view  # noqa: E402
+from tracekit import usage as token_usage  # noqa: E402
 from tracekit.format import canon  # noqa: E402
 from tracekit.sdk.client import Client, RunHandle  # noqa: E402
 from tracekit.signer import service as svc  # noqa: E402
@@ -1695,6 +1696,22 @@ class Codex(unittest.TestCase):
         self.assertIsNone(t["fix"]["copy"])   # /compact is a Claude Code command
         self.assertGreater(t["saving"]["usd"], 0)   # priced at gpt-6-astra's dollars, never guessed
         self.assertTrue(any("gpt-6-astra" in m for m in t["math"]))
+
+    def test_a_session_step_has_the_counts_the_signed_usage_has(self):
+        """The same record, read as the session file's step and as what the hook signs (usage.from_codex): one count of
+        input, output, cache reads and cache writes, the writes taken off the input as the cache reads are."""
+        raw = {"input_tokens": 1000, "cached_input_tokens": 300, "cache_write_input_tokens": 200, "output_tokens": 50,
+               "reasoning_output_tokens": 10}
+        record = usage(0, 300)
+        record["payload"]["usage"] = raw
+        d = tmp(self)
+        write_jsonl(os.path.join(d, "2026", "10", "10", "rollout-2026-10-10T09-00-10-9f0c9a11.jsonl"),
+                    rollout("9f0c9a11-0000-4000-8000-000000000001") + [record])
+        s = next(iter(tips.read_codex_sessions(d, 0)[0].values()))["steps"][0]
+        signed = token_usage.from_codex(raw)
+        self.assertEqual((s["in"], s["out"], s["cr"], s["w"]), (500, 50, 300, 200))
+        self.assertEqual((s["in"], s["out"], s["cr"], s["w"]), tuple(
+            signed[k] for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")))
 
     def test_cached_and_written_tokens_are_not_counted_twice(self):
         agents, _files, _bad = tips.read_codex_sessions(self.week(), 0)

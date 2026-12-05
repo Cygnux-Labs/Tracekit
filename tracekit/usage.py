@@ -69,6 +69,19 @@ def from_openai(u):
                    "reasoning_tokens": _g(u, "output_tokens_details", "reasoning_tokens")})
 
 
+def from_codex(u):
+    """Codex's rollout token_usage_record usage: input_tokens counts its cached and cache-write tokens, output_tokens
+    its reasoning tokens."""
+    if u is None:
+        return None
+    inp = _int(_g(u, "input_tokens"))
+    cached = _int(_g(u, "cached_input_tokens")) or 0
+    write = _int(_g(u, "cache_write_input_tokens")) or 0
+    return _clean({"input_tokens": None if inp is None else max(0, inp - cached - write),
+                   "output_tokens": _g(u, "output_tokens"), "cache_read_tokens": cached or None,
+                   "cache_write_tokens": write or None, "reasoning_tokens": _g(u, "reasoning_output_tokens")})
+
+
 def from_anthropic(u):
     if u is None:
         return None

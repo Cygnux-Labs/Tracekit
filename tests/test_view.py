@@ -1545,6 +1545,8 @@ class View(unittest.TestCase):
         run.complete("t1")
         unread = run.call("model_event", provider="anthropic", model="m", phase="response", exchange_id="msg_2",
                           content_digest=canon_hash({"x": 1}))["run_seq"]
+        run.call("model_event", provider="anthropic", model="m", phase="response", exchange_id="msg_3",
+                 usage={"input_tokens": 7, "output_tokens": 3})   # a late record's usage alone: nothing committed to say
         run.close()
         storage = self.service.log.storage
         self.assertTrue(wait_for(lambda: list(storage.iter_run("default", run.run_id))[-1]["event"]["type"] ==
@@ -1567,7 +1569,8 @@ class View(unittest.TestCase):
             ([{"kind": "committed", "text": "said something here; it is committed, and this viewer reads no content"}],
              "msg_2")])
         self.assertEqual(turns[1]["v2"]["run_seq"], unread)
-        self.assertEqual([r["v2"]["tool_ids"] for r in rows if r["event"] == "tk_model"], [["t1"]])
+        self.assertEqual([r["v2"]["exchange_id"] for r in rows if r["event"] == "tk_model" and r.get("usage")], ["msg_3"])
+        self.assertEqual([r["v2"]["tool_ids"] for r in rows if r["event"] == "tk_model"], [["t1"], []])
         found = [r for r in rows if r.get("tape") == "FINDING"]
         self.assertEqual([r["title"] for r in found], ["FINDING TK-X202 · Edit of a file not mentioned before",
                                                        "FINDINGS · 1 problem (1 medium) · reasoning readable before "
