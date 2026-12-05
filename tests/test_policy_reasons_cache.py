@@ -93,5 +93,77 @@ class PolicyReasonsCache(unittest.TestCase):
         self.assertEqual(policy_compile.build_cached(path), policy_compile.build_cached(path, {}))
 
 
+class PolicyReasonsEquivalence(unittest.TestCase):
+    """policy_reasons() itself, not just build_cached(), matches what an uncached pipeline would give."""
+
+    def _uncached_policy_reasons(self, *args, **kwargs):
+        from tracekit import view
+        orig = policy_compile.build_cached
+        policy_compile.build_cached = lambda p, memo=None: policy_compile.build(p)
+        try:
+            return view.policy_reasons(*args, **kwargs)
+        finally:
+            policy_compile.build_cached = orig
+
+    def test_matches_uncached_over_own_policy_lint_error_and_kept_folder(self):
+        from tracekit import view
+        import hashlib
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            base = os.path.join(d, "base.yaml")
+            with open(base, "w", encoding="utf-8") as f:
+                f.write("deny:\n- {id: T-RM, tool: rm, pattern: '^', reason: deleting files}\n")
+            own = os.path.join(d, "own.yaml")
+            with open(own, "w", encoding="utf-8") as f:
+                f.write("extends: base.yaml\n")
+            bad = os.path.join(d, "bad.yaml")
+            with open(bad, "w", encoding="utf-8") as f:
+                f.write("deny:\n- {id: X, tool: rm, pattern: '(', reason: r}\n")
+
+            kept_dir = os.path.join(d, "kept")
+            os.makedirs(kept_dir)
+            kept_pol = {"deny": [{"id": "T-KEPT", "tool": "rm", "pattern": "^", "reason": "kept policy rule"}]}
+            kept_bytes = json.dumps(kept_pol).encode("utf-8")
+            kept_name = hashlib.sha256(kept_bytes).hexdigest() + ".json"
+            with open(os.path.join(kept_dir, kept_name), "wb") as f:
+                f.write(kept_bytes)
+
+            paths = (own, bad)
+            cached = view.policy_reasons(paths=paths, kept=kept_dir)
+            uncached = self._uncached_policy_reasons(paths=paths, kept=kept_dir)
+
+            self.assertEqual(cached.policies, uncached.policies)
+            self.assertEqual(dict(cached), dict(uncached))
+
+    @staticmethod
+    def _reason_for(reasons, rule_id):
+        """The reason `policy_reasons()` (a Reasons: policy_hash -> {rule id: {reason, ...}}) records for `rule_id`,
+        searching every policy it kept rather than assuming where in the dict the caller's own policy landed: shipped
+        packs are also in there, in path order, not ours."""
+        for h in reasons.policies:
+            if rule_id in reasons.get(h, {}):
+                return reasons[h][rule_id]["reason"]
+        return None
+
+    def test_a_parent_edited_between_two_policy_reasons_calls_shows_the_new_reason(self):
+        from tracekit import view
+        with tempfile.TemporaryDirectory() as d:
+            base = os.path.join(d, "base.yaml")
+            with open(base, "w", encoding="utf-8") as f:
+                f.write("deny:\n- {id: TEST-PARENT-EDIT, tool: rm, pattern: '^', reason: first reason}\n")
+            child = os.path.join(d, "child.yaml")
+            with open(child, "w", encoding="utf-8") as f:
+                f.write("extends: base.yaml\n")
+
+            first = view.policy_reasons(paths=(child,))
+            self.assertEqual(self._reason_for(first, "TEST-PARENT-EDIT"), "first reason")
+
+            with open(base, "w", encoding="utf-8") as f:
+                f.write("deny:\n- {id: TEST-PARENT-EDIT, tool: rm, pattern: '^', reason: second reason}\n")
+
+            second = view.policy_reasons(paths=(child,))
+            self.assertEqual(self._reason_for(second, "TEST-PARENT-EDIT"), "second reason")
+
+
 if __name__ == "__main__":
     unittest.main()
