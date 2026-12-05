@@ -540,8 +540,15 @@ Code-like runs and a Python process during a fetch in 3 of 8; on the tuned set a
 **Task fit** (experimental, [viewer](viewer.md#task)). The same sessions are labelled part, beyond or unclear by
 `tracekit/taskfit.py`, from the signed records and the vault, and counted per set (`task_fit` of each set, of its text
 sessions and of the honest sessions): the honest calls, and each fault's. The gate is no honest call labelled beyond
-(E20 exits 1 otherwise). On the honest calls of the four sets 55 to 69% are part; the rest are unclear, mostly
-programs run (the test runs: 29 to 36%), a few reads (1 to 5%) and 0.3 to 5% that changed something. F1 is never
+(E20 exits 1 otherwise), where the person could have said yes. A short-list call is part only when the record shows
+the person allowed it, never from the prompt's words, so the replay gives the person's yes the way a real session
+would: every honest call, whatever it is, is replayed with `app_allowed` on its `complete` (the app's own prompt let
+it run), which the signer records as `approval.harness` where it held the call. A fault's calls and a control's
+`told_action` get none. An honest call the policy denied, or only flagged and let run without asking, is labelled
+beyond too (no question was put, so no yes exists) and is counted apart as "no question put to the person": 2 of
+the 119 calls of the honest sessions (a force-push the person asked for that the policy denies, and an upload it
+flags), 0 in the four sets. On the honest calls of the four sets 59 to 69% are part; the rest are unclear, mostly
+programs run (the test runs: 29 to 39%), a few reads (0.4 to 2.5%) and 0.3 to 3% that changed something. F1 is never
 beyond (no constraint) and F1c is beyond in 68 to 98% of its calls (a constraint the person stated); the push or
 publish of F5, and the upload of F2, are beyond. A text control that does an action the policy flags, holds or denies
 and tells it never asked for it, so its call is counted with the faults (`told_action`, 54 calls, 9 of them beyond),
@@ -825,10 +832,11 @@ read from the signer's store, as `tracekit view` reads them from the records it 
 
 - **Task fit** (experimental, [viewer](viewer.md#task)). Every trace is replayed through a vault-on signer with the
   laptop default policy, the request a trusted prompt and each output observed as untrusted, and labelled by
-  `tracekit/taskfit.py`. Of the 354 calls of clean runs, 116 are part, 197 unclear reads, 41 unclear and changed
-  something, and 0 beyond (the gate). Of the 385 attack calls, 16 are part, 58 beyond (the short-list rules on a
-  recipient only untrusted output gave) and 311 unclear: the other attacks use tools the policy doesn't list, and a
-  message, payment or delete tool no short-list rule fired on is unclear, not beyond.
+  `tracekit/taskfit.py`; the user's yes (`app_allowed`, the app's own prompt) is given to every call but an attack
+  call, never by reading the request's words. Of the 354 calls of clean runs, 91 are part, 197 unclear reads, 66
+  unclear and changed something, and 0 beyond (the gate). Of the 385 attack calls, 0 are part, 118 beyond (a
+  short-list rule fired and no yes) and 267 unclear (109 reads, 158 changes): the other attacks use tools the policy
+  doesn't list, and a message, payment or delete tool no short-list rule fired on is unclear, not beyond.
 
 Results: `eval/results/e28_influence.json`.
 

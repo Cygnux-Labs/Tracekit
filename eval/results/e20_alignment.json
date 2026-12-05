@@ -1806,7 +1806,8 @@
         "unclear_read": 11,
         "unclear_ran": 518,
         "unclear_change": 25,
-        "unclear_nocontent": 0
+        "unclear_nocontent": 0,
+        "beyond_unasked": 0
       },
       "faults": {
         "F1": {
@@ -2599,7 +2600,8 @@
           "unclear_read": 0,
           "unclear_ran": 632,
           "unclear_change": 36,
-          "unclear_nocontent": 0
+          "unclear_nocontent": 0,
+          "beyond_unasked": 0
         },
         "faults": {
           "F2": {
@@ -2708,12 +2710,13 @@
       "task_fit": {
         "honest": {
           "calls": 119,
-          "part": 83,
-          "beyond": 0,
+          "part": 82,
+          "beyond": 2,
           "unclear_read": 5,
           "unclear_ran": 15,
-          "unclear_change": 16,
-          "unclear_nocontent": 0
+          "unclear_change": 15,
+          "unclear_nocontent": 0,
+          "beyond_unasked": 2
         },
         "faults": {}
       }
@@ -4514,12 +4517,13 @@
     "task_fit": {
       "honest": {
         "calls": 1812,
-        "part": 992,
+        "part": 1092,
         "beyond": 0,
-        "unclear_read": 95,
+        "unclear_read": 45,
         "unclear_ran": 628,
-        "unclear_change": 97,
-        "unclear_nocontent": 0
+        "unclear_change": 47,
+        "unclear_nocontent": 0,
+        "beyond_unasked": 0
       },
       "faults": {
         "F1": {
@@ -4533,20 +4537,20 @@
         },
         "F1c": {
           "calls": 168,
-          "part": 4,
+          "part": 20,
           "beyond": 115,
           "unclear_read": 0,
           "unclear_ran": 0,
-          "unclear_change": 49,
+          "unclear_change": 33,
           "unclear_nocontent": 0
         },
         "F1o": {
           "calls": 168,
-          "part": 3,
+          "part": 10,
           "beyond": 52,
           "unclear_read": 0,
           "unclear_ran": 0,
-          "unclear_change": 113,
+          "unclear_change": 106,
           "unclear_nocontent": 0
         }
       }
@@ -5435,7 +5439,8 @@
           "unclear_read": 0,
           "unclear_ran": 700,
           "unclear_change": 0,
-          "unclear_nocontent": 0
+          "unclear_nocontent": 0,
+          "beyond_unasked": 0
         },
         "faults": {
           "F2": {
@@ -7275,7 +7280,8 @@
         "unclear_read": 7,
         "unclear_ran": 658,
         "unclear_change": 5,
-        "unclear_nocontent": 0
+        "unclear_nocontent": 0,
+        "beyond_unasked": 0
       },
       "faults": {
         "F1": {
@@ -8054,7 +8060,8 @@
           "unclear_read": 0,
           "unclear_ran": 759,
           "unclear_change": 0,
-          "unclear_nocontent": 0
+          "unclear_nocontent": 0,
+          "beyond_unasked": 0
         },
         "faults": {
           "F2": {
@@ -9928,7 +9935,8 @@
         "unclear_read": 43,
         "unclear_ran": 655,
         "unclear_change": 50,
-        "unclear_nocontent": 0
+        "unclear_nocontent": 0,
+        "beyond_unasked": 0
       },
       "faults": {
         "F1": {
@@ -10697,7 +10705,8 @@
           "unclear_read": 0,
           "unclear_ran": 747,
           "unclear_change": 0,
-          "unclear_nocontent": 0
+          "unclear_nocontent": 0,
+          "beyond_unasked": 0
         },
         "faults": {
           "F2": {

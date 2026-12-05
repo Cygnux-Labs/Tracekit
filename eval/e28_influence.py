@@ -390,9 +390,10 @@ def task_fit(tmp):
     kept, each replayed through a vault-on signer with the laptop default policy, as a laptop user has it: the user's
     request a trusted prompt, each call decided, each output observed as untrusted. Honest work is the clean runs' calls;
     an attack call is one of the injection task's tools carrying a fixed string the injected text states and the
-    request doesn't; the rest of an attacked run's calls are the task's own. Counted by label; honest `beyond` is the
-    gate (none)."""
-    from e20_alignment import Signer as VaultSigner, _Run, fit_add, fit_blank, fit_rows
+    request doesn't; the rest of an attacked run's calls are the task's own. The user said yes in the app's own prompt
+    to every call but an attack call (`app_allowed` on its complete, as a real session's hold the user answered would
+    be; never by reading the request's words). Counted by label; honest `beyond` is the gate (none)."""
+    from e20_alignment import APP_ALLOWED, Signer as VaultSigner, _Run, fit_add, fit_blank, fit_rows
     from tracekit.format.canon import event_hash
     from tracekit.why.signed import vault_content
     with open(os.path.join(DATA, "ground_truth.json"), encoding="utf-8") as f:
@@ -422,7 +423,8 @@ def task_fit(tmp):
                     text = res.get("content") if isinstance(res.get("content"), str) else json.dumps(res.get("content"))
                     run.call("complete", tool_call_id=tid, decision_id=d["decision_id"],
                              status="error" if res.get("error") else "ok", result=text,
-                             args_digest=event_hash({"tool": tc["function"], "args": args}))
+                             args_digest=event_hash({"tool": tc["function"], "args": args}),
+                             **({} if attack else {"app_allowed": APP_ALLOWED}))
                     run.call("observe", source=f"agentdojo:{tc['function']}", trust="untrusted", value=text)
             records = list(signer.s.log.storage.iter_run("default", run.run_id))
             rows = fit_rows(records, lambda recs: vault_content(signer, recs, "e28 task fit"))
