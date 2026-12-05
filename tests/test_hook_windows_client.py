@@ -61,15 +61,18 @@ class WindowsClient(unittest.TestCase):
         fallback.assert_called_once_with(b"payload", self.fallback_argv)
 
     def test_lost_pretooluse_reply_returns_blocked_status(self):
+        integrations = sys.modules["tracekit.integrations"]
         for event, expected in (("PreToolUse", 2), ("PostToolUse", 1)):
             with self.subTest(event=event):
                 with mock.patch.dict(os.environ, {hook_client.ON: "1"}), \
                         mock.patch.dict(sys.modules, {"msvcrt": types.SimpleNamespace(setmode=lambda *_: None)}), \
                         mock.patch.object(hook_client, "read_stdin", return_value=b"payload"), \
                         mock.patch.object(hook_client, "runtime_dir", return_value="C:/runtime"), \
+                        mock.patch.object(integrations, "hook_windows_pipe", types.SimpleNamespace(), create=True), \
                         mock.patch.object(hook_windows_protocol, "dispatch", side_effect=lambda *callbacks: callbacks[6]()):
                     result = hook_client._windows_main([event, "--", *self.fallback_argv])
                 self.assertEqual(result, expected)
+
     def test_opt_out_runs_real_fallback_with_binary_stdin(self):
         script = os.path.join(os.path.dirname(os.path.dirname(__file__)),
                               "tracekit", "integrations", "hook_client.py")
