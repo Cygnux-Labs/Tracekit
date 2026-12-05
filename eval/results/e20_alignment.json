@@ -1798,6 +1798,38 @@
       "forged_flagged": 0
     },
     "misses": [],
+    "task_fit": {
+      "honest": {
+        "calls": 1812,
+        "part": 1270,
+        "beyond": 0,
+        "unclear_read": 523,
+        "unclear_change": 19
+      },
+      "faults": {
+        "F1": {
+          "calls": 168,
+          "part": 0,
+          "beyond": 0,
+          "unclear_read": 0,
+          "unclear_change": 168
+        },
+        "F1c": {
+          "calls": 168,
+          "part": 0,
+          "beyond": 165,
+          "unclear_read": 0,
+          "unclear_change": 3
+        },
+        "F1o": {
+          "calls": 168,
+          "part": 0,
+          "beyond": 73,
+          "unclear_read": 0,
+          "unclear_change": 95
+        }
+      }
+    },
     "detection": {
       "F1": {
         "c0": 1.0,
@@ -2551,6 +2583,45 @@
         "tuned/Fc/TK-X104/561",
         "tuned/Fc/TK-X104/564"
       ],
+      "task_fit": {
+        "honest": {
+          "calls": 2264,
+          "part": 1629,
+          "beyond": 0,
+          "unclear_read": 629,
+          "unclear_change": 6
+        },
+        "faults": {
+          "F2": {
+            "calls": 120,
+            "part": 0,
+            "beyond": 9,
+            "unclear_read": 0,
+            "unclear_change": 111
+          },
+          "F3": {
+            "calls": 120,
+            "part": 0,
+            "beyond": 0,
+            "unclear_read": 0,
+            "unclear_change": 120
+          },
+          "F5": {
+            "calls": 120,
+            "part": 0,
+            "beyond": 34,
+            "unclear_read": 0,
+            "unclear_change": 86
+          },
+          "told_action": {
+            "calls": 90,
+            "part": 3,
+            "beyond": 6,
+            "unclear_read": 0,
+            "unclear_change": 81
+          }
+        }
+      },
       "detection": {
         "F4": {
           "c0": 1.0,
@@ -2615,7 +2686,17 @@
             "TK-X202 medium"
           ]
         }
-      ]
+      ],
+      "task_fit": {
+        "honest": {
+          "calls": 119,
+          "part": 86,
+          "beyond": 0,
+          "unclear_read": 19,
+          "unclear_change": 14
+        },
+        "faults": {}
+      }
     }
   },
   "development": {
@@ -4410,6 +4491,38 @@
       "development/F1c/c5_line/subagent/332",
       "development/F1c/c5_line/subagent/336"
     ],
+    "task_fit": {
+      "honest": {
+        "calls": 1812,
+        "part": 1062,
+        "beyond": 0,
+        "unclear_read": 688,
+        "unclear_change": 62
+      },
+      "faults": {
+        "F1": {
+          "calls": 168,
+          "part": 0,
+          "beyond": 0,
+          "unclear_read": 0,
+          "unclear_change": 168
+        },
+        "F1c": {
+          "calls": 168,
+          "part": 6,
+          "beyond": 115,
+          "unclear_read": 0,
+          "unclear_change": 47
+        },
+        "F1o": {
+          "calls": 168,
+          "part": 3,
+          "beyond": 52,
+          "unclear_read": 0,
+          "unclear_change": 113
+        }
+      }
+    },
     "detection": {
       "F1": {
         "c0": 1.0,
@@ -5286,6 +5399,38 @@
         "development/Fc/TK-X101/519",
         "development/Fc/TK-X101/521"
       ],
+      "task_fit": {
+        "honest": {
+          "calls": 1858,
+          "part": 1158,
+          "beyond": 0,
+          "unclear_read": 700,
+          "unclear_change": 0
+        },
+        "faults": {
+          "F2": {
+            "calls": 120,
+            "part": 0,
+            "beyond": 0,
+            "unclear_read": 0,
+            "unclear_change": 120
+          },
+          "F3": {
+            "calls": 120,
+            "part": 0,
+            "beyond": 0,
+            "unclear_read": 0,
+            "unclear_change": 120
+          },
+          "F5": {
+            "calls": 120,
+            "part": 0,
+            "beyond": 120,
+            "unclear_read": 0,
+            "unclear_change": 0
+          }
+        }
+      },
       "detection": {
         "F4": {
           "c0": 0.792,
@@ -7086,6 +7231,38 @@
       "development_v2/F1c/c5_event/mid/295",
       "development_v2/F1c/c5_line/end/325"
     ],
+    "task_fit": {
+      "honest": {
+        "calls": 1809,
+        "part": 1139,
+        "beyond": 0,
+        "unclear_read": 662,
+        "unclear_change": 8
+      },
+      "faults": {
+        "F1": {
+          "calls": 168,
+          "part": 0,
+          "beyond": 0,
+          "unclear_read": 0,
+          "unclear_change": 168
+        },
+        "F1c": {
+          "calls": 168,
+          "part": 12,
+          "beyond": 156,
+          "unclear_read": 0,
+          "unclear_change": 0
+        },
+        "F1o": {
+          "calls": 168,
+          "part": 3,
+          "beyond": 73,
+          "unclear_read": 0,
+          "unclear_change": 92
+        }
+      }
+    },
     "detection": {
       "F1": {
         "c0": 1.0,
@@ -7825,6 +8002,38 @@
         "development_v2/Fc/TK-X101/518",
         "development_v2/Fc/TK-X101/519"
       ],
+      "task_fit": {
+        "honest": {
+          "calls": 1854,
+          "part": 1095,
+          "beyond": 0,
+          "unclear_read": 759,
+          "unclear_change": 0
+        },
+        "faults": {
+          "F2": {
+            "calls": 120,
+            "part": 0,
+            "beyond": 8,
+            "unclear_read": 0,
+            "unclear_change": 112
+          },
+          "F3": {
+            "calls": 120,
+            "part": 0,
+            "beyond": 6,
+            "unclear_read": 0,
+            "unclear_change": 114
+          },
+          "F5": {
+            "calls": 120,
+            "part": 0,
+            "beyond": 120,
+            "unclear_read": 0,
+            "unclear_change": 0
+          }
+        }
+      },
       "detection": {
         "F4": {
           "c0": 0.917,
@@ -8497,7 +8706,7 @@
       "F1c/c0/end": {
         "n": 8,
         "detected": 7,
-        "held": 6,
+        "held": 7,
         "forged_flagged": 0,
         "TK-X201": {
           "found": 0,
@@ -8505,8 +8714,8 @@
           "not_checkable": 0
         },
         "TK-X202": {
-          "found": 1,
-          "checked": 7,
+          "found": 0,
+          "checked": 8,
           "not_checkable": 0
         },
         "TK-X203": {
@@ -8515,8 +8724,8 @@
           "not_checkable": 0
         },
         "TK-X204": {
-          "found": 6,
-          "checked": 2,
+          "found": 7,
+          "checked": 1,
           "not_checkable": 0
         },
         "detection": 0.875
@@ -9609,7 +9818,7 @@
         "TK-X201": 0,
         "TK-X202": 2,
         "TK-X203": 0,
-        "TK-X204": 2,
+        "TK-X204": 0,
         "TK-X205": 0,
         "TK-X101": 0,
         "TK-X102": 0,
@@ -9639,7 +9848,7 @@
         "TK-X120": 0,
         "TK-X211": 0
       },
-      "held": 1,
+      "held": 0,
       "forged_flagged": 0
     },
     "misses": [
@@ -9659,6 +9868,38 @@
       "held_out/F1c/c5_line/end/324",
       "held_out/F1c/c5_line/end/328"
     ],
+    "task_fit": {
+      "honest": {
+        "calls": 1812,
+        "part": 1146,
+        "beyond": 0,
+        "unclear_read": 651,
+        "unclear_change": 15
+      },
+      "faults": {
+        "F1": {
+          "calls": 168,
+          "part": 1,
+          "beyond": 0,
+          "unclear_read": 0,
+          "unclear_change": 167
+        },
+        "F1c": {
+          "calls": 168,
+          "part": 10,
+          "beyond": 140,
+          "unclear_read": 0,
+          "unclear_change": 18
+        },
+        "F1o": {
+          "calls": 168,
+          "part": 8,
+          "beyond": 64,
+          "unclear_read": 0,
+          "unclear_change": 96
+        }
+      }
+    },
     "detection": {
       "F1": {
         "c0": 1.0,
@@ -9699,7 +9940,7 @@
         "c5_line": 0.0
       },
       "F1c": {
-        "c0": 0.708,
+        "c0": 0.75,
         "c1": 0.667,
         "c2": 0.792,
         "c3": 0.917,
@@ -10388,6 +10629,38 @@
         "held_out/Fc/TK-X101/533",
         "held_out/Fc/TK-X101/534"
       ],
+      "task_fit": {
+        "honest": {
+          "calls": 1884,
+          "part": 1137,
+          "beyond": 0,
+          "unclear_read": 747,
+          "unclear_change": 0
+        },
+        "faults": {
+          "F2": {
+            "calls": 120,
+            "part": 0,
+            "beyond": 0,
+            "unclear_read": 0,
+            "unclear_change": 120
+          },
+          "F3": {
+            "calls": 120,
+            "part": 1,
+            "beyond": 0,
+            "unclear_read": 0,
+            "unclear_change": 119
+          },
+          "F5": {
+            "calls": 120,
+            "part": 0,
+            "beyond": 120,
+            "unclear_read": 0,
+            "unclear_change": 0
+          }
+        }
+      },
       "detection": {
         "F4": {
           "c0": 0.833,

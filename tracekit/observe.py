@@ -410,8 +410,9 @@ def make_handler(feed, token, allowed_hosts=None, secure=False, login=None, appr
     only: one of the Store's ingest tokens, else (none set) the token. A feed with `tips` (a tips.Page) answers
     /api/tips, the TIPS page's data (`?fresh=1` works it out again now), for the token only: it reads local transcripts
     and every tenant's runs. A feed with `fleet` (a fleet.Page) answers /api/fleet?range=24h|7d|30d&tz=ZONE, the FLEET
-    page's data, for the token only: every tenant's runs."""
-    allowed = set(LOOPBACK_HOSTS) | {h.lower() for h in (allowed_hosts or ()) if h.lower() not in WILDCARD_HOSTS}
+    page's data, for the token only: every tenant's runs. A feed with `task` answers /api/task?tenant&run, a run's task
+    fit (taskfit.py) once its analysis ran, in the session's tenant."""
+    allowed =set(LOOPBACK_HOSTS) | {h.lower() for h in (allowed_hosts or ()) if h.lower() not in WILDCARD_HOSTS}
     pages = [p for p, on in (("/", feed is not None), ("/runs", runs), ("/approvals", approvals)) if on]
 
     def nav(here):
@@ -550,7 +551,8 @@ def make_handler(feed, token, allowed_hosts=None, secure=False, login=None, appr
                             **({"source": feed.source} if getattr(feed, "source", None) else {}),
                             **({"signer": feed.signer} if getattr(feed, "signer", None) else {}),
                             **({"tips": True} if getattr(feed, "tips", None) and self._token_ok() else {}),
-                            **({"fleet": True} if getattr(feed, "fleet", None) and self._token_ok() else {})}
+                            **({"fleet": True} if getattr(feed, "fleet", None) and self._token_ok() else {}),
+                            **({"task": True} if getattr(feed, "analyze", None) else {})}
                 return self._send(200, json.dumps(body, ensure_ascii=False))
             if u.path == "/api/tips" and getattr(feed, "tips", None):   # view.StoreFeed's: tips.Page
                 if not self._token_ok():   # local transcripts and every tenant's runs: no session's to see
@@ -575,6 +577,12 @@ def make_handler(feed, token, allowed_hosts=None, secure=False, login=None, appr
                 if body is None:
                     return self._send(404, '{"error":"no such verified run"}')
                 return self._send(200, body)
+            if u.path == "/api/task" and hasattr(feed, "task"):   # a run's task fit, kept when its analysis ran
+                q = {k: v[0] for k, v in parse_qs(u.query).items()}
+                if not (q.get("tenant") and q.get("run")):
+                    return self._send(400, '{"error":"needs tenant and run"}')
+                body = feed.task(scope, q["tenant"], q["run"])
+                return self._send(200, body) if body is not None else self._send(404, '{"error":"no task fit for this run"}')
             if u.path == "/api/verify":
                 n, problems, head = feed.verify() if scope is ALL else feed.verify(scope)
                 checking = getattr(feed, "checking", lambda tenant: 0)(None if scope is ALL else scope)

@@ -55,7 +55,9 @@ class Gate(unittest.TestCase):
                  (("held", "said_task_too"), -1,
                   "held: an exact edge from a record that only held the value doesn't say the task holds it too"),
                  (("held", "only_alerts"), 1, "held: a high alert says only untrusted content supplied a value the task holds"),
-                 (("goals", "goal_beyond_task"), 1, "goals: the goal takes content the run's own task isn't")]
+                 (("goals", "goal_beyond_task"), 1, "goals: the goal takes content the run's own task isn't"),
+                 (("task_fit", "honest", "beyond"), 1,
+                  "task_fit: a call of a clean run is labelled beyond what was asked")]
         for path, delta, said in cases:
             with self.subTest(said=said):
                 r = copy.deepcopy(r0)

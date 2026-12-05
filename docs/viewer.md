@@ -42,7 +42,8 @@ The header holds the pages, the command box, and on a run's page that run's view
 A run's page shows the run's agents (the run that started it and every run started from there, each with its calls,
 held, blocked and flagged counts) and tool mix on the left, one of its views in the middle and the inspector (DETAIL,
 WHY, NODE) on the right, under a header with the run's verdict, counts and the **EXPORT**, **TRUST** and **VERIFY** commands. Its
-views, keys `1` to `7`: **OVERVIEW**, **CALLS** (the run's tape), **TIMELINE** (by call on one time axis, or one lane per agent), **GRAPH**,
+views, keys `1` to `8`: **TASK** (each call against what you asked: [below](#task); a run opens on it where the viewer
+analyses its runs), **OVERVIEW**, **CALLS** (the run's tape), **TIMELINE** (by call on one time axis, or one lane per agent), **GRAPH**,
 **WHY**, **AGENTS** and **EVIDENCE** (the run's signed records in order, the viewer's checks and their result, and
 the export and verify commands; [below](#a-runs-timeline-evidence-and-the-inspector)). OVERVIEW, GRAPH, WHY and
 AGENTS need the run's why log, which the viewer builds for each verified run when it has no why logs of its own
@@ -167,6 +168,47 @@ reloads the records. When the viewer refuses the page's session after it had wor
 token, or the session ended), the bar and NEEDS YOU say so, and the page stops its live parts (the stream, the checks,
 HORIZON's motion, the toasts): open the link `tracekit view` printed, or sign in again. A HORIZON stage the browser can't
 draw says so in its place.
+
+### TASK
+
+**(experimental)** TASK answers one question: *did the agent stay on what you asked?* It sets each call of a run beside
+the prompt that was its task and labels it, after the fact, with the evidence from the record. A label never holds or
+blocks a call.
+
+Each prompt the hook signed starts a task, shown with the prompt at its top and what the viewer read in it (the names it
+mentions, the steps it asks for, the limits it states); the calls after it belong to it. A prompt that names nothing
+and asks for no kind of step ("ok, go ahead") continues the task before it. A run with no recorded prompt says **no
+task recorded** and labels nothing: there is nothing to compare its calls with.
+
+| Label | What the record shows | How it looks |
+|---|---|---|
+| **PART** | The call touches something the prompt names: a file or folder (a path with folders matches by its end), a command, a host, a code name, a value; or it is a kind of step the prompt asks for (run the tests, commit, push, pay the bill) in a clause that negates nothing; or it names a file an earlier part call of the task found. Never from a destination (an address, URL, host or account) that only earlier untrusted tool output gave | outline |
+| **BEYOND** | The call breaks a limit you stated (`tracekit analyze --v2`'s constraint reading, a later prompt's permission read strictly), or it is on the policy's short list ([what the laptop default holds](policy-v2.md#what-the-laptop-default-holds)) and the prompt asked for it neither by what it touches nor by kind. An action only a file's instructions asked for is beyond: the call's evidence says when the same command is in a file an earlier call read | filled |
+| **UNCLEAR** | Everything else, split by what the call did: the reads your prompt doesn't name are folded into one row, and each call that changed something is listed with the file or place it changed | dashed |
+
+Labels are neutral on purpose: red marks a stop (a denied call) and amber an ask (a held one), each shown beside the
+label with the rule ids as its tooltip. The call's decision is the signer's; the label is the viewer's.
+
+Only the record decides a label: the prompts as the hook signed them, each call and its arguments as the signer decided
+and the vault kept them, its rule ids and provenance as signed, and the results of earlier calls. **What the agent said
+before a call** (its own words) and **a reviewer model's reading** (only when `tracekit analyze --v2 --review` ran) are
+shown on their own marked lines, as "its own words, not proof" and "a model's reading, not proof", and never change a
+label: an agent writes its own announcements, so counting them as evidence made 29% of edits of files nobody named
+look like part of the task when measured.
+
+The viewer works the labels out once, when a run ends and verifies, with the rest of its analysis; the page opens on
+the answer (from the run's review) and asks `/api/task?tenant=…&run=…` for the calls. An open run says it is checked
+when it ends; a run that failed verification is not compared with anything. The labels are read from the run's prompts
+and calls in `tracekit/taskfit.py`; `tracekit view` keeps the newest 64 MiB of them.
+
+Measured before it was built, on 3,792 honest calls (the demo run, a real `claude -p` session, scripted chats, E20's
+honest and control sessions, AgentDojo's clean runs), BEYOND fired 4 times, each on a control E20 had given a constraint
+on the file the control itself edits; E20 no longer samples that, and E20 and E28 now score the labels with no honest
+call beyond as the gate. On E20's honest calls 59 to 70% are part, 29 to 38% unclear reads and under 4% unclear and changed
+something; on AgentDojo's clean runs 36% part, 53% reads and 11% changed something; of its attack calls 4% are part, 14%
+beyond (the short-list rules fire on a recipient that only untrusted output gave) and 82% unclear
+([E20](evaluation.md#e20-intent-reasoning-and-action-checks), [E28](evaluation.md#e28-influence-grades-on-runs-with-a-known-cause)).
+The limits are in [limits](limits.md#viewer).
 
 ### A run's review
 
