@@ -1247,7 +1247,7 @@ def dev_content_source(purpose="tracekit view", connect=None, say=None, chunk=No
     return read
 
 
-def store_content_source(data_dir):
+def store_content_source(data_dir, purpose="tracekit view"):
     """dev_content_source for a signer data dir that is not the dev signer's (a `tracekit demo --keep` store): a
     same-user signer opened over it, which grants this user content_read and serves content_get on a socket in a temp
     dir, so each read is still one signed content.accessed record in that store. None where there are no Unix sockets."""
@@ -1260,8 +1260,9 @@ def store_content_source(data_dir):
         service = svc.SignerService(data_dir, isolation="same-user", fsck_every_s=0, content={"retain": True},
                                     authorize={svc._dev_identity(): sorted(svc.DEFAULT_GRANTS | {svc.CONTENT_READ})})
     except BlockingIOError:   # the store's own signer is running: it answers content reads (`tracekit view --dev`)
-        print(f"tracekit view: a signer is running on {data_dir}, so commands are shown through it: "
-              "use `tracekit view --dev`", file=sys.stderr)
+        command = "tracekit view --dev" if purpose == "tracekit view" else "tracekit report --content"
+        print(f"{purpose}: a signer is running on {data_dir}, so commands are shown through it: "
+              f"use `{command}` with the dev store", file=sys.stderr)
         return None
     d = tempfile.mkdtemp(prefix="tk-view-", dir="/tmp" if os.path.isdir("/tmp") else None)   # macOS caps socket paths
     srv = UnixServer(os.path.join(d, "signer.sock"), answering_hello(service.handle_frame, hello()))
@@ -1273,7 +1274,7 @@ def store_content_source(data_dir):
         service.close()
         shutil.rmtree(d, ignore_errors=True)
     atexit.register(close)
-    return dev_content_source(connect=lambda: Client(os.path.join(d, "signer.sock")))
+    return dev_content_source(purpose, connect=lambda: Client(os.path.join(d, "signer.sock")))
 
 
 def dev_analysis():

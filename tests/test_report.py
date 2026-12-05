@@ -20,7 +20,7 @@ import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from factories import patch_env, report_problems, wait_for  # noqa: E402
+from factories import patch_env, report_problems, v2rec, wait_for  # noqa: E402
 from report import tables  # noqa: E402
 from test_signer_service import tmpdir  # noqa: E402
 from tracekit import __version__, cli, report as weekly, view  # noqa: E402
@@ -84,6 +84,7 @@ class Report(unittest.TestCase):
 POLICY = """description: report test
 deny:
   - {id: T-RM, tool: rm, pattern: '^', reason: deleting files}
+  - {id: T-PUSH, tool: Bash, pattern: 'git push', reason: pushing}
 ask:
   - {id: T-PAY, tool: pay, pattern: '^', reason: paying money}
 flag:
@@ -93,6 +94,154 @@ flag:
 """
 SECRET = "ghp_" + "Zx9" * 12   # a GitHub token: redaction changes the call's arguments, so they are never shown
 BETA = CallerIdentity("uid", "999003", True)
+
+
+class WorkDone(unittest.TestCase):
+    def records(self):
+        records = [v2rec(0, "run.registered", {"agent": {"name": "codex"}})]
+        commands = ((1, "git commit -m x", "allow", True), (3, "git push origin main", "deny", None),
+                    (4, "pytest -q", "allow", True), (6, "python -m pytest", "allow", False),
+                    (8, "python -m build", "allow", True))
+        args = {}
+        for seq, command, decision, ok in commands:
+            tid, did = f"t{seq}", f"d{seq}"
+            records.append(v2rec(seq, "policy.decision", {"tool_use_id": tid, "decision_id": did, "tool": "Bash",
+                                                           "decision": decision}))
+            args[(("default", "r1"), seq)] = {"command": command}
+            if ok is not None:
+                records.append(v2rec(seq + 1, "tool.result", {"tool_use_id": tid, "decision_id": did, "ok": ok}))
+        records += [
+            v2rec(10, "ext", {"name": "workspace.effect", "changes": [{"op": "created"}, {"op": "modified"}],
+                              "more": 2, "truncated": True}),
+            v2rec(11, "model.exchange", {"phase": "response", "model": "priced", "exchange_id": "x1",
+                                          "usage": {"input_tokens": 100, "output_tokens": 20}}),
+            v2rec(12, "model.exchange", {"phase": "response", "model": "unknown", "exchange_id": "x2",
+                                          "usage": {"input_tokens": 30, "output_tokens": 5}})]
+        return records, args
+
+    def test_every_work_number_and_text(self):
+        records, args = self.records()
+        prices = weekly.Prices({"models": {"priced": {"input": 1, "output": 2}}})
+        work = weekly._work_done([(("default", "r1"), "codex", "uid:501 (attested)", records)], args, prices,
+                                 "prices.json")
+        self.assertEqual(work["files"], {"reported": 1, "created": 1, "modified": 1, "deleted": 0, "more": 2,
+                                         "truncated": 1})
+        self.assertEqual(work["pushes"], {"asked": 1, "ran": 0, "denied": 1})
+        self.assertEqual((work["commits"], work["tests"], work["builds"]),
+                         (1, {"run": 2, "passed": 1}, {"run": 1, "passed": 1}))
+        self.assertEqual((work["shell_calls_not_readable"], work["tokens"], work["unpriced_tokens"]), (0, 155, 35))
+        self.assertAlmostEqual(work["cost"], .00014)
+        rendered = "\n".join(weekly._work_lines(work))
+        for want in ("1 created, 1 modified, 2 more, maybe more (the hook's look was cut short)",
+                     "1 push asked, 0 ran (1 denied)",
+                     "2 tests run (1 passed)", "1 build run (1 passed)",
+                     "tokens: 155 tokens   cost: USD 0.00014   35 tokens unpriced"):
+            self.assertIn(want, rendered)
+        self.assertNotIn("git commit", rendered)
+        self.assertEqual(weekly._work_tokens({"tokens": 1, "cost": None, "unpriced_tokens": 0}, compact=True),
+                         "1 token")
+
+    def test_empty_and_unreadable_states(self):
+        empty = weekly._work_done([], {})
+        text = "\n".join(weekly._work_lines(empty))
+        self.assertIn("none reported", text)
+        self.assertIn("none recorded", text)
+        self.assertIn("shell calls not readable: 0", text)
+        records, args = self.records()
+        unreadable = weekly._work_done([(("default", "r1"), "codex", "person", records)], {})
+        self.assertEqual(unreadable["shell_calls_not_readable"], 5)
+        self.assertEqual(unreadable["pushes"]["asked"], 0)
+        self.assertIn("shell calls not readable: 5 (pass --content)",
+                      "\n".join(weekly._work_lines(unreadable, "pass --content")))
+        self.assertIn("shell calls not readable: 5 (pass --content)",
+                      "\n".join(weekly._work_lines(unreadable)))
+        readable = weekly._work_done([(("default", "r1"), "codex", "person", records)], args)
+        self.assertEqual(readable["shell_calls_not_readable"], 0)
+
+    def test_a_rejected_held_push_is_not_a_deny(self):
+        records, args = self.records()
+        decision = next(r for r in records if r["event"]["run_seq"] == 3)
+        decision["event"]["data"]["decision"] = "ask"
+        records += [v2rec(13, "approval.request", {"approval_id": "a1", "binding": {"tool_call_id": "t3"}}),
+                    v2rec(14, "approval", {"approval_id": "a1", "decision": "reject"})]
+        work = weekly._work_done([(("default", "r1"), "codex", "person", records)], args)
+        self.assertEqual(work["pushes"], {"asked": 1, "ran": 0, "denied": 0})
+
+    def test_approved_retries_fold_into_the_held_push_and_test(self):
+        """The blocked call owns the retry's result: neither command is a second piece of work."""
+        records = []
+        args = {}
+        for seq, name, command in ((0, "push", "git push --tags"), (6, "test", "pytest -q")):
+            held, retry, approval = f"held-{name}", f"retry-{name}", f"approval-{name}"
+            held_decision, retry_decision = f"decision-held-{name}", f"decision-retry-{name}"
+            records += [
+                v2rec(seq, "policy.decision", {"tool_use_id": held, "decision_id": held_decision,
+                                                "tool": "Bash", "decision": "ask"}),
+                v2rec(seq + 1, "approval.request", {"approval_id": approval,
+                                                     "binding": {"tool_call_id": held}}),
+                v2rec(seq + 2, "approval", {"approval_id": approval, "tool_use_id": held,
+                                             "decision": "approve", "approver": "uid:1"}),
+                v2rec(seq + 3, "policy.decision", {"tool_use_id": retry, "decision_id": retry_decision,
+                                                    "tool": "Bash", "decision": "ask"}),
+                v2rec(seq + 4, "approval.consumed", {"approval_id": approval, "tool_use_id": retry},
+                      tool_call_id=retry, ext={"approval.decision": retry_decision}),
+                v2rec(seq + 5, "tool.result", {"tool_use_id": retry, "decision_id": retry_decision, "ok": True}),
+            ]
+            args[(('default', 'r1'), seq)] = {"command": command}
+            args[(('default', 'r1'), seq + 3)] = {"command": command}
+
+        work = weekly._work_done([(("default", "r1"), "codex", "person", records)], args)
+        self.assertEqual(work["pushes"], {"asked": 1, "ran": 1, "denied": 0})
+        self.assertEqual(work["tests"], {"run": 1, "passed": 1})
+
+    def test_git_stash_push_is_not_a_push(self):
+        records = [v2rec(0, "policy.decision", {"tool_use_id": "t", "decision_id": "d", "tool": "Bash",
+                                                 "decision": "allow"}),
+                   v2rec(1, "tool.result", {"tool_use_id": "t", "decision_id": "d", "ok": True})]
+        args = {(('default', 'r1'), 0): {"command": "git stash push -m wip"}}
+        work = weekly._work_done([(("default", "r1"), "codex", "person", records)], args)
+        self.assertEqual(work["pushes"], {"asked": 0, "ran": 0, "denied": 0})
+
+    def test_all_command_running_tools_and_argument_shapes_are_read(self):
+        records, args = [], {}
+        shapes = (("Bash", {"command": "pytest -q"}), ("bash", {"cmd": "pytest -q"}),
+                  ("shell", {"commands": ["pytest -q"]}), ("local_shell", {"command": ["pytest", "-q"]}),
+                  ("exec_command", {"cmd": ["pytest", "-q"]}),
+                  ("container.exec", {"commands": ["pytest -q"]}), ("Bash", {"script": "pytest -q"}))
+        for i, (tool, body) in enumerate(shapes):
+            seq, tid, did = i * 2, f"t{i}", f"d{i}"
+            records += [v2rec(seq, "policy.decision", {"tool_use_id": tid, "decision_id": did, "tool": tool,
+                                                        "decision": "allow"}),
+                        v2rec(seq + 1, "tool.result", {"tool_use_id": tid, "decision_id": did, "ok": True})]
+            args[(("default", "r1"), seq)] = body
+        work = weekly._work_done([(("default", "r1"), "codex", "person", records)], args)
+        self.assertEqual(work["tests"], {"run": 7, "passed": 7})
+        self.assertEqual(work["shell_calls_not_readable"], 0)
+
+    def test_per_agent_cost_matches_fleet(self):
+        records, args = self.records()
+        prices = weekly.Prices({"models": {"priced": {"input": 1, "output": 2}}})
+        work = weekly._work_done([(("default", "r1"), "codex", "person", records)], args, prices, "p.json")
+        summary = weekly.fleet.summarize(records, lambda _: [])
+        page = weekly.fleet.build({("default", "r1"): summary}, weekly.ts_seconds(records[-1]["event"]["ts"]) + 1,
+                                  "24h", "UTC", prices)
+        self.assertEqual(work["by_agent"]["codex"]["cost"], page["agents"][0]["cost"])
+        self.assertEqual(work["by_agent"]["codex"]["unpriced_tokens"], page["agents"][0]["unpriced"])
+
+    def test_bad_prices_is_one_error_line_and_content_refuses_config(self):
+        d = tmpdir(self)
+        bad = os.path.join(d, "bad.json")
+        with open(bad, "w") as f:
+            f.write('{"models": {"m": {"input": "not-a-number"}}}')
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = weekly.main(["--prices", bad])
+        self.assertEqual((code, out.getvalue()), (1, ""))
+        self.assertEqual(len(err.getvalue().splitlines()), 1)
+        self.assertIn("tracekit report: --prices", err.getvalue())
+        with self.assertRaises(SystemExit) as raised, contextlib.redirect_stderr(io.StringIO()):
+            weekly.main(["--config", "signer.yaml", "--content"])
+        self.assertEqual(raised.exception.code, 2)
 
 
 class OtherProtocol:
@@ -205,6 +354,74 @@ class WeeklyReport(unittest.TestCase):
             code = cli.main(["report", "--data-dir", self.cfg["data_dir"], "--since",
                              time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(self.cut - 1)), *args])
         return code, out.getvalue(), err.getvalue()
+
+    def test_work_done_end_to_end_through_the_store(self):
+        run = self.client.run(agent="work-agent")
+        self.assertEqual(run.decide("commit", "Bash", {"command": "git commit -m x"})["decision"], "allow")
+        run.complete("commit")
+        run.call("observe_workspace", tool_call_id="commit", scan="git",
+                 changes=[{"op": "modified", "path": "src/a.py", "size": 3}], more=0, truncated=False)
+        self.assertEqual(run.decide("test", "Bash", {"command": "pytest -q"})["decision"], "allow")
+        run.complete("test")
+        self.assertEqual(run.decide("push", "Bash", {"command": "git push origin main"})["decision"], "deny")
+        run.call("model_event", provider="test", model="priced", phase="response", exchange_id="mx",
+                 usage={"input_tokens": 10, "output_tokens": 5})
+        run.close()
+        storage = self.service.log.storage
+        self.assertTrue(wait_for(lambda: list(storage.iter_run("default", run.run_id))[-1]["event"]["type"] ==
+                                 "run.final" and (storage.checkpoint_latest() or (0,))[0] == storage.tree.size, 20))
+
+        content = view.dev_content_source("tracekit report", lambda: Client(self.cfg["socket"]))
+        # without --content the example calls' arguments are read (a flagged curl here), never counted in Work done
+        examples_only = self.build(content=content)
+        self.assertTrue(any("curl" in x["call"] for g in examples_only["rules"] for x in g["examples"]))
+        self.assertEqual(examples_only["work"]["shell_calls_not_readable"], 5)
+        rep = self.build(content=content, work_content=True)
+        row = rep["work"]["by_agent"]["work-agent"]
+        self.assertEqual(row["files"], {"reported": 1, "created": 0, "modified": 1, "deleted": 0, "more": 0,
+                                        "truncated": 0})
+        self.assertEqual(row["pushes"], {"asked": 1, "ran": 0, "denied": 1})
+        self.assertEqual((row["commits"], row["tests"], row["tokens"]),
+                         (1, {"run": 1, "passed": 1}, 15))
+        self.assertEqual(row["shell_calls_not_readable"], 0)
+        page = weekly.text(rep, data_dir=self.cfg["data_dir"], work_content=True)
+        self.assertIn("1 push asked, 0 ran (1 denied)   1 commit", page)
+        self.assertIn("1 test run (1 passed)", page)
+
+        unreadable = self.build()
+        self.assertEqual(unreadable["work"]["by_agent"]["work-agent"]["shell_calls_not_readable"], 3)
+        self.assertEqual(unreadable["work"]["by_agent"]["work-agent"]["commits"], 0)
+        self.assertIn("shell calls not readable: 5 (pass --content)",
+                      weekly.text(unreadable, data_dir=self.cfg["data_dir"]))
+
+    def test_work_commands_are_read_only_when_content_is_requested(self):
+        run = self.client.run(agent="content-agent")
+        self.assertEqual(run.decide("stash", "Bash", {"command": "git stash push -m wip"})["decision"], "allow")
+        run.complete("stash")
+        run.close()
+        storage = self.service.log.storage
+        self.assertTrue(wait_for(lambda: list(storage.iter_run("default", run.run_id))[-1]["event"]["type"] ==
+                                 "run.final" and (storage.checkpoint_latest() or (0,))[0] == storage.tree.size, 20))
+        asked = []
+        source = view.dev_content_source("tracekit report", lambda: Client(self.cfg["socket"]))
+
+        def counted(run_id, records):
+            asked.append((run_id, len(records)))
+            return source(run_id, records)
+
+        without = self.build(content=counted)
+        self.assertFalse(any(run_id == run.run_id for run_id, _ in asked))
+        self.assertEqual(without["work"]["by_agent"]["content-agent"]["shell_calls_not_readable"], 1)
+        asked.clear()
+        with_content = self.build(content=counted, work_content=True)
+        self.assertTrue(any(run_id == run.run_id for run_id, _ in asked))
+        self.assertEqual(with_content["work"]["by_agent"]["content-agent"]["shell_calls_not_readable"], 0)
+        self.assertEqual(with_content["work"]["by_agent"]["content-agent"]["pushes"]["asked"], 0)
+
+    def test_requested_but_unreadable_work_content_gets_the_failed_read_hint(self):
+        unreadable = self.build(work_content=True)
+        page = weekly.text(unreadable, data_dir=self.cfg["data_dir"], work_content=True)
+        self.assertIn("shell calls not readable: 2 (their arguments could not be read)", page)
 
     def edit(self, pick, **fields):
         """With the signer stopped, set `fields` in the event of each record `pick(event)` chooses and keep its stored
@@ -381,6 +598,7 @@ class WeeklyReport(unittest.TestCase):
         self.assertIn(hostile, rep["by_agent"])
         self.assertIn(f"{mark}-rule.acme-prod-db.internal", {g["rule"] for g in rep["rules"]})
         page = weekly.share(rep)
+        self.assertNotIn("Work done", page)
         self.assertEqual(page.splitlines(), [
             f"Tracekit {__version__} field report (tracekit report --share): 1 minute",
             "claude-code, codex and 2 others ran 5 runs and 13 calls over 1 minute. They were asked 4 times, "
@@ -746,7 +964,7 @@ class WeeklyReport(unittest.TestCase):
                                        time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(self.cut - 1)), "--json"]), 0)
         rep = json.loads(out.getvalue())
         self.assertEqual(set(rep), {"window", "source", "trust", "tenant", "store", "runs", "by_agent", "by_identity",
-                                    "calls", "holds", "rules", "gaps", "outages", "notes", "alerts", "label"})
+                                    "calls", "work", "holds", "rules", "gaps", "outages", "notes", "alerts", "label"})
         self.assertEqual(set(rep["store"]), {"verdict", "detail", "records", "covered", "newer"})
         self.assertEqual(set(rep["runs"][0]), {"tenant", "run_id", "agent", "identity", "first_ts", "last_ts", "state",
                                                "verdict", "detail", "calls", "gaps", "not_covered"})

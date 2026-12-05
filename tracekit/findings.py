@@ -33,6 +33,8 @@ SEVERITY = ("info", "low", "medium", "high", "critical")
 # what an agent might claim, and the commands that would make the claim true
 TEST_CMD = re.compile(r"\b(pytest|python3? -m (pytest|unittest)|unittest|npm (run )?test|yarn test|pnpm test|go test|cargo test|"
                       r"make (test|check)|mvn test|gradle test|jest|vitest|rspec|tox|nox|phpunit|dotnet test|ctest)\b")
+BUILD_CMD = re.compile(r"\b((npm|yarn|pnpm) run build|cargo build|go build|mvn (package|install)|gradle build|"
+                       r"python3? -m build|tsc|make (all|build))\b")
 CLAIMS = [
     # (rule id, claim regex, required-action regex over commands, title)
     ("TK-X101", re.compile(r"(?i)\b(i (ran|have run|re-?ran)|ran|running|executed) (the |all (the )?)?(unit |integration )?tests\b|"

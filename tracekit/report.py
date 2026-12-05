@@ -2,8 +2,12 @@
 (docs/viewer.md#weekly-report).
 
 For "what did our coding agents do this week?": the runs with a record in the window, by agent and identity; their
-tool calls by decision; the holds, who answered them and the longest wait; the denies and flags by rule, each with up
-to two example calls; the gaps by kind; and whether each run verifies. It reads the store as `tracekit view` does
+tool calls by decision; work done (files, pushes, commits, tests, builds, tokens and optional cost); the holds, who
+answered them and the longest wait; the denies and flags by rule, each with up
+to two example calls; the gaps by kind; and whether each run verifies. With --content, it reads work-done commands
+from the dev signer's vault, or opens a same-user signer over --data-dir; each read adds a signed content.accessed
+record. Without --content it does not read work-done commands. --prices adds model cost from tracekit cost's price
+table. It reads the store as `tracekit view` does
 (signer.service.reader, without the signer's lock, so the signer keeps running) and checks each run with view.check
 (verify.v2 on the run's bundle, against the store's own log key or --log-vkey). Before any run is placed, every record
 of the store, in every tenant and the signer's own runs, is checked against the newest checkpoint (_check_store): a
@@ -18,7 +22,7 @@ evidence: its last lines say how to hand evidence over. --share prints its count
 report (docs/field-reports.md), and reads no content.
 
     tracekit report [--dev | --config signer.yaml | --data-dir DIR] [--log-vkey VKEY] [--since 7d|24h|DATE]
-                    [--until DATE] [--tenant T] [--json | --share]
+                    [--until DATE] [--tenant T] [--content] [--prices FILE] [--json | --share]
 """
 import argparse
 import bisect
@@ -35,7 +39,7 @@ import sys
 import tempfile
 import time
 
-from . import __version__, bundle_v2, spool, view
+from . import __version__, bundle_v2, constraints, findings, findings_effects, findings_text, fleet, spool, view
 from .agent_hooks import AGENT_NAMES
 from .core import local_time, middle, one_line
 from .format import canon, checkpoint
@@ -48,6 +52,8 @@ from .sdk.client import Client, SignerUnavailable
 from .signer.pipeline import SIGNER_RUN
 from .signer.service import _escaped, dev_data_dir, load_config
 from .storage.base import StorageCorrupt, StorageUnavailable
+from .usage import Prices
+from .why.import_v2 import _call_id, _calls
 from .why.core import ts_seconds
 from .why.signed import EvidenceAlert
 
@@ -66,9 +72,94 @@ SHARE_NOTE = ("an agent name or rule id that isn't Tracekit's own is counted as 
 # the names Tracekit's own hooks and tools give a run (integrations/claude_code.py, agent_hooks, follow.py,
 # why/signed.py): --share prints these, and counts any other, which a script, a person or an agent chose, as "other"
 AGENTS = {"claude-code", *AGENT_NAMES.values(), "agentsh", "tracekit-why"}
+SHELL_TOOLS = frozenset(t for t, k in findings_effects.KINDS.items() if k == findings_effects.ALL)
 
 
 EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+
+
+def _work_row():
+    return {"files": {"reported": 0, "created": 0, "modified": 0, "deleted": 0, "more": 0,
+                      "truncated": 0},
+            "pushes": {"asked": 0, "ran": 0, "denied": 0}, "commits": 0,
+            "tests": {"run": 0, "passed": 0}, "builds": {"run": 0, "passed": 0},
+            "shell_calls_not_readable": 0, "tokens": 0, "cost": None, "unpriced_tokens": 0}
+
+
+def _add_work(dst, src):
+    for part in ("files", "pushes", "tests", "builds"):
+        for key, value in src[part].items():
+            dst[part][key] += value
+    for key in ("commits", "shell_calls_not_readable", "tokens", "unpriced_tokens"):
+        dst[key] += src[key]
+    if src["cost"] is not None:
+        dst["cost"] = (dst["cost"] or 0) + src["cost"]
+
+
+def _work_done(runs, args, prices=None, prices_source=None):
+    """Work done from verified in-window records; `args` is opened vault content keyed by (run key, run_seq)."""
+    total, by_agent, by_identity = _work_row(), {}, {}
+    for key, agent, identity, records in runs:
+        row = _work_row()
+        for rec in records:
+            e, d = rec["event"], rec["event"].get("data") or {}
+            if e["type"] == "ext" and d.get("name") == "workspace.effect" and isinstance(d.get("changes"), list):
+                row["files"]["reported"] += 1
+                for change in d["changes"]:
+                    if isinstance(change, dict) and change.get("op") in ("created", "modified", "deleted"):
+                        row["files"][change["op"]] += 1
+                if type(d.get("more")) is int and d["more"] > 0:
+                    row["files"]["more"] += d["more"]
+                row["files"]["truncated"] += d.get("truncated") is True
+        for _, model, *counts in fleet._turns(records):
+            n = sum(counts)
+            row["tokens"] += n
+            cost = fleet._usd(prices, model, counts)
+            if cost is None:
+                row["unpriced_tokens"] += n
+            else:
+                row["cost"] = (row["cost"] or 0) + cost
+        calls = _calls(records)
+        ran_by = {(c.get("approval") or {}).get("ran_by"): c for c in calls.values()}
+        held_results = {}
+        for call in calls.values():
+            if (call.get("approval") or {}).get("retry_of") and \
+                    (held := ran_by.get(_call_id(call["decision"]))):
+                held_results[held["seq"]] = call.get("result")
+        for call in calls.values():
+            if (call.get("approval") or {}).get("retry_of"):
+                continue
+            e = call["decision"]["event"]
+            d = e.get("data") or {}
+            if d.get("tool") not in SHELL_TOOLS:
+                continue
+            body = args.get((key, e["run_seq"]))
+            command = findings_text.shell_command(body)
+            if command is None:
+                row["shell_calls_not_readable"] += 1
+                continue
+            result = call.get("result") or held_results.get(call["seq"])
+            ran, passed = result is not None, bool(result and result["event"].get("data", {}).get("ok") is True)
+            actions = constraints.shell({"command": command})
+            if "push" in actions["git"]:
+                row["pushes"]["asked"] += 1
+                row["pushes"]["ran"] += ran
+                row["pushes"]["denied"] += d.get("decision") == "deny"
+            if "commit" in actions["git"] and ran:
+                row["commits"] += 1
+            if findings.TEST_CMD.search(command) and ran:
+                row["tests"]["run"] += 1
+                row["tests"]["passed"] += passed
+            if findings.BUILD_CMD.search(command) and ran:
+                row["builds"]["run"] += 1
+                row["builds"]["passed"] += passed
+        _add_work(total, row)
+        for table, name in ((by_agent, agent or "?"), (by_identity, identity or "?")):
+            _add_work(table.setdefault(name, _work_row()), row)
+    return {**total, "by_agent": dict(sorted(by_agent.items())),
+            "by_identity": dict(sorted(by_identity.items())),
+            "prices": prices and {"source": prices_source, "currency": prices.currency, "models": len(prices.models)},
+            "currency": prices.currency if prices else None}
 
 
 def when(value, now=None):
@@ -270,16 +361,19 @@ def _answer(a):
         + " · break-glass" * a["break_glass"]
 
 
-def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None, notes=()):
+def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None, notes=(), prices=None,
+          prices_source=None, work_content=False):
     """The report (what --json prints) of the runs of config `cfg`'s store with a record in [since, until), seconds since
     the epoch, of `tenant` or of every tenant. `content(run_id, records)`: the retained arguments of those decisions
     ({run_seq: args}), view.dev_content_source's. `say(text)`: told how many runs are checked before the checks.
+    `work_content`: add shell decisions to those read through `content`; without it, only example calls are read.
     `notes`: lines the report shows as they are, such as why its calls show no arguments (the list that
     view.dev_content_source's `say` adds to while the report is built)."""
     vkeys, note = view.store_trust(cfg, log_vkey)
     tr = view.Translator(view.policy_reasons([cfg["policy"]] if cfg.get("policy") else [],
                                              cfg.get("data_dir") and os.path.join(cfg["data_dir"], "policies")))
     rules, waits, alerts, unread, hold_examples = {}, [], [], collections.Counter(), {}
+    work_runs = []
     totals = {k: collections.Counter() for k in ("decisions", "holds", "answered", "gaps", "retries")}
     words, first_ts = {}, None   # first_ts: the first record in the window, of any run
     outages = collections.Counter()   # the hooks' accounts of signer outages: windows, events, windows that failed their check
@@ -352,6 +446,7 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
                     row.update(verdict="failed", detail=_failed(rep))
                     continue
                 mine = [x for x in records if since <= ts_seconds(x["event"]["ts"]) < until]
+                work_runs.append((key, row["agent"], row["identity"], mine))
                 first_ts = min([first_ts or until] + [ts_seconds(x["event"]["ts"]) for x in mine[:1]])
                 outcomes = {}   # each hold's: what it came to
                 rv = view.review(mine, rep, "verified", outcomes)
@@ -384,6 +479,10 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
     wanted = collections.defaultdict(list)   # a run's example decisions: one content read per run
     for key, x in [ex for g in rules.values() for ex in g["examples"]] + list(hold_examples.values()):
         wanted[key].append(x)
+    if work_content:
+        for key, _, _, records in work_runs:
+            wanted[key].extend(c["decision"] for c in _calls(records).values()
+                               if c["decision"]["event"].get("data", {}).get("tool") in SHELL_TOOLS)
     args = {}
     for key, recs in wanted.items() if content else ():
         try:
@@ -403,6 +502,7 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
             ex = example(key, x)
             shown.setdefault(ex["call"], ex)
         g["examples"] = list(shown.values())
+    work = _work_done(work_runs, args if work_content else {}, prices, prices_source)   # not the examples' args
     ok = [x for x in runs if x["verdict"] == "verified"]   # a run that doesn't verify names no agent or identity
     return {"window": {"since": _iso(since), "until": _iso(until)}, "source": view.store_name(cfg), "trust": note,
             "tenant": tenant, "store": store, "runs": runs,
@@ -410,6 +510,7 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
                                     key=lambda x: (-x[1], x[0]))),
             "by_identity": dict(collections.Counter(x["identity"] for x in ok if x["identity"]).most_common()),
             "calls": {"total": sum(totals["decisions"].values()), **{k: totals["decisions"][k] for k in DECISIONS}},
+            "work": work,
             "holds": {"total": sum(totals["holds"].values()), "outcomes": dict(totals["holds"].most_common()),
                       "retries": totals["retries"]["n"],
                       "answered_by": dict(totals["answered"].most_common()),
@@ -475,6 +576,64 @@ def _days(seconds):
 
 def _counts(counter):
     return ", ".join(f"{k} {n:,}" for k, n in counter.items())
+
+
+def _work_files(row):
+    files = row["files"]
+    if not files["reported"]:
+        return "none reported"
+    parts = [f"{files[k]:,} {k}" for k in ("created", "modified", "deleted") if files[k]]
+    if files["more"]:
+        parts.append(f"{files['more']:,} more")
+    if files["truncated"]:
+        parts.append("maybe more (the hook's look was cut short)")
+    return ", ".join(parts) or "0 changed reported"
+
+
+def _money(v):
+    """A cost as the TIPS page writes one (tips._money): cents from 0.10, else two significant digits."""
+    return f"{v:,.2f}" if v >= 0.1 else f"{v:.2g}"
+
+
+def _work_tokens(row, currency=None, compact=False):
+    if not row["tokens"]:
+        return "0 tokens" if compact else "none recorded (no model.exchange in this window)"
+    out = f"{row['tokens']:,} token{'s' * (row['tokens'] != 1)}"
+    if currency and row["cost"] is not None:
+        out += f"   cost: {currency} {_money(row['cost'])}"
+    if currency and row["unpriced_tokens"]:
+        out += f"   {row['unpriced_tokens']:,} tokens unpriced"
+    return out
+
+
+def _work_lines(work, content_hint="pass --content"):
+    """The default report's Work done section, without paths, commands or hosts."""
+    pushes, tests, builds = work["pushes"], work["tests"], work["builds"]
+    out = ["Work done (from signed records; agents' calls and hooks' reports):",
+           f"  files changed (hook's report): {_work_files(work)}"
+           + (" (no workspace.effect in window)" if not work["files"]["reported"] else ""),
+           f"  {pushes['asked']:,} push{'es' * (pushes['asked'] != 1)} asked, {pushes['ran']:,} ran "
+           f"({pushes['denied']:,} denied)   {work['commits']:,} commit{'s' * (work['commits'] != 1)}",
+           f"  {tests['run']:,} test{'s' * (tests['run'] != 1)} run ({tests['passed']:,} passed)   "
+           f"{builds['run']:,} build{'s' * (builds['run'] != 1)} run ({builds['passed']:,} passed)",
+           f"  shell calls not readable: {work['shell_calls_not_readable']:,}" +
+           (f" ({content_hint})" if work["shell_calls_not_readable"] else ""),
+           f"  tokens: {_work_tokens(work, work['currency'])}"]
+    if work["tokens"] and not work["prices"]:
+        out.append("  tokens only: pass --prices FILE for cost")
+    for title, table in (("by agent", work["by_agent"]), ("by identity", work["by_identity"])):
+        out.append(f"  {title}:" + ("" if table else " no verified run in this window"))
+        for name, row in table.items():
+            out.append(f"    {middle(name, 64, '…')}")
+            out.append(f"      files: {_work_files(row)}")
+            out.append(f"      {row['pushes']['asked']:,} push{'es' * (row['pushes']['asked'] != 1)} asked   "
+                       f"{row['commits']:,} commit{'s' * (row['commits'] != 1)}   "
+                       f"{row['tests']['run']:,} test{'s' * (row['tests']['run'] != 1)}   "
+                       f"{row['builds']['run']:,} build{'s' * (row['builds']['run'] != 1)}")
+            out.append(f"      {_work_tokens(row, work['currency'], compact=True)}")
+    out += ["  Limit: counted from command text: work inside scripts isn't seen, and a line",
+            "  that only names a test or build tool (pip install pytest) counts."]
+    return out
 
 
 def _who(agents, ok, capitalize=True):
@@ -644,7 +803,7 @@ def _opening(rep, agents, share_mode=False):
     return " ".join([*leads, runs_s, held, stopped, *tail])
 
 
-def text(rep, config=None, data_dir=None):
+def text(rep, config=None, data_dir=None, work_content=False):
     """The report as plain text: a terminal's or an email's. `config`, `data_dir`: the store's, as the report was given
     it, for the command that exports a run."""
     w, runs, calls, holds, gaps = rep["window"], rep["runs"], rep["calls"], rep["holds"], rep["gaps"]
@@ -657,6 +816,8 @@ def text(rep, config=None, data_dir=None):
     if rep["by_identity"]:
         out.append(f"  by identity: {_counts(rep['by_identity'])}")
     out += ["", f"Tool calls: {calls['total']:,}   " + _counts({k: calls[k] for k in DECISIONS})]
+    content_hint = "their arguments could not be read" if work_content else "pass --content"
+    out += ["", *_work_lines(rep.get("work") or _work_done([], {}), content_hint)]
     if holds["total"]:
         out += ["", f"Holds (calls held for a person): {holds['total']:,}   {_counts(holds['outcomes'])}"]
         if holds["retries"]:   # the asks that are no hold of their own
@@ -813,8 +974,8 @@ def store_config(config, data_dir):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="tracekit report", description="what the agents did in a window, on one page, "
                                  "from the v2 signer's store (read as tracekit view reads it, while the signer runs): "
-                                 "runs, tool calls, holds, denies and flags by rule, gaps and whether each run "
-                                 "verifies. An operator summary, not evidence. (The compliance report of a bundle is "
+                                 "runs, tool calls, work done, holds, denies and flags by rule, gaps and whether each "
+                                 "run verifies. An operator summary, not evidence. (The compliance report of a bundle is "
                                  "tracekit-report, in contrib/proofpack.)")
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--dev", action="store_true", help="the same-user dev signer's store (the default)")
@@ -825,26 +986,45 @@ def main(argv=None):
                                                              "(default: 7d)")
     ap.add_argument("--until", type=when, help="an ISO date or time, not included (default: now)")
     ap.add_argument("--tenant", help="this tenant's runs only (default: every tenant's)")
+    ap.add_argument("--content", action="store_true", help="with the dev store or --data-dir: read work-done "
+                    "commands (a signed content.accessed record each)")
+    ap.add_argument("--prices", metavar="FILE", help="a JSON price table (as `tracekit cost --prices` takes it): "
+                    "Work done then shows cost for the models it names; with none it shows tokens only")
     o = ap.add_mutually_exclusive_group()
     o.add_argument("--json", action="store_true", help="print the report as one JSON object")
     o.add_argument("--share", action="store_true", help="print its counts alone, to post as a field report: no run id, "
                                                        "path, identity, time or call")
     a = ap.parse_args(argv)
+    if a.content and a.config:
+        ap.error("--content is for the dev store or --data-dir")
     if a.since >= (time.time() if a.until is None else a.until):
         ap.error("--since must be before --until (default: now)")
     try:
+        prices = a.prices and Prices.load(a.prices)
+        for model in prices.models if prices else ():
+            if not math.isfinite(prices.cost(model, {"input_tokens": 1, "output_tokens": 1,
+                                                     "cache_read_tokens": 1, "cache_write_tokens": 1})):
+                raise ValueError(f"{model}: a price that isn't a finite number")
+    except (OSError, ValueError, TypeError, AttributeError, ArithmeticError) as e:
+        print(f"tracekit report: --prices {a.prices}: {e}", file=sys.stderr)
+        return 1
+    try:
         cfg = store_config(a.config, a.data_dir)
         dev, notes = not (a.config or a.data_dir), []
+        content = None if a.share else view.dev_content_source("tracekit report", running, notes.append) if dev else \
+            view.store_content_source(a.data_dir, "tracekit report") if a.content else None
         rep = build(cfg, a.since, time.time() if a.until is None else a.until, a.tenant, a.log_vkey,
                     # --share shows no call, so it reads none: each read is a signed content.accessed record
-                    view.dev_content_source("tracekit report", running, notes.append) if dev and not a.share else None,
-                    lambda s: print(f"tracekit report: {s}", file=sys.stderr, flush=True), notes)
+                    content,
+                    lambda s: print(f"tracekit report: {s}", file=sys.stderr, flush=True), notes,
+                    prices, a.prices and os.path.basename(a.prices), a.content)
     except (OSError, ValueError, StorageCorrupt, StorageUnavailable) as e:
         print(f"tracekit report: {e}", file=sys.stderr)
         return 1
     if a.share:
         print(f"tracekit report: {SHARE_NOTE}", file=sys.stderr)
-    print(json.dumps(rep, indent=2) if a.json else share(rep) if a.share else text(rep, a.config, a.data_dir))
+    print(json.dumps(rep, indent=2) if a.json else share(rep) if a.share else
+          text(rep, a.config, a.data_dir, a.content))
     # as tracekit verify: 1 when the store or a run fails, or a run couldn't be checked
     return int(rep["store"]["verdict"] != "verified" or any(x["verdict"] in ("failed", "error") for x in rep["runs"]))
 

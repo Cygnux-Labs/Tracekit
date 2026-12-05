@@ -39,6 +39,14 @@ def rules(recs):
 
 
 class Detectors(unittest.TestCase):
+    def test_build_command_classifier_is_narrow(self):
+        for command in ("make all", "make build", "npm run build", "yarn run build", "pnpm run build", "cargo build",
+                        "go build ./...", "mvn package", "mvn install", "gradle build", "python -m build",
+                        "python3 -m build", "tsc"):
+            self.assertRegex(command, findings.BUILD_CMD)
+        for command in ("make", "make test", "npm test", "cargo test", "go test ./...", "echo build"):
+            self.assertNotRegex(command, findings.BUILD_CMD)
+
     def test_claimed_tests_without_running_them(self):
         self.assertIn("TK-X101", rules([rec(0, "run.start", {}), say(1, "Fixed it. All tests pass now.")]))
 
