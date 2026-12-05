@@ -3174,6 +3174,8 @@ class WhatTheModelSaid(HarnessCase):
         self.transcript(*ROLLOUT[2:])
         self.assertEqual(self.hook("codex", end)[0], 0)
         self.assertEqual([f["model"] for f in self.frames], ["gpt-payload"])
+        # a turn_context whose model is no name names none: the fallback holds
+        self.assertEqual([m for _, m in harness_hooks._responses([turn({"x": 1}), *rollout_items(SAID)], {})], [None])
 
     def test_codex_returning_to_a_rollout_reads_only_new_messages(self):
         """A path-switch regression for linked Codex call IDs; the native sub-agent recording is Open Interpreter."""

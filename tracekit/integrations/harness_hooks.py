@@ -224,7 +224,7 @@ def _responses(lines, cursor):
             continue
         t = item.get("type")
         if e.get("type") == "turn_context":
-            now = item.get("model") or now
+            now = item["model"] if isinstance(item.get("model"), str) and item["model"] else now
         elif e.get("type") != "response_item":
             continue
         elif t == "reasoning" or t == "message" and item.get("role") == "assistant" or str(t).endswith("_call"):
