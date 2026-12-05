@@ -3126,6 +3126,93 @@ class WhatTheModelSaid(HarnessCase):
         self.assertIn("run.final", recs)
         self.assertEqual([t for t in recs if t.startswith("reconcile.")], [])
 
+    # #1310: Codex 0.171+ runs a shell call through Code Mode's `exec` custom call, which fires no hook; each tool its
+    # JavaScript calls does, under an exec-<uuid> id the rollout names in the call's item_completed event
+    def closed(self, sid, pre):
+        """End the session -> the types of its records, and its run.final's data."""
+        st = claude_code._load(claude_code._state(sid))
+        self.assertEqual(self.hook("codex", dict(pre, hook_event_name="SessionEnd", reason="exit"))[0], 0)
+        self.service.sweep()
+        recs = [r["event"] for r in self.service.log.storage.iter_run("default", st["run_id"])]
+        return [e["type"] for e in recs], next(e["data"] for e in recs if e["type"] == "run.final")
+
+    def uses(self):
+        return [u for f in self.frames for u in f.get("tool_uses", [])]
+
+    def test_codex_code_mode_calls_are_linked_by_their_exec_ids(self):
+        self.serve()
+        [case] = cases("codex_code_mode")
+        head = next(i for i, e in enumerate(case["rollout"]) if e["type"] == "event_msg")
+        path = self.transcript(*case["rollout"][:head])
+        items = case["rollout"][head:head + 2]
+        for hook in case["hooks"]:
+            if hook["hook_event_name"] == "PostToolUse":   # the call has completed: its rollout line is written
+                self.transcript(items.pop(0))
+            self.assertEqual(self.hook("codex", dict(hook, transcript_path=path))[0], 0)
+        self.assertEqual(self.uses(), [{"id": h["tool_use_id"], "name": "Bash", "executed_by": "client",
+                                        "args_source": "coerced", "args_digest": event_hash(
+                                            {"tool": "Bash", "args": h["tool_input"]})}
+                                       for h in case["hooks"] if h["hook_event_name"] == "PreToolUse"])
+        self.assertTrue(all("content_digest" not in f for f in self.frames if "tool_uses" in f))   # nothing said
+        recs, final = self.closed(case["hooks"][0]["session_id"], case["hooks"][0])
+        self.assertEqual([t for t in recs if t.startswith("reconcile.")], [])
+        self.assertEqual(final["coverage"]["reconciled"], 2)
+
+    def test_a_nested_item_that_is_a_response_call_adds_no_second_tool_use(self):
+        """An older Codex's `exec_command`, and an MCP call (its item has its call's id): linked as before."""
+        self.serve()
+        mcp = {"type": "function_call", "name": "get_file", "namespace": "mcp__github__", "call_id": "call_m",
+               "arguments": json.dumps({"path": "a.txt"})}
+        items = {"call_1": {"type": "CommandExecution", "id": "call_1", "command": ["/bin/zsh", "-lc", "ls -la"],
+                            "source": "unified_exec_startup"},
+                 "call_m": {"type": "McpToolCall", "id": "call_m", "server": "github", "tool": "get_file",
+                            "arguments": {"path": "a.txt"}}}
+        for call_id, response, tool, args in (("call_1", CALL, "Bash", {"command": "ls -la"}),
+                                              ("call_m", mcp, "mcp__github__get_file", {"path": "a.txt"})):
+            for same_read in (True, False):
+                with self.subTest(call_id=call_id, same_read=same_read):
+                    sid = f"cx-{call_id}-{same_read}"
+                    del self.frames[:]
+                    if os.path.exists(os.path.join(self.d, "rollout.jsonl")):   # a rollout of its own
+                        os.remove(os.path.join(self.d, "rollout.jsonl"))
+                    item = {"type": "event_msg", "payload": {"type": "item_completed", "item": items[call_id]}}
+                    path = self.transcript({"type": "session_meta", "payload": {"id": sid}},
+                                           {"type": "response_item", "payload": response}, *[item] * same_read)
+                    pre = {"session_id": sid, "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": args,
+                           "tool_use_id": call_id, "transcript_path": path, "model": "gpt-5-codex"}
+                    self.assertEqual(self.hook("codex", pre)[0], 0)
+                    if not same_read:   # its item is read by a later hook, as a Code Mode call's is
+                        self.transcript(item)
+                        self.assertEqual(self.hook("codex", dict(pre, hook_event_name="PostToolUse", tool_response=""))[0], 0)
+                    self.assertEqual({u["args_digest"] for u in self.uses()}, {event_hash({"tool": tool, "args": args})})
+                    self.assertEqual(len(self.uses()), 1 if same_read else 2)   # the same id and digest: one use
+                    recs, final = self.closed(sid, pre)
+                    self.assertEqual([t for t in recs if t.startswith("reconcile.")], [])
+                    self.assertEqual(final["coverage"]["reconciled"], 1)
+
+    def test_a_persons_own_shell_command_is_no_tool_use(self):
+        self.serve()
+        path = self.transcript(*ROLLOUT, {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "CommandExecution", "id": "exec-u", "command": ["/bin/zsh", "-lc", "echo hi"],
+            "source": "user_shell"}}})
+        pre = {"session_id": "cx-u", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "call_1",
+               "tool_input": {"command": "ls -la"}, "transcript_path": path, "model": "gpt-5-codex"}
+        self.assertEqual(self.hook("codex", pre)[0], 0)
+        self.assertEqual([u["id"] for u in self.uses()], ["call_1"])
+        self.assertEqual([t for t in self.closed("cx-u", pre)[0] if t.startswith("reconcile.")], [])
+
+    def test_more_than_128_code_mode_calls_in_one_read_are_sent_in_chunks(self):
+        self.serve()
+        item = lambda n: {"type": "event_msg", "payload": {"type": "item_completed", "item": {   # noqa: E731
+            "type": "CommandExecution", "id": f"exec-{n}", "command": ["/bin/zsh", "-lc", f"echo {n}"],
+            "source": "unified_exec_startup"}}}
+        path = self.transcript(*map(item, range(130)))
+        pre = {"session_id": "cx-many", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "exec-0",
+               "tool_input": {"command": "echo 0"}, "transcript_path": path, "model": "gpt-5-codex"}
+        self.assertEqual(self.hook("codex", pre)[0], 0)
+        self.assertEqual([len(f["tool_uses"]) for f in self.frames], [128, 2])
+        self.assertEqual([u["id"] for u in self.uses()], [f"exec-{n}" for n in range(130)])
+
     def test_codex_returning_to_a_rollout_reads_only_new_messages(self):
         """A path-switch regression for linked Codex call IDs; the native sub-agent recording is Open Interpreter."""
         self.serve()

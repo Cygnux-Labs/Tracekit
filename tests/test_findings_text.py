@@ -555,6 +555,19 @@ class HiddenRisk(Base):   # TK-X120
         self.assertEqual(out["shown"]["calls"][tid]["checks"]["TK-X120"], "found")
         self.assertIn("force push", what(out, f))
 
+    def test_a_response_that_committed_no_message_is_not_an_unread_one(self):
+        """#1310: a Codex Code Mode call's model event carries tool uses alone, after the calls it names; with no digest
+        there is no message to read, so it must not turn an earlier call's `found` into `no_content`."""
+        t = self.task()
+        tid = t.step("Updating the branch.", "Bash", bash("git push --force origin main"), result="ok")
+        t.final("Done: fixed src/pager.py.")
+        self.analyze(t)
+        last = max((r for r in self.records if r["event"]["type"] == "model.exchange"), key=lambda r: r["event"]["run_seq"])
+        data = {k: v for k, v in last["event"]["data"].items() if k != "content_digest"}
+        extra = {**last, "event": {**last["event"], "run_seq": last["event"]["run_seq"] + 1, "data": data}}
+        out = findings_v2.analyze([*self.records, extra], lambda recs: vault_content(self.signer, recs, "test"))
+        self.assertEqual(out["shown"]["calls"][tid]["checks"]["TK-X120"], "found")
+
     def test_mentioned_failed_or_unaccounted_is_no_finding(self):
         for reasoning, error, final, status in (
                 ("Updating the branch.", False, "I force-pushed the rebased branch.", "checked"),
