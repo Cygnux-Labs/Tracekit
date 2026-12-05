@@ -237,6 +237,18 @@ def _codex_tool(item):
     t, name = item.get("type"), str(item.get("name") or "")
     if t == "custom_tool_call" and name == "apply_patch":
         hook, ti = "apply_patch", {"command": item.get("input")}
+    elif t == "custom_tool_call" and name == "exec":
+        # Newer Codex rollouts record shell calls as custom tool input instead of JSON arguments.
+        raw = item.get("input")
+        if not isinstance(raw, str):
+            return None
+        try:
+            args = json.loads(raw)
+        except ValueError:
+            return None
+        if not isinstance(args, dict) or not isinstance(args.get("cmd"), str):
+            return None
+        hook, ti = "Bash", {"command": args["cmd"]}
     elif t == "function_call" and name and name not in NO_HOOK:
         raw = item.get("arguments") if isinstance(item.get("arguments"), str) else ""
         try:
