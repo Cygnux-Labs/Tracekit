@@ -1037,7 +1037,6 @@ def unbound_payments(pol):
             and "agent" in r["approval"] and _money(r, pol) and r["approval"].get("executor") != "t2"]
 
 
-
 def _file_sha256(path):
     with open(path, "rb") as f:
         return hashlib.sha256(f.read()).hexdigest()
