@@ -1017,7 +1017,8 @@ def _run(a):
                     print(f"tracekit: {e}; no unverified process was signalled", file=sys.stderr)
                     status = 1
                 except hook_windows_pipe.Hung as e:
-                    print(f"tracekit: {e}; the helper was verified but did not release its lifetime pipe", file=sys.stderr)
+                    print(f"tracekit: {e}; an accepted hook call may still be finishing; signer shutdown continues",
+                          file=sys.stderr)
                     status = 1
                 except OSError as e:
                     print(f"tracekit: could not verify or stop the Windows hook helper: {e}", file=sys.stderr)

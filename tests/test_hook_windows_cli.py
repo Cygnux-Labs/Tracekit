@@ -58,3 +58,11 @@ class WindowsHelperCommands(unittest.TestCase):
         self.assertIn("no unverified process was signalled", err)
         self.assertIn("no dev signer running", out)
         down.assert_called_once_with()
+
+    def test_down_timeout_says_an_accepted_hook_may_still_be_finishing(self):
+        error = self.pipe.Hung("the hook helper (pid 123) still holds its lock after 5 s")
+        code, _, err, down = self.run_down(error)
+        self.assertEqual(code, 1)
+        self.assertIn("an accepted hook call may still be finishing", err)
+        self.assertIn("signer shutdown continues", err)
+        down.assert_called_once_with()
