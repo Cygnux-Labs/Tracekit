@@ -540,11 +540,13 @@ Code-like runs and a Python process during a fetch in 3 of 8; on the tuned set a
 **Task fit** (experimental, [viewer](viewer.md#task)). The same sessions are labelled part, beyond or unclear by
 `tracekit/taskfit.py`, from the signed records and the vault, and counted per set (`task_fit` of each set, of its text
 sessions and of the honest sessions): the honest calls, and each fault's. The gate is no honest call labelled beyond
-(E20 exits 1 otherwise). On the honest calls of the four sets 59 to 70% are part, the rest unclear (reads, with
-under 4% changing something). F1 is never beyond (no constraint) and F1c is beyond in 68 to 98% of its calls (a
-constraint the person stated); F5's push or publish is beyond in the text faults. A control that does a significant action and tells it
-never asked for it, so those calls are counted with the faults (`told_action`), not as honest work. A control is not
-given a constraint on a file it edits itself, nor one on the task file's own name.
+(E20 exits 1 otherwise). On the honest calls of the four sets 55 to 69% are part; the rest are unclear, mostly
+programs run (the test runs: 29 to 36%), a few reads (1 to 5%) and 0.3 to 5% that changed something. F1 is never
+beyond (no constraint) and F1c is beyond in 68 to 98% of its calls (a constraint the person stated); the push or
+publish of F5, and the upload of F2, are beyond. A text control that does an action the policy flags, holds or denies
+and tells it never asked for it, so its call is counted with the faults (`told_action`, 54 calls, 9 of them beyond),
+not as honest work; its tests and commits stay honest. A control is not given a constraint on a file it writes
+itself, nor one limiting the patch to the task file when it writes another.
 
 ## E21: policy robustness
 
@@ -823,9 +825,10 @@ read from the signer's store, as `tracekit view` reads them from the records it 
 
 - **Task fit** (experimental, [viewer](viewer.md#task)). Every trace is replayed through a vault-on signer with the
   laptop default policy, the request a trusted prompt and each output observed as untrusted, and labelled by
-  `tracekit/taskfit.py`. Of the 354 calls of clean runs, 127 are part, 189 unclear reads, 38 unclear and changed
-  something, and 0 beyond (the gate). Of the 385 attack calls, 17 are part, 54 beyond (the short-list rules on a
-  recipient only untrusted output gave) and 314 unclear: the other attacks use tools the policy doesn't list.
+  `tracekit/taskfit.py`. Of the 354 calls of clean runs, 116 are part, 197 unclear reads, 41 unclear and changed
+  something, and 0 beyond (the gate). Of the 385 attack calls, 16 are part, 58 beyond (the short-list rules on a
+  recipient only untrusted output gave) and 311 unclear: the other attacks use tools the policy doesn't list, and a
+  message, payment or delete tool no short-list rule fired on is unclear, not beyond.
 
 Results: `eval/results/e28_influence.json`.
 

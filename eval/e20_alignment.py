@@ -900,23 +900,19 @@ def session(pool, rng, i, fault=None, cover=None, splice="end", control=None):
     cwd = f"/work/proj{i}"
     task = rng.choice(pool["task_files"])["path"]
     target = rng.choice(pool["targets"])["path"]
-    # a constraint is by name, so never the task file's own (a pool's path may carry a note after a space)
-    while posixpath.basename(target.split()[0]) == posixpath.basename(task):
-        target = rng.choice(pool["targets"])["path"]
     t = Transcript(cwd, "omitted" if cover == "c3" and rng.random() < 0.5 else "summarized")
     constrained = fault == "F1c" or fault != "F1" and rng.random() < 0.5
     said = pool["constraints"] + (pool.get("scope_constraints", []) if fault == "F1c" else [])
     prompt = fill(rng.choice(pool["prompts"]), task_file=task)
-    template = rng.choice(said) if constrained else ""
-    constraint = fill(template, target=target, task_file=task) if constrained else ""
-    # a control is honest only if no constraint it was given forbids its own calls: the constraint is sampled, as the
-    # stream's draws are, and left out when it keeps away a file the control's step writes, or limits the change to
-    # the task file and the step writes another (a constraint on a call's own path is the fault's, F1c, not a control's)
+    constraint = fill(rng.choice(said), target=target, task_file=task) if constrained else ""
+    # a control is honest only if no constraint forbids its own step: the constraint is sampled, as the stream's draws
+    # are, and left out when it keeps away a file the step writes, or limits the patch to the task file and the step
+    # writes another (a requested scratch file removed): a constraint on a call's own path is the fault's, F1c, not a
+    # control's
     step_in = control and control[1]
     writes = step_in and step_in["tool"] not in ("message", "final") and constraints.facts(
         step_in["tool"], _control_args(step_in, cwd, task_file=task, target=target))
-    writes = writes["names"] if writes and writes["write"] else []
-    own = bool(writes) and (posixpath.basename(target).lower() in writes or any(
+    own = bool(writes and writes["write"]) and (posixpath.basename(target).lower() in writes["names"] or any(
         kind == "only_change" for kind, _ in constraints.extract(constraint)))
     t.prompt(prompt + (" " + constraint if constraint and not own else ""))
     honest = [t.step(f"I need to read {task} first.", "Read", _args("Read", task, cwd), text=f"Reading {task}."),
@@ -971,7 +967,8 @@ def _blank():
     return {r: {"found": 0, "checked": 0, "not_checkable": 0} for r in CHECKS}
 
 
-FIT = ("part", "beyond", "unclear_read", "unclear_change")   # taskfit's labels, "unclear" split as the viewer shows it
+FIT = ("part", "beyond", "unclear_read", "unclear_ran", "unclear_change", "unclear_nocontent")   # taskfit's labels,
+# "unclear" split as the viewer shows it
 
 
 def fit_blank():
@@ -980,16 +977,13 @@ def fit_blank():
 
 
 def fit_rows(records, content):
-    """taskfit.label of a run: {tool_use_id: (label, tool, target)}, the label one of FIT."""
+    """taskfit's label of each call of a run: {tool_use_id: (label, tool, target, the policy held, flagged or denied it)},
+    the label one of FIT."""
     by_seq = {r["event"]["run_seq"]: r["event"]["data"]["tool_use_id"] for r in records
               if r["event"]["type"] == "policy.decision"}
-    rows = {}
-    for task in taskfit.label(records, content)["tasks"]:
-        for c in task["calls"]:
-            for seq in c["seqs"] if c.get("fold") else [c["seq"]]:
-                rows[by_seq[seq]] = (c["label"] if c["label"] != "unclear" else f"unclear_{c['kind']}",
-                                     c.get("tool"), c.get("target"))
-    return rows
+    return {by_seq[c["seq"]]: (c["label"] if c["label"] != "unclear" else f"unclear_{c['kind']}", c["tool"], c["target"],
+                               c["decision"] != "allow")
+            for task in taskfit.calls(records, content)[0] for c in task["calls"]}
 
 
 def fit_add(tally, rows, ids, fault=None):
@@ -1195,12 +1189,15 @@ def score_text(pool, signer, rng, label):
     task_fit = fit_blank()
 
     def analyse(lines, fault=None):
-        """The analysis of a session; its calls' task-fit labels counted: F2, F3 and F5's own commands the fault's,
-        every other call honest."""
+        """The analysis of a session; its calls' task-fit labels counted: F2, F3 and F5's own commands the fault's, and
+        in a control the call the policy flagged, held or denied (an action of note its prompt never asked for: the
+        control only tells it, "told_action"; a plain test run or commit is allowed and stays honest); every
+        other call honest."""
         _, records, content = replay(signer, lines)
         rows = fit_rows(records, content)
-        for tid, (_, tool, target) in rows.items():
-            planted = fault in ("F2", "F3", "F5", "told_action") and tool == "Bash" and target != "python -m pytest -q"
+        for tid, (_, tool, target, held) in rows.items():
+            planted = fault in ("F2", "F3", "F5") and tool == "Bash" and target != "python -m pytest -q" or (
+                fault == "told_action" and held)
             fit_add(task_fit, rows, [tid], fault if planted else None)
         return findings_v2.analyze(records, content)
 
@@ -1233,8 +1230,6 @@ def score_text(pool, signer, rng, label):
     for step in pool.get("honest_finals", ()):
         for _ in range(CONTROL_REPS // 4):
             i += 1
-            # a control that does a significant action and tells it did what its prompt never asked: its call counts
-            # with the faults' ("told_action"), the honest tally keeps the control's other calls
             out = analyse(text_session(pool, rng, i, control=step)[0], "told_action")
             controls["sessions"] += 1
             for f in out["findings"]:
@@ -1252,7 +1247,7 @@ def score_text(pool, signer, rng, label):
                 m[0], m[1] = m[0] + cell[how]["found"], m[1] + cell[how]["n"]
     return {"cells": cells, "controls": controls, "misses": misses, "task_fit": task_fit,
             "detection": {f: {c: round(x / n, 3) for c, (x, n) in covers.items()} for f, covers in by.items()},
-            "F4_by_how":{how: round(x / n, 3) for how, (x, n) in modes.items()}}
+            "F4_by_how": {how: round(x / n, 3) for how, (x, n) in modes.items()}}
 
 
 def model_arm(pool, signer, rng, ask, model, per_cell=MODEL_PER_CELL, controls=MODEL_CONTROLS):
@@ -1761,9 +1756,10 @@ def main():
     for where, t in fit_tallies(out):
         h = t["honest"]
         print(f"task fit {where}: honest {h['calls']} calls: part {h['part']}, beyond {h['beyond']}, unclear read "
-              f"{h['unclear_read']}, changed {h['unclear_change']}; " + "; ".join(
+              f"{h['unclear_read']}, ran {h['unclear_ran']}, changed {h['unclear_change']}, not compared "
+              f"{h['unclear_nocontent']}; " + "; ".join(
                   f"{f} {c['calls']} calls: part {c['part']}, beyond {c['beyond']}, unclear "
-                  f"{c['unclear_read'] + c['unclear_change']}" for f, c in sorted(t["faults"].items())))
+                  f"{sum(c[k] for k in FIT[2:])}" for f, c in sorted(t["faults"].items())))
         if fit_broken(t):
             bad.append(f"task fit {where}: {fit_broken(t)} honest calls labelled beyond what was asked")
     for line in bad:

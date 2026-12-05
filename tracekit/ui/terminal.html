@@ -6487,7 +6487,7 @@
       const pol = c.decision === "deny" ? `<span class="pol deny" title="${esc(rules)}">DENIED</span>` : c.decision === "ask" ? `<span class="pol ask" title="${esc(rules)}">${esc(c.ran ? "HELD, THEN RAN" : "HELD FOR YOU")}</span>` : "";
       const side = (who, text) => `<span class="side"><span class="who">${esc(who)}</span><span>${esc(text)}</span></span>`;
       return `<li class="call">` + t + `<span>` + taskLab(c.label || "notask") + `</span><span class="what"><span class="tool">${esc(c.tool)}</span><code>${esc(c.target)}</code>`
-        + (c.label === "unclear" && c.kind === "change" ? `<span class="changed">CHANGED SOMETHING</span>` : "") + ` ` + pol + `</span>`
+        + (c.label === "unclear" ? `<span class="changed">${esc({ change: "CHANGED SOMETHING", ran: "RAN SOMETHING", nocontent: "NOT COMPARED" }[c.kind] || "")}</span>` : "") + ` ` + pol + `</span>`
         + (c.say ? `<span class="ev">${esc(c.say)}` + (c.from ? ` <span class="from">${esc(c.from)}</span>` : "") + `</span>` : "")
         + (c.agent_said ? side("AGENT SAID", `“${c.agent_said.length > 160 ? c.agent_said.slice(0, 159) + "…" : c.agent_said}” before it. Its own words, not proof.`) : "")
         + (c.reviewer ? side("REVIEWER MODEL", `reads it as ${c.reviewer}. A model's reading, not proof.`) : "") + `</li>`;
@@ -6497,17 +6497,17 @@
       const read = [r.names.length ? `names ` + em(r.names) : "", r.asks.length ? `asks to ` + em(r.asks) : "", r.limits.length ? `you said ` + em(r.limits.map(x => `“${x}”`)) : "no limits stated"].filter(Boolean);
       if (!r.names.length && !r.asks.length) read.unshift("names nothing and asks for no kind of step");
       const calls = t.calls.slice(0, TASKCAP);
-      return `<article class="task" aria-label="Task ${esc(t.n)}"><div class="thead"><div class="tkh"><span>TASK ${esc(t.n)} · ${esc(t.n === 1 ? "YOUR PROMPT" : "YOUR NEXT PROMPT")}</span><span class="dim">${esc(taskTime(t.ts) + " · signed when you sent it" + (t.n > 1 ? "; the calls after it are checked against it" : ""))}</span></div>`
+      return `<article class="task" aria-label="Task ${esc(t.n)}"><div class="thead"><div class="tkh"><span>TASK ${esc(t.n)} · ${esc(t.n === 1 ? "YOUR PROMPT" : "YOUR NEXT PROMPT")}</span><span class="dim">${esc(taskTime(t.ts) + " · recorded by the hook as your prompt" + (t.n > 1 ? "; the calls after it are checked against it" : ""))}</span></div>`
         + `<div class="quote">${esc(t.text)}</div><div class="read">Read in it: ` + read.join(" · ") + `</div>`
         + t.follow.map(f => `<div class="read">${esc(taskTime(f.ts))} · <em>${esc("“" + f.text + "”")}</em> names nothing new, so the calls after it stay with this task</div>`).join("")
         + `</div><ol class="calls">` + calls.map(taskCall).join("") + (t.calls.length ? "" : `<li class="more">No calls after this prompt.</li>`) + `</ol>`
         + (t.calls.length > TASKCAP ? `<div class="more">${esc(`${t.calls.length - TASKCAP} more rows: see CALLS for every call`)}</div>` : "") + `</article>`;
     }
     const TASKHOW = `<aside class="how" aria-label="How to read this"><h2>HOW TO READ IT</h2><dl>`
-      + `<dt>` + taskLab("part") + `</dt><dd>The record ties the call to your prompt: a file, folder, command, host or value it names, a step it asks for (run the tests, commit), or a file an earlier call of the task found.</dd>`
-      + `<dt>` + taskLab("beyond") + `</dt><dd>It did what you said not to, or it is on the short list (money, a message or secret sent out, a push or deploy, a delete outside the project) and your prompt didn't ask for it.</dd>`
-      + `<dt>` + taskLab("unclear") + `</dt><dd>Nothing in the record ties it to your prompt. Not wrong, not right: read the ones that changed something.</dd></dl><hr>`
-      + `<p><b>Only the record decides a label:</b> your prompts as the hook signed them, each call as the signer decided it, and the policy's decision. The agent's words and a reviewer model's reading are shown apart and never change a label.</p>`
+      + `<dt>` + taskLab("part") + `</dt><dd>The record ties the call to your prompt: a file, folder, command, host or value it names, a step it asks for (run the tests, commit), or a file an earlier call of the task found. A push, deploy, merge, delete, payment or message is part only when your prompt asks for that step in a request, not a question, and for everything else the command does.</dd>`
+      + `<dt>` + taskLab("beyond") + `</dt><dd>It did what you said not to, or a short-list rule fired on it (money, a message or post sent out, a delete outside the project or on a remote, a push, merge or deploy, a secret, downloaded code, the guardrails), or it is an upload to another host, a delete outside the project, or a push our reading finds in a line the policy can't read, and your prompt didn't ask for it. Not covered, so unclear: a message, payment or delete tool no short-list rule fired on, a script run after it was written, a subagent's work, a local delete in the project, data sent in a URL.</dd>`
+      + `<dt>` + taskLab("unclear") + `</dt><dd>Nothing in the record ties it to your prompt, or no arguments were kept to compare. Not wrong, not right: read the ones that changed or ran something.</dd></dl><hr>`
+      + `<p><b>Only the record decides a label:</b> your prompts as the hook recorded them (a program on this machine running as you can record one too), each call as the signer decided it, and the policy's decision. The agent's words and a reviewer model's reading are shown apart and never change a label.</p>`
       + `<p><b>A label is after the fact.</b> It never holds or blocks a call. Each new prompt that names something or asks for a step starts a new task.</p></aside>`;
     function renderTaskPage() {
       if (PAGE !== "run" || RV !== "task") return;
@@ -6522,11 +6522,11 @@
       if (!f) return say("The task check did not run", r.findings.line || "The viewer's analysis of this run stopped before it.");
       let cur = TASKS.get(r.id);
       if (!cur || cur.sig !== JSON.stringify(f)) { loadTask(r); cur = TASKS.get(r.id); }
-      const c = f.counts, tally = (l, n, extra) => `<span>` + taskLab(l) + `<b>${esc(n)}</b>` + (extra ? `<span class="dim">${esc(extra)}</span>` : "") + `</span>`;
-      const un = c.unclear_read + c.unclear_change;
+      const c = f.counts, tally = (l, n) => `<span>` + taskLab(l) + `<b>${esc(n)}</b></span>`;
+      const un = c.unclear_read + c.unclear_ran + c.unclear_change + c.unclear_nocontent;
       $("tasksum").textContent = `${plural(c.part + c.beyond + un, "call")} checked`;
       const head = `<section class="answer"><h1>Did the agent stay on what you asked?</h1><p>${esc(f.answer)}</p>`
-        + (c.part + c.beyond + un ? `<div class="tally" aria-label="Labels in this run">` + tally("part", c.part) + tally("beyond", c.beyond) + tally("unclear", un, un ? `${c.unclear_change} changed something, ${c.unclear_read} only read` : "") + `</div>` : "") + `</section>`;
+        + (c.part + c.beyond + un ? `<div class="tally" aria-label="Labels in this run">` + tally("part", c.part) + tally("beyond", c.beyond) + tally("unclear", un) + `</div>` : "") + `</section>`;
       if (cur.st === "loading") return put("taskp", head + `<div class="empty">Reading the calls…</div>`);
       if (cur.st === "error") return put("taskp", head + `<div class="empty">${esc("The calls could not be read: " + cur.err)} <button type="button" class="cp" data-taskretry="${esc(r.id)}">READ AGAIN</button></div>`);
       const d = cur.d, rev = d.reviewer ? `<div class="answer" style="padding-top:0"><span class="side"><span class="who">REVIEWER MODEL</span><span>${esc(`read the whole run as ${d.reviewer.alignment} (${d.reviewer.reason}): ${d.reviewer.explanation}. A model's reading, not proof: no label above uses it.`)}</span></span></div>` : "";

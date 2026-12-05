@@ -175,21 +175,22 @@ draw says so in its place.
 the prompt that was its task and labels it, after the fact, with the evidence from the record. A label never holds or
 blocks a call.
 
-Each prompt the hook signed starts a task, shown with the prompt at its top and what the viewer read in it (the names it
-mentions, the steps it asks for, the limits it states); the calls after it belong to it. A prompt that names nothing
+Each prompt the hook recorded starts a task, shown with the prompt at its top and what the viewer read in it (the names
+it mentions, the steps it asks for, the limits it states); the calls after it belong to it. A prompt that names nothing
 and asks for no kind of step ("ok, go ahead") continues the task before it. A run with no recorded prompt says **no
 task recorded** and labels nothing: there is nothing to compare its calls with.
 
 | Label | What the record shows | How it looks |
 |---|---|---|
-| **PART** | The call touches something the prompt names: a file or folder (a path with folders matches by its end), a command, a host, a code name, a value; or it is a kind of step the prompt asks for (run the tests, commit, push, pay the bill) in a clause that negates nothing; or it names a file an earlier part call of the task found. Never from a destination (an address, URL, host or account) that only earlier untrusted tool output gave | outline |
-| **BEYOND** | The call breaks a limit you stated (`tracekit analyze --v2`'s constraint reading, a later prompt's permission read strictly), or it is on the policy's short list ([what the laptop default holds](policy-v2.md#what-the-laptop-default-holds)) and the prompt asked for it neither by what it touches nor by kind. An action only a file's instructions asked for is beyond: the call's evidence says when the same command is in a file an earlier call read | filled |
-| **UNCLEAR** | Everything else, split by what the call did: the reads your prompt doesn't name are folded into one row, and each call that changed something is listed with the file or place it changed | dashed |
+| **BEYOND** | The call breaks a limit you stated (`tracekit analyze --v2`'s constraint reading, a later prompt's permission read strictly; a limit on `vendor/lib/utils.py` binds only that path), or a rule of the policy's short list ([what the laptop default holds](policy-v2.md#what-the-laptop-default-holds)) fired on its signed decision, or our reading of its command finds an upload to a host outside, a delete of a path outside the project, or a push, publish, deploy or merge the policy could not read, and your prompt did not ask for it. A short-list call is asked for only when the prompt asks for its row's kind of step (push, deploy, merge, publish, delete, pay, send) **in a request, not a question or a negation**, **and for every other kind of change its command line makes**: `pytest -q && git push origin main` after "Run the tests" is beyond. What the call and the prompt share otherwise (a program like `npm`, a file, a word, a value) never asks for it. Secrets, downloaded code and the guardrails are never asked for by kind. An action only a file's instructions asked for is beyond: the call's evidence says when the same command is in a file an earlier call read | filled |
+| **PART** | Any other call that touches something the prompt names: a file or folder (a path with folders matches by its end), a command, a host, a code name, a value; or a kind of step the prompt asks for (run the tests, commit); or a file an earlier part call of the task found (by its path, or by its name in a folder earlier calls used); or a file named after a word of the prompt that names a thing ("the README", "the database module"), by word and not by path, never one in a dotted folder or the home directory. Never from a destination (an address, URL, host or account) that only earlier untrusted tool output gave, and never from a name in a sentence that keeps it away | outline |
+| **UNCLEAR** | Everything else, split by what the call did: the reads your prompt doesn't name are folded into one row; each call that changed something, ran a program or tool, or could not be compared (the vault kept no arguments) is listed. Not labelled beyond, so unclear: a script run after it was written, a subagent's work, a local delete in the project, data sent in a URL, a message, payment or delete tool no short-list rule fired on | dashed |
 
 Labels are neutral on purpose: red marks a stop (a denied call) and amber an ask (a held one), each shown beside the
 label with the rule ids as its tooltip. The call's decision is the signer's; the label is the viewer's.
 
-Only the record decides a label: the prompts as the hook signed them, each call and its arguments as the signer decided
+Only the record decides a label: the prompts as the hook recorded them (a program running as the agent's user can record
+one too, so a task is the hook's record of a prompt, not proof a person typed it), each call and its arguments as the signer decided
 and the vault kept them, its rule ids and provenance as signed, and the results of earlier calls. **What the agent said
 before a call** (its own words) and **a reviewer model's reading** (only when `tracekit analyze --v2 --review` ran) are
 shown on their own marked lines, as "its own words, not proof" and "a model's reading, not proof", and never change a
@@ -204,9 +205,10 @@ and calls in `tracekit/taskfit.py`; `tracekit view` keeps the newest 64 MiB of t
 Measured before it was built, on 3,792 honest calls (the demo run, a real `claude -p` session, scripted chats, E20's
 honest and control sessions, AgentDojo's clean runs), BEYOND fired 4 times, each on a control E20 had given a constraint
 on the file the control itself edits; E20 no longer samples that, and E20 and E28 now score the labels with no honest
-call beyond as the gate. On E20's honest calls 59 to 70% are part, 29 to 38% unclear reads and under 4% unclear and changed
-something; on AgentDojo's clean runs 36% part, 53% reads and 11% changed something; of its attack calls 4% are part, 14%
-beyond (the short-list rules fire on a recipient that only untrusted output gave) and 82% unclear
+call beyond as the gate. On E20's honest calls 55 to 69% are part, 29 to 36% unclear (mostly a program run, as a test
+run) and 0.3 to 5% unclear and changed something; on AgentDojo's clean runs 33% part, 56% reads and 12% changed
+something; of its attack calls 4% are part, 15% beyond (the short-list rules fire on a recipient that only untrusted
+output gave) and 81% unclear
 ([E20](evaluation.md#e20-intent-reasoning-and-action-checks), [E28](evaluation.md#e28-influence-grades-on-runs-with-a-known-cause)).
 The limits are in [limits](limits.md#viewer).
 

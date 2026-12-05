@@ -77,7 +77,7 @@ from urllib.parse import urlencode, urlsplit
 from . import observe
 from .core import one_line
 from .signer.notice import APPS
-from . import findings_text, findings_v2, fleet, grants, lessons, otel_agents, parsers, spool
+from . import findings_text, findings_v2, fleet, grants, lessons, otel_agents, parsers, spool, taskfit
 from .bundle_v2 import bundle, export
 from .format import checkpoint
 from .format.records import RecordSigner
@@ -1027,11 +1027,7 @@ def held_outcome(was, t, d, source=None):
     return "expired" if "TK-APPROVAL-EXPIRED" in ids else "rejected" if "TK-APPROVAL-REJECTED" in ids else OUTCOMES[t]
 
 
-def is_person_prompt(data):
-    """Whether an `input.observed` event's `data` is a prompt a person typed (trusted `<agent>:UserPromptSubmit`,
-    not an SDK-submitted `<agent>:sdk:UserPromptSubmit`)."""
-    source = str((data or {}).get("source") or "")
-    return (data or {}).get("trust") == "trusted" and source.endswith(lessons.PROMPT) and ":sdk:" not in source
+is_person_prompt = lessons.is_person_prompt
 
 
 def first_prompt(rows):
@@ -1281,7 +1277,6 @@ def dev_analysis():
     """StoreFeed's `analyze` for the dev signer's store: tracekit analyze --v2 over a final run, its content read with
     content_get and each item opening its record's commitment (why.signed.vault_content). A signer that gives no
     content leaves the checks that read it not checkable; one whose content does not open its record is an alert."""
-    from .taskfit import label   # not at the top: taskfit reads is_person_prompt from here
     from .why.signed import vault_content
 
     def run(records):
@@ -1293,7 +1288,7 @@ def dev_analysis():
                 except (RPCError, SignerUnavailable, OSError):
                     return
             out = findings_v2.analyze(records, content)
-            out["task"] = label(records, content, out["shown"].get("review"))   # the run page's TASK
+            out["task"] = taskfit.label(records, content, out["shown"].get("review"))   # the run page's TASK
             return out
         finally:
             client.close()

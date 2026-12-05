@@ -412,7 +412,7 @@ def make_handler(feed, token, allowed_hosts=None, secure=False, login=None, appr
     and every tenant's runs. A feed with `fleet` (a fleet.Page) answers /api/fleet?range=24h|7d|30d&tz=ZONE, the FLEET
     page's data, for the token only: every tenant's runs. A feed with `task` answers /api/task?tenant&run, a run's task
     fit (taskfit.py) once its analysis ran, in the session's tenant."""
-    allowed =set(LOOPBACK_HOSTS) | {h.lower() for h in (allowed_hosts or ()) if h.lower() not in WILDCARD_HOSTS}
+    allowed = set(LOOPBACK_HOSTS) | {h.lower() for h in (allowed_hosts or ()) if h.lower() not in WILDCARD_HOSTS}
     pages = [p for p, on in (("/", feed is not None), ("/runs", runs), ("/approvals", approvals)) if on]
 
     def nav(here):

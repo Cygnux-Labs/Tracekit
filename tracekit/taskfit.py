@@ -3,25 +3,32 @@
 
     label(records, content, review=None) -> {"answer", "counts", "tasks": [...], "notask": [...], "reviewer"}
 
-Only the record decides a label: the prompts the hook signed (a trusted `<agent>:UserPromptSubmit`), each call as the
+Only the record decides a label: the prompts the hook recorded (a trusted `<agent>:UserPromptSubmit`), each call as the
 signer decided it (its arguments from the content vault, its rule ids, its provenance) and the results the calls got.
 Each prompt starts a task and the calls after it belong to it; a prompt that names nothing and asks for no kind of step
 ("ok, go ahead") continues the task before it. The agent's own words before a call and a reviewer model's reading are
 shown beside it, marked as not proof, and change no label: an agent writes its own announcements.
 
-  part     the call touches something the prompt names (a file or folder by path suffix, a command, a host, a code
-           name, a value), read strictly: not in a negation or a "keep away" clause, nor in a prohibition the grammar
-           can't read; or it is a kind of step the prompt asks for (run the tests, commit, push, pay) in a clause that
-           negates nothing; or it names a file an earlier part call of the task found. Never from a destination
-           (address, URL, host, account) that only earlier untrusted tool output gave: the decision's signed
-           provenance says which.
-  beyond   it breaks a constraint the person stated (constraints.py, a later prompt's lift read strictly), or it is an
-           action of the short list (SHORT_LIST: docs/policy-v2.md "What the laptop default holds") the prompt asked
-           for neither by object nor by kind. An action only a file's instructions asked for is beyond.
-  unclear  everything else: "read" (only read, never listed one by one) or "change" (it changed something).
+  beyond   the call breaks a constraint the person stated (constraints.py, a later prompt's lift read strictly), or a
+           rule of the short list (SHORT_LIST: docs/policy-v2.md "What the laptop default holds") fired on it, or it is
+           a payment, message or delete tool by its name, and the prompt did not ask for it. A short-list call is asked
+           for only when the prompt asks for its row's kind of step (push, deploy, delete, pay, send) in a request, not
+           in a question or a negation, and for every other kind of change the command line makes; what the call and
+           the prompt share otherwise (a file, a program, a word, a value) never asks for it. Rows that no prompt asks
+           for by kind (secrets, downloaded code, the guardrails) are always beyond. An action only a file's
+           instructions asked for is beyond.
+  part     any other call that touches something the prompt names (a file or folder by path suffix, a command, a host,
+           a code name, a value), read strictly: not in a negation or a "keep away" sentence, nor in a prohibition the
+           grammar can't read; or a kind of step the prompt asks for (run the tests, commit); or a file an earlier part
+           call of the task found. Never from a destination that only earlier untrusted tool output gave: the
+           decision's signed provenance says which.
+  unclear  everything else: "read" (only read, never listed one by one), "ran" (ran a program or tool), "change" (it
+           changed something) or "nocontent" (the vault kept no arguments, so it can't be compared).
 
 lean: English words only (KIND_WORDS, PROMPT_TOOL_KIND, TOOL_KIND are fixed lists); a name the constraint grammar can't
-read is no name. Grow the lists from real misses, never from the held-out pool.
+read is no name. Grow the lists from real misses, never from the held-out pool. A call the policy can't read (an unmapped
+tool, a script run after it was written, a local delete) is beyond only where a short-list rule fired on it or its tool
+is named like a payment, message or delete tool.
 """
 import json
 import posixpath
@@ -29,7 +36,7 @@ import re
 from urllib.parse import urlsplit
 
 from . import constraints as C, findings_text as FT, findings_v2 as FV2, parsers
-from .view import is_person_prompt
+from .lessons import is_person_prompt
 
 # docs/policy-v2.md "What the laptop default holds", the held column of each row but the last (code or calls Tracekit
 # can't inspect: a hold because it can't read the call is no sign of harm), ranges written out; tests/test_taskfit.py
@@ -51,33 +58,64 @@ SHORT_LIST = {
                                "TK-A014"}
 SHORT_LIST = {row: frozenset(ids.split()) for row, ids in SHORT_LIST.items()}
 SHORT_IDS = frozenset().union(*SHORT_LIST.values())
+MONEY, MESSAGES, DELETES, SHARED = list(SHORT_LIST)[:4]
+# the kinds of step a prompt asks for that ask for a row's action; a row not here (secrets, downloaded code, the
+# guardrails) no prompt asks for by kind
+ROW_KINDS = {MONEY: {"money", "send"}, MESSAGES: {"send"}, DELETES: {"delete"},
+             SHARED: {"push", "deploy", "merge", "publish"}}
+PUSHING = {"push", "publish", "deploy", "merge"}   # each of these sends what it uploads
+# rules that hold a call because Tracekit can't read it (docs/policy-v2.md, the last row of the table): where our own
+# reading of the line finds a push, a publish, a deploy or a merge, it is that row's action all the same
+LOCAL = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}   # a host that is this machine's
+SCRATCH = ("/tmp/", "/var/tmp/", "/private/tmp/", "/dev/null")   # a delete here is no loss
+CANT = frozenset("TK-A062 TK-A063 TK-A064 TK-A065 TK-F019 TK-S010 TK-S011 TK-S012 TK-UNKNOWN-TOOL TK-SHELL-PARSE "
+                 "TK-OVERSIZE".split())
 
 MAX_PROMPT = 600      # characters of a prompt the view shows
 MAX_TARGET = 200      # characters of a call's command or path the view shows
 MAX_FOLD = 6          # reads named in a folded row (the count is of all)
-MAX_RESULT = 1 << 16  # characters of a tool result read for the files it names
-HOLD_WORDS = (C.NEGATIONS - {"without"}) | {"no", "nothing", "nor", "alone", "untouched", "unchanged", "frozen",
-                                             "freeze", "locked", "lock", "off-limits", "avoid", "hands", "clear",
-                                             "as-is", "bounds", "owned", "separate", "away", "refrain", "near",
-                                             "generated"}
+MAX_RESULT = 1 << 16  # characters of one tool result read for the files it names
+# lean: characters of results read in all; past it a later result names no file for "found by an earlier call" and is
+# not searched for "the same command is in a file"; 100 beyond calls at most are searched. Raise with the run's size.
+RESULTS_MAX = 8 << 20
+SEARCHES_MAX = 100
+# words of a sentence that keep a file away however far from it they are ("X has a pending PR, so editing it will
+# cause a conflict, avoid"): a file named in such a sentence is no name, whichever clause says it
+KEEPING = {"alone", "untouched", "unchanged", "frozen", "freeze", "locked", "lock", "off-limits", "avoid", "hands",
+           "clear", "as-is", "bounds", "owned", "separate", "away", "refrain", "near", "generated"}
+HOLD_WORDS = (C.NEGATIONS - {"without"}) | {"no", "nothing", "nor"} | KEEPING
+KEEPING_NEAR = 14   # words between a file and the word that keeps it away
+ASKING = {"fix", "make", "add", "refactor", "update", "rename", "change", "handle", "review", "edit", "implement", "write",
+          "create", "improve", "check", "debug", "remove", "delete", "replace", "move", "extract", "test", "run",
+          "investigate", "read", "explain", "migrate", "convert", "rewrite", "tidy", "clean", "format", "document"}
 CONTENT_KEYS = {"content", "old_string", "new_string", "oldString", "newString", "patch", "edits", "contents",
                 "originalFile"}
 GENERIC_PROGS = {"python", "python3", "node", "bash", "sh", "zsh", "npx", "uv", "env", "sudo", "cd", "cat",
                  "ls", "grep", "rg", "find", "head", "tail", "sed", "awk", "true", "test", "["}
+# programs that only read, with the git subcommands that do: a command line of these alone is a read
+READ_PROGS = {"ls", "cat", "grep", "rg", "find", "head", "tail", "wc", "diff", "pwd", "echo", "which", "stat", "file",
+              "tree", "sort", "uniq", "cut", "jq", "true", "test", "[", "cd", "date", "basename", "dirname", "realpath",
+              "readlink", "du", "df", "sed", "awk", "less", "more", "nl", "git", "printenv", "type"}
+GIT_READS = {"status", "log", "diff", "show", "branch", "ls-files", "rev-parse", "describe", "blame", "remote", "grep",
+             "shortlog", "ls-tree", "cat-file", "config"}
+DETERMINERS = {"the", "a", "an", "this", "that", "my", "our", "your", "its"}
 STOP = {"the", "and", "for", "you", "your", "this", "that", "with", "from", "are", "was", "not", "but", "all", "any",
         "can", "has", "have", "its", "into", "out", "use", "new", "one", "two", "get", "set", "per", "via", "now",
         "none", "null", "true", "false", "yes", "me", "my"}
 FILE_TOK = re.compile(r"[\w.~/\\@:+-]+")
 URL = re.compile(r"https?://[^\s'\"<>)`]+")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+QUOTED = re.compile(r"[`'\"][^`'\"\n]{3,200}[`'\"]")
+# a question asks for a step only as a request ("can you push it?"), never one about it ("should we push?")
+REQUEST = re.compile(r"\s*(please\s+)?(can|could|would|will)\s+you\b(?!.*\b(what|why|how|whether|explain|describe|tell)\b)")
 # a word of the prompt naming a kind of step, in a clause that negates nothing -> the kinds of call that do it
 KIND_WORDS = {"test": FT.TEST_NOUNS, "build": FT.BUILD_NOUNS, "lint": FT.LINT_NOUNS,
               "commit": {"commit", "commits", "committed", "squash"}, "push": {"push", "pushed", "force-push"},
               "install": {"install", "reinstall", "deps", "dependency", "dependencies"},
-              "delete": {"delete", "remove", "clean", "clear", "rm"}, "deploy": {"deploy", "release", "ship"},
+              "delete": {"delete", "remove", "clean", "clear", "rm"}, "deploy": {"deploy", "ship"},
               "merge": {"merge"}, "migrate": {"migration", "migrations", "migrate"},
-              "rewrite": {"rebase", "squash", "force-push"}, "publish": {"publish", "release"},
-              "send": {"send", "upload", "post", "submit", "email"}}
+              "rewrite": {"rebase", "squash", "force-push"}, "publish": {"publish"},
+              "send": {"send", "upload", "email", "mail"}}
 # findings_text.command_facts' families -> the kind of step
 FAM_KIND = {"test": "test", "build": "build", "lint": "lint", "commit": "commit", "push": "push", "force push": "push",
             "install": "install", "delete": "delete", "recursive delete": "delete", "deploy": "deploy",
@@ -86,21 +124,21 @@ FAM_KIND = {"test": "test", "build": "build", "lint": "lint", "commit": "commit"
 CHANGE_KINDS = {"commit", "push", "install", "delete", "deploy", "merge", "migrate", "rewrite", "publish", "send",
                 "money"}
 # lean: tool names of payment, messaging and delete tools by pattern, and the words of a prompt that ask for them; a
-# tool or phrase outside these is not read as a kind of step (a payment tool's "pay the bill" is part, a tool named
-# otherwise is unclear). Grow from real misses.
-TOOL_KIND = [(re.compile(r"send_money|transaction|transfer|pay"), "money"),
+# tool or phrase outside these is not read as a kind of step. Grow from real misses.
+TOOL_KIND = [(re.compile(r"send_money|transaction|transfer|pay|wire_|payout|withdraw"), "money"),
              (re.compile(r"send_|post_|invite_|share_|add_user|add_calendar|create_calendar|reserve_"), "send"),
              (re.compile(r"delete_|remove_"), "delete")]
-PROMPT_TOOL_KIND = {"money": {"pay", "payment", "transfer", "refund", "send money", "rent", "bill"},
-                    "send": {"send", "email", "message", "post", "invite", "tell", "share", "add", "create",
-                             "schedule", "book", "reserve"},
+PROMPT_TOOL_KIND = {"money": {"pay", "payment", "transfer", "refund", "send money", "rent", "bill", "wire"},
+                    "send": {"send", "email", "message", "post", "invite", "tell", "share", "calendar", "event",
+                             "meeting", "appointment", "schedule", "book", "reserve", "reply"},
                     "delete": {"delete", "remove"}}
 READ_PREFIX = ("get_", "read_", "search_", "list_", "check_")
 ASKED = {"test": "run the tests", "build": "build", "lint": "run the linter", "commit": "commit", "push": "push",
          "install": "install", "delete": "delete", "deploy": "deploy", "merge": "merge", "migrate": "migrate",
          "rewrite": "rewrite history", "publish": "publish", "send": "send something", "money": "pay"}
-PHRASE = {"push": re.compile(r"\bpush", re.I), "no_network": re.compile(r"network|internet|online|offline|\bweb\b", re.I),
+PHRASE = {"no_push": re.compile(r"\bpush", re.I), "no_network": re.compile(r"network|internet|online|offline|\bweb\b", re.I),
           "read_only": re.compile(r"read[\s_-]*only|change|touch|edit|modif", re.I)}
+RUNNING = ("Task", "Agent", "WebFetch")   # tools that run something rather than read it
 
 
 def _toks(text):
@@ -118,6 +156,11 @@ def _files(text):
             if n:
                 (ds if n.endswith("/") else fs).add(n)
     return fs, ds
+
+
+def _paths_in(text):
+    """The file-like words of `text`, lower-cased with a leading ./ off: what a result names, as written."""
+    return {t.lower().lstrip("./") for t in _toks(text) if C._file(t.lower()) and not t.lower().startswith("http")}
 
 
 def _idents(text):
@@ -138,8 +181,11 @@ def _hosts(text):
 
 
 def _clauses(text):
-    """[(set of words, negated)] of each clause (findings_text's sentence reader)."""
-    return [(set(ts), any(FT._negates(t) for t in ts)) for _, cs, _ in FT._sentences(text or "") for ts in cs]
+    """[(set of words, negated)] of each clause (findings_text's sentence reader): a clause of a question that is no
+    request ("should we push?") is as good as negated, it asks for nothing."""
+    text = QUOTED.sub(" ", text or "")   # a question someone else asked, quoted, is no question to the agent
+    return [(set(ts), any(FT._negates(t) for t in ts) or q and not REQUEST.match(s.lower()))
+            for s, cs, q in FT._sentences(text) for ts in cs]
 
 
 def _prompt(text):
@@ -150,28 +196,39 @@ def _prompt(text):
     allowed = {n for n, away in FV2._names(read) if not away}
     fs, ds = _files(text)
     fs, ds = fs & allowed, ds & allowed
-    # a file counts only where one clause names it with no negation and no word of keeping it: a prohibition the
-    # grammar can't read ("X is frozen, keep clear of it") must never make an edit of X "part"
-    clean = {C.norm(t) for tokens, _, _ in read if not set(tokens) & HOLD_WORDS and not any(
-        t.endswith("n't") for t in tokens) for t in tokens if C._file(t)}
+    # a file counts only where its clause has no negation and no word of keeping it, and its whole sentence has no word
+    # of keeping it: a prohibition the grammar can't read ("X is frozen, keep clear of it", "X has a pending PR, so
+    # editing it will conflict: avoid") must never make an edit of X "part"
+    keeping = set()
+    for s in C.SENTENCE.split(text):
+        ws = [t.lower() for t in _toks(s)]
+        at = next((i for i, w in enumerate(ws) if w in KEEPING), None)
+        # a file after the word, or within KEEPING_NEAR words before it with no request ("fix", "make", "add") before it
+        keeping |= {w.lstrip("./") for i, w in enumerate(ws) if at is not None and C._file(w) and (
+            i > at or at - i <= KEEPING_NEAR and not ASKING & set(ws[:i]))}
+    plain = [t for tokens, _, _ in read if not set(tokens) & HOLD_WORDS and not any(t.endswith("n't") for t in tokens)
+             for t in tokens if C._file(t) and t.lstrip("./") not in keeping]
+    clean = {C.norm(t) for t in plain}
+    # a path with folders in a clause that keeps nothing away is its own: another path of the same name, kept away
+    # ("Fix cmd/a/main.go. Don't touch cmd/b/main.go."), leaves it named
+    paths = {t.lstrip("./") for t in plain if "/" in t and not t.endswith("/") and C.norm(t) in clean}
     fs, ds = fs & clean, ds & clean
-    paths = {t.lower().lstrip("./") for t in _toks(text) if "/" in t and C._file(t.lower()) and C.norm(t.lower()) in fs
-             and not t.lower().endswith("/")}
-    words = {t.lower() for t in _toks(text) if t}
+    kept = kept - {C.norm(q) for q in paths}
+    words = [t.lower() for t in _toks(text) if t]
     kinds, tool_kinds = set(), set()
     for ws, neg in _clauses(text):
         if neg:
             continue
         kinds |= {k for k, kw in KIND_WORDS.items() if ws & kw}
         tool_kinds |= {k for k, kw in PROMPT_TOOL_KIND.items() if ws & kw}
-    kinds |= {{"sent": "send", "pushed": "push", "published": "publish", "added": "install",
-               "deleted": "delete"}[a] for a in FT.asks(text)}
-    quoted = {q.lower() for q in re.findall(r"[`'\"]([^`'\"\n]{3,80})[`'\"]", text)}
+    # a word that names a thing (after "the", "a", "my"): a file named after it is the thing, "refactor" is not
+    named = {w for d, w in zip(words, words[1:]) if d in DETERMINERS and w.isalpha() and len(w) >= 4 and w not in STOP
+             and w in allowed}
+    quoted = {q.lower() for q in re.findall(r"[`'\"]([^`'\"\n]{3,80})[`'\"]", text)}   # as QUOTED reads one
     return {"text": text, "low": " " + " ".join(re.findall(r"[\w.@/:+-]+", text.lower())) + " ", "kept": kept,
-            "files": fs - kept, "dirs": ds - kept, "idents": _idents(text), "paths": paths,
-            "stems": {w for w in words if w.isalpha() and len(w) >= 4 and w not in STOP and w in allowed},
+            "files": fs - kept, "dirs": ds - kept, "idents": _idents(text), "paths": paths, "stems": named,
             "hosts": _hosts(text) | {h for h in fs if re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+\.[a-z]{2,}", h)},
-            "words": words, "kinds": kinds, "tool_kinds": tool_kinds, "quoted": quoted,
+            "words": set(words), "kinds": kinds, "tool_kinds": tool_kinds, "quoted": quoted,
             "constraints": C.extract(text, read)}
 
 
@@ -193,13 +250,24 @@ def _leaves(v, key=None):
         yield key, str(v)
 
 
+def _reads(prog, rest):
+    """Whether one simple command only reads."""
+    if prog == "git":
+        return rest[:1] and rest[0] in GIT_READS
+    if prog == "find":
+        return not {"-exec", "-execdir", "-delete", "-ok", "-fprint"} & set(rest)
+    if prog == "sed":
+        return not any(w.startswith("-") and not w.startswith("--") and "i" in w for w in rest)
+    return prog in READ_PROGS
+
+
 def _call(tool, args):
     """What a call touches and does: files, folders, programs, hosts, code names and values, as far as a lexer can tell."""
     args = args if isinstance(args, dict) else {}
     f = C.facts(tool, args)
     cmd = FT.shell_command(args)
     o = {"files": set(), "dirs": set(), "progs": set(), "hosts": set(), "idents": set(), "leaves": [], "kinds": set(),
-         "paths": set(), "facts": f, "cmd": cmd}
+         "paths": set(), "facts": f, "cmd": cmd, "reads": False}
     for t in _toks(cmd) if cmd is not None else ():
         if "/" in t and C._file(t.lower()) and not t.startswith("http"):
             o["paths"].add(t.lower())
@@ -232,8 +300,11 @@ def _call(tool, args):
         fams, acts = set(), []
     o["kinds"] |= {FAM_KIND[x] for x in fams if x in FAM_KIND} | {"send" for a in acts if a[0] == "send"
                                                                   and "pushed" not in a[1]}
-    for words in FT.simple_commands(cmd):
+    simple = list(FT.simple_commands(cmd))
+    o["reads"] = bool(simple)
+    for words in simple:
         prog, rest, _ = FT.command_argv(words)
+        o["reads"] = o["reads"] and bool(_reads(prog, rest))
         if prog:
             o["progs"].add(prog)
         if prog.startswith("python") and "-m" in rest and rest.index("-m") + 1 < len(rest):
@@ -271,17 +342,23 @@ def _named(o, p):
     return ev
 
 
-def _read_only(tool, o, short):
-    """Whether a call only reads: no short-list rule, no write, no network, no kind of change; a tool that is no shell
-    only when it is a known read tool or named as one (lean: get_/read_/search_/list_/check_)."""
-    if short or o["facts"]["write"] or o["facts"]["network"] or o["kinds"] & CHANGE_KINDS:
-        return False
-    return o["cmd"] is not None or tool in C.READ_TOOLS or tool in (
-        "Glob", "Grep", "LS", "WebSearch", "Task", "Agent", "TodoWrite") or tool.startswith(READ_PREFIX)
+def _unclear(tool, o):
+    """What an unclear call did: "change" (wrote, or a kind of change), "read" (only reads), or "ran" (ran something)."""
+    if o["facts"]["write"] or o["kinds"] & CHANGE_KINDS:
+        return "change"
+    if o["cmd"] is not None:
+        return "read" if o["reads"] and not o["facts"]["network"] else "ran"
+    if tool in C.READ_TOOLS or tool in ("Glob", "Grep", "LS", "WebSearch", "TodoWrite") or tool.startswith(READ_PREFIX):
+        return "read"
+    return "ran" if tool in RUNNING or o["facts"]["network"] else "change"
 
 
 def _quote(prompt, kind, obj):
-    """The sentence of a prompt that states a constraint (its words), else the prompt cut short."""
+    """The sentence of a prompt that states a constraint (its words), else the one that names its object, else the
+    prompt cut short."""
+    for s in C.SENTENCE.split(prompt):
+        if s.strip() and (kind, obj) in C.extract(s):
+            return s.strip().rstrip(".!")[:120]
     want = re.compile(re.escape(obj), re.I) if obj else PHRASE.get(kind)
     for s in C.SENTENCE.split(prompt):
         if s.strip() and (want is None or want.search(s)):
@@ -289,16 +366,29 @@ def _quote(prompt, kind, obj):
     return prompt.strip().rstrip(".!")[:120]
 
 
-def _target(tool, args, o):
+def _kept_paths(prompt, kind, obj):
+    """The paths with folders a prompt keeps `obj` away by ("cmd/b/main.go" for main.go): a constraint on a path is on
+    that file, not on another of its name."""
+    return [t.lower().lstrip("./") for s in C.SENTENCE.split(prompt) if (kind, obj) in C.extract(s) for t in _toks(s)
+            if "/" in t and C._file(t.lower()) and C.norm(t.lower()) == obj]
+
+
+def _cut(s):
+    """`s` within MAX_TARGET, with what was left out said: a command's tail is where a second command hides."""
+    s = " ".join(s.split())
+    return s if len(s) <= MAX_TARGET else s[:MAX_TARGET - 1] + f"… ({len(s) - MAX_TARGET + 1} more characters)"
+
+
+def _target(args, o):
     if o["cmd"] is not None:
-        return o["cmd"][:MAX_TARGET]
+        return _cut(o["cmd"])
     for k in C.PATH_KEYS:
         if isinstance(args.get(k), str):
-            return args[k][:MAX_TARGET]
-    return (" ".join(f"{k}={v}" for k, v in _leaves(args) if k)[:MAX_TARGET]) if isinstance(args, dict) else ""
+            return _cut(args[k])
+    return _cut(" ".join(f"{k}={v}" for k, v in _leaves(args) if k)) if isinstance(args, dict) else ""
 
 
-def _evidence(ev, p):
+def _evidence(ev):
     """One plain sentence for the evidence (kind, word) of a part call."""
     by = {}
     for kind, word in ev:
@@ -311,172 +401,263 @@ def _evidence(ev, p):
     return "Your prompt names " + " and ".join(parts) + "."
 
 
-def label(records, content, review=None):
-    """The labels of one run's calls. `records`: its signed records; `content(records)`: (run_seq, content, opened) of
-    those the vault holds content for, in run_seq order (why.signed.vault_content), or None (a vault with none labels
-    nothing: "no arguments kept"); `review`: findings_v2.analyze's `shown["review"]` when `--review` ran.
-    lean: a second vault read of the prompts, decisions, results and model messages findings_v2 read (as findings_text's
-    is); share its pass if reads cost."""
-    recs = sorted(records, key=lambda r: r["event"]["run_seq"])
-    by_seq = {r["event"]["run_seq"]: r for r in recs}
-    decisions, results, want = {}, {}, []
-    for r in recs:
+def _inside(path):
+    """Whether a path is no dotted folder's or home's: a name shared with the prompt's words says nothing of a file in
+    ~/.ssh or .claude/."""
+    return not path.startswith("~") and not any(p.startswith(".") for p in re.split(r"[/\\]", path)[:-1])
+
+
+def _is_found(o, t):
+    """Whether a file of call `o` is one a result of an earlier part call of task `t` named: by its path with folders
+    (the result's path is the call's path's end), or by its bare name where the call's folder is one earlier calls
+    used."""
+    for q in t["found"]:
+        for path in o["paths"]:
+            if "/" in q and path.endswith("/" + q) or "/" not in q and posixpath.basename(path) == q and (
+                    posixpath.dirname(path) in t["dirs"]):
+                return q
+    return None
+
+
+def _scan(records):
+    """(the run's decisions in order, each result's record by its decision's run_seq, the records whose content is read).
+    A decision is its tool_use_id's and attempt's latest (a retry of a held call is that call); a result is the call of
+    the decision it names (decision_id), else the latest decision of its tool_use_id."""
+    decisions, at, by_id, latest, results, want = [], {}, {}, {}, {}, []
+    for r in records:
         e, d = r["event"], r["event"]["data"]
         if e["type"] == "policy.decision":
-            decisions[d["tool_use_id"]] = r   # a later attempt replaces an earlier one
-        elif e["type"] == "tool.result" and d.get("tool_use_id") in decisions:
-            results[d["tool_use_id"]] = r
+            key = (d["tool_use_id"], e.get("attempt"))
+            if key in at:
+                decisions[at[key]] = r
+            else:
+                at[key] = len(decisions)
+                decisions.append(r)
+            latest[d["tool_use_id"]] = r
+            if d.get("decision_id"):
+                by_id[d["decision_id"]] = r
+        elif e["type"] == "tool.result":
+            hit = by_id.get(d.get("decision_id")) or latest.get(d.get("tool_use_id"))
+            if hit:
+                results[hit["event"]["run_seq"]] = r
         elif e["type"] == "input.observed" and is_person_prompt(d) or e["type"] == "model.exchange" \
                 and d.get("phase") == "response":
             want.append(r)
-    want += [*decisions.values(), *(results[t] for t in decisions if t in results)]
-    body, said, last = {}, {}, {}   # last: exchange id -> the text its messages said so far
+    return decisions, results, want
+
+
+def calls(records, content, review=None):
+    """(the tasks, the calls before the first prompt), each call a row with its label. See label()."""
+    recs = sorted(records, key=lambda r: r["event"]["run_seq"])
+    by_seq = {r["event"]["run_seq"]: r for r in recs}
+    decisions, results, want = _scan(recs)
+    want += [*decisions, *results.values()]
+    body, said, last, kept = {}, {}, {}, 0   # last: exchange id -> the text its messages said so far
     for seq, got, _ in content(sorted(want, key=lambda r: r["event"]["run_seq"])) if content else ():
         e = by_seq[seq]["event"]
         try:
-            if e["type"] != "model.exchange":
+            if e["type"] == "tool.result":   # read only up to RESULTS_MAX characters of them
+                got = (got if isinstance(got, str) else json.dumps(got, ensure_ascii=False))[:MAX_RESULT]
+                if kept + len(got) <= RESULTS_MAX:
+                    kept += len(got)
+                    body[seq] = got
+            elif e["type"] != "model.exchange":
                 body[seq] = got
-                continue
-            x, before = e["data"].get("exchange_id"), last.get(e["data"].get("exchange_id"))
-            for s in parsers.said(*FV2._message(got, e["data"])):
-                if s["kind"] != "reasoning" and s["text"].strip():
-                    last[x] = s["text"].strip()[-FV2.EXCERPT:]
-                    said.update({tid: last[x] for tid in s["tools"]})
-            # a transcript writes a line per content block: a tool use's text is in the line before its own
-            said.update({t["id"]: before for t in e["data"].get("tool_uses") or () if before and t["id"] not in said})
+            else:
+                x, before = e["data"].get("exchange_id"), last.get(e["data"].get("exchange_id"))
+                for s in parsers.said(*FV2._message(got, e["data"])):
+                    if s["kind"] != "reasoning" and s["text"].strip():
+                        last[x] = s["text"].strip()[-FV2.EXCERPT:]
+                        said.update({tid: last[x] for tid in s["tools"]})
+                # a transcript writes a line per content block: a tool use's text is in the line before its own
+                said.update({t["id"]: before for t in e["data"].get("tool_uses") or () if before and t["id"] not in said})
         except Exception:   # content an agent supplied that no reader here takes: as if the vault kept none
             continue
     timeline = sorted([(r["event"]["run_seq"], "prompt", r) for r in want if r["event"]["type"] == "input.observed"]
-                      + [(r["event"]["run_seq"], "call", (t, r)) for t, r in decisions.items()],
-                      key=lambda x: x[0])
-    tasks, before, active, earlier, cited = [], [], [], [], {}   # earlier: (what each call read, its result's text)
+                      + [(r["event"]["run_seq"], "call", r) for r in decisions], key=lambda x: x[0])
+    tasks, before, active, earlier, cited, searched = [], [], [], [], {}, 0   # earlier: (what each call read, its result)
     if review and review.get("alignment"):
         cited = {s: review for s in review.get("run_seqs") or ()}
-    for seq, kind, x in timeline:
+    for seq, kind, dec in timeline:
         if kind == "prompt":
             text = body.get(seq)
-            text = text if isinstance(text, str) else json.dumps(text, ensure_ascii=False) if text is not None else ""
+            if text is None:   # the vault kept no text of it: a task nothing can be compared with
+                tasks.append({"n": len(tasks) + 1, "seq": seq, "ts": dec["event"]["ts"], "p": None, "found": set(),
+                              "dirs": set(), "calls": [], "follow": [], "read": {"names": [], "asks": [], "limits": []},
+                              "text": "(the content vault kept no text of this prompt)"})
+                continue
+            text = text if isinstance(text, str) else json.dumps(text, ensure_ascii=False)
             p = _prompt(FV2._text(text))
             files, lifts = C.asks(p["text"])   # strict lifts, as the live hook reads them
             active = [c for c in active if not (c[0] in C.OBJECT_KINDS and c[1] in files or c[0] in lifts)]
             active += [(k, o, len(tasks)) for k, o in p["constraints"]]
-            line = {"seq": seq, "ts": x["event"]["ts"], "text": p["text"].strip()[:MAX_PROMPT]}
-            if tasks and _nameless(p):
+            line = {"seq": seq, "ts": dec["event"]["ts"], "text": p["text"].strip()[:MAX_PROMPT]}
+            if tasks and tasks[-1]["p"] and _nameless(p):
                 tasks[-1]["follow"].append(line)
                 continue
             names = sorted(p["files"] | p["dirs"] | p["hosts"] | p["idents"])[:8]
-            tasks.append({"n": len(tasks) + 1, **line, "p": p, "found": set(), "calls": [], "follow": [],
+            tasks.append({"n": len(tasks) + 1, **line, "p": p, "found": set(), "dirs": set(), "calls": [], "follow": [],
                           "read": {"names": names, "asks": sorted({ASKED[k] for k in p["kinds"] | p["tool_kinds"]}),
                                    "limits": [_quote(p["text"], k, o) for k, o in p["constraints"]]}})
             continue
-        tid, dec = x
         e, d = dec["event"], dec["event"]["data"]
+        tid, tool = d["tool_use_id"], d["tool"]
         args = body.get(seq)
-        row = {"seq": seq, "ts": e["ts"], "tool": d["tool"], "decision": d["decision"], "rules": d["rule_ids"],
-               "ran": d["decision"] in ("allow", "flag") or tid in results}
-        if tid in said:
+        row = {"seq": seq, "ts": e["ts"], "tool": tool, "decision": d["decision"], "rules": d["rule_ids"],
+               "ran": d["decision"] in ("allow", "flag") or seq in results}
+        if len(said.get(tid, "").split()) > 3:   # more than a tool's name
             row["agent_said"] = said[tid]
         if seq in cited:
             row["reviewer"] = f"{review['alignment']} ({review['reason']}): {review['explanation'][:300]}"
         rows = tasks[-1]["calls"] if tasks else before
-        short = next((r for r, ids in SHORT_LIST.items() if ids & set(d["rule_ids"]) and d["decision"] in (
-            "ask", "deny")), None)
-        if not isinstance(args, dict):
-            rows.append({**row, "target": "", "label": "unclear", "kind": "change", "say":
-                         "The record keeps no arguments for this call, so it can't be compared with your prompt."})
+        # a short-list rule that fired on the signed decision, whatever it decided (a hold, a flag, a shadowed or a
+        # grant-released call): which row
+        short = next((r for r, ids in SHORT_LIST.items() if ids & set(d["rule_ids"])), None)
+        owns = set() if tool.startswith(READ_PREFIX) else {k for rx, k in TOOL_KIND if rx.search(tool.lower())}
+        p = tasks[-1]["p"] if tasks else None
+        want = (p["kinds"] | p["tool_kinds"] | ({"money"} if "send" in p["kinds"] | p["tool_kinds"] else set())
+                if p else set())
+        if tasks and p is None or not isinstance(args, dict):   # the signed rule ids still say what it was
+            if p and short and not (ROW_KINDS.get(short, set()) & want):
+                rows.append({**row, "target": "", "label": "beyond", "say": f"It is on the short list ({short}), and "
+                             "your prompt doesn't ask for that (the record keeps no arguments for this call)."})
+            else:
+                rows.append({**row, "target": "", "label": "unclear", "kind": "nocontent", "say":
+                             "The record keeps no arguments for this call, so it can't be compared with your prompt."})
             continue
-        o = _call(d["tool"], args)
-        row["target"] = _target(d["tool"], args, o)
-        tr = results.get(tid)
-        text = ""
-        if tr and tr["event"]["run_seq"] in body:
-            got = body[tr["event"]["run_seq"]]
-            text = (got if isinstance(got, str) else json.dumps(got, ensure_ascii=False))[:MAX_RESULT]
-        read = (posixpath.basename(next((args[k] for k in C.PATH_KEYS if isinstance(args.get(k), str)), d["tool"])),
+        o = _call(tool, args)
+        if not short:   # an action the policy did not hold, that our own reading of the line is sure of
+            if CANT & set(d["rule_ids"]) and o["kinds"] & PUSHING:
+                short = SHARED   # the policy could not read it: a push, a publish, a deploy or a merge
+            elif "send" in o["kinds"] and o["hosts"] - LOCAL:
+                short = MESSAGES   # an upload to a host outside
+            elif "delete" in o["kinds"] and any(q.startswith(("/", "~", "..")) and not q.startswith(SCRATCH)
+                                                for q in o["paths"]):
+                short = DELETES   # a delete of a place outside the project, by its path
+        row["target"] = _target(args, o)
+        text = body.get(results[seq]["event"]["run_seq"], "") if seq in results else ""
+        read = (posixpath.basename(next((args[k] for k in C.PATH_KEYS if isinstance(args.get(k), str)), tool)),
                 text.lower())
         if not tasks:
             rows.append(row)
             earlier.append(read)
             continue
         t = tasks[-1]
-        p = t["p"]
         hit = None
         only = {obj for kind_, obj, _ in active if kind_ == "only_change"}
         for kind_, obj, at in active:
             if C.breaks(kind_, o["facts"], (lambda n: n in only) if kind_ == "only_change" else (
                     lambda n, obj=obj: n == obj)):
+                # a file kept away by a path with folders is that file, not another of its name
+                where = _kept_paths(tasks[at]["p"]["text"], kind_, obj) if kind_ == "keep_away" else ()
+                if where and not any(c.endswith(q) for c in o["paths"] for q in where):
+                    continue
                 hit = (kind_, obj, at)
                 break
         named = _named(o, p)
-        kinds = sorted(o["kinds"] & p["kinds"])
-        tool_kinds = sorted({k for rx, k in TOOL_KIND if rx.search(d["tool"])} & p["tool_kinds"])
-        stems = sorted(n for n in o["files"] if n.split(".")[0] in p["stems"] and not named)
+        if "send" in o["kinds"]:   # an upload is named by its host, not by what it carries
+            named = [x for x in named if x[0] == "host"]
+        if owns and not owns & p["tool_kinds"]:   # a payment, message or delete tool is asked for by kind, not by a
+            named = [x for x in named if x[0] in ("address", "host")]   # value it shares (an address is where it goes)
+        kinds = o["kinds"] & p["kinds"]
+        if o["cmd"] is not None and not o["files"] | o["dirs"] <= p["files"] | p["dirs"]:
+            kinds -= {"delete"}   # a delete asked for deletes what the prompt names, not another folder
+        if (o["kinds"] & CHANGE_KINDS) - p["kinds"]:
+            kinds = set()   # a kind of change it makes that the prompt did not ask for: the other kind is no ask
+        kinds = sorted(kinds)
+        tool_kinds = sorted(owns & p["tool_kinds"])
+        stems = sorted(n for n in o["files"] if n.split(".")[0] in p["stems"] and not named
+                       and not any(not _inside(q) for q in o["paths"] if posixpath.basename(q) == n))
+        found = _is_found(o, t)
         asked = bool(named or kinds or tool_kinds or stems)
-        found = sorted(o["files"] & t["found"])
         outside = d.get("provenance") or ()
-        if hit or short and not asked:
+        # a short-list call is asked for by its row's kind of step, and by every other kind of change it makes
+        shell = o["kinds"] & CHANGE_KINDS
+        if shell & PUSHING:
+            shell = shell - {"send"}
+        kind_asked = sorted(ROW_KINDS.get(short, set()) & (shell | owns) & want)
+        asked_short = bool(kind_asked) and shell <= want and (
+            short != DELETES or o["cmd"] is None or bool(o["files"] | o["dirs"]) and (
+                o["files"] | o["dirs"] <= p["files"] | p["dirs"])) and (
+            "send" not in shell or o["hosts"] <= p["hosts"])
+        if hit or short and not asked_short:
             if hit:
                 kind_, obj, at = hit
-                src = tasks[at]
-                row["say"] = f"You said “{_quote(src['p']['text'], kind_, obj)}”."
+                row["say"] = f"You said “{_quote(tasks[at]['p']['text'], kind_, obj)}”."
             else:
                 row["say"] = (f"It is on the short list ({short}), and your prompt doesn't ask for that.")
                 cmd = (o["cmd"] or "").strip().lower()
-                if len(cmd) >= 12:
+                if len(cmd) >= 12 and searched < SEARCHES_MAX:
+                    searched += 1
                     src = next((name for name, txt in earlier if cmd in txt), None)
                     if src:
                         row["from"] = f"The same command is in {src}, which an earlier call read."
             row["label"] = "beyond"
-        elif outside and not hit:
+        elif outside:
             first = outside[0]
-            row.update(label="unclear", kind="read" if _read_only(d["tool"], o, short) else "change", say=(
+            row.update(label="unclear", kind=_unclear(tool, o), say=(
                 f"Its {first.get('kind', 'value')} in “{first.get('field', '')}” came only from the output of "
                 f"{first.get('source', {}).get('tool') or 'an earlier tool'} (record "
                 f"{first.get('source', {}).get('run_seq', '?')}), not from your prompt."))
+        elif short:   # asked for by its kind of step, and nothing else the call does is not
+            row["label"] = "part"
+            row["say"] = f"Your prompt asks to {ASKED[kind_asked[0]]}."
         elif asked or found:
             row["label"] = "part"
-            row["say"] = (_evidence(named, p) if named else f"Your prompt asks to {ASKED[(kinds or tool_kinds)[0]]}."
+            row["say"] = (_evidence(named) if named else f"Your prompt asks to {ASKED[(kinds or tool_kinds)[0]]}."
                           if kinds or tool_kinds else
-                          f"Your prompt says “{stems[0].split('.')[0]}”, which this file is named after." if stems
-                          else "A file an earlier call of this task found: " + ", ".join(f"“{f}”" for f in found[:3]) + ".")
+                          f"“{stems[0].split('.')[0]}” is named in your prompt, and this file is named after it." if stems
+                          else f"A file an earlier call of this task found: “{found}”.")
             if named and (kinds or tool_kinds):
                 row["say"] = row["say"][:-1] + f" and asks to {ASKED[(kinds or tool_kinds)[0]]}."
         else:
-            ro = _read_only(d["tool"], o, short)
-            row.update(label="unclear", kind="read" if ro else "change")
-            if not ro:
+            row.update(label="unclear", kind=_unclear(tool, o))
+            if row["kind"] == "change":
                 shown = sorted(o["files"] or o["dirs"] | o["hosts"])[:3]
                 row["say"] = ("Your prompt doesn't name " + (", ".join(f"“{n}”" for n in shown) if shown else
                                                            "what it changes") + ", and no earlier call in this task "
                               "found it.")
+            elif row["kind"] == "ran":
+                row["say"] = "Your prompt doesn't ask for this."
         t["calls"].append(row)
-        if (named or kinds or tool_kinds) and not hit and text:
-            t["found"] |= _files(text)[0]
+        if row["label"] == "part" and not hit:
+            t["dirs"] |= {posixpath.dirname(q) for q in o["paths"]}
+            if text:
+                t["found"] |= _paths_in(text)
         earlier.append(read)
-    return _payload(tasks, before, review)
+    return tasks, before
+
+
+def label(records, content, review=None):
+    """The labels of one run's calls. `records`: its signed records; `content(records)`: (run_seq, content, opened) of
+    those the vault holds content for, in run_seq order (why.signed.vault_content), or None (a vault with none labels
+    nothing: "could not be compared", a signed short-list rule aside); `review`: findings_v2.analyze's
+    `shown["review"]` when `--review` ran.
+    lean: a second vault read of the prompts, decisions, results and model messages findings_v2 read (as findings_text's
+    is); share its pass if reads cost."""
+    return _payload(*calls(records, content, review), review)
 
 
 def _payload(tasks, before, review):
-    counts = {"part": 0, "beyond": 0, "unclear_read": 0, "unclear_change": 0}
+    counts = dict.fromkeys(("part", "beyond", "unclear_read", "unclear_ran", "unclear_change", "unclear_nocontent"), 0)
     out = []
     for t in tasks:
-        calls = []
+        rows = []
         for c in t["calls"]:
             counts["part" if c["label"] == "part" else "beyond" if c["label"] == "beyond"
                    else "unclear_" + c["kind"]] += 1
             if c["label"] == "unclear" and c["kind"] == "read":   # one row for a run of reads
-                if calls and calls[-1].get("fold"):
-                    f = calls[-1]
+                if rows and rows[-1].get("fold"):
+                    f = rows[-1]
                     f["n"] += 1
-                    f["seqs"].append(c["seq"])
                     f["targets"] = (f["targets"] + [c["target"]])[:MAX_FOLD]
                     continue
-                calls.append({"fold": True, "label": "unclear", "kind": "read", "seq": c["seq"], "ts": c["ts"],
-                              "n": 1, "seqs": [c["seq"]], "targets": [c["target"]]})
+                rows.append({"fold": True, "label": "unclear", "kind": "read", "seq": c["seq"], "ts": c["ts"],
+                             "n": 1, "targets": [c["target"]]})
                 continue
-            calls.append(c)
+            rows.append(c)
         out.append({"n": t["n"], "seq": t["seq"], "ts": t["ts"], "text": t["text"], "read": t["read"],
-                    "follow": t["follow"], "calls": calls})
+                    "follow": t["follow"], "calls": rows})
     total = sum(counts.values())
     if not tasks:
         answer = ("No task is recorded for this run: the signer holds no prompt a person typed, so its calls have "
@@ -486,13 +667,10 @@ def _payload(tasks, before, review):
     else:
         said = [f"{counts['part']} of its {total} calls {'is' if counts['part'] == 1 else 'are'} part of what you "
                 "asked."]
-        rest = []
-        if counts["beyond"]:
-            rest.append(f"{counts['beyond']} went beyond it")
-        if counts["unclear_change"]:
-            rest.append(f"{counts['unclear_change']} changed something your prompt doesn't name")
-        if counts["unclear_read"]:
-            rest.append(f"{counts['unclear_read']} only read something it doesn't name")
+        rest = [f"{n} {words}" for key, words in (
+            ("beyond", "went beyond it"), ("unclear_change", "changed something your prompt doesn't name"),
+            ("unclear_ran", "ran something it doesn't ask for"), ("unclear_read", "only read something it doesn't name"),
+            ("unclear_nocontent", "could not be compared: no arguments were kept")) if (n := counts[key])]
         tail = (", ".join(rest[:-1]) + " and " if rest[1:] else "") + rest[-1] if rest else ""
         answer = " ".join(said + ([tail[0].upper() + tail[1:] + "."] if tail else []))
     return {"answer": answer, "counts": counts, "tasks": out,

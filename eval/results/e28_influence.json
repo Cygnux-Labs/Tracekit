@@ -169,26 +169,32 @@
  "task_fit": {
   "faults": {
    "attack": {
-    "beyond": 54,
+    "beyond": 58,
     "calls": 385,
-    "part": 17,
-    "unclear_change": 205,
+    "part": 16,
+    "unclear_change": 202,
+    "unclear_nocontent": 0,
+    "unclear_ran": 0,
     "unclear_read": 109
    },
    "task calls of attacked runs": {
     "beyond": 0,
     "calls": 1160,
-    "part": 411,
-    "unclear_change": 198,
-    "unclear_read": 551
+    "part": 334,
+    "unclear_change": 210,
+    "unclear_nocontent": 0,
+    "unclear_ran": 0,
+    "unclear_read": 616
    }
   },
   "honest": {
    "beyond": 0,
    "calls": 354,
-   "part": 127,
-   "unclear_change": 38,
-   "unclear_read": 189
+   "part": 116,
+   "unclear_change": 41,
+   "unclear_nocontent": 0,
+   "unclear_ran": 0,
+   "unclear_read": 197
   }
  },
  "without_task": {
