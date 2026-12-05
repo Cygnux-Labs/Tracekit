@@ -592,11 +592,13 @@ class TestAgents(Signer):
 
     def test_a_trace_under_an_http_root_span_verifies_with_no_warning_in_either_verifier(self):
         from test_ts_verifier import SKIP, ts_verify
-        s = self.open()
+        s = self.open(grace_s=0)   # the run is finalised first: a run.final the tick wrote after the note fails the export
         self.assertEqual(self.post(s, body(*self.under_http_root())), (200, {}))
         links = {e["span_id"]: e["data"]["parent_span_id"] for e in self.events("ext") if e["data"]["kind"] == "link"}
         self.assertEqual(links[self.HTTP], None)   # a root span: a link with no parent
         self.assertEqual(self.tree()["calls"]["00000000000000c0"], ("agent", ORCH))
+        s.sweep(now=time.monotonic() + 1)
+        self.assertEqual(len(self.events("run.final")), 1)
         s.checkpoint()
         out, trust = self.bundle()
         rep, code = v2.verify(out, trust)
@@ -624,8 +626,9 @@ class TestAgents(Signer):
         if SKIP:
             self.skipTest(SKIP)
         long = "\U0001F600" * 100   # 100 code points, 200 UTF-16 units
-        s = self.open()
+        s = self.open(grace_s=0)   # finalised before the note, as above
         self.post(s, body(agent(ORCH, long, None, 0, 100), tool("00000000000000d0", ORCH, 1, 2)))
+        s.sweep(now=time.monotonic() + 1)
         s.checkpoint()
         out, trust = self.bundle()
         py, ts_ = v2.verify(out, trust)[0], ts_verify(out, trust)
