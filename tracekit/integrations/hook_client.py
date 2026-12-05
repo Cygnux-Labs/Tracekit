@@ -178,7 +178,7 @@ def fallback(stdin, argv, d=None):
         r, w = os.pipe()
         try:
             child = os.fork()
-        except OSError:
+        except (OSError, ValueError):
             os.close(r)
             os.close(w)
             import tempfile
@@ -350,11 +350,14 @@ def main(argv):
 
 def _windows_fallback(stdin, argv):
     """Run the original fallback command with binary stdin and inherited environment."""
-    import subprocess
     try:
+        import subprocess
         return subprocess.run(argv, input=stdin, check=False).returncode
-    except OSError as exc:
-        write(2, f"[tracekit] could not run hook fallback ({type(exc).__name__})\n".encode())
+    except (ImportError, OSError) as exc:
+        try:
+            write(2, f"[tracekit] could not run hook fallback ({type(exc).__name__})\n".encode())
+        except (OSError, ValueError):
+            pass
         return 1
 
 
@@ -418,9 +421,15 @@ def _windows_main(argv):
 
     def failed():
         if args and args[0] == "PreToolUse":
-            write(2, b"[tracekit] the Windows hook helper ended before it answered; call blocked\n")
+            try:
+                write(2, b"[tracekit] the Windows hook helper ended before it answered; call blocked\n")
+            except (OSError, ValueError):
+                pass
             return 2
-        write(2, b"[tracekit] the Windows hook helper ended before it answered; the hook did not run to its end\n")
+        try:
+            write(2, b"[tracekit] the Windows hook helper ended before it answered; the hook did not run to its end\n")
+        except (OSError, ValueError):
+            pass
         return 1
 
     def safe_note(why):

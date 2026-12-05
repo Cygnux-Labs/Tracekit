@@ -73,6 +73,27 @@ class WindowsClient(unittest.TestCase):
                     result = hook_client._windows_main([event, "--", *self.fallback_argv])
                 self.assertEqual(result, expected)
 
+    def test_lost_pretooluse_reply_stays_blocked_when_stderr_is_closed(self):
+        integrations = sys.modules["tracekit.integrations"]
+        with mock.patch.dict(os.environ, {hook_client.ON: "1"}), \
+                mock.patch.dict(sys.modules, {"msvcrt": types.SimpleNamespace(setmode=lambda *_: None)}), \
+                mock.patch.object(hook_client, "read_stdin", return_value=b"payload"), \
+                mock.patch.object(hook_client, "runtime_dir", return_value="C:/runtime"), \
+                mock.patch.object(integrations, "hook_windows_pipe", types.SimpleNamespace(), create=True), \
+                mock.patch.object(hook_client, "write", side_effect=ValueError("closed stderr")), \
+                mock.patch.object(hook_windows_protocol, "dispatch", side_effect=lambda *callbacks: callbacks[6]()):
+            result = hook_client._windows_main(["PreToolUse", "--", *self.fallback_argv])
+
+        self.assertEqual(result, 2)
+
+    def test_fallback_import_error_returns_failure(self):
+        with mock.patch.dict(sys.modules, {"subprocess": None}), \
+                mock.patch.object(hook_client, "write") as write:
+            result = hook_client._windows_fallback(None, self.fallback_argv)
+
+        self.assertEqual(result, 1)
+        write.assert_called_once()
+
     def test_opt_out_runs_real_fallback_with_binary_stdin(self):
         script = os.path.join(os.path.dirname(os.path.dirname(__file__)),
                               "tracekit", "integrations", "hook_client.py")
