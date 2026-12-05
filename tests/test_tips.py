@@ -1678,10 +1678,10 @@ class Codex(unittest.TestCase):
         t = agents[sid]["steps"][0]
         self.assertEqual((t["src"], tips._counts(t)), ("codex", (0, 250, 40_000, 3_000)))
 
-    def hook_run(self, run, calls):
-        """The signed records of a Codex hook's run `run` (its id isn't the session's): one response per (response id,
-        cached tokens, seconds after the session's first record the hook signed it)."""
-        return rows(v2rec(1, "run.registered", {"agent": {"name": "codex"}}, run=run),
+    def hook_run(self, run, calls, name="codex"):
+        """The signed records of a hook's run `run` (agent `name`; its id isn't the session's): one response per
+        (response id, cached tokens, seconds after the session's first record the hook signed it)."""
+        return rows(v2rec(1, "run.registered", {"agent": {"name": name}}, run=run),
                     *(v2rec(2 + n, "model.exchange",
                             {"exchange_id": rid, "phase": "response", "model": "gpt-6-astra", "upstream": "openai",
                              "usage": {"input_tokens": 0, "output_tokens": 200, "cache_read_tokens": cached,
@@ -1702,6 +1702,35 @@ class Codex(unittest.TestCase):
         # the same response id with other counts counts on its own, as a step with no id of its session's does
         other = tips.build(self.hook_run("run-not-the-session", [("resp_fix_0000", 61_000, 0)]), codex=d, now=NOW)
         self.assertEqual((other["sources"]["signed"]["steps"], other["sources"]["signed"]["also"]["steps"]), (1, 0))
+
+    def test_a_codex_runs_step_of_its_own_session_joins_only_within_match_s(self):
+        """The 3rd review of #1294: with no response id to join by, a Codex run's step joins a step of its own session
+        (the run's key is the session's id) with the same counts only when they are within MATCH_S."""
+        sid, d = self.step()
+        joined = lambda late: tips.build(self.hook_run(sid, [("resp_other", 60_000, late)]), codex=d,   # noqa: E731
+                                         now=NOW)["sources"]["signed"]["also"]["steps"]
+        self.assertEqual((joined(tips.MATCH_S - 1), joined(tips.MATCH_S + 1)), (1, 0))
+
+    def test_only_a_codex_runs_steps_join_a_session_step_by_response_id(self):
+        """The 3rd review of #1294: a step of another agent's run that has a Codex session step's response id and its
+        counts is its own step: the session joins only the records of a Codex run."""
+        _sid, d = self.step()
+        s = tips.build(self.hook_run("run-cc", [("resp_fix_0000", 60_000, 0)], name="claude-code"), codex=d,
+                       now=NOW)["sources"]
+        self.assertEqual((s["signed"]["steps"], s["signed"]["also"]["steps"], s["codex"]["steps"]), (1, 0, 1))
+
+    def test_a_step_joined_by_response_id_takes_no_second_step_of_its_session(self):
+        """The 3rd review of #1294: the second pass (the run's own session, the same counts within MATCH_S) skips a
+        signed step the first took up by response id; it took the session's other step, with the same counts, as well,
+        and one signed step stood for two."""
+        sid = "9f0c9a11-0000-4000-8000-000000000001"
+        d = tmp(self)
+        write_jsonl(os.path.join(d, "2026", "10", "10", "rollout-2026-10-10T09-00-10-9f0c9a11.jsonl"),
+                    rollout(sid) + [usage(0, 60_000), usage(1, 60_000)])
+        agents = tips.read_codex_sessions(d, 0)[0]
+        records = self.hook_run(sid, [("resp_fix_0000", 60_000, 0)])
+        self.assertEqual(tips._same(tips.signed_steps(records, 0), agents), {sid: {0}})
+        self.assertEqual([t["src"] for t in agents[sid]["steps"]], ["signed", "codex"])
 
     def test_a_session_step_joins_one_signed_step(self):
         """Two signed steps of one Codex session (its main lane's and a subagent lane's) with one session step's

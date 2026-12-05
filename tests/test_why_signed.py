@@ -997,6 +997,17 @@ class ImportOrder(unittest.TestCase):
             self.assertEqual(len(self.decisions(late, kept)), 1)
         self.assertEqual(len(self.decisions(("r", "request", {}), ("r", "response", usage))), 1)
 
+    def test_a_streamed_answer_is_a_model_call_with_or_without_content(self):
+        """The 3rd review of #1294: the Vercel AI SDK adapter records a streamed answer as `streamed`, `stop_reason`,
+        `usage` and any `tool_uses`, with no content_digest; an abandoned stream has no stop_reason."""
+        usage = {"usage": {"input_tokens": 100, "output_tokens": 20}}
+        calls = {"text": {"streamed": True, "stop_reason": "stop", **usage}, "abandoned": {"streamed": True, **usage},
+                 "tool call": {"streamed": True, "stop_reason": "tool-calls", **usage,
+                               "tool_uses": [{"id": "c1", "name": "Bash"}]}}
+        for what, more in calls.items():
+            with self.subTest(what):
+                self.assertEqual(len(self.decisions(("x1", "response", more))), 1)
+
     def test_a_call_whose_result_comes_after_a_later_decision_under_its_id_is_kept(self):
         """The 1.7.0 review: decide A, decide B under the same id and attempt, then A's result: A and its result were
         dropped when B came, and the why log showed only B, never run."""

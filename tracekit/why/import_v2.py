@@ -366,9 +366,11 @@ def _result_trust(decision: Dict[str, Any], reasons, engines: Dict[str, Any]) ->
 
 
 def _is_call(ex: List[Dict[str, Any]]) -> bool:
-    """Whether an exchange's records `ex` hold a model call: a response, with a request, content, a tool use or an error."""
+    """Whether an exchange's records `ex` hold a model call: a response, with a request, content, a tool use, an error,
+    or a stop reason or streaming (the Vercel AI SDK adapter's streamed answer has no content_digest)."""
     return any(x.get("phase") != "request" for x in ex) and any(
-        x.get("phase") == "request" or x.get("content_digest") or x.get("tool_uses") or x.get("error") for x in ex)
+        x.get("phase") == "request"
+        or any(x.get(k) for k in ("content_digest", "tool_uses", "error", "stop_reason", "streamed")) for x in ex)
 
 
 def convert(recs: List[Dict[str, Any]], out_dir: str, reasons: Dict[str, Dict[str, Dict[str, str]]]) -> str:

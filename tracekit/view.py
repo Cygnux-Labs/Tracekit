@@ -968,9 +968,10 @@ class Translator(observe.Translator):
             self.requested[key] = observe._epoch(e.get("ts"))
         for r in out:
             r["v2"] = x
-            if r["event"] == "tk_model" and not (d.get("content_digest") or d.get("tool_uses") or d.get("error")):
+            if r["event"] == "tk_model" and not any(
+                    d.get(k) for k in ("content_digest", "tool_uses", "error", "stop_reason", "streamed")):
                 # a response's usage alone, signed after the response (Codex's late token record): it answered with
-                # no message, not with no tool calls
+                # no message, not with no tool calls; a streamed answer has a stop_reason or `streamed`
                 r["text"] = r["text"].replace(" · no tool calls", " · usage only: no message or tool call in record", 1)
             if gateway and r["event"] == "tk_model" and key in self.requested:
                 r["started"] = self.requested.pop(key)

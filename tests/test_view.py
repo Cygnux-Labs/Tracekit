@@ -1015,6 +1015,20 @@ class Translate(unittest.TestCase):
                                                                     "usage": usage}))
         self.assertEqual([r["text"] for r in v1], ["model m · no tool calls · 16097 in / 38 out tok"])
 
+    def test_a_streamed_answer_is_not_a_usage_only_record(self):
+        """The 3rd review of #1294: the Vercel AI SDK adapter's streamed answer has no content_digest, but it has a stop
+        reason (an abandoned stream, `streamed`) and is a response, not a usage record."""
+        usage = {"input_tokens": 16000, "cache_read_tokens": 97, "output_tokens": 38}
+        text = lambda **more: [r["text"] for r in self.feed(v2rec(1, "model.exchange", {  # noqa: E731
+            "phase": "response", "model": "m", "exchange_id": "x", "usage": usage, "streamed": True, **more}))
+            if r["event"] == "tk_model"]
+        for what, more, row in (("text", {"stop_reason": "stop"}, "model m stop · no tool calls"),
+                                ("abandoned", {}, "model m · no tool calls"),
+                                ("tool call", {"stop_reason": "tool-calls", "tool_uses": [{"id": "c", "name": "Bash"}]},
+                                 "model m tool-calls · Bash")):
+            with self.subTest(what):
+                self.assertEqual(text(**more), [row + " · 16097 in / 38 out tok"])
+
     def test_review_counts_a_run_and_points_at_its_first_records(self):
         recs = [v2rec(1, "run.registered", {"agent": {"name": "a"}}),
                 v2rec(2, "policy.decision", {"decision": "allow"}), v2rec(3, "policy.decision", {"decision": "deny"}),

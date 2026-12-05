@@ -406,7 +406,7 @@ def read_codex_sessions(root, since):
                     if at is None or at.timestamp() < since:
                         continue
                     if isinstance(rid, str):
-                        if rid in seen:   # a resumed file repeats its earlier responses: each counts once
+                        if rid in seen:   # a response id seen twice in a file counts once
                             continue
                         seen.add(rid)
                     s = _step(at.timestamp(), rid if isinstance(rid, str) else None, model, "codex")
