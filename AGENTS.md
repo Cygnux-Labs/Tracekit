@@ -12,7 +12,7 @@
 
 Tamper-evident tracing for AI agents: every tool call is recorded as an Ed25519-signed, hash-chained event by a signer
 the agent can't control, checkpointed to witnesses, gated by a policy engine, and exported as offline-verifiable `.tkb`
-bundles. Today's code (1.6) has two generations: the v1 laptop path (tracekitd, the
+bundles. Today's code has two generations: the v1 laptop path (tracekitd, the
 JSONL ledger, Claude Code / Codex / Cursor / Gemini / OpenCode / Kilo Code / goose / Qwen Code / Factory Droid / Antigravity / Crush / Devin / Cline / gptme / OpenHands / Copilot CLI / CodeBuddy Code / jcode / Kiro CLI hooks) and the v2 signer service for server-hosted agents (evidence
 format v2 at 1.4, signer-side policy, detection and containment, custody through the executor and MCP gateway, egress
 observation), with Python and TypeScript SDKs and framework integrations. [HIGH CONFIDENCE — read
