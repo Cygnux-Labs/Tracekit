@@ -78,7 +78,7 @@ class Mapping(HarnessCase):
         super().setUp()
         # the held cases are approved while the hook waits (as Slack or the viewer would): the waiting setting
         os.environ[claude_code.WAIT_ENV] = str(claude_code.APPROVAL_WAIT_S)
-        self.decision, self.sent, self.observed, self.models, mutex = "allow", [], [], [], threading.Lock()
+        self.decision, self.sent, self.observed, self.observe_frames, self.models, mutex = "allow", [], [], [], [], threading.Lock()
         self.signer = FakeSigner(lambda tool, args: (self.decision, [] if self.decision == "allow" else ["R-1"]))
 
         def handle(identity, frame):
@@ -87,6 +87,7 @@ class Mapping(HarnessCase):
                     self.sent.append({k: frame[k] for k in ("tool", "tool_call_id", "args")})
                 if frame["method"] == "observe":
                     self.observed.append(frame["value"])
+                    self.observe_frames.append({k: frame[k] for k in ("source", "trust", "value")})
                 if frame["method"] == "model_event":
                     self.models.append(dict(frame))
                 return getattr(self.signer, frame.pop("method"))(frame)
@@ -975,6 +976,121 @@ class Mapping(HarnessCase):
         results = [e["data"] for e in run["events"] if e["type"] == "tool.result"]
         self.assertEqual([r["tool_call_id"] for r in results], calls[1:])
         self.assertEqual([s["tool"] for s in self.sent], ["Bash"] * 3)
+
+    def test_droid_subagent_stop_records_its_report_without_a_decision(self):
+        for sid, extra, lines in (
+                ("droid-sub-result", {"task_result": "fixed the parser"}, ("task: parser task", "result: fixed the parser")),
+                ("droid-sub-error", {"task_error": "worker crashed"}, ("task: parser task", "error: worker crashed")),
+                ("droid-sub-both", {"task_error": "worker crashed", "task_result": "partial result"},
+                 ("task: parser task", "error: worker crashed", "result: partial result")),
+                ("droid-sub-no-task", {"task_name": None, "task_result": "fixed the parser"},
+                 ("result: fixed the parser",)),
+                ("droid-sub-task", {}, ("task: parser task",)),
+                # a value that isn't text is recorded as its JSON, keys sorted and non-ASCII kept
+                ("droid-sub-json", {"task_error": ["timeout", 3], "task_result": {"tests": 12, "état": "ok"}},
+                 ("task: parser task", 'error: ["timeout", 3]', 'result: {"tests": 12, "état": "ok"}'))):
+            with self.subTest(extra=extra):
+                before = len(self.observe_frames)
+                got = self.hook("droid", {"session_id": sid, "hook_event_name": "SubagentStop",
+                                           "task_name": "parser task", **extra})
+                self.assertEqual(got, (0, "", ""))
+                state = claude_code._load(claude_code._state(sid))
+                self.assertIsNotNone(state)
+                run = self.signer._runs[state["run_id"]]
+                records = [e["data"] for e in run["events"] if e["type"] == "input.observed"]
+                self.assertTrue(records)
+                self.assertEqual([(r["source"], r["trust"]) for r in records],
+                                 [("droid:SubagentStop", "untrusted")])
+                frames = self.observe_frames[before:]
+                self.assertTrue(frames)
+                self.assertEqual([(f["source"], f["trust"]) for f in frames],
+                                 [("droid:SubagentStop", "untrusted")])
+                self.assertEqual("".join(frames[0]["value"]), "\n".join(lines))
+
+    def test_droid_subagent_stop_keeps_an_error_before_bounding_a_long_result(self):
+        limit = claude_code.FRAME_TEXT + 32
+        result = "result-start " + "x" * (limit + claude_code.FRAME_TEXT)
+        value = "task: long task\nerror: worker crashed\nresult: " + result
+        expected = list(claude_code._observe_values([value], limit))
+        before = len(self.observe_frames)
+        with mock.patch.object(claude_code, "MAX_HARNESS_TEXT", limit):
+            got = self.hook("droid", {"session_id": "droid-sub-long", "hook_event_name": "SubagentStop",
+                                      "task_name": "long task", "task_result": result,
+                                      "task_error": "worker crashed"})
+        self.assertEqual(got, (0, "", ""))
+        state = claude_code._load(claude_code._state("droid-sub-long"))
+        run = self.signer._runs[state["run_id"]]
+        records = [e["data"] for e in run["events"] if e["type"] == "input.observed"]
+        frames = self.observe_frames[before:]
+        values = [f["value"] for f in frames if f["source"] == "droid:SubagentStop"]
+        self.assertEqual(values, expected)
+        self.assertTrue(values[0][0].startswith(
+            "task: long task\nerror: worker crashed\nresult: result-start "))
+        self.assertIn("error: worker crashed", "".join(part for frame in values for part in frame))
+        self.assertLessEqual(sum(map(len, (part for frame in values for part in frame))),
+                             limit + claude_code.FRAME_OVERLAP * len(values))
+        cut = [f for f in frames if f["source"] == "droid:harness-cut"]
+        self.assertEqual([(f["trust"], f["value"]) for f in cut],
+                         [("untrusted", f"Harness text was cut after {limit} characters (SubagentStop).")])
+        self.assertEqual(records[-1]["source"], "droid:harness-cut")
+        self.assertEqual([e["data"]["kind"] for e in run["events"] if e["type"] == "capture.gap"],
+                         ["client_counter_gap"])
+
+    def test_droid_subagent_stop_sends_later_frames_and_cut_after_one_frame_fails(self):
+        limit = claude_code.FRAME_TEXT + 32
+        result = "x" * (limit + claude_code.FRAME_TEXT)
+        report = "task: long task\nresult: " + result
+        expected = list(claude_code._observe_values([report], limit))
+        real, attempted = claude_code._run, []
+
+        def run(*args, **kwargs):
+            if kwargs.get("send") == "observe":
+                attempted.append(kwargs)
+                if kwargs.get("source") == "droid:SubagentStop" and len(attempted) == 1:
+                    raise RuntimeError("first frame failed")
+            return real(*args, **kwargs)
+
+        with mock.patch.object(claude_code, "MAX_HARNESS_TEXT", limit), \
+                mock.patch.object(claude_code, "_run", side_effect=run):
+            got = self.hook("droid", {"session_id": "droid-sub-one-fail", "hook_event_name": "SubagentStop",
+                                      "task_name": "long task", "task_result": result})
+        self.assertEqual(got, (1, "", "[tracekit] hook error (RuntimeError: first frame failed); "
+                                  "event not recorded\n"))
+        report_attempts = [item["value"] for item in attempted if item["source"] == "droid:SubagentStop"]
+        self.assertEqual(report_attempts, expected)
+        self.assertEqual(attempted[-1]["source"], "droid:harness-cut")
+        self.assertEqual(attempted[-1]["skip"], 1)
+
+    def test_droid_subagent_stop_with_no_report_does_not_register_a_run(self):
+        sid = "droid-sub-empty"
+        with mock.patch.object(claude_code, "_run", side_effect=AssertionError("must not register")) as sent:
+            got = self.hook("droid", {"session_id": sid, "hook_event_name": "SubagentStop",
+                                      "task_name": None, "task_error": None, "task_result": None})
+        self.assertEqual(got, (0, "", ""))
+        sent.assert_not_called()
+        self.assertFalse(os.path.exists(claude_code._state(sid)))
+
+    def test_droid_subagent_stop_signer_outage_is_non_blocking_and_reported(self):
+        os.environ["TRACEKIT_SIGNER"] = os.path.join(os.environ["HOME"], "nowhere.sock")
+        code, out, err = self.hook("droid", {"session_id": "droid-sub-down", "hook_event_name": "SubagentStop",
+                                              "task_name": "parser task", "task_result": "done"})
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("signer unreachable (", err)
+        self.assertIn("event not recorded", err)
+
+    def test_droid_subagent_stop_observe_error_is_non_blocking_and_reported(self):
+        real = claude_code._run
+
+        def run(*args, **kwargs):   # the observe fails in the hook's own process, not in the fake signer's thread
+            if kwargs.get("send") == "observe":
+                raise RuntimeError("boom")
+            return real(*args, **kwargs)
+
+        with mock.patch.object(claude_code, "_run", side_effect=run) as sent:
+            got = self.hook("droid", {"session_id": "droid-sub-fail", "hook_event_name": "SubagentStop",
+                                      "task_name": "parser task", "task_result": "done"})
+        self.assertIn("observe", [c.kwargs.get("send") for c in sent.call_args_list])
+        self.assertEqual(got, (1, "", "[tracekit] hook error (RuntimeError: boom); event not recorded\n"))
 
     def test_droid_a_held_call_waits_for_approval(self):
         self.decision = "ask"
@@ -2032,8 +2148,8 @@ class Installer(unittest.TestCase):
                     cmds = [h["command"] if "command" in h else h["hooks"][0]["command"] for h in hooks]
                     self.assertEqual({agent_hooks._version(c) for c in cmds}, {"v2"})
                     # Cursor and Crush: and what their model said; agy and Copilot: their tool events only
-                    self.assertEqual(len(cmds), {"cursor": 8, "crush": 6, "qwen": 6, "codebuddy": 6, "antigravity": 2,
-                                                 "copilot": 3}.get(harness, 5))
+                    self.assertEqual(len(cmds), {"cursor": 8, "crush": 6, "qwen": 6, "codebuddy": 6, "droid": 6,
+                                                 "antigravity": 2, "copilot": 3}.get(harness, 5))
                     cmd = cmds[0]
                     self.assertIn(" -I ", cmd)
                     # PowerShell can't start a quoted first word; Cursor, Droid and Crush don't use it (Crush runs hooks
