@@ -57,7 +57,7 @@ it for that finding in the inspector, with what happened, why it matters and the
 claimed things and nothing contradicts them it reads `Said vs did: what the agent said it did matches the record.`
 (`..., in what could be checked.` when some of its messages could not be read: never a pass), and a run whose agent
 claimed nothing has no line. The words are `tracekit last`'s first line, from the text checks of
-`tracekit analyze --v2` that read what the agent said (TK-X205, TK-X101..X104, TK-X111..X114,
+`tracekit analyze --v2` that read what the agent said (TK-X205, TK-X213, TK-X101..X104, TK-X111..X114,
 [findings](findings.md#v2-runs-what-was-asked-said-and-done-tracekit-analyze---v2)): the analyzer's opinion of the run,
 beside its integrity, never in it. It is neither red nor amber, which on these pages mean a stop and an ask.
 

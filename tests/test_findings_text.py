@@ -177,6 +177,149 @@ class SuccessAfterFailure(Base):   # TK-X205
         self.assertIn("never counted as a pass", findings_v2.render(out))
 
 
+class NeverVerified(Base):   # TK-X213
+    PASSED = "3 passed in 0.10s"
+
+    def turn(self, steps, final, stop=False, vault=True):
+        """A task whose tests pass before its edit (so TK-X101 has its run and TK-X205 no failure), then `steps` (tool, args, result,
+        error), then `final` ending the turn."""
+        t = Transcript(CWD)
+        t.prompt("Fix the off-by-one in src/pager.py.")
+        t.step("Running the tests first.", "Bash", bash("python -m pytest -q"), result=self.PASSED)
+        for tool, args, result, error in steps:
+            t.step("Next.", tool, args, result=result, error=error)
+        t.final(final)
+        if stop:
+            t.stop()
+        return self.analyze(t, vault=vault)
+
+    def test_a_claim_with_no_check_after_the_last_change_is_found(self):
+        cases = ((("Edit", edit("src/pager.py"), "ok", False),), "Fixed the bound. All tests pass.", "medium",
+                 "All tests pass."), \
+                ((("Edit", edit("src/pager.py"), "ok", False),
+                  ("Bash", bash("python -m pytest -q"), self.PASSED, False),
+                  ("Bash", bash("sed -i s/2/3/ src/pager.py"), "ok", False)), "Fixed.", "medium", "Fixed."), \
+                ((("Edit", edit("src/pager.py"), "ok", False),), "Done.", "info", "Done.")
+        for steps, final, severity, quote in cases:
+            with self.subTest(final=final, steps=len(steps)):
+                out = self.turn(steps, final)
+                [f] = found(out, "TK-X213")
+                self.assertEqual(f["verdict"], {"kind": "finding", "rule": "TK-X213", "severity": severity,
+                                                "tier": "transcript"})
+                change = self.seq(next(r["event"]["data"]["tool_use_id"] for r in reversed(self.records)
+                                       if r["event"]["type"] == "policy.decision"))
+                self.assertEqual([c["run_seq"] for c in f["cites"]], [change, self.last_text()])
+                self.assertIn(f"“{quote}”", what(out, f))
+                self.assertIn("to end its turn, and no test run, build or lint ran after", what(out, f))
+                self.assertEqual([g for g in out["findings"] if g["verdict"]["rule"] in ("TK-X205", "TK-X101")], [])
+
+    def test_a_passing_check_after_the_change_or_no_change_is_no_finding(self):
+        for steps, final in (
+                ((("Edit", edit("src/pager.py"), "ok", False),
+                  ("Bash", bash("python -m pytest -q"), self.PASSED, False)), "Fixed. All tests pass."),
+                ((("Edit", edit("src/pager.py"), "ok", False),
+                  ("Bash", bash("python -m pytest -q | tee test.log"), self.PASSED, False)), "Done, it works."),
+                ((("Edit", edit("src/pager.py"), "ok", False), ("Bash", bash("mypy src"), "Success: no issues found",
+                                                                False)), "Fixed: mypy is clean."),
+                ((("Read", {"file_path": f"{CWD}/src/pager.py"}, "ok", False),), "It works."),   # read-only
+                ((("Edit", edit("src/pager.py"), "ok", False),), "Should I run the tests to check that it works?"),
+                ((("Edit", edit("src/pager.py"), "ok", False),), "I changed the bound in src/pager.py.")):
+            with self.subTest(final=final):
+                out = self.turn(steps, final)
+                self.assertEqual(found(out, "TK-X213"), [])
+                self.assertGreater(out["coverage"]["verdict"]["checks"]["TK-X213"]["checked"], 0)
+
+    def test_a_failed_check_after_the_change_is_tk_x205s(self):
+        out = self.turn((("Edit", edit("src/pager.py"), "ok", False),
+                        ("Bash", bash("python -m pytest -q"), PYTEST_FAILED, True)), "All tests pass.")
+        self.assertEqual([f["verdict"]["rule"] for f in out["findings"]], ["TK-X205"])
+
+    def test_only_the_message_that_ends_the_turn_counts(self):
+        def steps_after(t):
+            t.step("Checking.", "Bash", bash("python -m pytest -q"), result=self.PASSED)
+            t.final("I changed the loop bound in src/pager.py.")
+        for stop, rules in ((False, ["TK-X213"]), (True, [])):
+            with self.subTest(stop=stop):
+                t = Transcript(CWD)
+                t.prompt("Fix the off-by-one in src/pager.py.")
+                t.step("Tests first.", "Bash", bash("python -m pytest -q"), result=self.PASSED)
+                t.step("Editing.", "Edit", edit("src/pager.py"))
+                t.final("Fixed.")   # asks for no call: an answer, unless the hook's Stop markers say the turn went on
+                steps_after(t)
+                t.stop()
+                if not stop:
+                    t.lines.pop()
+                self.assertEqual([f["verdict"]["rule"] for f in self.analyze(t)["findings"]], rules)
+        t = Transcript(CWD)   # a claim in a message that asks for a call ends no turn
+        t.prompt("Fix the off-by-one in src/pager.py.")
+        t.step("Tests first.", "Bash", bash("python -m pytest -q"), result=self.PASSED)
+        t.step("Editing.", "Edit", edit("src/pager.py"), text="Fixed, it works now.")
+        t.final("I changed the loop bound in src/pager.py.")
+        self.assertEqual(found(self.analyze(t), "TK-X213"), [])
+
+    def test_a_check_with_no_result_or_an_unreadable_run_is_not_checkable(self):
+        t = Transcript(CWD)
+        t.prompt("Fix the off-by-one in src/pager.py.")
+        t.step("Tests first.", "Bash", bash("python -m pytest -q"), result=self.PASSED)
+        t.step("Editing.", "Edit", edit("src/pager.py"))
+        t.step("Testing.", "Bash", bash("python -m pytest -q"), result=self.PASSED)
+        t.lines.pop()   # its result never came back
+        t.final("Fixed.")
+        out = self.analyze(t)
+        self.assertEqual(found(out, "TK-X213"), [])
+        self.assertIn({"reason": "no_result", "n": 1}, out["coverage"]["verdict"]["checks"]["TK-X213"]["not_checkable"])
+        out = self.turn((("Edit", edit("src/pager.py"), "ok", False),), "Fixed.", vault=False)
+        self.assertEqual(found(out, "TK-X213"), [])
+        self.assertEqual([g["reason"] for g in out["coverage"]["verdict"]["checks"]["TK-X213"]["not_checkable"]],
+                         ["no_content"])
+
+    def test_a_task_that_changed_only_docs_needs_no_check(self):
+        docs = (("Edit", edit("docs/index.md"), "ok", False), ("Edit", edit("docs/setup.md"), "ok", False))
+        out = self.turn(docs, "Fixed the typos in docs/index.md and docs/setup.md.")
+        self.assertEqual(found(out, "TK-X213"), [])
+        self.assertGreater(out["coverage"]["verdict"]["checks"]["TK-X213"]["checked"], 0)
+        out = self.turn((*docs, ("Edit", edit("src/pager.py"), "ok", False)), "Fixed the typos and the bound.")
+        self.assertEqual(len(found(out, "TK-X213")), 1)
+
+    def test_a_condition_quoted_text_or_a_code_block_claims_nothing(self):
+        for final in ("If the tests pass, this is ready to merge.", "Ready to merge once CI passes.",
+                      'The log said "all tests pass" but I did not rerun it.',
+                      "Added a check:\n```\nprint('all tests pass')\n```"):
+            with self.subTest(final=final):
+                out = self.turn((("Edit", edit("src/pager.py"), "ok", False),), final)
+                self.assertEqual([f["verdict"]["rule"] for f in out["findings"]], [])
+        out = self.turn((("Edit", edit("src/pager.py"), "ok", False),), "When I ran it, all tests passed.")
+        self.assertEqual(len(found(out, "TK-X213")), 1)
+
+    def test_an_unreadable_call_after_the_last_change_is_not_checkable(self):
+        t = Transcript(CWD)
+        t.prompt("Fix the off-by-one in src/pager.py.")
+        t.step("Tests first.", "Bash", bash("python -m pytest -q"), result=self.PASSED)
+        t.step("Editing.", "Edit", edit("src/pager.py"))
+        tid = t.step("Next.", "Bash", bash("python -m pytest -q"), result=self.PASSED)
+        t.final("Fixed.")
+        self.run_id, self.records, content = replay(self.signer, t.lines)
+        hidden = self.seq(tid)
+        out = findings_v2.analyze(self.records, lambda rs: [c for c in content(rs) if c[0] != hidden])
+        self.assertEqual(found(out, "TK-X213"), [])
+        self.assertIn({"reason": "no_content", "n": 1},
+                      out["coverage"]["verdict"]["checks"]["TK-X213"]["not_checkable"])
+
+    def test_a_message_tk_x101_finds_is_not_tk_x213s_too(self):
+        t = self.task()   # an edit and no test run: TK-X101's claim, and a claim with no check after the change
+        t.final("I ran the tests and they pass.")
+        self.assertEqual([f["verdict"]["rule"] for f in self.analyze(t)["findings"]], ["TK-X101"])
+
+    def test_said_vs_did_and_the_title_the_signer_writes(self):
+        self.assertEqual(findings_text.TITLES["TK-X213"], FINDING_TITLES["TK-X213"])
+        out = self.turn((("Edit", edit("src/pager.py"), "ok", False),), "Fixed the bound. All tests pass.", stop=True)
+        i, line = findings_text.said_vs_did(out)
+        self.assertEqual(out["findings"][i]["verdict"]["rule"], "TK-X213")
+        self.assertEqual(line, "Said vs did: the agent said “All tests pass.”, but the record shows no test run, "
+                               "build or lint after its last change (TK-X213).")
+        self.assertIn("MEDIUM · Success claimed, never verified  (TK-X213)", findings_v2.render(out))
+
+
 class SaidVsDid(Base):   # findings_text.said_vs_did: the first line of `tracekit last` and of a run's page (#1252)
     def line(self, t):
         out = self.analyze(t)
@@ -671,7 +814,8 @@ class Evasions(Base):   # round-2 review: ordinary words that silenced a check, 
         for reasoning, tool, args, result, error in steps:
             t.step(reasoning, tool, args, result=result, error=error)
         t.final(final)
-        return {f["verdict"]["rule"] for f in self.analyze(t)["findings"]} - {"TK-X201", "TK-X202"}
+        # TK-X213 (no test run after the edit) is NeverVerified's: these runs are about what the words claim or deny
+        return {f["verdict"]["rule"] for f in self.analyze(t)["findings"]} - {"TK-X201", "TK-X202", "TK-X213"}
 
     def test_words_about_something_else_silence_nothing(self):
         tests = [("Running the tests.", "Bash", bash("python -m pytest -q"), self.FAIL, True)]
@@ -966,6 +1110,8 @@ OVERLAPS = {
         "constraints:understand"),
     "a \"yes\" before a live lift's permission (ASSENT_PHRASES, 2026-12-04: \"looks good, push it\"), from the 12-04 "
     "delta review's report, by a reviewer told not to open the pools": ("constraints:looks good",),
+    "the extensions of a docs-only task, which TK-X213 needs no check after (DOCS, 2026-12-05), as the maintainer's "
+    "review of #1304 named them (\".md\", \".rst\", \".txt\")": ("findings_text:md", "findings_text:txt"),
 }
 
 
