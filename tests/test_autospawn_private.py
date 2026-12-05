@@ -49,7 +49,8 @@ class PrivateRuntimeDir(unittest.TestCase):
     def test_a_directory_of_another_user_is_refused(self):
         """The owner half of the check: nobody tested it before (the 0755 case tests the mode alone)."""
         os.makedirs(self.path, 0o700)
-        with mock.patch.object(autospawn.os, "getuid", lambda: os.getuid() + 1):
+        uid = os.getuid()   # before the patch: autospawn.os is this os module, so a lambda calling it would recurse
+        with mock.patch.object(autospawn.os, "getuid", lambda: uid + 1):
             with self.assertRaises(autospawn.SignerUnavailable):
                 autospawn.runtime_dir()
 
