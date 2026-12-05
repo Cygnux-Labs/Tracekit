@@ -986,13 +986,27 @@ class Command(unittest.TestCase):
         cmd = install._hook_command(install.V2_HOOK, args=("PreToolUse",), pre=True)
         if os.name == "nt":
             self.assertIn("-I -S -c", cmd)
+            self.assertIn("site.main", cmd)   # restore normal -I site imports only after opt-out is selected
+            self.assertLess(cmd.index("TRACEKIT_HOOK_HELPER"), cmd.index("hook_client.main"))
             self.assertIn("hook_client.main", cmd)
-            self.assertEqual(doctor._hook_argv(cmd), install._dev_hook_argv(install.V2_HOOK, "_entry",
-                                                                            ("PreToolUse",)))
+            fallback = install._dev_hook_argv(install.V2_HOOK, "_entry", ("PreToolUse",))
+            self.assertEqual(install._windows_hook_fallback(cmd.split(' -I -S -c "', 1)[1][:-1]), fallback)
+            self.assertEqual(doctor._hook_argv(cmd), fallback)
             old_cmd = cmd.replace("-I -S -c", "-S -E -c", 1)
             self.assertEqual(install._cmd_version(old_cmd), "v2")
-            self.assertEqual(doctor._hook_argv(old_cmd), install._dev_hook_argv(install.V2_HOOK, "_entry",
-                                                                                ("PreToolUse",)))
+            self.assertEqual(doctor._hook_argv(old_cmd), fallback)
+            legacy = (f"{sys.executable} -S -E -c \"import sys; sys.path.insert(0, "
+                      f"{install._literal(install.ROOT)}); from tracekit.integrations import hook_client; "
+                      f"raise SystemExit(hook_client.main([{', '.join(map(install._literal, ['PreToolUse', '--', *fallback]))}]))\"")
+            self.assertEqual(install._cmd_version(legacy), "v2")
+            self.assertEqual(doctor._hook_argv(legacy), fallback)
+            installed = [sys.executable, "-I", "-m", install.V2_HOOK, "PreToolUse"]
+            with mock.patch.object(install, "_dev_hook_argv", return_value=installed):
+                installed_cmd = install._hook_command(install.V2_HOOK, args=("PreToolUse",), pre=True)
+            self.assertIn("runpy.run_module", installed_cmd)
+            self.assertEqual(install._windows_hook_fallback(installed_cmd.split(' -I -S -c "', 1)[1][:-1]), installed)
+            self.assertEqual(install._cmd_version(installed_cmd), "v2")
+            self.assertEqual(doctor._hook_argv(installed_cmd), installed)
         else:
             with mock.patch.object(install, "HELPER_PLATFORM", True), \
                     mock.patch.object(install, "WINDOWS_HOOK_HELPER", False):

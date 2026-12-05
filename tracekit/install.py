@@ -412,9 +412,19 @@ def _dev_hook_command(module, func, args, helper=True):
         # shell metacharacters differently inside a command string.
         client_args = [*args, "--", *argv]
         literals = ", ".join(map(_literal, client_args))
-        code = (f"import sys; sys.path.insert(0, {_literal(ROOT)}); "
-                "from tracekit.integrations import hook_client; "
-                f"raise SystemExit(hook_client.main([{literals}]))")
+        client = (f"sys.path.insert(0, {_literal(ROOT)}); "
+                  "from tracekit.integrations import hook_client; "
+                  f"raise SystemExit(hook_client.main([{literals}]))")
+        if argv[2] == "-c":
+            fallback = f"import site; site.main(); exec(compile({_literal(argv[3])}, '<tracekit-hook>', 'exec'))"
+        else:
+            fallback_args = ", ".join(map(_literal, (argv[3], *args)))
+            fallback = ("import site, runpy; site.main(); "
+                        f"sys.argv = [{fallback_args}]; "
+                        f"runpy.run_module({_literal(argv[3])}, run_name='__main__', alter_sys=True)")
+        code = ("import os, sys; exec("
+                f"{_literal(fallback)} if os.environ.get({_literal('TRACEKIT_HOOK_HELPER')}) == '0' else "
+                f"{_literal(client)})")
         return f'{py} -I -S -c "{code}"'
     if argv[2] == "-m":
         run = " ".join([py, *argv[1:]])
@@ -445,6 +455,19 @@ _HOOK_CMD = re.compile(rf"(?:-m |from )(tracekit\.hook|{re.escape(V2_HOOK)})(?![
 
 
 def _windows_hook_fallback(code):
+    try:
+        tree = ast.parse(code)
+        if len(tree.body) == 2 and isinstance(tree.body[0], ast.Import) and \
+                [name.name for name in tree.body[0].names] == ["os", "sys"]:
+            call = tree.body[1].value
+            branch = call.args[0] if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and \
+                call.func.id == "exec" and call.args else None
+            if isinstance(branch, ast.IfExp):
+                fallback, client = ast.literal_eval(branch.body), ast.literal_eval(branch.orelse)
+                if "site.main()" in fallback and "hook_client.main" in client:
+                    code = client
+    except (SyntaxError, ValueError):
+        pass
     match = re.search(r"hook_client\.main\(\[(.*?)\]\)\)\Z", code, re.S)
     if not match:
         return None

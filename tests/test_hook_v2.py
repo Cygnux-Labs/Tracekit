@@ -2378,11 +2378,9 @@ class InitV2(unittest.TestCase):
         self.assertEqual(cmd, install._hook_command(install.V2_HOOK, args=("PreToolUse",)))
         if os.name == "nt":
             argv = install._dev_hook_argv(install.V2_HOOK, "_entry", ("PreToolUse",))
-            literals = ", ".join(map(install._literal, ["PreToolUse", "--", *argv]))
-            code = (f"import sys; sys.path.insert(0, {install._literal(install.ROOT)}); "
-                    "from tracekit.integrations import hook_client; "
-                    f"raise SystemExit(hook_client.main([{literals}]))")
-            self.assertEqual(cmd, f'"{argv[0]}" -I -S -c "{code}"')
+            self.assertIn(f'"{argv[0]}" -I -S -c "', cmd)
+            self.assertIn("site.main", cmd)
+            self.assertEqual(install._windows_hook_fallback(cmd.split(' -I -S -c "', 1)[1][:-1]), argv)
         self.assertEqual(hooks["Stop"][0]["hooks"][0]["command"],   # never blocks: Stop would send Claude back to work
                          install._hook_command(install.V2_HOOK, args=("Stop",), pre=False))
         argv = doctor._hook_argv(cmd)
