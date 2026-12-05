@@ -1358,7 +1358,7 @@ class DroidHooks(unittest.TestCase):
                 row = next(r for r in rows if r["id"] == rid)
                 self.assertEqual(row["status"], "ok", row)
                 self.assertIn(path, row["detail"])
-            for ev in agent_hooks.DROID_EVENTS:
+            for ev in agent_hooks.DROID_V2_EVENTS:
                 action = config[ev][0]["hooks"][0]
                 original = action["command"]
                 action["command"] = original.replace(ev, "WrongEvent")

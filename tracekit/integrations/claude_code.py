@@ -1891,6 +1891,34 @@ def _handle(client, p, event, sid, tid, end=None):
             for value in _observe_values([prompt]):
                 _run(client, sid, send="observe", source="gptme:prompt", trust="untrusted", value=value)
         return 0
+    if AGENT == "droid" and event == "SubagentStop":
+        def text(value):
+            return value if isinstance(value, str) else json.dumps(
+                value, ensure_ascii=False, sort_keys=True, default=str)
+
+        parts = [f"task: {text(p['task_name'])}"] if p.get("task_name") is not None else []
+        parts += [f"error: {text(p['task_error'])}"] if "task_error" in p and p["task_error"] is not None else []
+        parts += [f"result: {text(p['task_result'])}"] if "task_result" in p and p["task_result"] is not None else []
+        if not parts:
+            return 0
+        report = "\n".join(parts)
+        transcript, errors = _transcript(p), []
+        for value in _observe_values([report], MAX_HARNESS_TEXT):
+            try:
+                _run(client, sid, send="observe", transcript=transcript, source="droid:SubagentStop",
+                     trust="untrusted", value=value)
+            except Exception as e:
+                errors.append(e)
+        if len(report) > MAX_HARNESS_TEXT:
+            try:
+                _run(client, sid, send="observe", skip=1, transcript=transcript, source="droid:harness-cut",
+                     trust="untrusted",
+                     value=f"Harness text was cut after {MAX_HARNESS_TEXT} characters (SubagentStop).")
+            except Exception as e:
+                errors.append(e)
+        if errors:
+            raise errors[0]
+        return 0
     if AGENT == "gptme" and event == "ToolObserved":
         from tracekit import agent_hooks, policy as policy_mod, privacy
         name = p["tool_name"]
