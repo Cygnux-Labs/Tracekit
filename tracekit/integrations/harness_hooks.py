@@ -148,9 +148,14 @@ def said_since(harness, p, stderr, end=None):
                     st["paths"] = {previous: cursor} if previous else {}
                 cursor = st["paths"].setdefault(path, {"offset": 0, "seen": []})
                 lines = _read(path, cursor)
-                said_items = ([(items, model) for items in _responses(lines)] if harness == "codex" else
+                if model:   # SessionEnd's payload names none: the last response is read there
+                    cursor["model"] = model
+                model = cursor.get("model")
+                said_items = ([(items, turn or model) for items, turn in _responses(lines, cursor)]
+                              if harness == "codex" else
                               # Open Interpreter's, Codex's format (0.0.61: native, Code Mode, claude-code)
-                              [(items, model, "unknown", "interpreter rollout") for items in _responses(lines)]
+                              [(items, turn or model, "unknown", "interpreter rollout")
+                               for items, turn in _responses(lines, cursor)]
                               if harness == "interpreter" else
                               [(items, m.get("model"), "unknown", "qwen chat") for m, items in _qwen(lines, cursor["seen"])]
                               if harness == "qwen" else
@@ -207,22 +212,29 @@ def _read(path, st):
     return out
 
 
-def _responses(lines):
+def _responses(lines, cursor):
     """Codex rollout lines (`{"type": "response_item", "payload": <a Responses API item>}`) -> its model's responses,
-    each the list of its items in rollout order: reasoning, assistant messages, tool calls. Any other item (a tool's
-    output, a user or developer message) ends a response; other kinds of line don't."""
-    out, cur = [], []
+    each (the list of its items in rollout order: reasoning, assistant messages, tool calls; the model of the latest
+    `turn_context` line before it, or None). Any other item (a tool's output, a user or developer message) ends a
+    response; other kinds of line don't. The latest turn_context's model is kept in cursor["turn"] for the next read."""
+    out, cur, now, at = [], [], cursor.get("turn"), None
     for e in lines:
-        item = e.get("payload") if e.get("type") == "response_item" else None
+        item = e.get("payload")
         if not isinstance(item, dict):
             continue
         t = item.get("type")
-        if t == "reasoning" or t == "message" and item.get("role") == "assistant" or str(t).endswith("_call"):
+        if e.get("type") == "turn_context":
+            now = item.get("model") or now
+        elif e.get("type") != "response_item":
+            continue
+        elif t == "reasoning" or t == "message" and item.get("role") == "assistant" or str(t).endswith("_call"):
+            at = at if cur else now
             cur.append(item)
         elif cur:
-            out.append(cur)
+            out.append((cur, at))
             cur = []
-    return out + [cur] * bool(cur)
+    cursor["turn"] = now
+    return out + [(cur, at)] * bool(cur)
 
 
 def _codex_tool(item):

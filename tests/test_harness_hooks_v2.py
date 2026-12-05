@@ -2935,6 +2935,14 @@ REASONING = {"type": "reasoning", "summary": [{"type": "summary_text", "text": "
 SAID = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Listing the files."}]}
 CALL = {"type": "function_call", "name": "exec_command", "arguments": json.dumps({"cmd": "ls -la", "yield_time_ms": 10}),
         "call_id": "call_1"}
+def turn(model):
+    return {"timestamp": "t", "type": "turn_context", "payload": {"model": model}}
+
+
+def rollout_items(*items):
+    return [{"timestamp": "t", "type": "response_item", "payload": i} for i in items]
+
+
 ROLLOUT = [{"timestamp": "t", "type": "session_meta", "payload": {"id": "cx-s"}},
            {"timestamp": "t", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [
                {"type": "input_text", "text": "list the files"}]}},
@@ -3125,6 +3133,47 @@ class WhatTheModelSaid(HarnessCase):
         recs = [r["event"]["type"] for r in self.service.log.storage.iter_run("default", st["run_id"])]
         self.assertIn("run.final", recs)
         self.assertEqual([t for t in recs if t.startswith("reconcile.")], [])
+
+    def test_a_codex_response_read_at_a_session_end_names_its_turns_model(self):
+        """#1311: Codex's SessionEnd payload has no model, and it is the hook that reads the last response."""
+        self.serve()
+        path = self.transcript(ROLLOUT[0], turn("gpt-turn"), ROLLOUT[1])
+        end = {"session_id": "cx-end", "transcript_path": path, "cwd": self.d, "hook_event_name": "SessionEnd",
+               "reason": "exit"}
+        self.assertEqual(self.hook("codex", dict(end, hook_event_name="UserPromptSubmit", prompt="list the files",
+                                                 model="gpt-payload"))[0], 0)
+        self.transcript(*ROLLOUT[2:])
+        self.assertEqual(self.hook("codex", end)[0], 0)
+        self.assertEqual([f["model"] for f in self.frames], ["gpt-turn"])
+
+    def test_a_codex_response_names_the_model_of_its_own_turn(self):
+        self.serve()
+        first = [turn("gpt-a"), ROLLOUT[1], *rollout_items(REASONING, SAID, CALL),
+                 *rollout_items({"type": "function_call_output", "call_id": "call_1", "output": "a.txt"}), turn("gpt-b")]
+        second = [ROLLOUT[1], *rollout_items(SAID, dict(CALL, call_id="call_2"))]
+        for sid, reads in (("cx-turns-1", [first + second]), ("cx-turns-2", [first, second])):
+            with self.subTest(sid):
+                path = os.path.join(self.d, f"{sid}.jsonl")
+                for n, entries in enumerate(reads):
+                    with open(path, "ab") as f:
+                        f.write(b"".join(map(line, entries)))
+                    pre = {"session_id": sid, "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {
+                        "command": "ls"}, "tool_use_id": "call_2" if n == len(reads) - 1 else "call_1",
+                           "transcript_path": path, "model": "gpt-payload"}
+                    self.assertEqual(self.hook("codex", pre)[0], 0)
+                self.assertEqual([f["model"] for f in self.frames], ["gpt-a", "gpt-b"])
+                self.frames.clear()
+
+    def test_a_codex_rollout_naming_no_model_uses_the_hooks_and_remembers_it(self):
+        self.serve()
+        path = self.transcript(*ROLLOUT[:2])
+        end = {"session_id": "cx-nomodel", "transcript_path": path, "cwd": self.d, "hook_event_name": "SessionEnd",
+               "reason": "exit"}
+        self.assertEqual(self.hook("codex", dict(end, hook_event_name="UserPromptSubmit", prompt="list the files",
+                                                 model="gpt-payload"))[0], 0)
+        self.transcript(*ROLLOUT[2:])
+        self.assertEqual(self.hook("codex", end)[0], 0)
+        self.assertEqual([f["model"] for f in self.frames], ["gpt-payload"])
 
     def test_codex_returning_to_a_rollout_reads_only_new_messages(self):
         """A path-switch regression for linked Codex call IDs; the native sub-agent recording is Open Interpreter."""
