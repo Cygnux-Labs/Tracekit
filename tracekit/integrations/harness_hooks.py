@@ -147,6 +147,8 @@ def said_since(harness, p, stderr, end=None):
                     cursor = {"offset": st.pop("offset", 0), "seen": st.pop("seen", [])}
                     st["paths"] = {previous: cursor} if previous else {}
                 cursor = st["paths"].setdefault(path, {"offset": 0, "seen": []})
+                # SessionEnd omits model: retain the last model seen for this rollout path.
+                model = cursor["model"] = model or cursor.get("model")
                 lines = _read(path, cursor)
                 said_items = ([(items, model) for items in _responses(lines)] if harness == "codex" else
                               # Open Interpreter's, Codex's format (0.0.61: native, Code Mode, claude-code)
