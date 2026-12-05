@@ -148,8 +148,8 @@ def said_since(harness, p, stderr, end=None):
                     st["paths"] = {previous: cursor} if previous else {}
                 cursor = st["paths"].setdefault(path, {"offset": 0, "seen": []})
                 lines = _read(path, cursor)
-                if model:   # SessionEnd's payload names none: the last response is read there
-                    cursor["model"] = model
+                if isinstance(model, str) and model:   # SessionEnd's payload names none: the last response is read there
+                    cursor["model"] = model[:128]   # what the signed record keeps: the state file stays small
                 model = cursor.get("model")
                 said_items = ([(items, turn or model) for items, turn in _responses(lines, cursor)]
                               if harness == "codex" else
@@ -224,7 +224,8 @@ def _responses(lines, cursor):
             continue
         t = item.get("type")
         if e.get("type") == "turn_context":
-            now = item["model"] if isinstance(item.get("model"), str) and item["model"] else now
+            # the first 128 characters, as the signed record keeps: cursor["turn"] is rewritten on every hook
+            now = item["model"][:128] if isinstance(item.get("model"), str) and item["model"] else now
         elif e.get("type") != "response_item":
             continue
         elif t == "reasoning" or t == "message" and item.get("role") == "assistant" or str(t).endswith("_call"):

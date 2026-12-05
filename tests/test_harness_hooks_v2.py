@@ -3177,6 +3177,21 @@ class WhatTheModelSaid(HarnessCase):
         # a turn_context whose model is no name names none: the fallback holds
         self.assertEqual([m for _, m in harness_hooks._responses([turn({"x": 1}), *rollout_items(SAID)], {})], [None])
 
+    def test_the_cursor_keeps_a_models_first_128_characters_as_the_signed_record_does(self):
+        """A long model name, in a turn_context or a payload, kept whole made the state file as long, rewritten on
+        every hook of the session."""
+        self.serve()
+        sid = "cx-long-model"
+        path = self.transcript(ROLLOUT[0], turn("t" * 300_000), *ROLLOUT[1:])
+        self.assertEqual(self.hook("codex", {"session_id": sid, "transcript_path": path, "cwd": self.d,
+                                             "hook_event_name": "UserPromptSubmit", "prompt": "list the files",
+                                             "model": "p" * 300_000})[0], 0)
+        self.assertEqual([f["model"] for f in self.frames], ["t" * 128])
+        state = claude_code._state(sid, "said")
+        [cursor] = claude_code._load(state)["paths"].values()
+        self.assertEqual((cursor["turn"], cursor["model"]), ("t" * 128, "p" * 128))
+        self.assertLess(os.path.getsize(state), 4096)
+
     def test_codex_returning_to_a_rollout_reads_only_new_messages(self):
         """A path-switch regression for linked Codex call IDs; the native sub-agent recording is Open Interpreter."""
         self.serve()
