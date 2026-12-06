@@ -55,6 +55,8 @@ caller and are recorded as failed calls.
 ## Browser Use
 
 ```python
+from browser_use import Agent, Tools
+from tracekit.agent_sdk import Tracer
 from tracekit.adapters.browser import instrument_browser_use
 with Tracer(agent="shopper") as tracer:
     tools = instrument_browser_use(Tools(), tracer)    # browser_use Tools, or a Controller
@@ -63,7 +65,8 @@ with Tracer(agent="shopper") as tracer:
 
 Each browser action is gated and recorded as `browser:<action>`, so a rule such as `tool: "browser:navigate"` with a
 `url` pattern can keep an agent off a domain. A denied action is handed back to the agent as an error result: it
-doesn't run, and the agent can recover. Screenshots stay out of the recorded result. Browser Use isn't imported: the
+doesn't run, and the agent can recover (without Browser Use installed, a denied action raises `PermissionError`
+instead). Screenshots stay out of the recorded result. Browser Use isn't imported: the
 adapter wraps the `Tools` you pass in.
 
 ## Model calls, onchain transactions, other harnesses
