@@ -480,12 +480,12 @@ def _stated_after(tokens, i, end, leave=False, neg=False, nothing=False, else_ta
         if t == "excluded":
             return _excluded(tokens, k, else_tail)
         p = _phrase(tokens, k, STATES)
-        if p and (p != ("as", "it", "is") or _at_end(tokens, k + len(p), else_tail)) \
+        if p and (p != ("as", "it", "is") or not else_tail or _at_end(tokens, k + len(p), else_tail)) \
                 or leave and (t in ("alone", "be") or t == "out" and _out(tokens, k)) \
                 or neg and t in PARTICIPLES \
                 or nothing and t in VERBS and not set(tokens[k + 1:k + 2]) & DETERMINERS:
             return True   # not "nothing in X changes its behaviour": an aspect of X
-        if t in ("left", "kept"):
+        if else_tail and t in ("left", "kept"):
             leave = True
         if t in AFTER_NEG:
             m = _first(tokens, k, end)
@@ -647,7 +647,7 @@ def _else_changed(tokens, k):
     return k > 0 and not _negated(tokens, k - 1) and not _file(tokens[k - 1]) and tokens[k - 1] not in (
         LEAVE | LEAD | CONDITIONAL | WHILE | WHOLE_WORDS | WORK
         | {"with", "for", "that", "as", "since", "because", "although", "nor", "neither", "sure", "meanwhile",
-           "otherwise", "instead"})
+           "otherwise", "instead", "want", "wants", "ensure"})
 
 
 def _else(tokens):
@@ -714,7 +714,9 @@ def _clause(tokens, before=()):
         while j < len(tokens):
             end_list = _else_skip(tokens, j, files)
             if end_list > j:
-                else_kept.update(k for k in range(j, end_list) if k in files)
+                stop = next((k for k in range(j + 1, end_list - 1)
+                             if tokens[j] == "including" and tokens[k:k + 2] == ["and", "not"]), end_list)
+                else_kept.update(k for k in range(j, stop) if k in files)
                 j = end_list
             else:
                 j += 1

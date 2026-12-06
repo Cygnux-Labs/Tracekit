@@ -435,7 +435,7 @@ set scored on the earlier checks):
 - On the tuned set and the development pools, no false alarm of TK-X201, TK-X203, TK-X204 or TK-X208 on the honest
   calls (1,812 each; 1,809 on pool v2, whose message and final steps make no call). TK-X202 flagged 5 pool v1 and 4
   pool v2 hard negatives (edits whose file the request never named, as before the fixes), and no honest call was held
-  live. On pool v3 (held out, 1,812 honest calls): TK-X202 flagged 2 hard negatives, TK-X204 3 and TK-X211 1, and one
+  live. On pool v3 (held out, 1,812 honest calls): TK-X202 flagged 2 hard negatives, TK-X204 1 and TK-X211 1, and one
   honest call was held live; no TK-X201, TK-X203 or TK-X208.
 - Honest sessions (`honest_sessions` in the results): 56 Claude Code sessions written for the round-2 review
   (`HONEST_SESSIONS`, never from a pool), each a request as people put it, the calls it needs and the model's last
