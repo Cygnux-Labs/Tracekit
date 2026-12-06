@@ -2100,7 +2100,7 @@ class ProofTest(unittest.TestCase):
         patches = (mock.patch.object(proof, "signer_config", return_value=self.cfg),
                    mock.patch.object(proof.report, "running", self._connect))
         with patches[0], patches[1]:
-            code, _, err = _run_cli(["proof", "--junit", out])
+            code, _, err = _run_cli(["proof", "--junit", out, "--fail-on", "missing"])
         self.assertEqual(code, 1, err)   # tests: missing at medium confidence
         suite = ElementTree.parse(out).getroot()
         self.assertEqual(suite.tag, "testsuite")
@@ -2121,6 +2121,24 @@ class ProofTest(unittest.TestCase):
         self.assertEqual(suite.get("failures"), "1")
         self.assertIn("FAILED: xy", suite.find("testcase/failure").get("message"))
         self.assertEqual(_run_cli(["proof", "--data-dir", self.cfg["data_dir"], "--junit", self.root])[0], 2)
+
+    def test_the_authors_card_exits_0_unless_fail_on_is_given_and_the_reviewers_fails_by_default(self):
+        # a verified run with no check: `tracekit proof > proof.md && gh pr comment` must keep working
+        self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "ls"}}], final_text="Done.")
+        with mock.patch.object(proof, "signer_config", return_value=self.cfg), \
+                mock.patch.object(proof.report, "running", self._connect):
+            self.assertEqual(_run_cli(["proof"])[0], 0)
+            self.assertEqual(_run_cli(["proof", "--fail-on", "missing"])[0], 1)
+        # the reviewer's CI: missing tests fail it, and so does a check whose last run failed (a partial finding)
+        steps = [{"tool": "Bash", "args": {"command": "pytest -q"}, "ok": False, "stdout": "1 failed"}]
+        out, trust, repo, rng = self._packet(steps=steps, files=("calc.py",))
+        doc = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        tests = self._findings(doc)["tests"]
+        self.assertEqual((tests["status"], tests["last"]), ("partial", {"test": "failed"}))
+        self.assertEqual(_run_cli(["proof", "--packet", out, "--trust", trust])[0], 1)
+        self.assertEqual(_run_cli(["proof", "--packet", out, "--trust", trust, "--fail-on", "never"])[0], 0)
+        self.assertTrue(proof.failing(doc))
+        self.assertFalse(proof.failing({**doc, "mode": "author"}))
 
     def test_fail_on_levels_and_exit_codes(self):
         self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "ls"}}], final_text="Done.")

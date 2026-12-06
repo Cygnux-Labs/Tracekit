@@ -34,10 +34,12 @@ and the record seqs it rests on. The text card, `--json` and `--junit` carry the
   user, an agent approver, or nobody), grouped as [`tracekit report`](viewer.md) groups them.
 - **Policy** is Tracekit's own: the denied and held calls by rule and how each hold ended.
 
-`--fail-on LEVEL` sets the gate: `missing` (the default), `partial`, `inconclusive` or `never`, at medium confidence or
-higher. The exit code is `0` for a pass, `1` when a finding fails the gate or a run did not verify (which fails whatever
-`--fail-on` says), and `2` for a usage or read error. If anything fails to verify, the card's first line says FAILED and
-nothing is graded.
+`--fail-on LEVEL` sets the gate: `missing`, `partial`, `inconclusive` or `never`, at medium confidence or higher; a check
+whose last run failed also fails it unless the level is `never`. The default is `missing` on the reviewer side
+(`--packet`) and `never` on the author's own card, so `tracekit proof > proof.md && gh pr comment` keeps working. The exit
+code is `0` for a pass, `1` when a finding fails the gate, a run did not verify, or an opening in the packet did not open
+its commitment (which fail whatever `--fail-on` says), and `2` for a usage or read error. If anything fails to verify, the
+card's first line says FAILED and nothing is graded from the part that failed.
 
 ## Author: write the packet
 

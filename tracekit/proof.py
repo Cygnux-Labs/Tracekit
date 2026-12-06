@@ -25,7 +25,8 @@ or a local two-dot git range (`base..HEAD`) with no network.
 
 The card grades six findings (Ask, Scope, Tests, People, Record, Policy), each present | partial | missing |
 inconclusive with a confidence and the record seqs it rests on. Exit 0: pass; 1: a run did not verify, or a finding at
-`--fail-on` (default `missing`) or worse has medium confidence or higher; 2: usage or read error.
+`--fail-on` or worse has medium confidence or higher or a check's last run failed (default: `missing` with `--packet`,
+`never` for the author's own card); 2: usage or read error.
 """
 import argparse
 import bisect
@@ -1901,26 +1902,42 @@ def _grade(runs, bad, pr, link, dropped=()):
             _record_finding(runs, link, dropped), _policy_finding(runs)]
 
 
-def failing(doc, fail_on="missing"):
+def _level(doc, fail_on):
+    """The gate's level: `fail_on` when given; else `missing` for a card CI recomputed and `never` for the author's own
+    (the author's `tracekit proof > proof.md && gh pr comment` keeps working: it fails only on an unverified run)."""
+    return fail_on or ("missing" if doc.get("mode") == "reviewer" else "never")
+
+
+def _fails(f, level):
+    """Whether finding `f` fails the gate at `level`: a status at `level` or worse with medium confidence or higher, a
+    verification failure, or a check whose last run failed."""
+    if level == "never":
+        return False
+    return bool(f.get("failed") or f["status"] in FAIL_ON[level] and CONFIDENCE.index(f["confidence"]) >= 1
+                or "failed" in (f.get("last") or {}).values())
+
+
+def failing(doc, fail_on=None):
     """Whether `doc` fails the gate: a run that did not verify, or an opening that did not open its commitment (the
-    packet was changed), else a finding at `fail_on` or worse with medium confidence or higher."""
+    packet was changed), else a finding that `_fails` at the level (`--fail-on`, default `missing` for the reviewer's
+    card, `never` for the author's)."""
     if any(r["verdict"] != "verified" for r in doc["runs"]) or (doc.get("packet") or {}).get("dropped"):
         return True
-    worse = FAIL_ON[fail_on]
-    return any(f["status"] in worse and CONFIDENCE.index(f["confidence"]) >= 1 for f in doc["findings"])
+    level = _level(doc, fail_on)
+    return any(_fails(f, level) for f in doc["findings"])
 
 
-def junit(doc, fail_on="missing"):
+def junit(doc, fail_on=None):
     """JUnit XML of the findings, one testcase each: a failure where `failing` counts the finding, skipped where it is
     inconclusive or low confidence, else a pass. The text is the finding's summary (for GitLab, Azure Pipelines,
     Bitbucket and Jenkins)."""
-    worse = FAIL_ON[fail_on]
+    level = _level(doc, fail_on)
     suite = ElementTree.Element("testsuite", name="tracekit proof")
     counts = collections.Counter()
     for f in doc["findings"]:
         case = ElementTree.SubElement(suite, "testcase", classname="tracekit.proof", name=f["title"])
         text = _CONTROL.sub("", f"{f['status']} ({f['confidence']} confidence): {f['summary']}")
-        if f.get("failed") or f["status"] in worse and CONFIDENCE.index(f["confidence"]) >= 1:
+        if f.get("failed") or _fails(f, level):
             ElementTree.SubElement(case, "failure", message=text).text = text
             counts["failures"] += 1
         elif f["status"] == "inconclusive":
@@ -2324,9 +2341,11 @@ def main(argv=None):
     ap.add_argument("--open", action="store_true", help="allow runs that are still open (for default selection or --commits matching)")
     ap.add_argument("--out", metavar="FILE", help="also export the verified .tkb bundle to FILE (single run only)")
     ap.add_argument("--json", action="store_true", help="print the summary as one JSON object")
-    ap.add_argument("--fail-on", choices=sorted(FAIL_ON), default="missing", metavar="LEVEL",
-                    help="exit 1 when a finding of this status or worse has medium confidence or higher: "
-                         "missing (default), partial, inconclusive, never; a run that fails to verify always exits 1. "
+    ap.add_argument("--fail-on", choices=sorted(FAIL_ON), default=None, metavar="LEVEL",
+                    help="exit 1 when a finding of this status or worse has medium confidence or higher, or a check's "
+                         "last run failed: missing, partial, inconclusive, never. Default: missing with --packet (the "
+                         "reviewer's CI), never otherwise (the author's card fails only an unverified run); a run that "
+                         "fails to verify, or a packet that was changed, always exits 1. "
                          "Exit 2: usage or read error")
     ap.add_argument("--junit", metavar="FILE", help="also write the findings as JUnit XML, one testcase each")
     ap.add_argument("--packet-out", metavar="DIR", help="author side: also write the packet a reviewer's CI checks "
