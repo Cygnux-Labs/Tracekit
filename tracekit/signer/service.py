@@ -371,7 +371,8 @@ from tracekit.signer import config_keys
 from tracekit.signer.config_keys import CONFIG_KEYS, DECISION_IMPORT, ON_BEHALF, OPERATOR
 from tracekit.signer import detect, labels, logkey, metrics, notice, reconcile, rpc_schema, webhook
 from tracekit.signer import otel as signer_otel
-from tracekit.signer.pipeline import (AGREEMENT_MIN, APP_RAN, CHANGED, EXPIRED, LOST, PRECEDENT_S, RESULTS_PER_CALL, SIGNER_RUN,
+from tracekit.signer.pipeline import (AGREEMENT_MIN, APP_RAN, CHANGED, CONTINUES, CRASHED, EXPIRED, LOST, PRECEDENT_S,
+                                      RESULTS_PER_CALL, SIGNER_RUN, STARTED,
                                       RecordLog, SPOOL_CALLS, last_seq, approval, constraint_state, cooldown_key, degrade, epoch, final_run, owner,
                                       person_only_keys, pinned, prune_ended, ran, repinned, salt_label, skipped,
                                       subject, writer)
@@ -407,10 +408,6 @@ FSCK_S, CLOCK_SKEW_S, LOCK_TIMEOUT_S, RENEW_RETRY_S = 86400.0, 300.0, 10.0, 60.0
 SNAPSHOT_RECORDS = 100_000
 PROVENANCE_MAX, PROVENANCE_SHOWN = 20_000, 16   # index entries per run (then truncated); entries a decision records
 PROVENANCE_S = engine.REGEX_TIMEOUT_S   # reading a decision's argument values: the same budget as its policy match
-CONTINUES = "continues an earlier run of the session"   # register_run `continues`: the index's reason
-# the reason of a run rebuilt with no decision, which no snapshot holds: was it registered with `continues`?
-CRASHED = ("rebuilt after a signer crash before the run's first decision: whether it continues an earlier run of its "
-           "session is unknown")
 CLASSES = ("public", "customer", "tracekit", "operator")
 GRACE_S, IDLE_S = 5.0, 3600.0
 HEARTBEAT_S = 30.0   # how often a transcript tailer sends tailer_heartbeat, and an egress observer observe_effect
@@ -559,6 +556,10 @@ def _stricter(a, b):
         d["when"] = {**a.get("when", {}), **b.get("when", {})}
     if a.get("run_labels") or b.get("run_labels"):
         d["run_labels"] = sorted({*a.get("run_labels", ()), *b.get("run_labels", ())})
+    if d["verdict"] == "flag" and (a.get("flag_reasons") or b.get("flag_reasons")):
+        d["flag_reasons"] = list(dict.fromkeys(a.get("flag_reasons", []) + b.get("flag_reasons", [])))
+    else:
+        d.pop("flag_reasons", None)
     return d
 
 
@@ -3080,17 +3081,18 @@ class SignerService:
                                                  "from), so from: untrusted rules hold every call they match for the "
                                                  "rest of this run: answer the holds, or start the task again in a new "
                                                  "run"})
-        down = st["state"] == "complete" and self.log.down
+        degradable = st["state"] == "complete" or st.get("reason") in STARTED
+        down = degradable and self.log.down
         if down:   # a write the storage reported failed may have reached it, unread by the index (RecordLog._recover)
             st = {"state": "partial", "reason": f"the storage failed a write at {down[0]}, which may have reached it: "
                                                 "the index can't vouch for a value until it recovers"}
-        gap = st["state"] == "complete" and skipped(self.log.runs[key], req)
+        gap = degradable and skipped(self.log.runs[key], req)
         if gap:   # a gap this decide reveals: the writer degrades the index with it
             st = {"state": "partial", "reason": (gap + LOST)[:256]}
         deadline, entries = time.monotonic() + PROVENANCE_S, []
 
         def timeout():
-            if st["state"] == "complete":   # an index already not complete keeps its reason, which a rebuild reads
+            if st["state"] == "complete":   # start reasons stay recorded so a crash rebuild knows the run continued
                 st.update(state="timeout", reason="reading the call's values took past the decision's deadline")
 
         def hits(obj):
@@ -3839,7 +3841,7 @@ class SignerService:
         written = []   # (run_seq, commitment) of each decision record this call (not a retry the cache answers) wrote
 
         def fn(tx, run):
-            memo, gaps = run["calls"].get(tcid), []
+            memo, gaps, flag_reasons = run["calls"].get(tcid), [], ()
             self._hold(memo, holder, tcid)
             data = {"tool_use_id": tcid, "tool": tool, "policy_hash": self.policy.policy_hash,
                     "engine": self.policy.engine, "expires_at": expires_at, **prov}
@@ -3874,6 +3876,7 @@ class SignerService:
                 lost = self.log.labels.tracked if self.log.labels and skipped(run, req) else ()
                 d = self.policy.condition(d, {*(run.get("labels") or ()), *lost})
                 verdict, rule_ids = d["verdict"], d["rule_ids"]
+                flag_reasons = d.get("flag_reasons", ()) if verdict == "flag" else ()
                 both = list(dict.fromkeys(both + rule_ids))
                 if d.get("run_labels"):
                     data["run_labels"] = d["run_labels"]
@@ -3927,7 +3930,8 @@ class SignerService:
                 commitment = self._commit(did, digest) if digest else None
                 d = dict(data, decision_id=did, nonce=secrets.token_hex(16), decision=verdict, rule_ids=rule_ids,
                          **({"args_commitment": commitment} if commitment else {}),
-                         **({"incident_id": iid} if iid else {}), **big)
+                         **({"incident_id": iid} if iid else {}), **big,
+                         **({"reasons": list(flag_reasons)} if verdict == "flag" and flag_reasons else {}))
                 call = {"tool_call_id": tcid, "attempt": attempt, "decision": verdict, "rule_ids": rule_ids,
                         "decision_id": did, "commitment": commitment, "dotenv": dotenv, "tool": tool,
                         "via": holder[0], "caller": holder[1], "nondeterministic": bool(data.get("nondeterministic")),
@@ -3980,6 +3984,8 @@ class SignerService:
                 out["reason"] = why   # what the client tells the model or the person, after the rule ids
             elif granted and d["decision"] == "flag":
                 out["reason"] = grant_why[:1024]   # what the grant released, and what it has left
+            elif d["decision"] == "flag" and flag_reasons:
+                out["reason"] = "; ".join(flag_reasons)[:1024]
             if d["decision"] == "flag" and (shadow := [i for i in d["rule_ids"] if i in self.policy.shadow]):
                 out["recorded"] = shadow   # rules in shadow that would hold the call: the client tells the person
                 rules = {r["id"]: r for _, r, *_ in self.policy.rules if r["id"] in shadow}

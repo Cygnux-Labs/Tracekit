@@ -8,6 +8,7 @@ import collections
 import fnmatch
 import functools
 import io
+import ipaddress
 import itertools
 import json
 import posixpath
@@ -180,9 +181,15 @@ class Engine:
         # written, as both verifiers search it)
         def rx(r, key):
             return compile_(r[key], anycase(r))
-        # (a rule in `mode: shadow` applies as a flag: the decision records it, and the call runs)
+        # (a rule in `mode: shadow` applies as a flag: the decision records it, and the call runs). As requested for
+        # TK-P003, a shell send to a host brought by an indexed value is recorded and told; index-state hits still hold.
+        self.shell_flags = frozenset({"TK-P003"} if any(
+            r["id"] == "TK-P003" and r.get("from") == "untrusted" and r.get("field") == "sends_to"
+            for r in self.policy.get("ask", [])) else ())
+        self.shell_flag_reasons = {r["id"]: r.get("reason") for r in self.policy.get("ask", [])
+                                   if r["id"] in self.shell_flags}
         self.shadow = frozenset(r["id"] for sec in SECTIONS for r in self.policy.get(sec, [])
-                                if r.get("mode") == "shadow")
+                                if r.get("mode") == "shadow") | self.shell_flags
         self.rules = [("flag" if r.get("mode") == "shadow" else sec, r, compile_(r["tool"]) if "tool" in r else None,
                        rx(r, "pattern"),
                        rx(r, "unless") if "unless" in r else None, lits := literals(r["pattern"]),
@@ -249,7 +256,7 @@ class Engine:
                                  frozenset(e.get("without", ())), e.get("alone", False)) for e in r["unless_cli"]],
                                {grammar.program_of(e["command"]) for e in r["unless_cli"] if e.get("required")})
                      for _, r, *_ in self.rules if r.get("unless_cli")}
-        self.flag_ids = frozenset(r["id"] for sec, r, *_ in self.rules if sec == "flag")   # signer.service.evaluate's
+        self.flag_ids = frozenset(r["id"] for sec, r, *_ in self.rules if sec == "flag")
         self._sections = {r["id"]: sec for sec, r, *_ in self.rules}
         self._of = {}
         # whether a rule's tool pattern takes a tool name, by (pattern, name)
@@ -643,8 +650,8 @@ class Engine:
                                         unless, subject, False, deadline) and (
                                     (marked := getattr(subject, "marked", None)) is None or
                                     self_match(unless, marked, False, deadline)))) and (
-                                not has_from or untrusted is not None and _brought(untrusted, subject, raw_field,
-                                                                                   fields)):
+                                not has_from or untrusted is not None and _brought(
+                                    untrusted, subject, raw_field, fields, cli is None)):
                             if cli is None:
                                 return entry.rid
                             # the pattern matches: read its commands by their grammars (_cli_hit); none hits, the subjects
@@ -677,6 +684,9 @@ class Engine:
             place = lsb.bit_length() - 1
             rem ^= lsb
             entry = rules[place]
+            # A from rule never matches without untrusted; avoid extracting curl destinations on ordinary shell calls.
+            if untrusted is None and is_shell and entry.key == ("sends_to", True):
+                continue
             # a rule with no tool pattern whose subjects, read already, are none or hold none of its strings (and none
             # is over MAX_SUBJECT) gives nothing: hit() would match nothing (_quoted, they hold no more of them); one
             # whose subjects hold one, hit() doesn't look for again
@@ -815,6 +825,19 @@ class Engine:
         except TimeoutError:   # as a match of the loop above that runs out of time: deny
             nondeterministic = True
             hits["deny"].append(rid)
+        # This is deliberately after every source of hits, including a command grammar (_cli_hit) and labels, so the
+        # ask rule has the same flag semantics whichever route matched it. Deny rules remain untouched.
+        shell_candidates = [i for i in hits["ask"] if cls == "shell" and i in self.shell_flags]
+        # A hit() stops at its first subject. Once a shell send rule matched, read its few curl destinations once more
+        # so a later unknown host can supply its reason, or an index-state hit can keep the call held.
+        if shell_candidates and untrusted is not None:
+            for subject in _curl_sends_to(parsed[0]):
+                _brought(untrusted, subject, "sends_to", fields)
+        shell_match = fields.get(_SHELL_SENDS_TO_MATCH, {})
+        shell_flags = [i for i in shell_candidates if not shell_match.get("state")]
+        if shell_flags:
+            hits["ask"] = [i for i in hits["ask"] if i not in self.shell_flags]
+            hits["flag"] += shell_flags
         verdict = next((sec for sec in SECTIONS if hits[sec]), "allow")
         out = {"verdict": verdict, "rule_ids": list(dict.fromkeys(hits["deny"] + hits["ask"] + hits["flag"])),
                "policy_hash": self.policy_hash, "engine": self.engine}
@@ -826,6 +849,12 @@ class Engine:
             out["oversize"] = oversize
         if cause:
             out["unread"] = cause
+        matched = shell_match.get("subjects", ())
+        if verdict == "flag" and shell_flags and UNKNOWN_HOST in matched:
+            reasons = [self.shell_flag_reasons[i] for i in shell_flags
+                       if any(subject != UNKNOWN_HOST for subject in matched) and self.shell_flag_reasons.get(i)]
+            out["flag_reasons"] = list(dict.fromkeys([
+                *reasons, "a URL this command builds at run time, after untrusted content came into the run"]))
         if (spent or work[0] > shell.MAX_WORK) and pieces_read and _budget is None:
             # the loop values' own readings left the rest of the reading no budget: held, and never looser than the
             # line read without them
@@ -1149,7 +1178,8 @@ def _curl_requests(commands):
             continue
         reading = grammar.read(c)
         if reading is None:   # (and with --request-target, a path it may send to any of them: `* *`)
-            out += [f"* {u}" for w in argv[1:] if "." in w for u in _curl_urls(w) if u != "*"] + [
+            _, _, operands = _unread_words(argv[1:])
+            out += [f"* {u}" for w in operands if "." in w for u in _curl_urls(w) if u != "*"] + [
                 "* *"] * ("--request-target" in argv)
             continue
         f = reading.flags
@@ -1185,6 +1215,8 @@ UNKNOWN_HOST = "*"   # a shell `sends_to` host the line can't tell (_curl_sends_
 # the signer's hit for a `partial` index that started so (a later run of a session, a crash before its first decision),
 # which a shell host isn't held on alone (_brought); any other partial (a lost event, a storage outage) is "partial"
 PARTIAL_START = "partial at run start"
+_PROVENANCE_STATES = frozenset(("truncated", "timeout", "unavailable", "overflow", "partial"))
+_SHELL_SENDS_TO_MATCH = object()   # private per-decision match details kept in classes.extract's fields dictionary
 # what sends data on a request whatever its method (_curl_sends_to): a body, a file, a query added to the URL, credentials
 # (a netrc's too)
 _CURL_SENDS = _CURL_BODY | {"--upload-file", "--url-query", "--user", "--oauth2-bearer", "--netrc-file"}
@@ -1203,31 +1235,74 @@ def _curl_option(spelling):
     return "--" + spelling[9:] if spelling.startswith("--expand-") else spelling
 
 
+def _url_host_word(authority):
+    """The host word of a URL authority, without userinfo or its port."""
+    host = authority.rpartition("@")[2]
+    return host[:host.find("]") + 1] if host.startswith("[") and "]" in host else host.split(":", 1)[0]
+
+
+def _runtime_host(authority, host):
+    """Whether an expansion can change `host`, rather than supplying its one simple-variable port."""
+    after = authority.rpartition("@")[2][len(host):]
+    return bool(re.search(r"[$`]", host)) or bool(re.search(r"[$`]", after)) and re.fullmatch(
+        r":(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\})", after) is None
+
+
+def _loopback(info):
+    """Whether url_info's canonical host is specifically loopback, not merely another internal address/name."""
+    host = info.get("host")
+    if not host:
+        return False
+    plain = host.strip("[]").rstrip(".").lower()
+    if plain == "localhost" or plain.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(plain).is_loopback
+    except ValueError:
+        return False
+
+
 def _unread_words(argv):
-    """(whether it may send data, whether it reads a config file) of a curl command the grammar can't read, by its
-    words: an option in _CURL_SENDS or _CURL_NETRC, a method other than GET or HEAD, -K; a cluster of short options
-    (-sSd) read up to the first one that takes a value, which is the rest of the word or the next one."""
-    sends = config = False
-    for i, w in enumerate(argv):
+    """(whether it may send data, whether it reads a config file, URL operand words) of an unread curl command.
+    Known option values are not URL operands, except --url's; a short cluster is read through its first value-taking
+    option. This is deliberately only curl's shallow option grammar, not another command parser."""
+    sends, config, operands, i = False, False, [], 0
+    while i < len(argv):
+        w, used = argv[i], False
+        if w == "--":
+            operands.extend(argv[i + 1:])
+            break
         if w[:2] == "--":
             name, eq, value = w.partition("=")
-            options = [(_curl_option(name), value if eq else argv[i + 1] if i + 1 < len(argv) else "")]
+            canonical_name = _curl_option(name)
+            takes = _CURL_TABLE.get(canonical_name) == 1
+            value = value if eq else argv[i + 1] if takes and i + 1 < len(argv) else ""
+            used = takes and not eq
+            options = [(canonical_name, value)]
         elif w[:1] == "-" and len(w) > 1:
             options = []
             for k, ch in enumerate(w[1:], 2):
                 name = _curl_option("-" + ch)
                 if name is None:
                     break
-                options.append((name, w[k:] or (argv[i + 1] if i + 1 < len(argv) else "")))
+                takes = _CURL_TABLE.get(name) == 1
+                value = w[k:] or (argv[i + 1] if takes and i + 1 < len(argv) else "")
+                options.append((name, value))
                 if _CURL_TABLE.get(name) == 1:   # (takes a value: the rest of the word, or the next one)
+                    used = not w[k:]
                     break
         else:
+            operands.append(w)
+            i += 1
             continue
         for name, value in options:
             sends = sends or name in _CURL_SENDS or name in _CURL_NETRC or name == "--request" and (
                 value.upper() not in ("GET", "HEAD"))
             config = config or name == "--config"
-    return sends, config
+            if name == "--url":
+                operands.append(value)
+        i += 2 if used else 1
+    return sends, config, operands
 
 
 def _curl_sends_to(commands):
@@ -1237,21 +1312,37 @@ def _curl_sends_to(commands):
     the request's URL, which goes to that URL's host), or a query in its URL; in the order first sent. A request whose
     method the line can't tell (`*`) sends data when the line has one of those or a method that sends (a command the
     grammar can't read, by its words: _unread_words; a line with --next), or when its -X is an expansion. A request
-    that sends data to a URL the line can't tell gives `*`, an unknown host (the signer holds it once the run has
-    taken in untrusted content): `*` itself, a URL whose host the parse can't give (empty, an expansion left in it,
-    or a name that starts with a dot, as `https://${H}.evil.example/` reads with H empty), a command that sends data
+    that sends data to a URL the line can't tell gives `*`, an unknown host (a matching provenance rule reads it once
+    the run has taken in untrusted content): `*` itself, a URL whose host the parse can't give (empty, an expansion
+    left in it, or a name that starts with a dot, as `https://${H}.evil.example/` reads with H empty), a command that
+    sends data
     with no URL the line gives (`curl -d @f $U`, as it reads with U empty), and a -K file's. A GET or HEAD of such a
-    URL isn't counted: whether it has a query the line can't tell either. A file: URL isn't counted. A host's `links`
+    URL isn't counted, even when the line shows a query. A file: URL isn't counted. A host's `links`
     are its requests' URLs when each is a GET or HEAD that sends nothing but its URL's query (http's `link`:
     _brought), else ()."""
+    curls = [c for c in commands if c["argv"][:1] == ["curl"]]
+    if not curls:
+        return []
     sent = {}
-    for c in commands:
-        if c["argv"][:1] != ["curl"]:
+    rows = []
+    for c in curls:
+        reading, requests = grammar.read(c), _curl_requests([c])
+        written_operands = _unread_words(c["argv"][1:])[2]
+        operands = written_operands if reading is None else list(dict.fromkeys([
+            *reading.positionals, *reading.flags.get("--url", ()), *written_operands]))
+        infos = [classes.url_info(request.partition(" ")[2]) for request in requests] + [
+            classes.url_info(_normal_url(word)) for word in operands]
+        rows.append((c, reading, requests, infos, operands))
+    # The shell parser reads an unquoted literal `[::1]` as both curl's written IPv6 host and shell glob variants.
+    # Drop only those variants; expansion and loop readings remain real possibilities, including the written one.
+    ipv6_globs = {(c.get("pipeline"), c.get("stage")) for c, _, _, infos, operands in rows
+                  if c.get("glob") and any("[" in w for w in operands) and any(map(_loopback, infos))}
+    for c, reading, requests, infos, operands in rows:
+        if (c.get("pipeline"), c.get("stage")) in ipv6_globs and c.get("glob") and \
+                not any("[" in w for w in operands):
             continue
-        reading = grammar.read(c)
-        requests = _curl_requests([c])
         if reading is None:   # (each of its requests has the method `*`: _curl_requests)
-            body, config = _unread_words(c["argv"][1:])
+            body, config, operands = _unread_words(c["argv"][1:])
             sends_any, users = body or config, ()   # (a config file may set a body or a method)
         else:
             f = reading.flags
@@ -1269,8 +1360,14 @@ def _curl_sends_to(commands):
         credentials = "--user" in f or "--oauth2-bearer" in f or bool(users) or netrc
         if credentials and _on(f, "--location-trusted") or _on(f, "--location") and netrc:
             sent.setdefault(UNKNOWN_HOST, []).append(None)
-        if config or not requests and sends_any or reading is None and sends_any and any(
-                re.search(r"[$`]", w) for w in c["argv"][1:]):
+        if sends_any and any((authority := re.match(r"([a-z][\w+.-]*)://([^/?#]*)",
+                                                    w if re.match(r"[a-z][\w+.-]*://", w) else _normal_url(w)))
+                             is not None and
+                             _runtime_host(authority.group(2), _url_host_word(authority.group(2))) for w in operands):
+            sent.setdefault(UNKNOWN_HOST, []).append(None)
+        if config or not requests and sends_any and (not infos or not all(map(_loopback, infos))) and (
+                reading is not None or any(
+                re.search(r"[$`]", w) for w in operands)):
             # a URL the line doesn't give: `curl -d @f $U` (it reads with U empty), a -K file's, one in a command the
             # grammar can't read that sends data
             sent.setdefault(UNKNOWN_HOST, []).append(None)
@@ -1279,8 +1376,11 @@ def _curl_sends_to(commands):
             authority = re.match(r"([a-z][\w+.-]*)://([^/?#]*)", url)
             if authority is not None and authority.group(1) == "file":   # a local file: nothing leaves
                 continue
-            host = None if authority is None or not authority.group(2) or authority.group(2)[:1] == "." or re.search(
-                r"[$`]", authority.group(2)) else classes.url_info(url).get("host")
+            raw_authority = authority.group(2) if authority is not None else ""
+            raw_host = _url_host_word(raw_authority) if authority is not None else ""
+            info = classes.url_info(url)
+            host = None if authority is None or not raw_authority or raw_host[:1] == "." or re.search(
+                r"[$`]", raw_host) or _runtime_host(raw_authority, raw_host) else info.get("host")
             # `*`: a command the grammar can't read, --next's, or an -X expansion's (a redirect's `* *` too:
             # _curl_requests)
             sends = (sends_any if reading is None or "--next" in reading.flags else True) if method == "*" else (
@@ -1288,6 +1388,8 @@ def _curl_sends_to(commands):
             if not host:
                 if sends:
                     sent.setdefault(UNKNOWN_HOST, []).append(None)
+                continue
+            if _loopback(info):
                 continue
             # the query as a browser reads it (classes.extract): tabs and newlines dropped, up to the fragment
             query = re.sub(r"[\t\n\r]", "", url).partition("#")[0].partition("?")[2]
@@ -7226,23 +7328,27 @@ def _saves(d):
 _REDIRECT = re.compile(r"[<>]")   # what a redirection, a heredoc or herestring, or a process substitution holds
 
 
-def _brought(untrusted, subject, field, fields):
+def _brought(untrusted, subject, field, fields, record=True):
     """Whether a `from: untrusted` rule's `subject` is one only untrusted content brought (`untrusted`'s hits). A
     `sends_to` host isn't, when every link the subject carries (curl), or the call's `link` (http), is a hit for
     `untrusted(url, "link")`: the call sends nothing but queries untrusted content gave exactly as they stand. The
-    signer answers that only from a complete index, never on a guess. A shell host (_Sent) is held on a value the
-    index names (a `(kind, source)` hit, which the signer gives for a host in a partial index too) and in every other
-    state an index can't vouch in (truncated, timeout, unavailable, partial from a lost event or a storage outage), but
-    not on a `partial` index that started so alone (PARTIAL_START), where an http call's is: a run of a harness that
-    sends no SessionStart, or a resumed session, starts `partial`, and holding each of its curl requests that sends
-    data would add a person's answer to ordinary work."""
+    signer answers that only from a complete index, never on a guess. For a shell host (_Sent), record whether the
+    successful match came from an indexed value (a `(kind, source)` hit) or an index state that cannot vouch
+    (`truncated`, `timeout`, `unavailable`, `overflow`, or lost-event/storage-outage `partial`); decide uses that to
+    flag the former and hold the latter. `partial` at run start alone (PARTIAL_START) is filtered out: a harness with
+    no SessionStart or a resumed session otherwise would hold every curl request that sends data."""
     hits = untrusted(subject, field)
     if isinstance(subject, _Sent):   # lean: fail closed at run start too if wanted; it holds every such curl then
         hits = [h for h in hits if h != PARTIAL_START]
     links = tuple(map(ShellLink, getattr(subject, "links", ())))
     links = links if links else ((fields["link"],) if fields.get("link") else ())
-    return bool(hits) and not (
+    matched = bool(hits) and not (
         field == "sends_to" and links and all(untrusted(link, "link") for link in links))
+    if matched and record and isinstance(subject, _Sent):
+        detail = fields.setdefault(_SHELL_SENDS_TO_MATCH, {"subjects": set(), "state": False})
+        detail["subjects"].add(str(subject))
+        detail["state"] = detail["state"] or any(h in _PROVENANCE_STATES for h in hits if isinstance(h, str))
+    return matched
 
 
 class ShellLink(str):

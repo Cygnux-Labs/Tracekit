@@ -55,7 +55,7 @@ deny:
 
 ask:
   - id: TK-P003
-    # data sent (a method other than GET or HEAD, a body or a query, a curl request in a shell command, or typing and
+    # data sent (a method other than GET or HEAD, a body or a query, a curl request that sends data, or typing and
     # uploads in a browser) to a host that only untrusted content (`untrusted` tools' results, observed untrusted
     # input) brought into the run
     field: sends_to
