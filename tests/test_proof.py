@@ -1647,6 +1647,26 @@ class ProofTest(unittest.TestCase):
         self.assertEqual((card["runs"][0]["verdict"], card["packet"]["foreign"]), ("verified", []))
         self.assertEqual(self._findings(card)["scope"]["status"], "missing")
 
+    def test_a_run_still_open_when_exported_is_no_packet_unless_asked_and_then_fails_the_reviewers_gate(self):
+        repo, rng, sha = self._pr("calc.py")
+        rid = self._record_session(prompt="Fix calc.py.", close=False, steps=[
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"}])
+        out = os.path.join(self.root, "open-packet")
+        with self.assertRaises(ValueError) as ctx:
+            proof.build(self.cfg, run_ids=[rid], commits=[rng], repo_dir=repo, connect=self._connect, include_open=False,
+                        packet_out=out, wait_s=0.05)
+        self.assertIn("still open", str(ctx.exception))
+        self.assertFalse(os.path.exists(out))
+        proof.build(self.cfg, run_ids=[rid], commits=[rng], repo_dir=repo, connect=self._connect, include_open=True,
+                    packet_out=out)
+        trust = view.write_trust(os.path.join(self.root, "pin.json"), view.store_trust(self.cfg)[0])
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertIn("still open when exported", self._findings(card)["record"]["summary"])
+        self.assertIn("(run still open)", proof.markdown(card).splitlines()[1])
+        self.assertTrue(proof.failing(card))
+        self.assertFalse(proof.failing(card, "never"))
+
     def test_a_passing_check_is_no_proof_about_content_the_prs_head_does_not_hold(self):
         repo, rng, sha = self._pr("calc.py")
         self._record_session(prompt="Fix calc.py.", steps=[

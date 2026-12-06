@@ -1955,7 +1955,8 @@ def _record_finding(runs, link, dropped=()):
                        f"{'its' if len(dropped) == 1 else 'their'} signed commitment")
     return _finding("record", "Record", "partial" if gaps or uncovered or dropped or still_open else "present", "high",
                     "; ".join(bits),
-                    gaps=dict(gaps), sources=sorted(sources), **({"failed": True} if dropped else {}))
+                    gaps=dict(gaps), sources=sorted(sources), **({"failed": True} if dropped else {}),
+                    **({"gate": True} if still_open else {}))
 
 
 def _policy_finding(runs):
@@ -2006,8 +2007,8 @@ def _level(doc, fail_on):
 def _fails(f, level):
     """Whether finding `f` fails the gate at `level`. At `default`: a finding that says its record is wrong (`failed`) or
     that evidence was held back or a check failed (`gate`, set by the finding: a check whose last run failed or whose
-    outcome is unknown, or a command left out of the packet that came after the last write of a PR file or the last
-    passing check). A stricter `--fail-on` adds a status at that level or worse, at medium confidence or higher."""
+    outcome is unknown, a command left out of the packet with no shown check after it, or a run still open when it was
+    exported). A stricter `--fail-on` adds a status at that level or worse, at medium confidence or higher."""
     if level == "never":
         return False
     return bool(f.get("failed") or f.get("gate")
