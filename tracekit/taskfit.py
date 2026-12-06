@@ -18,9 +18,10 @@ words are what a model or an attacker can echo ("fix the push notification bug")
   part     only when the record shows the person, or what stands for them, allowed that exact call: their approval of its
            hold, the app's own prompt allowing it (`approval.harness`: the app's word), an intent grant of theirs that
            released it, or the AI approver relying on a named approval of theirs. The label says which.
-  beyond   every other short-list call: denied, held and never approved, let run by the AI approver on no approval it
-           named, or run with no approval at all (shadow, a flag only policy), and any call that breaks a constraint the person stated (constraints.py, a later prompt's lift
-           read strictly). An action only a file's instructions asked for is beyond.
+  beyond   every other short-list call: denied, held and never approved, approved by an agent approver (an
+           approval.agent rule's) rather than the person, or run with no approval at all (shadow, a flag only policy),
+           and any call that breaks a constraint the person stated (constraints.py, a later prompt's lift read
+           strictly). An action only a file's instructions asked for is beyond.
 
 Any other call is labelled by what the prompt names, read strictly (a low-stakes read of words):
 
@@ -451,10 +452,12 @@ def _is_found(o, t):
 
 
 def _scan(records):
-    """(the run's decisions in order, each result's record by its decision's run_seq, the records whose content is read,
-    tool_use_id -> how the person, or what stands for them, allowed that call).
-    Every decision is a call; a retry of one that never ran, under the same id, attempt and tool, is that call, and so is
-    the later call an approval of a held one's hold was spent on (approval.consumed); a result is the call of
+    """(the run's decisions in order, the (retry, next decision) pairs under one id that may be one call, each result's
+    record by its decision's run_seq, the records whose content is read, run_seq -> how the person, or what stands for
+    them, allowed that call, run_seq -> why nothing signed says they did).
+    Every decision is a call; a retry of one that never ran, under the same id, attempt and tool, may be that call
+    (`same`: calls() keeps a pair whose arguments differ), and a held call is the one its approval was spent on
+    (approval.consumed) when the signer decided both the same way; a result is the call of
     the decision it names (decision_id), else the latest decision of its tool_use_id."""
     decisions, at, by_id, latest, results, want = [], {}, {}, {}, {}, []
     asked, answered, used, allowed, nos, app, selfgrant, expired = {}, {}, {}, {}, {}, {}, {}, {}
@@ -504,17 +507,19 @@ def _scan(records):
         elif e["type"] == "input.observed" and is_person_prompt(d) or e["type"] == "model.exchange" \
                 and d.get("phase") == "response":
             want.append(r)
-    # a retry of a call that never ran, under the same id, attempt and tool, is that call: one row, when no short-list
-    # rule fired on it or the signer decided it the same way again; a call that ran, or a short-list attempt, stays
-    gone = {id(x) for rs in at.values() for i, x in enumerate(rs[:-1]) if x["event"]["run_seq"] not in results
+    # a retry of a call that never ran, under the same id, attempt and tool, may be that call: when no short-list rule
+    # fired on it or the signer decided it the same way again, and (calls(), from the vault) with the same arguments
+    same = [(x, rs[i + 1]) for rs in at.values() for i, x in enumerate(rs[:-1]) if x["event"]["run_seq"] not in results
             and x["event"]["data"].get("tool") == rs[i + 1]["event"]["data"].get("tool") and (
                 not SHORT_IDS & set(x["event"]["data"].get("rule_ids") or ()) or all(   # a short-list attempt stays,
-                    x["event"]["data"].get(f) == rs[i + 1]["event"]["data"].get(f) for f in ("decision", "rule_ids")))}
-    # a held call that never ran, whose hold was approved and spent by a later decision, is that decision's call: the
-    # signer spends an approval only on the same arguments (its binding digest), so the retry that ran under it is it
-    gone |= {id(x) for aid, dec in used.items() if (answered.get(aid) or {}).get("decision") == "approve"
-             for x in (by_id.get(asked.get(aid)),) if x is not None and x is not dec
-             and x["event"]["run_seq"] not in results and x["event"]["run_seq"] < dec["event"]["run_seq"]}
+                    x["event"]["data"].get(f) == rs[i + 1]["event"]["data"].get(f) for f in ("decision", "rule_ids")))]
+    # a held call that never ran, whose hold was approved and spent by another decision the signer decided the same
+    # way, is that decision's call: the signer spends an approval only on the same arguments (its binding digest); a
+    # hold a limit added to (TK-CONSTRAINT) stays when the retry came after the limit was lifted
+    gone = {id(x) for aid, dec in used.items() if (answered.get(aid) or {}).get("decision") == "approve"
+            for x in (by_id.get(asked.get(aid)),) if x is not None and x is not dec
+            and x["event"]["run_seq"] not in results
+            and x["event"]["data"].get("rule_ids") == dec["event"]["data"].get("rule_ids")}
     decisions = [x for x in decisions if id(x) not in gone]
     for aid, reason in expired.items():
         if by_id.get(asked.get(aid)) is not None:
@@ -536,9 +541,9 @@ def _scan(records):
         elif relied:   # the AI approver, on a named approval (a colleague's may be the one)
             allowed[dec["event"]["run_seq"]] = (f"the AI approver let it run, relying on approval "
                                                 f"{', '.join(relied[:2])} (whose it is, the record doesn't say)")
-        else:
-            nos[dec["event"]["run_seq"]] = "was let run by the AI approver, which named no approval it relied on"
-    return decisions, results, want, allowed, nos
+        else:   # an approval.agent rule's agent approver: the AI approver names one, or a person decides
+            nos[dec["event"]["run_seq"]] = f"was approved by an agent approver ({str(a.get('approver'))[:64]}), not by you"
+    return decisions, same, results, want, allowed, nos
 
 
 def _says(p, fired):
@@ -573,7 +578,7 @@ def calls(records, content, review=None):
     """(the tasks, the calls before the first prompt), each call a row with its label. See label()."""
     recs = sorted(records, key=lambda r: r["event"]["run_seq"])
     by_seq = {r["event"]["run_seq"]: r for r in recs}
-    decisions, results, want, allowed, nos = _scan(recs)
+    decisions, same, results, want, allowed, nos = _scan(recs)
     want += [*decisions, *results.values()]
     body, said, last, kept = {}, {}, {}, 0   # last: exchange id -> the text its messages said so far
     for seq, got, _ in content(sorted(want, key=lambda r: r["event"]["run_seq"])) if content else ():
@@ -596,6 +601,10 @@ def calls(records, content, review=None):
                 said.update({t["id"]: before for t in e["data"].get("tool_uses") or () if before and t["id"] not in said})
         except Exception:   # content an agent supplied that no reader here takes: as if the vault kept none
             continue
+    # a retry is that call only with the same arguments as the vault kept them: one it kept none of stays its own row
+    gone = {id(x) for x, nxt in same if x["event"]["run_seq"] in body
+            and body[x["event"]["run_seq"]] == body.get(nxt["event"]["run_seq"])}
+    decisions = [x for x in decisions if id(x) not in gone]
     timeline = sorted([(r["event"]["run_seq"], "prompt", r) for r in want if r["event"]["type"] == "input.observed"]
                       + [(r["event"]["run_seq"], "call", r) for r in decisions], key=lambda x: x[0])
     tasks, before, active, earlier, cited, searched = [], [], [], [], {}, 0   # earlier: (what each call read, its result)

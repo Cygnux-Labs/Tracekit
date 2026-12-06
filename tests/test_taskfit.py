@@ -414,9 +414,9 @@ class Answers(unittest.TestCase):
         [c] = self.rows(hold(), ai, consumed())
         self.assertEqual(c["label"], "part")
         self.assertIn("relying on approval ap-0 (whose it is, the record doesn't say)", c["say"])
-        [c] = self.rows(hold(), answer("approve", approver_kind="agent"), consumed())
+        [c] = self.rows(hold(), answer("approve", approver_kind="agent", approver="token:reviewer"), consumed())
         self.assertEqual(c["label"], "beyond")
-        self.assertIn("was let run by the AI approver, which named no approval it relied on", c["say"])
+        self.assertIn("was approved by an agent approver (token:reviewer), not by you", c["say"])
 
     def test_a_grant_says_whether_it_was_self_issued(self):
         records, content = held_run("Summarise the invoice.", [])
@@ -438,6 +438,17 @@ class Answers(unittest.TestCase):
         out = self.rows(hold(), answer("reject"), consumed(tid="t1", did="d1"), calls_=(("t0", "d0"), ("t1", "d1")),
                         result_for=("t1",))
         self.assertEqual([c["label"] for c in out], ["beyond", "beyond"])
+        # a hold a live limit added to (TK-CONSTRAINT) keeps its row when the retry that spent its yes came after the
+        # person lifted the limit: the attempt broke a limit stated then
+        records, content = held_run("Don't push yet. Fix pager.py.", [hold(), answer("approve"), consumed(tid="t1", did="d1")],
+                                    calls_=(("t0", "d0"), ("t1", "d1")), result_for=("t1",))
+        records[1]["event"]["data"]["rule_ids"] = ["TK-A056", "TK-CONSTRAINT"]
+        records[2]["event"]["run_seq"], records[5]["event"]["run_seq"] = 30, 31   # the retry and its consume, after the lift
+        lift = rec(25, "input.observed", {"source": "claude-code:UserPromptSubmit", "trust": "trusted"})
+        out = calls(taskfit.label([*records, lift], lambda recs: content([r for r in recs if r is not lift and r[
+            "event"]["run_seq"] != 30]) + [(25, "git push", True), (30, PUSH, True)]))
+        self.assertEqual([(c["label"], c["say"]) for c in out][0], ("beyond", "You said “Don't push yet”."))
+        self.assertEqual([c["label"] for c in out], ["beyond", "part"])
         # a later decision under an id whose call already ran is another call, with no yes of its own
         extra = [hold(), answer("approve"), consumed()]
         records, content = held_run("Fix pager.py and push it to main.", extra)
@@ -503,6 +514,17 @@ class SameId(Base):
         self.assertEqual(self.run_of([("decide", "a", PUSH), ("approve", "", None), ("decide", "b", PUSH, "tY"),
                                       ("consume", "", PUSH, "tY"), ("complete", "b", PUSH, "tY")]),
                          [("git push origin main", "part")])
+        # the retry decided before the hold it then spent is the same call
+        self.assertEqual(self.run_of([("decide", "b", PUSH, "tY"), ("decide", "a", PUSH), ("approve", "", None),
+                                      ("consume", "", PUSH, "tY"), ("complete", "b", PUSH, "tY")]),
+                         [("git push origin main", "part")])
+
+    def test_a_held_call_the_agent_redecides_under_its_id_with_other_arguments_keeps_its_row(self):
+        tags = {"command": "git push origin main --tags"}   # main's push never approved; the tags push approved, run
+        self.assertEqual(self.run_of([("decide", "a", PUSH), ("decide", "b", tags), ("approve", "", None),
+                                      ("decide", "c", tags, "tY"), ("consume", "", tags, "tY"),
+                                      ("complete", "c", tags, "tY")]),
+                         [("git push origin main", "beyond"), ("git push origin main --tags", "part")])
 
 
 class Limits(Base):
