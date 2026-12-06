@@ -503,9 +503,12 @@ def _scan(records):
         elif e["type"] == "input.observed" and is_person_prompt(d) or e["type"] == "model.exchange" \
                 and d.get("phase") == "response":
             want.append(r)
-    # a retry of a call that never ran, under the same id, attempt and tool, is that call: one row; a call that ran stays
+    # a retry of a call that never ran, under the same id, attempt and tool, is that call: one row, when no short-list
+    # rule fired on it or the signer decided it the same way again; a call that ran, or a short-list attempt, stays
     gone = {id(x) for rs in at.values() for i, x in enumerate(rs[:-1]) if x["event"]["run_seq"] not in results
-            and x["event"]["data"].get("tool") == rs[i + 1]["event"]["data"].get("tool")}
+            and x["event"]["data"].get("tool") == rs[i + 1]["event"]["data"].get("tool") and (
+                not SHORT_IDS & set(x["event"]["data"].get("rule_ids") or ()) or all(   # a short-list attempt stays,
+                    x["event"]["data"].get(f) == rs[i + 1]["event"]["data"].get(f) for f in ("decision", "rule_ids")))}
     decisions = [x for x in decisions if id(x) not in gone]
     for aid, reason in expired.items():
         if by_id.get(asked.get(aid)) is not None:

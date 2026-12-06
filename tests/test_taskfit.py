@@ -471,6 +471,16 @@ class SameId(Base):
         return [(c["target"], c["label"]) for c in calls(taskfit.label(self.records, lambda recs: vault_content(
             self.signer, recs, "test")))]
 
+    def test_a_short_list_attempt_that_never_ran_stays_when_a_later_decision_reuses_its_id(self):
+        ls = {"command": "ls"}
+        force = {"command": "git push --force origin main"}
+        for bad, label in ((PUSH, "beyond"), (force, "beyond")):
+            out = self.run_of([("decide", "b", bad), ("decide", "g", ls), ("complete", "g", ls)])
+            self.assertEqual(out[0], (bad["command"], label))
+            self.assertEqual(len(out), 2)
+        # the signer's own re-decision of the same held call is that call: one row
+        self.assertEqual(self.run_of([("decide", "a", PUSH), ("decide", "b", PUSH)]), [("git push origin main", "beyond")])
+
     def test_a_call_that_ran_stays_when_a_later_decision_reuses_its_id(self):
         ls = {"command": "ls"}
         self.assertEqual(self.run_of([("decide", "b", PUSH), ("decide", "g", ls), ("complete", "b", PUSH),
