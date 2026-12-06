@@ -1242,6 +1242,8 @@ def security_text(rep, config=None, data_dir=None):
     w, sec = rep["window"], rep["security"]
     runs, calls, holds, gaps = rep["runs"], rep["calls"], rep["holds"], rep["gaps"]
     ok = sum(x["verdict"] == "verified" for x in runs)
+    scope = (f"the {ok:,} run that verifies" if ok == 1 else f"the {ok:,} runs that verify") \
+        if 0 < ok < len(runs) else None
     issue = _verif_lead(runs, ok, rep["store"]["verdict"] != "verified", False)
     if not runs:
         lead = "In short: " + ((issue + " ") if issue else "") + "No runs were recorded in this window."
@@ -1253,7 +1255,8 @@ def security_text(rep, config=None, data_dir=None):
         ask_count, denied, gap_count = holds["total"], calls["deny"], gaps["total"]
         asks = f"{ask_count:,} ask{'s' * (ask_count != 1)}" + \
             (f" ({', '.join(answers)})" if answers else "")
-        facts = (f"{ok:,} of {len(runs):,} runs verify; {denied:,} call{'s' * (denied != 1)} denied, {asks}, "
+        facts = (f"{ok:,} of {len(runs):,} runs verify; " + (f"in {scope}: " if scope else "") +
+                 f"{denied:,} call{'s' * (denied != 1)} denied, {asks}, "
                  f"{gap_count:,} gap{'s' * (gap_count != 1)}.")
         lead = "In short: " + ((issue + " ") if issue else "") + facts
     out = [f"For a security reviewer: {_when(w['since'])} to {_when(w['until'])}",
@@ -1281,7 +1284,9 @@ def security_text(rep, config=None, data_dir=None):
                 out.append(f"  {row['detail']} ({row['id']})")
                 seen.add(row["id"])
 
-    out += ["", "Policy in force (from the decisions in this window):"]
+    policy_heading = (f"Policy in force (in {scope}; from the decisions in this window):" if scope else
+                      "Policy in force (from the decisions in this window):")
+    out += ["", policy_heading]
     policies = sec["policies"]
     if not sec["counted"]:
         out.append("  not counted: no run verifies")
@@ -1300,11 +1305,12 @@ def security_text(rep, config=None, data_dir=None):
         missing = sec["calls_without_policy_hash"]
         out.append(f"  {missing:,} call{'s' * (missing != 1)} with no policy hash recorded")
 
-    out += ["", f"Asks: {holds['total']:,}" if sec["counted"] else "Asks: not counted"]
+    asks_heading = f"Asks in {scope}" if scope else "Asks"
+    out += ["", f"{asks_heading}: {holds['total']:,}" if sec["counted"] else "Asks: not counted"]
     if sec["counted"]:
         out += _security_answerers(sec["asks"]) or ["  none"]
 
-    out += ["", "Denies by rule:"]
+    out += ["", f"Denies by rule{' in ' + scope if scope else ''}:"]
     denied = [g for g in rep["rules"] if g["decision"] == "deny" and g["why"]]
     if not sec["counted"]:
         out.append("  not counted: no run verifies")
@@ -1317,7 +1323,7 @@ def security_text(rep, config=None, data_dir=None):
             out.append(f"  {label}: {_counts(counts)}")
     out += [f"Note: {note}" for note in rep["notes"]]
 
-    out += ["", "Gaps by kind:"]
+    out += ["", f"Gaps by kind{' in ' + scope if scope else ''}:"]
     if not sec["counted"]:
         out.append("  not counted: no run verifies")
     else:

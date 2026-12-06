@@ -1802,6 +1802,25 @@ def _write_store(data_dir, setup_fn, *, policy=None, approvals=None, authorize=N
         signer.checkpoint()
 
 
+def _tamper_run_starts(data_dir, agents):
+    """Change each named run registration without repairing its signed record."""
+    path = os.path.join(data_dir, "store", "records.jsonl")
+    with open(path, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    found = set()
+    for i, line in enumerate(lines):
+        record = json.loads(line)
+        data = record["event"].get("data") or {}
+        name = (data.get("agent") or {}).get("name")
+        if record["event"]["type"] == "run.registered" and name in agents:
+            data["agent"]["name"] = f"tampered-{name}"
+            lines[i] = json.dumps(record, separators=(",", ":"))
+            found.add(name)
+    assert found == set(agents)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+
+
 class SecurityStore(unittest.TestCase):
     """The security page over recorded runs, without a socket."""
 
@@ -1809,7 +1828,26 @@ class SecurityStore(unittest.TestCase):
         d = tmpdir(self)
         policy = os.path.join(d, "policy.yaml")
         with open(policy, "w", encoding="utf-8") as f:
-            f.write(POLICY)
+            f.write("""description: report test
+tools:
+  ship: payment
+deny:
+  - {id: T-RM, tool: rm, pattern: '^', reason: deleting files}
+ask:
+  - {id: T-PAY, tool: pay, pattern: '^', reason: paying money}
+  - id: T-AGENT
+    tool: ship
+    pattern: '^'
+    reason: shipping
+    approval:
+      agent:
+        mode: enforce
+        allow:
+          fields:
+            target: {type: string}
+""")
+        person = CallerIdentity("uid", "990001", True)
+        agent = CallerIdentity("token", "reviewer", True)
 
         def setup(signer, rpc):
             registered = rpc("register_run", {"agent": {"name": "codex"}})
@@ -1822,20 +1860,42 @@ class SecurityStore(unittest.TestCase):
                              "args_digest": canon.event_hash({"tool": "Read", "args": {"file_path": "README.md"}})})
             rpc("decide", {**run, "stream": "hook", "client_seq": 2, "tool_call_id": "deny", "tool": "rm",
                            "args": {"path": "x"}, "args_source": "parsed"})
-            rpc("decide", {**run, "stream": "hook", "client_seq": 3, "tool_call_id": "ask", "tool": "pay",
+            for seq, (call, tool, args, who, decision) in enumerate((
+                    ("ask-self", "pay", {"cents": 1}, None, "approve"),
+                    ("ask-person", "pay", {"cents": 2}, person, "reject"),
+                    ("ask-agent", "ship", {"target": "staging"}, agent, "approve")), 3):
+                rpc("decide", {**run, "stream": "hook", "client_seq": seq, "tool_call_id": call, "tool": tool,
+                               "args": args, "args_source": "parsed"})
+                approval = rpc("approval_request", {**run, "tool_call_id": call})["approval_id"]
+                fields = {"request_id": f"answer-{seq}", "approval_id": approval, "decision": decision}
+                if who is None:
+                    rpc("approval_decide", {"approval_id": approval, "decision": decision})
+                else:
+                    signer.call(who, "approval_decide", fields)
+            rpc("decide", {**run, "stream": "hook", "client_seq": 6, "tool_call_id": "ask-open", "tool": "pay",
                            "args": {"cents": 5}, "args_source": "parsed"})
-            rpc("approval_request", {**run, "tool_call_id": "ask"})
+            rpc("approval_request", {**run, "tool_call_id": "ask-open"})
             rpc("close_run", run)
 
-        _write_store(d, setup, policy=policy)
+        _write_store(d, setup, policy=policy,
+                     approvals={"self_approval": "allow", "approvers": ["uid:990001"],
+                                "persons": {"uid:990001": "alice"}, "agents": ["token:reviewer"],
+                                "person_wait_s": 0},
+                     authorize={"token:reviewer": sorted(svc.AGENT_METHODS)})
         default = weekly.build({"data_dir": d}, time.time() - 86400, time.time() + 60)
         self.assertNotIn("security", default)
         rep = weekly.build({"data_dir": d}, time.time() - 86400, time.time() + 60, security=True)
         verified = sum(run["verdict"] == "verified" for run in rep["runs"])
-        self.assertEqual((rep["calls"]["total"], rep["calls"]["deny"], rep["holds"]["total"]), (3, 1, 1))
+        self.assertEqual((rep["calls"]["total"], rep["calls"]["deny"], rep["holds"]["total"]), (6, 1, 4))
         self.assertEqual([(p["name"], p["calls"], p["runs"]) for p in rep["security"]["policies"]],
-                         [("report test", 3, 1)])
-        self.assertEqual(rep["security"]["asks"]["unanswered"], 1)
+                         [("report test", 6, 1)])
+        asks = rep["security"]["asks"]
+        self.assertEqual(asks["unanswered"], 1)
+        self.assertEqual(asks["answerers"], {
+            "person": {"uid:990001 (attested)": {"approved": 0, "rejected": 1}},
+            "self": {"uid:501 (attested)": {"approved": 1, "rejected": 0}},
+            "agent": {"token:reviewer (attested)": {"approved": 1, "rejected": 0}},
+        })
 
         for json_flag in ([], ["--json"]):
             out, err = io.StringIO(), io.StringIO()
@@ -1851,7 +1911,61 @@ class SecurityStore(unittest.TestCase):
                                        out.getvalue().index("This is an operator summary")]
                 self.assertIn(f"Runs that verify: {verified} of {len(rep['runs'])}", " ".join(block.split()))
                 self.assertIn("1 call denied", " ".join(block.split()))
+                self.assertIn("1 by the run's own user", " ".join(block.split()))
+                self.assertIn("1 by a person", " ".join(block.split()))
+                self.assertIn("1 by an agent approver", " ".join(block.split()))
                 self.assertIn("1 unanswered", " ".join(block.split()))
+
+    def test_security_does_not_count_when_every_stored_run_fails(self):
+        d = tmpdir(self)
+
+        def setup(signer, rpc):
+            for agent in ("codex", "claude-code"):
+                registered = rpc("register_run", {"agent": {"name": agent}})
+                rpc("close_run", {"run_id": registered["run_id"], "run_token": registered["run_token"]})
+
+        _write_store(d, setup)
+        _tamper_run_starts(d, {"codex", "claude-code"})
+        rep = weekly.build({"data_dir": d}, time.time() - 86400, time.time() + 60, security=True)
+        self.assertTrue(rep["runs"])
+        self.assertTrue(all(run["verdict"] != "verified" for run in rep["runs"]))
+        security = rep["security"]
+        self.assertFalse(security["counted"])
+        self.assertIsNone(security["policies"])
+        self.assertIsNone(security["asks"]["total"])
+        self.assertIsNone(security["observed_effects"]["runs"])
+
+    def test_partly_verified_security_text_scopes_each_counted_section(self):
+        d = tmpdir(self)
+        policy = os.path.join(d, "policy.yaml")
+        with open(policy, "w", encoding="utf-8") as f:
+            f.write(POLICY)
+
+        def setup(signer, rpc):
+            for agent, tool, args in (("tamper-me", "rm", {"path": "x"}),
+                                      ("codex", "Read", {"file_path": "README.md"})):
+                registered = rpc("register_run", {"agent": {"name": agent}})
+                run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+                rpc("decide", {**run, "stream": "hook", "client_seq": 0, "tool_call_id": f"call-{agent}",
+                               "tool": tool, "args": args, "args_source": "parsed"})
+                rpc("close_run", run)
+
+        _write_store(d, setup, policy=policy)
+        all_page = weekly.security_text(
+            weekly.build({"data_dir": d}, time.time() - 86400, time.time() + 60, security=True))
+        _tamper_run_starts(d, {"tamper-me"})
+        rep = weekly.build({"data_dir": d}, time.time() - 86400, time.time() + 60, security=True)
+        page = weekly.security_text(rep)
+        joined = " ".join(page.split())
+        self.assertIn("1 of 2 runs verify; in the 1 run that verifies: 0 calls denied", joined)
+        for heading in ("Policy in force (in the 1 run that verifies; from the decisions in this window):",
+                        "Asks in the 1 run that verifies: 0",
+                        "Denies by rule in the 1 run that verifies:",
+                        "Gaps by kind in the 1 run that verifies:"):
+            self.assertIn(heading, joined)
+        self.assertTrue(all(len(line) <= 80 for line in page.splitlines()), page)
+        for heading in ("Policy in force (in the", "Asks in the", "Denies by rule in the", "Gaps by kind in the"):
+            self.assertNotIn(heading, all_page)
 
 
 class OpeningSentences(unittest.TestCase):
