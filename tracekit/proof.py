@@ -1822,9 +1822,11 @@ def _scope_finding(runs, pr):
 
 def _unopened_shell(run):
     """The run_seq of each signed decision of a shell tool with arguments committed to and no opened content: a call
-    whose command nobody can read, so a check may be among them."""
+    whose command nobody can read, so a check may be among them. A call a secret rule fired on is left out of a packet on
+    purpose (its text is the secret), not held back."""
     return [r["event"]["run_seq"] for r in run["records"]
             if r["event"]["type"] == "policy.decision" and r["event"]["data"].get("args_commitment")
+            and not SECRET_RULES & set(r["event"]["data"].get("rule_ids") or ())
             and r["event"]["data"].get("tool") in report.SHELL_TOOLS and r["event"]["run_seq"] not in run["opened"]
             and r["event"]["run_seq"] not in run["folds"]]
 
@@ -1861,10 +1863,11 @@ def _tests_finding(runs, pr=None):
     doubt = [fam for fam, key in last_ok.items() if any(w > key for w in unsure)]
     named = (f"{len(unopened)} shell call{'s' * (len(unopened) != 1)} not opened (records "
              f"{_refs([s for _, s in unopened])}): a check may be among them") if unopened else ""
-    # a command left out of a packet is evidence held back where it could hide the result when it came after the last
-    # write of a PR file or after the last passing check: that, and only that, fails the default gate
-    marks = ([max(writes + unsure)] if writes + unsure else []) + ([max(last_ok.values())] if last_ok else [])
-    held_back = any(k > m for k in ukeys for m in marks)
+    # a command left out of a packet is evidence held back unless a check the card shows ran after it: it could be the
+    # check that failed, or the write the checks never saw. Only that, and a failed or unknown check, fails the default
+    # gate. The effects of an unopened call are no mark it is compared with.
+    last_check = max((k for k, _, _ in checks), default=None)
+    held_back = any(last_check is None or k > last_check for k in ukeys)
     in_packet = bool(unopened) and all(r["entry"]["vault"]["status"] == "packet" for r in runs)
     if not ran:
         if shell and not unread:

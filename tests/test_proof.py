@@ -1926,8 +1926,8 @@ class ProofTest(unittest.TestCase):
         self.assertEqual(self._findings(card)["tests"]["status"], "missing")
         self.assertFalse(proof.failing(card))
         self.assertTrue(proof.failing(card, "missing"))   # --fail-on missing makes it stricter
-        # a command left out BEFORE the last PR write is named and lowers confidence; AFTER it, it fails the job
-        for index, fails in ((0, False), (1, True)):   # the Bash `ls` (before the write), the `git commit` (after)
+        # a command left out with no check shown after it is evidence held back, before the last write or after it
+        for index, fails in ((0, True), (1, True)):   # the Bash `ls` (before the write), the `git commit` (after)
             with self.subTest(left_out=index):
                 path = os.path.join(out, "openings.json")
                 with open(path, encoding="utf-8") as f:
@@ -1939,6 +1939,32 @@ class ProofTest(unittest.TestCase):
                 card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
                 self.assertEqual(proof.failing(card), fails)
                 self._edit_json(path, lambda d: d["openings"].append(shell[index]))
+
+    def test_an_unopened_command_is_held_back_unless_a_shown_check_ran_after_it(self):
+        steps = [{"tool": "Bash", "args": {"command": "make deps"}},
+                 {"tool": "Write", "args": {"file_path": "calc.py", "content": "x"},
+                  "workspace": [_ws_change("modified", "calc.py")]},
+                 {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"},
+                 {"tool": "Bash", "args": {"command": "make report"}}]
+        out, trust, repo, rng = self._packet(steps=steps, files=("calc.py",))
+        path = os.path.join(out, "openings.json")
+        with open(path, encoding="utf-8") as f:
+            ops = json.load(f)["openings"]
+        by_command = {o["content"]["command"]: o for o in ops if o["field"] == "args" and "command" in o["content"]}
+        for command, fails in (("make deps", False), ("make report", True)):   # before the shown check, after it
+            with self.subTest(left_out=command):
+                gone = by_command[command]["run_seq"]
+                self._edit_json(path, lambda d: d.__setitem__("openings", [o for o in d["openings"]
+                                                                           if o["run_seq"] != gone]))
+                self.assertEqual(proof.failing(proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)), fails)
+                self._edit_json(path, lambda d: d["openings"].append(by_command[command]))
+
+    def test_a_call_a_secret_rule_fired_on_is_left_out_of_a_packet_without_being_held_back(self):
+        def ev(seq, data):
+            return {"event": {"type": "policy.decision", "run_seq": seq, "ts": f"2026-12-07T10:00:{seq:02d}Z",
+                              "data": {"tool": "Bash", "decision": "allow", "args_commitment": "hmac-sha256:00", **data}}}
+        run = {"records": [ev(1, {}), ev(2, {"rule_ids": ["TK-S002"]})], "opened": {}, "folds": {}}
+        self.assertEqual(proof._unopened_shell(run), [1])
 
     def test_an_mcp_tools_command_argument_is_not_a_test_run(self):
         steps = [
