@@ -1020,12 +1020,14 @@ class Translate(unittest.TestCase):
         reason (an abandoned stream, `streamed`) and is a response, not a usage record."""
         usage = {"input_tokens": 16000, "cache_read_tokens": 97, "output_tokens": 38}
         text = lambda **more: [r["text"] for r in self.feed(v2rec(1, "model.exchange", {  # noqa: E731
-            "phase": "response", "model": "m", "exchange_id": "x", "usage": usage, "streamed": True, **more}))
+            "phase": "response", "model": "m", "exchange_id": "x", "usage": usage, **more}))
             if r["event"] == "tk_model"]
-        for what, more, row in (("text", {"stop_reason": "stop"}, "model m stop · no tool calls"),
-                                ("abandoned", {}, "model m · no tool calls"),
-                                ("tool call", {"stop_reason": "tool-calls", "tool_uses": [{"id": "c", "name": "Bash"}]},
-                                 "model m tool-calls · Bash")):
+        for what, more, row in (("text", {"streamed": True, "stop_reason": "stop"}, "model m stop · no tool calls"),
+                                ("abandoned", {"streamed": True}, "model m · no tool calls"),
+                                ("tool call", {"streamed": True, "stop_reason": "tool-calls",
+                                               "tool_uses": [{"id": "c", "name": "Bash"}]}, "model m tool-calls · Bash"),
+                                ("stop reason alone", {"stop_reason": "stop"}, "model m stop · no tool calls"),
+                                ("tool use alone", {"tool_uses": [{"id": "c", "name": "Bash"}]}, "model m · Bash")):
             with self.subTest(what):
                 self.assertEqual(text(**more), [row + " · 16097 in / 38 out tok"])
 

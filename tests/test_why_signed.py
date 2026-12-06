@@ -1003,7 +1003,9 @@ class ImportOrder(unittest.TestCase):
         usage = {"usage": {"input_tokens": 100, "output_tokens": 20}}
         calls = {"text": {"streamed": True, "stop_reason": "stop", **usage}, "abandoned": {"streamed": True, **usage},
                  "tool call": {"streamed": True, "stop_reason": "tool-calls", **usage,
-                               "tool_uses": [{"id": "c1", "name": "Bash"}]}}
+                               "tool_uses": [{"id": "c1", "name": "Bash"}]},
+                 "stop reason alone": {"stop_reason": "stop", **usage},
+                 "tool use alone": {"tool_uses": [{"id": "c1", "name": "Bash"}], **usage}}
         for what, more in calls.items():
             with self.subTest(what):
                 self.assertEqual(len(self.decisions(("x1", "response", more))), 1)

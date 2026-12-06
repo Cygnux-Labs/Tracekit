@@ -3270,6 +3270,18 @@ class WhatTheModelSaid(HarnessCase):
         self.assertEqual(self.hook("codex", end)[0], 0)
         self.assertEqual([f["model"] for f in self.frames], ["gpt-turn"])
 
+    def test_a_codex_usage_record_read_alone_at_a_session_end_names_its_turns_model(self):
+        self.serve()
+        path = self.transcript(ROLLOUT[0], turn("gpt-turn"), ROLLOUT[1], *ROLLOUT[2:])
+        end = {"session_id": "cx-late", "transcript_path": path, "cwd": self.d, "hook_event_name": "SessionEnd",
+               "reason": "exit"}
+        self.assertEqual(self.hook("codex", dict(end, hook_event_name="UserPromptSubmit", prompt="list the files",
+                                                 model="gpt-payload"))[0], 0)
+        self.transcript(token_record("resp_a", USAGE_A))
+        self.assertEqual(self.hook("codex", end)[0], 0)
+        self.assertEqual([(f["model"], f.get("usage")) for f in self.frames],
+                         [("gpt-turn", None), ("gpt-turn", SIGNED_A)])
+
     def test_a_codex_response_names_the_model_of_its_own_turn(self):
         self.serve()
         first = [turn("gpt-a"), ROLLOUT[1], *rollout_items(REASONING, SAID, CALL),
