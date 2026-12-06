@@ -41,6 +41,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from xml.etree import ElementTree
 
 from . import cli, findings_text, findings_v2, privacy, report, taskfit, view
 from .core import one_line
@@ -71,7 +72,8 @@ MAX_SCAN_RUNS = 50       # newest eligible runs scanned when matching --commits
 MAX_OVERLAP_HINTS = 3    # recent verified runs suggested on 0-match by workspace.effect overlap
 MIN_COMMIT_SHA = 7       # minimum hex prefix length for matching git commits
 CMD_WIDTH = report.CALL_WIDTH
-_HEX_SHA = re.compile(r"^[0-9a-fA-F]{7,40}$")
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")   # characters XML 1.0 cannot carry
+_HEX_SHA =re.compile(r"^[0-9a-fA-F]{7,40}$")
 _GIT_COMMIT_LINE = re.compile(r"^\[(?:detached HEAD|[^\s\[\]]+)(?: \(root-commit\))? ([0-9a-fA-F]{7,40})\](?: |$)")
 _COMMIT_NONCREATE_OPTS = frozenset(("--dry-run", "--short", "--long", "--porcelain", "--null", "--help"))
 _GIT_INFO_OPTS = frozenset(("-h", "--help", "-v", "--version", "--html-path", "--man-path", "--info-path"))
@@ -1352,7 +1354,7 @@ def _grade(runs, bad, pr_files):
     `folds`, `commands`). Nothing is graded when any run failed to verify: the one finding says so."""
     if bad:
         why = "; ".join(f"{b['run_id'][:12]}: {b['failure']}" for b in bad)
-        return [_finding("record", "Record", "missing", "high", f"FAILED: {_clean(why)}")]
+        return [_finding("record", "Record", "missing", "high", f"FAILED: {_clean(why)}", failed=True)]
     return [_ask_finding(runs), _scope_finding(runs, pr_files), _tests_finding(runs), _people_finding(runs),
             _record_finding(runs), _policy_finding(runs)]
 
@@ -1364,6 +1366,30 @@ def failing(doc, fail_on="missing"):
         return True
     worse = FAIL_ON[fail_on]
     return any(f["status"] in worse and CONFIDENCE.index(f["confidence"]) >= 1 for f in doc["findings"])
+
+
+def junit(doc, fail_on="missing"):
+    """JUnit XML of the findings, one testcase each: a failure where `failing` counts the finding, skipped where it is
+    inconclusive or low confidence, else a pass. The text is the finding's summary (for GitLab, Azure Pipelines,
+    Bitbucket and Jenkins)."""
+    worse = FAIL_ON[fail_on]
+    suite = ElementTree.Element("testsuite", name="tracekit proof")
+    counts = collections.Counter()
+    for f in doc["findings"]:
+        case = ElementTree.SubElement(suite, "testcase", classname="tracekit.proof", name=f["title"])
+        text = _CONTROL.sub("", f"{f['status']} ({f['confidence']} confidence): {f['summary']}")
+        if f.get("failed") or f["status"] in worse and CONFIDENCE.index(f["confidence"]) >= 1:
+            ElementTree.SubElement(case, "failure", message=text).text = text
+            counts["failures"] += 1
+        elif f["status"] == "inconclusive":
+            ElementTree.SubElement(case, "skipped", message=text)
+            counts["skipped"] += 1
+        else:
+            ElementTree.SubElement(case, "system-out").text = text
+    suite.set("tests", str(len(doc["findings"])))
+    suite.set("failures", str(counts["failures"]))
+    suite.set("skipped", str(counts["skipped"]))
+    return '<?xml version="1.0" encoding="UTF-8"?>\n' + ElementTree.tostring(suite, encoding="unicode") + "\n"
 
 
 def _findings_block(doc):
@@ -1729,6 +1755,7 @@ def main(argv=None):
                     help="exit 1 when a finding of this status or worse has medium confidence or higher: "
                          "missing (default), partial, inconclusive, never; a run that fails to verify always exits 1. "
                          "Exit 2: usage or read error")
+    ap.add_argument("--junit", metavar="FILE", help="also write the findings as JUnit XML, one testcase each")
     a = ap.parse_args(argv)
 
     dev = not (a.config or a.data_dir)
@@ -1744,6 +1771,13 @@ def main(argv=None):
     except (OSError, ValueError, StorageCorrupt, StorageUnavailable) as e:
         print(f"tracekit proof: {e}", file=sys.stderr)
         return 1 if isinstance(e, Unverified) else 2
+    if a.junit:
+        try:
+            with open(a.junit, "w", encoding="utf-8") as f:
+                f.write(junit(doc, a.fail_on))
+        except OSError as e:
+            print(f"tracekit proof: {e}", file=sys.stderr)
+            return 2
     print(json.dumps(doc, indent=2) if a.json else markdown(doc))
     return int(failing(doc, a.fail_on))
 

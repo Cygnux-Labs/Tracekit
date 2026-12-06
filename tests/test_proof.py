@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 from unittest import mock
+from xml.etree import ElementTree
 
 import pytest
 
@@ -1640,6 +1641,34 @@ class ProofTest(unittest.TestCase):
         self.assertIn("FAILED", doc["findings"][0]["summary"])
         self.assertTrue(proof.failing(doc, "never"))
         self.assertNotIn("**Findings**", proof.markdown(doc))
+
+    def test_junit_has_one_testcase_per_finding_and_fails_where_the_gate_does(self):
+        self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "ls"}}], final_text="Done.")
+        out = os.path.join(self.root, "proof.xml")
+        patches = (mock.patch.object(proof, "signer_config", return_value=self.cfg),
+                   mock.patch.object(proof.report, "running", self._connect))
+        with patches[0], patches[1]:
+            code, _, err = _run_cli(["proof", "--junit", out])
+        self.assertEqual(code, 1, err)   # tests: missing at medium confidence
+        suite = ElementTree.parse(out).getroot()
+        self.assertEqual(suite.tag, "testsuite")
+        cases = {c.get("name"): c for c in suite.iter("testcase")}
+        self.assertEqual(list(cases), ["Ask", "Scope", "Tests", "People", "Record", "Policy"])
+        self.assertEqual((suite.get("tests"), suite.get("failures"), suite.get("skipped")), ("6", "1", "1"))
+        self.assertIsNotNone(cases["Tests"].find("failure"))
+        self.assertIn("no test, lint or build ran", cases["Tests"].find("failure").get("message"))
+        self.assertIsNotNone(cases["Scope"].find("skipped"))
+        self.assertIsNone(cases["Ask"].find("failure"))
+        # --fail-on never turns the failure off; a run that did not verify fails whatever the level
+        with patches[0], patches[1]:
+            code, _, _ = _run_cli(["proof", "--junit", out, "--fail-on", "never"])
+        self.assertEqual(code, 0)
+        self.assertEqual(ElementTree.parse(out).getroot().get("failures"), "0")
+        doc = {"findings": [proof._finding("record", "Record", "missing", "high", "FAILED: x\x01y", failed=True)]}
+        suite = ElementTree.fromstring(proof.junit(doc, "never"))
+        self.assertEqual(suite.get("failures"), "1")
+        self.assertIn("FAILED: xy", suite.find("testcase/failure").get("message"))
+        self.assertEqual(_run_cli(["proof", "--data-dir", self.cfg["data_dir"], "--junit", self.root])[0], 2)
 
     def test_fail_on_levels_and_exit_codes(self):
         self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "ls"}}], final_text="Done.")
