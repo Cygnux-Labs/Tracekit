@@ -8,6 +8,7 @@ distinct and never a default.
 """
 import contextlib
 import glob
+import hashlib
 import io
 import json
 import os
@@ -1338,6 +1339,91 @@ class Mapping(HarnessCase):
             code, out, err = self.hook("gemini", cases("gemini")[0]["payload"])
         self.assertTrue(any(c.kwargs.get("drop") for c in m.call_args_list))
         self.assertEqual((code, json.loads(out)["decision"]), (2, "deny"))
+
+
+class SessionNotice(HarnessCase):
+    """The notice that the session is recorded, in the shape each app's own documentation gives for text a hook adds
+    to the model's context (claude_code.NOTICE_EVENTS): the signed observe comes first, once per session."""
+    HOOK = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": claude_code.NOTICE}}
+    START = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": claude_code.NOTICE}}
+    # harness: (its first-prompt payload, the reply it gets, its SessionStart payload after a resume, the reply)
+    CASES = {
+        "codex": ({"hook_event_name": "UserPromptSubmit", "prompt": "Fix it."}, HOOK,
+                  {"hook_event_name": "SessionStart", "source": "resume"}, START),
+        "qwen": ({"hook_event_name": "UserPromptSubmit", "prompt": "Fix it.", "submitted_prompt": "Fix it."}, HOOK,
+                 {"hook_event_name": "SessionStart", "source": "resume"}, START),
+        "droid": ({"hook_event_name": "UserPromptSubmit", "prompt": "Fix it."}, HOOK,
+                  {"hook_event_name": "SessionStart", "source": "resume"}, START),
+        "devin": ({"hook_event_name": "UserPromptSubmit", "prompt": "Fix it."}, HOOK, None, None),
+        "gptme": ({"hook_event_name": "SessionStart"}, {"additionalContext": claude_code.NOTICE}, None, None),
+        "codebuddy": ({"hook_event_name": "UserPromptSubmit", "prompt": "Fix it."}, HOOK,
+                      {"hook_event_name": "SessionStart", "source": "resume"}, START),
+        "gemini": ({"hook_event_name": "BeforeAgent", "prompt": "Fix it."},
+                   {"hookSpecificOutput": {"additionalContext": claude_code.NOTICE}},
+                   {"hook_event_name": "SessionStart", "source": "resume"},
+                   {"hookSpecificOutput": {"additionalContext": claude_code.NOTICE}}),
+        "openhands": ({"event_type": "UserPromptSubmit", "message": "Fix it."}, {"additionalContext": claude_code.NOTICE},
+                      None, None),
+        "cursor": ({"hook_event_name": "sessionStart", "source": "startup"}, {"additional_context": claude_code.NOTICE},
+                   None, None),
+    }
+
+    def setUp(self):
+        super().setUp()
+        os.environ.pop(claude_code.NOTICE_OFF)
+        self.frames = []
+
+        def handle(identity, frame):
+            if frame["method"] == "observe":
+                self.frames.append({k: frame[k] for k in ("source", "trust", "value")})
+            return getattr(self.signer, frame.pop("method"))(frame)
+        self.signer = FakeSigner(lambda tool, args: ("allow", []))
+        os.environ["TRACEKIT_SIGNER"] = ac._serve(self, handle)
+
+    def notices(self):
+        return [f for f in self.frames if f["source"] == claude_code.NOTICE_SOURCE]
+
+    def answer(self, harness, payload):
+        sid = f"{harness}-n1"
+        code, out, err = self.hook(harness, dict(payload, session_id=sid, conversation_id=sid, cwd=os.getcwd()))
+        self.assertEqual(code, 0, err)
+        return (json.loads(out) if out else None) or None   # Cursor and Gemini CLI answer {} when they add nothing
+
+    def test_each_app_gets_the_notice_in_its_documented_shape_once_after_its_signed_observe(self):
+        digest = hashlib.sha256(claude_code.NOTICE.encode()).hexdigest()
+        for harness, (first, reply, resumed, resumed_reply) in self.CASES.items():
+            with self.subTest(harness=harness):
+                before = len(self.notices())
+                self.assertEqual(self.answer(harness, first), reply)
+                [seen] = self.notices()[before:]
+                self.assertEqual((seen["trust"], seen["value"]), ("trusted", {"sha256": digest}))
+                if harness not in ("cursor", "gptme"):   # theirs is at each session start
+                    self.assertIsNone(self.answer(harness, first))
+                    self.assertEqual(len(self.notices()), before + 1)
+                if resumed:
+                    self.assertEqual(self.answer(harness, resumed), resumed_reply)
+                    self.assertEqual(len(self.notices()), before + 2)
+
+    def test_an_app_whose_docs_do_not_give_its_hook_context_gets_none(self):
+        for harness, payload in (("cursor", {"hook_event_name": "beforeSubmitPrompt", "prompt": "Fix it."}),
+                                 ("kiro", {"hook_event_name": "UserPromptSubmit", "prompt": "Fix it."}),
+                                 ("cline", {"hook_event_name": "UserPromptSubmit", "userPromptSubmit": {"prompt": "x"}}),
+                                 ("gemini", {"hook_event_name": "SessionStart", "source": "startup"}),
+                                 ("devin", {"hook_event_name": "SessionStart", "source": "resume"}),   # no example
+                                 ("gptme", {"hook_event_name": "PromptObserved", "prompt": "Fix it."}),
+                                 ("gptme", {"hook_event_name": "SessionStart", "source": "resume"}),
+                                 ("crush", {"hook_event_name": "SessionStart"}),
+                                 ("goose", {"event": "SessionStart"})):
+            with self.subTest(harness=harness):
+                self.assertIsNone(self.answer(harness, payload))
+        self.assertEqual(self.notices(), [])
+
+    def test_off_with_TRACEKIT_AGENT_NOTICE_0(self):
+        os.environ[claude_code.NOTICE_OFF] = "0"
+        for harness, (first, _, resumed, _) in self.CASES.items():
+            with self.subTest(harness=harness):
+                self.assertIsNone(self.answer(harness, first))
+        self.assertEqual(self.notices(), [])
 
 
 class CopilotMCPPolicy(HarnessCase):

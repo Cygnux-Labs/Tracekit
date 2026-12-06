@@ -137,6 +137,7 @@ def _no_shell_env():
         mp.setenv("TRACEKIT_CLIENT_HOME", client)
         mp.setenv("TRACEKIT_NOTIFY", "0")   # a held call in a test must not pop a notification on a developer's desktop
         mp.setenv("TRACEKIT_VIEW_LINKS", "0")   # a dev signer in a test starts no viewer
+        mp.setenv("TRACEKIT_AGENT_NOTICE", "0")   # the notice adds a record and a context block to a session's first prompt
         yield
     shutil.rmtree(client, ignore_errors=True)
     for d in [run, *glob.glob(run + "-*")]:   # and the side dirs (autospawn._side) of other HOMEs' signers
