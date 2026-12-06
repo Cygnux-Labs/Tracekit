@@ -150,9 +150,14 @@ def said_since(harness, p, stderr, end=None):
                     st["paths"] = {previous: cursor} if previous else {}
                 cursor = st["paths"].setdefault(path, {"offset": 0, "seen": []})
                 lines = _read(path, cursor)
-                said_items = ([(items, model, record) for items, record in _responses(lines)] if harness == "codex" else
+                if isinstance(model, str) and model:   # SessionEnd's payload names none: the last response is read there
+                    cursor["model"] = model[:128]   # what the signed record keeps: the state file stays small
+                model = cursor.get("model")
+                said_items = ([(items, turn or model, record) for items, turn, record in _responses(lines, cursor)]
+                              if harness == "codex" else
                               # Open Interpreter's, Codex's format (0.0.61: native, Code Mode, claude-code)
-                              [(items, model, "unknown", "interpreter rollout") for items, _ in _responses(lines)]
+                              [(items, turn or model, "unknown", "interpreter rollout")
+                               for items, turn, _ in _responses(lines, cursor)]
                               if harness == "interpreter" else
                               [(items, m.get("model"), "unknown", "qwen chat") for m, items in _qwen(lines, cursor["seen"])]
                               if harness == "qwen" else
@@ -209,27 +214,36 @@ def _read(path, st):
     return out
 
 
-def _responses(lines):
+def _responses(lines, cursor):
     """Codex rollout lines (`{"type": "response_item", "payload": <a Responses API item>}`) -> its model's responses as
-    (items, record): the list of its items in rollout order (reasoning, assistant messages, tool calls) and the payload
-    of the `token_usage_record` line that follows them, else None. Any other item (a tool's output, a user or developer
-    message) ends a response; other kinds of line don't. Codex writes one record per model call, after its items."""
-    out, cur = [], []
+    (items, model, record): the list of its items in rollout order (reasoning, assistant messages, tool calls), the
+    model of the latest `turn_context` line before them, or None, and the payload of the `token_usage_record` line that
+    follows them, else None. Any other item (a tool's output, a user or developer message) ends a response; other
+    kinds of line don't. Codex writes one record per model call, after its items. The latest turn_context's model is
+    kept in cursor["turn"] for the next read."""
+    out, cur, now, at = [], [], cursor.get("turn"), None
     for e in lines:
         if e.get("type") == "token_usage_record" and isinstance(e.get("payload"), dict):
-            out.append((cur, e["payload"]))   # no items before it: they were read, and sent, before it was written
+            out.append((cur, at if cur else now, e["payload"]))   # no items before it: they were read, and sent, before it
             cur = []
             continue
-        item = e.get("payload") if e.get("type") == "response_item" else None
+        item = e.get("payload")
         if not isinstance(item, dict):
             continue
         t = item.get("type")
-        if t == "reasoning" or t == "message" and item.get("role") == "assistant" or str(t).endswith("_call"):
+        if e.get("type") == "turn_context":
+            # the first 128 characters, as the signed record keeps: cursor["turn"] is rewritten on every hook
+            now = item["model"][:128] if isinstance(item.get("model"), str) and item["model"] else now
+        elif e.get("type") != "response_item":
+            continue
+        elif t == "reasoning" or t == "message" and item.get("role") == "assistant" or str(t).endswith("_call"):
+            at = at if cur else now
             cur.append(item)
         elif cur:
-            out.append((cur, None))
+            out.append((cur, at, None))
             cur = []
-    return out + [(cur, None)] * bool(cur)
+    cursor["turn"] = now
+    return out + [(cur, at, None)] * bool(cur)
 
 
 def _codex_tool(item):

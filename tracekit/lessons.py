@@ -63,6 +63,15 @@ PERSON = "tracekit:lessons:person"   # the observe that records a person's answe
 GIT_INIT_KEYS = frozenset({"core.repositoryformatversion", "core.filemode", "core.bare", "core.logallrefupdates",
                            "core.ignorecase", "core.precomposeunicode", "core.symlinks", "extensions.objectformat"})
 PROMPT = ":UserPromptSubmit"   # the hook's trusted observe of a prompt's typed part (any harness's, for the viewer)
+
+
+def is_person_prompt(data):
+    """Whether an `input.observed` event's `data` is a prompt a person typed (trusted `<agent>:UserPromptSubmit`,
+    not an SDK-submitted `<agent>:sdk:UserPromptSubmit`)."""
+    source = str((data or {}).get("source") or "")
+    return (data or {}).get("trust") == "trusted" and source.endswith(PROMPT) and ":sdk:" not in source
+
+
 TYPED = "claude-code:UserPromptSubmit"   # the Claude Code hook's own: the only typed text a TOLD lesson is read from
 TYPES = ("user", "feedback", "project", "reference")
 # keys only Tracekit writes: `tracekit tips add` takes none of them from the person's words

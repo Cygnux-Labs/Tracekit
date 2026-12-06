@@ -428,6 +428,10 @@ A finding of a claim or denial the record contradicts (TK-X205, TK-X101..X104, T
 `shown.details[].said`: `{quote, did}`, the agent's sentence and what the record shows, and `shown.claims` counts the
 model messages that claimed or denied something; `tracekit last` and the viewer make their Said vs did line of them
 ([viewer](viewer.md#pages-and-a-runs-views)).
+The viewer's TASK view reads the same things the intent and action checks do (the prompts the hook signed, what each
+prompt names and keeps away, the calls' arguments) to label each call part of the task, beyond it or unclear, with its
+evidence, as a label after the fact beside these findings, never one of them: it is not in `--json` and signs nothing
+([viewer](viewer.md#task)).
 
 ### Signed findings
 
