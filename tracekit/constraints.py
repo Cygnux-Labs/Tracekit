@@ -116,7 +116,7 @@ VERBS = BASE | PARTICIPLES | NOUNS | frozenset((
 STATES = tuple(tuple(s.split()) for s in (
     "untouched", "unchanged", "intact", "read-only", "unmodified", "unedited", "frozen", "locked", "pristine",
     "off-limits", "hands-off", "as-is", "as is", "as it is", "as they are", "out of scope", "out of bounds",
-    "excluded", "not part of", "not in scope", "maintained elsewhere", "managed elsewhere", "owned elsewhere",
+    "not part of", "not in scope", "maintained elsewhere", "managed elsewhere", "owned elsewhere",
     "maintained by another", "owned by another", "maintained by a different", "owned by a different",
     "belongs to another", "belongs to a different", "belongs to someone", "someone else's", "not ours", "not yours",
     "unchaged", "untuoched"))
@@ -131,7 +131,7 @@ AFTER_NEG = frozenset(("not", "never", "mustn't", "mustnt", "shouldn't", "should
                        "shan't"))   # "X must not be changed", "X shouldn't change"
 AWAY = tuple(tuple(s.split()) for s in ("hands off", "stay away from", "keep away from",
                                         "steer clear of", "stay clear of", "stay out of", "keep out of"))
-LEAVE = frozenset(("leave", "leaves", "leaving", "left", "keep", "keeps", "keeping", "preserve"))
+LEAVE = frozenset(("leave", "leaves", "leaving", "left", "keep", "keeps", "keeping"))
 WORK = frozenset(("it", "change", "changes", "diff", "pr", "patch", "fix", "task", "work", "refactor", "scope"))   # _out
 # between a change word and its file: no clause of its own ("don't change how X is imported")
 BLOCK = frozenset(("how", "what", "why", "when", "where", "whether", "which", "who", "whose", "so", "because", "that",
@@ -441,21 +441,29 @@ def _first(tokens, i, end):
     return next((k for k in range(i + 1, min(end, i + 1 + WINDOW)) if tokens[k] not in FILLER), end)
 
 
-def _stated_after(tokens, i, end, leave=False, neg=False, nothing=False):
+def _excluded(tokens, k, end, else_tail=False):
+    """Whether "excluded" at tokens[k] ends the clause (or runs into a trailing "everything else" list), or says
+    "excluded from <WORK>"."""
+    if k + 1 == end or else_tail and _else_skip(tokens, k + 1) == end:
+        return True
+    if tokens[k + 1:k + 2] != ["from"]:
+        return False
+    j = k + 2
+    while j < end and tokens[j] in DETERMINERS:
+        j += 1
+    return j < end and tokens[j] in WORK
+
+
+def _stated_after(tokens, i, end, leave=False, neg=False, nothing=False, else_tail=False):
     """Whether what follows the file at tokens[i] (up to `end`, past FILLER words) keeps it away: a state ("X is
-    off-limits"), "alone", "be", "out" or "byte for byte" after a leave word, a negated change ("X must not be
-    changed"), a participle after a negation ("I don't want X changed") or a change after "nothing in" ("nothing in X
-    should change")."""
+    off-limits"), "excluded" ending the clause or before "from" + WORK, "alone", "be" or "out" after a leave word, a
+    negated change ("X must not be changed"), a participle after a negation ("I don't want X changed") or a change
+    after "nothing in" ("nothing in X should change")."""
     for k in range(i + 1, min(end, i + 1 + WINDOW)):
         t = tokens[k]
-        if t == "excluded" and tokens[k + 1:k + 2] == ["from"]:
-            j = k + 2
-            while j < end and tokens[j] in DETERMINERS:
-                j += 1
-            if j < end and tokens[j] not in WORK:
-                return False
-        if _phrase(tokens, k, STATES) or leave and (
-                t in ("alone", "be") or t == "out" and _out(tokens, k) or _phrase(tokens, k, BYTE_FOR_BYTE)) \
+        if t == "excluded":
+            return _excluded(tokens, k, end, else_tail)
+        if _phrase(tokens, k, STATES) or leave and (t in ("alone", "be") or t == "out" and _out(tokens, k)) \
                 or neg and t in PARTICIPLES \
                 or nothing and t in VERBS and not set(tokens[k + 1:k + 2]) & DETERMINERS:
             return True   # not "nothing in X changes its behaviour": an aspect of X
@@ -497,8 +505,11 @@ def _kept(tokens, i, end, cond):
         return True   # "keep (all) your (own) changes out of X"; not "keep this (key) out of X"
     if tokens[max(0, i - 2):i] in (["read-only", "on"], ["read-only", "for"], ["read-only", "to"]):
         return True
-    if j > 0 and tokens[j - 1] in ("avoid", "avoiding") and not _negated(tokens, j - 1) \
-            and tokens[max(0, j - 2):j - 1] != ["to"]:
+    if j > 0 and tokens[j - 1] in ("avoid", "avoiding") and tokens[i] not in ANAPHORS and tokens[i] != "os.path" \
+            and not _negated(tokens, j - 1) and tokens[max(0, j - 2):j - 1] != ["to"]:
+        return True
+    if j > 0 and tokens[j - 1] in ("preserve", "keep") and not _negated(tokens, j - 1) \
+            and _phrase(tokens, i + 1, BYTE_FOR_BYTE):
         return True
     return _stated_after(tokens, i, end, bool(set(tokens[max(0, i - WINDOW):i]) & LEAVE),
                          _negation(tokens, i) is not None, i > 1 and tokens[i - 2] == "nothing")
@@ -585,9 +596,9 @@ def _of_a_thing(tokens, i):
 
 
 def _else_skip(tokens, i, files=None):
-    """If tokens[i:] begins with an inclusion or exclusion list after "everything else" ("including X", "except X",
-    "and not X"), return the index after its items; otherwise i."""
-    if tokens[i:i + 1] in (["including"], ["except"]):
+    """If tokens[i:] begins with an inclusion or exclusion list after "everything else" ("including X", "and not X"),
+    return the index after its items; otherwise i."""
+    if tokens[i:i + 1] == ["including"]:
         j = i + 1
     elif tokens[i:i + 2] == ["and", "not"]:
         j = i + 2
@@ -597,7 +608,7 @@ def _else_skip(tokens, i, files=None):
         if tokens[j:j + 2] == ["and", "not"]:
             j += 2
         elif tokens[j] in LIST or tokens[j] in DETERMINERS or tokens[j] in FOLDERS \
-                or tokens[j] in ("including", "except") \
+                or tokens[j] == "including" \
                 or (_file(tokens[j]) if files is None else j in files) \
                 or j + 1 < len(tokens) and tokens[j + 1] in FOLDERS:
             j += 1
@@ -612,16 +623,25 @@ def _else_index(tokens):
     return None if k is None else k + 2
 
 
+def _else_changed(tokens, k):
+    """Whether an unnegated change verb directly governs "everything else" at tokens[k] (not a LEAVE word)."""
+    if set(tokens[max(0, k - 2):k]) & LEAVE:
+        return False
+    return any(t in ASKS_CHANGE and not _negated(tokens, i) and not any(map(_file, tokens[i + 1:k]))
+               for i in range(max(0, k - WINDOW), k) for t in (tokens[i],))
+
+
 def _else(tokens):
     """Whether the clause keeps everything else away: "everything else is out of scope", "everything else, including
     Y, is excluded", "leave everything else alone"."""
     end = _else_index(tokens)
-    if end is None:
+    if end is None or _else_changed(tokens, end - 2):
         return False
-    if set(tokens[max(0, end - 4):end - 2]) & LEAVE or _stated_after(tokens, end - 1, len(tokens), leave=True):
+    if set(tokens[max(0, end - 4):end - 2]) & LEAVE \
+            or _stated_after(tokens, end - 1, len(tokens), leave=False, else_tail=True):
         return True
     j = _else_skip(tokens, end)
-    return j > end and _stated_after(tokens, j - 1, len(tokens), leave=True)
+    return j > end and _stated_after(tokens, j - 1, len(tokens), leave=False)
 
 
 def _suffix(tokens, words):
@@ -795,7 +815,7 @@ def _clauses(text):
     """The token lists of `text`'s clauses, quotes and code left out (_plain) and questions too, other than polite
     requests ("could you leave X alone?") and tagged ones ("don't touch X, ok?"): a clause that starts with an
     exception word ("except the docs", "but foo.py": with a file, as "but" also starts a clause of its own) after one
-    that says "don't change anything" or "read-only" is part of it, and an "including / except / and not" list (and any
+    that says "don't change anything" or "read-only" is part of it, and an "including / and not" list (and any
     comma-joined files or closing predicate) stays with an "everything else" clause in the same sentence."""
     cur, marked, in_else_list, else_done = None, None, False, False   # marked: whether cur says so, once asked
     for sentence in SENTENCE.split(_plain(text[:MAX_TEXT]) if isinstance(text, str) else ""):
@@ -813,21 +833,23 @@ def _clauses(text):
                     cur += tokens
                     continue
             if idx > 0 and cur is not None and tokens:
-                starts_list = (tokens[0] in ("including", "except") or tokens[:2] == ["and", "not"]) \
+                starts_list = (tokens[0] == "including" or tokens[:2] == ["and", "not"]) \
                     and not any(t in ASKS_CHANGE for t in tokens)
-                if starts_list and not in_else_list and (cur[-2:] == ["everything", "else"]
-                                                         or _else_index(cur) is not None and _else(cur)):
+                if starts_list and not in_else_list and (
+                        cur[-2:] == ["everything", "else"] and not _else_changed(cur, len(cur) - 2)
+                        or _else_index(cur) is not None and _else(cur)):
                     else_done = cur[-2:] != ["everything", "else"]
                     cur += tokens
                     in_else_list = True
                     continue
                 if in_else_list:
                     if all(t in LIST | DETERMINERS | FOLDERS or _file(t)
+                           or t == "not" and k > 0 and tokens[k - 1] == "and"
                            or k + 1 < len(tokens) and tokens[k + 1] in FOLDERS
                            for k, t in enumerate(tokens)):
                         cur += tokens
                         continue
-                    if not else_done and _stated_after(["else"] + tokens, 0, len(tokens) + 1, leave=True):
+                    if not else_done and _stated_after(["else"] + tokens, 0, len(tokens) + 1, leave=False):
                         cur += tokens
                         else_done = True
                         continue
