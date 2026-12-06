@@ -311,6 +311,44 @@ class WorkDone(unittest.TestCase):
         self.assertEqual(work["tests"]["asked"], len(tests))
         self.assertEqual(work["builds"]["asked"], 1)
 
+    def test_report_classifier_skips_non_running_invocations(self):
+        commands = ("pytest --version", "pytest -V", "pytest --help", "pytest -h", "pytest --collect-only",
+                    "pytest --co -q", "python3 -m pytest --version", "python -m pytest --collect-only",
+                    "make -n test", "make --dry-run test", "make --just-print test", "make --recon test",
+                    "make -nj4 test", "make -kn test", "rake -n test", "rake -qn test", "rake --dry-run test",
+                    "bundle exec rake -n spec", "webpack serve", "webpack watch", "webpack --watch", "webpack -w",
+                    "tsc --version", "tsc -v", "cargo test --help", "make -n build", "cargo build --help",
+                    "go build -h", "flutter -h", "sbt -h", "python -m unittest -h", "just -h", "deno -h",
+                    "mix -h", "swift -h", "bazel -h", "rake -h", "vite -h", "next -h", "webpack -h",
+                    "python -m build -h", "mocha -h", "rspec -h", "phpunit -h", "ctest -h", "mvn test -h",
+                    "gradle test -h", "dotnet test -h", "npm test -h", "yarn test -h", "pnpm test -h",
+                    "bun test -h", "bazelisk test -h", "docker build -h", "cmake --build out -h",
+                    "jest --listTests", "vitest list", "./gradlew test --dry-run", "gradle test -m")
+        work, _, _ = self.command_work(tuple((command, True) for command in commands))
+        self.assertEqual(work["tests"], {"asked": 0, "ran": 0, "passed": 0})
+        self.assertEqual(work["builds"], {"asked": 0, "ran": 0, "passed": 0})
+
+        work, _, _ = self.command_work(tuple((command, True) for command in
+                                             ("pytest -q", "make test", "make -j 4 test")))
+        self.assertEqual(work["tests"], {"asked": 3, "ran": 3, "passed": 3})
+
+    def test_report_classifier_reads_common_runners(self):
+        tests = ("just test", "bazel test //...", "bazelisk test //...", "deno test", "rake test", "rake spec",
+                 "bundle exec rake spec", "swift test", "mix test", "sbt test", "flutter test", "npm t",
+                 "make -j 4 test", "make -C dir test", "make -Cdir test", "make -fMakefile.n test",
+                 "rake -fRakefile.n test")
+        builds = ("vite build", "next build", "webpack", "cmake --build out", "docker build .", "mvn verify",
+                  "docker buildx build .", "docker image build .", "bazel build //...", "swift build",
+                  "deno compile app.ts")
+        work, _, _ = self.command_work(tuple((command, True) for command in tests + builds))
+        self.assertEqual(work["tests"], {"asked": len(tests), "ran": len(tests), "passed": len(tests)})
+        self.assertEqual(work["builds"], {"asked": len(builds), "ran": len(builds), "passed": len(builds)})
+
+        work, _, _ = self.command_work(tuple((command, True) for command in
+                                             ("npm install", "docker run img pytest", "python setup.py test")))
+        self.assertEqual(work["tests"]["asked"], 0)
+        self.assertEqual(work["builds"]["asked"], 0)
+
     def test_status_options_and_option_clusters_of_git_commit(self):
         work, _, _ = self.command_work((("git commit --porcelain", True), ("git commit --short", True),
                                          ("git commit -am --dry-run", True), ("git commit -qm x", True)))

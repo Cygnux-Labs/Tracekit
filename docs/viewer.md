@@ -843,7 +843,10 @@ The command exits 1 when the store or a run fails, or a run can't be checked, as
   commit is made only when its result says `ok: true`, and `git commit --dry-run` is not one. Pushes also name failed
   recorded results. Tests and builds use a separate report-only classifier over the programs the structural shell
   parser finds, past supported wrappers and `python -m`; merely mentioning or installing a runner counts nothing, as
-  does a line the parser cannot read. Work inside scripts and aliases is unseen. A call is counted once, including a
+  does a line the parser cannot read. Recognized `--help`/`--version` and short help/version forms, pytest
+  `--collect-only`/`--co`, Jest `--listTests`, Vitest `list`, recognized make/rake/Gradle dry-run forms, and webpack
+  `watch`/`serve`/`--watch`/`-w` count nothing.
+  Work inside scripts and aliases is unseen. A call is counted once, including a
   retry of a held call. `asked` means a policy decision, `ran` a recorded `tool.result`, and `passed` or `made` requires
   `ok: true`, which is the client's word rather than an observed exit code or test-case count. Work-done commands are
   read only with `--content`. With none read, command-derived JSON counts are `null` and text says `not counted`; with

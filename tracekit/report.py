@@ -124,6 +124,60 @@ _RUNNER_VALUES = {"npm": ("--prefix", "-w", "--workspace"), "pnpm": ("--filter",
                   "gradle": ("-p", "--project-dir"), "dotnet": ()}
 _PYTHON = re.compile(r"python(\d+(\.\d+)?)?|py")
 _PYTHON_VALUES = ("-W", "-X", "--check-hash-based-pycs")
+_SHORT_INFO_OPTIONS = {"pytest": ("-V", "-h"), "py.test": ("-V", "-h"), "tox": ("-h",),
+                       "nox": ("-h",), "jest": ("-h",), "vitest": ("-h",), "mocha": ("-h",),
+                       "rspec": ("-h",), "phpunit": ("-h",), "ctest": ("-h",), "tsc": ("-v", "-h"),
+                       "cargo": ("-V", "-h"), "go": ("-h",), "make": ("-h",), "build": ("-h",),
+                       "npm": ("-h",), "yarn": ("-h",), "pnpm": ("-h",), "bun": ("-h",),
+                       "mvn": ("-h",), "gradle": ("-h",), "dotnet": ("-h",),
+                       "flutter": ("-h",), "sbt": ("-h",), "unittest": ("-h",), "just": ("-h",),
+                       "deno": ("-h",), "mix": ("-h",), "swift": ("-h",), "bazel": ("-h",),
+                       "bazelisk": ("-h",), "rake": ("-h",), "vite": ("-h",), "next": ("-h",),
+                       "webpack": ("-h",), "docker": ("-h",), "cmake": ("-h",)}
+
+
+def _short_flag(args, flag, values):
+    """Whether a single-dash option cluster has `flag` before its first value-taking option."""
+    for word in args:
+        if word == "--":
+            break
+        if len(word) > 1 and word[0] == "-" and word[1] != "-":
+            flags = word[1:]
+            first_value = min((flags.find(letter) for letter in values if letter in flags), default=len(flags))
+            if flag in flags[:first_value]:
+                return True
+    return False
+
+
+def _no_work(name, args):
+    """Whether this invocation only asks for information or a dry run.
+
+    Long help/version options are common enough to recognize for every matched tool. Short options are limited to
+    tools where this classifier knows their meaning; runner-specific collection, listing, dry-run and watch options
+    are also non-executing.
+    """
+    options = set()
+    for word in args:
+        if word == "--":
+            break
+        if word.startswith("-"):
+            options.add(word)
+    if options & {"--version", "--help"} or options & set(_SHORT_INFO_OPTIONS.get(name, ())):
+        return True
+    if name in ("pytest", "py.test") and options & {"--collect-only", "--co"}:
+        return True
+    if name == "make" and (options & {"--dry-run", "--just-print", "--recon"} or
+                           _short_flag(args, "n", "CfIoWjl")):
+        return True
+    if name == "rake" and ("--dry-run" in options or _short_flag(args, "n", "CDefIEjprRtTW")):
+        return True
+    if name == "gradle" and options & {"--dry-run", "-m"}:
+        return True
+    if name == "jest" and "--listTests" in options:
+        return True
+    if name == "vitest" and args[:1] == ["list"]:
+        return True
+    return name == "webpack" and (options & {"--watch", "-w"} or args[:1] in (["serve"], ["watch"]))
 
 
 def _subcommand(name, rest):
@@ -144,7 +198,11 @@ def _subcommand(name, rest):
 
 
 def _work_command(command):
-    """The report-only test/build categories actually invoked by one shell call; an unread line matches nothing."""
+    """The report-only test/build categories actually invoked by one shell call; an unread line matches nothing.
+
+    ``mvn verify`` is a build here: one invocation is not also counted as a test merely because that lifecycle phase
+    normally runs tests before packaging.
+    """
     try:
         commands = [c["argv"] for c in shell_parser.parse(command) if c.get("argv")]
     except shell_parser.ParseError:
@@ -157,27 +215,39 @@ def _work_command(command):
             while i < len(rest) and rest[i].startswith("-") and rest[i] != "-m" and rest[i] != "-c":
                 i += 2 if rest[i] in _PYTHON_VALUES else 1
             if rest[i:i + 1] == ["-m"] and i + 1 < len(rest):
-                found.update(("test",) if rest[i + 1] in ("pytest", "unittest") else
-                             ("build",) if rest[i + 1] == "build" else ())
-        if name in ("pytest", "py.test", "tox", "nox", "jest", "vitest", "mocha", "rspec", "phpunit", "ctest"):
+                module, args = rest[i + 1], rest[i + 2:]
+                found.update(("test",) if module in ("pytest", "unittest") and not _no_work(module, args) else
+                             ("build",) if module == "build" and not _no_work(module, args) else ())
+        if (name in ("pytest", "py.test", "tox", "nox", "jest", "vitest", "mocha", "rspec", "phpunit", "ctest")
+                and not _no_work(name, rest)):
             found.add("test")
         runner = {"gradlew": "gradle", "mvnw": "mvn"}.get(name, name)
-        sub, args = _subcommand(runner, rest) if runner in _RUNNER_VALUES or runner in ("yarn", "bun") else (None, [])
+        sub, args = (_subcommand(runner, rest) if runner in _RUNNER_VALUES or
+                     runner in ("yarn", "bun", "just", "bazel", "bazelisk", "deno", "rake", "swift", "mix",
+                                "sbt", "flutter", "vite", "next", "docker") else (None, []))
         script = args[0] if sub == "run" and args else sub
-        if runner in ("npm", "yarn", "pnpm", "bun") and script and (script == "test" or script.startswith("test:")):
+        no_work = _no_work(runner, rest)
+        if (runner in ("npm", "yarn", "pnpm", "bun") and script and
+                (script in ("test", "t") or script.startswith("test:")) and not no_work):
             found.add("test")
-        if runner in ("go", "cargo", "mvn", "dotnet") and sub == "test" or runner == "gradle" and sub in ("test",
-                                                                                                        "check"):
+        if ((runner in ("go", "cargo", "mvn", "dotnet") and sub == "test" or
+             runner == "gradle" and sub in ("test", "check") or
+             runner in ("just", "bazel", "bazelisk", "deno", "swift", "mix", "sbt", "flutter") and sub == "test" or
+             runner == "rake" and sub in ("test", "spec")) and not no_work):
             found.add("test")
-        if name == "make" and {"test", "check"} & set(_make_targets(rest)):
+        if name == "make" and {"test", "check"} & set(_make_targets(rest)) and not _no_work(name, rest):
             found.add("test")
-        if name == "tsc" or runner in ("go", "cargo") and sub == "build" or runner == "gradle" and sub == "build":
+        if ((name == "tsc" or runner in ("go", "cargo", "bazel", "swift") and sub == "build" or
+             runner == "gradle" and sub == "build" or runner == "deno" and sub == "compile" or
+             runner in ("vite", "next", "docker") and sub == "build" or
+             runner == "docker" and sub in ("buildx", "image") and args[:1] == ["build"] or name == "webpack" or
+             name == "cmake" and "--build" in rest) and not no_work):
             found.add("build")
-        if runner in ("npm", "yarn", "pnpm", "bun") and sub == "run" and script == "build":
+        if runner in ("npm", "yarn", "pnpm", "bun") and sub == "run" and script == "build" and not no_work:
             found.add("build")
-        if runner == "mvn" and sub in ("package", "install"):
+        if runner == "mvn" and sub in ("package", "install", "verify") and not no_work:
             found.add("build")
-        if name == "make" and {"all", "build"} & set(_make_targets(rest)):
+        if name == "make" and {"all", "build"} & set(_make_targets(rest)) and not _no_work(name, rest):
             found.add("build")
     return frozenset(found)
 
