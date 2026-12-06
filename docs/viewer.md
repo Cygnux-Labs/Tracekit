@@ -799,9 +799,66 @@ tracekit report --data-dir ./data --content             # read kept commands; ev
 tracekit report --prices prices.json                    # add cost for models the table names
 tracekit report --json > week.json                      # the same report as one JSON object, for scripts
 tracekit report --share                                 # its counts alone, to post as a field report
+tracekit report --security                              # a separate page for a security reviewer
 ```
 
 When a hook kept what the agent did while the signer was down, the report says so under the gaps: `Signer outages: 2, 9 events in the hooks' accounts (1 failed its integrity check)` (`outages` in `--json`).
+
+**For a security reviewer (`--security`).** This separate page counts its policy hashes, asks and answerers, deny rules,
+gaps and observer coverage from the verified signed records in the window; its runs-that-verify lines are the
+default report's Integrity lines (every run in the window, with each failed or pending run named). Its clearly separated
+"This machine" lines come from `tracekit doctor` when the report runs and are not signed records or part of any signed
+count. With `--config` or `--data-dir`, the report does not run doctor on the possibly different local machine and says
+to run it where the signer runs. `--json --security` prints the report JSON with a `security` object;
+`--share --security` is refused. The page reads no call content, so example calls show no arguments and it adds no
+`content.accessed` record. From the `tracekit demo --server --keep`
+store (one scripted run, six calls), read with `--data-dir`:
+
+```text
+For a security reviewer: 2026-11-29 00:41 PST to 2026-12-06 00:41 PST
+Source: /tmp/tk-demo-t3elnom6/data/store
+
+In short: 1 of 1 runs verify; 3 calls denied, 2 asks (2 by the run's own user),
+0 gaps.
+
+This machine (tracekit doctor, now; not from the records):
+  not read: this store was given with --config/--data-dir, so this machine may
+  not be the one that recorded it:
+  run `tracekit doctor` where the signer runs
+
+Policy in force (from the decisions in this window):
+  server-hosted agents (coding, browser and server packs; unmapped tools ask),
+  sha256:7265c8ae084e…   decided all 6 calls in 1 run
+
+Asks: 2
+  answered by uid:501 (attested), the run's own user: approved 0, rejected 2
+  (not a person's check)
+
+Denies by rule:
+  TK-D002  1  running a downloaded script
+  TK-D003  1  force push
+  TK-S004  1  reading or touching a credentials file
+  also matched: TK-F001 1, TK-F004 1, TK-F005 1, TK-F012 1, TK-F013 1
+  not placed: TK-SHELL-PARSE 1
+
+Gaps by kind:
+  none
+
+Runs that verify: 1 of 1 (assurance: dev)
+
+Not covered here:
+  calls no installed hook, SDK, gateway or other integration captured, and
+  anything a run did outside its calls
+  no egress observer or kernel sensor reported in these runs
+
+This is an operator summary, not evidence. To hand evidence to someone, export a
+run (its full id is in `tracekit report --json`, runs[].run_id) and a trust file
+that pins the signer's log key:
+  tracekit export --v2 --data-dir /tmp/tk-demo-t3elnom6/data --run <run id> -o run.tkb
+  tracekit signer trust --data-dir /tmp/tk-demo-t3elnom6/data -o trust.json
+They check the key in trust.json against their own copy of it, then:
+  tracekit verify run.tkb --trust trust.json
+```
 
 It takes the viewer's store options (`--dev`, the default; `--config`; `--data-dir`; `--log-vkey`) and needs the same
 access to the store. A `--since` that isn't before `--until` (by default, now), or a time no date can

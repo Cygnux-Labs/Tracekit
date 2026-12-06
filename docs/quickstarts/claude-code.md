@@ -19,6 +19,10 @@ model's reasoning; `--no-thinking-summaries` leaves the setting alone.
 
 You don't start a signer: the first hook starts the dev signer in the background (`tracekit up` and `tracekit down`
 do it by hand). `tracekit doctor` checks the setup and opens with `dev setup OK` when everything checks out.
+On Windows, Claude Code's v2 dev hook also starts a resident helper on first use. Its named pipes are restricted to
+your Windows user SID, and each call verifies the helper process before sending hook data. `tracekit down` stops a
+verified helper; set `TRACEKIT_HOOK_HELPER=0` in Claude Code's environment to run each hook directly instead. The
+helper shares your user identity, so it does not protect against another program running as you.
 
 The [Claude Code plugin](../../plugin/README.md) is the other way in: the same hooks, from the plugin instead of
 init's entries in your settings. Use one, not both: with the plugin enabled, init installs no hooks and says so.

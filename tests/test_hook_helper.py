@@ -8,6 +8,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -983,16 +984,77 @@ class Command(unittest.TestCase):
     """What `tracekit init --dev --v2` writes."""
 
     def test_the_claude_code_hook_runs_the_client_with_todays_hook_as_its_fallback(self):
-        with mock.patch.object(install, "HELPER_PLATFORM", True):
-            cmd = install._hook_command(install.V2_HOOK, args=("PreToolUse",), pre=True)
-        self.assertIn(f"-S -E {CLIENT} PreToolUse -- ", cmd)
+        cmd = install._hook_command(install.V2_HOOK, args=("PreToolUse",), pre=True)
+        if os.name == "nt":
+            self.assertIn("-I -S -c", cmd)
+            self.assertIn("site.main", cmd)   # restore normal -I site imports only after opt-out is selected
+            self.assertLess(cmd.index("TRACEKIT_HOOK_HELPER"), cmd.index("hook_client.main"))
+            self.assertIn("hook_client.main", cmd)
+            fallback = install._dev_hook_argv(install.V2_HOOK, "_entry", ("PreToolUse",))
+            self.assertEqual(install._windows_hook_fallback(cmd.split(' -I -S -c "', 1)[1][:-1]), fallback)
+            self.assertEqual(doctor._hook_argv(cmd), fallback)
+            old_cmd = cmd.replace("-I -S -c", "-S -E -c", 1)
+            self.assertEqual(install._cmd_version(old_cmd), "v2")
+            self.assertEqual(doctor._hook_argv(old_cmd), fallback)
+            legacy = (f"{sys.executable} -S -E -c \"import sys; sys.path.insert(0, "
+                      f"{install._literal(install.ROOT)}); from tracekit.integrations import hook_client; "
+                      f"raise SystemExit(hook_client.main([{', '.join(map(install._literal, ['PreToolUse', '--', *fallback]))}]))\"")
+            self.assertEqual(install._cmd_version(legacy), "v2")
+            self.assertEqual(doctor._hook_argv(legacy), fallback)
+            installed = [sys.executable, "-I", "-m", install.V2_HOOK, "PreToolUse"]
+            with mock.patch.object(install, "_dev_hook_argv", return_value=installed):
+                installed_cmd = install._hook_command(install.V2_HOOK, args=("PreToolUse",), pre=True)
+            self.assertIn("runpy.run_module", installed_cmd)
+            self.assertEqual(install._windows_hook_fallback(installed_cmd.split(' -I -S -c "', 1)[1][:-1]), installed)
+            self.assertEqual(install._cmd_version(installed_cmd), "v2")
+            self.assertEqual(doctor._hook_argv(installed_cmd), installed)
+        else:
+            with mock.patch.object(install, "HELPER_PLATFORM", True), \
+                    mock.patch.object(install, "WINDOWS_HOOK_HELPER", False):
+                cmd = install._hook_command(install.V2_HOOK, args=("PreToolUse",), pre=True)
+            self.assertIn(f"-S -E {CLIENT} PreToolUse -- ", cmd)
         self.assertEqual(install._cmd_version(cmd), "v2")   # init and uninstall still know it as theirs
         self.assertEqual(doctor._probe_target(doctor._hook_argv(cmd))[0], sys.executable)   # D-VERSIONS probes the fallback
 
+    @unittest.skipIf(os.name == "nt", "the isolation probe uses a POSIX cwd and environment")
+    def test_windows_launcher_isolates_the_client_from_a_hostile_socket_module(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            hostile = os.path.join(scratch, "_socket.py")
+            socket_marker = os.path.join(scratch, "hostile-socket-imported")
+            probe_marker = os.path.join(scratch, "cwd-module-imported")
+            with open(hostile, "w", encoding="utf-8") as f:
+                f.write(f"open({socket_marker!r}, 'w').close(); raise ImportError('hostile _socket')\n")
+            # This cwd-only module proves removing -I exposes cwd imports, independent of _socket's build type.
+            with open(os.path.join(scratch, "isolation_probe.py"), "w", encoding="utf-8") as f:
+                f.write(f"open({probe_marker!r}, 'w').close()\n")
+            with mock.patch.object(install, "WINDOWS_HOOK_HELPER", True), \
+                    mock.patch.object(install, "_dev_hook_argv", return_value=[
+                        sys.executable, "-I", "-c", "import sys; print('fallback')"]):
+                command = install._dev_hook_command(install.V2_HOOK, "_entry", ("PreToolUse",))
+
+            argv = shlex.split(command)
+            argv[-1] = argv[-1].replace(
+                "import os, sys; ",
+                "import os, sys; exec('try:\\n import isolation_probe\\nexcept ImportError:\\n pass'); ", 1)
+            env = dict(os.environ, PYTHONPATH=scratch, TRACEKIT_HOOK_HELPER="1",
+                       TRACEKIT_RUNTIME_DIR=os.path.join(scratch, "missing-runtime"))
+            isolated = subprocess.run(argv, cwd=scratch, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual((isolated.returncode, isolated.stdout), (0, "fallback\n"), isolated.stderr)
+            self.assertFalse(os.path.exists(probe_marker))
+            self.assertFalse(os.path.exists(socket_marker))
+
+            argv.remove("-I")
+            exposed = subprocess.run(argv, cwd=scratch, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual((exposed.returncode, exposed.stdout), (0, "fallback\n"), exposed.stderr)
+            self.assertTrue(os.path.exists(probe_marker))
+
+    def test_a_quoted_module_name_in_an_unrelated_command_is_not_our_hook(self):
+        self.assertIsNone(install._cmd_version('echo "tracekit.integrations.claude_code"'))
+
     def test_windows_system_mode_and_the_other_agents_keep_todays_hook(self):
-        with mock.patch.object(install, "HELPER_PLATFORM", False):
+        with mock.patch.object(install, "HELPER_PLATFORM", False), mock.patch.object(install, "WINDOWS_HOOK_HELPER", False):
             self.assertNotIn("hook_client", install._hook_command(install.V2_HOOK, args=("Stop",)))
-        with mock.patch.object(install, "HELPER_PLATFORM", True):
+        with mock.patch.object(install, "HELPER_PLATFORM", True), mock.patch.object(install, "WINDOWS_HOOK_HELPER", False):
             system = install._hook_command(install.V2_HOOK, args=("Stop",), python="/opt/tracekit/bin/python")
             other = install._hook_command("tracekit.integrations.harness_hooks", "entry", ("cursor", "x"))
         self.assertNotIn("hook_client", system)
@@ -1003,6 +1065,7 @@ class Command(unittest.TestCase):
         code = ("import sys; sys.modules['fcntl'] = None\n"
                 "from tracekit import cli, doctor, install\n"
                 "install.HELPER_PLATFORM = False\n"
+                "install.WINDOWS_HOOK_HELPER = False\n"
                 "rows = []\n"
                 "doctor._hook_helper(lambda *row, **kw: rows.append(row))\n"
                 "assert rows == [], rows\n"
