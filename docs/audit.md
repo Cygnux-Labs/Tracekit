@@ -81,7 +81,7 @@ One reader per agent, each with its default folder:
 | `codex` | `$CODEX_HOME/sessions` when it is set, else `~/.codex/sessions`; its Code Mode's nested tool calls are read too |
 | `cursor` | `~/.cursor/projects` |
 | `cline` | `$CLINE_SESSION_DATA_DIR`, else `$CLINE_DATA_DIR/sessions`, else `~/.cline/data/sessions` (`$CLINE_DIR` moves `~/.cline`); and, for tasks from before Cline 4.0, `saoudrizwan.claude-dev/tasks` in VS Code's global storage: `~/Library/Application Support/Code/User/globalStorage` (macOS), `~/.config/Code/User/globalStorage` (Linux), `%APPDATA%\Code\User\globalStorage` (Windows) |
-| `gemini` | `$GEMINI_CLI_HOME/.gemini/tmp` when it is set, else `~/.gemini/tmp` |
+| `gemini` | `$GEMINI_CLI_HOME/.gemini/tmp` and `$GEMINI_CLI_HOME/.cache/.gemini/tmp` when `GEMINI_CLI_HOME` is set, else `~/.gemini/tmp` and `~/.cache/.gemini/tmp` (the second is Gemini CLI's macOS Seatbelt sandbox runtime folder) |
 | `qwen` | `$QWEN_RUNTIME_DIR/projects` when it is set, else `$QWEN_HOME/projects`, else `~/.qwen/projects` |
 | `opencode` | `$XDG_DATA_HOME/opencode` when it is set, else `~/.local/share/opencode` (`opencode.db`) |
 
@@ -166,12 +166,12 @@ sessions in `session_v2` (and from 2.3 `session_part`), even in a database upgra
 With no ROOT, an OpenCode folder that holds no database yet (OpenCode creates the folder before its first session) is
 listed as unreadable and the other agents' folders are still read.
 
-Two kinds of Gemini CLI session aren't in the default folder. When Gemini CLI runs in its macOS Seatbelt sandbox (turned
-on with `-s` or `GEMINI_SANDBOX`, which sets `SANDBOX=sandbox-exec` inside it), its runtime state, sessions included, is
-in `~/.cache/.gemini/tmp` (under `$GEMINI_CLI_HOME` when that is set): read it with `tracekit audit
-~/.cache/.gemini/tmp --agent gemini`. And Gemini CLI deletes sessions older than 30 days by default
-(`general.sessionRetention`), so older calls can't be audited: set a longer `general.sessionRetention.maxAge` in its
-settings to keep them.
+When Gemini CLI runs in its macOS Seatbelt sandbox (turned on with `-s` or `GEMINI_SANDBOX`, which sets
+`SANDBOX=sandbox-exec` inside it), its runtime state, sessions included, is in `$GEMINI_CLI_HOME/.cache/.gemini/tmp`
+when `GEMINI_CLI_HOME` is set, else `~/.cache/.gemini/tmp`. Audit reads that folder by default alongside
+`.gemini/tmp` (or pass it as ROOT with `--agent gemini` to replay only sandboxed sessions). Gemini CLI deletes sessions
+older than 30 days by default (`general.sessionRetention`), so older calls can't be audited: set a longer
+`general.sessionRetention.maxAge` in its settings to keep them.
 
 The readers follow no symlink. Files and folders they can't read are counted and skipped, and so is a line that isn't
 JSON.
