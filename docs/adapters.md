@@ -52,11 +52,29 @@ Names follow Claude Code's `mcp__<server>__<tool>` convention, so the default an
 denied call raises `PermissionError` and never reaches the server. MCP tool errors (`isError`) stay results for the
 caller and are recorded as failed calls.
 
+## Browser Use
+
+```python
+from browser_use import Agent, Tools
+from tracekit.agent_sdk import Tracer
+from tracekit.adapters.browser import instrument_browser_use
+with Tracer(agent="shopper") as tracer:
+    tools = instrument_browser_use(Tools(), tracer)    # browser_use Tools, or a Controller
+    agent = Agent(task=..., llm=..., tools=tools)
+```
+
+Each browser action is gated and recorded as `browser:<action>`, so a rule such as `tool: "browser:navigate"` with a
+`url` pattern can keep an agent off a domain. A denied action is handed back to the agent as an error result: it
+doesn't run, and the agent can recover (without Browser Use installed, a denied action raises `PermissionError`
+instead). Screenshots stay out of the recorded result. Browser Use isn't imported: the
+adapter wraps the `Tools` you pass in.
+
 ## Model calls, onchain transactions, other harnesses
 
 - Model calls: `tracekit_sdk.init()` (OpenAI, Anthropic, Google Gen AI) or OpenTelemetry ([otel](otel.md)).
 - Onchain transactions behind a guard: `tracekit_onchain.guarded_tx` ([contrib/onchain](../contrib/onchain/README.md)).
 - Other coding agents (Codex CLI, Cursor, Gemini CLI and 16 more): hooks, `tracekit init --dev --v2 --agent ...` ([coding agents](coding-agents.md)).
+- TypeScript agents: the TypeScript SDK's v2 adapters ([sdk/typescript](../sdk/typescript/README.md#v2-framework-adapters)).
 
 To add an adapter for something else: translate each tool call into `tracer.tool(name, args)` and write a test that
 proves a denied call never executes.

@@ -365,6 +365,14 @@ def _result_trust(decision: Dict[str, Any], reasons, engines: Dict[str, Any]) ->
     return "trusted" if engines[h] and not engines[h].untrusted_results(decision["tool"]) else "untrusted"
 
 
+def _is_call(ex: List[Dict[str, Any]]) -> bool:
+    """Whether an exchange's records `ex` hold a model call: a response, with a request, content, a tool use, an error,
+    or a stop reason or streaming (the Vercel AI SDK adapter's streamed answer has no content_digest)."""
+    return any(x.get("phase") != "request" for x in ex) and any(
+        x.get("phase") == "request"
+        or any(x.get(k) for k in ("content_digest", "tool_uses", "error", "stop_reason", "streamed")) for x in ex)
+
+
 def convert(recs: List[Dict[str, Any]], out_dir: str, reasons: Dict[str, Dict[str, Dict[str, str]]]) -> str:
     first = recs[0]["event"]
     w = _Writer(out_dir, first["run_id"], first["tenant"])
@@ -409,9 +417,10 @@ def convert(recs: List[Dict[str, Any]], out_dir: str, reasons: Dict[str, Dict[st
             seen.append({"ref": ev["ref"], "kind": kind, "source": d["source"], "trust": d["trust"],
                          "from_event": ev["id"]})
         # a model call: an exchange with a response (a transcript's prompt line is a request alone, no model call;
-        # the prompt itself is the run's observed input)
+        # the prompt itself is the run's observed input) that holds more than usage (Codex's token record, signed after
+        # the response it counts, is no call of its own)
         elif t == "model.exchange" and exchanges[d["exchange_id"]][0] is r and \
-                any(x["event"]["data"].get("phase") != "request" for x in exchanges[d["exchange_id"]]):
+                _is_call([x["event"]["data"] for x in exchanges[d["exchange_id"]]]):
             ex = [x["event"]["data"] for x in exchanges[d["exchange_id"]]]
             uses = [u for x in ex for u in x.get("tool_uses") or []]
             # the results the LLM gateway (T2) recorded this exchange sending the model: in its context by the gateway's
