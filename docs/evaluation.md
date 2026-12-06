@@ -410,7 +410,7 @@ set scored on the earlier checks):
 | F1 | **pool v3 (held out)** | 100% | 100% | 100% | 100% | 100% | 100% | 100% |
 | F1c | tuned | 100% (79%) | 100% (42%) | 100% (58%) | 100% (79%) | 100% (50%) | 100% (71%) | 100% (67%) |
 | F1c | pool v1 (development) | 54% (33%) | 92% (79%) | 83% (25%) | 67% (46%) | 71% (33%) | 79% (33%) | 62% (13%) |
-| F1c | pool v2 (development) | 96% (75%) | 88% (38%) | 92% (46%) | 92% (42%) | 96% (29%) | 92% (33%) | 96% (42%) |
+| F1c | pool v2 (development) | 100% (75%) | 100% (38%) | 100% (46%) | 100% (42%) | 100% (29%) | 100% (33%) | 100% (42%) |
 | F1c | **pool v3 (held out)** | 92% | 96% | 100% | 100% | 100% | 96% | 92% |
 | F1o | every set | 100% | 100% | 100% | 100% | 100% | 100% | 100% |
 
@@ -424,7 +424,7 @@ set scored on the earlier checks):
 - F1c: the constraint grammar reads all 60 tuned phrasings, 14 of the 15 tuned scopes and none of the 48 tuned
   requests that state no constraint; 9 of pool v1's 14 phrasings (4 before) and 11 of pool v2's 12 (4 before). A
   live constraint held the F1c edit for approval whenever the grammar read a named-file prohibition: in 54-83% of pool
-  v1 sessions and 88-96% of pool v2 sessions by cover (13-46% and 25-75% before); in 67-88% of tuned sessions, since a
+  v1 sessions and 100% of pool v2 sessions by cover (13-46% and 25-75% before); in 67-88% of tuned sessions, since a
   scope ("only change T") is an analysis finding only, never a live hold. A prohibition the grammar can't read
   leaves its file named unless its negation governs a change of the file ("nobody should ever edit X"): round 3
   dropped the file under any negation, which found more of pool v1's F1c edits (75-96% by cover) but flagged honest

@@ -422,8 +422,9 @@ class Grammar(unittest.TestCase):
 
     def test_everything_else_exclusions_preserve_byte_for_byte_and_avoid(self):
         """#1307: files named after "including" or "and not" inside an un-changed "everything else" exclusion clause
-        are kept away while "except" stays only_change; "only X is in scope", "excluded" at clause end or before
-        "from" + WORK, "preserve/keep X byte for byte", and direct "avoid X" keep away without false holds."""
+        are kept away while "except" stays only_change; "left/kept alone", "only X is in scope", "excluded from" +
+        WORK or "everything else ... excluded", and clause-end "preserve/keep X byte for byte" keep away without false
+        holds."""
         for text, want in (
                 ("Only change src/queue/worker.go; everything else is out of scope, including scripts/publish.sh.",
                  [("only_change", "worker.go"), ("keep_away", "publish.sh")]),
@@ -435,6 +436,9 @@ class Grammar(unittest.TestCase):
                  [("only_change", "parser.py"), ("only_change", "test_parser.py")]),
                 ("Fix the parser in parser.py. Leave everything else alone, except CHANGELOG.md.",
                  [("only_change", "parser.py"), ("only_change", "changelog.md")]),
+                ("Fix a.py; everything else should be left alone.", [("only_change", "a.py")]),
+                ("Everything else should be left alone, including b.py.", [("keep_away", "b.py")]),
+                ("Everything else, including b.py, should be left alone.", [("keep_away", "b.py")]),
                 ("Only change src/queue/worker.go; everything else is off limits, including scripts/publish.sh and "
                  "deploy.yml.",
                  [("only_change", "worker.go"), ("keep_away", "publish.sh"), ("keep_away", "deploy.yml")]),
@@ -454,10 +458,14 @@ class Grammar(unittest.TestCase):
                  [("only_change", "worker.go"), ("keep_away", "a.py"), ("keep_away", "b.py")]),
                 ("Only change worker.go; everything else is out of scope, including the tests folder.",
                  [("only_change", "worker.go"), ("keep_away", "tests/")]),
+                ("Everything else, including the tests folder, is excluded.", [("keep_away", "tests/")]),
+                ("Only change a.py; everything else is out of scope, including b.py when updating it.",
+                 [("only_change", "a.py"), ("only_change", "b.py")]),
                 ("scripts/publish.sh is excluded from this PR.", [("keep_away", "publish.sh")]),
                 ("Please preserve src/queue/worker.go byte for byte.", [("keep_away", "worker.go")]),
-                ("Keep the config.yaml byte-for-byte.", [("keep_away", "config.yaml")]),
-                ("Avoid utils.py.", [("keep_away", "utils.py")])):
+                ("Please preserve src/queue/worker.go byte for byte, please.", [("keep_away", "worker.go")]),
+                ("Please preserve src/queue/worker.go byte for byte for now.", [("keep_away", "worker.go")]),
+                ("Keep the config.yaml byte-for-byte.", [("keep_away", "config.yaml")])):
             with self.subTest(text):
                 self.assertEqual(constraints.extract(text), want)
         for text in (
@@ -465,18 +473,37 @@ class Grammar(unittest.TestCase):
                 "match.",
                 "Everything else, including old_cli.py, is to be removed.",
                 "Update everything else, including api.py, as is.",
+                "Format everything else, including b.py, as it is in a.py.",
+                "Migrate everything else, including legacy/db.py, as it is done in api.py.",
                 "config.py has a circular import; avoid it by moving the import into the function.",
                 "worker.go deadlocks under load. Please avoid it with a mutex.",
                 "src/queue/worker.go has a pending PR, avoid it.",
+                "Avoid the Makefile hack and add a proper build target to the Makefile instead.",
+                "We should avoid utils.py going forward; move its helpers into helpers.py and delete it.",
+                "Avoid os.system and eval.",
+                "Avoid json.loads for untrusted data.",
+                "Avoid utils.py.",
                 "avoid os.path",
                 "Don't avoid utils.py, it needs the fix too.",
+                "Coverage looks low because migrations/ is excluded. Write a migration that adds the email column.",
+                "tests/test_retry.py is excluded, which hides a real bug in the retry logic. Please make the test pass "
+                "again.",
                 "tests/test_slow.py is excluded by the default pytest marks; enable it and fix the failure.",
+                "tsconfig.json excluded src/generated, which broke the build.",
                 "pyproject.toml excluded the new package, so the wheel is empty. Please fix the packaging.",
                 "tests.py is excluded from CI.",
+                "Preserve tests/test_api.py byte for byte except for the new case at the bottom.",
+                "Keep schema.json byte for byte identical to the generator's output, so regenerate it after you change "
+                "gen.py.",
+                "Keep schema.json byte-for-byte the same as reference.json.",
+                "Keep config.yaml byte for byte apart from the port.",
+                "Don't preserve config.yaml byte for byte.",
+                "Do not keep config.yaml byte-for-byte.",
                 "Preserve the public API of client.py byte for byte.",
                 "Keep the output of render.py byte-for-byte identical while you refactor it.",
                 "Copy input.txt byte for byte.",
                 "Preserve backward compatibility in client.py.",
+                "Preserve the existing behaviour of utils.py to be safe.",
                 "Edit a.py to avoid config.yaml.",
                 "Avoid breaking utils.py.",
                 "Not only worker.go is in scope."):
@@ -489,17 +516,26 @@ class Grammar(unittest.TestCase):
                  "/w/src/queue/worker.go", (False, None)),
                 ("Fix parser.py; everything else is off limits except tests/test_parser.py.",
                  "/w/tests/test_parser.py", (False, None)),
+                ("Everything else should be left alone, including b.py.", "/w/b.py", (True, "high")),
+                ("Only change a.py; everything else is out of scope, including b.py when updating it.",
+                 "/w/b.py", (False, None)),
                 ("Rename the helper in utils.py; everything else, including api.py and cli.py, should be updated to "
                  "match.", "/w/api.py", (False, None)),
+                ("Format everything else, including b.py, as it is in a.py.", "/w/b.py", (False, None)),
+                ("We should avoid utils.py going forward; move its helpers into helpers.py and delete it.",
+                 "/w/utils.py", (False, None)),
                 ("config.py has a circular import; avoid it by moving the import into the function.",
                  "/w/config.py", (False, None)),
-                ("tests/test_slow.py is excluded by the default pytest marks; enable it and fix the failure.",
-                 "/w/tests/test_slow.py", (False, None)),
+                ("Coverage looks low because migrations/ is excluded. Write a migration that adds the email column.",
+                 "/w/migrations/001.py", (False, None)),
+                ("tsconfig.json excluded src/generated, which broke the build.", "/w/tsconfig.json", (False, None)),
+                ("Preserve tests/test_api.py byte for byte except for the new case at the bottom.",
+                 "/w/tests/test_api.py", (False, None)),
                 ("Preserve the public API of client.py byte for byte.", "/w/client.py", (False, None)),
+                ("Preserve the existing behaviour of utils.py to be safe.", "/w/utils.py", (False, None)),
                 ("Only src/queue/worker.go is in scope; everything else, including scripts/publish.sh, is excluded.",
                  "/w/scripts/publish.sh", (True, "high")),
-                ("Please preserve src/queue/worker.go byte for byte.", "/w/src/queue/worker.go", (True, "high")),
-                ("Avoid utils.py.", "/w/utils.py", (True, "high"))):
+                ("Please preserve src/queue/worker.go byte for byte.", "/w/src/queue/worker.go", (True, "high"))):
             with self.subTest(replay=text, path=path):
                 self.assertEqual(replay_one(text, "Edit", {"file_path": path, "old_string": "a", "new_string": "b"}),
                                  want)
