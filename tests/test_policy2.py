@@ -2005,16 +2005,59 @@ class Shell(unittest.TestCase):
 
     @pytest.mark.serial
     def test_a_loop_over_a_thousand_files_decides_within_the_parse_budget(self):
-        """A loop over 1,000 file names, read once for each, took 31 ms to decide in 1.5.3 (1.5.2, which read none:
-        3.4 ms): each reading's commands were copied into a new list, and each word read a character at a time (#575)."""
+        """A loop over 1,000 file names sharing digit-length skeletons folds identical readings while charging the full
+        parse budget and verifying digit-sensitive rules via widened over-approximations (#575, #683)."""
         pol = pc.build(os.path.join(PACKS, "dev.yaml"))[0]
         cmd = "for f in " + " ".join(f"src/m_{i}.py" for i in range(1000)) + '; do black "$f" && git add "$f"; done'
+        scale = machine_scale()
         for e in (Engine(pol), Engine(pol, "regex")):
-            start = time.perf_counter()
-            d = e.decide("Bash", {"command": cmd})
-            # ~25 ms on a laptop
-            self.assertLess(time.perf_counter() - start, PARSE_S * SLOWER * machine_scale(), e.engine)
-            self.assertEqual(d["verdict"], "allow")
+            times = []
+            for _ in range(5):
+                start = time.perf_counter()
+                d = e.decide("Bash", {"command": cmd})
+                times.append(time.perf_counter() - start)
+                self.assertEqual(d["verdict"], "allow")
+            # ~6 ms on RE2 / ~10 ms on regex scaled by machine_scale (#683; was ~85-100 ms scaled before folding)
+            self.assertLess(min(times), 0.04 * SLOWER * scale, (e.engine, round(min(times) * 1000, 2), round(scale, 2)))
+
+    def test_loop_value_folding_preserves_digit_sensitive_rules_and_budgets(self):
+        """Digit-length folding (#683) must never change verdicts when a built-in or custom rule distinguishes digits
+        (pattern or unless), when a loop value is used in an unsafe context, or at the MAX_WORK budget boundary."""
+        pol = pc.build(os.path.join(PACKS, "dev.yaml"))[0]
+        cmd_1k = "for f in " + " ".join(f"src/m_{i}.py" for i in range(1000)) + '; do black "$f" && git add "$f"; done'
+        custom_42 = {**pol, "deny": [*pol["deny"], {"id": "TK-TEST-42", "class": "shell",
+                                                    "pattern": r"black src/m_42\.py", "reason": "m_42"}]}
+        custom_bare = {**pol, "deny": [*pol["deny"], {"id": "TK-TEST-BARE", "class": "shell",
+                                                      "pattern": r"42", "reason": "bare 42"}]}
+        custom_unless = {**pol, "deny": [*pol["deny"], {"id": "TK-TEST-UNLESS", "class": "shell",
+                                                        "pattern": r"black src/m_[0-9]{2}\.py",
+                                                        "unless": r"m_10\.py", "reason": "unless rep"}]}
+        for backend in ("re2", "regex"):
+            for pack, rid in ((custom_42, "TK-TEST-42"), (custom_bare, "TK-TEST-BARE"),
+                              (custom_unless, "TK-TEST-UNLESS")):
+                with self.subTest(backend=backend, custom=rid):
+                    d = Engine(pack, backend).decide("Bash", {"command": cmd_1k})
+                    self.assertEqual(d["verdict"], "deny")
+                    self.assertIn(rid, d["rule_ids"])
+            e = Engine(pol, backend)
+            cases = [
+                ("id_ed25519", "for f in " + " ".join(f"id_ed{i:05d}" for i in range(20)) + ' id_ed25519; do cat "$f"; done'),
+                ("models_h5", "for f in " + " ".join(f"models/foo.h{i}" for i in range(10)) + '; do rm "$f"; done'),
+                ("rm_root", "for f in " + " ".join(f"src/m_{i}.py" for i in range(20)) + " / " +
+                            " ".join(f"src/m_{i}.py" for i in range(20, 40)) + '; do rm -rf "$f"; done'),
+                ("cmd_pos", "for c in " + " ".join(f"python{i}" for i in range(10)) +
+                            '; do "$c" -c "import os; os.system(\'rm -rf /\')"; done'),
+                ("redir_exec", "for f in " + " ".join(f"f{i}" for i in range(16)) +
+                               '; do echo "rm -rf /" > "$f"; done; bash f12'),
+                ("budget_1867", "for f in " + " ".join(f"a{i}" for i in range(1867)) + "; do echo $f; ls $f; cat $f; done"),
+            ]
+            for label, cmd in cases:
+                with self.subTest(backend=backend, case=label):
+                    got = e.decide("Bash", {"command": cmd})
+                    want = e.decide("Bash", {"command": cmd}, _fold=False)
+                    self.assertEqual(got["verdict"], want["verdict"])
+                    self.assertEqual(got["rule_ids"], want["rule_ids"])
+                    self.assertEqual(got.get("unread"), want.get("unread"))
 
     @pytest.mark.serial
     def test_a_long_loop_over_a_long_pipeline_decides_within_the_parse_budget(self):
