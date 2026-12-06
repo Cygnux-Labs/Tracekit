@@ -162,7 +162,8 @@ NEVER_APPROVER = {**dict.fromkeys(("TK-A020", "TK-A021", "TK-A035", "TK-A036", "
 MAX_WINDOW_S = 30 * 86400   # a budget's longest window: the signer keeps agent approvals this long
 # every class also has `target`: what the call acts on (engine.Engine._targets), so one rule without a class can match it
 CLASSES = {"shell": {"command", "argv", "line", "code", "effects", "package_index", "container_host_access",
-                     "tracekit", "push", "publish", "requests", "harness_launch", "environment", "gh_runs"},
+                     "tracekit", "push", "publish", "requests", "sends_to", "harness_launch", "environment",
+                     "gh_runs"},
            "fs": {"path", "op", "content_digest", "ci_workflow", "agent_skill", "git_config"},
            "http": {"method", "url", "host", "internal", "sends_to", "link"}, "sql": {"statement", "code", "verb", "db"},
            "payment": {"amount", "currency", "payee", "new_payee", "payees"},

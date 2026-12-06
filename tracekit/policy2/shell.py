@@ -1530,7 +1530,8 @@ def analyse(command, persistent_target=None, readings=True, work=None, downloads
            # each loop value's own reading (_Parser.pieces): its lines and code, what they cost, and whether the budget
            # left them out
            "pieces": pieces, "piece_lines": [], "piece_batches": [], "piece_work": 0, "pieces_cut": False,
-           "located": located, "located_read": False}
+           "located": located, "located_read": False, "proxy_settings": [], "proxy_subshell": 0,
+           "allexport": False}
     # A literal can become an arithmetic variable name on the same line. Read
     # substitutions inside its array index when that line has an arithmetic
     # evaluation context; bash re-expands that index while evaluating it.
@@ -2261,8 +2262,9 @@ def analyse_argv(argv, readings=True, work=None, downloads=False):
            "runs": [], "code_files": {}, "alias_used": set(), "namerefs": {}, "arith_names": set(), "unread_values": set(),
            "code_names": [], "made_files": set(), "opaque_values": set(), "joined_values": set(), "reassigned": set(), "export_built": False,
            "stdin_moved": False, "stdin_made": False, "more": False, "assigns": False, "defaults": {}, "ifs_values": [], "given": {},
+           "allexport": False,
            "split_values": [],
-           "exports": set(), "globopts": ()}
+           "exports": set(), "globopts": (), "proxy_settings": [], "proxy_subshell": 0}
     words = [_placed(w, (k, k + 1), (k, k + 1)) for k, w in enumerate(argv)]   # each placed by its index
     lines = _lines(words, _programs(words, _Parser("", ctx, []).emit(list(words), 1, [])))
     _made_text(ctx)
@@ -3958,6 +3960,7 @@ _CHECKED = re.compile(r"(?s)\$\{(\w+):\?.*")
 _ALWAYS_EMPTY = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*(?::?\+|:(?![-=?+])[^:{}]*:0+|%%\*|##\*)\}")
 _IFS_EXPANSION = re.compile(r"\$\{?IFS(?!\w)")
 _PIP = re.compile(r"pip[0-9.]*")
+_PROXY_VARIABLE = re.compile(r"(?i)^(?:https?_proxy|all_proxy|no_proxy)$")
 
 
 class _Parser:
@@ -3980,6 +3983,7 @@ class _Parser:
         # what follows it. Each known one maps to the literals it may hold ([]: not known; IFS: bash's default, which
         # no assignment gives back)
         self.known, self.blocks = {"PWD": [], "IFS": []}, []
+        self.subshells = ()   # parenthesized subshells this parser is currently reading
         self.opened = []   # per block, where in ctx["cmds"] its commands start
         self.list_start = self.closed = 0   # list(): the and-or list being read, a block's opening a pipeline closed
         self.called = False   # simple(): the command calls a function (_Parser.call)
@@ -4002,8 +4006,10 @@ class _Parser:
     def parser(self, text, via, cost=None):
         """A parser of `text`, placed where the line holds it verbatim (_At's `inner`), and within its span."""
         at, inner = _place(text)
-        return _Parser(text, self.ctx, via, cost, inner[0] if inner and self.ctx["line"] is not None else None,
-                       at or self.within)
+        parser = _Parser(text, self.ctx, via, cost, inner[0] if inner and self.ctx["line"] is not None else None,
+                         at or self.within)
+        parser.subshells = self.subshells
+        return parser
 
     def where(self, text, start, end):
         """`text`, read from [start, end) of this parser's source, with its place in the line (_At) when the parser
@@ -4624,9 +4630,12 @@ class _Parser:
                     raise ParseError("unexpected ( (arithmetic and function definitions are not supported)")
                 self.i += 1
                 self.out.append("(")
-                known = dict(self.known)
+                known, subshells = dict(self.known), self.subshells
+                self.ctx["proxy_subshell"] += 1
+                self.subshells += (self.ctx["proxy_subshell"],)
                 self.list(")")
                 self.known = known   # what the subshell sets stays in it
+                self.subshells = subshells
                 self.out.append(")")
                 continue
             # a redirection starts with a decimal (_REDIR's \d), {, & or an angle bracket
@@ -4934,7 +4943,7 @@ class _Parser:
             if c["argv"][0] in ("read", "mapfile", "readarray"):
                 self.ctx["unread_values"].update(_read_names(c["argv"]))
         self.words_first = first
-        cmds = self.emit(words, pid, self.via, any(globs), names) if words else []
+        cmds = self.emit(words, pid, self.via, any(globs), names, (pid, stage)) if words else []
         if brace_unread and cmds:
             cmds[0]["opaque"] = True
         if (values or unknown) and cmds:   # held if bash may split them where the parser doesn't (_made_text)
@@ -4983,7 +4992,7 @@ class _Parser:
                     self.charge(sum(map(len, alt)))   # each reading is read as a command of its own
                     more = self.emit(alt, pid, self.via, any(globs),
                                      [names[i] if texts[i] == words[i] else globs[i] or _name_unreadable(texts[i])
-                                      for i in kept])
+                                      for i in kept], (pid, stage))
                     cmds += more
                     self.progs += [idx[kept[j]] for j in _programs(alt, more)]
         # and as its words' expansions combine (word(): self.readings), where a word makes more than its uniform
@@ -5057,7 +5066,7 @@ class _Parser:
                     self.charge(sum(map(len, alt)))
                     more = self.emit(alt, pid, self.via, glob, [names[i] if f == words[i] else
                                                                 bool(_GLOB.search(f)) or _name_unreadable(f)
-                                                                for f, i in zip(alt, kept)])
+                                                                for f, i in zip(alt, kept)], (pid, stage))
                     cmds += more
                     self.progs += [idx[kept[j]] for j in _programs(alt, more)]
         # and a redirection's target as bash opens it with each literal a known variable in it may hold, with the words
@@ -5098,7 +5107,8 @@ class _Parser:
         bare = [] if timed and timed == len(words) else words
         self.track_values(bare, cmds, assigns, loop_header and (loop_header, header, header_unknown, header_spliced,
                                                                 header_joined, header_blank, header_glob),
-                          sure and not dynamic, raws, (pid, stage))
+                          sure and not dynamic, raws, (pid, stage),
+                          sure and not self.blocks and not self.via and not piped and stage == 0)
         if not bare:   # assignments alone set the shell's own variables, not a command's environment
             self.ctx["assigned"] += assigned
         if self.called:   # a function may set any variable, IFS or the directory
@@ -5246,7 +5256,7 @@ class _Parser:
                 *self.ctx["unread_values"], *self.ctx["joined_values"], *(n for n, _ in self.ctx["assigned"]),
                 *(n for n, _ in assigned), *(("PWD", "OLDPWD") if moved else ())}
 
-    def track_values(self, words, cmds, assigns, loop, sure, raws=(), at=()):
+    def track_values(self, words, cmds, assigns, loop, sure, raws=(), at=(), top_level=False):
         """Update self.known (__init__) after a simple command: a variable it gives a literal on its own, or with
         `export` (`export D=build`), is known when that surely runs (`sure`) before what follows it (`;`, a newline, `&&`
         or a subshell's end); a for loop's over literal words is known in its body; any other variable it sets is not;
@@ -5255,7 +5265,7 @@ class _Parser:
         (the loop's words; [""]: certainly empty, after `X=` or `unset X`), [] when unknown. `loop`: (for or select,
         the words after it); `assigns`: (name, the literal it gets or None, whether it is appended to: +=); `raws`: the
         words as written (an export's names must be, to set those alone); `at`: its pipeline stage, whose input a loop
-        it opens reads."""
+        it opens reads. `top_level`: this simple command is outside a block, nested runner, pipeline and subshell."""
         if loop:
             kind, (name, *rest) = loop[0], loop[1] or [None]
             if kind == "for" and rest[:1] != ["in"] and self.known.get("@") and not self.ctx["any_set"]:
@@ -5309,6 +5319,7 @@ class _Parser:
                 self.known["PWD"] = [to]
                 if self.blocks:
                     self.blocks[-1][1].append("PWD")
+        proxy_assigns = {}
         if words[:1] == ["export"] and words[1:] and not assigns and sure and all(
                 re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*\+?=.+", w, re.S) for w in words[1:]):
             assigns = [(n.rstrip("+"), v, n.endswith("+")) for n, v in (w.split("=", 1) for w in words[1:])]
@@ -5321,13 +5332,42 @@ class _Parser:
                 and not any(c["opaque"] for c in cmds):
             # an export of names it writes (no option, no name the line builds) sets those alone: each is no longer
             # known (where it may not run: after && or in a block), its literals still read (maybe, variable_names)
+            proxy_assigns = {
+                name: None if re.search(r"[$`]", raw.partition("=")[2]) else word.partition("=")[2]
+                for word, raw in zip(words[1:], raws[1:])
+                if "=" in raw and _PROXY_VARIABLE.fullmatch(name := re.match(r"\w+", word).group())
+            }
             assigns, words = [(re.match(r"\w+", w).group(), None, False) for w in words[1:]], []
             self.ctx["exports"].update(name for name, _, _ in assigns)
         elif any(c["opaque"] or c["argv"][0] in _SETS_ANY and not (
                 c["argv"][0] == "wait" and not any(re.match(r"-[A-Za-z]*p", a) for a in c["argv"][1:])) or
                  _sets_with_v(c["argv"]) or _sets_keyword(c["argv"]) for c in cmds):
             self.ctx["any_set"] = True   # (wait sets a variable only with -p)
+        if words[:1] == ["set"]:
+            for option in words[1:]:
+                if re.fullmatch(r"-[A-Za-z]*a[A-Za-z]*", option) or option == "allexport":
+                    self.ctx["allexport"] = True
+                elif re.fullmatch(r"\+[A-Za-z]*a[A-Za-z]*", option):
+                    self.ctx["allexport"] = False
+        if words[:1] and words[0] in ("declare", "typeset") and any(
+                re.fullmatch(r"-[A-Za-z]*x[A-Za-z]*", option) for option in words[1:] if option.startswith("-")):
+            self.ctx["exports"].update(
+                word.split("=", 1)[0] for word in words[1:] if re.match(r"[A-Za-z_]\w*(?:=|$)", word))
         then = self.peek() in ("", "\n", ";", ")") or self.at("&&")
+        posix_special = words and words[0] in {":", ".", "eval", "exec", "exit", "export", "readonly", "return",
+                                                     "set", "shift", "times", "trap", "unset"} and (
+            any(v.split(" ", 1)[0] in _POSIX_SHELLS for v in self.via) or _POSIX_MODE.search(self.ctx["line"] or ""))
+        kind = "prefix" if words and assigns and not posix_special else "setting"
+        for name, value, plus in assigns:
+            if not _PROXY_VARIABLE.fullmatch(name):
+                continue
+            self.ctx["proxy_settings"].append({
+                "name": name, "value": proxy_assigns.get(name, value), "plus": plus, "kind": kind,
+                "target": at if kind == "prefix" else None, "position": len(self.ctx["cmds"]),
+                "top_level": bool(top_level and then and not self.subshells and kind == "setting"),
+                "subshells": self.subshells, "exported": kind == "prefix" or name in self.ctx["exports"] or
+                self.ctx["allexport"],
+            })
         for name, value, plus in assigns:
             old = self.known.pop(name, None)
             # X+=y of an X the line doesn't know may be y alone: not known; X= (or unset X) is known to be empty; one
@@ -5338,6 +5378,20 @@ class _Parser:
             self.known[name] = [o + value for o in old] if plus else [value]
             if self.blocks:   # a group's: forgotten at its }, as the group may not run
                 self.blocks[-1][1].append(name)
+        if words[:1] and words[0] in ("declare", "typeset", "local", "readonly"):
+            for word, raw in zip(words[1:], raws[1:]):
+                if word.startswith("-") or "=" not in word:
+                    continue
+                name, value = word.split("=", 1)
+                if not _PROXY_VARIABLE.fullmatch(name):
+                    continue
+                value = None if re.search(r"[$`]", raw.partition("=")[2]) else value
+                self.ctx["proxy_settings"].append({
+                    "name": name, "value": value, "plus": False, "kind": "setting", "target": None,
+                    "position": len(self.ctx["cmds"]),
+                    "top_level": bool(top_level and then and not self.subshells), "subshells": self.subshells,
+                    "exported": name in self.ctx["exports"],
+                })
 
     def track_redefinitions(self, cmds):
         """Record redefinitions and mutations which make command names untrustworthy."""
@@ -5633,7 +5687,7 @@ class _Parser:
                 else:
                     self.run_file(path, via + [name], cmd, kind=kind)
 
-    def emit(self, argv, pid, via, glob=False, unreadable=None):
+    def emit(self, argv, pid, via, glob=False, unreadable=None, place=None):
         """`unreadable[i]`: argv[i] is not a literal name (an unquoted glob or brace, or an expansion; only words of
         the line itself have one)."""
         cmds, unreadable, repl, windows = [], unreadable or [False] * len(argv), None, []
@@ -5653,6 +5707,15 @@ class _Parser:
                 (name in SHELLS or _kind(name)) and any(repl in a for a in args)))
             cmd = {"argv": [name] + args, "word": argv[0], "via": via, "pipeline": pid, "glob": glob,
                    "opaque": unreadable[0] or tainted, "stdin": [], "moved": self.inherit or bool(self.blocks)}
+            if name == "curl":
+                cmd.update(position=len(self.ctx["cmds"]), subshells=self.subshells,
+                           proxy_settings=self.ctx.get("proxy_settings", ()), proxy_uncertain=sorted(
+                               n for n in set(self.ctx["reassigned"]) | set(self.ctx["opaque_values"]) |
+                               set(self.ctx["unread_values"]) if _PROXY_VARIABLE.fullmatch(n)),
+                           proxy_any_set=bool(self.ctx["export_built"] or
+                               any(c["argv"][:1] and c["argv"][0] in ("source", ".", "getopts")
+                                   for c in self.ctx["cmds"]) or self.ctx["namerefs"] or self.ctx["any_set"] and
+                               any(at is None or inner is None for _, at, inner, _ in self.ctx["placed"])))
             self.ctx["cmds"].append(cmd)
             # (the word as written there: a variable's value or an escaped name is not where its word is)
             self.ctx["programs"].append((cmd, getattr(argv[0], "at", None) if getattr(argv[0], "inner", None) else None,
@@ -5780,6 +5843,16 @@ class _Parser:
                 more = _unwrap(name, args) if name in WRAPPERS else \
                     itertools.chain.from_iterable(_unwrap(runner, args[k:]) for k in at)
                 inner = next(more)
+                if name == "env" and place is not None:
+                    for k, a in enumerate(args[:len(args) - len(inner)], 1):
+                        match = re.fullmatch(r"([A-Za-z_]\w*)=(.*)", a, re.S)
+                        if match and _PROXY_VARIABLE.fullmatch(match.group(1)):
+                            self.ctx["proxy_settings"].append({
+                                "name": match.group(1), "value": None if unreadable[k] else match.group(2),
+                                "plus": False, "kind": "prefix", "target": place,
+                                "position": len(self.ctx["cmds"]) - 1, "top_level": False,
+                                "subshells": self.subshells, "exported": True,
+                            })
                 for other in more:   # what it may run where an option it doesn't know takes a value, each read once
                     if (key := (pid, name, tuple(other))) not in self.unwrapped:
                         self.unwrapped.add(key)
@@ -6704,8 +6777,8 @@ class _Parser:
         self.inherit = self.inherit or self.piped or bool(self.blocks)   # the stdin of the command it is in
         self.list(")")
         self.flush()
-        self.via, self.out, self.progs, self.data, self.data_steps, self.gone, self.pieces, self.known, self.inherit, \
-            self.piped = saved   # a subshell's own
+        self.via, self.out, self.progs, self.data, self.data_steps, self.gone, self.pieces, self.known, \
+            self.inherit, self.piped = saved   # a subshell's own
 
     def arith(self):
         """Read `$(( ))` from after its `$((`, running the substitutions in it; dollar() calls it only when the text

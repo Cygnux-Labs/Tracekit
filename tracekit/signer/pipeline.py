@@ -42,6 +42,11 @@ SPOOL_CALLS = 4096   # the calls of a run's spool lines remembered, for a late r
 SIGNER_RUN = ("tracekit", "tracekit/signer")   # signer-level records; "/" keeps it out of reach of client run_ids
 # a tenant's signer records (content.accessed, content.erased) go in that tenant's run SIGNER_RUN[1]: never swept
 EXPIRED = "the record key's certificate has expired and the issuer has not renewed it yet"
+# A run begins partial in either case. A later, concrete degradation replaces this start reason.
+CONTINUES = "continues an earlier run of the session"
+CRASHED = ("rebuilt after a signer crash before the run's first decision: whether it continues an earlier run of its "
+           "session is unknown")
+STARTED = (CONTINUES, CRASHED)
 _MISSING = object()
 
 
@@ -203,7 +208,8 @@ def skipped(run, req):
 
 def degrade(tx, prov, state, reason):
     """Set a run's provenance index `state` (partial, truncated) with its `reason`, unless it is degraded already."""
-    if prov is not None and prov["state"] == "complete":
+    if prov is not None and (prov["state"] == "complete" or
+                             prov.get("reason") in STARTED and reason not in STARTED):
         tx.set(prov, "state", state)
         tx.set(prov, "reason", reason[:256])
 
