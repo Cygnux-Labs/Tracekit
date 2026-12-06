@@ -64,7 +64,6 @@ MARKER = "<!-- tracekit-proof -->"
 MAX_GROUP_CMDS = 5       # distinct commands shown per shell group; rest collapsed as "+N more"
 MAX_FILES = 12           # changed paths listed inline (matches view.py's named[:12])
 MAX_FINDINGS = 5         # text-check findings listed inline; rest summarised as "+N more"
-MIN_TIE_TEXT = 4         # characters a call's written text needs to show the call's work is in a file
 MAX_SOURCE = 64         # characters of an observed input's source the card shows
 MAX_SEQS = 50           # record seqs a finding keeps per run in its JSON
 MAX_SEQS_SHOWN = 6       # record seqs a finding names in the card
@@ -556,11 +555,11 @@ def _resolve_commits(commits=(), cwd=None):
     """Resolve `--commits` (explicit SHAs or local `git rev-list` two-dot ranges) to
     `(commit_shas, changed_files, label, pr)` (`pr`: `_pr_info`). Never makes network requests or writes to git."""
     tokens = _parse_commit_tokens(commits)
-    shas, files = [], []
+    shas, files, parents_of = [], [], {}   # `parents_of`: each commit in full -> its parents
     for kind, tok, diff_spec in tokens:
         if kind == "range":
             try:
-                proc = _run_cmd(["git", "rev-list", "--reverse", tok, "--"], cwd=cwd)
+                proc = _run_cmd(["git", "rev-list", "--reverse", "--parents", tok, "--"], cwd=cwd)
             except FileNotFoundError:
                 raise ValueError("git not found; pass explicit commit SHAs with --commits <sha>[,...]") from None
             except subprocess.TimeoutExpired:
@@ -568,10 +567,12 @@ def _resolve_commits(commits=(), cwd=None):
             if proc.returncode != 0:
                 err = one_line(proc.stderr or proc.stdout or f"exit {proc.returncode}")
                 raise ValueError(f"git rev-list {tok!r} failed ({err})")
-            found = [ln.strip().lower() for ln in proc.stdout.split("\n") if _HEX_SHA.fullmatch(ln.strip())]
+            lines = [ln.lower().split() for ln in proc.stdout.split("\n") if ln.strip()]
+            found = [ln[0] for ln in lines if _HEX_SHA.fullmatch(ln[0])]
             if not found:
                 raise ValueError(f"commit range {tok!r} matched no commits")
             shas.extend(found)
+            parents_of.update({ln[0]: ln[1:] for ln in lines if _HEX_SHA.fullmatch(ln[0])})
             try:
                 diff = _run_cmd(["git", "-c", "core.quotepath=false", "diff", "--name-only", "--no-renames",
                                  diff_spec, "--"], cwd=cwd)   # a rename is its old path deleted and its new one added
@@ -581,6 +582,13 @@ def _resolve_commits(commits=(), cwd=None):
                 pass
         else:
             shas.append(tok)
+            try:   # the commit in full, with its parents
+                one = _run_cmd(["git", "rev-list", "--parents", "-n", "1", tok, "--"], cwd=cwd).stdout.lower().split()
+                if one and _HEX_SHA.fullmatch(one[0]):
+                    parents_of[one[0]] = one[1:]
+                    shas[-1] = one[0]
+            except (OSError, subprocess.TimeoutExpired):
+                pass
             try:
                 diff = _run_cmd(["git", "-c", "core.quotepath=false", "diff-tree", "--no-commit-id",
                                  "--name-only", "--no-renames", "-r", "--root", tok, "--"], cwd=cwd)
@@ -592,7 +600,7 @@ def _resolve_commits(commits=(), cwd=None):
     files = list(dict.fromkeys(files))
     short = ", ".join(s[:7] for s in shas[:3]) + ("…" if len(shas) > 3 else "")
     label = f"commit {shas[0][:7]}" if len(shas) == 1 else f"{len(shas)} commits ({short})"
-    return shas, files, label, _pr_info(files, _commit_times(shas, cwd), shas, cwd)
+    return shas, files, label, _pr_info(files, _commit_times(shas, cwd), shas, cwd, parents_of)
 
 
 def _without_packet(pr, packet_dir):
@@ -620,15 +628,19 @@ def _ignored(pr, paths):
     return skip
 
 
-def _pr_info(files, times, shas, cwd):
+def _pr_info(files, times, shas, cwd, parents_of=None):
     """What the card compares runs with: the PR's changed `files`, the commits' `times`, its commits `shas` (the last is
-    the head) and the repository's top directory (where relative paths start)."""
+    the head), the repository's top directory (where relative paths start) and `places`: the commits where a run's work
+    on this PR happened, the base (a parent of the range's first commit, outside the range) and each commit of the range;
+    `root`: the range holds a first commit, so a look before any commit (`(initial)`) saw it."""
+    parents_of = parents_of or {}
+    places = {*shas, *(p for ps in parents_of.values() for p in ps if p not in parents_of)}
     try:
         top = _run_cmd(["git", "rev-parse", "--show-toplevel"], cwd=cwd).stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         top = ""
-    return {"files": files, "times": times, "shas": shas, "head": shas[-1], "cwd": cwd,
-            "top": os.path.realpath(top) if top else None}
+    return {"files": files, "times": times, "shas": shas, "head": shas[-1], "cwd": cwd, "places": places,
+            "root": any(not ps for ps in parents_of.values()), "top": os.path.realpath(top) if top else None}
 
 
 def _commit_times(shas, cwd):
@@ -957,20 +969,8 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
     if not ordered:
         raise ValueError("no runs in store yet")
 
-    to_scan, skipped_open, capped = [], 0, False
-    if include_open:
-        to_scan = ordered[:max_runs]
-        capped = len(ordered) > max_runs
-    else:
-        for idx, (last_seq, key) in enumerate(ordered):
-            kinds, _, _ = cli._run_state(r, key)
-            if "run.final" not in kinds:
-                skipped_open += 1
-                continue
-            to_scan.append((last_seq, key))
-            if len(to_scan) == max_runs:
-                capped = idx + 1 < len(ordered)
-                break
+    # a run still open is scanned too (it is this PR's work if its looks say so): a packet is refused for it (build)
+    to_scan, skipped_open, capped = ordered[:max_runs], 0, len(ordered) > max_runs
 
     scanned_verified = skipped_uncovered = vault_unreadable = vault_unavailable = 0
     failed_runs, matches, overlaps = [], [], []
@@ -995,7 +995,8 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
                 vault_unavailable += 1
             continue
         hits, unmatched = _match_commits(_extract_run_commits(records, opened_vault), target_shas)
-        if hits:
+        placed = _positioned(records, pr)
+        if hits and placed:
             matches.append({
                 "key": (key_tenant, run_id), "first_seq": seqs[0], "last_seq": last_seq, "covered": covered,
                 "agent": _clean(rv["agent"] or "agent"), "state": rv["state"],
@@ -1003,13 +1004,12 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
                 "rep": rep, "records": records, "rv": rv, "outcomes": outcomes, "opened_vault": opened_vault,
                 "all_vault": all_vault, "vault_status": vault_status, "vault_msg": vault_msg, "salts": salts,
             })
-        elif pr["files"]:
+        elif placed or pr["files"]:
             ov = _overlapping_files(_extract_opened_ws_paths(records, opened_vault), pr)
-            if ov:
+            if ov or placed:   # a run is linked by where it worked; one that only names a PR path is a hint
                 overlaps.append({
                     "run_id": run_id, "agent": _clean(rv["agent"] or "agent"), "state": rv["state"],
-                    "overlap": ov, "last_seq": last_seq, "key": (key_tenant, run_id),
-                    "tied": any(_tied_files({"records": records, "opened": opened_vault, "salts": salts}, pr)),
+                    "overlap": ov, "last_seq": last_seq, "key": (key_tenant, run_id), "tied": placed,
                 })
 
     where = report.store_flags(config, data_dir, public=True)
@@ -1092,7 +1092,8 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
     header = f"no verified run matched {match_label} ({'; '.join(notes)})."
     if overlaps:
         overlaps.sort(key=lambda o: (-len(o["overlap"]), -o["last_seq"]))
-        lines = [header, "Recent verified runs with overlapping hook-reported workspace files (pass --run ID to select one):"]
+        lines = [header, "Recent verified runs with overlapping hook-reported workspace files, none of whose looks saw "
+                 "this PR's base or commits (pass --run ID to name one yourself):"]
         for cand in overlaps[:MAX_OVERLAP_HINTS]:
             shown_f = ", ".join(_clean(p) for p in cand["overlap"][:4])
             if len(cand["overlap"]) > 4:
@@ -1168,10 +1169,9 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                     max_runs=max_scan_runs, say=say)
                 if "files" in cached_match:
                     keys = cached_match["files"]
-                    match_meta = {"by": "files", "commits": target_shas, "scan": cached_match["scan"],
-                                  "source": "signed workspace effects touched the PR's changed files while the "
-                                            "commits were being made"}
-                    link = {"by": "files", "strength": "strong", "why": match_meta["source"]}
+                    match_meta = {"by": "position", "commits": target_shas, "scan": cached_match["scan"],
+                                  "source": "its signed looks saw the PR's base or a commit of its range"}
+                    link = {"by": "position", "strength": "strong", "why": match_meta["source"]}
                     cached_match = None
                 else:
                     keys = [cached_match["key"]]
@@ -1254,6 +1254,17 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                     raise Unverified("no packet written: a run did not verify")
                 if len({x["tenant"] for x in results}) > 1:
                     raise ValueError("a packet holds the runs of one tenant; pass --tenant")
+                if pr:
+                    elsewhere = [g["run_id"] for g in graded if not _positioned(g["records"], pr)]
+                    if elsewhere:
+                        raise ValueError(f"no packet written: run {', '.join(x[:12] for x in elsewhere)} is not this PR's "
+                                         "work (none of its looks saw the PR's base or a commit of its range: another "
+                                         "repository's run, or one an older hook recorded without saying where)")
+                still_open = [x["run_id"][:12] for x in results if x["state"] != "final"]
+                if still_open and not include_open:
+                    raise ValueError(f"no packet written: run {', '.join(still_open)} is still open (it may still be "
+                                     "closing: wait a few seconds and rerun, or pass --open to write the packet with "
+                                     "the run open, which a reviewer's gate fails)")
                 _write_packet(packet_out, r, cp[1], trust, graded, results[0]["tenant"], pr,
                               connect, open_prompts)
         finally:
@@ -1263,9 +1274,12 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
            "label": "an author-side summary, not evidence", "runs": results}
     if match_meta is not None:
         doc["match"] = match_meta
-    if pr and graded and link["by"] in ("commits", "files", "run"):
-        tied = _packet_link(graded, pr)   # a commit a run names, or files it touched, is strong only if the content is
-        link = {"by": link["by"], "strength": tied["strength"], "why": tied["why"]}
+    if pr and graded:   # linked by where the work happened; a run named with --run that was elsewhere is no PR's
+        foreign = [g["run_id"] for g in graded if not _positioned(g["records"], pr)]
+        link = ({"by": link["by"], "strength": "weak", "why": f"run{'s' * (len(foreign) != 1)} "
+                 f"{', '.join(x[:12] for x in foreign)}: none of its looks saw the PR's base or a commit of its range "
+                 "(another repository's, or recorded by a hook that does not say): not this PR's work"} if foreign else
+                {"by": link["by"], "strength": "strong", "why": _packet_link(graded, pr)["why"]})
     doc["link"] = link
     doc["findings"] = _grade(graded, [r for r in results if r["verdict"] != "verified"], pr, link)
     if inputs is not None:
@@ -1381,17 +1395,13 @@ def _verify_openings(runs, openings):
 
 
 def _packet_link(graded, pr):
-    """The link CI can recompute: strong only when, for every run, the last signed workspace change of some PR file has
-    a content digest that matches the PR head's content, whenever the PR was made. (A commit named in a run's own output
-    is not re-checkable: tool output is not opened.)"""
-    if not pr or not pr["files"]:
+    """The link CI can recompute: by position. With the PR's range given, a run that is in the card was placed (one of its
+    signed looks saw the PR's base or a commit of the range), so the link is strong; with none, nothing ties the runs
+    to a PR. (A commit named in a run's own output is not re-checkable: tool output is not opened.)"""
+    if not pr:
         return {"by": "packet", "strength": "weak", "why": "no PR range was given, so nothing ties the runs to this PR"}
-    tied = [g["run_id"] for g in graded if _matched_files(g, pr)]
-    if len(tied) == len(graded):
-        return {"by": "files", "strength": "strong", "why": "each run's last signed change of a PR file has the content "
-                "the PR's head has"}
-    return {"by": "packet", "strength": "weak", "why": f"{len(graded) - len(tied)} of {len(graded)} runs did not last "
-            "write content the PR's head has (it was changed after, or is another file)"}
+    return {"by": "position", "strength": "strong", "why": "each run's signed looks saw the PR's base or a commit of its "
+            "range (the hook's word)"}
 
 
 def _packet_card(runs, reps, openings, pr):
@@ -1408,17 +1418,18 @@ def _packet_card(runs, reps, openings, pr):
         results.append(entry)
         graded.append(_graded(run_id, records, got, entry, rv, outcomes, salts.get(run_id, {})))
     foreign = []
-    if pr and pr["files"]:   # a run whose work is in none of the PR's files is not this PR's: graded out, never shown
-        tied = [g for g in graded if any(_tied_files(g, pr))]
-        foreign = [g["run_id"] for g in graded if g not in tied]
+    if pr:   # a run none of whose looks saw the PR's base or commits is not this PR's: graded out, never shown
+        placed = [g for g in graded if _positioned(g["records"], pr)]
+        foreign = [g["run_id"] for g in graded if g not in placed]
         results = [x for x in results if x["run_id"] not in foreign]
-        graded = tied
+        graded = placed
     packet = {"openings": sum(len(v) for v in opened.values()), "dropped": dropped, "claimed_more": [], "notes": [],
               "foreign": foreign}
     if not graded:
         bad = [{"run_id": PACKET_RUNS, "short_id": PACKET_RUNS, "tenant": None, "verdict": "failed",
                 "integrity": "FAILED", "assurance": "none",
-                "failure": "no run in the packet changed a file this PR changes: not this PR's work"}]
+                "failure": "no run in the packet worked on this PR (none of its looks saw the PR's base or a commit of "
+                           "its range): not this PR's work"}]
         return {"marker": MARKER, "source": "packet", "trust": "the base branch's trust.json", "mode": "reviewer",
                 "label": "verified by CI against the pinned trust", "runs": bad, "link": None, "packet": packet,
                 "findings": _grade([], bad, pr, None)}
@@ -1699,55 +1710,21 @@ def _content_matches(change, heads):
                for d in heads)
 
 
-def _written_text(body):
-    """The text a file-writing call put in a file: a write's content, an edit's new strings."""
-    if not isinstance(body, dict):
-        return []
-    out = [body.get(k) for k in ("content", "new_string", "newString", "new_source")]
-    out += [e.get("new_string") for e in body.get("edits") or () if isinstance(e, dict)]
-    return [t for t in out if isinstance(t, str) and len(t.strip()) >= MIN_TIE_TEXT]
+def _heads(records):
+    """The repository HEADs a run's signed looks saw (`head` of each ext workspace.effect): where its work happened."""
+    return {(r["event"].get("data") or {}).get("head") for r in records
+            if r["event"]["type"] == "ext" and (r["event"].get("data") or {}).get("name") == "workspace.effect"} - {None}
 
 
-def _tied_files(run, pr):
-    """The PR files this run's work is in: `(matched, edited, unsure)`. matched: the run's last signed change of the file
-    has the content the file has at some commit of the PR's range; edited: an opened file-writing call's text is in the
-    head's file (the file was changed after the agent's last write: the run's edit is still in it); unsure: the run
-    changed the file and a record that was not opened came after."""
-    files = list(dict.fromkeys(_norm_rel(f) for f in pr["files"]))
-    last = _last_changes(run, pr)
-    matched = [f for f in files if f in last and any(
-        _content_matches(last[f], _head_digest(pr, f, c)) for c in pr["shas"])]
-    edited = []
-    for rec in run["records"]:
-        e, d = rec["event"], rec["event"].get("data") or {}
-        if e["type"] != "policy.decision" or d.get("tool") not in FILE_WRITERS:
-            continue
-        body = run["opened"].get(e["run_seq"])
-        rel = _rel(_call_path(body) or "", pr["top"]) if body else None
-        blob = _blob(pr, pr["head"], rel) if rel in files else None
-        text = blob.decode("utf-8", "replace") if isinstance(blob, bytes) else ""
-        if rel in files and rel not in matched and any(t in text for t in _written_text(body)):
-            edited.append(rel)
-    # a PR file the run changed and something not opened (a formatter's rewrite) touched after: it cannot be judged
-    after = [k for k in _written(run, pr["top"])[4]]
-    unsure = [f for f, c in last.items() if f in files and f not in matched and any(k > (_ts({"ts": c["ts"]}), c["seq"]) for k in after)]
-    return matched, list(dict.fromkeys(edited)), unsure
-
-
-def _last_changes(run, pr):
-    """`{rel: change}`: the run's last signed change of each repository file it changed."""
-    last = {}
-    for c in _written(run, pr["top"])[0]:
-        if c["rel"]:
-            last[c["rel"]] = c
-    return last
-
-
-def _matched_files(run, pr):
-    """The PR files whose content at the head is what this run last wrote."""
-    last = _last_changes(run, pr)
-    return [f for f in dict.fromkeys(_norm_rel(f) for f in pr["files"])
-            if f in last and _content_matches(last[f], _head_digest(pr, f))]
+def _positioned(records, pr):
+    """Whether a run's work happened on this PR: at least one of its signed looks saw the PR's base commit or a commit of
+    its range (`pr["places"]`), or, for a range that holds the repository's first commit, a repository before any commit.
+    Nothing else links a run to a PR: content is shared across repositories and sessions (an empty file, a deleted one,
+    `3.12`), and a run is graded on content only after it is this PR's. The hook's word (the look's `head`); a run whose
+    looks carry none (an older hook, a walk outside git) cannot be placed."""
+    heads = _heads(records)
+    return (any(h.startswith(p) for h in heads for p in pr["places"])   # a place may be a short SHA the author typed
+            or pr["root"] and "(initial)" in heads)
 
 
 def _named_files(text):
