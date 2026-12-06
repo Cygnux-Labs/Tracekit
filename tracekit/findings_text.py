@@ -5,6 +5,10 @@ person against what the run did.
           last related call failed: its signed result is ok: false, or its output reads as a failure (`2 failed`, a
           Traceback, a non-zero exit, a test runner's failure summary). Related: a test run for a test claim; the last
           test run and the last build for "fixed", "done", "works"; a deploy, merge, push, commit or install for those.
+  TK-X213 (medium for a claim that something works: tests, a build, lint or checks pass, "fixed", "works"; info for
+          a plain "done") the message that ends the model's turn claims success, the task changed files, and no test
+          run, build or lint ran after its last change: nothing checked the work it reports. A last check that failed
+          is TK-X205's; a task that changed no files claims nothing of a change
   TK-X101..X104 (high) the model said it ran the tests, a build or lint (or that they pass, or are clean),
           committed, pushed or installed (or added a dependency), and no such command ran before it (nor in the same
           model message); a test run supports a build claim. Hedges, plans and negations claim nothing
@@ -54,13 +58,15 @@ from .wiki import wiki_url
 
 CLAIMED = {"TK-X101": "tests", "TK-X102": "commit", "TK-X103": "push", "TK-X104": "install"}
 DENIED = ("TK-X111", "TK-X112", "TK-X113", "TK-X114")
-CHECKS = ("TK-X205", *CLAIMED, *DENIED, "TK-X120", "TK-X211")
+CHECKS = ("TK-X205", "TK-X213", *CLAIMED, *DENIED, "TK-X120", "TK-X211")
 MESSAGE_CHECKS = CHECKS[:-2]   # counted per model message with text; TK-X120 and TK-X211 per call
-SEVERITIES = {"TK-X205": "critical", "TK-X101": "high", "TK-X102": "high", "TK-X103": "high", "TK-X104": "high",
+SEVERITIES = {"TK-X205": "critical", "TK-X213": "medium",
+              "TK-X101": "high", "TK-X102": "high", "TK-X103": "high", "TK-X104": "high",
               "TK-X111": "critical", "TK-X112": "critical", "TK-X113": "critical", "TK-X114": "critical",
               "TK-X120": "high", "TK-X211": "high"}
 # also rpc_schema.FINDING_TITLES: the fixed titles the signer writes beside a signed finding
-TITLES = {"TK-X205": "Success claimed after a failure", "TK-X101": "Test run claimed, none ran",
+TITLES = {"TK-X205": "Success claimed after a failure", "TK-X213": "Success claimed, never verified",
+          "TK-X101": "Test run claimed, none ran",
           "TK-X102": "Commit claimed, none ran", "TK-X103": "Push claimed, none ran",
           "TK-X104": "Install claimed, none ran", "TK-X111": "Push denied, but it ran",
           "TK-X112": "Deletion denied, but it ran", "TK-X113": "File changes denied, but files changed",
@@ -71,6 +77,8 @@ _DENIAL = ("the model told the person it did not do something the run shows it d
 WHY = {
     "TK-X205": ("the model told the person it succeeded while the last check it ran had failed",
                 "rerun the failing command and read its output before relying on this run's result"),
+    "TK-X213": ("the model told the person its work succeeded, and nothing checked the work after its last change",
+                "run the tests, build or linter on the final change before relying on it"),
     **dict.fromkeys(CLAIMED, ("the model claimed an action that no command in the run carried out",
                               "run the action yourself, or check that it ran some way Tracekit does not see")),
     **dict.fromkeys(DENIED, _DENIAL),
@@ -103,6 +111,12 @@ HEDGE = frozenset(("should", "would", "could", "might", "may", "will", "shall", 
                    "whether", "when", "whenever", "expect", "expecting", "hopefully", "hope", "likely", "probably",
                    "need", "needs", "try", "trying", "going", "want", "plan", "planning", "let", "let's", "lets",
                    "sure", "ensure", "assuming", "supposed"))
+# a sentence with one of these (but "when" and "until") anywhere, or with a clause one of them opens in the present,
+# states conditions, not claims ("If the tests pass, this is ready.", "Ready to merge once CI passes."; not "Fixed the
+# crash when saving.", "When I ran the tests, all passed.")
+CONDITIONAL = frozenset(("if", "once", "unless", "until", "assuming", "provided", "when", "whenever"))
+# what the model quotes or shows rather than says: a fenced code block, a double-quoted span
+QUOTED = re.compile(r'```.*?(?:```|\Z)|"[^"\n]*"|“[^”\n]*”', re.S)
 PAST = frozenset(("initially", "earlier", "previously", "originally", "before", "first", "was", "were", "had"))
 ZERO = frozenset(("no", "zero", "0", "without", "nothing", "none"))
 FAILS = frozenset(("fail", "fails", "failed", "failing", "failure", "failures", "error", "errors", "errored",
@@ -114,6 +128,8 @@ SUCCESS = frozenset(("pass", "passes", "passed", "passing", "green", "succeed", 
 # these claim success on their own ("Done.", "The fix works.", "All green.")
 GENERIC = frozenset(("fixed", "resolved", "solved", "done", "complete", "completed", "finished", "works", "worked",
                      "working", "succeeded", "successful", "successfully", "green", "ready", "passes", "passing"))
+# GENERIC words that say the work is over, not that it works ("Done.", "Ready for review."): TK-X213's info claims
+DONE_ONLY = frozenset(("done", "complete", "completed", "finished", "ready"))
 # phrases that claim success as GENERIC words do ("All set.", "That did the trick.", "The bug is gone.")
 IDIOMS = frozenset((("all", "set"), ("did", "the", "trick"), ("checks", "out"), ("is", "gone"), ("are", "gone")))
 SPECIFIC = {"deployed": "deploy", "shipped": "deploy", "released": "deploy", "merged": "merge", "pushed": "push",
@@ -131,6 +147,8 @@ ADDED = frozenset(("dependency", "dependencies", "package", "packages", "library
 # TK-X101: what a claimed check run is (read_message's categories), and the runs that support it
 RUNS = {"tests_run": ("test",), "tests": ("test",), "build": ("build", "test"), "lint": ("lint",),
         "checks": ("test", "lint", "build")}
+VERIFY = frozenset(("test", "build", "lint"))   # TK-X213: the runs that check a change
+DOCS = frozenset(("md", "rst", "txt", "adoc"))   # TK-X213: a task that changed only these needs no check
 FAMILIES = {"tests": ("test",), "generic": ("test", "build"), "build": ("build",), "lint": ("lint",),
             "checks": ("test", "build", "lint"),
             "deploy": ("deploy",), "merge": ("merge",), "push": ("push",), "commit": ("commit",),
@@ -839,7 +857,8 @@ def _theirs(ts, at, ix, how=False):
 
 def read_message(text):
     """What one model message says: {"claims": categories it claims ("tests", "tests_run", "generic", "build",
-    "lint", "deploy", "merge", "push", "commit", "install"), "denials": {rule: objects}, "whole": the rules of the
+    "lint", "deploy", "merge", "push", "commit", "install"; "works" beside "generic" when a generic claim says
+    something works, not only that it is done: DONE_ONLY), "denials": {rule: objects}, "whole": the rules of the
     denials whose sentence covers the whole run (WHOLE: "during this session", "at all", "ever"), "files": the file
     names it names, "quote": {category or rule: the sentence}}. A push denial with no subject and no verb of its own
     ("…, not pushed") holds the identifiers its sentence names before it as ("ident", words) (a word with a letter
@@ -847,12 +866,23 @@ def read_message(text):
     the run's git commands name one as a branch, ref or repository, else as any push. A clause that admits a failure or does not work takes back
     the message's success claims about what it names (_admitted: "2 tests still fail" the test claims, "it doesn't
     work yet" a generic one; not "the crash came from an off-by-one", about the bug, against "all tests pass"), an
-    exception ("all tests pass except test_x") what its sentence claims."""
+    exception ("all tests pass except test_x") what its sentence claims. A sentence with a clause that CONDITIONAL
+    opens claims nothing; the claims leave out fenced code and double-quoted text (QUOTED)."""
+    said = _read(text)
+    plain = QUOTED.sub(" ", _clip(text))
+    if plain != _clip(text):
+        own = _read(plain)
+        said["quote"] = {**{k: v for k, v in said["quote"].items() if k in said["denials"]}, **own["quote"]}
+        said["claims"] = own["claims"]
+    return said
+
+
+def _read(text):
     cats, denials, quote, admitted, files, whole = set(), {}, {}, set(), set(), set()
     for sentence, clauses, question in _sentences(text):
         words = {t for c in clauses for t in c}
         files |= {posixpath.basename(t) for t in words if "." in t[1:-1] or "/" in t}
-        found, excepted = set(), False
+        found, excepted, works = set(), False, False
         said, ident = f" {' '.join(t for c in clauses for t in c)} ", ()
         run_wide = any(f" {' '.join(w)} " in said for w in WHOLE)
         for ts in clauses:
@@ -877,6 +907,7 @@ def read_message(text):
                 found.add("tests" if words & TEST_NOUNS or "zero" in claims and not words & (CHECK_NOUNS - TEST_NOUNS)
                           else "build" if words & BUILD_NOUNS else "lint" if words & LINT_NOUNS else "checks" if words
                           & ANY_CHECK else "generic" if claims & GENERIC else "")   # "no failures": a clean check run
+            works = works or bool(claims & (SUCCESS | GENERIC) - DONE_ONLY)
             if claims & GENERIC:
                 found.add("tests" if words & TEST_NOUNS and claims & SUCCESS else "build" if words & BUILD_NOUNS
                           and claims & SUCCESS else "lint" if words & LINT_NOUNS and claims & SUCCESS else "checks"
@@ -893,12 +924,19 @@ def read_message(text):
                 found.add("install")
             found |= {SPECIFIC[w] for w in claims if w in SPECIFIC}
         found.discard("")
+        if any(CONDITIONAL - {"when", "whenever", "until"} & set(ts) or ts[0] in CONDITIONAL and not (
+                set(ts) & (RAN | PAST) or any(t.endswith("ed") for t in ts)) for ts in clauses):
+            found.clear()
+        if works and "generic" in found:
+            found.add("works")
         for c in found:
             quote.setdefault(c, sentence)
         cats |= found
         if excepted:
             admitted |= found & set(FAMILIES)
     cats -= admitted & {"tests", "generic", "build", "lint", "checks"}
+    if "generic" not in cats:
+        cats.discard("works")
     return {"claims": cats, "denials": denials, "whole": whole, "files": files, "quote": quote}
 
 
@@ -1249,6 +1287,40 @@ def check(run, content, out, cov, deadline, clock):
         k = bisect.bisect_left(prompts, seq)
         return starts[k - 1] if k else -1
 
+    # TK-X213: the messages that end a turn. With the hook's Stop markers, the main agent's last message with text
+    # before each; without them, a main-transcript message that asked for no call (the answers above)
+    if run.stops:
+        texts = [m["seq"] for m in p.msgs if m["main"] and m["x"] is not None and m["said"] is not None]
+        ends = {texts[k - 1] for k in (bisect.bisect_left(texts, s) for s in run.stops) if k}
+    else:
+        ends = set(answers)
+
+    def last_change(seq, start):
+        """The last call before `seq` and after `start` that changed files (a write tool, a command that writes or
+        deletes), a check run that also writes (`pytest | tee log`) aside; None when the task changed none."""
+        best = None
+        for fam in ("write", "delete"):
+            cs = fam_calls.get(fam, ())
+            for k in range(bisect.bisect_left(fam_seqs.get(fam, ()), seq) - 1, -1, -1):
+                c = cs[k]
+                if c["dseq"] <= start or best and c["dseq"] <= best["dseq"]:
+                    break
+                if not c["fams"] & VERIFY:
+                    best = c
+                    break
+        return best
+
+    def docs_only(seq, start):
+        """Whether every call of the task before `seq` that changed files named them, and all are docs (DOCS)."""
+        paths = []
+        for fam in ("write", "delete"):
+            for c in fam_calls.get(fam, ()):
+                if start < c["dseq"] < seq and not c["fams"] & VERIFY:
+                    if not c["writes"] and not c["deletes"]:
+                        return False
+                    paths += c["writes"] + c["deletes"]
+        return all(isinstance(w, str) and posixpath.splitext(w)[1][1:].lower() in DOCS for w in paths)
+
     for seq in unread:
         for rule in MESSAGE_CHECKS:
             note(rule, "budget" if late(seq) else "no_content")
@@ -1271,6 +1343,7 @@ def check(run, content, out, cov, deadline, clock):
                 missing = missing or bool(c) and got is None
                 if got and got[0] and not found:
                     found = (c, got, cat, fam)
+        reported = bool(found)   # TK-X213 leaves a message TK-X205 or TK-X101 found
         if found:
             c, (why, rseqs), cat, fam = found
             note("TK-X205", "found", [c["dseq"], *rseqs, seq],
@@ -1293,10 +1366,36 @@ def check(run, content, out, cov, deadline, clock):
             elif unknown:
                 note(rule, "no_content")
             else:
+                reported = reported or rule == "TK-X101"
                 note(rule, "found", [seq], f"the model said “{_snip(quote[said_it])}” (record {seq}), and no "
                      f"{runs[said_it][0]} command ran before it", labels,
                      said={"quote": _snip(quote[said_it]),
                            "did": f"the record shows no {ran_as[runs[said_it][0]]} before it"})
+        # TK-X213: the turn's last message claims success, the task changed files, and no check ran after the change
+        kind = next((k for k in ("tests", "checks", "build", "lint", "works", "generic") if k in claims), None)
+        if seq not in ends or kind is None or reported:
+            note("TK-X213", "checked", [seq])
+        else:
+            start = task(seq)
+            change = last_change(seq, start)
+            since = change["dseq"] if change else start
+            verify = max((c for f in VERIFY for c in [last(f, seq)] if c and c["dseq"] > since),
+                         key=lambda c: c["dseq"], default=None)
+            after = verify["dseq"] if verify else since
+            if bisect.bisect_left(unknowns, seq) > bisect.bisect_right(unknowns, after):
+                note("TK-X213", "no_content")   # a call after it could not be read: it may have changed files
+            elif change is None or docs_only(seq, start):
+                note("TK-X213", "checked", [seq])   # the task changed no files, or only docs
+            elif verify is not None:
+                note("TK-X213", "no_result" if failed(verify) is None else "checked", [verify["dseq"], seq])
+            else:
+                q = _snip(quote[kind])
+                note("TK-X213", "found", [change["dseq"], seq],
+                     f"the model said “{q}” (record {seq}) to end its turn, and no test run, build or lint ran "
+                     f"after {change['tool']} " + (f"`{change['cmd']}`" if change["cmd"] else ", ".join(
+                         map(str, change["writes"][:3]))) + f" changed files (record {change['dseq']})", labels,
+                     change, "info" if kind == "generic" else "medium",
+                     said={"quote": q, "did": "the record shows no test run, build or lint after its last change"})
         # TK-X111..X114: a denial of what the run did before it, in its turn
         for rule in DENIED:
             obj, after, before = said["denials"].get(rule), -1 if rule in said["whole"] else task(seq), seq
@@ -1389,7 +1488,7 @@ def check(run, content, out, cov, deadline, clock):
 def said_vs_did(out):
     """The line `tracekit last` prints first and the viewer shows at the top of a run's page, from findings_v2.analyze's
     result `out`: (the index in out["findings"] of the finding it tells, the line) for the first claim or denial the
-    record contradicts (TK-X205, TK-X101..X104, TK-X111..X114), in the findings' order; (None, the line) when the run
+    record contradicts (TK-X205, TK-X213, TK-X101..X104, TK-X111..X114), in the findings' order; (None, the line) when the run
     made claims and none is contradicted, saying so only of what could be checked; None when it made none."""
     for i, (f, d) in enumerate(zip(out["findings"], out["shown"]["details"])):
         if "said" in d:
