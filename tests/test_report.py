@@ -957,10 +957,19 @@ class WeeklyReport(unittest.TestCase):
             self.assertIn(line + "\n", page)
         rec["hash"] = canon.event_hash(rec["event"])
         write()
-        rep = self.build()
+        rep = self.build(security=True)
         self.assertEqual({x["run_id"]: x["verdict"] for x in rep["runs"]},
                          {r: "failed" for r in (self.before, self.busy, self.open, self.edited)})
         self.assertEqual({x["detail"] for x in rep["runs"]}, {weekly.STORE_FAILED})
+        security = rep["security"]
+        self.assertFalse(security["counted"])
+        self.assertIsNone(security["policies"])
+        self.assertIsNone(security["calls_without_policy_hash"])
+        self.assertEqual(security["asks"], {"total": None, "answerers": None, "unanswered": None})
+        self.assertEqual(security["observed_effects"], {"runs": None, "verified_runs": 0})
+        security_page = weekly.security_text(rep)
+        self.assertIn("no run verifies, so nothing here is counted", security_page)
+        self.assertIn("Asks: not counted", security_page)
         page = weekly.text(rep)
         for line in ("Integrity: the store FAILED; 0 of 4 runs verify",
                      "  FAILED   the store: its records' hashes don't make the root of the signer's checkpoint: a "
@@ -1134,6 +1143,11 @@ class WeeklyReport(unittest.TestCase):
         self.assertIn(f"  FAILED   run {self.edited} (cursor): ", page)
         self.assertIn("  a run that doesn't verify is listed, not counted\n", page)
         self.assertEqual(self.command()[0], 1)
+        code, security, _ = self.command("--security")
+        self.assertEqual(code, 1)
+        block = security[security.index("In short:"):security.index("This is an operator summary")]
+        self.assertIn("failed verification", block)
+        self.assertIn(f"FAILED   run {self.edited}", block)
 
     def test_the_command_prints_json_or_text_without_reading_content(self):
         out, err = io.StringIO(), io.StringIO()
@@ -1156,6 +1170,37 @@ class WeeklyReport(unittest.TestCase):
             self.assertEqual(cli.main(["report", "--data-dir", self.cfg["data_dir"]]), 0)
         self.assertTrue(out.getvalue().startswith("Tracekit report: "), out.getvalue()[:200])
         self.assertIn("This is an operator summary, not evidence.", out.getvalue())
+
+    def test_security_uses_the_same_verified_records_and_adds_json_only_when_asked(self):
+        since, until = self.cut, time.time() + 60
+        rep = self.build(since=since, until=until, security=True)
+        security = rep["security"]
+        verified = sum(run["verdict"] == "verified" for run in rep["runs"])
+        self.assertEqual([(p["name"], p["calls"], p["runs"], p["readable"]) for p in security["policies"]],
+                         [("report test", rep["calls"]["total"], verified, True)])
+        self.assertEqual(security["calls_without_policy_hash"], 0)
+        self.assertEqual(security["asks"]["total"], rep["holds"]["total"])
+        self.assertEqual(security["observed_effects"], {"runs": 0, "verified_runs": verified})
+        self.assertTrue(security["counted"])
+
+        from tracekit import doctor
+        with mock.patch.object(doctor, "collect") as collect:
+            code, page, err = self.command(
+                "--since", datetime.datetime.fromtimestamp(since, datetime.timezone.utc).isoformat(),
+                "--until", datetime.datetime.fromtimestamp(until, datetime.timezone.utc).isoformat(), "--security")
+        self.assertEqual(code, 0, err)
+        collect.assert_not_called()
+        block = page[page.index("In short:"):page.index("This is an operator summary")]
+        self.assertIn(f"Runs that verify: {verified} of {len(rep['runs'])}", block)
+        self.assertIn("report test", block)
+        self.assertIn("not read: this store was given with --config/--data-dir", block)
+        self.assertIn("no egress observer or kernel sensor reported in these runs", block)
+        exempt = ("Source: ", "  tracekit export ", "  tracekit signer trust ")
+        self.assertTrue(all(len(line) <= 80 or line.startswith(exempt) for line in page.splitlines()), page)
+
+        code, raw, err = self.command("--json", "--security")
+        self.assertEqual(code, 0, err)
+        self.assertIn("security", json.loads(raw))
 
     def test_a_data_dir_that_isnt_there_is_named(self):
         """`tracekit report --data-dir` with no directory there printed a raw [Errno 2]."""
@@ -1444,6 +1489,303 @@ def _rep(*, days=7, store_verdict="verified", store_newer=0, runs=None, by_agent
             "rules": [], "gaps": gaps, "outages": outages, "notes": [], "alerts": [], "label": "operator-side"}
 
 
+class SecurityPage(unittest.TestCase):
+    def security(self, rep, *, machine=None, policies=None, missing=0, answerers=None, unanswered=0,
+                 observed=0):
+        counted = not rep["runs"] or any(r["verdict"] == "verified" for r in rep["runs"])
+        rep["security"] = {
+            "counted": counted,
+            "machine": machine or {"source": "tracekit doctor on this machine, now; not from the signed records",
+                                   "read": False, "why": "RuntimeError", "verdict": None, "checks": []},
+            "policies": (policies or []) if counted else None,
+            "calls_without_policy_hash": missing if counted else None,
+            "asks": {"total": rep["holds"]["total"] if counted else None,
+                     "answerers": (answerers or {"person": {}, "self": {}, "agent": {}}) if counted else None,
+                     "unanswered": unanswered if counted else None},
+            "observed_effects": {"runs": observed if counted else None,
+                                 "verified_runs": sum(r["verdict"] == "verified" for r in rep["runs"])}}
+        return rep
+
+    def test_security_page_has_every_signed_section_and_wraps_to_80_columns(self):
+        runs = [{"verdict": "verified", "state": "final", "agent": "codex", "identity": "uid:501"},
+                {"verdict": "failed", "state": None, "agent": "cursor", "detail": "signature failed " * 8}]
+        rep = _rep(runs=runs, calls={"total": 8, "allow": 2, "ask": 3, "deny": 3},
+                   holds={"total": 3}, gaps={"total": 2, "by_kind": {"hook_missing": 2},
+                                                     "words": {"hook_missing": "a hook was missing"}},
+                   outages={"windows": 1, "events": 2})
+        rep["rules"] = [
+            {"decision": "deny", "rule": "TK-D003", "why": True, "count": 2, "reason": "force push"},
+            {"decision": "deny", "rule": "TK-F001", "why": False, "count": 1, "reason": "network"},
+            {"decision": "deny", "rule": "TK-UNKNOWN", "why": None, "count": 1, "reason": ""}]
+        machine = {"source": "tracekit doctor on this machine, now; not from the signed records", "read": True,
+                   "why": None, "verdict": "OK with 1 warning of 3 checks", "checks": [
+                       {"id": "D-HOOKS-PRESENT", "status": "ok", "detail": "Codex hooks are installed and on",
+                        "fix": ""},
+                       {"id": "D-LONG", "status": "warn", "detail": "a very long doctor detail " * 8,
+                        "fix": "fix it"},
+                       {"id": "D-OK", "status": "ok", "detail": "not listed", "fix": ""}]}
+        answerers = {"person": {"alice": {"approved": 1, "rejected": 0}},
+                     "self": {"uid:501 (attested)": {"approved": 0, "rejected": 1}},
+                     "agent": {"review-model": {"approved": 1, "rejected": 0}}}
+        self.security(rep, machine=machine, policies=[
+            {"hash": "sha256:" + "a" * 64, "name": "coding policy", "calls": 5, "runs": 1,
+             "readable": True},
+            {"hash": "sha256:" + "b" * 64, "name": None, "calls": 2, "runs": 1, "readable": False}],
+            missing=1, answerers=answerers, observed=1)
+        page = weekly.security_text(rep, data_dir="/tmp/store")
+        block = page[page.index("In short:"):page.index("This is an operator summary")]
+        words = " ".join(block.split())
+        for wanted in ("1 of 2 runs failed verification", "3 calls denied", "the run's own user",
+                       "not a person's check", "sha256:aaaaaaaaaaaa…", "1 call with no policy hash recorded",
+                       "TK-D003  2  force push", "also matched: TK-F001 1", "not placed: TK-UNKNOWN 1",
+                       "hook_missing 2: a hook was missing", "Signer outages: 1, 2 events",
+                       "an egress observer or kernel sensor reported in 1 of 1 runs"):
+            self.assertIn(" ".join(wanted.split()), words)
+        exempt = ("Source: ", "  tracekit export ", "  tracekit signer trust ", "  tracekit verify ")
+        self.assertTrue(all(len(line) <= 80 or line.startswith(exempt) for line in page.splitlines()), page)
+        self.assertIn("  tracekit export --v2 --data-dir /tmp/store --run <run id> -o run.tkb\n", page)
+        self.assertIn("  tracekit signer trust --data-dir /tmp/store -o trust.json\n", page)
+        self.assertIn("They check the key in trust.json against their own copy of it, then:\n"
+                      "  tracekit verify run.tkb --trust trust.json", page)
+        self.assertNotIn("not listed", page)
+
+    def test_readable_policy_without_a_description_is_named_truthfully(self):
+        rep = self.security(_rep(), policies=[
+            {"hash": "sha256:a", "name": None, "calls": 1, "runs": 1, "readable": True},
+            {"hash": "sha256:b", "name": None, "calls": 1, "runs": 1, "readable": False}])
+        page = weekly.security_text(rep)
+        self.assertIn("a policy with no description, sha256:a", page)
+        self.assertIn("a policy this report can't read", page)
+
+    def test_lead_sums_answerers_once_per_kind_in_order(self):
+        rep = _rep(runs=[{"verdict": "verified", "state": "final", "agent": "codex"}],
+                   calls={"total": 7, "ask": 7}, holds={"total": 7})
+        answerers = {"person": {"alice": {"approved": 1, "rejected": 0},
+                                  "bob": {"approved": 0, "rejected": 2}},
+                     "self": {"uid:1": {"approved": 1, "rejected": 0}},
+                     "agent": {"reviewer-a": {"approved": 1, "rejected": 0},
+                               "reviewer-b": {"approved": 1, "rejected": 0}}}
+        page = weekly.security_text(self.security(rep, answerers=answerers, unanswered=1))
+        lead = " ".join(page[page.index("In short:"):page.index("This machine")].split())
+        phrases = ("3 by a person", "1 by the run's own user",
+                   "2 by an agent approver (model output)", "1 unanswered")
+        self.assertEqual([lead.count(phrase) for phrase in phrases], [1, 1, 1, 1])
+        self.assertEqual([lead.index(phrase) for phrase in phrases], sorted(lead.index(phrase) for phrase in phrases))
+
+    def test_security_footer_does_not_claim_the_page_prints_a_full_run_id(self):
+        rep = self.security(_rep())
+        security = weekly.security_text(rep, data_dir="/tmp/store")
+        default = weekly._operator_lines(rep, data_dir="/tmp/store")
+        self.assertIn("its full id is in `tracekit report --json`, runs[].run_id", security)
+        self.assertNotIn("a full run id from above", security)
+        self.assertIn("a full run id from above", default[0])
+
+    def test_failed_only_security_page_does_not_present_verified_counts_as_zero(self):
+        rep = _rep(runs=[{"verdict": "failed", "state": None, "agent": "codex", "detail": "bad signature"}],
+                   calls={"total": 0, "deny": 0}, holds={"total": 0}, gaps={"total": 0})
+        page = weekly.security_text(self.security(rep))
+        lead = " ".join(page.split("\n\n", 2)[1].split())
+        self.assertIn("no run verifies, so nothing here is counted", lead)
+        self.assertNotIn("none recorded", page)
+        self.assertNotIn("Asks: 0", page)
+        self.assertNotIn("Denies by rule:\n  none", page)
+        self.assertNotIn("Gaps by kind:\n  none", page)
+        self.assertIn("Policy in force (from the decisions in this window):\n"
+                      "  not counted: no run verifies", page)
+        self.assertIn("Asks: not counted", page)
+        self.assertIn("Denies by rule:\n  not counted: no run verifies", page)
+        self.assertIn("Gaps by kind:\n  not counted: no run verifies", page)
+        security = rep["security"]
+        self.assertFalse(security["counted"])
+        self.assertIsNone(security["policies"])
+        self.assertIsNone(security["calls_without_policy_hash"])
+        self.assertEqual(security["asks"], {"total": None, "answerers": None, "unanswered": None})
+        self.assertEqual(security["observed_effects"], {"runs": None, "verified_runs": 0})
+        self.assertEqual(weekly._security_answerers(security["asks"]), [])
+
+    def test_copyable_commands_and_doctor_advice_are_whole_lines(self):
+        machine = weekly.machine_security(data_dir="/tmp/store")
+        rep = self.security(_rep(), machine=machine)
+        page = weekly.security_text(rep, data_dir="/tmp/store")
+        for command in ("  tracekit export --v2 --data-dir /tmp/store --run <run id> -o run.tkb",
+                        "  tracekit signer trust --data-dir /tmp/store -o trust.json",
+                        "  tracekit verify run.tkb --trust trust.json",
+                        "  run `tracekit doctor` where the signer runs"):
+            self.assertIn(command, page.splitlines())
+
+    def test_security_notes_are_printed_after_denies(self):
+        rep = _rep()
+        rep["notes"] = ["1 denied call cites a policy this report can't read"]
+        page = weekly.security_text(self.security(rep))
+        self.assertGreater(page.index("Note: 1 denied call cites"), page.index("Denies by rule:"))
+
+    def test_security_escapes_before_wrapping_control_characters(self):
+        detail = ("failed\x00detail " * 10).strip()
+        rep = _rep(runs=[{"verdict": "failed", "state": None, "agent": "bad\x00agent", "detail": detail}])
+        page = weekly.security_text(self.security(rep), data_dir="/tmp/store")
+        exempt = ("Source: ", "  tracekit export ", "  tracekit signer trust ", "  tracekit verify ")
+        self.assertIn("bad\\u0000agent", page)
+        self.assertTrue(all(len(line) <= 80 or line.startswith(exempt) for line in page.splitlines()), page)
+
+    def test_security_wraps_space_free_prose_but_keeps_exempt_lines_whole(self):
+        long = "x" * 150
+        runs = [{"verdict": "verified", "state": "final", "agent": "codex"},
+                {"verdict": "failed", "state": None, "agent": long + "\x00agent", "detail": long}]
+        machine = {"source": "tracekit doctor on this machine, now; not from the signed records", "read": True,
+                   "why": None, "verdict": "WARN", "checks": [
+                       {"id": "D-LONG", "status": "warn", "detail": long, "fix": ""}]}
+        rep = self.security(_rep(runs=runs), machine=machine, policies=[
+            {"hash": "sha256:a", "name": long, "calls": 0, "runs": 1, "readable": True}])
+        page = weekly.security_text(rep, data_dir="/tmp/store")
+        exempt_lines = (
+            "Source: /tmp/store",
+            "  tracekit export --v2 --data-dir /tmp/store --run <run id> -o run.tkb",
+            "  tracekit signer trust --data-dir /tmp/store -o trust.json",
+            "  tracekit verify run.tkb --trust trust.json",
+        )
+        exempt = ("Source: ", "  tracekit export ", "  tracekit signer trust ", "  tracekit verify ")
+        self.assertIn("\\u0000agent", page)
+        self.assertTrue(all(len(line) <= 80 or line.startswith(exempt) for line in page.splitlines()), page)
+        for line in exempt_lines:
+            self.assertIn(line, page.splitlines())
+
+    def test_policy_hashes_and_observed_runs_are_tallied_during_the_existing_record_walk(self):
+        policy_calls, policy_runs = collections.Counter(), collections.defaultdict(set)
+        observed = set()
+        first = [v2rec(1, "policy.decision", {"tool_use_id": "a", "decision_id": "a1",
+                                               "decision": "allow", "policy_hash": "sha256:a"}),
+                 v2rec(2, "policy.decision", {"tool_use_id": "b", "decision_id": "b1",
+                                               "decision": "deny", "policy_hash": "sha256:b"}),
+                 v2rec(3, "effect.observed", {"kind": "net", "observer": "egress"})]
+        second = [v2rec(1, "policy.decision", {"tool_use_id": "c", "decision_id": "c1",
+                                                "decision": "allow", "policy_hash": "sha256:a"}, run="r2"),
+                  v2rec(2, "policy.decision", {"tool_use_id": "d", "decision_id": "d1",
+                                                "decision": "allow"}, run="r2")]
+        weekly._security_tally(("default", "r1"), first, policy_calls, policy_runs, observed)
+        weekly._security_tally(("default", "r2"), second, policy_calls, policy_runs, observed)
+        self.assertEqual(policy_calls, {"sha256:a": 2, "sha256:b": 1, None: 1})
+        self.assertEqual(policy_runs["sha256:a"], {("default", "r1"), ("default", "r2")})
+        self.assertEqual(observed, {("default", "r1")})
+
+    def test_policy_counts_fold_a_held_calls_retry_as_review_does(self):
+        records = [
+            v2rec(1, "policy.decision", {"tool_use_id": "held", "decision_id": "held-decision",
+                                          "tool": "pay", "decision": "ask", "policy_hash": "sha256:a"}),
+            v2rec(2, "approval.request", {"approval_id": "approval",
+                                           "binding": {"tool_call_id": "held"}}, tool_call_id="held"),
+            v2rec(3, "approval", {"approval_id": "approval", "tool_use_id": "held",
+                                   "decision": "approve", "approver": "uid:1"}),
+            v2rec(4, "policy.decision", {"tool_use_id": "held", "decision_id": "retry-decision",
+                                          "tool": "pay", "decision": "ask", "policy_hash": "sha256:a"}, attempt=1),
+            v2rec(5, "approval.consumed", {"approval_id": "approval", "tool_use_id": "held"},
+                  tool_call_id="held", attempt=1, ext={"approval.decision": "retry-decision"}),
+            v2rec(6, "tool.result", {"tool_use_id": "held", "decision_id": "retry-decision", "ok": True},
+                  attempt=1),
+            v2rec(7, "policy.decision", {"tool_use_id": "other", "decision_id": "other-decision",
+                                          "tool": "Read", "decision": "allow", "policy_hash": "sha256:b"}),
+        ]
+        policy_calls, policy_runs = collections.Counter(), collections.defaultdict(set)
+        weekly._security_tally(("default", "r1"), records, policy_calls, policy_runs, set())
+        reviewed = view.review(records, types.SimpleNamespace(integrity="VERIFIED", assurance="dev"), "verified")
+        self.assertEqual(sum(policy_calls.values()), sum(reviewed["decisions"].values()))
+        self.assertEqual(policy_calls, {"sha256:a": 1, "sha256:b": 1})
+
+    def test_empty_security_page_never_turns_unobserved_into_zero(self):
+        page = weekly.security_text(self.security(_rep()))
+        block = page[page.index("In short:"):page.index("This is an operator summary")]
+        self.assertIn("No runs were recorded in this window", block)
+        self.assertIn("Policy in force (from the decisions in this window):\n  none recorded", block)
+        self.assertIn("egress observer or kernel sensor coverage was not observed", block)
+        self.assertNotIn("0 of 0 runs", block)
+
+    def test_security_uses_view_answerer_identity(self):
+        records = [
+            v2rec(1, "policy.decision", {"tool_use_id": "h", "decision_id": "held",
+                                          "tool": "pay", "decision": "ask"}),
+            v2rec(2, "approval.request", {"approval_id": "a", "binding": {"tool_call_id": "h"}},
+                  tool_call_id="h"),
+            v2rec(3, "approval", {"approval_id": "a", "tool_use_id": "h", "decision": "approve",
+                                   "approver": "uid:raw",
+                                   "approver_identity": {"scheme": "uid", "subject": "501", "attested": True},
+                                   "self_approved": True}),
+        ]
+        waits = weekly._tally(("default", "r"), records, None, {}, collections.Counter())[1]
+        self.assertEqual(waits[0]["approver"], "uid:501 (attested)")
+
+        rep = _rep(runs=[{"verdict": "verified", "state": "final", "agent": "codex"}],
+                   calls={"total": 1, "ask": 1}, holds={"total": 1})
+        page = weekly.security_text(self.security(
+            rep, answerers={"person": {}, "self": {"uid:501 (attested)": {"approved": 1, "rejected": 0}},
+                            "agent": {}}))
+        self.assertIn("answered by uid:501 (attested), the run's own user:", page)
+
+    def test_security_refuses_content_before_reading_the_store(self):
+        with mock.patch.object(weekly, "build") as build, contextlib.redirect_stderr(io.StringIO()) as err, \
+                self.assertRaises(SystemExit) as raised:
+            weekly.main(["--security", "--content"])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("--security reads no call content: drop --content", err.getvalue())
+        build.assert_not_called()
+
+    def test_lead_distinguishes_person_self_agent_and_unanswered_asks(self):
+        run = {"verdict": "verified", "state": "final", "agent": "codex"}
+        cases = (("person", "alice", "1 by a person"),
+                 ("self", "uid:501", "1 by the run's own user"),
+                 ("agent", "reviewer", "1 by an agent approver (model output)"))
+        for kind, identity, expected in cases:
+            with self.subTest(kind=kind):
+                answerers = {name: {} for name in ("person", "self", "agent")}
+                answerers[kind][identity] = {"approved": 1, "rejected": 0}
+                rep = _rep(runs=[run], calls={"total": 1, "ask": 1}, holds={"total": 1})
+                page = weekly.security_text(self.security(rep, answerers=answerers))
+                lead = " ".join(page[page.index("In short:"):page.index("This machine")].split())
+                self.assertIn(expected, lead)
+                if kind != "person":
+                    self.assertNotIn("1 by a person", lead)
+        rep = _rep(runs=[run], calls={"total": 1, "ask": 1}, holds={"total": 1})
+        page = weekly.security_text(self.security(rep, unanswered=1))
+        lead = " ".join(page[page.index("In short:"):page.index("This machine")].split())
+        self.assertIn("1 unanswered", lead)
+
+    def test_doctor_is_only_collected_for_the_dev_store_and_exceptions_are_data(self):
+        from tracekit import doctor
+        with mock.patch.object(doctor, "collect") as collect:
+            for config, data_dir in (("signer.yaml", None), (None, "/data")):
+                machine = weekly.machine_security(config, data_dir)
+                self.assertFalse(machine["read"])
+                self.assertIn("run `tracekit doctor` where the signer runs", machine["why"])
+            collect.assert_not_called()
+        with mock.patch.object(doctor, "collect", side_effect=RuntimeError("private detail")):
+            machine = weekly.machine_security()
+        self.assertEqual(machine["why"], "RuntimeError")
+        self.assertNotIn("private detail", str(machine))
+        rows = [{"id": "D-HOOKS-PRESENT", "status": "ok", "detail": "Codex hooks on", "fix": ""}]
+        with mock.patch.object(doctor, "collect", return_value=rows) as collect, \
+                mock.patch.object(doctor, "verdict", return_value="OK"):
+            machine = weekly.machine_security()
+        collect.assert_called_once_with()
+        self.assertEqual(machine, {"source": "tracekit doctor on this machine, now; not from the signed records",
+                                   "read": True, "why": None, "verdict": "OK", "checks": rows})
+
+    def test_share_security_and_json_share_are_refused_but_json_security_parses(self):
+        for argv in (["--share", "--security"], ["--json", "--share"]):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit) as raised, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                weekly.main(argv)
+            self.assertEqual(raised.exception.code, 2)
+        rep = self.security(_rep())
+        with mock.patch.object(weekly, "store_config", return_value={"data_dir": "/dev/null"}), \
+                mock.patch.object(weekly, "build", return_value=rep), \
+                mock.patch.object(weekly, "machine_security", return_value=rep["security"]["machine"]), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(weekly.main(["--json", "--security"]), 0)
+        self.assertIn("security", json.loads(out.getvalue()))
+
+    def test_module_usage_documents_json_security_and_json_share_exception(self):
+        self.assertIn("[--json] [--security | --share]", weekly.__doc__)
+        self.assertIn("--json --share is refused", weekly.__doc__)
+
+
 def _write_store(data_dir, setup_fn, *, policy=None, approvals=None, authorize=None, grace_s=0):
     """Create a real SignerService store (portable across Windows and POSIX without AF_UNIX) and checkpoint it."""
     eng = svc.load_policy(policy) if policy else None
@@ -1458,6 +1800,58 @@ def _write_store(data_dir, setup_fn, *, policy=None, approvals=None, authorize=N
         setup_fn(signer, rpc)
         signer.sweep(time.monotonic() + 1)
         signer.checkpoint()
+
+
+class SecurityStore(unittest.TestCase):
+    """The security page over recorded runs, without a socket."""
+
+    def test_security_json_and_text_use_the_default_reports_counts(self):
+        d = tmpdir(self)
+        policy = os.path.join(d, "policy.yaml")
+        with open(policy, "w", encoding="utf-8") as f:
+            f.write(POLICY)
+
+        def setup(signer, rpc):
+            registered = rpc("register_run", {"agent": {"name": "codex"}})
+            run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+            allowed = rpc("decide", {**run, "stream": "hook", "client_seq": 0, "tool_call_id": "read",
+                                     "tool": "Read", "args": {"file_path": "README.md"},
+                                     "args_source": "parsed"})
+            rpc("complete", {**run, "stream": "hook", "client_seq": 1, "tool_call_id": "read", "status": "ok",
+                             "decision_id": allowed["decision_id"],
+                             "args_digest": canon.event_hash({"tool": "Read", "args": {"file_path": "README.md"}})})
+            rpc("decide", {**run, "stream": "hook", "client_seq": 2, "tool_call_id": "deny", "tool": "rm",
+                           "args": {"path": "x"}, "args_source": "parsed"})
+            rpc("decide", {**run, "stream": "hook", "client_seq": 3, "tool_call_id": "ask", "tool": "pay",
+                           "args": {"cents": 5}, "args_source": "parsed"})
+            rpc("approval_request", {**run, "tool_call_id": "ask"})
+            rpc("close_run", run)
+
+        _write_store(d, setup, policy=policy)
+        default = weekly.build({"data_dir": d}, time.time() - 86400, time.time() + 60)
+        self.assertNotIn("security", default)
+        rep = weekly.build({"data_dir": d}, time.time() - 86400, time.time() + 60, security=True)
+        verified = sum(run["verdict"] == "verified" for run in rep["runs"])
+        self.assertEqual((rep["calls"]["total"], rep["calls"]["deny"], rep["holds"]["total"]), (3, 1, 1))
+        self.assertEqual([(p["name"], p["calls"], p["runs"]) for p in rep["security"]["policies"]],
+                         [("report test", 3, 1)])
+        self.assertEqual(rep["security"]["asks"]["unanswered"], 1)
+
+        for json_flag in ([], ["--json"]):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = weekly.main(["--data-dir", d, "--since", "24h", "--security", *json_flag])
+            self.assertEqual(code, 0, err.getvalue())
+            if json_flag:
+                got = json.loads(out.getvalue())
+                self.assertEqual(got["security"]["machine"]["read"], False)
+                self.assertEqual(got["security"]["policies"][0]["calls"], got["calls"]["total"])
+            else:
+                block = out.getvalue()[out.getvalue().index("In short:"):
+                                       out.getvalue().index("This is an operator summary")]
+                self.assertIn(f"Runs that verify: {verified} of {len(rep['runs'])}", " ".join(block.split()))
+                self.assertIn("1 call denied", " ".join(block.split()))
+                self.assertIn("1 unanswered", " ".join(block.split()))
 
 
 class OpeningSentences(unittest.TestCase):
