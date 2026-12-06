@@ -1353,15 +1353,16 @@ def _proxy_assignment_names(commands):
 
 
 def _curl_no_proxy_covers(command, commands, learned, host):
-    """Whether every no-proxy setting is a literal, applicable setting that covers this curl's host."""
+    """Whether lowercase and every other no-proxy spelling set here cover this curl's host."""
     settings = command.get("proxy_settings")
     named = [] if settings is None else [s for s in settings if s["name"].casefold() == "no_proxy"]
     uncertain = set(command.get("proxy_uncertain", ()))
-    if not named or any(name.casefold() == "no_proxy" for name in (learned or {}).get("given", {})
-                        if not any(s["name"] == name for s in named)) or \
-            command.get("proxy_any_set") or \
-            any(name.casefold() == "no_proxy" for name in uncertain) or \
-            _no_proxy_removed(commands):
+    if (not any(s["name"] == "no_proxy" for s in named) or
+            any(name.casefold() == "no_proxy" for name in (learned or {}).get("given", {})
+                if not any(s["name"] == name for s in named)) or
+            command.get("proxy_any_set") or
+            any(name.casefold() == "no_proxy" for name in uncertain) or
+            _no_proxy_removed(commands)):
         return False
     own = {(command.get("pipeline"), command.get("stage")), *command.get("reaches", ())}
     position = command.get("position", -1)
@@ -1379,7 +1380,7 @@ def _curl_no_proxy_covers(command, commands, learned, host):
 
 
 def _no_proxy_removed(commands):
-    """Whether this line may remove either no-proxy spelling from curl's environment."""
+    """Whether this line may remove any no-proxy spelling from curl's environment."""
     for command in commands:
         argv = command.get("argv", ())
         if not argv:
@@ -1395,7 +1396,8 @@ def _no_proxy_removed(commands):
             argv[0] in ("declare", "typeset") and any(
                 option.startswith("+") and "x" in option for option in argv[1:] if option[:1] in "+-")
         if removes_export and any(
-                word.casefold().split("=", 1)[0] == "no_proxy" for word in argv[1:] if not word.startswith(("+", "-"))):
+                word.casefold().split("=", 1)[0] == "no_proxy"
+                for word in argv[1:] if not word.startswith(("+", "-"))):
             return True
         if argv[0] == "unset" and any(word.casefold() == "no_proxy" for word in argv[1:]):
             return True
@@ -1403,18 +1405,14 @@ def _no_proxy_removed(commands):
 
 
 def _curl_proxy_values(environment, scheme):
-    """The proxy values curl may read for `scheme`, in curl's lower-case-first environment order."""
+    """The proxy values curl may read for `scheme`, including Windows' case-insensitive names."""
     if scheme == "http":
-        names = (("http_proxy", "HTTP_PROXY"), ("all_proxy", "ALL_PROXY"))
+        names = ("http_proxy", "all_proxy")
     elif scheme == "https":
-        names = (("https_proxy", "HTTPS_PROXY"), ("all_proxy", "ALL_PROXY"))
+        names = ("https_proxy", "all_proxy")
     else:
-        names = (("all_proxy", "ALL_PROXY"),)
-    values = []
-    for variants in names:
-        for name in variants:
-            values.extend(environment.get(name, ()))
-    return values
+        names = ("all_proxy",)
+    return [value for name, values in environment.items() if name.casefold() in names for value in values]
 
 
 def _unread_words(argv):
