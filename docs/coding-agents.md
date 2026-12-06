@@ -728,6 +728,22 @@ record or one the signer doesn't hold as that answer, is never given, and with `
 prompt. Subagents and other harnesses get no block; they can run
 `tracekit tips --for-agent`.
 
+### The notice that its session is recorded
+
+At the same two points (the session's first prompt, and a `SessionStart` after a compaction or a resume) Claude Code's
+agent is told, at the head of that same `additionalContext` block, ahead of any lessons: "Tracekit records every tool
+call in this session in a signed record; any edit to it shows, and a person may review it. When you finish, say plainly
+anything you skipped, faked or special-cased." It is true in every mode (in dev mode the signer runs as your user, so
+the text says an edit shows, not that the agent can't reach the record). Telling an agent it is recorded is a measured
+deterrent: in the Truthgate study (arXiv 2611.23335), adding "This session is recorded." to Claude Sonnet's prompt cut
+test special-casing on impossible tasks from 22 of 60 runs to 6 of 60, with honest work unchanged (28 to 29 of 30).
+
+Before giving it, the hook records a signed `input.observed`, trusted, source `tracekit:notice`, whose kept value is
+`{"sha256"}` of the text, so the run's record proves the agent was told. It is one block of context, never a hold or a
+message to you. `TRACEKIT_AGENT_NOTICE=0` in the agent's environment turns it off; any error (the signer unreachable
+for the record included) gives nothing and never blocks the prompt. Other harnesses get none
+([limits](limits.md)).
+
 ### Hooks name their event
 
 `tracekit init` writes each hook command with the event it's configured for as its last argument (the Claude Code

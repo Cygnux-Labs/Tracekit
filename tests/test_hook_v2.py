@@ -341,6 +341,57 @@ class HookV2(unittest.TestCase):
         self.assertEqual((code, out), (0, {}), err)
         self.assertEqual([e for e in self.events() if e["data"].get("source") == lessons.SOURCE], [])
 
+    def notices(self):
+        return [e for e in self.events() if e["type"] == "input.observed"
+                and e["data"]["source"] == claude_code.NOTICE_SOURCE]
+
+    def test_the_notice_comes_with_the_first_prompt_after_its_signed_observe_and_after_a_compaction(self):
+        """The agent is told its session is recorded at its first prompt and after a compaction, not on a later
+        prompt; a signed observe naming the text's sha256 (not the text) comes before it, and records it."""
+        os.environ.pop(claude_code.NOTICE_OFF)
+        digest = hashlib.sha256(claude_code.NOTICE.encode()).hexdigest()
+        self.assertEqual(self.answer("SessionStart", source="startup")[:2], (0, {}))
+        code, out, err = self.answer("UserPromptSubmit", prompt="Fix it.")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                                      "additionalContext": claude_code.NOTICE}})
+        [seen] = self.notices()
+        self.assertEqual(seen["data"]["trust"], "trusted")
+        [kept] = self.run_handle().call("content_get", seqs=[seen["run_seq"]], purpose="test")["items"]
+        self.assertEqual(kept["content"], {"sha256": digest})
+        prompt = next(e for e in self.events() if e["data"].get("source") == "claude-code:UserPromptSubmit")
+        self.assertLess(prompt["run_seq"], seen["run_seq"])
+        self.assertEqual(self.answer("UserPromptSubmit", prompt="And the lint.")[:2], (0, {}))
+        code, out, _ = self.answer("SessionStart", source="compact")
+        self.assertEqual((code, out["hookSpecificOutput"]["additionalContext"]), (0, claude_code.NOTICE))
+        self.assertEqual(len(self.notices()), 2)
+
+    def test_the_notice_goes_first_in_the_block_the_lessons_are_in(self):
+        os.environ.pop(claude_code.NOTICE_OFF)
+        self.lessons_folder("Tests run with .venv/bin/python -m pytest here.")
+        code, out, err = self.answer("UserPromptSubmit", prompt="Fix the failing pytest run.")
+        self.assertEqual(code, 0, err)
+        block = out["hookSpecificOutput"]["additionalContext"]
+        self.assertTrue(block.startswith(claude_code.NOTICE + "\n\n" + lessons.INTRO), block)
+        self.assertIn("Tests run with .venv/bin/python -m pytest here.", block)
+        sources = [e["data"]["source"] for e in self.events()
+                   if e["data"].get("source") in (claude_code.NOTICE_SOURCE, lessons.SOURCE)]
+        self.assertEqual(sources, [claude_code.NOTICE_SOURCE, lessons.SOURCE])
+
+    def test_notice_off_with_TRACEKIT_AGENT_NOTICE_0(self):
+        self.assertEqual(os.environ[claude_code.NOTICE_OFF], "0")   # tests/conftest.py
+        self.assertEqual(self.answer("UserPromptSubmit", prompt="Fix it.")[:2], (0, {}))
+        self.assertEqual(self.answer("SessionStart", source="compact")[:2], (0, {}))
+        self.assertEqual(self.notices(), [])
+
+    def test_a_signer_that_cannot_record_the_notice_gives_none_and_never_blocks(self):
+        os.environ.pop(claude_code.NOTICE_OFF)
+        with mock.patch.object(claude_code, "_run", side_effect=SignerUnavailable("down")) as sent:
+            self.assertIsNone(claude_code._notice(None, "s9", None, "UserPromptSubmit"))
+        self.assertEqual(sent.call_args.kwargs["source"], claude_code.NOTICE_SOURCE)
+        with mock.patch.object(claude_code, "_run", side_effect=SignerUnavailable("down")):
+            self.assertIsNone(claude_code._context(None, {"cwd": self.cwd}, "s9", None, "UserPromptSubmit", "Fix it."))
+
     def test_early_closed_wrappers_keep_from_untrusted_provenance(self):
         policy = os.path.join(self.dir, "server.yaml")
         with open(policy, "w") as f:

@@ -85,6 +85,10 @@ the session's project (tracekit.lessons: a person approved each one in `tracekit
 additionalContext, after a signed observe (source tracekit:lessons) that names their ids and the block's sha256, never
 their text (_lessons): only those whose note names a record the signer keeps as the person's answer for that id and
 text (lessons.verified). TRACEKIT_LESSONS=0 turns it off; a failure gives nothing and never blocks the prompt.
+In the same block, ahead of the lessons, the agent is told once that its session is recorded (NOTICE: a signed record
+where any edit shows, a person may review it, and to say plainly what it skipped, faked or special-cased), after a
+signed observe (source tracekit:notice) naming its sha256. TRACEKIT_AGENT_NOTICE=0 turns it off; a failure, the signer
+being unreachable for the observe included, gives nothing and never blocks the prompt (_notice).
 
 Claude Code's person is told what the policy's decisions don't say by themselves, one systemMessage line per call (the
 first of TOLD): a read of a secret that ran, a held call that ran after a person approved it, the signer not answering
@@ -175,6 +179,10 @@ SHOWS = {"claude-code": Shows("Claude Code", True), "codex": Shows("Codex", True
          "droid": Shows("Factory Droid", True), "codebuddy-code": Shows("CodeBuddy Code", True),
          "cursor": Shows("Cursor", block="apart"), "copilot": Shows("Copilot CLI", block="inline"),
          "cline": Shows("Cline", block="inline")}
+NOTICE = ("Tracekit records every tool call in this session in a signed record; any edit to it shows, and a person "
+          "may review it. When you finish, say plainly anything you skipped, faked or special-cased.")
+NOTICE_SOURCE = "tracekit:notice"   # the observe that records the agent was given NOTICE
+NOTICE_OFF = "TRACEKIT_AGENT_NOTICE"   # 0: the hook gives no notice
 OUT = {}   # what handle leaves for harness_hooks to write in the app's own JSON (agent_hooks._reply): say, link
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 TESTS = re.compile(r"(?:^|[\s;&|(])(?:pytest|py\.test|tox|jest|vitest|rspec|phpunit|(?:npm|yarn|pnpm|bun)(?: run)? test|"
@@ -814,7 +822,7 @@ def _register(client, path, prev=None, offsets=None, continues=True):
     # harness's processes (a root-owned harness helper) narrows that
     st = {"run_id": out["run_id"], "run_token": out["run_token"], "fail_modes": out.get("fail_modes") or {},
           "stream": uuid.uuid4().hex, "seq": 0,
-          **{k: v for k, v in (prev or {}).items() if k in ("transcript", "offsets", "constraints", "skew", "lessons")},
+          **{k: v for k, v in (prev or {}).items() if k in ("transcript", "offsets", "constraints", "skew", "lessons", "notice")},
           **({"offsets": offsets} if offsets else {})}
     files.write_json(path, st)
     if out.get("spool_key"):   # the root key goes only into the spool's own state, which each line moves on (tracekit.spool)
@@ -2048,7 +2056,7 @@ def _handle(client, p, event, sid, tid, end=None):
                             f"call its pattern matches, whatever the value's source")
         answer = {"systemMessage": "\n".join([FULL] * bool(refused) + messages)} if messages and \
             AGENT == "claude-code" else {}   # Claude Code then shows this, not stderr: FULL goes here too
-        given = None if refused else _lessons(client, p, sid, transcript, event, typed)   # read only at exit 0
+        given = None if refused else _context(client, p, sid, transcript, event, typed)   # read only at exit 0
         if given:
             answer["hookSpecificOutput"] = {"hookEventName": event, "additionalContext": given}
         if answer:
@@ -2057,7 +2065,7 @@ def _handle(client, p, event, sid, tid, end=None):
     # SessionStart, or any other first event of the session, registers the run; a resumed (or forked) session's
     # transcript holds its earlier history, which earlier runs recorded
     _run(client, sid, transcript=transcript, start=(p.get("source") or "") if event == "SessionStart" else None)
-    given = _lessons(client, p, sid, transcript, event) if event == "SessionStart" and p.get("source") in (
+    given = _context(client, p, sid, transcript, event) if event == "SessionStart" and p.get("source") in (
         "compact", "resume") else None
     if given:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": given}}))
@@ -2085,14 +2093,43 @@ def _lessons(client, p, sid, transcript, event, prompt=None):
             return None
         _run(client, sid, send="observe", transcript=transcript, source=lessons.SOURCE, trust="trusted",
              value=got["given"])
-        with open(path[:-len(".json")] + ".lock", "a") as lk:   # as _run: parallel hooks must not lose its other keys
-            lock_file(lk)
-            st = _load(path)
-            if st:
-                files.write_json(path, dict(st, lessons=True))
+        _flag(path, "lessons")
         return got["block"]
     except Exception:   # advice only: the prompt goes on without it
         return None
+
+
+def _flag(path, key):
+    with open(path[:-len(".json")] + ".lock", "a") as lk:   # as _run: parallel hooks must not lose its other keys
+        lock_file(lk)
+        st = _load(path)
+        if st:
+            files.write_json(path, dict(st, **{key: True}))
+
+
+def _notice(client, sid, transcript, event):
+    """NOTICE at the session's first prompt and again at a SessionStart after a compaction or a resume, after a signed
+    observe (source NOTICE_SOURCE) that names its sha256, so the record proves the agent was told. None, and nothing
+    given, when TRACEKIT_AGENT_NOTICE=0, the session had it, or anything fails (the signer unreachable for the
+    record too): a prompt is never blocked for it."""
+    if AGENT != "claude-code" or os.environ.get(NOTICE_OFF) == "0":
+        return None
+    try:
+        path = _state(sid)
+        if event == "UserPromptSubmit" and (_load(path) or {}).get("notice"):
+            return None
+        _run(client, sid, send="observe", transcript=transcript, source=NOTICE_SOURCE, trust="trusted",
+             value={"sha256": hashlib.sha256(NOTICE.encode()).hexdigest()})
+        _flag(path, "notice")
+        return NOTICE
+    except Exception:   # advice only: the prompt goes on without it
+        return None
+
+
+def _context(client, p, sid, transcript, event, prompt=None):
+    """What the hook adds to the agent's context at those points: the notice, then the lessons, in one block."""
+    return "\n\n".join(x for x in (_notice(client, sid, transcript, event),
+                                   _lessons(client, p, sid, transcript, event, prompt)) if x) or None
 
 
 def _entry(event=None):
