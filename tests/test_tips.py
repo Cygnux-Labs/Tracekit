@@ -766,6 +766,23 @@ class Sources(unittest.TestCase):
             for elsewhere in (os.path.join(tmp(self), "transcripts"), root + "x" + os.sep + "p"):   # a sibling too
                 self.assertEqual(tips._shown(elsewhere), elsewhere)
 
+    def test_each_project_folder_is_shown_once_not_once_a_call(self):
+        """_shown walks the filesystem up to home, so it runs once a project, not once a call. The page still gets each
+        project's last call's folder, in the same order."""
+        root = tmp(self)
+        calls = {f"toolu_{i}": {"project": f"p{i % 2}", "cwd": os.path.join(root, f"p{i % 2}", *["sub"] * (i == 299))}
+                 for i in range(300)}
+        calls["toolu_a"] = {"project": "p0", "cwd": None}   # p0's last call ran nowhere: its folder is the one before
+        calls["toolu_b"] = {"project": "p2", "cwd": ""}   # p2 has no folder at all
+        with mock.patch.dict(os.environ, {"HOME": root, "USERPROFILE": root}):
+            today = {c["project"]: tips._shown(c["cwd"]) for c in calls.values() if c.get("cwd")}
+            with mock.patch.object(tips, "_shown", wraps=tips._shown) as shown, \
+                    mock.patch.object(lessons, "page") as page:
+                tips.lessons_part([], {}, calls, None, NOW, T0)
+        self.assertEqual(shown.call_count, 2)
+        self.assertEqual(list(page.call_args.args[6].items()), list(today.items()))
+        self.assertEqual(today, {"p0": "~/p0", "p1": "~/p1/sub"})
+
     def test_with_nothing_to_read_every_tip_says_why(self):
         out = tips.build([], None, NOW)
         self.assertEqual([t["ok"] for t in out["tips"]], [False, False, False])
