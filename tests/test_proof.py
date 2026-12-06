@@ -1740,6 +1740,45 @@ class ProofTest(unittest.TestCase):
         self.assertEqual((tests["status"], tests["stale"]), ("partial", ["test"]))
         self.assertIn("written after the last passing test", tests["summary"])
 
+    def test_a_check_whose_exit_status_is_another_commands_has_an_unknown_outcome(self):
+        for command, extra in (("pytest -q 2>&1 | tail -5", {}), ("pytest -q || true", {}), ("pytest -q; echo done", {}),
+                               ("pytest -q", {"run_in_background": True})):
+            with self.subTest(command=command, extra=extra):
+                self._record_session(prompt="Fix.", steps=[
+                    {"tool": "Bash", "args": {"command": command, **extra}, "stdout": "ok"}], final_text="Done.")
+                tests = self._findings(proof.build(self.cfg, connect=self._connect))["tests"]
+                self.assertEqual((tests["status"], tests["last"]), ("partial", {"test": "unknown"}))
+                self.assertIn("an outcome is unknown", tests["summary"])
+        self._record_session(prompt="Fix.", steps=[
+            {"tool": "Bash", "args": {"command": "cd sub && pytest -q 2>&1"}, "stdout": "1 passed"}], final_text="Done.")
+        self.assertEqual(self._findings(proof.build(self.cfg, connect=self._connect))["tests"]["last"], {"test": "passed"})
+
+    def test_a_write_in_a_later_run_makes_the_earlier_runs_passing_check_stale(self):
+        a = self._record_session(prompt="Fix.", steps=[
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"}], final_text="Done.")
+        b = self._record_session(prompt="Tidy.", steps=[
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]}],
+            final_text="Done.")
+        for ids in ([a, b], [b, a]):   # in the order they happened, whatever the order they are named in
+            tests = self._findings(proof.build(self.cfg, run_ids=ids, connect=self._connect))["tests"]
+            self.assertEqual((tests["status"], tests["stale"]), ("partial", ["test"]))
+        c = self._record_session(prompt="Check.", steps=[
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"}], final_text="Done.")
+        tests = self._findings(proof.build(self.cfg, run_ids=[b, c], connect=self._connect))["tests"]
+        self.assertEqual((tests["status"], tests["stale"]), ("present", []))   # the check came after the write
+
+    def test_only_a_write_of_a_pr_file_makes_a_passing_check_stale(self):
+        repo, rng, sha = self._pr("calc.py")
+        steps = self._pr_steps(sha, [
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"},
+            {"tool": "Bash", "args": {"command": "python app.py"}, "stdout": "ok",
+             "workspace": [_ws_change("created", "run.log")]}])   # the app wrote its log after the check
+        self._record_session(prompt="Fix.", steps=steps, final_text="Done.")
+        tests = self._findings(proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect))["tests"]
+        self.assertEqual((tests["status"], tests["stale"]), ("present", []))
+
     def test_a_checks_own_side_effects_do_not_make_it_stale(self):
         steps = [
             {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},

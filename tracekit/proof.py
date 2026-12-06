@@ -312,6 +312,24 @@ def _extract_workspace(records, opened_vault):
     }
 
 
+_SEPARATORS = frozenset(("|", "||", "|&", ";", ";;", "&"))
+
+
+def _status_hidden(cmd, args):
+    """Whether the exit status a check's signed result carries is not the check's: the command is piped on, followed by
+    `||` or `;` or `&`, spans several lines, or runs in the background (its result comes at once)."""
+    if isinstance(args, dict) and args.get("run_in_background"):
+        return True
+    if "\n" in cmd.strip():
+        return True
+    try:
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        return any(t in _SEPARATORS for t in lex)
+    except ValueError:   # a quote that never closes: nobody can say where the check ends
+        return True
+
+
 def _check_outcome(decision, result_rec, res_body, transcript_fail):
     if result_rec is None:
         return "blocked" if decision == "deny" else "not run" if decision == "ask" else "no recorded result"
@@ -376,6 +394,8 @@ def _extract_commands_and_checks(records, all_vault, packet=False):
         res_body = res_item[0] if res_item is not None else None
         call_redacted = is_redacted or bool(res_item is not None and not res_item[1])
         outcome = _check_outcome(decision, rrec, res_body, transcript_fails.get(d.get("tool_use_id")))
+        if outcome == "passed" and _status_hidden(cmd, body):
+            outcome = "unknown"   # a pipe, `||`, `;` or a background run: the exit status is another command's
         for fam in ("test", "lint", "build"):
             if fam in fams:
                 checks[fam]["count"] += 1
@@ -1526,20 +1546,23 @@ def _written(run, top):
     """`(changes, calls, writes, unnamed)` of a run (`_graded`'s), `top` the repository's top directory. `changes`: each
     change an opened `workspace.effect` names, in record order, as {path, rel (repository-relative or None), op, commit
     (its content digest's commitment), salt, ts, seq}; `calls`: `{rel: run_seq}` of the opened file-writing calls inside
-    the repository; `writes`: the run_seq of the call that made each write the signed records show, opened or not (an
-    effect belongs to the call it was observed for, so a check's own side effects, such as a cache it wrote, come after
-    nothing); `unnamed`: effect records whose paths were not opened."""
+    the repository; `writes`: `(run_seq of the call, its files)` for each write the signed records show, opened or not
+    (an effect belongs to the call it was observed for, so a check's own side effects, such as a cache it wrote, come
+    after nothing; the files are repository-relative paths, None where a path is outside the repository, and the whole
+    is None where the paths were not opened); `unnamed`: effect records whose paths were not opened."""
     changes, calls, writes, unnamed = [], {}, [], 0
     decided = {(r["event"].get("data") or {}).get("tool_use_id"): r["event"]["run_seq"] for r in run["records"]
                if r["event"]["type"] == "policy.decision"}
     for rec in run["records"]:
         e, d = rec["event"], rec["event"].get("data") or {}
         if e["type"] == "ext" and d.get("name") == "workspace.effect" and isinstance(d.get("changes"), list):
-            if d["changes"]:
-                writes.append(decided.get(d.get("tool_call_id"), e["run_seq"]))
             kept = run["opened"].get(e["run_seq"])
             paths = kept.get("paths") if isinstance(kept, dict) else None
-            if isinstance(paths, list) and len(paths) == len(d["changes"]):
+            named = isinstance(paths, list) and len(paths) == len(d["changes"])
+            if d["changes"]:
+                writes.append((decided.get(d.get("tool_call_id"), e["run_seq"]),
+                               [_rel(p, top) for p in paths if isinstance(p, str)] if named else None))
+            if named:
                 for p, c in zip(paths, d["changes"]):
                     if isinstance(p, str) and p and isinstance(c, dict):
                         changes.append({"path": p, "rel": _rel(p, top), "op": c.get("op"), "ts": e.get("ts"),
@@ -1548,11 +1571,22 @@ def _written(run, top):
             elif d["changes"]:
                 unnamed += 1
         elif e["type"] == "policy.decision" and d.get("tool") in FILE_WRITERS and d.get("decision") != "deny":
-            writes.append(e["run_seq"])
             p = _call_path(run["opened"].get(e["run_seq"]))
+            writes.append((e["run_seq"], [_rel(p, top)] if p else None))
             if p and _rel(p, top):
                 calls[_rel(p, top)] = e["run_seq"]
     return changes, calls, writes, unnamed
+
+
+def _times(run):
+    """run_seq -> seconds since the epoch of each record of a run (0 for a time that cannot be read)."""
+    out = {}
+    for r in run["records"]:
+        try:
+            out[r["event"]["run_seq"]] = ts_seconds(r["event"].get("ts"))
+        except ValueError:
+            out[r["event"]["run_seq"]] = 0
+    return out
 
 
 def _head_digest(pr, rel):
@@ -1693,21 +1727,31 @@ def _refs(seqs, limit=MAX_SEQS_SHOWN):
 
 
 def _tests_finding(runs, pr=None):
-    ran, stale, shell, unread, seqs, unopened = {}, [], 0, 0, [], []
+    shell, unread, seqs, unopened = 0, 0, [], []
+    files = {_norm_rel(f) for f in pr["files"]} if pr else None
+    checks, writes, unsure = [], [], []   # ((time, run_seq), fam, status); the key of a write that could touch a PR file
     for r in runs:
-        cmds = r["commands"]
+        cmds, at = r["commands"], _times(r)
         shell += cmds["shell_total"]
         unread += sum(cmds["unreadable_tools"].values()) + sum(cmds["redacted_tools"].values())
         unopened += [(r["run_id"], s) for s in _unopened_shell(r)]
-        writes = _written(r, pr["top"] if pr else None)[2]
-        last_ok = {}
         for c in cmds["check_runs"]:
-            ran.setdefault(c["fam"], []).append(c["status"])
+            checks.append(((at.get(c["seq"], 0), c["seq"]), c["fam"], c["status"]))
             seqs.append((r["run_id"], c["seq"]))
-            if c["status"] == "passed":
-                last_ok[c["fam"]] = c["seq"]
-        stale += [fam for fam, seq in last_ok.items() if any(w > seq for w in writes)]
-    named = (f"{len(unopened)} shell call{'s' * (len(unopened) != 1)} not opened (records "
+        for call, rels in _written(r, pr["top"] if pr else None)[2]:
+            key = (at.get(call, 0), call)
+            if files is None or rels is not None and files & set(rels):
+                writes.append(key)   # with no PR file list every write counts; else only a write of a PR file
+            elif rels is None:
+                unsure.append(key)   # a write whose files were not opened: it may be a PR file
+    ran, last_ok = {}, {}
+    for key, fam, status in sorted(checks):   # the checks of every linked run, in the order they happened
+        ran.setdefault(fam, []).append(status)
+        if status == "passed":
+            last_ok[fam] = key
+    stale = [fam for fam, key in last_ok.items() if any(w > key for w in writes)]
+    doubt = [fam for fam, key in last_ok.items() if any(w > key for w in unsure)]
+    named =(f"{len(unopened)} shell call{'s' * (len(unopened) != 1)} not opened (records "
              f"{_refs([s for _, s in unopened])}): a check may be among them") if unopened else ""
     if not ran:
         if shell and not unread:
@@ -1721,14 +1765,20 @@ def _tests_finding(runs, pr=None):
     last = {fam: st[-1] for fam, st in ran.items()}
     word = ", ".join(f"{fam} {st}" for fam, st in last.items())
     failed = [fam for fam, st in last.items() if st != "passed"]
+    if any(st == "unknown" for st in last.values()):
+        word += ("; an outcome is unknown: the command was piped on, followed by `||` or `;`, or run in the background, "
+                 "so its exit status is not the check's")
     if stale:
         word += "; files were written after the last passing " + ", ".join(sorted(set(stale)))
+    if doubt:
+        word += ("; writes whose files were not opened came after the last passing " + ", ".join(sorted(set(doubt)))
+                 + " and may be PR files")
     if unread:   # an unopened shell call may be a check that failed, or one that ran after these
         word += "; " + (named or f"{unread} call{'s' * (unread != 1)} with arguments not opened")
     # in a packet a command left out may be the check that failed: the finding is no better than missing at medium
     hidden = bool(unopened) and all(r["entry"]["vault"]["status"] == "packet" for r in runs)
     return _finding("tests", "Tests", "missing" if hidden else "partial" if failed or stale else "present",
-                    "medium" if unread else "high", word + " (outcome is the signed result status)",
+                    "medium" if unread or doubt else "high", word + " (outcome is the signed result status)",
                     seqs, last=last, stale=sorted(set(stale)))
 
 
