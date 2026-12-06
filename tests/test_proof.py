@@ -1779,6 +1779,21 @@ class ProofTest(unittest.TestCase):
         ask = self._findings(proof.build(self.cfg, run_ids=[silent.run_id], connect=self._connect))["ask"]
         self.assertEqual(ask["status"], "inconclusive")
 
+    def test_a_decoy_runs_packet_written_without_the_pr_does_not_pass_the_reviewer(self):
+        # the author names a run of another project (--run, no --commits): its packet opens no file, so CI cannot tell
+        # the PR is that run's work, and says so instead of passing
+        repo, rng, sha = self._pr("calc.py")
+        rid = self._record_session(prompt="Fix calc.py.", steps=[
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"}], final_text="Done.")
+        out = os.path.join(self.root, "decoy-run-packet")
+        proof.build(self.cfg, run_ids=[rid], connect=self._connect, packet_out=out)
+        trust = view.write_trust(os.path.join(self.root, "pin.json"), view.store_trust(self.cfg)[0])
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(self._findings(card)["scope"]["status"], "missing")
+        self.assertEqual(card["link"]["strength"], "weak")
+        self.assertTrue(proof.failing(card))
+
     def test_a_run_still_open_when_exported_makes_the_record_partial(self):
         rid = self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "ls"}}], close=False)
         doc = proof.build(self.cfg, run_ids=[rid], include_open=True, connect=self._connect)

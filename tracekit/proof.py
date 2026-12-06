@@ -1723,6 +1723,10 @@ def _scope_finding(runs, pr):
                 outside.add(c["rel"] or _norm_rel(c["path"]))
         calls.update({f: (r["run_id"], s) for f, s in called.items()})
     if not last and not calls:
+        if all(r["entry"]["vault"]["status"] == "packet" for r in runs):
+            # a packet that names no file a run wrote does not show the PR is the run's work (a decoy run's packet)
+            return _finding("scope", "Scope", "missing", "medium", "the packet opens no file any run wrote, so nothing "
+                            "shows the PR's files are what a run wrote")
         return _finding("scope", "Scope", "inconclusive", "medium",
                         "no workspace effect or file-writing call path was opened, so what the runs wrote is unknown")
     state, seqs = {}, []
