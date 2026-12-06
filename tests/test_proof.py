@@ -427,6 +427,7 @@ class ProofTest(unittest.TestCase):
             steps=[
                 {"tool": "Bash", "args": {"command": "pytest -q"}, "ok": False, "stdout": "1 failed"},
                 {"tool": "Bash",
+                 # agent-flow:allow-secret (an inert redaction fixture)
                  "args": {"command": f"DATABASE_URL=postgres://app:{DB_PASS}@db.example:5432/app pytest -q"},
                  "ok": True, "stdout": "2 passed"},
             ],
@@ -1015,7 +1016,7 @@ class ProofTest(unittest.TestCase):
         # --out with multiple --run ids fails cleanly.
         code_multi, _, err_multi = _run_cli(["proof", "--data-dir", self.cfg["data_dir"],
                                              "--run", r1, "--run", r2, "--out", out_tkb])
-        self.assertEqual(code_multi, 1)
+        self.assertEqual(code_multi, 2)
         self.assertIn("--out writes one bundle", err_multi)
 
         # --json emits valid JSON without absolute local paths in source or bundle.
@@ -1029,7 +1030,7 @@ class ProofTest(unittest.TestCase):
 
         # Unknown --run fails cleanly.
         code_bad, _, err_bad = _run_cli(["proof", "--data-dir", self.cfg["data_dir"], "--run", "nonexistent-id"])
-        self.assertEqual(code_bad, 1)
+        self.assertEqual(code_bad, 2)
         self.assertIn("not found", err_bad)
 
     def test_cli_help_and_experimental_banner(self):
@@ -1252,7 +1253,7 @@ class ProofTest(unittest.TestCase):
         )
         with mock.patch.object(proof, "signer_config", return_value=self.cfg), \
              mock.patch.object(proof.report, "running", self._connect):
-            code, out, err = _run_cli(["proof", "--commits", f"{sha_x},{sha_y}"])
+            code, out, err = _run_cli(["proof", "--commits", f"{sha_x},{sha_y}", "--fail-on", "never"])
         self.assertEqual(code, 0, err)
         self.assertIn(rid_x[:12], out)
         self.assertIn("1 of 2 PR commits", out)
@@ -1366,7 +1367,7 @@ class ProofTest(unittest.TestCase):
         with mock.patch.object(proof, "signer_config", return_value=self.cfg), \
              mock.patch.object(proof.report, "running", self._connect):
             code, out, err = _run_cli(["proof", "--commits", sha1, "--commits", sha2])
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 2)
         self.assertEqual(out, "")
         self.assertIn("2 verified runs matched", err)
         self.assertIn("refusing to guess", err)
@@ -1492,7 +1493,7 @@ class ProofTest(unittest.TestCase):
 
         # --data-dir refuses commit matching immediately (no content vault).
         code, out, err = _run_cli(["proof", "--data-dir", self.cfg["data_dir"], "--commits", sha])
-        self.assertEqual((code, out), (1, ""))
+        self.assertEqual((code, out), (2, ""))
         self.assertIn("cannot match commits without retained content", err)
 
         # --pr flag was removed so tracekit proof makes zero network requests.
@@ -1515,6 +1516,149 @@ class ProofTest(unittest.TestCase):
 
         doc = proof.build(self.cfg, commits=[sha], connect=self._connect, max_scan_runs=10)
         self.assertEqual(doc["runs"][0]["run_id"], rid_old)
+
+    def _pr(self, *files):
+        """A repo whose branch feat/pr changes `files` over main: (repo, range, tip sha)."""
+        repo, git = self._init_git_repo()
+        git("checkout", "-b", "feat/pr")
+        for name in files:
+            with open(os.path.join(repo, name), "w", encoding="utf-8") as f:
+                f.write(f"# {name}\n")
+            git("add", name)
+        git("commit", "-m", "Change files")
+        return repo, "main..feat/pr", git("rev-parse", "HEAD")
+
+    def _pr_steps(self, sha, middle):
+        return [*middle, {"tool": "Bash", "args": {"command": "git commit -m 'Change files'"},
+                          "stdout": f"[feat/pr {sha[:7]}] Change files"}]
+
+    def _findings(self, doc):
+        return {f["id"]: f for f in doc["findings"]}
+
+    def test_findings_are_graded_from_signed_records_with_their_seqs(self):
+        repo, rng, sha = self._pr("calc.py", "test_calc.py")
+        steps = self._pr_steps(sha, self._happy_steps()[:-1])
+        rid = self._record_session(prompt="Fix add() in calc.py so test_calc.py passes.", steps=steps,
+                                   final_text="Fixed.")
+        doc = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect)
+        f = self._findings(doc)
+        self.assertEqual([x["id"] for x in doc["findings"]], ["ask", "scope", "tests", "people", "record", "policy"])
+        for x in doc["findings"]:
+            self.assertIn(x["status"], ("present", "partial", "missing", "inconclusive"))
+            self.assertIn(x["confidence"], ("high", "medium", "low"))
+        self.assertEqual((f["ask"]["status"], f["ask"]["confidence"]), ("present", "high"))
+        self.assertEqual((f["scope"]["status"], f["scope"]["confidence"]), ("present", "high"))
+        self.assertEqual(f["scope"]["unwritten"], [])
+        self.assertEqual((f["tests"]["status"], f["tests"]["last"]), ("present", {"test": "passed", "lint": "passed"}))
+        self.assertEqual(f["people"]["status"], "present")
+        self.assertEqual((f["record"]["status"], f["policy"]["status"]), ("present", "present"))
+        # each finding names the signed records it rests on: the check runs are policy decisions of this run
+        r = view.reader(self.cfg)
+        try:
+            by_seq = {x["event"]["run_seq"]: x["event"] for x in r.iter_run("default", rid)}
+        finally:
+            r.close()
+        for seq in f["tests"]["seqs"][rid]:
+            self.assertEqual(by_seq[seq]["type"], "policy.decision")
+        for seq in f["ask"]["seqs"][rid]:
+            self.assertEqual(by_seq[seq]["type"], "input.observed")
+        md = proof.markdown(doc)
+        self.assertIn("**Findings**", md)
+        self.assertIn("- **Tests** — present · high:", md)
+        self.assertEqual(md.splitlines()[1].count("author-side summary"), 1)
+
+    def test_scope_lists_pr_files_no_run_wrote_and_files_written_outside_the_pr(self):
+        repo, rng, sha = self._pr("calc.py", "docs.md")
+        steps = self._pr_steps(sha, [
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Edit", "args": {"file_path": "notes.txt"}, "workspace": [_ws_change("created", "notes.txt")]},
+        ])
+        self._record_session(prompt="Fix calc.py.", steps=steps, final_text="Done.")
+        scope = self._findings(proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect))["scope"]
+        self.assertEqual((scope["status"], scope["unwritten"], scope["outside"]), ("partial", ["docs.md"], ["notes.txt"]))
+
+    def test_scope_is_missing_when_no_run_wrote_any_file_the_pr_changed(self):
+        repo, rng, sha = self._pr("other.py")
+        self._record_session(prompt="Fix calc.py.", steps=self._pr_steps(sha, [
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]}]),
+            final_text="Done.")
+        scope = self._findings(proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect))["scope"]
+        self.assertEqual((scope["status"], scope["unwritten"]), ("missing", ["other.py"]))
+
+    def test_scope_names_a_file_the_ask_named_that_the_pr_does_not_change(self):
+        repo, rng, sha = self._pr("calc.py")
+        steps = self._pr_steps(sha, [
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]}])
+        self._record_session(prompt="Fix calc.py and update README.md.", steps=steps, final_text="Done.")
+        scope = self._findings(proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect))["scope"]
+        self.assertEqual((scope["status"], scope["named_not_in_pr"]), ("partial", ["readme.md"]))
+
+    def test_tests_are_partial_when_a_file_was_written_after_the_last_passing_run(self):
+        steps = [
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"},
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+        ]
+        self._record_session(prompt="Fix calc.py.", steps=steps, final_text="Done.")
+        tests = self._findings(proof.build(self.cfg, connect=self._connect))["tests"]
+        self.assertEqual((tests["status"], tests["stale"]), ("partial", ["test"]))
+        self.assertIn("written after the last passing test", tests["summary"])
+
+    def test_tests_are_missing_when_shell_calls_ran_no_check_and_inconclusive_without_shell(self):
+        self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "ls -la"}}], final_text="Done.")
+        tests = self._findings(proof.build(self.cfg, connect=self._connect))["tests"]
+        self.assertEqual((tests["status"], tests["confidence"]), ("missing", "medium"))
+        self._record_session(prompt="Fix.", steps=[{"tool": "Read", "args": {"file_path": "a.py"}}], final_text="Done.")
+        tests = self._findings(proof.build(self.cfg, connect=self._connect))["tests"]
+        self.assertEqual(tests["status"], "inconclusive")
+
+    def test_people_and_policy_findings_count_who_answered_and_how_holds_ended(self):
+        steps = [
+            {"tool": "pay", "args": {"to": "acme", "amount": 5}, "approve": "approve"},
+            {"tool": "pay", "args": {"to": "acme", "amount": 6}},
+            {"tool": "rm", "args": {"path": "x"}},
+        ]
+        self._record_session(prompt="Pay.", steps=steps, final_text="Done.")
+        f = self._findings(proof.build(self.cfg, connect=self._connect))
+        self.assertEqual(f["people"]["held"], 2)
+        self.assertEqual(f["people"]["answered"], {"the run's own user": 1})
+        self.assertEqual((f["people"]["unanswered"], f["people"]["status"]), (1, "partial"))
+        self.assertEqual(f["policy"]["rules"], {"ask:T-ASK-PAY": 2, "deny:T-DENY-RM": 1})
+        self.assertIn("held by T-ASK-PAY (2)", f["policy"]["summary"])
+
+    def test_a_failed_run_grades_nothing_and_the_gate_fails(self):
+        rid = self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "pytest -q"}}],
+                                   final_text="Done.")
+        real = view.check
+
+        def tampered(*a, **kw):
+            rep, code, text, recs = real(*a, **kw)
+            rep.integrity, rep.assurance = "FAILED", "none"
+            return rep, 1, text, []
+        with mock.patch.object(view, "check", side_effect=tampered):
+            doc = proof.build(self.cfg, run_ids=[rid], connect=self._connect)
+        self.assertEqual([(x["id"], x["status"]) for x in doc["findings"]], [("record", "missing")])
+        self.assertIn("FAILED", doc["findings"][0]["summary"])
+        self.assertTrue(proof.failing(doc, "never"))
+        self.assertNotIn("**Findings**", proof.markdown(doc))
+
+    def test_fail_on_levels_and_exit_codes(self):
+        self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "ls"}}], final_text="Done.")
+        stale = self._record_session(prompt="Fix.", steps=[
+            {"tool": "Bash", "args": {"command": "pytest -q"}},
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]}],
+            final_text="Done.")
+        base = ["proof", "--data-dir", self.cfg["data_dir"]]
+        with mock.patch.object(proof.report, "running", self._connect):
+            no_checks = proof.build(self.cfg, connect=self._connect, run_ids=[])  # the newest run is `stale`
+        self.assertEqual(no_checks["runs"][0]["run_id"], stale)
+        cases = [("missing", 0), ("partial", 1), ("inconclusive", 1), ("never", 0)]
+        for level, want in cases:
+            with self.subTest(level=level):
+                self.assertEqual(int(proof.failing(no_checks, level)), want)
+        # an unknown run is a read error (2); a usage error is argparse's (2); a plain pass is 0
+        self.assertEqual(_run_cli([*base, "--run", "nope"])[0], 2)
+        self.assertEqual(_run_cli([*base, "--fail-on", "sometimes"])[0], 2)
+        self.assertEqual(_run_cli([*base, "--run", stale, "--fail-on", "never"])[0], 0)
 
 
 class ProofCommitMatchingInputTests(unittest.TestCase):

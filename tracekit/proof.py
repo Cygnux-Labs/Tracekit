@@ -21,7 +21,11 @@ or a local two-dot git range (`base..HEAD`) with no network.
 
     tracekit proof [RUN_ID ...] [--run RUN_ID ...] [--commits SPEC ...]
                    [--dev | --config signer.yaml | --data-dir DIR]
-                   [--log-vkey VKEY] [--tenant T] [--open] [--out FILE] [--json]
+                   [--log-vkey VKEY] [--tenant T] [--open] [--out FILE] [--json] [--fail-on LEVEL]
+
+The card grades six findings (Ask, Scope, Tests, People, Record, Policy), each present | partial | missing |
+inconclusive with a confidence and the record seqs it rests on. Exit 0: pass; 1: a run did not verify, or a finding at
+`--fail-on` (default `missing`) or worse has medium confidence or higher; 2: usage or read error.
 """
 import argparse
 import bisect
@@ -38,7 +42,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import cli, findings_text, findings_v2, privacy, report, view
+from . import cli, findings_text, findings_v2, privacy, report, taskfit, view
 from .core import one_line
 from .format import checkpoint
 from .policy2 import grammar
@@ -55,7 +59,14 @@ MARKER = "<!-- tracekit-proof -->"
 MAX_GROUP_CMDS = 5       # distinct commands shown per shell group; rest collapsed as "+N more"
 MAX_FILES = 12           # changed paths listed inline (matches view.py's named[:12])
 MAX_FINDINGS = 5         # text-check findings listed inline; rest summarised as "+N more"
+MAX_SEQS = 50            # record seqs a finding keeps per run in its JSON
+MAX_SEQS_SHOWN = 6       # record seqs a finding names in the card
 MAX_COMMENT_CHARS = 65536  # GitHub pull request comment body limit
+FILE_WRITERS = frozenset(("Edit", "Write", "MultiEdit", "NotebookEdit"))
+CONFIDENCE = ("low", "medium", "high")
+# --fail-on LEVEL: the statuses that fail the gate (at medium confidence or higher)
+FAIL_ON = {"missing": {"missing"}, "partial": {"missing", "partial"},
+           "inconclusive": {"missing", "partial", "inconclusive"}, "never": set()}
 MAX_SCAN_RUNS = 50       # newest eligible runs scanned when matching --commits
 MAX_OVERLAP_HINTS = 3    # recent verified runs suggested on 0-match by workspace.effect overlap
 MIN_COMMIT_SHA = 7       # minimum hex prefix length for matching git commits
@@ -317,6 +328,7 @@ def _extract_commands_and_checks(records, all_vault):
     group_totals, other_tools, unreadable_tools, redacted_tools = (collections.Counter() for _ in range(4))
     shell_total = total_calls = redacted_calls = 0
     checks = {k: {"count": 0, "redacted": 0, "last": None} for k in ("test", "lint", "build")}
+    check_runs = []   # every check run in record order: its decision's run_seq, family and outcome
 
     for rec in records:
         e = rec["event"]
@@ -356,6 +368,7 @@ def _extract_commands_and_checks(records, all_vault):
                 checks[fam]["count"] += 1
                 checks[fam]["redacted"] += int(call_redacted)
                 checks[fam]["last"] = {"command": _short_cmd(cmd), "status": outcome, "redacted": call_redacted}
+                check_runs.append({"seq": seq, "fam": fam, "status": outcome})
 
     grouped_list = [
         {"key": k, "label": label, "count": group_totals[k],
@@ -368,7 +381,7 @@ def _extract_commands_and_checks(records, all_vault):
         "total_calls": total_calls, "shell_total": shell_total, "redacted_calls": redacted_calls,
         "groups": grouped_list, "other_tools": dict(other_tools.most_common()),
         "unreadable_tools": dict(unreadable_tools.most_common()),
-        "redacted_tools": dict(redacted_tools.most_common()), "checks": checks,
+        "redacted_tools": dict(redacted_tools.most_common()), "checks": checks, "check_runs": check_runs,
     }
 
 
@@ -829,6 +842,16 @@ def _overlapping_files(ws_paths, pr_files):
     return list(dict.fromkeys(hits))
 
 
+class Unverified(ValueError):
+    """A run the card would rest on failed verification: exit 1, not a usage or read error."""
+
+
+def _review(records, rep):
+    """(view.review of a verified run's records, each held call's outcome)."""
+    outcomes = {}
+    return view.review(records, rep, "verified", outcomes), outcomes
+
+
 def _match_runs_by_commits(r, cp, size, trust, target_shas, pr_files, match_label, tenant=None,
                            include_open=False, connect=None, config=None, data_dir=None,
                            max_runs=MAX_SCAN_RUNS, say=None):
@@ -871,7 +894,7 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr_files, match_labe
             failed_runs.append(run_id)
             continue
         scanned_verified += 1
-        rv = view.review(records, rep, "verified", {})
+        rv, outcomes = _review(records, rep)
         opened_vault, all_vault, vault_status, vault_msg = _read_vault(records, connect)
         if vault_status != "ok":
             vault_unreadable += 1
@@ -884,7 +907,7 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr_files, match_labe
                 "key": (key_tenant, run_id), "first_seq": seqs[0], "last_seq": last_seq, "covered": covered,
                 "agent": _clean(rv["agent"] or "agent"), "state": rv["state"],
                 "hits": hits, "unmatched": unmatched,
-                "rep": rep, "records": records, "rv": rv, "opened_vault": opened_vault,
+                "rep": rep, "records": records, "rv": rv, "outcomes": outcomes, "opened_vault": opened_vault,
                 "all_vault": all_vault, "vault_status": vault_status, "vault_msg": vault_msg,
             })
         elif pr_files:
@@ -903,7 +926,7 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr_files, match_labe
                  "(refusing to ignore runs whose records cannot be verified):"]
         for fid in failed_runs:
             lines.append(f"  - {fid} (inspect with: tracekit proof{where}{tflag} --run {shlex.quote(fid)})")
-        raise ValueError("\n".join(lines))
+        raise Unverified("\n".join(lines))
 
     if scanned_verified == 0:
         notes = []
@@ -982,7 +1005,7 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr_files, match_labe
 
 def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_bundle=None,
           connect=None, config=None, data_dir=None, wait_s=None, say=None,
-          commits=(), repo_dir=None, max_scan_runs=MAX_SCAN_RUNS):
+          commits=(), repo_dir=None, max_scan_runs=MAX_SCAN_RUNS, inputs=None):
     """Build the structured proof report for one or more runs from signer config `cfg`.
 
     Verifies every selected run first (`view.check`). A run that fails verification or has no checkpoint covering it
@@ -998,7 +1021,7 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                          "(--config and --data-dir do not read the content vault; use --dev with the dev signer running, or pass --run ID)")
 
     vkeys, trust_note = view.store_trust(cfg, log_vkey)
-    match_meta = None
+    match_meta, pr_files = None, None
     if matching:
         target_shas, pr_files, match_label = _resolve_commits(commits=commits, cwd=repo_dir)
         if not include_open:
@@ -1009,7 +1032,7 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
         if out_bundle and len(keys) > 1:
             raise ValueError("--out writes one bundle; omit --out when passing multiple --run ids")
 
-    results = []
+    results, graded = [], []
     with tempfile.TemporaryDirectory(prefix="tk-proof-") as tmp:
         trust = view.write_trust(os.path.join(tmp, "trust.json"), vkeys, cfg.get("witnesses") or ())
         r = view.reader(cfg)
@@ -1055,7 +1078,7 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                 tmp_bundle = os.path.join(tmp, f"{run_id}.tkb") if out_bundle else None
                 if cached_match is not None and cached_match["key"] == (key_tenant, run_id) and not tmp_bundle:
                     rep, records = cached_match["rep"], cached_match["records"]
-                    rv = cached_match["rv"]
+                    rv, outcomes = cached_match["rv"], cached_match["outcomes"]
                     opened_vault, all_vault = cached_match["opened_vault"], cached_match["all_vault"]
                     vault_status, vault_msg = cached_match["vault_status"], cached_match["vault_msg"]
                 else:
@@ -1066,11 +1089,11 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                                         "failure": _failure_summary(rep, code)})
                         continue
                     if cached_match is not None and cached_match["key"] == (key_tenant, run_id):
-                        rv = cached_match["rv"]
+                        rv, outcomes = cached_match["rv"], cached_match["outcomes"]
                         opened_vault, all_vault = cached_match["opened_vault"], cached_match["all_vault"]
                         vault_status, vault_msg = cached_match["vault_status"], cached_match["vault_msg"]
                     else:
-                        rv = view.review(records, rep, "verified", {})
+                        rv, outcomes = _review(records, rep)
                         opened_vault, all_vault, vault_status, vault_msg = _read_vault(records, connect)
 
                 written_bundle = None
@@ -1115,6 +1138,7 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                     entry["unmatched_commits"] = list(cached_match["unmatched"])
                     entry["target_commit_count"] = len(target_shas)
                 results.append(entry)
+                graded.append(_graded(run_id, records, opened_vault, entry, rv, outcomes))
         finally:
             r.close()
 
@@ -1122,7 +1146,236 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
            "label": "an author-side summary, not evidence", "runs": results}
     if match_meta is not None:
         doc["match"] = match_meta
+    doc["findings"] = _grade(graded, [r for r in results if r["verdict"] != "verified"], pr_files)
+    if inputs is not None:
+        inputs.extend(graded)
     return doc
+
+
+def _graded(run_id, records, opened, entry, rv, outcomes):
+    """What `_grade` reads of one verified run."""
+    return {"run_id": run_id, "records": records, "opened": opened, "entry": entry, "review": rv, "outcomes": outcomes,
+            "folds": held_calls(records)[0], "commands": entry["commands"]}
+
+
+def _finding(fid, title, status, confidence, summary, seqs=(), **detail):
+    """One graded finding. `seqs`: (run_id, run_seq) of the signed records it rests on."""
+    by_run = {}
+    for rid, seq in seqs:
+        by_run.setdefault(rid, set()).add(seq)
+    return {"id": fid, "title": title, "status": status, "confidence": confidence, "summary": summary,
+            "seqs": {rid: sorted(s)[:MAX_SEQS] for rid, s in by_run.items()}, **detail}
+
+
+def _prompt_seqs(records):
+    return [r["event"]["run_seq"] for r in records
+            if r["event"]["type"] == "input.observed" and view.is_person_prompt(r["event"].get("data"))]
+
+
+def _written(records, opened):
+    """(effect paths, call paths, writes): `{path: seq}` of the opened `workspace.effect` paths (observed on disk) and of the
+    opened file-writing calls' paths (what the agent asked for), and the run_seq of every write the signed records show,
+    opened or not. `unnamed`: effect records whose paths were not opened."""
+    effects, calls, writes, unnamed = {}, {}, [], 0
+    for rec in records:
+        e, d = rec["event"], rec["event"].get("data") or {}
+        if e["type"] == "ext" and d.get("name") == "workspace.effect" and isinstance(d.get("changes"), list):
+            writes.append(e["run_seq"])
+            kept = opened.get(e["run_seq"])
+            paths = kept.get("paths") if isinstance(kept, dict) else None
+            if isinstance(paths, list) and len(paths) == len(d["changes"]):
+                effects.update({p: e["run_seq"] for p in paths if isinstance(p, str) and p})
+            elif d["changes"]:
+                unnamed += 1
+        elif e["type"] == "policy.decision" and d.get("tool") in FILE_WRITERS and d.get("decision") != "deny":
+            writes.append(e["run_seq"])
+            body = opened.get(e["run_seq"])
+            p = next((body[k] for k in ("file_path", "path", "notebook_path") if isinstance(body.get(k), str)), None) \
+                if isinstance(body, dict) else None
+            if p:
+                calls[p] = e["run_seq"]
+    return effects, calls, writes, unnamed
+
+
+def _in_pr(path, pr_files):
+    """The PR file `path` (as a run wrote it, often absolute) is, on a path-segment boundary."""
+    p = _norm_rel(path)
+    return next((f for f in pr_files if p == _norm_rel(f) or p.endswith("/" + _norm_rel(f).lstrip("/"))), None)
+
+
+def _named_files(text):
+    fit = taskfit._prompt(text)
+    return sorted(fit["files"] | fit["paths"])
+
+
+def _ask_finding(runs):
+    seqs = [(r["run_id"], s) for r in runs for s in _prompt_seqs(r["records"])]
+    if not seqs:
+        return _finding("ask", "Ask", "missing", "medium", "no prompt record was captured")
+    opened = sum(s in r["opened"] for r in runs for s in _prompt_seqs(r["records"]))
+    return _finding("ask", "Ask", "present", "high", f"{len(seqs)} signed prompt record{'s' * (len(seqs) != 1)}; "
+                    + ("text opened against its commitment" if opened else "text not opened"), seqs)
+
+
+def _scope_finding(runs, pr_files):
+    if pr_files is None:
+        return _finding("scope", "Scope", "inconclusive", "low", "no PR file list (pass --commits)")
+    if not pr_files:
+        return _finding("scope", "Scope", "inconclusive", "medium", "the PR changes no files")
+    effects, calls, unnamed = {}, {}, 0
+    for r in runs:
+        eff, call, _, un = _written(r["records"], r["opened"])
+        unnamed += un
+        effects.update({p: (r["run_id"], s) for p, s in eff.items()})
+        calls.update({p: (r["run_id"], s) for p, s in call.items()})
+    if not effects and not calls:
+        return _finding("scope", "Scope", "inconclusive", "medium",
+                        "no workspace effect or file-writing call path was opened, so what the runs wrote is unknown")
+    wrote = {**calls, **effects}
+    hit ={f for f in pr_files if any(_in_pr(p, [f]) for p in wrote)}
+    seen_by_effect = {f for f in pr_files if any(_in_pr(p, [f]) for p in effects)}
+    unwritten = [f for f in pr_files if f not in hit]
+    outside = sorted({p for p in wrote if not _in_pr(p, pr_files)})
+    seqs = [wrote[p] for p in wrote if _in_pr(p, pr_files)]
+    named = sorted({n for r in runs for s in _prompt_seqs(r["records"]) if isinstance(r["opened"].get(s), str)
+                    for n in _named_files(r["opened"][s])})
+    not_in_pr = [n for n in named if not any(_norm_rel(f).lower().endswith(n.lower()) for f in pr_files)]
+    status = "missing" if not hit else "partial" if unwritten or not_in_pr else "present"
+    conf = "high" if not unnamed and effects and (seen_by_effect == hit) else "medium"
+    bits = [f"{len(hit)} of {len(pr_files)} PR files written by a run"]
+    if unwritten:
+        bits.append("no run wrote " + ", ".join(_code(f) for f in unwritten[:MAX_FILES]))
+    if outside:
+        bits.append(f"{len(outside)} file{'s' * (len(outside) != 1)} written outside the PR: "
+                    + ", ".join(_code(f) for f in outside[:MAX_FILES]))
+    if not_in_pr:
+        bits.append("the ask names " + ", ".join(_code(f) for f in not_in_pr) + ", not in the PR")
+    return _finding("scope", "Scope", status, conf, "; ".join(bits), seqs, unwritten=unwritten, outside=outside,
+                    named_not_in_pr=not_in_pr)
+
+
+def _tests_finding(runs):
+    ran, stale, shell, unread, seqs = {}, [], 0, 0, []
+    for r in runs:
+        cmds = r["commands"]
+        shell += cmds["shell_total"]
+        unread += sum(cmds["unreadable_tools"].values()) + sum(cmds["redacted_tools"].values())
+        writes = _written(r["records"], r["opened"])[2]
+        last_ok = {}
+        for c in cmds["check_runs"]:
+            ran.setdefault(c["fam"], []).append(c["status"])
+            seqs.append((r["run_id"], c["seq"]))
+            if c["status"] == "passed":
+                last_ok[c["fam"]] = c["seq"]
+        stale += [fam for fam, seq in last_ok.items() if any(w > seq for w in writes)]
+    if not ran:
+        if shell:
+            return _finding("tests", "Tests", "missing", "medium", "shell calls were captured and no test, lint or build ran")
+        return _finding("tests", "Tests", "inconclusive", "low", "no shell command was opened, so no check could be seen"
+                        + (" (arguments not opened)" if unread else ""))
+    last = {fam: st[-1] for fam, st in ran.items()}
+    word = ", ".join(f"{fam} {st}" for fam, st in last.items())
+    failed = [fam for fam, st in last.items() if st != "passed"]
+    if stale:
+        word += "; files were written after the last passing " + ", ".join(sorted(set(stale)))
+    return _finding("tests", "Tests", "partial" if failed or stale else "present", "high",
+                    word + " (outcome is the signed result status)", seqs, last=last, stale=sorted(set(stale)))
+
+
+def _people_finding(runs):
+    prompts = sum(len(_prompt_seqs(r["records"])) for r in runs)
+    held = sum(r["entry"]["decisions"]["ask"] for r in runs)
+    kinds = collections.Counter()
+    answered = set()
+    for r in runs:
+        for a in r["review"]["approvals"]:
+            if a["tool_use_id"] in answered:
+                continue
+            answered.add(a["tool_use_id"])
+            kinds["an agent approver" if a["approver"].startswith("agent ") else
+                  "the run's own user" if a["self_approved"] else "a person"] += 1
+    unanswered = max(held - sum(kinds.values()), 0)
+    seqs = [(r["run_id"], s) for r in runs for s in _prompt_seqs(r["records"])[1:]]
+    bits = [f"{max(prompts - 1, 0)} prompt{'s' * (prompts - 1 != 1)} after the first"]
+    if held:
+        bits.append(f"{held} held call{'s' * (held != 1)}: " + ", ".join(
+            [f"{n} answered by {k}" for k, n in kinds.items()] + ([f"{unanswered} unanswered"] if unanswered else [])))
+    else:
+        bits.append("no held calls")
+    status = "present" if not held or (kinds["a person"] == held) else "partial"
+    return _finding("people", "People", status, "high", "; ".join(bits), seqs, prompts_after_first=max(prompts - 1, 0),
+                    held=held, answered=dict(kinds), unanswered=unanswered)
+
+
+def _record_finding(runs):
+    gaps, uncovered, sources = collections.Counter(), 0, set()
+    for r in runs:
+        gaps.update(r["entry"]["gaps"])
+        uncovered += r["entry"]["uncovered"]
+        sources |= {str(x["event"]["data"].get("source")) for x in r["records"] if x["event"]["type"] == "input.observed"}
+        sources |= {"hook workspace scan" for x in r["records"] if x["event"]["type"] == "ext"
+                    and (x["event"].get("data") or {}).get("name") == "workspace.effect"}
+        sources |= {"transcript" for x in r["records"] if x["event"]["type"] == "model.exchange"}
+    n = len(runs)
+    bits = [f"verified {n} run{'s' * (n != 1)}" + (f"; {sum(gaps.values())} gaps (" + ", ".join(f"{k} {v}" for k, v in gaps.items()) + ")" if gaps else "; no gaps")]
+    if uncovered:
+        bits.append(f"{uncovered} newer records not covered by a checkpoint")
+    bits.append("captured from " + (", ".join(sorted(sources)) or "tool calls only"))
+    bits.append("it cannot see what happened outside the agent's hooks and the observed workspace")
+    return _finding("record", "Record", "partial" if gaps or uncovered else "present", "high", "; ".join(bits),
+                    gaps=dict(gaps), sources=sorted(sources))
+
+
+def _policy_finding(runs):
+    by_rule, ended, ran_anyway = collections.Counter(), collections.Counter(), 0
+    seqs = []
+    for r in runs:
+        for rec in r["records"]:
+            e, d = rec["event"], rec["event"].get("data") or {}
+            if e["type"] == "policy.decision" and d.get("decision") in ("deny", "ask") and e["run_seq"] not in r["folds"]:
+                by_rule[(d["decision"], ", ".join(d.get("rule_ids") or ["no rule"]))] += 1
+                seqs.append((r["run_id"], e["run_seq"]))
+        ended.update(r["outcomes"].values())
+        ran_anyway += sum(" · ran anyway" in o for o in r["outcomes"].values()) \
+            + r["entry"]["permissions"].get("blocked · ran anyway", 0)
+    if not by_rule:
+        return _finding("policy", "Policy", "present", "high", "no call was denied or held")
+    rules = ", ".join(f"{'denied' if k == 'deny' else 'held'} by {rule} ({n})" for (k, rule), n in sorted(by_rule.items()))
+    ends = ", ".join(f"{n} {o}" for o, n in sorted(ended.items()))
+    return _finding("policy", "Policy", "partial" if ran_anyway else "present", "high",
+                    rules + (f"; holds ended: {ends}" if ends else "") + (f"; {ran_anyway} ran anyway" if ran_anyway else ""),
+                    seqs, rules={f"{k}:{rule}": n for (k, rule), n in sorted(by_rule.items())}, ended=dict(ended))
+
+
+def _grade(runs, bad, pr_files):
+    """The graded findings of the verified `runs` (dicts with `run_id`, `records`, `opened`, `entry`, `review`, `outcomes`,
+    `folds`, `commands`). Nothing is graded when any run failed to verify: the one finding says so."""
+    if bad:
+        why = "; ".join(f"{b['run_id'][:12]}: {b['failure']}" for b in bad)
+        return [_finding("record", "Record", "missing", "high", f"FAILED: {_clean(why)}")]
+    return [_ask_finding(runs), _scope_finding(runs, pr_files), _tests_finding(runs), _people_finding(runs),
+            _record_finding(runs), _policy_finding(runs)]
+
+
+def failing(doc, fail_on="missing"):
+    """Whether `doc` fails the gate: a run that did not verify, else a finding at `fail_on` or worse with medium
+    confidence or higher."""
+    if any(r["verdict"] != "verified" for r in doc["runs"]):
+        return True
+    worse = FAIL_ON[fail_on]
+    return any(f["status"] in worse and CONFIDENCE.index(f["confidence"]) >= 1 for f in doc["findings"])
+
+
+def _findings_block(doc):
+    lines = ["**Findings**"]
+    for f in doc["findings"]:
+        n = sum(len(s) for s in f["seqs"].values())
+        refs = ""
+        if n:
+            shown = [s for ss in f["seqs"].values() for s in ss][:MAX_SEQS_SHOWN]
+            refs = f" (records {', '.join(map(str, shown))}{', +' + str(n - len(shown)) + ' more' if n > len(shown) else ''})"
+        lines.append(f"- **{f['title']}** — {f['status']} · {f['confidence']}: {f['summary']}{refs}")
+    return "\n".join(lines)
 
 
 def _redacted_note(cmds):
@@ -1352,6 +1605,17 @@ def _omitted_note(count, kind):
 
 
 def _render_doc(doc, all_runs=None, dropped_runs=0):
+    """The card: its first paragraph, then the graded findings, then each run's detail."""
+    head, _, rest = _render_runs(doc, all_runs, dropped_runs).partition("\n\n")
+    if dropped_runs:
+        note, _, rest = rest.partition("\n\n")
+        head += "\n\n" + note
+    if any(r["verdict"] != "verified" for r in doc["runs"]) or not doc.get("findings"):
+        return "\n\n".join(x for x in (head, rest) if x)
+    return "\n\n".join((head, _findings_block(doc), rest))
+
+
+def _render_runs(doc, all_runs, dropped_runs):
     runs = doc["runs"]
     if len(runs) == 1 and not dropped_runs:
         return MARKER + "\n" + _render_single_run(runs[0])
@@ -1461,6 +1725,10 @@ def main(argv=None):
     ap.add_argument("--open", action="store_true", help="allow runs that are still open (for default selection or --commits matching)")
     ap.add_argument("--out", metavar="FILE", help="also export the verified .tkb bundle to FILE (single run only)")
     ap.add_argument("--json", action="store_true", help="print the summary as one JSON object")
+    ap.add_argument("--fail-on", choices=sorted(FAIL_ON), default="missing", metavar="LEVEL",
+                    help="exit 1 when a finding of this status or worse has medium confidence or higher: "
+                         "missing (default), partial, inconclusive, never; a run that fails to verify always exits 1. "
+                         "Exit 2: usage or read error")
     a = ap.parse_args(argv)
 
     dev = not (a.config or a.data_dir)
@@ -1475,9 +1743,9 @@ def main(argv=None):
                     commits=a.commits)
     except (OSError, ValueError, StorageCorrupt, StorageUnavailable) as e:
         print(f"tracekit proof: {e}", file=sys.stderr)
-        return 1
+        return 1 if isinstance(e, Unverified) else 2
     print(json.dumps(doc, indent=2) if a.json else markdown(doc))
-    return int(any(r["verdict"] != "verified" for r in doc["runs"]))
+    return int(failing(doc, a.fail_on))
 
 
 if __name__ == "__main__":
