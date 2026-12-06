@@ -5,7 +5,8 @@ For "what did our coding agents do this week?": the runs with a record in the wi
 tool calls by decision; work done (files, pushes, commits, tests, builds, tokens and optional cost); the holds, who
 answered them and the longest wait; the denies and flags by rule, each with up
 to two example calls; the gaps by kind; and whether each run verifies. --security prints a separate page for a
-security reviewer. With --content, it reads work-done commands
+security reviewer. --data prints the files changed, paths file tools named and hosts observed or named, per run. With
+--content, it reads work-done commands
 from the dev signer's vault, or opens a same-user signer over --data-dir; each read adds a signed content.accessed
 record. Without --content it does not read work-done commands. --prices adds model cost from tracekit cost's price
 table. It reads the store as `tracekit view` does
@@ -23,7 +24,8 @@ evidence: its last lines say how to hand evidence over. --share prints its count
 report (docs/field-reports.md), and reads no content.
 
     tracekit report [--dev | --config signer.yaml | --data-dir DIR] [--log-vkey VKEY] [--since 7d|24h|DATE]
-                    [--until DATE] [--tenant T] [--content] [--prices FILE] [--json] [--security | --share]
+                    [--until DATE] [--tenant T] [--content] [--prices FILE] [--json]
+                    [--data | --security | --share]
 
 --json --share is refused.
 """
@@ -44,7 +46,7 @@ import textwrap
 import time
 
 from . import (__version__, agent_hooks, bundle_v2, constraints, findings_effects, findings_text, fleet,
-               spool, view)
+               lessons, spool, view)
 from .agent_hooks import AGENT_NAMES
 from .core import local_time, middle, one_line
 from .format import canon, checkpoint
@@ -52,6 +54,7 @@ from .merkle import leaf_hash
 from .merkle.tiles import MemoryTileStore, Tree
 from .policy import subject
 from .policy2 import compile as policy_compile
+from .policy2 import classes as policy_classes
 from .policy2 import shell as shell_parser
 from .sdk import autospawn
 from .sdk.client import Client, SignerUnavailable
@@ -91,6 +94,35 @@ def _shell_tools():
 
 
 SHELL_TOOLS = _shell_tools()
+
+
+def _data_tools():
+    """File and fetch tools from Tracekit's shipped tool maps, not a report-only copy."""
+    coding = os.path.join(os.path.dirname(policy_compile.__file__), "packs", "coding.yaml")
+    packed = policy_compile.tools(coding)
+    mapped = [(name, canonical) for table in vars(agent_hooks).values() if isinstance(table, dict)
+              for name, canonical in table.items() if isinstance(name, str) and isinstance(canonical, str)]
+    files = {name for name, cls in packed.items() if cls == "fs"}
+    files.update({*policy_classes.FS_OPS, *lessons.READS})
+    files.update(name for name, canonical in
+                 policy_classes.DEEP_AGENTS_TOOLS.items()
+                 if canonical in files)
+    files.update(name for name, canonical in mapped if canonical in files)
+    fetches = {name for name, cls in packed.items() if cls in ("http", "browser")}
+    fetches.update(name for name, canonical in mapped if canonical == "WebFetch")
+    fetches.add("WebFetch")
+    return frozenset(files), frozenset(fetches)
+
+
+FILE_TOOLS, FETCH_TOOLS = _data_tools()
+
+
+def _canonical_tool(tool):
+    """The canonical name an agent hook's tool-name translation table gives `tool`."""
+    for name, table in vars(agent_hooks).items():
+        if name.endswith("_TOOLS") and isinstance(table, dict) and isinstance(table.get(tool), str):
+            return table[tool]
+    return tool
 
 
 EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
@@ -372,12 +404,7 @@ def _work_done(runs, args, prices=None, prices_source=None):
                 row["cost"] = (row["cost"] or 0) + cost
         row["model_turns_without_usage"] += _turns_without_usage(records)
         calls = _calls(records)
-        ran_by = {(c.get("approval") or {}).get("ran_by"): c for c in calls.values()}
-        held_results = {}
-        for call in calls.values():
-            if (call.get("approval") or {}).get("retry_of") and \
-                    (held := ran_by.get(_call_id(call["decision"]))):
-                held_results[held["seq"]] = call.get("result")
+        held_results = _held_results(calls)
         for call in calls.values():
             if (call.get("approval") or {}).get("retry_of"):
                 continue
@@ -598,6 +625,220 @@ def _security_tally(key, records, policy_calls, policy_runs, observed_runs):
             observed_runs.add(key)
 
 
+def _named_paths(tool, body):
+    """Paths a file tool's opened arguments name, using the repository's path-key tables."""
+    if not isinstance(body, dict):
+        return []
+    keys = lessons.READS.get(_canonical_tool(tool), policy_classes.PATH_KEYS)
+    values = [body.get(k) for k in keys]
+    values += body.get("paths", []) if isinstance(body.get("paths"), list) else []
+    return list(dict.fromkeys(x for x in values if isinstance(x, str) and x))
+
+
+def _named_hosts(_tool, body):
+    """Hosts a fetch tool's opened URL arguments name; never URL paths, queries or userinfo."""
+    if not isinstance(body, dict):
+        return []
+    urls = [body.get("url"), *(body.get("urls", []) if isinstance(body.get("urls"), list) else [])]
+    hosts = []
+    for url in urls:
+        if isinstance(url, str):
+            info = policy_classes.url_info(url)
+            readings = [info.get("host")]
+            if info.get("ambiguous"):
+                try:
+                    raw = policy_classes.urlsplit(
+                        policy_classes.with_scheme(url)).hostname
+                    host = policy_classes._canonical_host(raw) if raw else None
+                    if host is not policy_classes._BAD:
+                        readings.append(host)
+                except ValueError:
+                    pass
+            readable = list(dict.fromkeys(x for x in readings if x))
+            hosts.extend({"host": host, "unreadable": False}
+                         for host in readable)
+            if not readable:
+                hosts.append({"host": None, "unreadable": True})
+    return list({(x["host"], x["unreadable"]): x for x in hosts}.values())
+
+
+def _held_results(calls):
+    """Held call seq -> the latest retry result that consumed its approval."""
+    ran_by = {(c.get("approval") or {}).get("ran_by"): c
+              for c in calls.values()}
+    results = {}
+    for call in calls.values():
+        approval = call.get("approval") or {}
+        if approval.get("retry_of") and call.get("result") is not None:
+            held = ran_by.get(_call_id(call["decision"]))
+            if held is not None:
+                results[held["seq"]] = call["result"]
+    return results
+
+
+def _call_outcome(call, calls, held_results=None):
+    """The short outcome placed beside a path or host an agent asked a tool to use."""
+    decision = call["decision"]["event"].get("data") or {}
+    result = call.get("result")
+    if result is None and (call.get("approval") or {}).get("ran_by"):
+        result = (held_results if held_results is not None else _held_results(calls)).get(call["seq"])
+    if result is not None:
+        return "ran"
+    if decision.get("decision") == "deny":
+        return "denied: never ran"
+    approval = (call.get("approval") or {}).get("decision")
+    if approval == "reject":
+        return "rejected: never ran"
+    if decision.get("decision") == "ask" and approval is None:
+        return "unanswered: never ran"
+    if approval in ("expired", "abandoned", "revoked"):
+        return f"{approval}: never ran"
+    return "no result"
+
+
+def _data_report(runs, opened, content_requested, unread_reasons=None,
+                 content_read=None):
+    """The --data object from verified runs already read and checked by build."""
+    if content_read is None:
+        content_read = content_requested
+    rows = []
+    for key, agent, identity, records in runs:
+        unread_reason = (unread_reasons or {}).get(key, NO_ARGS)
+        effects = [r for r in records if r["event"]["type"] == "ext" and
+                   (r["event"].get("data") or {}).get("name") == "workspace.effect" and
+                   isinstance((r["event"].get("data") or {}).get("changes"), list)]
+        changes, more, truncated = {}, 0, False
+        effects_unread = None if not content_requested else 0
+        if content_requested:
+            for record in effects:
+                e, d = record["event"], record["event"]["data"]
+                body = opened.get((key, e["run_seq"]))
+                paths = body.get("paths") if isinstance(body, dict) else None
+                if not isinstance(paths, list) or len(paths) < len(d["changes"]):
+                    effects_unread += len(d["changes"])
+                    continue
+                for change, path in zip(d["changes"], paths):
+                    if isinstance(change, dict) and change.get("op") in ("created", "modified", "deleted") and \
+                            isinstance(path, str):
+                        changes[path] = change["op"]   # the last report for a path wins
+        for record in effects:
+            d = record["event"]["data"]
+            if type(d.get("more")) is int and d["more"] > 0:
+                more += d["more"]
+            truncated |= d.get("truncated") is True
+
+        calls = _calls(records)
+        held_results = _held_results(calls)
+        file_calls, fetch_calls = [], []
+        for call in calls.values():
+            if (call.get("approval") or {}).get("retry_of"):
+                continue
+            e = call["decision"]["event"]
+            tool = (e.get("data") or {}).get("tool")
+            if tool in FILE_TOOLS:
+                file_calls.append(call)
+            if tool in FETCH_TOOLS:
+                fetch_calls.append(call)
+
+        def names(selected, extract, field):
+            if not content_requested:
+                return None, None
+            found = {}
+            unread = 0
+            for call in selected:
+                e = call["decision"]["event"]
+                tool = (e.get("data") or {}).get("tool")
+                body = opened.get((key, e["run_seq"]))
+                if body is None:
+                    unread += 1
+                    continue
+                outcome = _call_outcome(call, calls, held_results)
+                for value in extract(tool, body):
+                    extra = value if isinstance(value, dict) else {field: value}
+                    identity = (extra.get(field), extra.get("unreadable", False))
+                    item = found.setdefault(identity, {
+                        **extra, "tool": tool, "outcomes": []})
+                    if outcome not in item["outcomes"]:
+                        item["outcomes"].append(outcome)
+            return list(found.values()), unread
+
+        seen = {}
+        final = next((r["event"].get("data") or {} for r in reversed(records)
+                      if r["event"]["type"] == "run.final"), {})
+        network = (final.get("matrix") or {}).get("network") or {}
+        observed = network.get("status") in ("observed", "enforced")
+        observer_lost = any(
+            r["event"]["type"] == "capture.gap"
+            and (r["event"].get("data") or {}).get("kind") == "observer_lost"
+            for r in records)
+        for record in records:
+            e, d = record["event"], record["event"].get("data") or {}
+            if e["type"] == "effect.observed":
+                if d.get("kind") in ("net", "connect") and isinstance(d.get("host"), str) and d["host"]:
+                    row = seen.setdefault(d["host"], {"reports": 0,
+                                                      "connections": 0,
+                                                      "has_connections": False})
+                    row["reports"] += 1
+                    if type(d.get("connections")) is int:
+                        row["connections"] += d["connections"]
+                        row["has_connections"] = True
+        path_names, path_unread = names(file_calls, _named_paths, "path")
+        host_names, host_unread = names(fetch_calls, _named_hosts, "host")
+        seen_hosts = []
+        for host, counts in seen.items():
+            connected = counts["has_connections"] and counts["connections"] > 0
+            seen_hosts.append({"host": host,
+                               "count": counts["connections"]
+                               if connected else counts["reports"],
+                               "unit": "connections" if connected else "reports"})
+        rows.append({"run": key[1], "agent": agent, "identity": identity,
+                     "files_changed": {"reported": bool(effects), "count": sum(len(r["event"]["data"]["changes"])
+                                                                                  for r in effects),
+                                       "changes": ([{"path": path, "op": op}
+                                                    for path, op in changes.items()]
+                                                   if content_requested else None),
+                                       "unread": effects_unread,
+                                       "why": (unread_reason if (unread_reasons or {}).get(key) else
+                                               "the hook's paths are not in the vault "
+                                               "(redacted, expired or missing)") if effects_unread else None,
+                                       "more": more, "truncated": truncated},
+                     "paths_named": {"calls": len(file_calls),
+                                     "names": path_names,
+                                     "unread": path_unread,
+                                     "why": unread_reason if path_unread else None},
+                     "hosts_seen": {"coverage": ("lost" if observer_lost else
+                                                   "observed" if observed else
+                                                   "reported" if seen_hosts else "none"),
+                                    "observed": observed,
+                                    "observer_lost": observer_lost,
+                                    "hosts": seen_hosts},
+                     "hosts_named": {"calls": len(fetch_calls),
+                                     "names": host_names,
+                                     "unread": host_unread,
+                                     "why": unread_reason if host_unread else None}})
+    return {"content_read": content_read, "runs": rows,
+            "not_listed": []}
+
+
+def _data_coverage(records, since, until):
+    """Coverage records outside the report window that qualify the data page's observed effects."""
+    return [record for record in records
+            if (record["event"]["type"] == "run.final" or
+                record["event"]["type"] == "capture.gap" and
+                (record["event"].get("data") or {}).get("kind") == "observer_lost")
+            and not since <= ts_seconds(record["event"]["ts"]) < until]
+
+
+def _data_content_records(records):
+    """Records whose private names the data page shows, with approved retries folded into their held call."""
+    effects = [record for record in records if record["event"]["type"] == "ext" and
+               (record["event"].get("data") or {}).get("name") == "workspace.effect"]
+    decisions = [call["decision"] for call in _calls(records).values()
+                 if not (call.get("approval") or {}).get("retry_of") and
+                 call["decision"]["event"].get("data", {}).get("tool") in FILE_TOOLS | FETCH_TOOLS]
+    return effects + decisions
+
+
 def _where(x):
     """Where an example call was made: its run, and the sub-agent the harness said made it."""
     return f"run {x['run_id']}" + (f", subagent {x['agent_id']} as reported" if x.get("agent_id") else "")
@@ -636,18 +877,19 @@ def _answer(a):
 
 
 def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None, notes=(), prices=None,
-          prices_source=None, work_content=False, security=False):
+          prices_source=None, work_content=False, security=False, data=False, data_content=False):
     """The report (what --json prints) of the runs of config `cfg`'s store with a record in [since, until), seconds since
     the epoch, of `tenant` or of every tenant. `content(run_id, records)`: the retained arguments of those decisions
     ({run_seq: args}), view.dev_content_source's. `say(text)`: told how many runs are checked before the checks.
     `work_content`: add shell decisions to those read through `content`; without it, only example calls are read.
+    `data`: add the --data object; `data_content`: read its private paths and call arguments.
     `notes`: lines the report shows as they are, such as why its calls show no arguments (the list that
     view.dev_content_source's `say` adds to while the report is built)."""
     vkeys, note = view.store_trust(cfg, log_vkey)
     tr = view.Translator(view.policy_reasons([cfg["policy"]] if cfg.get("policy") else [],
                                              cfg.get("data_dir") and os.path.join(cfg["data_dir"], "policies")))
     rules, waits, alerts, unread, hold_examples = {}, [], [], collections.Counter(), {}
-    work_runs = []
+    work_runs, data_runs = [], []
     totals = {k: collections.Counter() for k in ("decisions", "holds", "answered", "gaps", "retries")}
     words, first_ts = {}, None   # first_ts: the first record in the window, of any run
     outages = collections.Counter()   # the hooks' accounts of signer outages: windows, events, windows that failed their check
@@ -723,6 +965,9 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
                     continue
                 mine = [x for x in records if since <= ts_seconds(x["event"]["ts"]) < until]
                 work_runs.append((key, row["agent"], row["identity"], mine))
+                if data:
+                    data_runs.append((key, row["agent"], row["identity"],
+                                      mine + _data_coverage(records, since, until)))
                 first_ts = min([first_ts or until] + [ts_seconds(x["event"]["ts"]) for x in mine[:1]])
                 outcomes = {}   # each hold's: what it came to
                 rv = view.review(mine, rep, "verified", outcomes)
@@ -755,18 +1000,31 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
         finally:
             r.close()
     wanted = collections.defaultdict(list)   # a run's example decisions: one content read per run
-    for key, x in [ex for g in rules.values() for ex in g["examples"]] + list(hold_examples.values()):
-        wanted[key].append(x)
+    if not data:
+        examples = [ex for g in rules.values() for ex in g["examples"]]
+        for key, x in examples + list(hold_examples.values()):
+            wanted[key].append(x)
     if work_content:
         for key, _, _, records in work_runs:
             wanted[key].extend(c["decision"] for c in _calls(records).values()
                                if c["decision"]["event"].get("data", {}).get("tool") in SHELL_TOOLS)
+    if data_content:
+        for key, _, _, records in work_runs:
+            wanted[key].extend(_data_content_records(records))
     args = {}
+    unread_reasons = {}
+    if data_content and content is None:
+        reason = next((note for note in notes
+                       if note.startswith("content was requested, but ")),
+                      "content was requested, but the content source could not be opened")
+        unread_reasons.update((key, reason) for key, *_ in data_runs)
     for key, recs in wanted.items() if content else ():
         try:
             args.update({(key, s): a for s, a in content(key[1], recs).items()})
         except EvidenceAlert as x:   # the vault's content does not open its record: none of it is shown
-            alerts.append(f"CONTENT NOT SHOWN for run {key[1]}: {x}")
+            alert = f"CONTENT NOT SHOWN for run {key[1]}: {x}"
+            alerts.append(alert)
+            unread_reasons[key] = alert
 
     def example(key, x):
         e = x["event"]
@@ -833,6 +1091,11 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
                      "unanswered": result["holds"]["oversight"]["unanswered"] if counted else None},
             "observed_effects": {"runs": len(observed_runs) if counted else None,
                                  "verified_runs": len(ok)}}
+    if data:
+        result["data"] = _data_report(data_runs, args, data_content,
+                                      unread_reasons,
+                                      bool(content) and data_content)
+        result["data"]["not_listed"] = [x["run_id"] for x in runs if x["verdict"] != "verified"]
     return result
 
 
@@ -1224,17 +1487,143 @@ def _security_answerers(asks, lead=False):
     return out
 
 
-def _wrapped(lines):
+def _wrapped(lines, whole=()):
     """Wrap terminal prose to 80 columns, leaving copyable paths and commands intact."""
     out = []
     for line in lines:
-        if line.startswith(("Source: ", "  tracekit export ", "  tracekit signer trust ", "  tracekit verify ")):
+        if line in whole or line.startswith(("Source: ", "  tracekit export ", "  tracekit signer trust ",
+                                             "  tracekit verify ")):
             out.append(line)
             continue
         indent = line[:len(line) - len(line.lstrip())]
         out.extend(textwrap.wrap(line, width=80, subsequent_indent=indent, break_long_words=True,
                                  break_on_hyphens=False, replace_whitespace=False) or [""])
     return out
+
+
+def _data_run_header(row):
+    """A run header whose untrusted agent and identity fit an 80-column terminal."""
+    fixed = f"run {row['run']}  "
+    left = max(8, 78 - len(fixed))
+    agent_width = min(24, max(8, left // 2))
+    identity_width = max(8, left - agent_width - 2)
+    return fixed + middle(row.get("agent") or "?", agent_width, "…") + "  " + \
+        middle(row.get("identity") or "?", identity_width, "…")
+
+
+def _name_suffix(name):
+    """Plain text for every distinct outcome of one private path or host."""
+    outcomes = name["outcomes"]
+    if outcomes == ["ran"]:
+        return ""
+    bits = ["ran" if outcome == "ran" else f"asked, {outcome}"
+            for outcome in outcomes]
+    return f" ({'; '.join(bits)})"
+
+
+def _seen_count(row):
+    """A host count with what was counted, never a bare number."""
+    count, unit = row["count"], row["unit"]
+    singular = "connection" if unit == "connections" else "report"
+    return f"{count:,} {singular if count == 1 else unit}"
+
+
+def data_text(rep):
+    """The shareable --data page: paths and hosts, never file contents or command arguments."""
+    w, data = rep["window"], rep["data"]
+    ok = len(data["runs"])
+    out = ["Data touched and sent (paths and hosts as recorded; never contents or command arguments):",
+           f"Window: {_when(w['since'])} to {_when(w['until'])}",
+           f"Source: {rep['source']}" + (f" (tenant {rep['tenant']})" if rep["tenant"] else ""),
+           f"{len(rep['runs']):,} run{'s' * (len(rep['runs']) != 1)}; {ok:,} verify"]
+    whole = []
+    if not rep["runs"]:
+        out += ["", "No runs were recorded in this window."]
+    for row in data["runs"]:
+        out += ["", _data_run_header(row)]
+        files = row["files_changed"]
+        if not files["reported"]:
+            out.append("  files changed (hook's report): none reported")
+        elif files["changes"] is None:
+            out.append(f"  files changed (hook's report): {files['count']:,} change"
+                       f"{'s' * (files['count'] != 1)} reported; names kept "
+                       "privately (pass --content with the dev store or "
+                       "--data-dir to read them)")
+        elif not files["changes"] and not files["unread"] and \
+                not files["more"] and not files["truncated"]:
+            out.append("  files changed (hook's report): none reported")
+        else:
+            out.append("  files changed (hook's report):")
+            for change in files["changes"]:
+                line = f"    {change['op']} {change['path']}"
+                out.append(line)
+                whole.append(line)
+        if files["changes"] is not None and files["unread"]:
+            out.append(f"    {files['unread']:,} not read: {files['why']}")
+        if files["more"]:
+            out.append(f"    and {files['more']:,} more the hook did not list")
+        if files["truncated"]:
+            out.append("    the hook cut its list short")
+
+        paths = row["paths_named"]
+        label = "  paths the agent's file tools named (asked, not seen):"
+        if not paths["calls"]:
+            out.append(label + " none (this run used no file tool)")
+        elif paths["names"] is None:
+            out.append(label + f" {paths['calls']:,} call{'s' * (paths['calls'] != 1)} named paths: names kept "
+                       "privately (pass --content with the dev store or --data-dir to read them)")
+        elif not paths["names"]:
+            out.append(label + " none named")
+        else:
+            out.append(label)
+            for name in paths["names"]:
+                line = f"    {name['path']}{_name_suffix(name)}"
+                out.append(line)
+                whole.append(line)
+        if paths["names"] is not None and paths["unread"]:
+            out.append(f"    {paths['unread']:,} not read: {paths['why']}")
+
+        seen = row["hosts_seen"]
+        coverage = seen.get("coverage", "observed" if seen["observed"] else "none")
+        if coverage == "lost":
+            out.append("  hosts seen: observer lost during the run: hosts listed "
+                       "may be incomplete")
+        elif coverage == "reported":
+            out.append("  hosts seen (reported by a sensor; coverage not confirmed):")
+        elif coverage == "none":
+            out.append("  hosts seen: not observed (no egress observer or sensor in this run)")
+        elif not seen["hosts"]:
+            out.append("  hosts seen: none observed (an egress observer covered this run)")
+        else:
+            out.append("  hosts seen:")
+        if seen["hosts"]:
+            out += [f"    {x['host']} ({_seen_count(x)})"
+                    for x in seen["hosts"]]
+
+        hosts = row["hosts_named"]
+        label = "  hosts the agent's fetch tools named (asked, not seen):"
+        if not hosts["calls"]:
+            out.append(label + " none (this run used no fetch tool)")
+        elif hosts["names"] is None:
+            out.append(label + f" {hosts['calls']:,} call{'s' * (hosts['calls'] != 1)} named hosts: names kept "
+                       "privately (pass --content with the dev store or --data-dir to read them)")
+        elif not hosts["names"]:
+            out.append(label + " none named")
+        else:
+            out.append(label)
+            for name in hosts["names"]:
+                value = name["host"] or "a URL with no readable host"
+                out.append(f"    {value}{_name_suffix(name)}")
+        if hosts["names"] is not None and hosts["unread"]:
+            out.append(f"    {hosts['unread']:,} not read: {hosts['why']}")
+
+    out += [f"Note: {note}" for note in rep["notes"]]
+    out += ["", *_integrity_lines(rep)]
+    out += ["", "Not listed: paths and hosts a shell command names (commands aren't parsed for them); files a run "
+            "read without a file tool."]
+    escaped = [_escaped(line) for line in out]
+    whole_escaped = {_escaped(line) for line in whole}
+    return "\n".join(_wrapped(escaped, whole_escaped))
 
 
 def security_text(rep, config=None, data_dir=None):
@@ -1511,7 +1900,7 @@ def main(argv=None):
     ap.add_argument("--until", type=when, help="an ISO date or time, not included (default: now)")
     ap.add_argument("--tenant", help="this tenant's runs only (default: every tenant's)")
     ap.add_argument("--content", action="store_true", help="with the dev store or --data-dir: read work-done "
-                    "commands (a signed content.accessed record each)")
+                    "commands, and --data's private path and host names (a signed content.accessed record each)")
     ap.add_argument("--prices", metavar="FILE", help="a JSON price table (as `tracekit cost --prices` takes it): "
                     "Work done then shows cost for the models it names; with none it shows tokens only")
     ap.add_argument("--json", action="store_true", help="print the report as one JSON object")
@@ -1521,6 +1910,9 @@ def main(argv=None):
     o.add_argument("--security", action="store_true", help="print a page for a security reviewer: this machine's "
                    "doctor checks (now, not signed), the policy in force, asks and who answered, denies by rule, "
                    "gaps, runs that verify, and what isn't covered")
+    o.add_argument("--data", action="store_true", help="print per run the files changed (the hook's report), paths "
+                   "and hosts the agent's tools named (asked, not seen; names with --content), and hosts an observer "
+                   "saw; never contents or command arguments")
     a = ap.parse_args(argv)
     if a.json and a.share:
         ap.error("argument --share: not allowed with argument --json")
@@ -1542,13 +1934,19 @@ def main(argv=None):
     try:
         cfg = store_config(a.config, a.data_dir)
         dev, notes = not (a.config or a.data_dir), []
-        content = None if a.share or a.security else view.dev_content_source("tracekit report", running, notes.append) if dev else \
+        content = None if a.share or a.security or a.data and not a.content else \
+            view.dev_content_source("tracekit report", running, notes.append) if dev else \
             view.store_content_source(a.data_dir, "tracekit report") if a.content else None
+        if a.content and a.data and content is None:
+            notes.append("content was requested, but its source could not be opened; "
+                         "their arguments could not be read")
         rep = build(cfg, a.since, time.time() if a.until is None else a.until, a.tenant, a.log_vkey,
                     # --share shows no call, so it reads none: each read is a signed content.accessed record
                     content,
                     lambda s: print(f"tracekit report: {s}", file=sys.stderr, flush=True), notes,
-                    prices, a.prices and os.path.basename(a.prices), a.content and not a.security, a.security)
+                    prices, a.prices and os.path.basename(a.prices),
+                    a.content and not a.security and not a.data, a.security,
+                    a.data, a.data and a.content)
     except (OSError, ValueError, StorageCorrupt, StorageUnavailable) as e:
         print(f"tracekit report: {e}", file=sys.stderr)
         return 1
@@ -1557,7 +1955,8 @@ def main(argv=None):
     if a.security:
         rep["security"]["machine"] = machine_security(a.config, a.data_dir)
     print(json.dumps(rep, indent=2) if a.json else share(rep) if a.share else
-          security_text(rep, a.config, a.data_dir) if a.security else text(rep, a.config, a.data_dir, a.content))
+          security_text(rep, a.config, a.data_dir) if a.security else data_text(rep) if a.data else
+          text(rep, a.config, a.data_dir, a.content))
     # as tracekit verify: 1 when the store or a run fails, or a run couldn't be checked
     return int(rep["store"]["verdict"] != "verified" or any(x["verdict"] in ("failed", "error") for x in rep["runs"]))
 
