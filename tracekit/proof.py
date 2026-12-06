@@ -1262,7 +1262,7 @@ def _graded(run_id, records, opened, entry, rv, outcomes, salts):
 # each with its record's salt) and `proof.json` (the author's card). A reviewer's CI verifies the bundle against the base
 # branch's trust.json, opens each opening against its record's signed commitment, and recomputes the card from those
 # alone: nothing in the packet is trusted unless it verifies.
-PACKET_RUNS, PACKET_OPENINGS, PACKET_CARD = "runs.tkb", "openings.json", "proof.json"
+PACKET_RUNS, PACKET_OPENINGS, PACKET_CARD, PACKET_DIR = "runs.tkb", "openings.json", "proof.json", "runs"
 _CLAIM = {"missing": 0, "inconclusive": 1, "partial": 2, "present": 3}   # how much a finding's status claims
 
 
@@ -1348,13 +1348,14 @@ def _packet_link(graded, pr):
             "write content the PR's head has, within the commits' time span"}
 
 
-def _packet_card(runs, rep, openings, pr):
-    """The reviewer-side card of verified `runs` ({run_id: records}) and a packet's `openings`: graded from the records
-    and the openings that open their commitments, nothing else."""
+def _packet_card(runs, reps, openings, pr):
+    """The reviewer-side card of verified `runs` ({run_id: records}, `reps`: run_id -> the report of the bundle that
+    held it) and a packet's `openings`: graded from the records and the openings that open their commitments, nothing
+    else."""
     opened, dropped, salts = _verify_openings(runs, openings)
     graded, results = [], []
     for run_id, records in runs.items():
-        rv, outcomes = _review(records, rep)
+        rv, outcomes = _review(records, reps[run_id])
         got = opened.get(run_id, {})
         entry = {**_entry(run_id, None, rv, 0, records, got, {s: (c, True) for s, c in got.items()}, "packet", None),
                  "bundle": None, "verify_commands": {}}
@@ -1396,6 +1397,20 @@ def _read_json(path):
         return None, f"{os.path.basename(path)} is not valid JSON"
 
 
+def _bundles(packet_dir):
+    """`(name, path)` of each bundle of the packet: `runs.tkb` (one run), else `runs/*.tkb` (several, one run each: a
+    run-set bundle holds every run of the tenant, which a packet of two runs must not hand over). ValueError when
+    there is none."""
+    single = os.path.join(packet_dir, PACKET_RUNS)
+    if os.path.isfile(single):
+        return [(PACKET_RUNS, single)]
+    many = os.path.join(packet_dir, PACKET_DIR)
+    found = sorted(n for n in os.listdir(many) if n.endswith(".tkb")) if os.path.isdir(many) else []
+    if not found:
+        raise ValueError(f"{packet_dir} holds no {PACKET_RUNS} and no {PACKET_DIR}/*.tkb")
+    return [(f"{PACKET_DIR}/{n}", os.path.join(many, n)) for n in found]
+
+
 def build_from_packet(packet_dir, trust, commits=(), repo_dir=None):
     """The reviewer-side card of the packet in `packet_dir`: `runs.tkb` verified offline against the trust config
     `trust` (a path), each opening verified against its record's signed commitment, and the card recomputed from those
@@ -1404,17 +1419,24 @@ def build_from_packet(packet_dir, trust, commits=(), repo_dir=None):
     support."""
     from .why.import_v2 import bundle_records
     pr = _resolve_commits(commits=commits, cwd=repo_dir)[3] if commits else None
-    runs, rep, code = bundle_records(os.path.join(packet_dir, PACKET_RUNS), trust)
-    if code != 0 or not runs:
-        bad = [{"run_id": PACKET_RUNS, "short_id": PACKET_RUNS, "tenant": None, "verdict": "failed",
-                "integrity": rep.integrity, "assurance": rep.assurance.split(";")[0],
-                "failure": _failure_summary(rep, code) if code else "the bundle holds no run"}]
+    runs, reps, bad = {}, {}, []
+    for name, path in _bundles(packet_dir):
+        got, rep, code = bundle_records(path, trust)
+        if code != 0 or not got or any(rid in runs for rid in got):
+            why = (_failure_summary(rep, code) if code else "the bundle holds no run" if not got else
+                   "a run this packet already holds")
+            bad.append({"run_id": name, "short_id": name, "tenant": None, "verdict": "failed",
+                        "integrity": rep.integrity, "assurance": rep.assurance.split(";")[0], "failure": why})
+            continue
+        runs.update(got)
+        reps.update({rid: rep for rid in got})
+    if bad:
         return {"marker": MARKER, "source": "packet", "trust": "the base branch's trust.json", "mode": "reviewer",
                 "label": "verified by CI against the pinned trust", "runs": bad, "link": None,
                 "findings": _grade([], bad, pr, None)}
     openings, why = _read_json(os.path.join(packet_dir, PACKET_OPENINGS))
     openings = (openings or {}).get("openings") if isinstance(openings, dict) else None
-    doc = _packet_card(runs, rep, openings, pr)
+    doc = _packet_card(runs, reps, openings, pr)
     notes = doc["packet"]["notes"]
     if openings is None:
         notes.append(why or f"{PACKET_OPENINGS} holds no openings list: nothing was opened")
@@ -1429,15 +1451,40 @@ def build_from_packet(packet_dir, trust, commits=(), repo_dir=None):
 def _write_packet(out_dir, reader, note, trust, graded, tenant, pr, connect, open_prompts):
     """Write the packet of the verified `graded` runs (one tenant) to `out_dir`. Reads each opening's content and salt
     from the dev signer's vault (a signed `content.accessed` naming this purpose), exports the runs, and computes
-    `proof.json` from the exported records and these openings exactly as a reviewer's CI will."""
+    `proof.json` from the exported records and these openings exactly as a reviewer's CI will. The packet is made in a
+    directory beside `out_dir` and moved in only when whole, so a failure leaves an earlier packet as it was. A run's
+    bundle is its own file (`runs/NNN.tkb` when there are several): a run-set bundle holds every run of the tenant."""
+    out_dir = os.path.abspath(out_dir)
+    os.makedirs(os.path.dirname(out_dir), exist_ok=True)
+    stage = tempfile.mkdtemp(prefix=".tk-packet-", dir=os.path.dirname(out_dir))   # nothing is in place until all is made
+    try:
+        _stage_packet(stage, reader, note, trust, graded, tenant, pr, connect, open_prompts)
+        os.makedirs(out_dir, exist_ok=True)
+        for stale in (PACKET_RUNS, PACKET_DIR):   # the layout of an earlier packet of this directory
+            old = os.path.join(out_dir, stale)
+            if os.path.isdir(old):
+                shutil.rmtree(old)
+            elif os.path.lexists(old):
+                os.unlink(old)
+        for name in sorted(os.listdir(stage)):
+            os.replace(os.path.join(stage, name), os.path.join(out_dir, name))
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def _stage_packet(stage, reader, note, trust, graded, tenant, pr, connect, open_prompts):
     from .why.import_v2 import bundle_records
-    ids = [g["run_id"] for g in graded]
-    os.makedirs(out_dir, exist_ok=True)
-    path = os.path.join(out_dir, PACKET_RUNS)
-    bundle_v2.export(reader, tenant, ids[0], note, path, with_runs=ids[1:])
-    runs, rep, code = bundle_records(path, trust)
-    if code != 0:
-        raise ValueError(f"the exported bundle does not verify: {_failure_summary(rep, code)}")
+    runs, reps = {}, {}
+    if len(graded) > 1:
+        os.makedirs(os.path.join(stage, PACKET_DIR))
+    for i, g in enumerate(graded):
+        path = os.path.join(stage, PACKET_RUNS if len(graded) == 1 else f"{PACKET_DIR}/{i + 1:03d}.tkb")
+        bundle_v2.export(reader, tenant, g["run_id"], note, path)
+        got, rep, code = bundle_records(path, trust)
+        if code != 0:
+            raise ValueError(f"the exported bundle of run {g['run_id'][:12]} does not verify: {_failure_summary(rep, code)}")
+        runs.update(got)
+        reps.update({rid: rep for rid in got})
     openings, client = [], None
     try:
         client = connect()
@@ -1456,9 +1503,9 @@ def _write_packet(out_dir, reader, note, trust, graded, tenant, pr, connect, ope
                 client.close()
             except OSError:
                 pass
-    card = _packet_card(runs, rep, openings, pr)
+    card = _packet_card(runs, reps, openings, pr)
     for name, doc in ((PACKET_OPENINGS, {"format": 1, "openings": openings}), (PACKET_CARD, {"format": 1, "card": card})):
-        bundle_v2.write_atomic(os.path.join(out_dir, name), json.dumps(doc, indent=1).encode("utf-8"))
+        bundle_v2.write_atomic(os.path.join(stage, name), json.dumps(doc, indent=1).encode("utf-8"))
 
 
 def _finding(fid, title, status, confidence, summary, seqs=(), **detail):

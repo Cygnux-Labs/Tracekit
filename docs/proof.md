@@ -56,7 +56,7 @@ The packet is three files:
 
 | File | What it holds |
 |---|---|
-| `runs.tkb` | the linked runs, as the v2 bundle `tracekit export --v2` writes: signed records and salted commitments only |
+| `runs.tkb` | the linked run, as the v2 bundle `tracekit export --v2` writes: signed records and salted commitments only. With several runs, one bundle each in `runs/001.tkb`, `runs/002.tkb` ...: a run-set bundle would hold every run of your signer's tenant |
 | `openings.json` | for each record whose content a finding uses: the run id, the record's `run_seq`, the field (`args`, `paths` or `prompt`), the content, and that record's salt |
 | `proof.json` | the author's card, computed from those alone |
 

@@ -1651,6 +1651,36 @@ class ProofTest(unittest.TestCase):
         with open(os.path.join(out, "openings.json"), encoding="utf-8") as f:
             return json.load(f)["openings"]
 
+    def test_a_packet_of_two_runs_verifies_and_a_failed_write_leaves_the_old_packet(self):
+        repo, rng, sha = self._pr("calc.py", "test_calc.py")
+        a = self._record_session(prompt="Fix calc.py.", steps=[
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"}])
+        b = self._record_session(prompt="Fix the test.", steps=[
+            {"tool": "Edit", "args": {"file_path": "test_calc.py"},
+             "workspace": [_ws_change("modified", "test_calc.py")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"}])
+        out = os.path.join(self.root, "two", "packet")
+        author = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, packet_out=out)
+        self.assertEqual(sorted(os.listdir(out)), ["openings.json", "proof.json", "runs"])
+        self.assertEqual(sorted(os.listdir(os.path.join(out, "runs"))), ["001.tkb", "002.tkb"])
+        trust = view.write_trust(os.path.join(self.root, "pin.json"), view.store_trust(self.cfg)[0])
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual([r["run_id"] for r in card["runs"]], [a, b])
+        self.assertEqual(self._findings(card)["tests"]["status"], "present")
+        self.assertEqual(self._findings(card)["scope"]["status"], "present")
+        self.assertEqual(card["link"]["strength"], "strong")
+        self.assertEqual(len(author["runs"]), 2)
+        # one run, written over it: the old layout goes, and a write that fails leaves the packet it found
+        proof.build(self.cfg, run_ids=[a], connect=self._connect, packet_out=out)
+        self.assertEqual(sorted(os.listdir(out)), ["openings.json", "proof.json", "runs.tkb"])
+        before = open(os.path.join(out, "runs.tkb"), "rb").read()
+        with mock.patch.object(proof.bundle_v2, "export", side_effect=ValueError("disk full")):
+            with self.assertRaises(ValueError):
+                proof.build(self.cfg, run_ids=[b], connect=self._connect, packet_out=out)
+        self.assertEqual(open(os.path.join(out, "runs.tkb"), "rb").read(), before)
+        self.assertEqual(sorted(os.listdir(os.path.dirname(out))), ["packet"])   # no half-made directory beside it
+
     def test_a_packet_opens_no_file_the_pr_does_not_change(self):
         # the PR changes README.md; the agent also writes a README.md outside the repository (a notes folder), a .env
         # beside it and a log: none of their content, and no digest a guess could be tested against, leaves in the packet
