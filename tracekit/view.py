@@ -410,6 +410,16 @@ def _noted(rule, reason):
     return f"noted: {reason}. {NOTE_TAIL}" if rule.get("mode") == "shadow" and reason else reason
 
 
+def _link_words(link):
+    """A run.registered `parent_link` in words: what started the run and how that is known."""
+    if link["basis"] == "ambiguous":
+        return f"one of {len(link['candidates']) + link.get('more', 0)} open calls (ambiguous: the signer could not tell which)"
+    call = f"call {link['tool_call_id']} of run {link['run_id']}"
+    if link["basis"] == "observed":
+        return f"{call} (observed by the signer)"
+    return f"{call} (claimed by the caller, not proven" + ("; the signer saw this run did not start under that run's harness process)" if link.get("contradicted") else ")")
+
+
 def _who(i):
     """An identity record ({scheme, subject, attested, person?}) as text."""
     if not isinstance(i, dict):
@@ -580,7 +590,8 @@ class Translator(observe.Translator):
                 self.analyzes[e["run_id"]] = d["analyzes"], _who(d.get("identity"))
             return [{**self._base(e, rec, "SessionStart"),
                      "source": f"{d.get('signer_isolation')} signer · {_who(d.get('identity'))}"
-                               + (f" · findings about run {d['analyzes']}" if d.get("analyzes") else "")}]
+                               + (f" · findings about run {d['analyzes']}" if d.get("analyzes") else "")
+                               + (f" · started by {_link_words(d['parent_link'])}" if d.get("parent_link") else "")}]
         if t == "input.observed":   # with its kept content when it was read (wanted): what TIPS' lessons read
             kept = self.content.pop((e["run_id"], e.get("run_seq")), None)
             agent, _, rest = str(d.get("source")).partition(":hook-decided:")
@@ -1083,6 +1094,10 @@ def review(records, rep, verdict, outcomes=None):
                 out["analyzes"] = d["analyzes"]
             if d.get("parent_run"):   # the run that started this one: panel 1 shows it under its parent
                 out["parent"] = d["parent_run"]
+            if d.get("parent_link"):   # a call of another run, known by what the signer saw or only by a claim
+                out["parent_link"] = d["parent_link"]
+                if d["parent_link"]["basis"] == "observed":   # only what the signer saw puts it under that run
+                    out["parent"] = d["parent_link"]["run_id"]
         elif t == "policy.decision" and e.get("run_seq") in folds:
             out["retries"] += 1   # the held call's retry with its id (LangGraph): that call
             cur[d.get("tool_use_id")] = cur[(d.get("tool_use_id"), e.get("attempt"))] = folds[e["run_seq"]]

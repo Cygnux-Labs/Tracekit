@@ -14,6 +14,7 @@ import sys
 import socket
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -486,6 +487,20 @@ def ident(pid, uid="4242"):
 
 def proc(pid, exe, start):
     return {"pid": pid, "exe": exe, "start_time": start, "script": None}
+
+
+@unittest.skipUnless(LINUX_PROC, "Linux only")
+class StartedAt(unittest.TestCase):
+    def test_a_process_start_time_reads_as_the_unix_time_it_started(self):
+        before = time.time()
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        started = harness_helper.started_at(harness_helper.start_time(p.pid))
+        self.assertTrue(before - 1.5 <= started <= time.time() + 0.1, (before, started))   # whole-second boot time
+
+    def test_a_start_time_that_is_no_number_is_none(self):
+        self.assertIsNone(harness_helper.started_at(None))
 
 
 @unittest.skipUnless(hasattr(socket, "AF_UNIX") and hasattr(os, "getuid"), "Unix sockets")

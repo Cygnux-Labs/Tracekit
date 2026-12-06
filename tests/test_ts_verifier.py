@@ -1003,6 +1003,23 @@ class Agreement(SignerBundles):
                 self.assertEqual([c for c in ts_verify(bundle, trust)["checks"] if c["check"] == "app approvals"], [line])
                 self.assertEqual(line["status"], "pass" if name in ("as the signer writes it", "beside a gap") else "warn")
 
+    def test_both_verifiers_read_a_parent_link_alike(self):
+        """The kit's vectors: each basis passes with the same line in both; a contradicted claim warns in both."""
+        kit = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kit", "vectors")
+        trust = os.path.join(kit, "trust.json")
+        for slug, status, detail in (("observed", "pass", "1 run(s) record the call that started them: observed 1; 0"),
+                                     ("claimed", "pass", "claimed 1; 0 contradicted"),
+                                     ("ambiguous", "pass", "ambiguous 1; 0 contradicted"),
+                                     ("contradicted", "warn", "claimed 1; 1 contradicted")):
+            with self.subTest(slug):
+                bundle = os.path.join(kit, f"parent-link-{slug}.tkb")
+                _, rep = self.agree(bundle, trust)
+                [line] = [c for c in rep.checks if c["check"] == "parent links"]
+                [theirs] = [c for c in ts_verify(bundle, trust)["checks"] if c["check"] == "parent links"]
+                self.assertEqual(theirs, line)
+                self.assertEqual(line["status"], status)
+                self.assertIn(detail.split(": ")[-1], line["detail"])
+
     def test_both_verifiers_read_ext_spool_alike(self):
         import test_bundle_v2 as b   # the hook's account of an outage as the signer writes it, and in each way it fails
         trust = os.path.join(self.d, "spool-trust.json")
@@ -1558,9 +1575,7 @@ class Agreement(SignerBundles):
         version = v2.READS   # the newest format version it reads (test_the_verifier_is_the_package_version)
         for c, out in zip(cases, reports):
             with self.subTest(c["name"]):
-                ok, how = kit.score(c, {"exit": out["exit_code"], "verdict": kit.verdict(out["integrity"]),
-                                        "level": out["assurance"].split(";")[0].strip() if out["exit_code"] == 0 else None,
-                                        "failed": [x["check"] for x in out["checks"] if x["status"] == "fail"]}, version)
+                ok, how = kit.score(c, kit.read(out), version)
                 self.assertTrue(ok or c.get("proposed"), how)
 
     def test_a_certified_key_no_pinned_issuer_signed_fails_keys_in_both(self):

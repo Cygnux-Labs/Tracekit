@@ -114,6 +114,14 @@
   "kit/vectors/open-tamper-after.tkb": "3f04daad25e340141003dec1c5f659267c059e20ad2bf636663699c51e9428dc",
   "kit/vectors/open-tamper-before.tkb": "1f7866ca6dafdc640ee99df302a4082c3df9dd8992226c6930c823cb1914cff1",
   "kit/vectors/operator-witness.tkb": "7e2b63e120f9bcab3ca3a67298570d44a6458911db52b5b4ac24a69b716dcd73",
+  "kit/vectors/parent-link-ambiguous-more.tkb": "4b15d5968e4f13a14b8372b2daab65f8eeab451a38531d984d01cbc60a4c570c",
+  "kit/vectors/parent-link-ambiguous.tkb": "f66c72fb7e002384f636753245fff2eae19f104b8fc0e509ae7729dfee522251",
+  "kit/vectors/parent-link-claimed.tkb": "399640c2d4b19b55756b36a740f924abb3b93ee65323ee7b8f04b391aa995845",
+  "kit/vectors/parent-link-contradicted.tkb": "59d33a0c66de4a50473f9af3d19d33804e7d08894ce930d1c5baa5a057a87734",
+  "kit/vectors/parent-link-more-short.tkb": "32bf6d32f574fd1622782c0002cc988f917ad89cbc86f77c915fec09be77206c",
+  "kit/vectors/parent-link-observed-contradicted.tkb": "f5614fa5275406b6216b313168fa2a3ce3d42ee7cd71e53ba0f657c90693c9e2",
+  "kit/vectors/parent-link-observed.tkb": "ee02f4b24ef9330fdfb04b13cd3e61e0d2d81464f8244667550b0b7207fa98d0",
+  "kit/vectors/parent-link-one-candidate.tkb": "28a2a0d487424d47a94f81cc85d11780f96951fd24ca160783ccd13009dd2575",
   "kit/vectors/retire-self-signed.tkb": "c33f9ed5549c282c2f5fddb0ac8177497e44b4621890371a1f1e735a77db89f5",
   "kit/vectors/review-outside-findings-run.tkb": "ce516ebc20da616e35560775bbf86a1cac8ef16cad20e82e67b8ae3d553a2d8e",
   "kit/vectors/rotated.tkb": "d2c0a1877a943d67206f753e1cfd0f33e4698699602450681df002ae88a37a7c",
@@ -1123,6 +1131,106 @@
    "level": "witnessed",
    "failed_check": null,
    "decided_by": "§9 (ext.spool.window, ext.spool.event: non-critical, a warning when the account doesn't add up)"
+  },
+  {
+   "name": "a run.registered with an observed parent_link",
+   "input": "kit/vectors/parent-link-observed.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 0,
+   "verdict": "VERIFIED",
+   "level": "witnessed",
+   "failed_check": null,
+   "decided_by": "§3 (run.registered: parent_link, format 1.9), §11 step 6",
+   "needs": "1.9.0"
+  },
+  {
+   "name": "a run.registered with a claimed parent_link",
+   "input": "kit/vectors/parent-link-claimed.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 0,
+   "verdict": "VERIFIED",
+   "level": "witnessed",
+   "failed_check": null,
+   "decided_by": "§3 (run.registered: parent_link, format 1.9), §11 step 6",
+   "needs": "1.9.0"
+  },
+  {
+   "name": "a run.registered with an ambiguous parent_link",
+   "input": "kit/vectors/parent-link-ambiguous.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 0,
+   "verdict": "VERIFIED",
+   "level": "witnessed",
+   "failed_check": null,
+   "decided_by": "§3 (run.registered: parent_link, format 1.9), §11 step 6",
+   "needs": "1.9.0"
+  },
+  {
+   "name": "an ambiguous parent_link of 16 candidates and `more`",
+   "input": "kit/vectors/parent-link-ambiguous-more.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 0,
+   "verdict": "VERIFIED",
+   "level": "witnessed",
+   "failed_check": null,
+   "decided_by": "§3 (run.registered: parent_link, format 1.9), §11 step 6",
+   "needs": "1.9.0"
+  },
+  {
+   "name": "a run.registered with a contradicted claimed parent_link: a warning",
+   "input": "kit/vectors/parent-link-contradicted.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 0,
+   "verdict": "VERIFIED",
+   "level": "witnessed",
+   "failed_check": null,
+   "decided_by": "§3 (run.registered: parent_link), §11 step 6 (a contradicted claim is a warning, as a gap is)",
+   "needs": "1.9.0",
+   "warns": [
+    "parent links"
+   ]
+  },
+  {
+   "name": "an ambiguous parent_link that lists one call",
+   "input": "kit/vectors/parent-link-one-candidate.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 1,
+   "verdict": "FAILED",
+   "level": null,
+   "failed_check": [
+    "signatures",
+    "run chain"
+   ],
+   "decided_by": "§3 (run.registered: parent_link), §11 step 6",
+   "needs": "1.9.0"
+  },
+  {
+   "name": "an observed parent_link marked contradicted",
+   "input": "kit/vectors/parent-link-observed-contradicted.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 1,
+   "verdict": "FAILED",
+   "level": null,
+   "failed_check": [
+    "signatures",
+    "run chain"
+   ],
+   "decided_by": "§3 (run.registered: parent_link), §11 step 6",
+   "needs": "1.9.0"
+  },
+  {
+   "name": "an ambiguous parent_link with `more` and fewer than 16 candidates",
+   "input": "kit/vectors/parent-link-more-short.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 1,
+   "verdict": "FAILED",
+   "level": null,
+   "failed_check": [
+    "signatures",
+    "run chain"
+   ],
+   "decided_by": "§3 (run.registered: parent_link), §11 step 6",
+   "needs": "1.9.0"
   },
   {
    "name": "an unknown field in an open definition (error-data)",

@@ -802,6 +802,17 @@ def _project(cwd):
     return {"project": d}
 
 
+_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+
+
+def _parent_claim():
+    """The run and call the environment says started this agent (TRACEKIT_PARENT_RUN and TRACEKIT_PARENT_CALL, set by
+    whatever launched it), as register_run's `parent_claim`: the signer records it as a claim, never as proven. None
+    unless both are ids."""
+    run, call = os.environ.get("TRACEKIT_PARENT_RUN", ""), os.environ.get("TRACEKIT_PARENT_CALL", "")
+    return {"run_id": run, "tool_call_id": call} if _ID.fullmatch(run) and _ID.fullmatch(call) else None
+
+
 def _register(client, path, prev=None, offsets=None, continues=True):
     """A new run for the session whose state was `prev` (None: its first), keeping its transcript and where the
     earlier run was last seen open in it (`offsets` in place of that). `continues`: the session had a run before (an
@@ -809,7 +820,8 @@ def _register(client, path, prev=None, offsets=None, continues=True):
     partial."""
     version = os.environ.get("CLAUDE_CODE_VERSION") if AGENT == "claude-code" else None
     out = client.register_run({"agent": {"name": AGENT, **({"version": version[:64]} if version else {})},
-                               **({"continues": True} if continues else {})})
+                               **({"continues": True} if continues else {}),
+                               **({"parent_claim": claim} if (claim := _parent_claim()) else {})})
     # lean: any process of the agent's uid can read and use this token (another uid cannot); binding runs to the
     # harness's processes (a root-owned harness helper) narrows that
     st = {"run_id": out["run_id"], "run_token": out["run_token"], "fail_modes": out.get("fail_modes") or {},
