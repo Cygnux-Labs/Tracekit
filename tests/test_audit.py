@@ -1335,6 +1335,83 @@ class TestAudit(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out)["agents"], {"gemini": {"folder": str(tmp), "calls": 5, "sessions": 2}})
 
+    def _clear_agent_env(self):
+        for k in ("QWEN_RUNTIME_DIR", "QWEN_HOME", "CLINE_DIR", "CLINE_DATA_DIR", "CLINE_SESSION_DATA_DIR",
+                  "CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME", "CODEX_HOME", "XDG_DATA_HOME"):
+            os.environ.pop(k, None)
+
+    def test_with_no_root_gemini_normal_and_sandbox_folders_are_both_read(self):
+        """#1332: with no ROOT, audit reads both ~/.gemini/tmp and ~/.cache/.gemini/tmp and lists both folders."""
+        home = self.root / "home"
+        normal = home / ".gemini" / "tmp"
+        sandbox = home / ".cache" / ".gemini" / "tmp"
+        _write_jsonl(normal / "proj-a" / "chats" / "session-2026-11-12T10-00-aaaaaaaa.jsonl", [
+            {"sessionId": "s-normal"}, _gemini_msg("m1", [("c1", "run_shell_command", {"command": "ls"})])])
+        _write_jsonl(sandbox / "proj-b" / "chats" / "session-2026-11-12T11-00-bbbbbbbb.jsonl", [
+            {"sessionId": "s-sandbox"},
+            _gemini_msg("m1", [("c2", "run_shell_command", {"command": "rm -rf /"})])])
+        with mock.patch.dict(os.environ, _home(home)):
+            self._clear_agent_env()
+            self.assertEqual(audit.gemini_root(), str(normal))
+            self.assertEqual(audit.gemini_roots(), [str(normal), str(sandbox)])
+            code, out, err = _run("--json")
+            text = _run()[1]
+            helped = io.StringIO()
+            with contextlib.redirect_stdout(helped), self.assertRaises(SystemExit):
+                cli.main(["audit", "--help"])
+        self.assertEqual(code, 0, err)
+        report = json.loads(out)
+        self.assertEqual(report["agents"], {"gemini": {"folder": [str(normal), str(sandbox)], "calls": 2,
+                                                       "sessions": 2}})
+        self.assertEqual({c["session"] for c in report["calls"]}, {"s-normal", "s-sandbox"})
+        self.assertEqual((report["counts"]["allow"], report["counts"]["deny"]), (1, 1))
+        self.assertIn(f"\nread: gemini ({normal}, {sandbox}): 2 calls in 2 sessions\n", text)
+        self.assertIn("~/.cache/.gemini/tmp", " ".join(helped.getvalue().split()))
+
+    def test_with_no_root_gemini_sandbox_folder_alone_is_read(self):
+        """#1332: when only ~/.cache/.gemini/tmp exists, audit reads it and exits 0."""
+        home = self.root / "home"
+        sandbox = home / ".cache" / ".gemini" / "tmp"
+        _write_jsonl(sandbox / "proj" / "chats" / "session-2026-11-12T11-00-bbbbbbbb.jsonl", [
+            {"sessionId": "s-sandbox"}, _gemini_msg("m1", [("c1", "read_file", {"file_path": "README.md"})])])
+        with mock.patch.dict(os.environ, _home(home)):
+            self._clear_agent_env()
+            code, out, err = _run("--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["agents"], {"gemini": {"folder": str(sandbox), "calls": 1, "sessions": 1}})
+
+    def test_gemini_cli_home_moves_both_normal_and_sandbox_folders(self):
+        """#1332: GEMINI_CLI_HOME moves both .gemini/tmp and .cache/.gemini/tmp (gemini-cli homedir + getGlobalRuntimeDir)."""
+        cli_home = self.root / "gcli-home"
+        normal = cli_home / ".gemini" / "tmp"
+        sandbox = cli_home / ".cache" / ".gemini" / "tmp"
+        _write_jsonl(normal / "proj-a" / "chats" / "session-2026-11-12T10-00-aaaaaaaa.jsonl", [
+            {"sessionId": "s-normal"}, _gemini_msg("m1", [("c1", "read_file", {"file_path": "a.py"})])])
+        _write_jsonl(sandbox / "proj-b" / "chats" / "session-2026-11-12T11-00-bbbbbbbb.jsonl", [
+            {"sessionId": "s-sandbox"}, _gemini_msg("m1", [("c2", "run_shell_command", {"command": "ls"})])])
+        with mock.patch.dict(os.environ, _home(self.root / "empty")):
+            self._clear_agent_env()
+            os.environ["GEMINI_CLI_HOME"] = str(cli_home)
+            self.assertEqual(audit.gemini_root(), str(normal))
+            self.assertEqual(audit.gemini_roots(), [str(normal), str(sandbox)])
+            code, out, err = _run("--json")
+        self.assertEqual(code, 0, err)
+        report = json.loads(out)
+        self.assertEqual(report["agents"], {"gemini": {"folder": [str(normal), str(sandbox)], "calls": 2,
+                                                       "sessions": 2}})
+        self.assertEqual({c["session"] for c in report["calls"]}, {"s-normal", "s-sandbox"})
+
+    def test_with_no_root_missing_gemini_normal_and_sandbox_folders_exits_2(self):
+        """#1332: a home with neither normal nor sandbox Gemini folder (and no other agent's) exits 2."""
+        home = self.root / "empty-home"
+        home.mkdir()
+        with mock.patch.dict(os.environ, _home(home)):
+            self._clear_agent_env()
+            code, out, err = _run("--json")
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("no coding-agent sessions found", err)
+
     def _qwen_sessions(self) -> Path:
         """The recorded Qwen Code 0.27.4 sessions (tests/data/audit/qwen-code-0.27.4), copied to <root>/.qwen."""
         dst = self.root / ".qwen"

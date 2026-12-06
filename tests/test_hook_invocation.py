@@ -8,12 +8,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from tracekit import __version__, agent_hooks, client, hook, install  # noqa: E402
+from tracekit.integrations import hook_client  # noqa: E402
 from tracekit.locking import lock_file, unlock_file  # noqa: E402
 
 MARKER = "SHADOWED-TRACEKIT-RAN"
@@ -70,6 +72,36 @@ class ClearText(unittest.TestCase):
     def test_the_command_names_its_tree_in_clear_text_and_runs_from_any_path(self):
         """Review of #628: doctor took a `"` off the end of every word of a POSIX command, so a tree whose name ends
         in one was misread."""
+        self.check_clear_text_and_any_path()
+
+    @unittest.skipUnless(install.HELPER_PLATFORM, "the helper is for macOS and Linux")
+    def test_a_helper_listening_in_the_ambient_runtime_dir_does_not_answer_for_the_tree(self):
+        """The first run of the test above found no helper in the session's runtime dir and started one (the real
+        code's); a later run, or a developer's own helper, answered the next tree's call with the real hook ("hook
+        payload has no session_id")."""
+        from tracekit.integrations import hook_helper   # no fcntl on Windows
+        scratch = tempfile.mkdtemp(dir="/tmp")   # short path: macOS caps socket paths at 104 bytes
+        self.addCleanup(shutil.rmtree, scratch, True)
+        run = os.path.join(scratch, "run")
+        os.makedirs(run, 0o700)
+        env = mock.patch.dict(os.environ, {
+            "TRACEKIT_RUNTIME_DIR": run, "HOME": os.path.join(scratch, "home"),
+            "XDG_DATA_HOME": os.path.join(scratch, "data"), "PYTHONPATH": ROOT})
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(hook_helper.stop, run)
+        serve = ("import sys; sys.path.insert(0, sys.argv[1]); "
+                 "from tracekit.integrations.hook_helper import serve; serve()")
+        subprocess.Popen([sys.executable, "-I", "-c", serve, ROOT], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        for _ in range(600):
+            if hook_helper.listening(run):
+                break
+            time.sleep(0.05)
+        self.assertTrue(hook_helper.listening(run), "the helper did not start")
+        self.check_clear_text_and_any_path()
+
+    def check_clear_text_and_any_path(self):
         from tracekit import doctor
         for name in ("it's a \"tree\" $HOME", 'ends in a quote "'):
             tree = self.tree(name)
@@ -78,7 +110,8 @@ class ClearText(unittest.TestCase):
                 cmd = install._hook_command(install.V2_HOOK, args=("PreToolUse",))
                 self.assertNotIn("base64", cmd)
                 self.assertIn("from tracekit.integrations.claude_code import _entry", cmd)
-                p = subprocess.run(cmd, shell=True, input="{}", capture_output=True, text=True, timeout=60)
+                p = subprocess.run(cmd, shell=True, input="{}", capture_output=True, text=True, timeout=60,
+                                   env={**os.environ, hook_client.ON: "0"})   # the tree's own hook, whoever listens
                 self.assertEqual((p.returncode, p.stdout.strip()),
                                  (0, f"ran PreToolUse {tree} {[tree, 'PreToolUse']}"), p.stderr)
                 self.assertEqual(doctor._probe_target(doctor._hook_argv(cmd)), (sys.executable, tree))   # D-VERSIONS

@@ -2935,6 +2935,14 @@ REASONING = {"type": "reasoning", "summary": [{"type": "summary_text", "text": "
 SAID = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Listing the files."}]}
 CALL = {"type": "function_call", "name": "exec_command", "arguments": json.dumps({"cmd": "ls -la", "yield_time_ms": 10}),
         "call_id": "call_1"}
+def turn(model):
+    return {"timestamp": "t", "type": "turn_context", "payload": {"model": model}}
+
+
+def rollout_items(*items):
+    return [{"timestamp": "t", "type": "response_item", "payload": i} for i in items]
+
+
 ROLLOUT = [{"timestamp": "t", "type": "session_meta", "payload": {"id": "cx-s"}},
            {"timestamp": "t", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [
                {"type": "input_text", "text": "list the files"}]}},
@@ -3148,12 +3156,14 @@ class WhatTheModelSaid(HarnessCase):
         for hook in case["hooks"]:
             if hook["hook_event_name"] == "PostToolUse":   # the call has completed: its rollout line is written
                 self.transcript(items.pop(0))
-            self.assertEqual(self.hook("codex", dict(hook, transcript_path=path))[0], 0)
+            self.assertEqual(self.hook("codex", dict(hook, transcript_path=path, model="gpt-payload"))[0], 0)
         self.assertEqual(self.uses(), [{"id": h["tool_use_id"], "name": "Bash", "executed_by": "client",
                                         "args_source": "coerced", "args_digest": event_hash(
                                             {"tool": "Bash", "args": h["tool_input"]})}
                                        for h in case["hooks"] if h["hook_event_name"] == "PreToolUse"])
         self.assertTrue(all("content_digest" not in f for f in self.frames if "tool_uses" in f))   # nothing said
+        turn = next(e["payload"]["model"] for e in case["rollout"] if e["type"] == "turn_context")
+        self.assertEqual({f["model"] for f in self.frames if "tool_uses" in f}, {turn})   # the turn's, not the hook's
         recs, final = self.closed(case["hooks"][0]["session_id"], case["hooks"][0])
         self.assertEqual([t for t in recs if t.startswith("reconcile.")], [])
         self.assertEqual(final["coverage"]["reconciled"], 2)
@@ -3259,6 +3269,63 @@ class WhatTheModelSaid(HarnessCase):
         self.assertEqual(self.hook("codex", pre)[0], 0)
         self.assertEqual([len(f["tool_uses"]) for f in self.frames], [128, 2])
         self.assertEqual([u["id"] for u in self.uses()], [f"exec-{n}" for n in range(130)])
+    def test_a_codex_response_read_at_a_session_end_names_its_turns_model(self):
+        """#1311: Codex's SessionEnd payload has no model, and it is the hook that reads the last response."""
+        self.serve()
+        path = self.transcript(ROLLOUT[0], turn("gpt-turn"), ROLLOUT[1])
+        end = {"session_id": "cx-end", "transcript_path": path, "cwd": self.d, "hook_event_name": "SessionEnd",
+               "reason": "exit"}
+        self.assertEqual(self.hook("codex", dict(end, hook_event_name="UserPromptSubmit", prompt="list the files",
+                                                 model="gpt-payload"))[0], 0)
+        self.transcript(*ROLLOUT[2:])
+        self.assertEqual(self.hook("codex", end)[0], 0)
+        self.assertEqual([f["model"] for f in self.frames], ["gpt-turn"])
+
+    def test_a_codex_response_names_the_model_of_its_own_turn(self):
+        self.serve()
+        first = [turn("gpt-a"), ROLLOUT[1], *rollout_items(REASONING, SAID, CALL),
+                 *rollout_items({"type": "function_call_output", "call_id": "call_1", "output": "a.txt"}), turn("gpt-b")]
+        second = [ROLLOUT[1], *rollout_items(SAID, dict(CALL, call_id="call_2"))]
+        for sid, reads in (("cx-turns-1", [first + second]), ("cx-turns-2", [first, second])):
+            with self.subTest(sid):
+                path = os.path.join(self.d, f"{sid}.jsonl")
+                for n, entries in enumerate(reads):
+                    with open(path, "ab") as f:
+                        f.write(b"".join(map(line, entries)))
+                    pre = {"session_id": sid, "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {
+                        "command": "ls"}, "tool_use_id": "call_2" if n == len(reads) - 1 else "call_1",
+                           "transcript_path": path, "model": "gpt-payload"}
+                    self.assertEqual(self.hook("codex", pre)[0], 0)
+                self.assertEqual([f["model"] for f in self.frames], ["gpt-a", "gpt-b"])
+                self.frames.clear()
+
+    def test_a_codex_rollout_naming_no_model_uses_the_hooks_and_remembers_it(self):
+        self.serve()
+        path = self.transcript(*ROLLOUT[:2])
+        end = {"session_id": "cx-nomodel", "transcript_path": path, "cwd": self.d, "hook_event_name": "SessionEnd",
+               "reason": "exit"}
+        self.assertEqual(self.hook("codex", dict(end, hook_event_name="UserPromptSubmit", prompt="list the files",
+                                                 model="gpt-payload"))[0], 0)
+        self.transcript(*ROLLOUT[2:])
+        self.assertEqual(self.hook("codex", end)[0], 0)
+        self.assertEqual([f["model"] for f in self.frames], ["gpt-payload"])
+        # a turn_context whose model is no name names none: the fallback holds
+        self.assertEqual([m for _, m in harness_hooks._responses([turn({"x": 1}), *rollout_items(SAID)], {})], [None])
+
+    def test_the_cursor_keeps_a_models_first_128_characters_as_the_signed_record_does(self):
+        """A long model name, in a turn_context or a payload, kept whole made the state file as long, rewritten on
+        every hook of the session."""
+        self.serve()
+        sid = "cx-long-model"
+        path = self.transcript(ROLLOUT[0], turn("t" * 300_000), *ROLLOUT[1:])
+        self.assertEqual(self.hook("codex", {"session_id": sid, "transcript_path": path, "cwd": self.d,
+                                             "hook_event_name": "UserPromptSubmit", "prompt": "list the files",
+                                             "model": "p" * 300_000})[0], 0)
+        self.assertEqual([f["model"] for f in self.frames], ["t" * 128])
+        state = claude_code._state(sid, "said")
+        [cursor] = claude_code._load(state)["paths"].values()
+        self.assertEqual((cursor["turn"], cursor["model"]), ("t" * 128, "p" * 128))
+        self.assertLess(os.path.getsize(state), 4096)
 
     def test_codex_returning_to_a_rollout_reads_only_new_messages(self):
         """A path-switch regression for linked Codex call IDs; the native sub-agent recording is Open Interpreter."""
