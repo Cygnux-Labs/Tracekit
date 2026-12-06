@@ -1270,10 +1270,10 @@ class ProofTest(unittest.TestCase):
         self._record_session(prompt="Newest open run.", steps=[{"tool": "Read", "args": {"file_path": "c.py"}}], close=False)
         real_read = proof._read_vault
 
-        def fake_read(records, connect):
+        def fake_read(records, connect, salts=None):
             if records and records[0]["event"]["run_id"] == rid_unreadable:
                 return {}, {}, "refused", "denied"
-            return real_read(records, connect)
+            return real_read(records, connect, salts)
 
         notes = []
         with mock.patch.object(proof, "_read_vault", side_effect=fake_read):
@@ -1410,8 +1410,8 @@ class ProofTest(unittest.TestCase):
         rid_best_2 = self._record_session(
             prompt="Overlap 2 files.",
             steps=[{"tool": "Edit", "args": {"file_path": "calc.py"},
-                    "workspace": [_ws_change("modified", "/workspace/repo/src/calc.py"),
-                                  _ws_change("modified", "/workspace/repo/tests/test_calc.py")]}],
+                    "workspace": [_ws_change("modified", "src/calc.py"),
+                                  _ws_change("modified", "tests/test_calc.py")]}],
         )
         rid_mid_1 = self._record_session(
             prompt="Overlap 1 mid.",
@@ -1523,7 +1523,7 @@ class ProofTest(unittest.TestCase):
         git("checkout", "-b", "feat/pr")
         for name in files:
             with open(os.path.join(repo, name), "w", encoding="utf-8") as f:
-                f.write(f"# {name}\n")
+                f.write("x")   # what _ws_change's digest stands for
             git("add", name)
         git("commit", "-m", "Change files")
         return repo, "main..feat/pr", git("rev-parse", "HEAD")
@@ -1592,7 +1592,7 @@ class ProofTest(unittest.TestCase):
         self._record_session(prompt="Unrelated.", steps=[
             {"tool": "Edit", "args": {"file_path": "other.py"}, "workspace": [_ws_change("modified", "other.py")]}])
         b = self._record_session(prompt="Fix the test.", steps=[
-            {"tool": "Edit", "args": {"file_path": "t.py"}, "workspace": [_ws_change("modified", "/w/test_calc.py")]}])
+            {"tool": "Edit", "args": {"file_path": "t.py"}, "workspace": [_ws_change("modified", "test_calc.py")]}])
         doc = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect)
         self.assertEqual([r["run_id"] for r in doc["runs"]], [a, b])
         self.assertEqual(doc["match"]["by"], "files")
@@ -1605,6 +1605,33 @@ class ProofTest(unittest.TestCase):
             weak = proof.build(self.cfg, connect=self._connect, **kw)["link"]
             self.assertEqual(weak["strength"], "weak")
         self.assertEqual(proof.build(self.cfg, run_ids=[a], connect=self._connect)["link"]["by"], "run")
+
+    def test_a_run_that_wrote_other_content_than_the_pr_has_is_no_scope_and_a_weak_link(self):
+        # a decoy: the run wrote calc.py with other content than the PR's head holds (the digest is a commitment)
+        repo, rng, sha = self._pr("calc.py")
+        self._record_session(prompt="Fix calc.py.", steps=self._pr_steps(sha, [
+            {"tool": "Edit", "args": {"file_path": "calc.py"},
+             "workspace": [_ws_change("modified", "calc.py", b"something else")]}]), final_text="Done.")
+        doc = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect)
+        scope = self._findings(doc)["scope"]
+        self.assertEqual((scope["status"], scope["different"]), ("missing", ["calc.py"]))
+        self.assertIn("the PR's content of `calc.py` is not what a run last wrote", scope["summary"])
+        self.assertEqual(doc["link"]["strength"], "weak")
+        # the reviewer's CI comes to the same, from the packet alone
+        out = os.path.join(self.root, "decoy-packet")
+        proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, packet_out=out)
+        trust = view.write_trust(os.path.join(self.root, "pin.json"), view.store_trust(self.cfg)[0])
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(self._findings(card)["scope"]["status"], "missing")
+        self.assertEqual(card["link"]["strength"], "weak")
+        self.assertTrue(proof.failing(card))
+
+    def test_a_run_still_open_when_exported_makes_the_record_partial(self):
+        rid = self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "ls"}}], close=False)
+        doc = proof.build(self.cfg, run_ids=[rid], include_open=True, connect=self._connect)
+        record = self._findings(doc)["record"]
+        self.assertEqual(record["status"], "partial")
+        self.assertIn("still open when exported", record["summary"])
 
     def test_scope_names_a_file_the_ask_named_that_the_pr_does_not_change(self):
         repo, rng, sha = self._pr("calc.py")
@@ -2022,11 +2049,14 @@ class ProofCommitMatchingInputTests(unittest.TestCase):
                 self.assertFalse(proof._has_git_commit(cmd))
         self.assertEqual(
             proof._overlapping_files(
-                ["/workspace/proj/src/calc.py", "xcalc.py", r"C:\repo\tests\test_calc.py"],
-                ["src/calc.py", "tests/test_calc.py", "README.md"],
+                ["src/calc.py", "xcalc.py", "./tests/test_calc.py", "/elsewhere/proj/README.md", "/nowhere/src/calc.py"],
+                {"files": ["src/calc.py", "tests/test_calc.py", "README.md", "calc.py"], "top": "/work/proj"},
             ),
-            ["src/calc.py", "tests/test_calc.py"],
+            ["src/calc.py", "tests/test_calc.py"],   # exact repository-relative paths: no suffix match
         )
+        self.assertEqual(proof._rel("/work/proj/src/calc.py", "/work/proj"), "src/calc.py")
+        self.assertIsNone(proof._rel("/work/projx/src/calc.py", "/work/proj"))
+        self.assertIsNone(proof._rel("../outside.py", "/work/proj"))
 
     def test_missing_or_malformed_git_grammar_returns_false(self):
         with tempfile.TemporaryDirectory() as empty_dir:
