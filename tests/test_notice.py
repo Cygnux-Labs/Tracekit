@@ -1485,6 +1485,26 @@ class Channels(unittest.TestCase):
                 self.assertTrue(self.wait(lambda: len(delivered) == 2))
                 wait.assert_not_called()
 
+    def test_the_records_of_one_put_go_out_in_one_message_however_fast_the_sender_wakes(self):
+        """The sender's thread woke on the first record of a put and sent it alone, so a channel told one message of
+        four sentences or four messages by timing (#1308's CI)."""
+        sent = []
+        s = self.sender("slack", "http://127.0.0.1:9/x")
+        s._send = lambda body: sent.append(json.loads(body)) or 200
+        q = s._q
+        put = q.put_nowait
+
+        def put_then_let_the_sender_wake(item):
+            put(item)
+            for _ in range(10):   # the sender takes the first record when it can; a lock it waits on holds it
+                if q.empty():
+                    break
+                time.sleep(0.05)
+        q.put_nowait = put_then_let_the_sender_wake
+        s.put([decision("deny", ["TK-S004"], tool="Read"), decision("deny", ["TK-S004"], tool="Read", tid="t2", did="d2")])
+        self.assertTrue(self.wait(lambda: sent))
+        self.assertEqual([len(body) for body in sent], [2])
+
     def test_view_url_sets_remote_channel_links_without_token_and_keeps_feed_local(self):
         home = tempfile.mkdtemp(dir=self.dir)
         self.addCleanup(shutil.rmtree, home, True)
@@ -1961,6 +1981,7 @@ class Config(unittest.TestCase):
             "",
             "http://view.example.org/",
             "http://127.0.0.1:7778/",
+            # agent-flow:allow-secret: the next line is a fake the loader must refuse
             "https://user:secretpass@view.example.org/",
             "https://alice@view.example.org/",
             "https://view.example.org/?token=secret123",
