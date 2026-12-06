@@ -322,9 +322,16 @@ LAYER_WORDS = {"L1": "the run's state writes", "L2": "the signer's decisions", "
 
 def coverage_words(cov, provider_run=None):
     """What saw this run's calls and how they matched, from run.final's coverage: for a person, the layers and
-    kinds stay on the row for its tooltip."""
-    seen = " and ".join(LAYER_WORDS.get(x, x) for x in cov.get("layers") or []) or "nothing"
-    return (f"calls seen through {seen} · {cov.get('reconciled', 0)} matched between them"
+    kinds stay on the row for its tooltip. Calls are matched against the model's own tool requests (L3): without them,
+    and with nothing flagged unmatched, there was nothing to match against, which "0 matched between them" would read
+    as a result (#1206)."""
+    layers = cov.get("layers") or []
+    seen = " and ".join(LAYER_WORDS.get(x, x) for x in layers)
+    said = (f"calls seen through {seen} · {cov.get('reconciled', 0)} matched between them"
+            if "L3" in layers or cov.get("unreconciled")
+            else f"calls seen only through {seen}, so there was nothing to match them against" if layers
+            else "nothing recorded what saw the calls")
+    return (said
             + "".join(f" · {n} not matched ({GAP_WORDS.get('reconcile.' + k) or GAP_WORDS.get(k, k)})" for k, n in sorted((cov.get("unreconciled") or {}).items()))
             + (f" · {provider_run} run by the model provider" if provider_run else ""))
 
@@ -1733,16 +1740,18 @@ class StoreFeed:
                 "FINDING"), "v2": {"finding": v, "cites": f["cites"]}})
         actions, readable = findings_v2.monitorability(out["coverage"]["verdict"])
         cov = out["coverage"]["verdict"]
-        # each check that could not run, in words (its reason code is the tooltip)
-        gaps = [{"rule": r, "code": g["reason"], "n": g["n"],
+        # each check that could not run, in words: its title leads, its rule and reason code are the tooltip
+        gaps = [{"rule": r, "title": findings_v2.TITLES.get(r, r), "code": g["reason"], "n": g["n"],
                  "text": findings_v2.REASONS.get(g["reason"], (g["reason"],))[0]}
                 for r, c in cov["checks"].items() for g in c["not_checkable"]]
         said = out["summary"].split(": ", 1)[1]
         if gaps:   # "no problems found" only when every check could run
             said = said.replace("no problems found", "nothing found in what could be checked")
+        # the counts too, for the review's plain reasoning line (monitorability stays its tooltip)
         line = {"line": said, "not_checkable": gaps, "monitorability": (
             f"reasoning readable before {readable} of {actions} actions · "
-            + ", ".join(f"{k} {n}" for k, n in cov["reasoning"].items()))}
+            + ", ".join(f"{k} {n}" for k, n in cov["reasoning"].items())),
+            "reasoning": {"actions": actions, "readable": readable, "forms": cov["reasoning"]}}
         told = findings_text.said_vs_did(out)   # the run page's first line, as `tracekit last` prints it
         if told:
             i, line["said"] = told
