@@ -563,6 +563,12 @@ def _stricter(a, b):
     return d
 
 
+def _decision_reasons(big, flag_reasons):
+    """Oversize/engine reasons followed by a flag's reasons, once each."""
+    reasons = list(dict.fromkeys([*big.get("reasons", ()), *flag_reasons]))
+    return {**big, **({"reasons": reasons} if reasons else {})}
+
+
 def _carry(policy, d, b):
     """Decision `d` with what a reading `b` that doesn't decide the call still says of the run: its run condition rules
     waiting on labels (`when`) and its rules that set a label a run condition reads (as a flag: the call runs, and the
@@ -3930,8 +3936,8 @@ class SignerService:
                 commitment = self._commit(did, digest) if digest else None
                 d = dict(data, decision_id=did, nonce=secrets.token_hex(16), decision=verdict, rule_ids=rule_ids,
                          **({"args_commitment": commitment} if commitment else {}),
-                         **({"incident_id": iid} if iid else {}), **big,
-                         **({"reasons": list(flag_reasons)} if verdict == "flag" and flag_reasons else {}))
+                         **({"incident_id": iid} if iid else {}),
+                         **_decision_reasons(big, flag_reasons if verdict == "flag" else ()))
                 call = {"tool_call_id": tcid, "attempt": attempt, "decision": verdict, "rule_ids": rule_ids,
                         "decision_id": did, "commitment": commitment, "dotenv": dotenv, "tool": tool,
                         "via": holder[0], "caller": holder[1], "nondeterministic": bool(data.get("nondeterministic")),
@@ -3989,6 +3995,9 @@ class SignerService:
             if d["decision"] == "flag" and (shadow := [i for i in d["rule_ids"] if i in self.policy.shadow]):
                 out["recorded"] = shadow   # rules in shadow that would hold the call: the client tells the person
                 rules = {r["id"]: r for _, r, *_ in self.policy.rules if r["id"] in shadow}
+                if flag_reasons:   # a run-time URL's flag: its note says so too
+                    rules.update({i: dict(rules[i], reason="; ".join(flag_reasons)) for i in rules
+                                  if i in self.policy.shell_flags})
                 why = "; ".join(rules[i]["reason"] for i in shadow if rules.get(i, {}).get("reason"))   # `recorded`'s order
                 if why and "reason" not in out:
                     out["reason"] = why[:1024]

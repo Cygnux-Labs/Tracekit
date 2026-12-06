@@ -779,8 +779,8 @@ class Engine:
         # (only where nothing else holds the call: a held line's arguments add no stop, and an unread one's refs are
         # its raw text). Each is decided on this decision's budget; one that runs out of time denies, as a match here
         # would
-        if cls == "shell" and _hidden < 2 and not nondeterministic and not hits["deny"] and not hits["ask"] \
-                and work[0] <= shell.MAX_WORK:
+        if cls == "shell" and _hidden < 2 and not nondeterministic and not hits["deny"] and \
+                not [i for i in hits["ask"] if i not in self.shell_flags] and work[0] <= shell.MAX_WORK:
             for text in shell.hidden_commands(parsed[0], parsed[2]):
                 for t in (text, *text.split(None, 1)[1:]):   # without its first word where that can't be read
                     work[0] += DECISION_COST
@@ -831,7 +831,7 @@ class Engine:
         # A hit() stops at its first subject. Once a shell send rule matched, read its few curl destinations once more
         # so a later unknown host can supply its reason, or an index-state hit can keep the call held.
         if shell_candidates and untrusted is not None:
-            for subject in _curl_sends_to(parsed[0]):
+            for subject in _curl_sends_to(parsed[0], parsed[5] if len(parsed) > 5 else None):
                 _brought(untrusted, subject, "sends_to", fields)
         shell_match = fields.get(_SHELL_SENDS_TO_MATCH, {})
         shell_flags = [i for i in shell_candidates if not shell_match.get("state")]
@@ -1178,7 +1178,7 @@ def _curl_requests(commands):
             continue
         reading = grammar.read(c)
         if reading is None:   # (and with --request-target, a path it may send to any of them: `* *`)
-            _, _, operands = _unread_words(argv[1:])
+            _, _, operands, _ = _unread_words(argv[1:])
             out += [f"* {u}" for w in operands if "." in w for u in _curl_urls(w) if u != "*"] + [
                 "* *"] * ("--request-target" in argv)
             continue
@@ -1221,6 +1221,9 @@ _SHELL_SENDS_TO_MATCH = object()   # private per-decision match details kept in 
 # (a netrc's too)
 _CURL_SENDS = _CURL_BODY | {"--upload-file", "--url-query", "--user", "--oauth2-bearer", "--netrc-file"}
 _CURL_NETRC = ("--netrc", "--netrc-optional")
+_CURL_ROUTES = frozenset(("--resolve", "--connect-to", "--proxy", "--preproxy", "--socks4", "--socks4a",
+                          "--socks5", "--socks5-hostname", "--proxy1.0"))
+_PROXY_ENV = frozenset(("http_proxy", "https_proxy", "all_proxy"))
 _CURL_USERINFO = re.compile(r"(?:[A-Za-z][\w+.-]*://)?[^/?#@\s]*@")   # a user in a URL, with a scheme or without
 _CURL_TABLE = grammar.table("curl")["commands"][""]["f"]   # spelling: canonical name, or 1 (takes a value), 0
 
@@ -1263,10 +1266,11 @@ def _loopback(info):
 
 
 def _unread_words(argv):
-    """(whether it may send data, whether it reads a config file, URL operand words) of an unread curl command.
+    """(whether it may send data, whether it reads a config file, URL operand words, whether it routes elsewhere) of
+    an unread curl command.
     Known option values are not URL operands, except --url's; a short cluster is read through its first value-taking
     option. This is deliberately only curl's shallow option grammar, not another command parser."""
-    sends, config, operands, i = False, False, [], 0
+    sends, config, operands, routed, i = False, False, [], False, 0
     while i < len(argv):
         w, used = argv[i], False
         if w == "--":
@@ -1299,13 +1303,14 @@ def _unread_words(argv):
             sends = sends or name in _CURL_SENDS or name in _CURL_NETRC or name == "--request" and (
                 value.upper() not in ("GET", "HEAD"))
             config = config or name == "--config"
+            routed = routed or name in _CURL_ROUTES
             if name == "--url":
                 operands.append(value)
         i += 2 if used else 1
-    return sends, config, operands
+    return sends, config, operands, routed
 
 
-def _curl_sends_to(commands):
+def _curl_sends_to(commands, learned=None):
     """The shell's `sends_to`: the host of each curl request (_curl_requests) that sends data, as an http call's
     (classes.extract): a method other than GET or HEAD, a body (-d, --json, -F and the like, which -G puts in the
     query), a file (-T, whatever the method), --url-query, credentials (-u, --oauth2-bearer, a netrc's, or a user in
@@ -1335,14 +1340,19 @@ def _curl_sends_to(commands):
         rows.append((c, reading, requests, infos, operands))
     # The shell parser reads an unquoted literal `[::1]` as both curl's written IPv6 host and shell glob variants.
     # Drop only those variants; expansion and loop readings remain real possibilities, including the written one.
-    ipv6_globs = {(c.get("pipeline"), c.get("stage")) for c, _, _, infos, operands in rows
-                  if c.get("glob") and any("[" in w for w in operands) and any(map(_loopback, infos))}
+    ipv6_globs = {(c.get("pipeline"), c.get("stage")): any(
+        shell._GLOB.search(w) and not ("[" in w and _loopback(classes.url_info(_normal_url(w)))) for w in operands)
+        for c, _, _, infos, operands in rows
+        if c.get("glob") and any("[" in w for w in operands) and any(map(_loopback, infos))}
+    proxy_env = any(name.casefold() in _PROXY_ENV for name in (learned or {}).get("given", ()))
+    env_proxy = {(c.get("pipeline"), c.get("stage")) for c in commands if c["argv"][:1] == ["env"] and any(
+        name.casefold() in _PROXY_ENV for word in c["argv"][1:] for name, sep, _ in [word.partition("=")] if sep)}
     for c, reading, requests, infos, operands in rows:
         if (c.get("pipeline"), c.get("stage")) in ipv6_globs and c.get("glob") and \
-                not any("[" in w for w in operands):
+                not any("[" in w for w in operands) and (operands or not ipv6_globs[c.get("pipeline"), c.get("stage")]):
             continue
         if reading is None:   # (each of its requests has the method `*`: _curl_requests)
-            body, config, operands = _unread_words(c["argv"][1:])
+            body, config, operands, raw_routed = _unread_words(c["argv"][1:])
             sends_any, users = body or config, ()   # (a config file may set a body or a method)
         else:
             f = reading.flags
@@ -1351,11 +1361,18 @@ def _curl_sends_to(commands):
             sends_any = body or method is not None and (bool(re.search(r"[$`{]", method)) or method.upper() not in (
                 "GET", "HEAD"))
             config = False   # (the grammar reads no line with -K: _unread_words)
+            raw_routed = False
             users = [w for w in [*reading.positionals, *f.get("--url", ())] if _CURL_USERINFO.match(w)]
         signed = {classes.url_info(_normal_url(w)).get("host") for w in users}
         # credentials a redirect takes anywhere (--location-trusted's, or a netrc's with -L): even a GET sends them to
         # a host the line can't tell (_curl_requests reads only a request that isn't a GET so)
         f = reading.flags if reading is not None else {}
+        routed = proxy_env or raw_routed or bool(f.keys() & _CURL_ROUTES) or \
+            (c.get("pipeline"), c.get("stage")) in env_proxy and "env" in c.get("via", ())
+        if routed and reading is None and sends_any:
+            for info in infos:
+                if _loopback(info) and info.get("host"):
+                    sent.setdefault(info["host"], [])
         netrc = any(_on(f, n) for n in _CURL_NETRC) or "--netrc-file" in f
         credentials = "--user" in f or "--oauth2-bearer" in f or bool(users) or netrc
         if credentials and _on(f, "--location-trusted") or _on(f, "--location") and netrc:
@@ -1365,8 +1382,8 @@ def _curl_sends_to(commands):
                              is not None and
                              _runtime_host(authority.group(2), _url_host_word(authority.group(2))) for w in operands):
             sent.setdefault(UNKNOWN_HOST, []).append(None)
-        if config or not requests and sends_any and (not infos or not all(map(_loopback, infos))) and (
-                reading is not None or any(
+        if config or not requests and sends_any and (routed or not infos or not all(map(_loopback, infos))) and (
+                reading is not None or "parallel sh -c" in c.get("via", ()) or any(
                 re.search(r"[$`]", w) for w in operands)):
             # a URL the line doesn't give: `curl -d @f $U` (it reads with U empty), a -K file's, one in a command the
             # grammar can't read that sends data
@@ -1389,7 +1406,7 @@ def _curl_sends_to(commands):
                 if sends:
                     sent.setdefault(UNKNOWN_HOST, []).append(None)
                 continue
-            if _loopback(info):
+            if _loopback(info) and not routed:
                 continue
             # the query as a browser reads it (classes.extract): tabs and newlines dropped, up to the fragment
             query = re.sub(r"[\t\n\r]", "", url).partition("#")[0].partition("?")[2]
@@ -7467,7 +7484,7 @@ _SHELL_FIELDS = {
     "container_host_access": lambda parsed, finds, work: _container_host_access(parsed[0]),
     "push": lambda parsed, finds, work: _pushes_once(parsed, parsed[0]) + _push_settings(parsed),
     "requests": lambda parsed, finds, work: _curl_requests(parsed[0]),
-    "sends_to": lambda parsed, finds, work: _curl_sends_to(parsed[0]),
+    "sends_to": lambda parsed, finds, work: _curl_sends_to(parsed[0], parsed[5] if len(parsed) > 5 else None),
     # (push's, for the commands a reader of _pushes takes)
     "publish": lambda parsed, finds, work: _pushes_once(parsed, [c for c in parsed[0] if c["argv"] and (
         _push_program(c["argv"][0])[1] or c["argv"][0] in ("xargs", "gxargs", "parallel"))]) + _push_settings(parsed),
