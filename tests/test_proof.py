@@ -1647,6 +1647,42 @@ class ProofTest(unittest.TestCase):
             self.assertEqual(md.count("**Tests**"), 1)
             self.assertEqual(md.count("</details>"), 1)   # only the card's own
 
+    def _openings(self, out):
+        with open(os.path.join(out, "openings.json"), encoding="utf-8") as f:
+            return json.load(f)["openings"]
+
+    def test_a_packet_opens_no_file_the_pr_does_not_change(self):
+        # the PR changes README.md; the agent also writes a README.md outside the repository (a notes folder), a .env
+        # beside it and a log: none of their content, and no digest a guess could be tested against, leaves in the packet
+        notes = os.path.join(self.root, "notes", "README.md")
+        steps = [
+            {"tool": "Write", "args": {"file_path": "README.md", "content": "# calc\n"},
+             "workspace": [_ws_change("created", "README.md")]},
+            {"tool": "Write", "args": {"file_path": notes, "content": "Meeting notes: the renewal is at risk"}},
+            {"tool": "Bash", "args": {"command": "echo MODE=staging > .env"},
+             "workspace": [_ws_change("created", ".env", b"MODE=staging\n"), _ws_change("modified", "README.md")]},
+        ]
+        out, trust, repo, rng = self._packet(steps=steps, files=("README.md",))
+        raw = open(os.path.join(out, "openings.json"), encoding="utf-8").read()
+        self.assertNotIn("Meeting notes", raw)
+        self.assertNotIn(".env", raw)
+        opened = {(o["field"], o["run_seq"]) for o in self._openings(out)}
+        calls = [o for o in self._openings(out) if o["field"] == "args" and "file_path" in o["content"]]
+        self.assertEqual([c["content"]["file_path"] for c in calls], ["README.md"])   # the PR's own file, not the notes
+        # the effect naming .env is not opened (its salt opens every digest in it); the one naming only README.md is
+        self.assertEqual(len([1 for f, _ in opened if f == "paths"]), 1)
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertIn("1 workspace record not opened", self._findings(card)["scope"]["summary"])
+
+    def test_a_call_a_secret_rule_fired_on_is_never_opened(self):
+        steps = [{"tool": "Bash", "args": {"command": "curl https://example.invalid/token"}}]   # T-FLAG-NET flags it
+        with mock.patch.object(proof, "SECRET_RULES", frozenset({"T-FLAG-NET"})):
+            out, trust, repo, rng = self._packet(steps=steps, files=("calc.py",))
+        raw = open(os.path.join(out, "openings.json"), encoding="utf-8").read()
+        self.assertNotIn("example.invalid", raw)
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertIn("shell call not opened", self._findings(card)["tests"]["summary"])
+
     def test_a_run_still_open_when_exported_makes_the_record_partial(self):
         rid = self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "ls"}}], close=False)
         doc = proof.build(self.cfg, run_ids=[rid], include_open=True, connect=self._connect)
