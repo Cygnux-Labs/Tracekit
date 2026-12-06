@@ -3989,9 +3989,9 @@ class SignerService:
                     if x)[:1024]):
                 out["reason"] = why   # what the client tells the model or the person, after the rule ids
             elif granted and d["decision"] == "flag":
-                out["reason"] = grant_why[:1024]   # what the grant released, and what it has left
+                out["reason"] = "; ".join(_decision_reasons(big, [grant_why])["reasons"])[:1024]
             elif d["decision"] == "flag" and flag_reasons:
-                out["reason"] = "; ".join(flag_reasons)[:1024]
+                out["reason"] = "; ".join(_decision_reasons(big, flag_reasons)["reasons"])[:1024]
             if d["decision"] == "flag" and (shadow := [i for i in d["rule_ids"] if i in self.policy.shadow]):
                 out["recorded"] = shadow   # rules in shadow that would hold the call: the client tells the person
                 rules = {r["id"]: r for _, r, *_ in self.policy.rules if r["id"] in shadow}
