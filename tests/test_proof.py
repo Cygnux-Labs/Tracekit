@@ -1849,6 +1849,19 @@ class ProofTest(unittest.TestCase):
         self.assertIn("not this PR's work", card["runs"][0]["failure"])
         self.assertTrue(proof.failing(card))
 
+    def test_a_failed_card_shows_the_packet_note_that_caused_it(self):
+        repo, rng, sha = self._pr("calc.py")
+        rid = self._record_session(prompt="Fix calc.py.", head="e" * 40, steps=[
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]}])
+        out = os.path.join(self.root, "failed-note-packet")
+        proof.build(self.cfg, run_ids=[rid], connect=self._connect, packet_out=out)
+        with open(os.path.join(out, "openings.json"), "w", encoding="utf-8") as f:
+            f.write("{not json")
+        trust = view.write_trust(os.path.join(self.root, "pin.json"), view.store_trust(self.cfg)[0])
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertTrue(proof.failing(card))
+        self.assertIn("openings.json is not valid JSON", proof.markdown(card))
+
     def _xrepo(self, still_open):
         repo, rng, sha = self._pr("README.md")
         other = self._record_session(prompt="Update the acme README.", close=not still_open, head="d" * 40, steps=[
@@ -2088,6 +2101,16 @@ class ProofTest(unittest.TestCase):
         self.assertEqual((scope["status"], scope["named_not_in_pr"]), ("present", ["readme.md"]))
         self.assertIn("the ask names `readme.md`, which the PR does not change", scope["summary"])
 
+    def test_scope_does_not_read_a_version_or_a_dotted_name_as_a_file(self):
+        repo, rng, sha = self._pr("calc.py")
+        steps = self._pr_steps(sha, [
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]}])
+        self._record_session(prompt="Fix calc.py: bump requests to 2.32.3, run on Python 3.12 and call calc.add.",
+                             steps=steps, final_text="Done.")
+        scope = self._findings(proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect))["scope"]
+        self.assertEqual(scope["named_not_in_pr"], [])
+        self.assertNotIn("the ask names", scope["summary"])
+
     def test_tests_are_partial_when_a_file_was_written_after_the_last_passing_run(self):
         steps = [
             {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"},
@@ -2100,18 +2123,31 @@ class ProofTest(unittest.TestCase):
 
     def test_a_check_whose_exit_status_is_another_commands_has_an_unknown_outcome(self):
         for command, extra in (("pytest -q 2>&1 | tail -5", {}), ("pytest -q || true", {}), ("pytest -q; echo done", {}),
-                               ("pytest -q", {"run_in_background": True})):
+                               ("pytest -q", {"run_in_background": True}),
+                               ("pytest --collect-only -q", {}), ("pytest --co", {}),
+                               ("PYTEST_ADDOPTS=--collect-only pytest", {}), ("make -i test", {}),
+                               ("make -ik test", {}), ("ruff check --exit-zero .", {}), ("cargo test --no-run", {}),
+                               ("jest --passWithNoTests", {}), ("sh -c 'pytest --co'", {})):
             with self.subTest(command=command, extra=extra):
                 self._record_session(prompt="Fix.", steps=[
                     {"tool": "Bash", "args": {"command": command, **extra}, "stdout": "ok"}], final_text="Done.")
                 tests = self._findings(proof.build(self.cfg, connect=self._connect))["tests"]
-                self.assertEqual((tests["status"], tests["last"]), ("partial", {"test": "unknown"}))
+                self.assertEqual((tests["status"], list(tests["last"].values())), ("partial", ["unknown"]))
                 self.assertIn("an outcome is unknown", tests["summary"])
                 self.assertTrue(proof._fails(tests, "missing"))   # the reviewer's default gate fails it
                 self.assertFalse(proof._fails(tests, "never"))
         self._record_session(prompt="Fix.", steps=[
             {"tool": "Bash", "args": {"command": "cd sub && pytest -q 2>&1"}, "stdout": "1 passed"}], final_text="Done.")
         self.assertEqual(self._findings(proof.build(self.cfg, connect=self._connect))["tests"]["last"], {"test": "passed"})
+        for command, outcome in (("sh -c 'pytest -q'", "passed"), ("bash -lc 'pytest -q'", "passed"),
+                                 ("make test", "passed"), ("make -j4 test", "passed"),
+                                 ("pytest -q -k 'a or b'", "passed"),
+                                 ("! pytest -q", "unknown")):   # read as a check; its status is the opposite of the check's
+            with self.subTest(read_as_a_check=command):
+                self._record_session(prompt="Fix.", steps=[
+                    {"tool": "Bash", "args": {"command": command}, "stdout": "1 passed"}], final_text="Done.")
+                tests = self._findings(proof.build(self.cfg, connect=self._connect))["tests"]
+                self.assertEqual(tests["last"], {"test": outcome})
 
     def test_a_write_in_a_later_run_makes_the_earlier_runs_passing_check_stale(self):
         a = self._record_session(prompt="Fix.", steps=[
@@ -2362,6 +2398,15 @@ class ProofTest(unittest.TestCase):
         self.assertEqual((self._findings(doc)["tests"]["status"], self._findings(doc)["tests"]["confidence"]),
                          ("missing", "medium"))
         self.assertTrue(proof.failing(doc))
+        self.assertNotIn("(records", self._findings(doc)["tests"]["summary"])   # the finding's line carries them once
+        line = next(x for x in proof.markdown(doc).splitlines() if x.startswith("- **Tests**"))
+        self.assertEqual(line.count("(records"), 1)
+
+    def test_a_session_with_no_shell_command_says_none_ran(self):
+        doc = proof.build(self.cfg, run_ids=[self._record_session(prompt="Fix.", steps=[
+            {"tool": "Write", "args": {"file_path": "README.md", "content": "x"},
+             "workspace": [_ws_change("created", "README.md")]}])], connect=self._connect)
+        self.assertEqual(self._findings(doc)["tests"]["summary"], "no shell command ran, so no check could be seen")
 
     def test_a_proof_json_that_claims_more_than_the_records_support_is_said(self):
         out, trust, repo, rng = self._packet()

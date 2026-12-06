@@ -321,9 +321,34 @@ def _extract_workspace(records, opened_vault):
 _SEPARATORS = frozenset(("|", "||", "|&", ";", ";;", "&"))
 
 
+_SHELLS = frozenset(("sh", "bash", "zsh", "dash"))
+
+
+def _peeled(cmd):
+    """`(command, negated)`: `cmd` less a leading `!` (negated: its exit status is the opposite of the check's) and a
+    `sh -c '<command>'` wrapper, so the check inside is seen as one."""
+    try:
+        words = shlex.split(cmd)
+    except ValueError:
+        return cmd, False
+    negated = bool(words) and words[0] == "!"
+    words = words[negated:]
+    if len(words) == 3 and words[0] in _SHELLS and words[1] in ("-c", "-lc", "-ec"):
+        return _peeled(words[2])[0], negated
+    return (shlex.join(words) if negated else cmd), negated
+
+
+_RUNS_NOTHING = frozenset(("--collect-only", "--co", "--exit-zero", "--no-run", "--passWithNoTests",
+                           "--pass-with-no-tests", "--ignore-errors"))
+_NOTHING_IN_ENV = re.compile(r"^PYTEST_ADDOPTS=.*(?:--collect-only|--co\b)")
+_MAKE_I = re.compile(r"^-[A-Za-z]*i[A-Za-z]*$")
+
+
 def _status_hidden(cmd, args):
     """Whether the exit status a check's signed result carries is not the check's: the command is piped on, followed by
-    `||` or `;` or `&`, spans several lines, or runs in the background (its result comes at once)."""
+    `||` or `;` or `&`, spans several lines, runs in the background (its result comes at once), or is told to run no
+    test or to ignore failures (`pytest --collect-only`, `make -i`, `ruff check --exit-zero`, `cargo test --no-run`,
+    `jest --passWithNoTests`). A test selection that matches nothing (`go test -run NoSuch`) is out of reach."""
     if isinstance(args, dict) and args.get("run_in_background"):
         return True
     if "\n" in cmd.strip():
@@ -331,9 +356,13 @@ def _status_hidden(cmd, args):
     try:
         lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
         lex.whitespace_split = True
-        return any(t in _SEPARATORS for t in lex)
+        words = list(lex)
     except ValueError:   # a quote that never closes: nobody can say where the check ends
         return True
+    inner = [w for t in words if " " in t for w in t.split()]   # `sh -c 'pytest --co'`: the quoted command's words too
+    return (any(t in _SEPARATORS for t in words)
+            or any(t in _RUNS_NOTHING or _NOTHING_IN_ENV.match(t) for t in words + inner)
+            or "make" in words and any(_MAKE_I.match(t) for t in words))
 
 
 def _check_outcome(decision, result_rec, res_body, transcript_fail):
@@ -388,7 +417,8 @@ def _extract_commands_and_checks(records, all_vault, packet=False):
             continue
 
         shell_total += 1
-        fams = findings_text.command_facts(cmd)[0]
+        inner, negated = _peeled(cmd)
+        fams = findings_text.command_facts(inner)[0]
         grp = _shell_group(cmd, fams)
         key = (cmd, is_redacted)
         groups[grp][key] += 1
@@ -401,8 +431,8 @@ def _extract_commands_and_checks(records, all_vault, packet=False):
         res_body = res_item[0] if res_item is not None else None
         call_redacted = is_redacted or bool(res_item is not None and not res_item[1])
         outcome = _check_outcome(decision, rrec, res_body, transcript_fails.get(d.get("tool_use_id")))
-        if outcome == "passed" and _status_hidden(cmd, body):
-            outcome = "unknown"   # a pipe, `||`, `;` or a background run: the exit status is another command's
+        if outcome == "passed" and (negated or _status_hidden(cmd, body)):
+            outcome = "unknown"   # a pipe, `||`, `;`, `!` or a background run: the exit status is another command's
         for fam in ("test", "lint", "build"):
             if fam in fams:
                 checks[fam]["count"] += 1
@@ -1727,9 +1757,17 @@ def _positioned(records, pr):
             or pr["root"] and "(initial)" in heads)
 
 
-def _named_files(text):
+_FILE_EXTS = frozenset(("py", "js", "ts", "tsx", "jsx", "mjs", "cjs", "go", "rs", "rb", "java", "kt", "swift", "c", "h",
+                        "cc", "cpp", "hpp", "cs", "php", "sh", "bash", "sql", "md", "rst", "txt", "json", "yaml", "yml",
+                        "toml", "ini", "cfg", "lock", "xml", "html", "css", "scss", "vue", "svelte", "env", "csv", "ipynb"))
+
+
+def _named_files(text, extra_exts=()):
+    """The files a prompt names: a dotted word counts only as a file when its extension is a common one or one a PR file
+    has (`2.32.3`, `3.12` and `calc.add` are a version and a function)."""
     fit = taskfit._prompt(text)
-    return sorted(fit["files"] | fit["paths"])
+    return sorted(n for n in fit["files"] | fit["paths"]
+                  if "." not in n or "/" in n or n.rsplit(".", 1)[1].lower() in _FILE_EXTS | set(extra_exts))
 
 
 def _ask_finding(runs):
@@ -1792,7 +1830,7 @@ def _scope_finding(runs, pr):
         seqs += [(rid, c["seq"]) for (rid, c), v in zip(mine, verdicts) if v]
     by = {s: [f for f in files if state[f] == s] for s in ("matched", "different", "unchecked", "unwritten")}
     named = sorted({n for r in runs for s in _prompt_seqs(r["records"]) if isinstance(r["opened"].get(s), str)
-                    for n in _named_files(r["opened"][s])})
+                    for n in _named_files(r["opened"][s], {f.rsplit(".", 1)[1].lower() for f in files if "." in f})})
     not_in_pr = [n for n in named if not any(f.lower().endswith(n.lower()) for f in files)]
     status = ("present" if len(by["matched"]) == len(files) else "partial" if by["matched"] else
               "inconclusive" if by["unchecked"] and not by["different"] else "missing")
@@ -1874,9 +1912,12 @@ def _tests_finding(runs, pr=None):
             return _finding("tests", "Tests", "missing", "medium", "shell calls were captured and no test, lint or build ran")
         if in_packet:
             return _finding("tests", "Tests", "missing", "medium", "no test, lint or build is visible in the packet; "
-                            + named, unopened, **({"gate": True} if held_back else {}))
-        return _finding("tests", "Tests", "inconclusive", "low", "no shell command was opened, so no check could be seen"
-                        + (f" ({unread} call{'s' * (unread != 1)} with arguments not opened)" if unread else ""))
+                            f"{len(unopened)} shell call{'s' * (len(unopened) != 1)} not opened: a check may be among "
+                            "them", unopened, **({"gate": True} if held_back else {}))   # the records are the finding's own
+        if not unread:
+            return _finding("tests", "Tests", "inconclusive", "low", "no shell command ran, so no check could be seen")
+        return _finding("tests", "Tests", "inconclusive", "low", "no shell command was opened, so no check could be seen "
+                        f"({unread} call{'s' * (unread != 1)} with arguments not opened)")
     last = {fam: st[-1] for fam, st in ran.items()}
     word = ", ".join(f"{fam} {st}" for fam, st in last.items())
     failed = [fam for fam, st in last.items() if st != "passed"]
@@ -2315,7 +2356,7 @@ def _render_doc(doc, all_runs=None, dropped_runs=0):
         note, _, rest = rest.partition("\n\n")
         head += "\n\n" + note
     if any(r["verdict"] != "verified" for r in doc["runs"]) or not doc.get("findings"):
-        return "\n\n".join(x for x in (head, rest) if x)
+        return "\n\n".join(x for x in (head, rest, _packet_block(doc)) if x)   # a FAILED card says what in the packet did it
     return "\n\n".join(x for x in (head, _findings_block(doc), _packet_block(doc), rest) if x)
 
 
