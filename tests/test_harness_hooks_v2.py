@@ -1354,8 +1354,8 @@ class SessionNotice(HarnessCase):
                  {"hook_event_name": "SessionStart", "source": "resume"}, START),
         "droid": ({"hook_event_name": "UserPromptSubmit", "prompt": "Fix it."}, HOOK,
                   {"hook_event_name": "SessionStart", "source": "resume"}, START),
-        "devin": ({"hook_event_name": "UserPromptSubmit", "prompt": "Fix it."}, HOOK,
-                  {"hook_event_name": "SessionStart", "source": "resume"}, START),
+        "devin": ({"hook_event_name": "UserPromptSubmit", "prompt": "Fix it."}, HOOK, None, None),
+        "gptme": ({"hook_event_name": "SessionStart"}, {"additionalContext": claude_code.NOTICE}, None, None),
         "codebuddy": ({"hook_event_name": "UserPromptSubmit", "prompt": "Fix it."}, HOOK,
                       {"hook_event_name": "SessionStart", "source": "resume"}, START),
         "gemini": ({"hook_event_name": "BeforeAgent", "prompt": "Fix it."},
@@ -1397,7 +1397,7 @@ class SessionNotice(HarnessCase):
                 self.assertEqual(self.answer(harness, first), reply)
                 [seen] = self.notices()[before:]
                 self.assertEqual((seen["trust"], seen["value"]), ("trusted", {"sha256": digest}))
-                if harness != "cursor":   # Cursor's is at each sessionStart
+                if harness not in ("cursor", "gptme"):   # theirs is at each session start
                     self.assertIsNone(self.answer(harness, first))
                     self.assertEqual(len(self.notices()), before + 1)
                 if resumed:
@@ -1408,7 +1408,11 @@ class SessionNotice(HarnessCase):
         for harness, payload in (("cursor", {"hook_event_name": "beforeSubmitPrompt", "prompt": "Fix it."}),
                                  ("kiro", {"hook_event_name": "UserPromptSubmit", "prompt": "Fix it."}),
                                  ("cline", {"hook_event_name": "UserPromptSubmit", "userPromptSubmit": {"prompt": "x"}}),
-                                 ("gemini", {"hook_event_name": "SessionStart", "source": "startup"})):
+                                 ("gemini", {"hook_event_name": "SessionStart", "source": "startup"}),
+                                 ("devin", {"hook_event_name": "SessionStart", "source": "resume"}),   # no example
+                                 ("gptme", {"hook_event_name": "PromptObserved", "prompt": "Fix it."}),
+                                 ("crush", {"hook_event_name": "SessionStart"}),
+                                 ("goose", {"event": "SessionStart"})):
             with self.subTest(harness=harness):
                 self.assertIsNone(self.answer(harness, payload))
         self.assertEqual(self.notices(), [])

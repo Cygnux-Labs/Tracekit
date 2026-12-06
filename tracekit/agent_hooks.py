@@ -2427,7 +2427,7 @@ def context_reply(harness, event, text, say=""):
     systemMessage."""
     if harness == "cursor":
         return {"additional_context": text}
-    if harness == "openhands":
+    if harness in ("openhands", "gptme"):   # gptme's: what its Tracekit plugin reads to yield a pinned system message
         return {"additionalContext": text}
     out = {"additionalContext": text} if harness == "gemini" else {"hookEventName": event, "additionalContext": text}
     return {"hookSpecificOutput": out, **({"systemMessage": say} if say else {})}

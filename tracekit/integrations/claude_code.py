@@ -188,9 +188,9 @@ NOTICE_OFF = "TRACEKIT_AGENT_NOTICE"   # 0: the hook gives no notice
 # the events at which each app's own documentation says a hook can add text to the model's context, and Tracekit
 # hooks: the notice goes only where they say so (agent_hooks.context_reply writes each app's shape)
 _BOTH = ("UserPromptSubmit", "SessionStart")
-NOTICE_EVENTS = {"claude-code": _BOTH, "codex": _BOTH, "qwen-code": _BOTH, "droid": _BOTH, "devin": _BOTH,
-                 "codebuddy-code": _BOTH, "gemini-cli": _BOTH, "openhands": ("UserPromptSubmit",),
-                 "cursor": ("SessionStart",)}
+NOTICE_EVENTS = {"claude-code": _BOTH, "codex": _BOTH, "qwen-code": _BOTH, "droid": _BOTH,
+                 "codebuddy-code": _BOTH, "gemini-cli": _BOTH, "devin": ("UserPromptSubmit",),
+                 "openhands": ("UserPromptSubmit",), "cursor": ("SessionStart",), "gptme": ("SessionStart",)}
 OUT = {}   # what handle leaves for harness_hooks to write in the app's own JSON (agent_hooks._reply): say, link
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 TESTS = re.compile(r"(?:^|[\s;&|(])(?:pytest|py\.test|tox|jest|vitest|rspec|phpunit|(?:npm|yarn|pnpm|bun)(?: run)? test|"

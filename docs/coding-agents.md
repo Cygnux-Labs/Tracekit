@@ -749,13 +749,28 @@ Tracekit hooks, in the shape that documentation gives, once per session, after t
 | App | Where | Output |
 |---|---|---|
 | Claude Code | first prompt; `SessionStart` after a compaction or resume | `hookSpecificOutput.additionalContext` (with the lessons) |
-| Codex, Qwen Code, Factory Droid, Devin, CodeBuddy Code | first prompt; `SessionStart` after a resume | `hookSpecificOutput` with `hookEventName` and `additionalContext` |
+| Codex, Qwen Code, Factory Droid, CodeBuddy Code | first prompt; `SessionStart` after a resume | `hookSpecificOutput` with `hookEventName` and `additionalContext` |
+| Devin | first prompt only (its page lists `SessionStart` for `additionalContext` but gives no example of it) | the same |
 | Gemini CLI | first prompt (`BeforeAgent`); `SessionStart` after a resume | `hookSpecificOutput.additionalContext` |
 | OpenHands | first prompt | `additionalContext` at the top level |
 | Cursor | each `sessionStart` (its `beforeSubmitPrompt` takes no context) | `additional_context` |
+| gptme | each session start (`SESSION_START`, whose documented example yields a pinned system `Message`) | Tracekit's gptme plugin reads the hook's `additionalContext` and yields that `Message` |
 
-The other apps get none ([limits](limits.md)). Each app's `sessionStart`, if it has one, takes the notice only after a
-resume; Cursor's has no prompt event that can carry it, so its `sessionStart` does.
+Only the v2 hooks (`tracekit init --v2`) give it; v1's don't. Each app's start event takes it only after a resume where
+the first prompt carries it, and at every start where the app has no prompt event that can.
+
+The other apps get none, each for the reason found in its own documentation or source:
+
+| App | Why |
+|---|---|
+| Antigravity, Copilot CLI | not an event Tracekit hooks: it hooks only their tool events |
+| Kiro CLI | documented only for `agentSpawn` (stdout is added to context); `userPromptSubmit` isn't documented, and which Kiro event Tracekit's `SessionStart` maps to isn't established |
+| Cline | not documented: its hooks page defers to the SDK plugins, whose `beforeRun` returns `appendContext`; no prompt or task-start output is given |
+| Crush | `context` is documented for its tool events (`PreToolUse`, `PostToolUse`, `PostToolUseFailure`) only; its `SessionStart`, the one other event Tracekit hooks, isn't documented as taking it |
+| goose | not documented: its hooks are observation-only except the blocking of a tool call or a stop |
+| OpenCode | documented but not one we can use as is: the hook Tracekit registers, `prompt`, adds context only by rewriting the person's own message text, and the system-prompt `context` hook isn't one Tracekit registers |
+| Kilo Code | documented (`chat.message`, `experimental.chat.system.transform`) but not events Tracekit's Kilo plugin registers (it registers the tool hooks) |
+| jcode | `session_start`, the one non-tool event Tracekit hooks, is documented as an observer whose output isn't returned to the model (docs/HOOKS.md in its repository); context is documented only for `pre_tool` and `post_tool_feedback`, tool events |
 
 ### Hooks name their event
 
