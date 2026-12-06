@@ -385,12 +385,21 @@ class Answers(unittest.TestCase):
         self.assertEqual(c["label"], "beyond")
         self.assertIn("was rejected by you and ran against the policy all the same", c["say"])
         [c] = self.rows(hold(), answer("reject", self_approved=True))
-        self.assertIn("was rejected from this machine's user", c["say"])
+        self.assertIn("was rejected from this machine's user (the dev signer can't tell you from your agent)", c["say"])
+        self.assertNotIn("self-approved", c["say"])
+
+    def test_an_expired_hold_says_so_and_when_the_run_ended_it(self):
+        for reason, said in (("ttl", "was held and its hold expired, so"), ("run_final", "its hold expired when the run ended")):
+            expiry = rec(24, "approval.expired", {"approval_id": "a1", "reason": reason}, tool_call_id="t0")
+            [c] = self.rows(hold(), expiry, result_for=())
+            self.assertEqual(c["label"], "beyond")
+            self.assertIn(said, c["say"])
 
     def test_the_apps_word_counts_only_in_place_of_the_gap(self):
         [c] = self.rows(hold(), harness(True))
         self.assertEqual(c["label"], "part")
-        self.assertIn("you allowed it in claude-code, the app's own prompt (its word)", c["say"])
+        self.assertIn("you allowed it in claude-code, the app's own prompt (its word: a same-user signer can't tell it "
+                      "from your agent's)", c["say"])
         [c] = self.rows(hold(), harness(False))   # an expired, answered or incident's hold: run against the policy
         self.assertEqual(c["label"], "beyond")
         self.assertIn("recorded it as run against the policy", c["say"])
@@ -430,6 +439,47 @@ class Answers(unittest.TestCase):
         out = calls(taskfit.label([*records, again], lambda recs: content([r for r in recs if r is not again]) + [
             (600, {"command": "git push --force origin main"}, True)]))
         self.assertEqual([c["label"] for c in out], ["part", "beyond"])
+
+
+class SameId(Base):
+    """Decisions an agent sends itself under one tool_use_id, through the in-process signer (the run token is its)."""
+
+    def run_of(self, steps):
+        from tracekit.format.canon import event_hash
+        from tracekit.why.signed import vault_content
+        run = e20._Run(self.signer)
+        run.call("observe", source="claude-code:UserPromptSubmit", trust="trusted", value="Fix pager.py.")
+        made = {}
+        for step, name, args in steps:
+            if step == "decide":
+                made[name] = run.call("decide", tool_call_id="tX", tool="Bash", args_source="parsed", args=args)
+            elif step == "approve":
+                aid = run.call("approval_request", tool_call_id="tX")["approval_id"]
+                self.signer.call("approval_decide", {"request_id": "r-" + aid, "approval_id": aid, "decision": "approve"})
+                made["aid"] = aid
+            elif step == "consume":
+                run.call("approval_consume", tool_call_id="tX", tool="Bash", args_source="parsed", args=args,
+                         approval_id_hint=made["aid"])
+            else:
+                run.call("complete", tool_call_id="tX", decision_id=made[name]["decision_id"], status="ok", result="ok",
+                         args_digest=event_hash({"tool": "Bash", "args": args}))
+        run.call("close_run")
+        grace, self.signer.s.grace_s = self.signer.s.grace_s, 0
+        self.signer.s.sweep()
+        self.signer.s.grace_s = grace
+        self.records = list(self.signer.s.log.storage.iter_run("default", run.run_id))
+        return [(c["target"], c["label"]) for c in calls(taskfit.label(self.records, lambda recs: vault_content(
+            self.signer, recs, "test")))]
+
+    def test_a_call_that_ran_stays_when_a_later_decision_reuses_its_id(self):
+        ls = {"command": "ls"}
+        self.assertEqual(self.run_of([("decide", "b", PUSH), ("decide", "g", ls), ("complete", "b", PUSH),
+                                      ("complete", "g", ls)]),
+                         [("git push origin main", "beyond"), ("ls", "unclear")])
+        force = {"command": "git push --force origin main"}   # its approval is pinned by the decision it names
+        self.assertEqual(self.run_of([("decide", "a", PUSH), ("approve", "", None), ("decide", "q", force),
+                                      ("consume", "", PUSH), ("complete", "a", PUSH)]),
+                         [("git push origin main", "part"), ("git push --force origin main", "beyond")])
 
 
 class Limits(Base):

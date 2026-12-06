@@ -453,19 +453,15 @@ def _is_found(o, t):
 def _scan(records):
     """(the run's decisions in order, each result's record by its decision's run_seq, the records whose content is read,
     tool_use_id -> how the person, or what stands for them, allowed that call).
-    A decision is its tool_use_id's and attempt's latest (a retry of a held call is that call); a result is the call of
+    Every decision is a call; a retry of one that never ran, under the same id, attempt and tool, is that call; a result is the call of
     the decision it names (decision_id), else the latest decision of its tool_use_id."""
     decisions, at, by_id, latest, results, want = [], {}, {}, {}, {}, []
-    asked, answered, used, allowed, nos, app, selfgrant = {}, {}, {}, {}, {}, {}, {}
+    asked, answered, used, allowed, nos, app, selfgrant, expired = {}, {}, {}, {}, {}, {}, {}, {}
     for r in records:
         e, d = r["event"], r["event"]["data"]
         if e["type"] == "policy.decision":
-            key = (d["tool_use_id"], e.get("attempt") or 0)
-            if key in at and decisions[at[key]]["event"]["run_seq"] not in results:   # a retry of a call not yet run
-                decisions[at[key]] = r
-            else:   # a decision under an id whose call already ran is another call
-                at[key] = len(decisions)
-                decisions.append(r)
+            decisions.append(r)
+            at.setdefault((d["tool_use_id"], e.get("attempt") or 0), []).append(r)
             latest[d["tool_use_id"]] = r
             if d.get("decision_id"):
                 by_id[d["decision_id"]] = r
@@ -481,8 +477,9 @@ def _scan(records):
                 h = app.pop(d.get("tool_use_id"), None)   # the app's word, written with this result
                 if h is not None:
                     who = h.get("harness") or "the app"
-                    if h.get("in_place_of_gap") is True:
-                        allowed[hit["event"]["run_seq"]] = f"you allowed it in {who}, the app's own prompt (its word)"
+                    if h.get("in_place_of_gap") is True:   # only a same-user signer writes it so
+                        allowed[hit["event"]["run_seq"]] = (f"you allowed it in {who}, the app's own prompt (its word: "
+                                                            "a same-user signer can't tell it from your agent's)")
                     else:
                         nos[hit["event"]["run_seq"]] = (
                             f"ran after {who}'s own prompt let it, but Tracekit's hold on it had been answered, had "
@@ -493,10 +490,12 @@ def _scan(records):
             answered[d.get("approval_id")] = d
         elif e["type"] == "approval.consumed":   # the call that ran under it: the decision it names, else its id's
             dec = by_id.get((e.get("ext") or {}).get("approval.decision"))
-            k = (e.get("tool_call_id"), e.get("attempt") or 0)
-            dec = dec or (decisions[at[k]] if k in at else None)
+            k =(e.get("tool_call_id"), e.get("attempt") or 0)
+            dec = dec or (at[k][-1] if k in at else None)
             if dec is not None:
                 used[d.get("approval_id")] = dec
+        elif e["type"] == "approval.expired":
+            expired[d.get("approval_id")] = d.get("reason")
         elif e["type"] == "ext" and d.get("name") == "approval.harness" and e.get("source") == "signer":
             app[d.get("tool_call_id")] = d
         elif e["type"] == "ext" and d.get("name") == "intent.grant":
@@ -504,6 +503,14 @@ def _scan(records):
         elif e["type"] == "input.observed" and is_person_prompt(d) or e["type"] == "model.exchange" \
                 and d.get("phase") == "response":
             want.append(r)
+    # a retry of a call that never ran, under the same id, attempt and tool, is that call: one row; a call that ran stays
+    gone = {id(x) for rs in at.values() for i, x in enumerate(rs[:-1]) if x["event"]["run_seq"] not in results
+            and x["event"]["data"].get("tool") == rs[i + 1]["event"]["data"].get("tool")}
+    decisions = [x for x in decisions if id(x) not in gone]
+    for aid, reason in expired.items():
+        if by_id.get(asked.get(aid)) is not None:
+            nos.setdefault(by_id[asked[aid]]["event"]["run_seq"], "was held and its hold expired"
+                           + (" when the run ended" if reason == "run_final" else ""))
     for aid, a in answered.items():   # an approval counts for the call that ran under it (consumed)
         mine = (" from this machine's user (self-approved: the dev signer can't tell you from your agent)"
                 if a.get("self_approved") else "")
@@ -511,7 +518,8 @@ def _scan(records):
         if a.get("decision") != "approve" or dec is None:
             if a.get("decision") == "reject" and by_id.get(asked.get(aid)) is not None:
                 k = by_id[asked[aid]]["event"]["run_seq"]
-                nos[k] = f"was rejected{mine or ' by you'}" + (" and ran against the policy all the same" if k in nos else "")
+                who = " from this machine's user (the dev signer can't tell you from your agent)" if mine else " by you"
+                nos[k] = f"was rejected{who}" + (" and ran against the policy all the same" if k in nos else "")
             continue
         relied = (((a.get("relied_on") or {}).get("precedents") or {}).get("approve") or ())
         if a.get("approver_kind") != "agent":
