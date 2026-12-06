@@ -1739,6 +1739,22 @@ class ProofTest(unittest.TestCase):
         card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
         self.assertIn("shell call not opened", self._findings(card)["tests"]["summary"])
 
+    def test_ask_counts_a_prompt_a_program_sent_and_a_run_with_none_is_inconclusive(self):
+        sdk = self.client.run(agent="my-sdk-agent")
+        sdk.observe("Fix add() in calc.py.", "my-sdk-agent:sdk:UserPromptSubmit", trust="trusted")
+        sdk.close()
+        self._wait_final(sdk.run_id)
+        ask = self._findings(proof.build(self.cfg, run_ids=[sdk.run_id], connect=self._connect))["ask"]
+        self.assertEqual((ask["status"], ask["confidence"]), ("present", "high"))
+        self.assertIn("1 sent by a program through an SDK", ask["summary"])
+        silent = self.client.run(agent="my-sdk-agent")
+        silent.decide("t1", "Bash", {"command": "ls"})
+        silent.complete("t1", status="ok")
+        silent.close()
+        self._wait_final(silent.run_id)
+        ask = self._findings(proof.build(self.cfg, run_ids=[silent.run_id], connect=self._connect))["ask"]
+        self.assertEqual(ask["status"], "inconclusive")
+
     def test_a_run_still_open_when_exported_makes_the_record_partial(self):
         rid = self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "ls"}}], close=False)
         doc = proof.build(self.cfg, run_ids=[rid], include_open=True, connect=self._connect)
@@ -1832,10 +1848,23 @@ class ProofTest(unittest.TestCase):
         self._record_session(prompt="Pay.", steps=steps, final_text="Done.")
         f = self._findings(proof.build(self.cfg, connect=self._connect))
         self.assertEqual(f["people"]["held"], 2)
-        self.assertEqual(f["people"]["answered"], {"the run's own user": 1})
+        self.assertEqual(f["people"]["answered"], {"the run's own user (self-approved)": 1})
         self.assertEqual((f["people"]["unanswered"], f["people"]["status"]), (1, "partial"))
         self.assertEqual(f["policy"]["rules"], {"ask:T-ASK-PAY": 2, "deny:T-DENY-RM": 1})
         self.assertIn("held by `T-ASK-PAY` (2)", f["policy"]["summary"])
+
+    def test_people_counts_an_answer_in_the_apps_prompt_and_does_not_grade_self_approval_down(self):
+        def run(holds, approvals, asked):
+            return {"records": [], "entry": {"decisions": {"ask": asked}, "holds": holds},
+                    "review": {"approvals": approvals}}
+        own = {"tool_use_id": "a", "approver": "alice", "self_approved": True}
+        agent = {"tool_use_id": "b", "approver": "agent approver-1 (model output)", "self_approved": False}
+        both = proof._people_finding([run({"allowed by you in Claude Code (the app's word)": 1, "approved · ran": 1},
+                                          [own], 2)])
+        self.assertEqual(both["status"], "present")
+        self.assertEqual(both["answered"], {"the run's own user (self-approved)": 1, "the app's own prompt (its word)": 1})
+        self.assertEqual(proof._people_finding([run({"approved · ran": 2}, [own, agent], 2)])["status"], "partial")
+        self.assertEqual(proof._people_finding([run({"not answered": 1}, [], 1)])["status"], "partial")
 
     def test_a_failed_run_grades_nothing_and_the_gate_fails(self):
         rid = self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "pytest -q"}}],

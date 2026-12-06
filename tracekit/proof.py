@@ -1683,12 +1683,25 @@ def _named_files(text):
 
 
 def _ask_finding(runs):
-    seqs = [(r["run_id"], s) for r in runs for s in _prompt_seqs(r["records"])]
-    if not seqs:
-        return _finding("ask", "Ask", "missing", "medium", "no prompt record was captured")
-    opened = sum(s in r["opened"] for r in runs for s in _prompt_seqs(r["records"]))
-    return _finding("ask", "Ask", "present", "high", f"{len(seqs)} signed prompt record{'s' * (len(seqs) != 1)}; "
+    """The request was captured: a person's prompt (the hook's trusted `<agent>:UserPromptSubmit`) or one a program sent
+    (`<agent>:sdk:UserPromptSubmit`, an SDK's own source of that name). A run with neither reports no prompts, which is
+    not a missing request: an SDK or framework run may simply not say."""
+    asked = [(r["run_id"], x["event"]["run_seq"], view.is_person_prompt(x["event"]["data"])) for r in runs
+             for x in r["records"] if x["event"]["type"] == "input.observed" and _is_prompt(x["event"].get("data"))]
+    if not asked:
+        return _finding("ask", "Ask", "inconclusive", "medium",
+                        "no prompt record was captured (an SDK or framework run may not report one)")
+    seqs = [(rid, seq) for rid, seq, _ in asked]
+    opened = sum(seq in r["opened"] for r in runs for rid, seq, _ in asked if rid == r["run_id"])
+    by_program = sum(not person for _, _, person in asked)
+    return _finding("ask", "Ask", "present", "high", f"{len(seqs)} signed prompt record{'s' * (len(seqs) != 1)}"
+                    + (f" ({by_program} sent by a program through an SDK)" if by_program else "") + "; "
                     + ("text opened against its commitment" if opened else "text not opened"), seqs)
+
+
+def _is_prompt(data):
+    """A trusted observed input whose source names a prompt: the hook's, or a program's through an SDK."""
+    return (data or {}).get("trust") == "trusted" and str((data or {}).get("source") or "").endswith(":UserPromptSubmit")
 
 
 def _scope_finding(runs, pr):
@@ -1826,8 +1839,11 @@ def _people_finding(runs):
             if a["tool_use_id"] in answered:
                 continue
             answered.add(a["tool_use_id"])
-            kinds["an agent approver" if a["approver"].startswith("agent ") else
-                  "the run's own user" if a["self_approved"] else "a person"] += 1
+            kinds["an agent approver (model output)" if a["approver"].startswith("agent ") else
+                  "the run's own user (self-approved)" if a["self_approved"] else "a person"] += 1
+    in_app = sum(n for r in runs for o, n in r["entry"]["holds"].items() if o.startswith("allowed by you in "))
+    if in_app:   # answered in the app's own prompt: the app's word, recorded in place of the signer's approval
+        kinds["the app's own prompt (its word)"] += in_app
     unanswered = max(held - sum(kinds.values()), 0)
     seqs = [(r["run_id"], s) for r in runs for s in _prompt_seqs(r["records"])[1:]]
     bits = [f"{max(prompts - 1, 0)} prompt{'s' * (prompts - 1 != 1)} after the first"]
@@ -1836,7 +1852,8 @@ def _people_finding(runs):
             [f"{n} answered by {k}" for k, n in kinds.items()] + ([f"{unanswered} unanswered"] if unanswered else [])))
     else:
         bits.append("no held calls")
-    status = "present" if not held or (kinds["a person"] == held) else "partial"
+    # an answer by the run's own user or in the app is a person's word as far as the record goes; an agent's, or none, is not
+    status = "partial" if kinds["an agent approver (model output)"] or unanswered else "present"
     return _finding("people", "People", status, "high", "; ".join(bits), seqs, prompts_after_first=max(prompts - 1, 0),
                     held=held, answered=dict(kinds), unanswered=unanswered)
 

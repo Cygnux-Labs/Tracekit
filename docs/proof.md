@@ -20,7 +20,7 @@ and the record seqs it rests on. The text card, `--json` and `--junit` carry the
 | **Ask** | a person's prompt was captured (a trusted `<agent>:UserPromptSubmit` record) | | no prompt record | |
 | **Scope** | every file the PR changed was written by a linked run | some PR files no run wrote (listed) | no run wrote any file the PR changed | no PR file list, or no workspace effect or file-writing path opened |
 | **Tests** | a test, lint or build ran and its last run passed, with no write after it | the last run failed, or a file was written after the last passing run | shell calls were captured and no check ran | no shell command was opened |
-| **People** | no held calls, or a person answered every one | a hold was answered by the run's own user or an agent approver, or not at all | | |
+| **People** | no held calls, or every one was answered by a person, by the run's own user (self-approved: the agent runs as that user) or in the app's own prompt (the app's word) | a hold was answered by an agent approver (model output), or not at all | | |
 | **Record** | verified, no gaps | gaps (by kind) or records no checkpoint covers | | |
 | **Policy** | no call denied or held, or each hold ended as the signer recorded | a denied or held call ran anyway | | |
 
