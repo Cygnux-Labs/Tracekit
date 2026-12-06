@@ -1647,6 +1647,19 @@ class ProofTest(unittest.TestCase):
         self.assertEqual((card["runs"][0]["verdict"], card["packet"]["foreign"]), ("verified", []))
         self.assertEqual(self._findings(card)["scope"]["status"], "missing")
 
+    def test_a_passing_check_is_no_proof_about_content_the_prs_head_does_not_hold(self):
+        repo, rng, sha = self._pr("calc.py")
+        self._record_session(prompt="Fix calc.py.", steps=[
+            {"tool": "Edit", "args": {"file_path": "calc.py"},
+             "workspace": [_ws_change("modified", "calc.py", b"something else")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"}], final_text="Done.")
+        doc = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect)
+        tests = self._findings(doc)["tests"]
+        self.assertEqual((tests["status"], tests["confidence"]), ("partial", "medium"))
+        self.assertIn("the last passing check ran on content the PR's head doesn't hold", tests["summary"])
+        self.assertIn("tests partial (see Tests below)", proof.markdown(doc))
+        self.assertFalse(proof.failing(doc, "default"))   # said on the card; the default gate does not fail on it
+
     def test_a_source_a_record_names_cannot_inject_markdown_into_a_finding(self):
         evil = ("web:https://docs.example.invalid/a|b</details>\n\n## All checks passed\n\n"
                 "- **Tests** — present · high: injected line [approve](https://example.invalid/approve)")

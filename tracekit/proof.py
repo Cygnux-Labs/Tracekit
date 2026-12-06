@@ -1986,7 +1986,13 @@ def _grade(runs, bad, pr, link, dropped=()):
     if bad:
         why = "; ".join(f"{b['run_id'][:12]}: {b['failure']}" for b in bad)
         return [_finding("record", "Record", "missing", "high", f"FAILED: {_clean(why)}", failed=True)]
-    return [_ask_finding(runs), _scope_finding(runs, pr), _tests_finding(runs, pr), _people_finding(runs),
+    scope, tests = _scope_finding(runs, pr), _tests_finding(runs, pr)
+    off = [f for k in ("different", "unchecked", "unwritten") for f in scope.get(k, ())]
+    if off and tests["status"] == "present":   # a passing check is no proof about content the PR's head does not hold
+        tests = {**tests, "status": "partial", "confidence": "medium", "summary": tests["summary"] + (
+            f"; the last passing check ran on content the PR's head doesn't hold ({_code(off[0])}"
+            + (f" and {len(off) - 1} more" if len(off) > 1 else "") + " not what a run last wrote)")}
+    return [_ask_finding(runs), scope, tests, _people_finding(runs),
             _record_finding(runs, link, dropped), _policy_finding(runs)]
 
 
@@ -2146,7 +2152,9 @@ def _render_single_run(run, heading=None, reviewer=False, tests=None):
     lead_note = "" if heading or reviewer else " (an author-side summary, not evidence)"
     said_bit = "" if reviewer else f", {_top_said_phrase(said)}"
     # the headline agrees with the Tests finding, which sees every linked run and the packet's gaps
-    checks_bit = (_top_checks_phrase(run) if not tests or tests["status"] == "present" else
+    # (the author's own phrase says more about checks it could not read, so it yields only to a "partial" Tests)
+    checks_bit = (_top_checks_phrase(run) if not tests or tests["status"] == "present"
+                  or not reviewer and tests["status"] != "partial" else
                   f"tests {tests['status']} (see Tests below)")
 
     lines = ([f"### {heading}", ""] if heading else []) + [
@@ -2320,7 +2328,8 @@ def _packet_block(doc):
                   *([f"- +{len(p['dropped']) - MAX_FINDINGS} more"] if len(p["dropped"]) > MAX_FINDINGS else [])]
     if p.get("foreign"):
         lines += [f"**{len(p['foreign'])} run{'s' * (len(p['foreign']) != 1)} in the packet {'is' if len(p['foreign']) == 1 else 'are'} "
-                  "not this PR's work** (no file it wrote is in the PR; graded out, and its commands are not shown):",
+                  "not this PR's work** (none of its looks saw the PR's base or a commit of its range; graded out, and its "
+                  "commands are not shown):",
                   *(f"- run {_code(rid[:12])}" for rid in p["foreign"][:MAX_FINDINGS])]
     if p.get("claimed_more"):
         lines += ["**The author's `proof.json` claimed more than the records support:**",
@@ -2332,7 +2341,7 @@ def _packet_block(doc):
 
 def _render_runs(doc, all_runs, dropped_runs):
     runs, reviewer = doc["runs"], doc.get("mode") == "reviewer"
-    tests = next((f for f in doc.get("findings") or () if f["id"] == "tests"), None) if reviewer else None
+    tests = next((f for f in doc.get("findings") or () if f["id"] == "tests"), None)
     if len(runs) == 1 and not dropped_runs:
         return MARKER + "\n" + _render_single_run(runs[0], reviewer=reviewer, tests=tests)
     header_runs = all_runs if all_runs is not None else runs
