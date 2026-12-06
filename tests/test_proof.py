@@ -1197,17 +1197,13 @@ class ProofTest(unittest.TestCase):
         self.assertEqual(doc["runs"][0]["run_id"], rid_feat)
         self.assertEqual(doc["runs"][0]["matched_commits"], [sha_feat])
 
-        # Amend feat/calc (simulating manual rebase/squash) -> 0 matches; overlap hints use merge-base diff
-        # (main...feat/calc) so only rid_feat (calc.py) is hinted, NOT rid_main (base_only.py).
+        # Amend feat/calc (simulating manual rebase/squash) -> 0 commit matches; the link falls back to the signed
+        # workspace effects over the merge-base diff (main...feat/calc): rid_feat (calc.py) only, NOT rid_main.
         git("commit", "--amend", "-m", "Fix add() (rebased)")
-        with self.assertRaises(ValueError) as ctx:
-            proof.build(self.cfg, commits=["main..feat/calc"], repo_dir=repo, connect=self._connect)
-        msg = str(ctx.exception)
-        self.assertIn("no verified run matched", msg)
-        self.assertIn(rid_feat, msg)
-        self.assertIn("calc.py", msg)
-        self.assertNotIn(rid_main, msg)
-        self.assertNotIn("base_only.py", msg)
+        doc = proof.build(self.cfg, commits=["main..feat/calc"], repo_dir=repo, connect=self._connect)
+        self.assertEqual([r["run_id"] for r in doc["runs"]], [rid_feat])
+        self.assertNotEqual(rid_main, rid_feat)
+        self.assertEqual(doc["match"]["by"], "files")
 
         # Empty git range fails closed.
         with self.assertRaises(ValueError) as ctx_empty:
@@ -1380,7 +1376,8 @@ class ProofTest(unittest.TestCase):
         self.assertEqual([r["run_id"] for r in doc["runs"]], [r1, r2])
 
     def test_zero_matches_ranks_top_three_workspace_overlaps_without_false_suffix_hits(self):
-        repo, git = self._init_git_repo()
+        with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": "2020-01-01T00:00:00Z"}):   # no run fits these times
+            repo, git = self._init_git_repo()
         git("checkout", "-b", "feat/overlap")
         os.makedirs(os.path.join(repo, "src"), exist_ok=True)
         os.makedirs(os.path.join(repo, "tests"), exist_ok=True)
@@ -1585,6 +1582,27 @@ class ProofTest(unittest.TestCase):
             final_text="Done.")
         scope = self._findings(proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect))["scope"]
         self.assertEqual((scope["status"], scope["unwritten"]), ("missing", ["other.py"]))
+
+    def test_runs_are_linked_by_signed_workspace_effects_when_no_run_names_the_commit(self):
+        repo, rng, _ = self._pr("calc.py", "test_calc.py")
+        a = self._record_session(prompt="Fix calc.py.", steps=[
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]}])
+        self._record_session(prompt="Unrelated.", steps=[
+            {"tool": "Edit", "args": {"file_path": "other.py"}, "workspace": [_ws_change("modified", "other.py")]}])
+        b = self._record_session(prompt="Fix the test.", steps=[
+            {"tool": "Edit", "args": {"file_path": "t.py"}, "workspace": [_ws_change("modified", "/w/test_calc.py")]}])
+        doc = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect)
+        self.assertEqual([r["run_id"] for r in doc["runs"]], [a, b])
+        self.assertEqual(doc["match"]["by"], "files")
+        self.assertEqual((doc["link"]["by"], doc["link"]["strength"]), ("files", "strong"))
+        f = self._findings(doc)
+        self.assertEqual((f["scope"]["status"], f["scope"]["unwritten"]), ("present", []))
+        self.assertIn("linked to the PR by files (strong)", f["record"]["summary"])
+        # a run the author names, or the newest one, is a weak link: nothing ties it to the PR
+        for kw in ({"run_ids": [a]}, {}):
+            weak = proof.build(self.cfg, connect=self._connect, **kw)["link"]
+            self.assertEqual(weak["strength"], "weak")
+        self.assertEqual(proof.build(self.cfg, run_ids=[a], connect=self._connect)["link"]["by"], "run")
 
     def test_scope_names_a_file_the_ask_named_that_the_pr_does_not_change(self):
         repo, rng, sha = self._pr("calc.py")

@@ -53,6 +53,7 @@ from .signer.rpc_schema import RPCError
 from .signer.service import signer_config
 from .storage.base import StorageCorrupt, StorageUnavailable
 from .verify import summary as verify_summary
+from .why.core import ts_seconds
 from .why.import_v2 import held_calls
 from .why.signed import EvidenceAlert, vault_content
 
@@ -515,7 +516,7 @@ def _parse_commit_tokens(commits):
 
 def _resolve_commits(commits=(), cwd=None):
     """Resolve `--commits` (explicit SHAs or local `git rev-list` two-dot ranges) to
-    `(commit_shas, changed_files, label)`. Never makes network requests or writes to git."""
+    `(commit_shas, changed_files, label, commit_times)`. Never makes network requests or writes to git."""
     tokens = _parse_commit_tokens(commits)
     shas, files = [], []
     for kind, tok, diff_spec in tokens:
@@ -552,7 +553,16 @@ def _resolve_commits(commits=(), cwd=None):
     files = list(dict.fromkeys(files))
     short = ", ".join(s[:7] for s in shas[:3]) + ("…" if len(shas) > 3 else "")
     label = f"commit {shas[0][:7]}" if len(shas) == 1 else f"{len(shas)} commits ({short})"
-    return shas, files, label
+    return shas, files, label, _commit_times(shas, cwd)
+
+
+def _commit_times(shas, cwd):
+    """The commit times (seconds since the epoch) of `shas`, or [] when git can't say."""
+    try:
+        proc = _run_cmd(["git", "show", "-s", "--format=%ct", *shas, "--"], cwd=cwd)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return [int(ln) for ln in proc.stdout.split() if ln.isdigit()] if proc.returncode == 0 else []
 
 
 def _result_texts(body):
@@ -848,6 +858,18 @@ class Unverified(ValueError):
     """A run the card would rest on failed verification: exit 1, not a usage or read error."""
 
 
+FIT_S = 3600   # a run fits the commits' time span when it began and ended within an hour of it
+
+
+def _fits(rv, commit_times):
+    """Whether a run's span (first to last record) meets the commits' span, within FIT_S."""
+    try:
+        first, last = ts_seconds(rv["first_ts"]), ts_seconds(rv["last_ts"])
+    except ValueError:
+        return False
+    return bool(commit_times) and first <= max(commit_times) + FIT_S and last >= min(commit_times) - FIT_S
+
+
 def _review(records, rep):
     """(view.review of a verified run's records, each held call's outcome)."""
     outcomes = {}
@@ -856,9 +878,10 @@ def _review(records, rep):
 
 def _match_runs_by_commits(r, cp, size, trust, target_shas, pr_files, match_label, tenant=None,
                            include_open=False, connect=None, config=None, data_dir=None,
-                           max_runs=MAX_SCAN_RUNS, say=None):
-    """Scan up to `max_runs` newest eligible runs for `target_shas`; fail closed on verification failures,
-    0 matches, or >1 matches."""
+                           max_runs=MAX_SCAN_RUNS, say=None, commit_times=()):
+    """Scan up to `max_runs` newest eligible runs for `target_shas`; fail closed on verification failures
+    or >1 matches. With 0 matches, the runs whose signed workspace effects touched PR files while the commits were
+    being made are linked instead (`{"files": [keys], "scan": ...}`); none of those fails closed too."""
     ordered = sorted(
         ((run["seqs"][-1], key) for key, run in r.runs.items()
          if key[1] != SIGNER_RUN[1] and (tenant is None or key[0] == tenant)),
@@ -917,7 +940,8 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr_files, match_labe
             if ov:
                 overlaps.append({
                     "run_id": run_id, "agent": _clean(rv["agent"] or "agent"), "state": rv["state"],
-                    "overlap": ov, "last_seq": last_seq,
+                    "overlap": ov, "last_seq": last_seq, "key": (key_tenant, run_id),
+                    "fits": _fits(rv, commit_times),
                 })
 
     where = report.store_flags(config, data_dir, public=True)
@@ -982,6 +1006,12 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr_files, match_labe
             lines.append(f"Note: {'; '.join(caveats)}.")
         raise ValueError("\n".join(lines))
 
+    if any(o["fits"] for o in overlaps):
+        if say and caveats:
+            say("; ".join(caveats))
+        return {"files": [o["key"] for o in sorted(overlaps, key=lambda o: o["last_seq"]) if o["fits"]],
+                "scan": scan_stats}
+
     scan_desc = (f"scanned the {scanned_verified} newest verified runs (cap {max_runs})" if capped else
                  f"scanned {scanned_verified} verified run{'s' * (scanned_verified != 1)}")
     notes = [scan_desc]
@@ -1025,12 +1055,14 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
     vkeys, trust_note = view.store_trust(cfg, log_vkey)
     match_meta, pr_files = None, None
     if matching:
-        target_shas, pr_files, match_label = _resolve_commits(commits=commits, cwd=repo_dir)
+        target_shas, pr_files, match_label, commit_times = _resolve_commits(commits=commits, cwd=repo_dir)
         if not include_open:
             cli.recent_runs(cfg, tenant=tenant, wait_s=wait_s, say=say)
         keys = None
     else:
         keys = _select_runs(cfg, run_ids, tenant=tenant, include_open=include_open, wait_s=wait_s, say=say)
+        link = {"by": "run", "strength": "weak", "why": "named by the author; nothing ties it to a PR"} if run_ids else \
+            {"by": "newest", "strength": "weak", "why": "the newest finished run; nothing ties it to a PR"}
         if out_bundle and len(keys) > 1:
             raise ValueError("--out writes one bundle; omit --out when passing multiple --run ids")
 
@@ -1057,16 +1089,25 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                 cached_match = _match_runs_by_commits(
                     r, cp, size, trust, target_shas, pr_files, match_label, tenant=tenant,
                     include_open=include_open, connect=connect, config=config, data_dir=data_dir,
-                    max_runs=max_scan_runs, say=say)
-                keys = [cached_match["key"]]
-                match_meta = {
-                    "by": "commits",
-                    "commits": target_shas,
-                    "matched_commits": cached_match["hits"],
-                    "unmatched_commits": cached_match["unmatched"],
-                    "source": _MATCH_SOURCE,
-                    "scan": cached_match["scan"],
-                }
+                    max_runs=max_scan_runs, say=say, commit_times=commit_times)
+                if "files" in cached_match:
+                    keys = cached_match["files"]
+                    match_meta = {"by": "files", "commits": target_shas, "scan": cached_match["scan"],
+                                  "source": "signed workspace effects touched the PR's changed files while the "
+                                            "commits were being made"}
+                    link = {"by": "files", "strength": "strong", "why": match_meta["source"]}
+                    cached_match = None
+                else:
+                    keys = [cached_match["key"]]
+                    match_meta = {
+                        "by": "commits",
+                        "commits": target_shas,
+                        "matched_commits": cached_match["hits"],
+                        "unmatched_commits": cached_match["unmatched"],
+                        "source": _MATCH_SOURCE,
+                        "scan": cached_match["scan"],
+                    }
+                    link = {"by": "commits", "strength": "strong", "why": _MATCH_SOURCE}
 
             for key_tenant, run_id in keys:
                 seqs = r.runs[(key_tenant, run_id)]["seqs"]
@@ -1148,7 +1189,8 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
            "label": "an author-side summary, not evidence", "runs": results}
     if match_meta is not None:
         doc["match"] = match_meta
-    doc["findings"] = _grade(graded, [r for r in results if r["verdict"] != "verified"], pr_files)
+    doc["link"] = link
+    doc["findings"] = _grade(graded, [r for r in results if r["verdict"] != "verified"], pr_files, link)
     if inputs is not None:
         inputs.extend(graded)
     return doc
@@ -1309,7 +1351,7 @@ def _people_finding(runs):
                     held=held, answered=dict(kinds), unanswered=unanswered)
 
 
-def _record_finding(runs):
+def _record_finding(runs, link):
     gaps, uncovered, sources = collections.Counter(), 0, set()
     for r in runs:
         gaps.update(r["entry"]["gaps"])
@@ -1322,6 +1364,7 @@ def _record_finding(runs):
     bits = [f"verified {n} run{'s' * (n != 1)}" + (f"; {sum(gaps.values())} gaps (" + ", ".join(f"{k} {v}" for k, v in gaps.items()) + ")" if gaps else "; no gaps")]
     if uncovered:
         bits.append(f"{uncovered} newer records not covered by a checkpoint")
+    bits.append(f"linked to the PR by {link['by']} ({link['strength']})")
     bits.append("captured from " + (", ".join(sorted(sources)) or "tool calls only"))
     bits.append("it cannot see what happened outside the agent's hooks and the observed workspace")
     return _finding("record", "Record", "partial" if gaps or uncovered else "present", "high", "; ".join(bits),
@@ -1349,14 +1392,14 @@ def _policy_finding(runs):
                     seqs, rules={f"{k}:{rule}": n for (k, rule), n in sorted(by_rule.items())}, ended=dict(ended))
 
 
-def _grade(runs, bad, pr_files):
+def _grade(runs, bad, pr_files, link):
     """The graded findings of the verified `runs` (dicts with `run_id`, `records`, `opened`, `entry`, `review`, `outcomes`,
     `folds`, `commands`). Nothing is graded when any run failed to verify: the one finding says so."""
     if bad:
         why = "; ".join(f"{b['run_id'][:12]}: {b['failure']}" for b in bad)
         return [_finding("record", "Record", "missing", "high", f"FAILED: {_clean(why)}", failed=True)]
     return [_ask_finding(runs), _scope_finding(runs, pr_files), _tests_finding(runs), _people_finding(runs),
-            _record_finding(runs), _policy_finding(runs)]
+            _record_finding(runs, link), _policy_finding(runs)]
 
 
 def failing(doc, fail_on="missing"):
