@@ -741,8 +741,21 @@ test special-casing on impossible tasks from 22 of 60 runs to 6 of 60, with hone
 Before giving it, the hook records a signed `input.observed`, trusted, source `tracekit:notice`, whose kept value is
 `{"sha256"}` of the text, so the run's record proves the agent was told. It is one block of context, never a hold or a
 message to you. `TRACEKIT_AGENT_NOTICE=0` in the agent's environment turns it off; any error (the signer unreachable
-for the record included) gives nothing and never blocks the prompt. Other harnesses get none
-([limits](limits.md)).
+for the record included) gives nothing and never blocks the prompt.
+
+The v2 hooks give it to every app whose own documentation says a hook can add text to the model's context at an event
+Tracekit hooks, in the shape that documentation gives, once per session, after the same signed record:
+
+| App | Where | Output |
+|---|---|---|
+| Claude Code | first prompt; `SessionStart` after a compaction or resume | `hookSpecificOutput.additionalContext` (with the lessons) |
+| Codex, Qwen Code, Factory Droid, Devin, CodeBuddy Code | first prompt; `SessionStart` after a resume | `hookSpecificOutput` with `hookEventName` and `additionalContext` |
+| Gemini CLI | first prompt (`BeforeAgent`); `SessionStart` after a resume | `hookSpecificOutput.additionalContext` |
+| OpenHands | first prompt | `additionalContext` at the top level |
+| Cursor | each `sessionStart` (its `beforeSubmitPrompt` takes no context) | `additional_context` |
+
+The other apps get none ([limits](limits.md)). Each app's `sessionStart`, if it has one, takes the notice only after a
+resume; Cursor's has no prompt event that can carry it, so its `sessionStart` does.
 
 ### Hooks name their event
 

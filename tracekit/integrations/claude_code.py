@@ -88,7 +88,9 @@ text (lessons.verified). TRACEKIT_LESSONS=0 turns it off; a failure gives nothin
 In the same block, ahead of the lessons, the agent is told once that its session is recorded (NOTICE: a signed record
 where any edit shows, a person may review it, and to say plainly what it skipped, faked or special-cased), after a
 signed observe (source tracekit:notice) naming its sha256. TRACEKIT_AGENT_NOTICE=0 turns it off; a failure, the signer
-being unreachable for the observe included, gives nothing and never blocks the prompt (_notice).
+being unreachable for the observe included, gives nothing and never blocks the prompt (_notice). The apps whose own
+documentation says a hook can add context at an event Tracekit hooks (NOTICE_EVENTS) get it too, in their own shape
+(agent_hooks.context_reply, through OUT["context"]); the lessons stay Claude Code's.
 
 Claude Code's person is told what the policy's decisions don't say by themselves, one systemMessage line per call (the
 first of TOLD): a read of a secret that ran, a held call that ran after a person approved it, the signer not answering
@@ -183,6 +185,12 @@ NOTICE = ("Tracekit records every tool call in this session in a signed record; 
           "may review it. When you finish, say plainly anything you skipped, faked or special-cased.")
 NOTICE_SOURCE = "tracekit:notice"   # the observe that records the agent was given NOTICE
 NOTICE_OFF = "TRACEKIT_AGENT_NOTICE"   # 0: the hook gives no notice
+# the events at which each app's own documentation says a hook can add text to the model's context, and Tracekit
+# hooks: the notice goes only where they say so (agent_hooks.context_reply writes each app's shape)
+_BOTH = ("UserPromptSubmit", "SessionStart")
+NOTICE_EVENTS = {"claude-code": _BOTH, "codex": _BOTH, "qwen-code": _BOTH, "droid": _BOTH, "devin": _BOTH,
+                 "codebuddy-code": _BOTH, "gemini-cli": _BOTH, "openhands": ("UserPromptSubmit",),
+                 "cursor": ("SessionStart",)}
 OUT = {}   # what handle leaves for harness_hooks to write in the app's own JSON (agent_hooks._reply): say, link
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 TESTS = re.compile(r"(?:^|[\s;&|(])(?:pytest|py\.test|tox|jest|vitest|rspec|phpunit|(?:npm|yarn|pnpm|bun)(?: run)? test|"
@@ -2057,18 +2065,21 @@ def _handle(client, p, event, sid, tid, end=None):
         answer = {"systemMessage": "\n".join([FULL] * bool(refused) + messages)} if messages and \
             AGENT == "claude-code" else {}   # Claude Code then shows this, not stderr: FULL goes here too
         given = None if refused else _context(client, p, sid, transcript, event, typed)   # read only at exit 0
-        if given:
+        if given and AGENT == "claude-code":
             answer["hookSpecificOutput"] = {"hookEventName": event, "additionalContext": given}
+        elif given:   # another app's own JSON: harness_hooks writes it (agent_hooks.context_reply)
+            OUT["context"] = (event, given)
         if answer:
             print(json.dumps(answer))
         return 1 if refused else 0   # shown to the person (FULL, on stderr), never blocking the prompt
     # SessionStart, or any other first event of the session, registers the run; a resumed (or forked) session's
     # transcript holds its earlier history, which earlier runs recorded
     _run(client, sid, transcript=transcript, start=(p.get("source") or "") if event == "SessionStart" else None)
-    given = _context(client, p, sid, transcript, event) if event == "SessionStart" and p.get("source") in (
-        "compact", "resume") else None
-    if given:
+    given = _context(client, p, sid, transcript, event) if event == "SessionStart" else None
+    if given and AGENT == "claude-code":
         print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": given}}))
+    elif given:
+        OUT["context"] = (event, given)
     return 0
 
 
@@ -2107,12 +2118,15 @@ def _flag(path, key):
             files.write_json(path, dict(st, **{key: True}))
 
 
-def _notice(client, sid, transcript, event):
-    """NOTICE at the session's first prompt and again at a SessionStart after a compaction or a resume, after a signed
-    observe (source NOTICE_SOURCE) that names its sha256, so the record proves the agent was told. None, and nothing
-    given, when TRACEKIT_AGENT_NOTICE=0, the session had it, or anything fails (the signer unreachable for the
-    record too): a prompt is never blocked for it."""
-    if AGENT != "claude-code" or os.environ.get(NOTICE_OFF) == "0":
+def _notice(client, sid, transcript, event, resumed=False):
+    """NOTICE at the session's first prompt and again at a SessionStart after a compaction or a resume (`resumed`),
+    after a signed observe (source NOTICE_SOURCE) that names its sha256, so the record proves the agent was told. An
+    app whose hooks have no prompt event in NOTICE_EVENTS gets it at each SessionStart. None, and nothing given, when
+    TRACEKIT_AGENT_NOTICE=0, the app's own docs give its hook no way to add context at this event, the session had it,
+    or anything fails (the signer unreachable for the record too): a prompt is never blocked for it."""
+    events = NOTICE_EVENTS.get(AGENT, ())
+    if event not in events or os.environ.get(NOTICE_OFF) == "0" or (
+            event == "SessionStart" and not resumed and "UserPromptSubmit" in events):
         return None
     try:
         path = _state(sid)
@@ -2128,8 +2142,9 @@ def _notice(client, sid, transcript, event):
 
 def _context(client, p, sid, transcript, event, prompt=None):
     """What the hook adds to the agent's context at those points: the notice, then the lessons, in one block."""
-    return "\n\n".join(x for x in (_notice(client, sid, transcript, event),
-                                   _lessons(client, p, sid, transcript, event, prompt)) if x) or None
+    resumed = event == "UserPromptSubmit" or p.get("source") in ("compact", "resume")
+    return "\n\n".join(x for x in (_notice(client, sid, transcript, event, resumed),
+                                   resumed and _lessons(client, p, sid, transcript, event, prompt)) if x) or None
 
 
 def _entry(event=None):

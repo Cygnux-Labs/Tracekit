@@ -2419,6 +2419,20 @@ def _fit(lines, limit=500):
     return "\n".join(x for x in out if x is not None)
 
 
+def context_reply(harness, event, text, say=""):
+    """The JSON `harness`'s hook prints to add `text` to the model's context at `event` (Claude Code's name for it),
+    in the shape its own documentation gives (Cursor's sessionStart: additional_context; OpenHands' UserPromptSubmit:
+    a top-level additionalContext; Gemini CLI's: hookSpecificOutput.additionalContext, which its page gives with no
+    event name; the others': that with the event's name), with the person's `say` line where the app has a
+    systemMessage."""
+    if harness == "cursor":
+        return {"additional_context": text}
+    if harness == "openhands":
+        return {"additionalContext": text}
+    out = {"additionalContext": text} if harness == "gemini" else {"hookEventName": event, "additionalContext": text}
+    return {"hookSpecificOutput": out, **({"systemMessage": say} if say else {})}
+
+
 def _reply(harness, stdout, allowed, msg, is_pre, shown=None):
     # a block message in at most 500 characters, whole lines only (_fit). The hook's outcome, its last line and the lines
     # that go on from it (sdk.client.stopped's: Why, Instead, Person, Agent), goes first (before a waiting line); a
@@ -2428,6 +2442,10 @@ def _reply(harness, stdout, allowed, msg, is_pre, shown=None):
     # a block's link with the viewer's token, which goes only in a field the model doesn't read; built only when there is
     # something to say, so an ordinary call writes what it did
     shown = shown or {}
+    if allowed and shown.get("context"):   # text the hook adds to the model's context (claude_code.NOTICE_EVENTS)
+        stdout.write(json.dumps(context_reply(harness, *shown["context"], " ".join(shown.get("say", ())))))
+        stdout.flush()
+        return
     lines = msg.split("\n")
     link = lines.pop() if len(lines) > 1 and lines[-1].startswith("[see it: ") else ""   # (one_line would defuse it)
     lines = [_unlook(one_line(x)) if link else one_line(x) for x in lines]
