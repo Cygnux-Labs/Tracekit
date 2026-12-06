@@ -2025,7 +2025,7 @@ def _grade(runs, bad, pr, link, dropped=()):
     if off and tests["status"] == "present":   # a passing check is no proof about content the PR's head does not hold
         tests = {**tests, "status": "partial", "confidence": "medium", "summary": tests["summary"] + (
             f"; the last passing check ran on content the PR's head doesn't hold ({_code(off[0])}"
-            + (f" and {len(off) - 1} more" if len(off) > 1 else "") + " not what a run last wrote)")}
+            + (f" and {len(off) - 1} more" if len(off) > 1 else "") + ": not what a run last wrote, or not written by one)")}
     return [_ask_finding(runs), scope, tests, _people_finding(runs),
             _record_finding(runs, link, dropped), _policy_finding(runs)]
 
