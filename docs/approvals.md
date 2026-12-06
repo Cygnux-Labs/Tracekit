@@ -643,6 +643,7 @@ approval_agent:
   rules: [TK-SHELL-PARSE, TK-A062, TK-A025]
   run: {clean: [untrusted_content, secrets_access]}
   veto_s: 60                       # optional: people may take back an AI approval (`tracekit approvals revoke`) for this long before it runs
+  # allow_alias: true              # optional: an answer that echoes an alias may decide (default: a person does)
 ```
 
 Only these three may be listed: a line the policy can't read, an unmapped tool given a command line, and a package
@@ -702,6 +703,27 @@ change runs in shadow before it decides. Its AI answers are then suggestions, an
 back on: `tracekit reviewer enable TK-A025`, which also measures its agreement afresh. A person's change to the
 playbook is no such change: it is their own signed decision, a lesson that binds is kept by the signer itself, and one
 that is advice can't widen a bound.
+
+An answer whose `model` is not a fixed snapshot goes to a person at once, even in enforce mode, and does not drop the
+rule. `person_wait_s` decides when an agent may answer; the name decides whether that answer may decide at all. A `-YYYY-MM-DD` or `-YYYYMMDD` suffix is a snapshot, and so is a `-NNN` suffix on a Gemini model
+(`gemini-1.5-pro-002`, `gemini-2.0-flash-001`), and so is a dateless Claude id from the 4.6 generation on
+(`claude-opus-5-5`, `claude-sonnet-4-6`: that id is the snapshot;
+[Anthropic's models overview](https://platform.claude.com/docs/en/about-claude/models/overview)).
+A Claude name from before that (`claude-sonnet-4-5`, `claude-opus-4-5`, `claude-haiku-4-5`) is an alias of a dated id.
+`-latest`, a bare name and any other shape are not. An
+alias the answer resolves (ask `gpt-4o`, the answer says `gpt-4o-2024-08-06`) is that snapshot and decides. An alias
+the answer echoes is not, so the signer records what the reviewer said (`approval.suggested`) and escalates in the
+same step, with the reason, and a person answers it: it is not left
+looking as if an agent could still decide until `agent_timeout_s`. A yes that names no model does the same. A
+per-rule `approval.agent` hold answered by `tracekit reviewer serve` is not held for an alias today.
+`approval_agent.allow_alias: true` is the opt-out: an echoed
+alias decides; a missing name still goes to a person. That key lives
+only in the policy. `tracekit doctor --reviewer` reads it from the policy the
+signer loads (signer.yaml's `policy:`, or the dev pack when there is no system signer) and says whether it is on
+(`D-REVIEWER-ALIAS`; with it on, that row shows without `--verbose`). `tracekit reviewer status` reports the same
+switch and the answers the signer held. Doctor does not warn on an OpenAI alias such as `gpt-4o`: the API answers with the dated name,
+which then decides. A local Ollama model is unchanged: its identity is the digest, and doctor says so only when that server's `/api/show` returns it. Another local server, whose answers carry no digest, is the same warning as a hosted alias.
+What this does not catch is a provider that changes a dated or numbered snapshot, or a dateless Claude id from the 4.6 generation on, which they commit not to.
 
 **Playbook.** `tracekit reviewer status` lists the rules dropped to shadow, the playbook in force, and entries proposed
 from people's answers of the last week: a kind of call with 3 or more answers, all one way ("TK-A025 by Bash, TK-A025
@@ -878,7 +900,8 @@ tell (neither Linux nor macOS), use an endpoint off this machine with a key. Oll
 user over its port: each answer carries the model's identity (above), so a model recreated under the same name, with
 another system prompt, answers in shadow until you run `tracekit reviewer enable`, and a model changed during a call
 escalates. Check it all, as the reviewer's user: `sudo -u _tkreviewer /opt/tracekit/bin/python -m tracekit doctor
---reviewer "/Library/Application Support/tracekit-reviewer/reviewer.yaml"` (`D-REVIEWER-CONFIG`, `D-REVIEWER-MODEL`).
+--reviewer "/Library/Application Support/tracekit-reviewer/reviewer.yaml"` (`D-REVIEWER-CONFIG`, `D-REVIEWER-MODEL`,
+`D-REVIEWER-ALIAS`).
 
 **Before you enforce.** Run a week with `mode: shadow`, then, as root (the signer's data dir is its user's alone):
 

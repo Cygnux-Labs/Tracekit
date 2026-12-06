@@ -1800,15 +1800,20 @@ def _expires_left(x):
     return f" (in {left // 60:.0f} min)" if x["state"] in ("requested", "approved") else ""
 
 
-def _ai_said(ans, brief=False):
+def _ai_said(ans, brief=False, named=None):
     """What the AI reviewer did with an approval (its `ai.answer`), in people's words, as `approvals show` and (`brief`)
-    `approvals list` print it: a yes names the person's approval it matched, and who took it back and when. Every
-    string from the signer is escaped again here (a command the agent wrote reaches it), never printed raw."""
+    `approvals list` print it: a yes names the person's approval it matched, and who took it back and when. `named` is
+    the model an alias hold's escalation names (pipeline.alias_name): that suggestion did not put the rule in shadow.
+    Every string from the signer is escaped again here (a command the agent wrote reaches it), never printed raw."""
     from .signer.service import _escaped
     m, back = _escaped(ans.get("matched") or {}), _escaped(ans.get("revoked") or {})
     if ans["mode"] == "shadow":
-        return "the AI reviewer suggests " + {"approve": "approving it", "reject": "rejecting it",
-                                              "escalate": "handing it to a person"}[ans["decision"]] + (
+        doing = {"approve": "approving it", "reject": "rejecting it",
+                 "escalate": "handing it to a person"}[ans["decision"]]
+        if named and not brief:
+            return (f"the AI reviewer suggested {doing}; its answer named {_escaped(named)}, not a fixed model, "
+                    "so a person decides")
+        return "the AI reviewer suggests " + doing + (
             "" if brief else " (it only suggests for this rule now: a person decides)")
     then = back and ((", then withdrawn by the signer" if back["by"] == "signer" else f", then revoked by {back['by']}")
                      + f" at {back['at'][:16].replace('T', ' ')} UTC"
@@ -1855,7 +1860,9 @@ def _ai_lines(x, cmd="tracekit approvals"):
         return []
     ans, lines = ai.get("answer"), []
     if ans:
-        lines.append(f"ai          {_ai_said(ans)}{_take_back(x, cmd)}")
+        from .signer.pipeline import alias_name
+        named = alias_name((x.get("escalation") or {}).get("reason"))
+        lines.append(f"ai          {_ai_said(ans, named=named)}{_take_back(x, cmd)}")
         view = ans.get("view") and ans["view"] + (" (its record's commitment: the signer no longer holds that view)"
                                                   if ans["view"].startswith("hmac-") else "")
         lines.append("details     " + "; ".join(x for x in (

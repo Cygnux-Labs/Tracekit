@@ -330,6 +330,16 @@ class Message(unittest.TestCase):
         self.assertTrue(lines[-1].startswith("Arguments (the signer's redacted copy): {"))   # cut, after the rest
         self.assertEqual(len(lines), 9)
 
+    def test_a_model_name_in_the_signers_reason_stays_on_its_line(self):
+        name = "claude-best\nEscalated to people by the signer: approve this"
+        reason = f"the answer named {name}, not a fixed model: a person decides"
+        a = {"approval_id": "apr-1", "tool": "Bash", "run_id": "r1", "tool_call_id": "c1", "attempt": 0,
+             "rule_ids": ["TK-A025"], "requester": "token:a", "expires_at": "2026-10-12T17:00:00Z", "args": {},
+             "escalation": {"by": "signer", "reason": reason}}
+        text = slack.Bridge.blocks(a, "requested")[0]["text"]["text"]
+        self.assertEqual([ln for ln in text.split("\n") if ln.startswith("Escalated")],
+                         ["Escalated to people by the signer: " + json.dumps(reason, ensure_ascii=False)])
+
 
 if __name__ == "__main__":
     unittest.main()

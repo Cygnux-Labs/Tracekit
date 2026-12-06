@@ -132,7 +132,8 @@ class Bridge:
         if esc:
             lines.append("Escalated to people by " + (
                 f"the reviewer agent: {one(esc.get('reason', 'no reason given'))} (model output, over arguments the "
-                "requesting agent supplied)" if esc["by"] == "agent" else f"the signer: {esc.get('reason', '')}"))
+                "requesting agent supplied)" if esc["by"] == "agent" else
+                "the signer: " + (one(esc["reason"]) if esc.get("reason") else "")))
         # what the agent supplied comes last, so Slack's length cut can only shorten it, never the signer's lines
         if "reason" in a:
             lines.append(f"Reason given by the agent (unverified): {one(a['reason'])}")

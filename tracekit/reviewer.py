@@ -51,7 +51,9 @@ refuses them); a model server on this machine's loopback must listen as that use
 at start and before each call (endpoint_problem). Each answer carries the model's identity as its server gives it
 (identity: an Ollama model's /api/show digest, else the answer's `model` and `system_fingerprint`), which the signer's
 circuit breaker pins with the model's name: a model recreated under the same name answers in shadow until a person
-enables its rules again.
+enables its rules again. A hosted AI-approver answer whose model name is not a fixed snapshot (fixed_model), or that names
+no model, is handed to a person at once in enforce mode, unless the policy sets approval_agent.allow_alias (a present
+name may then decide; a missing name still goes to a person).
 """
 import argparse
 import datetime
@@ -74,6 +76,7 @@ from tracekit.client import no_redirect_opener, remote_url_error
 from tracekit.deploy import files
 from tracekit.sdk.client import SignerUnavailable
 from tracekit.signer import rpc_schema
+from tracekit.signer.pipeline import fixed_model, openai_alias
 from tracekit.signer.rpc_schema import RPCError
 
 DEFAULT_MODEL = "claude-opus-5-5"
@@ -269,10 +272,93 @@ def answer(resp):
 
 def identity(resp):
     """What a model's answer says the model is, as its server gives it: its `model` and `system_fingerprint` (OpenAI;
-    Direct puts an Ollama model's /api/show digest there), printable characters only, or None without either."""
-    said = " ".join(v for v in (resp.get("model"), resp.get("system_fingerprint")) if isinstance(v, str) and v) \
-        if isinstance(resp, dict) else ""
+    Direct puts an Ollama model's /api/show digest there), printable characters only, or None without a model.
+    A fingerprint is never a model name: a response that names no model has no identity, whatever
+    `system_fingerprint` says (`x-20250101` looks dated and is still not a name)."""
+    if not isinstance(resp, dict):
+        return None
+    model = resp.get("model") if isinstance(resp.get("model"), str) else ""
+    fp = resp.get("system_fingerprint") if isinstance(resp.get("system_fingerprint"), str) else ""
+    if not model:
+        return None
+    said = f"{model} {fp}" if fp else model
     return "".join(c for c in said if c.isprintable())[:256] or None
+
+
+def drop_ollama_fingerprint(resp):
+    """`resp` without a provider's own `ollama:` system_fingerprint. Only Direct's `/api/show` on loopback may set
+    one; a remote server that sends that string would otherwise make any name decide."""
+    fp = resp.get("system_fingerprint") if isinstance(resp, dict) else None
+    if isinstance(fp, str) and fp.startswith("ollama:"):
+        return {k: v for k, v in resp.items() if k != "system_fingerprint"}
+    return resp
+
+
+# what doctor tells a person whose configured name, echoed, would not decide. A dateless Claude id from the 4.6
+# generation on is the snapshot (claude-opus-5-5); claude-sonnet-4-5 is an alias of a dated id.
+_ALIAS_FIX = ("name a dated snapshot (gpt-4o-2024-08-06 or claude-sonnet-4-5-20250929), a Gemini numbered version "
+              "(gemini-2.0-flash-001), or a dateless Claude id from the 4.6 generation on (claude-opus-5-5), or set "
+              "approval_agent.allow_alias: true in the policy")
+
+
+def policy_allow_alias(config=None):
+    """Whether the policy the signer loads sets approval_agent.allow_alias (an echoed alias may decide). True or
+    False when that policy loads; None when it can't be read, so a check doesn't report the opposite of what the
+    signer enforces. `config` is a signer.yaml, as `tracekit doctor --config`. With none, the system signer's when
+    client.json names one, else the dev pack: the policy doctor.collect and v2_checks load."""
+    from tracekit import client
+    from tracekit.install import V2_CONFIG
+    from tracekit.signer.service import DEFAULT_POLICY, load_config, load_policy
+    try:
+        if config is None:
+            sc = client.system_config()
+            config = V2_CONFIG if sc and sc.get("signer") else None
+        path = (load_config(config).get("policy") or DEFAULT_POLICY) if isinstance(config, str) else DEFAULT_POLICY
+        return (load_policy(path).policy.get("approval_agent") or {}).get("allow_alias") is True
+    except (OSError, ValueError, TypeError, ImportError, client.SystemConfigError):
+        return None
+
+
+def alias_check(cfg, config=None):
+    """(status, detail, fix) for doctor: an unpinned hosted model name, and whether the policy's
+    approval_agent.allow_alias is on (policy_allow_alias). reviewer.yaml has no such key. A loopback `url` is ok only
+    when `/api/show` returns the digest the signer pins (show_digest); another local server is the same warning as a
+    hosted alias. `tracekit reviewer status` reads the switch and the answers the signer held from the signer."""
+    names = list(dict.fromkeys(cfg.get("models") or ()))
+    # a loopback server echoes whatever name it was given, dated or like a Claude id, so every name is loose until
+    # /api/show shows a digest. Off this machine OpenAI answers gpt-4o with the dated snapshot, which then decides.
+    local = "url" in cfg and loopback(cfg["url"])
+    loose = list(names) if local else [m for m in names if not fixed_model(m) and not openai_alias(m)]
+    if not loose:
+        detail = (f"{', '.join(names)} is a fixed snapshot" if all(fixed_model(m) for m in names) else
+                  f"{', '.join(names)} is an OpenAI alias the API answers with a dated snapshot, which decides")
+        return "ok", detail, ""
+    if local:
+        digest, quiet = [], []
+        for model in loose:
+            got, answered = show_digest(cfg["url"], model, 5)
+            if got:
+                digest.append(model)
+            elif not answered:
+                quiet.append(model)
+        loose = [m for m in loose if m not in digest and m not in quiet]
+        if quiet and not loose:
+            shown = ", ".join(quiet)
+            return "warn", (f"{shown} is on this machine, and /api/show didn't answer, so this doesn't say whether "
+                            "an answer that echoes it decides"), "start the model server, or " + _ALIAS_FIX
+        if not loose:
+            return "ok", "Ollama pins this model by its /api/show digest, not by this name", ""
+    shown = ", ".join(loose)
+    allow = policy_allow_alias(config)
+    if allow is None:
+        return "warn", (f"{shown} is an alias, not a fixed snapshot, and the policy couldn't be loaded, so this "
+                        "doesn't say whether an answer that echoes it decides"), (
+            "fix the policy the signer loads (tracekit policy lint POLICY) and set approval_agent.allow_alias there")
+    if allow:
+        return "info", (f"{shown} is an alias, not a fixed snapshot; allow_alias is on, so an answer that echoes it "
+                        "decides"), ""
+    return "warn", (f"{shown} is an alias, not a fixed snapshot: in enforce mode an answer that echoes it goes to a "
+                    "person at once"), _ALIAS_FIX
 
 
 def judge(ask, tenant, view, eligible, models=(DEFAULT_MODEL, DEFAULT_MODEL)):
@@ -326,9 +412,9 @@ class Gateway:
         with client.run({"name": "tracekit-reviewer", "version": __version__}) as run:
             run.observe({"approval_id": view["approval_id"], "view_digest": view.get("view_digest")},
                         "tracekit-reviewer:approval", trust="trusted")
-            return post(self.url, body(self.api, model, view), {
+            return drop_ollama_fingerprint(post(self.url, body(self.api, model, view), {
                 **({"anthropic-version": "2023-06-01"} if self.api == "messages" else {}),
-                "Authorization": f"Bearer {token}", "X-Tracekit-Run": f"{run.run_id}.{run.run_token}"}, self.timeout)
+                "Authorization": f"Bearer {token}", "X-Tracekit-Run": f"{run.run_id}.{run.run_token}"}, self.timeout))
 
 
 class Direct:
@@ -343,18 +429,9 @@ class Direct:
         self.api = "messages" if urllib.parse.urlsplit(url).path.rstrip("/").endswith(APIS["messages"]) else "chat"
 
     def show(self, model):
-        """The digest of what an Ollama server at the endpoint's origin says `model` is (/api/show: its weights, template,
-        system prompt and parameters, all but modified_at), or None from a server that answers no such thing."""
-        u = urllib.parse.urlsplit(self.url)
-        try:
-            got = post(f"{u.scheme}://{u.netloc}/api/show", {"model": model}, {}, self.timeout)
-        except (OSError, ValueError):   # urllib's HTTPError is an OSError: not an Ollama server, or not now
-            return None
-        if not isinstance(got, dict) or not got:
-            return None
-        got.pop("modified_at", None)
-        return "ollama:sha256:" + hashlib.sha256(json.dumps(got, sort_keys=True, separators=(",", ":"))
-                                                 .encode("utf-8", "surrogatepass")).hexdigest()
+        """The digest of what an Ollama server at the endpoint's origin says `model` is, or None when it doesn't
+        (show_digest)."""
+        return show_digest(self.url, model, self.timeout)[0]
 
     def __call__(self, tenant, view, model):
         headers = {"anthropic-version": "2023-06-01"} if self.api == "messages" else {}
@@ -367,7 +444,29 @@ class Direct:
         resp = post(self.url, body(self.api, model, view), headers, self.timeout)
         if local and self.show(model) != before:
             raise ValueError(f"the model {model} at {self.url} changed during the call")
-        return dict(resp, system_fingerprint=before) if before and isinstance(resp, dict) else resp
+        # the reviewer's own /api/show digest, on loopback only. A provider's ollama: fingerprint is not one.
+        if before and isinstance(resp, dict):
+            return dict(resp, system_fingerprint=before)
+        return drop_ollama_fingerprint(resp)
+
+
+def show_digest(url, model, timeout):
+    """(digest, answered) of Ollama's `/api/show` for `model` at `url`'s origin: the digest Direct records as the
+    fingerprint (`ollama:sha256:` and 64 hex digits), or None from a server that answers and has no such document.
+    answered is False when nothing answered (refused, timed out, or the listener isn't the reviewer's user)."""
+    import urllib.error
+    u = urllib.parse.urlsplit(url)
+    try:
+        got = post(f"{u.scheme}://{u.netloc}/api/show", {"model": model}, {}, timeout)
+    except urllib.error.HTTPError:   # a local server that isn't Ollama (vLLM, LM Studio) answers 404
+        return None, True
+    except (OSError, ValueError):
+        return None, False
+    if not isinstance(got, dict) or not got:
+        return None, True
+    got.pop("modified_at", None)
+    return "ollama:sha256:" + hashlib.sha256(json.dumps(got, sort_keys=True, separators=(",", ":"))
+                                             .encode("utf-8", "surrogatepass")).hexdigest(), True
 
 
 def post(url, body, headers, timeout):
@@ -593,8 +692,9 @@ LABEL_NEVER = {"secrets_access": "a call in a session that read a secret",
 def status_lines(out):
     """What `tracekit reviewer status` says first, in plain words: whether the AI reviewer is on and who switched it,
     what it may answer now (nothing while it is off; the switch's rules only; a rule the circuit breaker dropped only
-    suggests) and what it never answers (the policy's run bound among it), and how often people agreed with it per
-    rule, with a suggestion when they agreed enough to let it answer a rule it only suggests for."""
+    suggests) and what it never answers (the policy's run bound among it), how often people agreed with it per
+    rule, with a suggestion when they agreed enough to let it answer a rule it only suggests for, whether
+    `allow_alias` is on, and the answers the signer held."""
     from tracekit.signer.pipeline import AGREEMENT_BAR, AGREEMENT_MIN
     sw, demoted, killed = out["switch"], {x["rule"] for x in out["demoted"]}, out.get("agents_off")
     off = [r for r in out["rules"] if killed or sw and (not sw["on"] or sw.get("rules") and r not in sw["rules"])]
@@ -629,7 +729,18 @@ def status_lines(out):
                 "; set approval_agent.mode: enforce in your policy to let it answer" if out["mode"] == "shadow" else "")
         lines.append(f"  {x['rule']}: {x['agreed']} of the last {x['of']} (the last {x['recent']['of']}: "
                      f"{x['recent']['agreed']}){hint}")
-    return lines + (["  none yet"] if not out["agreement"] else [])
+    lines += ["  none yet"] if not out["agreement"] else []
+    lines.append("allow_alias is " + ("on: an answer that echoes an alias may decide" if out.get("allow_alias") else
+                 "off: an answer that names no fixed model goes to a person"))
+    held = out.get("held") or []
+    lines.append("answers it held:" + ("" if held else " none"))
+    for h in held:
+        names = ", ".join((a.get("identity") or a.get("model") or "") for a in h.get("answers") or ()
+                          if isinstance(a, dict))
+        said = h.get("reason") or ""
+        lines.append(f"  {h['approval_id']}: {h.get('by', '')} said {h.get('decision', '')}"
+                     + (f" ({names})" if names else "") + (f": {said}" if said else ""))
+    return lines
 
 
 # what a lesson in force does (service.binds): people said no to calls like it, or it is advice
@@ -662,7 +773,8 @@ def lesson_lines(out):
 def people(a):
     """`tracekit reviewer status | lessons | on | off | accept | drop | retire | revoke | enable`: the AI approver for
     people, over the signer RPC `approver` (an approver of the tenant only, with no agent session of its own open;
-    `lessons` is status's lessons part)."""
+    `lessons` is status's lessons part). `status` says whether the policy's approval_agent.allow_alias is on and lists
+    the answers the signer held (status_lines)."""
     from tracekit.sdk.client import Client, Incompatible
     c = Client(a.signer)
     try:

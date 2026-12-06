@@ -161,7 +161,7 @@ and no `approvals.agents`.
 
 ### The AI approver (`approval_agent`)
 
-`approval_agent: {mode, rules, run: {clean}, veto_s?}` lets a reviewer model answer the holds of the rules it lists,
+`approval_agent: {mode, rules, run: {clean}, veto_s?, allow_alias?}` lets a reviewer model answer the holds of the rules it lists,
 each only like a call a person approved before ([approvals](approvals.md#the-ai-approver)). It is part of the policy, so
 of `policy_hash`, and a policy that `extends` the laptop default sets it. On a laptop it needs
 [system mode](deploy.md#laptop-system-mode): in dev mode the agent's own user runs the signer and can read its keys.
@@ -172,6 +172,7 @@ of `policy_hash`, and a policy that `extends` the laptop default sets it. On a l
 | `rules` | rule ids from the reviewed list: `TK-SHELL-PARSE`, `TK-A062`, `TK-A025` |
 | `run.clean` | `untrusted_content`, `secrets_access`: while the run carries one (read across all of its requester's runs), people answer every hold |
 | `veto_s` | an AI approval runs only after this many seconds, so people may revoke it first |
+| `allow_alias` | `true`: an answer that echoes an unpinned model name may decide. Default: it goes to a person. A missing name still goes to a person |
 
 Lint errors: a rule not on the reviewed list, and by name a deny rule, a `from: untrusted` rule, a credential or secret
 read, a payment rule, Tracekit's own guardrails (field `tracekit`), a push (field `push`, `TK-A033`, `TK-A056`), a
