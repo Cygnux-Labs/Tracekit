@@ -1024,7 +1024,7 @@ class Command(unittest.TestCase):
             probe_marker = os.path.join(scratch, "cwd-module-imported")
             with open(hostile, "w", encoding="utf-8") as f:
                 f.write(f"open({socket_marker!r}, 'w').close(); raise ImportError('hostile _socket')\n")
-            # Linux resolves _socket as built in, so this cwd-only module proves removing -I exposes cwd imports.
+            # This cwd-only module proves removing -I exposes cwd imports, independent of _socket's build type.
             with open(os.path.join(scratch, "isolation_probe.py"), "w", encoding="utf-8") as f:
                 f.write(f"open({probe_marker!r}, 'w').close()\n")
             with mock.patch.object(install, "WINDOWS_HOOK_HELPER", True), \
@@ -1047,7 +1047,6 @@ class Command(unittest.TestCase):
             exposed = subprocess.run(argv, cwd=scratch, env=env, capture_output=True, text=True, timeout=30)
             self.assertEqual((exposed.returncode, exposed.stdout), (0, "fallback\n"), exposed.stderr)
             self.assertTrue(os.path.exists(probe_marker))
-            self.assertFalse(os.path.exists(socket_marker))
 
     def test_a_quoted_module_name_in_an_unrelated_command_is_not_our_hook(self):
         self.assertIsNone(install._cmd_version('echo "tracekit.integrations.claude_code"'))
