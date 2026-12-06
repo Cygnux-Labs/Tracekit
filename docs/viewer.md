@@ -795,6 +795,8 @@ tracekit report                                         # the dev signer's store
 tracekit report --since 24h                             # 7d, 24h, 30m, or an ISO date or time (UTC unless it says); the report names its window on this machine's clock, with its zone
 tracekit report --since 2026-10-19 --until 2026-10-26   # --until is not included
 tracekit report --config signer.yaml --tenant acme      # a configured signer's store, one tenant
+tracekit report --data-dir ./data --content             # read kept commands; every read is signed
+tracekit report --prices prices.json                    # add cost for models the table names
 tracekit report --json > week.json                      # the same report as one JSON object, for scripts
 tracekit report --share                                 # its counts alone, to post as a field report
 ```
@@ -886,6 +888,50 @@ first failing check and not counted, nor its agent and identity; an open run is 
 Records newer than the checkpoint are not counted, and the last Integrity line says how many the whole store holds.
 The command exits 1 when the store or a run fails, or a run can't be checked, as `tracekit verify` does.
 
+- **Work done**: file counts are the hook's per-call `workspace.effect` reports summed across calls, including `more`
+  and a cut-short look. They are not distinct paths, reads or an independent observation. With no such record the
+  report says `none reported`, never `0 files`. Pushes and commits use the policy engine's shell-command analysis; a
+  commit is made only when its result says `ok: true`, and `git commit --dry-run` is not one. Pushes also name failed
+  recorded results. Tests and builds use a separate report-only classifier over the programs the structural shell
+  parser finds, past supported wrappers and `python -m`; merely mentioning or installing a runner counts nothing, as
+  does a line the parser cannot read. Recognized `--help`/`--version` and short help/version forms, pytest
+  `--collect-only`/`--co`, Jest `--listTests`, Vitest `list`, recognized make/rake/Gradle dry-run forms, and webpack
+  `watch`/`serve`/`--watch`/`-w` count nothing.
+  Work inside scripts and aliases is unseen. A call is counted once, including a
+  retry of a held call. `asked` means a policy decision, `ran` a recorded `tool.result`, and `passed` or `made` requires
+  `ok: true`, which is the client's word rather than an observed exit code or test-case count. Work-done commands are
+  read only with `--content`. With none read, command-derived JSON counts are `null` and text says `not counted`; with
+  only some read, text says `at least`. Every JSON row has `shell_calls` with `total`, `read`, and `complete`. With
+  `--data-dir --content`, a same-user signer opens retained arguments and each read adds a signed `content.accessed`
+  record. Tokens use FLEET's once-per-turn counting. Response records without a usage object are named separately,
+  joined only by a shared exchange or tool_use id (a record with usage under that id counts the turn), and make a
+  token total an `at least` count. `--prices FILE` takes the
+  same table as `tracekit cost`; unnamed models are unpriced, never $0. The `work` object in `--json` has totals and
+  rows by agent and identity. From `tracekit demo --server --keep`, then run
+  `tracekit report --data-dir <dir>/data --content` (without `--content` the same section reads
+  `not counted (no shell call's arguments read)` and `shell calls not read: 5 (pass --content)`):
+
+  ```text
+  Work done (from signed records; agents' calls and hooks' reports):
+    file changes (hook's report, summed per call): none reported (no workspace.effect in window)
+    1 push asked, 0 ran (0 failed, 1 denied)   0 commits asked, 0 made
+    0 tests asked, 0 ran (0 passed)   0 builds asked, 0 ran (0 passed)
+    shell calls not readable: 0
+    tokens: none recorded (no model.exchange in this window)
+    by agent:
+      demo-server
+        files: none reported
+        1 push asked   0 commits asked/0 made   0 tests asked/0 ran   0 builds asked/0 ran
+        tokens: none recorded
+    by identity:
+      uid:501 (attested)
+        files: none reported
+        1 push asked   0 commits asked/0 made   0 tests asked/0 ran   0 builds asked/0 ran
+        tokens: none recorded
+    Limit: counted from command text: work inside scripts or aliases isn't seen; a test
+    runner invoked there isn't counted, and a shell line the parser can't read counts nothing.
+  ```
+
 - **Holds**: each call held for a person and what became of it, as the viewer's PERMISSIONS says it (approved,
   `approved · ran`, rejected, refused, `refused: arguments changed`, revoked, expired, abandoned, or waiting: not
   answered once the run ended; a call the signer refused because a person rejected or revoked its approval reads
@@ -903,8 +949,9 @@ The command exits 1 when the store or a run fails, or a run can't be checked, as
   `--json` has every rule, its `why` true, false (also matched) or null (not placed).
 - **Example calls** are named as the viewer names them: the tool and the field it is known by (a command, a path, a
   URL), with the whole id of their run. The arguments come from the dev signer's
-  [content vault](privacy.md#the-content-vault), only with `--dev` while the dev signer runs, and only when they open
-  the record's commitment; each read is a signed `content.accessed` record naming `tracekit report`. A call reads
+  [content vault](privacy.md#the-content-vault), with `--dev` while the dev signer runs or with `--data-dir --content`,
+  and only when they open the record's commitment; each read is a signed `content.accessed` record naming
+  `tracekit report`. A call reads
   `arguments not shown (the record holds only their salted hash)` when there is nothing to read (another store, no dev
   signer running, content older than its 7 days) or when redaction changed its arguments (a secret); when the dev
   signer running refuses the read or speaks another protocol, a `Note:` says so.

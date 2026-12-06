@@ -995,9 +995,10 @@ def shell(cmd, placed=False):
     ln/rsync/scp destinations, patch's file, dd of=, sed/perl -i files, git rm/mv/restore paths and git checkout's
     after `--`, and the -name of a find that deletes or runs a command; a word with a variable, a glob, braces or a
     command substitution is no path; a line the parser can't read (`coproc`, over its size) does nothing, and the
-    policy's TK-SHELL-PARSE answers for it. Read scripts the call runs if real writes hide there."""
-    out = {"paths": [], "dirs": [], "cd": False, "elsewhere": False, "later": False, "push": False, "network": False,
-           "writes": False, "variable": []}
+    policy's TK-SHELL-PARSE answers for it. Read scripts the call runs if real writes hide there. "git": git's own
+    commands, for example ["commit", "push"] (_git_command)."""
+    out = {"paths": [], "dirs": [], "cd": False, "elsewhere": False, "later": False, "push": False, "git": [],
+           "network": False, "writes": False, "variable": []}
     args = cmd if isinstance(cmd, dict) else {"command": cmd if isinstance(cmd, str) else ""}
     cmds, written, read, unset, more = [], [], False, set(), False
     reads = [args, *({"command": c} for c in commands_each(args))]
@@ -1025,6 +1026,10 @@ def shell(cmd, placed=False):
         out["dirs"] += targets if dirs else []   # "rm -r vendor" deletes vendor/ too
         out["paths"] += targets
         out["push"] = out["push"] or name == "git" and "push" in args
+        if name == "git":
+            command = _git_command(rest)
+            if command is not None:
+                out["git"].append(command)
         out["network"] = out["network"] or name in NET_COMMANDS or name == "git" and sub in NET_GIT or (
             name in INSTALLERS and sub in INSTALL)
         out["writes"] = out["writes"] or bool(targets) or name == "patch" or name == "git" and sub in GIT_WRITES or (
@@ -1044,6 +1049,15 @@ def shell(cmd, placed=False):
         built |= set(out["paths"]) - plain
     out["variable"] = [t for t in out["paths"] if t in built]
     return out
+
+
+def _git_command(rest):
+    """git's own command in its arguments `rest`, past the global options and the values -C, -c, --git-dir,
+    --work-tree, --namespace and --config-env take (`git -C repo commit`: commit; `git log --grep commit`: log)."""
+    i = 0
+    while i < len(rest) and rest[i].startswith("-"):
+        i += 2 if rest[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env") else 1
+    return rest[i] if i < len(rest) else None
 
 
 def _command_writes(name, rest):
