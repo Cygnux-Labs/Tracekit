@@ -11,7 +11,7 @@ Using 1.4.x? Its viewer, as it was then, is on [Viewer 1.4](viewer-1.4.md).
 | `tracekit view --why DIR` | why logs alone, each run's events on the tape |
 | `tracekit view --ledger [HOME]`, `tracekit view --bundle FILE` | the v1 ledger (`tracekitd`), or a v1 bundle once it verifies; loopback only |
 | `tracekit view --config signer.yaml` with `view.logs` | every log of a central deployment ([below](#central-viewer)) |
-| `tracekit proof` (`--run`, `--dev`, `--config`, `--data-dir`, `--out`) | not a page: a short verified Markdown summary of one or more runs for a pull request ([below](#proof-on-a-pull-request)) |
+| `tracekit proof` (`--run`, `--commits`, `--packet-out`, `--packet`, `--fail-on`, `--junit`) | not a page: a graded card of what one or more runs did, for a pull request, that a reviewer's CI can verify on its own ([below](#proof-on-a-pull-request), [proof](proof.md)) |
 | `tracekit report` (`--dev`, `--config signer.yaml`, `--data-dir DIR`) | not a page: a week of the signer's store as plain text or JSON ([below](#weekly-report)) |
 | `tracekit tips` (`--dev`, `--data-dir DIR`) | not a page: the TIPS page's tips as plain text or JSON ([below](#tracekit-tips)) |
 
@@ -982,9 +982,16 @@ comments that would pass GitHub's 65,536-character limit drop whole runs or comm
 (GitHub's 65,536-character limit)` under the header or `+N more commands not shown (GitHub's 65,536-character limit)`
 at the end), the files it changed (from `workspace.effect`), the outcome of test/lint/build commands, "Said against did"
 from the text checks in `tracekit analyze --v2`, and separate verification commands for the reviewer and the author.
+Under the first line it grades six findings (Ask, Scope, Tests, People, Record, Policy), each `present`, `partial`,
+`missing` or `inconclusive` with a confidence and the record seqs it rests on; `--fail-on` turns them into an exit code,
+`--junit FILE` into JUnit XML, and `--packet-out` into a packet a reviewer's CI verifies without trusting the author.
+That workflow, and the Action's proof mode, are on the [proof page](proof.md).
 
 ```bash
 tracekit proof                                          # the dev signer's last finished run
+tracekit proof --commits origin/main..HEAD --packet-out .tracekit/packet   # also write the reviewer's packet
+tracekit proof --packet .tracekit/packet --trust trust.json --commits origin/main..HEAD   # reviewer side, offline
+tracekit proof --commits origin/main..HEAD --fail-on partial --junit proof.xml            # a gate and a JUnit file
 tracekit proof <run_id>                                 # positional RUN_ID (or repeatable --run)
 tracekit proof --commits origin/main..HEAD --out run.tkb > proof.md  # match one verified run to PR commits locally
 tracekit proof --commits "$(gh pr view 42 --json commits --jq '[.commits[].oid] | join(",")')" > proof.md
@@ -997,7 +1004,7 @@ tracekit proof --data-dir DIR --run <id> --json         # structured JSON output
 
 Every run is verified first (`verify.v2` against the store's pinned log key or `--log-vkey`). A run that fails
 verification or has no checkpoint covering it yet prints only its verdict and exits `1`: unverified records are never
-summarised. Counts (calls, decisions, holds, gaps, records and `workspace.effect` file changes) come from the signed
+summarised (a usage or read error, such as an unknown run id, exits `2`). Counts (calls, decisions, holds, gaps, records and `workspace.effect` file changes) come from the signed
 records (`view.review()` and `workspace.effect`), so every number matches `tracekit view` with or without the vault.
 `--tenant` scopes selection to one tenant when multiple tenants exist in the store.
 
@@ -1042,12 +1049,14 @@ export and trust commands (`tracekit export --v2` / `tracekit signer trust`).
   repository, the match is labelled as named in that run's own `git commit` output (not checked against the repository)
   in both `<summary>` and `<details>`. Matching fails closed: `1` match prints that run's summary, lists any unmatched
   PR commits in `<details>`, and prints skipped open, capped, uncovered, or unreadable-vault counts to stderr; `>1`
-  matches exit `1` with the matched run IDs and a ready-to-run `--run ... --run ...` command rather than guessing; `0`
+  matches exit `2` with the matched run IDs and a ready-to-run `--run ... --run ...` command rather than guessing; `0`
   matches (for example after a manual commit, rebase, squash, `git commit -q`, `bash -c "git commit ..."`, cherry-pick,
-  revert, or a run with hashed-only tool results) exit `1` without guessing and list up to 3 recent verified runs whose
-  hook-reported `workspace.effect` paths overlap the PR's changed files (computed from the merge base via
-  `git diff --name-only <base>...<head>` for a range, or from each listed commit via `git diff-tree` for a list of
-  SHAs). Because commit matching reads retained content from the dev signer's content vault, `--config` and `--data-dir`
+  revert, or a run with hashed-only tool results) link every run whose hook-reported `workspace.effect` paths touched the
+  PR's changed files while the commits were being made (a run whose first to last record is within an hour of the
+  commits' times; the link is **strong** and the card says it was made by files), computed from the merge base via
+  `git diff --name-only <base>...<head>` for a range, or from each listed commit via `git diff-tree` for a list of SHAs.
+  Runs whose paths overlap but whose times do not fit are not linked: the command exits `2` without guessing and lists up
+  to 3 of them. Because commit matching reads retained content from the dev signer's content vault, `--config` and `--data-dir`
   require explicit `--run` IDs.
 
 - **Review before posting (`gh`)**: `tracekit proof` has no GitHub client and makes no network requests. Every agent-
@@ -1122,8 +1131,15 @@ export and trust commands (`tracekit export --v2` / `tracekit signer trust`).
     prompt). Never commit or upload signer private keys (`*.key`), raw signer data directories/stores, content vaults,
     unredacted transcripts, or tokens.
 
+- **Proof mode (`proof-packet`, `proof-commits`, `fail-on`)**: instead of posting the author's summary, the Action can
+  verify a packet written by `tracekit proof --packet-out` and post the card CI recomputed from it (`bundle` is then not
+  needed). It uses the same `trust` read from the base commit and the same comment (`<!-- tracekit-proof-ci -->`) and
+  fork-token handling, writes the card to the step summary, uploads `tracekit-proof-junit` and fails the job per
+  `fail-on`. See the [proof page](proof.md#the-github-action).
+
 - **Evidence labels, redacted calls and no-vault runs**: the Markdown comment is **an author-side summary, not
-  evidence** (stated on the opening line); reviewers verify the `.tkb` bundle against the base branch's `trust.json`.
+  evidence** (stated on the opening line); reviewers verify the `.tkb` bundle against the base branch's `trust.json`
+  (a card CI recomputed from a packet says what CI verified instead).
   `workspace.effect` file changes are labelled **hook-reported** (`source: hook`, not independently verified against
   disk). Retained content is read only with `--dev` while the dev signer runs; `--config` and `--data-dir` read the
   store alone (no content vault). Without retained content (or with `TRACEKIT_DEV_CONTENT=0`), commands and file paths
