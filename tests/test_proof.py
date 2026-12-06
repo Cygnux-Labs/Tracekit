@@ -1928,6 +1928,9 @@ class ProofTest(unittest.TestCase):
         self.assertEqual([(x["id"], x["status"], x["confidence"]) for x in claimed["findings"]],
                          [(x["id"], x["status"], x["confidence"]) for x in doc["findings"]])
         md = proof.markdown(doc)
+        self.assertIn("same-user signer: the records show nothing changed after signing, not that the author could not "
+                      "have written them", f["record"]["summary"])
+        self.assertIn("not that the author could not have written them", md)
         self.assertNotIn("author-side summary", md)
         self.assertIn("Verified by CI against the pinned trust", md)
         self.assertNotIn("Said against did", md)

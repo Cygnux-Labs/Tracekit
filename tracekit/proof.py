@@ -1876,6 +1876,9 @@ def _record_finding(runs, link, dropped=()):
     if still_open:
         bits.append(f"run{'s' * (len(still_open) != 1)} {', '.join(_code(x) for x in still_open)} still open when "
                     "exported: what the agent did after is not in it")
+    if any(r["entry"]["same_user"] for r in runs):
+        bits.append("signed by a same-user signer: the records show nothing changed after signing, not that the author "
+                    "could not have written them")
     bits.append(f"linked to the PR by {link['by']} ({link['strength']})")
     bits.append("captured from " + (", ".join(_code(s[:MAX_SOURCE]) for s in sorted(sources)) or "tool calls only"))
     bits.append("it cannot see what happened outside the agent's hooks and the observed workspace")
@@ -2185,7 +2188,9 @@ def _render_single_run(run, heading=None, reviewer=False):
         "",
         *(["CI verified this run's signed records against the base branch's `trust.json`, and recomputed this card "
            "from them and from the packet's openings that opened their signed commitments. Nothing the author wrote "
-           "in the packet was trusted.", ""] if reviewer else [
+           "in the packet was trusted." + (" The signer runs as the author's own user, so the records show that "
+                                           "nothing changed after signing, not that the author could not have "
+                                           "written them." if run["same_user"] else ""), ""] if reviewer else [
             "This comment is an author-side summary, not evidence.",
             "",
             "**Reviewer — verify the attached bundle against the base branch's `trust.json`:**",
