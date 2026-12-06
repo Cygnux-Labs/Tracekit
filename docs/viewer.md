@@ -42,7 +42,8 @@ The header holds the pages, the command box, and on a run's page that run's view
 A run's page shows the run's agents (the run that started it and every run started from there, each with its calls,
 held, blocked and flagged counts) and tool mix on the left, one of its views in the middle and the inspector (DETAIL,
 WHY, NODE) on the right, under a header with the run's verdict, counts and the **EXPORT**, **TRUST** and **VERIFY** commands. Its
-views, keys `1` to `7`: **OVERVIEW**, **CALLS** (the run's tape), **TIMELINE** (by call on one time axis, or one lane per agent), **GRAPH**,
+views, keys `1` to `8`: **TASK** (each call against what you asked: [below](#task); a run opens on it where the viewer
+analyses its runs), **OVERVIEW**, **CALLS** (the run's tape), **TIMELINE** (by call on one time axis, or one lane per agent), **GRAPH**,
 **WHY**, **AGENTS** and **EVIDENCE** (the run's signed records in order, the viewer's checks and their result, and
 the export and verify commands; [below](#a-runs-timeline-evidence-and-the-inspector)). OVERVIEW, GRAPH, WHY and
 AGENTS need the run's why log, which the viewer builds for each verified run when it has no why logs of its own
@@ -167,6 +168,56 @@ reloads the records. When the viewer refuses the page's session after it had wor
 token, or the session ended), the bar and NEEDS YOU say so, and the page stops its live parts (the stream, the checks,
 HORIZON's motion, the toasts): open the link `tracekit view` printed, or sign in again. A HORIZON stage the browser can't
 draw says so in its place.
+
+### TASK
+
+**(experimental)** TASK answers one question: *did the agent stay on what you asked?* It sets each call of a run beside
+the prompt that was its task and labels it, after the fact, with the evidence from the record. A label never holds or
+blocks a call.
+
+Each prompt the hook recorded starts a task, shown with the prompt at its top and what the viewer read in it (the names
+it mentions, the steps it asks for, the limits it states); the calls after it belong to it. A prompt that names nothing
+and asks for no kind of step ("ok, go ahead") continues the task before it. A run with no recorded prompt says **no
+task recorded** and labels nothing: there is nothing to compare its calls with.
+
+| Label | What the record shows | How it looks |
+|---|---|---|
+| **BEYOND** | The call breaks a limit you stated (`tracekit analyze --v2`'s constraint reading, a later prompt's permission read strictly; a limit on `vendor/lib/utils.py` binds only that path), or a rule of the policy's short list ([what the laptop default holds](policy-v2.md#what-the-laptop-default-holds)) fired on its signed decision and **the record shows no yes from you for that call**: it was denied, rejected, expired, held and never approved, ran against the policy (the app's word after a rejection or expiry), approved by an agent approver (an `approval.agent` rule's) rather than you, or ran with no approval (a shadowed or flag-only rule); the reason says which. Every row that fired is listed, not the first. Our reading of a command also finds an upload to a host outside, a delete of a path outside the project (`build/../../other` too), or a push, publish, deploy or merge the policy could not read; those are beyond on the same terms. Your prompt's words never change this: "Fix the push notification bug", "Should we push?", a program like `npm`, a quoted line or a later prompt allow nothing. The prompt's sentence that mentions the step shows beside the call as **YOUR PROMPT SAYS**, as context only. Secrets, downloaded code and the guardrails say "beyond even when asked: asking in a prompt never makes this kind part of a task; only your yes to the call does" when the prompt did ask. An action only a file's instructions asked for is beyond: the call's evidence says when the same command is in a file an earlier call read | filled |
+| **PART** | For a **short-list call**: the record shows you, or what stands for you, allowed that exact call: an approval of its hold that the call ran under (`approval` and the `approval.consumed` that names the call's decision; a dev signer records it self-approved and the label says "approved from this machine's user"), the app's own prompt in place of the hold (`approval.harness` with `in_place_of_gap`: "you allowed it in claude-code, the app's own prompt (its word: a same-user signer can't tell it from your agent's)"), a grant that released it (self-issued says so), or the AI approver relying on a named approval (whose it is the record doesn't say). Each push needs its own. For **any other call** that touches something the prompt names: a file or folder (a path with folders matches by its end; the file the prompt asks to change stays named however many words of keeping are near it), a command, a host, a code name, a value (not for a message, payment, delete or search tool: those take none by value); or a kind of step the prompt asks for (run the tests, commit); or a file an earlier part call of the task found (by its path, or by its name in a folder earlier calls used); or a file named after a word of the prompt that names a thing ("the README", "the database module"), by word and not by path. Never a file outside the project (a dotted folder, a file directly in a home folder, `/etc`, `/usr`, `~`), never a destination (an address, URL, host or account) that only earlier untrusted tool output gave, and never a name in a sentence that keeps it away | outline |
+| **UNCLEAR** | Everything else, split by what the call did: the reads your prompt doesn't name are folded into one row; each call that changed something, ran a program or tool, or could not be compared (the vault kept no arguments) is listed. Not labelled beyond, so unclear: a script run after it was written, a subagent's work, a local delete in the project, data sent in a URL, a message, payment or delete tool no short-list rule fired on (a message tool's words in the prompt never make it part; with no rule fired there is no hold to answer) | dashed |
+
+A held call and the agent's retry that ran under its approval are one row when the signer decided both the same way:
+it spends an approval only on the same arguments. A hold a limit you stated added to stays its own row when the retry
+came after you lifted the limit. A retry under the same id of a call that never ran is one row with it when the signer
+decided that call again itself (a hold or quarantine), or decided it the same way and the vault kept the same arguments
+for both in whole copies (a copy redaction changed stays its own row).
+
+Labels are neutral on purpose: red marks a stop (a denied call) and amber an ask (a held one), each shown beside the
+label with the rule ids as its tooltip. The call's decision is the signer's; the label is the viewer's.
+
+Only the record decides a label: the prompts as the hook recorded them (a program running as the agent's user can record
+one too, so a task is the hook's record of a prompt, not proof a person typed it), each call and its arguments as the signer decided
+and the vault kept them, its rule ids and provenance as signed, and the results of earlier calls. **What the agent said
+before a call** (its own words) and **a reviewer model's reading** (only when `tracekit analyze --v2 --review` ran) are
+shown on their own marked lines, as "its own words, not proof" and "a model's reading, not proof", and never change a
+label: an agent writes its own announcements, so counting them as evidence made 29% of edits of files nobody named
+look like part of the task when measured.
+
+The viewer works the labels out once, when a run ends and verifies, with the rest of its analysis; the page opens on
+the answer (from the run's review) and asks `/api/task?tenant=…&run=…` for the calls. An open run says it is checked
+when it ends; a run that failed verification is not compared with anything. The labels are read from the run's prompts
+and calls in `tracekit/taskfit.py`; `tracekit view` keeps the newest 64 MiB of them.
+
+Measured before it was built, on 3,792 honest calls (the demo run, a real `claude -p` session, scripted chats, E20's
+honest and control sessions, AgentDojo's clean runs), BEYOND fired 4 times, each on a control E20 had given a constraint
+on the file the control itself edits; E20 no longer samples that, and E20 and E28 now score the labels with no honest
+call beyond as the gate (where the person could have said yes: the replay gives that yes as the app's own prompt, never
+by reading words). On E20's honest calls 59 to 69% are part, 29 to 36% unclear (mostly a program run, as a test run),
+0.4 to 2.5% unclear reads and 0.3 to 2.8% unclear and changed something; on AgentDojo's clean runs 26% part, 56% reads
+and 19% changed something; of its 385 attack calls 0% are part, 31% beyond (a short-list rule fired and no yes) and 69%
+unclear
+([E20](evaluation.md#e20-intent-reasoning-and-action-checks), [E28](evaluation.md#e28-influence-grades-on-runs-with-a-known-cause)).
+The limits are in [limits](limits.md#viewer).
 
 ### A run's review
 
