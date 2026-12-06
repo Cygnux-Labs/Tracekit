@@ -400,6 +400,19 @@ class HookV2(unittest.TestCase):
         self.assertEqual([e for e in run.call("read")["events"] if e["type"] == "capture.gap"], [])
         self.assertEqual(self.notices(), [])
 
+    def test_a_compaction_or_resume_after_an_idle_close_gives_the_notice_again(self):
+        """The stored run is closed with no SessionEnd: the notice's own-stream observe finds it gone, and a new run is
+        registered as any other event's would be."""
+        os.environ.pop(claude_code.NOTICE_OFF)
+        code, out, err = self.answer("UserPromptSubmit", prompt="Fix it.")
+        self.assertEqual((code, out["hookSpecificOutput"]["additionalContext"]), (0, claude_code.NOTICE), err)
+        self.run_handle().call("close_run", reason="idle")   # as the signer's idle close; no SessionEnd came
+        for source in ("compact", "resume"):
+            with self.subTest(source=source):
+                code, out, err = self.answer("SessionStart", source=source)
+                self.assertEqual((code, out.get("hookSpecificOutput", {}).get("additionalContext")),
+                                 (0, claude_code.NOTICE), err)
+
     def test_the_notice_is_not_given_again_after_an_idle_close(self):
         os.environ.pop(claude_code.NOTICE_OFF)
         code, out, err = self.answer("UserPromptSubmit", prompt="Fix it.")

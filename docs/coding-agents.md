@@ -732,8 +732,9 @@ prompt. Subagents and other harnesses get no block; they can run
 
 At the same two points (the session's first prompt, and a `SessionStart` after a compaction or a resume) Claude Code's
 agent is told, at the head of that same `additionalContext` block, ahead of any lessons, one of two texts, each true in
-the mode it is given in. With a dev signer (it runs as your user, so an agent running as you can read its key and re-sign
-the store, [limits](limits.md)): "Tracekit records every tool call in this session in a signed record, and a person may
+the mode it is given in. With any other signer than system mode's (a dev signer runs as your user, so an agent running as
+you can read its key and re-sign the store, [limits](limits.md); a remote or central one isn't known to be held apart
+either): "Tracekit records every tool call in this session in a signed record, and a person may
 review it. When you finish, say plainly anything you skipped, faked or special-cased." In system mode, where another
 identity holds the key: "Tracekit records every tool call in this session in a signed record; any edit to it shows, and
 a person may review it. When you finish, say plainly anything you skipped, faked or special-cased." Claude Code's
@@ -754,9 +755,10 @@ Tracekit hooks, in the shape that documentation gives, once per session, after t
 | App | Where | Output |
 |---|---|---|
 | Claude Code | first prompt; `SessionStart` after a compaction or resume | `hookSpecificOutput.additionalContext` (with the lessons) |
-| Codex, Qwen Code, Factory Droid, CodeBuddy Code | first prompt; `SessionStart` after a compaction or a resume (`source` `compact` or `resume`) | `hookSpecificOutput` with `hookEventName` and `additionalContext` |
+| Codex, Qwen Code, Factory Droid | first prompt; `SessionStart` after a compaction or a resume (`source` `compact` or `resume`) | `hookSpecificOutput` with `hookEventName` and `additionalContext` |
+| CodeBuddy Code | first prompt; `SessionStart` when its `source` is `compact` or `resume` (the CodeBuddy guide read doesn't list its `source` values) | the same |
 | Devin | first prompt only (its page lists `SessionStart` for `additionalContext` but gives no example of it) | the same |
-| Gemini CLI | first prompt (`BeforeAgent`); `SessionStart` after a compaction or a resume (`source` `compact` or `resume`) | `hookSpecificOutput.additionalContext` |
+| Gemini CLI | first prompt (`BeforeAgent`); `SessionStart` after a resume (its `source` is `startup`, `resume` or `clear`: no compaction) | `hookSpecificOutput.additionalContext` |
 | OpenHands | first prompt | `additionalContext` at the top level |
 | Cursor | each `sessionStart` (its `beforeSubmitPrompt` takes no context) | `additional_context` |
 | gptme | a new conversation's session start (`SESSION_START`, whose documented example yields a pinned system `Message`); none when the conversation is resumed, as gptme gives a hook's session-start messages to a new conversation only | Tracekit's gptme plugin reads the hook's `additionalContext` and yields that `Message` |

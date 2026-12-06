@@ -2143,8 +2143,14 @@ def _notice(client, sid, event, resumed=False, source=None):
         if not st or st.get("ended") or event == "UserPromptSubmit" and st.get("notice"):
             return None
         text = NOTICE_SYSTEM if client and system_signer(client.signer) else NOTICE
-        RunHandle(client, st).call("observe", stream=uuid.uuid4().hex, client_seq=0, source=NOTICE_SOURCE,
-                                   trust="trusted", value={"sha256": hashlib.sha256(text.encode()).hexdigest()})
+        value = {"sha256": hashlib.sha256(text.encode()).hexdigest()}
+        try:
+            RunHandle(client, st).call("observe", stream=uuid.uuid4().hex, client_seq=0, source=NOTICE_SOURCE,
+                                       trust="trusted", value=value)
+        except RPCError as e:   # the stored run was closed (idle): _run registers a new one and sends it there
+            if e.code not in GONE:
+                raise
+            _run(client, sid, send="observe", source=NOTICE_SOURCE, trust="trusted", value=value)
         _flag(path, "notice")
         return text
     except Exception:   # advice only: the prompt goes on without it
