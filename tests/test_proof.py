@@ -1155,7 +1155,7 @@ class ProofTest(unittest.TestCase):
         # Feature branch modifies calc.py only.
         git("checkout", "-b", "feat/calc")
         with open(os.path.join(repo, "calc.py"), "w", encoding="utf-8") as f:
-            f.write("def add(a, b):\n    return a + b\n")
+            f.write("x")   # what _ws_change's digest stands for
         git("add", "calc.py")
         feat_out = git("commit", "-m", "Fix add()")
         sha_feat = git("rev-parse", "HEAD")
@@ -1609,21 +1609,23 @@ class ProofTest(unittest.TestCase):
     def test_a_run_that_wrote_other_content_than_the_pr_has_is_no_scope_and_a_weak_link(self):
         # a decoy: the run wrote calc.py with other content than the PR's head holds (the digest is a commitment)
         repo, rng, sha = self._pr("calc.py")
-        self._record_session(prompt="Fix calc.py.", steps=self._pr_steps(sha, [
+        rid = self._record_session(prompt="Fix calc.py.", steps=[
             {"tool": "Edit", "args": {"file_path": "calc.py"},
-             "workspace": [_ws_change("modified", "calc.py", b"something else")]}]), final_text="Done.")
-        doc = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect)
+             "workspace": [_ws_change("modified", "calc.py", b"something else")]}], final_text="Done.")
+        with self.assertRaises(ValueError):   # a run that only names the path is not linked by --commits
+            proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect)
+        doc = proof.build(self.cfg, run_ids=[rid], commits=[rng], repo_dir=repo, connect=self._connect)   # the author's choice
         scope = self._findings(doc)["scope"]
         self.assertEqual((scope["status"], scope["different"]), ("missing", ["calc.py"]))
-        self.assertIn("the PR's content of `calc.py` is not what a run last wrote", scope["summary"])
+        self.assertIn("is not what a run last wrote", scope["summary"])
         self.assertEqual(doc["link"]["strength"], "weak")
-        # the reviewer's CI comes to the same, from the packet alone
+        # the reviewer's CI grades the run out: none of what it wrote is in the PR
         out = os.path.join(self.root, "decoy-packet")
-        proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, packet_out=out)
+        proof.build(self.cfg, run_ids=[rid], commits=[rng], repo_dir=repo, connect=self._connect, packet_out=out)
         trust = view.write_trust(os.path.join(self.root, "pin.json"), view.store_trust(self.cfg)[0])
         card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
-        self.assertEqual(self._findings(card)["scope"]["status"], "missing")
-        self.assertEqual(card["link"]["strength"], "weak")
+        self.assertEqual(card["runs"][0]["verdict"], "failed")
+        self.assertEqual(card["packet"]["foreign"], [rid])
         self.assertTrue(proof.failing(card))
 
     def test_a_source_a_record_names_cannot_inject_markdown_into_a_finding(self):
@@ -1755,7 +1757,8 @@ class ProofTest(unittest.TestCase):
         self.assertIn("1 workspace record not opened", self._findings(card)["scope"]["summary"])
 
     def test_a_call_a_secret_rule_fired_on_is_never_opened(self):
-        steps = [{"tool": "Bash", "args": {"command": "curl https://example.invalid/token"}}]   # T-FLAG-NET flags it
+        steps = [{"tool": "Bash", "args": {"command": "curl https://example.invalid/token"}},   # T-FLAG-NET flags it
+                 {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]}]
         with mock.patch.object(proof, "SECRET_RULES", frozenset({"T-FLAG-NET"})):
             out, trust, repo, rng = self._packet(steps=steps, files=("calc.py",))
         raw = open(os.path.join(out, "openings.json"), encoding="utf-8").read()
@@ -1790,9 +1793,120 @@ class ProofTest(unittest.TestCase):
         proof.build(self.cfg, run_ids=[rid], connect=self._connect, packet_out=out)
         trust = view.write_trust(os.path.join(self.root, "pin.json"), view.store_trust(self.cfg)[0])
         card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
-        self.assertEqual(self._findings(card)["scope"]["status"], "missing")
-        self.assertEqual(card["link"]["strength"], "weak")
+        self.assertEqual(card["runs"][0]["verdict"], "failed")   # nothing shows the run's work is in this PR
+        self.assertIn("not this PR's work", card["runs"][0]["failure"])
         self.assertTrue(proof.failing(card))
+
+    def _xrepo(self, still_open):
+        repo, rng, sha = self._pr("README.md")
+        other = self._record_session(prompt="Update the acme README.", close=not still_open, steps=[
+            {"tool": "Bash", "args": {"command": "ls ~/acme-contracts"}},
+            {"tool": "Write", "args": {"file_path": "README.md", "content": "acme renewal terms"},
+             "workspace": [_ws_change("modified", "README.md", b"acme renewal terms")]}])
+        with self.assertRaises(ValueError):   # no run of this repository yet: a same-named path alone links nothing
+            proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, include_open=True)
+        mine = self._record_session(prompt="Add the README.", steps=[
+            {"tool": "Write", "args": {"file_path": "README.md", "content": "x"},
+             "workspace": [_ws_change("created", "README.md")]},
+            {"tool": "Bash", "args": {"command": "git commit -qm readme"}}])   # -q: no commit is named
+        out = os.path.join(self.root, "xrepo-packet")
+        doc = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, include_open=True,
+                          packet_out=out)
+        self.assertEqual([r["run_id"] for r in doc["runs"]], [mine])
+        self.assertNotIn("acme", open(os.path.join(out, "openings.json"), encoding="utf-8").read())
+        # a packet that does hold the other run (the author named it): graded out, named, its commands never shown
+        trust = view.write_trust(os.path.join(self.root, "pin.json"), view.store_trust(self.cfg)[0])
+        both = os.path.join(self.root, "xrepo-both")
+        proof.build(self.cfg, run_ids=[mine, other], commits=[rng], repo_dir=repo, connect=self._connect,
+                    include_open=True, packet_out=both)
+        card = proof.build_from_packet(both, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(card["packet"]["foreign"], [other])
+        self.assertEqual([r["run_id"] for r in card["runs"]], [mine])
+        md = proof.markdown(card)
+        self.assertNotIn("acme-contracts", md)
+        self.assertIn("not this PR's work", md)
+        self.assertFalse(proof.failing(card, "never"))
+
+    def test_another_repositorys_run_with_a_same_named_file_never_enters_the_packet(self):
+        self._xrepo(still_open=False)
+
+    def test_another_repositorys_run_still_open_never_enters_the_packet_either(self):
+        self._xrepo(still_open=True)
+
+    def test_a_formatters_unopened_rewrite_after_the_last_opened_change_is_unchecked_not_different(self):
+        steps = [
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py", b"y")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"},
+            {"tool": "Bash", "args": {"command": "fmt calc.py"},   # rewrites calc.py and writes its ignored cache
+             "workspace": [_ws_change("modified", "calc.py"), _ws_change("created", ".fmt_cache/state")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"}]
+        out, trust, repo, rng = self._packet(steps=steps, files=("calc.py",))
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        scope = self._findings(card)["scope"]
+        self.assertEqual((scope["different"], scope["unchecked"]), ([], ["calc.py"]))
+        self.assertEqual(card["packet"]["foreign"], [])
+        self.assertFalse(proof.failing(card))
+
+    def test_the_default_gate_fails_only_on_what_the_proof_says_is_wrong(self):
+        # a docs-only session with every command opened: no check ran, said on the card, and the job passes
+        docs = [{"tool": "Bash", "args": {"command": "ls"}},
+                {"tool": "Write", "args": {"file_path": "README.md", "content": "x"},
+                 "workspace": [_ws_change("created", "README.md")]}]
+        out, trust, repo, rng = self._packet(steps=docs, files=("README.md",))
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(self._findings(card)["tests"]["status"], "missing")
+        self.assertFalse(proof.failing(card))
+        self.assertTrue(proof.failing(card, "missing"))   # --fail-on missing makes it stricter
+        # a command left out BEFORE the last PR write is named and lowers confidence; AFTER it, it fails the job
+        for index, fails in ((0, False), (1, True)):   # the Bash `ls` (before the write), the `git commit` (after)
+            with self.subTest(left_out=index):
+                path = os.path.join(out, "openings.json")
+                with open(path, encoding="utf-8") as f:
+                    ops = json.load(f)["openings"]
+                shell = sorted((o for o in ops if o["field"] == "args" and "command" in o["content"]),
+                               key=lambda o: o["run_seq"])
+                gone = shell[index]["run_seq"]
+                self._edit_json(path, lambda d: d.__setitem__("openings", [o for o in d["openings"] if o["run_seq"] != gone]))
+                card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+                self.assertEqual(proof.failing(card), fails)
+                self._edit_json(path, lambda d: d["openings"].append(shell[index]))
+
+    def test_a_run_named_with_run_and_commits_needs_no_time_fit_and_crlf_endings_match(self):
+        repo, rng, sha = self._pr("calc.py")
+        later = "2099-01-01T00:00:00Z"   # the person commits long after the agent worked
+        with open(os.path.join(repo, "calc.py"), "wb") as f:   # git stored LF; the agent on Windows wrote CRLF
+            f.write(b"a\nb\n")
+        subprocess.run(["git", "-C", repo, "-c", "user.name=D", "-c", "user.email=d@example.invalid", "commit", "-qam",
+                        "lf"], check=True, env={**os.environ, "GIT_COMMITTER_DATE": later, "GIT_AUTHOR_DATE": later})
+        rid = self._record_session(prompt="Fix.", steps=[
+            {"tool": "Write", "args": {"file_path": "calc.py", "content": "a\r\nb\r\n"},
+             "workspace": [_ws_change("modified", "calc.py", b"a\r\nb\r\n")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"}], final_text="Done.")
+        doc = proof.build(self.cfg, run_ids=[rid], commits=["main..feat/pr"], repo_dir=repo, connect=self._connect)
+        scope = self._findings(doc)["scope"]
+        self.assertEqual((scope["status"], scope["different"]), ("present", []))   # CRLF vs LF is the same content
+        self.assertEqual((doc["link"]["by"], doc["link"]["strength"]), ("run", "strong"))   # whenever it was committed
+
+    def test_a_pr_file_touched_up_after_the_agents_last_write_is_said_so_and_does_not_fail(self):
+        repo, rng, sha = self._pr("calc.py")
+        with open(os.path.join(repo, "calc.py"), "w", encoding="utf-8") as f:
+            f.write("# Arithmetic helpers.\nreturn a + b\n")   # the person added a comment line before committing
+        subprocess.run(["git", "-C", repo, "-c", "user.name=D", "-c", "user.email=d@example.invalid", "commit", "-qam",
+                        "touch up"], check=True)
+        steps = [{"tool": "Edit", "args": {"file_path": "calc.py", "old_string": "a - b", "new_string": "return a + b"},
+                  "workspace": [_ws_change("modified", "calc.py", b"return a + b\n")]},
+                 {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"}]
+        rid = self._record_session(prompt="Fix.", steps=steps, final_text="Done.")
+        out = os.path.join(self.root, "touch-packet")
+        proof.build(self.cfg, run_ids=[rid], commits=["main..feat/pr"], repo_dir=repo, connect=self._connect,
+                    packet_out=out)
+        trust = view.write_trust(os.path.join(self.root, "pin.json"), view.store_trust(self.cfg)[0])
+        card = proof.build_from_packet(out, trust, commits=["main..feat/pr"], repo_dir=repo)
+        scope = self._findings(card)["scope"]
+        self.assertEqual(scope["different"], ["calc.py"])
+        self.assertIn("changed after the agent's last write", scope["summary"])
+        self.assertEqual(card["packet"]["foreign"], [])   # the agent's edit is still in the file: it is this PR's work
+        self.assertFalse(proof.failing(card))
 
     def test_a_run_still_open_when_exported_makes_the_record_partial(self):
         rid = self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "ls"}}], close=False)
@@ -2207,7 +2321,8 @@ class ProofTest(unittest.TestCase):
             self.assertEqual(_run_cli(["proof"])[0], 0)
             self.assertEqual(_run_cli(["proof", "--fail-on", "missing"])[0], 1)
         # the reviewer's CI: missing tests fail it, and so does a check whose last run failed (a partial finding)
-        steps = [{"tool": "Bash", "args": {"command": "pytest -q"}, "ok": False, "stdout": "1 failed"}]
+        steps = [{"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+                 {"tool": "Bash", "args": {"command": "pytest -q"}, "ok": False, "stdout": "1 failed"}]
         out, trust, repo, rng = self._packet(steps=steps, files=("calc.py",))
         doc = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
         tests = self._findings(doc)["tests"]

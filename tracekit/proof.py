@@ -64,7 +64,8 @@ MARKER = "<!-- tracekit-proof -->"
 MAX_GROUP_CMDS = 5       # distinct commands shown per shell group; rest collapsed as "+N more"
 MAX_FILES = 12           # changed paths listed inline (matches view.py's named[:12])
 MAX_FINDINGS = 5         # text-check findings listed inline; rest summarised as "+N more"
-MAX_SOURCE = 64          # characters of an observed input's source the card shows
+MIN_TIE_TEXT = 4         # characters a call's written text needs to show the call's work is in a file
+MAX_SOURCE = 64         # characters of an observed input's source the card shows
 MAX_SEQS = 50           # record seqs a finding keeps per run in its JSON
 MAX_SEQS_SHOWN = 6       # record seqs a finding names in the card
 MAX_COMMENT_CHARS = 65536  # GitHub pull request comment body limit
@@ -72,7 +73,7 @@ FILE_WRITERS = frozenset(("Edit", "Write", "MultiEdit", "NotebookEdit"))
 CONFIDENCE = ("low", "medium", "high")
 # --fail-on LEVEL: the statuses that fail the gate (at medium confidence or higher)
 FAIL_ON = {"missing": {"missing"}, "partial": {"missing", "partial"},
-           "inconclusive": {"missing", "partial", "inconclusive"}, "never": set()}
+           "inconclusive": {"missing", "partial", "inconclusive"}, "never": set(), "default": set()}
 MAX_SCAN_RUNS = 50       # newest eligible runs scanned when matching --commits
 MAX_OVERLAP_HINTS = 3    # recent verified runs suggested on 0-match by workspace.effect overlap
 MIN_COMMIT_SHA = 7       # minimum hex prefix length for matching git commits
@@ -585,7 +586,7 @@ def _resolve_commits(commits=(), cwd=None):
     files = list(dict.fromkeys(files))
     short = ", ".join(s[:7] for s in shas[:3]) + ("…" if len(shas) > 3 else "")
     label = f"commit {shas[0][:7]}" if len(shas) == 1 else f"{len(shas)} commits ({short})"
-    return shas, files, label, _pr_info(files, _commit_times(shas, cwd), shas[-1], cwd)
+    return shas, files, label, _pr_info(files, _commit_times(shas, cwd), shas, cwd)
 
 
 def _without_packet(pr, packet_dir):
@@ -613,14 +614,15 @@ def _ignored(pr, paths):
     return skip
 
 
-def _pr_info(files, times, head, cwd):
-    """What the card compares runs with: the PR's changed `files`, the commits' `times`, the `head` commit and the
-    repository's top directory (where relative paths start)."""
+def _pr_info(files, times, shas, cwd):
+    """What the card compares runs with: the PR's changed `files`, the commits' `times`, its commits `shas` (the last is
+    the head) and the repository's top directory (where relative paths start)."""
     try:
         top = _run_cmd(["git", "rev-parse", "--show-toplevel"], cwd=cwd).stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         top = ""
-    return {"files": files, "times": times, "head": head, "cwd": cwd, "top": os.path.realpath(top) if top else None}
+    return {"files": files, "times": times, "shas": shas, "head": shas[-1], "cwd": cwd,
+            "top": os.path.realpath(top) if top else None}
 
 
 def _commit_times(shas, cwd):
@@ -929,18 +931,6 @@ class Unverified(ValueError):
     """A run the card would rest on failed verification: exit 1, not a usage or read error."""
 
 
-FIT_S = 3600   # a run fits the commits' time span when it began and ended within an hour of it
-
-
-def _fits(rv, commit_times):
-    """Whether a run's span (first to last record) meets the commits' span, within FIT_S."""
-    try:
-        first, last = ts_seconds(rv["first_ts"]), ts_seconds(rv["last_ts"])
-    except ValueError:
-        return False
-    return bool(commit_times) and first <= max(commit_times) + FIT_S and last >= min(commit_times) - FIT_S
-
-
 def _review(records, rep):
     """(view.review of a verified run's records, each held call's outcome)."""
     outcomes = {}
@@ -1013,7 +1003,7 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
                 overlaps.append({
                     "run_id": run_id, "agent": _clean(rv["agent"] or "agent"), "state": rv["state"],
                     "overlap": ov, "last_seq": last_seq, "key": (key_tenant, run_id),
-                    "fits": _fits(rv, pr["times"]),
+                    "tied": any(_tied_files({"records": records, "opened": opened_vault, "salts": salts}, pr)),
                 })
 
     where = report.store_flags(config, data_dir, public=True)
@@ -1078,10 +1068,10 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
             lines.append(f"Note: {'; '.join(caveats)}.")
         raise ValueError("\n".join(lines))
 
-    if any(o["fits"] for o in overlaps):
+    if any(o["tied"] for o in overlaps):   # runs whose work is in the PR's files; one that only names the path is not
         if say and caveats:
             say("; ".join(caveats))
-        return {"files": [o["key"] for o in sorted(overlaps, key=lambda o: o["last_seq"]) if o["fits"]],
+        return {"files": [o["key"] for o in sorted(overlaps, key=lambda o: o["last_seq"]) if o["tied"]],
                 "scan": scan_stats}
 
     scan_desc = (f"scanned the {scanned_verified} newest verified runs (cap {max_runs})" if capped else
@@ -1119,10 +1109,8 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
     if packet_out and connect is None:
         raise ValueError("cannot write a packet without retained content "
                          "(--config and --data-dir do not read the content vault; use --dev with the dev signer running)")
-    matching = bool(commits)
-    if matching and run_ids:
-        raise ValueError("pass either --run / RUN_ID or --commits, not both")
-    if matching:
+    matching = bool(commits) and not run_ids   # runs named with --run are the author's choice: --commits then gives the PR
+    if commits:
         _parse_commit_tokens(commits)
     if matching and connect is None:
         raise ValueError("cannot match commits without retained content "
@@ -1141,6 +1129,10 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
         keys = _select_runs(cfg, run_ids, tenant=tenant, include_open=include_open, wait_s=wait_s, say=say)
         link = {"by": "run", "strength": "weak", "why": "named by the author; nothing ties it to a PR"} if run_ids else \
             {"by": "newest", "strength": "weak", "why": "the newest finished run; nothing ties it to a PR"}
+        if commits:   # --run with --commits: the runs are named, the PR is the range; the content decides how strong
+            pr = _resolve_commits(commits=commits, cwd=repo_dir)[3]
+            if packet_out:
+                _without_packet(pr, packet_out)
         if out_bundle and len(keys) > 1:
             raise ValueError("--out writes one bundle; omit --out when passing multiple --run ids")
 
@@ -1265,10 +1257,9 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
            "label": "an author-side summary, not evidence", "runs": results}
     if match_meta is not None:
         doc["match"] = match_meta
-    if pr and graded and link["by"] in ("commits", "files"):
+    if pr and graded and link["by"] in ("commits", "files", "run"):
         tied = _packet_link(graded, pr)   # a commit a run names, or files it touched, is strong only if the content is
-        if tied["strength"] != "strong":
-            link = {"by": link["by"], "strength": "weak", "why": tied["why"]}
+        link = {"by": link["by"], "strength": tied["strength"], "why": tied["why"]}
     doc["link"] = link
     doc["findings"] = _grade(graded, [r for r in results if r["verdict"] != "verified"], pr, link)
     if inputs is not None:
@@ -1385,16 +1376,16 @@ def _verify_openings(runs, openings):
 
 def _packet_link(graded, pr):
     """The link CI can recompute: strong only when, for every run, the last signed workspace change of some PR file has
-    a content digest that matches the PR head's content and the run's span fits the commits' span. (A commit named in a
-    run's own output is not re-checkable: tool output is not opened.)"""
+    a content digest that matches the PR head's content, whenever the PR was made. (A commit named in a run's own output
+    is not re-checkable: tool output is not opened.)"""
     if not pr or not pr["files"]:
         return {"by": "packet", "strength": "weak", "why": "no PR range was given, so nothing ties the runs to this PR"}
-    tied = [g["run_id"] for g in graded if _matched_files(g, pr) and _fits(g["review"], pr["times"])]
+    tied = [g["run_id"] for g in graded if _matched_files(g, pr)]
     if len(tied) == len(graded):
         return {"by": "files", "strength": "strong", "why": "each run's last signed change of a PR file has the content "
-                "the PR's head has, within the commits' time span"}
+                "the PR's head has"}
     return {"by": "packet", "strength": "weak", "why": f"{len(graded) - len(tied)} of {len(graded)} runs did not last "
-            "write content the PR's head has, within the commits' time span"}
+            "write content the PR's head has (it was changed after, or is another file)"}
 
 
 def _packet_card(runs, reps, openings, pr):
@@ -1410,11 +1401,24 @@ def _packet_card(runs, reps, openings, pr):
                  "bundle": None, "verify_commands": {}}
         results.append(entry)
         graded.append(_graded(run_id, records, got, entry, rv, outcomes, salts.get(run_id, {})))
+    foreign = []
+    if pr and pr["files"]:   # a run whose work is in none of the PR's files is not this PR's: graded out, never shown
+        tied = [g for g in graded if any(_tied_files(g, pr))]
+        foreign = [g["run_id"] for g in graded if g not in tied]
+        results = [x for x in results if x["run_id"] not in foreign]
+        graded = tied
+    packet = {"openings": sum(len(v) for v in opened.values()), "dropped": dropped, "claimed_more": [], "notes": [],
+              "foreign": foreign}
+    if not graded:
+        bad = [{"run_id": PACKET_RUNS, "short_id": PACKET_RUNS, "tenant": None, "verdict": "failed",
+                "integrity": "FAILED", "assurance": "none",
+                "failure": "no run in the packet changed a file this PR changes: not this PR's work"}]
+        return {"marker": MARKER, "source": "packet", "trust": "the base branch's trust.json", "mode": "reviewer",
+                "label": "verified by CI against the pinned trust", "runs": bad, "link": None, "packet": packet,
+                "findings": _grade([], bad, pr, None)}
     link = _packet_link(graded, pr)
     return {"marker": MARKER, "source": "packet", "trust": "the base branch's trust.json", "mode": "reviewer",
-            "label": "verified by CI against the pinned trust", "runs": results, "link": link,
-            "packet": {"openings": sum(len(v) for v in opened.values()), "dropped": dropped, "claimed_more": [],
-                       "notes": []},
+            "label": "verified by CI against the pinned trust", "runs": results, "link": link, "packet": packet,
             "findings": _grade(graded, [], pr, link, dropped)}
 
 
@@ -1582,8 +1586,9 @@ def _written(run, top):
     the repository; `writes`: `(run_seq of the call, its files)` for each write the signed records show, opened or not
     (an effect belongs to the call it was observed for, so a check's own side effects, such as a cache it wrote, come
     after nothing; the files are repository-relative paths, None where a path is outside the repository, and the whole
-    is None where the paths were not opened); `unnamed`: effect records whose paths were not opened."""
-    changes, calls, writes, unnamed = [], {}, [], 0
+    is None where the paths were not opened); `unnamed`: effect records whose paths were not opened, `unopened` their
+    `(time, run_seq)`."""
+    changes, calls, writes, unnamed, unopened = [], {}, [], 0, []
     decided = {(r["event"].get("data") or {}).get("tool_use_id"): r["event"]["run_seq"] for r in run["records"]
                if r["event"]["type"] == "policy.decision"}
     for rec in run["records"]:
@@ -1603,12 +1608,21 @@ def _written(run, top):
                                         "seq": e["run_seq"]})
             elif d["changes"]:
                 unnamed += 1
+                unopened.append((_ts(e), e["run_seq"]))
         elif e["type"] == "policy.decision" and d.get("tool") in FILE_WRITERS and d.get("decision") != "deny":
             p = _call_path(run["opened"].get(e["run_seq"]))
-            writes.append((e["run_seq"], [_rel(p, top)] if p else None))
-            if p and _rel(p, top):
-                calls[_rel(p, top)] = e["run_seq"]
-    return changes, calls, writes, unnamed
+            rel = _rel(p, top) if p else None
+            writes.append((e["run_seq"], [rel] if rel else None))   # a path that cannot be placed is an unsure write
+            if rel:
+                calls[rel] = e["run_seq"]
+    return changes, calls, writes, unnamed, unopened
+
+
+def _ts(event):
+    try:
+        return ts_seconds(event.get("ts"))
+    except ValueError:
+        return 0
 
 
 def _times(run):
@@ -1622,43 +1636,91 @@ def _times(run):
     return out
 
 
-def _head_digest(pr, rel):
-    """`sha256:<hex>` of the content `rel` has at the PR's head, None when the head has no such file, "?" when git can't
-    say."""
-    cache = pr.setdefault("digests", {})
-    if rel not in cache:
+def _blob(pr, commit, rel):
+    """The bytes `rel` has at `commit`, None when that commit has no such file, "?" when git can't say."""
+    cache = pr.setdefault("blobs", {})
+    if (commit, rel) not in cache:
         try:
-            tree = _run_cmd(["git", "ls-tree", pr["head"], "--", rel], cwd=pr["cwd"])
+            tree = _run_cmd(["git", "ls-tree", commit, "--", rel], cwd=pr["cwd"])
             if tree.returncode != 0:
-                cache[rel] = "?"
+                cache[commit, rel] = "?"
             elif not tree.stdout.strip():
-                cache[rel] = None
+                cache[commit, rel] = None
             else:
-                blob = subprocess.run(["git", "show", f"{pr['head']}:{rel}"], cwd=pr["cwd"], capture_output=True,
+                blob = subprocess.run(["git", "show", f"{commit}:{rel}"], cwd=pr["cwd"], capture_output=True,
                                       check=False, timeout=30)
-                cache[rel] = "sha256:" + hashlib.sha256(blob.stdout).hexdigest() if blob.returncode == 0 else "?"
+                cache[commit, rel] = blob.stdout if blob.returncode == 0 else "?"
         except (OSError, subprocess.TimeoutExpired):
-            cache[rel] = "?"
-    return cache[rel]
+            cache[commit, rel] = "?"
+    return cache[commit, rel]
 
 
-def _content_matches(change, head):
-    """Whether a run's last signed change of a file left the content the PR's head has: True, False, or None when it
-    cannot be told (no content digest, no salt, git can't say). The commitment is `HMAC(salt, digest)`, opened with the
-    salt of the record that holds it."""
-    if head == "?":
+def _head_digest(pr, rel, commit=None):
+    """The `sha256:<hex>` digests a file's content at the PR's head (or `commit`) may have been written with, as a list:
+    as stored, with LF line endings and with CRLF ones (git stores LF where an agent on Windows wrote CRLF). None when
+    the commit has no such file, "?" when git can't say.
+    lean: only whole-file LF/CRLF is tried, not mixed endings, a changed final newline or any other filter; add a
+    variant here when a real checkout needs one."""
+    blob = _blob(pr, commit or pr["head"], rel)
+    if blob is None or blob == "?":
+        return blob
+    return ["sha256:" + hashlib.sha256(v).hexdigest()
+            for v in dict.fromkeys((blob, blob.replace(b"\r\n", b"\n"), re.sub(rb"\r?\n", b"\r\n", blob)))]
+
+
+def _content_matches(change, heads):
+    """Whether a run's last signed change of a file left content the PR has (`heads`: `_head_digest`'s): True, False, or
+    None when it cannot be told (no content digest, no salt, git can't say). The commitment is `HMAC(salt, digest)`,
+    opened with the salt of the record that holds it."""
+    if heads == "?":
         return None
-    if head is None:
+    if heads is None:
         return change["op"] == "deleted"
     if change["op"] == "deleted":
         return False
     if not (change["commit"] and change["salt"]):
         return None
     try:
-        mac = hmac.new(bytes.fromhex(change["salt"]), head.encode(), "sha256").hexdigest()
+        salt = bytes.fromhex(change["salt"])
     except ValueError:
         return None
-    return hmac.compare_digest(change["commit"], "hmac-sha256:" + mac)
+    return any(hmac.compare_digest(change["commit"], "hmac-sha256:" + hmac.new(salt, d.encode(), "sha256").hexdigest())
+               for d in heads)
+
+
+def _written_text(body):
+    """The text a file-writing call put in a file: a write's content, an edit's new strings."""
+    if not isinstance(body, dict):
+        return []
+    out = [body.get(k) for k in ("content", "new_string", "newString", "new_source")]
+    out += [e.get("new_string") for e in body.get("edits") or () if isinstance(e, dict)]
+    return [t for t in out if isinstance(t, str) and len(t.strip()) >= MIN_TIE_TEXT]
+
+
+def _tied_files(run, pr):
+    """The PR files this run's work is in: `(matched, edited, unsure)`. matched: the run's last signed change of the file
+    has the content the file has at some commit of the PR's range; edited: an opened file-writing call's text is in the
+    head's file (the file was changed after the agent's last write: the run's edit is still in it); unsure: the run
+    changed the file and a record that was not opened came after."""
+    files = list(dict.fromkeys(_norm_rel(f) for f in pr["files"]))
+    last = _last_changes(run, pr)
+    matched = [f for f in files if f in last and any(
+        _content_matches(last[f], _head_digest(pr, f, c)) for c in pr["shas"])]
+    edited = []
+    for rec in run["records"]:
+        e, d = rec["event"], rec["event"].get("data") or {}
+        if e["type"] != "policy.decision" or d.get("tool") not in FILE_WRITERS:
+            continue
+        body = run["opened"].get(e["run_seq"])
+        rel = _rel(_call_path(body) or "", pr["top"]) if body else None
+        blob = _blob(pr, pr["head"], rel) if rel in files else None
+        text = blob.decode("utf-8", "replace") if isinstance(blob, bytes) else ""
+        if rel in files and rel not in matched and any(t in text for t in _written_text(body)):
+            edited.append(rel)
+    # a PR file the run changed and something not opened (a formatter's rewrite) touched after: it cannot be judged
+    after = [k for k in _written(run, pr["top"])[4]]
+    unsure = [f for f, c in last.items() if f in files and f not in matched and any(k > (_ts({"ts": c["ts"]}), c["seq"]) for k in after)]
+    return matched, list(dict.fromkeys(edited)), unsure
 
 
 def _last_changes(run, pr):
@@ -1713,9 +1775,9 @@ def _scope_finding(runs, pr):
     files = list(dict.fromkeys(_norm_rel(f) for f in pr["files"] if _norm_rel(f)))
     if not files:
         return _finding("scope", "Scope", "inconclusive", "medium", "the PR changes no files")
-    inpr, last, calls, unnamed, outside = set(files), {}, {}, 0, set()
+    inpr, last, calls, unnamed, outside, unop = set(files), {}, {}, 0, set(), {}
     for r in runs:
-        changes, called, _, un = _written(r, pr["top"])
+        changes, called, _, un, unop[r["run_id"]] = _written(r, pr["top"])
         unnamed += un
         for c in changes:
             last[r["run_id"], c["rel"]] = c   # in record order: the last one stays
@@ -1732,11 +1794,13 @@ def _scope_finding(runs, pr):
     state, seqs = {}, []
     for f in files:
         mine = [(rid, c) for (rid, rel), c in last.items() if rel == f]
-        if not mine:
-            state[f] = "unchecked" if f in calls else "unwritten"
+        if not mine:   # a record whose paths were not opened may be this file's write: it cannot be called unwritten
+            state[f] = "unchecked" if f in calls or any(unop.values()) else "unwritten"
             continue
         verdicts = [_content_matches(c, _head_digest(pr, f)) for _, c in mine]
         state[f] = "matched" if True in verdicts else "different" if False in verdicts else "unchecked"
+        if state[f] == "different" and any(k > (_ts({"ts": c["ts"]}), c["seq"]) for rid, c in mine for k in unop[rid]):
+            state[f] = "unchecked"   # something not opened (a formatter's rewrite) came after the last write we can see
         seqs += [(rid, c["seq"]) for (rid, c), v in zip(mine, verdicts) if v]
     by = {s: [f for f in files if state[f] == s] for s in ("matched", "different", "unchecked", "unwritten")}
     named = sorted({n for r in runs for s in _prompt_seqs(r["records"]) if isinstance(r["opened"].get(s), str)
@@ -1746,7 +1810,8 @@ def _scope_finding(runs, pr):
               "inconclusive" if by["unchecked"] and not by["different"] else "missing")
     conf = "high" if not unnamed and not by["unchecked"] else "medium"
     bits = [f"{len(by['matched'])} of {len(files)} PR files hold what a run last wrote"]
-    for key, words in (("different", "the PR's content of {} is not what a run last wrote"),
+    for key, words in (("different", "{} is not what a run last wrote: it was changed after the agent's last write, by "
+                                     "someone or something else (check that change), or it is another file's work"),
                        ("unchecked", "{} could not be compared (no content digest, or not opened)"),
                        ("unwritten", "no run wrote {}")):
         if by[key]:
@@ -1778,14 +1843,15 @@ def _refs(seqs, limit=MAX_SEQS_SHOWN):
 
 
 def _tests_finding(runs, pr=None):
-    shell, unread, seqs, unopened = 0, 0, [], []
-    files = {_norm_rel(f) for f in pr["files"]} if pr else None
+    shell, unread, seqs, unopened, ukeys = 0, 0, [], [], []
+    files ={_norm_rel(f) for f in pr["files"]} if pr else None
     checks, writes, unsure = [], [], []   # ((time, run_seq), fam, status); the key of a write that could touch a PR file
     for r in runs:
         cmds, at = r["commands"], _times(r)
         shell += cmds["shell_total"]
         unread += sum(cmds["unreadable_tools"].values()) + sum(cmds["redacted_tools"].values())
         unopened += [(r["run_id"], s) for s in _unopened_shell(r)]
+        ukeys += [(at.get(s, 0), s) for s in _unopened_shell(r)]
         for c in cmds["check_runs"]:
             checks.append(((at.get(c["seq"], 0), c["seq"]), c["fam"], c["status"]))
             seqs.append((r["run_id"], c["seq"]))
@@ -1802,15 +1868,19 @@ def _tests_finding(runs, pr=None):
             last_ok[fam] = key
     stale = [fam for fam, key in last_ok.items() if any(w > key for w in writes)]
     doubt = [fam for fam, key in last_ok.items() if any(w > key for w in unsure)]
-    named =(f"{len(unopened)} shell call{'s' * (len(unopened) != 1)} not opened (records "
+    named = (f"{len(unopened)} shell call{'s' * (len(unopened) != 1)} not opened (records "
              f"{_refs([s for _, s in unopened])}): a check may be among them") if unopened else ""
+    # a command left out of a packet is evidence held back where it could hide the result when it came after the last
+    # write of a PR file or after the last passing check: that, and only that, fails the default gate
+    marks = ([max(writes + unsure)] if writes + unsure else []) + ([max(last_ok.values())] if last_ok else [])
+    held_back = any(k > m for k in ukeys for m in marks)
+    in_packet = bool(unopened) and all(r["entry"]["vault"]["status"] == "packet" for r in runs)
     if not ran:
         if shell and not unread:
             return _finding("tests", "Tests", "missing", "medium", "shell calls were captured and no test, lint or build ran")
-        if unopened and all(r["entry"]["vault"]["status"] == "packet" for r in runs):
-            # the packet is the author's to fill: a command left out of it is never evidence of a check
+        if in_packet:
             return _finding("tests", "Tests", "missing", "medium", "no test, lint or build is visible in the packet; "
-                            + named, unopened)
+                            + named, unopened, **({"gate": True} if held_back else {}))
         return _finding("tests", "Tests", "inconclusive", "low", "no shell command was opened, so no check could be seen"
                         + (f" ({unread} call{'s' * (unread != 1)} with arguments not opened)" if unread else ""))
     last = {fam: st[-1] for fam, st in ran.items()}
@@ -1826,11 +1896,10 @@ def _tests_finding(runs, pr=None):
                  + " and may be PR files")
     if unread:   # an unopened shell call may be a check that failed, or one that ran after these
         word += "; " + (named or f"{unread} call{'s' * (unread != 1)} with arguments not opened")
-    # in a packet a command left out may be the check that failed: the finding is no better than missing at medium
-    hidden = bool(unopened) and all(r["entry"]["vault"]["status"] == "packet" for r in runs)
-    return _finding("tests", "Tests", "missing" if hidden else "partial" if failed or stale else "present",
+    gate = held_back and in_packet or any(st in ("failed", "unknown") for st in last.values())
+    return _finding("tests", "Tests", "missing" if held_back and in_packet else "partial" if failed or stale else "present",
                     "medium" if unread or doubt else "high", word + " (outcome is the signed result status)",
-                    seqs, last=last, stale=sorted(set(stale)))
+                    seqs, last=last, stale=sorted(set(stale)), **({"gate": True} if gate else {}))
 
 
 def _people_finding(runs):
@@ -1927,19 +1996,21 @@ def _grade(runs, bad, pr, link, dropped=()):
 
 
 def _level(doc, fail_on):
-    """The gate's level: `fail_on` when given; else `missing` for a card CI recomputed and `never` for the author's own
-    (the author's `tracekit proof > proof.md && gh pr comment` keeps working: it fails only on an unverified run)."""
-    return fail_on or ("missing" if doc.get("mode") == "reviewer" else "never")
+    """The gate's level: `fail_on` when given; else `default` for a card CI recomputed (it fails only on what the proof
+    says is wrong) and `never` for the author's own (`tracekit proof > proof.md && gh pr comment` keeps working: it fails
+    only on an unverified run)."""
+    return fail_on or ("default" if doc.get("mode") == "reviewer" else "never")
 
 
 def _fails(f, level):
-    """Whether finding `f` fails the gate at `level`: a status at `level` or worse with medium confidence or higher, a
-    verification failure, or a check whose last run failed or whose outcome is unknown (it was piped on, or run in the
-    background: a failing suite would read as a pass)."""
+    """Whether finding `f` fails the gate at `level`. At `default`: a finding that says its record is wrong (`failed`) or
+    that evidence was held back or a check failed (`gate`, set by the finding: a check whose last run failed or whose
+    outcome is unknown, or a command left out of the packet that came after the last write of a PR file or the last
+    passing check). A stricter `--fail-on` adds a status at that level or worse, at medium confidence or higher."""
     if level == "never":
         return False
-    return bool(f.get("failed") or f["status"] in FAIL_ON[level] and CONFIDENCE.index(f["confidence"]) >= 1
-                or bool({"failed", "unknown"} & set((f.get("last") or {}).values())))
+    return bool(f.get("failed") or f.get("gate")
+                or level != "default" and f["status"] in FAIL_ON[level] and CONFIDENCE.index(f["confidence"]) >= 1)
 
 
 def failing(doc, fail_on=None):
@@ -2248,6 +2319,10 @@ def _packet_block(doc):
                   f"{'it' if len(p['dropped']) == 1 else 'them'}):",
                   *(f"- run {_code(d['run_id'][:12])}, record {d['run_seq']}: {_clean(d['why'])}" for d in p["dropped"][:MAX_FINDINGS]),
                   *([f"- +{len(p['dropped']) - MAX_FINDINGS} more"] if len(p["dropped"]) > MAX_FINDINGS else [])]
+    if p.get("foreign"):
+        lines += [f"**{len(p['foreign'])} run{'s' * (len(p['foreign']) != 1)} in the packet {'is' if len(p['foreign']) == 1 else 'are'} "
+                  "not this PR's work** (no file it wrote is in the PR; graded out, and its commands are not shown):",
+                  *(f"- run {_code(rid[:12])}" for rid in p["foreign"][:MAX_FINDINGS])]
     if p.get("claimed_more"):
         lines += ["**The author's `proof.json` claimed more than the records support:**",
                   *(f"- {_clean(c)}" for c in p["claimed_more"])]
@@ -2368,11 +2443,12 @@ def main(argv=None):
     ap.add_argument("--open", action="store_true", help="allow runs that are still open (for default selection or --commits matching)")
     ap.add_argument("--out", metavar="FILE", help="also export the verified .tkb bundle to FILE (single run only)")
     ap.add_argument("--json", action="store_true", help="print the summary as one JSON object")
-    ap.add_argument("--fail-on", choices=sorted(FAIL_ON), default=None, metavar="LEVEL",
-                    help="exit 1 when a finding of this status or worse has medium confidence or higher, or a check's "
-                         "last run failed: missing, partial, inconclusive, never. Default: missing with --packet (the "
-                         "reviewer's CI), never otherwise (the author's card fails only an unverified run); a run that "
-                         "fails to verify, or a packet that was changed, always exits 1. "
+    ap.add_argument("--fail-on", choices=[k for k in FAIL_ON if k != "default"], default=None, metavar="LEVEL",
+                    help="also exit 1 when a finding of this status or worse has medium confidence or higher: missing, "
+                         "partial, inconclusive; never: no finding fails it. Default: with --packet (the reviewer's CI) "
+                         "only what the proof says is wrong fails it (a run that fails to verify, a packet that was "
+                         "changed, a check that failed or whose outcome is unknown, a command left out after the last "
+                         "write or passing check); otherwise (the author's card) only an unverified run. "
                          "Exit 2: usage or read error")
     ap.add_argument("--junit", metavar="FILE", help="also write the findings as JUnit XML, one testcase each")
     ap.add_argument("--packet-out", metavar="DIR", help="author side: also write the packet a reviewer's CI checks "
