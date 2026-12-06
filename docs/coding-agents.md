@@ -769,7 +769,7 @@ The other apps get none, each for the reason found in its own documentation or s
 | App | Why |
 |---|---|
 | Antigravity, Copilot CLI, OpenClaw | not an event Tracekit hooks: it hooks only their tool events |
-| Open Interpreter | Tracekit hooks its `UserPromptSubmit` and `SessionStart` (it is a Codex fork), but no documentation of its own giving hook output at them was found, so none is given |
+| Open Interpreter | Tracekit hooks its `UserPromptSubmit` and `SessionStart` (it is a Codex fork), but its hook-output format for added context hasn't been checked, so no notice is given |
 | Kiro CLI | documented only for `agentSpawn` (stdout is added to context); `userPromptSubmit` isn't documented, and which Kiro event Tracekit's `SessionStart` maps to isn't established |
 | Cline | not documented: its hooks page defers to the SDK plugins, whose `beforeRun` returns `appendContext`; no prompt or task-start output is given |
 | Crush | `context` is documented for its tool events (`PreToolUse`, `PostToolUse`, `PostToolUseFailure`) only; its `SessionStart`, the one other event Tracekit hooks, isn't documented as taking it |
