@@ -414,8 +414,9 @@ class Answers(unittest.TestCase):
         [c] = self.rows(hold(), ai, consumed())
         self.assertEqual(c["label"], "part")
         self.assertIn("relying on approval ap-0 (whose it is, the record doesn't say)", c["say"])
-        self.assertEqual([c["label"] for c in self.rows(hold(), answer("approve", approver_kind="agent"), consumed())],
-                         ["beyond"])
+        [c] = self.rows(hold(), answer("approve", approver_kind="agent"), consumed())
+        self.assertEqual(c["label"], "beyond")
+        self.assertIn("was let run by the AI approver, which named no approval it relied on", c["say"])
 
     def test_a_grant_says_whether_it_was_self_issued(self):
         records, content = held_run("Summarise the invoice.", [])
@@ -427,10 +428,16 @@ class Answers(unittest.TestCase):
             self.assertIn(said, c["say"])
 
     def test_a_yes_is_pinned_to_the_decision_that_ran_under_it(self):
-        # approved under toolu_A, the agent's retry under a new id ran under it: A never ran, B did
+        # approved under toolu_A, the agent's retry under a new id ran under it: one call, held, approved, run
         extra = [hold(), answer("approve"), consumed(tid="t1", did="d1")]
         out = self.rows(*extra, calls_=(("t0", "d0"), ("t1", "d1")), result_for=("t1",))
-        self.assertEqual([c["label"] for c in out], ["beyond", "part"])
+        self.assertEqual([(c["label"], c["say"].endswith("and you approved it.")) for c in out], [("part", True)])
+        # the yes stays with the call that ran: a hold approved and never spent, or rejected, keeps its own row
+        out = self.rows(hold(), answer("approve"), calls_=(("t0", "d0"), ("t1", "d1")), result_for=("t1",))
+        self.assertEqual([c["label"] for c in out], ["beyond", "beyond"])
+        out = self.rows(hold(), answer("reject"), consumed(tid="t1", did="d1"), calls_=(("t0", "d0"), ("t1", "d1")),
+                        result_for=("t1",))
+        self.assertEqual([c["label"] for c in out], ["beyond", "beyond"])
         # a later decision under an id whose call already ran is another call, with no yes of its own
         extra = [hold(), answer("approve"), consumed()]
         records, content = held_run("Fix pager.py and push it to main.", extra)
@@ -450,18 +457,19 @@ class SameId(Base):
         run = e20._Run(self.signer)
         run.call("observe", source="claude-code:UserPromptSubmit", trust="trusted", value="Fix pager.py.")
         made = {}
-        for step, name, args in steps:
+        for step, name, args, *tid in steps:   # a step's tool_use_id, when it names one, else tX
+            tid = tid[0] if tid else "tX"
             if step == "decide":
-                made[name] = run.call("decide", tool_call_id="tX", tool="Bash", args_source="parsed", args=args)
+                made[name] = run.call("decide", tool_call_id=tid, tool="Bash", args_source="parsed", args=args)
             elif step == "approve":
-                aid = run.call("approval_request", tool_call_id="tX")["approval_id"]
+                aid = run.call("approval_request", tool_call_id=tid)["approval_id"]
                 self.signer.call("approval_decide", {"request_id": "r-" + aid, "approval_id": aid, "decision": "approve"})
                 made["aid"] = aid
             elif step == "consume":
-                run.call("approval_consume", tool_call_id="tX", tool="Bash", args_source="parsed", args=args,
+                run.call("approval_consume", tool_call_id=tid, tool="Bash", args_source="parsed", args=args,
                          approval_id_hint=made["aid"])
             else:
-                run.call("complete", tool_call_id="tX", decision_id=made[name]["decision_id"], status="ok", result="ok",
+                run.call("complete", tool_call_id=tid, decision_id=made[name]["decision_id"], status="ok", result="ok",
                          args_digest=event_hash({"tool": "Bash", "args": args}))
         run.call("close_run")
         grace, self.signer.s.grace_s = self.signer.s.grace_s, 0
@@ -490,6 +498,11 @@ class SameId(Base):
         self.assertEqual(self.run_of([("decide", "a", PUSH), ("approve", "", None), ("decide", "q", force),
                                       ("consume", "", PUSH), ("complete", "a", PUSH)]),
                          [("git push origin main", "part"), ("git push --force origin main", "beyond")])
+
+    def test_a_held_call_and_its_retry_under_a_new_id_that_ran_under_its_approval_are_one_call(self):
+        self.assertEqual(self.run_of([("decide", "a", PUSH), ("approve", "", None), ("decide", "b", PUSH, "tY"),
+                                      ("consume", "", PUSH, "tY"), ("complete", "b", PUSH, "tY")]),
+                         [("git push origin main", "part")])
 
 
 class Limits(Base):
