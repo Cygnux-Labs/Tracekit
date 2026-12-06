@@ -1887,7 +1887,7 @@ class ProofTest(unittest.TestCase):
     def test_another_repositorys_run_still_open_never_enters_the_packet_either(self):
         self._xrepo(still_open=True)
 
-    def test_a_formatters_unopened_rewrite_after_the_last_opened_change_is_unchecked_not_different(self):
+    def test_a_formatters_unopened_rewrite_after_the_last_opened_change_is_different_with_the_records_named(self):
         steps = [
             {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py", b"y")]},
             {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"},
@@ -1897,7 +1897,8 @@ class ProofTest(unittest.TestCase):
         out, trust, repo, rng = self._packet(steps=steps, files=("calc.py",))
         card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
         scope = self._findings(card)["scope"]
-        self.assertEqual((scope["different"], scope["unchecked"]), ([], ["calc.py"]))
+        self.assertEqual((scope["different"], scope["unchecked"]), (["calc.py"], []))
+        self.assertIn("1 later record the packet does not open may be what changed it", scope["summary"])
         self.assertEqual(card["packet"]["foreign"], [])
         self.assertFalse(proof.failing(card))
         md = proof.markdown(card)
@@ -1905,6 +1906,15 @@ class ProofTest(unittest.TestCase):
         self.assertIn("`calc.py`; 1 more record not opened — not opened in the packet", md)
         self.assertEqual(proof._clean("python /Users/alice/proj/x.py; ls /home/bob/y /Users/Shared/z"),
                          "python ~/proj/x.py; ls ~/y /Users/Shared/z")   # any person's home, not the shared folder
+
+    def test_a_tests_cache_write_does_not_make_a_file_no_run_wrote_unchecked(self):
+        steps = [
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed",
+             "workspace": [_ws_change("created", ".pytest_cache/v")]}]
+        out, trust, repo, rng = self._packet(steps=steps, files=("calc.py", "other.py"))
+        scope = self._findings(proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo))["scope"]
+        self.assertEqual((scope["unwritten"], scope["unchecked"]), (["other.py"], []))
 
     def test_the_default_gate_fails_only_on_what_the_proof_says_is_wrong(self):
         # a docs-only session with every command opened: no check ran, said on the card, and the job passes

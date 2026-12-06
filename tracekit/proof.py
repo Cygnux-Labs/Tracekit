@@ -1779,16 +1779,16 @@ def _scope_finding(runs, pr):
                             "shows the PR's files are what a run wrote")
         return _finding("scope", "Scope", "inconclusive", "medium",
                         "no workspace effect or file-writing call path was opened, so what the runs wrote is unknown")
-    state, seqs = {}, []
+    state, seqs, later = {}, [], {}
     for f in files:
         mine = [(rid, c) for (rid, rel), c in last.items() if rel == f]
-        if not mine:   # a record whose paths were not opened may be this file's write: it cannot be called unwritten
-            state[f] = "unchecked" if f in calls or any(unop.values()) else "unwritten"
+        if not mine:   # a file-writing call names it but no look has its content: written, not comparable
+            state[f] = "unchecked" if f in calls else "unwritten"
             continue
         verdicts = [_content_matches(c, _head_digest(pr, f)) for _, c in mine]
         state[f] = "matched" if True in verdicts else "different" if False in verdicts else "unchecked"
-        if state[f] == "different" and any(k > (_ts({"ts": c["ts"]}), c["seq"]) for rid, c in mine for k in unop[rid]):
-            state[f] = "unchecked"   # something not opened (a formatter's rewrite) came after the last write we can see
+        if state[f] == "different":
+            later[f] = sum(k > (_ts({"ts": c["ts"]}), c["seq"]) for rid, c in mine for k in unop[rid])
         seqs += [(rid, c["seq"]) for (rid, c), v in zip(mine, verdicts) if v]
     by = {s: [f for f in files if state[f] == s] for s in ("matched", "different", "unchecked", "unwritten")}
     named = sorted({n for r in runs for s in _prompt_seqs(r["records"]) if isinstance(r["opened"].get(s), str)
@@ -1799,11 +1799,14 @@ def _scope_finding(runs, pr):
     conf = "high" if not unnamed and not by["unchecked"] else "medium"
     bits = [f"{len(by['matched'])} of {len(files)} PR files hold what a run last wrote"]
     for key, words in (("different", "{} is not what a run last wrote: it was changed after the agent's last write, by "
-                                     "someone or something else (check that change), or it is another file's work"),
-                       ("unchecked", "{} could not be compared (no content digest, or not opened)"),
+                                     "someone or something else (check that change)"),
+                       ("unchecked", "{} could not be compared (the run's record of it has no content digest)"),
                        ("unwritten", "no run wrote {}")):
         if by[key]:
             bits.append(words.format(", ".join(_code(f) for f in by[key][:MAX_FILES])))
+    if any(later.values()):
+        n = sum(later.values())
+        bits.append(f"{n} later record{'s' * (n != 1)} the packet does not open may be what changed it")
     outside -= _ignored(pr, sorted(outside))
     if outside:
         bits.append(f"{len(outside)} file{'s' * (len(outside) != 1)} written outside the PR: "
