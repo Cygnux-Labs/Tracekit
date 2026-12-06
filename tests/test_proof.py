@@ -1871,6 +1871,41 @@ class ProofTest(unittest.TestCase):
                 self.assertEqual(proof.failing(card), fails)
                 self._edit_json(path, lambda d: d["openings"].append(shell[index]))
 
+    def test_an_mcp_tools_command_argument_is_not_a_test_run(self):
+        steps = [
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"},
+            {"tool": "mcp__runner__run", "args": {"command": "pytest -q"}, "ok": False, "stdout": "1 failed"}]
+        out, trust, repo, rng = self._packet(steps=steps, files=("calc.py",))
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        tests = self._findings(card)["tests"]
+        self.assertEqual((tests["status"], tests["last"]), ("present", {"test": "passed"}))
+        self.assertFalse(proof.failing(card))
+        self.assertIn("`mcp__runner__run` (1)", proof.markdown(card))   # an other tool, not a command
+        raw = open(os.path.join(out, "openings.json"), encoding="utf-8").read()
+        self.assertEqual(raw.count("pytest -q\""), 1)   # only the Bash call's command was opened
+
+    def test_a_file_writing_call_whose_path_cannot_be_placed_is_an_unsure_write(self):
+        def ev(seq, typ, data):
+            return {"event": {"type": typ, "run_seq": seq, "ts": f"2026-12-07T10:00:{seq:02d}Z", "data": data}}
+        records = [
+            ev(1, "policy.decision", {"tool": "Bash", "decision": "allow", "decision_id": "d1", "tool_use_id": "t1",
+                                      "args_commitment": "hmac-sha256:00"}),
+            ev(2, "tool.result", {"decision_id": "d1", "ok": True}),
+            ev(3, "policy.decision", {"tool": "Edit", "decision": "allow", "decision_id": "d2", "tool_use_id": "t2",
+                                      "args_commitment": "hmac-sha256:00"}),
+            ev(4, "tool.result", {"decision_id": "d2", "ok": True})]
+        opened = {1: {"command": "python -m pytest -q"},
+                  3: {"file_path": "/Users/alice/work/calc/calc.py", "old_string": "a", "new_string": "b"}}
+        cmds = proof._extract_commands_and_checks(records, {s: (c, True) for s, c in opened.items()}, packet=True)
+        run = {"run_id": "r1", "records": records, "opened": opened, "folds": {}, "commands": cmds, "salts": {},
+               "entry": {"vault": {"status": "packet"}}}
+        mine = proof._tests_finding([run], {"files": ["calc.py"], "top": "/Users/alice/work/calc"})
+        self.assertEqual((mine["status"], mine["stale"]), ("partial", ["test"]))   # the author's machine places the path
+        ci = proof._tests_finding([run], {"files": ["calc.py"], "top": "/home/runner/work/calc/calc"})
+        self.assertEqual((ci["status"], ci["confidence"], ci["stale"]), ("present", "medium", []))   # CI's cannot: unsure
+        self.assertIn("may be PR files", ci["summary"])
+
     def test_a_run_named_with_run_and_commits_needs_no_time_fit_and_crlf_endings_match(self):
         repo, rng, sha = self._pr("calc.py")
         later = "2099-01-01T00:00:00Z"   # the person commits long after the agent worked

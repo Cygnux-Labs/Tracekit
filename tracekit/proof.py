@@ -377,7 +377,8 @@ def _extract_commands_and_checks(records, all_vault, packet=False):
         body, opened = item
         is_redacted = not opened
         redacted_calls += int(is_redacted)
-        cmd = findings_text.shell_command(body)
+        # only a shell tool's command is a command: an MCP tool's `command` argument is not a test run
+        cmd = findings_text.shell_command(body) if d.get("tool") in report.SHELL_TOOLS else None
         if cmd is None:
             (redacted_tools if is_redacted else other_tools)[tool] += 1
             continue
@@ -1337,7 +1338,7 @@ def _wanted(run, pr, open_prompts):
             if SECRET_RULES & set(d.get("rule_ids") or ()):
                 continue
             path = _call_path(body)
-            if findings_text.shell_command(body) is not None or (
+            if (d.get("tool") in report.SHELL_TOOLS and findings_text.shell_command(body) is not None) or (
                     d.get("tool") in FILE_WRITERS and path and _rel(path, top) in files):
                 out.append(rec)
         elif _field(e) == "paths":
