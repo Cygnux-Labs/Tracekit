@@ -1684,6 +1684,26 @@ class GptmeTools(unittest.TestCase):
                     got = [(m.role, m.content, m.pinned) for m in plugin["_start"]("probe", None, [])]
                     self.assertEqual(got, given)
 
+    def test_gptme_plugin_says_resume_when_the_log_already_holds_a_conversation(self):
+        from types import SimpleNamespace
+
+        imports = {
+            "gptme.hooks": SimpleNamespace(ConfirmationResult=None, HookType=SimpleNamespace(), register_hook=mock.Mock()),
+            "gptme.logmanager": SimpleNamespace(LogManager=None),
+            "gptme.tools": SimpleNamespace(get_tool=lambda name: None),
+            "gptme.tools.base": SimpleNamespace(get_current_tool_use=lambda: None),
+            "gptme.message": SimpleNamespace(Message=lambda role, content, pinned=False: content),
+        }
+        plugin = {"__name__": "gptme_bridge_resume_test"}
+        with mock.patch.dict(sys.modules, imports), tempfile.TemporaryDirectory() as logdir:
+            exec(agent_hooks._gptme_plugin(sys.executable, True), plugin)
+            plugin["COMMAND"] = [sys.executable, "-I", "-c",
+                                 "import json, sys; print(json.dumps({'additionalContext': json.load(sys.stdin)['source']}))"]
+            self.assertEqual(list(plugin["_start"](logdir, None, [])), ["startup"])
+            with open(os.path.join(logdir, "conversation.jsonl"), "w") as f:
+                f.write('{"role": "user", "content": "hi"}\n')
+            self.assertEqual(list(plugin["_start"](logdir, None, [])), ["resume"])
+
     def test_gptme_install_preserves_an_existing_plugins_table_and_refuses_unowned_package(self):
         from pathlib import Path
         from tracekit.install import SettingsError

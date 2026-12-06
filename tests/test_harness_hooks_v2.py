@@ -1411,6 +1411,7 @@ class SessionNotice(HarnessCase):
                                  ("gemini", {"hook_event_name": "SessionStart", "source": "startup"}),
                                  ("devin", {"hook_event_name": "SessionStart", "source": "resume"}),   # no example
                                  ("gptme", {"hook_event_name": "PromptObserved", "prompt": "Fix it."}),
+                                 ("gptme", {"hook_event_name": "SessionStart", "source": "resume"}),
                                  ("crush", {"hook_event_name": "SessionStart"}),
                                  ("goose", {"event": "SessionStart"})):
             with self.subTest(harness=harness):

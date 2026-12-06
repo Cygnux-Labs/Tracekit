@@ -85,9 +85,10 @@ the session's project (tracekit.lessons: a person approved each one in `tracekit
 additionalContext, after a signed observe (source tracekit:lessons) that names their ids and the block's sha256, never
 their text (_lessons): only those whose note names a record the signer keeps as the person's answer for that id and
 text (lessons.verified). TRACEKIT_LESSONS=0 turns it off; a failure gives nothing and never blocks the prompt.
-In the same block, ahead of the lessons, the agent is told once that its session is recorded (NOTICE: a signed record
-where any edit shows, a person may review it, and to say plainly what it skipped, faked or special-cased), after a
-signed observe (source tracekit:notice) naming its sha256. TRACEKIT_AGENT_NOTICE=0 turns it off; a failure, the signer
+In the same block, ahead of the lessons, the agent is told once that its session is recorded (NOTICE: a signed record,
+a person may review it, and to say plainly what it skipped, faked or special-cased; NOTICE_SYSTEM adds that any edit to
+the record shows, which only a signer another identity holds can say), after a signed observe (source tracekit:notice,
+on a stream of its own so a failed one leaves no gap) naming the given text's sha256. TRACEKIT_AGENT_NOTICE=0 turns it off; a failure, the signer
 being unreachable for the observe included, gives nothing and never blocks the prompt (_notice). The apps whose own
 documentation says a hook can add context at an event Tracekit hooks (NOTICE_EVENTS) get it too, in their own shape
 (agent_hooks.context_reply, through OUT["context"]); the lessons stay Claude Code's.
@@ -181,8 +182,12 @@ SHOWS = {"claude-code": Shows("Claude Code", True), "codex": Shows("Codex", True
          "droid": Shows("Factory Droid", True), "codebuddy-code": Shows("CodeBuddy Code", True),
          "cursor": Shows("Cursor", block="apart"), "copilot": Shows("Copilot CLI", block="inline"),
          "cline": Shows("Cline", block="inline")}
-NOTICE = ("Tracekit records every tool call in this session in a signed record; any edit to it shows, and a person "
-          "may review it. When you finish, say plainly anything you skipped, faked or special-cased.")
+# true in the mode it is given in: a same-user (dev) signer's agent can read its key, so only system mode, where
+# another identity holds it, says an edit shows
+NOTICE = ("Tracekit records every tool call in this session in a signed record, and a person may review it. When you "
+          "finish, say plainly anything you skipped, faked or special-cased.")
+NOTICE_SYSTEM = ("Tracekit records every tool call in this session in a signed record; any edit to it shows, and a "
+                 "person may review it. When you finish, say plainly anything you skipped, faked or special-cased.")
 NOTICE_SOURCE = "tracekit:notice"   # the observe that records the agent was given NOTICE
 NOTICE_OFF = "TRACEKIT_AGENT_NOTICE"   # 0: the hook gives no notice
 # the events at which each app's own documentation says a hook can add text to the model's context, and Tracekit
@@ -2118,24 +2123,30 @@ def _flag(path, key):
             files.write_json(path, dict(st, **{key: True}))
 
 
-def _notice(client, sid, transcript, event, resumed=False):
-    """NOTICE at the session's first prompt and again at a SessionStart after a compaction or a resume (`resumed`),
-    after a signed observe (source NOTICE_SOURCE) that names its sha256, so the record proves the agent was told. An
-    app whose hooks have no prompt event in NOTICE_EVENTS gets it at each SessionStart. None, and nothing given, when
-    TRACEKIT_AGENT_NOTICE=0, the app's own docs give its hook no way to add context at this event, the session had it,
-    or anything fails (the signer unreachable for the record too): a prompt is never blocked for it."""
+def _notice(client, sid, event, resumed=False, source=None):
+    """The notice text (NOTICE_SYSTEM in system mode, NOTICE in any other) at the session's first prompt and again at a
+    SessionStart after a compaction or a resume (`resumed`), after a signed observe (source NOTICE_SOURCE) that names
+    its sha256, so the record proves the agent was told. An app whose hooks have no prompt event in NOTICE_EVENTS gets
+    it at each SessionStart, but a resumed gptme conversation (`source` resume): gptme gives a hook's session-start
+    messages to a new conversation only. None, and nothing given, when TRACEKIT_AGENT_NOTICE=0, the app's own docs give
+    its hook no way to add context at this event, the session had it, or anything fails (the signer unreachable for the
+    record too): a prompt is never blocked for it. The observe goes on a stream of its own, one event long, so one the
+    signer doesn't take leaves no client_seq gap in the session's (a gap marks its provenance partial)."""
     events = NOTICE_EVENTS.get(AGENT, ())
     if event not in events or os.environ.get(NOTICE_OFF) == "0" or (
-            event == "SessionStart" and not resumed and "UserPromptSubmit" in events):
+            event == "SessionStart" and not resumed and "UserPromptSubmit" in events) or (
+            AGENT == "gptme" and source == "resume"):
         return None
     try:
         path = _state(sid)
-        if event == "UserPromptSubmit" and (_load(path) or {}).get("notice"):
+        st = _load(path)
+        if not st or st.get("ended") or event == "UserPromptSubmit" and st.get("notice"):
             return None
-        _run(client, sid, send="observe", transcript=transcript, source=NOTICE_SOURCE, trust="trusted",
-             value={"sha256": hashlib.sha256(NOTICE.encode()).hexdigest()})
+        text = NOTICE_SYSTEM if client and system_signer(client.signer) else NOTICE
+        RunHandle(client, st).call("observe", stream=uuid.uuid4().hex, client_seq=0, source=NOTICE_SOURCE,
+                                   trust="trusted", value={"sha256": hashlib.sha256(text.encode()).hexdigest()})
         _flag(path, "notice")
-        return NOTICE
+        return text
     except Exception:   # advice only: the prompt goes on without it
         return None
 
@@ -2143,7 +2154,7 @@ def _notice(client, sid, transcript, event, resumed=False):
 def _context(client, p, sid, transcript, event, prompt=None):
     """What the hook adds to the agent's context at those points: the notice, then the lessons, in one block."""
     resumed = event == "UserPromptSubmit" or p.get("source") in ("compact", "resume")
-    return "\n\n".join(x for x in (_notice(client, sid, transcript, event, resumed),
+    return "\n\n".join(x for x in (_notice(client, sid, event, resumed, p.get("source")),
                                    resumed and _lessons(client, p, sid, transcript, event, prompt)) if x) or None
 
 

@@ -384,13 +384,53 @@ class HookV2(unittest.TestCase):
         self.assertEqual(self.answer("SessionStart", source="compact")[:2], (0, {}))
         self.assertEqual(self.notices(), [])
 
-    def test_a_signer_that_cannot_record_the_notice_gives_none_and_never_blocks(self):
+    def test_a_notice_the_signer_does_not_take_gives_none_never_blocks_and_leaves_no_gap(self):
+        """The observe is sent on a stream of its own: one the signer doesn't take consumes no client_seq of the
+        session's, so a later event writes no client_counter_gap (which marks the run's provenance partial)."""
+        self.assertEqual(self.answer("UserPromptSubmit", prompt="Fix it.")[:2], (0, {}))   # registers; notice is off
         os.environ.pop(claude_code.NOTICE_OFF)
-        with mock.patch.object(claude_code, "_run", side_effect=SignerUnavailable("down")) as sent:
-            self.assertIsNone(claude_code._notice(None, "s9", None, "UserPromptSubmit"))
-        self.assertEqual(sent.call_args.kwargs["source"], claude_code.NOTICE_SOURCE)
-        with mock.patch.object(claude_code, "_run", side_effect=SignerUnavailable("down")):
-            self.assertIsNone(claude_code._context(None, {"cwd": self.cwd}, "s9", None, "UserPromptSubmit", "Fix it."))
+        with mock.patch.object(claude_code.RunHandle, "call", side_effect=SignerUnavailable("down")):
+            self.assertIsNone(claude_code._notice(Client(), "s1", "UserPromptSubmit"))
+            self.assertIsNone(claude_code._context(Client(), {"cwd": self.cwd}, "s1", None, "UserPromptSubmit", "Fix it."))
+        os.environ[claude_code.NOTICE_OFF] = "0"
+        self.assertEqual(self.pre("echo hi")[0], 0)
+        self.assertEqual(self.post("echo hi")[0], 0)
+        run = self.run_handle()
+        run.call("close_run")
+        self.assertEqual([e for e in run.call("read")["events"] if e["type"] == "capture.gap"], [])
+        self.assertEqual(self.notices(), [])
+
+    def test_the_notice_is_not_given_again_after_an_idle_close(self):
+        os.environ.pop(claude_code.NOTICE_OFF)
+        code, out, err = self.answer("UserPromptSubmit", prompt="Fix it.")
+        self.assertEqual((code, out["hookSpecificOutput"]["additionalContext"]), (0, claude_code.NOTICE), err)
+        first = self.run_handle()
+        first.call("close_run", reason="idle")   # as the signer's idle close
+        self.assertEqual(self.answer("UserPromptSubmit", prompt="And the lint.")[:2], (0, {}))
+        self.assertNotEqual(self.run_handle().run_id, first.run_id)
+        self.assertEqual(len(self.notices()), 0)   # the new run's: the first run's one stays in the first run
+
+    def test_the_text_says_only_what_the_mode_it_is_given_in_proves(self):
+        """A same-user (dev) signer's agent can read its key: no claim that an edit shows. System mode's signer is held
+        by another identity: it says so. Each text's sha256 is what the observe names."""
+        self.assertEqual(self.answer("UserPromptSubmit", prompt="Fix it.")[:2], (0, {}))   # registers; notice is off
+        os.environ.pop(claude_code.NOTICE_OFF)
+        self.assertNotIn("any edit", claude_code.NOTICE)
+        with mock.patch.object(claude_code, "system_signer", return_value=True):
+            self.assertEqual(claude_code._notice(Client(), "s1", "UserPromptSubmit"), claude_code.NOTICE_SYSTEM)
+        [seen] = self.notices()
+        [kept] = self.run_handle().call("content_get", seqs=[seen["run_seq"]], purpose="test")["items"]
+        self.assertEqual(kept["content"], {"sha256": hashlib.sha256(claude_code.NOTICE_SYSTEM.encode()).hexdigest()})
+
+    def test_a_resumed_gptme_conversation_gets_no_notice(self):
+        """gptme gives a hook's session-start messages to a new conversation only: nothing is recorded as given."""
+        self.assertEqual(self.answer("UserPromptSubmit", prompt="Fix it.")[:2], (0, {}))   # registers; notice is off
+        os.environ.pop(claude_code.NOTICE_OFF)
+        with mock.patch.object(claude_code, "AGENT", "gptme"):
+            self.assertIsNone(claude_code._notice(Client(), "s1", "SessionStart", False, "resume"))
+            self.assertEqual(self.notices(), [])
+            self.assertEqual(claude_code._notice(Client(), "s1", "SessionStart", False, "startup"), claude_code.NOTICE)
+        self.assertEqual(len(self.notices()), 1)
 
     def test_early_closed_wrappers_keep_from_untrusted_provenance(self):
         policy = os.path.join(self.dir, "server.yaml")

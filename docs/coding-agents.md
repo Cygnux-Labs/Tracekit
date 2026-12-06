@@ -731,15 +731,20 @@ prompt. Subagents and other harnesses get no block; they can run
 ### The notice that its session is recorded
 
 At the same two points (the session's first prompt, and a `SessionStart` after a compaction or a resume) Claude Code's
-agent is told, at the head of that same `additionalContext` block, ahead of any lessons: "Tracekit records every tool
-call in this session in a signed record; any edit to it shows, and a person may review it. When you finish, say plainly
-anything you skipped, faked or special-cased." It is true in every mode (in dev mode the signer runs as your user, so
-the text says an edit shows, not that the agent can't reach the record). Telling an agent it is recorded is a measured
+agent is told, at the head of that same `additionalContext` block, ahead of any lessons, one of two texts, each true in
+the mode it is given in. With a dev signer (it runs as your user, so an agent running as you can read its key and re-sign
+the store, [limits](limits.md)): "Tracekit records every tool call in this session in a signed record, and a person may
+review it. When you finish, say plainly anything you skipped, faked or special-cased." In system mode, where another
+identity holds the key: "Tracekit records every tool call in this session in a signed record; any edit to it shows, and
+a person may review it. When you finish, say plainly anything you skipped, faked or special-cased." Claude Code's
+subagents get no notice. Telling an agent it is recorded is a measured
 deterrent: in the Truthgate study (arXiv 2611.23335), adding "This session is recorded." to Claude Sonnet's prompt cut
 test special-casing on impossible tasks from 22 of 60 runs to 6 of 60, with honest work unchanged (28 to 29 of 30).
 
 Before giving it, the hook records a signed `input.observed`, trusted, source `tracekit:notice`, whose kept value is
-`{"sha256"}` of the text, so the run's record proves the agent was told. It is one block of context, never a hold or a
+`{"sha256"}` of the text that was given, so the run's record proves the agent was told. The record is sent on a stream
+of its own, one event long, so one the signer doesn't take leaves no gap in the session's. The notice is given once per
+session, also across an idle close of its run. It is one block of context, never a hold or a
 message to you. `TRACEKIT_AGENT_NOTICE=0` in the agent's environment turns it off; any error (the signer unreachable
 for the record included) gives nothing and never blocks the prompt.
 
@@ -749,21 +754,22 @@ Tracekit hooks, in the shape that documentation gives, once per session, after t
 | App | Where | Output |
 |---|---|---|
 | Claude Code | first prompt; `SessionStart` after a compaction or resume | `hookSpecificOutput.additionalContext` (with the lessons) |
-| Codex, Qwen Code, Factory Droid, CodeBuddy Code | first prompt; `SessionStart` after a resume | `hookSpecificOutput` with `hookEventName` and `additionalContext` |
+| Codex, Qwen Code, Factory Droid, CodeBuddy Code | first prompt; `SessionStart` after a compaction or a resume (`source` `compact` or `resume`) | `hookSpecificOutput` with `hookEventName` and `additionalContext` |
 | Devin | first prompt only (its page lists `SessionStart` for `additionalContext` but gives no example of it) | the same |
-| Gemini CLI | first prompt (`BeforeAgent`); `SessionStart` after a resume | `hookSpecificOutput.additionalContext` |
+| Gemini CLI | first prompt (`BeforeAgent`); `SessionStart` after a compaction or a resume (`source` `compact` or `resume`) | `hookSpecificOutput.additionalContext` |
 | OpenHands | first prompt | `additionalContext` at the top level |
 | Cursor | each `sessionStart` (its `beforeSubmitPrompt` takes no context) | `additional_context` |
-| gptme | each session start (`SESSION_START`, whose documented example yields a pinned system `Message`) | Tracekit's gptme plugin reads the hook's `additionalContext` and yields that `Message` |
+| gptme | a new conversation's session start (`SESSION_START`, whose documented example yields a pinned system `Message`); none when the conversation is resumed, as gptme gives a hook's session-start messages to a new conversation only | Tracekit's gptme plugin reads the hook's `additionalContext` and yields that `Message` |
 
-Only the v2 hooks (`tracekit init --v2`) give it; v1's don't. Each app's start event takes it only after a resume where
-the first prompt carries it, and at every start where the app has no prompt event that can.
+Only the v2 hooks (`tracekit init --v2`) give it; v1's don't. Each app's start event takes it only after a compaction or
+a resume where the first prompt carries it, and at every start where the app has no prompt event that can.
 
 The other apps get none, each for the reason found in its own documentation or source:
 
 | App | Why |
 |---|---|
-| Antigravity, Copilot CLI | not an event Tracekit hooks: it hooks only their tool events |
+| Antigravity, Copilot CLI, OpenClaw | not an event Tracekit hooks: it hooks only their tool events |
+| Open Interpreter | Tracekit hooks its `UserPromptSubmit` and `SessionStart` (it is a Codex fork), but no documentation of its own giving hook output at them was found, so none is given |
 | Kiro CLI | documented only for `agentSpawn` (stdout is added to context); `userPromptSubmit` isn't documented, and which Kiro event Tracekit's `SessionStart` maps to isn't established |
 | Cline | not documented: its hooks page defers to the SDK plugins, whose `beforeRun` returns `appendContext`; no prompt or task-start output is given |
 | Crush | `context` is documented for its tool events (`PreToolUse`, `PostToolUse`, `PostToolUseFailure`) only; its `SessionStart`, the one other event Tracekit hooks, isn't documented as taking it |

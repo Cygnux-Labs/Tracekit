@@ -75,7 +75,10 @@ def _prepare(payload, preview):
 
 
 def _start(logdir, workspace, initial_msgs):
-    code, reason, out = _run("SessionStart", {"session_id": _session(logdir), "cwd": str(workspace or Path.cwd())})
+    # gptme gives a hook's session-start messages to a new conversation only, so a log that has history is a resume
+    log = Path(logdir) / "conversation.jsonl"
+    code, reason, out = _run("SessionStart", {"session_id": _session(logdir), "cwd": str(workspace or Path.cwd()),
+                                              "source": "resume" if log.is_file() and log.stat().st_size else "startup"})
     if code:
         _log.warning("%s", reason or f"[tracekit] SessionStart failed (exit {code})")
         return []
