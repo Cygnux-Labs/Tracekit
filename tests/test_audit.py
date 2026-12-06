@@ -1335,6 +1335,83 @@ class TestAudit(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out)["agents"], {"gemini": {"folder": str(tmp), "calls": 5, "sessions": 2}})
 
+    def _clear_agent_env(self):
+        for k in ("QWEN_RUNTIME_DIR", "QWEN_HOME", "CLINE_DIR", "CLINE_DATA_DIR", "CLINE_SESSION_DATA_DIR",
+                  "CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME", "CODEX_HOME", "XDG_DATA_HOME"):
+            os.environ.pop(k, None)
+
+    def test_with_no_root_gemini_normal_and_sandbox_folders_are_both_read(self):
+        """#1332: with no ROOT, audit reads both ~/.gemini/tmp and ~/.cache/.gemini/tmp and lists both folders."""
+        home = self.root / "home"
+        normal = home / ".gemini" / "tmp"
+        sandbox = home / ".cache" / ".gemini" / "tmp"
+        _write_jsonl(normal / "proj-a" / "chats" / "session-2026-11-12T10-00-aaaaaaaa.jsonl", [
+            {"sessionId": "s-normal"}, _gemini_msg("m1", [("c1", "run_shell_command", {"command": "ls"})])])
+        _write_jsonl(sandbox / "proj-b" / "chats" / "session-2026-11-12T11-00-bbbbbbbb.jsonl", [
+            {"sessionId": "s-sandbox"},
+            _gemini_msg("m1", [("c2", "run_shell_command", {"command": "rm -rf /"})])])
+        with mock.patch.dict(os.environ, _home(home)):
+            self._clear_agent_env()
+            self.assertEqual(audit.gemini_root(), str(normal))
+            self.assertEqual(audit.gemini_roots(), [str(normal), str(sandbox)])
+            code, out, err = _run("--json")
+            text = _run()[1]
+            helped = io.StringIO()
+            with contextlib.redirect_stdout(helped), self.assertRaises(SystemExit):
+                cli.main(["audit", "--help"])
+        self.assertEqual(code, 0, err)
+        report = json.loads(out)
+        self.assertEqual(report["agents"], {"gemini": {"folder": [str(normal), str(sandbox)], "calls": 2,
+                                                       "sessions": 2}})
+        self.assertEqual({c["session"] for c in report["calls"]}, {"s-normal", "s-sandbox"})
+        self.assertEqual((report["counts"]["allow"], report["counts"]["deny"]), (1, 1))
+        self.assertIn(f"\nread: gemini ({normal}, {sandbox}): 2 calls in 2 sessions\n", text)
+        self.assertIn("~/.cache/.gemini/tmp", " ".join(helped.getvalue().split()))
+
+    def test_with_no_root_gemini_sandbox_folder_alone_is_read(self):
+        """#1332: when only ~/.cache/.gemini/tmp exists, audit reads it and exits 0."""
+        home = self.root / "home"
+        sandbox = home / ".cache" / ".gemini" / "tmp"
+        _write_jsonl(sandbox / "proj" / "chats" / "session-2026-11-12T11-00-bbbbbbbb.jsonl", [
+            {"sessionId": "s-sandbox"}, _gemini_msg("m1", [("c1", "read_file", {"file_path": "README.md"})])])
+        with mock.patch.dict(os.environ, _home(home)):
+            self._clear_agent_env()
+            code, out, err = _run("--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["agents"], {"gemini": {"folder": str(sandbox), "calls": 1, "sessions": 1}})
+
+    def test_gemini_cli_home_moves_both_normal_and_sandbox_folders(self):
+        """#1332: GEMINI_CLI_HOME moves both .gemini/tmp and .cache/.gemini/tmp (gemini-cli homedir + getGlobalRuntimeDir)."""
+        cli_home = self.root / "gcli-home"
+        normal = cli_home / ".gemini" / "tmp"
+        sandbox = cli_home / ".cache" / ".gemini" / "tmp"
+        _write_jsonl(normal / "proj-a" / "chats" / "session-2026-11-12T10-00-aaaaaaaa.jsonl", [
+            {"sessionId": "s-normal"}, _gemini_msg("m1", [("c1", "read_file", {"file_path": "a.py"})])])
+        _write_jsonl(sandbox / "proj-b" / "chats" / "session-2026-11-12T11-00-bbbbbbbb.jsonl", [
+            {"sessionId": "s-sandbox"}, _gemini_msg("m1", [("c2", "run_shell_command", {"command": "ls"})])])
+        with mock.patch.dict(os.environ, _home(self.root / "empty")):
+            self._clear_agent_env()
+            os.environ["GEMINI_CLI_HOME"] = str(cli_home)
+            self.assertEqual(audit.gemini_root(), str(normal))
+            self.assertEqual(audit.gemini_roots(), [str(normal), str(sandbox)])
+            code, out, err = _run("--json")
+        self.assertEqual(code, 0, err)
+        report = json.loads(out)
+        self.assertEqual(report["agents"], {"gemini": {"folder": [str(normal), str(sandbox)], "calls": 2,
+                                                       "sessions": 2}})
+        self.assertEqual({c["session"] for c in report["calls"]}, {"s-normal", "s-sandbox"})
+
+    def test_with_no_root_missing_gemini_normal_and_sandbox_folders_exits_2(self):
+        """#1332: a home with neither normal nor sandbox Gemini folder (and no other agent's) exits 2."""
+        home = self.root / "empty-home"
+        home.mkdir()
+        with mock.patch.dict(os.environ, _home(home)):
+            self._clear_agent_env()
+            code, out, err = _run("--json")
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("no coding-agent sessions found", err)
+
     def _qwen_sessions(self) -> Path:
         """The recorded Qwen Code 0.27.4 sessions (tests/data/audit/qwen-code-0.27.4), copied to <root>/.qwen."""
         dst = self.root / ".qwen"
@@ -1843,6 +1920,102 @@ class TestAudit(unittest.TestCase):
         mine = [c for c in report["calls"] if "echo c" in c["text"]]
         self.assertEqual(len(mine), 1)
         self.assertIn(mine[0]["session"], {"ses_a", "ses_b"})
+
+    def _kilo_db(self, folder: Path | None = None, name: str = "kilo.db", sessions=(), parts=()) -> Path:
+        """A database with the columns of Kilo Code's session and part tables (from @kilocode/cli 7.8.40 / 7.8.43)."""
+        folder = folder or self.root / "kilo"
+        folder.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(folder / name)
+        con.execute("CREATE TABLE session (id text PRIMARY KEY, project_id text NOT NULL, parent_id text, "
+                    "slug text NOT NULL, directory text NOT NULL, title text NOT NULL, version text NOT NULL, "
+                    "time_created integer NOT NULL, time_updated integer NOT NULL)")
+        con.execute("CREATE TABLE part (id text PRIMARY KEY, message_id text NOT NULL, session_id text NOT NULL, "
+                    "time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL)")
+        for sid, parent_id in sessions:
+            con.execute("INSERT INTO session VALUES (?, 'proj_1', ?, 's', '/w', 't', '7.8.43', 1, 1)", (sid, parent_id))
+        for pid, session, at, data in parts:
+            con.execute("INSERT INTO part VALUES (?, 'msg_1', ?, ?, ?, ?)", (pid, session, at, at, data))
+        con.commit()
+        con.close()
+        return folder / name
+
+    def test_kilo_database_session_tool_calls_are_read_with_session_tool_and_args(self):
+        db = self._kilo_db(
+            sessions=[("ses_k1", None)],
+            parts=[
+                ("prt_1", "ses_k1", 1794965800000, self._oc_part("bash", {"command": "rm -rf /"}, "c1",
+                                                                  start=1794965800100)),
+                ("prt_2", "ses_k1", 1794965801000, self._oc_part("read", {"filePath": "/tmp/a.txt"}, "c2",
+                                                                  start=1794965801100)),
+            ],
+        )
+        report = audit.audit(str(db.parent), agent="kilo", show=True)
+        self.assertEqual(len(report["calls"]), 2)
+        self.assertEqual([(c["agent"], c["session"], c["tool"], c["verdict"]) for c in report["calls"]],
+                         [("kilo", "ses_k1", "Bash", "deny"), ("kilo", "ses_k1", "Read", "allow")])
+        self.assertIn("rm -rf /", report["calls"][0]["text"])
+        self.assertIn("/tmp/a.txt", report["calls"][1]["text"])
+        self.assertEqual(report["agents"], {"kilo": {"folder": str(db.parent), "calls": 2, "sessions": 1}})
+
+    def test_kilo_subagent_counts_under_root_and_forked_call_counts_once(self):
+        shared = self._oc_part("bash", {"command": "echo shared"}, "k_shared", start=1794965800000)
+        sub_call = self._oc_part("read", {"filePath": "/tmp/sub.txt"}, "k_sub", start=1794965801000)
+        db = self._kilo_db(
+            sessions=[("ses_root", None), ("ses_child", "ses_root"), ("ses_fork", None)],
+            parts=[
+                ("prt_1", "ses_root", 1794965800000, shared),
+                ("prt_2", "ses_child", 1794965801000, sub_call),
+                ("prt_3", "ses_fork", 1794965802000, shared),
+            ],
+        )
+        report = audit.audit(str(db.parent), agent="kilo", show=True)
+        self.assertEqual([(c["session"], c["tool"]) for c in report["calls"]],
+                         [("ses_root", "Bash"), ("ses_root", "Read")])
+        self.assertEqual(report["agents"]["kilo"], {"folder": str(db.parent), "calls": 2, "sessions": 1})
+
+    def test_kilo_folder_without_database_is_unreadable_by_default_and_error_as_root(self):
+        home = self.root / "home"
+        kilo_dir = home / ".local" / "share" / "kilo"
+        (kilo_dir / "log").mkdir(parents=True)
+        _write_jsonl(home / ".claude" / "projects" / "p" / "s1.jsonl",
+                     [{"type": "assistant", "timestamp": "2026-11-10T14:02:11Z", "message": {"content": [
+                         {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}}])
+        with mock.patch.dict(os.environ, _home(home)):
+            os.environ.pop("XDG_DATA_HOME", None)
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+            self.assertEqual(audit.kilo_root(), os.path.join(str(home), ".local", "share", "kilo"))
+            code, out, err = _run("--json")
+            self.assertEqual(code, 0, err)
+            report = json.loads(out)
+            self.assertEqual(report["agents"]["claude"]["calls"], 1)
+            self.assertEqual([u["path"] for u in report["unreadable"]], [str(kilo_dir)])
+            self.assertIn("kilo.db", report["unreadable"][0]["error"])
+            code, _, err = _run(str(kilo_dir), "--agent", "kilo")
+            self.assertEqual(code, 2)
+            self.assertIn("kilo.db", err)
+            with mock.patch.dict(os.environ, {"XDG_DATA_HOME": str(self.root / "xdg")}):
+                self.assertEqual(audit.kilo_root(), str(self.root / "xdg" / "kilo"))
+
+    def test_kilo_batch_and_notebook_execute_are_denied_as_hook_blocked(self):
+        db = self._kilo_db(
+            sessions=[("ses_k1", None)],
+            parts=[
+                ("prt_b", "ses_k1", 1794965800000, self._oc_part("batch", {"tool_calls": []}, "cb")),
+                ("prt_n", "ses_k1", 1794965800100, self._oc_part("notebook_execute", {"cell": "1+1"}, "cn")),
+            ],
+        )
+        report = audit.audit(str(db.parent), agent="kilo")
+        self.assertEqual([(c["verdict"], c["rule_ids"]) for c in report["calls"]],
+                         [("deny", ["TK-HOOK-BLOCKED"]), ("deny", ["TK-HOOK-BLOCKED"])])
+
+    def test_agent_kilo_without_root_needs_root_or_calls_while_unknown_reader_says_no_reader(self):
+        code, _, err = _run("--agent", "kilo")
+        self.assertEqual(code, 2)
+        self.assertNotIn("no reader for kilo's sessions yet", err)
+        self.assertIn("--agent kilo needs a ROOT or --calls FILE", err)
+        code, _, err = _run("--agent", "goose")
+        self.assertEqual(code, 2)
+        self.assertIn("no reader for goose's sessions yet", err)
 
 
 if __name__ == "__main__":

@@ -176,6 +176,7 @@ REASONS = {   # not checkable: (why, the exact change that makes it checkable)
 CHECKS = ("TK-X201", "TK-X202", "TK-X203", "TK-X204", "TK-X208", *findings_text.CHECKS, *findings_effects.CHECKS,
           *findings_box.CHECKS)
 STOPS = ("budget", "size")   # not checkable because the analysis stopped short: the result is INCOMPLETE
+TRACEKIT_SOURCE = "tracekit:"   # an input.observed source of Tracekit's own (tracekit:notice, tracekit:lessons)
 PROMPT_HOOK = ":UserPromptSubmit"   # an input.observed source: <agent>:UserPromptSubmit, the hook's prompt
 STOP_HOOK = ":Stop"   # an input.observed source: <agent>:Stop, the hook's end-of-turn marker (claude_code)
 FORMS = ("full", "summary", "withheld", "none", "unknown")   # the monitorability classes, best first
@@ -604,6 +605,8 @@ class _Run:
         if _tailer(body) and isinstance(body["entry"].get("cwd"), str):
             self.cwd[seq] = body["entry"]["cwd"]
         if e["type"] == "input.observed":
+            if str(d.get("source")).startswith(TRACEKIT_SOURCE):   # what Tracekit told the agent (the session notice,
+                return   # the lessons): not a person's request
             text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)[:MAX_TEXT]
             if str(d.get("source")).endswith(PROMPT_HOOK):
                 # A hook request only once a transcript line agrees. Other submitted segments are observations.

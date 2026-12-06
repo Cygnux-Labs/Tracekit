@@ -85,6 +85,13 @@ the session's project (tracekit.lessons: a person approved each one in `tracekit
 additionalContext, after a signed observe (source tracekit:lessons) that names their ids and the block's sha256, never
 their text (_lessons): only those whose note names a record the signer keeps as the person's answer for that id and
 text (lessons.verified). TRACEKIT_LESSONS=0 turns it off; a failure gives nothing and never blocks the prompt.
+In the same block, ahead of the lessons, the agent is told once that its session is recorded (NOTICE: a signed record,
+a person may review it, and to say plainly what it skipped, faked or special-cased; NOTICE_SYSTEM adds that any edit to
+the record shows, which only a signer another identity holds can say), after a signed observe (source tracekit:notice,
+on a stream of its own so a failed one leaves no gap) naming the given text's sha256. TRACEKIT_AGENT_NOTICE=0 turns it off; a failure, the signer
+being unreachable for the observe included, gives nothing and never blocks the prompt (_notice). The apps whose own
+documentation says a hook can add context at an event Tracekit hooks (NOTICE_EVENTS) get it too, in their own shape
+(agent_hooks.context_reply, through OUT["context"]); the lessons stay Claude Code's.
 
 Claude Code's person is told what the policy's decisions don't say by themselves, one systemMessage line per call (the
 first of TOLD): a read of a secret that ran, a held call that ran after a person approved it, the signer not answering
@@ -175,6 +182,20 @@ SHOWS = {"claude-code": Shows("Claude Code", True), "codex": Shows("Codex", True
          "droid": Shows("Factory Droid", True), "codebuddy-code": Shows("CodeBuddy Code", True),
          "cursor": Shows("Cursor", block="apart"), "copilot": Shows("Copilot CLI", block="inline"),
          "cline": Shows("Cline", block="inline")}
+# true in the mode it is given in: a same-user (dev) signer's agent can read its key, so only system mode, where
+# another identity holds it, says an edit shows
+NOTICE = ("Tracekit records every tool call in this session in a signed record, and a person may review it. When you "
+          "finish, say plainly anything you skipped, faked or special-cased.")
+NOTICE_SYSTEM = ("Tracekit records every tool call in this session in a signed record; any edit to it shows, and a "
+                 "person may review it. When you finish, say plainly anything you skipped, faked or special-cased.")
+NOTICE_SOURCE = "tracekit:notice"   # the observe that records the agent was given NOTICE
+NOTICE_OFF = "TRACEKIT_AGENT_NOTICE"   # 0: the hook gives no notice
+# the events at which each app's own documentation says a hook can add text to the model's context, and Tracekit
+# hooks: the notice goes only where they say so (agent_hooks.context_reply writes each app's shape)
+_BOTH = ("UserPromptSubmit", "SessionStart")
+NOTICE_EVENTS = {"claude-code": _BOTH, "codex": _BOTH, "qwen-code": _BOTH, "droid": _BOTH,
+                 "codebuddy-code": _BOTH, "gemini-cli": _BOTH, "devin": ("UserPromptSubmit",),
+                 "openhands": ("UserPromptSubmit",), "cursor": ("SessionStart",), "gptme": ("SessionStart",)}
 OUT = {}   # what handle leaves for harness_hooks to write in the app's own JSON (agent_hooks._reply): say, link
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 TESTS = re.compile(r"(?:^|[\s;&|(])(?:pytest|py\.test|tox|jest|vitest|rspec|phpunit|(?:npm|yarn|pnpm|bun)(?: run)? test|"
@@ -814,7 +835,7 @@ def _register(client, path, prev=None, offsets=None, continues=True):
     # harness's processes (a root-owned harness helper) narrows that
     st = {"run_id": out["run_id"], "run_token": out["run_token"], "fail_modes": out.get("fail_modes") or {},
           "stream": uuid.uuid4().hex, "seq": 0,
-          **{k: v for k, v in (prev or {}).items() if k in ("transcript", "offsets", "constraints", "skew", "lessons")},
+          **{k: v for k, v in (prev or {}).items() if k in ("transcript", "offsets", "constraints", "skew", "lessons", "notice")},
           **({"offsets": offsets} if offsets else {})}
     files.write_json(path, st)
     if out.get("spool_key"):   # the root key goes only into the spool's own state, which each line moves on (tracekit.spool)
@@ -1891,6 +1912,34 @@ def _handle(client, p, event, sid, tid, end=None):
             for value in _observe_values([prompt]):
                 _run(client, sid, send="observe", source="gptme:prompt", trust="untrusted", value=value)
         return 0
+    if AGENT == "droid" and event == "SubagentStop":
+        def text(value):
+            return value if isinstance(value, str) else json.dumps(
+                value, ensure_ascii=False, sort_keys=True, default=str)
+
+        parts = [f"task: {text(p['task_name'])}"] if p.get("task_name") is not None else []
+        parts += [f"error: {text(p['task_error'])}"] if "task_error" in p and p["task_error"] is not None else []
+        parts += [f"result: {text(p['task_result'])}"] if "task_result" in p and p["task_result"] is not None else []
+        if not parts:
+            return 0
+        report = "\n".join(parts)
+        transcript, errors = _transcript(p), []
+        for value in _observe_values([report], MAX_HARNESS_TEXT):
+            try:
+                _run(client, sid, send="observe", transcript=transcript, source="droid:SubagentStop",
+                     trust="untrusted", value=value)
+            except Exception as e:
+                errors.append(e)
+        if len(report) > MAX_HARNESS_TEXT:
+            try:
+                _run(client, sid, send="observe", skip=1, transcript=transcript, source="droid:harness-cut",
+                     trust="untrusted",
+                     value=f"Harness text was cut after {MAX_HARNESS_TEXT} characters (SubagentStop).")
+            except Exception as e:
+                errors.append(e)
+        if errors:
+            raise errors[0]
+        return 0
     if AGENT == "gptme" and event == "ToolObserved":
         from tracekit import agent_hooks, policy as policy_mod, privacy
         name = p["tool_name"]
@@ -2020,19 +2069,22 @@ def _handle(client, p, event, sid, tid, end=None):
                             f"call its pattern matches, whatever the value's source")
         answer = {"systemMessage": "\n".join([FULL] * bool(refused) + messages)} if messages and \
             AGENT == "claude-code" else {}   # Claude Code then shows this, not stderr: FULL goes here too
-        given = None if refused else _lessons(client, p, sid, transcript, event, typed)   # read only at exit 0
-        if given:
+        given = None if refused else _context(client, p, sid, transcript, event, typed)   # read only at exit 0
+        if given and AGENT == "claude-code":
             answer["hookSpecificOutput"] = {"hookEventName": event, "additionalContext": given}
+        elif given:   # another app's own JSON: harness_hooks writes it (agent_hooks.context_reply)
+            OUT["context"] = (event, given)
         if answer:
             print(json.dumps(answer))
         return 1 if refused else 0   # shown to the person (FULL, on stderr), never blocking the prompt
     # SessionStart, or any other first event of the session, registers the run; a resumed (or forked) session's
     # transcript holds its earlier history, which earlier runs recorded
     _run(client, sid, transcript=transcript, start=(p.get("source") or "") if event == "SessionStart" else None)
-    given = _lessons(client, p, sid, transcript, event) if event == "SessionStart" and p.get("source") in (
-        "compact", "resume") else None
-    if given:
+    given = _context(client, p, sid, transcript, event) if event == "SessionStart" else None
+    if given and AGENT == "claude-code":
         print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": given}}))
+    elif given:
+        OUT["context"] = (event, given)
     return 0
 
 
@@ -2057,14 +2109,59 @@ def _lessons(client, p, sid, transcript, event, prompt=None):
             return None
         _run(client, sid, send="observe", transcript=transcript, source=lessons.SOURCE, trust="trusted",
              value=got["given"])
-        with open(path[:-len(".json")] + ".lock", "a") as lk:   # as _run: parallel hooks must not lose its other keys
-            lock_file(lk)
-            st = _load(path)
-            if st:
-                files.write_json(path, dict(st, lessons=True))
+        _flag(path, "lessons")
         return got["block"]
     except Exception:   # advice only: the prompt goes on without it
         return None
+
+
+def _flag(path, key):
+    with open(path[:-len(".json")] + ".lock", "a") as lk:   # as _run: parallel hooks must not lose its other keys
+        lock_file(lk)
+        st = _load(path)
+        if st:
+            files.write_json(path, dict(st, **{key: True}))
+
+
+def _notice(client, sid, event, resumed=False, source=None):
+    """The notice text (NOTICE_SYSTEM in system mode, NOTICE in any other) at the session's first prompt and again at a
+    SessionStart after a compaction or a resume (`resumed`), after a signed observe (source NOTICE_SOURCE) that names
+    its sha256, so the record proves the agent was told. An app whose hooks have no prompt event in NOTICE_EVENTS gets
+    it at each SessionStart, but a resumed gptme conversation (`source` resume): gptme gives a hook's session-start
+    messages to a new conversation only. None, and nothing given, when TRACEKIT_AGENT_NOTICE=0, the app's own docs give
+    its hook no way to add context at this event, the session had it, or anything fails (the signer unreachable for the
+    record too): a prompt is never blocked for it. The observe goes on a stream of its own, one event long, so one the
+    signer doesn't take leaves no client_seq gap in the session's (a gap marks its provenance partial)."""
+    events = NOTICE_EVENTS.get(AGENT, ())
+    if event not in events or os.environ.get(NOTICE_OFF) == "0" or (
+            event == "SessionStart" and not resumed and "UserPromptSubmit" in events) or (
+            AGENT == "gptme" and source == "resume"):
+        return None
+    try:
+        path = _state(sid)
+        st = _load(path)
+        if not st or st.get("ended") or event == "UserPromptSubmit" and st.get("notice"):
+            return None
+        text = NOTICE_SYSTEM if client and system_signer(client.signer) else NOTICE
+        value = {"sha256": hashlib.sha256(text.encode()).hexdigest()}
+        try:
+            RunHandle(client, st).call("observe", stream=uuid.uuid4().hex, client_seq=0, source=NOTICE_SOURCE,
+                                       trust="trusted", value=value)
+        except RPCError as e:   # the stored run was closed (idle): _run registers a new one and sends it there
+            if e.code not in GONE:
+                raise
+            _run(client, sid, send="observe", source=NOTICE_SOURCE, trust="trusted", value=value)
+        _flag(path, "notice")
+        return text
+    except Exception:   # advice only: the prompt goes on without it
+        return None
+
+
+def _context(client, p, sid, transcript, event, prompt=None):
+    """What the hook adds to the agent's context at those points: the notice, then the lessons, in one block."""
+    resumed = event == "UserPromptSubmit" or p.get("source") in ("compact", "resume")
+    return "\n\n".join(x for x in (_notice(client, sid, event, resumed, p.get("source")),
+                                   resumed and _lessons(client, p, sid, transcript, event, prompt)) if x) or None
 
 
 def _entry(event=None):

@@ -536,6 +536,13 @@ class Grammar(unittest.TestCase):
         self.assertTrue(constraints.facts("WebFetch", {"url": "https://example.org"})["network"])
         self.assertTrue(constraints.facts("fetch_page", {"url": "https://example.org"}, "http")["network"])
 
+    def test_shell_lists_gits_own_commands(self):
+        for command, want in (("git stash push", ["stash"]), ("git -C repo commit -am x", ["commit"]),
+                              ("git commit -am x && git push", ["commit", "push"]),
+                              ("git log --grep push", ["log"]), ("echo git commit", [])):
+            with self.subTest(command):
+                self.assertEqual(constraints.shell(command)["git"], want)
+
     def test_git_dd_patch_rsync_find_and_formatters_write_their_files(self):
         """Round-2 review: ordinary commands that write a file the constraint names, each held (keep_away)."""
         for cmd in ("git rm billing.py", "git checkout -- billing.py", "git -C src restore billing.py",
