@@ -580,9 +580,11 @@ def calls(records, content, review=None):
     by_seq = {r["event"]["run_seq"]: r for r in recs}
     decisions, same, results, want, allowed, nos = _scan(recs)
     want += [*decisions, *results.values()]
-    body, said, last, kept = {}, {}, {}, 0   # last: exchange id -> the text its messages said so far
-    for seq, got, _ in content(sorted(want, key=lambda r: r["event"]["run_seq"])) if content else ():
+    body, said, last, kept, whole = {}, {}, {}, 0, set()   # last: exchange id -> the text its messages said so far
+    for seq, got, opened in content(sorted(want, key=lambda r: r["event"]["run_seq"])) if content else ():
         e = by_seq[seq]["event"]
+        if opened:   # the copy opens its record's commitment: redaction changed nothing in it
+            whole.add(seq)
         try:
             if e["type"] == "tool.result":   # read only up to RESULTS_MAX characters of them
                 got = (got if isinstance(got, str) else json.dumps(got, ensure_ascii=False))[:MAX_RESULT]
@@ -601,9 +603,12 @@ def calls(records, content, review=None):
                 said.update({t["id"]: before for t in e["data"].get("tool_uses") or () if before and t["id"] not in said})
         except Exception:   # content an agent supplied that no reader here takes: as if the vault kept none
             continue
-    # a retry is that call only with the same arguments as the vault kept them: one it kept none of stays its own row
-    gone = {id(x) for x, nxt in same if x["event"]["run_seq"] in body
-            and body[x["event"]["run_seq"]] == body.get(nxt["event"]["run_seq"])}
+    # a retry is that call when the signer decided it again itself (no client_seq: no arguments of the agent's; the vault
+    # keeps a copy of its last decision only), or with the same arguments in two whole copies; a copy redaction changed,
+    # or none, stays its own row
+    gone = {id(x) for x, nxt in same if "client_seq" not in nxt["event"]
+            or {x["event"]["run_seq"], nxt["event"]["run_seq"]} <= whole and json.dumps(
+                body.get(x["event"]["run_seq"]), sort_keys=True) == json.dumps(body.get(nxt["event"]["run_seq"]), sort_keys=True)}
     decisions = [x for x in decisions if id(x) not in gone]
     timeline = sorted([(r["event"]["run_seq"], "prompt", r) for r in want if r["event"]["type"] == "input.observed"]
                       + [(r["event"]["run_seq"], "call", r) for r in decisions], key=lambda x: x[0])

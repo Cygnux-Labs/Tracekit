@@ -189,7 +189,8 @@ task recorded** and labels nothing: there is nothing to compare its calls with.
 A held call and the agent's retry that ran under its approval are one row when the signer decided both the same way:
 it spends an approval only on the same arguments. A hold a limit you stated added to stays its own row when the retry
 came after you lifted the limit. A retry under the same id of a call that never ran is one row with it when the signer
-decided it the same way and the vault kept the same arguments for both.
+decided that call again itself (a hold or quarantine), or decided it the same way and the vault kept the same arguments
+for both in whole copies (a copy redaction changed stays its own row).
 
 Labels are neutral on purpose: red marks a stop (a denied call) and amber an ask (a held one), each shown beside the
 label with the rule ids as its tooltip. The call's decision is the signer's; the label is the viewer's.
