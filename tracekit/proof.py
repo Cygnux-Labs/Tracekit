@@ -133,11 +133,16 @@ def _home_regexes(path):
     return (re.compile(r"(?:(?<=file://)|(?<![A-Za-z0-9_./\\-]))/" + "/".join(segs) + _HOME_BOUND),)
 
 
+_ANY_HOME = re.compile(r"(?<![\w./\\:-])/(?:Users|home)/(?!Shared(?=/))[^/\s'\"`]+(?=/)")   # /Users/Shared is no one's
+
+
 def _strip_home(text):
-    """Replace your own qualifying home prefix (including alternate spellings of it) with `~`."""
+    """Replace a home prefix with `~`: your own (including alternate spellings of it) and any `/Users/<name>` or
+    `/home/<name>` (the author's, on a card CI recomputes). The content stays as signed in openings.json."""
     raw = os.path.expanduser("~")
     paths = (raw, os.path.realpath(raw)) if os.path.isabs(raw) else (raw,)
-    s = text
+    s = _ANY_HOME.sub("~", text)
+    s = s
     for h in sorted({os.path.normpath(p).rstrip("/\\") for p in paths}, key=len, reverse=True):
         for pat in _home_regexes(h):
             s = pat.sub("~", s)
@@ -309,7 +314,7 @@ def _extract_workspace(records, opened_vault):
     return {
         "source": "hook", "records": ws_records, "created": counts["created"], "modified": counts["modified"],
         "deleted": counts["deleted"], "total": sum(counts.values()) + extra_more, "more": extra_more,
-        "truncated": truncated, "paths_available": bool(by_path and unnamed == 0),
+        "truncated": truncated, "paths_available": bool(by_path and unnamed == 0), "unnamed": unnamed,
         "files": files[:MAX_FILES], "files_omitted": max(len(files) - MAX_FILES, 0),
     }
 
@@ -1919,7 +1924,8 @@ def _people_finding(runs):
                 continue
             answered.add(a["tool_use_id"])
             kinds["an agent approver (model output)" if a["approver"].startswith("agent ") else
-                  "the run's own user (self-approved)" if a["self_approved"] else "a person"] += 1
+                  "the run's own user (self-approved: the dev signer can't tell you from your agent)"
+                  if a["self_approved"] else "a person"] += 1
     in_app = sum(n for r in runs for o, n in r["entry"]["holds"].items() if o.startswith("allowed by you in "))
     if in_app:   # answered in the app's own prompt: the app's word, recorded in place of the signer's approval
         kinds["the app's own prompt (its word)"] += in_app
@@ -2115,11 +2121,12 @@ def _format_files_line(ws, vault_status):
     if ws["more"]:
         parts.append(f"+{ws['more']} more not listed")
     summary = ", ".join(parts) or "0 changes"
-    if ws["paths_available"] and ws["files"]:
+    if ws["files"]:   # the names that were opened are shown; the rest are said not to be
         listed = ", ".join(_code(f["path"]) for f in ws["files"]) + (f", +{ws['files_omitted']} more" if ws["files_omitted"] else "")
-        line = f"{summary} ({listed})"
+        line = f"{summary} ({listed}" + (f"; {ws['unnamed']} more record{'s' * (ws['unnamed'] != 1)} not opened "
+                                          f"— {_no_content_why(vault_status)}" if ws["unnamed"] else "") + ")"
     else:
-        line = f"{summary} (names kept privately — {_no_content_why(vault_status)})"
+        line = f"{summary} (names not shown — {_no_content_why(vault_status)})"
     return line + ("; hook scan was truncated" if ws["truncated"] else "")
 
 
@@ -2139,7 +2146,7 @@ def _format_check_line(label, info, red_note, has_unread):
     return f"- {label}: {badge} — {_code(last['command'])} ({tail})"
 
 
-def _render_single_run(run, heading=None, reviewer=False):
+def _render_single_run(run, heading=None, reviewer=False, tests=None):
     """Render one run as Markdown lines. `reviewer`: a card CI recomputed from a packet (no said-against-did)."""
     if run["verdict"] != "verified":
         lead = f"### Run {_code(run['run_id'][:12])}\n\n" if heading else ""
@@ -2155,12 +2162,15 @@ def _render_single_run(run, heading=None, reviewer=False):
     open_note = " (run still open)" if run["state"] != "final" else ""
     lead_note = "" if heading or reviewer else " (an author-side summary, not evidence)"
     said_bit = "" if reviewer else f", {_top_said_phrase(said)}"
+    # the headline agrees with the Tests finding, which sees every linked run and the packet's gaps
+    checks_bit = (_top_checks_phrase(run) if not tests or tests["status"] == "present" else
+                  f"tests {tests['status']} (see Tests below)")
 
     lines = ([f"### {heading}", ""] if heading else []) + [
         f"**Tracekit run proof**{lead_note} — Verified{' by CI against the pinned trust' * reviewer} "
         f"({_code(run['assurance_label'])}){open_note}: "
         f"{run['total_calls']} tool call{'s' * (run['total_calls'] != 1)} ({', '.join(call_bits)}), "
-        f"{files_bit}, {_top_checks_phrase(run)}{said_bit}.",
+        f"{files_bit}, {checks_bit}{said_bit}.",
         "",
         "**Asked:** " + (_code(run["prompt"]) if run["prompt_state"] == "shown" else
                          "not shown (redacted — commitment not opened)" if run["prompt_state"] == "redacted" else
@@ -2339,8 +2349,9 @@ def _packet_block(doc):
 
 def _render_runs(doc, all_runs, dropped_runs):
     runs, reviewer = doc["runs"], doc.get("mode") == "reviewer"
+    tests = next((f for f in doc.get("findings") or () if f["id"] == "tests"), None) if reviewer else None
     if len(runs) == 1 and not dropped_runs:
-        return MARKER + "\n" + _render_single_run(runs[0], reviewer=reviewer)
+        return MARKER + "\n" + _render_single_run(runs[0], reviewer=reviewer, tests=tests)
     header_runs = all_runs if all_runs is not None else runs
     bad = [r for r in header_runs if r["verdict"] != "verified"]
     if bad:
@@ -2359,7 +2370,7 @@ def _render_runs(doc, all_runs, dropped_runs):
         if i:
             lines += ["", "---", ""]
         lines.append(_render_single_run(r, heading=f"Run {_code(r['short_id'])} ({_code(r['agent'])})",
-                                        reviewer=reviewer))
+                                        reviewer=reviewer, tests=tests))
     return "\n".join(lines)
 
 

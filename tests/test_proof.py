@@ -351,7 +351,7 @@ class ProofTest(unittest.TestCase):
         md = proof.markdown(doc)
         self.assertIn("**Asked:** not shown (no retained content)", md)
         self.assertIn("arguments not shown — no retained content", md)
-        self.assertIn("names kept privately — no retained content", md)
+        self.assertIn("names not shown — no retained content", md)
         self.assertIn("**Checks:** Not available (no retained content", md)
         self.assertIn("**Said against did:** Could not check claims (no retained content).", md)
         self.assertNotIn("No claim contradicted the record", md)
@@ -525,9 +525,10 @@ class ProofTest(unittest.TestCase):
             self.assertNotIn("<user>", text)
             self.assertNotIn(SECRET, text)
             self.assertNotIn(SECRET_B, text)
-        # Only your own qualifying home prints as `~`; every other path prints as recorded and stays separate.
+        # Any person's home prefix (`/Users/<name>/`, `/home/<name>/`) prints as `~`; no other path changes.
         self.assertIn("~/repo/app.py", md)
-        self.assertIn("/Users/alice/work/calc.py", md)
+        self.assertIn("~/work/calc.py", md)
+        self.assertNotIn("/Users/alice", md)
         self.assertIn("`rm -rf ~`", md)
         self.assertIn("`rm -rf /home/*`", md)
         self.assertIn("`rm -rf /Users/Shared/build`", md)
@@ -542,9 +543,9 @@ class ProofTest(unittest.TestCase):
         })
         # Workspace file list is keyed by recorded path (distinct users and distinct redacted paths stay separate).
         ws_paths = [f["path"] for f in doc["runs"][0]["workspace"]["files"]]
-        self.assertEqual(ws_paths, [
-            "/home/bob/app.py",
-            "/home/alice/app.py",
+        self.assertEqual(ws_paths, [   # each shows as `~/app.py`, and they stay two entries
+            "~/app.py",
+            "~/app.py",
             "tmp/[REDACTED:github_token].txt",
             "tmp/[REDACTED:github_token].txt",
         ])
@@ -1846,6 +1847,11 @@ class ProofTest(unittest.TestCase):
         self.assertEqual((scope["different"], scope["unchecked"]), ([], ["calc.py"]))
         self.assertEqual(card["packet"]["foreign"], [])
         self.assertFalse(proof.failing(card))
+        md = proof.markdown(card)
+        self.assertNotIn("names kept privately", md)   # while Scope names the file
+        self.assertIn("`calc.py`; 1 more record not opened — not opened in the packet", md)
+        self.assertEqual(proof._clean("python /Users/alice/proj/x.py; ls /home/bob/y /Users/Shared/z"),
+                         "python ~/proj/x.py; ls ~/y /Users/Shared/z")   # any person's home, not the shared folder
 
     def test_the_default_gate_fails_only_on_what_the_proof_says_is_wrong(self):
         # a docs-only session with every command opened: no check ran, said on the card, and the job passes
@@ -2038,7 +2044,8 @@ class ProofTest(unittest.TestCase):
         self._record_session(prompt="Pay.", steps=steps, final_text="Done.")
         f = self._findings(proof.build(self.cfg, connect=self._connect))
         self.assertEqual(f["people"]["held"], 2)
-        self.assertEqual(f["people"]["answered"], {"the run's own user (self-approved)": 1})
+        self.assertEqual(f["people"]["answered"],
+                         {"the run's own user (self-approved: the dev signer can't tell you from your agent)": 1})
         self.assertEqual((f["people"]["unanswered"], f["people"]["status"]), (1, "partial"))
         self.assertEqual(f["policy"]["rules"], {"ask:T-ASK-PAY": 2, "deny:T-DENY-RM": 1})
         self.assertIn("held by `T-ASK-PAY` (2)", f["policy"]["summary"])
@@ -2052,7 +2059,9 @@ class ProofTest(unittest.TestCase):
         both = proof._people_finding([run({"allowed by you in Claude Code (the app's word)": 1, "approved · ran": 1},
                                           [own], 2)])
         self.assertEqual(both["status"], "present")
-        self.assertEqual(both["answered"], {"the run's own user (self-approved)": 1, "the app's own prompt (its word)": 1})
+        self.assertEqual(both["answered"], {
+            "the run's own user (self-approved: the dev signer can't tell you from your agent)": 1,
+            "the app's own prompt (its word)": 1})
         self.assertEqual(proof._people_finding([run({"approved · ran": 2}, [own, agent], 2)])["status"], "partial")
         self.assertEqual(proof._people_finding([run({"not answered": 1}, [], 1)])["status"], "partial")
 
@@ -2206,6 +2215,9 @@ class ProofTest(unittest.TestCase):
         self.assertEqual((tests["status"], tests["confidence"]), ("missing", "medium"))
         self.assertIn(f"1 shell call not opened (records {last['run_seq']})", tests["summary"])
         self.assertTrue(proof.failing(doc))
+        headline = proof.markdown(doc).splitlines()[1]   # agrees with the Tests finding: no "tests passed" beside it
+        self.assertIn("tests missing (see Tests below)", headline)
+        self.assertNotIn("passed", headline)
         code, _, _ = _run_cli(["proof", "--packet", out, "--trust", trust])
         self.assertEqual(code, 1)
         # one edited byte of an opening: the card's first line says FAILED, whatever --fail-on says
