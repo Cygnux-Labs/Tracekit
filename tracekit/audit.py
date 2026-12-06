@@ -99,6 +99,14 @@ def gemini_root():
     return os.path.join(os.environ.get("GEMINI_CLI_HOME") or os.path.expanduser("~"), ".gemini", "tmp")
 
 
+def gemini_roots():
+    """Gemini CLI's default folders: its normal tmp folder (gemini_root) and its macOS Seatbelt sandbox tmp folder
+    (.cache/.gemini/tmp under $GEMINI_CLI_HOME when set, else ~; gemini-cli: utils/paths.ts homedir,
+    config/storage.ts getGlobalRuntimeDir and getGlobalTempDir)."""
+    home = os.environ.get("GEMINI_CLI_HOME") or os.path.expanduser("~")
+    return [gemini_root(), os.path.join(home, ".cache", ".gemini", "tmp")]
+
+
 def _iter_transcripts(root: str, unreadable: list, suffixes: tuple = (".jsonl",)):
     """Yield (path, Claude Code session) for each file under root ending in one of `suffixes`, at any depth (a
     session's subagent files too). Follows no symlink; a folder it can't list goes into `unreadable`."""
@@ -736,7 +744,8 @@ READERS = {"claude": (default_root, "$CLAUDE_CONFIG_DIR/projects when it is set,
            "cline": (cline_roots, "$CLINE_SESSION_DATA_DIR, else $CLINE_DATA_DIR/sessions, else "
                      "~/.cline/data/sessions ($CLINE_DIR moves ~/.cline); and before 4.0, saoudrizwan.claude-dev/tasks "
                      "in VS Code's global storage", _cline),
-           "gemini": (gemini_root, "$GEMINI_CLI_HOME/.gemini/tmp when it is set, else ~/.gemini/tmp", _gemini),
+           "gemini": (gemini_roots, "$GEMINI_CLI_HOME/.gemini/tmp and $GEMINI_CLI_HOME/.cache/.gemini/tmp when "
+                      "GEMINI_CLI_HOME is set, else ~/.gemini/tmp and ~/.cache/.gemini/tmp", _gemini),
            "opencode": (opencode_root, "$XDG_DATA_HOME/opencode when it is set, else ~/.local/share/opencode "
                         "(opencode.db)", _opencode),
            "qwen": (qwen_root, "$QWEN_RUNTIME_DIR/projects when it is set, else $QWEN_HOME/projects, else "
