@@ -1303,7 +1303,6 @@ class ProofTest(unittest.TestCase):
         joined = " ".join(notes)
         self.assertIn("scan stopped at 3 newest eligible runs", joined)
         self.assertIn("1 verified run had unreadable vault content", joined)
-        self.assertEqual(doc["match"]["scan"]["skipped_open"], 0)
         self.assertTrue(doc["match"]["scan"]["capped"])
         self.assertEqual(doc["match"]["scan"]["vault_unreadable"], 1)
 

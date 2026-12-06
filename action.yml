@@ -53,7 +53,7 @@ inputs:
     required: false
     default: ""
   fail-on:
-    description: "Proof mode: empty fails the job only on what the proof says is wrong (a packet or opening that does not verify, a check that failed or whose outcome is unknown, a command left out of the packet after the last write or passing check); missing, partial or inconclusive also fail on a finding of that status or worse at medium confidence or higher; never fails only a packet that does not verify"
+    description: "Proof mode: empty fails the job only on what the proof says is wrong (a packet or opening that does not verify, a check that failed or whose outcome is unknown, a command left out of the packet with no shown check after it, a run still open when exported, a packet with no run that worked on this pull request); missing, partial or inconclusive also fail on a finding of that status or worse at medium confidence or higher; never fails only a packet that does not verify"
     required: false
     default: ""
 outputs:

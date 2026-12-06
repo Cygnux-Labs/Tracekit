@@ -25,8 +25,8 @@ or a local two-dot git range (`base..HEAD`) with no network.
 
 The card grades six findings (Ask, Scope, Tests, People, Record, Policy), each present | partial | missing |
 inconclusive with a confidence and the record seqs it rests on. Exit 0: pass; 1: a run did not verify, or a finding at
-`--fail-on` or worse has medium confidence or higher or a check's last run failed (default: `missing` with `--packet`,
-`never` for the author's own card); 2: usage or read error.
+`--fail-on` or worse has medium confidence or higher or a check's last run failed (default: with `--packet` only what
+the proof says is wrong, `never` for the author's own card); 2: usage or read error.
 """
 import argparse
 import bisect
@@ -986,8 +986,7 @@ def _review(records, rep):
 
 
 def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, tenant=None,
-                           include_open=False, connect=None, config=None, data_dir=None,
-                           max_runs=MAX_SCAN_RUNS, say=None):
+                           connect=None, config=None, data_dir=None, max_runs=MAX_SCAN_RUNS, say=None):
     """Scan up to `max_runs` newest eligible runs for `target_shas`; fail closed on verification failures
     or >1 matches. With 0 matches, the runs whose signed workspace effects touched PR files while the commits were
     being made are linked instead (`{"files": [keys], "scan": ...}`); none of those fails closed too."""
@@ -1000,7 +999,7 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
         raise ValueError("no runs in store yet")
 
     # a run still open is scanned too (it is this PR's work if its looks say so): a packet is refused for it (build)
-    to_scan, skipped_open, capped = ordered[:max_runs], 0, len(ordered) > max_runs
+    to_scan, capped = ordered[:max_runs], len(ordered) > max_runs
 
     scanned_verified = skipped_uncovered = vault_unreadable = vault_unavailable = 0
     failed_runs, matches, overlaps = [], [], []
@@ -1054,8 +1053,6 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
 
     if scanned_verified == 0:
         notes = []
-        if skipped_open:
-            notes.append(f"{skipped_open} open run{'s' * (skipped_open != 1)} skipped (pass --open to include)")
         if skipped_uncovered:
             notes.append(f"{skipped_uncovered} uncovered run{'s' * (skipped_uncovered != 1)} skipped (no checkpoint yet)")
         if capped:
@@ -1071,13 +1068,11 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
                          "(enable content retention or pass --run ID)")
 
     scan_stats = {
-        "scanned_verified": scanned_verified, "skipped_open": skipped_open,
+        "scanned_verified": scanned_verified,
         "skipped_uncovered": skipped_uncovered, "capped": capped,
         "vault_unreadable": vault_unreadable,
     }
     caveats = []
-    if skipped_open:
-        caveats.append(f"{skipped_open} open run{'s' * (skipped_open != 1)} skipped (pass --open to include)")
     if capped:
         caveats.append(f"scan stopped at {max_runs} newest eligible runs (older runs not scanned)")
     if skipped_uncovered:
@@ -1113,8 +1108,6 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
     scan_desc = (f"scanned the {scanned_verified} newest verified runs (cap {max_runs})" if capped else
                  f"scanned {scanned_verified} verified run{'s' * (scanned_verified != 1)}")
     notes = [scan_desc]
-    if skipped_open:
-        notes.append(f"{skipped_open} open run{'s' * (skipped_open != 1)} skipped (pass --open to include)")
     if skipped_uncovered:
         notes.append(f"{skipped_uncovered} uncovered run{'s' * (skipped_uncovered != 1)} skipped (no checkpoint yet)")
     if vault_unreadable:
@@ -1195,8 +1188,7 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
             if matching:
                 cached_match = _match_runs_by_commits(
                     r, cp, size, trust, target_shas, pr, match_label, tenant=tenant,
-                    include_open=include_open, connect=connect, config=config, data_dir=data_dir,
-                    max_runs=max_scan_runs, say=say)
+                    connect=connect, config=config, data_dir=data_dir, max_runs=max_scan_runs, say=say)
                 if "files" in cached_match:
                     keys = cached_match["files"]
                     match_meta = {"by": "position", "commits": target_shas, "scan": cached_match["scan"],
@@ -2058,7 +2050,7 @@ def _fails(f, level):
 
 def failing(doc, fail_on=None):
     """Whether `doc` fails the gate: a run that did not verify, or an opening that did not open its commitment (the
-    packet was changed), else a finding that `_fails` at the level (`--fail-on`, default `missing` for the reviewer's
+    packet was changed), else a finding that `_fails` at the level (`--fail-on`, default `default` for the reviewer's
     card, `never` for the author's)."""
     if any(r["verdict"] != "verified" for r in doc["runs"]) or (doc.get("packet") or {}).get("dropped"):
         return True
@@ -2498,8 +2490,8 @@ def main(argv=None):
                     help="also exit 1 when a finding of this status or worse has medium confidence or higher: missing, "
                          "partial, inconclusive; never: no finding fails it. Default: with --packet (the reviewer's CI) "
                          "only what the proof says is wrong fails it (a run that fails to verify, a packet that was "
-                         "changed, a check that failed or whose outcome is unknown, a command left out after the last "
-                         "write or passing check); otherwise (the author's card) only an unverified run. "
+                         "changed, a check that failed or whose outcome is unknown, a command left out with no shown "
+                         "check after it, a run still open when exported); otherwise (the author's card) only an unverified run. "
                          "Exit 2: usage or read error")
     ap.add_argument("--junit", metavar="FILE", help="also write the findings as JUnit XML, one testcase each")
     ap.add_argument("--packet-out", metavar="DIR", help="author side: also write the packet a reviewer's CI checks "

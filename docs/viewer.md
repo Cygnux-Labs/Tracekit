@@ -1098,8 +1098,8 @@ export and trust commands (`tracekit export --v2` / `tracekit signer trust`).
   includes base-branch commits). To feed commit SHAs from an open GitHub PR without giving Tracekit network access, run
   `gh` in your shell and pass its output to `--commits`:
   `tracekit proof --commits "$(gh pr view 42 --json commits --jq '[.commits[].oid] | join(",")')"`. Tracekit verifies
-  up to the 50 newest eligible finished runs first (pass `--open` to include open runs), refuses if any scanned run
-  fails verification (naming every failed run so you can inspect it with `tracekit proof --run <id>`), and matches
+  up to the 50 newest eligible runs first (an open run is scanned too; a packet is refused for it unless `--open`),
+  refuses if any scanned run fails verification (naming every failed run so you can inspect it with `tracekit proof --run <id>`), and matches
   succeeded `git commit` calls whose opened outputs (retained `tool.result` values such as `content_capture: full`, or
   opened gateway/transcript request `tool_result` blocks) contain git's `[<branch> <sha>]` line prefix-matching a target
   commit (at least 7 hex chars). Because the commit SHA comes from the run's own command output rather than checking the
@@ -1108,12 +1108,10 @@ export and trust commands (`tracekit export --v2` / `tracekit signer trust`).
   PR commits in `<details>`, and prints skipped open, capped, uncovered, or unreadable-vault counts to stderr; `>1`
   matches exit `2` with the matched run IDs and a ready-to-run `--run ... --run ...` command rather than guessing; `0`
   matches (for example after a manual commit, rebase, squash, `git commit -q`, `bash -c "git commit ..."`, cherry-pick,
-  revert, or a run with hashed-only tool results) link every run whose hook-reported `workspace.effect` paths touched the
-  PR's changed files while the commits were being made (a run whose first to last record is within an hour of the
-  commits' times; the link is **strong** and the card says it was made by files), computed from the merge base via
-  `git diff --name-only <base>...<head>` for a range, or from each listed commit via `git diff-tree` for a list of SHAs.
-  Runs whose paths overlap but whose times do not fit are not linked: the command exits `2` without guessing and lists up
-  to 3 of them. Because commit matching reads retained content from the dev signer's content vault, `--config` and `--data-dir`
+  revert, or a run with hashed-only tool results) link every run one of whose hook-reported workspace looks saw the PR's
+  base commit or a commit of its range (the look's signed `head`; the link is **strong** and the card says it was made by
+  position). A run that only touched a same-named file, or whose looks say no `head`, is not linked: the command exits `2`
+  without guessing and lists up to 3 of those. A match needs the run placed this way, whatever a run's output names. Because commit matching reads retained content from the dev signer's content vault, `--config` and `--data-dir`
   require explicit `--run` IDs.
 
 - **Review before posting (`gh`)**: `tracekit proof` has no GitHub client and makes no network requests. Every agent-
