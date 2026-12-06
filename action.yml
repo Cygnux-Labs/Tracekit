@@ -53,9 +53,9 @@ inputs:
     required: false
     default: ""
   fail-on:
-    description: "Proof mode: fail when a finding of this status or worse has medium confidence or higher: missing, partial, inconclusive or never (a packet that fails to verify always fails)"
+    description: "Proof mode: empty fails the job only on what the proof says is wrong (a packet or opening that does not verify, a check that failed or whose outcome is unknown, a command left out of the packet after the last write or passing check); missing, partial or inconclusive also fail on a finding of that status or worse at medium confidence or higher; never fails only a packet that does not verify"
     required: false
-    default: "missing"
+    default: ""
 outputs:
   json:
     description: "The verifier's report (tracekit verify --json)"
@@ -180,9 +180,13 @@ runs:
           [ -n "$TK_TRUST" ] || fail_base "::error::proof-packet needs trust: the base branch's trust.json is what CI verifies the packet against"
           commits="$TK_PROOF_COMMITS"
           if [ -z "$commits" ] && [ -n "$TK_BASE_SHA" ]; then commits="$TK_BASE_SHA..$TK_HEAD_SHA"; fi
+          if [ -z "$commits" ]; then
+            fail_base "::error::proof mode needs the pull request's range: run it on a pull_request event, or give proof-commits (base..head)"
+          fi
           card="$RUNNER_TEMP/tracekit-proof.md"
-          args=(proof --packet "$TK_PROOF_PACKET" --trust "$TK_TRUST" --fail-on "$TK_FAIL_ON" --junit "$RUNNER_TEMP/tracekit-proof.xml")
-          [ -z "$commits" ] || args+=(--commits "$commits")
+          args=(proof --packet "$TK_PROOF_PACKET" --trust "$TK_TRUST" --junit "$RUNNER_TEMP/tracekit-proof.xml"
+                --commits "$commits")
+          [ -z "$TK_FAIL_ON" ] || args+=(--fail-on "$TK_FAIL_ON")
           rm -f "$card" "$RUNNER_TEMP/tracekit-proof.xml"
           code=0
           tracekit "${args[@]}" > "$card" 2> "$errfile" || code=$?

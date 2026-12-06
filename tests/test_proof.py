@@ -2130,6 +2130,8 @@ class ProofTest(unittest.TestCase):
         self.assertIn("same-user signer: the records show nothing changed after signing, not that the author could not "
                       "have written them", f["record"]["summary"])
         self.assertIn("not that the author could not have written them", md)
+        self.assertIn("The signer runs as the author's own user, so the records show that nothing changed after "
+                      "signing, not that the author could not have written them.", md)   # the details note too
         self.assertNotIn("author-side summary", md)
         self.assertIn("Verified by CI against the pinned trust", md)
         self.assertNotIn("Said against did", md)
@@ -2319,6 +2321,12 @@ class ProofTest(unittest.TestCase):
             self.assertEqual((junit.get("tests"), junit.get("failures")), ("6", "0"))
             with open(os.path.join(temp, "runner", "tracekit-verify.code"), encoding="utf-8") as f:
                 self.assertEqual(f.read().strip(), "0")
+            # no fail-on (the action's default): the reviewer's default gate, not the strict one
+            self.assertEqual(verify("", trust=trust, cwd=repo, env={**env, "TK_FAIL_ON": ""}).returncode, 0)
+            # no pull request range (a push event, no proof-commits): proof mode refuses, in plain words
+            norange = verify("", trust=trust, cwd=repo, env={**env, "TK_PROOF_COMMITS": ""})
+            self.assertEqual(norange.returncode, 1)
+            self.assertIn("proof mode needs the pull request's range", norange.stdout)
             # a base-commit range is what a pull request gets by default
             base = subprocess.run(["git", "-C", repo, "rev-parse", "main"], capture_output=True, text=True).stdout.strip()
             head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
