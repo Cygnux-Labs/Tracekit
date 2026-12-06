@@ -1325,7 +1325,7 @@ def _packet_card(runs, rep, openings, pr_files, commit_times):
             "label": "verified by CI against the pinned trust", "runs": results, "link": link,
             "packet": {"openings": sum(len(v) for v in opened.values()), "dropped": dropped, "claimed_more": [],
                        "notes": []},
-            "findings": _grade(graded, [], pr_files, link)}
+            "findings": _grade(graded, [], pr_files, link, dropped)}
 
 
 def _claimed_more(claimed, doc):
@@ -1521,12 +1521,26 @@ def _scope_finding(runs, pr_files):
                     named_not_in_pr=not_in_pr)
 
 
+def _unopened_shell(run):
+    """The run_seq of each signed decision of a shell tool with arguments committed to and no opened content: a call
+    whose command nobody can read, so a check may be among them."""
+    return [r["event"]["run_seq"] for r in run["records"]
+            if r["event"]["type"] == "policy.decision" and r["event"]["data"].get("args_commitment")
+            and r["event"]["data"].get("tool") in report.SHELL_TOOLS and r["event"]["run_seq"] not in run["opened"]
+            and r["event"]["run_seq"] not in run["folds"]]
+
+
+def _refs(seqs, limit=MAX_SEQS_SHOWN):
+    return ", ".join(map(str, seqs[:limit])) + (f", +{len(seqs) - limit} more" if len(seqs) > limit else "")
+
+
 def _tests_finding(runs):
-    ran, stale, shell, unread, seqs = {}, [], 0, 0, []
+    ran, stale, shell, unread, seqs, unopened = {}, [], 0, 0, [], []
     for r in runs:
         cmds = r["commands"]
         shell += cmds["shell_total"]
         unread += sum(cmds["unreadable_tools"].values()) + sum(cmds["redacted_tools"].values())
+        unopened += [(r["run_id"], s) for s in _unopened_shell(r)]
         writes = _written(r["records"], r["opened"])[2]
         last_ok = {}
         for c in cmds["check_runs"]:
@@ -1535,9 +1549,15 @@ def _tests_finding(runs):
             if c["status"] == "passed":
                 last_ok[c["fam"]] = c["seq"]
         stale += [fam for fam, seq in last_ok.items() if any(w > seq for w in writes)]
+    named = (f"{len(unopened)} shell call{'s' * (len(unopened) != 1)} not opened (records "
+             f"{_refs([s for _, s in unopened])}): a check may be among them") if unopened else ""
     if not ran:
         if shell and not unread:
             return _finding("tests", "Tests", "missing", "medium", "shell calls were captured and no test, lint or build ran")
+        if unopened and all(r["entry"]["vault"]["status"] == "packet" for r in runs):
+            # the packet is the author's to fill: a command left out of it is never evidence of a check
+            return _finding("tests", "Tests", "missing", "medium", "no test, lint or build is visible in the packet; "
+                            + named, unopened)
         return _finding("tests", "Tests", "inconclusive", "low", "no shell command was opened, so no check could be seen"
                         + (f" ({unread} call{'s' * (unread != 1)} with arguments not opened)" if unread else ""))
     last = {fam: st[-1] for fam, st in ran.items()}
@@ -1546,9 +1566,12 @@ def _tests_finding(runs):
     if stale:
         word += "; files were written after the last passing " + ", ".join(sorted(set(stale)))
     if unread:   # an unopened shell call may be a check that failed, or one that ran after these
-        word += f"; {unread} call{'s' * (unread != 1)} with arguments not opened"
-    return _finding("tests", "Tests", "partial" if failed or stale else "present", "medium" if unread else "high",
-                    word + " (outcome is the signed result status)", seqs, last=last, stale=sorted(set(stale)))
+        word += "; " + (named or f"{unread} call{'s' * (unread != 1)} with arguments not opened")
+    # in a packet a command left out may be the check that failed: the finding is no better than missing at medium
+    hidden = bool(unopened) and all(r["entry"]["vault"]["status"] == "packet" for r in runs)
+    return _finding("tests", "Tests", "missing" if hidden else "partial" if failed or stale else "present",
+                    "medium" if unread else "high", word + " (outcome is the signed result status)",
+                    seqs, last=last, stale=sorted(set(stale)))
 
 
 def _people_finding(runs):
@@ -1576,7 +1599,7 @@ def _people_finding(runs):
                     held=held, answered=dict(kinds), unanswered=unanswered)
 
 
-def _record_finding(runs, link):
+def _record_finding(runs, link, dropped=()):
     gaps, uncovered, sources = collections.Counter(), 0, set()
     for r in runs:
         gaps.update(r["entry"]["gaps"])
@@ -1592,8 +1615,11 @@ def _record_finding(runs, link):
     bits.append(f"linked to the PR by {link['by']} ({link['strength']})")
     bits.append("captured from " + (", ".join(sorted(sources)) or "tool calls only"))
     bits.append("it cannot see what happened outside the agent's hooks and the observed workspace")
-    return _finding("record", "Record", "partial" if gaps or uncovered else "present", "high", "; ".join(bits),
-                    gaps=dict(gaps), sources=sorted(sources))
+    if dropped:
+        bits.insert(0, f"FAILED: {len(dropped)} opening{'s' * (len(dropped) != 1)} did not open "
+                       f"{'its' if len(dropped) == 1 else 'their'} signed commitment")
+    return _finding("record", "Record", "partial" if gaps or uncovered or dropped else "present", "high", "; ".join(bits),
+                    gaps=dict(gaps), sources=sorted(sources), **({"failed": True} if dropped else {}))
 
 
 def _policy_finding(runs):
@@ -1617,20 +1643,20 @@ def _policy_finding(runs):
                     seqs, rules={f"{k}:{rule}": n for (k, rule), n in sorted(by_rule.items())}, ended=dict(ended))
 
 
-def _grade(runs, bad, pr_files, link):
+def _grade(runs, bad, pr_files, link, dropped=()):
     """The graded findings of the verified `runs` (dicts with `run_id`, `records`, `opened`, `entry`, `review`, `outcomes`,
     `folds`, `commands`). Nothing is graded when any run failed to verify: the one finding says so."""
     if bad:
         why = "; ".join(f"{b['run_id'][:12]}: {b['failure']}" for b in bad)
         return [_finding("record", "Record", "missing", "high", f"FAILED: {_clean(why)}", failed=True)]
     return [_ask_finding(runs), _scope_finding(runs, pr_files), _tests_finding(runs), _people_finding(runs),
-            _record_finding(runs, link), _policy_finding(runs)]
+            _record_finding(runs, link, dropped), _policy_finding(runs)]
 
 
 def failing(doc, fail_on="missing"):
-    """Whether `doc` fails the gate: a run that did not verify, else a finding at `fail_on` or worse with medium
-    confidence or higher."""
-    if any(r["verdict"] != "verified" for r in doc["runs"]):
+    """Whether `doc` fails the gate: a run that did not verify, or an opening that did not open its commitment (the
+    packet was changed), else a finding at `fail_on` or worse with medium confidence or higher."""
+    if any(r["verdict"] != "verified" for r in doc["runs"]) or (doc.get("packet") or {}).get("dropped"):
         return True
     worse = FAIL_ON[fail_on]
     return any(f["status"] in worse and CONFIDENCE.index(f["confidence"]) >= 1 for f in doc["findings"])
@@ -1909,6 +1935,11 @@ def _omitted_note(count, kind):
 def _render_doc(doc, all_runs=None, dropped_runs=0):
     """The card: its first paragraph, then the graded findings, then each run's detail."""
     head, _, rest = _render_runs(doc, all_runs, dropped_runs).partition("\n\n")
+    n = len((doc.get("packet") or {}).get("dropped") or ())
+    if n and all(r["verdict"] == "verified" for r in doc["runs"]):
+        head = head.replace(MARKER + "\n", f"{MARKER}\n**Tracekit run proof** — FAILED: {n} opening{'s' * (n != 1)} in the "
+                            "packet did not open the signed commitment of its record (listed below); the packet was "
+                            f"changed.\n\n", 1)
     if dropped_runs:
         note, _, rest = rest.partition("\n\n")
         head += "\n\n" + note

@@ -1676,10 +1676,10 @@ class ProofTest(unittest.TestCase):
 
     PROMPT = "Fix add() in calc.py so test_calc.py passes."
 
-    def _packet(self, open_prompts=False):
+    def _packet(self, open_prompts=False, steps=None, files=("calc.py", "test_calc.py")):
         """A session on a PR, its packet written by the author side, and what a reviewer needs: (dir, trust, repo, range)."""
-        repo, rng, sha = self._pr("calc.py", "test_calc.py")
-        self._record_session(prompt=self.PROMPT, steps=self._pr_steps(sha, self._happy_steps()[:-1]),
+        repo, rng, sha = self._pr(*files)
+        self._record_session(prompt=self.PROMPT, steps=self._pr_steps(sha, steps or self._happy_steps()[:-1]),
                              final_text="Fixed.")
         out = os.path.join(self.root, "packet")
         self.author_doc = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, packet_out=out,
@@ -1780,17 +1780,59 @@ class ProofTest(unittest.TestCase):
         # nothing is graded from a dropped opening: the three shell calls are unread now
         self.assertEqual(doc["runs"][0]["commands"]["shell_total"], 1)
         tests = self._findings(doc)["tests"]
-        self.assertEqual((tests["status"], tests["confidence"], tests["last"]), ("present", "medium", {"lint": "passed"}))
-        self.assertIn("3 calls with arguments not opened", tests["summary"])
-        self.assertIn("Tests: claimed present (high), the records support present (medium)", doc["packet"]["claimed_more"])
+        self.assertEqual((tests["status"], tests["confidence"], tests["last"]), ("missing", "medium", {"lint": "passed"}))
+        self.assertIn("3 shell calls not opened (records", tests["summary"])
+        self.assertIn("Tests: claimed present (high), the records support missing (medium)", doc["packet"]["claimed_more"])
+        self.assertTrue(proof.failing(doc, "never"))   # a changed packet fails the card whatever the gate
+        self.assertIn("FAILED: 5 openings in the packet", proof.markdown(doc).splitlines()[1])
+
+    def test_openings_left_out_or_changed_never_turn_a_failing_card_into_a_pass(self):
+        # the last check failed; the author leaves its command out of openings.json, or edits one byte of it
+        steps = [
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Bash", "args": {"command": "pytest -q test_calc.py"}, "stdout": "1 passed"},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "ok": False, "stdout": "1 failed"},
+        ]
+        out, trust, repo, rng = self._packet(steps=steps, files=("calc.py",))
+        path = os.path.join(out, "openings.json")
+        with open(path, encoding="utf-8") as f:
+            openings = json.load(f)["openings"]
+        last = [o for o in openings if o["field"] == "args" and o["content"].get("command") == "pytest -q"][0]
+        self._edit_json(path, lambda d: d.__setitem__("openings", [o for o in d["openings"] if o is not last
+                                                                     and o["run_seq"] != last["run_seq"]]))
+        doc = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        tests = self._findings(doc)["tests"]
+        self.assertEqual((tests["status"], tests["confidence"]), ("missing", "medium"))
+        self.assertIn(f"1 shell call not opened (records {last['run_seq']})", tests["summary"])
+        self.assertTrue(proof.failing(doc))
+        code, _, _ = _run_cli(["proof", "--packet", out, "--trust", trust])
+        self.assertEqual(code, 1)
+        # one edited byte of an opening: the card's first line says FAILED, whatever --fail-on says
+        self._edit_json(path, lambda d: d["openings"].append({**last, "content": {"command": "pytest -q  "}}))
+        doc = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertIn("FAILED", proof.markdown(doc).splitlines()[1])
+        self.assertTrue(proof.failing(doc, "never"))
+        self.assertEqual(_run_cli(["proof", "--packet", out, "--trust", trust, "--fail-on", "never"])[0], 1)
+
+    def test_a_docs_only_packet_with_its_commands_left_out_is_missing_tests_not_inconclusive(self):
+        steps = [{"tool": "Bash", "args": {"command": "ls"}},
+                 {"tool": "Write", "args": {"file_path": "README.md", "content": "x"},
+                  "workspace": [_ws_change("created", "README.md")]}]
+        out, trust, repo, rng = self._packet(steps=steps, files=("README.md",))
+        self._edit_json(os.path.join(out, "openings.json"),
+                        lambda d: d.__setitem__("openings", [o for o in d["openings"] if o["field"] != "args"]))
+        doc = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual((self._findings(doc)["tests"]["status"], self._findings(doc)["tests"]["confidence"]),
+                         ("missing", "medium"))
+        self.assertTrue(proof.failing(doc))
 
     def test_a_proof_json_that_claims_more_than_the_records_support_is_said(self):
         out, trust, repo, rng = self._packet()
         path = os.path.join(out, "openings.json")
         self._edit_json(path, lambda d: d.__setitem__("openings", [o for o in d["openings"] if o["field"] != "args"]))
         doc = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
-        self.assertEqual(self._findings(doc)["tests"]["status"], "inconclusive")
-        self.assertIn("Tests: claimed present (high), the records support inconclusive (low)",
+        self.assertEqual(self._findings(doc)["tests"]["status"], "missing")
+        self.assertIn("Tests: claimed present (high), the records support missing (medium)",
                       doc["packet"]["claimed_more"])
         self.assertIn("claimed more than the records support", proof.markdown(doc))
         # a missing or unreadable proof.json is a note, not a failure
