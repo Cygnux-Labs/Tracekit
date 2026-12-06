@@ -1001,6 +1001,36 @@ class Translate(unittest.TestCase):
             if r["event"] == "tk_model"]
         self.assertEqual(line["text"], "model m · Bash")   # it read "model m → None  · Bash · None ms"
 
+    def test_a_response_of_its_usage_alone_says_so_not_no_tool_calls(self):
+        """The 2nd review of #1294: the late token record Codex's hook signs holds no message and no tool use, and the
+        row read "no tool calls" as if the model had answered with none. A message with none still says that."""
+        usage = {"input_tokens": 16000, "cache_read_tokens": 97, "output_tokens": 38}
+        text = lambda **more: [r["text"] for r in self.feed(v2rec(1, "model.exchange", {  # noqa: E731
+            "phase": "response", "model": "m", "exchange_id": "x", "usage": usage, **more})) if r["event"] == "tk_model"]
+        self.assertEqual(text(), ["model m · usage only: no message or tool call in record · 16097 in / 38 out tok"])
+        self.assertEqual(text(content_digest="sha256:a"), ["model m · no tool calls · 16097 in / 38 out tok"])
+        self.assertEqual(text(error={"kind": "timeout"}), ["model m · no tool calls · 16097 in / 38 out tok"])
+        # the v1 observer's rows (its ledger's, OTLP's: no content_digest there) read as they did
+        v1 = observe.Translator().feed(v2rec(1, "model.exchange", {"phase": "response", "model": "m", "exchange_id": "x",
+                                                                    "usage": usage}))
+        self.assertEqual([r["text"] for r in v1], ["model m · no tool calls · 16097 in / 38 out tok"])
+
+    def test_a_streamed_answer_is_not_a_usage_only_record(self):
+        """The 3rd review of #1294: the Vercel AI SDK adapter's streamed answer has no content_digest, but it has a stop
+        reason (an abandoned stream, `streamed`) and is a response, not a usage record."""
+        usage = {"input_tokens": 16000, "cache_read_tokens": 97, "output_tokens": 38}
+        text = lambda **more: [r["text"] for r in self.feed(v2rec(1, "model.exchange", {  # noqa: E731
+            "phase": "response", "model": "m", "exchange_id": "x", "usage": usage, **more}))
+            if r["event"] == "tk_model"]
+        for what, more, row in (("text", {"streamed": True, "stop_reason": "stop"}, "model m stop · no tool calls"),
+                                ("abandoned", {"streamed": True}, "model m · no tool calls"),
+                                ("tool call", {"streamed": True, "stop_reason": "tool-calls",
+                                               "tool_uses": [{"id": "c", "name": "Bash"}]}, "model m tool-calls · Bash"),
+                                ("stop reason alone", {"stop_reason": "stop"}, "model m stop · no tool calls"),
+                                ("tool use alone", {"tool_uses": [{"id": "c", "name": "Bash"}]}, "model m · Bash")):
+            with self.subTest(what):
+                self.assertEqual(text(**more), [row + " · 16097 in / 38 out tok"])
+
     def test_review_counts_a_run_and_points_at_its_first_records(self):
         recs = [v2rec(1, "run.registered", {"agent": {"name": "a"}}),
                 v2rec(2, "policy.decision", {"decision": "allow"}), v2rec(3, "policy.decision", {"decision": "deny"}),
@@ -1545,6 +1575,8 @@ class View(unittest.TestCase):
         run.complete("t1")
         unread = run.call("model_event", provider="anthropic", model="m", phase="response", exchange_id="msg_2",
                           content_digest=canon_hash({"x": 1}))["run_seq"]
+        run.call("model_event", provider="anthropic", model="m", phase="response", exchange_id="msg_3",
+                 usage={"input_tokens": 7, "output_tokens": 3})   # a late record's usage alone: nothing committed to say
         run.close()
         storage = self.service.log.storage
         self.assertTrue(wait_for(lambda: list(storage.iter_run("default", run.run_id))[-1]["event"]["type"] ==
@@ -1567,7 +1599,8 @@ class View(unittest.TestCase):
             ([{"kind": "committed", "text": "said something here; it is committed, and this viewer reads no content"}],
              "msg_2")])
         self.assertEqual(turns[1]["v2"]["run_seq"], unread)
-        self.assertEqual([r["v2"]["tool_ids"] for r in rows if r["event"] == "tk_model"], [["t1"]])
+        self.assertEqual([r["v2"]["exchange_id"] for r in rows if r["event"] == "tk_model" and r.get("usage")], ["msg_3"])
+        self.assertEqual([r["v2"]["tool_ids"] for r in rows if r["event"] == "tk_model"], [["t1"], []])
         found = [r for r in rows if r.get("tape") == "FINDING"]
         self.assertEqual([r["title"] for r in found], ["FINDING TK-X202 · Edit of a file not mentioned before",
                                                        "FINDINGS · 1 problem (1 medium) · reasoning readable before "

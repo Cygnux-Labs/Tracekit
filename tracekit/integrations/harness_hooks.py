@@ -39,10 +39,12 @@ import urllib.parse
 import warnings
 
 from tracekit import agent_hooks, parsers
+from tracekit import usage as token_usage
 from tracekit.format.canon import event_hash
 from tracekit.deploy import files
 from tracekit.integrations import claude_code, said
 from tracekit.locking import lock_file
+from tracekit.signer import rpc_schema
 
 MAX_READ = 1 << 22   # lean: bytes of a transcript one hook reads; the next hook of the session reads on from there
 SEEN = 4096   # Gemini CLI message ids remembered per session: it writes a message again as its tool calls complete
@@ -151,11 +153,11 @@ def said_since(harness, p, stderr, end=None):
                 if isinstance(model, str) and model:   # SessionEnd's payload names none: the last response is read there
                     cursor["model"] = model[:128]   # what the signed record keeps: the state file stays small
                 model = cursor.get("model")
-                said_items = ([(items, turn or model) for items, turn in _responses(lines, cursor)]
+                said_items = ([(items, turn or model, record) for items, turn, record in _responses(lines, cursor)]
                               if harness == "codex" else
                               # Open Interpreter's, Codex's format (0.0.61: native, Code Mode, claude-code)
                               [(items, turn or model, "unknown", "interpreter rollout")
-                               for items, turn in _responses(lines, cursor)]
+                               for items, turn, _ in _responses(lines, cursor)]
                               if harness == "interpreter" else
                               [(items, m.get("model"), "unknown", "qwen chat") for m, items in _qwen(lines, cursor["seen"])]
                               if harness == "qwen" else
@@ -213,12 +215,18 @@ def _read(path, st):
 
 
 def _responses(lines, cursor):
-    """Codex rollout lines (`{"type": "response_item", "payload": <a Responses API item>}`) -> its model's responses,
-    each (the list of its items in rollout order: reasoning, assistant messages, tool calls; the model of the latest
-    `turn_context` line before it, or None). Any other item (a tool's output, a user or developer message) ends a
-    response; other kinds of line don't. The latest turn_context's model is kept in cursor["turn"] for the next read."""
+    """Codex rollout lines (`{"type": "response_item", "payload": <a Responses API item>}`) -> its model's responses as
+    (items, model, record): the list of its items in rollout order (reasoning, assistant messages, tool calls), the
+    model of the latest `turn_context` line before them, or None, and the payload of the `token_usage_record` line that
+    follows them, else None. Any other item (a tool's output, a user or developer message) ends a response; other
+    kinds of line don't. Codex writes one record per model call, after its items. The latest turn_context's model is
+    kept in cursor["turn"] for the next read."""
     out, cur, now, at = [], [], cursor.get("turn"), None
     for e in lines:
+        if e.get("type") == "token_usage_record" and isinstance(e.get("payload"), dict):
+            out.append((cur, at if cur else now, e["payload"]))   # no items before it: they were read, and sent, before it
+            cur = []
+            continue
         item = e.get("payload")
         if not isinstance(item, dict):
             continue
@@ -232,10 +240,10 @@ def _responses(lines, cursor):
             at = at if cur else now
             cur.append(item)
         elif cur:
-            out.append((cur, at))
+            out.append((cur, at, None))
             cur = []
     cursor["turn"] = now
-    return out + [(cur, at)] * bool(cur)
+    return out + [(cur, at, None)] * bool(cur)
 
 
 def _codex_tool(item):
@@ -365,14 +373,24 @@ def _use(item):
             "args_source": "coerced", "args_digest": event_hash({"tool": tool, "args": args})}
 
 
-def _send(s, items, model, stderr):
+def _send(s, items, model, record, stderr):
     """One Codex response as a model_event (said.Said's send and vault): the rollout's items as they are, each call as
-    a tool use under its call_id (_use), not as said.Said would read the items."""
+    a tool use under its call_id (_use), not as said.Said would read the items. `record`: the response's
+    token_usage_record, whose usage (this call's, not the running totals beside it) and response_id are signed. A record
+    that comes without items (written after the read that sent them) is signed as an event of its usage alone."""
     body = {"output": items, "source": "codex rollout"}
     try:
         uses = [u for u in map(_use, items) if u]
-        s.send(provider="openai", model=str(model or "unknown")[:128], phase="response",
-               content_digest=event_hash(body), **s.vault(body), **({"tool_uses": uses[:128]} if uses else {}))
+        record = record or {}
+        usage = {k: v for k, v in (token_usage.from_codex(record.get("usage")) or {}).items() if v is not None}
+        xid = record.get("response_id")
+        if rpc_schema.validate(rpc_schema.ID, xid):   # a bad id is left out: the RPC refuses the whole frame
+            xid = None
+        if items or usage:
+            s.send(provider="openai", model=str(model or "unknown")[:128], phase="response",
+                   **({"content_digest": event_hash(body), **s.vault(body)} if items else {}),
+                   **({"tool_uses": uses[:128]} if uses else {}), **({"usage": usage} if usage else {}),
+                   **({"exchange_id": xid} if xid else {}))
     except Exception as e:
         print(f"[tracekit] a Codex response was not recorded ({type(e).__name__}: {e})", file=stderr)
 
