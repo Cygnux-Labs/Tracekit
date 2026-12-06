@@ -2260,6 +2260,25 @@ class ProofTest(unittest.TestCase):
             doc2 = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)   # no traceback
             self.assertEqual(doc2["runs"][0]["verdict"], "verified")
 
+    def test_a_hand_made_bad_packet_is_a_named_failure_or_note_never_a_traceback(self):
+        out, trust, repo, rng = self._packet()
+        for name, data in (("openings.json", b"[" * 50000 + b"]" * 50000),
+                           ("proof.json", b'{"card":' * 50000 + b"1" + b"}" * 50000),
+                           ("openings.json", b'{"openings": "\xff\xfe"}')):
+            bad = out + "-bad"
+            shutil.copytree(out, bad)
+            with open(os.path.join(bad, name), "wb") as f:
+                f.write(data)
+            doc = proof.build_from_packet(bad, trust, commits=[rng], repo_dir=repo)
+            self.assertTrue(any("not valid JSON" in n for n in doc["packet"]["notes"]), doc["packet"]["notes"])
+            shutil.rmtree(bad)
+        bad = out + "-dir"   # no runs.tkb; runs/x.tkb is a directory
+        os.makedirs(os.path.join(bad, "runs", "x.tkb"))
+        card = proof.build_from_packet(bad, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(card["runs"][0]["verdict"], "failed")
+        self.assertIn("cannot read runs/x.tkb", card["runs"][0]["failure"])
+        self.assertEqual(_run_cli(["proof", "--packet", bad, "--trust", trust])[0], 1)
+
     def test_packet_cli_exit_codes_and_usage(self):
         out, trust, repo, rng = self._packet()
         code, md, err = _run_cli(["proof", "--packet", out, "--trust", trust, "--fail-on", "never"])

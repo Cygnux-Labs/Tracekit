@@ -1439,8 +1439,8 @@ def _claimed_more(claimed, doc):
             out.append(f"{mine['title']}: claimed {status} ({conf}), the records support "
                        f"{mine['status']} ({mine['confidence']})")
     link = claimed.get("link") if isinstance(claimed, dict) else None
-    if isinstance(link, dict) and link.get("strength") == "strong" and doc["link"]["strength"] != "strong":
-        out.append(f"Link: claimed strong, CI recomputed {doc['link']['strength']}")
+    if isinstance(link, dict) and link.get("strength") == "strong" and (doc.get("link") or {}).get("strength") != "strong":
+        out.append(f"Link: claimed strong, CI recomputed {(doc.get('link') or {}).get('strength') or 'none'}")
     return out
 
 
@@ -1451,7 +1451,7 @@ def _read_json(path):
             return json.load(f), None
     except OSError as e:
         return None, _clean(f"{os.path.basename(path)} could not be read ({e.strerror or type(e).__name__})")
-    except ValueError:
+    except (ValueError, RecursionError):   # not JSON, not UTF-8, or nested past what Python can read
         return None, f"{os.path.basename(path)} is not valid JSON"
 
 
@@ -1479,7 +1479,12 @@ def build_from_packet(packet_dir, trust, commits=(), repo_dir=None):
     pr = _without_packet(_resolve_commits(commits=commits, cwd=repo_dir)[3], packet_dir) if commits else None
     runs, reps, bad = {}, {}, []
     for name, path in _bundles(packet_dir):
-        got, rep, code = bundle_records(path, trust)
+        try:
+            got, rep, code = bundle_records(path, trust)
+        except OSError as e:   # a directory, a file that cannot be read: a named failure, not a traceback
+            bad.append({"run_id": name, "short_id": name, "tenant": None, "verdict": "failed", "integrity": "FAILED",
+                        "assurance": "none", "failure": _clean(f"cannot read {name} ({e.strerror or type(e).__name__})")})
+            continue
         if code != 0 or not got or any(rid in runs for rid in got):
             why = (_failure_summary(rep, code) if code else "the bundle holds no run" if not got else
                    "a run this packet already holds")
