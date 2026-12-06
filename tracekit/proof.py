@@ -43,7 +43,7 @@ import sys
 import tempfile
 from xml.etree import ElementTree
 
-from . import cli, findings_text, findings_v2, privacy, report, taskfit, view
+from . import bundle_v2, cli, findings_text, findings_v2, privacy, report, taskfit, view
 from .core import one_line
 from .format import checkpoint
 from .policy2 import grammar
@@ -54,8 +54,8 @@ from .signer.service import signer_config
 from .storage.base import StorageCorrupt, StorageUnavailable
 from .verify import summary as verify_summary
 from .why.core import ts_seconds
-from .why.import_v2 import held_calls
-from .why.signed import EvidenceAlert, vault_content
+from .why.import_v2 import cite, held_calls
+from .why.signed import EvidenceAlert, opens, vault_content
 
 MARKER = "<!-- tracekit-proof -->"
 MAX_GROUP_CMDS = 5       # distinct commands shown per shell group; rest collapsed as "+N more"
@@ -73,6 +73,7 @@ MAX_SCAN_RUNS = 50       # newest eligible runs scanned when matching --commits
 MAX_OVERLAP_HINTS = 3    # recent verified runs suggested on 0-match by workspace.effect overlap
 MIN_COMMIT_SHA = 7       # minimum hex prefix length for matching git commits
 CMD_WIDTH = report.CALL_WIDTH
+_SALT = re.compile(r"[0-9a-f]{64}")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")   # characters XML 1.0 cannot carry
 _HEX_SHA =re.compile(r"^[0-9a-fA-F]{7,40}$")
 _GIT_COMMIT_LINE = re.compile(r"^\[(?:detached HEAD|[^\s\[\]]+)(?: \(root-commit\))? ([0-9a-fA-F]{7,40})\](?: |$)")
@@ -174,8 +175,8 @@ def _tool_counts(counts):
 
 
 def _no_content_why(vault_status):
-    return {"alert": "vault content did not open its signed commitment",
-            "refused": "vault read refused"}.get(vault_status, "no retained content")
+    return {"alert": "vault content did not open its signed commitment", "refused": "vault read refused",
+            "packet": "not opened in the packet"}.get(vault_status, "no retained content")
 
 
 def _shell_group(cmd, fams):
@@ -314,8 +315,10 @@ def _check_outcome(decision, result_rec, res_body, transcript_fail):
     return "passed"
 
 
-def _extract_commands_and_checks(records, all_vault):
-    """Group shell commands, count non-shell tools, and record test/lint/build outcomes (including redacted calls)."""
+def _extract_commands_and_checks(records, all_vault, packet=False):
+    """Group shell commands, count non-shell tools, and record test/lint/build outcomes (including redacted calls).
+    `packet`: a reviewer's packet opens shell calls and file writes only, so a call it did not open of a tool that is no
+    shell is an other tool, not an unread one."""
     folds, _ = held_calls(records)
     results_by_did = {r["event"]["data"]["decision_id"]: r for r in records
                       if r["event"]["type"] == "tool.result" and r["event"]["data"].get("decision_id")}
@@ -342,7 +345,8 @@ def _extract_commands_and_checks(records, all_vault):
         tool, decision = _clean(d.get("tool") or "unknown"), d.get("decision")
         item = all_vault.get(seq)
         if item is None:
-            (unreadable_tools if d.get("args_commitment") else other_tools)[tool] += 1
+            (unreadable_tools if d.get("args_commitment") and not (packet and d.get("tool") not in report.SHELL_TOOLS)
+             else other_tools)[tool] += 1
             continue
         body, opened = item
         is_redacted = not opened
@@ -1037,12 +1041,16 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr_files, match_labe
 
 def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_bundle=None,
           connect=None, config=None, data_dir=None, wait_s=None, say=None,
-          commits=(), repo_dir=None, max_scan_runs=MAX_SCAN_RUNS, inputs=None):
+          commits=(), repo_dir=None, max_scan_runs=MAX_SCAN_RUNS, inputs=None, packet_out=None, open_prompts=False):
     """Build the structured proof report for one or more runs from signer config `cfg`.
 
     Verifies every selected run first (`view.check`). A run that fails verification or has no checkpoint covering it
-    returns only its verdict fields (never its records or vault content).
+    returns only its verdict fields (never its records or vault content). `packet_out`: also write the reviewer's
+    packet (`_write_packet`) there once every run verified; `open_prompts` adds the prompts to its openings.
     """
+    if packet_out and connect is None:
+        raise ValueError("cannot write a packet without retained content "
+                         "(--config and --data-dir do not read the content vault; use --dev with the dev signer running)")
     matching = bool(commits)
     if matching and run_ids:
         raise ValueError("pass either --run / RUN_ID or --commits, not both")
@@ -1053,7 +1061,7 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                          "(--config and --data-dir do not read the content vault; use --dev with the dev signer running, or pass --run ID)")
 
     vkeys, trust_note = view.store_trust(cfg, log_vkey)
-    match_meta, pr_files = None, None
+    match_meta, pr_files, commit_times = None, None, ()
     if matching:
         target_shas, pr_files, match_label, commit_times = _resolve_commits(commits=commits, cwd=repo_dir)
         if not include_open:
@@ -1147,7 +1155,6 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                     shutil.move(tmp_bundle, out_bundle)
                     written_bundle = os.path.basename(out_bundle)
 
-                prompt, prompt_state = _extract_prompt(records, opened_vault, all_vault)
                 short_id = run_id[:12]
                 bundle_label = written_bundle or f"run-{short_id}.tkb"
                 where = report.store_flags(config, data_dir, public=True)
@@ -1157,20 +1164,9 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                 author_cmds.append(f"tracekit signer trust{where} -o trust.json")
 
                 entry = {
-                    "run_id": run_id, "short_id": short_id, "tenant": key_tenant, "verdict": "verified",
-                    "integrity": rv["integrity"], "assurance": rv["assurance"],
-                    "assurance_label": _assurance_label(rv), "same_user": rv["same_user"],
-                    "anchoring": rv["anchoring"], "agent": _clean(rv["agent"] or "agent"), "state": rv["state"],
-                    "records": rv["records"], "uncovered": len(seqs) - covered,
-                    "decisions": {k: rv["decisions"].get(k, 0) for k in ("allow", "flag", "ask", "deny")},
-                    "total_calls": sum(rv["decisions"].values()), "holds": dict(rv["holds"]),
-                    "permissions": dict(rv["permissions"]), "gaps": dict(rv["gaps"]),
-                    "gap_words": rv.get("gap_words", {}), "total_gaps": sum(rv["gaps"].values()),
-                    "prompt": prompt, "prompt_state": prompt_state,
-                    "commands": _extract_commands_and_checks(records, all_vault),
-                    "workspace": _extract_workspace(records, opened_vault),
-                    "said_vs_did": _extract_said_vs_did(records, all_vault, vault_status),
-                    "vault": {"status": vault_status, "detail": vault_msg}, "bundle": written_bundle,
+                    **_entry(run_id, key_tenant, rv, len(seqs) - covered, records, opened_vault, all_vault,
+                             vault_status, vault_msg),
+                    "bundle": written_bundle,
                     "verify_commands": {
                         "reviewer": [f"tracekit verify {shlex.quote(bundle_label)} --trust <the base branch's trust.json>"],
                         "author": author_cmds,
@@ -1182,6 +1178,13 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                     entry["target_commit_count"] = len(target_shas)
                 results.append(entry)
                 graded.append(_graded(run_id, records, opened_vault, entry, rv, outcomes))
+            if packet_out:
+                if len(graded) != len(results) or not graded:
+                    raise Unverified("no packet written: a run did not verify")
+                if len({x["tenant"] for x in results}) > 1:
+                    raise ValueError("a packet holds the runs of one tenant; pass --tenant")
+                _write_packet(packet_out, r, cp[1], trust, graded, results[0]["tenant"], pr_files, commit_times,
+                              connect, open_prompts)
         finally:
             r.close()
 
@@ -1196,10 +1199,228 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
     return doc
 
 
+def _entry(run_id, tenant, rv, uncovered, records, opened_vault, all_vault, vault_status, vault_msg):
+    """One verified run's summary (the card's per-run section), from its verified `records` and the content read for
+    them. `vault_status` "packet": that content is the openings of a reviewer's packet, nothing more."""
+    prompt, prompt_state = _extract_prompt(records, opened_vault, all_vault)
+    packet = vault_status == "packet"
+    return {
+        "run_id": run_id, "short_id": run_id[:12], "tenant": tenant, "verdict": "verified",
+        "integrity": rv["integrity"], "assurance": rv["assurance"],
+        "assurance_label": _assurance_label(rv), "same_user": rv["same_user"],
+        "anchoring": rv["anchoring"], "agent": _clean(rv["agent"] or "agent"), "state": rv["state"],
+        "records": rv["records"], "uncovered": uncovered,
+        "decisions": {k: rv["decisions"].get(k, 0) for k in ("allow", "flag", "ask", "deny")},
+        "total_calls": sum(rv["decisions"].values()), "holds": dict(rv["holds"]),
+        "permissions": dict(rv["permissions"]), "gaps": dict(rv["gaps"]),
+        "gap_words": rv.get("gap_words", {}), "total_gaps": sum(rv["gaps"].values()),
+        "prompt": prompt, "prompt_state": prompt_state,
+        "commands": _extract_commands_and_checks(records, all_vault, packet),
+        "workspace": _extract_workspace(records, opened_vault),
+        "said_vs_did": (_said_result("uncheckable", _no_content_why(vault_status)) if packet else
+                        _extract_said_vs_did(records, all_vault, vault_status)),
+        "vault": {"status": vault_status, "detail": vault_msg},
+    }
+
+
 def _graded(run_id, records, opened, entry, rv, outcomes):
     """What `_grade` reads of one verified run."""
     return {"run_id": run_id, "records": records, "opened": opened, "entry": entry, "review": rv, "outcomes": outcomes,
             "folds": held_calls(records)[0], "commands": entry["commands"]}
+
+
+# The packet (docs/proof.md): `runs.tkb` (the linked runs' v2 bundle), `openings.json` (the content the findings use,
+# each with its record's salt) and `proof.json` (the author's card). A reviewer's CI verifies the bundle against the base
+# branch's trust.json, opens each opening against its record's signed commitment, and recomputes the card from those
+# alone: nothing in the packet is trusted unless it verifies.
+PACKET_RUNS, PACKET_OPENINGS, PACKET_CARD = "runs.tkb", "openings.json", "proof.json"
+_CLAIM = {"missing": 0, "inconclusive": 1, "partial": 2, "present": 3}   # how much a finding's status claims
+
+
+def _field(e):
+    """What an opening of record `e` is called, or None for a record a packet does not open."""
+    if e["type"] == "ext" and (e.get("data") or {}).get("name") == "workspace.effect":
+        return "paths"
+    return {"policy.decision": "args", "input.observed": "prompt"}.get(e["type"])
+
+
+def _call_path(body):
+    return next((body[k] for k in ("file_path", "path", "notebook_path") if isinstance(body.get(k), str)), None) \
+        if isinstance(body, dict) else None
+
+
+def _wanted(run, pr_files, open_prompts):
+    """The records of a verified run (`_graded`'s) a packet opens, which the author's vault has: every shell call's
+    command and the paths of every workspace effect; the call of a file-writing tool only for a PR file (its arguments
+    are the content written, which the PR shows); a person's prompt only with `open_prompts`. Tool output is never
+    opened: a check's outcome is its signed result's status."""
+    out = []
+    for rec in run["records"]:
+        e, d = rec["event"], rec["event"].get("data") or {}
+        body = run["opened"].get(e["run_seq"])
+        if body is None:
+            continue
+        if e["type"] == "policy.decision":
+            path = _call_path(body)
+            if findings_text.shell_command(body) is not None or (
+                    d.get("tool") in FILE_WRITERS and pr_files and path and _in_pr(path, pr_files)):
+                out.append(rec)
+        elif _field(e) == "paths" or (open_prompts and view.is_person_prompt(d)):
+            out.append(rec)
+    return out
+
+
+def _verify_openings(runs, openings):
+    """`(opened, dropped)`: `opened` maps run_id -> {run_seq: content} for each opening of `openings` (the parsed
+    openings.json) that opens its record's signed commitment under its salt; `dropped` names each one that does not, with
+    why. A salt opens its own record only, and a record is opened once."""
+    by_seq = {rid: {r["event"]["run_seq"]: r for r in recs} for rid, recs in runs.items()}
+    opened, dropped = {}, []
+    for o in openings if isinstance(openings, list) else []:
+        ok = isinstance(o, dict) and isinstance(o.get("run_id"), str) and type(o.get("run_seq")) is int
+        rid, seq = (o["run_id"], o["run_seq"]) if ok else (str(o)[:40], -1)
+        rec = by_seq.get(rid, {}).get(seq)
+        why = ("malformed" if not ok else "no such record in the verified runs" if rec is None else
+               "already opened" if seq in opened.get(rid, ()) else
+               "not a field of that record" if o.get("field") != _field(rec["event"]) else
+               "the record holds no commitment" if "commitment" not in cite(rec) else
+               "the salt is not 64 hex digits" if not (isinstance(o.get("salt"), str) and _SALT.fullmatch(o["salt"])) else
+               None if "content" in o and opens(rec, o["content"], o["salt"]) else
+               "the content does not open the record's signed commitment")
+        if why:
+            dropped.append({"run_id": rid, "run_seq": seq, "why": why})
+        else:
+            opened.setdefault(rid, {})[seq] = o["content"]
+    return opened, dropped
+
+
+def _packet_link(graded, pr_files, commit_times):
+    """The link CI can recompute: strong only when every run's signed workspace effects touched a PR file and the run's
+    span fits the commits' span. (A commit named in a run's own output is not re-checkable: tool output is not opened.)"""
+    if not pr_files:
+        return {"by": "packet", "strength": "weak", "why": "no PR range was given, so nothing ties the runs to this PR"}
+    tied = [g["run_id"] for g in graded
+            if any(_in_pr(p, pr_files) for p in _written(g["records"], g["opened"])[0]) and _fits(g["review"], commit_times)]
+    if len(tied) == len(graded):
+        return {"by": "files", "strength": "strong",
+                "why": "each run's signed workspace effects touched the PR's changed files while the commits were made"}
+    return {"by": "packet", "strength": "weak", "why": f"{len(graded) - len(tied)} of {len(graded)} runs in the packet "
+            "did not touch the PR's files within the commits' time span"}
+
+
+def _packet_card(runs, rep, openings, pr_files, commit_times):
+    """The reviewer-side card of verified `runs` ({run_id: records}) and a packet's `openings`: graded from the records
+    and the openings that open their commitments, nothing else."""
+    opened, dropped = _verify_openings(runs, openings)
+    graded, results = [], []
+    for run_id, records in runs.items():
+        rv, outcomes = _review(records, rep)
+        got = opened.get(run_id, {})
+        entry = {**_entry(run_id, None, rv, 0, records, got, {s: (c, True) for s, c in got.items()}, "packet", None),
+                 "bundle": None, "verify_commands": {}}
+        results.append(entry)
+        graded.append(_graded(run_id, records, got, entry, rv, outcomes))
+    link = _packet_link(graded, pr_files, commit_times)
+    return {"marker": MARKER, "source": "packet", "trust": "the base branch's trust.json", "mode": "reviewer",
+            "label": "verified by CI against the pinned trust", "runs": results, "link": link,
+            "packet": {"openings": sum(len(v) for v in opened.values()), "dropped": dropped, "claimed_more": [],
+                       "notes": []},
+            "findings": _grade(graded, [], pr_files, link)}
+
+
+def _claimed_more(claimed, doc):
+    """What the author's `proof.json` card (`claimed`) says that the recomputed `doc` does not support."""
+    got = {f["id"]: f for f in doc["findings"]}
+    out = []
+    for f in claimed.get("findings") or []:
+        mine = got.get(f.get("id"))
+        if not (mine and f.get("status") in _CLAIM and f.get("confidence") in CONFIDENCE):
+            continue
+        if _CLAIM[f["status"]] > _CLAIM[mine["status"]] or CONFIDENCE.index(f["confidence"]) > CONFIDENCE.index(mine["confidence"]):
+            out.append(f"{mine['title']}: claimed {f['status']} ({f['confidence']}), the records support "
+                       f"{mine['status']} ({mine['confidence']})")
+    link = claimed.get("link") or {}
+    if link.get("strength") == "strong" and doc["link"]["strength"] != "strong":
+        out.append(f"Link: claimed strong, CI recomputed {doc['link']['strength']}")
+    return out
+
+
+def _read_json(path):
+    """(parsed, None), or (None, why) when `path` is missing or not JSON."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f), None
+    except OSError as e:
+        return None, _clean(f"{os.path.basename(path)} could not be read ({e.strerror or type(e).__name__})")
+    except ValueError:
+        return None, f"{os.path.basename(path)} is not valid JSON"
+
+
+def build_from_packet(packet_dir, trust, commits=(), repo_dir=None):
+    """The reviewer-side card of the packet in `packet_dir`: `runs.tkb` verified offline against the trust config
+    `trust` (a path), each opening verified against its record's signed commitment, and the card recomputed from those
+    alone. A bundle that does not verify gives a FAILED card and grades nothing. `commits`: the PR's range, as for the
+    author side (`base..head`), for the files it changed. Says so when `proof.json` claimed more than the records
+    support."""
+    from .why.import_v2 import bundle_records
+    pr_files, times = None, ()
+    if commits:
+        _, pr_files, _, times = _resolve_commits(commits=commits, cwd=repo_dir)
+    runs, rep, code = bundle_records(os.path.join(packet_dir, PACKET_RUNS), trust)
+    if code != 0 or not runs:
+        bad = [{"run_id": PACKET_RUNS, "short_id": PACKET_RUNS, "tenant": None, "verdict": "failed",
+                "integrity": rep.integrity, "assurance": rep.assurance.split(";")[0],
+                "failure": _failure_summary(rep, code) if code else "the bundle holds no run"}]
+        return {"marker": MARKER, "source": "packet", "trust": "the base branch's trust.json", "mode": "reviewer",
+                "label": "verified by CI against the pinned trust", "runs": bad, "link": None,
+                "findings": _grade([], bad, pr_files, None)}
+    openings, why = _read_json(os.path.join(packet_dir, PACKET_OPENINGS))
+    openings = (openings or {}).get("openings") if isinstance(openings, dict) else None
+    doc = _packet_card(runs, rep, openings, pr_files, times)
+    notes = doc["packet"]["notes"]
+    if openings is None:
+        notes.append(why or f"{PACKET_OPENINGS} holds no openings list: nothing was opened")
+    claimed, why = _read_json(os.path.join(packet_dir, PACKET_CARD))
+    if isinstance(claimed, dict):
+        doc["packet"]["claimed_more"] = _claimed_more(claimed.get("card") or {}, doc)
+    else:
+        notes.append(why or f"{PACKET_CARD} is not a card")
+    return doc
+
+
+def _write_packet(out_dir, reader, note, trust, graded, tenant, pr_files, commit_times, connect, open_prompts):
+    """Write the packet of the verified `graded` runs (one tenant) to `out_dir`. Reads each opening's content and salt
+    from the dev signer's vault (a signed `content.accessed` naming this purpose), exports the runs, and computes
+    `proof.json` from the exported records and these openings exactly as a reviewer's CI will."""
+    from .why.import_v2 import bundle_records
+    ids = [g["run_id"] for g in graded]
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, PACKET_RUNS)
+    bundle_v2.export(reader, tenant, ids[0], note, path, with_runs=ids[1:])
+    runs, rep, code = bundle_records(path, trust)
+    if code != 0:
+        raise ValueError(f"the exported bundle does not verify: {_failure_summary(rep, code)}")
+    openings, client = [], None
+    try:
+        client = connect()
+        for g in graded:
+            want, salts = _wanted(g, pr_files, open_prompts), {}
+            by_seq = {r["event"]["run_seq"]: r for r in want}
+            for seq, content, opened in vault_content(client, want, "tracekit proof --packet-out", salts=salts):
+                if opened:
+                    openings.append({"run_id": g["run_id"], "run_seq": seq, "field": _field(by_seq[seq]["event"]),
+                                     "content": content, "salt": salts[seq]})
+    except (EvidenceAlert, RPCError, SignerUnavailable, Incompatible, OSError) as e:
+        raise ValueError(f"cannot write the packet's openings: {_clean(str(e))}") from None
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except OSError:
+                pass
+    card = _packet_card(runs, rep, openings, pr_files, commit_times)
+    for name, doc in ((PACKET_OPENINGS, {"format": 1, "openings": openings}), (PACKET_CARD, {"format": 1, "card": card})):
+        bundle_v2.write_atomic(os.path.join(out_dir, name), json.dumps(doc, indent=1).encode("utf-8"))
 
 
 def _finding(fid, title, status, confidence, summary, seqs=(), **detail):
@@ -1233,9 +1454,7 @@ def _written(records, opened):
                 unnamed += 1
         elif e["type"] == "policy.decision" and d.get("tool") in FILE_WRITERS and d.get("decision") != "deny":
             writes.append(e["run_seq"])
-            body = opened.get(e["run_seq"])
-            p = next((body[k] for k in ("file_path", "path", "notebook_path") if isinstance(body.get(k), str)), None) \
-                if isinstance(body, dict) else None
+            p = _call_path(opened.get(e["run_seq"]))
             if p:
                 calls[p] = e["run_seq"]
     return effects, calls, writes, unnamed
@@ -1457,9 +1676,9 @@ def _redacted_note(cmds):
 def _top_checks_phrase(run):
     """Short checks clause for the opening sentence."""
     cmds, vault_st = run["commands"], run["vault"]["status"]
-    has_unread = vault_st != "ok" or bool(cmds["unreadable_tools"])
+    has_unread = vault_st not in ("ok", "packet") or bool(cmds["unreadable_tools"])
     red_note = _redacted_note(cmds)
-    ran = [(name, cmds["checks"][k]["last"]["status"]) for k, name in (("lint", "lint"), ("build", "build"), ("test", "tests"))
+    ran =[(name, cmds["checks"][k]["last"]["status"]) for k, name in (("lint", "lint"), ("build", "build"), ("test", "tests"))
            if cmds["checks"][k]["count"] > 0]
     if not ran:
         if has_unread and run["total_calls"] > 0:
@@ -1521,8 +1740,8 @@ def _format_check_line(label, info, red_note, has_unread):
     return f"- {label}: {badge} — {_code(last['command'])} ({tail})"
 
 
-def _render_single_run(run, heading=None):
-    """Render one run as Markdown lines."""
+def _render_single_run(run, heading=None, reviewer=False):
+    """Render one run as Markdown lines. `reviewer`: a card CI recomputed from a packet (no said-against-did)."""
     if run["verdict"] != "verified":
         lead = f"### Run {_code(run['run_id'][:12])}\n\n" if heading else ""
         return f"{lead}**Tracekit run proof** — {run['verdict'].upper()} ({_code(run['run_id'][:12])}): {_code(run['failure'])}"
@@ -1535,12 +1754,14 @@ def _render_single_run(run, heading=None):
                  "file changes unknown (scan truncated)" if ws["total"] == 0 and ws["truncated"] else
                  f"{ws['total']} file{'s' * (ws['total'] != 1)} changed")
     open_note = " (run still open)" if run["state"] != "final" else ""
-    lead_note = "" if heading else " (an author-side summary, not evidence)"
+    lead_note = "" if heading or reviewer else " (an author-side summary, not evidence)"
+    said_bit = "" if reviewer else f", {_top_said_phrase(said)}"
 
     lines = ([f"### {heading}", ""] if heading else []) + [
-        f"**Tracekit run proof**{lead_note} — Verified ({_code(run['assurance_label'])}){open_note}: "
+        f"**Tracekit run proof**{lead_note} — Verified{' by CI against the pinned trust' * reviewer} "
+        f"({_code(run['assurance_label'])}){open_note}: "
         f"{run['total_calls']} tool call{'s' * (run['total_calls'] != 1)} ({', '.join(call_bits)}), "
-        f"{files_bit}, {_top_checks_phrase(run)}, {_top_said_phrase(said)}.",
+        f"{files_bit}, {_top_checks_phrase(run)}{said_bit}.",
         "",
         "**Asked:** " + (_code(run["prompt"]) if run["prompt_state"] == "shown" else
                          "not shown (redacted — commitment not opened)" if run["prompt_state"] == "redacted" else
@@ -1611,7 +1832,9 @@ def _render_single_run(run, heading=None):
         lines += ["**Policy & gaps:**", *attention, ""]
 
     # Said against did (rule title stays prose; every finding detail goes through _code())
-    if said["status"] == "clean":
+    if reviewer:
+        pass
+    elif said["status"] == "clean":
         lines.append("**Said against did:** No claim contradicted the record.")
     elif said["status"] == "no_messages":
         lines.append("**Said against did:** No model messages recorded to check.")
@@ -1646,17 +1869,21 @@ def _render_single_run(run, heading=None):
         f"<summary>Verify this run (<code>{html.escape(_clean(run['short_id']), quote=False)}</code> · "
         f"{run['records']} signed records{commit_note})</summary>",
         "",
-        "This comment is an author-side summary, not evidence.",
-        "",
-        "**Reviewer — verify the attached bundle against the base branch's `trust.json`:**",
-        "",
-        *_code_block(run["verify_commands"]["reviewer"]),
-        "",
-        "**Author — export this run's bundle and (once, for the base branch) its trust file:**",
-        *([f"(Bundle written to {_code(run['bundle'])}.)"] if run["bundle"] else []),
-        "",
-        *_code_block(run["verify_commands"]["author"]),
-        "",
+        *(["CI verified this run's signed records against the base branch's `trust.json`, and recomputed this card "
+           "from them and from the packet's openings that opened their signed commitments. Nothing the author wrote "
+           "in the packet was trusted.", ""] if reviewer else [
+            "This comment is an author-side summary, not evidence.",
+            "",
+            "**Reviewer — verify the attached bundle against the base branch's `trust.json`:**",
+            "",
+            *_code_block(run["verify_commands"]["reviewer"]),
+            "",
+            "**Author — export this run's bundle and (once, for the base branch) its trust file:**",
+            *([f"(Bundle written to {_code(run['bundle'])}.)"] if run["bundle"] else []),
+            "",
+            *_code_block(run["verify_commands"]["author"]),
+            "",
+        ]),
         f"- Agent: {_code(run['agent'])} ({_code(run['state'])})",
         f"- Integrity: {_code(run['integrity'])} · Assurance: {_code(run['assurance_label'])}",
         f"- Run ID: {_code(run['run_id'])}",
@@ -1681,13 +1908,29 @@ def _render_doc(doc, all_runs=None, dropped_runs=0):
         head += "\n\n" + note
     if any(r["verdict"] != "verified" for r in doc["runs"]) or not doc.get("findings"):
         return "\n\n".join(x for x in (head, rest) if x)
-    return "\n\n".join((head, _findings_block(doc), rest))
+    return "\n\n".join(x for x in (head, _findings_block(doc), _packet_block(doc), rest) if x)
+
+
+def _packet_block(doc):
+    """What CI found wrong with the author's packet: openings dropped, and claims `proof.json` made beyond the records."""
+    p, lines = doc.get("packet") or {}, []
+    if p.get("dropped"):
+        lines += [f"**{len(p['dropped'])} opening{'s' * (len(p['dropped']) != 1)} dropped** (nothing was graded from "
+                  f"{'it' if len(p['dropped']) == 1 else 'them'}):",
+                  *(f"- run {_code(d['run_id'][:12])}, record {d['run_seq']}: {_clean(d['why'])}" for d in p["dropped"][:MAX_FINDINGS]),
+                  *([f"- +{len(p['dropped']) - MAX_FINDINGS} more"] if len(p["dropped"]) > MAX_FINDINGS else [])]
+    if p.get("claimed_more"):
+        lines += ["**The author's `proof.json` claimed more than the records support:**",
+                  *(f"- {_clean(c)}" for c in p["claimed_more"])]
+    if p.get("notes"):
+        lines += ["**Packet notes:**", *(f"- {_clean(n)}" for n in p["notes"])]
+    return "\n".join(lines)
 
 
 def _render_runs(doc, all_runs, dropped_runs):
-    runs = doc["runs"]
+    runs, reviewer = doc["runs"], doc.get("mode") == "reviewer"
     if len(runs) == 1 and not dropped_runs:
-        return MARKER + "\n" + _render_single_run(runs[0])
+        return MARKER + "\n" + _render_single_run(runs[0], reviewer=reviewer)
     header_runs = all_runs if all_runs is not None else runs
     bad = [r for r in header_runs if r["verdict"] != "verified"]
     if bad:
@@ -1697,14 +1940,16 @@ def _render_runs(doc, all_runs, dropped_runs):
         ])
     total_calls = sum(r["total_calls"] for r in header_runs)
     total_files = sum(r["workspace"]["total"] for r in header_runs)
-    lines = [MARKER, f"**Tracekit run proof ({len(header_runs)} runs)** (an author-side summary, not evidence) — "
+    who = "verified by CI against the pinned trust" if reviewer else "an author-side summary, not evidence"
+    lines = [MARKER, f"**Tracekit run proof ({len(header_runs)} runs)** ({who}) — "
              f"All {len(header_runs)} runs verified ({total_calls} tool calls, {total_files} file changes across runs).", ""]
     if dropped_runs:
         lines += [_omitted_note(dropped_runs, "run"), ""]
     for i, r in enumerate(runs):
         if i:
             lines += ["", "---", ""]
-        lines.append(_render_single_run(r, heading=f"Run {_code(r['short_id'])} ({_code(r['agent'])})"))
+        lines.append(_render_single_run(r, heading=f"Run {_code(r['short_id'])} ({_code(r['agent'])})",
+                                        reviewer=reviewer))
     return "\n".join(lines)
 
 
@@ -1784,7 +2029,7 @@ def main(argv=None):
     ap.add_argument("--run", dest="runs", action="append", default=[], metavar="RUN_ID",
                     help="run id to summarise (repeatable for multi-run PRs)")
     ap.add_argument("--commits", action="append", default=[], metavar="SPEC",
-                    help="match a verified run to commit SHA(s) (comma-separated or repeatable) or a local two-dot git range like origin/main..HEAD (fails closed if 0 or >1 runs match)")
+                    help="link verified runs to commit SHA(s) (comma-separated or repeatable) or a local two-dot git range like origin/main..HEAD: the one run that names a commit in its own output, else the runs whose signed workspace effects touched the PR's files (fails closed on none, or on >1 that name a commit)")
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--dev", action="store_true", help="the same-user dev signer's store (the default)")
     g.add_argument("--config", help="signer.yaml: read its store (reads no content vault)")
@@ -1799,18 +2044,38 @@ def main(argv=None):
                          "missing (default), partial, inconclusive, never; a run that fails to verify always exits 1. "
                          "Exit 2: usage or read error")
     ap.add_argument("--junit", metavar="FILE", help="also write the findings as JUnit XML, one testcase each")
+    ap.add_argument("--packet-out", metavar="DIR", help="author side: also write the packet a reviewer's CI checks "
+                    f"({PACKET_RUNS}, {PACKET_OPENINGS}, {PACKET_CARD}) to DIR")
+    ap.add_argument("--open-prompts", action="store_true", help="with --packet-out: open the person's prompts too "
+                    "(by default only shell commands, workspace paths and the paths of PR files written are opened)")
+    ap.add_argument("--packet", metavar="DIR", help="reviewer side: verify the packet in DIR offline against --trust "
+                    "and print the card CI recomputed (takes --commits BASE..HEAD, --fail-on, --json, --junit)")
+    ap.add_argument("--trust", metavar="FILE", help="with --packet: the trust.json the base branch pins "
+                    "(`tracekit signer trust -o trust.json`)")
     a = ap.parse_args(argv)
+    if a.packet and not a.trust:
+        ap.error("--packet needs --trust trust.json")
+    if a.trust and not a.packet:
+        ap.error("--trust goes with --packet")
+    if a.open_prompts and not a.packet_out:
+        ap.error("--open-prompts goes with --packet-out")
+    if a.packet and (a.runs or a.run_ids or a.packet_out or a.out or a.config or a.data_dir or a.tenant or a.log_vkey
+                     or a.open):
+        ap.error("--packet reads the packet only: it takes --commits, --fail-on, --json and --junit")
 
     dev = not (a.config or a.data_dir)
-    if dev and os.environ.get("TRACEKIT_SIGNER"):
+    if dev and not a.packet and os.environ.get("TRACEKIT_SIGNER"):
         print(f"tracekit proof: TRACEKIT_SIGNER names {os.environ['TRACEKIT_SIGNER']}, but proof reads the dev "
               "signer's store: for a configured signer pass --config signer.yaml", file=sys.stderr)
     try:
-        doc = build(signer_config(a.config, a.data_dir), run_ids=[*a.runs, *a.run_ids], tenant=a.tenant,
-                    log_vkey=a.log_vkey, include_open=a.open, out_bundle=a.out,
-                    connect=report.running if dev else None, config=a.config, data_dir=a.data_dir,
-                    say=lambda s: print(f"tracekit proof: {s}", file=sys.stderr),
-                    commits=a.commits)
+        if a.packet:
+            doc = build_from_packet(a.packet, a.trust, commits=a.commits)
+        else:
+            doc = build(signer_config(a.config, a.data_dir), run_ids=[*a.runs, *a.run_ids], tenant=a.tenant,
+                        log_vkey=a.log_vkey, include_open=a.open, out_bundle=a.out,
+                        connect=report.running if dev else None, config=a.config, data_dir=a.data_dir,
+                        say=lambda s: print(f"tracekit proof: {s}", file=sys.stderr),
+                        commits=a.commits, packet_out=a.packet_out, open_prompts=a.open_prompts)
     except (OSError, ValueError, StorageCorrupt, StorageUnavailable) as e:
         print(f"tracekit proof: {e}", file=sys.stderr)
         return 1 if isinstance(e, Unverified) else 2

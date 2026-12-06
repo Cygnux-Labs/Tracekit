@@ -1660,6 +1660,145 @@ class ProofTest(unittest.TestCase):
         self.assertTrue(proof.failing(doc, "never"))
         self.assertNotIn("**Findings**", proof.markdown(doc))
 
+    PROMPT = "Fix add() in calc.py so test_calc.py passes."
+
+    def _packet(self, open_prompts=False):
+        """A session on a PR, its packet written by the author side, and what a reviewer needs: (dir, trust, repo, range)."""
+        repo, rng, sha = self._pr("calc.py", "test_calc.py")
+        self._record_session(prompt=self.PROMPT, steps=self._pr_steps(sha, self._happy_steps()[:-1]),
+                             final_text="Fixed.")
+        out = os.path.join(self.root, "packet")
+        self.author_doc = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, packet_out=out,
+                                      open_prompts=open_prompts)
+        trust = view.write_trust(os.path.join(self.root, "pin.json"), view.store_trust(self.cfg)[0])
+        return out, trust, repo, rng
+
+    def _edit_json(self, path, change):
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        change(doc)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+
+    def test_the_packet_is_verified_and_the_card_recomputed_from_it_alone(self):
+        out, trust, repo, rng = self._packet()
+        self.assertEqual(sorted(os.listdir(out)), ["openings.json", "proof.json", "runs.tkb"])
+        with open(os.path.join(out, "openings.json"), encoding="utf-8") as f:
+            openings = json.load(f)["openings"]
+        # opened: shell commands and workspace paths; never a prompt, a tool output or a read's arguments
+        self.assertEqual({o["field"] for o in openings}, {"args", "paths"})
+        raw = open(os.path.join(out, "openings.json"), encoding="utf-8").read()
+        self.assertNotIn(self.PROMPT, raw)
+        self.assertNotIn("SECRET_FILE_BODY_NEVER_PRINT", raw)
+        self.assertNotIn("calc.py\"}", raw.replace("test_calc.py", ""))   # the Read of calc.py was not opened
+        doc = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(doc["mode"], "reviewer")
+        self.assertEqual(doc["packet"]["dropped"], [])
+        f = self._findings(doc)
+        self.assertEqual((f["ask"]["status"], f["scope"]["status"], f["tests"]["status"]),
+                         ("present", "present", "present"))
+        self.assertIn("text not opened", f["ask"]["summary"])
+        self.assertEqual((doc["link"]["by"], doc["link"]["strength"]), ("files", "strong"))
+        self.assertEqual(doc["packet"]["claimed_more"], [])
+        # the author's proof.json is the same card: the reviewer recomputes it, so CI and author agree
+        with open(os.path.join(out, "proof.json"), encoding="utf-8") as fh:
+            claimed = json.load(fh)["card"]
+        self.assertEqual([(x["id"], x["status"], x["confidence"]) for x in claimed["findings"]],
+                         [(x["id"], x["status"], x["confidence"]) for x in doc["findings"]])
+        md = proof.markdown(doc)
+        self.assertNotIn("author-side summary", md)
+        self.assertIn("Verified by CI against the pinned trust", md)
+        self.assertNotIn("Said against did", md)
+        self.assertNotIn(self.PROMPT, md)
+        self.assertIn("**Asked:** not shown (not opened in the packet)", md)
+        self.assertIn("- Tests: **passed** — `python -m pytest -q test_calc.py`", md)
+        self.assertNotIn("unread calls present", md)
+
+    def test_prompts_are_opened_only_with_open_prompts(self):
+        out, trust, repo, rng = self._packet(open_prompts=True)
+        doc = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertIn(f"**Asked:** `{self.PROMPT}`", proof.markdown(doc))
+        self.assertIn("text opened against its commitment", self._findings(doc)["ask"]["summary"])
+
+    def test_a_changed_byte_of_the_bundle_fails_the_card_and_grades_nothing(self):
+        out, trust, repo, rng = self._packet()
+        path = os.path.join(out, "runs.tkb")
+        data = bytearray(open(path, "rb").read())
+        data[len(data) // 2] ^= 0x01
+        with open(path, "wb") as f:
+            f.write(data)
+        doc = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertNotEqual(doc["runs"][0]["verdict"], "verified")
+        self.assertEqual([(x["id"], x["status"]) for x in doc["findings"]], [("record", "missing")])
+        md = proof.markdown(doc)
+        self.assertIn("FAILED", md.splitlines()[1])
+        self.assertTrue(proof.failing(doc, "never"))
+        code, _, err = _run_cli(["proof", "--packet", out, "--trust", trust, "--fail-on", "never"])
+        self.assertEqual(code, 1, err)
+
+    def test_an_opening_that_does_not_open_its_commitment_is_dropped_and_named(self):
+        out, trust, repo, rng = self._packet()
+        path = os.path.join(out, "openings.json")
+        with open(path, encoding="utf-8") as f:
+            openings = json.load(f)["openings"]
+        shell = [o for o in openings if o["field"] == "args" and "command" in o["content"]]
+        paths = [o for o in openings if o["field"] == "paths"]
+        a, b = shell[0], shell[1]
+        wrong_salt = {**a, "salt": b["salt"]}                          # a salt opens only its own record
+        edited = {**shell[2], "content": {"command": "pytest -q  # edited"}}
+        wrong_field = {**shell[3], "field": "paths"}
+        unknown = {**paths[0], "run_id": "no-such-run"}
+        gone = (a, shell[2], shell[3], paths[0], paths[1])
+        self._edit_json(path, lambda d: d.__setitem__("openings", [
+            wrong_salt, edited, wrong_field, unknown, paths[1], paths[1], *[o for o in openings if o not in gone]]))
+        doc = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        why = {(d["run_seq"], d["why"]) for d in doc["packet"]["dropped"]}
+        self.assertEqual(why, {
+            (a["run_seq"], "the content does not open the record's signed commitment"),
+            (shell[2]["run_seq"], "the content does not open the record's signed commitment"),
+            (shell[3]["run_seq"], "not a field of that record"),
+            (paths[0]["run_seq"], "no such record in the verified runs"),
+            (paths[1]["run_seq"], "already opened")})
+        md = proof.markdown(doc)
+        self.assertIn("5 openings dropped", md)
+        self.assertIn("the content does not open the record's signed commitment", md)
+        self.assertNotIn("# edited", md)
+        # nothing is graded from a dropped opening: the three shell calls are unread now
+        self.assertEqual(doc["runs"][0]["commands"]["shell_total"], 1)
+
+    def test_a_proof_json_that_claims_more_than_the_records_support_is_said(self):
+        out, trust, repo, rng = self._packet()
+        path = os.path.join(out, "openings.json")
+        self._edit_json(path, lambda d: d.__setitem__("openings", [o for o in d["openings"] if o["field"] != "args"]))
+        doc = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(self._findings(doc)["tests"]["status"], "inconclusive")
+        self.assertIn("Tests: claimed present (high), the records support inconclusive (low)",
+                      doc["packet"]["claimed_more"])
+        self.assertIn("claimed more than the records support", proof.markdown(doc))
+        # a missing or unreadable proof.json is a note, not a failure
+        os.unlink(os.path.join(out, "proof.json"))
+        doc = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(doc["packet"]["claimed_more"], [])
+        self.assertIn("proof.json could not be read", doc["packet"]["notes"][0])
+
+    def test_packet_cli_exit_codes_and_usage(self):
+        out, trust, repo, rng = self._packet()
+        code, md, err = _run_cli(["proof", "--packet", out, "--trust", trust, "--fail-on", "never"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("Verified by CI", md)
+        self.assertEqual(_run_cli(["proof", "--packet", out])[0], 2)                     # no --trust
+        self.assertEqual(_run_cli(["proof", "--trust", trust])[0], 2)                    # --trust alone
+        self.assertEqual(_run_cli(["proof", "--packet", out, "--trust", trust, "--run", "x"])[0], 2)
+        self.assertEqual(_run_cli(["proof", "--packet", self.root, "--trust", trust])[0], 2)   # no runs.tkb here
+        self.assertEqual(_run_cli(["proof", "--open-prompts"])[0], 2)
+
+    def test_packet_out_needs_the_vault_and_a_verified_run(self):
+        self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "ls"}}], final_text="Done.")
+        with self.assertRaisesRegex(ValueError, "without retained content"):
+            proof.build(self.cfg, packet_out=os.path.join(self.root, "p"))
+        self.assertEqual(_run_cli(["proof", "--data-dir", self.cfg["data_dir"], "--packet-out",
+                                   os.path.join(self.root, "p")])[0], 2)
+
     def test_junit_has_one_testcase_per_finding_and_fails_where_the_gate_does(self):
         self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "ls"}}], final_text="Done.")
         out = os.path.join(self.root, "proof.xml")
