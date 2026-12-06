@@ -1,4 +1,5 @@
 """Policy v2: compiler and lint, engine conformance (RE2 vs regex) and the structural shell parser."""
+import ast
 import functools
 import gc
 import glob
@@ -2021,50 +2022,178 @@ class Shell(unittest.TestCase):
             self.assertLess(min(times), 0.04 * SLOWER * scale, (e.engine, round(min(times) * 1000, 2), round(scale, 2)))
 
     def test_loop_value_folding_preserves_digit_sensitive_rules_and_budgets(self):
-        """Digit-length folding (#683) must never change verdicts when a built-in or custom rule distinguishes digits
-        (pattern or unless), when a loop value is used in an unsafe context, or at the MAX_WORK budget boundary."""
+        """Digit-length folding (#683) must match `_fold=False` across single-class folds, digit-sensitive rules
+        (literal, class, negated class, unless, from: untrusted), budgets, QUOTED_WORDS, wrappers, mentions,
+        reserved code-table names, nested shells, and whitespace loop prefilters."""
         pol = pc.build(os.path.join(PACKS, "dev.yaml"))[0]
+        strict = pc.build(os.path.join(PACKS, "strict.yaml"))[0]
         cmd_1k = "for f in " + " ".join(f"src/m_{i}.py" for i in range(1000)) + '; do black "$f" && git add "$f"; done'
         custom_42 = {**pol, "deny": [*pol["deny"], {"id": "TK-TEST-42", "class": "shell",
                                                     "pattern": r"black src/m_42\.py", "reason": "m_42"}]}
         custom_bare = {**pol, "deny": [*pol["deny"], {"id": "TK-TEST-BARE", "class": "shell",
                                                       "pattern": r"42", "reason": "bare 42"}]}
+        custom_cls = {**pol, "deny": [*pol["deny"], {"id": "TK-TEST-CLS", "class": "shell",
+                                                     "pattern": r"black src/m_[4-5][2-3]\.py", "reason": "digit class"}]}
+        custom_neg = {**pol, "deny": [*pol["deny"], {"id": "TK-TEST-NEG", "class": "shell",
+                                                     "pattern": r"black src/m_[^1][2]\.py", "reason": "neg class"}]}
         custom_unless = {**pol, "deny": [*pol["deny"], {"id": "TK-TEST-UNLESS", "class": "shell",
                                                         "pattern": r"black src/m_[0-9]{2}\.py",
                                                         "unless": r"m_10\.py", "reason": "unless rep"}]}
         custom_from = {**pol, "deny": [*pol["deny"], {"id": "TK-TEST-FROM", "class": "shell", "from": "untrusted",
                                                       "pattern": r"black src/m_[0-9]+\.py", "reason": "untrusted"}]}
-        for backend in (None, "regex"):
-            for pack, rid in ((custom_42, "TK-TEST-42"), (custom_bare, "TK-TEST-BARE"),
-                              (custom_unless, "TK-TEST-UNLESS")):
+        custom_quoted = {**pol, "deny": [*pol["deny"], {"id": "TK-TEST-QUOTED", "class": "shell",
+                                                        "pattern": r"demo-marker", "unless": r"demo-safe",
+                                                        "reason": "quoted cap"}]}
+        cmd_quoted = "for f in " + " ".join(f"src/m_{i}.py" for i in range(100)) + \
+            '; do black "$f" && git commit -m "format $f" "$f"; done; echo demo-marker demo-safe'
+        for backend in BACKENDS:
+            for pack, rid, cmd in (
+                (custom_42, "TK-TEST-42", cmd_1k),
+                (custom_bare, "TK-TEST-BARE", cmd_1k),
+                (custom_cls, "TK-TEST-CLS", cmd_1k),
+                (custom_neg, "TK-TEST-NEG", cmd_1k),
+                (custom_unless, "TK-TEST-UNLESS", cmd_1k),
+                (custom_quoted, "TK-TEST-QUOTED", cmd_quoted),
+            ):
                 with self.subTest(backend=backend, custom=rid):
-                    d = Engine(pack, backend).decide("Bash", {"command": cmd_1k})
-                    self.assertEqual(d["verdict"], "deny")
-                    self.assertIn(rid, d["rule_ids"])
-            with self.subTest(backend=backend, custom="TK-TEST-FROM"):
-                d = Engine(custom_from, backend).decide(
-                    "Bash", {"command": cmd_1k}, untrusted=lambda s, _: ["m_42"] if "m_42" in s else [])
-                self.assertEqual(d["verdict"], "deny")
-                self.assertIn("TK-TEST-FROM", d["rule_ids"])
-            e = Engine(pol, backend)
-            cases = [
-                ("id_ed25519", "for f in " + " ".join(f"id_ed{i:05d}" for i in range(20)) + ' id_ed25519; do cat "$f"; done'),
-                ("models_h5", "for f in " + " ".join(f"models/foo.h{i}" for i in range(10)) + '; do rm "$f"; done'),
-                ("rm_root", "for f in " + " ".join(f"src/m_{i}.py" for i in range(20)) + " / " +
-                            " ".join(f"src/m_{i}.py" for i in range(20, 40)) + '; do rm -rf "$f"; done'),
-                ("cmd_pos", "for c in " + " ".join(f"python{i}" for i in range(10)) +
-                            '; do "$c" -c "import os; os.system(\'rm -rf /\')"; done'),
-                ("redir_exec", "for f in " + " ".join(f"f{i}" for i in range(16)) +
-                               '; do echo "rm -rf /" > "$f"; done; bash f12'),
-                ("budget_1867", "for f in " + " ".join(f"a{i}" for i in range(1867)) + "; do echo $f; ls $f; cat $f; done"),
-            ]
-            for label, cmd in cases:
-                with self.subTest(backend=backend, case=label):
-                    got = e.decide("Bash", {"command": cmd})
-                    want = e.decide("Bash", {"command": cmd}, _fold=False)
+                    eng = Engine(pack, backend)
+                    got = eng.decide("Bash", {"command": cmd})
+                    want = eng.decide("Bash", {"command": cmd}, _fold=False)
                     self.assertEqual(got["verdict"], want["verdict"])
                     self.assertEqual(got["rule_ids"], want["rule_ids"])
-                    self.assertEqual(got.get("unread"), want.get("unread"))
+                    self.assertEqual(got["verdict"], "deny")
+                    self.assertIn(rid, got["rule_ids"])
+            with self.subTest(backend=backend, custom="TK-TEST-FROM"):
+                eng = Engine(custom_from, backend)
+                u = lambda s, _: ["m_42"] if "m_42" in s else []
+                got = eng.decide("Bash", {"command": cmd_1k}, untrusted=u)
+                want = eng.decide("Bash", {"command": cmd_1k}, untrusted=u, _fold=False)
+                self.assertEqual((got["verdict"], got["rule_ids"]), (want["verdict"], want["rule_ids"]))
+                self.assertIn("TK-TEST-FROM", got["rule_ids"])
+            cases = [
+                ("single_kill_pgrep", 'for f in x86 x12 x80 x33 x04 x91 x52 x34 x41 x00; do kill "$f" && pgrep "$f"; done'),
+                ("single_gh_api", 'for v in v0 v1 v2 v3 v4 v5 v6 v7 v8 v9; do gh api -X DELETE /$v/repos/acme/app; done'),
+                ("single_rm", 'for f in a0 a1 a2 a3 a4 a5 a6 a7 a8 a9; do rm "$f"; done'),
+                ("single_read", 'for f in a0 a1 a2 a3 a4 a5 a6 a7 a8 a9; do read "$f"; done'),
+                ("pushd_rm", 'for d in f714 f970 f713 f435 f976 f213 f908 f612 f404 f12; do pushd "$d"; rm -rf .; done'),
+                ("budget_cp_2200", "for f in " + " ".join(f"f{i}" for i in range(2200)) + "; do cp $f /tmp/b/; done"),
+                ("budget_git_2600", "for f in " + " ".join(f"f{i}" for i in range(2600)) + "; do git add $f; done"),
+                ("budget_1867", "for f in " + " ".join(f"a{i}" for i in range(1867)) + "; do echo $f; ls $f; cat $f; done"),
+                ("gh_a11y", "for g in " + " ".join(f"a{i}{i}y" for i in range(10)) + '; do gh "$g" status; done'),
+                ("wrangler_r2", "for g in " + " ".join(f"r{i}" for i in range(10)) + '; do wrangler "$g" bucket list; done'),
+                ("wrangler_d1", "for g in " + " ".join(f"d{i}" for i in range(10)) + '; do wrangler "$g" list; done'),
+                ("wrapper_env", "for w in " + " ".join(f"py{i}" for i in range(10)) + '; do env "$w" --version; done'),
+                ("wrapper_timeout", "for w in " + " ".join(f"py{i}" for i in range(10)) + '; do timeout 5 "$w" --version; done'),
+                ("wrapper_nohup", "for w in " + " ".join(f"py{i}" for i in range(10)) + '; do nohup "$w" --version; done'),
+                ("wrapper_exec", "for w in " + " ".join(f"py{i}" for i in range(10)) + '; do exec "$w" --version; done'),
+                ("wrapper_xargs", "for w in " + " ".join(f"py{i}" for i in range(10)) + '; do xargs "$w"; done'),
+                ("nested_sh", "for f in " + " ".join(f"a{i}" for i in range(10)) + '; do sh -c \'echo "$1"\' _ "$f"; done'),
+                ("models_h5", "for f in " + " ".join(f"models/foo.h{i}" for i in range(10)) + '; do rm "$f"; done'),
+            ]
+            for pname, pack in (("dev", pol), ("strict", strict)):
+                e = Engine(pack, backend)
+                for label, cmd in cases:
+                    with self.subTest(backend=backend, pack=pname, case=label):
+                        got = e.decide("Bash", {"command": cmd})
+                        want = e.decide("Bash", {"command": cmd}, _fold=False)
+                        self.assertEqual(got["verdict"], want["verdict"])
+                        self.assertEqual(got["rule_ids"], want["rule_ids"])
+                        self.assertEqual(got.get("unread"), want.get("unread"))
+        # Direct structural guards: exact parse work accounting, mentions, reserved names, wrappers, nested shells, and \sin\s
+        wf, wu = [0], [0]
+        cmd_work = "for f in " + " ".join(f"src/m_{i}.py" for i in range(200)) + '; do echo "$f"; done'
+        shell.analyse(cmd_work, work=wf, fold=True)
+        shell.analyse(cmd_work, work=wu, fold=False)
+        self.assertEqual(wf[0], wu[0])
+        cmd_mention = 'true d12; for f in ' + " ".join(f"d{i}" for i in range(10, 20)) + '; do echo "$f"; done'
+        pm = shell.analyse(cmd_mention, fold=True)
+        self.assertTrue(any(c["argv"] == ["echo", "d12"] for c in pm[0]))
+        for word_list, target in (
+            ([f"a{i}{i}y" for i in range(10)], "a11y"),
+            ([f"s{i}-setuidgid" for i in range(10)], "s6-setuidgid"),
+            ([f"proxychains{i}" for i in range(10)], "proxychains4"),
+            ([f"unlz{i}" for i in range(10)], "unlz4"),
+            ([f"d{i}" for i in range(10)], "d1"),
+            ([f"r{i}" for i in range(10)], "r2"),
+        ):
+            p_res = shell.analyse("for x in " + " ".join(word_list) + '; do echo "$x"; done', fold=True)
+            self.assertTrue(any(c["argv"] == ["echo", target] for c in p_res[0]), target)
+        for unsafe_cmd in (
+            "for w in " + " ".join(f"py{i}" for i in range(10)) + '; do "$w" --version; done',
+            "for w in " + " ".join(f"py{i}" for i in range(10)) + '; do env "$w" --version; done',
+            "for w in " + " ".join(f"py{i}" for i in range(10)) + '; do timeout 5 "$w" --version; done',
+            "for f in " + " ".join(f"a{i}" for i in range(10)) + '; do sh -c \'echo "$1"\' _ "$f"; done',
+            "for d in " + " ".join(f"d{i:03d}" for i in range(10)) + '; do pushd "$d"; done',
+            "for f in " + " ".join(f"m_{i}.py" for i in range(10)) + '; do git commit -m "format $f" "$f"; done',
+        ):
+            pu = shell.analyse(unsafe_cmd, fold=True)
+            self.assertTrue(pu[5]["fold_unsafe"], unsafe_cmd)
+        for ws in ("\t", "\n"):
+            p_ws = shell.analyse(f'git commit -m "x;for f in{ws}$HOME/demo; do echo $f; done"', fold=False)
+            raw_loops = [h for line in p_ws[1] for h in engine._LOOP.findall(line) if engine._LOOP_META.search(h)]
+            fast_loops = [h for line in p_ws[1] if "in" in line and engine._LOOP_META.search(line) and
+                          engine._IN_WS.search(line) for h in engine._LOOP.findall(line) if engine._LOOP_META.search(h)]
+            self.assertEqual(fast_loops, raw_loops)
+            self.assertTrue(raw_loops)
+
+    def test_fold_reserved_covers_policy2_literals(self):
+        """Every digit-bearing literal token in tracekit/policy2/*.py and grammars/*.json must stay in _FOLD_RESERVED."""
+        policy2_dir = os.path.dirname(shell.__file__)
+        tok_re = re.compile(r"[A-Za-z](?:[A-Za-z0-9_-]|[.](?![.0-9]))*")
+        hex_esc = re.compile(r"\\(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8})")
+        id_digit_cls = re.compile(r"([A-Za-z][A-Za-z0-9_-]*)\[([0-9-]+)\]\??([A-Za-z]*)")
+        bracket_cls = re.compile(r"\[(?:\\.|[^\]\\])*\]")
+        found = {"tbz\x01"}
+        for path in sorted(glob.glob(os.path.join(policy2_dir, "*.py"))):
+            with open(path, encoding="utf-8") as f:
+                tree = ast.parse(f.read(), filename=path)
+            skip = set()
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if node.body and isinstance(node.body[0], ast.Expr) and \
+                            isinstance(node.body[0].value, ast.Constant) and isinstance(node.body[0].value.value, str):
+                        skip.add(id(node.body[0].value))
+                if isinstance(node, ast.Assign) and \
+                        any(isinstance(t, ast.Name) and t.id == "_FOLD_RESERVED" for t in node.targets):
+                    for sub in ast.walk(node.value):
+                        skip.add(id(sub))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in skip:
+                    val = node.value
+                    if not any(c.isdigit() for c in val):
+                        continue
+                    cleaned = hex_esc.sub(" ", val)
+                    for pre, _, suf in id_digit_cls.findall(cleaned):
+                        for s in ((pre + "0", pre + "0" + suf) if suf else (pre + "0",)):
+                            if shell._FOLD_OK.match(s):
+                                found.add(s.lower().translate(shell._DIGIT_MASK))
+                    cleaned = bracket_cls.sub(" ", cleaned)
+                    for tok in tok_re.findall(cleaned):
+                        if any(c.isdigit() for c in tok) and shell._FOLD_OK.match(tok) and not tok.startswith("TK-"):
+                            found.add(tok.lower().translate(shell._DIGIT_MASK))
+
+        def walk_gram(obj):
+            if isinstance(obj, str):
+                s = obj.lstrip("!-")
+                if any(c.isdigit() for c in s) and shell._FOLD_OK.match(s):
+                    found.add(s.lower().translate(shell._DIGIT_MASK))
+            elif isinstance(obj, list):
+                for x in obj:
+                    walk_gram(x)
+            elif isinstance(obj, dict):
+                for k, v in obj.items():
+                    if k == "source":
+                        continue
+                    ks = k.lstrip("!-")
+                    if any(c.isdigit() for c in ks) and shell._FOLD_OK.match(ks):
+                        found.add(ks.lower().translate(shell._DIGIT_MASK))
+                    walk_gram(v)
+
+        for path in sorted(glob.glob(os.path.join(policy2_dir, "grammars", "*.json"))):
+            with open(path, encoding="utf-8") as f:
+                walk_gram(json.load(f))
+        missing = sorted(found - shell._FOLD_RESERVED)
+        self.assertEqual(missing, [], f"Missing digit-bearing literals in shell._FOLD_RESERVED: {missing}")
 
     @pytest.mark.serial
     def test_a_long_loop_over_a_long_pipeline_decides_within_the_parse_budget(self):

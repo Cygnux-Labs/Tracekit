@@ -1496,10 +1496,27 @@ _FOLD_OK = re.compile(r"^[A-Za-z](?:[A-Za-z0-9_-]|[./](?![./0-9]))*$")
 _FOLD_TOK = re.compile(r"[A-Za-z][A-Za-z0-9_./-]*[0-9][A-Za-z0-9_./-]*")
 _PLAIN_LOOP_RUN = re.compile(r"(?:[A-Za-z0-9_./+-]+(?=[ \t;\n])[ \t]*)+")
 _FOLD_RESERVED = frozenset({
-    "ps\x01", "k\x01s", "microk\x01s", "microk\x01s.kubectl", "ksh\x01\x01",
-    "open\x01", "popen\x01", "a\x01a", "bunzip\x01", "bzip\x01", "dos\x01unix",
-    "lz\x01", "md\x01", "md\x01sum", "pip\x01", "python\x01", "s\x01", "s\x01cmd", "s\x01api",
-    "sha\x01sum", "sha\x01\x01\x01sum", "sqlite\x01", "mp\x01", "woff\x01",
+    "a\x01\x01y", "a\x01a", "argv\x01", "as-pid-\x01", "atan\x01", "authorized_keys\x01", "aws-sigv\x01", "b\x01sum",
+    "base\x01\x01", "bunzip\x01", "bypass-\x01fa", "bz\x01", "bzip\x01", "capture\x01", "capture\x01e", "d\x01",
+    "diff\x01", "dns-ipv\x01-addr", "dos\x01unix", "expand-aws-sigv\x01", "expand-dns-ipv\x01-addr",
+    "expand-expect\x01\x01\x01-timeout", "expand-hostpubmd\x01", "expand-hostpubsha\x01\x01\x01", "expand-krb\x01",
+    "expand-oauth\x01-bearer", "expand-proxy-tls\x01\x01-ciphers", "expand-socks\x01",
+    "expand-socks\x01-gssapi-service", "expand-socks\x01-hostname", "expand-socks\x01a", "expand-tls\x01\x01-ciphers",
+    "expect\x01\x01\x01-timeout", "expm\x01", "files\x01-from", "fprint\x01", "google-re\x01", "gpg\x01",
+    "gpiimme\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01", "hostpubmd\x01", "hostpubsha\x01\x01\x01", "html\x01text",
+    "http\x01", "http\x01-only", "http\x01-prior-knowledge", "id_ed\x01\x01\x01\x01\x01", "inet\x01-only", "ip\x01",
+    "ipv\x01", "k\x01s", "known_hosts\x01", "krb\x01", "ksh\x01\x01", "l\x01", "latin-\x01", "log\x01", "log\x01\x01",
+    "log\x01p", "lz\x01", "md\x01", "md\x01sum", "microk\x01s", "microk\x01s.kubectl", "mkfs.ext\x01", "mp\x01",
+    "no-\x01way", "no-bypass-\x01fa", "no-diff\x01", "no-ipv\x01", "no-post\x01\x01\x01", "no-proxy-http\x01",
+    "no-sha\x01-name", "no-socks\x01-basic", "no-socks\x01-gssapi", "no-socks\x01-gssapi-nec", "no-use-http\x01",
+    "no-utf\x01", "no-zdiff\x01", "o\x01", "oauth\x01-bearer", "open\x01", "p\x01\x01", "pip\x01", "policy\x01",
+    "popen\x01", "popen\x01e", "post\x01\x01\x01", "proxy\x01", "proxy-http\x01", "proxy-tls\x01\x01-ciphers",
+    "proxy-tlsv\x01", "proxychains\x01", "ps\x01", "python\x01", "r\x01", "re\x01", "round_\x01\x01up", "s\x01",
+    "s\x01-setuidgid", "s\x01.amazonaws.com", "sha\x01\x01\x01", "sha\x01\x01\x01sum", "sha\x01-name", "sha\x01sum",
+    "socks\x01", "socks\x01-basic", "socks\x01-gssapi", "socks\x01-gssapi-nec", "socks\x01-gssapi-service",
+    "socks\x01-hostname", "socks\x01a", "sqlite\x01", "sslv\x01", "t\x01", "tbz\x01", "tls\x01\x01-ciphers",
+    "tlsv\x01", "unlz\x01", "use-http\x01", "use-pep\x01\x01\x01", "utf\x01", "utf-\x01", "v\x01", "v\x01-pool-size",
+    "woff\x01", "zdiff\x01",
 })
 
 
@@ -1531,10 +1548,11 @@ def _fold_loop_values(values, mentioned):
             continue
         if sk != v and b is None and v not in mentioned and _FOLD_OK.match(v):
             sk_low = sk.lower()
-            base = sk_low.rsplit("/", 1)[-1]
+            segs = sk_low.split("/")
+            base = segs[-1]
             ext = base.rsplit(".", 1)[-1] if "." in base else ""
-            if not (sk_low in _FOLD_RESERVED or base in _FOLD_RESERVED or ext in _FOLD_RESERVED or
-                    ("/" in sk_low and "v\x01" in sk_low.split("/"))):
+            if not (sk_low in _FOLD_RESERVED or ext in _FOLD_RESERVED or
+                    any(seg in _FOLD_RESERVED for seg in segs)):
                 is_new = v not in seen_all
                 seen_all.add(v)
                 gh = 1 if in_head and v not in seen_head else 0
@@ -1611,7 +1629,7 @@ def analyse(command, persistent_target=None, readings=True, work=None, downloads
            # left them out
            "pieces": pieces, "piece_lines": [], "piece_batches": [], "piece_work": 0, "pieces_cut": False,
            "located": located, "located_read": False,
-           "fold": fold, "folded": False, "fold_unsafe": False, "folded_mixed": False}
+           "fold": fold, "folded": False, "fold_unsafe": False, "folded_mixed": False, "fold_ratio": 1.0}
     # A literal can become an arithmetic variable name on the same line. Read
     # substitutions inside its array index when that line has an arithmetic
     # evaluation context; bash re-expands that index while evaluating it.
@@ -1736,7 +1754,7 @@ def analyse(command, persistent_target=None, readings=True, work=None, downloads
             blank = {i for indexes, step in data_steps if step.get("cut") for i in indexes}
             ctx["kept"] += _lines_without(["" if i in blank else w for i, w in enumerate(words)], progs,
                                           {i: t for i, t in gone.items() if i not in blank})
-    if ctx["folded"] and (ctx["files"] or ctx["ifs_values"] or ctx["functions"] or (ctx["pieces_cut"] and ctx["folded_mixed"])):
+    if ctx["folded"] and (ctx["files"] or ctx["ifs_values"] or ctx["functions"] or ctx["pieces_cut"]):
         ctx["fold_unsafe"] = True
     code, at = [], 0
     for a, b in sorted(ctx["cut"]):   # each cut a space, so the text on either side doesn't join
@@ -2328,7 +2346,8 @@ def _learned(ctx):
             "functions": list(ctx["functions"]), "given": {k: list(v) for k, v in ctx["given"].items()},
             "pieces": bool(ctx.get("piece_lines")) and not ctx.get("pieces_cut"), "pieces_cut": ctx.get("pieces_cut", False),
             "appended": list(ctx.get("appended", ())), "globs": ctx["globopts"], "placed": ctx["placed"],
-            "programs": ctx["programs"], "folded": ctx.get("folded", False), "fold_unsafe": ctx.get("fold_unsafe", False)}
+            "programs": ctx["programs"], "folded": ctx.get("folded", False),
+            "fold_unsafe": ctx.get("fold_unsafe", False), "fold_ratio": ctx.get("fold_ratio", 1.0)}
 
 
 def analyse_argv(argv, readings=True, work=None, downloads=False):
@@ -4199,7 +4218,8 @@ class _Parser:
         splitting can't be told, nor one any reading of the line may give another value: reassigned), quoted, or one
         bash neither splits nor globs."""
         m = _PLAIN_VARIABLE.fullmatch(p)
-        if not m or self.ctx["any_set"] or self.ctx["ifs_named"] or m.group(1) in self.ctx["reassigned"]:
+        if not m or self.ctx["any_set"] or self.ctx["ifs_named"] or m.group(1) in self.ctx["reassigned"] or \
+                m.group(1) in self.fold_info:
             return None
         v = self.known.get(m.group(1), ())
         return v[0] if len(v) == 1 and (p.quoted or not _SPLIT_OR_GLOB.search(v[0])) else None
@@ -5138,10 +5158,15 @@ class _Parser:
         # and with each name a bracket pattern can make (possible, as the empty readings: `cat key[s]` may be `cat keys`)
         self.ctx["more"] |= self.ctx["readings"] and globbed   # (a name a pattern makes, below)
         if combos or any(slots) or (globbed and self.ctx["readings"]):
-            if slots and slots[0] and any(isinstance(p, tuple) and p[0] in self.fold_info for p in slots[0]):
-                self.ctx["fold_unsafe"] = True
-            if combos and any(isinstance(p, tuple) and p[0] in self.fold_info for s in slots if s for p in s):
-                self.ctx["fold_unsafe"] = True
+            folded_slots = {i for i, s in enumerate(slots) if s and
+                            any(isinstance(p, tuple) and p[0] in self.fold_info for p in s)}
+            if folded_slots:
+                if combos or any(k in folded_slots for k in (0, *_programs(words, cmds))) or \
+                        any(any(isinstance(p, str) and " " in p for p in slots[i]) for i in folded_slots) or \
+                        any(c["argv"][0] in ("cd", "pushd", "popd", "ln") or
+                            c["argv"][0] in _VARIABLE_SETTING_BUILTINS or c["argv"][0] == "getopts" or
+                            _sets_with_v(c["argv"]) for c in cmds):
+                    self.ctx["fold_unsafe"] = True
             extra = itertools.chain(  # built one at a time, each charged (below) before the next; None: a word gone
                 ((None, texts, 1, 1, 0, 0) for texts in combos),   # (each with the loop values it reads, None for no value's)
                 ((env, [w if t is None else None if not t and a else t for t, w, a in zip(texts, words, alones)],
@@ -5191,8 +5216,17 @@ class _Parser:
                                                                 for f, i in zip(alt, kept)])
                     if dist > 1:
                         self.charge((self.ctx["work"][0] - w0) * (dist - 1))
+                    progs = _programs(alt, more)
+                    if folded_slots:
+                        folded_alt = {j for j, ki in enumerate(kept) if ki in folded_slots}
+                        folded_vals = {alt[j] for j in folded_alt}
+                        if any(j in folded_alt for j in progs) or \
+                                any(c["word"] in folded_vals or c["argv"][0] in ("cd", "pushd", "popd", "ln") or
+                                    c["argv"][0] in _VARIABLE_SETTING_BUILTINS or c["argv"][0] == "getopts" or
+                                    _sets_with_v(c["argv"]) for c in more):
+                            self.ctx["fold_unsafe"] = True
                     cmds += more
-                    self.progs += [idx[kept[j]] for j in _programs(alt, more)]
+                    self.progs += [idx[kept[j]] for j in progs]
         # and a redirection's target as bash opens it with each literal a known variable in it may hold, with the words
         # that read only those variables in the same reading (`for f in a ~/.bashrc; do echo … >> "$f"; done` writes
         # ~/.bashrc): one reading a value, joined with the other commands' readings of it (flush's pieces), not each
@@ -5439,9 +5473,17 @@ class _Parser:
                         mentioned.update(_FOLD_TOK.findall(after))
                     folded = _fold_loop_values(vals, mentioned)
                 if folded is not None:
-                    self.known[name], self.fold_info[name], mixed = folded
+                    out_vals, out_weights, mixed = folded
+                    self.known[name], self.fold_info[name] = out_vals, out_weights
                     self.ctx["folded"] = True
                     self.ctx["folded_mixed"] |= mixed
+                    orig_chars = sum(len(v) * w[0] for v, w in zip(out_vals, out_weights))
+                    kept_chars = sum(len(v) for v in out_vals) or 1
+                    ratio = max(len(vals) / len(out_vals), orig_chars / kept_chars)
+                    if mixed or len({re.sub(r"\x01+", "\x01", v.translate(_DIGIT_MASK)) for v in out_vals}) > 1:
+                        ratio = max(ratio, float(max(w[0] for w in out_weights)))
+                    if ratio > self.ctx["fold_ratio"]:
+                        self.ctx["fold_ratio"] = ratio
                 else:
                     self.known[name] = vals   # select sets it to nothing on a reply that picks no item
                     self.fold_info.pop(name, None)

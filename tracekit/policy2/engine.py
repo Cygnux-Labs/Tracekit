@@ -586,7 +586,7 @@ class Engine:
         if cls == "a2a" and fields.get("unreadable"):
             hits["deny"].append("TK-A2A-NAME")   # a name with spellings its rules can't see (classes.a2a_fields)
         parsed, oversize, on_parse_error = ([], [], [], [], []), [], self.policy.get("on_parse_error", "ask")
-        cause, pieces_read, folded = None, False, False
+        cause, pieces_read, folded, parse_end, fold_ratio = None, False, False, 0, 1.0
         work, deadline = _budget or ([0], [REGEX_TIMEOUT_S])   # (shell.charge; _backend)
         nondeterministic = False
         if cls == "browser" and isinstance(tool, str) and tool in source_reader.CELLS:
@@ -641,7 +641,9 @@ class Engine:
                     (isinstance(command, str) and "for " in command) or
                     (isinstance(command, list) and any(isinstance(c, str) and "for " in c for c in command)))
                 parsed, unread = self._parse(args, command, work, fallback=not _hidden, pieces=_pieces, fold=try_fold)
+                parse_end = work[0]
                 folded = bool(parsed and parsed[5:] and parsed[5].get("folded"))
+                fold_ratio = parsed[5].get("fold_ratio", 1.0) if folded else 1.0
                 if folded and parsed[5].get("fold_unsafe"):
                     return self.decide(tool, args, cls, untrusted, _hidden, _budget, _pieces, labels, _fold=False)
                 if _hidden and unread:   # (the parser can't read it as a command)
@@ -930,12 +932,15 @@ class Engine:
         written = [x for x in self._of[cls, "deny"] if x.rid in hits["deny"]] if hits["deny"] else []
         same = len(parsed) > 5 and not parsed[5]["more"]
         if folded and (finds_called or untrusted_skipped or (hits["deny"] and not same) or
+                       spent or work[0] > shell.MAX_WORK or
+                       parse_end + (work[0] - parse_end) * fold_ratio > shell.MAX_WORK or
                        (not nondeterministic and not hits["deny"] and not hits["ask"] and work[0] <= shell.MAX_WORK and
                         bool(shell.hidden_commands(parsed[0], parsed[2]))) or
                        self._fold_needs_unfold(rules, self._of[cls, "when"], memo, args, fields, parsed, name, low_name,
                                                deadline, work, gate, finds,
                                                {r for sec in SECTIONS for r in hits[sec]} | {r for _, r in cond} | exempted,
-                                               in_set)):
+                                               in_set) or
+                       parse_end + (work[0] - parse_end) * fold_ratio > shell.MAX_WORK):
             return self.decide(tool, args, cls, untrusted, _hidden, _budget, _pieces, labels, _fold=False)
         if is_shell and on_parse_error == "ask" and written and not nondeterministic and not _hidden and not same \
                 and (not isinstance(command, str) or _SECOND.search(command)):
@@ -1765,6 +1770,7 @@ def joined_readings(parts):
     if all(len(p) > 5 for p in parts):
         learned = [p[5] for p in parts]
         out.append({k: (any(d[k] for d in learned) if isinstance(learned[0][k], bool) else
+                        max(d[k] for d in learned) if isinstance(learned[0][k], (int, float)) else
                         set().union(*(d[k] for d in learned)) if isinstance(learned[0][k], set) else
                         _merged(d[k] for d in learned) if isinstance(learned[0][k], dict) else
                         [x for d in learned for x in d[k]]) for k in learned[0]})
@@ -6771,6 +6777,7 @@ def _asks_help(argv):
 
 # the effects that name no file the line writes (what a held line holds, a word a program only names): not TARGET subjects
 _LOOP_META = re.compile(r"[$`*?[]")
+_IN_WS = re.compile(r"\sin\s")
 _NOT_ACTED_ON = ("ROOT_TARGET:", "SAFE_MODE_TARGET:", "INTO_TARGET:", "TREE_TARGET:", "WORKTREE_TARGET:", "NAMED_TARGET:",
                  "INSIDE_TARGET:")
 
@@ -6856,7 +6863,7 @@ def _tracekit(parsed, finds, work):
             {"read": read, "list": listed, "deep": deep}["deep" if feeds or c["glob"] else kind].extend(at(named, bases))
         act += [] if c.get("data_stdin") else c["stdin"]
     # a loop over literal words is read in its body already (shell.py knows the variable's values there)
-    loops = [h for line in parsed[1] if " in " in line and _LOOP_META.search(line)
+    loops = [h for line in parsed[1] if "in" in line and _LOOP_META.search(line) and _IN_WS.search(line)
              for h in _LOOP.findall(line) if _LOOP_META.search(h)]
     (deep if roams else act).extend(at(loops))
     reads, private = set(learned["read"]) if learned else set(), _private(learned, commands, "\n".join(act))
@@ -6951,13 +6958,18 @@ class TracekitGate:
         texts = [" ".join(c["argv"]) for c in commands] + parsed[2] + parsed[3] + [
             t for t in _effects(parsed, work) if not t.startswith(_NOT_ACTED_ON)] + [
             s for c in commands for s in c["stdin"]] + [
-            h for line in parsed[1] if " in " in line and _LOOP_META.search(line)
+            h for line in parsed[1] if "in" in line and _LOOP_META.search(line) and _IN_WS.search(line)
             for h in _LOOP.findall(line) if _LOOP_META.search(h)]
         blob = "\n".join(dict.fromkeys(texts))
         if len(blob) * 8 > MAX_SUBJECT:
             return True
         folded = blob if blob.isascii() else unicodedata.normalize("NFKC", blob)
         low = folded.casefold()
+        if len(parsed) > 5 and parsed[5].get("folded") and len(blob) * 8 * parsed[5].get("fold_ratio", 1.0) > MAX_SUBJECT and (
+                "~" in low or shell._GLOB.search(low) or
+                any(a in ("-C", "--directory") or a.startswith(("-C", "--directory="))
+                    for c in commands for a in c["argv"][1:])):
+            return True
         if shell._GLOB.search(low) and (any(map(low.__contains__, _GLOB_UNDER)) or
                                         any(c["argv"][0] in _NAVIGATE for c in commands)):
             return True
