@@ -1612,7 +1612,9 @@ class ProofTest(unittest.TestCase):
             {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]}])
         self._record_session(prompt="Fix calc.py and update README.md.", steps=steps, final_text="Done.")
         scope = self._findings(proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect))["scope"]
-        self.assertEqual((scope["status"], scope["named_not_in_pr"]), ("partial", ["readme.md"]))
+        # information, not a downgrade: an ask may name a file only to read it
+        self.assertEqual((scope["status"], scope["named_not_in_pr"]), ("present", ["readme.md"]))
+        self.assertIn("the ask names `readme.md`, which the PR does not change", scope["summary"])
 
     def test_tests_are_partial_when_a_file_was_written_after_the_last_passing_run(self):
         steps = [
@@ -1623,6 +1625,16 @@ class ProofTest(unittest.TestCase):
         tests = self._findings(proof.build(self.cfg, connect=self._connect))["tests"]
         self.assertEqual((tests["status"], tests["stale"]), ("partial", ["test"]))
         self.assertIn("written after the last passing test", tests["summary"])
+
+    def test_a_checks_own_side_effects_do_not_make_it_stale(self):
+        steps = [
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed",
+             "workspace": [_ws_change("created", ".pytest_cache/README.md")]},   # observed after the result
+        ]
+        self._record_session(prompt="Fix calc.py.", steps=steps, final_text="Done.")
+        tests = self._findings(proof.build(self.cfg, connect=self._connect))["tests"]
+        self.assertEqual((tests["status"], tests["stale"]), ("present", []))
 
     def test_tests_are_missing_when_shell_calls_ran_no_check_and_inconclusive_without_shell(self):
         self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "ls -la"}}], final_text="Done.")
@@ -1767,6 +1779,10 @@ class ProofTest(unittest.TestCase):
         self.assertNotIn("# edited", md)
         # nothing is graded from a dropped opening: the three shell calls are unread now
         self.assertEqual(doc["runs"][0]["commands"]["shell_total"], 1)
+        tests = self._findings(doc)["tests"]
+        self.assertEqual((tests["status"], tests["confidence"], tests["last"]), ("present", "medium", {"lint": "passed"}))
+        self.assertIn("3 calls with arguments not opened", tests["summary"])
+        self.assertIn("Tests: claimed present (high), the records support present (medium)", doc["packet"]["claimed_more"])
 
     def test_a_proof_json_that_claims_more_than_the_records_support_is_said(self):
         out, trust, repo, rng = self._packet()

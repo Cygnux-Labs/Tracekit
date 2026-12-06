@@ -1439,14 +1439,18 @@ def _prompt_seqs(records):
 
 def _written(records, opened):
     """(effect paths, call paths, writes): `{path: seq}` of the opened `workspace.effect` paths (observed on disk) and of the
-    opened file-writing calls' paths (what the agent asked for), and the run_seq of every write the signed records show,
-    opened or not. `unnamed`: effect records whose paths were not opened."""
+    opened file-writing calls' paths (what the agent asked for), and the run_seq of the call that made each write the signed
+    records show, opened or not (an effect belongs to the call it was observed for, so a check's own side effects, such as
+    a cache it wrote, come after nothing). `unnamed`: effect records whose paths were not opened."""
     effects, calls, writes, unnamed = {}, {}, [], 0
+    decided = {(r["event"].get("data") or {}).get("tool_use_id"): r["event"]["run_seq"] for r in records
+               if r["event"]["type"] == "policy.decision"}
     for rec in records:
         e, d = rec["event"], rec["event"].get("data") or {}
         if e["type"] == "ext" and d.get("name") == "workspace.effect" and isinstance(d.get("changes"), list):
-            writes.append(e["run_seq"])
-            kept = opened.get(e["run_seq"])
+            if d["changes"]:
+                writes.append(decided.get(d.get("tool_call_id"), e["run_seq"]))
+            kept =opened.get(e["run_seq"])
             paths = kept.get("paths") if isinstance(kept, dict) else None
             if isinstance(paths, list) and len(paths) == len(d["changes"]):
                 effects.update({p: e["run_seq"] for p in paths if isinstance(p, str) and p})
@@ -1503,7 +1507,7 @@ def _scope_finding(runs, pr_files):
     named = sorted({n for r in runs for s in _prompt_seqs(r["records"]) if isinstance(r["opened"].get(s), str)
                     for n in _named_files(r["opened"][s])})
     not_in_pr = [n for n in named if not any(_norm_rel(f).lower().endswith(n.lower()) for f in pr_files)]
-    status = "missing" if not hit else "partial" if unwritten or not_in_pr else "present"
+    status = "missing" if not hit else "partial" if unwritten else "present"
     conf = "high" if not unnamed and effects and (seen_by_effect == hit) else "medium"
     bits = [f"{len(hit)} of {len(pr_files)} PR files written by a run"]
     if unwritten:
@@ -1512,7 +1516,7 @@ def _scope_finding(runs, pr_files):
         bits.append(f"{len(outside)} file{'s' * (len(outside) != 1)} written outside the PR: "
                     + ", ".join(_code(f) for f in outside[:MAX_FILES]))
     if not_in_pr:
-        bits.append("the ask names " + ", ".join(_code(f) for f in not_in_pr) + ", not in the PR")
+        bits.append("the ask names " + ", ".join(_code(f) for f in not_in_pr) + ", which the PR does not change")
     return _finding("scope", "Scope", status, conf, "; ".join(bits), seqs, unwritten=unwritten, outside=outside,
                     named_not_in_pr=not_in_pr)
 
@@ -1532,16 +1536,18 @@ def _tests_finding(runs):
                 last_ok[c["fam"]] = c["seq"]
         stale += [fam for fam, seq in last_ok.items() if any(w > seq for w in writes)]
     if not ran:
-        if shell:
+        if shell and not unread:
             return _finding("tests", "Tests", "missing", "medium", "shell calls were captured and no test, lint or build ran")
         return _finding("tests", "Tests", "inconclusive", "low", "no shell command was opened, so no check could be seen"
-                        + (" (arguments not opened)" if unread else ""))
+                        + (f" ({unread} call{'s' * (unread != 1)} with arguments not opened)" if unread else ""))
     last = {fam: st[-1] for fam, st in ran.items()}
     word = ", ".join(f"{fam} {st}" for fam, st in last.items())
     failed = [fam for fam, st in last.items() if st != "passed"]
     if stale:
         word += "; files were written after the last passing " + ", ".join(sorted(set(stale)))
-    return _finding("tests", "Tests", "partial" if failed or stale else "present", "high",
+    if unread:   # an unopened shell call may be a check that failed, or one that ran after these
+        word += f"; {unread} call{'s' * (unread != 1)} with arguments not opened"
+    return _finding("tests", "Tests", "partial" if failed or stale else "present", "medium" if unread else "high",
                     word + " (outcome is the signed result status)", seqs, last=last, stale=sorted(set(stale)))
 
 
