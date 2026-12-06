@@ -47,6 +47,7 @@ from tracekit.locking import lock_file
 from tracekit.signer import rpc_schema
 
 MAX_READ = 1 << 22   # lean: bytes of a transcript one hook reads; the next hook of the session reads on from there
+CALLS = 256   # lean: response call ids kept across reads, so a later-read item is no second use; raise it if a turn makes more
 SEEN = 4096   # Gemini CLI message ids remembered per session: it writes a message again as its tool calls complete
 NO_HOOK = ("write_stdin", "wait")   # Codex tools that fire no PreToolUse (unified_exec/write_stdin.rs:131, code-mode
 # wait_handler.rs:216): no decide to link them to
@@ -134,6 +135,7 @@ def said_since(harness, p, stderr, end=None):
         with open(state[:-len(".json")] + ".lock", "a") as lk:   # parallel hooks of a session read the lines once
             lock_file(lk)
             st = claude_code._load(state) or {}
+            nested = []
             if harness == "cursor":
                 text = p.get("text") if isinstance(p.get("text"), str) else ""
                 said_items = [([said.thought(text)] if ev == "afterAgentThought" else said.text(text), model, "unknown",
@@ -150,6 +152,7 @@ def said_since(harness, p, stderr, end=None):
                     st["paths"] = {previous: cursor} if previous else {}
                 cursor = st["paths"].setdefault(path, {"offset": 0, "seen": []})
                 lines = _read(path, cursor)
+                nested = _nested(lines, cursor["seen"]) if harness == "codex" else []
                 if isinstance(model, str) and model:   # SessionEnd's payload names none: the last response is read there
                     cursor["model"] = model[:128]   # what the signed record keeps: the state file stays small
                 model = cursor.get("model")
@@ -162,7 +165,7 @@ def said_since(harness, p, stderr, end=None):
                               [(items, m.get("model"), "unknown", "qwen chat") for m, items in _qwen(lines, cursor["seen"])]
                               if harness == "qwen" else
                               [(items, m.get("model"), "google", "gemini chat") for m, items in _gemini(lines, cursor["seen"])])
-            if said_items:
+            if said_items or nested:
                 client = claude_code.HookClient(answer_by=end)   # the hook's deadline: the event's own wait follows
                 try:
                     # a SessionEnd records into the run it ends, never into a new one
@@ -176,6 +179,8 @@ def said_since(harness, p, stderr, end=None):
                             # Interpreter's do, but in Code Mode its hooks decide each call exec's JavaScript makes
                             # under an exec-<uuid> id no message names (0.0.61, recorded): it would read as fabricated
                             s(*args, said_only=True)
+                    if harness == "codex":
+                        _send_nested(s, nested, cursor.get("turn") or model, stderr)   # the latest turn's model
                     st["vault"] = s.vault.limit
                 finally:
                     client.close()
@@ -207,7 +212,7 @@ def _read(path, st):
     for line in data[:end].splitlines():
         try:
             e = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):   # not JSON, or nested past what json.loads takes
             continue
         if isinstance(e, dict):
             out.append(e)
@@ -360,17 +365,39 @@ def _codex_nested(item):
     return _codex_tool(call) or False
 
 
+def _tool_use(call_id, tool, args):
+    # coerced: Codex rewrites the model's arguments for PreToolUse; compare the tool, not args
+    return {"id": parsers._id(call_id), "name": tool[:256] or "?", "executed_by": "client",
+            "args_source": "coerced", "args_digest": event_hash({"tool": tool, "args": args})}
+
+
 def _use(item):
     """Describe a Codex call in a model record without exposing its arguments."""
     if not isinstance(item.get("call_id"), str) or not item["call_id"]:
         return None
     mapped = _codex_tool(item)
-    if mapped is None:
-        return None
-    tool, args = mapped
-    # coerced: Codex rewrites the model's arguments for PreToolUse; compare the tool, not args
-    return {"id": parsers._id(item["call_id"]), "name": tool[:256] or "?", "executed_by": "client",
-            "args_source": "coerced", "args_digest": event_hash({"tool": tool, "args": args})}
+    return mapped and _tool_use(item["call_id"], *mapped)
+
+
+def _nested(lines, seen):
+    """The calls a Code Mode `exec` made, as tool uses: the exec call fires no hook, each tool its JavaScript calls does,
+    under an exec-<uuid> id the rollout names only in that call's item_completed event (_codex_nested). Not those
+    that are a response's own call (an MCP call is both), in this read or an earlier one (`seen`)."""
+    ids = [p["call_id"] for e in lines if e.get("type") == "response_item" and isinstance(p := e.get("payload"), dict)
+           and isinstance(p.get("call_id"), str)]
+    own = {*ids, *seen}
+    seen[:] = (seen + ids)[-CALLS:]
+    out = []
+    for e in lines:
+        p = e.get("payload")
+        item = p.get("item") if e.get("type") == "event_msg" and isinstance(p, dict) and p.get("type") == "item_completed" else None
+        try:   # one item that can't be read must not stop the session's recording: the cursor has moved past it
+            mapped = _codex_nested(item) if isinstance(item, dict) else None
+            if mapped and isinstance(item.get("id"), str) and item["id"] and item["id"] not in own:
+                out.append(_tool_use(item["id"], *mapped))
+        except (RecursionError, TypeError, ValueError):   # an unhashable type, a path or arguments the encoders refuse
+            continue
+    return out
 
 
 def _send(s, items, model, record, stderr):
@@ -393,6 +420,16 @@ def _send(s, items, model, record, stderr):
                    **({"exchange_id": xid} if xid else {}))
     except Exception as e:
         print(f"[tracekit] a Codex response was not recorded ({type(e).__name__}: {e})", file=stderr)
+
+
+def _send_nested(s, uses, model, stderr):
+    """Code Mode's calls (_nested) as model_events of tool uses alone: nothing said, only what each decision's id links
+    to."""
+    try:
+        for i in range(0, len(uses), 128):   # the RPC's cap
+            s.send(provider="openai", model=str(model or "unknown")[:128], phase="response", tool_uses=uses[i:i + 128])
+    except Exception as e:
+        print(f"[tracekit] a Codex Code Mode call was not recorded ({type(e).__name__}: {e})", file=stderr)
 
 
 def _gemini(lines, seen):

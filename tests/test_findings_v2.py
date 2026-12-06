@@ -911,8 +911,8 @@ class Bounded(unittest.TestCase):
             {"transcript": "main", "entry": {"type": "user", "cwd": "/w", "message": {"content": "fix src/a.py"}}})
         for i in range(n):
             mid = "m" if one_message else f"m{i}"
-            rec("model.exchange", {"phase": "response", "exchange_id": mid, "tool_uses": [
-                {"id": f"t{i}", "name": "Edit", "executed_by": "client"}]},
+            rec("model.exchange", {"phase": "response", "exchange_id": mid, "content_digest": "sha256:" + "c" * 64,
+                                   "tool_uses": [{"id": f"t{i}", "name": "Edit", "executed_by": "client"}]},
                 {"transcript": "main", "entry": {"type": "assistant", "message": {"id": mid, "content": [
                     {"type": "text", "text": text(i) if callable(text) else text},
                     {"type": "tool_use", "id": f"t{i}", "name": "Edit", "input": {}}]}}})
