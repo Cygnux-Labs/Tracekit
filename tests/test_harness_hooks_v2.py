@@ -8,6 +8,7 @@ distinct and never a default.
 """
 import contextlib
 import glob
+import hashlib
 import io
 import json
 import os
@@ -27,7 +28,7 @@ import pytest
 
 import adapter_contract as ac
 from factories import TOO_DEEP_JSON, no_tomllib
-from tracekit import __version__, agent_hooks, cli, client, doctor, findings_v2, install, parsers
+from tracekit import __version__, agent_hooks, cli, client, doctor, findings_v2, fleet, install, parsers, tips, view
 from tracekit.format.canon import event_hash
 from tracekit.integrations import claude_code, harness_hooks
 from tracekit.policy2.engine import Engine
@@ -1338,6 +1339,91 @@ class Mapping(HarnessCase):
             code, out, err = self.hook("gemini", cases("gemini")[0]["payload"])
         self.assertTrue(any(c.kwargs.get("drop") for c in m.call_args_list))
         self.assertEqual((code, json.loads(out)["decision"]), (2, "deny"))
+
+
+class SessionNotice(HarnessCase):
+    """The notice that the session is recorded, in the shape each app's own documentation gives for text a hook adds
+    to the model's context (claude_code.NOTICE_EVENTS): the signed observe comes first, once per session."""
+    HOOK = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": claude_code.NOTICE}}
+    START = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": claude_code.NOTICE}}
+    # harness: (its first-prompt payload, the reply it gets, its SessionStart payload after a resume, the reply)
+    CASES = {
+        "codex": ({"hook_event_name": "UserPromptSubmit", "prompt": "Fix it."}, HOOK,
+                  {"hook_event_name": "SessionStart", "source": "resume"}, START),
+        "qwen": ({"hook_event_name": "UserPromptSubmit", "prompt": "Fix it.", "submitted_prompt": "Fix it."}, HOOK,
+                 {"hook_event_name": "SessionStart", "source": "resume"}, START),
+        "droid": ({"hook_event_name": "UserPromptSubmit", "prompt": "Fix it."}, HOOK,
+                  {"hook_event_name": "SessionStart", "source": "resume"}, START),
+        "devin": ({"hook_event_name": "UserPromptSubmit", "prompt": "Fix it."}, HOOK, None, None),
+        "gptme": ({"hook_event_name": "SessionStart"}, {"additionalContext": claude_code.NOTICE}, None, None),
+        "codebuddy": ({"hook_event_name": "UserPromptSubmit", "prompt": "Fix it."}, HOOK,
+                      {"hook_event_name": "SessionStart", "source": "resume"}, START),
+        "gemini": ({"hook_event_name": "BeforeAgent", "prompt": "Fix it."},
+                   {"hookSpecificOutput": {"additionalContext": claude_code.NOTICE}},
+                   {"hook_event_name": "SessionStart", "source": "resume"},
+                   {"hookSpecificOutput": {"additionalContext": claude_code.NOTICE}}),
+        "openhands": ({"event_type": "UserPromptSubmit", "message": "Fix it."}, {"additionalContext": claude_code.NOTICE},
+                      None, None),
+        "cursor": ({"hook_event_name": "sessionStart", "source": "startup"}, {"additional_context": claude_code.NOTICE},
+                   None, None),
+    }
+
+    def setUp(self):
+        super().setUp()
+        os.environ.pop(claude_code.NOTICE_OFF)
+        self.frames = []
+
+        def handle(identity, frame):
+            if frame["method"] == "observe":
+                self.frames.append({k: frame[k] for k in ("source", "trust", "value")})
+            return getattr(self.signer, frame.pop("method"))(frame)
+        self.signer = FakeSigner(lambda tool, args: ("allow", []))
+        os.environ["TRACEKIT_SIGNER"] = ac._serve(self, handle)
+
+    def notices(self):
+        return [f for f in self.frames if f["source"] == claude_code.NOTICE_SOURCE]
+
+    def answer(self, harness, payload):
+        sid = f"{harness}-n1"
+        code, out, err = self.hook(harness, dict(payload, session_id=sid, conversation_id=sid, cwd=os.getcwd()))
+        self.assertEqual(code, 0, err)
+        return (json.loads(out) if out else None) or None   # Cursor and Gemini CLI answer {} when they add nothing
+
+    def test_each_app_gets_the_notice_in_its_documented_shape_once_after_its_signed_observe(self):
+        digest = hashlib.sha256(claude_code.NOTICE.encode()).hexdigest()
+        for harness, (first, reply, resumed, resumed_reply) in self.CASES.items():
+            with self.subTest(harness=harness):
+                before = len(self.notices())
+                self.assertEqual(self.answer(harness, first), reply)
+                [seen] = self.notices()[before:]
+                self.assertEqual((seen["trust"], seen["value"]), ("trusted", {"sha256": digest}))
+                if harness not in ("cursor", "gptme"):   # theirs is at each session start
+                    self.assertIsNone(self.answer(harness, first))
+                    self.assertEqual(len(self.notices()), before + 1)
+                if resumed:
+                    self.assertEqual(self.answer(harness, resumed), resumed_reply)
+                    self.assertEqual(len(self.notices()), before + 2)
+
+    def test_an_app_whose_docs_do_not_give_its_hook_context_gets_none(self):
+        for harness, payload in (("cursor", {"hook_event_name": "beforeSubmitPrompt", "prompt": "Fix it."}),
+                                 ("kiro", {"hook_event_name": "UserPromptSubmit", "prompt": "Fix it."}),
+                                 ("cline", {"hook_event_name": "UserPromptSubmit", "userPromptSubmit": {"prompt": "x"}}),
+                                 ("gemini", {"hook_event_name": "SessionStart", "source": "startup"}),
+                                 ("devin", {"hook_event_name": "SessionStart", "source": "resume"}),   # no example
+                                 ("gptme", {"hook_event_name": "PromptObserved", "prompt": "Fix it."}),
+                                 ("gptme", {"hook_event_name": "SessionStart", "source": "resume"}),
+                                 ("crush", {"hook_event_name": "SessionStart"}),
+                                 ("goose", {"event": "SessionStart"})):
+            with self.subTest(harness=harness):
+                self.assertIsNone(self.answer(harness, payload))
+        self.assertEqual(self.notices(), [])
+
+    def test_off_with_TRACEKIT_AGENT_NOTICE_0(self):
+        os.environ[claude_code.NOTICE_OFF] = "0"
+        for harness, (first, _, resumed, _) in self.CASES.items():
+            with self.subTest(harness=harness):
+                self.assertIsNone(self.answer(harness, first))
+        self.assertEqual(self.notices(), [])
 
 
 class CopilotMCPPolicy(HarnessCase):
@@ -2949,6 +3035,22 @@ ROLLOUT = [{"timestamp": "t", "type": "session_meta", "payload": {"id": "cx-s"}}
            *({"timestamp": "t", "type": "response_item", "payload": i} for i in (REASONING, SAID, CALL))]
 
 
+def token_record(response_id, usage, total=None):
+    """The rollout line Codex writes after each model call: that call's usage, beside the running totals."""
+    total = total or usage
+    return {"type": "token_usage_record", "payload": {"response_id": response_id, "usage": usage,
+                                                      "turn_token_usage": total, "thread_token_usage": total}}
+
+
+USAGE_A = {"input_tokens": 16097, "cached_input_tokens": 13696, "cache_write_input_tokens": 0, "output_tokens": 38,
+           "reasoning_output_tokens": 0, "total_tokens": 16135}
+USAGE_B = {"input_tokens": 500, "cached_input_tokens": 100, "cache_write_input_tokens": 50, "output_tokens": 20,
+           "reasoning_output_tokens": 8, "total_tokens": 520}
+SIGNED_A = {"input_tokens": 2401, "output_tokens": 38, "cache_read_tokens": 13696, "reasoning_tokens": 0}
+SIGNED_B = {"input_tokens": 350, "output_tokens": 20, "cache_read_tokens": 100, "cache_write_tokens": 50,
+            "reasoning_tokens": 8}
+
+
 @unittest.skipIf(os.name == "nt", "the content vault test reads as the socket's uid")
 class WhatTheModelSaid(HarnessCase):
     """Each harness hook records what the model said since the session's last hook, before deciding: Codex's rollout
@@ -3134,6 +3236,114 @@ class WhatTheModelSaid(HarnessCase):
         self.assertIn("run.final", recs)
         self.assertEqual([t for t in recs if t.startswith("reconcile.")], [])
 
+    def codex_hook(self, path, event="PreToolUse", sid="cx-usage"):
+        pre = {"session_id": sid, "hook_event_name": event, "tool_name": "Bash", "tool_use_id": "call_1",
+               "tool_input": {"command": "ls -la"}, "transcript_path": path, "model": "gpt-5-codex"}
+        self.assertEqual(self.hook("codex", pre)[0], 0)
+        return [e["data"] for e in self.events(sid)[2] if e["type"] == "model.exchange"]
+
+    def test_codex_signs_each_calls_usage_and_response_id_by_the_record_that_closes_its_items(self):
+        self.serve()
+        path = self.transcript({"type": "turn_context", "payload": {"model": "gpt-5-codex"}}, *ROLLOUT[2:],
+                               token_record("resp_a", USAGE_A))
+        self.assertEqual([(d["usage"], d["exchange_id"]) for d in self.codex_hook(path)], [(SIGNED_A, "resp_a")])
+        self.transcript({"type": "response_item", "payload": {"type": "function_call_output", "call_id": "call_1",
+                                                              "output": "a.txt"}},
+                        {"type": "response_item", "payload": SAID}, token_record("resp_b", USAGE_B))
+        self.assertEqual([(d["usage"], d["exchange_id"]) for d in self.codex_hook(path, "PostToolUse")],
+                         [(SIGNED_A, "resp_a"), (SIGNED_B, "resp_b")])
+        self.assertEqual([(f["usage"], f["exchange_id"]) for f in self.frames],
+                         [(SIGNED_A, "resp_a"), (SIGNED_B, "resp_b")])
+
+    def test_codex_signs_the_calls_usage_never_the_running_totals_a_rollout_starts_with(self):
+        self.serve()
+        total = dict(USAGE_A, input_tokens=220_000_000, output_tokens=52_000_000, total_tokens=272_000_000)
+        path = self.transcript(*ROLLOUT[2:], token_record("resp_a", USAGE_A, total))
+        (said,) = self.codex_hook(path)
+        self.assertEqual(said["usage"], SIGNED_A)
+        self.assertLess(max(said["usage"].values()), 1_000_000)
+
+    def test_codex_usage_edge_cases_never_cost_the_response_its_record(self):
+        self.serve()
+        items = [{"type": "response_item", "payload": i} for i in (REASONING, SAID)]
+        path = self.transcript(*items)   # older Codex: no record
+        self.assertEqual(len(self.codex_hook(path)), 1)
+        self.assertEqual([("usage" in f, "exchange_id" in f) for f in self.frames], [(False, False)])   # else the signer's own
+        self.transcript(token_record("resp_late", USAGE_A))   # a later read finds a record with no items before it
+        self.assertEqual(len(self.codex_hook(path, "PostToolUse")), 2)
+        self.assertEqual([(f["usage"], f["exchange_id"]) for f in self.frames[1:]], [(SIGNED_A, "resp_late")])
+        for bad in ("resp b", "resp/b", "", 7, "x" * 129):
+            self.transcript({"type": "response_item", "payload": {"type": "function_call_output", "call_id": "c",
+                                                                  "output": "o"}}, *items, token_record(bad, USAGE_B))
+        self.assertEqual(len(self.codex_hook(path, "PostToolUse")), 7)
+        self.assertEqual([(f["usage"], "exchange_id" in f) for f in self.frames[2:]], [(SIGNED_B, False)] * 5)
+
+    def late_records(self):
+        """Response A's items read by one hook, its record written after, then response B with its own: (the run's
+        model.exchange events, its signed records)."""
+        self.serve()
+        path = self.transcript({"type": "turn_context", "payload": {"model": "gpt-5-codex"}}, *ROLLOUT[2:])
+        self.codex_hook(path)
+        self.transcript(token_record("resp_a", USAGE_A), {"type": "response_item", "payload": SAID},
+                        token_record("resp_b", USAGE_B))
+        self.codex_hook(path, "PostToolUse")
+        st = self.events("cx-usage")[0]
+        return ([e for e in self.events("cx-usage")[2] if e["type"] == "model.exchange"],
+                list(self.service.log.storage.iter_run("default", st["run_id"])))
+
+    def test_codex_signs_a_record_written_after_its_items_were_read_as_its_own_usage_event(self):
+        first, late, last = self.late_records()[0]
+        self.assertEqual(self.frames[1]["exchange_id"], "resp_a")
+        self.assertNotIn("exchange_id", self.frames[0])   # the signer's own id: never the response's
+        self.assertEqual((late["data"]["exchange_id"], late["data"]["usage"]), ("resp_a", SIGNED_A))
+        self.assertNotEqual(first["data"]["exchange_id"], "resp_a")
+        self.assertFalse({"content_digest", "tool_uses"} & set(late["data"]))   # nothing committed, no calls
+        self.assertEqual((last["data"]["exchange_id"], last["data"]["usage"]), ("resp_b", SIGNED_B))
+        self.assertEqual(len(self.frames), 3)   # a record paired with its items in one read is not sent again
+
+    def test_codex_signs_the_usage_of_a_record_a_capped_read_ended_before(self):
+        self.serve()
+        path = self.transcript({"type": "turn_context", "payload": {"model": "gpt-5-codex"}}, *ROLLOUT[2:])
+        size = os.path.getsize(path)
+        self.transcript(token_record("resp_a", USAGE_A))
+        with mock.patch.object(harness_hooks, "MAX_READ", size + 10):   # ends inside the record's line: only the items
+            self.assertEqual([d.get("usage") for d in self.codex_hook(path)], [None])
+        self.assertEqual([(d.get("usage"), d["exchange_id"]) for d in self.codex_hook(path, "PostToolUse")[1:]],
+                         [(SIGNED_A, "resp_a")])
+        self.assertEqual(len(self.frames), 2)
+
+    def test_a_late_usage_event_counts_once_and_changes_nothing_else(self):
+        (first, *_), records = self.late_records()
+        st, c, _ = self.events("cx-usage")
+        self.assertNotIn("usage", first["data"])
+        self.assertEqual([t[2:] for t in fleet._turns(records)],
+                         [(2401, 38, 13696, 0), (350, 20, 100, 50)])   # A's usage once, B's once
+        tr = view.Translator()
+        rows = [r for rec in records for r in tr.feed(rec)]
+        self.assertEqual([r["v2"]["exchange_id"] for r in rows if r["event"] == "model_turn"], ["resp_b"])   # not "said"
+        steps = [s for a in tips.signed_steps(rows, 0).values() for s in a["steps"]]
+        self.assertEqual(sorted((s["in"], s["out"], s["cr"], s["w"]) for s in steps),
+                         [(350, 20, 100, 50), (2401, 38, 13696, 0)])
+
+        def content(want):
+            for r in want:
+                if r["event"]["data"].get("content_digest"):
+                    seq = r["event"]["run_seq"]
+                    got = c.call("content_get", {"run_id": st["run_id"], "seqs": [seq], "purpose": "test"})["items"]
+                    yield seq, got[0]["content"], True
+        everything = findings_v2.analyze(records, content)
+        alone = findings_v2.analyze([r for r in records if r["event"]["data"].get("exchange_id") != "resp_a"], content)
+        self.assertEqual(everything, alone)   # no conflicting stream, nothing said or not said
+        self.assertFalse(findings_v2._Run(records).conflicting("resp_a"))
+
+    def test_codex_usage_of_a_recorded_rollout_is_signed_per_call(self):
+        self.serve()
+        path = self.transcript(*cases("codex_rollout")[0]["rollout"])
+        self.assertEqual([(d["exchange_id"], d["usage"]) for d in self.codex_hook(path)], [
+            ("resp_fixture_1", {"input_tokens": 2401, "output_tokens": 37, "cache_read_tokens": 13696, "reasoning_tokens": 0}),
+            ("resp_fixture_2", {"input_tokens": 2495, "output_tokens": 21, "cache_read_tokens": 13696, "reasoning_tokens": 0}),
+            ("resp_fixture_3", {"input_tokens": 292, "output_tokens": 5, "cache_read_tokens": 16000, "reasoning_tokens": 0})])
+
     def test_a_codex_response_read_at_a_session_end_names_its_turns_model(self):
         """#1311: Codex's SessionEnd payload has no model, and it is the hook that reads the last response."""
         self.serve()
@@ -3145,6 +3355,18 @@ class WhatTheModelSaid(HarnessCase):
         self.transcript(*ROLLOUT[2:])
         self.assertEqual(self.hook("codex", end)[0], 0)
         self.assertEqual([f["model"] for f in self.frames], ["gpt-turn"])
+
+    def test_a_codex_usage_record_read_alone_at_a_session_end_names_its_turns_model(self):
+        self.serve()
+        path = self.transcript(ROLLOUT[0], turn("gpt-turn"), ROLLOUT[1], *ROLLOUT[2:])
+        end = {"session_id": "cx-late", "transcript_path": path, "cwd": self.d, "hook_event_name": "SessionEnd",
+               "reason": "exit"}
+        self.assertEqual(self.hook("codex", dict(end, hook_event_name="UserPromptSubmit", prompt="list the files",
+                                                 model="gpt-payload"))[0], 0)
+        self.transcript(token_record("resp_a", USAGE_A))
+        self.assertEqual(self.hook("codex", end)[0], 0)
+        self.assertEqual([(f["model"], f.get("usage")) for f in self.frames],
+                         [("gpt-turn", None), ("gpt-turn", SIGNED_A)])
 
     def test_a_codex_response_names_the_model_of_its_own_turn(self):
         self.serve()
@@ -3175,7 +3397,7 @@ class WhatTheModelSaid(HarnessCase):
         self.assertEqual(self.hook("codex", end)[0], 0)
         self.assertEqual([f["model"] for f in self.frames], ["gpt-payload"])
         # a turn_context whose model is no name names none: the fallback holds
-        self.assertEqual([m for _, m in harness_hooks._responses([turn({"x": 1}), *rollout_items(SAID)], {})], [None])
+        self.assertEqual([m for _, m, _ in harness_hooks._responses([turn({"x": 1}), *rollout_items(SAID)], {})], [None])
 
     def test_the_cursor_keeps_a_models_first_128_characters_as_the_signed_record_does(self):
         """A long model name, in a turn_context or a payload, kept whole made the state file as long, rewritten on

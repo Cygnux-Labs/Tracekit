@@ -1140,8 +1140,10 @@ def check(run, content, out, cov, deadline, clock):
             break
         p.feed(run.by_seq[seq], body)
     shown, v2 = out["shown"], p.v2
+    # a usage-only response event (a late token record's) commits no message, so none is unread
     unread = sorted(r["event"]["run_seq"] for r in p.want if r["event"]["type"] == "model.exchange" and
-                    r["event"]["data"].get("phase") == "response" and r["event"]["run_seq"] not in p.got)
+                    r["event"]["data"].get("phase") == "response" and r["event"]["run_seq"] not in p.got
+                    and (r["event"]["data"].get("content_digest") or r["event"]["data"].get("tool_uses")))
     # indexes, so each message and call is checked in log time: per family, the calls that did it, in order
     fam_calls = {}
     for c in p.calls:

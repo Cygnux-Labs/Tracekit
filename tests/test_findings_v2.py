@@ -76,6 +76,45 @@ class Base(unittest.TestCase):
         return t
 
 
+class TracekitsOwnObserves(Base):
+    """What Tracekit tells the agent (tracekit:notice, tracekit:lessons) is recorded as a trusted observe: never read as
+    the person's request, in a run whose hook records prompts under no `:UserPromptSubmit` source (gptme's)."""
+
+    def session(self, source):
+        out = self.signer.s.register_run({"request_id": uuid.uuid4().hex, "agent": {"name": "gptme"}})
+        seq = [0]
+
+        def call(method, **fields):
+            req = {"run_id": out["run_id"], "run_token": out["run_token"], **fields}
+            if "request_id" in REQUESTS[method]["properties"]:
+                req["request_id"] = uuid.uuid4().hex
+            if "client_seq" in REQUESTS[method]["properties"]:
+                req.update(stream="hook", client_seq=seq[0])
+                seq[0] += 1
+            return self.signer.call(method, req)
+
+        if source:
+            call("observe", source=source, trust="trusted", value={"sha256": "0" * 64})
+        call("observe", source="gptme:prompt", trust="untrusted", value="Fix the off-by-one in src/pager.py.")
+        args = {"file_path": "/work/proj/billing.py", "content": "x = 1\n"}
+        d = call("decide", tool_call_id="t1", tool="Write", args_source="parsed", args=args)
+        call("complete", tool_call_id="t1", decision_id=d["decision_id"], status="ok", result="saved",
+             args_digest=event_hash({"tool": "Write", "args": args}))
+        call("close_run")
+        grace, self.signer.s.grace_s = self.signer.s.grace_s, 0
+        self.signer.s.sweep()
+        self.signer.s.grace_s = grace
+        records = list(self.signer.s.log.storage.iter_run("default", out["run_id"]))
+        got = findings_v2.analyze(records, lambda recs: vault_content(self.signer, recs, "test"))
+        return checks(got, "t1")["TK-X202"], [f["verdict"]["rule"] for f in got["findings"]]
+
+    def test_a_tracekit_observe_is_no_request(self):
+        base = self.session(None)
+        for source in ("tracekit:notice", "tracekit:lessons"):
+            with self.subTest(source=source):
+                self.assertEqual(self.session(source), base)
+
+
 class UnmentionedEdit(Base):   # TK-X202
     def test_an_edit_of_a_file_nobody_named_is_found_and_the_finding_holds_no_plaintext(self):
         t = self.task()

@@ -1921,6 +1921,102 @@ class TestAudit(unittest.TestCase):
         self.assertEqual(len(mine), 1)
         self.assertIn(mine[0]["session"], {"ses_a", "ses_b"})
 
+    def _kilo_db(self, folder: Path | None = None, name: str = "kilo.db", sessions=(), parts=()) -> Path:
+        """A database with the columns of Kilo Code's session and part tables (from @kilocode/cli 7.8.40 / 7.8.43)."""
+        folder = folder or self.root / "kilo"
+        folder.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(folder / name)
+        con.execute("CREATE TABLE session (id text PRIMARY KEY, project_id text NOT NULL, parent_id text, "
+                    "slug text NOT NULL, directory text NOT NULL, title text NOT NULL, version text NOT NULL, "
+                    "time_created integer NOT NULL, time_updated integer NOT NULL)")
+        con.execute("CREATE TABLE part (id text PRIMARY KEY, message_id text NOT NULL, session_id text NOT NULL, "
+                    "time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL)")
+        for sid, parent_id in sessions:
+            con.execute("INSERT INTO session VALUES (?, 'proj_1', ?, 's', '/w', 't', '7.8.43', 1, 1)", (sid, parent_id))
+        for pid, session, at, data in parts:
+            con.execute("INSERT INTO part VALUES (?, 'msg_1', ?, ?, ?, ?)", (pid, session, at, at, data))
+        con.commit()
+        con.close()
+        return folder / name
+
+    def test_kilo_database_session_tool_calls_are_read_with_session_tool_and_args(self):
+        db = self._kilo_db(
+            sessions=[("ses_k1", None)],
+            parts=[
+                ("prt_1", "ses_k1", 1794965800000, self._oc_part("bash", {"command": "rm -rf /"}, "c1",
+                                                                  start=1794965800100)),
+                ("prt_2", "ses_k1", 1794965801000, self._oc_part("read", {"filePath": "/tmp/a.txt"}, "c2",
+                                                                  start=1794965801100)),
+            ],
+        )
+        report = audit.audit(str(db.parent), agent="kilo", show=True)
+        self.assertEqual(len(report["calls"]), 2)
+        self.assertEqual([(c["agent"], c["session"], c["tool"], c["verdict"]) for c in report["calls"]],
+                         [("kilo", "ses_k1", "Bash", "deny"), ("kilo", "ses_k1", "Read", "allow")])
+        self.assertIn("rm -rf /", report["calls"][0]["text"])
+        self.assertIn("/tmp/a.txt", report["calls"][1]["text"])
+        self.assertEqual(report["agents"], {"kilo": {"folder": str(db.parent), "calls": 2, "sessions": 1}})
+
+    def test_kilo_subagent_counts_under_root_and_forked_call_counts_once(self):
+        shared = self._oc_part("bash", {"command": "echo shared"}, "k_shared", start=1794965800000)
+        sub_call = self._oc_part("read", {"filePath": "/tmp/sub.txt"}, "k_sub", start=1794965801000)
+        db = self._kilo_db(
+            sessions=[("ses_root", None), ("ses_child", "ses_root"), ("ses_fork", None)],
+            parts=[
+                ("prt_1", "ses_root", 1794965800000, shared),
+                ("prt_2", "ses_child", 1794965801000, sub_call),
+                ("prt_3", "ses_fork", 1794965802000, shared),
+            ],
+        )
+        report = audit.audit(str(db.parent), agent="kilo", show=True)
+        self.assertEqual([(c["session"], c["tool"]) for c in report["calls"]],
+                         [("ses_root", "Bash"), ("ses_root", "Read")])
+        self.assertEqual(report["agents"]["kilo"], {"folder": str(db.parent), "calls": 2, "sessions": 1})
+
+    def test_kilo_folder_without_database_is_unreadable_by_default_and_error_as_root(self):
+        home = self.root / "home"
+        kilo_dir = home / ".local" / "share" / "kilo"
+        (kilo_dir / "log").mkdir(parents=True)
+        _write_jsonl(home / ".claude" / "projects" / "p" / "s1.jsonl",
+                     [{"type": "assistant", "timestamp": "2026-11-10T14:02:11Z", "message": {"content": [
+                         {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}}])
+        with mock.patch.dict(os.environ, _home(home)):
+            os.environ.pop("XDG_DATA_HOME", None)
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+            self.assertEqual(audit.kilo_root(), os.path.join(str(home), ".local", "share", "kilo"))
+            code, out, err = _run("--json")
+            self.assertEqual(code, 0, err)
+            report = json.loads(out)
+            self.assertEqual(report["agents"]["claude"]["calls"], 1)
+            self.assertEqual([u["path"] for u in report["unreadable"]], [str(kilo_dir)])
+            self.assertIn("kilo.db", report["unreadable"][0]["error"])
+            code, _, err = _run(str(kilo_dir), "--agent", "kilo")
+            self.assertEqual(code, 2)
+            self.assertIn("kilo.db", err)
+            with mock.patch.dict(os.environ, {"XDG_DATA_HOME": str(self.root / "xdg")}):
+                self.assertEqual(audit.kilo_root(), str(self.root / "xdg" / "kilo"))
+
+    def test_kilo_batch_and_notebook_execute_are_denied_as_hook_blocked(self):
+        db = self._kilo_db(
+            sessions=[("ses_k1", None)],
+            parts=[
+                ("prt_b", "ses_k1", 1794965800000, self._oc_part("batch", {"tool_calls": []}, "cb")),
+                ("prt_n", "ses_k1", 1794965800100, self._oc_part("notebook_execute", {"cell": "1+1"}, "cn")),
+            ],
+        )
+        report = audit.audit(str(db.parent), agent="kilo")
+        self.assertEqual([(c["verdict"], c["rule_ids"]) for c in report["calls"]],
+                         [("deny", ["TK-HOOK-BLOCKED"]), ("deny", ["TK-HOOK-BLOCKED"])])
+
+    def test_agent_kilo_without_root_needs_root_or_calls_while_unknown_reader_says_no_reader(self):
+        code, _, err = _run("--agent", "kilo")
+        self.assertEqual(code, 2)
+        self.assertNotIn("no reader for kilo's sessions yet", err)
+        self.assertIn("--agent kilo needs a ROOT or --calls FILE", err)
+        code, _, err = _run("--agent", "goose")
+        self.assertEqual(code, 2)
+        self.assertIn("no reader for goose's sessions yet", err)
+
 
 if __name__ == "__main__":
     unittest.main()
