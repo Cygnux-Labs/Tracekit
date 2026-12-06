@@ -39,7 +39,8 @@ import sys
 import tempfile
 import time
 
-from . import __version__, bundle_v2, constraints, findings, findings_effects, findings_text, fleet, spool, view
+from . import (__version__, agent_hooks, bundle_v2, constraints, findings_effects, findings_text, fleet,
+               spool, view)
 from .agent_hooks import AGENT_NAMES
 from .core import local_time, middle, one_line
 from .format import canon, checkpoint
@@ -47,6 +48,7 @@ from .merkle import leaf_hash
 from .merkle.tiles import MemoryTileStore, Tree
 from .policy import subject
 from .policy2 import compile as policy_compile
+from .policy2 import shell as shell_parser
 from .sdk import autospawn
 from .sdk.client import Client, SignerUnavailable
 from .signer.pipeline import SIGNER_RUN
@@ -72,7 +74,19 @@ SHARE_NOTE = ("an agent name or rule id that isn't Tracekit's own is counted as 
 # the names Tracekit's own hooks and tools give a run (integrations/claude_code.py, agent_hooks, follow.py,
 # why/signed.py): --share prints these, and counts any other, which a script, a person or an agent chose, as "other"
 AGENTS = {"claude-code", *AGENT_NAMES.values(), "agentsh", "tracekit-why"}
-SHELL_TOOLS = frozenset(t for t, k in findings_effects.KINDS.items() if k == findings_effects.ALL)
+
+
+def _shell_tools():
+    """Shell names from the shipped coding pack and every agent_hooks table that maps a raw name to Bash."""
+    coding = os.path.join(os.path.dirname(policy_compile.__file__), "packs", "coding.yaml")
+    packed = {name for name, cls in policy_compile.tools(coding).items() if cls == "shell"}
+    effects = {name for name, kinds in findings_effects.KINDS.items() if kinds == findings_effects.ALL}
+    mapped = {name for table in vars(agent_hooks).values() if isinstance(table, dict)   # CLINE_LEGACY too
+              for name, canonical in table.items() if isinstance(name, str) and canonical == "Bash"}
+    return frozenset({*effects, *packed, *mapped, "run_terminal_command", "execute_command"})
+
+
+SHELL_TOOLS = _shell_tools()
 
 
 EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
@@ -81,23 +95,185 @@ EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
 def _work_row():
     return {"files": {"reported": 0, "created": 0, "modified": 0, "deleted": 0, "more": 0,
                       "truncated": 0},
-            "pushes": {"asked": 0, "ran": 0, "denied": 0}, "commits": 0,
-            "tests": {"run": 0, "passed": 0}, "builds": {"run": 0, "passed": 0},
-            "shell_calls_not_readable": 0, "tokens": 0, "cost": None, "unpriced_tokens": 0}
+            "pushes": {"asked": 0, "ran": 0, "failed": 0, "denied": 0},
+            "commits": {"asked": 0, "made": 0},
+            "tests": {"asked": 0, "ran": 0, "passed": 0},
+            "builds": {"asked": 0, "ran": 0, "passed": 0},
+            "shell_calls": {"total": 0, "read": 0, "complete": True},
+            "tokens": 0, "model_turns": 0, "model_turns_without_usage": 0,
+            "cost": None, "unpriced_tokens": 0}
 
 
 def _add_work(dst, src):
-    for part in ("files", "pushes", "tests", "builds"):
+    for part in ("files", "pushes", "commits", "tests", "builds"):
         for key, value in src[part].items():
             dst[part][key] += value
-    for key in ("commits", "shell_calls_not_readable", "tokens", "unpriced_tokens"):
+    for key in ("tokens", "model_turns", "model_turns_without_usage", "unpriced_tokens"):
         dst[key] += src[key]
+    dst["shell_calls"]["total"] += src["shell_calls"]["total"]
+    dst["shell_calls"]["read"] += src["shell_calls"]["read"]
+    dst["shell_calls"]["complete"] = dst["shell_calls"]["read"] == dst["shell_calls"]["total"]
     if src["cost"] is not None:
         dst["cost"] = (dst["cost"] or 0) + src["cost"]
 
 
+# a runner's options that take the next word as their value, before its subcommand (`pnpm --filter a test`)
+_RUNNER_VALUES = {"npm": ("--prefix", "-w", "--workspace"), "pnpm": ("--filter", "-F", "-C", "--dir"),
+                  "yarn": ("--cwd",), "bun": ("--cwd",), "go": ("-C",), "cargo": ("--manifest-path", "-Z"),
+                  "mvn": ("-f", "--file", "-pl", "--projects", "-P", "--activate-profiles"),
+                  "gradle": ("-p", "--project-dir"), "dotnet": ()}
+_PYTHON = re.compile(r"python(\d+(\.\d+)?)?|py")
+_PYTHON_VALUES = ("-W", "-X", "--check-hash-based-pycs")
+
+
+def _subcommand(name, rest):
+    """(subcommand, its arguments) of runner `name` past its leading options, a cargo `+toolchain` and a yarn
+    `workspace NAME`; (None, []) when there is none."""
+    values, i = _RUNNER_VALUES.get(name, ()), 0
+    while i < len(rest):
+        word = rest[i]
+        if name == "yarn" and word == "workspace":
+            i += 2
+        elif word in values:
+            i += 2
+        elif word.startswith("-") or name == "cargo" and word.startswith("+"):
+            i += 1
+        else:
+            return word, rest[i + 1:]
+    return None, []
+
+
+def _work_command(command):
+    """The report-only test/build categories actually invoked by one shell call; an unread line matches nothing."""
+    try:
+        commands = [c["argv"] for c in shell_parser.parse(command) if c.get("argv")]
+    except shell_parser.ParseError:
+        return frozenset()
+    found = set()
+    for argv in commands:
+        name, rest = os.path.basename(argv[0]), argv[1:]
+        if _PYTHON.fullmatch(name):
+            i = 0
+            while i < len(rest) and rest[i].startswith("-") and rest[i] != "-m" and rest[i] != "-c":
+                i += 2 if rest[i] in _PYTHON_VALUES else 1
+            if rest[i:i + 1] == ["-m"] and i + 1 < len(rest):
+                found.update(("test",) if rest[i + 1] in ("pytest", "unittest") else
+                             ("build",) if rest[i + 1] == "build" else ())
+        if name in ("pytest", "py.test", "tox", "nox", "jest", "vitest", "mocha", "rspec", "phpunit", "ctest"):
+            found.add("test")
+        runner = {"gradlew": "gradle", "mvnw": "mvn"}.get(name, name)
+        sub, args = _subcommand(runner, rest) if runner in _RUNNER_VALUES or runner in ("yarn", "bun") else (None, [])
+        script = args[0] if sub == "run" and args else sub
+        if runner in ("npm", "yarn", "pnpm", "bun") and script and (script == "test" or script.startswith("test:")):
+            found.add("test")
+        if runner in ("go", "cargo", "mvn", "dotnet") and sub == "test" or runner == "gradle" and sub in ("test",
+                                                                                                        "check"):
+            found.add("test")
+        if name == "make" and {"test", "check"} & set(_make_targets(rest)):
+            found.add("test")
+        if name == "tsc" or runner in ("go", "cargo") and sub == "build" or runner == "gradle" and sub == "build":
+            found.add("build")
+        if runner in ("npm", "yarn", "pnpm", "bun") and sub == "run" and script == "build":
+            found.add("build")
+        if runner == "mvn" and sub in ("package", "install"):
+            found.add("build")
+        if name == "make" and {"all", "build"} & set(_make_targets(rest)):
+            found.add("build")
+    return frozenset(found)
+
+
+def _commit_command(command):
+    """Whether constraints found a commit other than a direct `git commit --dry-run`."""
+    if "commit" not in constraints.shell({"command": command})["git"]:
+        return False
+    try:
+        commits = [c["argv"] for c in shell_parser.parse(command)
+                   if c["argv"] and c["argv"][0] == "git" and constraints._git_command(c["argv"][1:]) == "commit"]
+    except shell_parser.ParseError:
+        return True
+    return not commits or any(not _dry_run(argv[1:]) for argv in commits)
+
+
+# git commit's options that take the next word as their value (a message can read "--dry-run")
+_COMMIT_VALUES = frozenset(("-m", "--message", "-F", "--file", "-C", "--reuse-message", "-c", "--reedit-message",
+                            "--author", "--date", "-t", "--template", "--fixup", "--squash", "--cleanup",
+                            "--pathspec-from-file", "--git-dir", "--work-tree", "--namespace", "--config-env"))
+
+
+def _dry_run(args):
+    """Whether a git command's arguments `args` (past `git`) ask for `--dry-run` as an option, not as a value."""
+    skip = False
+    for word in args:
+        if skip:
+            skip = False
+        elif word == "--":
+            return False
+        elif word in ("--dry-run", "--short", "--porcelain", "--long"):   # git: the last three imply --dry-run
+            return True
+        else:   # a short-option cluster ending in a value option (`-am MSG`) takes the next word too
+            skip = word in _COMMIT_VALUES or len(word) > 2 and word[0] == "-" and word[1] != "-" and word[-1] in "mFCct"
+    return False
+
+
+def _make_targets(rest):
+    """make's targets in its arguments `rest`: the words that are no option, option value or VAR=value (-j and -l take
+    a value only when the next word is a number)."""
+    out, skip = [], False
+    for i, word in enumerate(rest):
+        if skip:
+            skip = False
+        elif word in ("-C", "--directory", "-f", "--file", "--makefile", "-I", "--include-dir", "-o", "--old-file",
+                      "--assume-old", "-W", "--what-if", "--new-file", "--assume-new"):
+            skip = True
+        elif word in ("-j", "--jobs", "-l", "--load-average"):
+            skip = i + 1 < len(rest) and rest[i + 1].replace(".", "", 1).isdigit()
+        elif not word.startswith("-") and "=" not in word:
+            out.append(word)
+    return out
+
+
+def _turns_without_usage(records):
+    """Model turns with no usage object: responses joined by a shared exchange or tool_use id, directly or through
+    another response, are one turn, which fleet._turns counts when any of them has usage. A response without any id
+    can't be joined at all, so each such record counts."""
+    def ids(d):
+        uses = d.get("tool_uses") if isinstance(d.get("tool_uses"), list) else []
+        return {k for k in ["x" + str(d["exchange_id"]) if d.get("exchange_id") is not None else None,
+                            *("t" + str(x["id"]) for x in uses if isinstance(x, dict) and x.get("id") is not None)]
+                if k}
+    responses = [r["event"].get("data") or {} for r in records
+                 if r["event"]["type"] == "model.exchange" and (r["event"].get("data") or {}).get("phase") == "response"]
+    parent = {}
+
+    def root(k):
+        while parent.setdefault(k, k) != k:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+    keyed = [(d, sorted(ids(d))) for d in responses]
+    for _, keys in keyed:   # records sharing an id, directly or through another record, are one turn
+        for k in keys[1:]:
+            parent[root(k)] = root(keys[0])
+    counted = {root(keys[0]) for d, keys in keyed if keys and isinstance(d.get("usage"), dict)}
+    missing = {root(keys[0]) for d, keys in keyed if keys and not isinstance(d.get("usage"), dict)}
+    n = len(missing - counted) + sum(1 for d, keys in keyed if not keys and not isinstance(d.get("usage"), dict))
+    return n
+
+
+def _unknown_work_counts(row):
+    """Expose JSON uncertainty: no readable shell call makes each command-derived count null.
+
+    `shell_calls.complete` is false for both partial and wholly unread command sets; callers distinguish them with
+    `read`. A row with no shell calls is complete and its zero counts are real.
+    """
+    if row["shell_calls"]["total"] and not row["shell_calls"]["read"]:
+        for part in ("pushes", "commits", "tests", "builds"):
+            row[part] = dict.fromkeys(row[part])
+    return row
+
+
 def _work_done(runs, args, prices=None, prices_source=None):
-    """Work done from verified in-window records; `args` is opened vault content keyed by (run key, run_seq)."""
+    """Work done from verified records; `args` is opened content keyed by (run key, run_seq)."""
     total, by_agent, by_identity = _work_row(), {}, {}
     for key, agent, identity, records in runs:
         row = _work_row()
@@ -112,6 +288,7 @@ def _work_done(runs, args, prices=None, prices_source=None):
                     row["files"]["more"] += d["more"]
                 row["files"]["truncated"] += d.get("truncated") is True
         for _, model, *counts in fleet._turns(records):
+            row["model_turns"] += 1
             n = sum(counts)
             row["tokens"] += n
             cost = fleet._usd(prices, model, counts)
@@ -119,6 +296,7 @@ def _work_done(runs, args, prices=None, prices_source=None):
                 row["unpriced_tokens"] += n
             else:
                 row["cost"] = (row["cost"] or 0) + cost
+        row["model_turns_without_usage"] += _turns_without_usage(records)
         calls = _calls(records)
         ran_by = {(c.get("approval") or {}).get("ran_by"): c for c in calls.values()}
         held_results = {}
@@ -133,31 +311,40 @@ def _work_done(runs, args, prices=None, prices_source=None):
             d = e.get("data") or {}
             if d.get("tool") not in SHELL_TOOLS:
                 continue
+            row["shell_calls"]["total"] += 1
             body = args.get((key, e["run_seq"]))
             command = findings_text.shell_command(body)
             if command is None:
-                row["shell_calls_not_readable"] += 1
                 continue
+            row["shell_calls"]["read"] += 1
+            row["shell_calls"]["complete"] = row["shell_calls"]["read"] == row["shell_calls"]["total"]
             result = call.get("result") or held_results.get(call["seq"])
             ran, passed = result is not None, bool(result and result["event"].get("data", {}).get("ok") is True)
             actions = constraints.shell({"command": command})
             if "push" in actions["git"]:
                 row["pushes"]["asked"] += 1
                 row["pushes"]["ran"] += ran
+                row["pushes"]["failed"] += bool(result and not passed)
                 row["pushes"]["denied"] += d.get("decision") == "deny"
-            if "commit" in actions["git"] and ran:
-                row["commits"] += 1
-            if findings.TEST_CMD.search(command) and ran:
-                row["tests"]["run"] += 1
+            if _commit_command(command):
+                row["commits"]["asked"] += 1
+                row["commits"]["made"] += passed
+            categories = _work_command(command)
+            if "test" in categories:
+                row["tests"]["asked"] += 1
+                row["tests"]["ran"] += ran
                 row["tests"]["passed"] += passed
-            if findings.BUILD_CMD.search(command) and ran:
-                row["builds"]["run"] += 1
+            if "build" in categories:
+                row["builds"]["asked"] += 1
+                row["builds"]["ran"] += ran
                 row["builds"]["passed"] += passed
         _add_work(total, row)
         for table, name in ((by_agent, agent or "?"), (by_identity, identity or "?")):
             _add_work(table.setdefault(name, _work_row()), row)
-    return {**total, "by_agent": dict(sorted(by_agent.items())),
-            "by_identity": dict(sorted(by_identity.items())),
+    total["shell_calls"]["complete"] = total["shell_calls"]["read"] == total["shell_calls"]["total"]
+    return {**_unknown_work_counts(total),
+            "by_agent": dict(sorted((k, _unknown_work_counts(v)) for k, v in by_agent.items())),
+            "by_identity": dict(sorted((k, _unknown_work_counts(v)) for k, v in by_identity.items())),
             "prices": prices and {"source": prices_source, "currency": prices.currency, "models": len(prices.models)},
             "currency": prices.currency if prices else None}
 
@@ -586,6 +773,8 @@ def _work_files(row):
     if files["more"]:
         parts.append(f"{files['more']:,} more")
     if files["truncated"]:
+        if not parts:
+            return "the hook could not finish looking for file changes"
         parts.append("maybe more (the hook's look was cut short)")
     return ", ".join(parts) or "0 changed reported"
 
@@ -596,29 +785,59 @@ def _money(v):
 
 
 def _work_tokens(row, currency=None, compact=False):
+    missing = row.get("model_turns_without_usage", 0)
     if not row["tokens"]:
-        return "0 tokens" if compact else "none recorded (no model.exchange in this window)"
-    out = f"{row['tokens']:,} token{'s' * (row['tokens'] != 1)}"
+        if missing:
+            return f"none recorded ({missing:,} model turn{'s' * (missing != 1)} without usage)"
+        if row.get("model_turns", 0):
+            turns = row["model_turns"]
+            return f"none recorded ({turns:,} model turn{'s' * (turns != 1)} with zero token usage)"
+        return "none recorded" if compact else "none recorded (no model.exchange in this window)"
+    out = ("at least " if missing else "") + f"{row['tokens']:,} token{'s' * (row['tokens'] != 1)}"
     if currency and row["cost"] is not None:
         out += f"   cost: {currency} {_money(row['cost'])}"
     if currency and row["unpriced_tokens"]:
         out += f"   {row['unpriced_tokens']:,} tokens unpriced"
+    if missing:
+        out += f"   {missing:,} model turn{'s' * (missing != 1)} without usage"
     return out
 
 
-def _work_lines(work, content_hint="pass --content"):
+def _work_prefix(row):
+    return "at least " if row["shell_calls"]["read"] < row["shell_calls"]["total"] else ""
+
+
+def _work_count_lines(row, indent="  ", compact=False):
+    if row["shell_calls"]["total"] and not row["shell_calls"]["read"]:
+        return [indent + "pushes, commits, tests and builds: not counted (no shell call's arguments read)"]
+    prefix = _work_prefix(row)
+    pushes, commits, tests, builds = row["pushes"], row["commits"], row["tests"], row["builds"]
+    if compact:
+        return [f"{indent}{prefix}{pushes['asked']:,} push{'es' * (pushes['asked'] != 1)} asked   "
+                f"{prefix}{commits['asked']:,} commit{'s' * (commits['asked'] != 1)} asked/{prefix}{commits['made']:,} made   "
+                f"{prefix}{tests['asked']:,} test{'s' * (tests['asked'] != 1)} asked/{prefix}{tests['ran']:,} ran   "
+                f"{prefix}{builds['asked']:,} build{'s' * (builds['asked'] != 1)} asked/{prefix}{builds['ran']:,} ran"]
+    return [f"{indent}{prefix}{pushes['asked']:,} push{'es' * (pushes['asked'] != 1)} asked, "
+            f"{prefix}{pushes['ran']:,} ran ({prefix}{pushes['failed']:,} failed, {prefix}{pushes['denied']:,} denied)   "
+            f"{prefix}{commits['asked']:,} commit{'s' * (commits['asked'] != 1)} asked, "
+            f"{prefix}{commits['made']:,} made",
+            f"{indent}{prefix}{tests['asked']:,} test{'s' * (tests['asked'] != 1)} asked, "
+            f"{prefix}{tests['ran']:,} ran ({prefix}{tests['passed']:,} passed)   "
+            f"{prefix}{builds['asked']:,} build{'s' * (builds['asked'] != 1)} asked, "
+            f"{prefix}{builds['ran']:,} ran ({prefix}{builds['passed']:,} passed)"]
+
+
+def _work_lines(work, content_read=False):
     """The default report's Work done section, without paths, commands or hosts."""
-    pushes, tests, builds = work["pushes"], work["tests"], work["builds"]
     out = ["Work done (from signed records; agents' calls and hooks' reports):",
-           f"  files changed (hook's report): {_work_files(work)}"
-           + (" (no workspace.effect in window)" if not work["files"]["reported"] else ""),
-           f"  {pushes['asked']:,} push{'es' * (pushes['asked'] != 1)} asked, {pushes['ran']:,} ran "
-           f"({pushes['denied']:,} denied)   {work['commits']:,} commit{'s' * (work['commits'] != 1)}",
-           f"  {tests['run']:,} test{'s' * (tests['run'] != 1)} run ({tests['passed']:,} passed)   "
-           f"{builds['run']:,} build{'s' * (builds['run'] != 1)} run ({builds['passed']:,} passed)",
-           f"  shell calls not readable: {work['shell_calls_not_readable']:,}" +
-           (f" ({content_hint})" if work["shell_calls_not_readable"] else ""),
-           f"  tokens: {_work_tokens(work, work['currency'])}"]
+           f"  file changes (hook's report, summed per call): {_work_files(work)}"
+           + (" (no workspace.effect in window)" if not work["files"]["reported"] else "")]
+    out += _work_count_lines(work)
+    unread = work["shell_calls"]["total"] - work["shell_calls"]["read"]
+    out += [f"  shell calls not {'read' if not content_read else 'readable'}: {unread:,}" +
+            (" (pass --content)" if unread and not content_read else
+             " (their arguments could not be read)" if unread else ""),
+            f"  tokens: {_work_tokens(work, work['currency'])}"]
     if work["tokens"] and not work["prices"]:
         out.append("  tokens only: pass --prices FILE for cost")
     for title, table in (("by agent", work["by_agent"]), ("by identity", work["by_identity"])):
@@ -626,13 +845,10 @@ def _work_lines(work, content_hint="pass --content"):
         for name, row in table.items():
             out.append(f"    {middle(name, 64, '…')}")
             out.append(f"      files: {_work_files(row)}")
-            out.append(f"      {row['pushes']['asked']:,} push{'es' * (row['pushes']['asked'] != 1)} asked   "
-                       f"{row['commits']:,} commit{'s' * (row['commits'] != 1)}   "
-                       f"{row['tests']['run']:,} test{'s' * (row['tests']['run'] != 1)}   "
-                       f"{row['builds']['run']:,} build{'s' * (row['builds']['run'] != 1)}")
-            out.append(f"      {_work_tokens(row, work['currency'], compact=True)}")
-    out += ["  Limit: counted from command text: work inside scripts isn't seen, and a line",
-            "  that only names a test or build tool (pip install pytest) counts."]
+            out += _work_count_lines(row, "      ", compact=True)
+            out.append(f"      tokens: {_work_tokens(row, work['currency'], compact=True)}")
+    out += ["  Limit: counted from command text: work inside scripts or aliases isn't seen; a test",
+            "  runner invoked there isn't counted, and a shell line the parser can't read counts nothing."]
     return out
 
 
@@ -816,8 +1032,7 @@ def text(rep, config=None, data_dir=None, work_content=False):
     if rep["by_identity"]:
         out.append(f"  by identity: {_counts(rep['by_identity'])}")
     out += ["", f"Tool calls: {calls['total']:,}   " + _counts({k: calls[k] for k in DECISIONS})]
-    content_hint = "their arguments could not be read" if work_content else "pass --content"
-    out += ["", *_work_lines(rep.get("work") or _work_done([], {}), content_hint)]
+    out += ["", *_work_lines(rep.get("work") or _work_done([], {}), work_content)]
     if holds["total"]:
         out += ["", f"Holds (calls held for a person): {holds['total']:,}   {_counts(holds['outcomes'])}"]
         if holds["retries"]:   # the asks that are no hold of their own

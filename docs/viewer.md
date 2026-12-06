@@ -837,42 +837,45 @@ first failing check and not counted, nor its agent and identity; an open run is 
 Records newer than the checkpoint are not counted, and the last Integrity line says how many the whole store holds.
 The command exits 1 when the store or a run fails, or a run can't be checked, as `tracekit verify` does.
 
-- **Work done**: file counts are the hook's `workspace.effect` report of created, modified and deleted files around
-  calls, including `more` and a cut-short look. It is not a record of reads or an independent observation. With no
-  such record the report says `none reported`, never `0 files`. Pushes and commits use the policy engine's
-  shell-command analysis. Work-done commands are read only with `--content`; without it their unreadable calls are
-  still counted. Tests use the same classifier as signed findings, and builds use the narrow classifier
-  beside it in `tracekit/findings.py` (bare `make` is not a build). A call is counted once, including a retry of a held
-  call. `asked` means a policy decision; `ran` means a recorded `tool.result`; `denied` means that policy decision was
-  `deny`. A test or build passed only when its result says `ok: true`,
-  which is the client's word, not a count of test cases or an exit code Tracekit observed. These command-text counts
-  cannot see work hidden inside a script. With `--data-dir`, arguments are salted hashes unless `--content` opens the
-  store through a same-user signer; each per-run content read adds a signed `content.accessed` record. Unreadable shell
-  calls are counted, not guessed. Tokens use FLEET's once-per-turn counting. `--prices FILE` takes the same table as
-  `tracekit cost`; unnamed models are reported as unpriced, never as $0. The `work` object in `--json` has the totals
-  and rows by agent and identity. From `tracekit demo --server --keep`, then run
+- **Work done**: file counts are the hook's per-call `workspace.effect` reports summed across calls, including `more`
+  and a cut-short look. They are not distinct paths, reads or an independent observation. With no such record the
+  report says `none reported`, never `0 files`. Pushes and commits use the policy engine's shell-command analysis; a
+  commit is made only when its result says `ok: true`, and `git commit --dry-run` is not one. Pushes also name failed
+  recorded results. Tests and builds use a separate report-only classifier over the programs the structural shell
+  parser finds, past supported wrappers and `python -m`; merely mentioning or installing a runner counts nothing, as
+  does a line the parser cannot read. Work inside scripts and aliases is unseen. A call is counted once, including a
+  retry of a held call. `asked` means a policy decision, `ran` a recorded `tool.result`, and `passed` or `made` requires
+  `ok: true`, which is the client's word rather than an observed exit code or test-case count. Work-done commands are
+  read only with `--content`. With none read, command-derived JSON counts are `null` and text says `not counted`; with
+  only some read, text says `at least`. Every JSON row has `shell_calls` with `total`, `read`, and `complete`. With
+  `--data-dir --content`, a same-user signer opens retained arguments and each read adds a signed `content.accessed`
+  record. Tokens use FLEET's once-per-turn counting. Response records without a usage object are named separately,
+  joined only by a shared exchange or tool_use id (a record with usage under that id counts the turn), and make a
+  token total an `at least` count. `--prices FILE` takes the
+  same table as `tracekit cost`; unnamed models are unpriced, never $0. The `work` object in `--json` has totals and
+  rows by agent and identity. From `tracekit demo --server --keep`, then run
   `tracekit report --data-dir <dir>/data --content` (without `--content` the same section reads
-  `shell calls not readable: 5 (pass --content)` and counts no push):
+  `not counted (no shell call's arguments read)` and `shell calls not read: 5 (pass --content)`):
 
   ```text
   Work done (from signed records; agents' calls and hooks' reports):
-    files changed (hook's report): none reported (no workspace.effect in window)
-    1 push asked, 0 ran (1 denied)   0 commits
-    0 tests run (0 passed)   0 builds run (0 passed)
+    file changes (hook's report, summed per call): none reported (no workspace.effect in window)
+    1 push asked, 0 ran (0 failed, 1 denied)   0 commits asked, 0 made
+    0 tests asked, 0 ran (0 passed)   0 builds asked, 0 ran (0 passed)
     shell calls not readable: 0
     tokens: none recorded (no model.exchange in this window)
     by agent:
       demo-server
         files: none reported
-        1 push asked   0 commits   0 tests   0 builds
-        0 tokens
+        1 push asked   0 commits asked/0 made   0 tests asked/0 ran   0 builds asked/0 ran
+        tokens: none recorded
     by identity:
       uid:501 (attested)
         files: none reported
-        1 push asked   0 commits   0 tests   0 builds
-        0 tokens
-    Limit: counted from command text: work inside scripts isn't seen, and a line
-    that only names a test or build tool (pip install pytest) counts.
+        1 push asked   0 commits asked/0 made   0 tests asked/0 ran   0 builds asked/0 ran
+        tokens: none recorded
+    Limit: counted from command text: work inside scripts or aliases isn't seen; a test
+    runner invoked there isn't counted, and a shell line the parser can't read counts nothing.
   ```
 
 - **Holds**: each call held for a person and what became of it, as the viewer's PERMISSIONS says it (approved,
