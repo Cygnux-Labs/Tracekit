@@ -717,7 +717,7 @@ class Engine:
                 have = in_set[text] = frozenset(set_matcher.Match(text))
             return not have.isdisjoint(ids) if self_every in have else any(map(text.__contains__, lits))
 
-        finds_called = False
+        finds_called = untrusted_skipped = False
         exempted = set() if folded else None
 
         def finds(pattern, anycase, whole, texts):
@@ -736,6 +736,7 @@ class Engine:
             """The id a rule gives the call (its own, or TK-OVERSIZE when it matches none of the subjects it can read
             and one is over MAX_SUBJECT), else None; TimeoutError past the deadline. `held`: its subjects' joined text
             is known to hold one of its prefilter strings."""
+            nonlocal untrusted_skipped
             tool_re = entry.tool_re
             if tool_re is not None and not self._named(tool_re, entry.tool_lits, name, low_name, deadline):
                 return None
@@ -811,6 +812,8 @@ class Engine:
                                     exempted.add(entry.rid)
                                 continue
                             if has_from and not (untrusted is not None and _brought(untrusted, subject, raw_field, fields)):
+                                if exempted is not None and untrusted is not None:
+                                    untrusted_skipped = True
                                 continue
                             if cli is None:
                                 return entry.rid
@@ -821,6 +824,8 @@ class Engine:
                                 return found
                             if exempted is not None:
                                 exempted.add(entry.rid)
+                                if has_from and untrusted is not None:
+                                    untrusted_skipped = True
                             break
             if big:   # the rule's own verdict: a flag rule cannot block a large call
                 field = entry.raw_field or ("argv" if is_shell else "the whole arguments")
@@ -924,7 +929,7 @@ class Engine:
         # rules read the same subjects). A reading the budget cut short moves none
         written = [x for x in self._of[cls, "deny"] if x.rid in hits["deny"]] if hits["deny"] else []
         same = len(parsed) > 5 and not parsed[5]["more"]
-        if folded and (finds_called or (hits["deny"] and not same) or
+        if folded and (finds_called or untrusted_skipped or (hits["deny"] and not same) or
                        (not nondeterministic and not hits["deny"] and not hits["ask"] and work[0] <= shell.MAX_WORK and
                         bool(shell.hidden_commands(parsed[0], parsed[2]))) or
                        self._fold_needs_unfold(rules, self._of[cls, "when"], memo, args, fields, parsed, name, low_name,

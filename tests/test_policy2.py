@@ -2032,13 +2032,20 @@ class Shell(unittest.TestCase):
         custom_unless = {**pol, "deny": [*pol["deny"], {"id": "TK-TEST-UNLESS", "class": "shell",
                                                         "pattern": r"black src/m_[0-9]{2}\.py",
                                                         "unless": r"m_10\.py", "reason": "unless rep"}]}
-        for backend in ("re2", "regex"):
+        custom_from = {**pol, "deny": [*pol["deny"], {"id": "TK-TEST-FROM", "class": "shell", "from": "untrusted",
+                                                      "pattern": r"black src/m_[0-9]+\.py", "reason": "untrusted"}]}
+        for backend in (None, "regex"):
             for pack, rid in ((custom_42, "TK-TEST-42"), (custom_bare, "TK-TEST-BARE"),
                               (custom_unless, "TK-TEST-UNLESS")):
                 with self.subTest(backend=backend, custom=rid):
                     d = Engine(pack, backend).decide("Bash", {"command": cmd_1k})
                     self.assertEqual(d["verdict"], "deny")
                     self.assertIn(rid, d["rule_ids"])
+            with self.subTest(backend=backend, custom="TK-TEST-FROM"):
+                d = Engine(custom_from, backend).decide(
+                    "Bash", {"command": cmd_1k}, untrusted=lambda s, _: ["m_42"] if "m_42" in s else [])
+                self.assertEqual(d["verdict"], "deny")
+                self.assertIn("TK-TEST-FROM", d["rule_ids"])
             e = Engine(pol, backend)
             cases = [
                 ("id_ed25519", "for f in " + " ".join(f"id_ed{i:05d}" for i in range(20)) + ' id_ed25519; do cat "$f"; done'),
