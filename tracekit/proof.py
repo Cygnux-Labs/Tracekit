@@ -565,7 +565,8 @@ def _resolve_commits(commits=(), cwd=None):
                 raise ValueError(f"commit range {tok!r} matched no commits")
             shas.extend(found)
             try:
-                diff = _run_cmd(["git", "-c", "core.quotepath=false", "diff", "--name-only", diff_spec, "--"], cwd=cwd)
+                diff = _run_cmd(["git", "-c", "core.quotepath=false", "diff", "--name-only", "--no-renames",
+                                 diff_spec, "--"], cwd=cwd)   # a rename is its old path deleted and its new one added
                 if diff.returncode == 0:
                     files.extend(ln.strip() for ln in diff.stdout.split("\n") if ln.strip())
             except (OSError, subprocess.TimeoutExpired):
@@ -574,7 +575,7 @@ def _resolve_commits(commits=(), cwd=None):
             shas.append(tok)
             try:
                 diff = _run_cmd(["git", "-c", "core.quotepath=false", "diff-tree", "--no-commit-id",
-                                 "--name-only", "-r", "--root", tok, "--"], cwd=cwd)
+                                 "--name-only", "--no-renames", "-r", "--root", tok, "--"], cwd=cwd)
                 if diff.returncode == 0:
                     files.extend(ln.strip() for ln in diff.stdout.split("\n") if ln.strip())
             except (OSError, subprocess.TimeoutExpired):
@@ -584,6 +585,31 @@ def _resolve_commits(commits=(), cwd=None):
     short = ", ".join(s[:7] for s in shas[:3]) + ("…" if len(shas) > 3 else "")
     label = f"commit {shas[0][:7]}" if len(shas) == 1 else f"{len(shas)} commits ({short})"
     return shas, files, label, _pr_info(files, _commit_times(shas, cwd), shas[-1], cwd)
+
+
+def _without_packet(pr, packet_dir):
+    """`pr` less the packet's own directory: the files the packet is committed as are not the agent's work."""
+    rel = _rel(os.path.abspath(packet_dir), pr["top"]) if pr else None
+    if rel:
+        pr["files"] = [f for f in pr["files"] if not (_norm_rel(f) == rel or _norm_rel(f).startswith(rel + "/"))]
+        pr["packet"] = rel
+    return pr
+
+
+def _ignored(pr, paths):
+    """The `paths` (repository-relative) git ignores or that lie in the packet's directory: what a run writes beside the
+    work (a cache, a build directory), never the PR's."""
+    paths = [p for p in paths if p]
+    skip = {p for p in paths if pr.get("packet") and (p == pr["packet"] or p.startswith(pr["packet"] + "/"))}
+    rest = [p for p in paths if p not in skip]
+    if rest:
+        try:
+            out = subprocess.run(["git", "check-ignore", "-z", "--stdin"], cwd=pr["cwd"], input="\0".join(rest) + "\0",
+                                 capture_output=True, text=True, check=False, timeout=30).stdout
+            skip |= {p for p in out.split("\0") if p}
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return skip
 
 
 def _pr_info(files, times, head, cwd):
@@ -1105,6 +1131,8 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
     match_meta, pr = None, None
     if matching:
         target_shas, _, match_label, pr = _resolve_commits(commits=commits, cwd=repo_dir)
+        if packet_out:
+            _without_packet(pr, packet_out)
         if not include_open:
             cli.recent_runs(cfg, tenant=tenant, wait_s=wait_s, say=say)
         keys = None
@@ -1438,7 +1466,7 @@ def build_from_packet(packet_dir, trust, commits=(), repo_dir=None):
     author side (`base..head`), for the files it changed. Says so when `proof.json` claimed more than the records
     support."""
     from .why.import_v2 import bundle_records
-    pr = _resolve_commits(commits=commits, cwd=repo_dir)[3] if commits else None
+    pr = _without_packet(_resolve_commits(commits=commits, cwd=repo_dir)[3], packet_dir) if commits else None
     runs, reps, bad = {}, {}, []
     for name, path in _bundles(packet_dir):
         got, rep, code = bundle_records(path, trust)
@@ -1701,6 +1729,7 @@ def _scope_finding(runs, pr):
                        ("unwritten", "no run wrote {}")):
         if by[key]:
             bits.append(words.format(", ".join(_code(f) for f in by[key][:MAX_FILES])))
+    outside -= _ignored(pr, sorted(outside))
     if outside:
         bits.append(f"{len(outside)} file{'s' * (len(outside) != 1)} written outside the PR: "
                     + ", ".join(_code(f) for f in sorted(outside)[:MAX_FILES]))

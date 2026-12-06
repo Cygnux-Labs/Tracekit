@@ -1681,6 +1681,32 @@ class ProofTest(unittest.TestCase):
         self.assertEqual(open(os.path.join(out, "runs.tkb"), "rb").read(), before)
         self.assertEqual(sorted(os.listdir(os.path.dirname(out))), ["packet"])   # no half-made directory beside it
 
+    def test_the_packet_committed_in_the_pr_and_ignored_files_are_not_the_agents_work(self):
+        repo, rng, sha = self._pr("calc.py")
+        with open(os.path.join(repo, ".gitignore"), "w", encoding="utf-8") as f:
+            f.write("run.log\n.pytest_cache/\n")
+        self._record_session(prompt="Fix.", steps=self._pr_steps(sha, [
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Bash", "args": {"command": "python app.py"},
+             "workspace": [_ws_change("created", "run.log"), _ws_change("created", "notes.txt")]}]), final_text="Done.")
+        out = os.path.join(repo, ".tracekit", "packet")
+        author = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, packet_out=out)
+        self.assertEqual(self._findings(author)["scope"]["outside"], ["notes.txt"])   # run.log is ignored
+        git = ["git", "-C", repo, "-c", "user.name=Demo", "-c", "user.email=demo@example.invalid"]
+        subprocess.run([*git, "add", ".tracekit/packet"], check=True)
+        subprocess.run([*git, "commit", "-qm", "Add the agent's proof packet"], check=True)
+        trust = view.write_trust(os.path.join(self.root, "pin.json"), view.store_trust(self.cfg)[0])
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)   # the range now holds the packet
+        scope = self._findings(card)["scope"]
+        self.assertEqual((scope["status"], scope["unwritten"]), ("present", []))
+
+    def test_a_rename_is_the_old_path_deleted_and_the_new_one_added(self):
+        repo2, git2 = self._init_git_repo()
+        git2("checkout", "-b", "feat/mv")
+        git2("mv", "calc.py", "calc2.py")
+        git2("commit", "-m", "Rename")
+        self.assertEqual(sorted(proof._resolve_commits(["main..feat/mv"], cwd=repo2)[1]), ["calc.py", "calc2.py"])
+
     def test_a_packet_opens_no_file_the_pr_does_not_change(self):
         # the PR changes README.md; the agent also writes a README.md outside the repository (a notes folder), a .env
         # beside it and a log: none of their content, and no digest a guess could be tested against, leaves in the packet
