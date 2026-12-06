@@ -1491,8 +1491,88 @@ _ARITH_SUB = re.compile(r"\$\((?!\()|`|\$\{[^{}]*\$\}\s*\(")
 _ARITH_INDEX = re.compile(r"(?<![\w'\"])[A-Za-z_][A-Za-z0-9_]*\[")
 
 
+_DIGIT_MASK = str.maketrans("0123456789", "\x01" * 10)
+_FOLD_OK = re.compile(r"^[A-Za-z](?:[A-Za-z0-9_-]|[./](?![./0-9]))*$")
+_FOLD_TOK = re.compile(r"[A-Za-z][A-Za-z0-9_./-]*[0-9][A-Za-z0-9_./-]*")
+_PLAIN_LOOP_RUN = re.compile(r"(?:[A-Za-z0-9_./+-]+(?=[ \t;\n])[ \t]*)+")
+_FOLD_RESERVED = frozenset({
+    "ps\x01", "k\x01s", "microk\x01s", "microk\x01s.kubectl", "ksh\x01\x01",
+    "open\x01", "popen\x01", "a\x01a", "bunzip\x01", "bzip\x01", "dos\x01unix",
+    "lz\x01", "md\x01", "md\x01sum", "pip\x01", "python\x01", "s\x01", "s\x01cmd", "s\x01api",
+    "sha\x01sum", "sha\x01\x01\x01sum", "sqlite\x01", "mp\x01", "woff\x01",
+})
+
+
+def _fold_loop_values(values, mentioned):
+    """Collapse safe same-digit-length literal loop values into one representative per skeleton, returning
+    (folded_values, weights, has_non_foldable) or None when nothing folds. Each weight is
+    (total, distinct_all, gone_distinct, piece_distinct) so fill()/simple()/flush() charge the exact MAX_WORK budget."""
+    if len(values) <= 8:
+        return None
+    skels = "\x00".join(values).translate(_DIGIT_MASK).split("\x00")
+    seen_all, seen_head, seen_tail = set(), set(), set()
+    order, groups, mixed, saved = [], {}, False, False
+    for idx, (v, sk) in enumerate(zip(values, skels)):
+        in_head = idx < 4
+        b = groups.get(sk)
+        if b is not None and v not in mentioned:
+            b[1] += 1
+            saved = True
+            if v not in seen_all:
+                b[2] += 1
+                seen_all.add(v)
+            if in_head:
+                if v not in seen_head:
+                    b[3] += 1
+                    seen_head.add(v)
+            elif v not in seen_tail:
+                b[4] += 1
+                seen_tail.add(v)
+            continue
+        if sk != v and b is None and v not in mentioned and _FOLD_OK.match(v):
+            sk_low = sk.lower()
+            base = sk_low.rsplit("/", 1)[-1]
+            ext = base.rsplit(".", 1)[-1] if "." in base else ""
+            if not (sk_low in _FOLD_RESERVED or base in _FOLD_RESERVED or ext in _FOLD_RESERVED or
+                    ("/" in sk_low and "v\x01" in sk_low.split("/"))):
+                is_new = v not in seen_all
+                seen_all.add(v)
+                gh = 1 if in_head and v not in seen_head else 0
+                pt = 1 if not in_head and v not in seen_tail else 0
+                if in_head:
+                    seen_head.add(v)
+                else:
+                    seen_tail.add(v)
+                groups[sk] = [v, 1, 1 if is_new else 0, gh, pt]
+                order.append(("g", sk))
+                continue
+        mixed = True
+        is_new = v not in seen_all
+        seen_all.add(v)
+        gh = 1 if in_head and v not in seen_head else 0
+        pt = 1 if not in_head and v not in seen_tail else 0
+        if in_head:
+            seen_head.add(v)
+        else:
+            seen_tail.add(v)
+        order.append(("r", (v, 1, 1 if is_new else 0, gh, pt)))
+    if not saved:
+        return None
+    out, weights = [], []
+    for kind, item in order:
+        if kind == "g":
+            rep, tot, dist, gh, pt = groups[item]
+            out.append(rep)
+            weights.append((tot, dist, gh, pt))
+        else:
+            v, tot, dist, gh, pt = item
+            out.append(v)
+            weights.append((tot, dist, gh, pt))
+    return out, weights, mixed
+
+
 def analyse(command, persistent_target=None, readings=True, work=None, downloads=False, aliases=None, globs=frozenset(),
-            pieces=True, located=True):
+            pieces=True, located=True, fold=False):
     """(the commands, the normalised lines, the other words that name something, the files redirections write, the
     code, what else it learned: _learned). `readings`: False reads the line only as written, without its second
     readings (_Parser.simple). `work`: a budget ([characters parsed]) several parses share, MAX_WORK in all.
@@ -1530,7 +1610,8 @@ def analyse(command, persistent_target=None, readings=True, work=None, downloads
            # each loop value's own reading (_Parser.pieces): its lines and code, what they cost, and whether the budget
            # left them out
            "pieces": pieces, "piece_lines": [], "piece_batches": [], "piece_work": 0, "pieces_cut": False,
-           "located": located, "located_read": False}
+           "located": located, "located_read": False,
+           "fold": fold, "folded": False, "fold_unsafe": False, "folded_mixed": False}
     # A literal can become an arithmetic variable name on the same line. Read
     # substitutions inside its array index when that line has an arithmetic
     # evaluation context; bash re-expands that index while evaluating it.
@@ -1655,6 +1736,8 @@ def analyse(command, persistent_target=None, readings=True, work=None, downloads
             blank = {i for indexes, step in data_steps if step.get("cut") for i in indexes}
             ctx["kept"] += _lines_without(["" if i in blank else w for i, w in enumerate(words)], progs,
                                           {i: t for i, t in gone.items() if i not in blank})
+    if ctx["folded"] and (ctx["files"] or ctx["ifs_values"] or ctx["functions"] or (ctx["pieces_cut"] and ctx["folded_mixed"])):
+        ctx["fold_unsafe"] = True
     code, at = [], 0
     for a, b in sorted(ctx["cut"]):   # each cut a space, so the text on either side doesn't join
         code += [command[at:a], " "]
@@ -2245,7 +2328,7 @@ def _learned(ctx):
             "functions": list(ctx["functions"]), "given": {k: list(v) for k, v in ctx["given"].items()},
             "pieces": bool(ctx.get("piece_lines")) and not ctx.get("pieces_cut"), "pieces_cut": ctx.get("pieces_cut", False),
             "appended": list(ctx.get("appended", ())), "globs": ctx["globopts"], "placed": ctx["placed"],
-            "programs": ctx["programs"]}
+            "programs": ctx["programs"], "folded": ctx.get("folded", False), "fold_unsafe": ctx.get("fold_unsafe", False)}
 
 
 def analyse_argv(argv, readings=True, work=None, downloads=False):
@@ -3971,6 +4054,7 @@ class _Parser:
         self.data = set()   # indexes in self.out whose data words are blanked when their step is cut
         self.data_steps = []
         self.gone = [{} for _ in range(12)]   # each second reading's text of the words in self.out it changes (None: gone)
+        self.gone_weights = {}   # gone index -> distinct head weight when folded loop values share a gone slot
         self.pieces = []   # (a command's start and end in self.out, the loop values a reading of it is, gone's: flush)
         self.unwrapped = set()   # emit(): (pipeline, wrapper, what it may run) read where an option may take a value
         # the variables bash expands to a non-empty value here, which no second reading empties: $PWD (bash sets it),
@@ -3980,6 +4064,7 @@ class _Parser:
         # what follows it. Each known one maps to the literals it may hold ([]: not known; IFS: bash's default, which
         # no assignment gives back)
         self.known, self.blocks = {"PWD": [], "IFS": []}, []
+        self.fold_info = {}   # folded loop variables: name -> [(total, distinct_all, distinct_tail), ...] matching known[name]
         self.opened = []   # per block, where in ctx["cmds"] its commands start
         self.list_start = self.closed = 0   # list(): the and-or list being read, a block's opening a pipeline closed
         self.called = False   # simple(): the command calls a function (_Parser.call)
@@ -4138,6 +4223,8 @@ class _Parser:
                 elif name not in known:
                     out[p] = (str(p), "")
                 elif known[name] and not self.ctx["ifs_named"] and name not in self.ctx["reassigned"]:
+                    if name in self.fold_info:
+                        self.ctx["fold_unsafe"] = True
                     out[p] = tuple(known[name])
                 else:
                     out[p] = (str(p),)
@@ -4193,6 +4280,7 @@ class _Parser:
         nor in any other (a heredoc's body, a prompt's or eval's text is read by a parser of its own) for the rest of
         the line (literal())."""
         self.known.pop(name, None)
+        self.fold_info.pop(name, None)
         self.ctx["reassigned"].add(name)
         if name == "IFS":
             self.ctx["ifs_values"].append(None)
@@ -4247,6 +4335,7 @@ class _Parser:
         _, names, opened = self.blocks.pop()
         for name in names:
             self.known.pop(name, None)
+            self.fold_info.pop(name, None)
         self.closed = min(self.closed, opened)
         return self.opened.pop()
 
@@ -4258,6 +4347,8 @@ class _Parser:
             c.setdefault("reaches", []).append((pid, stage))
 
     def nested(self, text, via, args=(), zero=()):
+        if self.ctx.get("folded"):
+            self.ctx["fold_unsafe"] = True
         self.ctx["placed"].append(("shell", *_place(text), self.within))
         # a new shell sets $PWD and IFS; a trap runs later, where $IFS still splits as it does here; a script given
         # literal `args` has them as $1 to $9 and "$@", as call() gives a function's, and sh -c's literal `zero` (the word
@@ -4303,24 +4394,34 @@ class _Parser:
     def flush(self):
         if self.out[-1:] == [";"]:   # the separator list() put after the last pipeline; a `;` word before it stays
             self.out.pop()
-        gones, more = list(map(dict, dict.fromkeys(frozenset(g.items()) for g in self.gone if g))), []
+        gones_w, more = {}, []
+        for gi, g in enumerate(self.gone):
+            if g:
+                k = frozenset(g.items())
+                w = self.gone_weights.get(gi, 1)
+                if k not in gones_w or w > gones_w[k]:
+                    gones_w[k] = w
+        gones = [dict(k) for k in gones_w]
         self.progs = list(dict.fromkeys(self.progs))   # each reading of a command names its program again
-        for gone in gones:
-            self.charge(2 * sum(map(len, self.out)))   # each reading's line, here and again for the code (analyse)
-            more += _lines_without(self.out, self.progs, gone)
+        out_cost = 2 * sum(map(len, self.out))
+        for k, w in gones_w.items():
+            self.charge(out_cost * w)   # each reading's line, here and again for the code (analyse)
+            more += _lines_without(self.out, self.progs, dict(k))
         self.ctx["lines"] += _lines(self.out, self.progs) + more
         self.ctx["kept_batches"].append((self.out.copy(), self.progs.copy(), self.data_steps.copy(), gones))
         # each loop value's reading (pieces): in each and-or list, one line of what its commands' readings change, with
         # their pipeline's stages around them (stages), read only in what the budget leaves (piece_charge)
         progs, values = set(self.progs), {}
-        for at, begin, end, key, gone in self.pieces:
-            v = values.setdefault((at, key), [begin, end, {}])
+        for at, begin, end, key, gone, dist in self.pieces:
+            v = values.setdefault((at, key), [begin, end, {}, dist])
             v[0], v[1] = min(v[0], begin), max(v[1], end)
             v[2].update(gone)
-        for begin, end, gone in values.values():
+            if dist > v[3]:
+                v[3] = dist
+        for begin, end, gone, dist in values.values():
             begin, end = self.stages(begin, -1), self.stages(end, 1)
             words = self.out[begin:end]
-            if not self.piece_charge(2 * sum(map(len, words))):   # (here and again for the code: analyse)
+            if not self.piece_charge(2 * sum(map(len, words)) * dist):   # (here and again for the code: analyse)
                 break
             at = [i - begin for i in range(begin, end) if i in progs]
             gone = {i - begin: t for i, t in gone.items()}
@@ -4479,6 +4580,8 @@ class _Parser:
         cache = self.ctx.setdefault("settings", {})
         bodies = [b for each in self.ctx["functions"].values() for b in each]
         self.charge(len(self.known) + len(bodies))
+        if not any(v for k, v in self.known.items() if k not in ("PWD", "IFS")):
+            return {}
         here = cache[self.s] if self.s in cache else cache.setdefault(self.s, _settings(self.s))
         inside = [cache[b] if b in cache else cache.setdefault(b, _settings(b)) for b in bodies]
         if here[1] >= self.i or re.match(r"\.\s", self.s[self.i:self.i + 2]) or any(b[1] >= 0 for b in inside):
@@ -4492,6 +4595,8 @@ class _Parser:
         """Read each body of function `name` as it runs when called with `args`: $1 to $9, "$@", $* and "$*" are the
         arguments when the call gives literals (else unknown, so a body that runs one is held), the caller's known
         variables are the body's. A call within its own body (recursion) or past 8 calls deep is unreadable (opaque)."""
+        if self.ctx.get("folded"):
+            self.ctx["fold_unsafe"] = True
         calling = self.ctx["calling"]
         if "trap" not in via:   # a trap's call runs later, when the shell (which may persist) may hold another body
             self.ctx["uncalled"].pop(name, None)
@@ -4538,7 +4643,7 @@ class _Parser:
 
     def simple(self, pid, piped=False, stage=0):
         # where it starts in self.out, and its and-or list (list_at); (where a redirection's target is, its slots)
-        begin, seg, targets = len(self.out), None, []
+        begin, seg, targets, src_start = len(self.out), None, [], self.i
         words, globs, names, strings, docs, idx, spans, here, exps = [], [], [], [], [], [], [], [], []
         first = len(self.ctx["cmds"])   # the commands its substitutions run, then its own, follow
         self.piped = piped
@@ -4665,7 +4770,7 @@ class _Parser:
                     unread |= self.readings is None
                     other = [t for t in dict.fromkeys(self.cut + (self.readings or ())) if t and t != target[0]]
                     self.ctx["more"] |= bool(other)
-                    named = [target[0]] + other * self.ctx["readings"] + [t for texts in self.fill([self.slots])
+                    named = [target[0]] + other * self.ctx["readings"] + [t for texts in self.fill([self.slots], allow_fold=False)
                                                                           for t in texts]
                     if self.slots:   # (each literal a known variable in it may hold: its line too, below)
                         targets.append((len(self.out) - 1, self.slots))
@@ -4712,6 +4817,13 @@ class _Parser:
                             (target[0] == "/dev/null" or not re.search(r"(^|/)(dev|proc)/", target[0])) and \
                             not (self.ctx.get("persistent_target") and self.ctx["persistent_target"](target[0]))
                 continue
+            if loop_header == "for" and len(header) >= 2 and header[1] == "in":
+                if (run := _PLAIN_LOOP_RUN.match(self.s, self.i)) is not None:
+                    ws = run.group(0).split()
+                    self.i = run.end()
+                    self.out.extend(ws)
+                    header.extend(ws)
+                    continue
             start = self.i
             text, raw, g, expanded = self.word()
             exps += self.exps
@@ -4761,6 +4873,7 @@ class _Parser:
                 sure = text == "{"   # the group's first command
                 if text in ("while", "until"):   # its condition and body run again after the body's later commands
                     self.known = self.stable()
+                    self.fold_info = {k: v for k, v in self.fold_info.items() if k in self.known}
                 if text in ("if", "while", "until", "{"):
                     self.open_block((text, [], self.list_start), (pid, stage))
                 elif text in ("fi", "done", "}") and self.blocks and self.blocks[-1][0] != "case":   # case() ends its own
@@ -5025,16 +5138,22 @@ class _Parser:
         # and with each name a bracket pattern can make (possible, as the empty readings: `cat key[s]` may be `cat keys`)
         self.ctx["more"] |= self.ctx["readings"] and globbed   # (a name a pattern makes, below)
         if combos or any(slots) or (globbed and self.ctx["readings"]):
+            if slots and slots[0] and any(isinstance(p, tuple) and p[0] in self.fold_info for p in slots[0]):
+                self.ctx["fold_unsafe"] = True
+            if combos and any(isinstance(p, tuple) and p[0] in self.fold_info for s in slots if s for p in s):
+                self.ctx["fold_unsafe"] = True
             extra = itertools.chain(  # built one at a time, each charged (below) before the next; None: a word gone
-                ((None, texts) for texts in combos),   # (each with the loop values it reads, None for no value's)
-                ((env, [w if t is None else None if not t and a else t for t, w, a in zip(texts, words, alones)])
-                 for env, texts in self.fill(slots, True, True)),
-                ((None, words[:i] + [c] + words[i + 1:]) for i, p in enumerate(patterns) if p and self.ctx["readings"]
+                ((None, texts, 1, 1, 0, 0) for texts in combos),   # (each with the loop values it reads, None for no value's)
+                ((env, [w if t is None else None if not t and a else t for t, w, a in zip(texts, words, alones)],
+                  tot, dist, gh, pt)
+                 for env, texts, tot, dist, gh, pt in self.fill(slots, True, True, weighted=True)),
+                ((None, words[:i] + [c] + words[i + 1:], 1, 1, 0, 0) for i, p in enumerate(patterns) if p and self.ctx["readings"]
                  for c in (_brackets(words[i]) if words[0] in _METADATA else
                            _unglob(words[i], self.ctx["globopts"], self.ctx["work"]))))
             glob = any(globs)
-            for k, (env, texts) in enumerate(extra, 12):
-                self.charge(len(texts))
+            k = 12
+            for env, texts, tot, dist, gh, pt in extra:
+                self.charge(len(texts) * tot)
                 # each word's words in alt (kept: the word each is of): none for a word gone, the words bash splits a word
                 # into (a tuple: fill's)
                 if None in texts or tuple in map(type, texts):
@@ -5046,18 +5165,32 @@ class _Parser:
                 # past the 4th, a literal's or a pattern's reading is the line of its values alone (flush's pieces), so a
                 # loop over hundreds of words doesn't read its whole script again for each
                 read = {idx[i]: " ".join(t) if isinstance(t, tuple) else t for i, t in enumerate(texts) if t != words[i]}
-                if k < 16 + len(combos):
+                if gh or pt:
+                    if gh:
+                        gi = k
+                        self.gone += [{} for _ in range(gi + 1 - len(self.gone))]
+                        self.gone[gi].update(read)
+                        if gh > self.gone_weights.get(gi, 1):
+                            self.gone_weights[gi] = gh
+                    if pt and self.reading_pieces():
+                        seg = self.list_at(begin) if seg is None else seg
+                        self.pieces.append((seg, begin, len(self.out), (begin, k) if env is None else env, read, pt))
+                elif k < 16 + len(combos):
                     self.gone += [{} for _ in range(k + 1 - len(self.gone))]
                     self.gone[k].update(read)
                 elif self.reading_pieces():
                     seg = self.list_at(begin) if seg is None else seg
-                    self.pieces.append((seg, begin, len(self.out), (begin, k) if env is None else env, read))
+                    self.pieces.append((seg, begin, len(self.out), (begin, k) if env is None else env, read, 1))
+                k += 1
                 if alt and (key := tuple(alt)) not in seen and not data:
                     seen.add(key)
-                    self.charge(sum(map(len, alt)))
+                    self.charge(sum(map(len, alt)) * dist)
+                    w0 = self.ctx["work"][0]
                     more = self.emit(alt, pid, self.via, glob, [names[i] if f == words[i] else
                                                                 bool(_GLOB.search(f)) or _name_unreadable(f)
                                                                 for f, i in zip(alt, kept)])
+                    if dist > 1:
+                        self.charge((self.ctx["work"][0] - w0) * (dist - 1))
                     cmds += more
                     self.progs += [idx[kept[j]] for j in _programs(alt, more)]
         # and a redirection's target as bash opens it with each literal a known variable in it may hold, with the words
@@ -5068,6 +5201,8 @@ class _Parser:
         # loops is not read with both values at once); read them together if a rule needs both
         for place, s in targets if self.reading_pieces() else ():
             names = sorted({p[0] for p in s if isinstance(p, tuple)})
+            if any(n in self.fold_info for n in names):
+                self.ctx["fold_unsafe"] = True
             for values in itertools.product(*(self.known.get(n, ()) for n in names)):
                 env = dict(zip(names, values))
                 read = {place: "".join(env[p[0]] if isinstance(p, tuple) else p for p in s)}
@@ -5078,7 +5213,7 @@ class _Parser:
                 if not self.reading_pieces():
                     break
                 seg = self.list_at(begin) if seg is None else seg
-                self.pieces.append((seg, begin, len(self.out), frozenset(env.items()), read))
+                self.pieces.append((seg, begin, len(self.out), frozenset(env.items()), read, 1))
         self.known = outer
         # bash sets $_ to the last word of each simple command it runs, OPTARG to an option's value getopts reads: each
         # literal one may be the value later on the line (given), where TK-D012 also denies one in the action position
@@ -5097,12 +5232,13 @@ class _Parser:
         # (assignments after the time keyword alone are the shell's own, as without it: `time N=PS4`)
         bare = [] if timed and timed == len(words) else words
         self.track_values(bare, cmds, assigns, loop_header and (loop_header, header, header_unknown, header_spliced,
-                                                                header_joined, header_blank, header_glob),
+                                                                header_joined, header_blank, header_glob, src_start),
                           sure and not dynamic, raws, (pid, stage))
         if not bare:   # assignments alone set the shell's own variables, not a command's environment
             self.ctx["assigned"] += assigned
         if self.called:   # a function may set any variable, IFS or the directory
             self.known = {}
+            self.fold_info = {}
         marks = []
         if data:
             marks = here + ([s for s in spans[1:] if s] if words[0] in ("echo", "printf") else [])
@@ -5214,16 +5350,34 @@ class _Parser:
         self.track_redefinitions(cmds)
         return consumed
 
-    def fill(self, slots, split=False, keyed=False):
+    def fill(self, slots, split=False, keyed=False, weighted=False, allow_fold=True):
         """Each way the known variables word() found in the words' `slots` (None: a word with none) may be set at
         once, as the words' texts (None for a word with none): `for f in a b` sets $f to a, then to b. Values alike
         (`for f in a a`) give one list, made once and charged each time. With `split`, a word an unquoted literal
         with a blank splits is the tuple of words bash makes of it (_fields). `keyed`: each as (the values it gives,
-        as a frozenset of (name, value), its texts)."""
+        as a frozenset of (name, value), its texts). `weighted`: also includes (total, distinct_all, distinct_tail)
+        weights for folded loop equivalence classes."""
         names = sorted({p[0] for s in slots if s for p in s if isinstance(p, tuple)})
         if not names:
             return []
+        folded = any(n in self.fold_info for n in names)
+        if folded and (not allow_fold or len(names) > 1):
+            self.ctx["fold_unsafe"] = True
         out, made = [], {}
+        if folded and len(names) == 1:
+            n0 = names[0]
+            for val, (tot, dist, gh, pt) in zip(self.known.get(n0, ()), self.fold_info[n0]):
+                values = (val,)
+                if values not in made:
+                    env = {n0: val}
+                    texts = [s and (_fields([(env[p[0]], not p[1]) if isinstance(p, tuple) else (p, False) for p in s])
+                                    if split else "".join(env[p[0]] if isinstance(p, tuple) else p for p in s)) for s in slots]
+                    made[values] = texts, sum(len(t) if isinstance(t, str) else sum(map(len, t)) for t in texts if t)
+                texts, n = made[values]
+                out.append((frozenset(((n0, val),)), texts, tot, dist, gh, pt) if weighted else
+                           (frozenset(((n0, val),)), texts) if keyed else texts)
+                self.charge(n * tot)
+            return out
         for values in itertools.product(*(self.known.get(n, ()) for n in names)):
             if values not in made:
                 env = dict(zip(names, values))
@@ -5231,7 +5385,8 @@ class _Parser:
                                 if split else "".join(env[p[0]] if isinstance(p, tuple) else p for p in s)) for s in slots]
                 made[values] = texts, sum(len(t) if isinstance(t, str) else sum(map(len, t)) for t in texts if t)
             texts, n = made[values]
-            out.append((frozenset(zip(names, values)), texts) if keyed else texts)
+            out.append((frozenset(zip(names, values)), texts, 1, 1, 0, 0) if weighted else
+                       (frozenset(zip(names, values)), texts) if keyed else texts)
             self.charge(n)
         return out
 
@@ -5270,10 +5425,29 @@ class _Parser:
                     [w for w in rest[1:] if w is not None] * (rest[:1] == ["in"]) + loop[5])
             # the body runs again after its later commands: what they may change isn't known in it, nor after it
             self.known = self.stable()
+            self.fold_info = {k: v for k, v in self.fold_info.items() if k in self.known}
             if literal and name and not self.ctx["any_set"] and name != "IFS" and not _bash_sets(name):
-                self.known[name] = rest[1:]   # select sets it to nothing on a reply that picks no item
+                vals = rest[1:]
+                folded = None
+                if self.ctx.get("fold") and len(vals) > 8 and name not in _CODE_VARIABLES and not self.via and \
+                        "$_" not in self.s and "${_}" not in self.s and "OPTARG" not in self.s:
+                    before, after = self.s[:loop[7]], self.s[self.i:]
+                    mentioned = set()
+                    if any(c.isdigit() for c in before):
+                        mentioned.update(_FOLD_TOK.findall(before))
+                    if any(c.isdigit() for c in after):
+                        mentioned.update(_FOLD_TOK.findall(after))
+                    folded = _fold_loop_values(vals, mentioned)
+                if folded is not None:
+                    self.known[name], self.fold_info[name], mixed = folded
+                    self.ctx["folded"] = True
+                    self.ctx["folded_mixed"] |= mixed
+                else:
+                    self.known[name] = vals   # select sets it to nothing on a reply that picks no item
+                    self.fold_info.pop(name, None)
             elif name:   # (None: a name the line builds)
                 self.known.pop(name, None)
+                self.fold_info.pop(name, None)
             if name in self.ctx["namerefs"] and self.ctx["namerefs"][name] is None:   # each word is its target
                 raise ParseError(f"a loop over the nameref {name}, which has no target, is not supported")
             # what it holds: text the line makes (`for x in $(printf …)`, `for y in $x` of such an x); a value the
@@ -5330,6 +5504,8 @@ class _Parser:
         then = self.peek() in ("", "\n", ";", ")") or self.at("&&")
         for name, value, plus in assigns:
             old = self.known.pop(name, None)
+            if self.fold_info.pop(name, None) is not None and plus:
+                self.ctx["fold_unsafe"] = True
             # X+=y of an X the line doesn't know may be y alone: not known; X= (or unset X) is known to be empty; one
             # bash sets itself (`_`: the last word of the command before) never is
             if value is None or not (sure and then) or words or self.ctx["any_set"] or name == "IFS" or \
@@ -5358,6 +5534,8 @@ class _Parser:
 
     def program(self, cmd, text, label):
         """An interpreter's program from a heredoc or herestring: scanned as its -c code would be, and a ref."""
+        if self.ctx.get("folded"):
+            self.ctx["fold_unsafe"] = True
         self.ctx["refs"].append(text)
         if cmd["argv"][0] in ("make", "gmake"):
             for line in _recipes(text):
@@ -5441,6 +5619,8 @@ class _Parser:
         give, one no program here reads, or (`unread`: a path an expansion or pattern makes) any file the line writes
         makes `cmd` opaque. `cmd` keeps `gives` as its script_args: a script the line writes may write each word the
         run gives it (engine._effects). `kind`: a file a program reads its commands from (configs)."""
+        if self.ctx.get("folded"):
+            self.ctx["fold_unsafe"] = True
         self.ctx["runs"].append((path, via, cmd, direct, gives, unread, kind, dict(self.known)))
         self.read_file(path, via, cmd, direct, gives, unread, kind)
 
@@ -5532,6 +5712,8 @@ class _Parser:
         runs (a prompt's or a file name's substitutions, PROMPT_COMMAND's script). Held: a value the line can't read, a
         file from a stream, a path or alias for a command name; for ENV, which only an interactive shell reads, only on
         a line that runs one (here, or where emit reaches it)."""
+        if self.ctx.get("folded"):
+            self.ctx["fold_unsafe"] = True
         kind = _CODE_VARIABLES[name]
         if value is None or kind is None or kind == "file" and _stream(value):
             if name == "ENV" and not any(c["argv"][0] in SHELLS and _interactive(c["argv"][1:], c["argv"][0])
@@ -5558,6 +5740,8 @@ class _Parser:
     def prompt(self, value, via, escapes=True):
         """A value bash expands as double-quoted text is, running its substitutions; held: a prompt's \\ escape (\\044 is
         a $), or a character past ASCII, which a locale that can't show it writes as \\uXXXX, an escape again."""
+        if self.ctx.get("folded"):
+            self.ctx["fold_unsafe"] = True
         if escapes and ("\\" in value or not value.isascii()):
             raise ParseError("a prompt with a \\ escape is not supported")
         p = self.parser(value, via)
@@ -6697,15 +6881,15 @@ class _Parser:
         return text, raw, bool(glob) or vglob, self.ctx["exp"] != exp
 
     def sub(self, label):
-        saved = self.via, self.out, self.progs, self.data, self.data_steps, self.gone, self.pieces, dict(self.known), \
-            self.inherit, self.piped
+        saved = self.via, self.out, self.progs, self.data, self.data_steps, self.gone, self.gone_weights, self.pieces, dict(self.known), \
+            dict(self.fold_info), self.inherit, self.piped
         self.via, self.out, self.progs, self.data, self.data_steps = self.via + [label], [], [], set(), []
-        self.gone, self.pieces = [{} for _ in range(12)], []
+        self.gone, self.gone_weights, self.pieces = [{} for _ in range(12)], {}, []
         self.inherit = self.inherit or self.piped or bool(self.blocks)   # the stdin of the command it is in
         self.list(")")
         self.flush()
-        self.via, self.out, self.progs, self.data, self.data_steps, self.gone, self.pieces, self.known, self.inherit, \
-            self.piped = saved   # a subshell's own
+        self.via, self.out, self.progs, self.data, self.data_steps, self.gone, self.gone_weights, self.pieces, self.known, \
+            self.fold_info, self.inherit, self.piped = saved   # a subshell's own
 
     def arith(self):
         """Read `$(( ))` from after its `$((`, running the substitutions in it; dollar() calls it only when the text
@@ -7048,6 +7232,8 @@ class _Parser:
         name = name[:-len(kind)]
         if not re.fullmatch(r"[A-Za-z_]\w*", name or ""):
             return None
+        if name in self.fold_info:
+            self.ctx["fold_unsafe"] = True
         pattern = []
         for p in pieces:
             if isinstance(p, _Expansion):
