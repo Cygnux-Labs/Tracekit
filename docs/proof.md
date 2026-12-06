@@ -141,7 +141,8 @@ In proof mode the Action reads `trust` from the base commit (the same rule as fo
 request's checkout is read as it was at the base, and one the pull request adds is refused), runs the reviewer side above, writes the card to the step summary, posts or updates the one
 `github-actions[bot]` comment it already keeps (a read-only fork token degrades to a notice), uploads the JUnit file as the
 `tracekit-proof-junit` artifact, and fails the job per `fail-on`. `proof-commits` overrides the range, which defaults to
-the pull request's base and head commits.
+the pull request's base and head commits. Proof mode ignores `strict`, `require-anchor`, `key` and `witness` (those are for
+`bundle`), and the action says so with an error when it is given neither `bundle` nor `proof-packet`.
 
 ### Other forges
 

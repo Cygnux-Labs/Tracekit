@@ -2138,6 +2138,10 @@ class ProofTest(unittest.TestCase):
             bad = verify("", trust=trust, cwd=repo, env={**env, "TK_FAIL_ON": "never"})
             self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
             self.assertIn("FAILED", bad.stdout.splitlines()[1])
+            # neither a bundle nor a packet: an explicit error, not a verifier run on an empty path
+            neither = verify("", trust=trust, cwd=repo, env={"PYTHONPATH": ROOT})
+            self.assertEqual(neither.returncode, 1)
+            self.assertIn("give the action a bundle", neither.stdout)
             # no trust: nothing to verify against
             none = verify("", cwd=repo, env=env)
             self.assertEqual(none.returncode, 1)

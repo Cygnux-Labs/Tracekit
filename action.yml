@@ -45,7 +45,7 @@ inputs:
     required: false
     default: ""
   proof-packet:
-    description: "Proof mode: the directory of a packet written by `tracekit proof --packet-out` (runs.tkb, openings.json, proof.json). CI verifies runs.tkb against trust (read from the base commit on a pull request), opens each opening against its signed commitment, recomputes the card from those alone, writes it to the step summary (and the pull request comment when comment is true) and fails the job per fail-on. Needs trust, and full history for proof-commits"
+    description: "Proof mode: the directory of a packet written by `tracekit proof --packet-out` (runs.tkb or runs/, openings.json, proof.json); strict, require-anchor, key and witness do not apply to it. CI verifies the runs against trust (read from the base commit on a pull request), opens each opening against its signed commitment, recomputes the card from those alone, writes it to the step summary (and the pull request comment when comment is true) and fails the job per fail-on. Needs trust, and full history for proof-commits"
     required: false
     default: ""
   proof-commits:
@@ -172,6 +172,9 @@ runs:
           file:*) w=$(from_base witness "${TK_WITNESS#file:}") || fail_base "$w"; TK_WITNESS="file:$w" ;;
           git:*) w=$(from_base "witness repository" "${TK_WITNESS#git:}") || fail_base "$w" ;;
         esac
+        if [ -z "$TK_BUNDLE" ] && [ -z "$TK_PROOF_PACKET" ]; then
+          fail_base "::error::give the action a bundle (to verify it) or a proof-packet (to recompute its card)"
+        fi
         if [ -n "$TK_PROOF_PACKET" ]; then
           # proof mode: the packet is the author's, so it is verified against the trust read above, never trusted
           [ -n "$TK_TRUST" ] || fail_base "::error::proof-packet needs trust: the base branch's trust.json is what CI verifies the packet against"
