@@ -1421,15 +1421,19 @@ def _claimed_more(claimed, doc):
     """What the author's `proof.json` card (`claimed`) says that the recomputed `doc` does not support."""
     got = {f["id"]: f for f in doc["findings"]}
     out = []
-    for f in claimed.get("findings") or []:
-        mine = got.get(f.get("id"))
-        if not (mine and f.get("status") in _CLAIM and f.get("confidence") in CONFIDENCE):
+    findings = claimed.get("findings") if isinstance(claimed, dict) else None
+    for f in findings if isinstance(findings, list) else []:
+        mine = got.get(f.get("id")) if isinstance(f, dict) and isinstance(f.get("id"), str) else None
+        status, conf = (f.get("status"), f.get("confidence")) if mine else (None, None)
+        if not (isinstance(status, str) and status in _CLAIM and isinstance(conf, str) and conf in CONFIDENCE):
             continue
-        if _CLAIM[f["status"]] > _CLAIM[mine["status"]] or CONFIDENCE.index(f["confidence"]) > CONFIDENCE.index(mine["confidence"]):
-            out.append(f"{mine['title']}: claimed {f['status']} ({f['confidence']}), the records support "
+        # a stronger status is more claimed; the confidence is compared only between findings of the same status
+        if _CLAIM[status] > _CLAIM[mine["status"]] or (
+                status == mine["status"] and CONFIDENCE.index(conf) > CONFIDENCE.index(mine["confidence"])):
+            out.append(f"{mine['title']}: claimed {status} ({conf}), the records support "
                        f"{mine['status']} ({mine['confidence']})")
-    link = claimed.get("link") or {}
-    if link.get("strength") == "strong" and doc["link"]["strength"] != "strong":
+    link = claimed.get("link") if isinstance(claimed, dict) else None
+    if isinstance(link, dict) and link.get("strength") == "strong" and doc["link"]["strength"] != "strong":
         out.append(f"Link: claimed strong, CI recomputed {doc['link']['strength']}")
     return out
 
@@ -1489,8 +1493,8 @@ def build_from_packet(packet_dir, trust, commits=(), repo_dir=None):
     if openings is None:
         notes.append(why or f"{PACKET_OPENINGS} holds no openings list: nothing was opened")
     claimed, why = _read_json(os.path.join(packet_dir, PACKET_CARD))
-    if isinstance(claimed, dict):
-        doc["packet"]["claimed_more"] = _claimed_more(claimed.get("card") or {}, doc)
+    if isinstance(claimed, dict) and isinstance(claimed.get("card"), dict):
+        doc["packet"]["claimed_more"] = _claimed_more(claimed["card"], doc)
     else:
         notes.append(why or f"{PACKET_CARD} is not a card")
     return doc

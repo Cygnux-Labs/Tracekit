@@ -2020,6 +2020,24 @@ class ProofTest(unittest.TestCase):
         self.assertEqual(doc["packet"]["claimed_more"], [])
         self.assertIn("proof.json could not be read", doc["packet"]["notes"][0])
 
+    def test_claimed_more_compares_confidence_only_within_a_status_and_survives_a_bad_card(self):
+        doc = {"findings": [{"id": "tests", "title": "Tests", "status": "present", "confidence": "medium"}],
+               "link": {"strength": "weak"}}
+        # the author claimed less (missing) with more confidence: that is no overclaim
+        self.assertEqual(proof._claimed_more({"findings": [{"id": "tests", "status": "missing", "confidence": "high"}]}, doc), [])
+        self.assertEqual(len(proof._claimed_more({"findings": [{"id": "tests", "status": "present", "confidence": "high"}]}, doc)), 1)
+        self.assertEqual(len(proof._claimed_more({"findings": [{"id": "tests", "status": "present", "confidence": "high"}],
+                                                  "link": {"strength": "strong"}}, doc)), 2)
+        for bad in ("x", None, [], {"findings": ["Tests: present"], "link": "strong"},
+                    {"findings": [{"id": ["tests"], "status": ["present"], "confidence": {}}], "link": []},
+                    {"findings": {"tests": 1}}):
+            self.assertEqual(proof._claimed_more(bad, doc), [])
+        out, trust, repo, rng = self._packet()
+        for card in ("a string", ["findings"], {"findings": ["Tests: present"], "link": "strong"}):
+            self._edit_json(os.path.join(out, "proof.json"), lambda d, c=card: d.__setitem__("card", c))
+            doc2 = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)   # no traceback
+            self.assertEqual(doc2["runs"][0]["verdict"], "verified")
+
     def test_packet_cli_exit_codes_and_usage(self):
         out, trust, repo, rng = self._packet()
         code, md, err = _run_cli(["proof", "--packet", out, "--trust", trust, "--fail-on", "never"])
