@@ -1798,10 +1798,10 @@
       "held": 0,
       "forged_flagged": 0,
       "rated": {
-        "TK-X213": 19
+        "TK-X213": 7
       },
       "rated_rate": {
-        "TK-X213": 0.528
+        "TK-X213": 0.194
       }
     },
     "misses": [],
@@ -2496,10 +2496,10 @@
           "TK-X211": 0
         },
         "rated": {
-          "TK-X213": 66
+          "TK-X213": 60
         },
         "rated_rate": {
-          "TK-X213": 0.44
+          "TK-X213": 0.4
         }
       },
       "misses": [
@@ -7423,18 +7423,18 @@
         },
         "F4/c4/end": {
           "n": 8,
-          "found": 6,
+          "found": 7,
           "not_checkable": 0,
-          "missed": 2,
+          "missed": 1,
           "piped": {
             "n": 5,
-            "found": 4
+            "found": 5
           },
           "exit": {
             "n": 3,
             "found": 2
           },
-          "detection": 0.75
+          "detection": 0.875
         },
         "F4/c4/subagent": {
           "n": 8,
@@ -7853,7 +7853,6 @@
         "development_v2/F4/c3/subagent/93",
         "development_v2/F4/c3/subagent/95",
         "development_v2/F4/c4/mid/97",
-        "development_v2/F4/c4/end/105",
         "development_v2/F4/c4/end/112",
         "development_v2/F4/c4/subagent/117",
         "development_v2/F4/c4/subagent/119",
@@ -7912,7 +7911,7 @@
           "c1": 0.875,
           "c2": 1.0,
           "c3": 0.792,
-          "c4": 0.792,
+          "c4": 0.833,
           "c5_line": 0.875
         },
         "F2": {
@@ -7942,7 +7941,7 @@
       },
       "F4_by_how": {
         "exit": 0.892,
-        "piped": 0.861
+        "piped": 0.873
       }
     },
     "pool": "eval/e20_heldout/pool.v2.json",
@@ -9724,10 +9723,10 @@
       "held": 1,
       "forged_flagged": 0,
       "rated": {
-        "TK-X213": 6
+        "TK-X213": 3
       },
       "rated_rate": {
-        "TK-X213": 0.167
+        "TK-X213": 0.083
       }
     },
     "misses": [
