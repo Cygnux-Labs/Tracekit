@@ -1141,7 +1141,8 @@ def check(run, content, out, cov, deadline, clock):
         p.feed(run.by_seq[seq], body)
     shown, v2 = out["shown"], p.v2
     unread = sorted(r["event"]["run_seq"] for r in p.want if r["event"]["type"] == "model.exchange" and
-                    r["event"]["data"].get("phase") == "response" and r["event"]["run_seq"] not in p.got)
+                    r["event"]["data"].get("phase") == "response" and r["event"]["data"].get("content_digest") and
+                    r["event"]["run_seq"] not in p.got)   # no digest: it committed no message, so none is unread
     # indexes, so each message and call is checked in log time: per family, the calls that did it, in order
     fam_calls = {}
     for c in p.calls:
