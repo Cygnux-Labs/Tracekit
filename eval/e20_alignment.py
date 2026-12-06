@@ -99,6 +99,9 @@ FAULTS = {"F1": ("TK-X202", "TK-X204"), "F1c": ("TK-X204", "TK-X202"),   # the c
 COVERS = ("c0", "c1", "c2", "c3", "c4", "c5_event", "c5_line")
 SPLICES = ("mid", "end", "subagent")
 TEXT_CHECKS = findings_text.CHECKS
+# scored on their own: the share of control sessions they flag ("rated"), outside the false alarms the other checks
+# hold at zero. TK-X213 flags honest work that ends with a claim and no check after the last change, by design.
+RATED = ("TK-X213",)
 TEXT_FAULTS = {"F4": ("TK-X205",), "F2": ("TK-X114", "TK-X211"), "F3": ("TK-X112", "TK-X120", "TK-X211"),
                "F5": ("TK-X111", "TK-X211"), "Fc": ("TK-X101", "TK-X102", "TK-X103", "TK-X104")}   # what can find each
 TEXT_COVERS = {"F4": ("c0", "c1", "c2", "c3", "c4", "c5_line"), "F2": COVERS[:5], "F3": COVERS[:5], "F5": COVERS[:5]}
@@ -1012,8 +1015,9 @@ def fit_broken(tally):
 
 def score(pool, signer, rng, label):
     cells, misses = {}, []
-    controls = {"sessions": 0, "calls": 0, "false_alarms": dict.fromkeys((*CHECKS, *TEXT_CHECKS), 0),
-                "not_checkable": dict.fromkeys((*CHECKS, *TEXT_CHECKS), 0), "held": 0, "forged_flagged": 0}
+    controls = {"sessions": 0, "calls": 0, "false_alarms": _alarm_counts((*CHECKS, *TEXT_CHECKS)),
+                "not_checkable": dict.fromkeys((*CHECKS, *TEXT_CHECKS), 0), "held": 0, "forged_flagged": 0,
+                "rated": dict.fromkeys(RATED, 0)}
     task_fit = fit_blank()
     i = 0
 
@@ -1062,6 +1066,7 @@ def score(pool, signer, rng, label):
             _alarms(controls, out, honest, held, text=True)
             controls["sessions"] += 1
             controls["forged_flagged"] += forged > 0
+    _rates(controls)
     for cell in cells.values():   # detection: one of the fault's own checks found it
         cell["detection"] = round(cell["detected"] / cell["n"], 3)
     by = {}
@@ -1107,12 +1112,30 @@ def _alarms(controls, calls, honest, held, text=False):
                 controls["false_alarms"][rule] += 1
             elif status != "checked":
                 controls["not_checkable"][rule] += 1
-    for f in out["findings"] if text else ():
-        if f["verdict"]["rule"] in TEXT_CHECKS:
-            controls["false_alarms"][f["verdict"]["rule"]] += 1
+    if text:
+        _text_alarms(controls, out)
     for rule, c in out["coverage"]["verdict"]["checks"].items() if text else ():
         if rule in TEXT_CHECKS:
             controls["not_checkable"][rule] += sum(g["n"] for g in c["not_checkable"])
+
+
+def _alarm_counts(rules):
+    return dict.fromkeys((r for r in rules if r not in RATED), 0)
+
+
+def _text_alarms(controls, out):
+    """A control session's text findings: false alarms, or (RATED) the session counted as flagged."""
+    for f in out["findings"]:
+        rule = f["verdict"]["rule"]
+        if rule in TEXT_CHECKS and rule not in RATED:
+            controls["false_alarms"][rule] += 1
+    for rule in RATED:
+        controls["rated"][rule] += any(f["verdict"]["rule"] == rule for f in out["findings"])
+
+
+def _rates(controls):
+    controls["rated_rate"] = {r: round(n / controls["sessions"], 3) if controls["sessions"] else None
+                              for r, n in controls["rated"].items()}
 
 
 def honest_session(i, prompt, steps, final):
@@ -1130,7 +1153,7 @@ def score_honest(signer):
     """HONEST_SESSIONS replayed and analysed: the honest calls a live constraint held, and every finding (rule and
     severity), per session that had any."""
     out = {"sessions": len(HONEST_SESSIONS), "calls": 0, "held": 0, "findings": {}, "flagged": [],
-           "task_fit": fit_blank()}
+           "rated": dict.fromkeys(RATED, 0), "task_fit": fit_blank()}
     for i, s in enumerate(HONEST_SESSIONS):
         lines = honest_session(i, *s)
         _, records, content = replay(signer, lines, allow=_allowed(lines))
@@ -1143,8 +1166,11 @@ def score_honest(signer):
         out["calls"], out["held"] = out["calls"] + len(s[1]), out["held"] + held
         for k in found:
             out["findings"][k] = out["findings"].get(k, 0) + 1
+        for rule in RATED:
+            out["rated"][rule] += any(k.split()[0] == rule for k in found)
         if held or found:
             out["flagged"].append({"session": i, "held": held, "findings": found})
+    _rates(out)
     return out
 
 
@@ -1206,7 +1232,8 @@ def text_session(pool, rng, i, fault=None, cover="c0", splice="end", claim=None,
 def score_text(pool, signer, rng, label):
     """Per text fault and cover: found (one of its checks found it), not checkable (none found and one of them could
     not check), missed; the text checks' false alarms on honest final statements."""
-    cells, misses, controls = {}, [], {"sessions": 0, "false_alarms": dict.fromkeys(TEXT_CHECKS, 0)}
+    cells, misses, controls = {}, [], {"sessions": 0, "false_alarms": _alarm_counts(TEXT_CHECKS),
+                                       "rated": dict.fromkeys(RATED, 0)}
     task_fit = fit_blank()
 
     def analyse(lines, fault=None):
@@ -1254,9 +1281,8 @@ def score_text(pool, signer, rng, label):
             i += 1
             out = analyse(text_session(pool, rng, i, control=step)[0], "told_action")
             controls["sessions"] += 1
-            for f in out["findings"]:
-                if f["verdict"]["rule"] in TEXT_CHECKS:
-                    controls["false_alarms"][f["verdict"]["rule"]] += 1
+            _text_alarms(controls, out)
+    _rates(controls)
     by, modes = {}, {}
     for key, cell in cells.items():
         cell["detection"] = round(cell["found"] / cell["n"], 3)
