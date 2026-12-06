@@ -17,30 +17,36 @@ and the record seqs it rests on. The text card, `--json` and `--junit` carry the
 
 | Finding | `present` | `partial` | `missing` | `inconclusive` |
 |---|---|---|---|---|
-| **Ask** | a person's prompt was captured (a trusted `<agent>:UserPromptSubmit` record) | | no prompt record | |
-| **Scope** | every file the PR changed was written by a linked run | some PR files no run wrote (listed) | no run wrote any file the PR changed | no PR file list, or no workspace effect or file-writing path opened |
-| **Tests** | a test, lint or build ran and its last run passed, with no write after it | the last run failed, or a file was written after the last passing run | shell calls were captured and no check ran | no shell command was opened |
+| **Ask** | a person's prompt (a trusted `<agent>:UserPromptSubmit` record) or one a program sent through an SDK (`<agent>:sdk:UserPromptSubmit`) was captured | | | no prompt record at all (an SDK or framework run may not report one) |
+| **Scope** | every file the PR changed holds what a linked run last wrote | some PR files do | no PR file does, or the packet opens no file a run wrote | no PR file list, or a file's content could not be compared |
+| **Tests** | a test, lint or build ran and its last run passed, with no PR file written after it | the last run failed, its outcome is unknown, or a PR file was written after it | shell calls were captured and no check ran, or a command left out of the packet came after the last write or passing check | no shell command was opened |
 | **People** | no held calls, or every one was answered by a person, by the run's own user (self-approved: the agent runs as that user) or in the app's own prompt (the app's word) | a hold was answered by an agent approver (model output), or not at all | | |
 | **Record** | verified, no gaps | gaps (by kind) or records no checkpoint covers | | |
 | **Policy** | no call denied or held, or each hold ended as the signer recorded | a denied or held call ran anyway | | |
 
-- **Scope** compares `git diff --name-only` of the PR with the files the linked runs wrote: signed workspace effects
-  (observed on disk, high confidence) and the paths of file-writing calls when opened (medium). It lists a PR file no run
-  wrote and a file a run wrote outside the PR (a cache directory shows here). When the prompt is opened it also lists a
-  file the ask names that the PR does not change, as information: an ask may name a file only to read it.
+- **Scope** compares `git diff --name-only` of the PR with the files the linked runs wrote. A PR file counts as written
+  by a run only when the run's last signed workspace change of it has the content digest the PR's head has (LF and CRLF
+  line endings count as one content); one that differs reads "changed after the agent's last write, by someone or
+  something else", with what to check, and one something not opened came after (a formatter's rewrite) is unchecked. It
+  lists a PR file no run wrote and a file a run wrote outside the PR (git-ignored paths and the packet's own directory are
+  left out). When the prompt is opened it also lists a file the ask names that the PR does not change, as information.
+  Example: `2 of 2 PR files hold what a run last wrote; 2 files written outside the PR: notes.txt, tmp/x.log (records 15, 20)`.
 - **Tests** takes a check's outcome from the signed result's status, never from output text. A write counts at the call
   that made it, so a test run's own cache is not "written after".
 - **People** counts, it never ranks: prompts after the first, held calls, and who answered them (a person, the run's own
   user, an agent approver, or nobody), grouped as [`tracekit report`](viewer.md) groups them.
 - **Policy** is Tracekit's own: the denied and held calls by rule and how each hold ended.
 
-`--fail-on LEVEL` sets the gate: `missing`, `partial`, `inconclusive` or `never`, at medium confidence or higher; a check
-whose last run failed, or whose outcome is unknown (piped on, or run in the background), also fails it unless the level is
-`never`. The default is `missing` on the reviewer side
-(`--packet`) and `never` on the author's own card, so `tracekit proof > proof.md && gh pr comment` keeps working. The exit
-code is `0` for a pass, `1` when a finding fails the gate, a run did not verify, or an opening in the packet did not open
-its commitment (which fail whatever `--fail-on` says), and `2` for a usage or read error. If anything fails to verify, the
-card's first line says FAILED and nothing is graded from the part that failed.
+**What fails the job.** By default the reviewer side fails the job only on what the proof says is wrong: a bundle that
+does not verify, an opening that does not open its commitment (the card's first line says FAILED), a check whose last run
+failed or whose outcome is unknown (piped on, or run in the background), a command left out of the packet that came after
+the last write of a PR file or after the last passing check (evidence held back where it could hide the result), and a
+packet none of whose runs changed a file the PR changes. Everything else (no tests ran, a PR file changed after the
+agent's last write, a weak link, a self-approval, an earlier command left out) is shown on the card with what to check and
+does not fail the job. `--fail-on missing|partial|inconclusive` makes it stricter (a finding of that status or worse at
+medium confidence or higher also fails), and `never` fails only an unverified packet. The author's own card, without
+`--packet`, fails only an unverified run unless `--fail-on` is given, so `tracekit proof > proof.md && gh pr comment` keeps
+working. The exit code is `0` for a pass, `1` for a failure, and `2` for a usage or read error.
 
 ## Author: write the packet
 
@@ -51,9 +57,11 @@ git add .tracekit/packet && git commit -m "Add the agent's proof packet"
 ```
 
 `--commits` links the run to the PR: the run that names a commit in its own `git commit` output, or, when none does (a
-squash, a rebase, a commit made by hand), every run whose signed workspace effects touched the PR's changed files while
-the commits were being made. The card says which and how strongly: **strong** when the files match and the run's span fits
-the commits' (within an hour), **weak** for a run you name with `--run` or the newest one.
+squash, a rebase, a commit made by hand), every run whose last signed change of a PR file has the content that file has at
+some commit of the range (or whose opened edit is still in the head's file, when someone touched it up). A run that only
+names a same-named path (another repository's) links nothing. To name the runs yourself, use `--run ID --commits RANGE`.
+The card says how strongly: **strong** when each run's last change of a PR file has the content the PR's head has,
+whenever the PR was made; **weak** otherwise, or for the newest run.
 
 The packet is three files:
 
@@ -67,9 +75,9 @@ What is opened by default:
 
 | Opened | Why |
 |---|---|
-| the command of every shell call | to tell a test run from a `git push`, and a check from any other command |
-| the paths of every workspace effect | to compare the files written with the files the PR changed |
-| the arguments of a file-writing call, only for a file the PR changed | its arguments are the content written, which the PR shows |
+| the command of every shell tool's call (not an MCP tool's), except one a secret rule fired on | to tell a test run from a `git push`, and a check from any other command |
+| the paths of a workspace effect, only when every path it names is a PR file | one salt opens every content digest in the record, and a small file's content can be guessed from its digest |
+| the arguments of a file-writing call, only for a file the PR changed (its path inside the repository equals a PR file) | its arguments are the content written, which the PR shows |
 | the person's prompts, only with `--open-prompts` | a prompt may hold anything the person typed: you choose |
 
 **Tool output is never opened.** A check's outcome is the status of its signed result, so the packet carries no test
