@@ -5,8 +5,8 @@ branding:
   color: orange
 inputs:
   bundle:
-    description: "Path to the .tkb bundle"
-    required: true
+    description: "Path to the .tkb bundle (not needed with proof-packet)"
+    required: false
   key:
     description: "For v1 bundles: trusted signer public key file, or a key id (ed25519:...)"
     required: false
@@ -44,6 +44,18 @@ inputs:
     description: "GitHub token used by gh api when comment is true (requires pull-requests: write; read-only fork tokens degrade to a notice)"
     required: false
     default: ""
+  proof-packet:
+    description: "Proof mode: the directory of a packet written by `tracekit proof --packet-out` (runs.tkb, openings.json, proof.json). CI verifies runs.tkb against trust (read from the base commit on a pull request), opens each opening against its signed commitment, recomputes the card from those alone, writes it to the step summary (and the pull request comment when comment is true) and fails the job per fail-on. Needs trust, and full history for proof-commits"
+    required: false
+    default: ""
+  proof-commits:
+    description: "Proof mode: the pull request's range for the files it changed, base..head (default on a pull request: its base and head commits; the checkout needs fetch-depth: 0)"
+    required: false
+    default: ""
+  fail-on:
+    description: "Proof mode: fail when a finding of this status or worse has medium confidence or higher: missing, partial, inconclusive or never (a packet that fails to verify always fails)"
+    required: false
+    default: "missing"
 outputs:
   json:
     description: "The verifier's report (tracekit verify --json)"
@@ -77,6 +89,9 @@ runs:
         TK_REQUIRE_ANCHOR: ${{ inputs.require-anchor }}
         TK_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         TK_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        TK_PROOF_PACKET: ${{ inputs.proof-packet }}
+        TK_PROOF_COMMITS: ${{ inputs.proof-commits }}
+        TK_FAIL_ON: ${{ inputs.fail-on }}
       run: |
         # On a pull request, a trust, key or witness file in $GITHUB_WORKSPACE is the pull request's to change unless it
         # is in another checkout there: one in the pull request's own checkout (a work tree at its merge or head commit,
@@ -157,6 +172,23 @@ runs:
           file:*) w=$(from_base witness "${TK_WITNESS#file:}") || fail_base "$w"; TK_WITNESS="file:$w" ;;
           git:*) w=$(from_base "witness repository" "${TK_WITNESS#git:}") || fail_base "$w" ;;
         esac
+        if [ -n "$TK_PROOF_PACKET" ]; then
+          # proof mode: the packet is the author's, so it is verified against the trust read above, never trusted
+          [ -n "$TK_TRUST" ] || fail_base "::error::proof-packet needs trust: the base branch's trust.json is what CI verifies the packet against"
+          commits="$TK_PROOF_COMMITS"
+          if [ -z "$commits" ] && [ -n "$TK_BASE_SHA" ]; then commits="$TK_BASE_SHA..$TK_HEAD_SHA"; fi
+          card="$RUNNER_TEMP/tracekit-proof.md"
+          args=(proof --packet "$TK_PROOF_PACKET" --trust "$TK_TRUST" --fail-on "$TK_FAIL_ON" --junit "$RUNNER_TEMP/tracekit-proof.xml")
+          [ -z "$commits" ] || args+=(--commits "$commits")
+          rm -f "$card" "$RUNNER_TEMP/tracekit-proof.xml"
+          code=0
+          tracekit "${args[@]}" > "$card" 2> "$errfile" || code=$?
+          if [ -s "$errfile" ]; then cat "$errfile" >&2; fi
+          cat "$card"
+          if [ -n "$GITHUB_STEP_SUMMARY" ]; then cat "$card" >> "$GITHUB_STEP_SUMMARY"; fi
+          printf '%s\n' "$code" > "$codefile"
+          exit "$code"
+        fi
         args=("$TK_BUNDLE" --json)
         [ -n "$TK_KEY" ] && args+=(--key "$TK_KEY")
         [ -n "$TK_WITNESS" ] && args+=(--witness "$TK_WITNESS")
@@ -174,11 +206,19 @@ runs:
         fi
         printf '%s\n' "$code" > "$codefile"
         exit "$code"
+    - name: Upload proof JUnit
+      if: always() && inputs.proof-packet != '' && steps.verify.outcome != 'skipped'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: tracekit-proof-junit
+        path: ${{ runner.temp }}/tracekit-proof.xml
+        if-no-files-found: ignore
     - name: Update pull request comment
       if: always() && inputs.comment == 'true' && github.event_name == 'pull_request' && steps.verify.outcome != 'skipped'
       shell: bash
       env:
         TK_ACTION_PATH: ${{ github.action_path }}
+        TK_PROOF_PACKET: ${{ inputs.proof-packet }}
         TK_BUNDLE: ${{ inputs.bundle }}
         TK_KEY: ${{ inputs.key }}
         TK_WITNESS: ${{ inputs.witness }}

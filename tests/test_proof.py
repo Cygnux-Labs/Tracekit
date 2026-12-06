@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -21,6 +22,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from factories import machine_scale, wait_for  # noqa: E402
 from test_signer_service import tmpdir  # noqa: E402
+from test_system_install import ActionInputs  # noqa: E402
 from tracekit import cli, proof, tailer, view  # noqa: E402
 from tracekit.identity.base import CallerIdentity  # noqa: E402
 from tracekit.integrations import claude_code  # noqa: E402
@@ -1791,6 +1793,44 @@ class ProofTest(unittest.TestCase):
         self.assertEqual(_run_cli(["proof", "--packet", out, "--trust", trust, "--run", "x"])[0], 2)
         self.assertEqual(_run_cli(["proof", "--packet", self.root, "--trust", trust])[0], 2)   # no runs.tkb here
         self.assertEqual(_run_cli(["proof", "--open-prompts"])[0], 2)
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "the composite action run block is exercised by Linux CI")
+    def test_action_proof_mode_recomputes_the_card_and_fails_the_job_per_fail_on(self):
+        out, trust, repo, rng = self._packet()
+        with tempfile.TemporaryDirectory() as temp:
+            verify = ActionInputs("run_block").runner(temp)
+            summary = os.path.join(temp, "summary.md")
+            env = {"TK_PROOF_PACKET": out, "TK_PROOF_COMMITS": rng, "TK_FAIL_ON": "missing",
+                   "GITHUB_STEP_SUMMARY": summary, "PYTHONPATH": ROOT}
+            ok = verify("", trust=trust, cwd=repo, env=env)
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            self.assertIn("Verified by CI against the pinned trust", ok.stdout)
+            with open(summary, encoding="utf-8") as f:
+                self.assertEqual(f.read(), ok.stdout)
+            junit = ElementTree.parse(os.path.join(temp, "runner", "tracekit-proof.xml")).getroot()
+            self.assertEqual((junit.get("tests"), junit.get("failures")), ("6", "0"))
+            with open(os.path.join(temp, "runner", "tracekit-verify.code"), encoding="utf-8") as f:
+                self.assertEqual(f.read().strip(), "0")
+            # a base-commit range is what a pull request gets by default
+            base = subprocess.run(["git", "-C", repo, "rev-parse", "main"], capture_output=True, text=True).stdout.strip()
+            head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+            pr = verify("", trust=trust, cwd=repo, env={**env, "TK_PROOF_COMMITS": "", "TK_BASE_SHA": base,
+                                                        "TK_HEAD_SHA": head, "GITHUB_WORKSPACE": os.path.dirname(repo)})
+            self.assertEqual(pr.returncode, 1, pr.stdout + pr.stderr)   # the trust goes through the base-commit rule
+            self.assertIn("in no git checkout", pr.stdout)
+            # a packet the author changed fails the job whatever fail-on says; the first line says FAILED
+            path = os.path.join(out, "runs.tkb")
+            data = bytearray(open(path, "rb").read())
+            data[len(data) // 2] ^= 0x01
+            with open(path, "wb") as f:
+                f.write(data)
+            bad = verify("", trust=trust, cwd=repo, env={**env, "TK_FAIL_ON": "never"})
+            self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+            self.assertIn("FAILED", bad.stdout.splitlines()[1])
+            # no trust: nothing to verify against
+            none = verify("", cwd=repo, env=env)
+            self.assertEqual(none.returncode, 1)
+            self.assertIn("proof-packet needs trust", none.stdout)
 
     def test_packet_out_needs_the_vault_and_a_verified_run(self):
         self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "ls"}}], final_text="Done.")
