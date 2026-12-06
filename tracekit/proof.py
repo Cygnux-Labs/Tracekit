@@ -1974,11 +1974,11 @@ def junit(doc, fail_on=None):
 def _findings_block(doc):
     lines = ["**Findings**"]
     for f in doc["findings"]:
-        n = sum(len(s) for s in f["seqs"].values())
         refs = ""
-        if n:
-            shown = [s for ss in f["seqs"].values() for s in ss][:MAX_SEQS_SHOWN]
-            refs = f" (records {', '.join(map(str, shown))}{', +' + str(n - len(shown)) + ' more' if n > len(shown) else ''})"
+        if f["seqs"]:   # a record seq is a run's: with several runs each is named beside its run
+            many = len(f["seqs"]) > 1
+            refs = " (" + "; ".join(
+                (f"run {_code(rid[:12])}, " if many else "") + f"records {_refs(ss)}" for rid, ss in f["seqs"].items()) + ")"
         lines.append(f"- **{f['title']}** — {f['status']} · {f['confidence']}: {f['summary']}{refs}")
     return "\n".join(lines)
 

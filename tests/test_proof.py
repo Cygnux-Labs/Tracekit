@@ -1671,6 +1671,9 @@ class ProofTest(unittest.TestCase):
         self.assertEqual(self._findings(card)["scope"]["status"], "present")
         self.assertEqual(card["link"]["strength"], "strong")
         self.assertEqual(len(author["runs"]), 2)
+        md = proof.markdown(card)   # each record seq is named beside its run
+        self.assertIn(f"run `{a[:12]}`, records", md)
+        self.assertIn(f"run `{b[:12]}`, records", md)
         # one run, written over it: the old layout goes, and a write that fails leaves the packet it found
         proof.build(self.cfg, run_ids=[a], connect=self._connect, packet_out=out)
         self.assertEqual(sorted(os.listdir(out)), ["openings.json", "proof.json", "runs.tkb"])
@@ -1706,6 +1709,27 @@ class ProofTest(unittest.TestCase):
         git2("mv", "calc.py", "calc2.py")
         git2("commit", "-m", "Rename")
         self.assertEqual(sorted(proof._resolve_commits(["main..feat/mv"], cwd=repo2)[1]), ["calc.py", "calc2.py"])
+
+    def test_a_file_a_call_and_an_effect_name_differently_is_one_file_and_results_are_never_opened(self):
+        steps = [   # the Edit names the file absolutely, the effect relative to the repository
+            {"tool": "Edit", "args": {"file_path": os.path.join(self.root, "demo-repo", "calc.py")},
+             "workspace": [_ws_change("modified", "calc.py")]}]
+        out, trust, repo, rng = self._packet(steps=steps, files=("calc.py",))
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        scope = self._findings(card)["scope"]
+        self.assertEqual((scope["status"], scope["outside"], scope["unchecked"]), ("present", [], []))
+        self.assertEqual(scope["summary"].count("`calc.py`"), 0)   # named nowhere as outside, unwritten or unchecked
+        # an opening for a record that is a tool result is rejected, whatever it holds
+        r = view.reader(self.cfg)
+        try:
+            run_id = next(rid for (_, rid) in r.runs if rid != proof.SIGNER_RUN[1])
+            result = next(x["event"]["run_seq"] for x in r.iter_run("default", run_id) if x["event"]["type"] == "tool.result")
+        finally:
+            r.close()
+        self._edit_json(os.path.join(out, "openings.json"), lambda d: d["openings"].append(
+            {"run_id": run_id, "run_seq": result, "field": "result", "content": {"stdout": "x"}, "salt": "0" * 64}))
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual([d["why"] for d in card["packet"]["dropped"]], ["not a field of that record"])
 
     def test_a_packet_opens_no_file_the_pr_does_not_change(self):
         # the PR changes README.md; the agent also writes a README.md outside the repository (a notes folder), a .env
