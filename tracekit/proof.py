@@ -1934,11 +1934,12 @@ def _level(doc, fail_on):
 
 def _fails(f, level):
     """Whether finding `f` fails the gate at `level`: a status at `level` or worse with medium confidence or higher, a
-    verification failure, or a check whose last run failed."""
+    verification failure, or a check whose last run failed or whose outcome is unknown (it was piped on, or run in the
+    background: a failing suite would read as a pass)."""
     if level == "never":
         return False
     return bool(f.get("failed") or f["status"] in FAIL_ON[level] and CONFIDENCE.index(f["confidence"]) >= 1
-                or "failed" in (f.get("last") or {}).values())
+                or bool({"failed", "unknown"} & set((f.get("last") or {}).values())))
 
 
 def failing(doc, fail_on=None):

@@ -1830,6 +1830,8 @@ class ProofTest(unittest.TestCase):
                 tests = self._findings(proof.build(self.cfg, connect=self._connect))["tests"]
                 self.assertEqual((tests["status"], tests["last"]), ("partial", {"test": "unknown"}))
                 self.assertIn("an outcome is unknown", tests["summary"])
+                self.assertTrue(proof._fails(tests, "missing"))   # the reviewer's default gate fails it
+                self.assertFalse(proof._fails(tests, "never"))
         self._record_session(prompt="Fix.", steps=[
             {"tool": "Bash", "args": {"command": "cd sub && pytest -q 2>&1"}, "stdout": "1 passed"}], final_text="Done.")
         self.assertEqual(self._findings(proof.build(self.cfg, connect=self._connect))["tests"]["last"], {"test": "passed"})
