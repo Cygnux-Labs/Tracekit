@@ -63,7 +63,8 @@ MARKER = "<!-- tracekit-proof -->"
 MAX_GROUP_CMDS = 5       # distinct commands shown per shell group; rest collapsed as "+N more"
 MAX_FILES = 12           # changed paths listed inline (matches view.py's named[:12])
 MAX_FINDINGS = 5         # text-check findings listed inline; rest summarised as "+N more"
-MAX_SEQS = 50            # record seqs a finding keeps per run in its JSON
+MAX_SOURCE = 64          # characters of an observed input's source the card shows
+MAX_SEQS = 50           # record seqs a finding keeps per run in its JSON
 MAX_SEQS_SHOWN = 6       # record seqs a finding names in the card
 MAX_COMMENT_CHARS = 65536  # GitHub pull request comment body limit
 FILE_WRITERS = frozenset(("Edit", "Write", "MultiEdit", "NotebookEdit"))
@@ -1719,7 +1720,8 @@ def _record_finding(runs, link, dropped=()):
                     and (x["event"].get("data") or {}).get("name") == "workspace.effect"}
         sources |= {"transcript" for x in r["records"] if x["event"]["type"] == "model.exchange"}
     n = len(runs)
-    bits = [f"verified {n} run{'s' * (n != 1)}" + (f"; {sum(gaps.values())} gaps (" + ", ".join(f"{k} {v}" for k, v in gaps.items()) + ")" if gaps else "; no gaps")]
+    bits = [f"verified {n} run{'s' * (n != 1)}" + (f"; {sum(gaps.values())} gaps (" + ", ".join(
+        f"{_code(k)} {v}" for k, v in gaps.items()) + ")" if gaps else "; no gaps")]
     if uncovered:
         bits.append(f"{uncovered} newer records not covered by a checkpoint")
     still_open = [r["run_id"][:12] for r in runs if r["entry"]["state"] != "final"]
@@ -1727,7 +1729,7 @@ def _record_finding(runs, link, dropped=()):
         bits.append(f"run{'s' * (len(still_open) != 1)} {', '.join(_code(x) for x in still_open)} still open when "
                     "exported: what the agent did after is not in it")
     bits.append(f"linked to the PR by {link['by']} ({link['strength']})")
-    bits.append("captured from " + (", ".join(sorted(sources)) or "tool calls only"))
+    bits.append("captured from " + (", ".join(_code(s[:MAX_SOURCE]) for s in sorted(sources)) or "tool calls only"))
     bits.append("it cannot see what happened outside the agent's hooks and the observed workspace")
     if dropped:
         bits.insert(0, f"FAILED: {len(dropped)} opening{'s' * (len(dropped) != 1)} did not open "
@@ -1751,8 +1753,9 @@ def _policy_finding(runs):
             + r["entry"]["permissions"].get("blocked · ran anyway", 0)
     if not by_rule:
         return _finding("policy", "Policy", "present", "high", "no call was denied or held")
-    rules = ", ".join(f"{'denied' if k == 'deny' else 'held'} by {rule} ({n})" for (k, rule), n in sorted(by_rule.items()))
-    ends = ", ".join(f"{n} {o}" for o, n in sorted(ended.items()))
+    rules = ", ".join(f"{'denied' if k == 'deny' else 'held'} by {_code(rule)} ({n})"
+                      for (k, rule), n in sorted(by_rule.items()))
+    ends = ", ".join(f"{n} {_code(o)}" for o, n in sorted(ended.items()))
     return _finding("policy", "Policy", "partial" if ran_anyway else "present", "high",
                     rules + (f"; holds ended: {ends}" if ends else "") + (f"; {ran_anyway} ran anyway" if ran_anyway else ""),
                     seqs, rules={f"{k}:{rule}": n for (k, rule), n in sorted(by_rule.items())}, ended=dict(ended))

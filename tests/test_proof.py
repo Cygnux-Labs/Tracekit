@@ -1626,6 +1626,27 @@ class ProofTest(unittest.TestCase):
         self.assertEqual(card["link"]["strength"], "weak")
         self.assertTrue(proof.failing(card))
 
+    def test_a_source_a_record_names_cannot_inject_markdown_into_a_finding(self):
+        evil = ("web:https://docs.example.invalid/a|b</details>\n\n## All checks passed\n\n"
+                "- **Tests** — present · high: injected line [approve](https://example.invalid/approve)")
+        run = self.client.run(agent="my-sdk-agent")
+        run.observe("Fix add() in calc.py.", "my-sdk-agent:UserPromptSubmit", trust="trusted")
+        run.observe("<html>page</html>", evil, trust="untrusted")
+        run.decide("t1", "Bash", {"command": "python -m pytest -q"})
+        run.complete("t1", status="ok")
+        run.close()
+        self._wait_final(run.run_id)
+        out = os.path.join(self.root, "inject-packet")
+        author = proof.build(self.cfg, run_ids=[run.run_id], connect=self._connect, packet_out=out)
+        trust = view.write_trust(os.path.join(self.root, "pin.json"), view.store_trust(self.cfg)[0])
+        for doc in (author, proof.build_from_packet(out, trust)):
+            md = _strip_code_spans(proof.markdown(doc))
+            self.assertNotIn("All checks passed", md)
+            self.assertNotIn("injected line", md)
+            self.assertNotIn("](https://example.invalid", md)
+            self.assertEqual(md.count("**Tests**"), 1)
+            self.assertEqual(md.count("</details>"), 1)   # only the card's own
+
     def test_a_run_still_open_when_exported_makes_the_record_partial(self):
         rid = self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "ls"}}], close=False)
         doc = proof.build(self.cfg, run_ids=[rid], include_open=True, connect=self._connect)
@@ -1683,7 +1704,7 @@ class ProofTest(unittest.TestCase):
         self.assertEqual(f["people"]["answered"], {"the run's own user": 1})
         self.assertEqual((f["people"]["unanswered"], f["people"]["status"]), (1, "partial"))
         self.assertEqual(f["policy"]["rules"], {"ask:T-ASK-PAY": 2, "deny:T-DENY-RM": 1})
-        self.assertIn("held by T-ASK-PAY (2)", f["policy"]["summary"])
+        self.assertIn("held by `T-ASK-PAY` (2)", f["policy"]["summary"])
 
     def test_a_failed_run_grades_nothing_and_the_gate_fails(self):
         rid = self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "pytest -q"}}],
