@@ -7,6 +7,7 @@ Verification uses `cryptography` when installed and otherwise falls back to a sm
 RFC 8032 implementation, so `tracekit verify` runs on any machine with only the standard
 library. Verification handles only public data, so the fallback's lack of timing hardening does
 not matter there. The pure-Python signing routine exists only to check the RFC test vectors."""
+import functools
 import hashlib
 import os
 
@@ -173,11 +174,23 @@ def sign(secret, msg):
     return sign_fn(secret)(msg)
 
 
+@functools.lru_cache(maxsize=256)
+def _ed25519_key(public):
+    """Parsed cryptography Ed25519PublicKey cached by raw 32-byte key, or None if invalid."""
+    try:
+        return Ed25519PublicKey.from_public_bytes(public)
+    except ValueError:
+        return None
+
+
 def verify(public, msg, sig):
     if _use_pure():
         return _pure_verify(public, msg, sig)
+    key = _ed25519_key(public)
+    if key is None:
+        return False
     try:
-        Ed25519PublicKey.from_public_bytes(public).verify(sig, msg)
+        key.verify(sig, msg)
         return True
     except (InvalidSignature, ValueError):
         return False
@@ -205,9 +218,17 @@ def key_alg(spki_der):
     return None
 
 
+@functools.lru_cache(maxsize=256)
 def spki_kid(spki_der):
     """v2 key id. It hashes the whole SubjectPublicKeyInfo, so it binds the key's algorithm too."""
     return "sha256:" + hashlib.sha256(spki_der).hexdigest()
+
+
+@functools.lru_cache(maxsize=256)
+def _ed25519_public_valid(public):
+    """Whether a 32-byte Ed25519 public key is canonically encoded and not of small order (cached by key bytes)."""
+    A = _decompress(public)
+    return A is not None and not _equal(_mul(8, A), _IDENTITY)
 
 
 def _verify_ed25519_strict(public, msg, sig):
@@ -215,8 +236,7 @@ def _verify_ed25519_strict(public, msg, sig):
     order, and the cofactorless equation [S]B = R + [k]A (both backends check it that way)."""
     if len(public) != 32 or len(sig) != 64 or int.from_bytes(sig[32:], "little") >= _L:
         return False
-    A = _decompress(public)
-    if A is None or _equal(_mul(8, A), _IDENTITY):
+    if not _ed25519_public_valid(public):
         return False
     return verify(public, msg, sig)
 

@@ -83,14 +83,25 @@ class Theme(unittest.TestCase):
                                ["dark", "THEME DARK", ["tracekit-theme", "light"]],
                                [None, "THEME AUTO", ["tracekit-theme", "light"]]])
 
+    def test_head_has_inline_icon_and_no_favicon_request(self):
+        from urllib.parse import unquote
+        head = PAGE[PAGE.index("<head>"):PAGE.index("</head>")]
+        icons = re.findall(r'<link\b[^>]*\brel="icon"[^>]*>', head)
+        self.assertEqual(len(icons), 1)
+        href = re.search(r'\bhref="([^"]+)"', icons[0]).group(1)
+        self.assertTrue(href.startswith("data:image/svg+xml,"))
+        svg = unquote(href.split(",", 1)[1])
+        self.assertLess(len(svg.encode("utf-8")), 400)
+        self.assertNotIn("/favicon.ico", PAGE)
+
 
 class DeepLinks(unittest.TestCase):
     def test_a_link_opens_its_run_view_and_record_and_back_steps_through_what_was_opened(self):
         """The URL said nothing of what was open: a run could be linked (#run=) but not its view or record, and Back
         left the page."""
         needs_node(self)
-        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink", "linkSeq"], """
-            let WFR = null, WFTAB = "request"; let scope = null, PAGE = "desk", RV = STORY, CALLSLOG = false, selected = null, R = null, linked = false, following = false, wvKey = "x";
+        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "story","WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink", "linkSeq"], """
+            let TASKON = false; let WFR = null, WFTAB = "request"; let scope = null, PAGE = "desk", RV = STORY, CALLSLOG = false, selected = null, R = null, linked = false, following = false, wvKey = "x";
             const S = { recs: [] }, V2 = true, RUNS = new Map([["r 1&x", {}]]), lseq = r => r.tk_seq, schedule = () => {}, seen = [], goLive = () => {};
             const location = { hash: "#seq=7&view=graph&run=r+1%26x", pathname: "/" };
             const write = how => (_, __, h) => { seen.push([how, h]); location.hash = h.startsWith("#") ? h : ""; };
@@ -123,8 +134,8 @@ class DeepLinks(unittest.TestCase):
         """#587: nothing linked a hold to the page, which had no link by approval id: #approval=apr-… opens the held
         call's run and its hold's record; an approval the page has no record of leaves it on DESK."""
         needs_node(self)
-        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink", "linkSeq"], """
-            let WFR = null, WFTAB = "request"; let scope = null, PAGE = "desk", RV = STORY, CALLSLOG = false, selected = null, R = null, linked = false, following = false, wvKey = "x";
+        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "story","WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink", "linkSeq"], """
+            let TASKON = false; let WFR = null, WFTAB = "request"; let scope = null, PAGE = "desk", RV = STORY, CALLSLOG = false, selected = null, R = null, linked = false, following = false, wvKey = "x";
             const V2 = true, RUNS = new Map([["r1", {}]]), lseq = r => r.tk_seq, schedule = () => {}, seen = [], goLive = () => {};
             const S = { recs: [] }, ALL = [{ session_id: "r1", event: "PreToolUse", tool_use_id: "t1", tk_seq: 5, v2: { decision: "ask" } },
                          { session_id: "r1", event: "tk_alert", tk_seq: 6, v2: { approval: "requested", approval_id: "apr-1", tool_use_id: "t1" } }];
@@ -141,8 +152,8 @@ class DeepLinks(unittest.TestCase):
     def test_a_seq_link_is_the_calls_place_in_its_run_so_a_store_with_another_run_opens_the_right_call(self):
         """A notice's [see it] link (#call=<run>:<seq>, or the older #run=…&seq=…, escaped or not) carries run_seq; the page read it as the store's seq and opened another run's record."""
         needs_node(self)
-        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink", "linkSeq"], """
-            let WFR = null, WFTAB = "request"; let scope = null, PAGE = "desk", RV = STORY, CALLSLOG = false, selected = null, R = null, linked = false, following = false, wvKey = "x";
+        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "story","WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink", "linkSeq"], """
+            let TASKON = false; let WFR = null, WFTAB = "request"; let scope = null, PAGE = "desk", RV = STORY, CALLSLOG = false, selected = null, R = null, linked = false, following = false, wvKey = "x";
             const V2 = true, RUNS = new Map([["old", {}], ["new", {}]]), lseq = r => r.tk_seq, schedule = () => {}, seen = [], goLive = () => {};
             const ALL = [];
             const rec = (run, tk, rs) => ({ session_id: run, tk_seq: tk, v2: { run_seq: rs } });
@@ -179,6 +190,56 @@ class Panels(unittest.TestCase):
                                           ({"same-user": 1}, (["w1"], 2, 9), True), ({}, None, False)]:
             rep = mock.Mock(integrity="VERIFIED", assurance="dev", isolation=isolation, anchoring=anchored)
             self.assertIs(view.review([], rep, "verified")["same_user"], want, (isolation, anchored))
+
+    def test_an_imported_runs_review_lists_the_agents_its_application_reported_and_the_calls_in_none(self):
+        """One run per trace holds every span: the agents are read from the records, not from runs of their own."""
+        a, b, c, d = "00000000000000a1", "00000000000000a2", "00000000000000c1", "00000000000000d1"
+        recs = [v2rec(1, "run.registered", {"agent": {"name": "orchestrator"}}),
+                v2rec(2, "tool.call", {"name": "search"}, span_id=c, ext={"otel": {"parent": b}}),
+                v2rec(3, "ext", {"name": "otel", "kind": "agent", "agent": "researcher", "agent_id": None,
+                                 "operation": "invoke_agent", "parent_span_id": a}, span_id=b),
+                v2rec(4, "tool.call", {"name": "orphan"}, span_id=d, ext={"otel": {"parent": "00000000000000ff"}}),
+                v2rec(5, "ext", {"name": "otel", "kind": "agent", "agent": "orchestrator", "agent_id": None,
+                                 "operation": "invoke_agent", "parent_span_id": None}, span_id=a)]
+        rev = view.review(recs, mock.Mock(integrity="VERIFIED", assurance="dev"), "verified")
+        self.assertEqual(rev["otel"], {"agents": [{"id": b, "name": "researcher", "parent": a, "depth": 1, "calls": 1},
+                                                  {"id": a, "name": "orchestrator", "parent": None, "depth": 0, "calls": 0}],
+                                       "more": 0, "top": 0, "unseen": 1})
+        self.assertNotIn("otel", view.review(recs[:1], mock.Mock(integrity="VERIFIED", assurance="dev"), "verified"))
+
+    def test_the_run_list_shows_an_imported_runs_agents_as_rows_under_it(self):
+        needs_node(self)
+        out = json.loads(page_js(["esc", "plural", "indent", "treeOrder", "otelRows"], """
+            const o = { agents: [{ id: "b", name: "researcher", parent: "a", depth: 1, calls: 3 },
+                                 { id: "a", name: "<orchestrator>", parent: null, depth: 0, calls: 5 }], more: 2, top: 1, unseen: 4 };
+            const rows = otelRows({ otel: o }), none = [otelRows({}), otelRows({ otel: { agents: [], more: 0, top: 0, unseen: 0 } })];
+            process.stdout.write(JSON.stringify({ rows, none }));"""))
+        rows = [(m[0], html.unescape(re.sub(r"<[^>]+>", "", m[1])).replace("└ ", "").split("reported by")[0].strip())
+                for m in re.findall(r'<div class="run otel" style="padding-left:(\d+)px">(.*?)</div>', out["rows"])]
+        self.assertEqual(rows, [("22", "<orchestrator> 5 calls"), ("36", "researcher 3 calls"),
+                                ("22", "2 more agents not listed"), ("22", "1 call under no agent"),
+                                ("22", "4 calls whose parent span was not received")])
+        self.assertNotIn("<orchestrator>", out["rows"])
+        self.assertEqual(out["none"], ["", ""])
+
+    def test_an_imported_runs_call_count_says_what_it_counts(self):
+        """The run said "0 calls" over an agent tree that lists 7: the signer decided none, the application reported seven."""
+        needs_node(self)
+        out = json.loads(page_js(["plural", "otelCalls", "runCalls"], """
+            const o = { agents: [{ calls: 2 }, { calls: 2 }, { calls: 1 }, { calls: 2 }], more: 0, top: 0, unseen: 0 };
+            process.stdout.write(JSON.stringify([runCalls({ otel: o }, 0), runCalls({ otel: { ...o, more: 3, top: 1 } }, 2),
+                                                 runCalls({}, 1), runCalls({ otel: { agents: [], more: 0, top: 0, unseen: 0 } }, 0)]));"""))
+        self.assertEqual(out, ["0 decided · 7 reported by the application", "2 decided · 8+ reported by the application",
+                               "1 call", "0 calls"])
+
+    def test_an_imported_runs_review_sentence_counts_the_same_way_as_its_header(self):
+        """The run's DETAIL said "Verified. 0 calls." while its header said 7 reported by the application."""
+        needs_node(self)
+        out = json.loads(page_js(["plural", "otelCalls", "runCalls", "runSentence"], """
+            const S = { actList: [], recs: [] }, STOPPED = "", heldCall = () => false, ANSWER = {}, lastAnswer = () => "", ended = () => false, appPill = x => x, OPENHOLD = "";
+            const o = { agents: [{ calls: 2 }, { calls: 2 }, { calls: 1 }, { calls: 2 }], more: 0, top: 0, unseen: 0 };
+            process.stdout.write(JSON.stringify([runSentence({ verdict: "verified", otel: o }), runSentence({ verdict: "verified" })]));"""))
+        self.assertEqual(out, ["Verified. 0 decided · 7 reported by the application.", "Verified. 0 calls."])
 
     def test_the_tree_puts_each_after_its_parent_and_keeps_orphans_and_loops(self):
         """Panel 1 listed runs by time and sub-agents one level under main: who started whom was not shown."""
@@ -673,7 +734,7 @@ class NeedsYou(unittest.TestCase):
         needs_node(self)
         out = json.loads(page_js(["esc", "plural", "renderNeeds"], """
             const el = {}, $ = id => el[id] ??= { classList: { toggle() {} } }, html = {}, put = (id, h) => { html[id] = h; };
-            const RUNS = new Map([["r1", { id: "r1", state: "open" }]]), V2 = true;
+            const RUNS = new Map([["r1", { id: "r1", state: "open" }]]), V2 = true, document = { title: "Tracekit view" };
             let CHECKING = 24, items = [], high = 0;
             const needsYou = () => items, highCount = () => high, seen = [];
             renderNeeds(); seen.push(html.needs); CHECKING = 0; renderNeeds(); seen.push(html.needs);
@@ -689,6 +750,26 @@ class NeedsYou(unittest.TestCase):
         self.assertNotIn("ALL CLEAR", out[3])   # never beside high alerts: they got through
         self.assertIn("NOTHING WAITING FOR YOU · 2 high alerts got through: see ALERTS", out[3])
 
+
+    def test_the_tab_title_carries_how_many_things_need_you(self):
+        """A viewer left in a background tab said nothing outside its NEEDS YOU line: the title stayed `Tracekit view`
+        with a held call waiting. The count is the list's only, not the high alerts, and it is written only on a change."""
+        needs_node(self)
+        out = json.loads(page_js(["esc", "plural", "renderNeeds"], """
+            const el = {}, $ = id => el[id] ??= { classList: { toggle() {} } }, put = () => {};
+            const RUNS = new Map([["r1", { id: "r1", state: "open" }]]), V2 = true, CHECKING = 0;
+            let title = "Tracekit view", writes = 0;
+            const document = { get title() { return title; }, set title(t) { title = t; writes++; } };
+            const need = what => ({ kind: "HOLD", sev: "med", what, detail: "d", cmds: [], open: null });
+            let items = [], high = 0;
+            const needsYou = () => items, highCount = () => high, seen = [];
+            const draw = () => { renderNeeds(); seen.push(title); };
+            draw(); items = [need("a")]; draw(); draw(); items = [need("a"), need("b")]; draw();
+            items = []; high = 3; draw();
+            process.stdout.write(JSON.stringify({ seen, writes }));"""))
+        self.assertEqual(out["seen"], ["Tracekit view", "(1) Tracekit view", "(1) Tracekit view", "(2) Tracekit view",
+                                       "Tracekit view"])
+        self.assertEqual(out["writes"], 3)   # to (1), to (2), back: never on a redraw that changed nothing
 
 class Span(unittest.TestCase):
     def test_desk_spans_its_runs_and_a_run_its_own_rows(self):
@@ -999,7 +1080,7 @@ class Permissions(unittest.TestCase):
                                                  callState(ok), didFact(ok)[0], callSentence(ok)]));"""))
         # read as the page reads records as they arrive: the note files the word with its call, before the result
         read = json.loads(page_js(["tuid", "FIELD", "FILE_TOOLS", "subject", "rel", "ANSWER", "lastAnswer", "ended", "heldCall", "used", "foldsOf",
-                                   "FOLDS", "callKey", "actsOf", "latestAct", "couldRun", "callState", "ingest", "appPill", "OPENHOLD", "plural", "runSentence"], f"""
+                                   "FOLDS", "callKey", "actsOf", "latestAct", "couldRun", "callState", "ingest", "appPill", "OPENHOLD", "plural", "otelCalls", "runCalls", "runSentence"], f"""
             const S = {{ recs: [], sessions: new Map(), agents: new Map(), actions: new Map(), actList: [], alerts: [], tape: [], files: new Map(),
                         tools: new Map(), spawnQ: [], cited: new Map(), effects: new Map(), gaps: 0, firstTs: null, lastTs: null }};
             const agents = {{}}, agentOf = r => agents[r.session_id] ??= {{ session: r.session_id, actions: 0, blocked: 0, flags: 0, errors: 0 }};
@@ -1541,7 +1622,7 @@ class WaterfallHonesty(unittest.TestCase):
     def test_a_crafted_window_cannot_hang_the_tab_or_leave_the_run_and_a_left_edge_drag_links_back(self):
         """M4: range=1e17-(1e17+16) hung the tick loop; a window dragged from before the first record wrote a negative start that did not read back."""
         needs_node(self)
-        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink", "esc", "WFI", "wfSvg", "tickStep", "wfRel", "wfSortWord", "wfHeadHtml", "wfStripHtml"], """
+        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "story","WFTABS", "WF", "show", "linkOf", "syncLink", "heldAt", "followLink", "esc", "WFI", "wfSvg", "tickStep", "wfRel", "wfSortWord", "wfHeadHtml", "wfStripHtml"], """
             let WFR = null, WFTAB = "request", WFSORT = { k: "start", dir: 1 }; let scope = "r1", PAGE = "run", RV = "waterfall", CALLSLOG = false, selected = null, R = null, linked = true, following = false, wvKey = "x";
             const V2 = true, RUNS = new Map([["r1", {}]]), lseq = r => r.tk_seq, schedule = () => {}, seen = [], goLive = () => {}, setScope = id => { scope = id; }, openSeq = () => {};
             const location = { hash: "", pathname: "/" }, history = { pushState: (_, __, h) => { seen.push(["push", h]); location.hash = h; }, replaceState: (_, __, h) => { seen.push(["replace", h]); location.hash = h; } };
@@ -3875,7 +3956,7 @@ class ApproveThenRetry(unittest.TestCase):
         needs_node(self)
         recs = retried("fin") + retried("open", final=False)
         out = json.loads(page_js(["tuid", "FIELD", "FILE_TOOLS", "subject", "rel", "ANSWER", "lastAnswer", "ended", "heldCall",
-                                  "used", "foldsOf", "FOLDS", "callKey", "actsOf", "latestAct", "couldRun", "callState", "ingest", "wfBars", "OPENHOLD", "plural", "runSentence", "permOf"], f"""
+                                  "used", "foldsOf", "FOLDS", "callKey", "actsOf", "latestAct", "couldRun", "callState", "ingest", "wfBars", "OPENHOLD", "plural", "otelCalls", "runCalls", "runSentence", "permOf"], f"""
             const S = {{ recs: [], sessions: new Map(), agents: new Map(), actions: new Map(), actList: [], alerts: [], tape: [], files: new Map(),
                         tools: new Map(), spawnQ: [], cited: new Map(), effects: new Map(), gaps: 0, firstTs: null, lastTs: null }};
             const agents = {{}}, agentOf = r => agents[r.session_id] ??= {{ session: r.session_id, actions: 0, blocked: 0, flags: 0, errors: 0 }};
@@ -3910,7 +3991,7 @@ class ApproveThenRetry(unittest.TestCase):
         recs = retried("lg", again="c1")
         out = json.loads(page_js(["reset", "tuid", "FIELD", "FILE_TOOLS", "subject", "rel", "ANSWER", "lastAnswer", "ended",
                                   "heldCall", "used", "foldsOf", "FOLDS", "callKey", "actsOf", "latestAct", "couldRun", "callState", "ingest", "accept", "rebuild", "runRows",
-                                  "inScope", "OPENHOLD", "plural", "runSentence", "permOf"], f"""
+                                  "inScope", "OPENHOLD", "plural", "otelCalls", "runCalls", "runSentence", "permOf"], f"""
             let S; reset();
             const agents = {{}}, agentOf = r => agents[r.session_id] ??= {{ session: r.session_id, actions: 0, blocked: 0, flags: 0, errors: 0 }};
             const sessionOf = r => S.sessions.get(r.session_id) ?? S.sessions.set(r.session_id, {{ prompts: [], end: null }}).get(r.session_id);
@@ -4113,7 +4194,7 @@ class ApproveThenRetry(unittest.TestCase):
     def test_a_runs_held_count_is_its_reviews_held_calls(self):
         """RUNS, panel 1, the run header and the review's POLICY counted HELD by decisions: two for one held call."""
         needs_node(self)
-        out = page_js(["esc", "plural", "runHeld", "runLength", "runName", "renderRuns"], """
+        out = page_js(["esc", "plural", "runHeld", "runLength", "runName", "otelCalls", "runCalls", "otelRows", "renderRuns"], """
             const RUNS = new Map([["r1", { id: "r1", agent: "claude-code", first_ts: "2026-10-29T08:00:00Z", last_ts: "2026-10-29T08:01:00Z",
                                            state: "final", verdict: "verified", decisions: { ask: 2 }, holds: { "approved · ran": 1 } }]]);
             let PAGE = "desk", scope = null; const el = {}, $ = id => el[id] ??= {}, put = (id, h) => { el[id] = { innerHTML: h }; };
@@ -4413,7 +4494,7 @@ class FinalQA(unittest.TestCase):
 
     def test_a_runs_list_says_1_gap_and_1_call(self):
         needs_node(self)
-        out = page_js(["esc", "plural", "runHeld", "runLength", "runName", "renderRuns"], """
+        out = page_js(["esc", "plural", "runHeld", "runLength", "runName", "otelCalls", "runCalls", "otelRows", "renderRuns"], """
             const RUNS = new Map([["r1", { id: "r1", agent: "coder", first_ts: "2026-10-29T08:00:00Z", last_ts: "2026-10-29T08:01:00Z",
                                            state: "final", verdict: "verified", decisions: { allow: 1 }, gaps: { signer_unavailable: 1 } }]]);
             let PAGE = "desk", scope = null; const el = {}, $ = id => el[id] ??= {}, put = (id, h) => { el[id] = { innerHTML: h }; };
@@ -4493,7 +4574,7 @@ class RunChip(unittest.TestCase):
         """A run waiting for its re-check after the store's bytes changed read "Pending: no checkpoint covers this run's
         last record yet", as a run no checkpoint covers does."""
         needs_node(self)
-        out = json.loads(page_js(["runSentence"], """
+        out = json.loads(page_js(["plural", "otelCalls", "runCalls", "runSentence"], """
             process.stdout.write(JSON.stringify([
               runSentence({ verdict: "pending", integrity: "RE-CHECKING: the store's bytes changed after they were read" }),
               runSentence({ verdict: "pending" })]));"""))
@@ -4506,7 +4587,7 @@ class RunChip(unittest.TestCase):
         needs_node(self)
         changed = ("the witness's (witness.example.org/w1) cosignature doesn't match this log: the log was changed after "
                    "the witness saw it, or the cosignature is damaged")
-        out = json.loads(page_js(["failLines", "runSentence"], f"""
+        out = json.loads(page_js(["failLines", "plural", "otelCalls", "runCalls", "runSentence"], f"""
             process.stdout.write(JSON.stringify([
               runSentence({{ verdict: "failed", anchoring: {json.dumps("FAILED: " + changed + ".")},
                              report: "[FAIL] checkpoint — bad cosignature from pinned witness.example.org/w1\\n" }}),
@@ -4519,7 +4600,7 @@ class RunChip(unittest.TestCase):
         review), EVIDENCE's stamp, HORIZON's HUD, ALL RUNS' count and the review's summary still read VERIFIED."""
         needs_node(self)
         out = json.loads(page_js(["esc", "sameSigner", "SAME_USER", "vchip", "tuid", "WALK_MAX", "evidenceOf", "hzChain", "plural", "verifiedCount",
-                                  "heldCall", "runSentence"], """
+                                  "heldCall", "otelCalls", "runCalls", "runSentence"], """
             const S = { actions: new Map(), actList: [], recs: [] }, seen = [];
             let STOPPED = "";
             for (const s of ["", "verification stopped: the store can't be checked"]) {
@@ -4548,7 +4629,7 @@ class NothingLost(unittest.TestCase):
 
     def test_every_global_page_and_run_view_is_reachable(self):
         needs_node(self)
-        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "show", "centre"], """
+        out = json.loads(page_js(["PAGES", "RVIEWS", "STORY", "story","show", "centre"], """
             let PAGE = "desk", RV = "calls", CALLSLOG = false; const goLive = () => { PAGE = "run"; }, seen = {};
             for (const v of [...PAGES, ...RVIEWS, "timeline", "map"]) { show(v); seen[v] = [PAGE, RV, centre()]; }
             process.stdout.write(JSON.stringify(seen));"""))
@@ -4557,7 +4638,7 @@ class NothingLost(unittest.TestCase):
             "approvals": ["approvals", "calls", "desk"], "permissions": ["permissions", "calls", "permissions"],
             "horizon": ["horizon", "calls", "desk"], "map": ["horizon", "calls", "desk"],   # MAP: HORIZON's first name
             "influence": ["influence", "calls", "influence"], "tips": ["tips", "calls", "desk"], "fleet": ["fleet", "calls", "desk"],
-            "overview": ["run", "overview", "overview"],
+            "task": ["run", "task", "desk"], "overview": ["run", "overview", "overview"],
             "calls": ["run", "calls", "desk"], "waterfall": ["run", "waterfall", "desk"], "graph": ["run", "graph", "graph"],
             "why": ["run", "why", "why"], "agents": ["run", "agents", "agents"], "evidence": ["run", "evidence", "evidence"],
             "timeline": ["run", "calls", "timeline"]})   # the why log's TIMELINE: CALLS with its events
@@ -4583,11 +4664,27 @@ class NothingLost(unittest.TestCase):
                 self.assertIn(rule, phone)
         self.assertIn("tickStep(t1 - t0, Math.max(2, (W - labelW) / 90))", PAGE)   # the lanes: a tick per 90px at most
 
+    def test_a_phones_timeline_chips_wrap(self):
+        """At 390px the TIMELINE chip row was cut after Tools (overflow:hidden, no wrap), so Held and
+        Denied were unreachable."""
+        css = PAGE[PAGE.index("<style>"):PAGE.index("</style>")]
+        desktop = css[:css.index("@media (max-width:900px)")]
+        self.assertIn("#wf .tn-chips {\n      display: flex;\n      gap: 2px;\n      padding: 3px;\n"
+                      "      border-radius: 11px;\n      background: var(--t-soft);\n      overflow: hidden;\n"
+                      "      min-width: 0\n    }", desktop)
+        phone = css[css.index("/* phones: every page stacks"):]
+        for rule in ("#wf .tn-bar {\n        flex-wrap: wrap",
+                     "#wf .tn-chips {\n        flex: 1 1 100%;\n        flex-wrap: wrap;\n        overflow: visible",
+                     "#wf .tn-q {\n        flex: 1 1 100%;\n        min-width: 0"):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, phone)
+        self.assertNotIn("#wf .tn-chips {\n        flex: 1 1 100%", desktop)  # laptop layout unchanged
+
     def test_the_why_logs_timeline_is_a_click_away_on_calls_and_back(self):
         """v7 left the why log's TIMELINE (agent select, type segments, flagged only, search) reachable only by a
         #view=timeline link: CALLS has a button to it, and it a button back."""
         needs_node(self)
-        out = json.loads(page_js(["esc", "KINDS", "PAGES", "RVIEWS", "STORY", "show", "centre", "kindChips"], """
+        out = json.loads(page_js(["esc", "KINDS", "PAGES", "RVIEWS", "STORY", "story","show", "centre", "kindChips"], """
             let PAGE = "run", RV = "calls", CALLSLOG = false, F = { kind: null }, WHY = { runs: [] }, V2 = true;
             const seen = [], click = html => show(/data-rv="([^"]+)"/.exec(html)[1]);
             click(kindChips()); seen.push([PAGE, RV, centre()]);
@@ -4605,18 +4702,18 @@ class NothingLost(unittest.TestCase):
         const el = {}, $ = id => el[id] ??= { hidden: false, textContent: "" };
         """ + "".join(f"function {f}() {{}}\n" for f in (
         "renderTop", "renderPages", "renderWaiting", "renderTicker", "renderNeeds", "renderRunHead", "renderRunsPage",
-        "renderApprovalsPage", "renderTipsPage", "renderFleetPage", "renderHorizon", "renderAgents", "renderTape", "renderAlerts", "renderMix", "renderLanes",
+        "renderApprovalsPage", "renderTipsPage", "renderFleetPage", "renderTaskPage", "renderHorizon", "renderAgents", "renderTape", "renderAlerts", "renderMix", "renderLanes",
         "renderWaterfall", "renderReason", "renderFiles", "renderWhyView", "renderNode", "renderWhyPanel", "renderDetail",
         "renderReview", "syncLink", "joinEgress")) + """
         const W = { runs: [{ run_id: "w1" }], calls: {}, alerts: [{ run_id: "w1", node: "ev:5" }] };
         const RUNS = new Map([["r1", { id: "r1", state: "open" }]]), CALL = { pre: { session_id: "r1" } };
-        let V2 = true, WHY = W, scope = null, PAGE = "desk", RV = "calls", CALLSLOG = false, VIEW = "desk", WTAB = "detail",
+        let TASKON = false, V2 = true, WHY = W, scope = null, PAGE = "desk", RV = "calls", CALLSLOG = false, VIEW = "desk", WTAB = "detail",
           WNODE = null, WRUN = null, WPICK = null, wvKey = "", selected = null;
         const setScope = id => { scope = id; }, schedule = () => {}, select = x => { selected = x; }, S = { actList: [] };
         const GV = { focus: null }, whyAlerts = () => WHY.alerts, whyRef = a => a === CALL ? { run: "w1", node: "ev:5" } : null;
         const shown = () => [PAGE, VIEW, [...cls].filter(c => /^(pg|rv)-/.test(c) || c === "callslog" && cls.has("pg-run")).sort().join(" ")];
         """)
-    RENDERED = ["PAGES", "RVIEWS", "STORY", "NEEDWHY", "show", "goLive", "centre", "render", "openWhy"]
+    RENDERED = ["PAGES", "RVIEWS", "STORY", "story","NEEDWHY", "show", "goLive", "centre", "render", "openWhy"]
 
     def test_render_settles_each_page_and_run_view_with_and_without_a_run(self):
         """render() turned a v2 run's page with no run into RUNS, the why views included, so every why link with no
@@ -4633,7 +4730,7 @@ class NothingLost(unittest.TestCase):
             }
             process.stdout.write(JSON.stringify(out));"""))
         pages = ["desk", "runs", "live", "approvals", "permissions", "horizon", "influence", "tips", "fleet"]
-        views = {"overview": "overview", "calls": "desk", "waterfall": "desk", "graph": "graph", "why": "why",
+        views = {"task": "desk", "overview": "overview", "calls": "desk", "waterfall": "desk", "graph": "graph", "why": "why",
                  "agents": "agents", "evidence": "evidence", "timeline": "timeline"}
 
         def want(v, run_page):
@@ -4658,7 +4755,12 @@ class NothingLost(unittest.TestCase):
             PAGE = "runs"; V2 = true; RV = "calls";
             onClick({ target: { closest: () => ({ dataset: { openrun: "r1" }, closest: () => null }) }, preventDefault() {} });
             render(); process.stdout.write(JSON.stringify([scope, PAGE, RV, shown()[2]]));"""))
-        self.assertEqual(out, ["r1", "run", "waterfall", "pg-run rv-waterfall"])
+        self.assertEqual(out, ["r1", "run", "waterfall", "pg-run rv-waterfall"])   # where the viewer has no task analysis
+        out = json.loads(page_js(self.RENDERED, self.RENDER + page_click() + """
+            PAGE = "runs"; V2 = true; RV = "calls"; TASKON = true;
+            onClick({ target: { closest: () => ({ dataset: { openrun: "r1" }, closest: () => null }) }, preventDefault() {} });
+            render(); process.stdout.write(JSON.stringify([scope, PAGE, RV, shown()[2]]));"""))
+        self.assertEqual(out, ["r1", "run", "task", "pg-run rv-task"])   # where it has: a run opens on TASK
 
     def test_the_why_alerts_for_stopped_calls_read_stopped_and_the_counts_keep_high_for_what_got_through(self):
         needs_node(self)
@@ -4789,7 +4891,7 @@ class NothingLost(unittest.TestCase):
                 self.assertIn(f'case "{cmd}":', PAGE)
         for key in ('e.key === "/"', 'e.key === "Escape"', 'e.key === "f"', 'e.key === "?"', 'e.key === "t"',
                     '" ": togglePlay', "ArrowLeft:", "ArrowRight:", 'd: () => jump("deny")', 'h: () => jump("hold")',
-                    'g: () => jump("gap")', "l: () => R && stopRun()", "/^[1-7]$/.test(e.key)"):
+                    'g: () => jump("gap")', "l: () => R && stopRun()", "/^[1-8]$/.test(e.key)"):
             with self.subTest(key=key):
                 self.assertIn(key, PAGE)
 

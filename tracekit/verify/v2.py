@@ -171,7 +171,7 @@ import sys
 import zipfile
 import zlib
 
-from tracekit import __version__, crypto, grants, pcm
+from tracekit import __version__, crypto, grants, otel_agents, pcm
 from tracekit.bundle import EXIT_BAD, EXIT_FAIL, EXIT_OK, NOT_RATED, Report, _load_trusted_key
 from tracekit.bundle_v2 import FORMAT, KEY_TYPES, PART, VERIFIER_MIN_VERSION, VERSIONS, ext_names, needs, raised_by, \
     run_files, run_name
@@ -271,6 +271,7 @@ def _openshell_policy(rep, events):
 
 _WS_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _WS_COMMIT = re.compile(r"hmac-sha256:[0-9a-f]{64}")
+_WS_HEAD = re.compile(r"(?:[0-9a-f]{40}|\(initial\))")   # the repository HEAD the hook's look saw (format 1.9, optional)
 _WS_OPS = ("created", "modified", "deleted")
 MAX_WORKSPACE_CHANGES = 200   # the changes one workspace.effect record lists; `more` counts the rest
 
@@ -286,7 +287,8 @@ def _workspace_shape(e):
             and _WS_ID.fullmatch(d["tool_call_id"]) and d.get("source") == "hook" and d.get("scan") in ("git", "walk")
             and isinstance(d.get("changes"), list) and len(d["changes"]) <= MAX_WORKSPACE_CHANGES
             and isinstance(d.get("salt_id"), str) and type(d.get("truncated")) is bool
-            and all(type(d.get(k)) is int and d[k] >= 0 for k in ("more", "elapsed_ms"))):
+            and all(type(d.get(k)) is int and d[k] >= 0 for k in ("more", "elapsed_ms"))
+            and ("head" not in d or isinstance(d["head"], str) and _WS_HEAD.fullmatch(d["head"]))):
         return None
     for c in d["changes"]:
         if not (isinstance(c, dict) and set(c) <= {"op", "path_commitment", "size", "digest_commitment"}
@@ -329,6 +331,58 @@ def _harness_shape(e):
         return d
 
 
+def _otel_shape(e):
+    """Whether `e` carries ext.otel as the OTLP import signer writes it (tracekit.signer.otel)."""
+    got = otel_agents.info(e) if isinstance(e.get("span_id"), str) else None
+    if got is None:
+        return None
+    kind, d = got
+    if kind == "call":
+        if e.get("type") not in ("tool.call", "model.exchange") or e.get("source") != "import":
+            return None
+        ext = e.get("ext")
+        if not isinstance(ext, dict) or otel_agents.EXT not in ext:
+            return "call" if not d.get("parent_span_id") else None
+        ot = ext[otel_agents.EXT]
+        if not isinstance(ot, dict) or set(ot) - {"parent"}:
+            return None
+        p = ot.get("parent")
+        return "call" if p is None or otel_agents.span_id_ok(p) else None
+    if kind == "agent":
+        if e.get("type") != "ext" or e.get("source") != "import" or not isinstance(d.get("agent"), str) or not d["agent"]:
+            return None
+        op = d.get("operation")
+        if op not in ("invoke_agent", "create_agent", "agent") or len(d["agent"]) > 128:
+            return None
+        p = d.get("parent_span_id")
+        if p is not None and not otel_agents.span_id_ok(p):
+            return None
+        aid = d.get("agent_id")
+        if aid is not None and (not isinstance(aid, str) or not aid or len(aid) > 128):
+            return None
+        return "agent"
+    if kind == "link":
+        if e.get("type") != "ext" or e.get("source") != "import":
+            return None
+        p = d.get("parent_span_id", False)   # null for a root span; the key is always there
+        return "link" if p is None or otel_agents.span_id_ok(p) else None
+    return None
+
+
+def _otel(rep, events):
+    """ext.otel (1.9.0): what an OTLP import records of a trace's agent tree. It is the application's report (T3), not
+    checked for truth; a record in any other shape is a warning."""
+    good = [(e, _otel_shape(e)) for e in events]
+    bad = [e for e, s in good if s is None]
+    good = [(e, s) for e, s in good if s]
+    n = collections.Counter(s for _, s in good)
+    rep.check("otel import", not bad,
+              f"{len(good)} record(s) carry ext.otel ({n.get('agent', 0)} agent, {n.get('link', 0)} link, "
+              f"{n.get('call', 0)} call parent): the application's report of its span tree, not checked for truth",
+              [f"seq {e.get('seq')}: ext.otel is not an OpenTelemetry import the signer records" for e in bad][:20],
+              warn=True)
+
+
 def _approval_harness(rep, events):
     """ext.approval.harness (1.9.0): the app's word that its own prompt allowed a call the policy held. It is never a
     Tracekit approval: no approval accounting reads it. Where `in_place_of_gap` is true the signer wrote it instead of the
@@ -342,6 +396,40 @@ def _approval_harness(rep, events):
               "approval",
               [f"seq {e.get('seq')}: ext.approval.harness is not an app approval the signer writes" for e in bad][:20],
               warn=True)
+
+
+def _constraint_lifted(rep, events):
+    """ext.constraint.lifted (1.9.0): a later prompt of the person ended a live constraint, as the hook reported it
+    (SignerService._constraint_lift). Each names a constraint.added of its run of the same kind (constraint_seq), lifted
+    once, and cites the person's prompt: a trusted input.observed of a UserPromptSubmit in its run, after that
+    constraint and before the lift (`events` holds both kinds too). Client-reported, so the agent's own process could
+    have sent one: TK-X204 reads lifts from the prompts, not from this record. Any other shape is a warning."""
+    by = {(e.get("run_id"), e.get("run_seq")): e for e in events if e.get("type") in ("constraint.added",
+                                                                                     "input.observed")}
+    lifts = [e for e in events if e.get("type") == "ext" and (e.get("data") or {}).get("name") == "constraint.lifted"]
+    seen, bad = set(), []
+    for e in lifts:
+        d, at = e.get("data"), e.get("run_seq")
+        if not (_sp_int(d.get("constraint_seq")) and _sp_int(d.get("cites"))):   # no bool or list; 2.0 as TypeScript
+            bad.append(e)
+            continue
+        added = by.get((e.get("run_id"), d.get("constraint_seq")))
+        said = by.get((e.get("run_id"), d.get("cites")))
+        ok = added is not None and added.get("type") == "constraint.added" \
+            and (added.get("data") or {}).get("kind") == d.get("kind") and said is not None \
+            and said.get("type") == "input.observed" and (said.get("data") or {}).get("trust") == "trusted" \
+            and isinstance((said.get("data") or {}).get("source"), str) \
+            and said["data"]["source"].endswith(":UserPromptSubmit") \
+            and _sp_int(at) and added["run_seq"] < said["run_seq"] < at \
+            and (e.get("run_id"), d.get("constraint_seq")) not in seen
+        seen.add((e.get("run_id"), d.get("constraint_seq")))
+        if not ok:
+            bad.append(e)
+    rep.check("constraint lifts", not bad,
+              f"{len(lifts) - len(bad)} live constraint(s) lifted by a later prompt of the person, as their client "
+              "reported it",
+              [f"seq {e.get('seq')}: ext.constraint.lifted names no earlier constraint of its run with a person's "
+               "prompt between them" for e in bad][:20], warn=True)
 
 
 _SP_INTEGRITY = re.compile(r"ok|seal bad|(?:truncated|edited) at \d+")
@@ -698,7 +786,8 @@ def _approval_decision(rep, events):
 EXT_CHECKS = {"amended": _amended, "openshell.policy": _openshell_policy, "box": _box, "approval.decision":
               _approval_decision, "intent.grant": _grants, "intent.revoked": _grants, "grant": _grants,
               "workspace.effect": _workspace_effect, "approval.harness": _approval_harness,
-              "spool.window": _spool_records, "spool.event": _spool_records}
+              "spool.window": _spool_records, "spool.event": _spool_records, "otel": _otel,
+              "constraint.lifted": _constraint_lifted}
 MAX_UNREAD = 20   # `not interpreted` lines, one per ext name; the rest on one line
 RUN_PROBLEMS = 20   # a run's problems past which its later records go unchecked: forged records cost a verifier little
 
@@ -972,7 +1061,9 @@ def _ext(rep, events, full):
     also = {_grants: [e for e in events if _tk_grant(e)],   # records a check reads beside its names' own
             _spool_records: [e for e in events if e.get("type") == "capture.gap"] if carry.keys() & {
                 "spool.window", "spool.event"} else [],
-            _approval_decision: [e for e in events if e.get("type") == "policy.decision"]}
+            _approval_decision: [e for e in events if e.get("type") == "policy.decision"],
+            _constraint_lifted: [e for e in events if e.get("type") in ("constraint.added", "input.observed")]
+            if "constraint.lifted" in carry else []}
 
     def run(f):   # once, over the records of every name it reads and what it reads beside them
         done.add(f)
@@ -1126,8 +1217,34 @@ def _verify(rep, manifest, files, trust, v1_ledger, v1_key, monitor_reports, rev
     certs, revoked, revoked_records, issued = {}, {}, [], {}   # kid -> certificate; kid -> last valid seq; issuer names
     revocations = _revocations(rep, trust, revocations)
 
+    key_cache = None
+
     def keys_at(seq):
-        return [k["spki"] for k in timeline.values() if k["from"] <= seq and (k["until"] is None or seq <= k["until"])]
+        nonlocal key_cache
+        if key_cache is not None and type(seq) is int:
+            lo, hi, cmap = key_cache
+            if (lo is None or lo <= seq) and (hi is None or seq <= hi):
+                return cmap
+        if type(seq) is not int:
+            return {crypto.spki_kid(k["spki"]): k["spki"] for k in timeline.values()
+                    if k["from"] <= seq and (k["until"] is None or seq <= k["until"])}
+        lo, hi, cmap = None, None, {}
+        for k in timeline.values():
+            f, u = k["from"], k["until"]
+            if f <= seq and (u is None or seq <= u):
+                cmap[crypto.spki_kid(k["spki"])] = k["spki"]
+                if lo is None or f > lo:
+                    lo = f
+                if u is not None and (hi is None or u < hi):
+                    hi = u
+            elif f > seq:
+                if hi is None or f - 1 < hi:
+                    hi = f - 1
+            elif u is not None and u < seq:
+                if lo is None or u + 1 > lo:
+                    lo = u + 1
+        key_cache = (lo, hi, cmap)
+        return cmap
 
     last = -1
     for r in key_records:
@@ -1164,8 +1281,10 @@ def _verify(rep, manifest, files, trust, v1_ledger, v1_key, monitor_reports, rev
                 key_problems.append(f"seq {e['seq']}: retires an unknown key")
             else:
                 timeline[e["data"]["kid"]]["until"] = e["data"]["last_seq"]
-        check_record(r, keys_at(e["seq"]) + [k["spki"] for k in declared.values()], key_problems)
+        check_record(r, {**keys_at(e["seq"]), **{crypto.spki_kid(k["spki"]): k["spki"] for k in declared.values()}},
+                     key_problems)
         timeline.update(declared)
+        key_cache = None
 
     # the runs: one, or with a run-set any number; each in one file or in parts
     names = run_files(files)

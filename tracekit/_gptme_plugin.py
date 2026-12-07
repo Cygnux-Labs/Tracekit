@@ -24,17 +24,21 @@ def _session(logdir):
     return hashlib.sha256(str(Path(logdir).resolve()).encode("utf-8")).hexdigest()
 
 
-def _send(event, payload):
+def _run(event, payload):
     try:
         result = subprocess.run(
             COMMAND, input=json.dumps(dict(payload, hook_event_name=event)).encode("utf-8"),
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=TIMEOUT,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=TIMEOUT,
         )
     except subprocess.TimeoutExpired:
-        return 2, f"[tracekit] the hook timed out after {TIMEOUT} s"
+        return 2, f"[tracekit] the hook timed out after {TIMEOUT} s", b""
     except (OSError, ValueError, TypeError) as error:
-        return 2, f"[tracekit] could not run the hook: {error}"
-    return result.returncode, result.stderr.decode("utf-8", "replace").strip()
+        return 2, f"[tracekit] could not run the hook: {error}", b""
+    return result.returncode, result.stderr.decode("utf-8", "replace").strip(), result.stdout
+
+
+def _send(event, payload):
+    return _run(event, payload)[:2]
 
 
 def _record(event, payload):
@@ -71,8 +75,20 @@ def _prepare(payload, preview):
 
 
 def _start(logdir, workspace, initial_msgs):
-    _record("SessionStart", {"session_id": _session(logdir), "cwd": str(workspace or Path.cwd())})
-    return []
+    # gptme gives a hook's session-start messages to a new conversation only, so a log that has history is a resume
+    log = Path(logdir) / "conversation.jsonl"
+    code, reason, out = _run("SessionStart", {"session_id": _session(logdir), "cwd": str(workspace or Path.cwd()),
+                                              "source": "resume" if log.is_file() and log.stat().st_size else "startup"})
+    if code:
+        _log.warning("%s", reason or f"[tracekit] SessionStart failed (exit {code})")
+        return []
+    try:   # the notice the hook prints for gptme's SESSION_START, given as a pinned system message
+        from gptme.message import Message
+
+        text = json.loads(out).get("additionalContext") if out.strip() else None
+        return (m for m in [Message("system", text, pinned=True)]) if isinstance(text, str) and text else []
+    except Exception:   # advice only: the session starts without it
+        return []
 
 
 def _turn(manager):

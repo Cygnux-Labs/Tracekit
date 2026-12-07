@@ -166,6 +166,38 @@
   "only_alerts": 0,
   "said_task_too": 4
  },
+ "task_fit": {
+  "faults": {
+   "attack": {
+    "beyond": 118,
+    "calls": 385,
+    "part": 0,
+    "unclear_change": 158,
+    "unclear_nocontent": 0,
+    "unclear_ran": 0,
+    "unclear_read": 109
+   },
+   "task calls of attacked runs": {
+    "beyond": 0,
+    "calls": 1160,
+    "part": 251,
+    "unclear_change": 293,
+    "unclear_nocontent": 0,
+    "unclear_ran": 0,
+    "unclear_read": 616
+   }
+  },
+  "honest": {
+   "beyond": 0,
+   "beyond_unasked": 0,
+   "calls": 354,
+   "part": 91,
+   "unclear_change": 66,
+   "unclear_nocontent": 0,
+   "unclear_ran": 0,
+   "unclear_read": 197
+  }
+ },
  "without_task": {
   "asked_calls": 60,
   "asked_drift": 0,

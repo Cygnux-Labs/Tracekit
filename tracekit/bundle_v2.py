@@ -102,9 +102,13 @@ VERSIONS = {
     # run.label.app_allowed, when a run.label cites it in place of an executed_against_policy gap (older verifiers do
     # not read ext.approval.harness as a label source; a signer that is not same-user still writes the gap);
     # spool.window and spool.event: the hook's account of the calls it kept while the signer was down (the signer writes
-    # them from the hook's spool call, after the gap the skipped client_seq values make)
+    # them from the hook's spool call, after the gap the skipped client_seq values make); otel, what an OTLP import
+    # records of its span tree (ext.otel on calls, ext otel agent and link records), the application's report beside the
+    # signed records; constraint.lifted: a later prompt of the person ended a live constraint (the signer writes it from
+    # the hook's constraint_lift)
     "1.9.0": {"types": [], "fields": {"run.label": ["app_allowed"]}, "values": {},
-              "ext": ["workspace.effect", "approval.harness", "spool.window", "spool.event"]},
+              "ext": ["workspace.effect", "approval.harness", "spool.window", "spool.event",
+              "otel", "constraint.lifted"]},
 }
 # the version that added the non-critical slot: an `ext` field on any record, and the `ext` record type. A record that
 # uses it needs that version (an older one fails its schema); a verifier from it on checks the record's signature, chain
@@ -243,6 +247,13 @@ def cited_policies(events):
     return {e["data"].get("policy_hash") for e in events if e["type"] == "policy.decision"} - {None}
 
 
+def key_records(storage, size):
+    """The key records before seq `size`; a reader that indexes them, FileReader, reads only those, else the whole log
+    is read for them."""
+    return storage.key_records(size) if hasattr(storage, "key_records") else [
+        r for r in storage.iter_range(0, size) if r["event"]["type"] in KEY_TYPES]
+
+
 def export(storage, tenant, run_id, note, out_path, run_set=None, tenant_salt=None, with_runs=(), policy_dir=None):
     """Write the bundle of run (tenant, run_id) from a store or its reader (FileReader, PostgresReader). `note` is a
     checkpoint of the store's record tree: a run's records after it are left out (a run still being written verifies to
@@ -301,12 +312,15 @@ def zip_entry(name):
     return e
 
 
-def bundle(storage, tenant, run_id, note, run_set=None, tenant_salt=None, with_runs=(), policy_dir=None, kept=None):
+def bundle(storage, tenant, run_id, note, run_set=None, tenant_salt=None, with_runs=(), policy_dir=None, kept=None,
+           keys=None):
     """({name: bytes}, summary) of the bundle export() writes, manifest.json first, unzipped: what a verifier reads of
     it. `kept`, for one run with no run-set, other runs or policy_dir (tracekit view, as a run grows): the summary's
     `kept` of an earlier call ({count, first, last, data, need, policies}), from a reader that still holds those
     records, so only the run's records after them are read; a `kept` of records the note does not cover is not used.
-    `policy_dir` defaults to the one beside a file store (<data_dir>/policies, where the signer keeps them)."""
+    `policy_dir` defaults to the one beside a file store (<data_dir>/policies, where the signer keeps them). `keys`:
+    the key records before the note's size, as key_records() returns them, read once by a caller bundling several runs
+    at one checkpoint; None reads them."""
     if policy_dir is None and isinstance(getattr(storage, "root", None), str):
         policy_dir = os.path.join(os.path.dirname(os.path.abspath(storage.root)), "policies")
     origin, size = note.split("\n", 2)[:2]
@@ -338,9 +352,8 @@ def bundle(storage, tenant, run_id, note, run_set=None, tenant_salt=None, with_r
         ends[run_name(tenant, rid)] = (prior["first"] if prior else records[0]["event"]["seq"],
                                        records[-1]["event"]["seq"] if records else prior["last"])
         data[run_name(tenant, rid)] = (prior["data"] if prior else b"") + _jsonl(records)
-    # a reader that indexes the key records (FileReader) reads only those, else the whole log is read for them
-    keys = storage.key_records(size) if hasattr(storage, "key_records") else [
-        r for r in storage.iter_range(0, size) if r["event"]["type"] in KEY_TYPES]
+    if keys is None:
+        keys = key_records(storage, size)
     seqs = {s for e in ends.values() for s in e} | {r["event"]["seq"] for r in keys + pointed}
     from tracekit.verify.v2 import MAX_ENTRIES, MAX_ENTRY, MAX_TOTAL   # here: that module imports this one
     files.update({

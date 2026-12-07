@@ -297,11 +297,24 @@ export const MEANING: Record<string, Partial<Record<Check["status"], string>>> =
     warn: "A record carries a workspace effect where or how the signer never writes one. The record verified like "
       + "every other.",
   },
+  "constraint lifts": {
+    pass: "A later prompt of the person ended a limit an earlier one set (\"you can edit files again\"), as their client "
+      + "reported it, and each names the limit and the prompt. The agent's own process could have sent one; the "
+      + "after-run check (TK-X204) reads lifts from the person's prompts themselves.",
+    warn: "A record says a limit was lifted where no earlier limit of its run, or no person's prompt between them, "
+      + "backs it. The record verified like every other.",
+  },
   "app approvals": {
     pass: "Calls the policy held that ran after the person allowed them in the app's own prompt, as the app said: the "
       + "app's word, signed into the run by the signer. It is not a Tracekit approval.",
     warn: "A record carries an app approval where or how the signer never writes one. The record verified like every "
       + "other.",
+  },
+  "otel import": {
+    pass: "What an OpenTelemetry import recorded of the application's agent tree: which span began under which and which "
+      + "agent each call was reported in. The application's word (tier T3), not checked for truth.",
+    warn: "A record carries OpenTelemetry tree data where or how the signer never writes it. The record verified like "
+      + "every other.",
   },
   "signer outages": {
     pass: "While the signer was down, the Claude Code hook (or another harness's) kept what the agent did and sent it when "

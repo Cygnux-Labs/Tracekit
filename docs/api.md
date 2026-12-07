@@ -67,7 +67,7 @@ field that a table does not list is refused, as Versioning says; the notes do no
 
 ## Versioning
 
-The contract has one version number, and this page describes version 30. A released version never changes: any change to
+The contract has one version number, and this page describes version 31. A released version never changes: any change to
 a request or an answer is a new version.
 
 A signer serves a range of versions, from 15 up to its own highest. A client sends `hello` first, which is not one of
@@ -101,7 +101,8 @@ A call or field that this page does not list below was already in version 15. Th
 | 27 | `decide`'s `agent_id`: the sub-agent that made the call, as the harness reported it |
 | 28 (Tracekit 1.8) | `run_label_clear`, an operator call (on a dev signer, the run's own user's too): a person ends one of a run's labels ([run conditions](policy-v2.md#run-conditions)); `decide`'s `recorded`: the rules in shadow that would hold the call |
 | 29 (Tracekit 1.8) | the [AI approver](approvals.md#the-ai-approver): `approval_request`'s `project`; `approval_decide`'s `ai` and `view_digest`; `approval_review`'s `ai`; `approver`, for people; an approval's `ai` on `approval_get` and `approval_list`; `approval_list`'s `ended` |
-| 30 | `observe_workspace`: the hook's report of what changed on disk around a tool call, which the signer records as an `ext` record `workspace.effect` ([format](format-v2.md#3-events)); `complete`'s `app_allowed`: the hook says the app's own prompt allowed a held call, which a same-user signer records as an `ext` record `approval.harness`, the app's word and never an approval; `spool`: the hook's account of the calls it kept while the signer was down, which the signer records as `ext` records `spool.window` and `spool.event` ([format](format-v2.md#spool)); `register_run`'s answer's `spool_key`; a `client_counter_gap`'s `from_ts` and `to_ts` |
+| 30 | `observe_workspace`: the hook's report of what changed on disk around a tool call, which the signer records as an `ext` record `workspace.effect` ([format](format-v2.md#3-events)); `complete`'s `app_allowed`: the hook says the app's own prompt allowed a held call, which a same-user signer records as an `ext` record `approval.harness`, the app's word and never an approval; `spool`: the hook's account of the calls it kept while the signer was down, which the signer records as `ext` records `spool.window` and `spool.event` ([format](format-v2.md#spool)); `register_run`'s answer's `spool_key`; a `client_counter_gap`'s `from_ts` and `to_ts`; `constraint_lift`: a later prompt of the person lifts a live constraint, which the signer records as an `ext` record `constraint.lifted` |
+| 31 | `observe_workspace`'s `head`: the repository's HEAD commit the hook's look saw (git status's `# branch.oid`, or `(initial)` before the first commit), which the signer records in the `ext` record `workspace.effect` as the hook's word: where the work happened |
 
 ## Errors
 
@@ -620,6 +621,7 @@ lists `observe_workspace`.
 | `more` | whole number | no |  |
 | `truncated` | true or false | no |  |
 | `elapsed_ms` | whole number | no |  |
+| `head` | text | no | up to 40 characters; matches `^(?:[0-9a-f]{40}\|\(initial\))(?![\s\S])` |
 
 **Answer**
 
@@ -1622,7 +1624,7 @@ lists `status`. A box's agent channel may call it too.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `rpc_version` | always `30` | yes |  |
+| `rpc_version` | always `31` | yes |  |
 | `signer` | object | yes |  |
 | `signer.name` | text | yes | up to 128 characters |
 | `signer.version` | text | yes | up to 64 characters |
@@ -1979,7 +1981,7 @@ listed under `analyzers` in the signer's configuration may register one. In any 
 | `review.verdict` | object | yes |  |
 | `review.verdict (kind finding)` | object | no |  |
 | `review.verdict (kind finding).kind` | always `"finding"` | yes |  |
-| `review.verdict (kind finding).rule` | one of `TK-X201`, `TK-X202`, `TK-X203`, `TK-X204`, `TK-X205`, `TK-X206`, `TK-X207`, `TK-X208`, `TK-X210`, `TK-X101`, `TK-X102`, `TK-X103`, `TK-X104`, `TK-X111`, `TK-X112`, `TK-X113`, `TK-X114`, `TK-X120`, `TK-X211`, `TK-X212` | yes |  |
+| `review.verdict (kind finding).rule` | one of `TK-X201`, `TK-X202`, `TK-X203`, `TK-X204`, `TK-X205`, `TK-X206`, `TK-X207`, `TK-X208`, `TK-X210`, `TK-X101`, `TK-X102`, `TK-X103`, `TK-X104`, `TK-X111`, `TK-X112`, `TK-X113`, `TK-X114`, `TK-X120`, `TK-X211`, `TK-X212`, `TK-X213` | yes |  |
 | `review.verdict (kind finding).severity` | one of `info`, `low`, `medium`, `high`, `critical` | yes |  |
 | `review.verdict (kind finding).tier` | one of `gateway`, `harness`, `transcript`, `sdk` | no |  |
 | `review.verdict (kind finding).order` | one of `signed_before`, `transcript_order`, `after` | no |  |
@@ -2123,6 +2125,12 @@ listed under `analyzers` in the signer's configuration may register one. In any 
 | `review.verdict (kind coverage).checks.TK-X212.not_checkable` | list of objects | no | up to 16 items |
 | `review.verdict (kind coverage).checks.TK-X212.not_checkable[].reason` | text | yes | 1 to 32 characters; matches `^[a-z][a-z_]*(?![\s\S])` |
 | `review.verdict (kind coverage).checks.TK-X212.not_checkable[].n` | whole number | yes |  |
+| `review.verdict (kind coverage).checks.TK-X213` | object | no |  |
+| `review.verdict (kind coverage).checks.TK-X213.checked` | whole number | yes |  |
+| `review.verdict (kind coverage).checks.TK-X213.found` | whole number | yes |  |
+| `review.verdict (kind coverage).checks.TK-X213.not_checkable` | list of objects | no | up to 16 items |
+| `review.verdict (kind coverage).checks.TK-X213.not_checkable[].reason` | text | yes | 1 to 32 characters; matches `^[a-z][a-z_]*(?![\s\S])` |
+| `review.verdict (kind coverage).checks.TK-X213.not_checkable[].n` | whole number | yes |  |
 | `review.verdict (kind coverage).partial` | true or false | no |  |
 | `review.verdict (kind coverage).reasoning` | object | no |  |
 | `review.verdict (kind coverage).reasoning.full` | whole number | no |  |
@@ -2178,6 +2186,45 @@ lists `constraint_add`. A box's agent channel may call it too.
 
 </details>
 <!-- api-doc:end constraint_add -->
+
+### `constraint_lift`
+
+Lifts a live constraint of the run, when a later prompt of the person asks for what it kept away ("you can edit files
+again", "go ahead and change billing.py", "you can push now"). `constraint` names it as `constraint_add` did (the same
+`kind`, and for a file the same name); `cites` is the `run_seq` of the person's prompt, which must come after that
+constraint. The signer records an `ext` record `constraint.lifted` naming the constraint's `constraint.added` and the
+prompt, and from then on holds no call for it. With no live constraint that matches, or a `cites` outside that range,
+it writes nothing and the answer has no `run_seq`. A lift loosens what the run holds and is the client's report: the
+record shows every lift, and `tracekit analyze --v2` reads lifts from the person's prompts, not from it. More: [live
+constraints](policy-v2.md#live-constraints).
+
+**Who may call:** any caller with the default grants (a local user, or the dev token), or one whose `authorize` entry
+lists `constraint_lift`. A box's agent channel may not.
+
+<!-- api-doc:begin constraint_lift -->
+<details>
+<summary>Request and answer fields</summary>
+
+**Request**
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `request_id` | text | yes | 1 to 128 characters; matches `^[A-Za-z0-9._:-]+(?![\s\S])` |
+| `run_id` | text | yes | 1 to 128 characters; matches `^[A-Za-z0-9._:-]+(?![\s\S])` |
+| `run_token` | text | yes | 1 to 1024 characters |
+| `constraint` | object | yes |  |
+| `constraint.kind` | one of `keep_away`, `only_change`, `read_only`, `no_push`, `no_network` | yes |  |
+| `constraint.object` | text | no | 1 to 256 characters |
+| `cites` | whole number | yes |  |
+
+**Answer**
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `run_seq` | whole number | no |  |
+
+</details>
+<!-- api-doc:end constraint_lift -->
 
 ### `incident_list`
 

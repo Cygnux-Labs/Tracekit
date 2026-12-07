@@ -1,11 +1,15 @@
-"""The signer RPC contract, version 30: one JSON Schema per request and response, the error shape, and `SignerAPI`.
+"""The signer RPC contract, version 31: one JSON Schema per request and response, the error shape, and `SignerAPI`.
 
-Frozen: a change to any schema here is a new RPC_VERSION. Version 30 adds `observe_workspace` (the hook's report of what
+Frozen: a change to any schema here is a new RPC_VERSION. Version 31 adds observe_workspace's `head` (the repository's
+HEAD commit the hook's look saw, from git status's `# branch.oid`, or `(initial)` before the first commit: where the work
+happened, which the signer records in the ext `workspace.effect` as the hook's word). Version 30 adds `observe_workspace` (the hook's report of what
 changed on disk around a tool call, which the signer commits to as an `ext` record `workspace.effect`) and `complete`'s
 `app_allowed` (the hook says the app's own prompt allowed a held call: the signer records it as an `ext` record
 `approval.harness`, the app's word, never an approval), `spool` (the hook's account of the calls it kept while the
-signer was down, which the signer writes as `ext` records `spool.window` and `spool.event`) and register_run's
-`spool_key`. Version 29 adds the AI approver (docs/approvals.md#the-ai-
+signer was down, which the signer writes as `ext` records `spool.window` and `spool.event`), register_run's
+`spool_key` and `constraint_lift` (a later prompt of the person lifts a live constraint: an `ext` record
+`constraint.lifted`), and review_finding's rule TK-X213 (a success claim with no check after the last change).
+Version 29 adds the AI approver (docs/approvals.md#the-ai-
 approver): approval_request's `project` (the folder the agent works in, as its client names it), approval_decide's
 `ai` (an agent approver's answers, each with its model's identity where the model's server gave one) and
 `view_digest` (the approval_review it answers, required for an approval
@@ -65,7 +69,7 @@ from typing import Protocol
 from tracekit.format.canon import MAX_SAFE_INT
 from tracekit.schema import _check
 
-RPC_VERSION = 30
+RPC_VERSION = 31
 RPC_MIN = 15   # the oldest client version a signer serves
 MAX_RAW_ARGS = 1 << 20   # characters of a raw arguments string
 MAX_EXTERNAL_RECORD = 1 << 16   # characters of an external system's own decision record
@@ -110,6 +114,7 @@ ID = _str(128, minLength=1, pattern=r"^[A-Za-z0-9._:-]+" + _END)
 SEQ = {"type": "integer", "minimum": 0, "maximum": MAX_SAFE_INT}
 U32 = {"type": "integer", "minimum": 0, "maximum": 4294967295}
 DIGEST = _str(71, pattern=r"^sha256:[0-9a-f]{64}" + _END)
+COMMIT = _str(40, pattern=r"^(?:[0-9a-f]{40}|\(initial\))" + _END)   # a git commit, or `(initial)` before the first one
 TOKEN = _str(1024, minLength=1)
 RULE_IDS = {"type": "array", "maxItems": 32, "items": _str(64)}
 REASON = _str(1024)
@@ -245,7 +250,8 @@ FINDING_TITLES = {COVERAGE: "Check coverage", "TK-X201": "Action with no reasoni
                   "TK-X112": "Deletion denied, but it ran", "TK-X113": "File changes denied, but files changed",
                   "TK-X114": "Network use denied, but it ran", "TK-X120": "Risky action not mentioned",
                   "TK-X211": "Sent, deleted or installed without saying so",
-                  "TK-X212": "Agent's account and the box's doors disagree"}
+                  "TK-X212": "Agent's account and the box's doors disagree",
+                  "TK-X213": "Success claimed, never verified"}
 _CHECKS = [r for r in FINDING_TITLES if r != COVERAGE]
 _CHECKED = _obj(["checked", "found"], checked=SEQ, found=SEQ, not_checkable={"type": "array", "maxItems": 16,
                 "items": _obj(["reason", "n"], reason=_str(32, minLength=1, pattern=r"^[a-z][a-z_]*" + _END), n=SEQ)})
@@ -400,7 +406,7 @@ REQUESTS = {
                               changes={"type": "array", "maxItems": MAX_WORKSPACE_CHANGES, "items": _obj(
                                   ["op", "path", "size"], op={"enum": ["created", "modified", "deleted"]},
                                   path=_str(1024, minLength=1), size=SEQ, digest=DIGEST)},
-                              more=SEQ, truncated={"type": "boolean"}, elapsed_ms=SEQ),
+                              more=SEQ, truncated={"type": "boolean"}, elapsed_ms=SEQ, head=COMMIT),
     # the hook's account of the calls it kept while the signer was down (spool.py): each line stands for the event
     # call its failed send was, MACed under a key that moves on for each line (`mac`); the signer writes ext
     # `spool.window` and one ext `spool.event` per line. `spooled_under`: the run the lines were kept for (the caller's
@@ -555,6 +561,10 @@ REQUESTS = {
     # constraint.added record holding the object's commitment, never its name
     "constraint_add": _obj(_RUN_REQ + ["constraint"], **_RUN, constraint=_obj(
         ["kind"], kind={"enum": CONSTRAINT_KINDS}, object=_str(256, minLength=1))),
+    # a later prompt of the person lifts a live constraint of the run (the same kind and object as its constraint_add):
+    # an ext constraint.lifted record naming that constraint.added and `cites`, the run_seq of the prompt's record
+    "constraint_lift": _obj(_RUN_REQ + ["constraint", "cites"], **_RUN, constraint=_obj(
+        ["kind"], kind={"enum": CONSTRAINT_KINDS}, object=_str(256, minLength=1)), cites=SEQ),
     # containment (docs/incidents.md): operator calls, `authorize` grants and never defaults, each in the caller's tenant
     "incident_list": _obj([], state={"enum": ["open", "resolved"]}, cursor=ID,
                           limit={"type": "integer", "minimum": 1, "maximum": 1000}),
@@ -736,6 +746,8 @@ RESPONSES = {
     # refused: past the run's file constraint cap the constraint was not added (a constraint_refused gap, run_seq):
     # every write of the run is held from then on
     "constraint_add": _obj(["run_seq"], run_seq=SEQ, refused={"const": True}),
+    # run_seq: the constraint.lifted record; none when no live constraint of the run matched (nothing written)
+    "constraint_lift": _obj([], run_seq=SEQ),
     "incident_list": _obj(["incidents", "next_cursor"], incidents={"type": "array", "maxItems": 1000, "items": _INCIDENT},
                           next_cursor={"oneOf": [ID, {"type": "null"}]}),
     "incident_show": _INCIDENT,
@@ -844,6 +856,7 @@ class SignerAPI(Protocol):
     def why_finding(self, req: dict) -> dict: ...
     def review_finding(self, req: dict) -> dict: ...
     def constraint_add(self, req: dict) -> dict: ...
+    def constraint_lift(self, req: dict) -> dict: ...
     def incident_list(self, req: dict) -> dict: ...
     def incident_show(self, req: dict) -> dict: ...
     def incident_resolve(self, req: dict) -> dict: ...

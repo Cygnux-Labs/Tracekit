@@ -5,8 +5,8 @@ branding:
   color: orange
 inputs:
   bundle:
-    description: "Path to the .tkb bundle"
-    required: true
+    description: "Path to the .tkb bundle (not needed with proof-packet)"
+    required: false
   key:
     description: "For v1 bundles: trusted signer public key file, or a key id (ed25519:...)"
     required: false
@@ -26,6 +26,34 @@ inputs:
     default: "true"
   version:
     description: "Tracekit version to install from PyPI (empty: install from this action's repository checkout)"
+    required: false
+    default: ""
+  comment:
+    description: "Opt-in: post or update a single github-actions[bot] pull request comment with the verification verdict and optional author-reviewed summary"
+    required: false
+    default: "false"
+  summary:
+    description: "Optional path to an author-reviewed proof.md from tracekit proof (regular file inside $GITHUB_WORKSPACE, no .. or symlinks); posted only when verification passes"
+    required: false
+    default: ""
+  artifact-name:
+    description: "Workflow artifact name shown in the comment's offline-verification note"
+    required: false
+    default: "tracekit-proof-bundle"
+  github-token:
+    description: "GitHub token used by gh api when comment is true (requires pull-requests: write; read-only fork tokens degrade to a notice)"
+    required: false
+    default: ""
+  proof-packet:
+    description: "Proof mode: the directory of a packet written by `tracekit proof --packet-out` (runs.tkb or runs/, openings.json, proof.json); strict, require-anchor, key and witness do not apply to it. CI verifies the runs against trust (read from the base commit on a pull request), opens each opening against its signed commitment, recomputes the card from those alone, writes it to the step summary (and the pull request comment when comment is true) and fails the job per fail-on. Needs trust, and full history for proof-commits"
+    required: false
+    default: ""
+  proof-commits:
+    description: "Proof mode: the pull request's range for the files it changed, base..head (default on a pull request: its base and head commits; the checkout needs fetch-depth: 0)"
+    required: false
+    default: ""
+  fail-on:
+    description: "Proof mode: empty fails the job only on what the proof says is wrong (a packet or opening that does not verify, a check that failed or whose outcome is unknown, a command left out of the packet with no shown check after it, a run still open when exported, a packet with no run that worked on this pull request); missing, partial or inconclusive also fail on a finding of that status or worse at medium confidence or higher; never fails only a packet that does not verify"
     required: false
     default: ""
 outputs:
@@ -61,6 +89,9 @@ runs:
         TK_REQUIRE_ANCHOR: ${{ inputs.require-anchor }}
         TK_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         TK_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        TK_PROOF_PACKET: ${{ inputs.proof-packet }}
+        TK_PROOF_COMMITS: ${{ inputs.proof-commits }}
+        TK_FAIL_ON: ${{ inputs.fail-on }}
       run: |
         # On a pull request, a trust, key or witness file in $GITHUB_WORKSPACE is the pull request's to change unless it
         # is in another checkout there: one in the pull request's own checkout (a work tree at its merge or head commit,
@@ -130,25 +161,81 @@ runs:
         print(dst)
         PY
         }
-        if [ -n "$TK_TRUST" ]; then TK_TRUST=$(from_base trust "$TK_TRUST") || { echo "$TK_TRUST"; exit 1; }; fi
-        if [ -f "$TK_KEY" ]; then TK_KEY=$(from_base key "$TK_KEY") || { echo "$TK_KEY"; exit 1; }; fi
+        report="$RUNNER_TEMP/tracekit-verify.json"
+        errfile="$RUNNER_TEMP/tracekit-verify.err"
+        codefile="$RUNNER_TEMP/tracekit-verify.code"
+        rm -f "$report" "$errfile" "$codefile"
+        fail_base() { printf '%s\n' "$1" > "$errfile"; printf '%s\n' "$1"; printf '1\n' > "$codefile"; exit 1; }
+        if [ -n "$TK_TRUST" ]; then TK_TRUST=$(from_base trust "$TK_TRUST") || fail_base "$TK_TRUST"; fi
+        if [ -f "$TK_KEY" ]; then TK_KEY=$(from_base key "$TK_KEY") || fail_base "$TK_KEY"; fi
         case "$TK_WITNESS" in
-          file:*) w=$(from_base witness "${TK_WITNESS#file:}") || { echo "$w"; exit 1; }; TK_WITNESS="file:$w" ;;
-          git:*) w=$(from_base "witness repository" "${TK_WITNESS#git:}") || { echo "$w"; exit 1; } ;;
+          file:*) w=$(from_base witness "${TK_WITNESS#file:}") || fail_base "$w"; TK_WITNESS="file:$w" ;;
+          git:*) w=$(from_base "witness repository" "${TK_WITNESS#git:}") || fail_base "$w" ;;
         esac
+        if [ -z "$TK_BUNDLE" ] && [ -z "$TK_PROOF_PACKET" ]; then
+          fail_base "::error::give the action a bundle (to verify it) or a proof-packet (to recompute its card)"
+        fi
+        if [ -n "$TK_PROOF_PACKET" ]; then
+          # proof mode: the packet is the author's, so it is verified against the trust read above, never trusted
+          [ -n "$TK_TRUST" ] || fail_base "::error::proof-packet needs trust: the base branch's trust.json is what CI verifies the packet against"
+          commits="$TK_PROOF_COMMITS"
+          if [ -z "$commits" ] && [ -n "$TK_BASE_SHA" ]; then commits="$TK_BASE_SHA..$TK_HEAD_SHA"; fi
+          if [ -z "$commits" ]; then
+            fail_base "::error::proof mode needs the pull request's range: run it on a pull_request event, or give proof-commits (base..head)"
+          fi
+          card="$RUNNER_TEMP/tracekit-proof.md"
+          args=(proof --packet "$TK_PROOF_PACKET" --trust "$TK_TRUST" --junit "$RUNNER_TEMP/tracekit-proof.xml"
+                --commits "$commits")
+          [ -z "$TK_FAIL_ON" ] || args+=(--fail-on "$TK_FAIL_ON")
+          rm -f "$card" "$RUNNER_TEMP/tracekit-proof.xml"
+          code=0
+          tracekit "${args[@]}" > "$card" 2> "$errfile" || code=$?
+          if [ -s "$errfile" ]; then cat "$errfile" >&2; fi
+          cat "$card"
+          if [ -n "$GITHUB_STEP_SUMMARY" ]; then cat "$card" >> "$GITHUB_STEP_SUMMARY"; fi
+          printf '%s\n' "$code" > "$codefile"
+          exit "$code"
+        fi
         args=("$TK_BUNDLE" --json)
         [ -n "$TK_KEY" ] && args+=(--key "$TK_KEY")
         [ -n "$TK_WITNESS" ] && args+=(--witness "$TK_WITNESS")
         [ -n "$TK_TRUST" ] && args+=(--trust "$TK_TRUST")
         [ "$TK_STRICT" = "true" ] && args+=(--strict)
-        report="$RUNNER_TEMP/tracekit-verify.json"
         code=0
-        tracekit verify "${args[@]}" > "$report" || code=$?
+        tracekit verify "${args[@]}" > "$report" 2> "$errfile" || code=$?
+        if [ -s "$errfile" ]; then cat "$errfile" >&2; fi
         cat "$report"
         delim="tracekit_$(python -I -c 'import secrets; print(secrets.token_hex(16))')"
         { echo "json<<$delim"; cat "$report"; echo "$delim"; } >> "$GITHUB_OUTPUT"
         if [ "$code" = 0 ] && [ "$TK_REQUIRE_ANCHOR" = "true" ]; then
           [ -n "$TK_TRUST" ] || python -I -c 'import json, sys; r = json.load(open(sys.argv[1])); sys.exit(not any(c["check"] == "trust root" and c["status"] == "pass" for c in r["checks"]))' "$report" \
-            || { echo "::error::bundle is unanchored: pass key, witness, or v2 trust, or set require-anchor: false"; code=1; }
+            || { msg="::error::bundle is unanchored: pass key, witness, or v2 trust, or set require-anchor: false"; echo "$msg"; printf '%s\n' "$msg" >> "$errfile"; code=1; }
         fi
+        printf '%s\n' "$code" > "$codefile"
         exit "$code"
+    - name: Upload proof JUnit
+      if: always() && inputs.proof-packet != '' && steps.verify.outcome != 'skipped'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: tracekit-proof-junit
+        path: ${{ runner.temp }}/tracekit-proof.xml
+        if-no-files-found: ignore
+    - name: Update pull request comment
+      if: always() && inputs.comment == 'true' && github.event_name == 'pull_request' && steps.verify.outcome != 'skipped'
+      shell: bash
+      env:
+        TK_ACTION_PATH: ${{ github.action_path }}
+        TK_PROOF_PACKET: ${{ inputs.proof-packet }}
+        TK_BUNDLE: ${{ inputs.bundle }}
+        TK_KEY: ${{ inputs.key }}
+        TK_WITNESS: ${{ inputs.witness }}
+        TK_TRUST: ${{ inputs.trust }}
+        TK_SUMMARY: ${{ inputs.summary }}
+        TK_ARTIFACT_NAME: ${{ inputs.artifact-name }}
+        TK_VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+        TK_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        TK_REPO: ${{ github.repository }}
+        TK_PR_NUMBER: ${{ github.event.pull_request.number }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        python -I "$TK_ACTION_PATH/scripts/pr_proof_comment.py"

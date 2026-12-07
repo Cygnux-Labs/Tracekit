@@ -245,7 +245,13 @@ sends what the person's prompt states at UserPromptSubmit, tracekit.constraints)
 the kind and, for a file, only the file name's commitment. After the policy engine, a call of the run that breaks one
 (the commitment of a file it writes opens it; a push; the network; any write) is raised to an ask (TK-CONSTRAINT) a
 person answers as any ask; a deny stays a deny and nothing is ever lowered, so a made-up constraint can only hold more.
-The agent is told why with the file name from its own arguments.
+The agent is told why with the file name from its own arguments. `constraint_lift` (the hook, when a later prompt of
+the person lifts one: constraints.lifts) ends a live constraint of the run: an ext constraint.lifted record naming its
+constraint.added and the prompt's record (`cites`), after which the run's calls are decided by the policy alone, as
+before the constraint. It is client-reported as the add is, and it loosens: in a run whose agent runs as the hook's
+user, the agent can lift a constraint itself (a box's agent channel can't: CHANNEL_METHODS has no constraint_lift).
+The record shows every lift, and `tracekit analyze --v2` (TK-X204) reads lifts from the person's own prompts, never
+from this record, so a call that breaks a constraint no prompt lifted is still found.
 
 Containment (docs/incidents.md): an incident of a `respond: {mode: enforce}` trigger acts in the writer item of the
 record that fired it (_respond): `hold` makes every further call of each live run its scope reaches an ask a person
@@ -343,7 +349,7 @@ import rfc8785
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from tracekit import __version__, bundle_v2, constraints, crypto, harness_helper, merkle, otlp, pcm, privacy, \
+from tracekit import __version__, bundle_v2, constraints, crypto, harness_helper, merkle, otel_agents, otlp, pcm, privacy, \
     lessons, provenance, public_witness, yamlmini
 from tracekit import grants as grantlib
 from tracekit import spool
@@ -3688,7 +3694,7 @@ class SignerService:
             if "replay_of" in req:   # not reconciled: a replay run has model exchanges and, by design, no decisions
                 tx.set(run, "rec", None)
             if imported:   # not reconciled (as pipeline replays it), and watched for the follower's heartbeats
-                for k, v in (("rec", None), ("spans", {}), ("tailed", True)):
+                for k, v in (("rec", None), ("spans", {}), ("refs", {}), ("tailed", True)):
                     tx.set(run, k, v)
             if harness:
                 tx.set(run, "harness", (harness["pid"], harness["start_time"]))
@@ -4188,7 +4194,8 @@ class SignerService:
                 "changes": changes, "more": req.get("more", 0), "truncated": req.get("truncated", False),
                 "elapsed_ms": req.get("elapsed_ms", 0), "salt_id": sid,
                 "paths_commitment": self._commit(label, "sha256:" + hashlib.sha256(
-                    canonical({"paths": paths})).hexdigest())}
+                    canonical({"paths": paths})).hexdigest()),
+                **({"head": req["head"]} if "head" in req else {})}   # the repository HEAD the look saw: the hook's word
         written = []
 
         def fn(tx, run):
@@ -5876,12 +5883,9 @@ class SignerService:
         constraint_refused (its run_seq, and `refused` for the hook to warn), never dropped unrecorded, and the run
         fails closed: every later write is held (_constrained), so made-up constraints only make the agent wait."""
         key, c = self._authorize(identity, req), req["constraint"]
-        if (c["kind"] in constraints.OBJECT_KINDS) != ("object" in c) or "object" in c and not constraints.norm(
-                c["object"]):
-            raise RPCError("invalid_request", "keep_away and only_change name the file (`object`); the other kinds "
-                                              "name none")
+        name = self._constraint_name(c)
         self.quotas.take_event(identity)
-        data, name = {"kind": c["kind"]}, constraints.digest(c["object"]) if "object" in c else None
+        data = {"kind": c["kind"]}
         if name:
             data["salt_id"] = secrets.token_hex(16)
             data["object_commitment"] = self._commit(salt_label({"type": "constraint.added", "data": data}), name)
@@ -5903,6 +5907,36 @@ class SignerService:
                                                                  "run_seq": seq})])
             return {"run_seq": seq}
         return self.log.submit(identity, "constraint_add", req, fn, key)
+
+    @staticmethod
+    def _constraint_name(c):
+        """The digest a constraint's file name is committed as (constraints.digest), None for a kind that names none."""
+        if (c["kind"] in constraints.OBJECT_KINDS) != ("object" in c) or "object" in c and not constraints.norm(
+                c["object"]):
+            raise RPCError("invalid_request", "keep_away and only_change name the file (`object`); the other kinds "
+                                              "name none")
+        return constraints.digest(c["object"]) if "object" in c else None
+
+    def _constraint_lift(self, identity, req):
+        """A later prompt of the person lifts the live constraint of the caller's run equal to `constraint` (as
+        _constraint_add matches one): an ext constraint.lifted record with its kind, its constraint.added's run_seq
+        and `cites`, the prompt's record, which comes after that constraint.added and before this record; the run then
+        holds no call for it (module docstring). None live that matches, or a cite out of that range: nothing
+        written, no run_seq."""
+        key, c = self._authorize(identity, req), req["constraint"]
+        name = self._constraint_name(c)
+        self.quotas.take_event(identity)
+
+        def fn(tx, run):
+            have = run.get("constraints") or []
+            hit = next((x for x in have if x[0] == c["kind"] and (not name or self._opens(x[2], x[1], name))), None)
+            if hit is None or not hit[3] < req["cites"] < run["run_seq"]:
+                return {}
+            seq = tx.emit(run, "ext", {"name": "constraint.lifted", "kind": c["kind"], "constraint_seq": hit[3],
+                                       "cites": req["cites"]}, request_id=req["request_id"])
+            tx.set(run, "constraints", [x for x in have if x is not hit])
+            return {"run_seq": seq}
+        return self.log.submit(identity, "constraint_lift", req, fn, key)
 
     def _facts(self, key, tool, args, cls, run=None):
         """What run `key`'s live constraints look at in a call (constraints.facts), or None when it has none: its
@@ -6794,24 +6828,27 @@ class SignerService:
 
     def _import(self, identity, spans):
         """Write decoded spans as the records of their imported runs, all in one writer item (nothing on a refusal):
-        a dict of counts for otlp.handle_traces. A trace's root span closes its run: its spans are all ended."""
+        a dict of counts for otlp.handle_traces. A trace's root span closes its run: its spans are all ended. A trace
+        is one run: where a call sits in the application's agent tree is recorded (tracekit.otel_agents) and read when
+        the run is, never decided here from the spans that happen to have arrived."""
         res = {"accepted": 0, "duplicate": 0, "skipped": 0, "rejected": 0, "errors": [], "retryable": False}
         if len(spans) > self.otlp_max_spans:
             return dict(res, rejected=len(spans), errors=[f"more than {self.otlp_max_spans} spans in one request"])
-        traces, agents = {}, {}   # trace id -> [[(type, data, span id)] per span]; trace id -> agent name
+        traces, agents, unrecorded = {}, {}, {}   # trace id -> [(span, [(type, data, ext, span id)])]; -> agent name; -> {span id: span}
         ended = {sp["trace_id"] for sp in spans if sp["parent_span_id"] is None}
         for sp in sorted(spans, key=lambda x: (x["start_ns"], x["end_ns"])):
             kind = otlp.classify(sp)
-            if kind not in ("tool", "llm"):
+            if kind not in ("tool", "llm", "agent"):
                 res["skipped"] += 1
+                unrecorded.setdefault(sp["trace_id"], {}).setdefault(sp["span_id"], sp)
                 continue
             try:
-                recs = [(typ, data, sp["span_id"]) for typ, data in signer_otel.records(kind, sp, self._content)]
+                recs = [(typ, data, ext, sp["span_id"]) for typ, data, ext in signer_otel.tree_records(kind, sp, self._content)]
             except Exception as e:   # values no record can hold (nesting past the recursion limit, say)
                 res["rejected"] += 1
                 res["errors"].append(f"span {sp['span_id']}: {type(e).__name__}")
                 continue
-            traces.setdefault(sp["trace_id"], []).append(recs)
+            traces.setdefault(sp["trace_id"], []).append((sp, recs))
             agents.setdefault(sp["trace_id"], str(sp["attrs"].get("gen_ai.agent.name") or
                                                   sp["resource"].get("service.name") or "otel")[:128] or "otel")
         own = owner(identity)
@@ -6823,14 +6860,17 @@ class SignerService:
 
         def fn(tx, _):
             out = dict(res, errors=list(res["errors"]))
-            for tid, per_span in traces.items():
+            for tid in {**traces, **dict.fromkeys(unrecorded)}:   # spans that are no call may be a link in a run
+                per_span = traces.get(tid, [])
                 key = (tenant, signer_otel.run_id(tid))
                 run = self.log.runs.get(key)
+                if not per_span and (run is None or run["source"] != "import" or run["final"] or run["owner"] != own):
+                    continue
                 if run is None:
                     n = self.log.open_runs.get(own, 0)
                     self.quotas.check_count("open_runs", n)
                     run = tx.new_run(*key)
-                    for k, v in (("owner", own), ("source", "import"), ("rec", None), ("spans", {})):
+                    for k, v in (("owner", own), ("source", "import"), ("rec", None), ("spans", {}), ("refs", {})):
                         tx.set(run, k, v)
                     tx.set(self.log.open_runs, own, n + 1)
                     tx.emit(run, "run.registered", {
@@ -6845,12 +6885,31 @@ class SignerService:
                                                              "its run was imported by another identity"))
                     continue
                 tx.set(run, "active", time.monotonic())
-                for recs in per_span:
-                    new = [(typ, data, sid) for typ, data, sid in recs if f"{sid}:{typ}" not in run["spans"]]
-                    out["accepted" if new else "duplicate"] += 1
-                    for typ, data, sid in new:
-                        tx.emit(run, typ, data, tier=signer_otel.TIER, span_id=sid)
+                linked = signer_otel.links([sp["parent_span_id"] for sp, _ in per_span if sp["parent_span_id"]],
+                                           unrecorded.get(tid, {}), run["refs"])
+                items = [(sp, recs, True) for sp, recs in per_span] + [
+                    (sp, [(typ, data, ext, sp["span_id"]) for typ, data, ext in signer_otel.tree_records(None, sp, None)],
+                     False) for sp in linked.values()]
+                for sp, recs, counted in sorted(items, key=lambda x: (x[0]["start_ns"], x[0]["end_ns"])):
+                    sid = sp["span_id"]
+                    prints = [otel_agents.fingerprint({"type": typ, "data": data, "ext": ext, "span_id": sid})
+                              for typ, data, ext, _ in recs]
+                    had, now = run["spans"].get(f"{sid}:@"), next((x for x in prints if x), None)
+                    if had and now and had != now:   # a span id again as another kind, name or parent: no copy
+                        if counted:
+                            out["rejected"] += 1
+                        out["errors"].append(f"span {sid}: " + otel_agents.conflict(had, now))
+                        continue
+                    new = [r for r in recs if f"{r[3]}:{r[0]}" not in run["spans"]]
+                    if counted:
+                        out["accepted" if new else "duplicate"] += 1
+                    if now and not had:   # no first claim, or a string form of one that is no fingerprint
+                        tx.set(run["spans"], f"{sid}:@", now)
+                    for typ, data, ext, sid in new:
+                        tx.emit(run, typ, data, tier=signer_otel.TIER, span_id=sid, **({"ext": ext} if ext else {}))
                         tx.set(run["spans"], f"{sid}:{typ}", True)
+                        if parent := otel_agents.parent_of({"type": typ, "data": data, "ext": ext, "span_id": sid}):
+                            tx.set(run["refs"], parent, True)
             for tid in ended:   # one open run per trace would spend the importer's open_runs (agentgateway: per call)
                 run = self.log.runs.get((tenant, signer_otel.run_id(tid)))
                 if run and run["source"] == "import" and run["owner"] == own and not run["closed"]:

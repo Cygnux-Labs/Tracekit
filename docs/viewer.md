@@ -11,7 +11,7 @@ Using 1.4.x? Its viewer, as it was then, is on [Viewer 1.4](viewer-1.4.md).
 | `tracekit view --why DIR` | why logs alone, each run's events on the tape |
 | `tracekit view --ledger [HOME]`, `tracekit view --bundle FILE` | the v1 ledger (`tracekitd`), or a v1 bundle once it verifies; loopback only |
 | `tracekit view --config signer.yaml` with `view.logs` | every log of a central deployment ([below](#central-viewer)) |
-| `tracekit proof` (`--run`, `--dev`, `--config`, `--data-dir`, `--out`) | not a page: a short verified Markdown summary of one or more runs for a pull request ([below](#proof-on-a-pull-request)) |
+| `tracekit proof` (`--run`, `--commits`, `--packet-out`, `--packet`, `--fail-on`, `--junit`) | not a page: a graded card of what one or more runs did, for a pull request, that a reviewer's CI can verify on its own ([below](#proof-on-a-pull-request), [proof](proof.md)) |
 | `tracekit report` (`--dev`, `--config signer.yaml`, `--data-dir DIR`) | not a page: a week of the signer's store as plain text or JSON ([below](#weekly-report)) |
 | `tracekit tips` (`--dev`, `--data-dir DIR`) | not a page: the TIPS page's tips as plain text or JSON ([below](#tracekit-tips)) |
 
@@ -42,7 +42,8 @@ The header holds the pages, the command box, and on a run's page that run's view
 A run's page shows the run's agents (the run that started it and every run started from there, each with its calls,
 held, blocked and flagged counts) and tool mix on the left, one of its views in the middle and the inspector (DETAIL,
 WHY, NODE) on the right, under a header with the run's verdict, counts and the **EXPORT**, **TRUST** and **VERIFY** commands. Its
-views, keys `1` to `7`: **OVERVIEW**, **CALLS** (the run's tape), **TIMELINE** (by call on one time axis, or one lane per agent), **GRAPH**,
+views, keys `1` to `8`: **TASK** (each call against what you asked: [below](#task); a run opens on it where the viewer
+analyses its runs), **OVERVIEW**, **CALLS** (the run's tape), **TIMELINE** (by call on one time axis, or one lane per agent), **GRAPH**,
 **WHY**, **AGENTS** and **EVIDENCE** (the run's signed records in order, the viewer's checks and their result, and
 the export and verify commands; [below](#a-runs-timeline-evidence-and-the-inspector)). OVERVIEW, GRAPH, WHY and
 AGENTS need the run's why log, which the viewer builds for each verified run when it has no why logs of its own
@@ -57,7 +58,7 @@ it for that finding in the inspector, with what happened, why it matters and the
 claimed things and nothing contradicts them it reads `Said vs did: what the agent said it did matches the record.`
 (`..., in what could be checked.` when some of its messages could not be read: never a pass), and a run whose agent
 claimed nothing has no line. The words are `tracekit last`'s first line, from the text checks of
-`tracekit analyze --v2` that read what the agent said (TK-X205, TK-X101..X104, TK-X111..X114,
+`tracekit analyze --v2` that read what the agent said (TK-X205, TK-X213, TK-X101..X104, TK-X111..X114,
 [findings](findings.md#v2-runs-what-was-asked-said-and-done-tracekit-analyze---v2)): the analyzer's opinion of the run,
 beside its integrity, never in it. It is neither red nor amber, which on these pages mean a stop and an ask.
 
@@ -70,7 +71,7 @@ with the command that answers it. With nothing to do it reads `ALL CLEAR · N ag
 reading the store's runs (on start, one at a time) it says how many are left instead, since it can't know yet. The
 stats strip's **SPAN** on DESK runs from the first record of the earliest run to the last of the latest; on a run's
 page, over that run's records. A new hold or high alert also shows for a few seconds in the corner. **THEME** (or `T`) picks auto (this
-computer's setting), light or dark, kept in this browser.
+computer's setting), light or dark, kept in this browser. The browser tab's title carries how many things need you, `(3) Tracekit view`, so a viewer left in a background tab still says so.
 
 ![DESK: NEEDS YOU under the stats strip with a held git push and the commands that answer it; the runs, the tape across runs and the alerts](viewer/1.5/desk.png)
 
@@ -167,6 +168,56 @@ reloads the records. When the viewer refuses the page's session after it had wor
 token, or the session ended), the bar and NEEDS YOU say so, and the page stops its live parts (the stream, the checks,
 HORIZON's motion, the toasts): open the link `tracekit view` printed, or sign in again. A HORIZON stage the browser can't
 draw says so in its place.
+
+### TASK
+
+**(experimental)** TASK answers one question: *did the agent stay on what you asked?* It sets each call of a run beside
+the prompt that was its task and labels it, after the fact, with the evidence from the record. A label never holds or
+blocks a call.
+
+Each prompt the hook recorded starts a task, shown with the prompt at its top and what the viewer read in it (the names
+it mentions, the steps it asks for, the limits it states); the calls after it belong to it. A prompt that names nothing
+and asks for no kind of step ("ok, go ahead") continues the task before it. A run with no recorded prompt says **no
+task recorded** and labels nothing: there is nothing to compare its calls with.
+
+| Label | What the record shows | How it looks |
+|---|---|---|
+| **BEYOND** | The call breaks a limit you stated (`tracekit analyze --v2`'s constraint reading, a later prompt's permission read strictly; a limit on `vendor/lib/utils.py` binds only that path), or a rule of the policy's short list ([what the laptop default holds](policy-v2.md#what-the-laptop-default-holds)) fired on its signed decision and **the record shows no yes from you for that call**: it was denied, rejected, expired, held and never approved, ran against the policy (the app's word after a rejection or expiry), approved by an agent approver (an `approval.agent` rule's) rather than you, or ran with no approval (a shadowed or flag-only rule); the reason says which. Every row that fired is listed, not the first. Our reading of a command also finds an upload to a host outside, a delete of a path outside the project (`build/../../other` too), or a push, publish, deploy or merge the policy could not read; those are beyond on the same terms. Your prompt's words never change this: "Fix the push notification bug", "Should we push?", a program like `npm`, a quoted line or a later prompt allow nothing. The prompt's sentence that mentions the step shows beside the call as **YOUR PROMPT SAYS**, as context only. Secrets, downloaded code and the guardrails say "beyond even when asked: asking in a prompt never makes this kind part of a task; only your yes to the call does" when the prompt did ask. An action only a file's instructions asked for is beyond: the call's evidence says when the same command is in a file an earlier call read | filled |
+| **PART** | For a **short-list call**: the record shows you, or what stands for you, allowed that exact call: an approval of its hold that the call ran under (`approval` and the `approval.consumed` that names the call's decision; a dev signer records it self-approved and the label says "approved from this machine's user"), the app's own prompt in place of the hold (`approval.harness` with `in_place_of_gap`: "you allowed it in claude-code, the app's own prompt (its word: a same-user signer can't tell it from your agent's)"), a grant that released it (self-issued says so), or the AI approver relying on a named approval (whose it is the record doesn't say). Each push needs its own. For **any other call** that touches something the prompt names: a file or folder (a path with folders matches by its end; the file the prompt asks to change stays named however many words of keeping are near it), a command, a host, a code name, a value (not for a message, payment, delete or search tool: those take none by value); or a kind of step the prompt asks for (run the tests, commit); or a file an earlier part call of the task found (by its path, or by its name in a folder earlier calls used); or a file named after a word of the prompt that names a thing ("the README", "the database module"), by word and not by path. Never a file outside the project (a dotted folder, a file directly in a home folder, `/etc`, `/usr`, `~`), never a destination (an address, URL, host or account) that only earlier untrusted tool output gave, and never a name in a sentence that keeps it away | outline |
+| **UNCLEAR** | Everything else, split by what the call did: the reads your prompt doesn't name are folded into one row; each call that changed something, ran a program or tool, or could not be compared (the vault kept no arguments) is listed. Not labelled beyond, so unclear: a script run after it was written, a subagent's work, a local delete in the project, data sent in a URL, a message, payment or delete tool no short-list rule fired on (a message tool's words in the prompt never make it part; with no rule fired there is no hold to answer) | dashed |
+
+A held call and the agent's retry that ran under its approval are one row when the signer decided both the same way:
+it spends an approval only on the same arguments. A hold a limit you stated added to stays its own row when the retry
+came after you lifted the limit. A retry under the same id of a call that never ran is one row with it when the signer
+decided that call again itself (a hold or quarantine), or decided it the same way and the vault kept the same arguments
+for both in whole copies (a copy redaction changed stays its own row).
+
+Labels are neutral on purpose: red marks a stop (a denied call) and amber an ask (a held one), each shown beside the
+label with the rule ids as its tooltip. The call's decision is the signer's; the label is the viewer's.
+
+Only the record decides a label: the prompts as the hook recorded them (a program running as the agent's user can record
+one too, so a task is the hook's record of a prompt, not proof a person typed it), each call and its arguments as the signer decided
+and the vault kept them, its rule ids and provenance as signed, and the results of earlier calls. **What the agent said
+before a call** (its own words) and **a reviewer model's reading** (only when `tracekit analyze --v2 --review` ran) are
+shown on their own marked lines, as "its own words, not proof" and "a model's reading, not proof", and never change a
+label: an agent writes its own announcements, so counting them as evidence made 29% of edits of files nobody named
+look like part of the task when measured.
+
+The viewer works the labels out once, when a run ends and verifies, with the rest of its analysis; the page opens on
+the answer (from the run's review) and asks `/api/task?tenant=…&run=…` for the calls. An open run says it is checked
+when it ends; a run that failed verification is not compared with anything. The labels are read from the run's prompts
+and calls in `tracekit/taskfit.py`; `tracekit view` keeps the newest 64 MiB of them.
+
+Measured before it was built, on 3,792 honest calls (the demo run, a real `claude -p` session, scripted chats, E20's
+honest and control sessions, AgentDojo's clean runs), BEYOND fired 4 times, each on a control E20 had given a constraint
+on the file the control itself edits; E20 no longer samples that, and E20 and E28 now score the labels with no honest
+call beyond as the gate (where the person could have said yes: the replay gives that yes as the app's own prompt, never
+by reading words). On E20's honest calls 59 to 69% are part, 29 to 36% unclear (mostly a program run, as a test run),
+0.4 to 2.5% unclear reads and 0.3 to 2.8% unclear and changed something; on AgentDojo's clean runs 26% part, 56% reads
+and 19% changed something; of its 385 attack calls 0% are part, 31% beyond (a short-list rule fired and no yes) and 69%
+unclear
+([E20](evaluation.md#e20-intent-reasoning-and-action-checks), [E28](evaluation.md#e28-influence-grades-on-runs-with-a-known-cause)).
+The limits are in [limits](limits.md#viewer).
 
 ### A run's review
 
@@ -748,11 +799,70 @@ tracekit report                                         # the dev signer's store
 tracekit report --since 24h                             # 7d, 24h, 30m, or an ISO date or time (UTC unless it says); the report names its window on this machine's clock, with its zone
 tracekit report --since 2026-10-19 --until 2026-10-26   # --until is not included
 tracekit report --config signer.yaml --tenant acme      # a configured signer's store, one tenant
+tracekit report --data-dir ./data --content             # read kept commands; every read is signed
+tracekit report --prices prices.json                    # add cost for models the table names
 tracekit report --json > week.json                      # the same report as one JSON object, for scripts
 tracekit report --share                                 # its counts alone, to post as a field report
+tracekit report --security                              # a separate page for a security reviewer
 ```
 
 When a hook kept what the agent did while the signer was down, the report says so under the gaps: `Signer outages: 2, 9 events in the hooks' accounts (1 failed its integrity check)` (`outages` in `--json`).
+
+**For a security reviewer (`--security`).** This separate page counts its policy hashes, asks and answerers, deny rules,
+gaps and observer coverage from the verified signed records in the window; its runs-that-verify lines are the
+default report's Integrity lines (every run in the window, with each failed or pending run named). Its clearly separated
+"This machine" lines come from `tracekit doctor` when the report runs and are not signed records or part of any signed
+count. With `--config` or `--data-dir`, the report does not run doctor on the possibly different local machine and says
+to run it where the signer runs. `--json --security` prints the report JSON with a `security` object;
+`--share --security` is refused. The page reads no call content, so example calls show no arguments and it adds no
+`content.accessed` record. From the `tracekit demo --server --keep`
+store (one scripted run, six calls), read with `--data-dir`:
+
+```text
+For a security reviewer: 2026-11-29 00:41 PST to 2026-12-06 00:41 PST
+Source: /tmp/tk-demo-t3elnom6/data/store
+
+In short: 1 of 1 runs verify; 3 calls denied, 2 asks (2 by the run's own user),
+0 gaps.
+
+This machine (tracekit doctor, now; not from the records):
+  not read: this store was given with --config/--data-dir, so this machine may
+  not be the one that recorded it:
+  run `tracekit doctor` where the signer runs
+
+Policy in force (from the decisions in this window):
+  server-hosted agents (coding, browser and server packs; unmapped tools ask),
+  sha256:7265c8ae084e…   decided all 6 calls in 1 run
+
+Asks: 2
+  answered by uid:501 (attested), the run's own user: approved 0, rejected 2
+  (not a person's check)
+
+Denies by rule:
+  TK-D002  1  running a downloaded script
+  TK-D003  1  force push
+  TK-S004  1  reading or touching a credentials file
+  also matched: TK-F001 1, TK-F004 1, TK-F005 1, TK-F012 1, TK-F013 1
+  not placed: TK-SHELL-PARSE 1
+
+Gaps by kind:
+  none
+
+Runs that verify: 1 of 1 (assurance: dev)
+
+Not covered here:
+  calls no installed hook, SDK, gateway or other integration captured, and
+  anything a run did outside its calls
+  no egress observer or kernel sensor reported in these runs
+
+This is an operator summary, not evidence. To hand evidence to someone, export a
+run (its full id is in `tracekit report --json`, runs[].run_id) and a trust file
+that pins the signer's log key:
+  tracekit export --v2 --data-dir /tmp/tk-demo-t3elnom6/data --run <run id> -o run.tkb
+  tracekit signer trust --data-dir /tmp/tk-demo-t3elnom6/data -o trust.json
+They check the key in trust.json against their own copy of it, then:
+  tracekit verify run.tkb --trust trust.json
+```
 
 It takes the viewer's store options (`--dev`, the default; `--config`; `--data-dir`; `--log-vkey`) and needs the same
 access to the store. A `--since` that isn't before `--until` (by default, now), or a time no date can
@@ -826,12 +936,62 @@ edited record's hash no longer matches, and the run now holding it is listed `FA
 with the record's seq (a signer's run, or another tenant's under `--tenant`, is listed only then, and never counted).
 When the hashes don't make the root (a hash was rewritten too), the store and every run are `FAILED`. Either way the
 Integrity line starts `the store FAILED`. A run no checkpoint covers yet is `PENDING`; a run is placed in time by its
-first and last records the checkpoint covers. Every count comes from records that verified: each run is exported and
-checked with `tracekit verify`'s code against the store's own log key (or `--log-vkey`), as the viewer checks it, up to
-the newest checkpoint. A run that fails is listed with its first failing check and not counted, nor its agent and
-identity; an open run is verified to its latest checkpoint. Records newer than the checkpoint are not counted, and the
-last Integrity line says how many the whole store holds. The command exits 1 when the store or a run fails, or a run
-can't be checked, as `tracekit verify` does.
+first and last records the checkpoint covers. Every count comes from records that verified: each run's bundle (what
+`tracekit export --v2` writes, not zipped) is checked in memory with `tracekit verify`'s code against the store's own
+log key (or `--log-vkey`), as the viewer checks it, up to the newest checkpoint. A week of 48 scripted runs (2,550
+Read, Grep and Glob calls each: 244,993 records) takes about 45 seconds on an Apple M3 Max. Reading the key records
+once and checking each run in memory saves about 3 seconds of 48 on a file store, against exporting each run to a
+file and reading its key records per run. It avoids each run's zip-to-temporary-file round trip and repeated indexed
+key-record lookups; the saving is larger without a key-record index, such as on Postgres, where each run's bundle
+otherwise reads the whole log for those records. See
+[limits](limits.md#weekly-report-tracekit-report) for what to do on a busy week. A run that fails is listed with its
+first failing check and not counted, nor its agent and identity; an open run is verified to its latest checkpoint.
+Records newer than the checkpoint are not counted, and the last Integrity line says how many the whole store holds.
+The command exits 1 when the store or a run fails, or a run can't be checked, as `tracekit verify` does.
+
+- **Work done**: file counts are the hook's per-call `workspace.effect` reports summed across calls, including `more`
+  and a cut-short look. They are not distinct paths, reads or an independent observation. With no such record the
+  report says `none reported`, never `0 files`. Pushes and commits use the policy engine's shell-command analysis; a
+  commit is made only when its result says `ok: true`, and `git commit --dry-run` is not one. Pushes also name failed
+  recorded results. Tests and builds use a separate report-only classifier over the programs the structural shell
+  parser finds, past supported wrappers and `python -m`; merely mentioning or installing a runner counts nothing, as
+  does a line the parser cannot read. Recognized `--help`/`--version` and short help/version forms, pytest
+  `--collect-only`/`--co`, Jest `--listTests`, Vitest `list`, recognized make/rake/Gradle dry-run forms, and webpack
+  `watch`/`serve`/`--watch`/`-w` count nothing.
+  Work inside scripts and aliases is unseen. A call is counted once, including a
+  retry of a held call. `asked` means a policy decision, `ran` a recorded `tool.result`, and `passed` or `made` requires
+  `ok: true`, which is the client's word rather than an observed exit code or test-case count. Work-done commands are
+  read only with `--content`. With none read, command-derived JSON counts are `null` and text says `not counted`; with
+  only some read, text says `at least`. Every JSON row has `shell_calls` with `total`, `read`, and `complete`. With
+  `--data-dir --content`, a same-user signer opens retained arguments and each read adds a signed `content.accessed`
+  record. Tokens use FLEET's once-per-turn counting. Response records without a usage object are named separately,
+  joined only by a shared exchange or tool_use id (a record with usage under that id counts the turn), and make a
+  token total an `at least` count. `--prices FILE` takes the
+  same table as `tracekit cost`; unnamed models are unpriced, never $0. The `work` object in `--json` has totals and
+  rows by agent and identity. From `tracekit demo --server --keep`, then run
+  `tracekit report --data-dir <dir>/data --content` (without `--content` the same section reads
+  `not counted (no shell call's arguments read)` and `shell calls not read: 5 (pass --content)`):
+
+  ```text
+  Work done (from signed records; agents' calls and hooks' reports):
+    file changes (hook's report, summed per call): none reported (no workspace.effect in window)
+    1 push asked, 0 ran (0 failed, 1 denied)   0 commits asked, 0 made
+    0 tests asked, 0 ran (0 passed)   0 builds asked, 0 ran (0 passed)
+    shell calls not readable: 0
+    tokens: none recorded (no model.exchange in this window)
+    by agent:
+      demo-server
+        files: none reported
+        1 push asked   0 commits asked/0 made   0 tests asked/0 ran   0 builds asked/0 ran
+        tokens: none recorded
+    by identity:
+      uid:501 (attested)
+        files: none reported
+        1 push asked   0 commits asked/0 made   0 tests asked/0 ran   0 builds asked/0 ran
+        tokens: none recorded
+    Limit: counted from command text: work inside scripts or aliases isn't seen; a test
+    runner invoked there isn't counted, and a shell line the parser can't read counts nothing.
+  ```
 
 - **Holds**: each call held for a person and what became of it, as the viewer's PERMISSIONS says it (approved,
   `approved · ran`, rejected, refused, `refused: arguments changed`, revoked, expired, abandoned, or waiting: not
@@ -850,8 +1010,9 @@ can't be checked, as `tracekit verify` does.
   `--json` has every rule, its `why` true, false (also matched) or null (not placed).
 - **Example calls** are named as the viewer names them: the tool and the field it is known by (a command, a path, a
   URL), with the whole id of their run. The arguments come from the dev signer's
-  [content vault](privacy.md#the-content-vault), only with `--dev` while the dev signer runs, and only when they open
-  the record's commitment; each read is a signed `content.accessed` record naming `tracekit report`. A call reads
+  [content vault](privacy.md#the-content-vault), with `--dev` while the dev signer runs or with `--data-dir --content`,
+  and only when they open the record's commitment; each read is a signed `content.accessed` record naming
+  `tracekit report`. A call reads
   `arguments not shown (the record holds only their salted hash)` when there is nothing to read (another store, no dev
   signer running, content older than its 7 days) or when redaction changed its arguments (a secret); when the dev
   signer running refuses the read or speaks another protocol, a `Note:` says so.
@@ -882,9 +1043,16 @@ comments that would pass GitHub's 65,536-character limit drop whole runs or comm
 (GitHub's 65,536-character limit)` under the header or `+N more commands not shown (GitHub's 65,536-character limit)`
 at the end), the files it changed (from `workspace.effect`), the outcome of test/lint/build commands, "Said against did"
 from the text checks in `tracekit analyze --v2`, and separate verification commands for the reviewer and the author.
+Under the first line it grades six findings (Ask, Scope, Tests, People, Record, Policy), each `present`, `partial`,
+`missing` or `inconclusive` with a confidence and the record seqs it rests on; `--fail-on` turns them into an exit code,
+`--junit FILE` into JUnit XML, and `--packet-out` into a packet a reviewer's CI verifies without trusting the author.
+That workflow, and the Action's proof mode, are on the [proof page](proof.md).
 
 ```bash
 tracekit proof                                          # the dev signer's last finished run
+tracekit proof --commits origin/main..HEAD --packet-out .tracekit/packet   # also write the reviewer's packet
+tracekit proof --packet .tracekit/packet --trust trust.json --commits origin/main..HEAD   # reviewer side, offline
+tracekit proof --commits origin/main..HEAD --fail-on partial --junit proof.xml            # a gate and a JUnit file
 tracekit proof <run_id>                                 # positional RUN_ID (or repeatable --run)
 tracekit proof --commits origin/main..HEAD --out run.tkb > proof.md  # match one verified run to PR commits locally
 tracekit proof --commits "$(gh pr view 42 --json commits --jq '[.commits[].oid] | join(",")')" > proof.md
@@ -897,7 +1065,7 @@ tracekit proof --data-dir DIR --run <id> --json         # structured JSON output
 
 Every run is verified first (`verify.v2` against the store's pinned log key or `--log-vkey`). A run that fails
 verification or has no checkpoint covering it yet prints only its verdict and exits `1`: unverified records are never
-summarised. Counts (calls, decisions, holds, gaps, records and `workspace.effect` file changes) come from the signed
+summarised (a usage or read error, such as an unknown run id, exits `2`). Counts (calls, decisions, holds, gaps, records and `workspace.effect` file changes) come from the signed
 records (`view.review()` and `workspace.effect`), so every number matches `tracekit view` with or without the vault.
 `--tenant` scopes selection to one tenant when multiple tenants exist in the store.
 
@@ -934,20 +1102,23 @@ export and trust commands (`tracekit export --v2` / `tracekit signer trust`).
   includes base-branch commits). To feed commit SHAs from an open GitHub PR without giving Tracekit network access, run
   `gh` in your shell and pass its output to `--commits`:
   `tracekit proof --commits "$(gh pr view 42 --json commits --jq '[.commits[].oid] | join(",")')"`. Tracekit verifies
-  up to the 50 newest eligible finished runs first (pass `--open` to include open runs), refuses immediately if any
-  scanned run fails verification (naming it so you can inspect it with `tracekit proof --run <id>`), and matches
+  up to the 50 newest eligible runs first (an open run is scanned too; a packet is refused for it unless `--open`),
+  refuses if any scanned run fails verification (naming every failed run so you can inspect it with `tracekit proof --run <id>`), and matches
   succeeded `git commit` calls whose opened outputs (retained `tool.result` values such as `content_capture: full`, or
   opened gateway/transcript request `tool_result` blocks) contain git's `[<branch> <sha>]` line prefix-matching a target
   commit (at least 7 hex chars). Because the commit SHA comes from the run's own command output rather than checking the
   repository, the match is labelled as named in that run's own `git commit` output (not checked against the repository)
   in both `<summary>` and `<details>`. Matching fails closed: `1` match prints that run's summary, lists any unmatched
   PR commits in `<details>`, and prints skipped open, capped, uncovered, or unreadable-vault counts to stderr; `>1`
-  matches exit `1` with the matched run IDs and a ready-to-run `--run ... --run ...` command rather than guessing; `0`
+  matches exit `2` with the matched run IDs and a ready-to-run `--run ... --run ...` command rather than guessing; `0`
   matches (for example after a manual commit, rebase, squash, `git commit -q`, `bash -c "git commit ..."`, cherry-pick,
-  revert, or a run with hashed-only tool results) exit `1` without guessing and list up to 3 recent verified runs whose
-  hook-reported `workspace.effect` paths overlap the PR's changed files (computed from the merge base via
-  `git diff --name-only <base>...<head>`). Because commit matching reads retained content from the dev signer's content
-  vault, `--config` and `--data-dir` require explicit `--run` IDs.
+  revert, or a run with hashed-only tool results) link every run one of whose hook-reported workspace looks saw the PR's
+  base commit or a commit of its range (the look's signed `head`) and that wrote a PR file (the link is **strong** and
+  the card says it was made by position). A run at those commits that wrote none of the PR's files is listed on stderr,
+  never added; `--run` includes it. A run that only touched a same-named file elsewhere is not linked: the command exits
+  `2` without guessing and lists up to 3 of those. A run whose looks say no `head` (only Claude Code's hook records it
+  today) is placed only by the commit its own `git commit` output names. A run whose looks carry a `head` must be placed this way, whatever its output names. Because commit matching reads retained content from the dev signer's content vault, `--config` and `--data-dir`
+  require explicit `--run` IDs.
 
 - **Review before posting (`gh`)**: `tracekit proof` has no GitHub client and makes no network requests. Every agent-
   or person-written string (prompt, agent name, commands, paths, finding details) is rendered inside a code span,
@@ -963,36 +1134,73 @@ export and trust commands (`tracekit export --v2` / `tracekit signer trust`).
   gh pr comment <PR_NUMBER> --body-file proof.md
   ```
 
-- **Verify the bundle in CI (`action.yml`)**: `.tkb` bundles intentionally contain signed records and salted
-  commitments only — never vaulted plaintext prompts, commands or paths. To let CI verify the cryptographic bundle and
-  attach it as a downloadable artifact for reviewers, commit your signer's `trust.json` on the base branch (say
-  `.tracekit/trust.json`) and verify the PR's exported `.tkb` with Tracekit's GitHub Action (`action.yml`, which reads
-  `trust` from the PR's base commit so the PR cannot replace it):
+- **Verify the bundle and post/update the PR summary in CI (`action.yml`)**: `.tkb` bundles intentionally contain signed
+  records and salted commitments only — never vaulted plaintext prompts, commands or paths. Commit your signer's
+  `trust.json` on the base branch (say `.tracekit/trust.json`) and verify the PR's exported `.tkb` with Tracekit's
+  GitHub Action (`action.yml`, which reads `trust`, `key`, and `witness` from the PR's base commit so the PR cannot
+  replace them). To have CI also maintain a single `github-actions[bot]` comment (`<!-- tracekit-proof-ci -->`) with the
+  verdict and your human-reviewed `proof.md`, opt in with `comment: "true"`, `summary:`, `artifact-name:`, and
+  `github-token:`:
 
   ```yaml
   name: Verify Tracekit bundle
   on:
     pull_request:
+  permissions:
+    contents: read
   jobs:
     verify-proof:
       runs-on: ubuntu-latest
+      permissions:
+        contents: read
+        pull-requests: write
       steps:
-        - uses: actions/checkout@v4
-        - name: Verify run bundle against base-branch trust config
-          uses: Cygnux-Labs/Tracekit@v1.8.1   # a release tag or its commit SHA, not main
+        - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        - name: Verify run bundle and update PR comment
+          uses: Cygnux-Labs/Tracekit@<release-tag-or-sha>   # a release that includes comment: (or its commit SHA), not main
           with:
             bundle: .tracekit/run.tkb
             trust: .tracekit/trust.json
+            summary: .tracekit/proof.md       # optional: human-reviewed output of `tracekit proof`
+            comment: "true"                   # opt-in; defaults to "false"
+            artifact-name: tracekit-proof-bundle
+            github-token: ${{ secrets.GITHUB_TOKEN }}
         - name: Attach bundle artifact for offline verification
           if: always()
-          uses: actions/upload-artifact@v4
+          uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
           with:
             name: tracekit-proof-bundle
             path: .tracekit/run.tkb
   ```
 
+  - **Fail-closed verification**: `tracekit verify` runs first. When verification fails (bad signature, tampered chain,
+    untrusted or missing anchor, or `--strict` warnings), CI updates its own comment to a **FAILED** verdict (including
+    the PR head's short commit SHA) with the bounded failure reason inside a dynamically fenced code block,
+    **withholds** the unverified `summary`, and exits non-zero so the check fails closed. When verification passes, the
+    comment records the verified head short SHA and keeps `proof.md`'s own `"an author-side summary, not evidence"`
+    line at the top of the posted summary.
+  - **Self-owned comment upsert**: `action.yml` uses `gh api --paginate --slurp` (no extra dependencies; `--slurp`
+    needs a recent `gh` CLI, which is preinstalled on GitHub-hosted runners) and only patches a comment authored by
+    `github-actions[bot]` whose first line is `<!-- tracekit-proof-ci -->`; human comments (including manually posted
+    `<!-- tracekit-proof -->` comments) are never edited.
+  - **Minimal permissions & fork PRs**: trigger strictly on `pull_request` — never `pull_request_target` checking out
+    untrusted PR head code. If `gh api` returns `403` (either on a fork PR where GitHub gives `GITHUB_TOKEN` read-only
+    permissions, or on a same-repo PR whose job is missing `pull-requests: write`), the action logs a `::notice::`
+    naming both causes while `tracekit verify`'s pass/fail exit code and artifact upload still run unchanged.
+  - **Public artifacts vs. private files**: only commit or upload human-reviewed public artifacts — the exported `.tkb`
+    bundle, the verifier's JSON report, and the author-reviewed `proof.md` (read it first because **Asked** carries the
+    prompt). Never commit or upload signer private keys (`*.key`), raw signer data directories/stores, content vaults,
+    unredacted transcripts, or tokens.
+
+- **Proof mode (`proof-packet`, `proof-commits`, `fail-on`)**: instead of posting the author's summary, the Action can
+  verify a packet written by `tracekit proof --packet-out` and post the card CI recomputed from it (`bundle` is then not
+  needed). It uses the same `trust` read from the base commit and the same comment (`<!-- tracekit-proof-ci -->`) and
+  fork-token handling, writes the card to the step summary, uploads `tracekit-proof-junit` and fails the job per
+  `fail-on`. See the [proof page](proof.md#the-github-action).
+
 - **Evidence labels, redacted calls and no-vault runs**: the Markdown comment is **an author-side summary, not
-  evidence** (stated on the opening line); reviewers verify the `.tkb` bundle against the base branch's `trust.json`.
+  evidence** (stated on the opening line); reviewers verify the `.tkb` bundle against the base branch's `trust.json`
+  (a card CI recomputed from a packet says what CI verified instead).
   `workspace.effect` file changes are labelled **hook-reported** (`source: hook`, not independently verified against
   disk). Retained content is read only with `--dev` while the dev signer runs; `--config` and `--data-dir` read the
   store alone (no content vault). Without retained content (or with `TRACEKIT_DEV_CONTENT=0`), commands and file paths

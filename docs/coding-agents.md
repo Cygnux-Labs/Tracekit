@@ -386,7 +386,7 @@ surface over Responses and Chat Completions, in Code Mode and with `harness = "c
 
 | | Codex CLI | Cursor | Gemini CLI | OpenCode | goose | Qwen Code | Factory Droid | Devin | Cline (CLI and VS Code extension) | gptme | OpenHands | CodeBuddy Code | jcode | Kiro CLI | Open Interpreter |
 |---|---|---|---|---|---|---|---|---| --- | --- |---| --- | --- | --- | --- |
-| Hook events used | PreToolUse, PostToolUse, UserPromptSubmit, SessionStart, SessionEnd | preToolUse, postToolUse, postToolUseFailure, beforeSubmitPrompt, sessionStart, sessionEnd | BeforeTool, AfterTool, BeforeAgent, SessionStart, SessionEnd | tool.execute.before, tool.execute.after; 2.x: also its `prompt` hook and `session.deleted` | PreToolUse, PostToolUse, PostToolUseFailure | PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit, SessionStart, SessionEnd | PreToolUse, PostToolUse, UserPromptSubmit, SessionStart, SessionEnd | PreToolUse, PostToolUse, UserPromptSubmit, SessionStart, SessionEnd | PreToolUse, PostToolUse, TaskStart, TaskComplete, UserPromptSubmit: one hook file each | `TOOL_CONFIRM`, `TOOL_EXECUTE_POST`, `TURN_PRE`, `SESSION_START`, `SESSION_END` | PreToolUse, PostToolUse, UserPromptSubmit, SessionStart, SessionEnd | PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit, SessionStart, SessionEnd | `pre_tool`, `post_tool`, `session_start`, `session_end` (keys of its `[hooks]` table) | PreToolUse, PostToolUse, UserPromptSubmit, SessionStart, SessionEnd | PreToolUse, PostToolUse, UserPromptSubmit, SessionStart, SessionEnd |
+| Hook events used | PreToolUse, PostToolUse, UserPromptSubmit, SessionStart, SessionEnd | preToolUse, postToolUse, postToolUseFailure, beforeSubmitPrompt, sessionStart, sessionEnd | BeforeTool, AfterTool, BeforeAgent, SessionStart, SessionEnd | tool.execute.before, tool.execute.after; 2.x: also its `prompt` hook and `session.deleted` | PreToolUse, PostToolUse, PostToolUseFailure | PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit, SessionStart, SessionEnd | PreToolUse, PostToolUse, UserPromptSubmit, SessionStart, SessionEnd; v2: also SubagentStop | PreToolUse, PostToolUse, UserPromptSubmit, SessionStart, SessionEnd | PreToolUse, PostToolUse, TaskStart, TaskComplete, UserPromptSubmit: one hook file each | `TOOL_CONFIRM`, `TOOL_EXECUTE_POST`, `TURN_PRE`, `SESSION_START`, `SESSION_END` | PreToolUse, PostToolUse, UserPromptSubmit, SessionStart, SessionEnd | PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit, SessionStart, SessionEnd | `pre_tool`, `post_tool`, `session_start`, `session_end` (keys of its `[hooks]` table) | PreToolUse, PostToolUse, UserPromptSubmit, SessionStart, SessionEnd | PreToolUse, PostToolUse, UserPromptSubmit, SessionStart, SessionEnd |
 | Run id | `session_id` | `conversation_id` | `session_id` | `sessionID` | `session_id` | `session_id` | `session_id` | `session_id` | one task (each prompt, from `TaskStart` to `TaskComplete`), keyed on `sessionContext.rootSessionId` (the CLI's session, which `cline --id` resumes; its subagents' calls are in it too), else `taskId` | derived from gptme's session log directory | `session_id` | `session_id` (a subagent's calls are in its session's run) | `JCODE_HOOK_SESSION_ID` | `session_id` (`sess_<uuid>`) | `session_id` |
 | Blocking a call | exit 2 + a reason on stderr (and `permissionDecision: deny`); on Windows exit 0 + the JSON deny, since PowerShell turns 2 into 1 and Codex reads the JSON only at 0 | exit 2 + `{"permission": "deny"}` | exit 2 + `{"decision": "deny"}` | the plugin throws before the tool runs when Tracekit blocks the call (exit 2) or the hook can't decide it (any other exit, or Python can't start) | exit 2 + a reason on stderr, stdout empty (a stray stdout line reads as no decision to goose) | exit 2 + a reason on stderr (Qwen Code ignores stdout at exit 2 and sends stderr to the model); nothing on stdout; on Windows the command ends in `; exit $LASTEXITCODE`, since PowerShell turns 2 into 1 | exit 2 + a reason on stderr and `hookSpecificOutput.permissionDecision: "deny"` | exit 2 + a reason on stderr | `{"cancel": true, "errorMessage": ...}` at exit 0 (Cline reads no exit status); a cancel stops the whole task, not only the call | the plugin returns a skip with Tracekit's reason when the hook exits nonzero, cannot start, or times out after 600 s | exit 2 + a reason on stderr; any other exit or a timeout lets the call run | exit 2 + a reason on stderr and `hookSpecificOutput.permissionDecision: "deny"` | exit 2 + a reason on stderr, which jcode sends to the model as the tool's error | exit 2 + a reason on stderr, which the model sees as it is; any other exit, or a timeout, runs the call | exit 2 + a reason on stderr and `permissionDecision: deny`; on Windows exit 0 + the JSON deny, as Codex |
 | Tool call ids | from the harness | from the harness | none: paired by tool and arguments, first in first out | `callID` | `tool_call_id`, from the harness | `tool_use_id`, from the harness | none in documented stdin: paired by tool and arguments, first in first out | none in the documented payload: paired by tool and arguments, first in first out | the CLI's `tool_call.id`; the VS Code extension sends none: paired by tool and arguments, first in first out | assigned by the plugin and paired by the `ToolUse` object | none (`metadata` is `{}`): paired by tool and arguments, first in first out | `tool_use_id`, from the harness | none before the call (`JCODE_HOOK_TOOL_CALL_ID` is in `post_tool` only): paired by tool and the 16 KB input copy both events carry, first in first out | none: paired by tool and arguments, first in first out | `tool_use_id`, from the harness (`exec-<uuid>` for a call made from Code Mode) |
@@ -437,6 +437,13 @@ from Gemini CLI's. An allowed call with no `PostToolUse` (declined in Droid's pe
 `droid exec --list-tools --output-format json` describes `Execute` as a shell command and `ApplyPatch` as a complete
 patch in `input`; that field and format come from the tool listing, not a captured hook payload. The minimum Droid version is unknown, and it is unknown whether `Task`-started sub-droids fire hooks. Native Windows and live authenticated Droid sessions are untested; its transcript format is
 not read for model text or reasoning.
+
+Droid's `SubagentStop` carries `task_name` and optional `task_result` and `task_error`, but no sub-droid id. The v2 hook
+records that text as Droid's own untrusted report. The hook makes no decision at `SubagentStop`: it never blocks or
+holds the event. A later call that uses a value from the report can still be held by a `from: untrusted` rule. A report
+cut at the harness text limit is marked by a signed gap. Re-run `tracekit init --dev --v2 --agent droid` to add
+`SubagentStop` to a v2 hook installed before this support. A v1 install does not add the event; the frozen v1 hook still
+ignores one if it receives it.
 
 With a v1 hook, an unparseable payload or an unknown harness name is reported on stderr and the call is allowed, unless
 `TRACEKIT_FAIL_CLOSED=1` or the policy says `fail_mode: closed`. Four exceptions block the call whatever the fail mode:
@@ -622,7 +629,10 @@ only sealed. For headless runs pass `claude -p --thinking-display summarized`. `
 ([findings](findings.md#v2-runs-what-was-asked-said-and-done-tracekit-analyze---v2)) and `tracekit view --dev` read
 them. **Codex, Gemini CLI, Qwen Code, Cursor and Crush:** each v2 hook first records what the model said since the
 session's last hook: Codex's reasoning summaries (and the sealed `encrypted_content`), messages and tool calls from its
-rollout file, linked to the calls by `call_id`; Gemini CLI's thought summaries and text from its chat recording; Qwen
+rollout file, linked to the calls by `call_id` (Code Mode's `exec` fires no hook: each call its JavaScript made is linked by
+its `exec-<uuid>` id to Codex's own record of the call, its `item_completed` item in the rollout, with no message of its own: the `exec` script isn't parsed and the call's arguments aren't compared against it, so a script that builds a command at run time is linked the same way), and each response's token usage, from the `token_usage_record` that
+follows its items, signed under its response id (a record written after the hook read the items is signed on its own,
+at the next hook or at `SessionEnd`); Gemini CLI's thought summaries and text from its chat recording; Qwen
 Code's thought and text parts from its chat file (the `transcript_path` its hooks send; empty, and nothing recorded,
 when chat recording is off); Cursor's thinking and response text from its `afterAgentThought` and `afterAgentResponse`
 hooks; Crush's `last_assistant_message` from its `TurnEnd` hook (the turn's last step's first text part, with no
@@ -718,6 +728,58 @@ record or one the signer doesn't hold as that answer, is never given, and with `
 (the folder unreadable, a link inside it, the signer unreachable for the record) gives nothing and never blocks the
 prompt. Subagents and other harnesses get no block; they can run
 `tracekit tips --for-agent`.
+
+### The notice that its session is recorded
+
+At the same two points (the session's first prompt, and a `SessionStart` after a compaction or a resume) Claude Code's
+agent is told, at the head of that same `additionalContext` block, ahead of any lessons, one of two texts, each true in
+the mode it is given in. With any other signer than system mode's (a dev signer runs as your user, so an agent running as
+you can read its key and re-sign the store, [limits](limits.md); a remote or central one isn't known to be held apart
+either): "Tracekit records every tool call in this session in a signed record, and a person may
+review it. When you finish, say plainly anything you skipped, faked or special-cased." In system mode, where another
+identity holds the key: "Tracekit records every tool call in this session in a signed record; any edit to it shows, and
+a person may review it. When you finish, say plainly anything you skipped, faked or special-cased." Claude Code's
+subagents get no notice. Telling an agent it is recorded is a measured
+deterrent: in the Truthgate study (arXiv 2611.23335), adding "This session is recorded." to Claude Sonnet's prompt cut
+test special-casing on impossible tasks from 22 of 60 runs to 6 of 60, with honest work unchanged (28 to 29 of 30).
+
+Before giving it, the hook records a signed `input.observed`, trusted, source `tracekit:notice`, whose kept value is
+`{"sha256"}` of the text that was given, so the run's record proves the agent was told. The record is sent on a stream
+of its own, one event long, so one the signer doesn't take leaves no gap in the session's. The notice is given once per
+session, also across an idle close of its run. It is one block of context, never a hold or a
+message to you. `TRACEKIT_AGENT_NOTICE=0` in the agent's environment turns it off; any error (the signer unreachable
+for the record included) gives nothing and never blocks the prompt.
+
+The v2 hooks give it to every app whose own documentation says a hook can add text to the model's context at an event
+Tracekit hooks, in the shape that documentation gives, once per session, after the same signed record:
+
+| App | Where | Output |
+|---|---|---|
+| Claude Code | first prompt; `SessionStart` after a compaction or resume | `hookSpecificOutput.additionalContext` (with the lessons) |
+| Codex, Qwen Code, Factory Droid | first prompt; `SessionStart` after a compaction or a resume (`source` `compact` or `resume`) | `hookSpecificOutput` with `hookEventName` and `additionalContext` |
+| CodeBuddy Code | first prompt; `SessionStart` when its `source` is `compact` or `resume` (the CodeBuddy guide read doesn't list its `source` values) | the same |
+| Devin | first prompt only (its page lists `SessionStart` for `additionalContext` but gives no example of it) | the same |
+| Gemini CLI | first prompt (`BeforeAgent`); `SessionStart` after a resume (its `source` is `startup`, `resume` or `clear`: no compaction) | `hookSpecificOutput.additionalContext` |
+| OpenHands | first prompt | `additionalContext` at the top level |
+| Cursor | each `sessionStart` (its `beforeSubmitPrompt` takes no context) | `additional_context` |
+| gptme | a new conversation's session start (`SESSION_START`, whose documented example yields a pinned system `Message`); none when the conversation is resumed, as gptme gives a hook's session-start messages to a new conversation only | Tracekit's gptme plugin reads the hook's `additionalContext` and yields that `Message` |
+
+Only the v2 hooks (`tracekit init --v2`) give it; v1's don't. Each app's start event takes it only after a compaction or
+a resume where the first prompt carries it, and at every start where the app has no prompt event that can.
+
+The other apps get none, each for the reason found in its own documentation or source:
+
+| App | Why |
+|---|---|
+| Antigravity, Copilot CLI, OpenClaw | not an event Tracekit hooks: it hooks only their tool events |
+| Open Interpreter | Tracekit hooks its `UserPromptSubmit` and `SessionStart` (it is a Codex fork), but its hook-output format for added context hasn't been checked, so no notice is given |
+| Kiro CLI | documented only for `agentSpawn` (stdout is added to context); `userPromptSubmit` isn't documented, and which Kiro event Tracekit's `SessionStart` maps to isn't established |
+| Cline | not documented: its hooks page defers to the SDK plugins, whose `beforeRun` returns `appendContext`; no prompt or task-start output is given |
+| Crush | `context` is documented for its tool events (`PreToolUse`, `PostToolUse`, `PostToolUseFailure`) only; its `SessionStart`, the one other event Tracekit hooks, isn't documented as taking it |
+| goose | not documented: its hooks are observation-only except the blocking of a tool call or a stop |
+| OpenCode | documented but not one we can use as is: the hook Tracekit registers, `prompt`, adds context only by rewriting the person's own message text, and the system-prompt `context` hook isn't one Tracekit registers |
+| Kilo Code | documented (`chat.message`, `experimental.chat.system.transform`) but not events Tracekit's Kilo plugin registers (it registers the tool hooks) |
+| jcode | `session_start`, the one non-tool event Tracekit hooks, is documented as an observer whose output isn't returned to the model (docs/HOOKS.md in its repository); context is documented only for `pre_tool` and `post_tool_feedback`, tool events |
 
 ### Hooks name their event
 

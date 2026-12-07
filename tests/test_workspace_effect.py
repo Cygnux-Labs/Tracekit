@@ -12,7 +12,7 @@ from unittest import mock
 
 import pytest
 
-from factories import machine_scale
+from factories import machine_scale, serial
 from test_reviews import AGENT, ME, Signed
 from tracekit import workspace
 from tracekit.identity.base import CallerIdentity
@@ -67,6 +67,26 @@ class Rpc(Signed):
         [line] = [c for c in rep.checks if c["check"] == "workspace effects"]
         self.assertEqual((line["status"], line["detail"].split(":")[0]), ("pass", "the hook saw 1 file(s) change "
                                                                          "around 1 call(s)"))
+
+    def test_the_head_the_hook_saw_is_recorded_and_only_a_commit_or_initial_is_accepted(self):
+        run = self.register(ME)
+        self.observe(run, head="ab" * 20)
+        self.call(ME, "close_run", **run)
+        self.assertEqual(self.records(run)[0]["data"]["head"], "ab" * 20)
+        out, trust = self.export(run)
+        rep, code = v2.verify(out, trust)
+        self.assertEqual((code, [c["status"] for c in rep.checks if c["check"] == "workspace effects"]), (0, ["pass"]))
+        other = self.register(ME)
+        self.observe(other, head="(initial)")
+        self.assertEqual(self.records(other)[0]["data"]["head"], "(initial)")
+        for bad in ("main", "AB" * 20, "ab" * 19, "ab" * 21, "(initial) ", "", 5):
+            with self.subTest(head=bad):
+                again = self.register(ME)
+                with self.assertRaises(RPCError):
+                    self.observe(again, head=bad)
+        plain = self.register(ME)
+        self.observe(plain)
+        self.assertNotIn("head", self.records(plain)[0]["data"])   # optional: an older hook sends none
 
     def test_a_scan_with_no_digest_for_a_file_commits_the_path_only(self):
         run = self.register(ME)
@@ -167,6 +187,27 @@ class Look(unittest.TestCase):
         self.assertEqual(got[("modified", "c.txt")]["digest"], sha("edited\n"))
         self.assertNotIn("digest", got[("deleted", "b.txt")])
 
+    def test_a_look_in_a_repository_reports_the_head_it_saw_and_one_before_the_first_commit_is_initial(self):
+        self.git_repo()
+        head = subprocess.run(["git", "-C", self.root, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        report = self.between(lambda: write(self.root, "new.txt", "x\n"))
+        self.assertEqual(report["head"], head)
+        fresh = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, fresh, True)
+        subprocess.run(["git", "-C", fresh, "init", "-q"], check=True, capture_output=True)
+        before = workspace.snapshot(fresh, 5)
+        write(fresh, "a.txt", "x\n")
+        self.assertEqual(workspace.changes(before, workspace.snapshot(fresh, 5))["head"], "(initial)")
+
+    def test_a_folder_outside_git_reports_no_head(self):
+        before = workspace.snapshot(self.root, 5)
+        write(self.root, "a.txt", "x\n")
+        report = workspace.changes(before, workspace.snapshot(self.root, 5))
+        self.assertEqual(report["scan"], "walk")
+        self.assertNotIn("head", report)
+
+    @serial   # git must finish within the 0.5 s the test waits: on a loaded parallel run it doesn't (12-03 gate)
     def test_a_look_is_cut_only_for_time_spent_waiting_on_it(self):
         """A look began before the hook's other work (the signer calls, its imports) is a finished look when the hook
         comes for it, however long that work took; git's 100 ms was counted from the start, so a first look in a busy
