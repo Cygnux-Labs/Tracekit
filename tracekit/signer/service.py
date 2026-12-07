@@ -3076,7 +3076,8 @@ class SignerService:
         name = classes.DEEP_AGENTS_TOOLS.get(tool, tool)
         cls = self.policy.tool_class(name)
         return not tool.startswith("mcp") and not name.startswith("mcp") and not self.policy.listed(name) and \
-            not {tool, name} & (FILE_TOOLS.keys() | classes.HARNESS_READERS) and name.casefold() != "powershell" and \
+            not {tool, name} & FILE_TOOLS.keys() and not {tool.casefold(), name.casefold()} & \
+            (classes.HARNESS_READERS_FOLDED | {"powershell"}) and \
             (cls in ("http", "unknown", "app") or cls == "fs" and classes.FS_OPS.get(name) == "write")
 
     def _keeps_public(self, run, tool, args, hint=None):
@@ -3086,6 +3087,8 @@ class SignerService:
         unknown or app one with no file path, credential or private URL in its arguments (classes.private_args), the
         Write file tool only writing. Any other call could read the machine or an account (12-07 reviews: a pack leaves
         LS, REPL, Agent and others unmapped, and an app's own fetcher can be steered to an internal address)."""
+        if run.get("context") != "public":   # ended, or never declared: nothing to keep (and no arguments to read)
+            return False
         name = classes.DEEP_AGENTS_TOOLS.get(tool, tool)
         cls = self.policy.tool_class(name)
         return tool in (run.get("public_tools") or ()) and self._public_name(tool) and hint in (None, cls) and \

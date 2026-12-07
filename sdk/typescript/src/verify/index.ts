@@ -967,8 +967,8 @@ function checkConstraintLifted(rep: Report, events: J[]) {
 /**
  * ext.context (1.9.0): an app's word that nothing private enters a run (SignerService._register_run): {"tools": [...]}
  * on its run.registered, the app's own tools that read only public sources. The run's public context ends at its first
- * decision of any other tool, or of one marked "private" (a declared tool typing shell text, or an http one that sends
- * or authenticates); the signer marks that decision "private". "public" marks a decision a `from: untrusted` sends_to
+ * decision of any other tool, or of one marked "private" (a named tool that reached past a plain public read:
+ * docs/policy-v2.md); the signer marks that decision "private". "public" marks a decision a `from: untrusted` sends_to
  * rule let through while the context held: an allow or flag of a declared tool, before the end. `events` holds every
  * decision too, so the end is found from the tools, not from a mark alone. Anything else (a mark missing or misplaced,
  * a value of another shape, the name on another record) is a warning. The declaration is the app's word, which the
@@ -1020,8 +1020,9 @@ function checkContext(rep: Report, events: J[]) {
   rep.check("public context", bad.length === 0,
     `${declared.size} run(s) whose app said only its own public tools ran in them (the app's word); ${lets} call(s) `
     + "whose query went to a host found only in untrusted content while that held",
-  bad.map((e) => `seq ${str(get(e, "seq"))}: ext.context is not where the signer writes it: a run's public context `
-    + "ends at the first call of a tool its app did not declare").slice(0, 20), true);
+  bad.map((e) => `seq ${str(get(e, "seq"))}: ext.context is not where the signer writes it (a call let through after `
+    + "the run's public context ended, a mark on a call that didn't run, a missing or second end mark, or a value it "
+    + "doesn't write)").slice(0, 20), true);
 }
 
 const SP_INTEGRITY = /^(ok|seal bad|(truncated|edited) at \d+)$/u, SP_TS = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/u;

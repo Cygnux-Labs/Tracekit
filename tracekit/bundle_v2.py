@@ -106,8 +106,8 @@ VERSIONS = {
     # records of its span tree (ext.otel on calls, ext otel agent and link records), the application's report beside the
     # signed records; constraint.lifted: a later prompt of the person ended a live constraint (the signer writes it from
     # the hook's constraint_lift); context: the app's word that nothing private enters a run (on run.registered,
-    # "public"), on a decision the call that ended it ("private") or one a `from: untrusted` sends_to rule let through
-    # under it ("public")
+    # {tools}: its public tools), on a decision the call that ended it ("private") or one a `from: untrusted` sends_to
+    # rule let through while it held ("public")
     "1.9.0": {"types": [], "fields": {"run.label": ["app_allowed"]}, "values": {},
               "ext": ["workspace.effect", "approval.harness", "spool.window", "spool.event",
               "otel", "constraint.lifted", "context"]},

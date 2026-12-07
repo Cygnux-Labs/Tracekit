@@ -20,7 +20,7 @@ from test_bundle_v2 import KEY1, Case   # noqa: E402
 from tracekit import provenance, schema   # noqa: E402
 from tracekit.bundle_v2 import export   # noqa: E402
 from tracekit.format.canon import event_hash   # noqa: E402
-from tracekit.policy2 import compile as pc   # noqa: E402
+from tracekit.policy2 import classes, compile as pc   # noqa: E402
 from tracekit.sdk.client import result_field   # noqa: E402
 from tracekit.signer import pipeline, service as svc   # noqa: E402
 from tracekit.storage.base import StorageUnavailable   # noqa: E402
@@ -592,6 +592,11 @@ class PublicContext(Calls, unittest.TestCase):
         tools = [*PUBLIC_TOOLS, "load_page"]
         for args, ends in (({"query": "co2 india 2023", "limit": 5}, False),
                            ({"text": "India's 2023 figure: see https://ourworldindata.org/co2", "ratio": "3:1"}, False),
+                           # an app's own ids under generic words, and approximate figures (the final-head review)
+                           ({"source": "src_12", "target": "co2", "token": "page-2"}, False),
+                           ({"quote": "~3.06 billion tonnes in 2023/24"}, False),
+                           ({"request": {"url": "billing.internal/x"}}, True),   # a URL key at any depth, no scheme
+                           ({"text": "\\\\fileserver\\share\\notes.txt"}, True),
                            ({"source": "file:///home/a/notes.txt"}, True), ({"filename": "notes.txt"}, True),
                            ({"urls": ["http://169.254.169.254/latest/meta-data/"]}, True),
                            ({"request": {"url": "http://billing.internal/x"}}, True),
@@ -614,9 +619,21 @@ class PublicContext(Calls, unittest.TestCase):
                 self.call("http_get", {"url": SEARCH[0]}, SEARCH[1], "tc-search")
                 self.decide("http_get", {"url": url}, "tc-end")
                 self.assertEqual(self.context("tc-end"), "private")
-        for name in ("ReadNotifications", "StructuredOutput"):   # what other agents or the session said
+        for name in ("ReadNotifications", "StructuredOutput", "TaskList", "notebookread"):   # any case
             with self.assertRaises(svc.RPCError):
                 self.s.register_run({"request_id": f"reg-{name}", "agent": {"name": "a"}, "public_tools": [name]})
+
+    def test_a_named_tools_arguments_are_read_in_linear_time(self):
+        """The final-head review: an unanchored URL pattern took the square of a long run of letters and digits, on
+        the signer, outside the regex timeout."""
+        start = time.monotonic()
+        self.assertFalse(classes.private_args({"blob": "a1" * 25_000}))
+        self.assertLess(time.monotonic() - start, 0.5)
+
+    def test_the_internal_names_a_public_read_refuses_are_tk_n003s(self):
+        pack = svc.load_policy(os.path.join(PACKS, "server-net.yaml"))
+        rule = next(r for _, r, *_ in pack.rules if r["id"] == "TK-N003")
+        self.assertEqual(rule["pattern"], f"^{classes._INTERNAL_NAME.pattern}$")
 
     def test_a_call_a_quarantine_stops_is_not_marked_as_let_through(self):
         self.call("http_get", {"url": SEARCH[0]}, SEARCH[1], "tc-search")

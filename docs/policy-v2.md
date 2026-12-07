@@ -690,15 +690,16 @@ the text (1 MiB in well under a second), and a decision reads them only while it
 **A run whose context is public.** An app that starts a run with nothing private in it (a research agent given a
 public question, its own prompts and tools that read only the public web) names those tools in `register_run`'s
 `public_tools`: its word that they read only public sources, reach only public addresses and carry no credentials. The
-run's context then stays public until the first call of any other tool, or of a named one that types text a shell reads,
-comes with a class hint other than the policy's class for it, or, for an http tool, sends a body, a method other than GET
-or HEAD, or any argument beyond `url`, `method`, `prompt`, `query`, `allowed_domains`, `blocked_domains` and `timeout`,
-or a URL with a user in it or to an internal address or name; for a named tool the policy doesn't map, anywhere in its
-arguments, a key it could read a file, a directory or a credential by (`path`, `file`, `filename`, `source`, `dir`,
-`headers`, `token`, ...), a text that is a local path (`/…`, `~/…`, `./…`, a drive), or a URL, under a URL key or in any
-text, that isn't an explicit http(s) URL passing those same checks. What such a tool reads beyond what its arguments
-show rests on the app's word ([limits](limits.md#provenance-11)). Until then a `from: untrusted` rule on `sends_to` doesn't take a named http tool's GET that sends nothing but its
-URL's query, even one the agent built itself to a host it found in search results: nothing private is in the agent's
+run's context then stays public until the first call of any other tool, or of a named one that types text a shell
+reads, comes with a class hint other than the policy's class for it, or, for an http tool, sends a body, a method other
+than GET or HEAD, or any argument beyond `url`, `method`, `prompt`, `query`, `allowed_domains`, `blocked_domains` and
+`timeout`, or a URL with a user in it (as urllib or a browser reads it) or to an internal address or name; for a named
+tool the policy doesn't map, anywhere in its arguments, a key that names a file, a directory or a credential (`path`,
+`file`, `filename`, `dir`, `cwd`, `headers`, `cookies`, `auth`, ...), a text that is a local path (`/…`, `~/…`, `./…`,
+`\\…`, a drive), or a URL, under a URL key or in any text, that isn't an explicit http(s) URL passing those same
+checks. What such a tool reads beyond what its arguments show rests on the app's word
+([limits](limits.md#provenance-11)). Until then a `from: untrusted` rule on `sends_to` doesn't take a named http tool's
+GET that sends nothing but its URL's query, even one the agent built itself to a host it found in search results: nothing private is in the agent's
 context to put in the query, encoded or not. The index must be `complete` (fail closed, as above). The signer refuses
 `public_tools` naming a tool the policy reads as able to read the machine or an account (a shell, SQL, mail, payment,
 MCP, browser or agent-to-agent tool, a file tool other than `Write`, whose result is only a confirmation, a spelling of

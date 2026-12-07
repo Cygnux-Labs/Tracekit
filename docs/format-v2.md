@@ -449,9 +449,11 @@ verifier from 1.4.0 for the `ext` slot.
 `ext.context` (format 1.9, [provenance](policy-v2.md#provenance-untrusted-and-from-untrusted)): an app's word that
 nothing private enters a run, from `register_run`'s `public_tools`. On `run.registered` it is `{tools: [...]}`, the
 app's own tools that read only public sources. On a `policy.decision` of that run, `"private"` marks the call that
-ended the run's public context (the first call of any other tool, or of a named one that types shell text or, for an
-http tool, does more than a plain public GET), and `"public"` a call a `from: untrusted` rule on `sends_to` let through
-while it held. A verifier finds the end from the decisions' tools, not from the mark alone.
+ended the run's public context (the first call of any other tool, or of a named one that reached past a plain public
+read: [policy](policy-v2.md#provenance-untrusted-and-from-untrusted)), and `"public"` an allowed call a
+`from: untrusted` rule on `sends_to` let through while it held (never in a held or quarantined run; a call whose own
+decision fires the run's hold keeps the mark on that decision, which a second one replaces). A verifier finds the end
+from the decisions' tools, not from the mark alone.
 
 `ext.constraint.lifted` (format 1.9, [live constraints](policy-v2.md#live-constraints)): a later prompt of the person
 ended a live constraint, an `ext` record the signer writes from the hook's `constraint_lift`:
@@ -837,7 +839,8 @@ a new critical row, so a verifier from 1.4.0 on keeps verifying later bundles:
   and the app's declaration is its word, not the signer's); a verifier that reads it adds a `public context` line
   (`n run(s) whose app said only its own public tools ran in them (the app's word); n call(s) whose query went to a
   host found only in untrusted content while that held`, a warning for a call let through after a tool the app did not
-  name, a missing or second end mark, or a value not of the shape the signer writes).
+  name, a mark on anything but an allow or flag, a missing or second end mark, or a value not of the shape the signer
+  writes).
 - `box` is non-critical: a box channel's run records `signer_isolation: unknown`, so a verifier that doesn't read the
   label claims nothing for it; one that reads it adds a `boxed agent` line, which narrows what the run proves (against
   the boxed agent only) and never widens it.

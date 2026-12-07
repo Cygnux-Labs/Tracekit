@@ -433,8 +433,8 @@ def _constraint_lifted(rep, events):
 def _context(rep, events):
     """ext.context (1.9.0): an app's word that nothing private enters a run (SignerService._register_run):
     {"tools": [...]} on its run.registered, the app's own tools that read only public sources. The run's public context
-    ends at its first decision of any other tool, or of one marked "private" (a declared tool typing shell text, or an
-    http one that sends or authenticates); the signer marks that decision "private". "public" marks a decision a
+    ends at its first decision of any other tool, or of one marked "private" (a named tool that reached past a plain
+    public read: docs/policy-v2.md); the signer marks that decision "private". "public" marks a decision a
     `from: untrusted` sends_to rule let through while the context held: an allow or flag of a declared tool, before
     the end. `events` holds every decision too, so the end is found from the tools, not from a mark alone. Anything else
     (a mark missing or misplaced, a value of another shape, the name on another record) is a warning. The declaration
@@ -477,8 +477,9 @@ def _context(rep, events):
     rep.check("public context", not bad,
               f"{len(declared)} run(s) whose app said only its own public tools ran in them (the app's word); {let} "
               "call(s) whose query went to a host found only in untrusted content while that held",
-              [f"seq {e.get('seq')}: ext.context is not where the signer writes it: a run's public context ends at "
-               "the first call of a tool its app did not declare" for e in bad][:20], warn=True)
+              [f"seq {e.get('seq')}: ext.context is not where the signer writes it (a call let through after the run's "
+               "public context ended, a mark on a call that didn't run, a missing or second end mark, or a value it "
+               "doesn't write)" for e in bad][:20], warn=True)
 
 
 _SP_INTEGRITY = re.compile(r"ok|seal bad|(?:truncated|edited) at \d+")
