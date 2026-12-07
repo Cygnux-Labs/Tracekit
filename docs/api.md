@@ -67,7 +67,7 @@ field that a table does not list is refused, as Versioning says; the notes do no
 
 ## Versioning
 
-The contract has one version number, and this page describes version 31. A released version never changes: any change to
+The contract has one version number, and this page describes version 32. A released version never changes: any change to
 a request or an answer is a new version.
 
 A signer serves a range of versions, from 15 up to its own highest. A client sends `hello` first, which is not one of
@@ -1629,7 +1629,7 @@ lists `status`. A box's agent channel may call it too.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `rpc_version` | always `31` | yes |  |
+| `rpc_version` | always `32` | yes |  |
 | `signer` | object | yes |  |
 | `signer.name` | text | yes | up to 128 characters |
 | `signer.version` | text | yes | up to 64 characters |
