@@ -1390,12 +1390,22 @@ def _call_path(body):
         if isinstance(body, dict) else None
 
 
+_CACHE_DIRS = frozenset(("__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".hypothesis", ".tox", ".nox",
+                         ".ipynb_checkpoints"))
+
+
+def _in_cache(rel):
+    """Whether repository-relative `rel` lies in a tool's cache directory (what a test run writes beside the work)."""
+    return bool(rel) and not _CACHE_DIRS.isdisjoint(rel.split("/"))
+
+
 def _wanted(run, pr, open_prompts):
     """The records of a verified run (`_graded`'s) a packet opens, which the author's vault has: every shell call's
     command, except one a secret rule fired on; the call of a file-writing tool only when its path, relative to the
     repository's top, is a PR file (its arguments are the content written, which the PR shows); a workspace effect only
-    when every path it names is a PR file (one salt opens every digest in the record, and a small file's digest can be
-    guessed); a person's prompt only with `open_prompts`. Tool output is never opened: a check's outcome is its signed
+    when every path it names is a PR file or in a tool's cache directory (one salt opens every digest in the record, and
+    a small file's digest can be guessed: a test run's cache holds nothing to guess); a person's prompt only with
+    `open_prompts`. Tool output is never opened: a check's outcome is its signed
     result's status."""
     files = {_norm_rel(f) for f in pr["files"]} if pr else set()
     top = pr["top"] if pr else None
@@ -1414,7 +1424,7 @@ def _wanted(run, pr, open_prompts):
                 out.append(rec)
         elif _field(e) == "paths":
             paths = body.get("paths") if isinstance(body, dict) else None
-            if paths and all(isinstance(p, str) and _rel(p, top) in files for p in paths):
+            if paths and all(isinstance(p, str) and (_rel(p, top) in files or _in_cache(_rel(p, top))) for p in paths):
                 out.append(rec)
         elif open_prompts and view.is_person_prompt(d):
             out.append(rec)
@@ -1898,12 +1908,18 @@ def _scope_finding(runs, pr):
               "inconclusive" if by["unchecked"] and not by["different"] else "missing")
     conf = "high" if not unnamed and not by["unchecked"] else "medium"
     bits = [f"{len(by['matched'])} of {len(files)} PR files hold what a run last wrote"]
-    for key, words in (("different", "{} is not what a run last wrote: it was changed after the agent's last write, by "
-                                     "someone or something else (check that change)"),
-                       ("unchecked", "{} could not be compared (the run's record of it has no content digest)"),
-                       ("unwritten", "no run wrote {}")):
-        if by[key]:
-            bits.append(words.format(", ".join(_code(f) for f in by[key][:MAX_FILES])))
+    after_ours = [f for f in by["different"] if later.get(f)]   # a record the packet does not open came after the write
+    for fs, words in (
+            ([f for f in by["different"] if f not in after_ours],
+             "{} is not what a run last wrote: it was changed after the agent's last write, by someone or something "
+             "else (check that change)"),
+            (after_ours, "{} is not what a run last wrote: a later call of the agent's own (a formatter, say) may have "
+                         "changed it"),
+            (by["unchecked"], "{} could not be compared (the run's record of it has no content digest)"),
+            (by["unwritten"], "{} may be written by a run, not opened (the same look named other paths)" if unnamed
+             else "no run wrote {}")):
+        if fs:
+            bits.append(words.format(", ".join(_code(f) for f in fs[:MAX_FILES])))
     if any(later.values()):
         n = sum(later.values())
         bits.append(f"{n} later record{'s' * (n != 1)} the packet does not open may be what changed it")
@@ -1995,13 +2011,16 @@ def _tests_finding(runs, pr=None):
     if unread:   # an unopened shell call may be a check that failed, or one that ran after these
         word += "; " + (named or f"{unread} call{'s' * (unread != 1)} with arguments not opened")
     gate = held_back and in_packet or any(st in ("failed", "unknown") for st in last.values())
-    return _finding("tests", "Tests", "missing" if held_back and in_packet else "partial" if failed or stale else "present",
+    if held_back and in_packet:   # no test is shown after the evidence held back: no claim that one passed
+        return _finding("tests", "Tests", "missing", "medium", "no test shown ran after the last command the packet "
+                        f"does not open: {named}; the checks the packet shows ran before it", seqs, last=last,
+                        stale=sorted(set(stale)), gate=True)
+    return _finding("tests", "Tests", "partial" if failed or stale else "present",
                     "medium" if unread or doubt else "high", word + " (outcome is the signed result status)",
                     seqs, last=last, stale=sorted(set(stale)), **({"gate": True} if gate else {}))
 
 
 def _people_finding(runs):
-    prompts = sum(len(_prompt_seqs(r["records"])) for r in runs)
     held = sum(r["entry"]["decisions"]["ask"] for r in runs)
     kinds = collections.Counter()
     answered = set()
@@ -2018,7 +2037,8 @@ def _people_finding(runs):
         kinds["the app's own prompt (its word)"] += in_app
     unanswered = max(held - sum(kinds.values()), 0)
     seqs = [(r["run_id"], s) for r in runs for s in _prompt_seqs(r["records"])[1:]]
-    bits = [f"{max(prompts - 1, 0)} prompt{'s' * (prompts - 1 != 1)} after the first"]
+    after = len(seqs)   # each run's own first prompt is its ask, not a later prompt
+    bits = [f"{after} prompt{'s' * (after != 1)} after " + ("the first" if len(runs) == 1 else "each run's first")]
     if held:
         bits.append(f"{held} held call{'s' * (held != 1)}: " + ", ".join(
             [f"{n} answered by {k}" for k, n in kinds.items()] + ([f"{unanswered} unanswered"] if unanswered else [])))
@@ -2026,7 +2046,7 @@ def _people_finding(runs):
         bits.append("no held calls")
     # an answer by the run's own user or in the app is a person's word as far as the record goes; an agent's, or none, is not
     status = "partial" if kinds["an agent approver (model output)"] or unanswered else "present"
-    return _finding("people", "People", status, "high", "; ".join(bits), seqs, prompts_after_first=max(prompts - 1, 0),
+    return _finding("people", "People", status, "high", "; ".join(bits), seqs, prompts_after_first=after,
                     held=held, answered=dict(kinds), unanswered=unanswered)
 
 

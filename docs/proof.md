@@ -27,9 +27,11 @@ and the record seqs it rests on. The text card, `--json` and `--junit` carry the
 - **Scope** compares `git diff --name-only` of the PR with the files the linked runs wrote. This is the only place
   content is graded: a PR file counts as written by a run only when the run's last signed workspace change of it has the
   content digest the PR's head has (LF and CRLF line endings count as one content). One that differs reads "changed after
-  the agent's last write, by someone or something else (check that change)", with the count of later records the packet
-  does not open when there are any (a formatter's rewrite may be among them); a file a run's record names with no
-  digest is unchecked; a file no run wrote is listed as that. It also lists a file a run wrote outside the PR
+  the agent's last write, by someone or something else (check that change)"; when later records the packet does not
+  open exist it says instead that a later call of the agent's own (a formatter, say) may have changed it, with their
+  count; a file a run's record names with no digest is unchecked; a file no run wrote is listed as that, except where a
+  look the packet does not open (it also named paths outside the PR) may hold the write: then it reads "may be written
+  by a run, not opened". It also lists a file a run wrote outside the PR
   (git-ignored paths and the packet's own directory are left out). A test's cache write is not a reason to call a PR
   file unchecked. When the prompt is opened it also lists a file the ask names that the PR does not change, as
   information (a version such as `2.32.3` or a name such as `calc.add` is not read as a file).
@@ -112,7 +114,7 @@ What is opened by default:
 | Opened | Why |
 |---|---|
 | the command of every shell tool's call (not an MCP tool's), except one a secret rule fired on | to tell a test run from a `git push`, and a check from any other command |
-| the paths of a workspace effect, only when every path it names is a PR file | one salt opens every content digest in the record, and a small file's content can be guessed from its digest |
+| the paths of a workspace effect, only when every path it names is a PR file or in a tool's cache directory (`__pycache__`, `.pytest_cache`, ...) | one salt opens every content digest in the record, and a small file's content can be guessed from its digest |
 | the arguments of a file-writing call, only for a file the PR changed (its path inside the repository equals a PR file) | its arguments are the content written, which the PR shows |
 | the person's prompts, only with `--open-prompts` | a prompt may hold anything the person typed: you choose |
 

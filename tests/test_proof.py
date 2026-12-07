@@ -2022,6 +2022,8 @@ class ProofTest(unittest.TestCase):
         scope = self._findings(card)["scope"]
         self.assertEqual((scope["different"], scope["unchecked"]), (["calc.py"], []))
         self.assertIn("1 later record the packet does not open may be what changed it", scope["summary"])
+        self.assertIn("a later call of the agent's own (a formatter, say) may have changed it", scope["summary"])
+        self.assertNotIn("someone or something else", scope["summary"])
         self.assertEqual(card["packet"]["foreign"], [])
         self.assertFalse(proof.failing(card))
         md = proof.markdown(card)
@@ -2110,8 +2112,35 @@ class ProofTest(unittest.TestCase):
         gone = next(o["run_seq"] for o in ops if o["field"] == "args" and o["content"].get("command") == "make hidden")
         self._edit_json(path, lambda d: d.__setitem__("openings", [o for o in d["openings"] if o["run_seq"] != gone]))
         card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
-        self.assertEqual(self._findings(card)["tests"]["last"], {"lint": "passed"})
+        tests = self._findings(card)["tests"]
+        self.assertEqual((tests["status"], tests["last"]), ("missing", {"lint": "passed"}))
+        self.assertNotIn("passed", tests["summary"])   # a missing Tests never says a check passed
         self.assertTrue(proof.failing(card))
+
+    def test_a_pr_file_in_a_look_that_named_other_paths_is_not_called_unwritten(self):
+        steps = [{"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+                 {"tool": "Bash", "args": {"command": "make gen"},   # one look: a PR file and a path outside the PR
+                  "workspace": [_ws_change("modified", "other.py"), _ws_change("created", "build/out.bin")]}]
+        out, trust, repo, rng = self._packet(steps=steps, files=("calc.py", "other.py"))
+        scope = self._findings(proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo))["scope"]
+        self.assertIn("may be written by a run, not opened (the same look named other paths)", scope["summary"])
+        self.assertNotIn("no run wrote", scope["summary"])
+
+    def test_a_tests_cache_write_that_a_packet_opens_keeps_scope_high(self):
+        steps = [{"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+                 {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed",
+                  "workspace": [_ws_change("created", ".pytest_cache/v"), _ws_change("created", "__pycache__/calc.pyc")]}]
+        out, trust, repo, rng = self._packet(steps=steps, files=("calc.py",))
+        scope = self._findings(proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo))["scope"]
+        self.assertEqual((scope["status"], scope["confidence"]), ("present", "high"))
+        self.assertNotIn("not opened", scope["summary"])
+
+    def test_people_counts_each_runs_prompts_not_another_runs_first(self):
+        a = self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "ls"}}], final_text="Done.")
+        b = self._record_session(prompt="Tidy.", steps=[{"tool": "Bash", "args": {"command": "ls"}}], final_text="Done.")
+        people = self._findings(proof.build(self.cfg, run_ids=[a, b], connect=self._connect))["people"]
+        self.assertEqual(people["prompts_after_first"], 0)
+        self.assertIn("0 prompts after each run's first", people["summary"])
 
     def test_a_call_a_secret_rule_fired_on_is_left_out_of_a_packet_without_being_held_back(self):
         def ev(seq, data):
