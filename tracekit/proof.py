@@ -670,6 +670,7 @@ def _pr_info(files, times, shas, cwd, parents_of=None):
     except (OSError, subprocess.TimeoutExpired):
         top = ""
     return {"files": files, "times": times, "shas": shas, "head": shas[-1], "cwd": cwd, "places": places,
+            "bases": sorted(places - set(shas)),
             "root": any(not ps for ps in parents_of.values()), "top": os.path.realpath(top) if top else None}
 
 
@@ -1002,7 +1003,7 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
     to_scan, capped = ordered[:max_runs], len(ordered) > max_runs
 
     scanned_verified = skipped_uncovered = vault_unreadable = vault_unavailable = 0
-    failed_runs, matches, overlaps = [], [], []
+    failed_runs, matches, overlaps, others = [], [], [], []
 
     for last_seq, (key_tenant, run_id) in to_scan:
         seqs = r.runs[(key_tenant, run_id)]["seqs"]
@@ -1024,8 +1025,14 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
                 vault_unavailable += 1
             continue
         hits, unmatched = _match_commits(_extract_run_commits(records, opened_vault), target_shas)
-        placed = _positioned(records, pr)
-        if hits and placed:
+        me = {"records": records, "opened": opened_vault, "salts": salts}
+        placed = _positioned(me, pr)
+        if not _heads(records) and hits:   # a harness whose looks say no `head` (only Claude Code's does): as before, by
+            placed = True                  # the commit its own output names; a packet can't be made of it (build)
+        wrote = placed and _wrote_pr_file(me, pr)
+        if placed and not wrote:   # at the PR's commits, but wrote none of its files: listed, never added silently
+            others.append({"run_id": run_id, "state": rv["state"], "agent": _clean(rv["agent"] or "agent")})
+        elif hits and wrote:
             matches.append({
                 "key": (key_tenant, run_id), "first_seq": seqs[0], "last_seq": last_seq, "covered": covered,
                 "agent": _clean(rv["agent"] or "agent"), "state": rv["state"],
@@ -1033,12 +1040,12 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
                 "rep": rep, "records": records, "rv": rv, "outcomes": outcomes, "opened_vault": opened_vault,
                 "all_vault": all_vault, "vault_status": vault_status, "vault_msg": vault_msg, "salts": salts,
             })
-        elif placed or pr["files"]:
+        elif wrote or pr["files"]:
             ov = _overlapping_files(_extract_opened_ws_paths(records, opened_vault), pr)
-            if ov or placed:   # a run is linked by where it worked; one that only names a PR path is a hint
+            if ov or wrote:   # a run is linked by where it worked; one that only names a PR path is a hint
                 overlaps.append({
                     "run_id": run_id, "agent": _clean(rv["agent"] or "agent"), "state": rv["state"],
-                    "overlap": ov, "last_seq": last_seq, "key": (key_tenant, run_id), "tied": placed,
+                    "overlap": ov, "last_seq": last_seq, "key": (key_tenant, run_id), "tied": wrote,
                 })
 
     where = report.store_flags(config, data_dir, public=True)
@@ -1080,6 +1087,9 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
     if vault_unreadable:
         caveats.append(f"{vault_unreadable} verified run{'s' * (vault_unreadable != 1)} had unreadable vault content")
 
+    for o in others[:MAX_OVERLAP_HINTS] if say else ():   # at the PR's commits, but nothing of the PR: never added silently
+        say(f"also at this PR's base or commits, not included: run {o['run_id'][:12]} ({o['agent']}, {o['state']}; wrote "
+            f"none of the PR's files); pass --run {o['run_id'][:12]} to include it")
     if len(matches) == 1:
         if say and caveats:
             say("; ".join(caveats))
@@ -1277,16 +1287,19 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                 if len({x["tenant"] for x in results}) > 1:
                     raise ValueError("a packet holds the runs of one tenant; pass --tenant")
                 if pr:
-                    elsewhere = [g["run_id"] for g in graded if not _positioned(g["records"], pr)]
+                    elsewhere = [g["run_id"] for g in graded if not _positioned(g, pr)]
                     if elsewhere:
                         raise ValueError(f"no packet written: run {', '.join(x[:12] for x in elsewhere)} is not this PR's "
-                                         "work (none of its looks saw the PR's base or a commit of its range: another "
-                                         "repository's run, or one an older hook recorded without saying where)")
+                                         "work as its signed looks show (none saw the PR's base or a commit of its range: "
+                                         "another repository's run, or one whose app doesn't record the repository "
+                                         "position yet; only Claude Code's hook does). A packet holds only runs CI can "
+                                         "place")
                 still_open = [x["run_id"][:12] for x in results if x["state"] != "final"]
                 if still_open and not include_open:
                     raise ValueError(f"no packet written: run {', '.join(still_open)} is still open (it may still be "
-                                     "closing: wait a few seconds and rerun, or pass --open to write the packet with "
-                                     "the run open, which a reviewer's gate fails)")
+                                     "closing: wait a few seconds and rerun; if it is the session you are in, finish it "
+                                     "first). Or pass --open to write it with the run open, which a reviewer's gate "
+                                     "fails, or --run with the closed runs to leave it out")
                 _write_packet(packet_out, r, cp[1], trust, graded, results[0]["tenant"], pr,
                               connect, open_prompts)
         finally:
@@ -1297,10 +1310,11 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
     if match_meta is not None:
         doc["match"] = match_meta
     if pr and graded:   # linked by where the work happened; a run named with --run that was elsewhere is no PR's
-        foreign = [g["run_id"] for g in graded if not _positioned(g["records"], pr)]
+        foreign = [g["run_id"] for g in graded if not _positioned(g, pr)]
         link = ({"by": link["by"], "strength": "weak", "why": f"run{'s' * (len(foreign) != 1)} "
                  f"{', '.join(x[:12] for x in foreign)}: none of its looks saw the PR's base or a commit of its range "
-                 "(another repository's, or recorded by a hook that does not say): not this PR's work"} if foreign else
+                 "(another repository's, or its app doesn't record the repository position yet): the commit its own "
+                 "output names, or the author's naming it, is all that ties it to this PR"} if foreign else
                 {"by": link["by"], "strength": "strong", "why": _packet_link(graded, pr)["why"]})
     doc["link"] = link
     doc["findings"] = _grade(graded, [r for r in results if r["verdict"] != "verified"], pr, link)
@@ -1441,7 +1455,7 @@ def _packet_card(runs, reps, openings, pr):
         graded.append(_graded(run_id, records, got, entry, rv, outcomes, salts.get(run_id, {})))
     foreign = []
     if pr:   # a run none of whose looks saw the PR's base or commits is not this PR's: graded out, never shown
-        placed = [g for g in graded if _positioned(g["records"], pr)]
+        placed = [g for g in graded if _positioned(g, pr)]
         foreign = [g["run_id"] for g in graded if g not in placed]
         results = [x for x in results if x["run_id"] not in foreign]
         graded = placed
@@ -1474,11 +1488,11 @@ def _claimed_more(claimed, doc):
         # a stronger status is more claimed; the confidence is compared only between findings of the same status
         if _CLAIM[status] > _CLAIM[mine["status"]] or (
                 status == mine["status"] and CONFIDENCE.index(conf) > CONFIDENCE.index(mine["confidence"])):
-            out.append(f"{mine['title']}: claimed {status} ({conf}), the records support "
+            out.append(f"{mine['title']}: the author's card says {status} ({conf}), CI's says "
                        f"{mine['status']} ({mine['confidence']})")
     link = claimed.get("link") if isinstance(claimed, dict) else None
     if isinstance(link, dict) and link.get("strength") == "strong" and (doc.get("link") or {}).get("strength") != "strong":
-        out.append(f"Link: claimed strong, CI recomputed {(doc.get('link') or {}).get('strength') or 'none'}")
+        out.append(f"Link: the author's card says strong, CI's says {(doc.get('link') or {}).get('strength') or 'none'}")
     return out
 
 
@@ -1738,15 +1752,43 @@ def _heads(records):
             if r["event"]["type"] == "ext" and (r["event"].get("data") or {}).get("name") == "workspace.effect"} - {None}
 
 
-def _positioned(records, pr):
-    """Whether a run's work happened on this PR: at least one of its signed looks saw the PR's base commit or a commit of
-    its range (`pr["places"]`), or, for a range that holds the repository's first commit, a repository before any commit.
-    Nothing else links a run to a PR: content is shared across repositories and sessions (an empty file, a deleted one,
-    `3.12`), and a run is graded on content only after it is this PR's. The hook's word (the look's `head`); a run whose
-    looks carry none (an older hook, a walk outside git) cannot be placed."""
-    heads = _heads(records)
-    return (any(h.startswith(p) for h in heads for p in pr["places"])   # a place may be a short SHA the author typed
-            or pr["root"] and "(initial)" in heads)
+def _wrote_pr_file(run, pr, strict=False):
+    """Whether a run (`_graded`'s, or its `records`, `opened` and `salts`) wrote a file the PR changes: a signed change
+    or an opened file-writing call of its path. `strict`: its last signed change of one has the content the PR's head has.
+    With no PR file list there is nothing to compare, so it did."""
+    files = {_norm_rel(f) for f in pr["files"]} - {""}
+    if not files:
+        return True
+    changes, calls = _written(run, pr["top"])[:2]
+    last = {c["rel"]: c for c in changes if c["rel"] in files}
+    if strict:
+        return any(_content_matches(c, _head_digest(pr, rel)) is True for rel, c in last.items())
+    return bool(last) or any(rel in files for rel in calls)
+
+
+def _ancestor(sha, base, pr):
+    """Whether commit `sha` is an ancestor of `base` in the PR's repository (git can't say, or `sha` is no commit: no)."""
+    if not _HEX_SHA.fullmatch(sha):
+        return False
+    try:
+        return _run_cmd(["git", "merge-base", "--is-ancestor", sha, base], cwd=pr["cwd"]).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _positioned(run, pr):
+    """Whether a run's work happened on this PR (`run`: `_graded`'s, or its `records`, `opened` and `salts`): one of its
+    signed looks saw the PR's base commit or a commit of its range (`pr["places"]`). A look before any commit (for a range
+    holding the repository's first commit) or at an ancestor of the base (the branch was rebased since) counts only
+    together with a last write of a PR file that has the head's content. Nothing else links a run to a PR: content is
+    shared across repositories and sessions (an empty file, a deleted one, `3.12`). The hook's word (the look's `head`);
+    a run whose looks carry none (an older hook, a walk outside git) cannot be placed."""
+    heads = _heads(run["records"])
+    if any(h.startswith(p) for h in heads for p in pr["places"]):   # a place may be a short SHA the author typed
+        return True
+    older = pr["root"] and "(initial)" in heads or any(_ancestor(h, b, pr) for h in sorted(heads)[:5]
+                                                       for b in pr.get("bases", ()))
+    return bool(older) and _wrote_pr_file(run, pr, strict=True)
 
 
 _FILE_EXTS = frozenset(("py", "js", "ts", "tsx", "jsx", "mjs", "cjs", "go", "rs", "rb", "java", "kt", "swift", "c", "h",
@@ -2366,7 +2408,8 @@ def _packet_block(doc):
                   "commands are not shown):",
                   *(f"- run {_code(rid[:12])}" for rid in p["foreign"][:MAX_FINDINGS])]
     if p.get("claimed_more"):
-        lines += ["**The author's `proof.json` claimed more than the records support:**",
+        lines += ["**The author's `proof.json` and CI's card differ** (CI's is graded from the verified records; "
+                  "the author's says more):",
                   *(f"- {_clean(c)}" for c in p["claimed_more"])]
     if p.get("notes"):
         lines += ["**Packet notes:**", *(f"- {_clean(n)}" for n in p["notes"])]

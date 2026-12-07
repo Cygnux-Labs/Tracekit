@@ -120,7 +120,7 @@ CI does not trust the packet:
 3. It recomputes the card from verified records and verified openings alone. `--commits` is the PR's range, for the files it
    changed and for the places a run's looks must have seen: a run none of whose looks did is graded out, named, and its
    commands are not shown; when none is left the card is FAILED.
-4. If `proof.json` claimed more than the records support, the card says so, finding by finding.
+4. If the author's `proof.json` says more than CI's card, the card says so as a difference, finding by finding.
 
 A packet whose bundle fails verification prints a FAILED card and exits `1`.
 
