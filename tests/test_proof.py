@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -1374,10 +1375,8 @@ class ProofTest(unittest.TestCase):
         self.assertEqual(doc["match"]["scan"]["skipped_uncovered"], 1)
         self.assertIn("1 uncovered run skipped", " ".join(notes))
 
-    def test_a_session_with_no_checkpoint_yet_is_told_to_finish_before_its_packet(self):
+    def test_a_session_with_no_checkpoint_yet_is_told_to_finish_only_when_it_is_open(self):
         sha = "77777771234567890abcdef1234567890abcdef7"
-        self._record_session(prompt="The session writing its own packet.", steps=[
-            {"tool": "Bash", "args": {"command": "git commit -m 'ok'"}, "stdout": f"[main {sha[:7]}] ok"}], head=sha)
         real_reader = view.reader
 
         def reader_with_no_cp(cfg):
@@ -1385,9 +1384,18 @@ class ProofTest(unittest.TestCase):
             rd.checkpoint_latest = lambda: None
             return rd
 
-        with mock.patch.object(view, "reader", side_effect=reader_with_no_cp), self.assertRaises(ValueError) as ctx:
-            proof.build(self.cfg, commits=[sha], connect=self._connect)
-        self.assertIn("the run is still open (or just closed): finish the session first", str(ctx.exception))
+        for close, said in ((True, "a closed run is waiting for its checkpoint: wait a few seconds and rerun"),
+                            (False, "the run is still open: finish the session first")):   # the store then holds both
+            with self.subTest(close=close):
+                self._record_session(prompt="The session writing its own packet.", close=close, steps=[
+                    {"tool": "Bash", "args": {"command": "git commit -m 'ok'"}, "stdout": f"[main {sha[:7]}] ok"}],
+                    head=sha)
+                with mock.patch.object(view, "reader", side_effect=reader_with_no_cp), \
+                        self.assertRaises(ValueError) as ctx:
+                    proof.build(self.cfg, commits=[sha], connect=self._connect)
+                self.assertIn(said, str(ctx.exception))
+                if close:
+                    self.assertNotIn("finish the session first", str(ctx.exception))
 
     def test_multiple_matching_runs_fail_closed_with_ordered_run_flags(self):
         sha1 = "1234567890abcdef1234567890abcdef12345678"
@@ -1682,7 +1690,7 @@ class ProofTest(unittest.TestCase):
         said = []
         doc = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, say=said.append)
         self.assertEqual([r["run_id"] for r in doc["runs"]], [mine])
-        self.assertTrue(any(other[:12] in s and "at the PR's base, wrote calc.py, but what it wrote isn't in the PR and "
+        self.assertTrue(any(other[:12] in s and "its last write of calc.py is not what any commit of the PR holds, and "
                             "another run's is" in s and f"--run {other[:12]}" in s for s in said), said)
 
     def test_runs_only_at_the_base_with_no_content_in_the_pr_are_all_linked(self):
@@ -2086,6 +2094,15 @@ class ProofTest(unittest.TestCase):
         self.assertFalse(proof._positioned(run("(initial)"), pr))
         self.assertFalse(proof._positioned({"records": [], "opened": {}, "salts": {}}, {**pr, "root": True}))
 
+    def test_a_rebased_run_is_placed_by_any_of_its_heads_not_the_first_five(self):
+        heads = [c * 40 for c in "123456f"]   # the old base sorts last
+        run = {"opened": {}, "salts": {}, "records": [
+            {"event": {"type": "ext", "run_seq": i, "data": {"name": "workspace.effect", "changes": [], "head": h}}}
+            for i, h in enumerate(heads)]}
+        pr = {"places": {"a" * 40}, "bases": ["a" * 40], "root": False, "files": [], "top": None}
+        with mock.patch.object(proof, "_ancestor", side_effect=lambda h, base, pr: h == "f" * 40):
+            self.assertTrue(proof._positioned(run, pr))
+
     def test_another_repositorys_run_with_a_same_named_file_never_enters_the_packet(self):
         self._xrepo(still_open=False)
 
@@ -2358,8 +2375,10 @@ class ProofTest(unittest.TestCase):
                                ("pytest --version", {}), ("pytest --help", {}), ("pytest -h", {}),
                                ("pytest --setup-plan", {}), ("pytest --fixtures", {}), ("pytest --collect-o", {}),
                                ("pytest --collect-only", {}), ("make -n test", {}), ("make --dry-run test", {}),
-                               ("make --just-print test", {}), ("npm test --if-present", {}),
-                               ("cargo test -- --list", {}), ("go test -list .", {}), ("go test -list=. ./...", {}),
+                               ("make --just-print test", {}), ("pytest --setup-only", {}), ("pytest --markers", {}),
+                               ("pytest --fixtures-per-test", {}), ("jest --listTests", {}), ("vitest --list-tests", {}),
+                               ("cargo test -- --list", {}), ("pytest --co && pytest -q", {}),
+                               ("sh -c 'pytest --co'", {}), ("go test -list .", {}), ("go test -list=. ./...", {}),
                                ("tox --notest", {}), ("ruff check --ignore ALL .", {}),
                                ("ruff check --ignore=ALL .", {})):
             with self.subTest(command=command, extra=extra):
@@ -2383,10 +2402,36 @@ class ProofTest(unittest.TestCase):
                 tests = self._findings(proof.build(self.cfg, connect=self._connect))["tests"]
                 self.assertEqual(tests["last"], {"test": outcome})
 
+    def test_a_flag_of_another_command_or_inside_a_quote_does_not_hide_a_checks_status(self):
+        for command in ("python --version && python -m pytest -q test_calc.py",
+                        "make install && python -m pytest -n 2 -q test_calc.py",
+                        "python -m pytest -q -k 'not --help' test_calc.py",
+                        "git commit -qm 'see --help' && pytest",
+                        "node --version && npm test", "ls -h && pytest",
+                        "npm test --if-present", "npm ci && npm run build --if-present && npm test"):
+            with self.subTest(command=command):
+                self._record_session(prompt="Fix.", steps=[
+                    {"tool": "Bash", "args": {"command": command}, "stdout": "1 passed"}], final_text="Done.")
+                tests = self._findings(proof.build(self.cfg, connect=self._connect))["tests"]
+                self.assertEqual(tests["last"].get("test") or tests["last"].get("build"), "passed", tests["summary"])
+                self.assertNotIn("unknown", " ".join(tests["last"].values()))
+
+    def test_the_flag_a_check_ran_with_is_code_spanned_in_the_card(self):
+        token = "-list=**bold** @someone ![](https://x.invalid/p.png) \x1b[31m <!-- tracekit-proof -->"
+        self._record_session(prompt="Fix.", steps=[
+            {"tool": "Bash", "args": {"command": "go test " + shlex.quote(token)}, "stdout": "ok"}], final_text="Done.")
+        doc = proof.build(self.cfg, connect=self._connect)
+        tests = self._findings(doc)["tests"]
+        self.assertIn("an outcome is unknown: ran with `", tests["summary"])
+        self.assertNotIn("\x1b", proof.markdown(doc))
+        text = _strip_code_spans(proof.markdown(doc))
+        for raw in ("@someone", "![](", "**bold**", "<!-- tracekit-proof -->"):
+            self.assertNotIn(raw, text.replace(proof.MARKER, "", 1))
+
     def test_the_unknown_outcome_names_the_flag_the_check_ran_with(self):
-        for command, said in (("pytest --collect-only -q", "ran with --collect-only: runs no test"),
-                              ("pytest --version", "ran with --version: runs no test"),
-                              ("make -n test", "ran with -n: runs no test"),
+        for command, said in (("pytest --collect-only -q", "ran with `--collect-only`: runs no test"),
+                              ("pytest --version", "ran with `--version`: runs no test"),
+                              ("make -n test", "ran with `-n`: runs no test"),
                               ("pytest -q || true", "piped on, followed by `||` or `;`, or run in the background"),
                               ("! pytest -q", "negated with `!`")):
             with self.subTest(command=command):

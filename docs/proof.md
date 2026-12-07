@@ -41,9 +41,12 @@ and the record seqs it rests on. The text card, `--json` and `--junit` carry the
   unknown outcome: piped on, followed by `||` or `;`, run in the background, negated with a leading `!`, or told to run
   nothing: the listed flags `--collect-only` (and the shorter forms pytest accepts, `--co`, `--collect-o`...; also
   through `PYTEST_ADDOPTS`), `--version`, `--help`/`-h`, `--setup-plan`, `--fixtures`, `make -n`/`--dry-run`/
-  `--just-print`, `make -i`, `npm run <x> --if-present`, `cargo test --no-run` and `cargo test -- --list`,
+  `--just-print`, `make -i`, `--setup-only`, `--markers`, `--fixtures-per-test`, `--listTests`, `--list-tests`, `cargo test --no-run`
+  and `cargo test -- --list`,
   `go test -list`, `tox --notest`, `ruff check --exit-zero` and `--ignore ALL`, `jest --passWithNoTests`. The card
-  names the flag the check ran with. `sh -c '<check>'` is read as the check. A `go test -run` pattern that
+  names the flag the check ran with, and only the flags of the check's own command count (`python --version &&
+  pytest` and `-k 'not --help'` are not runs-nothing). `npm test --if-present` runs the script when it exists, so it
+  reads as the check's own status. `sh -c '<check>'` is read as the check. A `go test -run` pattern that
   matches nothing is out of reach. When Scope has a PR file that differs, is unchecked or was not written by a run,
   Tests is at most partial at medium confidence, "the last passing check ran on content the PR's head doesn't hold".
 - **People** counts, it never ranks: prompts after the first, held calls, and who answered them (a person, the run's own
@@ -59,9 +62,10 @@ packet none of whose runs worked on this PR. Everything else (no tests ran, a PR
 a self-approval, a command left out before a shown check) is shown on the card with what to check and does not fail the
 job.
 
-**What a green default gate proves.** The packet is intact, every run in the card is this PR's work (graded out and
-named otherwise), no evidence was held back after the last check, and the linked runs' last checks passed. It does not
-prove the PR's head was tested: Scope says which files the agent's last writes do and do not match, and Tests says so when
+**What a green default gate proves.** The packet is intact, every run in the card was at this PR's base or commits and
+wrote its files (the hook's word; graded out and named otherwise), no test is hidden after the last one shown, and the
+linked runs' last checks passed. It does not prove the PR's head was tested, and a lint or build before the last test
+that the packet leaves out does not fail it (the card says so at medium confidence): Scope says which files the agent's last writes do and do not match, and Tests says so when
 they differ. `--fail-on missing|partial|inconclusive` makes it stricter (a finding of that status or worse at
 medium confidence or higher also fails), and `never` fails only an unverified packet. The author's own card, without
 `--packet`, fails only an unverified run unless `--fail-on` is given, so `tracekit proof > proof.md && gh pr comment` keeps
@@ -96,7 +100,9 @@ Only Claude Code's hook records the repository position (`head`) today. A run fr
 looks, so it is never placed: when exactly one such run names a commit of the range in its own `git commit` output it
 is linked weakly by that commit (a SHA in tool output is not re-checked by CI, and a packet can't carry it); otherwise
 the author's packet refuses it (the refusal says the app doesn't record the repository position yet and that only
-Claude Code's hook does), as it refuses a run still open (wait a few seconds and rerun, or pass `--open`, which a reviewer's gate fails).
+Claude Code's hook does), as it refuses a run still open (the refusal names it: if it is another session, pass `--run` with the closed runs and
+the same `--commits`; if it is the session you are in, finish it first; or pass `--open`, which a reviewer's gate
+fails).
 To name the runs yourself, use `--run ID --commits RANGE`: they must be placed the same way. When several runs name a
 commit of the range, the command refuses and lists them.
 The card says how strongly: **strong** when the runs are placed; **weak** for a run named without a range, or the newest

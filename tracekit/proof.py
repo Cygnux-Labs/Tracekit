@@ -339,7 +339,8 @@ def _peeled(cmd):
 
 
 _RUNS_NOTHING = frozenset(("--collect-only", "--co", "--no-run", "--version", "--help", "-h", "--setup-plan",
-                           "--fixtures", "--dry-run", "--just-print", "--if-present", "--list", "-list", "--notest"))
+                           "--setup-only", "--markers", "--fixtures", "--fixtures-per-test", "--listTests",
+                           "--list-tests", "--dry-run", "--just-print", "--list", "-list", "--notest"))
 _HIDES_STATUS = frozenset(("--exit-zero", "--passWithNoTests", "--pass-with-no-tests", "--ignore-errors"))
 # an abbreviation argparse accepts of --collect-only, `go test -list=RE`, `--ignore=ALL` (ruff), pytest's options in the env
 _RUNS_NOTHING_RE = re.compile(r"^(?:--collect-o(?:n(?:l(?:y)?)?)?|-list=.*|--ignore=(?:.*,)?ALL(?:,.*)?"
@@ -366,14 +367,31 @@ def _status_hidden(cmd, args):
         return _STATUS_ELSEWHERE
     if any(t in _SEPARATORS for t in words):
         return _STATUS_ELSEWHERE
-    inner = [w for t in words if " " in t for w in t.split()]   # `sh -c 'pytest --co'`: the quoted command's words too
-    toks, make = words + inner, "make" in words
-    for i, t in enumerate(toks):
-        if (t in _RUNS_NOTHING or _RUNS_NOTHING_RE.match(t) or make and _MAKE_N.match(t)
-                or t == "--ignore" and toks[i + 1:i + 2] == ["ALL"]):
-            return f"ran with {t}: runs no test"
-        if t in _HIDES_STATUS or make and _MAKE_I.match(t):
-            return f"ran with {t}: its exit status is not the check's"
+    segments, cur = [], []
+    for t in words:   # `a && b`: each command's own words, so a flag of one is not another's
+        if t == "&&":
+            segments.append(cur)
+            cur = []
+        else:
+            cur.append(t)
+    for seg in [*segments, cur]:
+        line = _peeled(shlex.join(seg))[0]
+        if not {"test", "lint", "build"} & findings_text.command_facts(line)[0]:
+            continue   # `python --version && pytest`: the version call is no check
+        prog = next((w for w in seg if "=" not in w), "")
+        toks = list(seg)
+        if prog in _SHELLS and "-c" in seg[1:]:   # `sh -c 'pytest --co'`: the quoted command's words too
+            try:
+                toks += shlex.split(seg[seg.index("-c") + 1])
+            except (ValueError, IndexError):
+                return _STATUS_ELSEWHERE
+        make = os.path.basename(prog) == "make"
+        for i, t in enumerate(toks):
+            if (t in _RUNS_NOTHING or _RUNS_NOTHING_RE.match(t) or make and _MAKE_N.match(t)
+                    or t == "--ignore" and toks[i + 1:i + 2] == ["ALL"]):
+                return f"ran with {_code(t)}: runs no test"
+            if t in _HIDES_STATUS or make and _MAKE_I.match(t):
+                return f"ran with {_code(t)}: its exit status is not the check's"
     return ""
 
 
@@ -1033,7 +1051,7 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
     # a run still open is scanned too (it is this PR's work if its looks say so): a packet is refused for it (build)
     to_scan, capped = ordered[:max_runs], len(ordered) > max_runs
 
-    scanned_verified = skipped_uncovered = vault_unreadable = vault_unavailable = 0
+    scanned_verified = skipped_uncovered = skipped_open = vault_unreadable = vault_unavailable = 0
     failed_runs, matches, overlaps, others = [], [], [], []
 
     for last_seq, (key_tenant, run_id) in to_scan:
@@ -1041,6 +1059,7 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
         covered = bisect.bisect_left(seqs, size)
         if not cp or covered == 0:
             skipped_uncovered += 1
+            skipped_open += not {"run.final", "run.closing"} & cli._run_state(r, (key_tenant, run_id))[0]
             continue
         rep, code, _, records = view.check(r, key_tenant, run_id, cp[1], trust)
         if code != 0:
@@ -1088,8 +1107,8 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
     for o in [o for o in overlaps if o["tied"] and o["written"] and not o["strong"] and o["written"] <= strong_files]:
         overlaps.remove(o)
         others.append({"run_id": o["run_id"], "state": o["state"], "agent": o["agent"],
-                       "why": f"at the PR's base, wrote {', '.join(sorted(o['written'])[:3])}, but what it wrote isn't "
-                              "in the PR and another run's is"})
+                       "why": f"at the PR's base; its last write of {_clean(', '.join(sorted(o['written'])[:3]))} is not "
+                              "what any commit of the PR holds, and another run's is"})
 
     where = report.store_flags(config, data_dir, public=True)
     tflag = f" --tenant {shlex.quote(tenant)}" if tenant else ""
@@ -1108,9 +1127,10 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
         if capped:
             notes.append(f"scan stopped at {max_runs} newest eligible runs")
         tail = f" ({'; '.join(notes)})" if notes else ""
-        why = ("; the run is still open (or just closed): finish the session first, since the agent's own session "
-               "can't write its packet before it ends, or pass --run ID to inspect a run" if skipped_uncovered else
-               "; pass --run ID to inspect a run")
+        why = ("; the run is still open: finish the session first, since the agent's own session can't write its packet "
+               "before it ends, or pass --run ID to inspect a run" if skipped_open else
+               "; a closed run is waiting for its checkpoint: wait a few seconds and rerun, or pass --run ID to inspect "
+               "a run" if skipped_uncovered else "; pass --run ID to inspect a run")
         raise ValueError(f"no verified runs available to match {match_label}{tail}{why}")
 
     if vault_unavailable == scanned_verified:
@@ -1883,7 +1903,7 @@ def _positioned(run, pr):
     heads = _heads(run["records"])
     if any(h.startswith(p) for h in heads for p in pr["places"]):   # a place may be a short SHA the author typed
         return True
-    older = pr["root"] and "(initial)" in heads or any(_ancestor(h, b, pr) for h in sorted(heads)[:5]
+    older = pr["root"] and "(initial)" in heads or any(_ancestor(h, b, pr) for h in sorted(heads)
                                                        for b in pr.get("bases", ()))
     return bool(older) and _wrote_pr_file(run, pr, strict=True)
 
@@ -1933,6 +1953,7 @@ def _scope_finding(runs, pr):
     if not files:
         return _finding("scope", "Scope", "inconclusive", "medium", "the PR changes no files")
     inpr, last, calls, unnamed, outside, unop = set(files), {}, {}, 0, set(), {}
+    packet = all(r["entry"]["vault"]["status"] == "packet" for r in runs)
     for r in runs:
         changes, called, _, un, unop[r["run_id"]] = _written(r, pr["top"])
         unnamed += un
@@ -1942,7 +1963,7 @@ def _scope_finding(runs, pr):
                 outside.add(c["rel"] or _norm_rel(c["path"]))
         calls.update({f: (r["run_id"], s) for f, s in called.items()})
     if not last and not calls:
-        if all(r["entry"]["vault"]["status"] == "packet" for r in runs):
+        if packet:
             # a packet that names no file a run wrote does not show the PR is the run's work (a decoy run's packet)
             return _finding("scope", "Scope", "missing", "medium", "the packet opens no file any run wrote, so nothing "
                             "shows the PR's files are what a run wrote")
@@ -1975,8 +1996,9 @@ def _scope_finding(runs, pr):
             (after_ours, "{} is not what a run last wrote: a later call of the agent's own (a formatter, say) may have "
                          "changed it"),
             (by["unchecked"], "{} could not be compared (the run's record of it has no content digest)"),
-            (by["unwritten"], "{} may be written by a run, not opened (the same look named other paths)" if unnamed
-             else "no run wrote {}")):
+            (by["unwritten"], ("{} may be written by a run, not opened" + (" (the same look named other paths)"
+                                                                             if packet else ""))
+             if unnamed else "no run wrote {}")):
         if fs:
             bits.append(words.format(", ".join(_code(f) for f in fs[:MAX_FILES])))
     if any(later.values()):
