@@ -840,3 +840,28 @@ test("KeyCache safe-integer & interval edges, Python-aligned retired-key wording
   const res = await verify(bundle, trustJson);
   assert.deepEqual([res.code, res.report.failures, res.report.integrity], [0, [], "VERIFIED"]);
 });
+
+// the same records as tests/test_provenance.py's test_the_verifier_reads_past_a_decisions_other_ext_names, so both
+// verifiers give the same line (12-07 review: a decision whose ext held another name read as a missing end mark here)
+test("ext.context: a public run's end is found from its tools, and a decision's other ext names are read past", async () => {
+  const { checkExt, Report } = await import("../dist/verify/index.js");
+  const reg = { type: "run.registered", run_id: "r1", run_seq: 0, ext: { context: { tools: ["http_get"] } } };
+  const other = { type: "policy.decision", run_id: "r1", run_seq: 1, data: { tool: "http_get", decision: "flag" },
+    ext: { grant: { id: "g" } } };
+  const let_ = { type: "policy.decision", run_id: "r1", run_seq: 2, data: { tool: "http_get", decision: "allow" },
+    ext: { context: "public" } };
+  const end = { type: "policy.decision", run_id: "r1", run_seq: 3, data: { tool: "bash", decision: "allow" },
+    ext: { context: "private" } };
+  const elsewhere = { type: "policy.decision", run_id: "r2", run_seq: 1, data: { tool: "bash" }, ext: { otel: {} } };
+  const line = async (events) => {
+    const rep = new Report();
+    await checkExt(rep, events, null, new WeakMap());
+    return rep.checks.find((c) => c.check === "public context").status;
+  };
+  assert.equal(await line([reg, other, let_, end, elsewhere]), "pass");
+  for (const bad of [[reg, end, { ...let_, run_seq: 4 }], [reg, let_, { ...end, ext: { grant: {} } }],
+    [reg, let_, end, { ...end, run_seq: 5 }], [let_, end], [reg, { ...let_, ext: { context: "secret" } }],
+    [reg, { ...let_, data: { tool: "http_get", decision: "deny" } }]]) {   // a mark on a call that never ran
+    assert.equal(await line(bad), "warn");
+  }
+});

@@ -908,6 +908,9 @@ class RecordLog:
                     run["session"] = e["data"]["session"]
                 if "box" in (e.get("ext") or {}):   # the box label (SignerService._register_run)
                     run["box"] = e["ext"]["box"]
+                ctx = (e.get("ext") or {}).get("context")   # the app's word (SignerService._register_run)
+                if isinstance(ctx, dict) and isinstance(ctx.get("tools"), list):
+                    run["context"], run["public_tools"] = "public", ctx["tools"]
                 if {"replay_of", "analyzes"} & e["data"].keys():
                     run["replay"] = True
                 open_runs[run.get("quota", run["owner"])] = open_runs.get(run.get("quota", run["owner"]), 0) + 1
@@ -933,6 +936,11 @@ class RecordLog:
                         ended[aid] = dict(a, ended=epoch(e["ts"]))
             elif e["type"] == "policy.decision":
                 d = e["data"]
+                # a public context ends at the first call of a tool its app did not declare, or one marked so
+                # (SignerService._keeps_public), whatever the mark of the first says
+                if run.get("context") == "public" and ((e.get("ext") or {}).get("context") == "private"
+                                                       or d.get("tool") not in run.get("public_tools", ())):
+                    run["context"] = "private"
                 call = {"tool_call_id": e["tool_call_id"], "attempt": e.get("attempt", 0), "decision": d["decision"],
                         "rule_ids": d["rule_ids"], "decision_id": d.get("decision_id"),
                         "commitment": d.get("args_commitment"), "tool": d.get("tool"), "via": d.get("via"),

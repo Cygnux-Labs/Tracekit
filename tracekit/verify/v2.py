@@ -430,6 +430,58 @@ def _constraint_lifted(rep, events):
                "prompt between them" for e in bad][:20], warn=True)
 
 
+def _context(rep, events):
+    """ext.context (1.9.0): an app's word that nothing private enters a run (SignerService._register_run):
+    {"tools": [...]} on its run.registered, the app's own tools that read only public sources. The run's public context
+    ends at its first decision of any other tool, or of one marked "private" (a named tool that reached past a plain
+    public read: docs/policy-v2.md); the signer marks that decision "private". "public" marks a decision a
+    `from: untrusted` sends_to rule let through while the context held: an allow or flag of a declared tool, before
+    the end. `events` holds every decision too, so the end is found from the tools, not from a mark alone. Anything else
+    (a mark missing or misplaced, a value of another shape, the name on another record) is a warning. The declaration
+    is the app's word, which the signer records and cannot attest."""
+    def value(e):   # an ext record named context carries none: a warning below
+        return e["ext"].get("context") if isinstance(e.get("ext"), dict) else None
+    declared = {}
+    for e in events:
+        v = value(e)
+        if e.get("type") == "run.registered" and isinstance(v, dict) and set(v) == {"tools"} and \
+                isinstance(v["tools"], list) and v["tools"] and all(isinstance(t, str) for t in v["tools"]) and \
+                _sp_int(e.get("run_seq")):
+            declared[e.get("run_id")] = (e["run_seq"], set(v["tools"]))
+    end = {}   # run -> its first decision that ended the context
+    for e in sorted((e for e in events if e.get("type") == "policy.decision" and e.get("run_id") in declared
+                     and _sp_int(e.get("run_seq"))), key=lambda e: e["run_seq"]):
+        if e["run_id"] not in end and (value(e) == "private" or (e.get("data") or {}).get("tool") not in
+                                       declared[e["run_id"]][1]):
+            end[e["run_id"]] = e
+    bad, let = [], 0
+    for e in events:
+        v, run, at = value(e), e.get("run_id"), e.get("run_seq")
+        if e.get("type") == "policy.decision" and v is None and run not in declared:
+            continue   # a decision of another run, read beside
+        if e.get("type") == "run.registered":
+            ok = run in declared and declared[run][0] == at
+        elif e.get("type") == "policy.decision" and run in declared and _sp_int(at) and at > declared[run][0]:
+            first = end.get(run)
+            if v == "public":   # an allowed call of a named tool, before the end
+                d = e.get("data") or {}
+                ok = d.get("tool") in declared[run][1] and d.get("decision") in ("allow", "flag") and (
+                    first is None or at < first["run_seq"])
+                let += ok
+            else:   # the first decision that ended it carries the mark, and no other does
+                ok = (v == "private") == (first is e) and v in (None, "private")
+        else:
+            ok = False
+        if not ok:
+            bad.append(e)
+    rep.check("public context", not bad,
+              f"{len(declared)} run(s) whose app said only its own public tools ran in them (the app's word); {let} "
+              "call(s) let through with a query to a host found only in untrusted content while that held",
+              [f"seq {e.get('seq')}: ext.context is not where the signer writes it (a call let through after the run's "
+               "public context ended, a mark on a call that didn't run, a missing or second end mark, or a value it "
+               "doesn't write)" for e in bad][:20], warn=True)
+
+
 _SP_INTEGRITY = re.compile(r"ok|seal bad|(?:truncated|edited) at \d+")
 _SP_COMMIT = re.compile(r"hmac-sha256:[0-9a-f]{64}")
 _SP_TS = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z")
@@ -785,7 +837,7 @@ EXT_CHECKS = {"amended": _amended, "openshell.policy": _openshell_policy, "box":
               _approval_decision, "intent.grant": _grants, "intent.revoked": _grants, "grant": _grants,
               "workspace.effect": _workspace_effect, "approval.harness": _approval_harness,
               "spool.window": _spool_records, "spool.event": _spool_records, "otel": _otel,
-              "constraint.lifted": _constraint_lifted}
+              "constraint.lifted": _constraint_lifted, "context": _context}
 MAX_UNREAD = 20   # `not interpreted` lines, one per ext name; the rest on one line
 RUN_PROBLEMS = 20   # a run's problems past which its later records go unchecked: forged records cost a verifier little
 
@@ -1061,7 +1113,8 @@ def _ext(rep, events, full):
                 "spool.window", "spool.event"} else [],
             _approval_decision: [e for e in events if e.get("type") == "policy.decision"],
             _constraint_lifted: [e for e in events if e.get("type") in ("constraint.added", "input.observed")]
-            if "constraint.lifted" in carry else []}
+            if "constraint.lifted" in carry else [],
+            _context: [e for e in events if e.get("type") == "policy.decision"] if "context" in carry else []}
 
     def run(f):   # once, over the records of every name it reads and what it reads beside them
         done.add(f)

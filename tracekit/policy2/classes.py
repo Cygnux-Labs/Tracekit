@@ -75,6 +75,62 @@ def in_workdir(args):
 
 PATH_KEYS = ("file_path", "notebook_path", "path", "relative_path", "pathInProject")   # serena's, JetBrains'
 BODY_KEYS = ("body", "data", "json", "files", "form", "content")   # an http call with one of these sends data
+# what a call that only reads the public web may carry besides its URL (WebFetch's prompt, WebSearch's query and domain
+# filters): nothing that authenticates, sends a body or adds to the query (public_read)
+PUBLIC_READ_KEYS = frozenset(("url", "method", "prompt", "query", "allowed_domains", "blocked_domains", "timeout"))
+# tools of the harnesses Tracekit hooks whose result holds what another process, agent or the machine read, mapped in
+# no pack (a run's public context refuses them by name: 12-07 review); and the MCP filesystem server's readers
+HARNESS_READERS = frozenset(("LS", "NotebookRead", "BashOutput", "TaskOutput", "TaskGet", "Agent", "Task", "Skill",
+                             "SlashCommand", "REPL", "LSP", "ReadMcpResourceTool", "ListMcpResourcesTool",
+                             "read_text_file", "read_media_file", "read_multiple_files", "list_directory",
+                             "list_directory_with_sizes", "directory_tree", "search_files", "get_file_info",
+                             "list_allowed_directories", "ReadNotifications", "StructuredOutput", "TaskList"))
+HARNESS_READERS_FOLDED = frozenset(n.casefold() for n in HARNESS_READERS)
+_URL_KEYS = frozenset(("url", "uri", "urls", "endpoint", "href", "link", "base_url"))
+# keys at any depth that name a file, a directory or a credential (the signer's file tools' spellings); a generic word
+# (source, target, to) is left to the value checks below, since an app's own ids travel under it
+_PRIVATE_KEYS = frozenset((*PATH_KEYS, "paths", "filePath", "filename", "file", "file_name", "files", "dir",
+                           "directory", "folder", "cwd", "workdir", "source_path", "destination_path", "sourcePath",
+                           "destinationPath", "headers", "cookies", "cookie", "auth", "authorization", "credentials",
+                           "api_key", "password"))
+# a URL anywhere in a text: a scheme of up to 32 characters, not inside a longer word (linear on long runs of letters
+# and digits: 12-07 review), then / or \
+_SCHEMED = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\][^\s'\"<>`]*")
+# and the common schemes wherever they start, even glued to a longer word (linear: a fixed start)
+_KNOWN_SCHEMED = re.compile(r"(?i)(?:https?|wss?|ftp|file|smb):[/\\][^\s'\"<>`]*")
+# absolute, home (~/ or ~user/, not "~1/3"), dot-relative, UNC, a drive
+_LOCAL_PATH = re.compile(r"\s*(?:/|~(?:[A-Za-z_][\w.-]*)?[/\\]|\.{1,2}[/\\]|\\\\|[A-Za-z]:[/\\])")
+_HTTP = re.compile(r"\s*[Hh][Tt][Tt][Pp][Ss]?:")
+
+
+def private_args(args):
+    """Whether a named tool's arguments could make it read the machine or an account, whatever its class (12-07
+    reviews): at any depth, a key that names a file, a directory or a credential (_PRIVATE_KEYS), a text that is a
+    local path, or a URL that isn't an explicit http(s) one a public read takes (public_read), under a URL key or
+    anywhere in a text. A tool can still read what its arguments don't show; that rests on the app's word (limits.md)."""
+    if not isinstance(args, dict):
+        return True
+    keys, texts, urls, todo = set(), [], [], [args]
+    while todo:
+        v = todo.pop()
+        if isinstance(v, str):
+            texts.append(v)
+        elif isinstance(v, dict):
+            keys.update(map(str, v))
+            urls += [u for k, x in v.items() if k in _URL_KEYS for u in (x if isinstance(x, list) else [x])
+                     if u is not None]
+            todo.extend(v.values())
+        elif isinstance(v, list):
+            todo.extend(v)
+    urls += [m.group(0) for t in texts for p in (_SCHEMED, _KNOWN_SCHEMED) for m in p.finditer(t)]
+    return bool(keys & _PRIVATE_KEYS) or any(_LOCAL_PATH.match(t) for t in texts) or any(
+        not (isinstance(u, str) and _HTTP.match(u) and public_read("http", {"url": u})) for u in urls)
+
+
+# a name only a private network resolves: TK-N003's pattern in the server-net pack and TK-B003's in the browser pack
+# (a test keeps the three equal)
+_INTERNAL_NAME = re.compile(r"(localhost|[^.:\[]+|kubernetes\.default|.*?\.(localhost|localdomain|internal|local|lan|corp"
+                            r"|intranet|svc|home\.arpa))\.?")
 # Browser Use actions that send data to the page they run on
 TYPING = ("input", "upload_file", "send_keys", "select_dropdown")
 NAVIGATE = ("navigate", "go_to_url")   # Browser Use actions that load a URL: a query string in it is data sent to its host
@@ -306,6 +362,33 @@ def url_info(url):
     internal = _BAD in hosts or len(set(hosts)) > 1 or _special_address(host.strip("[]"))
     return {"scheme": scheme, "host": None if host is _BAD else host, "internal": internal,
             **({"ambiguous": True} if len(set(hosts)) > 1 else {})}
+
+
+def public_read(cls, args):
+    """Whether an http call only reads the public web (a run's public context: docs/policy-v2.md, provenance): GET or
+    HEAD, no argument outside PUBLIC_READ_KEYS, and a URL, when it has one, of http or https to a public host, with no
+    user or password in it as urllib or a browser reads it. A search with no URL is one: its query goes to the search
+    tool's own provider."""
+    if cls != "http" or not isinstance(args, dict) or not set(args) <= PUBLIC_READ_KEYS or \
+            str(args.get("method") or "GET").upper() not in ("GET", "HEAD"):
+        return False
+    url = args.get("url")
+    if url is None:
+        return True
+    if not isinstance(url, str):
+        return False
+    info = url_info(url)
+    try:
+        parts = urlsplit(with_scheme(url))
+        userinfo = parts.username is not None or parts.password is not None
+    except ValueError:
+        return False
+    # and as a browser reads it (12-07 review: `http:\\user:pw@host` and `http:/user@host` have no netloc for urllib)
+    u = url.strip(_C0)
+    m = _URL_SCHEME.match(u)
+    authority = _HOST_END.split(u[m.end() if m else 0:].replace("\\", "/").lstrip("/"), maxsplit=1)[0]
+    return info.get("scheme") in ("http", "https") and isinstance(info.get("host"), str) and not info.get("internal") \
+        and not userinfo and "@" not in authority and not _INTERNAL_NAME.fullmatch(info["host"])
 
 
 def url_target(url):

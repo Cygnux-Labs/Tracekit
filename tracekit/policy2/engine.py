@@ -7414,11 +7414,14 @@ _REDIRECT = re.compile(r"[<>]")   # what a redirection, a heredoc or herestring,
 
 def _brought(untrusted, subject, field, fields):
     """Whether a `from: untrusted` rule's `subject` is one only untrusted content brought (`untrusted`'s hits). A
-    `sends_to` host isn't, when the call sends nothing but its URL's query (`link`, classes.extract) and untrusted
-    content gave that URL exactly as it stands: the agent follows a link and adds no data to it. `untrusted(url,
-    "link")` answers that only from a complete index, never on a guess."""
+    `sends_to` host isn't, when the call sends nothing but its URL's query (`link`, classes.extract) and either
+    untrusted content gave that URL exactly as it stands (the agent follows a link and adds no data to it), or the
+    run's context is public (`untrusted(url, "public")`: its app declared that nothing private entered it, no call
+    since could have read the machine or an account, and this call only reads the public web), so the query carries
+    nothing private. The signer answers both only from a complete index, never on a guess."""
     return bool(untrusted(subject, field)) and not (
-        field == "sends_to" and fields.get("link") and untrusted(fields["link"], "link"))
+        field == "sends_to" and fields.get("link") and (untrusted(fields["link"], "link") or
+                                                        untrusted(fields["link"], "public")))
 
 
 def _flat(values):

@@ -964,6 +964,67 @@ function checkConstraintLifted(rep: Report, events: J[]) {
     + "person's prompt between them").slice(0, 20), true);
 }
 
+/**
+ * ext.context (1.9.0): an app's word that nothing private enters a run (SignerService._register_run): {"tools": [...]}
+ * on its run.registered, the app's own tools that read only public sources. The run's public context ends at its first
+ * decision of any other tool, or of one marked "private" (a named tool that reached past a plain public read:
+ * docs/policy-v2.md); the signer marks that decision "private". "public" marks a decision a `from: untrusted` sends_to
+ * rule let through while the context held: an allow or flag of a declared tool, before the end. `events` holds every
+ * decision too, so the end is found from the tools, not from a mark alone. Anything else (a mark missing or misplaced,
+ * a value of another shape, the name on another record) is a warning. The declaration is the app's word, which the
+ * signer records and cannot attest.
+ */
+function checkContext(rep: Report, events: J[]) {
+  const value = (e: J): J => {   // none (undefined) where the ext has no context, or null, as Python reads None
+    const x = get(e, "ext");
+    return x && typeof x === "object" && !Array.isArray(x) ? get(x, "context") ?? undefined : undefined;
+  };
+  const key = (e: J) => JSON.stringify(get(e, "run_id") ?? null);
+  const tool = (e: J): J => get(get(e, "data") ?? {}, "tool");
+  const declared = new Map<string, [number, Set<J>]>();
+  for (const e of events) {
+    const v = value(e);
+    if (get(e, "type") === "run.registered" && v && typeof v === "object" && !Array.isArray(v)
+        && Object.keys(v).length === 1 && Array.isArray(get(v, "tools")) && get(v, "tools").length > 0
+        && get(v, "tools").every((t: J) => typeof t === "string") && spInt(get(e, "run_seq"))) {
+      declared.set(key(e), [get(e, "run_seq"), new Set(get(v, "tools"))]);
+    }
+  }
+  const end = new Map<string, J>();   // run -> its first decision that ended the context
+  for (const e of events.filter((e) => get(e, "type") === "policy.decision" && declared.has(key(e))
+    && spInt(get(e, "run_seq"))).sort((a, b) => get(a, "run_seq") - get(b, "run_seq"))) {
+    if (!end.has(key(e)) && (value(e) === "private" || !(declared.get(key(e)) as [number, Set<J>])[1].has(tool(e)))) {
+      end.set(key(e), e);
+    }
+  }
+  const bad: J[] = [];
+  let lets = 0;
+  for (const e of events) {
+    const v = value(e), run = key(e), at = get(e, "run_seq"), d = declared.get(run);
+    if (get(e, "type") === "policy.decision" && v === undefined && !d) continue;   // a decision of another run
+    let ok = false;
+    if (get(e, "type") === "run.registered") {
+      ok = d !== undefined && d[0] === at;
+    } else if (get(e, "type") === "policy.decision" && d && spInt(at) && at > d[0]) {
+      const first = end.get(run);
+      if (v === "public") {   // an allowed call of a named tool, before the end
+        ok = d[1].has(tool(e)) && ["allow", "flag"].includes(get(get(e, "data") ?? {}, "decision"))
+          && (first === undefined || at < get(first, "run_seq"));
+        if (ok) lets += 1;
+      } else {   // the first decision that ended it carries the mark, and no other does
+        ok = (v === "private") === (first === e) && (v === undefined || v === "private");
+      }
+    }
+    if (!ok) bad.push(e);
+  }
+  rep.check("public context", bad.length === 0,
+    `${declared.size} run(s) whose app said only its own public tools ran in them (the app's word); ${lets} call(s) `
+    + "let through with a query to a host found only in untrusted content while that held",
+  bad.map((e) => `seq ${str(get(e, "seq"))}: ext.context is not where the signer writes it (a call let through after `
+    + "the run's public context ended, a mark on a call that didn't run, a missing or second end mark, or a value it "
+    + "doesn't write)").slice(0, 20), true);
+}
+
 const SP_INTEGRITY = /^(ok|seal bad|(truncated|edited) at \d+)$/u, SP_TS = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/u;
 const spInt = (v: J, low = 0): boolean => typeof v === "number" && Number.isInteger(v) && v >= low;
 const spTs = (v: J): boolean => v === null || v === undefined || typeof v === "string" && SP_TS.test(v);
@@ -1478,7 +1539,8 @@ const EXT_CHECKS = new Map<string, ExtCheck>([["amended", checkAmended], ["opens
   ["box", checkBox], ["approval.decision", checkApprovalDecision], ["intent.grant", checkGrants],
   ["intent.revoked", checkGrants], ["grant", checkGrants], ["workspace.effect", checkWorkspaceEffect],
   ["approval.harness", checkApprovalHarness], ["spool.window", checkSpoolRecords],
-  ["spool.event", checkSpoolRecords], ["otel", checkOtel], ["constraint.lifted", checkConstraintLifted]]);
+  ["spool.event", checkSpoolRecords], ["otel", checkOtel], ["constraint.lifted", checkConstraintLifted],
+  ["context", checkContext]]);
 const MAX_UNREAD = 20;   // `not interpreted` lines, one per ext name; the rest on one line
 /** A run's problems past which its later records go unchecked: forged records cost a verifier little. */
 const RUN_PROBLEMS = 20;
@@ -1565,7 +1627,8 @@ export async function checkExt(rep: Report, events: J[], full: J, floats: Floats
       ? events.filter((e) => get(e, "type") === "capture.gap") : []],
     [checkApprovalDecision, events.filter((e) => get(e, "type") === "policy.decision")],
     [checkConstraintLifted, carry.has("constraint.lifted")
-      ? events.filter((e) => ["constraint.added", "input.observed"].includes(get(e, "type"))) : []]]);
+      ? events.filter((e) => ["constraint.added", "input.observed"].includes(get(e, "type"))) : []],
+    [checkContext, carry.has("context") ? events.filter((e) => get(e, "type") === "policy.decision") : []]]);
   const run = async (f: ExtCheck) => {   // once, over the records of every name it reads and what it reads beside them
     done.add(f);
     await f(rep, [...new Set([...[...carry].filter(([k]) => EXT_CHECKS.get(k) === f).flatMap(([, v]) => v),

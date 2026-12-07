@@ -101,7 +101,7 @@ A call or field that this page does not list below was already in version 15. Th
 | 27 | `decide`'s `agent_id`: the sub-agent that made the call, as the harness reported it |
 | 28 (Tracekit 1.8) | `run_label_clear`, an operator call (on a dev signer, the run's own user's too): a person ends one of a run's labels ([run conditions](policy-v2.md#run-conditions)); `decide`'s `recorded`: the rules in shadow that would hold the call |
 | 29 (Tracekit 1.8) | the [AI approver](approvals.md#the-ai-approver): `approval_request`'s `project`; `approval_decide`'s `ai` and `view_digest`; `approval_review`'s `ai`; `approver`, for people; an approval's `ai` on `approval_get` and `approval_list`; `approval_list`'s `ended` |
-| 30 | `observe_workspace`: the hook's report of what changed on disk around a tool call, which the signer records as an `ext` record `workspace.effect` ([format](format-v2.md#3-events)); `complete`'s `app_allowed`: the hook says the app's own prompt allowed a held call, which a same-user signer records as an `ext` record `approval.harness`, the app's word and never an approval; `spool`: the hook's account of the calls it kept while the signer was down, which the signer records as `ext` records `spool.window` and `spool.event` ([format](format-v2.md#spool)); `register_run`'s answer's `spool_key`; a `client_counter_gap`'s `from_ts` and `to_ts`; `constraint_lift`: a later prompt of the person lifts a live constraint, which the signer records as an `ext` record `constraint.lifted` |
+| 30 | `observe_workspace`: the hook's report of what changed on disk around a tool call, which the signer records as an `ext` record `workspace.effect` ([format](format-v2.md#3-events)); `complete`'s `app_allowed`: the hook says the app's own prompt allowed a held call, which a same-user signer records as an `ext` record `approval.harness`, the app's word and never an approval; `spool`: the hook's account of the calls it kept while the signer was down, which the signer records as `ext` records `spool.window` and `spool.event` ([format](format-v2.md#spool)); `register_run`'s answer's `spool_key`; a `client_counter_gap`'s `from_ts` and `to_ts`; `constraint_lift`: a later prompt of the person lifts a live constraint, which the signer records as an `ext` record `constraint.lifted`; `register_run`'s `public_tools`: the app's word that nothing private enters a run while only those tools of its own run, which the signer records as run.registered's `ext.context` and lets a public web read's query through meanwhile ([policy](policy-v2.md#provenance-untrusted-and-from-untrusted)) |
 
 ## Errors
 
@@ -268,6 +268,7 @@ lists `register_run`. A box's agent channel may call it too.
 | `box.channel` | always `"agent"` | no |  |
 | `box.allow` | list of texts | yes | up to 256 items; each item: 1 to 261 characters; matches `^[A-Za-z0-9.*:\[\]_-]+(?![\s\S])` |
 | `continues` | always `true` | no |  |
+| `public_tools` | list of texts | no | 1 to 64 items; each item: 1 to 128 characters |
 | `agent` | object | yes |  |
 | `agent.name` | text | yes | 1 to 128 characters |
 | `agent.version` | text | no | up to 64 characters |
