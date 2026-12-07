@@ -1981,7 +1981,7 @@ listed under `analyzers` in the signer's configuration may register one. In any 
 | `review.verdict` | object | yes |  |
 | `review.verdict (kind finding)` | object | no |  |
 | `review.verdict (kind finding).kind` | always `"finding"` | yes |  |
-| `review.verdict (kind finding).rule` | one of `TK-X201`, `TK-X202`, `TK-X203`, `TK-X204`, `TK-X205`, `TK-X206`, `TK-X207`, `TK-X208`, `TK-X210`, `TK-X101`, `TK-X102`, `TK-X103`, `TK-X104`, `TK-X111`, `TK-X112`, `TK-X113`, `TK-X114`, `TK-X120`, `TK-X211`, `TK-X212` | yes |  |
+| `review.verdict (kind finding).rule` | one of `TK-X201`, `TK-X202`, `TK-X203`, `TK-X204`, `TK-X205`, `TK-X206`, `TK-X207`, `TK-X208`, `TK-X210`, `TK-X101`, `TK-X102`, `TK-X103`, `TK-X104`, `TK-X111`, `TK-X112`, `TK-X113`, `TK-X114`, `TK-X120`, `TK-X211`, `TK-X212`, `TK-X213` | yes |  |
 | `review.verdict (kind finding).severity` | one of `info`, `low`, `medium`, `high`, `critical` | yes |  |
 | `review.verdict (kind finding).tier` | one of `gateway`, `harness`, `transcript`, `sdk` | no |  |
 | `review.verdict (kind finding).order` | one of `signed_before`, `transcript_order`, `after` | no |  |
@@ -2125,6 +2125,12 @@ listed under `analyzers` in the signer's configuration may register one. In any 
 | `review.verdict (kind coverage).checks.TK-X212.not_checkable` | list of objects | no | up to 16 items |
 | `review.verdict (kind coverage).checks.TK-X212.not_checkable[].reason` | text | yes | 1 to 32 characters; matches `^[a-z][a-z_]*(?![\s\S])` |
 | `review.verdict (kind coverage).checks.TK-X212.not_checkable[].n` | whole number | yes |  |
+| `review.verdict (kind coverage).checks.TK-X213` | object | no |  |
+| `review.verdict (kind coverage).checks.TK-X213.checked` | whole number | yes |  |
+| `review.verdict (kind coverage).checks.TK-X213.found` | whole number | yes |  |
+| `review.verdict (kind coverage).checks.TK-X213.not_checkable` | list of objects | no | up to 16 items |
+| `review.verdict (kind coverage).checks.TK-X213.not_checkable[].reason` | text | yes | 1 to 32 characters; matches `^[a-z][a-z_]*(?![\s\S])` |
+| `review.verdict (kind coverage).checks.TK-X213.not_checkable[].n` | whole number | yes |  |
 | `review.verdict (kind coverage).partial` | true or false | no |  |
 | `review.verdict (kind coverage).reasoning` | object | no |  |
 | `review.verdict (kind coverage).reasoning.full` | whole number | no |  |
