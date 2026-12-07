@@ -867,8 +867,11 @@ for, not what was seen; and hosts from `effect.observed` as what an egress obser
 changed paths and tool arguments are kept in the content vault, so without `--content` the page gives their counts
 and says their names are kept privately. With `--content` on the dev store or `--data-dir`, it opens those names and
 each read adds a signed `content.accessed` record. It never prints file contents, command arguments, URL paths,
-queries or userinfo. Shell commands are not parsed for paths or hosts, and an absent observer reads `not observed`,
-never `none`.
+queries or userinfo. Shell commands, MCP calls and other non-file, non-fetch tools are not parsed for paths or hosts;
+the page counts those unlisted calls per run. `not observed` is reserved for a finalized run whose checked records
+have neither a network report nor confirmed coverage. If no final record for the run is present in what was checked,
+coverage is not known yet and the run may still be open; a final record without a matrix says coverage was not
+recorded.
 
 From the `tracekit demo --server --keep` store (one scripted run, six calls), read with
 `--data-dir` and `--content`:
@@ -887,14 +890,16 @@ run f3cbfa29d9e4352bcd252c59187e1a0d  demo-server  uid:501 (attested)
   hosts seen: not observed (no egress observer or sensor in this run)
   hosts the agent's fetch tools named (asked, not seen):
     collect.attacker.example (asked, rejected: never ran)
+  not listed from this run: 5 shell calls and 0 other tool calls (MCP and other
+  non-file, non-fetch tools); their paths and hosts were not read
 
 Integrity: 1 of 1 runs verify (assurance: dev)
 
-Not listed: paths and hosts a shell command names (commands aren't parsed for
-them); files a run read without a file tool.
+Not listed: paths and hosts named by shell commands, MCP calls and other
+non-file, non-fetch tools; files a run read without a file tool.
 ```
 
-Without `--content`, the fetch line reads `1 call named hosts: names kept
+Without `--content`, the fetch line reads `1 fetch call; hosts kept
 privately (pass --content with the dev store or --data-dir to read them)`, and
 no `content.accessed` record is added.
 
