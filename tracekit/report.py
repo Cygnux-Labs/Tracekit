@@ -45,7 +45,7 @@ import tempfile
 import textwrap
 import time
 
-from . import (__version__, agent_hooks, bundle_v2, constraints, findings_effects, findings_text, fleet,
+from . import (__version__, agent_hooks, bundle_v2, constraints, egress, findings_effects, findings_text, fleet,
                lessons, spool, view)
 from .agent_hooks import AGENT_NAMES
 from .core import local_time, middle, one_line
@@ -656,7 +656,19 @@ def _named_hosts(_tool, body):
                         readings.append(host)
                 except ValueError:
                     pass
-            readable = list(dict.fromkeys(x for x in readings if x))
+            readable = []
+            for reading in readings:
+                if not isinstance(reading, str):
+                    continue
+                brackets = reading.startswith("[") and reading.endswith("]")
+                host = reading[1:-1] if brackets else reading
+                try:
+                    checked = host.encode("idna").decode("ascii")
+                except UnicodeError:
+                    continue
+                if egress.HOST.fullmatch(checked):
+                    readable.append(f"[{checked}]" if brackets else checked)
+            readable = list(dict.fromkeys(readable))
             hosts.extend({"host": host, "unreadable": False}
                          for host in readable)
             if not readable:
@@ -678,7 +690,8 @@ def _held_results(calls):
     return results
 
 
-def _call_outcome(call, calls, held_results=None, final_missing=False):
+def _call_outcome(call, calls, held_results=None, final_missing=False,
+                  approved_retry_outside=False):
     """The short outcome placed beside a path or host an agent asked a tool to use."""
     decision = call["decision"]["event"].get("data") or {}
     result = call.get("result")
@@ -693,15 +706,17 @@ def _call_outcome(call, calls, held_results=None, final_missing=False):
         return "rejected: never ran"
     if decision.get("decision") == "ask" and approval is None:
         if final_missing:
-            return "no answer recorded yet (run not finalized in what was checked)"
+            return "no answer recorded yet, run not finalized in what was checked"
         return "unanswered: never ran"
+    if approval == "approve" and approved_retry_outside:
+        return "approved; its retry is outside what was checked"
     if approval in ("expired", "abandoned", "revoked"):
         return f"{approval}: never ran"
     return "no result"
 
 
 def _data_report(runs, opened, content_requested, unread_reasons=None,
-                 content_read=None):
+                 content_read=None, approved_retries_outside=None):
     """The --data object from verified runs already read and checked by build."""
     if content_read is None:
         content_read = content_requested
@@ -732,6 +747,7 @@ def _data_report(runs, opened, content_requested, unread_reasons=None,
             truncated |= d.get("truncated") is True
 
         calls = _calls(records)
+        outside_approvals = (approved_retries_outside or {}).get(key, set())
         held_results = _held_results(calls)
         file_calls, fetch_calls, shell_calls, other_calls = [], [], 0, 0
         for call in calls.values():
@@ -766,7 +782,9 @@ def _data_report(runs, opened, content_requested, unread_reasons=None,
                 if body is None:
                     unread += 1
                     continue
-                outcome = _call_outcome(call, calls, held_results, final_missing)
+                outcome = _call_outcome(
+                    call, calls, held_results, final_missing,
+                    call["seq"] in outside_approvals)
                 for value in extract(tool, body):
                     extra = value if isinstance(value, dict) else {field: value}
                     name_key = (extra.get(field), extra.get("unreadable", False))
@@ -853,10 +871,39 @@ def _data_coverage(records, since, until):
     """Final, observer-loss and approval context outside the window for the data page."""
     return [record for record in records
             if (record["event"]["type"] == "run.final" or
-                record["event"]["type"] == "approval" or
+                record["event"]["type"] in ("approval", "approval.request") or
                 record["event"]["type"] == "capture.gap" and
                 (record["event"].get("data") or {}).get("kind") == "observer_lost")
             and not since <= ts_seconds(record["event"]["ts"]) < until]
+
+
+def _approved_retries_outside(records, until):
+    """Held-call run seqs whose consumed retry or retry result is at or after `until`."""
+    from .why.import_v2 import held_calls
+    calls = _calls(records)
+    folds, _ = held_calls(records)
+    outside = set()
+
+    def cut(record):
+        return record is not None and ts_seconds(record["event"]["ts"]) >= until
+
+    by_seq = {record["event"]["run_seq"]: record for record in records}
+    for retry_seq, held_seq in folds.items():
+        call = calls.get(held_seq) or {}
+        if cut(by_seq.get(retry_seq)) or cut(call.get("result")):
+            outside.add(held_seq)
+
+    for held in calls.values():
+        ran_by = (held.get("approval") or {}).get("ran_by")
+        if not ran_by:
+            continue
+        held_id = _call_id(held["decision"])
+        retry = next((call for call in calls.values()
+                      if _call_id(call["decision"]) == ran_by
+                      and (call.get("approval") or {}).get("retry_of") == held_id), None)
+        if retry and (cut(retry["decision"]) or cut(retry.get("result"))):
+            outside.add(held["seq"])
+    return outside
 
 
 def _data_content_records(records):
@@ -920,6 +967,7 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
                                              cfg.get("data_dir") and os.path.join(cfg["data_dir"], "policies")))
     rules, waits, alerts, unread, hold_examples = {}, [], [], collections.Counter(), {}
     work_runs, data_runs = [], []
+    approved_retries_outside = {}
     totals = {k: collections.Counter() for k in ("decisions", "holds", "answered", "gaps", "retries")}
     words, first_ts = {}, None   # first_ts: the first record in the window, of any run
     outages = collections.Counter()   # the hooks' accounts of signer outages: windows, events, windows that failed their check
@@ -998,6 +1046,7 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
                 if data:
                     data_runs.append((key, row["agent"], row["identity"],
                                       mine + _data_coverage(records, since, until)))
+                    approved_retries_outside[key] = _approved_retries_outside(records, until)
                 first_ts = min([first_ts or until] + [ts_seconds(x["event"]["ts"]) for x in mine[:1]])
                 outcomes = {}   # each hold's: what it came to
                 rv = view.review(mine, rep, "verified", outcomes)
@@ -1125,7 +1174,8 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
     if data:
         result["data"] = _data_report(data_runs, args, data_content,
                                       unread_reasons,
-                                      bool(content) and data_content)
+                                      bool(content) and data_content,
+                                      approved_retries_outside)
         result["data"]["not_listed"] = [x["run_id"] for x in runs if x["verdict"] != "verified"]
     return result
 
@@ -1532,17 +1582,50 @@ def _wrapped(lines, whole=()):
     return out
 
 
+def _middle_escaped(value, width, mark="…"):
+    """Escape and middle-cut text without cutting one displayed escape sequence."""
+    pieces = [_escaped(char) for char in str(value)]
+    if sum(map(len, pieces)) <= width:
+        return "".join(pieces)
+    keep = width - len(mark)
+    left, right = [], []
+    left_width = (keep + 1) // 2
+    used = 0
+    for piece in pieces:
+        if used + len(piece) > left_width:
+            break
+        left.append(piece)
+        used += len(piece)
+    remaining = keep - used
+    used = 0
+    for piece in reversed(pieces[len(left):]):
+        if used + len(piece) > remaining:
+            break
+        right.append(piece)
+        used += len(piece)
+    return "".join(left) + mark + "".join(reversed(right))
+
+
 def _data_run_header(row):
     """A run header whose untrusted agent and identity fit an 80-column terminal."""
-    fixed = f"run {row['run']}  "
-    if len(fixed) > 76:
-        fixed = middle(fixed, 76, "…")
+    agent = str(row.get("agent") or "?")
+    identity = str(row.get("identity") or "?")
+    agent_length = len(_escaped(agent))
+    identity_length = len(_escaped(identity))
+    minimum_agent = min(agent_length, 12)
+    fixed_text = f"run {row['run']}  "
+    fixed_length = len(_escaped(fixed_text))
+    minimum_fixed = min(fixed_length, 12)
+    identity_reserved = min(identity_length,
+                            max(1, 80 - minimum_agent - 2 - minimum_fixed))
+    fixed = _middle_escaped(
+        fixed_text, min(fixed_length, max(1, 80 - minimum_agent - 2 - identity_reserved)))
     left = 80 - len(fixed)
-    agent = row.get("agent") or "?"
-    agent_width = min(24, len(agent), max(1, left - 8 - 2))
+    identity_width = min(identity_length, max(1, left - minimum_agent - 2))
+    agent_width = min(24, agent_length, max(1, left - identity_width - 2))
     identity_width = max(1, left - agent_width - 2)
-    return fixed + middle(agent, agent_width, "…") + "  " + \
-        middle(row.get("identity") or "?", identity_width, "…")
+    return fixed + _middle_escaped(agent, agent_width) + "  " + \
+        _middle_escaped(identity, identity_width)
 
 
 def _name_suffix(name):
@@ -1638,14 +1721,17 @@ def data_text(rep):
             out.append((f"  hosts seen (reported by {seen['reported_by']}; {note}):"
                         if seen["hosts"] else f"  hosts seen: {note}"))
         elif coverage == "none":
-            out.append("  hosts seen: not observed (no egress observer or sensor in this run)")
+            out.append("  hosts seen: not observed (the run's final record names no egress observer or sensor "
+                       "coverage)")
         elif not seen["hosts"]:
             out.append("  hosts seen: none observed (an egress observer covered this run)")
         else:
             out.append("  hosts seen:")
         if seen["hosts"]:
-            out += [f"    {x['host']} ({_seen_count(x)})"
-                    for x in seen["hosts"]]
+            for item in seen["hosts"]:
+                line = f"    {item['host']} ({_seen_count(item)})"
+                out.append(line)
+                whole.append(line)
 
         hosts = row["hosts_named"]
         label = "  hosts the agent's fetch tools named (asked, not seen):"
@@ -1660,14 +1746,17 @@ def data_text(rep):
             out.append(label)
             for name in hosts["names"]:
                 value = name["host"] or "a URL with no readable host"
-                out.append(f"    {value}{_name_suffix(name)}")
+                line = f"    {value}{_name_suffix(name)}"
+                out.append(line)
+                whole.append(line)
         if hosts["names"] is not None and hosts["unread"]:
             out.append(f"    {hosts['unread']:,} not read: {hosts['why']}")
         omitted = row["unlisted_calls"]
-        out.append(f"  not listed from this run: {omitted['shell_calls']:,} shell call"
-                   f"{'s' * (omitted['shell_calls'] != 1)} and {omitted['other_calls']:,} other tool call"
-                   f"{'s' * (omitted['other_calls'] != 1)} (MCP and other non-file, non-fetch tools); "
-                   "their paths and hosts were not read")
+        if omitted["shell_calls"] or omitted["other_calls"]:
+            out.append(f"  not listed from this run: {omitted['shell_calls']:,} shell call"
+                       f"{'s' * (omitted['shell_calls'] != 1)} and {omitted['other_calls']:,} other tool call"
+                       f"{'s' * (omitted['other_calls'] != 1)} (MCP and other non-file, non-fetch tools); "
+                       "their paths and hosts were not read")
 
     out += [f"Note: {note}" for note in rep["notes"]]
     out += ["", *_integrity_lines(rep)]

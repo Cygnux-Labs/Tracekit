@@ -1656,6 +1656,7 @@ class DataPage(unittest.TestCase):
                      "  hosts seen: coverage was not recorded when this run was finalized",
                      "  hosts the agent's fetch tools named (asked, not seen): none (this run used no fetch tool)"):
             self.assertIn(line.strip(), quiet_words)
+        self.assertNotIn("not listed from this run:", quiet_page)
         failed = _rep(runs=[{"run_id": "bad", "verdict": "failed", "state": None, "agent": "codex",
                              "detail": "signature failed"}])
         failed["data"] = {"content_read": False, "runs": [], "not_listed": ["bad"]}
@@ -1705,6 +1706,73 @@ class DataPage(unittest.TestCase):
             {"host": "collect.example", "unreadable": False},
             {"host": "allowed.example", "unreadable": False},
             {"host": None, "unreadable": True}])
+
+    def test_fetch_host_names_apply_the_signer_host_rule(self):
+        d = tmpdir(self)
+
+        def setup(signer, rpc):
+            registered = rpc("register_run", {"agent": {"name": "codex"}})
+            run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+            for seq, url in enumerate(("not a url at all", "a" * 254, "[2001:db8::1]",
+                                       "https://bücher.de/x")):
+                decided = rpc("decide", {**run, "stream": "hook", "client_seq": seq * 2,
+                                         "tool_call_id": f"fetch-{seq}", "tool": "WebFetch",
+                                         "args": {"url": url}, "args_source": "parsed"})
+                rpc("complete", {**run, "stream": "hook", "client_seq": seq * 2 + 1,
+                                 "tool_call_id": f"fetch-{seq}", "status": "ok",
+                                 "decision_id": decided["decision_id"],
+                                 "args_digest": canon.event_hash({
+                                     "tool": "WebFetch", "args": {"url": url}})})
+            rpc("close_run", run)
+
+        def inspect(signer, ident):
+            from tracekit.why.signed import vault_content
+            client = types.SimpleNamespace(content_get=lambda req: signer.call(ident, "content_get", req))
+
+            def content(run_id, records):
+                return {seq: body for seq, body, opened in
+                        vault_content(client, records, "tracekit report") if opened}
+
+            return weekly.build({"data_dir": d}, time.time() - 86400, time.time() + 60,
+                                content=content, data=True, data_content=True)
+
+        rep = _write_store(d, setup, dev_content=True, inspect_fn=inspect)
+        hosts = rep["data"]["runs"][0]["hosts_named"]
+        self.assertEqual(hosts["calls"], 4)
+        names = hosts["names"]
+        self.assertEqual([x["host"] for x in names],
+                         [None, "[2001:db8::1]", "xn--bcher-kva.de"])
+        self.assertEqual(names[0]["outcomes"], ["ran"])
+        page = weekly.data_text(rep)
+        self.assertIn("a URL with no readable host", page)
+        self.assertNotIn("not a url at all", page)
+        self.assertNotIn("a" * 254, page)
+        self.assertIn("xn--bcher-kva.de", page)
+        self.assertEqual(weekly._named_hosts("WebFetch", {
+            "url": "https://\ud800.example/x"}),
+            [{"host": None, "unreadable": True}])
+
+    def test_long_host_names_stay_whole_in_named_and_seen_lists(self):
+        key = ("default", "r")
+        host = "h" * 56 + "." + "i" * 55 + ".example"
+        records = [
+            v2rec(1, "policy.decision", {
+                "tool_use_id": "fetch", "decision_id": "d1",
+                "tool": "WebFetch", "decision": "allow"}),
+            v2rec(2, "tool.result", {
+                "tool_use_id": "fetch", "decision_id": "d1", "ok": True}),
+            v2rec(3, "effect.observed", {"kind": "net", "host": host}),
+            v2rec(4, "run.final", {"matrix": {
+                "network": {"status": "observed", "layers": ["egress"]}}})]
+        row = weekly._data_report(
+            [(key, "codex", "person", records)],
+            {(key, 1): {"url": f"https://{host}/private"}}, True)["runs"][0]
+        rep = _rep(runs=[{"run_id": "r", "verdict": "verified",
+                          "state": "final", "agent": "codex"}])
+        rep["data"] = {"content_read": True, "runs": [row], "not_listed": []}
+        lines = weekly.data_text(rep).splitlines()
+        self.assertIn(f"    {host}", lines)
+        self.assertIn(f"    {host} (1 report)", lines)
 
     def test_file_alias_uses_canonical_glob_keys(self):
         self.assertIn("glob", weekly.FILE_TOOLS)
@@ -1824,6 +1892,18 @@ class DataPage(unittest.TestCase):
         self.assertEqual(row["hosts_seen"]["coverage"], "observed")
         self.assertTrue(row["hosts_seen"]["observed"])
 
+    def test_unobserved_network_names_only_the_final_records_coverage(self):
+        key = ("default", "r")
+        row = weekly._data_report(
+            [(key, "codex", "person", [v2rec(1, "run.final", {"matrix": {
+                "network": {"status": "not_observed"}}})])], {}, False)["runs"][0]
+        rep = _rep(runs=[{"run_id": "r", "verdict": "verified",
+                          "state": "final", "agent": "codex"}])
+        rep["data"] = {"content_read": False, "runs": [row], "not_listed": []}
+        page = " ".join(weekly.data_text(rep).split())
+        self.assertIn("not observed (the run's final record names no egress observer or sensor coverage)", page)
+        self.assertNotIn("no egress observer or sensor in this run", page)
+
     def test_per_run_counts_calls_whose_paths_and_hosts_are_not_listed(self):
         key = ("default", "r")
         records = [
@@ -1853,8 +1933,26 @@ class DataPage(unittest.TestCase):
         self.assertNotIn("…", header)
         self.assertLessEqual(len(header), 80)
         crowded = weekly._data_run_header({
-            "run": "b" * 52, "agent": "a-very-long-agent-name", "identity": "uid:1000 (attested)"})
+            "run": "b" * 52, "agent": "a" * 30, "identity": "uid:1000 (attested)"})
+        self.assertIn("uid:1000 (attested)", crowded)
         self.assertLessEqual(len(crowded), 80)
+        escaped = weekly._data_run_header({
+            "run": "r", "agent": "agent\x00with\u202ename", "identity": "uid:1000 (attested)"})
+        self.assertIn("uid:1000 (attested)", escaped)
+        self.assertLessEqual(len(escaped), 80)
+        spiffe = weekly._data_run_header({
+            "run": "f3cb", "agent": "short-agent",
+            "identity": "spiffe://example.org/" + "production/" * 8 + "sa/agent-runner"})
+        self.assertIn("short-agent", spiffe)
+        self.assertLessEqual(len(spiffe), 80)
+        controls = weekly._data_run_header({
+            "run": "f3cb", "agent": "\u202e" * 30, "identity": "uid:1000 (attested)"})
+        self.assertIn("uid:1000 (attested)", controls)
+        self.assertLessEqual(len(controls), 80)
+        before_ellipsis = controls.split("…", 1)[0]
+        self.assertNotRegex(before_ellipsis, r"(?:\\u[0-9a-f]{0,3}|\\x[0-9a-f]?)$")
+        agent_fragment = controls.split("  ")[1]
+        self.assertRegex(agent_fragment, r"^(?:\\u[0-9a-f]{4})*…(?:\\u[0-9a-f]{4})*$")
 
     def test_seen_host_without_connection_count_is_labelled_as_reports(self):
         key = ("default", "r")
@@ -2400,7 +2498,10 @@ def _write_store(data_dir, setup_fn, *, policy=None, approvals=None, authorize=N
     eng = svc.load_policy(policy) if policy else None
     app = {"self_approval": "allow"} if approvals is None else approvals
     vault = svc.dev_content() if dev_content else {}
-    allowed = {**vault.get("authorize", {}), **(authorize or {})} or None
+    allowed = {**vault.get("authorize", {}),
+               **({"uid:501": sorted(svc.DEFAULT_GRANTS | {svc.CONTENT_READ})}
+                  if dev_content else {}),
+               **(authorize or {})} or None
     with contextlib.closing(svc.SignerService(data_dir, policy=eng, grace_s=grace_s,
                                               approvals=app, authorize=allowed,
                                               **({"content": vault["content"]} if vault else {}))) as signer:
@@ -2713,8 +2814,8 @@ ask:
         page = " ".join(weekly.data_text(rep).split())
         self.assertIn("coverage is not known yet (no final record for this run in what was checked; "
                       "the run may still be open)", page)
-        self.assertIn("waiting.example (asked, no answer recorded yet "
-                      "(run not finalized in what was checked))", page)
+        self.assertIn("waiting.example (asked, no answer recorded yet, "
+                      "run not finalized in what was checked)", page)
 
     def test_approval_after_until_is_used_before_calling_a_hold_unanswered(self):
         d = tmpdir(self)
@@ -2754,6 +2855,229 @@ ask:
         page = " ".join(weekly.data_text(rep).split())
         self.assertIn("answered.example (asked, rejected: never ran)", page)
         self.assertNotIn("no answer recorded yet", page)
+
+    def test_approved_retry_after_until_is_named_as_outside_what_was_checked(self):
+        d = tmpdir(self)
+        policy = os.path.join(d, "policy.yaml")
+        with open(policy, "w", encoding="utf-8") as f:
+            f.write("""description: approved retry outside report window
+tools: {WebFetch: http}
+ask:
+  - {id: T-FETCH, tool: WebFetch, pattern: '^', reason: fetch}
+""")
+        cutoff = time.time() + 10
+
+        def stamp(offset):
+            return datetime.datetime.fromtimestamp(
+                cutoff + offset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+
+        def at(offset, rpc, method, fields):
+            with mock.patch("tracekit.signer.pipeline.now_ts", return_value=stamp(offset)):
+                return rpc(method, fields)
+
+        def setup(signer, rpc):
+            registered = rpc("register_run", {"agent": {"name": "codex"}})
+            run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+            args = {"url": "https://approved.example/private"}
+            at(-3, rpc, "decide", {**run, "stream": "hook", "client_seq": 0,
+                                    "tool_call_id": "held", "tool": "WebFetch", "args": args,
+                                    "args_source": "parsed"})
+            aid = at(-2, rpc, "approval_request", {
+                **run, "tool_call_id": "held"})["approval_id"]
+            at(1, rpc, "approval_decide", {"approval_id": aid, "decision": "approve"})
+            retry = at(2, rpc, "decide", {**run, "stream": "hook", "client_seq": 1,
+                                           "tool_call_id": "retry", "tool": "WebFetch", "args": args,
+                                           "args_source": "parsed"})
+            at(3, rpc, "approval_request", {**run, "tool_call_id": "retry"})
+            consumed = at(4, rpc, "approval_consume", {
+                **run, "tool_call_id": "retry", "tool": "WebFetch", "args_source": "raw",
+                "args": json.dumps(args, separators=(",", ":")), "approval_id_hint": aid})
+            self.assertTrue(consumed["ok"], consumed)
+            at(5, rpc, "complete", {**run, "stream": "hook", "client_seq": 2,
+                                     "tool_call_id": "retry", "status": "ok",
+                                     "decision_id": retry["decision_id"],
+                                     "args_digest": canon.event_hash({"tool": "WebFetch", "args": args})})
+            at(6, rpc, "close_run", run)
+            with mock.patch("tracekit.signer.pipeline.now_ts", return_value=stamp(7)):
+                signer.sweep(time.monotonic() + 3601)
+
+        def inspect(signer, ident):
+            from tracekit.why.signed import vault_content
+            client = types.SimpleNamespace(content_get=lambda req: signer.call(ident, "content_get", req))
+
+            def content(run_id, records):
+                return {seq: body for seq, body, opened in
+                        vault_content(client, records, "tracekit report") if opened}
+
+            return weekly.build({"data_dir": d, "policy": policy}, time.time() - 86400,
+                                cutoff, content=content, data=True, data_content=True)
+
+        rep = _write_store(d, setup, policy=policy, dev_content=True, grace_s=3600,
+                           inspect_fn=inspect)
+        page = " ".join(weekly.data_text(rep).split())
+        self.assertIn("approved.example (asked, approved; its retry is outside what was checked)", page)
+
+    def test_in_window_approval_with_retry_after_until_is_named_as_outside(self):
+        d = tmpdir(self)
+        policy = os.path.join(d, "policy.yaml")
+        with open(policy, "w", encoding="utf-8") as f:
+            f.write("""description: retry outside report window
+tools: {WebFetch: http}
+ask:
+  - {id: T-FETCH, tool: WebFetch, pattern: '^', reason: fetch}
+""")
+        cutoff = time.time() + 10
+
+        def stamp(offset):
+            return datetime.datetime.fromtimestamp(
+                cutoff + offset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+
+        def at(offset, rpc, method, fields):
+            with mock.patch("tracekit.signer.pipeline.now_ts", return_value=stamp(offset)):
+                return rpc(method, fields)
+
+        def setup(signer, rpc):
+            registered = rpc("register_run", {"agent": {"name": "codex"}})
+            run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+            args = {"url": "https://in-window-approval.example/private"}
+            at(-3, rpc, "decide", {**run, "stream": "hook", "client_seq": 0,
+                                    "tool_call_id": "held", "tool": "WebFetch", "args": args,
+                                    "args_source": "parsed"})
+            aid = at(-2, rpc, "approval_request", {
+                **run, "tool_call_id": "held"})["approval_id"]
+            at(-1, rpc, "approval_decide", {"approval_id": aid, "decision": "approve"})
+            retry = at(1, rpc, "decide", {**run, "stream": "hook", "client_seq": 1,
+                                           "tool_call_id": "retry", "tool": "WebFetch", "args": args,
+                                           "args_source": "parsed"})
+            at(2, rpc, "approval_request", {**run, "tool_call_id": "retry"})
+            consumed = at(3, rpc, "approval_consume", {
+                **run, "tool_call_id": "retry", "tool": "WebFetch", "args_source": "raw",
+                "args": json.dumps(args, separators=(",", ":")), "approval_id_hint": aid})
+            self.assertTrue(consumed["ok"], consumed)
+            at(4, rpc, "complete", {**run, "stream": "hook", "client_seq": 2,
+                                     "tool_call_id": "retry", "status": "ok",
+                                     "decision_id": retry["decision_id"],
+                                     "args_digest": canon.event_hash({"tool": "WebFetch", "args": args})})
+            at(5, rpc, "close_run", run)
+            with mock.patch("tracekit.signer.pipeline.now_ts", return_value=stamp(6)):
+                signer.sweep(time.monotonic() + 3601)
+
+        def inspect(signer, ident):
+            from tracekit.why.signed import vault_content
+            client = types.SimpleNamespace(content_get=lambda req: signer.call(ident, "content_get", req))
+
+            def content(run_id, records):
+                return {seq: body for seq, body, opened in
+                        vault_content(client, records, "tracekit report") if opened}
+
+            return weekly.build({"data_dir": d, "policy": policy}, time.time() - 86400,
+                                cutoff, content=content, data=True, data_content=True)
+
+        rep = _write_store(d, setup, policy=policy, dev_content=True, grace_s=3600,
+                           inspect_fn=inspect)
+        page = " ".join(weekly.data_text(rep).split())
+        self.assertIn("in-window-approval.example (asked, approved; its retry is outside what was checked)", page)
+
+    def test_approved_hold_with_only_post_until_final_does_not_claim_a_retry(self):
+        d = tmpdir(self)
+        policy = os.path.join(d, "policy.yaml")
+        with open(policy, "w", encoding="utf-8") as f:
+            f.write("""description: no retry outside report window
+tools: {WebFetch: http}
+ask:
+  - {id: T-FETCH, tool: WebFetch, pattern: '^', reason: fetch}
+""")
+        cutoff = time.time() + 10
+
+        def stamp(offset):
+            return datetime.datetime.fromtimestamp(
+                cutoff + offset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+
+        def at(offset, rpc, method, fields):
+            with mock.patch("tracekit.signer.pipeline.now_ts", return_value=stamp(offset)):
+                return rpc(method, fields)
+
+        def setup(signer, rpc):
+            registered = rpc("register_run", {"agent": {"name": "codex"}})
+            run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+            at(-3, rpc, "decide", {**run, "stream": "hook", "client_seq": 0,
+                                    "tool_call_id": "held", "tool": "WebFetch",
+                                    "args": {"url": "https://never-retried.example/private"},
+                                    "args_source": "parsed"})
+            aid = at(-2, rpc, "approval_request", {
+                **run, "tool_call_id": "held"})["approval_id"]
+            at(-1, rpc, "approval_decide", {"approval_id": aid, "decision": "approve"})
+            at(5, rpc, "close_run", run)
+            with mock.patch("tracekit.signer.pipeline.now_ts", return_value=stamp(6)):
+                signer.sweep(time.monotonic() + 3601)
+
+        def inspect(signer, ident):
+            from tracekit.why.signed import vault_content
+            client = types.SimpleNamespace(content_get=lambda req: signer.call(ident, "content_get", req))
+
+            def content(run_id, records):
+                return {seq: body for seq, body, opened in
+                        vault_content(client, records, "tracekit report") if opened}
+
+            return weekly.build({"data_dir": d, "policy": policy}, time.time() - 86400,
+                                cutoff, content=content, data=True, data_content=True)
+
+        rep = _write_store(d, setup, policy=policy, dev_content=True, grace_s=3600,
+                           inspect_fn=inspect)
+        page = " ".join(weekly.data_text(rep).split())
+        self.assertIn("never-retried.example (asked, no result)", page)
+        self.assertNotIn("never-retried.example (asked, approved; its retry is outside what was checked)", page)
+
+    def test_approval_request_after_until_still_owns_its_decision(self):
+        d = tmpdir(self)
+        policy = os.path.join(d, "policy.yaml")
+        with open(policy, "w", encoding="utf-8") as f:
+            f.write("""description: approval request outside report window
+tools: {WebFetch: http}
+ask:
+  - {id: T-FETCH, tool: WebFetch, pattern: '^', reason: fetch}
+""")
+        cutoff = time.time() + 10
+
+        def stamp(offset):
+            return datetime.datetime.fromtimestamp(
+                cutoff + offset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+
+        def at(offset, rpc, method, fields):
+            with mock.patch("tracekit.signer.pipeline.now_ts", return_value=stamp(offset)):
+                return rpc(method, fields)
+
+        def setup(signer, rpc):
+            registered = rpc("register_run", {"agent": {"name": "codex"}})
+            run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+            at(-1, rpc, "decide", {**run, "stream": "hook", "client_seq": 0,
+                                    "tool_call_id": "held", "tool": "WebFetch",
+                                    "args": {"url": "https://late-request.example/private"},
+                                    "args_source": "parsed"})
+            aid = at(1, rpc, "approval_request", {
+                **run, "tool_call_id": "held"})["approval_id"]
+            at(30, rpc, "approval_decide", {"approval_id": aid, "decision": "approve"})
+            at(59, rpc, "close_run", run)
+            with mock.patch("tracekit.signer.pipeline.now_ts", return_value=stamp(60)):
+                signer.sweep(time.monotonic() + 3601)
+
+        def inspect(signer, ident):
+            from tracekit.why.signed import vault_content
+            client = types.SimpleNamespace(content_get=lambda req: signer.call(ident, "content_get", req))
+
+            def content(run_id, records):
+                return {seq: body for seq, body, opened in
+                        vault_content(client, records, "tracekit report") if opened}
+
+            return weekly.build({"data_dir": d, "policy": policy}, time.time() - 86400,
+                                cutoff, content=content, data=True, data_content=True)
+
+        rep = _write_store(d, setup, policy=policy, dev_content=True, grace_s=3600,
+                           inspect_fn=inspect)
+        page = " ".join(weekly.data_text(rep).split())
+        self.assertIn("late-request.example (asked, no result)", page)
+        self.assertNotIn("late-request.example (asked, approved; its retry is outside what was checked)", page)
+        self.assertNotIn("unanswered: never ran", page)
 
     def test_final_without_matrix_says_coverage_was_not_recorded(self):
         key = ("default", "imported")

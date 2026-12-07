@@ -868,10 +868,10 @@ changed paths and tool arguments are kept in the content vault, so without `--co
 and says their names are kept privately. With `--content` on the dev store or `--data-dir`, it opens those names and
 each read adds a signed `content.accessed` record. It never prints file contents, command arguments, URL paths,
 queries or userinfo. Shell commands, MCP calls and other non-file, non-fetch tools are not parsed for paths or hosts;
-the page counts those unlisted calls per run. `not observed` is reserved for a finalized run whose checked records
-have neither a network report nor confirmed coverage. If no final record for the run is present in what was checked,
-coverage is not known yet and the run may still be open; a final record without a matrix says coverage was not
-recorded.
+when a run has those unlisted calls, the page counts them on a per-run line. `not observed` is reserved for a
+finalized run whose checked records have neither a network report nor confirmed coverage. If no final record for the
+run is present in what was checked, coverage is not known yet and the run may still be open; a final record without a
+matrix says coverage was not recorded.
 
 From the `tracekit demo --server --keep` store (one scripted run, six calls), read with
 `--data-dir` and `--content`:
@@ -887,7 +887,8 @@ run f3cbfa29d9e4352bcd252c59187e1a0d  demo-server  uid:501 (attested)
   files changed (hook's report): none reported
   paths the agent's file tools named (asked, not seen): none (this run used no
   file tool)
-  hosts seen: not observed (no egress observer or sensor in this run)
+  hosts seen: not observed (the run's final record names no egress observer or
+  sensor coverage)
   hosts the agent's fetch tools named (asked, not seen):
     collect.attacker.example (asked, rejected: never ran)
   not listed from this run: 5 shell calls and 0 other tool calls (MCP and other
