@@ -480,8 +480,9 @@ def _parser():
     p.add_argument("rest", nargs=argparse.REMAINDER)
     p = sub.add_parser("graph", help="what agents did across verified bundles: `graph build|query|verify`", add_help=False)
     p.add_argument("rest", nargs=argparse.REMAINDER)
-    p = sub.add_parser("proof", help="short Markdown summary of one or more verified v2 runs for a pull request: "
-                       "commands, changed files, checks, said against did (--run, --commits, --out, --json)",
+    p = sub.add_parser("proof", help="graded card of what one or more verified v2 runs did, for a pull request: ask, "
+                       "scope, tests, people, record, policy; a packet a reviewer's CI verifies on its own "
+                       "(--commits, --packet-out, --packet, --fail-on, --junit)",
                        add_help=False)
     p.add_argument("rest", nargs=argparse.REMAINDER)
     p = sub.add_parser("report", help="what the agents did this week, on one page, from the v2 signer's store: runs, "
@@ -1004,7 +1005,26 @@ def _run(a):
         from . import install
         from .sdk import autospawn
         status, other, helper = 0, None, None
-        if install.HELPER_PLATFORM:   # no helper elsewhere, and Windows has no fcntl to import it with
+        if install.WINDOWS_HOOK_HELPER:
+            from .integrations import hook_windows_pipe
+            try:
+                run = autospawn.runtime_dir(create=False)
+            except (OSError, autospawn.SignerUnavailable):   # no runtime dir: none runs
+                run = None
+            if run is not None:
+                try:
+                    helper = hook_windows_pipe.stop(run)
+                except hook_windows_pipe.UnverifiedListener as e:
+                    print(f"tracekit: {e}; no unverified process was signalled", file=sys.stderr)
+                    status = 1
+                except hook_windows_pipe.Hung as e:
+                    print(f"tracekit: {e}; an accepted hook call may still be finishing; signer shutdown continues",
+                          file=sys.stderr)
+                    status = 1
+                except OSError as e:
+                    print(f"tracekit: could not verify or stop the Windows hook helper: {e}", file=sys.stderr)
+                    status = 1
+        elif install.HELPER_PLATFORM:
             from .integrations import hook_helper
             try:
                 run = autospawn.runtime_dir(create=False)

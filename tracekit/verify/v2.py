@@ -271,6 +271,7 @@ def _openshell_policy(rep, events):
 
 _WS_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _WS_COMMIT = re.compile(r"hmac-sha256:[0-9a-f]{64}")
+_WS_HEAD = re.compile(r"(?:[0-9a-f]{40}|\(initial\))")   # the repository HEAD the hook's look saw (format 1.9, optional)
 _WS_OPS = ("created", "modified", "deleted")
 MAX_WORKSPACE_CHANGES = 200   # the changes one workspace.effect record lists; `more` counts the rest
 
@@ -286,7 +287,8 @@ def _workspace_shape(e):
             and _WS_ID.fullmatch(d["tool_call_id"]) and d.get("source") == "hook" and d.get("scan") in ("git", "walk")
             and isinstance(d.get("changes"), list) and len(d["changes"]) <= MAX_WORKSPACE_CHANGES
             and isinstance(d.get("salt_id"), str) and type(d.get("truncated")) is bool
-            and all(type(d.get(k)) is int and d[k] >= 0 for k in ("more", "elapsed_ms"))):
+            and all(type(d.get(k)) is int and d[k] >= 0 for k in ("more", "elapsed_ms"))
+            and ("head" not in d or isinstance(d["head"], str) and _WS_HEAD.fullmatch(d["head"]))):
         return None
     for c in d["changes"]:
         if not (isinstance(c, dict) and set(c) <= {"op", "path_commitment", "size", "digest_commitment"}
@@ -1215,8 +1217,34 @@ def _verify(rep, manifest, files, trust, v1_ledger, v1_key, monitor_reports, rev
     certs, revoked, revoked_records, issued = {}, {}, [], {}   # kid -> certificate; kid -> last valid seq; issuer names
     revocations = _revocations(rep, trust, revocations)
 
+    key_cache = None
+
     def keys_at(seq):
-        return [k["spki"] for k in timeline.values() if k["from"] <= seq and (k["until"] is None or seq <= k["until"])]
+        nonlocal key_cache
+        if key_cache is not None and type(seq) is int:
+            lo, hi, cmap = key_cache
+            if (lo is None or lo <= seq) and (hi is None or seq <= hi):
+                return cmap
+        if type(seq) is not int:
+            return {crypto.spki_kid(k["spki"]): k["spki"] for k in timeline.values()
+                    if k["from"] <= seq and (k["until"] is None or seq <= k["until"])}
+        lo, hi, cmap = None, None, {}
+        for k in timeline.values():
+            f, u = k["from"], k["until"]
+            if f <= seq and (u is None or seq <= u):
+                cmap[crypto.spki_kid(k["spki"])] = k["spki"]
+                if lo is None or f > lo:
+                    lo = f
+                if u is not None and (hi is None or u < hi):
+                    hi = u
+            elif f > seq:
+                if hi is None or f - 1 < hi:
+                    hi = f - 1
+            elif u is not None and u < seq:
+                if lo is None or u + 1 > lo:
+                    lo = u + 1
+        key_cache = (lo, hi, cmap)
+        return cmap
 
     last = -1
     for r in key_records:
@@ -1253,8 +1281,10 @@ def _verify(rep, manifest, files, trust, v1_ledger, v1_key, monitor_reports, rev
                 key_problems.append(f"seq {e['seq']}: retires an unknown key")
             else:
                 timeline[e["data"]["kid"]]["until"] = e["data"]["last_seq"]
-        check_record(r, keys_at(e["seq"]) + [k["spki"] for k in declared.values()], key_problems)
+        check_record(r, {**keys_at(e["seq"]), **{crypto.spki_kid(k["spki"]): k["spki"] for k in declared.values()}},
+                     key_problems)
         timeline.update(declared)
+        key_cache = None
 
     # the runs: one, or with a run-set any number; each in one file or in parts
     names = run_files(files)

@@ -12,6 +12,7 @@ looked at. Paths and digests only leave this module: a file's content never does
 """
 import hashlib
 import os
+import re
 import stat
 import subprocess
 import time
@@ -23,7 +24,8 @@ READ_CAP = 8 << 20   # bytes hashed for one call in all
 BUDGET_S = 0.1   # seconds git or a walk may take for one look: past it the look is cut and the report says truncated
 HASH_S = 0.02   # seconds the changed files' hashing may take after a call
 GIT = ("git", "-c", "core.untrackedCache=false")
-STATUS = ("status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignored=matching", "--no-renames")
+STATUS = ("status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignored=matching", "--no-renames")
+HEAD = re.compile(r"(?:[0-9a-f]{40}|\(initial\))\Z")   # `# branch.oid`: the commit HEAD names, or before the first commit
 TRUE = frozenset(("true", "yes", "on", "1"))   # git's spellings of a boolean true
 _FORCED = {"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}   # git's environment: ours, with these
 
@@ -143,9 +145,10 @@ def _git(cwd, fsmonitor, *args):
 
 
 def _status(git, timeout):
-    """({path: kind}, cut) of the git status process `git` started in a work tree: kind `?` untracked, `!` ignored (a
-    directory, with its slash, when the whole of it is), `M` tracked and changed; None when git can't say in `timeout`
-    seconds from now."""
+    """({path: kind}, cut, head) of the git status process `git` started in a work tree: kind `?` untracked, `!` ignored
+    (a directory, with its slash, when the whole of it is), `M` tracked and changed; `head`: the commit its `# branch.oid`
+    header names (40 hex, or `(initial)` before the first commit), None if it names none; None when git can't say in
+    `timeout` seconds from now."""
     try:
         out, _ = git.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -154,9 +157,13 @@ def _status(git, timeout):
         return None
     if git.returncode != 0:
         return None
-    found = {}
+    found, head = {}, None
     for entry in out.split(b"\0"):
         kind = entry[:1].decode("ascii", "replace")
+        if entry.startswith(b"# branch.oid "):
+            oid = entry[13:].decode("ascii", "replace")
+            head = oid if HEAD.match(oid) else None
+            continue
         if kind in "?!" and entry:
             path = entry[2:]
         elif kind in ("1", "u"):   # "1 XY sub mH mI mW hH hI path", "u XY sub m1 m2 m3 mW h1 h2 h3 path"
@@ -164,9 +171,9 @@ def _status(git, timeout):
         else:
             continue
         if len(found) >= MAX_ENTRIES:
-            return found, True
+            return found, True, head
         found[os.fsdecode(path)] = kind
-    return found, False
+    return found, False, head
 
 
 def _walk(root, deadline):
@@ -213,8 +220,8 @@ def begin(cwd):
         if not listed:   # no work tree, or git said nothing in time: a capped walk of the folder
             scan, root = "walk", cwd
             listed = _walk(cwd, start + budget_s)
-        kinds, cut = listed
-        return {"root": root, "scan": scan, "kinds": kinds, "cut": cut,
+        kinds, cut, head = (*listed, None)[:3] if scan == "walk" else listed
+        return {"root": root, "scan": scan, "kinds": kinds, "cut": cut, "head": head,
                 "files": {p: _stat(os.path.join(root, p.rstrip("/"))) for p in kinds}}
     return finish
 
@@ -252,7 +259,8 @@ def changes(before, after, budget_s=HASH_S):
     start = time.monotonic()
     cut = before["cut"] or after["cut"]
     if before["scan"] != after["scan"]:   # a look that fell from git to a walk can't be compared with one that didn't
-        return {"scan": after["scan"], "changes": [], "more": 0, "truncated": True, "elapsed_ms": 0}
+        return {"scan": after["scan"], "changes": [], "more": 0, "truncated": True, "elapsed_ms": 0,
+                **({"head": after["head"]} if after.get("head") else {})}
     root, found = after["root"], []
     for path in sorted({*before["files"], *after["files"]}):
         was = before["files"].get(path)   # None: gone (or, not listed, a clean file: not compared)
@@ -273,6 +281,9 @@ def changes(before, after, budget_s=HASH_S):
             if digest:
                 c["digest"] = digest
         out.append(c)
-    return {"scan": after["scan"], "changes": out, "more": max(len(found) - MAX_CHANGES, 0),
-            "truncated": cut or time.monotonic() - start >= budget_s,
-            "elapsed_ms": int((time.monotonic() - start) * 1000)}
+    report = {"scan": after["scan"], "changes": out, "more": max(len(found) - MAX_CHANGES, 0),
+              "truncated": cut or time.monotonic() - start >= budget_s,
+              "elapsed_ms": int((time.monotonic() - start) * 1000)}
+    if after.get("head"):   # where the work happened: the repository's HEAD this look saw (git's `# branch.oid`)
+        report["head"] = after["head"]
+    return report

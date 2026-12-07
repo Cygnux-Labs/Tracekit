@@ -361,6 +361,7 @@ class Sender:
 
     def put(self, records):
         """Queue `records` (on the writer: never blocks)."""
+        told = []
         for r in records:
             if self.words:
                 try:
@@ -373,7 +374,9 @@ class Sender:
                 r = dict(r, said=said[1:], notice_kind=said[0])
             elif not kinds(r["event"]) & self.events:
                 continue
-            with self._wake_lock:
+            told.append(r)
+        with self._wake_lock:   # one commit's records are queued together: the sender never takes half of them
+            for r in told:
                 try:
                     self._q.put_nowait(r)
                 except queue.Full:

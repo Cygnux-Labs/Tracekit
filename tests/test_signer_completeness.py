@@ -537,7 +537,7 @@ class TestParentLink(Completeness):
     def bound(self, pid, method="register_run", **req):
         return TestConcurrentRun.bound(self, pid, method, **req)
 
-    def child(self, pid=200, above=(PARENT,), started=None, shell_started=None, **req):
+    def child(self, pid=200, above=(PARENT,), started=None, shell_started=None, known=True, **req):
         """register_run from harness process `pid`, started at `started` (default: later than any call decided so
         far; the kernel's clock is patched to read start times as Unix times), with a shell between it and each
         process in `above`, nearest first."""
@@ -545,7 +545,7 @@ class TestParentLink(Completeness):
         procs = [{"pid": 1}, me, {"pid": 150, "start_time": shell_started or me["start_time"]}, *above]
         with mock.patch.object(self.s, "_harnesses", ["claude"]), \
                 mock.patch.object(self.s, "_chain", lambda identity: procs), \
-                mock.patch.object(svc.harness_helper, "started_at", lambda start_time: start_time), \
+                mock.patch.object(svc.harness_helper, "started_at", lambda start_time: start_time if known else None), \
                 mock.patch.object(svc.harness_helper, "match", lambda ps, harnesses: (me, None)):
             return self.call("register_run", {"agent": {"name": "a"}, **req})
 
@@ -609,7 +609,7 @@ class TestParentLink(Completeness):
         self.assertEqual(self.links(self.child()), [{"basis": "ambiguous", "candidates": [
             {"run_id": parent["run_id"], "tool_call_id": "a"}, {"run_id": parent["run_id"], "tool_call_id": "b"}]}])
 
-    def test_calls_decided_after_the_child_started_cannot_have_started_it(self):
+    def test_calls_decided_after_the_child_started_cannot_have_started_it_and_a_completed_one_still_can(self):
         parent = self.bound(100)
         run = {k: parent[k] for k in ("run_id", "run_token")}
         self.shell(parent, 0, "background")   # `run_in_background`: it started the child and returned
@@ -625,7 +625,7 @@ class TestParentLink(Completeness):
                                               status="ok", args_digest=event_hash({"tool": "Bash", "args": {}})))
         after = self.child(started=started)   # `later` is open, and is not linked to
         self.assertEqual(self.links(before, after), [{"basis": "observed", "run_id": parent["run_id"],
-                                                      "tool_call_id": "background"}, None])
+                                                      "tool_call_id": "background"}] * 2)
 
     def test_a_call_decided_after_the_command_that_ran_the_child_began_is_not_its_starter(self):
         parent = self.bound(100)
@@ -636,12 +636,80 @@ class TestParentLink(Completeness):
                                               args_digest=event_hash({"tool": "Bash", "args": {}})))
         self.shell(parent, 2, "npm-test")   # decided next and still open when the codex it started registers
         began = time.time() - 30
-        starter[1]["at"] = began - 1
+        starter[1]["at"], starter[1]["done"] = began - 1, began - 0.5
         self.s.log.runs[("default", parent["run_id"])]["decisions"][
             next(d for d, c in self.s.log.runs[("default", parent["run_id"])]["decisions"].items()
                  if c["tool_call_id"] == "npm-test")]["at"] = began + 10
         child = self.child(started=began + 20, shell_started=began)   # its command began after bg, before npm-test
         self.assertEqual(self.links(child), [None])
+
+    def decided(self, parent, **times):
+        """Set the decision time (and completion time) of each call: tcid=(at, done)."""
+        run = self.s.log.runs[("default", parent["run_id"])]
+        for c in [*run["decisions"].values(), *run["calls"].values()]:
+            if c["tool_call_id"] in times:
+                c["at"], c["done"] = times[c["tool_call_id"]]
+                if c["done"] is None:
+                    del c["done"]
+
+    def finish_call(self, parent, seq, tcid):
+        run = {k: parent[k] for k in ("run_id", "run_token")}
+        did = next(d for d, c in self.s.log.runs[("default", parent["run_id"])]["decisions"].items()
+                   if c["tool_call_id"] == tcid)
+        self.bound(100, "complete", **self.ev(run, seq, tool_call_id=tcid, decision_id=did, status="ok",
+                                              args_digest=event_hash({"tool": "Bash", "args": {}})))
+
+    def test_a_call_that_ran_when_the_command_began_is_a_candidate_even_if_it_finished_at_once(self):
+        parent = self.bound(100)
+        self.shell(parent, 0, "make-test")   # a sub-agent's long run, still open
+        self.shell(parent, 1, "bg")   # `sleep 5 && codex exec`: returns at once
+        self.finish_call(parent, 2, "bg")
+        began = time.time() - 30
+        self.decided(parent, **{"make-test": (began - 100, None), "bg": (began - 1, began + 0.1)})
+        child = self.child(started=began + 5, shell_started=began)
+        self.assertEqual(self.links(child), [{"basis": "ambiguous", "candidates": [
+            {"run_id": parent["run_id"], "tool_call_id": "bg"},
+            {"run_id": parent["run_id"], "tool_call_id": "make-test"}]}])
+
+    def test_a_call_that_finished_before_the_command_began_is_not_a_candidate(self):
+        parent = self.bound(100)
+        self.shell(parent, 0, "old")   # an earlier call of a harness that keeps one shell
+        self.finish_call(parent, 1, "old")
+        self.shell(parent, 2, "now")
+        began = time.time() - 30
+        self.decided(parent, old=(began - 20, began - 10), now=(began - 1, None))
+        child = self.child(started=began + 5, shell_started=began)
+        self.assertEqual(self.links(child), [{"basis": "observed", "run_id": parent["run_id"],
+                                              "tool_call_id": "now"}])
+
+    def test_a_call_decided_within_one_clock_tick_after_the_command_began_counts_and_half_a_second_does_not(self):
+        parent = self.bound(100)
+        self.shell(parent, 0, "tick")
+        self.shell(parent, 1, "late")
+        began = time.time() - 30
+        self.decided(parent, tick=(began + svc.harness_helper.tick() / 2, None), late=(began + 0.5, None))
+        child = self.child(started=began + 5, shell_started=began)
+        self.assertEqual(self.links(child), [{"basis": "observed", "run_id": parent["run_id"],
+                                              "tool_call_id": "tick"}])
+
+    def test_an_mcp_call_is_matched_to_the_process_its_long_lived_server_started(self):
+        parent = self.bound(100)
+        self.shell(parent, 0, "ssh", tool="mcp:ssh/exec")
+        began = time.time() - 30
+        self.decided(parent, ssh=(began - 1, None))
+        # the server (160) started long ago; the process it started (150) began after the call
+        child = self.child(started=began + 5, shell_started=began, above=(
+            {"pid": 160, "start_time": began - 3600}, self.PARENT))
+        self.assertEqual(self.links(child), [{"basis": "observed", "run_id": parent["run_id"],
+                                              "tool_call_id": "ssh"}])
+
+    def test_a_start_time_the_system_cannot_tell_links_nothing(self):
+        parent = self.bound(100)
+        self.shell(parent, 0, "ls")
+        child = self.child()
+        unknown = self.child(known=False)
+        self.assertEqual(self.links(child, unknown), [{"basis": "observed", "run_id": parent["run_id"],
+                                                       "tool_call_id": "ls"}, None])
 
     def test_no_open_shell_call_or_no_parent_above_is_no_link(self):
         parent = self.bound(100)

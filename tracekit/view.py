@@ -77,7 +77,7 @@ from urllib.parse import urlencode, urlsplit
 from . import observe
 from .core import one_line
 from .signer.notice import APPS
-from . import findings_text, findings_v2, fleet, grants, lessons, otel_agents, parsers, spool
+from . import findings_text, findings_v2, fleet, grants, lessons, otel_agents, parsers, spool, taskfit
 from .bundle_v2 import bundle, export
 from .format import checkpoint
 from .format.records import RecordSigner
@@ -109,6 +109,7 @@ REFRESH_S = 5.0   # a refresh starts no check of a run past this long, so the ne
 PACE = 1   # after a run's first check or re-check, a pause of PACE x its CPU time: a pass over a store takes half a core
 MEMO_MAX = 500_000   # records whose signature and schema the viewer remembers holding (verify.v2's memo)
 ROWCACHE_MAX = 8   # runs whose /api/rows answer the viewer keeps, each until a newer checkpoint
+TASKS_MAX = 64 << 20   # bytes of runs' task fit (/api/task) the viewer keeps, the newest analysed
 KEPT_MAX = 10_000   # runs whose latest verdict stays in the run list after its row left the live view
 BUNDLES_MAX = 64 << 20   # bytes of the runs not final the viewer keeps to check them from as they grow, the last checked
 WHY_DIR = "why"   # where the signer-backed why runtime writes its logs, in the signer's data dir
@@ -382,8 +383,9 @@ def policy_reasons(paths=(), kept=None):
     a decision's rule reasons are shown only from the policy whose hash it records, and so is how many rules it read."""
     out = Reasons()
     out.policies = {}
+    memo = {}   # shared across every pack and path below, for this call only: a parent two packs both reach is built once
     for p in sorted(glob.glob(os.path.join(os.path.dirname(policy_compile.__file__), "packs", "*.yaml"))) + list(paths):
-        pol, errors = policy_compile.build(p)
+        pol, errors = policy_compile.build_cached(p, memo)
         if not errors:
             out.policies[policy_compile.policy_hash(pol)] = pol
     for p in sorted(glob.glob(os.path.join(glob.escape(kept), "*.json"))) if kept else ():
@@ -415,7 +417,7 @@ def _link_words(link):
     call = f"call {link['tool_call_id']} of run {link['run_id']}"
     if link["basis"] == "observed":
         return f"{call} (observed by the signer)"
-    return f"{call} (claimed by the caller, not proven" + ("; the signer saw this run did not start under that run's harness process)" if link.get("contradicted") else ")")
+    return f"{call} (claimed by the caller, not proven" + ("; the signer saw this run is not under that run's harness process)" if link.get("contradicted") else ")")
 
 
 def _who(i):
@@ -978,6 +980,11 @@ class Translator(observe.Translator):
             self.requested[key] = observe._epoch(e.get("ts"))
         for r in out:
             r["v2"] = x
+            if r["event"] == "tk_model" and not any(
+                    d.get(k) for k in ("content_digest", "tool_uses", "error", "stop_reason", "streamed")):
+                # a response's usage alone, signed after the response (Codex's late token record): it answered with
+                # no message, not with no tool calls; a streamed answer has a stop_reason or `streamed`
+                r["text"] = r["text"].replace(" · no tool calls", " · usage only: no message or tool call in record", 1)
             if gateway and r["event"] == "tk_model" and key in self.requested:
                 r["started"] = self.requested.pop(key)
         if d.get("phase") == "request":
@@ -985,8 +992,8 @@ class Translator(observe.Translator):
             return [{**self._base(e, rec, "UserPromptSubmit"), "prompt": prompt[0], "v2": x}] if prompt else []
         calls = []   # the message's tool uses in order; each block says how many came before it (`after`)
         if body is None:
-            blocks = [] if d.get("tool_uses") else [{"kind": "committed", "text": "said something here; it is "
-                                                     "committed, and this viewer reads no content"}]
+            blocks = [{"kind": "committed", "text": "said something here; it is committed, and this viewer reads no "
+                                                    "content"}] if d.get("content_digest") and not d.get("tool_uses") else []
         else:
             blocks = []
             for s in parsers.said(*findings_v2._message(body, d)):
@@ -1036,11 +1043,7 @@ def held_outcome(was, t, d, source=None):
     return "expired" if "TK-APPROVAL-EXPIRED" in ids else "rejected" if "TK-APPROVAL-REJECTED" in ids else OUTCOMES[t]
 
 
-def is_person_prompt(data):
-    """Whether an `input.observed` event's `data` is a prompt a person typed (trusted `<agent>:UserPromptSubmit`,
-    not an SDK-submitted `<agent>:sdk:UserPromptSubmit`)."""
-    source = str((data or {}).get("source") or "")
-    return (data or {}).get("trust") == "trusted" and source.endswith(lessons.PROMPT) and ":sdk:" not in source
+is_person_prompt = lessons.is_person_prompt
 
 
 def first_prompt(rows):
@@ -1261,7 +1264,7 @@ def dev_content_source(purpose="tracekit view", connect=None, say=None, chunk=No
     return read
 
 
-def store_content_source(data_dir):
+def store_content_source(data_dir, purpose="tracekit view"):
     """dev_content_source for a signer data dir that is not the dev signer's (a `tracekit demo --keep` store): a
     same-user signer opened over it, which grants this user content_read and serves content_get on a socket in a temp
     dir, so each read is still one signed content.accessed record in that store. None where there are no Unix sockets."""
@@ -1274,8 +1277,9 @@ def store_content_source(data_dir):
         service = svc.SignerService(data_dir, isolation="same-user", fsck_every_s=0, content={"retain": True},
                                     authorize={svc._dev_identity(): sorted(svc.DEFAULT_GRANTS | {svc.CONTENT_READ})})
     except BlockingIOError:   # the store's own signer is running: it answers content reads (`tracekit view --dev`)
-        print(f"tracekit view: a signer is running on {data_dir}, so commands are shown through it: "
-              "use `tracekit view --dev`", file=sys.stderr)
+        command = "tracekit view --dev" if purpose == "tracekit view" else "tracekit report --content"
+        print(f"{purpose}: a signer is running on {data_dir}, so commands are shown through it: "
+              f"use `{command}` with the dev store", file=sys.stderr)
         return None
     d = tempfile.mkdtemp(prefix="tk-view-", dir="/tmp" if os.path.isdir("/tmp") else None)   # macOS caps socket paths
     srv = UnixServer(os.path.join(d, "signer.sock"), answering_hello(service.handle_frame, hello()))
@@ -1287,7 +1291,7 @@ def store_content_source(data_dir):
         service.close()
         shutil.rmtree(d, ignore_errors=True)
     atexit.register(close)
-    return dev_content_source(connect=lambda: Client(os.path.join(d, "signer.sock")))
+    return dev_content_source(purpose, connect=lambda: Client(os.path.join(d, "signer.sock")))
 
 
 def dev_analysis():
@@ -1304,7 +1308,9 @@ def dev_analysis():
                     yield from vault_content(client, recs, "tracekit view")
                 except (RPCError, SignerUnavailable, OSError):
                     return
-            return findings_v2.analyze(records, content)
+            out = findings_v2.analyze(records, content)
+            out["task"] = taskfit.label(records, content, out["shown"].get("review"))   # the run page's TASK
+            return out
         finally:
             client.close()
     return run
@@ -1355,6 +1361,8 @@ class StoreFeed:
         # them summed per day instead
         self.fleet_runs = {}
         self.fleet_found = {}   # (tenant, run_id) -> the viewer's own findings of the run, kept across its re-summaries
+        # (tenant, run_id) -> the run's task fit as /api/task serves it (taskfit.label's JSON): the newest TASKS_MAX bytes
+        self.tasks, self.tasks_size = collections.OrderedDict(), 0
         self.verifying = threading.BoundedSemaphore(2)   # /api/rows checks at once
         self.tr = Translator(policy_reasons([cfg["policy"]] if cfg.get("policy") else [],
                                             cfg.get("data_dir") and os.path.join(cfg["data_dir"], "policies")))
@@ -1672,6 +1680,7 @@ class StoreFeed:
                         self.records[i] = observe.RETRACTED
                 for k in [k for k in self.rowcache if k[:2] == key]:   # and /api/rows' answers
                     del self.rowcache[k]
+                self._forget_task(key)   # and /api/task's
             self._append([dict(x, tenant=tenant) for x in new], key)
             if key[1] != SIGNER_RUN[1]:   # what the why server joins why logs to (signed_runs)
                 if code:
@@ -1688,8 +1697,12 @@ class StoreFeed:
                 self.bundles.pop(key, None)
         if not code and analyze:   # after its rows too: the analysis reads the run's content, which takes a while
             found = self._findings(e, records)
-            row = {**self.tr._base(e, {}, "tk_run"), "analysis": True,
-                   "review": dict(rv, findings=found[-1].pop("summary"))}
+            summary = found[-1].pop("summary")
+            task = summary.pop("task", None)
+            if task:   # the review carries the answer and counts, the page asks /api/task for the calls
+                self._keep_task(key, task)
+                summary["task"] = {k: task[k] for k in ("answer", "counts")}
+            row = {**self.tr._base(e, {}, "tk_run"), "analysis": True, "review": dict(rv, findings=summary)}
             with self.lock:
                 if key in self.fleet_runs:
                     self.fleet_found[key] = fleet.findings(found, records)
@@ -1722,6 +1735,29 @@ class StoreFeed:
                 print(f"tracekit view: no graph for run {ready[1]}: {e}", file=sys.stderr, flush=True)
             due = {k: v for k, v in due.items() if v > t}   # only runs still put off
             due[ready] = time.monotonic() + MIRROR_BACKOFF * (time.thread_time() - cpu)
+
+    def _keep_task(self, key, task):
+        """Under no lock: keep run `key`'s task fit for /api/task, the oldest dropped past TASKS_MAX bytes."""
+        body = json.dumps(task, ensure_ascii=False).encode("utf-8")
+        with self.lock:
+            self._forget_task(key)
+            self.tasks[key], self.tasks_size = body, self.tasks_size + len(body)
+            while self.tasks_size > TASKS_MAX and len(self.tasks) > 1:
+                self.tasks_size -= len(self.tasks.popitem(last=False)[1])
+
+    def _forget_task(self, key):
+        """Under self.lock."""
+        self.tasks_size -= len(self.tasks.pop(key, b""))
+
+    def task(self, scope, tenant, run_id):
+        """GET /api/task?tenant&run: the JSON body of a run's task fit (taskfit.label: each call against what the person
+        asked, labelled part, beyond or unclear) as the viewer's analysis made it when the run ended; None when `scope`
+        may not read its tenant or the run has none (still open, failed, not analysed, or dropped from the newest
+        TASKS_MAX bytes)."""
+        if scope is not observe.ALL and tenant != scope:
+            return None
+        with self.lock:
+            return self.tasks.get((tenant, run_id))
 
     def _own(self, e, sev, title, text, tape):
         """A row the viewer makes (a verifier report, a finding of its analysis): no record of the log, so no seq and
@@ -1756,7 +1792,8 @@ class StoreFeed:
             said = said.replace("no problems found", "nothing found in what could be checked")
         line = {"line": said, "not_checkable": gaps, "monitorability": (
             f"reasoning readable before {readable} of {actions} actions · "
-            + ", ".join(f"{k} {n}" for k, n in cov["reasoning"].items()))}
+            + ", ".join(f"{k} {n}" for k, n in cov["reasoning"].items())),
+            **({"task": out["task"]} if "task" in out else {})}
         told = findings_text.said_vs_did(out)   # the run page's first line, as `tracekit last` prints it
         if told:
             i, line["said"] = told
@@ -2006,13 +2043,15 @@ def write_trust(path, vkeys, witnesses=()):
     return path
 
 
-def check(reader, tenant, run_id, note, trust, out=None, memo=None, kept=None, policy_dir=None):
+def check(reader, tenant, run_id, note, trust, out=None, memo=None, kept=None, policy_dir=None, keys=None):
     """(report, exit code, printed report, records) of verify.v2 on the run's bundle from `reader` with `note`, exported
     to `out`, else checked as bundle_v2.bundle builds it (not zipped); `records`: the run's records as verify.v2 read
     them ([] unless it verifies), so what is shown is what was checked, never a second read of the store; `memo`:
     verify.v2's, kept across checks; `kept`: a dict that holds bundle's `kept` of the run's last bundle that verified
     (none once one does not), so a run that grew is read from there, from a reader that still holds those records;
-    `policy_dir`: the signer's compiled policies (a file store's own beside it by default: bundle_v2.bundle)."""
+    `policy_dir`: the signer's compiled policies (a file store's own beside it by default: bundle_v2.bundle); `keys`:
+    the key records, read once by a caller checking several runs at one checkpoint (the bundle checked in memory, not
+    one exported to `out`)."""
     from .why.import_v2 import bundle_records
     records, now = [], {}
     try:
@@ -2020,7 +2059,7 @@ def check(reader, tenant, run_id, note, trust, out=None, memo=None, kept=None, p
             export(reader, tenant, run_id, note, out, policy_dir=policy_dir)
             verified, rep, code = bundle_records(out, trust, memo)
         else:
-            files, info = bundle(reader, tenant, run_id, note, kept=kept, policy_dir=policy_dir)
+            files, info = bundle(reader, tenant, run_id, note, kept=kept, policy_dir=policy_dir, keys=keys)
             verified, rep, code = bundle_records(files, trust, memo)
             now = {} if code else info.get("kept", {})
         records = verified.get(run_id, [])

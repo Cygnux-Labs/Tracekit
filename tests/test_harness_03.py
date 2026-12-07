@@ -497,7 +497,11 @@ class StartedAt(unittest.TestCase):
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
         started = harness_helper.started_at(harness_helper.start_time(p.pid))
-        self.assertTrue(before - 1.5 <= started <= time.time() + 0.1, (before, started))   # whole-second boot time
+        self.assertTrue(before - harness_helper.tick() <= started <= time.time() + 0.1, (before, started))
+
+    def test_a_start_time_on_macos_is_microseconds_since_the_epoch(self):
+        with mock.patch.object(harness_helper.sys, "platform", "darwin"):
+            self.assertEqual(harness_helper.started_at(1_700_000_000_500_000), 1_700_000_000.5)
 
     def test_a_start_time_that_is_no_number_is_none(self):
         self.assertIsNone(harness_helper.started_at(None))

@@ -208,7 +208,8 @@ WORKSPACE_EFFECTS = {"as the signer writes it": {}, "a kernel sensor's word": {"
                          "changes": [{**workspace_change(), "op": "renamed"}]},
                      "a path in clear": {"changes": [{**workspace_change(), "path_commitment": "app.py"}]},
                      "more than the cap": {"changes": [workspace_change()] * 201},
-                     "a negative count": {"more": -1}, "no salt": {"salt_id": None}}
+                     "a negative count": {"more": -1}, "no salt": {"salt_id": None},
+                     "a head that is no commit": {"head": "main"}}
 
 def harness_data(**over):
     """An approval.harness record's data as the signer writes it (SignerService._complete)."""
@@ -968,6 +969,48 @@ class TestVerifyV2(Case):
         export(log.store, "acme", "run-d", log.note(), out)
         rep, code = self.verify(out)
         self.assertEqual((code, rep.integrity), (0, "VERIFIED"), rep.checks)
+
+    @unverified_bundles
+    def test_key_interval_cache_edges(self):
+        """Key validity interval edges: before a key's epoch fails, at last_seq passes, at last_seq + 1 fails."""
+        log = self.log()
+        log.epoch(KEY1)
+        log.register("run-ok")
+        log.call("run-ok", key=KEY1)
+        log.register("run-early")
+        early = log.call("run-early", key=KEY2)  # one seq before KEY2's epoch
+        log.epoch(KEY2)
+        log.call("run-ok", key=KEY2)  # first record after KEY2's epoch (exercises hi = f - 1 bound)
+        log.key = KEY2
+        log.register("run-late")
+        last_seq = log.store.tree.size + 2
+        log.add("key.retire", {"kid": crypto.spki_kid(spki(KEY1)), "last_seq": last_seq}, run="signer", key=KEY1)
+        log.call("run-late", key=KEY1)  # last_seq - 1: populates the active interval cache through last_seq
+        at_edge = log.call("run-ok", key=KEY1)  # exact last_seq: still valid
+        past_edge = log.call("run-late", key=KEY1)  # exact last_seq + 1: fails (exercises hi = u bound)
+        self.assertEqual(at_edge["event"]["seq"], last_seq)
+        self.assertEqual(past_edge["event"]["seq"], last_seq + 1)
+        log.final("run-ok")
+        log.final("run-early")
+        log.final("run-late")
+
+        note = log.note()
+        ok_out = os.path.join(self.d, "edges-ok.tkb")
+        export(log.store, "acme", "run-ok", note, ok_out)
+        rep, code = self.verify(ok_out)
+        self.assertEqual((code, rep.failures, rep.integrity), (0, [], "VERIFIED"), rep.checks)
+
+        early_out = os.path.join(self.d, "edges-early.tkb")
+        export(log.store, "acme", "run-early", note, early_out)
+        rep, code = self.verify(early_out)
+        self.assertEqual((code, rep.integrity, rep.failures), (1, "FAILED", ["signatures"]), rep.checks)
+        self.assertIn(f"seq {early['event']['seq']}: unknown kid", str(rep.checks))
+
+        late_out = os.path.join(self.d, "edges-late.tkb")
+        export(log.store, "acme", "run-late", note, late_out)
+        rep, code = self.verify(late_out)
+        self.assertEqual((code, rep.integrity, rep.failures), (1, "FAILED", ["signatures"]), rep.checks)
+        self.assertIn(f"seq {past_edge['event']['seq']}: signed by key", str(rep.checks))
 
     @unverified_bundles
     def test_a_key_retire_is_a_record_valid_only_under_a_key_valid_at_its_seq(self):

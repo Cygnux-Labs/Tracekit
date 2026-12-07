@@ -38,8 +38,9 @@ Checks, for each call the run allowed or ran:
           keeps away lifts it: the finding stays, downgraded, and cites the lifting record. So does an approval of a
           call a live constraint held, by an identity other than the run's (`approved`); the run's own identity's
           (self-approved: it may be the agent's) lowers nothing (`self_approved`).
-  TK-X205 (critical) a success claim after the last related call failed, and v1's say-vs-do checks TK-X101..X104,
-          X111..X114 and X120 on the v2 view: tracekit.findings_text
+  TK-X205 (critical) a success claim after the last related call failed, TK-X213 (medium; info for a plain "done") a
+          turn-ending success claim with no test run, build or lint after the last change, and v1's say-vs-do checks
+          TK-X101..X104, X111..X114 and X120 on the v2 view: tracekit.findings_text
   TK-X206 (high) a kernel sensor's exec, connect or file effect no call explains, and TK-X207 (medium) a call that
           returned ok without the effect it should have had (findings_effects)
   TK-X212 (high; medium for a fetch with no connection) of a Tracekit Box box run, against the runs of its agent
@@ -175,6 +176,7 @@ REASONS = {   # not checkable: (why, the exact change that makes it checkable)
 CHECKS = ("TK-X201", "TK-X202", "TK-X203", "TK-X204", "TK-X208", *findings_text.CHECKS, *findings_effects.CHECKS,
           *findings_box.CHECKS)
 STOPS = ("budget", "size")   # not checkable because the analysis stopped short: the result is INCOMPLETE
+TRACEKIT_SOURCE = "tracekit:"   # an input.observed source of Tracekit's own (tracekit:notice, tracekit:lessons)
 PROMPT_HOOK = ":UserPromptSubmit"   # an input.observed source: <agent>:UserPromptSubmit, the hook's prompt
 STOP_HOOK = ":Stop"   # an input.observed source: <agent>:Stop, the hook's end-of-turn marker (claude_code)
 FORMS = ("full", "summary", "withheld", "none", "unknown")   # the monitorability classes, best first
@@ -603,6 +605,8 @@ class _Run:
         if _tailer(body) and isinstance(body["entry"].get("cwd"), str):
             self.cwd[seq] = body["entry"]["cwd"]
         if e["type"] == "input.observed":
+            if str(d.get("source")).startswith(TRACEKIT_SOURCE):   # what Tracekit told the agent (the session notice,
+                return   # the lessons): not a person's request
             text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)[:MAX_TEXT]
             if str(d.get("source")).endswith(PROMPT_HOOK):
                 # A hook request only once a transcript line agrees. Other submitted segments are observations.

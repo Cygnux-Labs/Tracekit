@@ -78,6 +78,26 @@ uvx --from tracekit-ai tracekit audit --since 7d
 Most people find at least one surprise. Add `--share` to get counts only, which you can post as a
 [field report](docs/field-reports.md).
 
+## Before you merge what an agent wrote
+
+You are about to merge a pull request an agent wrote. The diff shows what changed. It doesn't show whether the agent
+ran the tests after its last edit, which of the PR's files it wrote, or who answered the call it was held on.
+`tracekit proof` (experimental) grades the agent's signed session in six findings, each present, partial, missing or
+inconclusive, with the records it rests on. The author hands over a packet, and the reviewer's CI checks it without
+trusting the author:
+
+```sh
+tracekit proof --commits origin/main..HEAD --packet-out .tracekit/packet      # the author
+tracekit proof --packet .tracekit/packet --trust .tracekit/trust.json --commits origin/main..HEAD   # the reviewer's CI
+```
+
+CI verifies the signed records against keys the base branch pins, opens each piece of content against the commitment the
+signer made, drops and names any that fails, and recomputes the card from what verified. A changed byte fails the card
+on its first line. A run is linked to the PR by where it worked, which today only Claude Code's hook records; a run
+from another app is included when you name it with `--run`. The GitHub Action posts it as one comment; `--junit` and the
+exit code serve other forges.
+[How it works](docs/proof.md).
+
 ## Try it in 5 seconds
 
 ```sh
@@ -391,6 +411,7 @@ first two rows measure.
 tracekit audit --since 7d                   # what your coding agent did, and what Tracekit would have stopped
 tracekit tips                               # what your coding agent's work cost, and how to cut it
 tracekit report                             # a week of holds, approvals and answer times on one page
+tracekit proof --commits origin/main..HEAD  # what the agent's session did and didn't prove about this PR
 tracekit demo --server                      # allow, deny, hold, then a tampered copy fails verification
 tracekit init --dev --v2                    # wire Claude Code's hooks; --agent for the other coding agents
 tracekit up                                 # start the dev signer, or find the running one

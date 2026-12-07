@@ -409,6 +409,14 @@ class Harnesses(DaemonCase):
         with open(path) as f:
             self.assertEqual(json.load(f)["pending"], {})
 
+    def test_droid_v1_ignores_subagent_stop(self):
+        before = len(ledger_records(self.home))
+        got = self.hook("droid", {"session_id": "dr-sub-1", "cwd": self.d,
+                                  "hook_event_name": "SubagentStop", "task_name": "parser task",
+                                  "task_result": "fixed the parser"})
+        self.assertEqual(got, (0, "", ""))
+        self.assertEqual(len(ledger_records(self.home)), before)
+
     def test_devin_pairs_calls_records_failures_and_blocks_denied_calls(self):
         # Devin sends Claude Code's payload with no tool_use_id and a prompt_id per turn; it blocks at exit 2
         base = {"session_id": "dv-1", "prompt_id": "p-1"}
@@ -1648,6 +1656,54 @@ class GptmeTools(unittest.TestCase):
         self.assertEqual(agent_hooks.tool("gptme", payload["tool_name"], payload["tool_input"]),
                          ("ipython", {"code": "print(123)"}))
 
+    def test_gptme_plugin_yields_the_notice_the_hook_prints_at_session_start_as_a_pinned_system_message(self):
+        from types import SimpleNamespace
+
+        class Message(SimpleNamespace):
+            def __init__(self, role, content, pinned=False):
+                super().__init__(role=role, content=content, pinned=pinned)
+
+        imports = {
+            "gptme.hooks": SimpleNamespace(ConfirmationResult=None, HookType=SimpleNamespace(), register_hook=mock.Mock()),
+            "gptme.logmanager": SimpleNamespace(LogManager=None),
+            "gptme.tools": SimpleNamespace(get_tool=lambda name: None),
+            "gptme.tools.base": SimpleNamespace(get_current_tool_use=lambda: None),
+            "gptme.message": SimpleNamespace(Message=Message),
+        }
+        plugin = {"__name__": "gptme_bridge_start_test"}
+        with mock.patch.dict(sys.modules, imports):
+            exec(agent_hooks._gptme_plugin(sys.executable, True), plugin)
+            for statement, given in (
+                ("import json; print(json.dumps({'additionalContext': 'Recorded.'}))", [("system", "Recorded.", True)]),
+                ("print('not json')", []),
+                ("print('{}')", []),
+                ("import json, sys; print(json.dumps({'additionalContext': 'Recorded.'})); sys.exit(2)", []),
+            ):
+                with self.subTest(statement=statement):
+                    plugin["COMMAND"] = [sys.executable, "-I", "-c", statement]
+                    got = [(m.role, m.content, m.pinned) for m in plugin["_start"]("probe", None, [])]
+                    self.assertEqual(got, given)
+
+    def test_gptme_plugin_says_resume_when_the_log_already_holds_a_conversation(self):
+        from types import SimpleNamespace
+
+        imports = {
+            "gptme.hooks": SimpleNamespace(ConfirmationResult=None, HookType=SimpleNamespace(), register_hook=mock.Mock()),
+            "gptme.logmanager": SimpleNamespace(LogManager=None),
+            "gptme.tools": SimpleNamespace(get_tool=lambda name: None),
+            "gptme.tools.base": SimpleNamespace(get_current_tool_use=lambda: None),
+            "gptme.message": SimpleNamespace(Message=lambda role, content, pinned=False: content),
+        }
+        plugin = {"__name__": "gptme_bridge_resume_test"}
+        with mock.patch.dict(sys.modules, imports), tempfile.TemporaryDirectory() as logdir:
+            exec(agent_hooks._gptme_plugin(sys.executable, True), plugin)
+            plugin["COMMAND"] = [sys.executable, "-I", "-c",
+                                 "import json, sys; print(json.dumps({'additionalContext': json.load(sys.stdin)['source']}))"]
+            self.assertEqual(list(plugin["_start"](logdir, None, [])), ["startup"])
+            with open(os.path.join(logdir, "conversation.jsonl"), "w") as f:
+                f.write('{"role": "user", "content": "hi"}\n')
+            self.assertEqual(list(plugin["_start"](logdir, None, [])), ["resume"])
+
     def test_gptme_install_preserves_an_existing_plugins_table_and_refuses_unowned_package(self):
         from pathlib import Path
         from tracekit.install import SettingsError
@@ -1727,6 +1783,18 @@ class GptmeTools(unittest.TestCase):
 
 
 class DroidTools(unittest.TestCase):
+    def test_subagent_stop_is_normalised_only_for_droid_without_an_agent_id(self):
+        payload = {"session_id": "dr-sub", "cwd": "/w", "hook_event_name": "SubagentStop",
+                   "task_name": "parser task", "task_result": {"ok": True}, "task_error": ["late"]}
+        got = agent_hooks.normalise("droid", payload)
+        self.assertEqual(got, {"cwd": "/w", "transcript_path": None, "model": None,
+                               "hook_event_name": "SubagentStop", "session_id": "dr-sub",
+                               "task_name": "parser task", "task_result": {"ok": True}, "task_error": ["late"]})
+        self.assertNotIn("agent_id", got)
+        for harness in ("qwen", "codex"):
+            with self.subTest(harness=harness):
+                self.assertIsNone(agent_hooks.normalise(harness, payload))
+
     def test_tools_keep_the_documented_arguments_and_mcp_names(self):
         for name, ti, mapped in (("Execute", {"command": "git status", "timeout": 20}, "Bash"),
                                  ("Create", {"file_path": "notes.txt", "content": "hi"}, "Write"),
@@ -3759,7 +3827,8 @@ class Installer(unittest.TestCase):
                 self.assertEqual(config["theme"], "dark")
                 self.assertEqual(config["PreToolUse"][0], mine["PreToolUse"][0])
                 self.assertNotIn("hooks", config)
-                self.assertEqual(set(config) - {"theme"}, {"PreToolUse", "PostToolUse", "UserPromptSubmit", "SessionStart", "SessionEnd"})
+                expected = agent_hooks.DROID_V2_EVENTS if v2 else agent_hooks.DROID_EVENTS
+                self.assertEqual(set(config) - {"theme"}, set(expected))
                 for ev, groups in config.items():
                     if ev == "theme":
                         continue
@@ -3772,6 +3841,27 @@ class Installer(unittest.TestCase):
             agent_hooks.install("droid", d, uninstall=True)
             with open(path) as f:
                 self.assertEqual(json.load(f), mine)
+
+    def test_droid_installs_subagent_stop_only_for_v2_idempotently_and_uninstalls_it(self):
+        for v2 in (False, True):
+            with self.subTest(v2=v2), tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
+                path = agent_hooks.install("droid", d, v2=v2)
+                with open(path, "rb") as f:
+                    first = f.read()
+                config = json.loads(first)
+                expected = agent_hooks.DROID_V2_EVENTS if v2 else agent_hooks.DROID_EVENTS
+                self.assertEqual(set(config), set(expected))
+                if v2:
+                    (action,) = config["SubagentStop"][0]["hooks"]
+                    self.assertEqual(agent_hooks._version(action["command"]), "v2")
+                    self.assertIn(" SubagentStop", action["command"])
+                else:
+                    self.assertNotIn("SubagentStop", config)
+                agent_hooks.install("droid", d, v2=v2)
+                with open(path, "rb") as f:
+                    self.assertEqual(f.read(), first)
+                agent_hooks.install("droid", d, uninstall=True)
+                self.assertFalse(os.path.exists(path))
 
     def test_install_merge_idempotent_uninstall(self):
         d = tempfile.mkdtemp()
@@ -3792,7 +3882,8 @@ class Installer(unittest.TestCase):
                 blob = json.dumps(cfg)
                 self.assertIn("echo mine", blob)
                 self.assertEqual(blob.count("tracekit.agent_hooks"),   # goose installs 3 events, not 5; agy 2
-                                 {"cursor": 6, "goose": 3, "qwen": 6, "codebuddy": 6, "antigravity": 2, "copilot": 3}.get(h, 5), h)
+                                 {"cursor": 6, "goose": 3, "qwen": 6, "codebuddy": 6, "droid": 5,
+                                  "antigravity": 2, "copilot": 3}.get(h, 5), h)
                 agent_hooks.install(h, d, uninstall=True)
                 cfg = json.load(open(path))
                 self.assertNotIn("tracekit.agent_hooks", json.dumps(cfg))

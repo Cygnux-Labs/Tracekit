@@ -25,7 +25,6 @@ waiting has closed the socket and runs the hook itself). A client whose stamp (h
 helper started from, or a loaded module file changed since, or whose protocol is another version, gets "S" and the
 helper ends: an upgraded or edited Tracekit is never answered by the old one. A client that goes away while its call
 runs (the harness's hook timeout) ends the child, as it would end the hook's own process."""
-import fcntl
 import importlib
 import io
 import os
@@ -38,6 +37,9 @@ import time
 import traceback
 
 from tracekit.integrations import hook_client
+
+if os.name != "nt":
+    import fcntl
 
 IDLE_ENV = "TRACEKIT_HOOK_HELPER_IDLE"
 IDLE_S = 600

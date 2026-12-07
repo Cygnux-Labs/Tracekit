@@ -137,27 +137,75 @@ def _float(s):
 
 def _int(s):
     # integer tokens only (no '.' or exponent); the length check keeps int() off huge digit strings
+    if len(s) <= 15:
+        return int(s)
     if len(s.lstrip("-")) > 16 or abs(int(s)) > MAX_SAFE_INT:
         raise StrictJSONError("int_range", s)
     return int(s)
 
 
-def _check_strings(v):
-    """Lone surrogates in strings and keys; arrays and objects nested deeper than MAX_DEPTH."""
-    stack = [(v, 0)]
-    while stack:
-        v, depth = stack.pop()
-        if isinstance(v, (dict, list)) and depth == MAX_DEPTH:
+def _check_depth(v, depth=0):
+    """Reject arrays and objects nested deeper than MAX_DEPTH (when strings are already known to be ASCII)."""
+    t = type(v)
+    if t is dict:
+        if depth == MAX_DEPTH:
             raise StrictJSONError("depth", f"nesting deeper than {MAX_DEPTH}")
-        if isinstance(v, dict):
-            stack.extend((x, depth + 1) for x in [*v, *v.values()])
-        elif isinstance(v, list):
-            stack.extend((x, depth + 1) for x in v)
-        elif isinstance(v, str) and not v.isascii():   # (an ASCII string holds no surrogate)
-            try:
-                v.encode("utf-8")
-            except UnicodeEncodeError:
-                raise StrictJSONError("lone_surrogate", repr(v)) from None
+        d1 = depth + 1
+        for x in v.values():
+            tx = type(x)
+            if tx is dict or tx is list:
+                _check_depth(x, d1)
+    elif t is list:
+        if depth == MAX_DEPTH:
+            raise StrictJSONError("depth", f"nesting deeper than {MAX_DEPTH}")
+        d1 = depth + 1
+        for x in v:
+            tx = type(x)
+            if tx is dict or tx is list:
+                _check_depth(x, d1)
+
+
+def _check_strings(v, depth=0):
+    """Lone surrogates in strings and keys; arrays and objects nested deeper than MAX_DEPTH."""
+    t = type(v)
+    if t is dict:
+        if depth == MAX_DEPTH:
+            raise StrictJSONError("depth", f"nesting deeper than {MAX_DEPTH}")
+        d1 = depth + 1
+        for k, x in v.items():
+            if not k.isascii():
+                try:
+                    k.encode("utf-8")
+                except UnicodeEncodeError:
+                    raise StrictJSONError("lone_surrogate", repr(k)) from None
+            tx = type(x)
+            if tx is str:
+                if not x.isascii():
+                    try:
+                        x.encode("utf-8")
+                    except UnicodeEncodeError:
+                        raise StrictJSONError("lone_surrogate", repr(x)) from None
+            elif tx is dict or tx is list:
+                _check_strings(x, d1)
+    elif t is list:
+        if depth == MAX_DEPTH:
+            raise StrictJSONError("depth", f"nesting deeper than {MAX_DEPTH}")
+        d1 = depth + 1
+        for x in v:
+            tx = type(x)
+            if tx is str:
+                if not x.isascii():
+                    try:
+                        x.encode("utf-8")
+                    except UnicodeEncodeError:
+                        raise StrictJSONError("lone_surrogate", repr(x)) from None
+            elif tx is dict or tx is list:
+                _check_strings(x, d1)
+    elif t is str and not v.isascii():
+        try:
+            v.encode("utf-8")
+        except UnicodeEncodeError:
+            raise StrictJSONError("lone_surrogate", repr(v)) from None
 
 
 def loads_strict(text):
@@ -173,5 +221,8 @@ def loads_strict(text):
         raise StrictJSONError("syntax", str(e)) from None
     except RecursionError:
         raise StrictJSONError("depth", f"nesting deeper than {MAX_DEPTH}") from None
-    _check_strings(v)
+    if text.isascii() and "\\u" not in text:   # ASCII JSON without \u escapes cannot decode to a lone surrogate
+        _check_depth(v)
+    else:
+        _check_strings(v)
     return v

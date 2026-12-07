@@ -42,6 +42,20 @@ class Normalise(unittest.TestCase):
         self.assertEqual(usage.from_otel({"gen_ai.usage.input_tokens": 12, "gen_ai.usage.output_tokens": 4})["output_tokens"], 4)
         self.assertEqual(usage.from_otel({"llm.token_count.prompt": 5, "llm.token_count.completion": 1})["input_tokens"], 5)
 
+    def test_codex_counts_cached_and_reasoning_tokens_inside_input_and_output(self):
+        self.assertEqual(usage.from_codex({"input_tokens": 16097, "cached_input_tokens": 13696, "cache_write_input_tokens": 0,
+                                           "output_tokens": 38, "reasoning_output_tokens": 0}),
+                         {"input_tokens": 2401, "output_tokens": 38, "cache_read_tokens": 13696, "cache_write_tokens": None,
+                          "reasoning_tokens": 0})
+        self.assertEqual(usage.from_codex({"input_tokens": 100, "cached_input_tokens": 60, "cache_write_input_tokens": 30,
+                                           "output_tokens": 20, "reasoning_output_tokens": 5}),
+                         {"input_tokens": 10, "output_tokens": 20, "cache_read_tokens": 60, "cache_write_tokens": 30,
+                          "reasoning_tokens": 5})
+        for bad in (None, {}, {"input_tokens": "lots"}, {"input_tokens": -5, "output_tokens": True}):
+            self.assertIsNone(usage.from_codex(bad), bad)
+        self.assertEqual(usage.from_codex({"input_tokens": 5, "cached_input_tokens": "x", "output_tokens": 1,
+                                           "reasoning_output_tokens": -1})["input_tokens"], 5)
+
     def test_garbage_is_dropped_not_recorded(self):
         for bad in (None, {}, {"prompt_tokens": "lots"}, {"input_tokens": -5, "output_tokens": True}, {"input_tokens": 10 ** 15}):
             self.assertIsNone(usage.from_openai(bad) if bad is None or "prompt_tokens" in bad else usage.from_anthropic(bad), bad)

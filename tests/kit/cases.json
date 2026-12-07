@@ -165,7 +165,10 @@
   "kit/vectors/v-float.tkb": "85a7dc87f46994a42c41510e438d2ff72f34ab723a6a6e12ea0a841d466943bd",
   "kit/vectors/workspace-effect-odd.tkb": "967d09d9d62d2b4814713a04d78b8728f348c4580d4e46d92d9b0f2e6232295b",
   "kit/vectors/workspace-effect.tkb": "eddbc0b3c19686e349f8212e5dc497257f02e04a36e8d3d3ff3b71dc9aef40ed",
-  "kit/vectors/zip-bad-crc.tkb": "f54257173c5fb5a720b7e7184cca1eec06601f6590a5c8015927af0603ba3c3b"
+  "kit/vectors/zip-bad-crc.tkb": "f54257173c5fb5a720b7e7184cca1eec06601f6590a5c8015927af0603ba3c3b",
+  "kit/vectors/zip-entry-gap.tkb": "7b9e8ed95e15f0fba07cc16c9c9b6c3c8bd3b094d975cce72b7a40e1dbdb8c83",
+  "kit/vectors/zip-eocd-wrong-count.tkb": "df3d0aa51f378d18f32f5e04f77ad178f214b7d9d3f5acb86eb726c9e255e40e",
+  "kit/vectors/zip-local-header-mismatch.tkb": "0728d0a5636c3b65217eca0bfb07d31eb00a212d81a82322b9c0ab099c9c8dde"
  },
  "cases": [
   {
@@ -2067,6 +2070,42 @@
     "bundle readable"
    ],
    "decided_by": "§9 (zip layout: each entry's data matches its CRC-32), §11 step 2"
+  },
+  {
+   "name": "a gap between two zip entries",
+   "input": "kit/vectors/zip-entry-gap.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 2,
+   "verdict": "UNUSABLE BUNDLE",
+   "level": null,
+   "failed_check": [
+    "bundle readable"
+   ],
+   "decided_by": "§9 (zip layout and limits), §11 step 2"
+  },
+  {
+   "name": "a local header disagreeing with its central directory entry",
+   "input": "kit/vectors/zip-local-header-mismatch.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 2,
+   "verdict": "UNUSABLE BUNDLE",
+   "level": null,
+   "failed_check": [
+    "bundle readable"
+   ],
+   "decided_by": "§9 (zip layout and limits), §11 step 2"
+  },
+  {
+   "name": "an end record whose entry counts differ from the central directory",
+   "input": "kit/vectors/zip-eocd-wrong-count.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 2,
+   "verdict": "UNUSABLE BUNDLE",
+   "level": null,
+   "failed_check": [
+    "bundle readable"
+   ],
+   "decided_by": "§9 (zip layout and limits), §11 step 2"
   }
  ],
  "primitives": [

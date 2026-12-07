@@ -282,9 +282,8 @@ A run bound to a harness process that registers with `parent` writes a `run.chil
 
 A run that registers without a parent's token may carry `parent_link` in `run.registered` (format 1.9): the open call
 of another run that started it, and how that is known. `basis: observed` (with `run_id` and `tool_call_id`): the signer
-saw the run's harness process descend from the harness process of that run, which had exactly that one open call that
-can start a process (a shell, an MCP server's tool or a tool the policy has no class for), decided before the run's harness
-process started; it is the only basis the signer itself establishes. `basis: ambiguous` (with `candidates`, 2 to 16
+saw the run's harness process descend from the harness process of that run, which had exactly that one call that
+can start a process (a shell, an MCP server's tool or a tool the policy has no class for) running when the process its harness started for the call began (decided at or before it, one clock tick aside, and open or completed after it); it is the only basis the signer itself establishes. `basis: ambiguous` (with `candidates`, 2 to 16
 `{run_id, tool_call_id}`, and `more`, the number past them): several open calls could be the one, and none is picked.
 `basis: claimed` (with `run_id` and `tool_call_id`): the caller named them in `register_run`'s `parent_claim` and nothing
 was checked; `contradicted: true`, only on a claim, says the signer knows that run and its harness process is not in the caller's
@@ -358,7 +357,11 @@ gateway (`model_event` with `caller`), on a request record.
 `ext.workspace.effect` (format 1.9, [limits](limits.md)): what the agent's harness hook saw change on disk around one
 tool call, an `ext` record the signer writes from the hook's `observe_workspace` call, after the call's result:
 `{name: workspace.effect, tool_call_id, source: hook, scan: git|walk, changes: [{op: created|modified|deleted,
-path_commitment, size, digest_commitment?}] (at most 200), more, truncated, elapsed_ms, salt_id}`. `tool_call_id` is the
+path_commitment, size, digest_commitment?}] (at most 200), more, truncated, elapsed_ms, salt_id, head?}`. `head`
+(optional, RPC contract 31) is the repository's HEAD commit the hook's look saw, 40 hex digits or `(initial)` before the
+first commit, from git's `# branch.oid`: where the work happened, so a reader can tell a run's work in one repository
+from another's. It is the hook's word like the rest of the record, and a record without it (an older hook, a look that
+fell back to a walk) cannot be placed. `tool_call_id` is the
 hook's word; `source: hook` says the report is the hook's, below a kernel sensor's: a process the agent controls can
 touch the files between the hook's two looks, so a reader says "the hook saw". `scan` is how the hook looked: `git`
 (the repository's status) or `walk` (a capped walk of the folder). `path_commitment` and `digest_commitment` (the

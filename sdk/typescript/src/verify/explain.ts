@@ -198,7 +198,7 @@ export const MEANING: Record<string, Partial<Record<Check["status"], string>>> =
   "parent links": {
     pass: "Runs that record the call that started them, and how that is known (observed by the signer, ambiguous, or "
       + "claimed by the caller). None was contradicted.",
-    warn: "A run claims a parent call that the signer saw is not its parent: the claim is not proof.",
+    warn: "A run claims a parent call that the signer saw is not under that run's harness process: the claim is not proof.",
   },
   "external decisions": {
     pass: "Decisions imported from another policy system: none disagreed with the signer's.",

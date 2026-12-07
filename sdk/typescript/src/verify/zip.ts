@@ -15,19 +15,32 @@ export class Unusable extends Error {}
  * reports say the bundle file is damaged. */
 export class BadZipFile extends Unusable {}
 
-let CRC: Uint32Array | undefined;
+let CRC: Uint32Array[] | undefined;
 
 function crc32(data: Uint8Array): number {
   if (!CRC) {
-    CRC = new Uint32Array(256);
+    const t0 = new Uint32Array(256);
     for (let n = 0; n < 256; n++) {
       let c = n;
       for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-      CRC[n] = c >>> 0;
+      t0[n] = c >>> 0;
     }
+    const t1 = new Uint32Array(256), t2 = new Uint32Array(256), t3 = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      t1[n] = t0[t0[n] & 0xff] ^ (t0[n] >>> 8);
+      t2[n] = t0[t1[n] & 0xff] ^ (t1[n] >>> 8);
+      t3[n] = t0[t2[n] & 0xff] ^ (t2[n] >>> 8);
+    }
+    CRC = [t0, t1, t2, t3];
   }
-  let c = 0xffffffff;
-  for (const b of data) c = CRC[(c ^ b) & 0xff] ^ (c >>> 8);
+  const [t0, t1, t2, t3] = CRC;
+  let c = 0xffffffff, i = 0;
+  const end = data.length - 3;
+  for (; i < end; i += 4) {
+    c ^= data[i] | (data[i + 1] << 8) | (data[i + 2] << 16) | (data[i + 3] << 24);
+    c = t3[c & 0xff] ^ t2[(c >>> 8) & 0xff] ^ t1[(c >>> 16) & 0xff] ^ t0[c >>> 24];
+  }
+  for (; i < data.length; i++) c = t0[(c ^ data[i]) & 0xff] ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
 }
 

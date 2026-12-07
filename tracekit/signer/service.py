@@ -3214,6 +3214,15 @@ class SignerService:
             return bool(a) and a["state"] == "consumed" and ran(a)[2] == c["decision_id"]
         return [c for c in run["decisions"].values() if c and (c["decision"] in ("allow", "flag") or consumed(c))]
 
+    @staticmethod
+    def _done(tx, run, call, did):
+        """Note when `call` (decision `did`) completed, as pipeline.finish does on replay."""
+        when = time.time()
+        tx.set(call, "done", when)
+        last = run["calls"].get(call["tool_call_id"])
+        if last is not None and last is not call and last.get("decision_id") == did:
+            tx.set(last, "done", when)
+
     def _in_flight(self, key, run, skip=None):
         """A response's `in_flight`: the open calls of `run` but decision `skip`."""
         return [{"run_id": key[1], "tool_call_id": c["tool_call_id"], "decision_id": c["decision_id"]}
@@ -3773,13 +3782,15 @@ class SignerService:
         """run.registered's `parent_link` (on the writer): the open call that started this run, with how it is known.
 
         observed: the run's harness process descends from the harness process of an open run of this tenant (above
-        its own, the nearest first), and that run has exactly one open call that can start a process
-        (PROCESS_CLASSES) and was decided before the process just below the parent's harness process started; ambiguous: it has several, or several
+        its own, the nearest first), and that run has exactly one call that can start a process (PROCESS_CLASSES)
+        and was running when the process its harness started for the call began (the one just below the parent's
+        harness process; for an MCP call the one below the server): decided at or before it, one clock tick
+        aside, and open or completed after it; ambiguous: it has several, or several
         runs of that harness process are open, all listed, none picked; claimed: the caller names a run and call
         (`parent_claim`), which nothing here checks, `contradicted` when this signer knows that run and its harness
         process is nowhere in the caller's process chain. Without harness binding (no process chain) only a claim is
         recorded. None when there is neither."""
-        seen, started = {}, None
+        seen, starts = {}, {}
         if harness:
             mine = [p["pid"] for p in procs].index(harness["pid"])
             for i in range(mine + 1, len(procs)):
@@ -3790,12 +3801,25 @@ class SignerService:
                             and tuple(r["harness"]) == (p["pid"], p.get("start_time"))):
                         seen[key[1]] = r
                 if seen:
-                    below = procs[i - 1]   # what the parent's harness spawned for its call; the call was decided first
-                    started = harness_helper.started_at(below.get("start_time"))
+                    # what the parent's harness started for a call: the process just below it, but for an MCP call
+                    # the server it talks to (long-lived) started the process below that
+                    starts = {"mcp": procs[max(i - 2, mine)], "": procs[i - 1]}
                     break
-        open_calls = [(rid, c["tool_call_id"]) for rid, r in seen.items() for c in self._open_calls((tenant, rid), r)
-                      if self.policy.tool_class(c.get("tool") or "") in PROCESS_CLASSES
-                      and (started is None or c.get("at") is None or c["at"] <= started)]
+        slack = harness_helper.tick()
+        open_calls = []
+        for rid, r in seen.items():
+            calls = {c["decision_id"]: c for c in [*(c for c in r["calls"].values() if c.get("done")),
+                                                   *self._open_calls((tenant, rid), r)]}
+            for c in calls.values():
+                cls = self.policy.tool_class(c.get("tool") or "")
+                if cls not in PROCESS_CLASSES:
+                    continue
+                began = harness_helper.started_at(starts["mcp" if cls == "mcp" else ""].get("start_time"))
+                # running when the starting process began: decided at or before it (one clock tick early at worst),
+                # and still open or completed after it; a start that can't be told links nothing
+                if (began is not None and c.get("at") is not None and c["at"] <= began + slack
+                        and (c.get("done") is None or c["done"] >= began)):
+                    open_calls.append((rid, c["tool_call_id"]))
         if len(open_calls) == 1:
             return {"basis": "observed", "run_id": open_calls[0][0], "tool_call_id": open_calls[0][1]}
         if len(open_calls) > 1:
@@ -4108,6 +4132,7 @@ class SignerService:
             self._hold(call, holder, tcid)
             if not self._same(call, req["args_digest"]):
                 raise RPCError("args_mismatch", f"{tcid} ran with other arguments than decision {did}")
+            self._done(tx, run, call, did)
             tx.pop(run["decisions"], did)
             # approved: this call consumed the approval (pipeline.ran), not the attempt whose approval a retry consumed,
             # and only once: under the decision that consumed it, or a later one while that is still open
@@ -4162,6 +4187,7 @@ class SignerService:
                                                           f"policies directory: whether {tool[:64]}'s results are "
                                                           "untrusted is unknown")
             if approved and ran(a)[2] in run["decisions"]:   # the approved call completed under a later decision
+                self._done(tx, run, run["decisions"][ran(a)[2]], ran(a)[2])
                 tx.pop(run["decisions"], ran(a)[2])
             if (call["decision"] == "deny" or held) and not instead:
                 tx.emit(run, "capture.gap", {"kind": "executed_against_policy", "tool_use_id": tcid,
@@ -4241,7 +4267,8 @@ class SignerService:
                 "changes": changes, "more": req.get("more", 0), "truncated": req.get("truncated", False),
                 "elapsed_ms": req.get("elapsed_ms", 0), "salt_id": sid,
                 "paths_commitment": self._commit(label, "sha256:" + hashlib.sha256(
-                    canonical({"paths": paths})).hexdigest())}
+                    canonical({"paths": paths})).hexdigest()),
+                **({"head": req["head"]} if "head" in req else {})}   # the repository HEAD the look saw: the hook's word
         written = []
 
         def fn(tx, run):

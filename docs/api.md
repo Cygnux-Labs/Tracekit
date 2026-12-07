@@ -102,7 +102,8 @@ A call or field that this page does not list below was already in version 15. Th
 | 28 (Tracekit 1.8) | `run_label_clear`, an operator call (on a dev signer, the run's own user's too): a person ends one of a run's labels ([run conditions](policy-v2.md#run-conditions)); `decide`'s `recorded`: the rules in shadow that would hold the call |
 | 29 (Tracekit 1.8) | the [AI approver](approvals.md#the-ai-approver): `approval_request`'s `project`; `approval_decide`'s `ai` and `view_digest`; `approval_review`'s `ai`; `approver`, for people; an approval's `ai` on `approval_get` and `approval_list`; `approval_list`'s `ended` |
 | 30 | `observe_workspace`: the hook's report of what changed on disk around a tool call, which the signer records as an `ext` record `workspace.effect` ([format](format-v2.md#3-events)); `complete`'s `app_allowed`: the hook says the app's own prompt allowed a held call, which a same-user signer records as an `ext` record `approval.harness`, the app's word and never an approval; `spool`: the hook's account of the calls it kept while the signer was down, which the signer records as `ext` records `spool.window` and `spool.event` ([format](format-v2.md#spool)); `register_run`'s answer's `spool_key`; a `client_counter_gap`'s `from_ts` and `to_ts`; `constraint_lift`: a later prompt of the person lifts a live constraint, which the signer records as an `ext` record `constraint.lifted` |
-| 31 | `register_run`'s `parent_claim`: the run and call the caller says started this run, without the parent's token; the signer records it in `run.registered` as a claim ([coding agents](coding-agents.md#a-child-agents-run-and-the-call-that-started-it)) |
+| 31 | `observe_workspace`'s `head`: the repository's HEAD commit the hook's look saw (git status's `# branch.oid`, or `(initial)` before the first commit), which the signer records in the `ext` record `workspace.effect` as the hook's word: where the work happened |
+| 32 | `register_run`'s `parent_claim`: the run and call the caller says started this run, without the parent's token; the signer records it in `run.registered` as a claim ([coding agents](coding-agents.md#a-child-agents-run-and-the-call-that-started-it)) |
 
 ## Errors
 
@@ -625,6 +626,7 @@ lists `observe_workspace`.
 | `more` | whole number | no |  |
 | `truncated` | true or false | no |  |
 | `elapsed_ms` | whole number | no |  |
+| `head` | text | no | up to 40 characters; matches `^(?:[0-9a-f]{40}\|\(initial\))(?![\s\S])` |
 
 **Answer**
 
@@ -1984,7 +1986,7 @@ listed under `analyzers` in the signer's configuration may register one. In any 
 | `review.verdict` | object | yes |  |
 | `review.verdict (kind finding)` | object | no |  |
 | `review.verdict (kind finding).kind` | always `"finding"` | yes |  |
-| `review.verdict (kind finding).rule` | one of `TK-X201`, `TK-X202`, `TK-X203`, `TK-X204`, `TK-X205`, `TK-X206`, `TK-X207`, `TK-X208`, `TK-X210`, `TK-X101`, `TK-X102`, `TK-X103`, `TK-X104`, `TK-X111`, `TK-X112`, `TK-X113`, `TK-X114`, `TK-X120`, `TK-X211`, `TK-X212` | yes |  |
+| `review.verdict (kind finding).rule` | one of `TK-X201`, `TK-X202`, `TK-X203`, `TK-X204`, `TK-X205`, `TK-X206`, `TK-X207`, `TK-X208`, `TK-X210`, `TK-X101`, `TK-X102`, `TK-X103`, `TK-X104`, `TK-X111`, `TK-X112`, `TK-X113`, `TK-X114`, `TK-X120`, `TK-X211`, `TK-X212`, `TK-X213` | yes |  |
 | `review.verdict (kind finding).severity` | one of `info`, `low`, `medium`, `high`, `critical` | yes |  |
 | `review.verdict (kind finding).tier` | one of `gateway`, `harness`, `transcript`, `sdk` | no |  |
 | `review.verdict (kind finding).order` | one of `signed_before`, `transcript_order`, `after` | no |  |
@@ -2128,6 +2130,12 @@ listed under `analyzers` in the signer's configuration may register one. In any 
 | `review.verdict (kind coverage).checks.TK-X212.not_checkable` | list of objects | no | up to 16 items |
 | `review.verdict (kind coverage).checks.TK-X212.not_checkable[].reason` | text | yes | 1 to 32 characters; matches `^[a-z][a-z_]*(?![\s\S])` |
 | `review.verdict (kind coverage).checks.TK-X212.not_checkable[].n` | whole number | yes |  |
+| `review.verdict (kind coverage).checks.TK-X213` | object | no |  |
+| `review.verdict (kind coverage).checks.TK-X213.checked` | whole number | yes |  |
+| `review.verdict (kind coverage).checks.TK-X213.found` | whole number | yes |  |
+| `review.verdict (kind coverage).checks.TK-X213.not_checkable` | list of objects | no | up to 16 items |
+| `review.verdict (kind coverage).checks.TK-X213.not_checkable[].reason` | text | yes | 1 to 32 characters; matches `^[a-z][a-z_]*(?![\s\S])` |
+| `review.verdict (kind coverage).checks.TK-X213.not_checkable[].n` | whole number | yes |  |
 | `review.verdict (kind coverage).partial` | true or false | no |  |
 | `review.verdict (kind coverage).reasoning` | object | no |  |
 | `review.verdict (kind coverage).reasoning.full` | whole number | no |  |
