@@ -4,7 +4,8 @@
 For "what did our coding agents do this week?": the runs with a record in the window, by agent and identity; their
 tool calls by decision; work done (files, pushes, commits, tests, builds, tokens and optional cost); the holds, who
 answered them and the longest wait; the denies and flags by rule, each with up
-to two example calls; the gaps by kind; and whether each run verifies. With --content, it reads work-done commands
+to two example calls; the gaps by kind; and whether each run verifies. --security prints a separate page for a
+security reviewer. With --content, it reads work-done commands
 from the dev signer's vault, or opens a same-user signer over --data-dir; each read adds a signed content.accessed
 record. Without --content it does not read work-done commands. --prices adds model cost from tracekit cost's price
 table. It reads the store as `tracekit view` does
@@ -22,7 +23,9 @@ evidence: its last lines say how to hand evidence over. --share prints its count
 report (docs/field-reports.md), and reads no content.
 
     tracekit report [--dev | --config signer.yaml | --data-dir DIR] [--log-vkey VKEY] [--since 7d|24h|DATE]
-                    [--until DATE] [--tenant T] [--content] [--prices FILE] [--json | --share]
+                    [--until DATE] [--tenant T] [--content] [--prices FILE] [--json] [--security | --share]
+
+--json --share is refused.
 """
 import argparse
 import bisect
@@ -37,6 +40,7 @@ import shlex
 import statistics
 import sys
 import tempfile
+import textwrap
 import time
 
 from . import (__version__, agent_hooks, bundle_v2, constraints, findings_effects, findings_text, fleet,
@@ -576,9 +580,22 @@ def _tally(key, records, tr, rules, unread):
                 took = ts_seconds(e["ts"]) - asked[seq][0]
                 waits.setdefault(seq, {"call": seq, "seconds": round(took), "took": took, "tool": asked[seq][1],
                                        "run_id": key[1], "approved": d["decision"] == "approve",
+                                       "approver": view._who(d["approver_identity"])
+                                       if d.get("approver_identity") else d.get("approver") or "unknown",
                                        "by": "agent" if d.get("approver_kind") == "agent" else
                                        "self" if d.get("self_approved") else "person"})
     return held, list(waits.values())
+
+
+def _security_tally(key, records, policy_calls, policy_runs, observed_runs):
+    """Security-page counts from one verified run while build already has its in-window records."""
+    for call in _calls(records).values():
+        policy_hash = (call["decision"]["event"].get("data") or {}).get("policy_hash")
+        policy_calls[policy_hash] += 1
+        policy_runs[policy_hash].add(key)
+    for record in records:
+        if record["event"]["type"] == "effect.observed":
+            observed_runs.add(key)
 
 
 def _where(x):
@@ -619,7 +636,7 @@ def _answer(a):
 
 
 def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None, notes=(), prices=None,
-          prices_source=None, work_content=False):
+          prices_source=None, work_content=False, security=False):
     """The report (what --json prints) of the runs of config `cfg`'s store with a record in [since, until), seconds since
     the epoch, of `tenant` or of every tenant. `content(run_id, records)`: the retained arguments of those decisions
     ({run_seq: args}), view.dev_content_source's. `say(text)`: told how many runs are checked before the checks.
@@ -634,6 +651,8 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
     totals = {k: collections.Counter() for k in ("decisions", "holds", "answered", "gaps", "retries")}
     words, first_ts = {}, None   # first_ts: the first record in the window, of any run
     outages = collections.Counter()   # the hooks' accounts of signer outages: windows, events, windows that failed their check
+    policy_calls, policy_runs = collections.Counter(), collections.defaultdict(set)
+    observed_runs = set()
     with tempfile.TemporaryDirectory(prefix="tk-report-") as tmp:
         trust = view.write_trust(os.path.join(tmp, "trust.json"), vkeys)
         r = view.reader(cfg)
@@ -712,6 +731,8 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
                            gaps=sum(rv["gaps"].values()))
                 held, held_waits = _tally(key, mine, tr, rules, unread)
                 waits += held_waits
+                if security:
+                    _security_tally(key, mine, policy_calls, policy_runs, observed_runs)
                 _hold_rules(tr, rules, mine, held_waits, outcomes)
                 for outcome, call in rv["hold_examples"].items():   # the first call of each outcome, of any run
                     if outcome not in hold_examples and call in held:
@@ -761,7 +782,7 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
         g["examples"] = list(shown.values())
     work = _work_done(work_runs, args if work_content else {}, prices, prices_source)   # not the examples' args
     ok = [x for x in runs if x["verdict"] == "verified"]   # a run that doesn't verify names no agent or identity
-    return {"window": {"since": _iso(since), "until": _iso(until)}, "source": view.store_name(cfg), "trust": note,
+    result = {"window": {"since": _iso(since), "until": _iso(until)}, "source": view.store_name(cfg), "trust": note,
             "tenant": tenant, "store": store, "runs": runs,
             "by_agent": dict(sorted(collections.Counter(x["agent"] or "?" for x in ok).items(),
                                     key=lambda x: (-x[1], x[0]))),
@@ -785,6 +806,34 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
                       "data dir's policies/), so none of their rules is placed as why: run it as the signer's user, or "
                       "pass the signer's --config" for dec, n in sorted(unread.items()) if n] + list(notes),
             "alerts": alerts, "label": view.OPERATOR_SIDE}
+    if security:
+        counted = not runs or bool(ok)
+        policies = []
+        readable = getattr(tr.reasons, "policies", {})
+        for policy_hash, count in sorted(((h, n) for h, n in policy_calls.items() if h),
+                                         key=lambda item: (-item[1], item[0])):
+            policy = readable.get(policy_hash)
+            name = policy.get("description") if isinstance(policy, dict) else None
+            policies.append({"hash": policy_hash,
+                             "name": name if isinstance(name, str) and name else None,
+                             "calls": count, "runs": len(policy_runs[policy_hash]),
+                             "readable": policy is not None})
+        answerers = {kind: {} for kind in ("person", "self", "agent")}
+        for wait in waits:
+            counts = answerers[wait["by"]].setdefault(wait["approver"], {"approved": 0, "rejected": 0})
+            counts["approved" if wait["approved"] else "rejected"] += 1
+        result["security"] = {
+            "counted": counted,
+            "machine": {"source": "tracekit doctor on this machine, now; not from the signed records",
+                        "read": False, "why": "not read", "verdict": None, "checks": []},
+            "policies": policies if counted else None,
+            "calls_without_policy_hash": policy_calls[None] if counted else None,
+            "asks": {"total": result["holds"]["total"] if counted else None,
+                     "answerers": answerers if counted else None,
+                     "unanswered": result["holds"]["oversight"]["unanswered"] if counted else None},
+            "observed_effects": {"runs": len(observed_runs) if counted else None,
+                                 "verified_runs": len(ok)}}
+    return result
 
 
 def _iso(secs):
@@ -1089,6 +1138,224 @@ def _opening(rep, agents, share_mode=False):
     return " ".join([*leads, runs_s, held, stopped, *tail])
 
 
+def _integrity_lines(rep, heading="Integrity"):
+    """The default and security pages' shared account of store and run verification."""
+    runs, store = rep["runs"], rep["store"]
+    ok = [x for x in runs if x["verdict"] == "verified"]
+    no_runs = heading == "Runs that verify" and not runs
+    security_heading = heading == "Runs that verify"
+    out = [f"{heading}: " + ("the store FAILED; " if store["verdict"] != "verified" else "")
+           + ("no runs were recorded" if no_runs else
+              f"{len(ok)} of {len(runs)}" if security_heading else f"{len(ok)} of {len(runs)} runs verify")
+           + (f" (assurance: {', '.join(sorted({x['detail'] for x in ok}))})" if ok else "")]
+    if store["verdict"] != "verified":
+        out.append(f"  {'FAILED':8} the store: {store['detail']}")
+    for x in runs:
+        where = f", tenant {x['tenant']}" if x["run_id"] == SIGNER_RUN[1] or \
+            rep["tenant"] not in (None, x["tenant"]) else ""
+        if x["verdict"] != "verified":
+            out.append(f"  {x['verdict'].upper():8} run {x['run_id']}{where} ({x['agent'] or '?'}): {x['detail']}")
+        elif x["state"] != "final":
+            out.append(f"  {'open':8} run {x['run_id']} ({x['agent'] or '?'}): verified to its latest checkpoint")
+    if len(ok) < len(runs):
+        out.append("  a run that doesn't verify is listed, not counted")
+    if store["newer"]:
+        out.append(f"  not counted yet: {store['newer']:,} record{'s' * (store['newer'] != 1)} in the store newer "
+                   "than the latest checkpoint")
+    out += [f"  {alert}" for alert in rep["alerts"]]
+    return out
+
+
+def _operator_lines(rep, config=None, data_dir=None, security=False):
+    """The operator-summary footer shared by both text pages."""
+    where = store_flags(config, data_dir)
+    intro = ("This is an operator summary, not evidence. To hand evidence to someone, export a run (its full id is "
+             "in `tracekit report --json`, runs[].run_id) and a trust file that pins the signer's log key:" if security
+             else "This is an operator summary, not evidence. To hand evidence to someone, export the run (a full "
+                  "run id from above) and a trust file that pins the signer's log key:")
+    ending = (["They check the key in trust.json against their own copy of it, then:",
+               "  tracekit verify run.tkb --trust trust.json"] if security else
+              ["They check the key in trust.json against their own copy of it, then: tracekit verify run.tkb --trust "
+               "trust.json"])
+    return [intro,
+            f"  tracekit export --v2{where}" +
+            (f" --tenant {shlex.quote(rep['tenant'])}" if rep["tenant"] else "") + " --run <run id> -o run.tkb",
+            f"  tracekit signer trust{where} -o trust.json",
+            *ending]
+
+
+def machine_security(config=None, data_dir=None):
+    """The unsigned doctor snapshot, or why it must be taken on another machine."""
+    source = "tracekit doctor on this machine, now; not from the signed records"
+    if config or data_dir:
+        return {"source": source, "read": False,
+                "why": ("this store was given with --config/--data-dir, so this machine may not be the one that "
+                        "recorded it: run `tracekit doctor` where the signer runs"),
+                "verdict": None, "checks": []}
+    try:
+        from . import doctor
+        checks = doctor.collect()
+        return {"source": source, "read": True, "why": None, "verdict": doctor.verdict(checks),
+                "checks": [{k: row.get(k, "") for k in ("id", "status", "detail", "fix")} for row in checks]}
+    except Exception as exc:
+        return {"source": source, "read": False, "why": type(exc).__name__, "verdict": None, "checks": []}
+
+
+def _security_answerers(asks, lead=False):
+    out = []
+    labels = {"person": "a person", "self": "the run's own user", "agent": "an agent approver (model output)"}
+    answerers = asks["answerers"] or {}
+    for kind in ("person", "self", "agent"):
+        if lead:
+            count = sum(sum(counts.values()) for counts in answerers.get(kind, {}).values())
+            if count:
+                out.append(f"{count:,} by {labels[kind]}")
+            continue
+        for identity, counts in answerers.get(kind, {}).items():
+            who = middle(identity, 38, "…")
+            if kind == "self":
+                out.append(f"  answered by {who}, the run's own user: approved {counts['approved']:,}, rejected "
+                           f"{counts['rejected']:,} (not a person's check)")
+            else:
+                out.append(f"  answered by {who}, {labels[kind]}: approved {counts['approved']:,}, rejected "
+                           f"{counts['rejected']:,}")
+    if asks["unanswered"]:
+        out.append(f"{asks['unanswered']:,} unanswered" if lead else f"  unanswered: {asks['unanswered']:,}")
+    return out
+
+
+def _wrapped(lines):
+    """Wrap terminal prose to 80 columns, leaving copyable paths and commands intact."""
+    out = []
+    for line in lines:
+        if line.startswith(("Source: ", "  tracekit export ", "  tracekit signer trust ", "  tracekit verify ")):
+            out.append(line)
+            continue
+        indent = line[:len(line) - len(line.lstrip())]
+        out.extend(textwrap.wrap(line, width=80, subsequent_indent=indent, break_long_words=True,
+                                 break_on_hyphens=False, replace_whitespace=False) or [""])
+    return out
+
+
+def security_text(rep, config=None, data_dir=None):
+    """The two-minute page for a security reviewer, from the report's single store pass."""
+    w, sec = rep["window"], rep["security"]
+    runs, calls, holds, gaps = rep["runs"], rep["calls"], rep["holds"], rep["gaps"]
+    ok = sum(x["verdict"] == "verified" for x in runs)
+    scope = (f"the {ok:,} run that verifies" if ok == 1 else f"the {ok:,} runs that verify") \
+        if 0 < ok < len(runs) else None
+    issue = _verif_lead(runs, ok, rep["store"]["verdict"] != "verified", False)
+    if not runs:
+        lead = "In short: " + ((issue + " ") if issue else "") + "No runs were recorded in this window."
+    elif not ok:
+        lead = "In short: " + ((issue.rstrip(".") + "; ") if issue else "") + \
+            "no run verifies, so nothing here is counted."
+    else:
+        answers = _security_answerers(sec["asks"], lead=True)
+        ask_count, denied, gap_count = holds["total"], calls["deny"], gaps["total"]
+        asks = f"{ask_count:,} ask{'s' * (ask_count != 1)}" + \
+            (f" ({', '.join(answers)})" if answers else "")
+        facts = (f"{ok:,} of {len(runs):,} runs verify; " + (f"in {scope}: " if scope else "") +
+                 f"{denied:,} call{'s' * (denied != 1)} denied, {asks}, "
+                 f"{gap_count:,} gap{'s' * (gap_count != 1)}.")
+        lead = "In short: " + ((issue + " ") if issue else "") + facts
+    out = [f"For a security reviewer: {_when(w['since'])} to {_when(w['until'])}",
+           f"Source: {rep['source']}" + (f" (tenant {rep['tenant']})" if rep["tenant"] else ""), "", lead, ""]
+
+    machine = sec["machine"]
+    out.append("This machine (tracekit doctor, now; not from the records):")
+    if not machine["read"]:
+        why = machine["why"]
+        if ": run `tracekit doctor` where the signer runs" in why:
+            reason, advice = why.rsplit(": ", 1)
+            out += [f"  not read: {reason}:", f"  {advice}"]
+        else:
+            out.append(f"  not read: {why}")
+    else:
+        checks = machine["checks"]
+        warn = sum(x["status"] == "warn" for x in checks)
+        fail = sum(x["status"] == "fail" for x in checks)
+        out += [f"  {machine['verdict']}", f"  {len(checks)} checks; {warn} warn, {fail} fail"]
+        shown = [x for x in checks if x["id"] == "D-HOOKS-PRESENT" or
+                 ("HOOK" in x["id"] and x["id"].endswith("-PRESENT")) or x["status"] in ("warn", "fail")]
+        seen = set()
+        for row in shown:
+            if row["id"] not in seen:
+                out.append(f"  {row['detail']} ({row['id']})")
+                seen.add(row["id"])
+
+    policy_heading = (f"Policy in force (in {scope}; from the decisions in this window):" if scope else
+                      "Policy in force (from the decisions in this window):")
+    out += ["", policy_heading]
+    policies = sec["policies"]
+    if not sec["counted"]:
+        out.append("  not counted: no run verifies")
+    elif not policies and not sec["calls_without_policy_hash"]:
+        out.append("  none recorded")
+    for policy in (policies if sec["counted"] else ()):
+        name = policy["name"] or ("a policy with no description" if policy["readable"] else
+                                  "a policy this report can't read (run as the signer's user or pass --config)")
+        all_calls = len(policies) == 1 and not sec["calls_without_policy_hash"] and policy["calls"] == calls["total"]
+        call_word = "call" if policy["calls"] == 1 else "calls"
+        run_word = "run" if policy["runs"] == 1 else "runs"
+        decided = (f"decided all {policy['calls']:,} {call_word} in {policy['runs']:,} {run_word}" if all_calls else
+                   f"decided {policy['calls']:,} {call_word} in {policy['runs']:,} {run_word}")
+        out.append(f"  {name}, {_short_hash(policy['hash'])}   {decided}")
+    if sec["counted"] and sec["calls_without_policy_hash"]:
+        missing = sec["calls_without_policy_hash"]
+        out.append(f"  {missing:,} call{'s' * (missing != 1)} with no policy hash recorded")
+
+    asks_heading = f"Asks in {scope}" if scope else "Asks"
+    out += ["", f"{asks_heading}: {holds['total']:,}" if sec["counted"] else "Asks: not counted"]
+    if sec["counted"]:
+        out += _security_answerers(sec["asks"]) or ["  none"]
+
+    out += ["", f"Denies by rule{' in ' + scope if scope else ''}:"]
+    denied = [g for g in rep["rules"] if g["decision"] == "deny" and g["why"]]
+    if not sec["counted"]:
+        out.append("  not counted: no run verifies")
+    else:
+        out += [f"  {g['rule']}  {g['count']:,}  {g['reason']}".rstrip() for g in denied] or ["  none"]
+    apart = [("also matched", False), ("not placed", None)]
+    for label, why in (apart if sec["counted"] else ()):
+        counts = {g["rule"]: g["count"] for g in rep["rules"] if g["decision"] == "deny" and g["why"] is why}
+        if counts:
+            out.append(f"  {label}: {_counts(counts)}")
+    out += [f"Note: {note}" for note in rep["notes"]]
+
+    out += ["", f"Gaps by kind{' in ' + scope if scope else ''}:"]
+    if not sec["counted"]:
+        out.append("  not counted: no run verifies")
+    else:
+        out += [f"  {kind} {count:,}: {gaps['words'].get(kind, kind)}"
+                for kind, count in gaps["by_kind"].items()] or ["  none"]
+    if sec["counted"] and rep["outages"]["windows"]:
+        outage = rep["outages"]
+        out.append(f"  Signer outages: {outage['windows']:,}, {outage['events']:,} event"
+                   f"{'s' * (outage['events'] != 1)} in the hooks' accounts" +
+                   (f" ({outage['failed']:,} failed its integrity check)" if outage["failed"] else ""))
+
+    out += ["", *_integrity_lines(rep, "Runs that verify"), "", "Not covered here:",
+            "  calls no installed hook, SDK, gateway or other integration captured, and anything a run did outside "
+            "its calls"]
+    effects = sec["observed_effects"]
+    if effects["verified_runs"]:
+        if effects["runs"]:
+            out.append(f"  an egress observer or kernel sensor reported in {effects['runs']:,} of "
+                       f"{effects['verified_runs']:,} runs")
+        else:
+            out.append("  no egress observer or kernel sensor reported in these runs")
+    else:
+        out.append("  egress observer or kernel sensor coverage was not observed: there are no verified runs")
+    out += ["", *_operator_lines(rep, config, data_dir, security=True)]
+    return "\n".join(_wrapped([_escaped(line) for line in out]))
+
+
+def _short_hash(value):
+    prefix, digest = ("sha256:", value[7:]) if value.startswith("sha256:") else ("", value)
+    return prefix + (digest[:12] + "…" if len(digest) > 12 else digest)
+
+
 def text(rep, config=None, data_dir=None, work_content=False):
     """The report as plain text: a terminal's or an email's. `config`, `data_dir`: the store's, as the report was given
     it, for the command that exports a run."""
@@ -1141,35 +1408,7 @@ def text(rep, config=None, data_dir=None, work_content=False):
         o = rep["outages"]
         out += ["", f"Signer outages: {o['windows']:,}, {o['events']:,} event{'s' * (o['events'] != 1)} in the hooks' "
                 f"accounts" + (f" ({o['failed']:,} failed its integrity check)" if o["failed"] else "")]
-    store = rep["store"]
-    out += ["", "Integrity: " + ("the store FAILED; " if store["verdict"] != "verified" else "")
-            + f"{len(ok)} of {len(runs)} runs verify"
-            + (f" (assurance: {', '.join(sorted({x['detail'] for x in ok}))})" if ok else "")]
-    if store["verdict"] != "verified":
-        out.append(f"  {'FAILED':8} the store: {store['detail']}")
-    for x in runs:
-        # a signer's run, or another tenant's under --tenant, is listed only when it fails: its line names the tenant
-        where = f", tenant {x['tenant']}" if x["run_id"] == SIGNER_RUN[1] or rep["tenant"] not in (None, x["tenant"]) \
-            else ""
-        if x["verdict"] != "verified":
-            out.append(f"  {x['verdict'].upper():8} run {x['run_id']}{where} ({x['agent'] or '?'}): {x['detail']}")
-        elif x["state"] != "final":
-            out.append(f"  {'open':8} run {x['run_id']} ({x['agent'] or '?'}): verified to its latest checkpoint")
-    if len(ok) < len(runs):
-        out.append("  a run that doesn't verify is listed, not counted")
-    if store["newer"]:   # the store's: such records may be of a run whose covered records are all before the window
-        out.append(f"  not counted yet: {store['newer']:,} record{'s' * (store['newer'] != 1)} in the store newer than "
-                   "the latest checkpoint")
-    out += [f"  {a}" for a in rep["alerts"]]
-    # tracekit export --v2 and tracekit signer trust name the store as the report was given it
-    where = store_flags(config, data_dir)
-    out += ["", "This is an operator summary, not evidence. To hand evidence to someone, export the run (a full run id "
-                "from above) and a trust file that pins the signer's log key:",
-            f"  tracekit export --v2{where}" + (f" --tenant {shlex.quote(rep['tenant'])}" if rep["tenant"] else "")
-            + " --run <run id> -o run.tkb",
-            f"  tracekit signer trust{where} -o trust.json"]
-    out.append("They check the key in trust.json against their own copy of it, then: "
-               "tracekit verify run.tkb --trust trust.json")
+    out += ["", *_integrity_lines(rep), "", *_operator_lines(rep, config, data_dir)]
     return "\n".join(_escaped(line) for line in out)
 
 
@@ -1275,11 +1514,18 @@ def main(argv=None):
                     "commands (a signed content.accessed record each)")
     ap.add_argument("--prices", metavar="FILE", help="a JSON price table (as `tracekit cost --prices` takes it): "
                     "Work done then shows cost for the models it names; with none it shows tokens only")
+    ap.add_argument("--json", action="store_true", help="print the report as one JSON object")
     o = ap.add_mutually_exclusive_group()
-    o.add_argument("--json", action="store_true", help="print the report as one JSON object")
     o.add_argument("--share", action="store_true", help="print its counts alone, to post as a field report: no run id, "
                                                        "path, identity, time or call")
+    o.add_argument("--security", action="store_true", help="print a page for a security reviewer: this machine's "
+                   "doctor checks (now, not signed), the policy in force, asks and who answered, denies by rule, "
+                   "gaps, runs that verify, and what isn't covered")
     a = ap.parse_args(argv)
+    if a.json and a.share:
+        ap.error("argument --share: not allowed with argument --json")
+    if a.security and a.content:
+        ap.error("--security reads no call content: drop --content")
     if a.content and a.config:
         ap.error("--content is for the dev store or --data-dir")
     if a.since >= (time.time() if a.until is None else a.until):
@@ -1296,20 +1542,22 @@ def main(argv=None):
     try:
         cfg = store_config(a.config, a.data_dir)
         dev, notes = not (a.config or a.data_dir), []
-        content = None if a.share else view.dev_content_source("tracekit report", running, notes.append) if dev else \
+        content = None if a.share or a.security else view.dev_content_source("tracekit report", running, notes.append) if dev else \
             view.store_content_source(a.data_dir, "tracekit report") if a.content else None
         rep = build(cfg, a.since, time.time() if a.until is None else a.until, a.tenant, a.log_vkey,
                     # --share shows no call, so it reads none: each read is a signed content.accessed record
                     content,
                     lambda s: print(f"tracekit report: {s}", file=sys.stderr, flush=True), notes,
-                    prices, a.prices and os.path.basename(a.prices), a.content)
+                    prices, a.prices and os.path.basename(a.prices), a.content and not a.security, a.security)
     except (OSError, ValueError, StorageCorrupt, StorageUnavailable) as e:
         print(f"tracekit report: {e}", file=sys.stderr)
         return 1
     if a.share:
         print(f"tracekit report: {SHARE_NOTE}", file=sys.stderr)
+    if a.security:
+        rep["security"]["machine"] = machine_security(a.config, a.data_dir)
     print(json.dumps(rep, indent=2) if a.json else share(rep) if a.share else
-          text(rep, a.config, a.data_dir, a.content))
+          security_text(rep, a.config, a.data_dir) if a.security else text(rep, a.config, a.data_dir, a.content))
     # as tracekit verify: 1 when the store or a run fails, or a run couldn't be checked
     return int(rep["store"]["verdict"] != "verified" or any(x["verdict"] in ("failed", "error") for x in rep["runs"]))
 

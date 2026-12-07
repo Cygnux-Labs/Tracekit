@@ -6,7 +6,8 @@ changed on disk around a tool call, which the signer commits to as an `ext` reco
 `approval.harness`, the app's word, never an approval), `spool` (the hook's account of the calls it kept while the
 signer was down, which the signer writes as `ext` records `spool.window` and `spool.event`), register_run's
 `spool_key` and `constraint_lift` (a later prompt of the person lifts a live constraint: an `ext` record
-`constraint.lifted`). Version 29 adds the AI approver (docs/approvals.md#the-ai-
+`constraint.lifted`), and review_finding's rule TK-X213 (a success claim with no check after the last change).
+Version 29 adds the AI approver (docs/approvals.md#the-ai-
 approver): approval_request's `project` (the folder the agent works in, as its client names it), approval_decide's
 `ai` (an agent approver's answers, each with its model's identity where the model's server gave one) and
 `view_digest` (the approval_review it answers, required for an approval
@@ -246,7 +247,8 @@ FINDING_TITLES = {COVERAGE: "Check coverage", "TK-X201": "Action with no reasoni
                   "TK-X112": "Deletion denied, but it ran", "TK-X113": "File changes denied, but files changed",
                   "TK-X114": "Network use denied, but it ran", "TK-X120": "Risky action not mentioned",
                   "TK-X211": "Sent, deleted or installed without saying so",
-                  "TK-X212": "Agent's account and the box's doors disagree"}
+                  "TK-X212": "Agent's account and the box's doors disagree",
+                  "TK-X213": "Success claimed, never verified"}
 _CHECKS = [r for r in FINDING_TITLES if r != COVERAGE]
 _CHECKED = _obj(["checked", "found"], checked=SEQ, found=SEQ, not_checkable={"type": "array", "maxItems": 16,
                 "items": _obj(["reason", "n"], reason=_str(32, minLength=1, pattern=r"^[a-z][a-z_]*" + _END), n=SEQ)})
