@@ -44,7 +44,11 @@ def _clear(inp, k):
 
 def _provider(d):
     up = d.get("upstream") or ""
-    return up[5:] if up.startswith("otel:") else "anthropic"  # the proxy only fronts the Anthropic API
+    if up.startswith("otel:"):
+        return up[5:]          # an ingested span's provider, as its exporter wrote it
+    if up.startswith("sdk:"):  # "sdk:<provider>:<operation>", written by autotrace for an SDK model call
+        return up.split(":", 2)[1]
+    return "anthropic"         # the proxy only fronts the Anthropic API
 
 
 def to_otlp_json(events, kid=None, hashes=None):

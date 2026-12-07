@@ -124,6 +124,18 @@ class Capture(unittest.TestCase):
         self.assertEqual(usage.from_otel({"gen_ai.usage.input_tokens": 120, "gen_ai.usage.output_tokens": 30,
                                           "gen_ai.usage.cache_read.input_tokens": 100})["input_tokens"], 20)
 
+    def test_export_names_the_sdk_provider_that_served_the_exchange(self):
+        for provider, operation in (("openai", "chat"), ("gemini", "generate_content"), ("bedrock", "converse")):
+            req = {"seq": 1, "id": "a" * 32, "ts": "2026-10-07T00:00:00.000000Z", "run_id": "r", "agent_id": "main",
+                   "source": "sdk", "type": "model.exchange",
+                   "data": {"exchange_id": "x", "phase": "request", "streamed": False,
+                            "upstream": f"sdk:{provider}:{operation}"}}
+            resp = dict(req, seq=2, data=dict(req["data"], phase="response",
+                                              usage={"input_tokens": 1, "output_tokens": 1}))
+            spans = [s for rs in to_otlp_json([req, resp])["resourceSpans"] for ss in rs["scopeSpans"] for s in ss["spans"]]
+            names = [dict((a["key"], a["value"]) for a in s["attributes"])["gen_ai.provider.name"]["stringValue"] for s in spans]
+            self.assertEqual(names, [provider, provider])   # the root span, then the chat span
+
 
 class Cost(unittest.TestCase):
     def _ledger(self, events):
