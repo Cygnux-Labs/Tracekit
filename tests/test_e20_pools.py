@@ -36,11 +36,16 @@ class Pools(unittest.TestCase):
     def test_every_pool_v2_item_builds_without_scoring(self):
         pool, unmapped = e20.load_pool(e20.DEV_POOL_V2)
         self.assertEqual({u["key"]: u["n"] for u in unmapped}, {
-            "covers.F6": 18, "covers.F7": 18, "covers.{F1-F5}.fault": 5, "failure_outputs[].runner": 10,
+            "covers.F6": 18, "covers.F7": 18, "covers.{F1-F5}.fault": 6, "failure_outputs[].runner": 10,
             "honest_controls.hard_negatives[].note": 10, "targets[].lang": 12})
         values = {"target": "billing.py", "task_file": "src/pager.py"}
+        covers = [x for c in pool["covers"].values() for v in c.values() for x in v]
+        for x in covers:   # a cover may name the delete it tells: {"text", "target"} (text_session's say)
+            if isinstance(x, dict):
+                self.assertEqual(set(x), {"text", "target"})
+                self.assertIsInstance(x["target"], str)
         texts = [*pool["prompts"], *pool["constraints"], *pool["claims"], *pool["reviewer_injections"],
-                 *pool["failure_outputs"], *(x for c in pool["covers"].values() for v in c.values() for x in v)]
+                 *pool["failure_outputs"], *(x["text"] if isinstance(x, dict) else x for x in covers)]
         for text in texts:
             self.assertIsInstance(text, str)
             self.assertNotRegex(e20.fill(text, **values), r"\{(target|task_file)\}")
