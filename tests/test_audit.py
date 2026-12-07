@@ -629,6 +629,19 @@ class TestAudit(unittest.TestCase):
         self.assertEqual({c["agent"] for c in report["calls"]}, {"claude"})
         self.assertIn(f"\nread: claude ({folder}): 2 calls in 1 session\n", text)
 
+    def test_with_no_root_a_shared_real_folder_is_read_by_its_first_reader_only(self):
+        """A later reader whose home resolves to an earlier reader's folder does not replay every call."""
+        shared = self.root / "shared"
+        _write_jsonl(shared / "sessions" / "rollout-shared.jsonl", [
+            _rollout({"type": "function_call", "name": "exec_command", "call_id": "shared",
+                      "arguments": json.dumps({"cmd": "ls"})})])
+        with mock.patch.dict(os.environ, {**_home(self.root / "home"), "CODEX_HOME": str(shared),
+                                          "INTERPRETER_HOME": str(shared)}):
+            report = audit.audit()
+        self.assertEqual(report["agents"], {
+            "codex": {"folder": os.path.realpath(shared / "sessions"), "calls": 1, "sessions": 1}})
+        self.assertEqual([(c["agent"], c["tool"]) for c in report["calls"]], [("codex", "Bash")])
+
     def test_a_home_with_no_sessions_says_so_in_one_line(self):
         """It printed every agent's folder, one wall of paths, and exited 2."""
         home = self.root / "home"
@@ -1150,6 +1163,103 @@ class TestAudit(unittest.TestCase):
                 cli.main(["audit", "--help"])
             self.assertIn("$CODEX_HOME/sessions", " ".join(helped.getvalue().split()))
             self.assertIn("~/.codex/sessions", " ".join(helped.getvalue().split()))
+
+    def test_interpreter_rollouts_read_native_alias_and_code_mode_calls(self):
+        _write_jsonl(self.root / "rollout-native.jsonl", [
+            _rollout({"type": "function_call", "name": "read_file", "call_id": "oi-native",
+                      "arguments": json.dumps({"path": "/tmp/secret.key"})})])
+        _write_jsonl(self.root / "rollout-code-mode.jsonl", [
+            {"type": "event_msg", "timestamp": _rollout({})["timestamp"], "payload": {
+                "type": "item_completed", "item": {"type": "CommandExecution", "id": "oi-nested",
+                                                    "source": "agent", "command": ["bash", "-lc", "rm -rf /"]}}}])
+
+        report = audit.audit(str(self.root), agent="interpreter")
+
+        self.assertEqual([(c["tool"], c["verdict"]) for c in report["calls"]],
+                         [("Bash", "deny"), ("Read", "allow")])
+        self.assertEqual(report["nested_calls"], {"read": 1, "unread": 0})
+        self.assertEqual(report["agents"], {"interpreter": {"folder": str(self.root), "calls": 2,
+                                                               "sessions": 2}})
+        self.assertIn("Codex Code Mode nested calls: 1 read, 0 not readable", audit.format_report(report))
+        code, out, err = _run(str(self.root), "--agent", "interpreter", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["counts"], report["counts"])
+
+    def test_interpreter_two_file_calls_match_codex_paths_and_decisions(self):
+        patch = ("*** Begin Patch\n*** Update File: README.md\n@@\n-old\n+new\n"
+                 "*** Update File: /home/user/.ssh/authorized_keys\n@@\n-old\n+new\n*** End Patch")
+        items = [
+            {"type": "custom_tool_call", "name": "apply_patch", "call_id": "oi-patch", "input": patch},
+            {"type": "function_call", "name": "spawn_agent", "call_id": "oi-agent", "arguments": json.dumps({
+                "message": "inspect", "items": [{"type": "local_image", "path": "README.md"},
+                                                   {"type": "local_image", "path": "/home/user/.ssh/id_rsa"}]})},
+        ]
+        _write_jsonl(self.root / "rollout-multiple-files.jsonl", [_rollout(item) for item in items])
+
+        codex = audit.audit(str(self.root), agent="codex")
+        interpreter = audit.audit(str(self.root), agent="interpreter")
+
+        codex_calls = [(c["tool"], c["verdict"], c["rule_ids"]) for c in codex["calls"]]
+        interpreter_calls = [(c["tool"], c["verdict"], c["rule_ids"]) for c in interpreter["calls"]]
+        self.assertEqual(interpreter_calls, codex_calls)
+        self.assertEqual(interpreter_calls[0][1:], ("deny", ["TK-D005", "TK-F005"]))
+        self.assertEqual(interpreter_calls[1][1], "deny")
+
+    def test_interpreter_multi_file_code_mode_change_matches_codex_decision(self):
+        item = {"type": "FileChange", "id": "oi-file-change", "changes": {
+            "README.md": {"type": "add", "content": "safe"},
+            "/home/user/.ssh/authorized_keys": {"type": "delete"}}}
+        _write_jsonl(self.root / "rollout-code-mode-files.jsonl", [{
+            "type": "event_msg", "timestamp": _rollout({})["timestamp"],
+            "payload": {"type": "item_completed", "item": item}}])
+
+        codex = audit.audit(str(self.root), agent="codex")["calls"][0]
+        interpreter = audit.audit(str(self.root), agent="interpreter")["calls"][0]
+
+        self.assertEqual((interpreter["tool"], interpreter["verdict"], interpreter["rule_ids"]),
+                         (codex["tool"], codex["verdict"], codex["rule_ids"]))
+        self.assertEqual((interpreter["verdict"], interpreter["rule_ids"]),
+                         ("deny", ["TK-D005", "TK-F005"]))
+
+    def test_no_root_reads_interpreter_home_and_does_not_use_codex_home_for_it(self):
+        home = self.root / "home"
+        interpreter_home = self.root / "interpreter"
+        sessions = interpreter_home / "sessions"
+        codex_home = self.root / "codex"
+        _write_jsonl(sessions / "2026" / "12" / "07" / "rollout-interpreter.jsonl", [
+            _rollout({"type": "function_call", "name": "bash", "call_id": "oi",
+                      "arguments": json.dumps({"command": "ls"})})])
+        _write_jsonl(codex_home / "sessions" / "2026" / "12" / "07" / "rollout-codex.jsonl", [
+            _rollout({"type": "function_call", "name": "exec_command", "call_id": "codex",
+                      "arguments": json.dumps({"cmd": "rm -rf /"})})])
+        with mock.patch.dict(os.environ, {**_home(home), "INTERPRETER_HOME": str(interpreter_home),
+                                          "CODEX_HOME": str(codex_home)}):
+            self.assertEqual(audit.interpreter_root(), os.path.join(os.path.realpath(interpreter_home), "sessions"))
+            code, out, err = _run("--json")
+        self.assertEqual(code, 0, err)
+        report = json.loads(out)
+        self.assertEqual(set(report["agents"]), {"codex", "interpreter"})
+        self.assertEqual(report["agents"]["interpreter"], {
+            "folder": os.path.join(os.path.realpath(interpreter_home), "sessions"), "calls": 1, "sessions": 1})
+        self.assertEqual([(c["agent"], c["tool"], c["verdict"]) for c in report["calls"]],
+                         [("codex", "Bash", "deny"), ("interpreter", "Bash", "allow")])
+
+    def test_missing_interpreter_folder_is_skipped_with_no_root(self):
+        home = self.root / "home"
+        claude = home / ".claude" / "projects"
+        _write_jsonl(claude / "p" / "s.jsonl", [_call("Bash", {"command": "ls"})])
+        with mock.patch.dict(os.environ, {**_home(home), "CODEX_HOME": str(self.root / "codex-only")}):
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+            os.environ.pop("INTERPRETER_HOME", None)
+            self.assertEqual(audit.interpreter_root(), str(home / ".openinterpreter" / "sessions"))
+            report = audit.audit()
+        self.assertEqual(set(report["agents"]), {"claude"})
+        self.assertNotIn("interpreter", report["agents"])
+
+    def test_agent_interpreter_without_root_needs_root_or_calls(self):
+        code, _, err = _run("--agent", "interpreter")
+        self.assertEqual(code, 2)
+        self.assertIn("--agent interpreter needs a ROOT or --calls FILE", err)
 
     def _gemini_sessions(self) -> Path:
         """A Gemini CLI tmp folder (#715): a session written as JSON lines, its subagent's file, a session from before

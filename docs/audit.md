@@ -31,7 +31,8 @@ denied and held calls (--all for every call):
 
 (The numbers above are an example, not a measurement.)
 
-- `ROOT` is a Claude Code transcripts' folder (Codex's with `--agent codex`, Cursor's with `--agent cursor`,
+- `ROOT` is a Claude Code transcripts' folder (Codex's with `--agent codex`, Open Interpreter's with
+  `--agent interpreter`, Cursor's with `--agent cursor`,
   Cline's with `--agent cline`, Gemini CLI's with `--agent gemini`, Qwen Code's with `--agent qwen`, OpenCode's data folder with `--agent opencode`, Kilo Code's data folder with `--agent kilo`, and another agent's once it has a reader); a folder that doesn't exist is
   an error (exit 2). With no ROOT and no `--calls`, audit reads every known agent's default folder that exists
   (see [What it reads](#what-it-reads)), and exits 2 when there is none.
@@ -39,16 +40,16 @@ denied and held calls (--all for every call):
   file: a pipe (as `<(...)` gives) goes to `--calls -`. A file it can't open, or `--calls -` with no standard input,
   exits 2 with the reason; for a FILE that isn't a regular file, what it is: a directory, a pipe, a symlink (audit
   follows none), or another file that isn't regular, such as `/dev/null`.
-- `--agent NAME` takes an agent's name as `tracekit init --agent` does (`claude`, `codex`, `cursor`, `gemini`,
+- `--agent NAME` takes an agent's name as `tracekit init --agent` does (`claude`, `codex`, `interpreter`, `cursor`, `gemini`,
   `qwen`, `opencode`, `kilo`, ...). With `--calls`, each call is decided as that agent's Tracekit hook would decide it: a call the hook
   denies before it maps it (OpenCode's and Kilo's `batch`, Kilo's `notebook_execute`, goose's Code Mode, Crush's `agent`, `agentic_fetch`, `agent_dispatch` and `agent_send`, a Devin
   call missing the argument it is decided on) is a deny by `TK-HOOK-BLOCKED`; the others are mapped as the hook maps
   them, so `run_shell_command` or `Shell` is decided as `Bash`. A line the mapping can't take (nested too deep) counts
   as malformed. Without `--agent`, names are taken as Tracekit's (`Bash`, `Write`, `Edit`, `Read`, `WebFetch`,
   `mcp__<server>__<tool>`). With ROOT, it names the reader that reads ROOT, and its calls are mapped as with
-  `--calls`. An agent with no reader (every agent but `claude`, `codex`, `cursor`, `cline`, `gemini`, `qwen`, `opencode` and `kilo`)
-  needs `--calls FILE`, and `--agent claude`, `codex`, `cursor`, `cline`, `gemini`, `qwen`, `opencode` or `kilo` a ROOT or `--calls FILE`:
-  without them it exits 2.
+  `--calls`. An agent with no reader (every agent but `claude`, `codex`, `interpreter`, `cursor`, `cline`, `gemini`,
+  `qwen`, `opencode` and `kilo`) needs `--calls FILE`, and `--agent claude`, `codex`, `interpreter`, `cursor`, `cline`,
+  `gemini`, `qwen`, `opencode` or `kilo` a ROOT or `--calls FILE`: without them it exits 2.
 - `--policy` selects a policy file (default: the dev pack, `tracekit/policy2/packs/dev.yaml`).
 - `--since` limits the replay (e.g. `7d`, `24h`, `30m`, or an ISO-8601 time, UTC unless it gives an offset); a call
   without a timestamp is kept. A `--since` that isn't in the past, or that no date can name, exits 2.
@@ -79,6 +80,7 @@ One reader per agent, each with its default folder:
 |---|---|
 | `claude` | `$CLAUDE_CONFIG_DIR/projects` when it is set, else `~/.claude/projects` |
 | `codex` | `$CODEX_HOME/sessions` when it is set, else `~/.codex/sessions`; its Code Mode's nested tool calls are read too |
+| `interpreter` | `$INTERPRETER_HOME/sessions` when it is set, else `~/.openinterpreter/sessions`; [`INTERPRETER_HOME`](https://github.com/openinterpreter/open-interpreter/blob/cc09c2e27612fd23e3247d7e390d53a3a4bcb4d9/codex-rs/utils/home-dir/src/lib.rs#L5-L35) and the [`sessions/YYYY/MM/DD/rollout-*.jsonl` layout](https://github.com/openinterpreter/open-interpreter/blob/cc09c2e27612fd23e3247d7e390d53a3a4bcb4d9/codex-rs/rollout/src/recorder.rs#L1700-L1721) come from Open Interpreter's source at `cc09c2e2` (`rust-v0.0.71`), not a run |
 | `cursor` | `~/.cursor/projects` |
 | `cline` | `$CLINE_SESSION_DATA_DIR`, else `$CLINE_DATA_DIR/sessions`, else `~/.cline/data/sessions` (`$CLINE_DIR` moves `~/.cline`); and, for tasks from before Cline 4.0, `saoudrizwan.claude-dev/tasks` in VS Code's global storage: `~/Library/Application Support/Code/User/globalStorage` (macOS), `~/.config/Code/User/globalStorage` (Linux), `%APPDATA%\Code\User\globalStorage` (Windows) |
 | `gemini` | `$GEMINI_CLI_HOME/.gemini/tmp` and `$GEMINI_CLI_HOME/.cache/.gemini/tmp` when `GEMINI_CLI_HOME` is set, else `~/.gemini/tmp` and `~/.cache/.gemini/tmp` (the second is Gemini CLI's macOS Seatbelt sandbox runtime folder) |
@@ -107,6 +109,9 @@ and MCP tools arrive as `mcp__<server>__<tool>`), then decided as Tracekit's Cod
 are counted without deduplication.
 
 Codex's Code Mode gives the model one `exec` tool whose script calls the real tools, and a rollout records those nested calls only as `event_msg` lines of type `item_completed`, not as `response_item` calls. The reader decides each of them as the hook did: a `CommandExecution` as `Bash` (the `-lc` script of its argv), a `FileChange` as an `Edit` of its files, a `McpToolCall` as `mcp__<server>__<tool>` and an `ImageView` as a `Read` of its path; a call that failed or was declined is decided too, as the hook decided it before it ran, and a command the user typed themselves, or input to a running one, is skipped. An item whose id a `response_item` call holds, or that the file repeats, counts once. An item the reader can't read (an `Extension` item, a kind it doesn't know, a shape it doesn't expect) is counted as not readable, never dropped: the report and `--share` say "Codex Code Mode nested calls: N read, M not readable (not decided)" (`nested_calls` in `--json`) whenever the rollouts hold any.
+
+Open Interpreter uses the same reader, including native and Code Mode nested calls; aliases such as `bash` and
+`read_file` are mapped as its live hook maps them.
 
 Cursor's reader reads the agent transcripts Cursor writes for each chat, of its IDE's agent and of the `cursor-agent`
 CLI: `<project>/agent-transcripts/<id>/<id>.jsonl` under its folder (an older build's flat `<id>.jsonl`, and a
