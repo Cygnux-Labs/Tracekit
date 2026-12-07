@@ -969,6 +969,11 @@ class Translator(observe.Translator):
             self.requested[key] = observe._epoch(e.get("ts"))
         for r in out:
             r["v2"] = x
+            if r["event"] == "tk_model" and not any(
+                    d.get(k) for k in ("content_digest", "tool_uses", "error", "stop_reason", "streamed")):
+                # a response's usage alone, signed after the response (Codex's late token record): it answered with
+                # no message, not with no tool calls; a streamed answer has a stop_reason or `streamed`
+                r["text"] = r["text"].replace(" · no tool calls", " · usage only: no message or tool call in record", 1)
             if gateway and r["event"] == "tk_model" and key in self.requested:
                 r["started"] = self.requested.pop(key)
         if d.get("phase") == "request":
@@ -976,8 +981,8 @@ class Translator(observe.Translator):
             return [{**self._base(e, rec, "UserPromptSubmit"), "prompt": prompt[0], "v2": x}] if prompt else []
         calls = []   # the message's tool uses in order; each block says how many came before it (`after`)
         if body is None:
-            blocks = [] if d.get("tool_uses") else [{"kind": "committed", "text": "said something here; it is "
-                                                     "committed, and this viewer reads no content"}]
+            blocks = [{"kind": "committed", "text": "said something here; it is committed, and this viewer reads no "
+                                                    "content"}] if d.get("content_digest") and not d.get("tool_uses") else []
         else:
             blocks = []
             for s in parsers.said(*findings_v2._message(body, d)):

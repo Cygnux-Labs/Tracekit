@@ -22,7 +22,7 @@ system-mode signer, docs/evaluation.md).
 Tested locally:
 
 - Linux, Python 3.11 to 3.13: the full suite, plus a real separate-user signer.
-- macOS 26 on Apple silicon, Python 3.9.6: the full suite (174 passed, 5 skipped for Linux-only cases), the demo,
+- macOS 26 on Apple silicon, Python 3.9.6: the full suite (its Linux-only cases skip), the demo,
   and a real `LOCAL_PEERCRED` / `LOCAL_PEERPID` lookup on a Unix socket.
 
 Not tested on real hardware: macOS system mode (`launchd`, `dscl` user creation, which is unit-tested with mocks and

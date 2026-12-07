@@ -1004,7 +1004,26 @@ def _run(a):
         from . import install
         from .sdk import autospawn
         status, other, helper = 0, None, None
-        if install.HELPER_PLATFORM:   # no helper elsewhere, and Windows has no fcntl to import it with
+        if install.WINDOWS_HOOK_HELPER:
+            from .integrations import hook_windows_pipe
+            try:
+                run = autospawn.runtime_dir(create=False)
+            except (OSError, autospawn.SignerUnavailable):   # no runtime dir: none runs
+                run = None
+            if run is not None:
+                try:
+                    helper = hook_windows_pipe.stop(run)
+                except hook_windows_pipe.UnverifiedListener as e:
+                    print(f"tracekit: {e}; no unverified process was signalled", file=sys.stderr)
+                    status = 1
+                except hook_windows_pipe.Hung as e:
+                    print(f"tracekit: {e}; an accepted hook call may still be finishing; signer shutdown continues",
+                          file=sys.stderr)
+                    status = 1
+                except OSError as e:
+                    print(f"tracekit: could not verify or stop the Windows hook helper: {e}", file=sys.stderr)
+                    status = 1
+        elif install.HELPER_PLATFORM:
             from .integrations import hook_helper
             try:
                 run = autospawn.runtime_dir(create=False)

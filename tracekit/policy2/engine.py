@@ -119,6 +119,158 @@ _RuleEntry = collections.namedtuple(
 )
 
 
+_QUANT_RE = re.compile(r"\{\d+(?:,\d*)?\}")
+_DIGITS_RE = re.compile(r"[0-9]+")
+
+
+def _widen_digits(pattern):
+    """Return (widened_pattern, sensitive) where every construct distinguishing ASCII digits '0'..'9' is widened to
+    accept all 10 digits (L(pattern) <= L(widened_pattern)), keeping exact length so digit-length equivalence classes
+    match identically under `widened_pattern`."""
+    out, i, n, sensitive = [], 0, len(pattern), False
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = pattern[i + 1]
+            if nxt == "x" and i + 3 < n:
+                try:
+                    if 0x30 <= int(pattern[i + 2:i + 4], 16) <= 0x39:
+                        sensitive = True
+                        out.append("[0-9]")
+                        i += 4
+                        continue
+                except ValueError:
+                    pass
+                out.append(pattern[i:i + 4])
+                i += 4
+                continue
+            if nxt == "u" and i + 5 < n:
+                try:
+                    if 0x30 <= int(pattern[i + 2:i + 6], 16) <= 0x39:
+                        sensitive = True
+                        out.append("[0-9]")
+                        i += 6
+                        continue
+                except ValueError:
+                    pass
+                out.append(pattern[i:i + 6])
+                i += 6
+                continue
+            if nxt == "U" and i + 9 < n:
+                try:
+                    if 0x30 <= int(pattern[i + 2:i + 10], 16) <= 0x39:
+                        sensitive = True
+                        out.append("[0-9]")
+                        i += 10
+                        continue
+                except ValueError:
+                    pass
+                out.append(pattern[i:i + 10])
+                i += 10
+                continue
+            if nxt.isdigit():
+                sensitive = True
+                out.append(pattern[i:i + 2])
+                i += 2
+                continue
+            out.append(pattern[i:i + 2])
+            i += 2
+            continue
+        if ch == "(" and pattern.startswith("(?P<", i):
+            end = pattern.find(">", i + 4)
+            if end >= 0:
+                out.append(pattern[i:end + 1])
+                i = end + 1
+                continue
+        if ch == "{":
+            m = _QUANT_RE.match(pattern, i)
+            if m:
+                out.append(m.group(0))
+                i = m.end()
+                continue
+            out.append(ch)
+            i += 1
+        elif ch == "[":
+            j = i + 1
+            if j < n and pattern[j] == "^":
+                j += 1
+            if j < n and pattern[j] == "]":
+                j += 1
+            while j < n and pattern[j] != "]":
+                j += 2 if pattern[j] == "\\" and j + 1 < n else 1
+            cls_str = pattern[i:j + 1] if j < n else pattern[i:]
+            if any(c.isdigit() for c in cls_str) or "\\x" in cls_str or "\\u" in cls_str or "\\U" in cls_str:
+                try:
+                    cpat = re.compile(cls_str, re.ASCII)
+                    hits = sum(1 for d in "0123456789" if cpat.fullmatch(d))
+                except Exception:
+                    hits = 1
+                if 0 < hits < 10:
+                    sensitive = True
+                    out.append(f"(?:{cls_str}|[0-9])")
+                else:
+                    out.append(cls_str)
+            else:
+                out.append(cls_str)
+            i = j + 1 if j < n else n
+        elif "0" <= ch <= "9":
+            sensitive = True
+            out.append("[0-9]")
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out), sensitive
+
+
+def _wide_lits(lits):
+    if lits is None:
+        return None
+    out = []
+    for x in lits:
+        best = max(_DIGITS_RE.split(x), key=len)
+        if not best:
+            return None
+        out.append(best)
+    return tuple(dict.fromkeys(out))
+
+
+def _wide_pre(pre):
+    if pre is None:
+        return None
+    out = []
+    for x in pre:
+        head = _DIGITS_RE.split(x, 1)[0]
+        if not head:
+            return None
+        out.append(head)
+    return tuple(dict.fromkeys(out))
+
+
+def _wide_req(req):
+    if req is None:
+        return None
+    out = []
+    for alt in req:
+        kept = []
+        for group in alt:
+            wg = _wide_lits(group)
+            if wg is not None:
+                kept.append(wg)
+        if not kept:
+            return None
+        out.append(tuple(kept))
+    return tuple(out)
+
+
+def _has_non_quant_digit(pattern):
+    """Fast pre-check: whether `pattern` has any digit outside `{m,n}` quantifiers or a hex/unicode escape."""
+    return bool(_DIGITS_RE.search(_QUANT_RE.sub("", pattern)))
+
+
+_WIDE_RX_CACHE = {}
+
+
 def _backend(name):
     """Return (engine id, compile(pattern, anycase=False, given=False), match(compiled, text, full, deadline)); only the
     fallback uses the deadline: [seconds left] of the 1 s (REGEX_TIMEOUT_S) its regex matches of one decision (or bounds
@@ -252,6 +404,7 @@ class Engine:
         self.flag_ids = frozenset(r["id"] for sec, r, *_ in self.rules if sec == "flag")   # signer.service.evaluate's
         self._sections = {r["id"]: sec for sec, r, *_ in self.rules}
         self._of = {}
+        self._wide_specs = None
         # whether a rule's tool pattern takes a tool name, by (pattern, name)
         self._names = {}
         # an ask rule's approval.agent patterns: (rule id, argument name) -> compiled
@@ -407,7 +560,7 @@ class Engine:
             self._names[tool_re, name] = got
         return got
 
-    def decide(self, tool, args, cls=None, untrusted=None, _hidden=0, _budget=None, _pieces=True, labels=()):
+    def decide(self, tool, args, cls=None, untrusted=None, _hidden=0, _budget=None, _pieces=True, labels=(), _fold=True):
         """Return {verdict, rule_ids, policy_hash, engine[, nondeterministic][, oversize]} for one tool call
         (`oversize`: the subjects TK-OVERSIZE stands for, named by their rule and field). `cls` overrides the class the
         policy maps the tool to. `untrusted(subject, field)`: the hits of the subject's values that only
@@ -433,7 +586,7 @@ class Engine:
         if cls == "a2a" and fields.get("unreadable"):
             hits["deny"].append("TK-A2A-NAME")   # a name with spellings its rules can't see (classes.a2a_fields)
         parsed, oversize, on_parse_error = ([], [], [], [], []), [], self.policy.get("on_parse_error", "ask")
-        cause, pieces_read = None, False
+        cause, pieces_read, folded, parse_end, fold_ratio = None, False, False, 0, 1.0
         work, deadline = _budget or ([0], [REGEX_TIMEOUT_S])   # (shell.charge; _backend)
         nondeterministic = False
         if cls == "browser" and isinstance(tool, str) and tool in source_reader.CELLS:
@@ -484,7 +637,17 @@ class Engine:
                 hits["deny"].append("TK-OVERSIZE")
                 oversize.append("the shell command")
             else:
-                parsed, unread = self._parse(args, command, work, fallback=not _hidden, pieces=_pieces)
+                try_fold = _fold and _pieces and not _hidden and _budget is None and (
+                    (isinstance(command, str) and "for " in command) or
+                    (isinstance(command, list) and any(isinstance(c, str) and "for " in c for c in command)))
+                parsed, unread = self._parse(args, command, work, fallback=not _hidden, pieces=_pieces, fold=try_fold)
+                parse_end = work[0]
+                if try_fold and unread:
+                    return self.decide(tool, args, cls, untrusted, _hidden, _budget, _pieces, labels, _fold=False)
+                folded = bool(parsed and parsed[5:] and parsed[5].get("folded"))
+                fold_ratio = parsed[5].get("fold_ratio", 1.0) if folded else 1.0
+                if folded and parsed[5].get("fold_unsafe"):
+                    return self.decide(tool, args, cls, untrusted, _hidden, _budget, _pieces, labels, _fold=False)
                 if _hidden and unread:   # (the parser can't read it as a command)
                     return {"verdict": "allow", "rule_ids": [], "policy_hash": self.policy_hash, "engine": self.engine,
                             "unparsed": True}
@@ -558,10 +721,15 @@ class Engine:
                 have = in_set[text] = frozenset(set_matcher.Match(text))
             return not have.isdisjoint(ids) if self_every in have else any(map(text.__contains__, lits))
 
+        finds_called = untrusted_skipped = False
+        exempted = set() if folded else None
+
         def finds(pattern, anycase, whole, texts):
             """Whether a regex the call gives (pgrep's, grep's) matches one of `texts`, on this engine's backend: linear
             on re2, within the decision's deadline on the fallback (TimeoutError). One the backend refuses (its syntax,
             its size) may match anything."""
+            nonlocal finds_called
+            finds_called = True
             try:
                 rx = self._compile(pattern, anycase, True)
             except Exception:   # re2.error, regex.error or compile.PolicyError: whatever the backend can't compile
@@ -572,6 +740,7 @@ class Engine:
             """The id a rule gives the call (its own, or TK-OVERSIZE when it matches none of the subjects it can read
             and one is over MAX_SUBJECT), else None; TimeoutError past the deadline. `held`: its subjects' joined text
             is known to hold one of its prefilter strings."""
+            nonlocal untrusted_skipped
             tool_re = entry.tool_re
             if tool_re is not None and not self._named(tool_re, entry.tool_lits, name, low_name, deadline):
                 return None
@@ -637,14 +806,19 @@ class Engine:
                                 any(all(any(map(low.__contains__, s)) for s in alt) for alt in req)) and (
                                 self_match(pat, subject, False, deadline) if parts is None else any(
                                     self._part_hit(part, subject, low, deadline) for part in parts
-                                    if low.startswith(part[2]) and any(map(low.__contains__, part[1])))) and (
-                                cli is not None or not (unless is not None and (
+                                    if low.startswith(part[2]) and any(map(low.__contains__, part[1])))):
+                            if cli is None and unless is not None and (
                                     unless_lits is None or any(map(low.__contains__, unless_lits))) and self_match(
                                         unless, subject, False, deadline) and (
                                     (marked := getattr(subject, "marked", None)) is None or
-                                    self_match(unless, marked, False, deadline)))) and (
-                                not has_from or untrusted is not None and _brought(untrusted, subject, raw_field,
-                                                                                   fields)):
+                                    self_match(unless, marked, False, deadline)):
+                                if exempted is not None:
+                                    exempted.add(entry.rid)
+                                continue
+                            if has_from and not (untrusted is not None and _brought(untrusted, subject, raw_field, fields)):
+                                if exempted is not None and untrusted is not None:
+                                    untrusted_skipped = True
+                                continue
                             if cli is None:
                                 return entry.rid
                             # the pattern matches: read its commands by their grammars (_cli_hit); none hits, the subjects
@@ -652,6 +826,10 @@ class Engine:
                             if found := self._cli_hit(entry.rule, pat, unless, cli, key, args, fields, parsed, untrusted,
                                                       deadline, name):
                                 return found
+                            if exempted is not None:
+                                exempted.add(entry.rid)
+                                if has_from and untrusted is not None:
+                                    untrusted_skipped = True
                             break
             if big:   # the rule's own verdict: a flag rule cannot block a large call
                 field = entry.raw_field or ("argv" if is_shell else "the whole arguments")
@@ -755,6 +933,17 @@ class Engine:
         # rules read the same subjects). A reading the budget cut short moves none
         written = [x for x in self._of[cls, "deny"] if x.rid in hits["deny"]] if hits["deny"] else []
         same = len(parsed) > 5 and not parsed[5]["more"]
+        if folded and (finds_called or untrusted_skipped or (hits["deny"] and not same) or
+                       spent or work[0] > shell.MAX_WORK or
+                       parse_end + (work[0] - parse_end) * fold_ratio > shell.MAX_WORK or
+                       (not nondeterministic and not hits["deny"] and not hits["ask"] and work[0] <= shell.MAX_WORK and
+                        bool(shell.hidden_commands(parsed[0], parsed[2]))) or
+                       self._fold_needs_unfold(rules, self._of[cls, "when"], memo, args, fields, parsed, name, low_name,
+                                               deadline, work, gate, finds,
+                                               {r for sec in SECTIONS for r in hits[sec]} | {r for _, r in cond} | exempted,
+                                               in_set) or
+                       parse_end + (work[0] - parse_end) * fold_ratio > shell.MAX_WORK):
+            return self.decide(tool, args, cls, untrusted, _hidden, _budget, _pieces, labels, _fold=False)
         if is_shell and on_parse_error == "ask" and written and not nondeterministic and not _hidden and not same \
                 and (not isinstance(command, str) or _SECOND.search(command)):
             parsed, memo = self._parse(args, command, work, readings=False, pieces=_pieces)[0], {}
@@ -951,7 +1140,122 @@ class Engine:
             return True
         return False
 
-    def _parse(self, args, command, work, readings=True, fallback=True, pieces=True):
+    def _fold_needs_unfold(self, rules, when_rules, memo, args, fields, parsed, name, low_name, deadline, work, gate,
+                           finds, hit_ids, in_set):
+        """Return True if any digit-sensitive rule (pattern, unless or unless_cli) in the policy could distinguish two
+        folded same-digit-length loop values. Uses widened over-approximations (`_widen_digits`) with widened prefilters
+        so clean loops verify in sub-millisecond time while any potential digit hit falls back to the full parse."""
+        if self._wide_specs is None:
+            specs = []
+            for entry in (*self._of["shell"], *self._of["shell", "when"]):
+                rule = entry.rule
+                ac = anycase(rule)
+                if _has_non_quant_digit(rule["pattern"]):
+                    wl = _wide_lits(entry.lits)
+                    specs.append((entry, rule["pattern"], ac, wl, _wide_pre(entry.pre),
+                                  _wide_req(entry.req), False, wl == entry.lits and entry.ids is not None))
+                if "unless" in rule and _has_non_quant_digit(rule["unless"]):
+                    specs.append((entry, rule["unless"], ac, _wide_lits(entry.unless_lits), None, None, True, False))
+                if rule.get("unless_cli"):
+                    for c in rule["unless_cli"]:
+                        if _has_non_quant_digit(c["command"]):
+                            specs.append((entry, "(?:%s)" % c["command"], False, None, None, None, True, False))
+            self._wide_specs = specs
+        active = {id(e) for e in rules} | {id(e) for e in when_rules}
+        set_matcher = self._set
+        self_every = self._every if set_matcher is not None else None
+        sub_cache = {}
+        for entry, raw_pat, ac, wlits, wpre, wreq, is_unless, same_ids in self._wide_specs:
+            if id(entry) not in active:
+                continue
+            if is_unless and entry.rid not in hit_ids:
+                continue
+            if entry.tool_re is not None and not self._named(entry.tool_re, entry.tool_lits, name, low_name, deadline):
+                continue
+            key = entry.key
+            cur = memo.get(key)
+            if cur is None:
+                if key[0] not in args and key[0] not in _SHELL_READ:
+                    cur = memo[key] = _NO_SUBJECTS
+                    memo[key + ("read",)] = []
+                elif key[0] == "tracekit" and gate is not None and not gate.touches(parsed, work):
+                    cur = memo[key] = _NO_SUBJECTS
+                    memo[key + ("read",)] = []
+                else:
+                    try:
+                        subjects = self._subjects("shell", key[0], args, fields, parsed, key[1], finds, work, name)
+                    except shell.ParseError:
+                        return True
+                    cur = memo[key] = _prepare(subjects, entry.tag)
+                    memo[key + ("read",)] = subjects
+            if is_unless and (qcur := memo.get(key + ("quoted",))) is not None:
+                cur = qcur
+            texts, lows, joined, big = cur
+            if big:
+                return True
+            if not texts:
+                continue
+            if wpre is not None and not any(low.startswith(wpre) for low in lows):
+                continue
+            if same_ids and set_matcher is not None:
+                if (have := in_set.get(joined)) is None:
+                    have = in_set[joined] = frozenset(set_matcher.Match(joined))
+                if self_every in have and have.isdisjoint(entry.ids):
+                    continue
+            seen = sub_cache.get(id(joined))
+            if seen is None:
+                seen = sub_cache[id(joined)] = {}
+            if wlits is not None and not (same_ids and set_matcher is not None and self_every in in_set.get(joined, ())):
+                hit_lit = False
+                for x in wlits:
+                    h = seen.get(x)
+                    if h is None:
+                        h = seen[x] = x in joined
+                    if h:
+                        hit_lit = True
+                        break
+                if not hit_lit:
+                    continue
+            if wreq is not None:
+                hit_req = False
+                for alt in wreq:
+                    alt_ok = True
+                    for grp in alt:
+                        grp_ok = False
+                        for x in grp:
+                            h = seen.get(x)
+                            if h is None:
+                                h = seen[x] = x in joined
+                            if h:
+                                grp_ok = True
+                                break
+                        if not grp_ok:
+                            alt_ok = False
+                            break
+                    if alt_ok:
+                        hit_req = True
+                        break
+                if not hit_req:
+                    continue
+            cache_key = (self.engine, raw_pat, ac)
+            got = _WIDE_RX_CACHE.get(cache_key)
+            if got is None:
+                wp, sens = _widen_digits(raw_pat)
+                rx = self._compile(wp, ac) if sens else None
+                got = (sens, rx)
+                if len(_WIDE_RX_CACHE) < 1024:
+                    _WIDE_RX_CACHE[cache_key] = got
+            sens, rx = got
+            if not sens:
+                continue
+            try:
+                if any(self._match(rx, s, False, deadline) for s in texts):
+                    return True
+            except TimeoutError:
+                return True
+        return False
+
+    def _parse(self, args, command, work, readings=True, fallback=True, pieces=True, fold=False):
         """(shell.analyse() of a shell call, or what _plain() reads of one the parser can't read; why it can't, its
         ParseError's cause, else None). `readings`: False reads the command only as written (shell.analyse); `work`:
         the decision's budget (shell.charge), which _plain() spends too. `fallback`: False leaves _plain() out (None
@@ -959,21 +1263,21 @@ class Engine:
         shell runs it (LangChain's ShellTool), and each entry on its own too, as its own shell runs it (OpenAI's shell
         tool, Cline's run_commands), where an open quote, a trailing \\ or a here-doc in one can't hide the next: the
         call is decided on what either reading finds. `pieces`: shell.analyse's."""
-        parts = [self._parse_one(args, command, work, readings, fallback, pieces)]
+        parts = [self._parse_one(args, command, work, readings, fallback, pieces, fold)]
         for c in commands_each(args):
-            parts.append(self._parse_one({"command": c}, c, work, readings, fallback, pieces))
+            parts.append(self._parse_one({"command": c}, c, work, readings, fallback, pieces, fold))
         return parts[0] if len(parts) == 1 else (None if any(p is None for p, _ in parts) else
                                                  joined_readings([p for p, _ in parts]),
                                                  next((c for _, c in parts if c), None))
 
-    def _parse_one(self, args, command, work, readings=True, fallback=True, pieces=True):
+    def _parse_one(self, args, command, work, readings=True, fallback=True, pieces=True, fold=False):
         """_parse's reading of one shell call as written."""
         # a file a line writes text into, as written and resolved (_normal: C:\u\.bashrc is C:/u/.bashrc)
         target = (lambda t: any(p.search(_text(f.casefold())) for f in {t, _normal(t)}
                                 for p in self._persistent_targets)) if self._persistent_targets else None
         start = work[0]
         try:
-            return _shell(args, target, readings, work, pieces), None
+            return _shell(args, target, readings, work, pieces, fold), None
         except shell.ParseError as e:
             if not fallback:
                 return None, e.cause
@@ -1468,13 +1772,14 @@ def joined_readings(parts):
     if all(len(p) > 5 for p in parts):
         learned = [p[5] for p in parts]
         out.append({k: (any(d[k] for d in learned) if isinstance(learned[0][k], bool) else
+                        max(d[k] for d in learned) if isinstance(learned[0][k], (int, float)) else
                         set().union(*(d[k] for d in learned)) if isinstance(learned[0][k], set) else
                         _merged(d[k] for d in learned) if isinstance(learned[0][k], dict) else
                         [x for d in learned for x in d[k]]) for k in learned[0]})
     return tuple(out)
 
 
-def _shell(args, persistent_target=None, readings=True, work=None, pieces=True):
+def _shell(args, persistent_target=None, readings=True, work=None, pieces=True, fold=False):
     """shell.analyse() of a shell call: (commands, normalised lines, other words that name something, files
     redirections write, code). `command` or `cmd` is a command line or an argv list; `commands` (OpenAI's shell tool)
     a list of command lines. Anything else, or more than one of them, raises ParseError."""
@@ -1484,9 +1789,9 @@ def _shell(args, persistent_target=None, readings=True, work=None, pieces=True):
     value = args[present[0]] if present else ""
     strings = isinstance(value, list) and value and all(isinstance(a, str) for a in value)
     if isinstance(value, str):
-        return shell.analyse(value, persistent_target, readings, work, pieces=pieces)
+        return shell.analyse(value, persistent_target, readings, work, pieces=pieces, fold=fold)
     if strings and present == ["commands"]:
-        return shell.analyse("\n".join(value), persistent_target, readings, work, pieces=pieces)
+        return shell.analyse("\n".join(value), persistent_target, readings, work, pieces=pieces, fold=fold)
     if strings:
         return shell.analyse_argv(value, readings, work)
     raise shell.ParseError("the command is neither a string nor a list of strings")
@@ -6473,6 +6778,8 @@ def _asks_help(argv):
 
 
 # the effects that name no file the line writes (what a held line holds, a word a program only names): not TARGET subjects
+_LOOP_META = re.compile(r"[$`*?[]")
+_IN_WS = re.compile(r"\sin\s")
 _NOT_ACTED_ON = ("ROOT_TARGET:", "SAFE_MODE_TARGET:", "INTO_TARGET:", "TREE_TARGET:", "WORKTREE_TARGET:", "NAMED_TARGET:",
                  "INSIDE_TARGET:")
 
@@ -6558,7 +6865,8 @@ def _tracekit(parsed, finds, work):
             {"read": read, "list": listed, "deep": deep}["deep" if feeds or c["glob"] else kind].extend(at(named, bases))
         act += [] if c.get("data_stdin") else c["stdin"]
     # a loop over literal words is read in its body already (shell.py knows the variable's values there)
-    loops = [h for line in parsed[1] for h in _LOOP.findall(line) if re.search(r"[$`*?[]", h)]
+    loops = [h for line in parsed[1] if "in" in line and _LOOP_META.search(line) and _IN_WS.search(line)
+             for h in _LOOP.findall(line) if _LOOP_META.search(h)]
     (deep if roams else act).extend(at(loops))
     reads, private = set(learned["read"]) if learned else set(), _private(learned, commands, "\n".join(act))
     for r in refs:
@@ -6656,6 +6964,8 @@ class TracekitGate:
             texts += parsed[1]
         blob = "\n".join(dict.fromkeys(texts))
         if len(blob) * 8 > MAX_SUBJECT:
+            return True
+        if len(parsed) > 5 and parsed[5].get("folded") and len(blob) * 8 * parsed[5].get("fold_ratio", 1.0) > MAX_SUBJECT:
             return True
         folded = blob if blob.isascii() else unicodedata.normalize("NFKC", blob)
         low = folded.casefold()
