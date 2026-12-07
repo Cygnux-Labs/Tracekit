@@ -556,6 +556,15 @@ def _run_cmd(argv, cwd=None, timeout=30):
     return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False, timeout=timeout)
 
 
+def _git_says(args, cwd):
+    """The one-line answer of `git <args>` in `cwd`, or "" when git can't say (an older git, no repository, no git)."""
+    try:
+        proc = _run_cmd(["git", *args], cwd=cwd)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
 def _validate_range(spec):
     """Validate a two-dot git revision range like `base..HEAD` -> `(spec, merge_base_diff_spec)`.
 
@@ -599,6 +608,9 @@ def _resolve_commits(commits=(), cwd=None):
     """Resolve `--commits` (explicit SHAs or local `git rev-list` two-dot ranges) to
     `(commit_shas, changed_files, label, pr)` (`pr`: `_pr_info`). Never makes network requests or writes to git."""
     tokens = _parse_commit_tokens(commits)
+    if _git_says(["rev-parse", "--show-object-format"], cwd) == "sha256":
+        raise ValueError("this repository uses SHA-256 object ids, which tracekit proof does not support yet "
+                         "(commit ids are read as 7-40 hex digits)")
     shas, files, parents_of = [], [], {}   # `parents_of`: each commit in full -> its parents
     for kind, tok, diff_spec in tokens:
         if kind == "range":
@@ -610,6 +622,9 @@ def _resolve_commits(commits=(), cwd=None):
                 raise ValueError(f"git rev-list {tok} timed out") from None
             if proc.returncode != 0:
                 err = one_line(proc.stderr or proc.stdout or f"exit {proc.returncode}")
+                if _git_says(["rev-parse", "--is-shallow-repository"], cwd) == "true":
+                    raise ValueError(f"commit range {tok!r}: the base isn't in this clone's history; fetch it "
+                                     f"(Actions: `fetch-depth: 0`) ({err})")
                 raise ValueError(f"git rev-list {tok!r} failed ({err})")
             lines = [ln.lower().split() for ln in proc.stdout.split("\n") if ln.strip()]
             found = [ln[0] for ln in lines if _HEX_SHA.fullmatch(ln[0])]
@@ -1079,7 +1094,10 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
         if capped:
             notes.append(f"scan stopped at {max_runs} newest eligible runs")
         tail = f" ({'; '.join(notes)})" if notes else ""
-        raise ValueError(f"no verified runs available to match {match_label}{tail}; pass --run ID to inspect a run")
+        why = ("; the run is still open (or just closed): finish the session first, since the agent's own session "
+               "can't write its packet before it ends, or pass --run ID to inspect a run" if skipped_uncovered else
+               "; pass --run ID to inspect a run")
+        raise ValueError(f"no verified runs available to match {match_label}{tail}{why}")
 
     if vault_unavailable == scanned_verified:
         raise ValueError("cannot match commits: dev signer content vault is unavailable "
@@ -1308,12 +1326,15 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                                          "another repository's run, or one whose app doesn't record the repository "
                                          "position yet; only Claude Code's hook does). A packet holds only runs CI can "
                                          "place")
-                still_open = [x["run_id"][:12] for x in results if x["state"] != "final"]
+                still_open = [f"{x['run_id'][:12]} ({x['agent']})" for x in results if x["state"] != "final"]
                 if still_open and not include_open:
-                    raise ValueError(f"no packet written: run {', '.join(still_open)} is still open (it may still be "
-                                     "closing: wait a few seconds and rerun; if it is the session you are in, finish it "
-                                     "first). Or pass --open to write it with the run open, which a reviewer's gate "
-                                     "fails, or --run with the closed runs to leave it out")
+                    closed = [x["run_id"][:12] for x in results if x["state"] == "final"]
+                    raise ValueError(
+                        f"no packet written: run {', '.join(still_open)} is still open. If it is another session, "
+                        + (f"leave it out: pass --run {' --run '.join(closed)} (the closed runs) with the same --commits" if closed else
+                           "wait for it to finish, or name the runs you mean with --run")
+                        + "; if it is the session you are in, finish it first. Or pass --open to write it with the run "
+                          "open, which a reviewer's gate fails")
                 card = _write_packet(packet_out, r, cp[1], trust, graded, results[0]["tenant"], pr,
                                      connect, open_prompts)
                 for line in _ci_would_fail(card) if say else ():

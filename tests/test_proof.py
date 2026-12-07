@@ -1370,6 +1370,21 @@ class ProofTest(unittest.TestCase):
         self.assertEqual(doc["match"]["scan"]["skipped_uncovered"], 1)
         self.assertIn("1 uncovered run skipped", " ".join(notes))
 
+    def test_a_session_with_no_checkpoint_yet_is_told_to_finish_before_its_packet(self):
+        sha = "77777771234567890abcdef1234567890abcdef7"
+        self._record_session(prompt="The session writing its own packet.", steps=[
+            {"tool": "Bash", "args": {"command": "git commit -m 'ok'"}, "stdout": f"[main {sha[:7]}] ok"}], head=sha)
+        real_reader = view.reader
+
+        def reader_with_no_cp(cfg):
+            rd = real_reader(cfg)
+            rd.checkpoint_latest = lambda: None
+            return rd
+
+        with mock.patch.object(view, "reader", side_effect=reader_with_no_cp), self.assertRaises(ValueError) as ctx:
+            proof.build(self.cfg, commits=[sha], connect=self._connect)
+        self.assertIn("the run is still open (or just closed): finish the session first", str(ctx.exception))
+
     def test_multiple_matching_runs_fail_closed_with_ordered_run_flags(self):
         sha1 = "1234567890abcdef1234567890abcdef12345678"
         sha2 = "fedcba0987654321fedcba0987654321fedcba09"
@@ -1649,6 +1664,46 @@ class ProofTest(unittest.TestCase):
         card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
         self.assertEqual((card["runs"][0]["verdict"], card["packet"]["foreign"]), ("verified", []))
         self.assertEqual(self._findings(card)["scope"]["status"], "missing")
+
+    def test_the_refusal_for_an_open_run_names_it_and_says_which_runs_to_pass_instead_of_wait(self):
+        repo, rng, sha = self._pr("calc.py")
+        edit = [{"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]}]
+        closed = self._record_session(prompt="Fix calc.py.", steps=edit)
+        parallel = self._record_session(prompt="Tidy calc.py.", steps=edit, close=False, agent="parallel-agent")
+        with self.assertRaises(ValueError) as ctx:
+            proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect,
+                        packet_out=os.path.join(self.root, "open-packet"), wait_s=0.05)
+        said = str(ctx.exception)
+        self.assertIn(f"run {parallel[:12]} (parallel-agent) is still open", said)
+        self.assertIn(f"pass --run {closed[:12]} (the closed runs) with the same --commits", said)
+        self.assertNotIn("wait a few seconds", said)
+
+    def test_a_shallow_clone_and_a_sha256_repository_are_named_not_called_an_invalid_range(self):
+        def git(repo, *args):
+            subprocess.run(["git", "-c", "user.name=D", "-c", "user.email=d@example.invalid", *args], cwd=repo,
+                           check=True, capture_output=True)
+        tmp = tempfile.mkdtemp(dir=self.root)
+        origin = os.path.join(tmp, "origin")
+        git(tmp, "init", "-q", "-b", "main", origin)
+        for n in ("a", "b", "c"):
+            with open(os.path.join(origin, n), "w", encoding="utf-8") as f:
+                f.write(n)
+            git(origin, "add", n)
+            git(origin, "commit", "-qm", n)
+        first = subprocess.run(["git", "rev-parse", "HEAD~2"], cwd=origin, capture_output=True, text=True).stdout.strip()
+        clone = os.path.join(tmp, "clone")
+        git(tmp, "clone", "-q", "--depth", "1", "file://" + origin, clone)
+        with self.assertRaises(ValueError) as ctx:
+            proof._resolve_commits(commits=[f"{first}..HEAD"], cwd=clone)
+        self.assertIn("the base isn't in this clone's history; fetch it (Actions: `fetch-depth: 0`)", str(ctx.exception))
+        sha256 = os.path.join(tmp, "sha256")
+        try:
+            git(tmp, "init", "-q", "--object-format=sha256", sha256)
+        except subprocess.CalledProcessError:
+            self.skipTest("this git has no SHA-256 repositories")
+        with self.assertRaises(ValueError) as ctx:
+            proof._resolve_commits(commits=["main..HEAD"], cwd=sha256)
+        self.assertIn("SHA-256 object ids, which tracekit proof does not support yet", str(ctx.exception))
 
     def test_a_run_still_open_when_exported_is_no_packet_unless_asked_and_then_fails_the_reviewers_gate(self):
         repo, rng, sha = self._pr("calc.py")

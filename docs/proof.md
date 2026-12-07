@@ -142,6 +142,10 @@ CI does not trust the packet:
 
 A packet whose bundle fails verification prints a FAILED card and exits `1`.
 
+CI's checkout must hold the PR's base: in a shallow clone the range fails with "the base isn't in this clone's history;
+fetch it" (in Actions, `fetch-depth: 0`). A repository that uses SHA-256 object ids is not supported yet: the command
+says so and exits `2`.
+
 ```markdown
 **Tracekit run proof** — Verified by CI against the pinned trust (`dev, same-user signer, no witness`): 4 tool calls (4 allowed, 0 blocked, 0 held, 0 gaps), 4 files changed, tests passed.
 
