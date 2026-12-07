@@ -5163,6 +5163,7 @@ class _Parser:
             if folded_slots:
                 if combos or any(k in folded_slots for k in (0, *_programs(words, cmds))) or \
                         any(any(isinstance(p, str) and " " in p for p in slots[i]) for i in folded_slots) or \
+                        any(c["argv"][0] in ("cd", "pushd", "popd", "ln") for c in self.ctx["cmds"]) or \
                         any(c["argv"][0] in ("cd", "pushd", "popd", "ln") or
                             c["argv"][0] in _VARIABLE_SETTING_BUILTINS or c["argv"][0] == "getopts" or
                             _sets_with_v(c["argv"]) for c in cmds):
@@ -5252,6 +5253,8 @@ class _Parser:
         # bash sets $_ to the last word of each simple command it runs, OPTARG to an option's value getopts reads: each
         # literal one may be the value later on the line (given), where TK-D012 also denies one in the action position
         if cmds:
+            if self.fold_info and any(c["argv"][0] in ("cd", "pushd", "popd", "ln") for c in cmds):
+                self.ctx["fold_unsafe"] = True
             given_ctx = self.ctx["given"]
             u_vals = given_ctx.setdefault("_", [])
             opt_vals = given_ctx.setdefault("OPTARG", [])

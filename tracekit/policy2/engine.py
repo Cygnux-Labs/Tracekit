@@ -642,6 +642,8 @@ class Engine:
                     (isinstance(command, list) and any(isinstance(c, str) and "for " in c for c in command)))
                 parsed, unread = self._parse(args, command, work, fallback=not _hidden, pieces=_pieces, fold=try_fold)
                 parse_end = work[0]
+                if try_fold and unread:
+                    return self.decide(tool, args, cls, untrusted, _hidden, _budget, _pieces, labels, _fold=False)
                 folded = bool(parsed and parsed[5:] and parsed[5].get("folded"))
                 fold_ratio = parsed[5].get("fold_ratio", 1.0) if folded else 1.0
                 if folded and parsed[5].get("fold_unsafe"):
@@ -6954,22 +6956,19 @@ class TracekitGate:
         commands = parsed[0]
         if any(c["argv"][0] in _KILLERS for c in commands) or any(r.startswith("HOME=") for r in parsed[2]):
             return True
-        # (the parse's lines only for a loop's non-literal words, matching _tracekit)
+        # (the parse's lines only for a loop's words: they repeat the commands')
         texts = [" ".join(c["argv"]) for c in commands] + parsed[2] + parsed[3] + [
             t for t in _effects(parsed, work) if not t.startswith(_NOT_ACTED_ON)] + [
-            s for c in commands for s in c["stdin"]] + [
-            h for line in parsed[1] if "in" in line and _LOOP_META.search(line) and _IN_WS.search(line)
-            for h in _LOOP.findall(line) if _LOOP_META.search(h)]
+            s for c in commands for s in c["stdin"]]
+        if any(" in " in line for line in parsed[1]):
+            texts += parsed[1]
         blob = "\n".join(dict.fromkeys(texts))
         if len(blob) * 8 > MAX_SUBJECT:
             return True
+        if len(parsed) > 5 and parsed[5].get("folded") and len(blob) * 8 * parsed[5].get("fold_ratio", 1.0) > MAX_SUBJECT:
+            return True
         folded = blob if blob.isascii() else unicodedata.normalize("NFKC", blob)
         low = folded.casefold()
-        if len(parsed) > 5 and parsed[5].get("folded") and len(blob) * 8 * parsed[5].get("fold_ratio", 1.0) > MAX_SUBJECT and (
-                "~" in low or shell._GLOB.search(low) or
-                any(a in ("-C", "--directory") or a.startswith(("-C", "--directory="))
-                    for c in commands for a in c["argv"][1:])):
-            return True
         if shell._GLOB.search(low) and (any(map(low.__contains__, _GLOB_UNDER)) or
                                         any(c["argv"][0] in _NAVIGATE for c in commands)):
             return True

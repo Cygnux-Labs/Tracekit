@@ -2079,6 +2079,13 @@ class Shell(unittest.TestCase):
                 ("budget_cp_2200", "for f in " + " ".join(f"f{i}" for i in range(2200)) + "; do cp $f /tmp/b/; done"),
                 ("budget_git_2600", "for f in " + " ".join(f"f{i}" for i in range(2600)) + "; do git add $f; done"),
                 ("budget_1867", "for f in " + " ".join(f"a{i}" for i in range(1867)) + "; do echo $f; ls $f; cat $f; done"),
+                ("cd_in_body_2840", "for f in " + " ".join(f"a{i}" for i in range(2840)) + "; do cd x; cat $f; done"),
+                ("gate_in_loop_git", "for f in " + " ".join(f"a{i}" for i in range(180)) +
+                 '; do cat < "$f/" | cat ${f#a}; done; git push origin main'),
+                ("folded_parse_budget",
+                 "for f in " + " ".join(f"a{i}" for i in range(300)) + '; do echo "$f"; done; ' +
+                 "for g in " + " ".join(f"b{i}" for i in range(500)) + "; do " +
+                 " ".join(f'echo "$g" x{k};' for k in range(30)) + " done"),
                 ("gh_a11y", "for g in " + " ".join(f"a{i}{i}y" for i in range(10)) + '; do gh "$g" status; done'),
                 ("wrangler_r2", "for g in " + " ".join(f"r{i}" for i in range(10)) + '; do wrangler "$g" bucket list; done'),
                 ("wrangler_d1", "for g in " + " ".join(f"d{i}" for i in range(10)) + '; do wrangler "$g" list; done'),
@@ -2124,17 +2131,35 @@ class Shell(unittest.TestCase):
             "for w in " + " ".join(f"py{i}" for i in range(10)) + '; do timeout 5 "$w" --version; done',
             "for f in " + " ".join(f"a{i}" for i in range(10)) + '; do sh -c \'echo "$1"\' _ "$f"; done',
             "for d in " + " ".join(f"d{i:03d}" for i in range(10)) + '; do pushd "$d"; done',
+            "for f in " + " ".join(f"a{i}" for i in range(12)) + '; do cd x; cat "$f"; done',
+            "for f in " + " ".join(f"a{i}" for i in range(12)) + '; do pushd x; cat "$f"; popd; done',
+            "cd x; for f in " + " ".join(f"a{i}" for i in range(12)) + '; do cat "$f"; done',
             "for f in " + " ".join(f"m_{i}.py" for i in range(10)) + '; do git commit -m "format $f" "$f"; done',
         ):
             pu = shell.analyse(unsafe_cmd, fold=True)
             self.assertTrue(pu[5]["fold_unsafe"], unsafe_cmd)
+        # Gate parity: TracekitGate.touches keeps parsed[1] when a line has " in " (neutral vs main)
+        cmd_gate = "for f in " + " ".join(f"a{i}" for i in range(60)) + '; do cat < "$f/" | cat ${f#a}; done; git push origin main'
+        p_gate = shell.analyse(cmd_gate, fold=False)
+        self.assertTrue(Engine(strict)._tracekit_gate.touches(p_gate, [0]))
+        # Folded parse raising ParseError (budget) re-runs unfolded so partial-command rules match _fold=False
+        cmd_raised = ("for f in " + " ".join(f"a{i}" for i in range(300)) + '; do echo "$f"; done; ' +
+                      "for g in " + " ".join(f"b{i}" for i in range(500)) + "; do " +
+                      " ".join(f'echo "$g" x{k};' for k in range(30)) + " done")
+        custom_raised = {**pol, "deny": [*pol["deny"], {"id": "TK-TEST-BUDGET-RULE", "class": "shell",
+                                                        "pattern": r"echo b105 x0", "reason": "partial cmd"}]}
+        for backend in BACKENDS:
+            er = Engine(custom_raised, backend)
+            gr = er.decide("Bash", {"command": cmd_raised})
+            wr = er.decide("Bash", {"command": cmd_raised}, _fold=False)
+            self.assertEqual((gr["verdict"], gr["rule_ids"], gr.get("unread")),
+                             (wr["verdict"], wr["rule_ids"], wr.get("unread")))
+            self.assertIn("TK-TEST-BUDGET-RULE", gr["rule_ids"])
+        # M14: _tracekit's \sin\s prefilter must catch tab and newline after `in` in a loop header
         for ws in ("\t", "\n"):
             p_ws = shell.analyse(f'git commit -m "x;for f in{ws}$HOME/demo; do echo $f; done"', fold=False)
-            raw_loops = [h for line in p_ws[1] for h in engine._LOOP.findall(line) if engine._LOOP_META.search(h)]
-            fast_loops = [h for line in p_ws[1] if "in" in line and engine._LOOP_META.search(line) and
-                          engine._IN_WS.search(line) for h in engine._LOOP.findall(line) if engine._LOOP_META.search(h)]
-            self.assertEqual(fast_loops, raw_loops)
-            self.assertTrue(raw_loops)
+            tk = engine._tracekit(p_ws, lambda *a: False, [0])
+            self.assertTrue(any("$HOME/demo" in s for s in tk), repr(ws))
 
     def test_fold_reserved_covers_policy2_literals(self):
         """Every digit-bearing literal token in tracekit/policy2/*.py and grammars/*.json must stay in _FOLD_RESERVED."""
