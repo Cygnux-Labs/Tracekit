@@ -84,6 +84,9 @@ print(json.dumps([event_hash({"tool": t, "args": loads_strict(a) if isinstance(a
 test("the request schemas are rpc_schema.py's", { skip: NO_PY }, () => {
   const theirs = JSON.parse(py("import json; from tracekit.signer import rpc_schema as s; print(json.dumps([s.RPC_VERSION, s.REQUESTS]))"));
   assert.deepEqual([RPC_VERSION, REQUESTS], theirs);
+  assert.equal(RPC_VERSION, 31);
+  const findingRules = REQUESTS.review_finding.properties.review.properties.verdict.oneOf[0].properties.rule.enum;
+  assert.ok(findingRules.includes("TK-X115"));
 });
 
 test("a real dev signer, started on demand: decide/complete, deny and continue, pipelined calls", { skip: NO_SIGNER }, async (t) => {

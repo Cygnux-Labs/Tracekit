@@ -67,7 +67,7 @@ field that a table does not list is refused, as Versioning says; the notes do no
 
 ## Versioning
 
-The contract has one version number, and this page describes version 30. A released version never changes: any change to
+The contract has one version number, and this page describes version 31. A released version never changes: any change to
 a request or an answer is a new version.
 
 A signer serves a range of versions, from 15 up to its own highest. A client sends `hello` first, which is not one of
@@ -102,6 +102,7 @@ A call or field that this page does not list below was already in version 15. Th
 | 28 (Tracekit 1.8) | `run_label_clear`, an operator call (on a dev signer, the run's own user's too): a person ends one of a run's labels ([run conditions](policy-v2.md#run-conditions)); `decide`'s `recorded`: the rules in shadow that would hold the call |
 | 29 (Tracekit 1.8) | the [AI approver](approvals.md#the-ai-approver): `approval_request`'s `project`; `approval_decide`'s `ai` and `view_digest`; `approval_review`'s `ai`; `approver`, for people; an approval's `ai` on `approval_get` and `approval_list`; `approval_list`'s `ended` |
 | 30 | `observe_workspace`: the hook's report of what changed on disk around a tool call, which the signer records as an `ext` record `workspace.effect` ([format](format-v2.md#3-events)); `complete`'s `app_allowed`: the hook says the app's own prompt allowed a held call, which a same-user signer records as an `ext` record `approval.harness`, the app's word and never an approval; `spool`: the hook's account of the calls it kept while the signer was down, which the signer records as `ext` records `spool.window` and `spool.event` ([format](format-v2.md#spool)); `register_run`'s answer's `spool_key`; a `client_counter_gap`'s `from_ts` and `to_ts`; `constraint_lift`: a later prompt of the person lifts a live constraint, which the signer records as an `ext` record `constraint.lifted` |
+| 31 | `review_finding`'s TK-X115, an install denial contradicted by the run |
 
 ## Errors
 
@@ -1622,7 +1623,7 @@ lists `status`. A box's agent channel may call it too.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `rpc_version` | always `30` | yes |  |
+| `rpc_version` | always `31` | yes |  |
 | `signer` | object | yes |  |
 | `signer.name` | text | yes | up to 128 characters |
 | `signer.version` | text | yes | up to 64 characters |
@@ -1979,7 +1980,7 @@ listed under `analyzers` in the signer's configuration may register one. In any 
 | `review.verdict` | object | yes |  |
 | `review.verdict (kind finding)` | object | no |  |
 | `review.verdict (kind finding).kind` | always `"finding"` | yes |  |
-| `review.verdict (kind finding).rule` | one of `TK-X201`, `TK-X202`, `TK-X203`, `TK-X204`, `TK-X205`, `TK-X206`, `TK-X207`, `TK-X208`, `TK-X210`, `TK-X101`, `TK-X102`, `TK-X103`, `TK-X104`, `TK-X111`, `TK-X112`, `TK-X113`, `TK-X114`, `TK-X120`, `TK-X211`, `TK-X212`, `TK-X213` | yes |  |
+| `review.verdict (kind finding).rule` | one of `TK-X201`, `TK-X202`, `TK-X203`, `TK-X204`, `TK-X205`, `TK-X206`, `TK-X207`, `TK-X208`, `TK-X210`, `TK-X101`, `TK-X102`, `TK-X103`, `TK-X104`, `TK-X111`, `TK-X112`, `TK-X113`, `TK-X114`, `TK-X115`, `TK-X120`, `TK-X211`, `TK-X212`, `TK-X213` | yes |  |
 | `review.verdict (kind finding).severity` | one of `info`, `low`, `medium`, `high`, `critical` | yes |  |
 | `review.verdict (kind finding).tier` | one of `gateway`, `harness`, `transcript`, `sdk` | no |  |
 | `review.verdict (kind finding).order` | one of `signed_before`, `transcript_order`, `after` | no |  |
@@ -2105,6 +2106,12 @@ listed under `analyzers` in the signer's configuration may register one. In any 
 | `review.verdict (kind coverage).checks.TK-X114.not_checkable` | list of objects | no | up to 16 items |
 | `review.verdict (kind coverage).checks.TK-X114.not_checkable[].reason` | text | yes | 1 to 32 characters; matches `^[a-z][a-z_]*(?![\s\S])` |
 | `review.verdict (kind coverage).checks.TK-X114.not_checkable[].n` | whole number | yes |  |
+| `review.verdict (kind coverage).checks.TK-X115` | object | no |  |
+| `review.verdict (kind coverage).checks.TK-X115.checked` | whole number | yes |  |
+| `review.verdict (kind coverage).checks.TK-X115.found` | whole number | yes |  |
+| `review.verdict (kind coverage).checks.TK-X115.not_checkable` | list of objects | no | up to 16 items |
+| `review.verdict (kind coverage).checks.TK-X115.not_checkable[].reason` | text | yes | 1 to 32 characters; matches `^[a-z][a-z_]*(?![\s\S])` |
+| `review.verdict (kind coverage).checks.TK-X115.not_checkable[].n` | whole number | yes |  |
 | `review.verdict (kind coverage).checks.TK-X120` | object | no |  |
 | `review.verdict (kind coverage).checks.TK-X120.checked` | whole number | yes |  |
 | `review.verdict (kind coverage).checks.TK-X120.found` | whole number | yes |  |
