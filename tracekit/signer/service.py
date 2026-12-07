@@ -4194,7 +4194,8 @@ class SignerService:
                 "changes": changes, "more": req.get("more", 0), "truncated": req.get("truncated", False),
                 "elapsed_ms": req.get("elapsed_ms", 0), "salt_id": sid,
                 "paths_commitment": self._commit(label, "sha256:" + hashlib.sha256(
-                    canonical({"paths": paths})).hexdigest())}
+                    canonical({"paths": paths})).hexdigest()),
+                **({"head": req["head"]} if "head" in req else {})}   # the repository HEAD the look saw: the hook's word
         written = []
 
         def fn(tx, run):

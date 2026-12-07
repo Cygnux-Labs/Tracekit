@@ -24,6 +24,7 @@ MAX_REASON_LINES = 5
 MAX_REASON_LINE_CHARS = 240
 MAX_SUMMARY_BYTES = 262_144
 MAX_SUMMARY_CHARS = 55_000
+MAX_CARD_CHARS = 65_000   # under GitHub's 65,536-character comment limit, with room for our marker
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 _PR_RE = re.compile(r"^[1-9][0-9]*$")
@@ -250,6 +251,17 @@ def render_comment(
     return f"{MARKER}\n{header}\n"
 
 
+def render_proof_comment(card: str) -> str:
+    """The comment for a card `tracekit proof --packet` printed: its own markers off, ours on top, bounded."""
+    lines = card.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    while lines and lines[0].strip() in ("", PROOF_MARKER, MARKER):
+        lines.pop(0)
+    body = "\n".join(lines).strip()
+    if len(body) > MAX_CARD_CHARS:
+        body = f"{body[:MAX_CARD_CHARS].rstrip()}\n\n_(Card truncated to fit GitHub's comment size limit.)_"
+    return f"{MARKER}\n{body}\n"
+
+
 def _iter_comments(payload: Any) -> list[Mapping[str, Any]]:
     """Flatten ``gh api --paginate --slurp`` pages or a plain comment list."""
     out: list[Mapping[str, Any]] = []
@@ -433,19 +445,24 @@ def main(environ: Mapping[str, str] | None = None) -> int:
             print(f"::error::{exc}")
             return 1
 
-    body = render_comment(
-        verified=verified,
-        exit_code=exit_code,
-        bundle=env.get("TK_BUNDLE", ""),
-        head_sha=env.get("TK_HEAD_SHA", ""),
-        trust=env.get("TK_TRUST", ""),
-        key=env.get("TK_KEY", ""),
-        witness=env.get("TK_WITNESS", ""),
-        artifact_name=env.get("TK_ARTIFACT_NAME", ""),
-        report=report,
-        err_text=err_text,
-        summary_text=summary_text,
-    )
+    packet = env.get("TK_PROOF_PACKET", "").strip()
+    card = _read_text(os.path.join(runner_temp, "tracekit-proof.md")) if packet and runner_temp else ""
+    if card.strip():
+        body = render_proof_comment(card)   # the card CI recomputed: posted whatever its verdict
+    else:
+        body = render_comment(
+            verified=verified and not packet,
+            exit_code=exit_code,
+            bundle=packet or env.get("TK_BUNDLE", ""),
+            head_sha=env.get("TK_HEAD_SHA", ""),
+            trust=env.get("TK_TRUST", ""),
+            key=env.get("TK_KEY", ""),
+            witness=env.get("TK_WITNESS", ""),
+            artifact_name=env.get("TK_ARTIFACT_NAME", ""),
+            report=report,
+            err_text=err_text,
+            summary_text=summary_text,
+        )
 
     repo = env.get("TK_REPO", "").strip()
     pr_number = env.get("TK_PR_NUMBER", "").strip()
