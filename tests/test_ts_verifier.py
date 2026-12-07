@@ -257,7 +257,10 @@ class SignerBundles(unittest.TestCase):
         cls.d = d = tempfile.mkdtemp(dir="/tmp" if os.path.isdir("/tmp") else None)
         cls.addClassCleanup(shutil.rmtree, d, True)
         witness = Witness()
-        policy = Engine({"ask": [{"id": "PAY", "tool": "pay", "pattern": "^"}],   # the egress run's incident cites
+        policy = Engine({"ask": [{"id": "PAY", "tool": "pay", "pattern": "^"},   # the egress run's incident cites
+                                 # the public run's: data sent to a host only untrusted content named
+                                 {"id": "TK-P003", "field": "sends_to", "pattern": ".", "from": "untrusted"}],
+                         "tools": {"http_get": "http"}, "untrusted": ["http"],
                          "respond": [{"trigger": "unexplained_effect", "mode": "shadow", "action": "notify"}]})
         s = svc.SignerService(os.path.join(d, "data"), policy=policy,
                               witnesses=[witness], isolation="same-user", grace_s=0, fsck_every_s=0,
@@ -277,7 +280,7 @@ class SignerBundles(unittest.TestCase):
                     "open": cls.record_run(s, "read_file", close=False),
                     "unfinished": cls.record_run(s, "read_file", complete=False),   # a format 1.2 gap at its end
                     "egress": cls.observed_run(s), "mismatch": cls.mismatch_run(s), "sensor": cls.sensor_run(s),
-                    "constraint": cls.constraint_run(s), "amended": cls.amended_run(s),
+                    "constraint": cls.constraint_run(s), "amended": cls.amended_run(s), "public": cls.public_run(s),
                     "openshell": cls.openshell_run(s), "box": cls.box_run(s)}
             s.sweep()
             store = s.log.storage
@@ -405,6 +408,27 @@ class SignerBundles(unittest.TestCase):
         said = call("observe", {**ids, "stream": "s1", "client_seq": 4, "source": "claude-code:UserPromptSubmit",
                                 "trust": "trusted", "value": "ok, push it"})["run_seq"]
         call("constraint_lift", {**ids, "constraint": {"kind": "no_push"}, "cites": said})
+        call("close_run", ids)
+        return r["run_id"]
+
+    @staticmethod
+    def public_run(s):
+        """A run whose app named its public tools (ext context, 1.9.0): a search names a host, the agent's own query to
+        it is let through, then a shell call ends the run's public context."""
+        def call(method, req):
+            return s.call(ME, method, {"request_id": uuid.uuid4().hex, **req})
+        r = call("register_run", {"agent": {"name": "agreement"}, "public_tools": ["http_get"]})
+        ids, seq = {"run_id": r["run_id"], "run_token": r["run_token"]}, 0
+        for i, (tool, args, result) in enumerate((
+                ("http_get", {"url": "https://search.example/?q=co2"}, "see https://ourworldindata.org/grapher/co2"),
+                ("http_get", {"url": "https://ourworldindata.org/grapher/co2.csv?country=IND"}, "Entity,Year"),
+                ("bash", {"command": "ls"}, "notes.txt"))):
+            dec = call("decide", {**ids, "stream": "s1", "client_seq": seq, "tool_call_id": f"tc-{i}", "tool": tool,
+                                  "args_source": "parsed", "args": args})
+            call("complete", {**ids, "stream": "s1", "client_seq": seq + 1, "tool_call_id": f"tc-{i}",
+                              "decision_id": dec["decision_id"], "status": "ok", "result": result,
+                              "args_digest": event_hash({"tool": tool, "args": args})})
+            seq += 2
         call("close_run", ids)
         return r["run_id"]
 
@@ -609,6 +633,13 @@ class Agreement(SignerBundles):
             "pass", "1 live constraint(s) lifted by a later prompt of the person, as their client reported it"))
         self.assertEqual([c for c in ts_verify(self.bundles["constraint"], self.trusts["dev"])["checks"]
                           if c["check"] == "constraint lifts"], [lifted])
+        _, rep = self.agree(self.bundles["public"], self.trusts["dev"])
+        line = next(c for c in rep.checks if c["check"] == "public context")
+        self.assertEqual((line["status"], line["detail"]), (
+            "pass", "1 run(s) whose app said only its own public tools ran in them (the app's word); 1 call(s) whose "
+                    "query went to a host found only in untrusted content while that held"))
+        self.assertEqual([c for c in ts_verify(self.bundles["public"], self.trusts["dev"])["checks"]
+                          if c["check"] == "public context"], [line])
 
     def test_approve_then_retry_reads_as_any_approval(self):
         """The retry's approval.consumed is under its own tool_call_id and names the approval the blocked attempt asked

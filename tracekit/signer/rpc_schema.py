@@ -6,7 +6,10 @@ changed on disk around a tool call, which the signer commits to as an `ext` reco
 `approval.harness`, the app's word, never an approval), `spool` (the hook's account of the calls it kept while the
 signer was down, which the signer writes as `ext` records `spool.window` and `spool.event`), register_run's
 `spool_key` and `constraint_lift` (a later prompt of the person lifts a live constraint: an `ext` record
-`constraint.lifted`), and review_finding's rule TK-X213 (a success claim with no check after the last change).
+`constraint.lifted`), review_finding's rule TK-X213 (a success claim with no check after the last change), and
+register_run's `public_tools` (the app's word that nothing private enters the run while only those tools of its own
+run: run.registered's `ext.context`, and a decision's when the call ended it or a `from: untrusted` sends_to rule let
+it through meanwhile).
 Version 29 adds the AI approver (docs/approvals.md#the-ai-
 approver): approval_request's `project` (the folder the agent works in, as its client names it), approval_decide's
 `ai` (an agent approver's answers, each with its model's identity where the model's server gave one) and
@@ -381,6 +384,11 @@ REQUESTS = {
                          # a later run of an agent session that had a run before (an idle close, a resume): the
                          # model may still hold what that run read, so its provenance index starts partial (version 26)
                          continues={"const": True},
+                         # the app's word that nothing private enters the run: its agent's prompt and task are public,
+                         # and these tools, its own, read only public sources, reach only public addresses and carry no
+                         # credentials. The first call of any other tool ends it; until then a `from: untrusted`
+                         # sends_to rule lets a public web read's query through (docs/policy-v2.md#provenance-untrusted-and-from-untrusted)
+                         public_tools={"type": "array", "minItems": 1, "maxItems": 64, "items": _str(128, minLength=1)},
                          agent=_obj(["name"], name=_str(128, minLength=1), version=_str(64))),
     "decide": _decide,
     "complete": _obj(_EVENT_REQ + ["tool_call_id", "decision_id", "args_digest", "status"], **_EVENT, caller=IDENTITY,

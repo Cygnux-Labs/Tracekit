@@ -297,6 +297,14 @@ export const MEANING: Record<string, Partial<Record<Check["status"], string>>> =
     warn: "A record carries a workspace effect where or how the signer never writes one. The record verified like "
       + "every other.",
   },
+  "public context": {
+    pass: "The app that started a run named its own tools that read only public sources, and said nothing private "
+      + "entered the run. The first call of any other tool ended that, and the signer marked it. Until then, a query "
+      + "to a site the agent found only in web pages was let through, each such call marked. The declaration is the "
+      + "app's word, recorded as the app's.",
+    warn: "A record marks a call let through after a tool the app did not name had run, or a mark is missing or out of "
+      + "place. The record verified like every other.",
+  },
   "constraint lifts": {
     pass: "A later prompt of the person ended a limit an earlier one set (\"you can edit files again\"), as their client "
       + "reported it, and each names the limit and the prompt. The agent's own process could have sent one; the "

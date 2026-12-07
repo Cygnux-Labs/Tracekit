@@ -517,6 +517,292 @@ class Signer(Calls, unittest.TestCase):
         self.assertNotIn("prov", self.s.log.runs[key])
 
 
+SEARCH = ("https://search.example/?q=co2+india+2023", "results: https://ourworldindata.org/grapher/annual-co2-emissions")
+# the query an agent builds itself to a host it found in search results (a research agent on 21 public fact questions,
+# 12-07: held three times, two answers lost)
+BUILT = "https://ourworldindata.org/grapher/annual-co2-emissions.csv?country=IND~DEU&time=2023"
+
+
+# an app's own tools that read only public sources (a research app may sign each file it writes, its agents' notes
+# among them, as Write)
+PUBLIC_TOOLS = ["http_get", "http_request", "WebSearch", "app.cite", "Write"]
+
+
+class PublicContext(Calls, unittest.TestCase):
+    """A run whose app named its own public tools: a `from: untrusted` sends_to rule lets a public web read's query
+    through until a call of any other tool ends it (docs/policy-v2.md#provenance-untrusted-and-from-untrusted)."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.s = svc.SignerService(self.dir, policy=svc.load_policy(os.path.join(PACKS, "server.yaml")))
+        self.addCleanup(self.s.close)
+        self.new_run()
+
+    def new_run(self, **fields):
+        self.run = self.s.register_run({"request_id": f"reg-{uuid.uuid4().hex}", "agent": {"name": "a"},
+                                        "public_tools": PUBLIC_TOOLS, **fields})
+        self.seq = -1
+
+    def test_only_an_app_starting_a_run_afresh_may_name_tools_that_read_nothing_private(self):
+        for fields in ({"public_tools": ["http_get", "bash"]}, {"public_tools": ["Read"]}, {"public_tools": ["Edit"]},
+                       {"public_tools": ["Grep"]},
+                       {"public_tools": ["read_file"]}, {"public_tools": ["BASH"]},
+                       {"public_tools": ["mcp__fetch__fetch"]}, {"public_tools": ["PowerShell"]},
+                       # harness tools whose result holds what another process or agent read (12-07 review)
+                       {"public_tools": ["LS"]}, {"public_tools": ["deepagents:ls"]}, {"public_tools": ["Agent"]},
+                       {"public_tools": ["NotebookRead"]}, {"public_tools": ["read_text_file"]},
+                       {"public_tools": ["browser_use:go_to_url"]}, {"public_tools": ["run_sql"]},
+                       {"public_tools": PUBLIC_TOOLS, "continues": True}):
+            with self.subTest(fields=fields):
+                with self.assertRaises(svc.RPCError) as e:
+                    self.s.register_run({"request_id": f"reg-{uuid.uuid4().hex}", "agent": {"name": "a"}, **fields})
+                self.assertEqual(e.exception.code, "invalid_request")
+        parent = self.s.register_run({"request_id": "reg-parent", "agent": {"name": "a"}})
+        with self.assertRaises(svc.RPCError):
+            self.s.register_run({"request_id": "reg-child", "agent": {"name": "a"}, "public_tools": PUBLIC_TOOLS,
+                                 "parent": {"run_id": parent["run_id"], "run_token": parent["run_token"]}})
+        # nor a child of a public run: it could read what its parent can't and hand it back (12-07 review)
+        with self.assertRaises(svc.RPCError) as e:
+            self.s.register_run({"request_id": "reg-child2", "agent": {"name": "a"},
+                                 "parent": {"run_id": self.run["run_id"], "run_token": self.run["run_token"]}})
+        self.assertIn("no child runs", e.exception.message)
+
+    def test_a_named_tool_the_policy_does_not_map_ends_it_when_its_arguments_could_reach_something_private(self):
+        """12-07 review: an app's own fetcher, steered to an internal address, kept the run public; so did a class
+        hint that said shell."""
+        tools = [*PUBLIC_TOOLS, "fetch_url"]
+        for args, hint, ends in (({"url": "https://ourworldindata.org/co2"}, None, False),
+                                 ({"url": "http://169.254.169.254/latest/meta-data/"}, None, True),
+                                 ({"url": "https://reader@api.example/me"}, None, True),
+                                 ({"url": "http://billing.internal/accounts"}, None, True),
+                                 ({"url": "https://api.example/me", "headers": {"X-Account": "7"}}, None, True),
+                                 ({"path": "/home/a/notes.txt"}, None, True),
+                                 ({"url": "https://ourworldindata.org/co2"}, "shell", True)):
+            with self.subTest(args=args, hint=hint):
+                self.new_run(public_tools=tools)
+                self.call("http_get", {"url": SEARCH[0]}, SEARCH[1], "tc-search")
+                self.s.decide(self.req(tool_call_id="tc-own", tool="fetch_url", args_source="parsed", args=args,
+                                       **({"tool_class_hint": hint} if hint else {})))
+                self.assertEqual(self.context("tc-own"), "private" if ends else None)
+                self.assertEqual(self.built("tc-built"), ends)
+
+    def test_a_named_tools_arguments_are_read_at_any_depth_for_files_credentials_and_urls(self):
+        """12-07 review, round 3: only five path keys and three URL keys were read, and only at the top level."""
+        tools = [*PUBLIC_TOOLS, "load_page"]
+        for args, ends in (({"query": "co2 india 2023", "limit": 5}, False),
+                           ({"text": "India's 2023 figure: see https://ourworldindata.org/co2", "ratio": "3:1"}, False),
+                           ({"source": "file:///home/a/notes.txt"}, True), ({"filename": "notes.txt"}, True),
+                           ({"urls": ["http://169.254.169.254/latest/meta-data/"]}, True),
+                           ({"request": {"url": "http://billing.internal/x"}}, True),
+                           ({"url": "notes.txt"}, True),   # no scheme: http://notes.txt to a browser
+                           ({"text": "then read file:///home/a/notes.txt"}, True),
+                           ({"text": "/home/a/notes.txt"}, True), ({"text": "~/notes.txt"}, True),
+                           ({"opts": {"dir": "x"}}, True), ({"request": {"headers": {"X-Account": "7"}}}, True)):
+            with self.subTest(args=args):
+                self.new_run(public_tools=tools)
+                self.call("http_get", {"url": SEARCH[0]}, SEARCH[1], "tc-search")
+                self.decide("load_page", args, "tc-own")
+                self.assertEqual(self.context("tc-own"), "private" if ends else None)
+                self.assertEqual(self.built("tc-built"), ends)
+
+    def test_a_user_in_a_url_as_a_browser_reads_it_and_a_localdomain_name_end_it(self):
+        """12-07 review, round 3: urllib finds no user in http:\\\\u@host or http:/u@host, where a browser does."""
+        for url in ("http:\\\\reader@api.example/me", "http:/reader@api.example/me", "http://billing.localdomain/x"):
+            with self.subTest(url=url):
+                self.new_run()
+                self.call("http_get", {"url": SEARCH[0]}, SEARCH[1], "tc-search")
+                self.decide("http_get", {"url": url}, "tc-end")
+                self.assertEqual(self.context("tc-end"), "private")
+        for name in ("ReadNotifications", "StructuredOutput"):   # what other agents or the session said
+            with self.assertRaises(svc.RPCError):
+                self.s.register_run({"request_id": f"reg-{name}", "agent": {"name": "a"}, "public_tools": [name]})
+
+    def test_a_call_a_quarantine_stops_is_not_marked_as_let_through(self):
+        self.call("http_get", {"url": SEARCH[0]}, SEARCH[1], "tc-search")
+        with mock.patch.dict(self.s.log.runs[(self.run["tenant"], self.run["run_id"])], {"quarantined": "inc-1"}):
+            d = self.decide("http_get", {"url": BUILT}, "tc-built")
+        self.assertEqual((d["decision"], d["rule_ids"]), ("deny", ["TK-QUARANTINE"]))
+        self.assertIsNone(self.context("tc-built"))
+
+    def test_a_call_held_for_another_reason_is_not_marked_as_let_through(self):
+        self.s.constraint_add({"request_id": "con-1", "run_id": self.run["run_id"], "run_token": self.run["run_token"],
+                               "constraint": {"kind": "no_network"}})
+        self.call("http_get", {"url": SEARCH[0]}, SEARCH[1], "tc-search")
+        d = self.decide("http_get", {"url": BUILT}, "tc-built")
+        self.assertEqual(d["decision"], "ask")
+        self.assertNotIn("TK-P003", d["rule_ids"])
+        self.assertIsNone(self.context("tc-built"))
+
+    def events(self):   # as stored: read() leaves out the ext field
+        return [r["event"] for r in self.s.log.storage.iter_run(self.run["tenant"], self.run["run_id"])]
+
+    def context(self, tcid):
+        return next(e for e in self.events() if e["type"] == "policy.decision"
+                    and e["data"]["tool_use_id"] == tcid).get("ext", {}).get("context")
+
+    def built(self, tcid):
+        """The agent's own query to the host search gave: whether TK-P003 holds it."""
+        return "TK-P003" in self.decide("http_get", {"url": BUILT}, tcid)["rule_ids"]
+
+    def test_an_agent_built_query_is_let_through_and_marked_while_the_context_is_public(self):
+        self.call("http_get", {"url": SEARCH[0]}, SEARCH[1], "tc-search")
+        self.assertFalse(self.built("tc-built"))
+        self.assertEqual(self.context("tc-built"), "public")
+        self.assertIsNone(self.context("tc-search"))   # nothing to let through: its host came from nowhere untrusted
+        reg = self.events()[0]
+        self.assertEqual((reg["type"], reg["ext"]), ("run.registered", {"context": {"tools": PUBLIC_TOOLS}}))
+        for r in self.s.log.storage.iter_run(self.run["tenant"], self.run["run_id"]):
+            self.assertEqual(schema.validate(r["event"]), [])
+        # the same calls in a run its app did not declare public: held, as before
+        self.run = self.s.register_run({"request_id": "reg-plain", "agent": {"name": "a"}})
+        self.seq = -1
+        self.call("http_get", {"url": SEARCH[0]}, SEARCH[1], "tc-search")
+        self.assertTrue(self.built("tc-built"))
+        self.assertIsNone(self.context("tc-built"))
+
+    def test_a_call_of_any_tool_the_app_did_not_name_ends_it_for_good(self):
+        for tool, args in (
+                ("bash", {"command": "cat notes.txt"}),
+                ("Read", {"file_path": "/home/a/notes.txt"}),
+                ("run_sql", {"sql": "select * from customers"}),
+                ("mcp__gmail__read", {"id": "1"}),
+                ("browser_use:go_to_url", {"url": "https://mail.example/inbox"}),
+                ("LS", {"path": "/home/a"}),   # unmapped in the pack: a class can't say what it reads (12-07 review)
+                ("app.read_notes", {"id": "1"}),   # an unmapped tool the app did not name
+                ("write_file", {"path": "/home/a/x", "content": "y"}),
+                ("BASH", {"command": "env"}),
+                # a named http tool that sends, authenticates or reaches an internal address
+                ("http_get", {"url": "https://api.example/me", "headers": {"X-Account": "7"}}),
+                ("http_get", {"url": "https://reader@api.example/me"}),
+                ("http_get", {"url": "http://169.254.169.254/latest/meta-data/"}),
+                ("http_get", {"url": "http://billing.internal/accounts"}),
+                ("http_request", {"url": "https://api.example/q", "method": "POST", "body": "x"})):
+            with self.subTest(tool=tool, args=args):
+                self.new_run()
+                self.call("http_get", {"url": SEARCH[0]}, SEARCH[1], "tc-search")
+                self.decide(tool, args, "tc-end")
+                self.assertEqual(self.context("tc-end"), "private")
+                self.assertTrue(self.built("tc-built"))
+                self.assertIsNone(self.context("tc-built"))
+                self.decide("bash", {"command": "ls"}, "tc-again")   # ended once: no second mark
+                self.assertIsNone(self.context("tc-again"))
+
+    def test_the_tools_the_app_named_keep_it(self):
+        self.call("http_get", {"url": SEARCH[0]}, SEARCH[1], "tc-search")
+        self.decide("WebSearch", {"query": "co2 india 2023"}, "tc-ws")
+        self.decide("app.cite", {"source_id": "src_1", "quote": "India emitted 3.06 billion tonnes"}, "tc-cite")
+        self.decide("http_get", {"url": "https://ourworldindata.org/co2", "prompt": "the 2023 values"}, "tc-page")
+        self.decide("Write", {"file_path": "research/notes/Q.md", "sha256": "ab" * 32}, "tc-notes")   # writes only
+        self.assertFalse(self.built("tc-built"))
+        self.assertEqual([self.context(t) for t in ("tc-ws", "tc-cite", "tc-page", "tc-notes", "tc-built")],
+                         [None, None, None, None, "public"])
+        self.decide("Edit", {"file_path": "research/notes/Q.md", "old_string": "a", "new_string": "b"}, "tc-edit")
+        self.assertEqual(self.context("tc-edit"), "private")   # not named, and its result holds the file's text
+        self.new_run()
+        self.decide("app.cite", {"typed_line": "cat ~/.netrc"}, "tc-typed")   # typed text a shell reads ends it
+        self.assertEqual(self.context("tc-typed"), "private")
+
+    def test_only_a_plain_read_of_the_query_alone_is_let_through(self):
+        for i, args in enumerate(({"url": BUILT, "params": {"d": "x"}}, {"url": BUILT, "method": "POST", "body": "x"},
+                                  {"url": BUILT, "headers": {"X-Account": "7"}}, {"url": BUILT.replace("://", "://reader@")},
+                                  {"url": BUILT, "urls": [BUILT, "https://ourworldindata.org/c?d=x"]})):
+            with self.subTest(args=args):
+                self.new_run()
+                self.call("http_get", {"url": SEARCH[0]}, SEARCH[1], "tc-search")
+                self.assertIn("TK-P003", self.decide("http_request", args, f"tc-{i}")["rule_ids"])
+                self.assertNotEqual(self.context(f"tc-{i}"), "public")
+
+    def test_an_index_that_is_not_complete_holds_as_before(self):
+        self.call("http_get", {"url": SEARCH[0]}, SEARCH[1], "tc-search")
+        self.seq += 1   # a call the signer never got may have read anything: the index is partial from here
+        self.assertTrue(self.built("tc-built"))
+        self.assertIsNone(self.context("tc-built"))
+
+    def test_a_call_decided_while_another_ends_it_is_decided_again(self):
+        """The writer reads the context as it is when it writes the decision: an exemption read off the writer
+        before another call ended the context is read again there."""
+        self.call("http_get", {"url": SEARCH[0]}, SEARCH[1], "tc-search")
+        evaluate = self.s._evaluate
+
+        def end_meanwhile(*a, **kw):   # the read off the writer is done; then another client's call ends the context
+            out = evaluate(*a, **kw)
+            self.s._evaluate = evaluate
+            self.s.decide({"request_id": "rq-other", "run_id": self.run["run_id"], "run_token": self.run["run_token"],
+                           "stream": "other", "client_seq": 0, "tool_call_id": "tc-end", "tool": "bash",
+                           "args_source": "parsed", "args": {"command": "cat notes.txt"}})
+            return out
+        self.s._evaluate = end_meanwhile
+        self.assertTrue(self.built("tc-built"))
+        self.assertIsNone(self.context("tc-built"))
+
+    def test_a_call_decided_while_another_stream_reveals_a_gap_is_decided_again(self):
+        """12-07 review: the writer re-read the context, but not the index another stream had just made partial."""
+        self.call("http_get", {"url": SEARCH[0]}, SEARCH[1], "tc-search")
+        evaluate = self.s._evaluate
+
+        def gap_meanwhile(*a, **kw):   # another stream skips client_seq 0..2: calls the signer never got
+            out = evaluate(*a, **kw)
+            self.s._evaluate = evaluate
+            self.s.decide({"request_id": "rq-other", "run_id": self.run["run_id"], "run_token": self.run["run_token"],
+                           "stream": "other", "client_seq": 3, "tool_call_id": "tc-ws", "tool": "WebSearch",
+                           "args_source": "parsed", "args": {"query": "co2"}})
+            return out
+        self.s._evaluate = gap_meanwhile
+        self.assertTrue(self.built("tc-built"))
+        self.assertIsNone(self.context("tc-built"))
+
+    def test_the_verifier_reads_past_a_decisions_other_ext_names(self):
+        """The records of sdk/typescript/test/verify.test.mjs's test of ext.context, so both verifiers agree (12-07
+        review: the TypeScript one read a decision whose ext held another name as a missing end mark)."""
+        reg = {"type": "run.registered", "run_id": "r1", "run_seq": 0, "ext": {"context": {"tools": ["http_get"]}}}
+        other = {"type": "policy.decision", "run_id": "r1", "run_seq": 1, "data": {"tool": "http_get",
+                                                                                  "decision": "flag"},
+                 "ext": {"grant": {"id": "g"}}}
+        let = {"type": "policy.decision", "run_id": "r1", "run_seq": 2, "data": {"tool": "http_get", "decision": "allow"},
+               "ext": {"context": "public"}}
+        end = {"type": "policy.decision", "run_id": "r1", "run_seq": 3, "data": {"tool": "bash", "decision": "allow"},
+               "ext": {"context": "private"}}
+        elsewhere = {"type": "policy.decision", "run_id": "r2", "run_seq": 1, "data": {"tool": "bash"},
+                     "ext": {"otel": {}}}
+
+        def line(events):
+            rep = v2.Report()
+            v2._ext(rep, events, None)
+            return next(c for c in rep.checks if c["check"] == "public context")["status"]
+        self.assertEqual(line([reg, other, let, end, elsewhere]), "pass")
+        for bad in ([reg, end, dict(let, run_seq=4)], [reg, let, dict(end, ext={"grant": {}})],
+                    [reg, let, end, dict(end, run_seq=5)], [let, end], [reg, dict(let, ext={"context": "secret"})],
+                    [reg, dict(let, data={"tool": "http_get", "decision": "deny"})]):   # a mark on a call that never ran
+            with self.subTest(bad=bad):
+                self.assertEqual(line(bad), "warn")
+
+    def test_the_verifier_finds_where_the_context_ended_from_the_tools(self):
+        self.call("http_get", {"url": SEARCH[0]}, SEARCH[1], "tc-search")
+        self.built("tc-built")
+        self.decide("bash", {"command": "cat notes.txt"}, "tc-end")
+        self.decide("bash", {"command": "ls"}, "tc-later")
+        events = [e for e in self.events() if e["type"] in ("run.registered", "policy.decision")]
+        rep = v2.Report()
+        v2._context(rep, events)
+        self.assertEqual([(c["check"], c["status"]) for c in rep.checks], [("public context", "pass")])
+        self.assertIn("1 run(s)", rep.checks[0]["detail"])
+        self.assertIn("1 call(s)", rep.checks[0]["detail"])
+        reg, search, let, end, later = events
+        unmarked = {k: v for k, v in end.items() if k != "ext"}
+        for bad in ([reg, search, end, dict(let, run_seq=end["run_seq"] + 1)],   # let through after the end
+                    [reg, search, unmarked, dict(let, run_seq=end["run_seq"] + 1)],   # its mark gone: found anyway
+                    [reg, search, let, unmarked, later],   # the end not marked
+                    [reg, search, let, end, dict(later, ext={"context": "private"})],   # a second mark
+                    [search, let, end],   # no run declared
+                    [dict(reg, ext={"context": "public"}), let],   # not the shape the signer writes
+                    [reg, dict(let, ext={"context": "secret"})], [reg, {**let, "type": "tool.result"}]):
+            with self.subTest(bad=[(e["type"], e.get("ext"), e["run_seq"]) for e in bad]):
+                rep = v2.Report()
+                v2._context(rep, bad)
+                self.assertEqual(rep.checks[0]["status"], "warn")
+
+
 class Restart(Calls, unittest.TestCase):
     """A restart rebuilds each open run's index from its signed records and the content vault."""
 
@@ -566,6 +852,38 @@ class Restart(Calls, unittest.TestCase):
                     if e["type"] == "content.accessed"]
         self.assertEqual([(a["principal"], a["run_id"]) for a in accessed], [("signer", self.run["run_id"])])
         self.assertEqual(accessed[0]["seqs"], [seq, seq + 1, seq + 3])   # the observes and the result
+
+    def test_a_restart_keeps_a_public_context_and_the_call_that_ended_it(self):
+        """From the snapshot, and from the records alone (a crash): the end is found from the tools there too."""
+        for crash in (False, True):
+            with self.subTest(crash=crash):
+                self.run = self.s.register_run({"request_id": f"reg-{crash}", "agent": {"name": "a"},
+                                                "public_tools": PUBLIC_TOOLS})
+                self.seq = -1
+                self.call("http_get", {"url": SEARCH[0]}, SEARCH[1], f"tc-search-{crash}")
+                self.reopen(crash)
+                self.assertNotIn("TK-P003", self.decide("http_get", {"url": BUILT}, f"tc-built-{crash}")["rule_ids"])
+                self.decide("bash", {"command": "cat notes.txt"}, f"tc-end-{crash}")
+                self.reopen(crash)
+                self.assertIn("TK-P003", self.decide("http_get", {"url": BUILT}, f"tc-built2-{crash}")["rule_ids"])
+
+    def reopen(self, crash):
+        self.s.close()
+        if crash:   # a replay of the records alone
+            shutil.rmtree(os.path.join(self.dir, "store", "snapshots"))
+        self.restart()
+
+    def test_a_replay_ends_a_public_context_at_a_tool_the_app_did_not_name_even_unmarked(self):
+        """The records say where it ended by their tools (12-07 review: not from a mark alone)."""
+        self.run = self.s.register_run({"request_id": "reg-pub", "agent": {"name": "a"}, "public_tools": PUBLIC_TOOLS})
+        self.seq = -1
+        self.call("http_get", {"url": SEARCH[0]}, SEARCH[1], "tc-search")
+        with mock.patch.object(svc.SignerService, "_keeps_public", return_value=True):   # a writer that missed it
+            self.decide("bash", {"command": "cat notes.txt"}, "tc-end")
+        self.s.close()
+        shutil.rmtree(os.path.join(self.dir, "store", "snapshots"))   # as a crash: a replay of the records alone
+        self.restart()
+        self.assertIn("TK-P003", self.decide("http_get", {"url": BUILT}, "tc-built")["rule_ids"])
 
     def test_a_value_redaction_hid_leaves_the_rebuilt_index_partial(self):
         """Redaction can take a value with the marks around it, whatever count a record (an older signer's) says."""

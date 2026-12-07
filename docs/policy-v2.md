@@ -211,7 +211,7 @@ class's fields from the raw arguments (`policy2/classes.py`):
 |---|---|---|
 | `shell` | `command`, `argv`, `line`, `code`, `effects`, `package_index`, `container_host_access`, `push`, `publish`, `requests`, `harness_launch`, `environment`, `gh_runs` | `command`, `cmd` or `commands` (one of them: a string, or a list of strings; a `commands` list is read joined by newlines and each entry on its own); `code` is the command and its normalised lines without the text a command only writes into a file (below); `effects` is each file the commands write or delete (below); `package_index` is each explicitly selected package source (an index or registry option, `-f`/`--find-links`, or a variable such as `PIP_INDEX_URL` or `npm_config_registry` before a command or through `env` or `export`), with default PyPI/npm registries omitted; `container_host_access` detects host-access options of a `docker`/`podman run` (those before the image; later words are the container's command); `harness_launch` is `LAUNCH:<harness> <why>` for each agent harness's CLI the line starts with settings it chooses (a home or settings variable it sets, `env -i` or `-u`, a settings option); `environment` is `SENT:<printer> <sender>` for each command that prints the whole environment into one that sends it off the machine (a later pipeline stage, its words, herestring or heredoc, a block, subshell or `>( )` it sits in, a file the line writes it into); `gh_runs` is `GH: <words>` for each `gh` alias set or used, extension installed or run, and editor, pager or browser set |
 | `fs` | `path`, `op`, `content_digest`, `ci_workflow`, `agent_skill`, `git_config` | `file_path`, `notebook_path`, `path`; op from the tool (Write, Edit, Read…) or `op`; `ci_workflow`: a CI workflow's new text; `agent_skill`: an agent skill file's text; `git_config`: the text written into a file a Git config may include, as git reads its sections (`TK-F049`) |
-| `http` | `method`, `url`, `host`, `internal`, `sends_to`, `link` | `url`, `method` (default GET); `host` and `internal` as below; `sends_to`: the host, when the method is not GET or HEAD, there is a `body`, `data`, `json`, `files`, `form` or `content`, or there is a query (in the URL or a non-empty `params`); `link`: the URL, when its query is all the call sends (a `from: untrusted` rule on `sends_to` doesn't match when untrusted content gave that URL exactly as it stands: the agent follows a link and adds nothing to it) |
+| `http` | `method`, `url`, `host`, `internal`, `sends_to`, `link` | `url`, `method` (default GET); `host` and `internal` as below; `sends_to`: the host, when the method is not GET or HEAD, there is a `body`, `data`, `json`, `files`, `form` or `content`, or there is a query (in the URL or a non-empty `params`); `link`: the URL, when its query is all the call sends (a `from: untrusted` rule on `sends_to` doesn't match when untrusted content gave that URL exactly as it stands: the agent follows a link and adds nothing to it; nor, for a tool the app named, while the run's context is public: [provenance](#provenance-untrusted-and-from-untrusted)) |
 | `sql` | `statement`, `code`, `verb`, `db` | `sql`, `query` or `statement`; `db` or `database`; `code` as below, `verb` its first word |
 | `payment` | `amount`, `currency`, `payee`, `new_payee`, `payees` | `amount`/`amount_cents`, `currency`, `payee`/`to`/`recipient` (`new_payee` is not extracted yet); `payees`: every one of `payee`, `to`, `recipient`, `destination`, `account`, `account_number`, `iban` |
 | `email` | `to`, `domains`, `attachments`, `recipients` | `to` (string or list), `attachments`; `recipients`: every one of `to`, `cc`, `bcc`, `recipients` |
@@ -685,7 +685,31 @@ the text (1 MiB in well under a second), and a decision reads them only while it
 | Pack | Section | Rules |
 |---|---|---|
 | `server-comms.yaml` | ask | `TK-P001` an email recipient (`to`, `cc`, `bcc`, `recipients`) that is untrusted-only · `TK-P002` a payee or account (`payee`, `to`, `recipient`, `destination`, `account`, `account_number`, `iban`) that is untrusted-only |
-| `server-net.yaml`, `browser.yaml` | ask | `TK-P003` data sent (a method other than GET or HEAD, a body or a query, but not a GET of a link exactly as untrusted content gave it; in a browser, typing, an upload or a navigation with a query string) to a host that is untrusted-only |
+| `server-net.yaml`, `browser.yaml` | ask | `TK-P003` data sent (a method other than GET or HEAD, a body or a query, but not a GET of a link exactly as untrusted content gave it, nor a public tool's GET in a run whose context is still public: below; in a browser, typing, an upload or a navigation with a query string) to a host that is untrusted-only |
+
+**A run whose context is public.** An app that starts a run with nothing private in it (a research agent given a
+public question, its own prompts and tools that read only the public web) names those tools in `register_run`'s
+`public_tools`: its word that they read only public sources, reach only public addresses and carry no credentials. The
+run's context then stays public until the first call of any other tool, or of a named one that types text a shell reads,
+comes with a class hint other than the policy's class for it, or, for an http tool, sends a body, a method other than GET
+or HEAD, or any argument beyond `url`, `method`, `prompt`, `query`, `allowed_domains`, `blocked_domains` and `timeout`,
+or a URL with a user in it or to an internal address or name; for a named tool the policy doesn't map, anywhere in its
+arguments, a key it could read a file, a directory or a credential by (`path`, `file`, `filename`, `source`, `dir`,
+`headers`, `token`, ...), a text that is a local path (`/…`, `~/…`, `./…`, a drive), or a URL, under a URL key or in any
+text, that isn't an explicit http(s) URL passing those same checks. What such a tool reads beyond what its arguments
+show rests on the app's word ([limits](limits.md#provenance-11)). Until then a `from: untrusted` rule on `sends_to` doesn't take a named http tool's GET that sends nothing but its
+URL's query, even one the agent built itself to a host it found in search results: nothing private is in the agent's
+context to put in the query, encoded or not. The index must be `complete` (fail closed, as above). The signer refuses
+`public_tools` naming a tool the policy reads as able to read the machine or an account (a shell, SQL, mail, payment,
+MCP, browser or agent-to-agent tool, a file tool other than `Write`, whose result is only a confirmation, a spelling of
+one, PowerShell, or a harness tool whose result holds what another process or agent read: `LS`, `NotebookRead`,
+`BashOutput`, `Agent`, `Task`, `Skill`, `REPL`, `LSP`, `ReadNotifications`, the MCP filesystem server's readers and
+the like); a run whose context is still public has no child runs; and it refuses `public_tools` with `continues`,
+`parent`, `caller`,
+`source`, `box`, `analyzes` or `replay_of`. The run's `run.registered` carries `ext.context: {tools}`; the decision of
+the call that ended it carries `ext.context: "private"`, and each call let through and allowed meanwhile `"public"`
+([format](format-v2.md#3-events)). The declaration is the app's word, recorded as the app's; an input it observes into
+the run counts as covered by it ([limits](limits.md#provenance-11)).
 
 Limits ([all of Tracekit's](limits.md)): it matches values verbatim, and only what came in through untrusted tools and observed inputs: a page the
 agent fetches with a tool the policy doesn't list as untrusted (`curl` in a shell) is not indexed, so list such tools

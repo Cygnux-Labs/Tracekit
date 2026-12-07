@@ -3066,11 +3066,39 @@ class SignerService:
         kept = self._kept_policy(policy_hash)
         return None if kept is None else kept.untrusted_results(tool)
 
-    def _provenance(self, key, args, req):
+    def _public_name(self, tool):
+        """Whether a tool may be one of a run's public_tools: of class http, unknown or app, or the file tool that only
+        writes (Write: its result is a confirmation, where Edit's and Read's hold the file's text), and read by no other
+        reading of evaluate() as one that could read the machine or an account (an MCP tool, a spelling of a tool the
+        policy maps, another file tool, PowerShell)."""
+        if not isinstance(tool, str):
+            return False
+        name = classes.DEEP_AGENTS_TOOLS.get(tool, tool)
+        cls = self.policy.tool_class(name)
+        return not tool.startswith("mcp") and not name.startswith("mcp") and not self.policy.listed(name) and \
+            not {tool, name} & (FILE_TOOLS.keys() | classes.HARNESS_READERS) and name.casefold() != "powershell" and \
+            (cls in ("http", "unknown", "app") or cls == "fs" and classes.FS_OPS.get(name) == "write")
+
+    def _keeps_public(self, run, tool, args, hint=None):
+        """Whether a call leaves its run's public context public (register_run `public_tools`): a tool the app
+        declared, still a public name under this policy, with no class hint that says otherwise, typing nothing a
+        shell reads, and as its class reads it: an http one only reading the public web (classes.public_read), an
+        unknown or app one with no file path, credential or private URL in its arguments (classes.private_args), the
+        Write file tool only writing. Any other call could read the machine or an account (12-07 reviews: a pack leaves
+        LS, REPL, Agent and others unmapped, and an app's own fetcher can be steered to an internal address)."""
+        name = classes.DEEP_AGENTS_TOOLS.get(tool, tool)
+        cls = self.policy.tool_class(name)
+        return tool in (run.get("public_tools") or ()) and self._public_name(tool) and hint in (None, cls) and \
+            not privacy.typed_lines(name, args) and (classes.public_read("http", args) if cls == "http" else
+                                                     cls == "fs" or not classes.private_args(args))
+
+    def _provenance(self, key, args, req, exempt=None):
         """(`untrusted(subject, field)` for the policy, a function giving the decision's provenance fields) of a call
         with `args` in run `key`, decided by event `req`. Whenever the index is not complete (partial, truncated,
         unavailable, partial by the events `req` itself skips, or reading the values took past the decision's deadline:
-        timeout) `untrusted` fails closed: every subject is a hit."""
+        timeout) `untrusted` fails closed: every subject is a hit. `untrusted(url, "public")` is a hit when the run's
+        context is still public (_keeps_public) and the index complete, for a call that only reads the public web: a
+        list `exempt` given for it, which each such hit adds to (the decision records that the exemption applied)."""
         prov = self.log.runs[key].get("prov")
         # lean: read off the writer, which may be adding to it: a decide racing a batch the storage then refuses may
         # see that batch's values for that moment; read on the writer if that ever matters
@@ -3108,6 +3136,13 @@ class SignerService:
             timeout()
 
         def untrusted(subject, field=None):
+            if field == "public":   # nothing private can be in the query: see the docstring
+                run = self.log.runs[key]   # the index as it is now, too: another stream may have revealed a gap
+                if exempt is None or st["state"] != "complete" or run.get("context") != "public" or \
+                        (run.get("prov") or {}).get("state") != "complete":
+                    return []
+                exempt.append(subject)
+                return [("public", None)]
             if field == "link":   # a URL exactly as untrusted content gave it (provenance's `url`), from a complete index
                 s = idx.get(self._key("url", provenance.norm(subject))) if st["state"] == "complete" and idx else None
                 return [("url", s)] if s and s["trust"] == "untrusted" else []
@@ -3615,6 +3650,15 @@ class SignerService:
             raise RPCError("invalid_request", "a box run has no `parent`")
         if ("replay_of" in req) != ("investigation" in req):
             raise RPCError("invalid_request", "a replay run names both `replay_of` and `investigation`")
+        if "public_tools" in req:   # the app's word, for a run it starts afresh with tools that read nothing private
+            mixed = [k for k in ("continues", "parent", "caller", "source", "box", "analyzes", "replay_of") if k in req]
+            if mixed or boxed or sub in self.importers:
+                raise RPCError("invalid_request", "public_tools is for a run an app starts afresh, not with "
+                               + (", ".join(mixed) or "a box channel or an import"))
+            private = [t for t in req["public_tools"] if not self._public_name(t)]
+            if private:
+                raise RPCError("invalid_request", "public_tools names tools the policy reads as able to read the "
+                                                  f"machine or an account: {', '.join(private)}"[:512])
         harness = None
         if self._harnesses:
             procs = self._chain(identity)
@@ -3673,6 +3717,9 @@ class SignerService:
             if up and up["final"]:
                 raise RPCError("run_closed", f"parent run {parent['run_id']} is final: start the child run from an "
                                              "open run, or without `parent`")
+            if up and up.get("context") == "public":   # its result would reach the parent through a named tool
+                raise RPCError("invalid_request", f"run {parent['run_id']} named its public tools, so it has no child "
+                                                  "runs: a child could read what its parent can't and hand it back")
             n = self.log.open_runs.get(count, 0)
             self.quotas.check_count("open_runs", n)
             if client:   # lean: sums the gateway's entries per run it registers; keep a total if that ever shows
@@ -3729,6 +3776,11 @@ class SignerService:
             if label:
                 tx.set(run, "box", label)
                 top["ext"] = {"box": label}
+            if "public_tools" in req:   # the app's word that nothing private enters the run (_keeps_public)
+                tools = list(dict.fromkeys(req["public_tools"]))
+                tx.set(run, "public_tools", tools)
+                tx.set(run, "context", "public")
+                top["ext"] = {**top.get("ext", {}), "context": {"tools": tools}}
             tx.emit(run, "run.registered", data, request_id=req["request_id"], **top)
             # evasion: a new run of a held owner and principal, or of a held parent run, starts held
             now = _iso(time.time())
@@ -3793,7 +3845,11 @@ class SignerService:
             if "noted" not in copies:
                 copies["noted"] = _shown(policy_tool, args, dotenv, budget=budget)
             return copies["noted"]
-        untrusted, prov = self._provenance(key, args, req)
+        # a run whose context is public stays so while every call keeps it (_keeps_public); one that only reads the
+        # public web may be exempt from a `from: untrusted` sends_to rule (engine._brought)
+        keeps = self._keeps_public(self.log.runs[key], tool, args, hint)
+        exempt = [] if keeps and classes.public_read(self.policy.tool_class(policy_tool), args) else None
+        untrusted, prov = self._provenance(key, args, req, exempt)
         # matched here, off the writer thread; the writer picks a memoised deny/ask or this result
         ruled = self._evaluate(tool, args, hint, untrusted) if digest else None
         prov = prov()
@@ -3828,8 +3884,13 @@ class SignerService:
         written = []   # (run_seq, commitment) of each decision record this call (not a retry the cache answers) wrote
 
         def fn(tx, run):
-            memo, gaps = run["calls"].get(tcid), []
+            nonlocal ruled
+            memo, gaps, fresh = run["calls"].get(tcid), [], False
             self._hold(memo, holder, tcid)
+            # a call decided meanwhile ended the run's public context, or another stream's gap made its index partial
+            if exempt and (run.get("context") != "public" or (run.get("prov") or {}).get("state") != "complete"):
+                exempt.clear()
+                ruled = self._evaluate(tool, args, hint, untrusted)
             data = {"tool_use_id": tcid, "tool": tool, "policy_hash": self.policy.policy_hash,
                     "engine": self.policy.engine, "expires_at": expires_at, **prov}
             counts = self.log.detector and self.log.detector.counts
@@ -3851,6 +3912,7 @@ class SignerService:
                 # run conditions under the labels the run carries now, on the writer: one a call just before set counts,
                 # and one a requester of the run carries from another run of theirs, added first (labels.labels_for)
                 d, mismatch, both = ruled
+                fresh = True
                 have = run.get("labels") or {}
                 for label, (rid, seq) in sorted(labels.labels_for(self.log, run).items()):
                     if label not in have:
@@ -3940,7 +4002,18 @@ class SignerService:
                     tx.event(run, req, "policy.decision", d, **kw)
                 written.append((seq, commitment))
                 return seq, d
-            seq, d = record(did, verdict, rule_ids, ext=granted and {"grant": granted})
+            # the run's public context (register_run): this call ended it, before it runs, or a `from: untrusted` rule
+            # let it through under it (engine._brought); a replay reads both back (pipeline)
+            ctx = None
+            if run.get("context") == "public":
+                if not keeps:
+                    ctx = "private"
+                    tx.set(run, "context", ctx)
+                # a call held for another reason, or by the run's hold or quarantine (record), sent nothing
+                elif fresh and exempt and verdict in ("allow", "flag") and not (run.get("held") or run.get("quarantined")):
+                    ctx = "public"
+            ext = {**({"grant": granted} if granted else {}), **({"context": ctx} if ctx else {})}
+            seq, d = record(did, verdict, rule_ids, ext=ext or None)
             if d["decision"] in ("allow", "flag") and (run.get("held") or run.get("quarantined")):
                 tx.pop(run["decisions"], did)   # the call fired a hold or quarantine: it never runs on this decision
                 if granted:   # the hold or quarantine stops what the grant released: its spend stays counted

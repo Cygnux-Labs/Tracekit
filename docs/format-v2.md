@@ -446,6 +446,13 @@ The span ids are the application's, with the tier's weight: it says what the app
 under which, and nothing more. A verifier that reads it adds an `otel import` informational line; the bundle needs a
 verifier from 1.4.0 for the `ext` slot.
 
+`ext.context` (format 1.9, [provenance](policy-v2.md#provenance-untrusted-and-from-untrusted)): an app's word that
+nothing private enters a run, from `register_run`'s `public_tools`. On `run.registered` it is `{tools: [...]}`, the
+app's own tools that read only public sources. On a `policy.decision` of that run, `"private"` marks the call that
+ended the run's public context (the first call of any other tool, or of a named one that types shell text or, for an
+http tool, does more than a plain public GET), and `"public"` a call a `from: untrusted` rule on `sends_to` let through
+while it held. A verifier finds the end from the decisions' tools, not from the mark alone.
+
 `ext.constraint.lifted` (format 1.9, [live constraints](policy-v2.md#live-constraints)): a later prompt of the person
 ended a live constraint, an `ext` record the signer writes from the hook's `constraint_lift`:
 `{name: constraint.lifted, kind, constraint_seq, cites}`. `constraint_seq` is the `run_seq` of the run's live
@@ -733,7 +740,7 @@ them, all critical; from 1.4.0 the bundle layouts it reads, critical too (`layou
 | 1.8.0 | `playbook.entry`, `precedent.revoked`, `approver.enabled`, `approver.switched` | `approval.request`: `ai`; `approval.revoked`: `person`; `approval`: `relied_on`, `run_clean`; `approval.suggested`, `approval.escalated`: `relied_on` | — | — |
 | 1.6.0 | — | — | `ext` `self_approved`: `true` (an `intent.grant` the run's own user issued: a self-approval, which makes the assurance `dev`) | `box`: on `run.registered`, `{id, image_digest, allow, engine, channel?}`, the label of a Tracekit Box box's run (a `box_daemons` uid's) and, copied with `parent_run`, of each run its agent channel registered; the signer takes the engine from its config. Read as `boxed agent`: `PROOF AGAINST THE BOXED AGENT (micro-VM)` and no more; `intent.grant` and `intent.revoked` (`ext` records of source `signer`) and `grant` (on a `policy.decision`), a person's [intent grant](intent-grants.md) and the payments it released |
 | 1.8.0 | `run.label`, `run.writer` | `policy.decision`: `run_labels`; `run.registered`: `caller` | — | `approval.decision`: on `approval.consumed`, the `policy.decision` of the same run, `tool_call_id` and attempt that the approval was used for (a string id); checked by `approval decision` (warning when the bundle doesn't hold it before the consume) |
-| 1.9.0 | — | `run.label`: `app_allowed` | — | `workspace.effect`, `approval.harness`, `spool.window`, `spool.event`, `otel`, `constraint.lifted` |
+| 1.9.0 | — | `run.label`: `app_allowed` | — | `workspace.effect`, `approval.harness`, `spool.window`, `spool.event`, `otel`, `constraint.lifted`, `context` |
 
 Layouts (critical): 1.4.0 adds `run parts`, a run in parts (above).
 
@@ -826,6 +833,11 @@ a new critical row, so a verifier from 1.4.0 on keeps verifying later bundles:
   `constraint lifts` line (`n live constraint(s) lifted by a later prompt of the person, as their client reported it`,
   a warning for one that names no earlier constraint of its run of that kind, cites no trusted prompt of the person
   between them, or lifts one twice).
+- `context` is non-critical: the decisions stay true without it (a call let through is an ordinary allowed decision,
+  and the app's declaration is its word, not the signer's); a verifier that reads it adds a `public context` line
+  (`n run(s) whose app said only its own public tools ran in them (the app's word); n call(s) whose query went to a
+  host found only in untrusted content while that held`, a warning for a call let through after a tool the app did not
+  name, a missing or second end mark, or a value not of the shape the signer writes).
 - `box` is non-critical: a box channel's run records `signer_isolation: unknown`, so a verifier that doesn't read the
   label claims nothing for it; one that reads it adds a `boxed agent` line, which narrows what the run proves (against
   the boxed agent only) and never widens it.
