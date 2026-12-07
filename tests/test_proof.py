@@ -2773,3 +2773,11 @@ class ProofCommitMatchingInputTests(unittest.TestCase):
                     self.assertFalse(proof._has_git_commit("git commit --dry-run"))
             finally:
                 proof._git_commit_scopes.cache_clear()
+
+
+class ProofDocsTests(unittest.TestCase):
+    def test_every_surface_says_only_claude_codes_hook_records_the_position(self):
+        for name in ("docs/proof.md", "docs/limits.md", "README.md"):
+            with self.subTest(doc=name), open(os.path.join(ROOT, name), encoding="utf-8") as f:
+                text = " ".join(f.read().split())
+                self.assertRegex(text, r"(?i)only Claude Code's hook[^.]*\b(?:records|does)\b", name)

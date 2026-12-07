@@ -73,13 +73,22 @@ git add .tracekit/packet && git commit -m "Add the agent's proof packet"
 `--commits` links the run to the PR by where it worked. The hook's look at the folder after a call records the
 repository's HEAD it saw (`head`, the hook's word, signed), so a run is the PR's work when one of its looks saw the PR's
 base commit (a parent of the range's first commit) or a commit of the range; a range that holds the repository's first
-commit is also seen by a look before any commit. Nothing else links a run: what a run wrote is the same in every
-repository (an empty file, a deleted file, `3.12`), so content only grades Scope. A run whose looks carry no `head` (an
-older hook, or a look that fell back to a walk outside git) cannot be placed and never links; the author's packet
-refuses it, and any run that is not this PR's, by name, as it refuses a run still open (wait a few seconds and rerun, or
-pass `--open`, which a reviewer's gate fails). To name the runs yourself, use `--run ID --commits RANGE`: they must be
-placed the same way. When exactly one placed run names a commit of the range in its own `git commit` output, it alone is
-the PR's (a SHA in tool output is not re-checked by CI); when several do, the command refuses and lists them.
+commit is also seen by a look before any commit. Being at the PR's commits is not enough: a run is included
+automatically only when it also wrote a PR file (a signed change to it, or a write call that names its path). Every other
+run placed at the PR's commits is listed on stderr, never added silently; pass `--run ID` to include it. Content is
+required for the placement only in two cases, where the look's commit is not the PR's own: a look that saw an ancestor of
+the base, and a look before any commit (`(initial)`). There the run's last write of a PR file must match the head's
+content, so a rebase or a first commit links honestly. For a look at the base or inside the range, content is not
+required, so a person's touch-ups after the agent stay honest. What a run wrote is the same in every repository (an
+empty file, a deleted file, `3.12`), so content alone never links a run: it grades Scope.
+
+Only Claude Code's hook records the repository position (`head`) today. A run from another app has no `head` on its
+looks, so it is never placed: when exactly one such run names a commit of the range in its own `git commit` output it
+is linked weakly by that commit (a SHA in tool output is not re-checked by CI, and a packet can't carry it); otherwise
+the author's packet refuses it (the refusal says the app doesn't record the repository position yet and that only
+Claude Code's hook does), as it refuses a run still open (wait a few seconds and rerun, or pass `--open`, which a reviewer's gate fails).
+To name the runs yourself, use `--run ID --commits RANGE`: they must be placed the same way. When several runs name a
+commit of the range, the command refuses and lists them.
 The card says how strongly: **strong** when the runs are placed; **weak** for a run named without a range, or the newest
 one.
 
