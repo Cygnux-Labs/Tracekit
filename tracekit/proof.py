@@ -1677,7 +1677,8 @@ def _ci_would_fail(card):
     none when it passes."""
     lines = [f"{f['title']}: {f['summary']}" + (
         " (a command that carries a secret can't be opened: move the secret to an environment variable the shell "
-        "reads, or CI will mark Tests missing)" if f["id"] == "tests" and "not opened" in f["summary"] else "")
+        "reads, or CI will mark Tests missing)" if f["id"] == "tests" and re.search(r"shell calls? not opened", f["summary"])
+        else "")
         for f in card["findings"] if _fails(f, "default")]
     return lines or ["the packet itself does not verify"] if failing(card) else []
 

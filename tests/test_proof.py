@@ -2150,6 +2150,14 @@ class ProofTest(unittest.TestCase):
         self.assertTrue(any("the reviewer's CI will fail this packet: Tests" in s and "environment variable" in s
                             for s in said), said)
 
+    def test_the_secret_advice_is_for_unopened_shell_calls_only(self):
+        card = {"mode": "reviewer", "runs": [{"verdict": "verified"}], "findings": [
+            {"id": "tests", "title": "Tests", "status": "partial", "confidence": "medium", "gate": True,
+             "summary": "test failed; writes whose files were not opened came after the last passing test"}]}
+        lines = proof._ci_would_fail(card)
+        self.assertEqual(len(lines), 1)
+        self.assertNotIn("environment variable", lines[0])
+
     def test_a_packet_the_reviewers_ci_passes_says_nothing_to_the_author(self):
         said = []
         self._packet(say=said.append)
