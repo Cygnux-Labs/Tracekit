@@ -1017,9 +1017,11 @@ def _review(records, rep):
 
 def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, tenant=None,
                            connect=None, config=None, data_dir=None, max_runs=MAX_SCAN_RUNS, say=None):
-    """Scan up to `max_runs` newest eligible runs for `target_shas`; fail closed on verification failures
-    or >1 matches. With 0 matches, the runs whose signed workspace effects touched PR files while the commits were
-    being made are linked instead (`{"files": [keys], "scan": ...}`); none of those fails closed too."""
+    """Scan up to `max_runs` newest eligible runs for the ones that are this PR's work: placed at its base or commits by
+    their signed looks (`_positioned`; a run whose looks carry no `head` by the commit its own output names) and wrote a
+    PR file. Fails closed on verification failures. One run naming a commit of the range is the match; with none, every
+    placed run that wrote a PR file is linked (`{"files": [keys], "scan": ...}`); with none of those it fails closed
+    too. A run placed at the PR's commits that wrote none of its files is listed through `say`, never linked."""
     ordered = sorted(
         ((run["seqs"][-1], key) for key, run in r.runs.items()
          if key[1] != SIGNER_RUN[1] and (tenant is None or key[0] == tenant)),
@@ -1360,6 +1362,15 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
     return doc
 
 
+def _sources(records):
+    """What a run's record was captured from: the sources of its observed inputs, the hook's workspace scan, the
+    transcript."""
+    return sorted({str(x["event"]["data"].get("source")) for x in records if x["event"]["type"] == "input.observed"}
+                  | {"hook workspace scan" for x in records if x["event"]["type"] == "ext"
+                     and (x["event"].get("data") or {}).get("name") == "workspace.effect"}
+                  | {"transcript" for x in records if x["event"]["type"] == "model.exchange"})
+
+
 def _entry(run_id, tenant, rv, uncovered, records, opened_vault, all_vault, vault_status, vault_msg):
     """One verified run's summary (the card's per-run section), from its verified `records` and the content read for
     them. `vault_status` "packet": that content is the openings of a reviewer's packet, nothing more."""
@@ -1380,7 +1391,7 @@ def _entry(run_id, tenant, rv, uncovered, records, opened_vault, all_vault, vaul
         "workspace": _extract_workspace(records, opened_vault),
         "said_vs_did": (_said_result("uncheckable", _no_content_why(vault_status)) if packet else
                         _extract_said_vs_did(records, all_vault, vault_status)),
-        "vault": {"status": vault_status, "detail": vault_msg},
+        "vault": {"status": vault_status, "detail": vault_msg}, "sources": _sources(records),
     }
 
 
@@ -2077,10 +2088,7 @@ def _record_finding(runs, link, dropped=()):
     for r in runs:
         gaps.update(r["entry"]["gaps"])
         uncovered += r["entry"]["uncovered"]
-        sources |= {str(x["event"]["data"].get("source")) for x in r["records"] if x["event"]["type"] == "input.observed"}
-        sources |= {"hook workspace scan" for x in r["records"] if x["event"]["type"] == "ext"
-                    and (x["event"].get("data") or {}).get("name") == "workspace.effect"}
-        sources |= {"transcript" for x in r["records"] if x["event"]["type"] == "model.exchange"}
+        sources |= set(r["entry"]["sources"])
     n = len(runs)
     bits = [f"verified {n} run{'s' * (n != 1)}" + (f"; {sum(gaps.values())} gaps (" + ", ".join(
         f"{_code(k)} {v}" for k, v in gaps.items()) + ")" if gaps else "; no gaps")]
@@ -2091,11 +2099,8 @@ def _record_finding(runs, link, dropped=()):
         bits.append(f"run{'s' * (len(still_open) != 1)} {', '.join(_code(x) for x in still_open)} still open when "
                     "exported: what the agent did after is not in it")
     if any(r["entry"]["same_user"] for r in runs):
-        bits.append("signed by a same-user signer: the records show nothing changed after signing, not that the author "
-                    "could not have written them")
-    bits.append(f"linked to the PR by {link['by']} ({link['strength']})")
-    bits.append("captured from " + (", ".join(_code(s[:MAX_SOURCE]) for s in sorted(sources)) or "tool calls only"))
-    bits.append("it cannot see what happened outside the agent's hooks and the observed workspace")
+        bits.append("same-user signer")
+    bits.append(f"linked by {link['by']}" + (f" ({link['strength']})" if link["strength"] != "strong" else ""))
     if dropped:
         bits.insert(0, f"FAILED: {len(dropped)} opening{'s' * (len(dropped) != 1)} did not open "
                        f"{'its' if len(dropped) == 1 else 'their'} signed commitment")
@@ -2436,6 +2441,8 @@ def _render_single_run(run, heading=None, reviewer=False, tests=None):
         f"- Agent: {_code(run['agent'])} ({_code(run['state'])})",
         f"- Integrity: {_code(run['integrity'])} · Assurance: {_code(run['assurance_label'])}",
         f"- Run ID: {_code(run['run_id'])}",
+        "- Captured from " + (", ".join(_code(s[:MAX_SOURCE]) for s in run["sources"]) or "tool calls only")
+        + "; it cannot see what happened outside the agent's hooks and the observed workspace",
         *([f"- Matched PR commit{'s' * (len(mc) != 1)}: {', '.join(_code(c) for c in mc)} ({_MATCH_SOURCE})"] if mc else []),
         *([f"- Matched {len(mc)} of {target_n} PR commits; not matched by any scanned run: "
            f"{', '.join(_code(c) for c in unmatched)}"] if unmatched else []),
@@ -2590,7 +2597,7 @@ def main(argv=None):
     ap.add_argument("--run", dest="runs", action="append", default=[], metavar="RUN_ID",
                     help="run id to summarise (repeatable for multi-run PRs)")
     ap.add_argument("--commits", action="append", default=[], metavar="SPEC",
-                    help="link verified runs to commit SHA(s) (comma-separated or repeatable) or a local two-dot git range like origin/main..HEAD: the one run that names a commit in its own output, else the runs whose signed workspace effects touched the PR's files (fails closed on none, or on >1 that name a commit)")
+                    help="the PR's commit SHA(s) (comma-separated or repeatable) or a local two-dot git range like origin/main..HEAD: links the runs whose signed workspace looks saw the PR's base or one of its commits and that wrote a PR file (others at those commits are listed on stderr, `--run` includes one); fails closed when none is placed")
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--dev", action="store_true", help="the same-user dev signer's store (the default)")
     g.add_argument("--config", help="signer.yaml: read its store (reads no content vault)")

@@ -1638,11 +1638,12 @@ class ProofTest(unittest.TestCase):
         self.assertEqual((doc["link"]["by"], doc["link"]["strength"]), ("position", "strong"))
         f = self._findings(doc)
         self.assertEqual((f["scope"]["status"], f["scope"]["unwritten"]), ("present", []))
-        self.assertIn("linked to the PR by position (strong)", f["record"]["summary"])
+        self.assertTrue(f["record"]["summary"].endswith("; linked by position"), f["record"]["summary"])
         # a run the author names, or the newest one, is a weak link: nothing ties it to the PR
         for kw in ({"run_ids": [a]}, {}):
-            weak = proof.build(self.cfg, connect=self._connect, **kw)["link"]
-            self.assertEqual(weak["strength"], "weak")
+            weak = proof.build(self.cfg, connect=self._connect, **kw)
+            self.assertEqual(weak["link"]["strength"], "weak")
+            self.assertTrue(self._findings(weak)["record"]["summary"].endswith("(weak)"))
         self.assertEqual(proof.build(self.cfg, run_ids=[a], connect=self._connect)["link"]["by"], "run")
 
     def test_a_run_that_wrote_other_content_than_the_pr_has_is_linked_by_position_with_no_scope(self):
@@ -2504,8 +2505,10 @@ class ProofTest(unittest.TestCase):
         self.assertEqual([(x["id"], x["status"], x["confidence"]) for x in claimed["findings"]],
                          [(x["id"], x["status"], x["confidence"]) for x in doc["findings"]])
         md = proof.markdown(doc)
-        self.assertIn("same-user signer: the records show nothing changed after signing, not that the author could not "
-                      "have written them", f["record"]["summary"])
+        self.assertEqual(f["record"]["summary"], "verified 1 run; no gaps; same-user signer; linked by position")
+        self.assertIn("- Captured from ", md)   # the sources and what the record cannot see are in the collapsed block
+        self.assertIn("it cannot see what happened outside the agent's hooks and the observed workspace", md)
+        self.assertNotIn("captured from", f["record"]["summary"].lower())
         self.assertIn("not that the author could not have written them", md)
         self.assertIn("The signer runs as the author's own user, so the records show that nothing changed after "
                       "signing, not that the author could not have written them.", md)   # the details note too

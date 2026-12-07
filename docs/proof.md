@@ -147,16 +147,19 @@ fetch it" (in Actions, `fetch-depth: 0`). A repository that uses SHA-256 object 
 says so and exits `2`.
 
 ```markdown
-**Tracekit run proof** — Verified by CI against the pinned trust (`dev, same-user signer, no witness`): 4 tool calls (4 allowed, 0 blocked, 0 held, 0 gaps), 4 files changed, tests passed.
+**Tracekit run proof** — Verified by CI against the pinned trust (`dev, same-user signer, no witness`): 4 tool calls (4 allowed, 0 blocked, 0 held, 0 gaps), 1 file changed, tests passed.
 
 **Findings**
 - **Ask** — present · high: 1 signed prompt record; text not opened (records 1)
-- **Scope** — present · high: 1 of 1 PR files hold what a run last wrote; 2 files written outside the PR: `.pytest_cache/`, `__pycache__/` (records 5, 7)
+- **Scope** — present · high: 1 of 1 PR files hold what a run last wrote (records 5)
 - **Tests** — present · high: test passed (outcome is the signed result status) (records 2, 8)
 - **People** — present · high: 0 prompts after the first; no held calls
-- **Record** — present · high: verified 1 run; no gaps; linked to the PR by position (strong); captured from claude-code:UserPromptSubmit, hook workspace scan; it cannot see what happened outside the agent's hooks and the observed workspace
+- **Record** — present · high: verified 1 run; no gaps; same-user signer; linked by position
 - **Policy** — present · high: no call was denied or held
 ```
+
+The Record line is short on purpose: what the record was captured from and what it cannot see (the agent's hooks and
+the observed workspace are all it has) are in the collapsed block under each run. A weak link says so on the line.
 
 One opening of a shell call changed after export:
 
