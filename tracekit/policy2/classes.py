@@ -96,7 +96,10 @@ _PRIVATE_KEYS = frozenset((*PATH_KEYS, "paths", "filePath", "filename", "file", 
 # a URL anywhere in a text: a scheme of up to 32 characters, not inside a longer word (linear on long runs of letters
 # and digits: 12-07 review), then / or \
 _SCHEMED = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\][^\s'\"<>`]*")
-_LOCAL_PATH = re.compile(r"\s*(?:/|~[^\s/\\]*[/\\]|\.{1,2}[/\\]|\\\\|[A-Za-z]:[/\\])")   # absolute, home, dot, UNC, drive
+# and the common schemes wherever they start, even glued to a longer word (linear: a fixed start)
+_KNOWN_SCHEMED = re.compile(r"(?i)(?:https?|wss?|ftp|file|smb):[/\\][^\s'\"<>`]*")
+# absolute, home (~/ or ~user/, not "~1/3"), dot-relative, UNC, a drive
+_LOCAL_PATH = re.compile(r"\s*(?:/|~(?:[A-Za-z_][\w.-]*)?[/\\]|\.{1,2}[/\\]|\\\\|[A-Za-z]:[/\\])")
 _HTTP = re.compile(r"\s*[Hh][Tt][Tt][Pp][Ss]?:")
 
 
@@ -119,12 +122,13 @@ def private_args(args):
             todo.extend(v.values())
         elif isinstance(v, list):
             todo.extend(v)
-    urls += [m.group(0) for t in texts for m in _SCHEMED.finditer(t)]
+    urls += [m.group(0) for t in texts for p in (_SCHEMED, _KNOWN_SCHEMED) for m in p.finditer(t)]
     return bool(keys & _PRIVATE_KEYS) or any(_LOCAL_PATH.match(t) for t in texts) or any(
         not (isinstance(u, str) and _HTTP.match(u) and public_read("http", {"url": u})) for u in urls)
 
 
-# a name only a private network resolves: TK-N003's pattern in the server-net pack (a test keeps the two equal)
+# a name only a private network resolves: TK-N003's pattern in the server-net pack and TK-B003's in the browser pack
+# (a test keeps the three equal)
 _INTERNAL_NAME = re.compile(r"(localhost|[^.:\[]+|kubernetes\.default|.*?\.(localhost|localdomain|internal|local|lan|corp"
                             r"|intranet|svc|home\.arpa))\.?")
 # Browser Use actions that send data to the page they run on

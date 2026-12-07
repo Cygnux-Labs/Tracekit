@@ -594,7 +594,8 @@ class PublicContext(Calls, unittest.TestCase):
                            ({"text": "India's 2023 figure: see https://ourworldindata.org/co2", "ratio": "3:1"}, False),
                            # an app's own ids under generic words, and approximate figures (the final-head review)
                            ({"source": "src_12", "target": "co2", "token": "page-2"}, False),
-                           ({"quote": "~3.06 billion tonnes in 2023/24"}, False),
+                           ({"quote": "~3.06 billion tonnes in 2023/24", "share": "~1/3 of households"}, False),
+                           ({"text": "x" * 40 + "file:///home/a/notes.txt"}, True),   # a URL glued to a long word
                            ({"request": {"url": "billing.internal/x"}}, True),   # a URL key at any depth, no scheme
                            ({"text": "\\\\fileserver\\share\\notes.txt"}, True),
                            ({"source": "file:///home/a/notes.txt"}, True), ({"filename": "notes.txt"}, True),
@@ -630,10 +631,11 @@ class PublicContext(Calls, unittest.TestCase):
         self.assertFalse(classes.private_args({"blob": "a1" * 25_000}))
         self.assertLess(time.monotonic() - start, 0.5)
 
-    def test_the_internal_names_a_public_read_refuses_are_tk_n003s(self):
-        pack = svc.load_policy(os.path.join(PACKS, "server-net.yaml"))
-        rule = next(r for _, r, *_ in pack.rules if r["id"] == "TK-N003")
-        self.assertEqual(rule["pattern"], f"^{classes._INTERNAL_NAME.pattern}$")
+    def test_the_internal_names_a_public_read_refuses_are_tk_n003s_and_tk_b003s(self):
+        for pack, rid in (("server-net.yaml", "TK-N003"), ("browser.yaml", "TK-B003")):
+            with self.subTest(rid):
+                rule = next(r for _, r, *_ in svc.load_policy(os.path.join(PACKS, pack)).rules if r["id"] == rid)
+                self.assertEqual(rule["pattern"], f"^{classes._INTERNAL_NAME.pattern}$")
 
     def test_a_call_a_quarantine_stops_is_not_marked_as_let_through(self):
         self.call("http_get", {"url": SEARCH[0]}, SEARCH[1], "tc-search")

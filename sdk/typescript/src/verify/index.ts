@@ -1019,7 +1019,7 @@ function checkContext(rep: Report, events: J[]) {
   }
   rep.check("public context", bad.length === 0,
     `${declared.size} run(s) whose app said only its own public tools ran in them (the app's word); ${lets} call(s) `
-    + "whose query went to a host found only in untrusted content while that held",
+    + "let through with a query to a host found only in untrusted content while that held",
   bad.map((e) => `seq ${str(get(e, "seq"))}: ext.context is not where the signer writes it (a call let through after `
     + "the run's public context ended, a mark on a call that didn't run, a missing or second end mark, or a value it "
     + "doesn't write)").slice(0, 20), true);

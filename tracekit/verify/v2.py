@@ -476,7 +476,7 @@ def _context(rep, events):
             bad.append(e)
     rep.check("public context", not bad,
               f"{len(declared)} run(s) whose app said only its own public tools ran in them (the app's word); {let} "
-              "call(s) whose query went to a host found only in untrusted content while that held",
+              "call(s) let through with a query to a host found only in untrusted content while that held",
               [f"seq {e.get('seq')}: ext.context is not where the signer writes it (a call let through after the run's "
                "public context ended, a mark on a call that didn't run, a missing or second end mark, or a value it "
                "doesn't write)" for e in bad][:20], warn=True)

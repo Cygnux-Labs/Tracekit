@@ -636,8 +636,8 @@ class Agreement(SignerBundles):
         _, rep = self.agree(self.bundles["public"], self.trusts["dev"])
         line = next(c for c in rep.checks if c["check"] == "public context")
         self.assertEqual((line["status"], line["detail"]), (
-            "pass", "1 run(s) whose app said only its own public tools ran in them (the app's word); 1 call(s) whose "
-                    "query went to a host found only in untrusted content while that held"))
+            "pass", "1 run(s) whose app said only its own public tools ran in them (the app's word); 1 call(s) let "
+                    "through with a query to a host found only in untrusted content while that held"))
         self.assertEqual([c for c in ts_verify(self.bundles["public"], self.trusts["dev"])["checks"]
                           if c["check"] == "public context"], [line])
 

@@ -837,8 +837,8 @@ a new critical row, so a verifier from 1.4.0 on keeps verifying later bundles:
   between them, or lifts one twice).
 - `context` is non-critical: the decisions stay true without it (a call let through is an ordinary allowed decision,
   and the app's declaration is its word, not the signer's); a verifier that reads it adds a `public context` line
-  (`n run(s) whose app said only its own public tools ran in them (the app's word); n call(s) whose query went to a
-  host found only in untrusted content while that held`, a warning for a call let through after a tool the app did not
+  (`n run(s) whose app said only its own public tools ran in them (the app's word); n call(s) let through with a query
+  to a host found only in untrusted content while that held`, a warning for a call let through after a tool the app did not
   name, a mark on anything but an allow or flag, a missing or second end mark, or a value not of the shape the signer
   writes).
 - `box` is non-critical: a box channel's run records `signer_isolation: unknown`, so a verifier that doesn't read the
