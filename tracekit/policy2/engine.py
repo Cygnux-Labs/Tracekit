@@ -777,8 +777,11 @@ class Engine:
                         qcur = memo[q] = _prepare(raw_subjects + quoted, tag) if quoted else cur
                     cur, key = qcur, q
             texts, lows, joined, big = cur
-            lits, ids = entry.lits, entry.ids
-            if texts and (lits is None or held or holds(lits, ids, joined)):
+            lits, ids, req = entry.lits, entry.ids, entry.req
+            joined_req = set_matcher is None and req is not None and len(joined) >= REQUIREMENTS_FROM
+            if texts and (lits is None or held or holds(lits, ids, joined)) and (
+                    not joined_req or
+                    any(all(any(map(joined.__contains__, s)) for s in alt) for alt in req)):
                 # a rule matching in any case (rx in __init__) reads an ASCII subject as it reads one of the same lower
                 # case, which _tracekit gives beside it (TK-D007 searched 8 subjects of `rm $env:USERPROFILE\.kiro\…`,
                 # 4 of them twins): each read once
@@ -788,7 +791,7 @@ class Engine:
                     parts = [x for x in parts if any(map(joined.__contains__, x[1]))]
                 if parts is None or parts:
                     has_from = key[1]
-                    pre, req, pat = entry.pre, entry.req, entry.pat
+                    pre, pat = entry.pre, entry.pat
                     cli, unless_lits, raw_field = entry.cli, entry.unless_lits, entry.raw_field
                     for subject, low in zip(texts, lows):
                         if folded is not None and subject.isascii():
@@ -802,7 +805,7 @@ class Engine:
                                     any(map(low.__contains__, lits)) if ids is None or (
                                         set_matcher is not None and len(lits) <= _RE2_SMALL_LITS and low not in in_set)
                                     else holds(lits, ids, low))) and (
-                                req is None or len(low) < REQUIREMENTS_FROM or
+                                req is None or (joined_req and len(texts) == 1) or len(low) < REQUIREMENTS_FROM or
                                 any(all(any(map(low.__contains__, s)) for s in alt) for alt in req)) and (
                                 self_match(pat, subject, False, deadline) if parts is None else any(
                                     self._part_hit(part, subject, low, deadline) for part in parts

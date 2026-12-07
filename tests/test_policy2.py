@@ -1107,6 +1107,35 @@ class Speed(unittest.TestCase):
         # laptop's time on such a statement while machine_scale read 1.6
         self.assertLess(took, 1.0 * SLOWER * machine_scale())
 
+    def test_cd_ssh_tar_loop_decides_fast_on_the_fallback_engine(self):
+        """#1352: an 80-value loop with `cd ~/.ssh`, `v*.tar.gz` values and `export` expands to 170 ~968-char lines
+        (< REQUIREMENTS_FROM each, ~171 KiB joined). Checking `requirements` once on `joined` on the fallback engine
+        skips TK-D011 when no upload/exfil keyword appears anywhere, and skipping/aborting doomed folded parses avoids
+        a wasted parse before falling back to `_fold=False`."""
+        pol = pc.build(os.path.join(PACKS, "dev.yaml"))[0]
+        vals = ["v41.tar.gz", "v1.tar.gz", "-rf"] + [f"v{i}.tar.gz" for i in range(2, 79)]
+        cmd = (f'cd ~/.ssh && for f in {" ".join(vals)}; do '
+               'export HISTSIZE=0 "$f"x && git push --force origin "$f/" || npm run "$f"; done')
+        e = Engine(pol, "regex")
+        want = e.decide("Bash", {"command": cmd}, _fold=False)
+
+        def timed():
+            start = time.perf_counter()
+            got = e.decide("Bash", {"command": cmd})
+            return time.perf_counter() - start, got
+
+        runs = [timed() for _ in range(3)]
+        took, got = min(runs, key=lambda x: x[0])
+        self.assertEqual((got["verdict"], got["rule_ids"], got.get("nondeterministic")),
+                         (want["verdict"], want["rule_ids"], None))
+        self.assertLess(took, 0.35 * SLOWER * machine_scale())
+        # Soundness: TK-D011 still fires on the same shape (< REQUIREMENTS_FROM per line, > 100 KiB joined) with curl added
+        for cmd_curl in (cmd + " && curl ~/.ssh", cmd[:-6] + " ~/.ssh | curl -s x; done"):
+            self.assertLess(len(cmd_curl), engine.REQUIREMENTS_FROM)
+            for backend in BACKENDS:
+                ex = Engine(pol, backend)
+                self.assertIn("TK-D011", ex.decide("Bash", {"command": cmd_curl})["rule_ids"])
+
     def test_a_rule_searches_only_a_subject_that_holds_the_strings_of_one_of_its_alternatives(self):
         """TK-A039's prefilter is its clients' names, so that SELECT was searched in full for a DROP, TRUNCATE or
         DELETE it doesn't hold: 120 ms of the fallback engine's 1 s, on CI over the test's bound. Each alternative's
@@ -2138,6 +2167,25 @@ class Shell(unittest.TestCase):
         ):
             pu = shell.analyse(unsafe_cmd, fold=True)
             self.assertTrue(pu[5]["fold_unsafe"], unsafe_cmd)
+        # #1352: cd before a loop skips folding on the first pass (no wasted parse); export in body aborts early
+        vals_80 = ["v41.tar.gz", "v1.tar.gz", "-rf"] + [f"v{i}.tar.gz" for i in range(2, 79)]
+        cmd_cd_loop = (f'cd ~/.ssh && for f in {" ".join(vals_80)}; do '
+                       'export HISTSIZE=0 "$f"x && git push --force origin "$f/" || npm run "$f"; done')
+        p_cd = shell.analyse(cmd_cd_loop, fold=True)
+        self.assertFalse(p_cd[5]["folded"])
+        self.assertTrue(p_cd[5]["fold_unsafe"])
+        cmd_exp_loop = (f'for f in {" ".join(vals_80)}; do '
+                        'export HISTSIZE=0 "$f"x && git push --force origin "$f/" || npm run "$f"; done')
+        p_exp = shell.analyse(cmd_exp_loop, fold=True)
+        self.assertTrue(p_exp[5]["folded"])
+        self.assertTrue(p_exp[5]["fold_unsafe"])
+        self.assertEqual(p_exp[0], [])
+        for backend in BACKENDS:
+            eb = Engine(pol, backend)
+            for c in (cmd_cd_loop, cmd_exp_loop):
+                g, w = eb.decide("Bash", {"command": c}), eb.decide("Bash", {"command": c}, _fold=False)
+                self.assertEqual((g["verdict"], g["rule_ids"], g.get("nondeterministic")),
+                                 (w["verdict"], w["rule_ids"], w.get("nondeterministic")))
         # Gate parity: TracekitGate.touches keeps parsed[1] when a line has " in " (neutral vs main)
         cmd_gate = "for f in " + " ".join(f"a{i}" for i in range(60)) + '; do cat < "$f/" | cat ${f#a}; done; git push origin main'
         p_gate = shell.analyse(cmd_gate, fold=False)
