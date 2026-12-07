@@ -124,6 +124,29 @@ class Capture(unittest.TestCase):
         self.assertEqual(usage.from_otel({"gen_ai.usage.input_tokens": 120, "gen_ai.usage.output_tokens": 30,
                                           "gen_ai.usage.cache_read.input_tokens": 100})["input_tokens"], 20)
 
+    def test_otel_ingest_does_not_count_created_cache_input_twice(self):
+        doc = O.payload(O.span("3333333333333333", "chat", {"gen_ai.operation.name": "chat", "gen_ai.request.model": "m",
+                                                            "gen_ai.usage.input_tokens": 170, "gen_ai.usage.output_tokens": 30,
+                                                            "gen_ai.usage.cache_read.input_tokens": 100,
+                                                            "gen_ai.usage.cache_creation.input_tokens": 50}))
+        items, _ = otlp.Mapper(cwd="/").plan(otlp_wire.decode(json.dumps(doc).encode(), "application/json")[0])
+        resp = next(ev for _, ev, _, _ in items if ev["data"].get("phase") == "response")
+        self.assertEqual(resp["data"]["usage"]["input_tokens"], 20)
+        self.assertEqual(resp["data"]["usage"]["cache_write_tokens"], 50)
+
+    def test_export_counts_created_cache_input_in_the_semconv_total(self):
+        req = {"seq": 1, "id": "a" * 32, "ts": "2026-10-07T00:00:00.000000Z", "run_id": "r", "agent_id": "main", "source": "sdk",
+               "type": "model.exchange", "data": {"exchange_id": "x", "phase": "request", "streamed": False}}
+        resp = dict(req, seq=2, data={"exchange_id": "x", "phase": "response", "streamed": False, "upstream": "sdk:openai:chat",
+                                      "usage": {"input_tokens": 20, "output_tokens": 30, "cache_read_tokens": 100,
+                                                "cache_write_tokens": 50}})
+        spans = [s for rs in to_otlp_json([req, resp])["resourceSpans"] for ss in rs["scopeSpans"] for s in ss["spans"]]
+        attrs = {a["key"]: a["value"] for s in spans for a in s["attributes"]}
+        self.assertEqual(attrs["gen_ai.usage.input_tokens"], {"intValue": "170"})
+        self.assertEqual(usage.from_otel({"gen_ai.usage.input_tokens": 170, "gen_ai.usage.output_tokens": 30,
+                                          "gen_ai.usage.cache_read.input_tokens": 100,
+                                          "gen_ai.usage.cache_creation.input_tokens": 50})["input_tokens"], 20)
+
 
 class Cost(unittest.TestCase):
     def _ledger(self, events):

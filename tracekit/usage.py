@@ -126,11 +126,11 @@ def from_otel(a):
                                                                                          a.get("ai.usage.completionTokens"))))
     cached = _int(a.get("gen_ai.usage.cache_read.input_tokens", a.get("gen_ai.usage.cache_read_input_tokens",
                                                                       a.get("llm.token_count.prompt_details.cache_read")))) or 0
-    write = a.get("gen_ai.usage.cache_creation.input_tokens", a.get("gen_ai.usage.cache_creation_input_tokens",
-                                                                     a.get("llm.token_count.prompt_details.cache_write")))
+    write = _int(a.get("gen_ai.usage.cache_creation.input_tokens", a.get("gen_ai.usage.cache_creation_input_tokens",
+                                                                         a.get("llm.token_count.prompt_details.cache_write")))) or 0
     # GenAI semconv counts cached input inside input_tokens (like OpenAI); keep the buckets additive
-    return _clean({"input_tokens": None if inp is None else max(0, inp - cached), "output_tokens": out,
-                   "cache_read_tokens": cached or None, "cache_write_tokens": write,
+    return _clean({"input_tokens": None if inp is None else max(0, inp - cached - write), "output_tokens": out,
+                   "cache_read_tokens": cached or None, "cache_write_tokens": write or None,
                    "reasoning_tokens": a.get("gen_ai.usage.reasoning_tokens", a.get("llm.token_count.completion_details.reasoning"))})
 
 
