@@ -187,7 +187,7 @@ content: {retain: true, retention_days: 30, max_record_bytes: 1048576}   # defau
   commitment. The sealed forms of reasoning (a thinking block's signature, `redacted_thinking`, OpenAI's
   `encrypted_content`) are kept byte for byte in the body, so a run recorded now can be checked if a provider later
   lets an auditor read them.
-- **Prompts at the hook.** The Claude Code hook (and the Codex, Cursor and Gemini CLI hooks) also records each prompt as
+- **Prompts at the hook.** The Claude Code hook (and the Codex, Cursor, Gemini CLI, OpenCode and Kilo Code hooks) also records each prompt as
   the harness submitted it (`input.observed`): a commitment, the prompt itself kept in the vault when it is on. A live
   constraint it states records a commitment to the file it names, never the name.
 - **Model responses (`tracekit.instrument()` model calls, OpenAI Agents).** Each recorded model response commits to
