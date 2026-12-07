@@ -1062,7 +1062,8 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
             placed = True                  # the commit its own output names; a packet can't be made of it (build)
         wrote = placed and _wrote_pr_file(me, pr)
         if placed and not wrote:   # at the PR's commits, but wrote none of its files: listed, never added silently
-            others.append({"run_id": run_id, "state": rv["state"], "agent": _clean(rv["agent"] or "agent")})
+            others.append({"run_id": run_id, "state": rv["state"], "agent": _clean(rv["agent"] or "agent"),
+                           "why": "wrote none of the PR's files"})
         elif hits and wrote:
             matches.append({
                 "key": (key_tenant, run_id), "first_seq": seqs[0], "last_seq": last_seq, "covered": covered,
@@ -1074,10 +1075,21 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
         elif wrote or pr["files"]:
             ov = _overlapping_files(_extract_opened_ws_paths(records, opened_vault), pr)
             if ov or wrote:   # a run is linked by where it worked; one that only names a PR path is a hint
+                written, strong = _pr_files_written(me, pr) if wrote else (set(), set())
                 overlaps.append({
                     "run_id": run_id, "agent": _clean(rv["agent"] or "agent"), "state": rv["state"],
                     "overlap": ov, "last_seq": last_seq, "key": (key_tenant, run_id), "tied": wrote,
+                    "written": written, "strong": strong,
                 })
+
+    # per PR file, the strongest evidence links: a run placed only at the base, whose content isn't in the PR, is a
+    # fallback for the files no in-range or content-matched run wrote; otherwise it is listed, never added
+    strong_files = set().union(*(o["strong"] for o in overlaps))
+    for o in [o for o in overlaps if o["tied"] and o["written"] and not o["strong"] and o["written"] <= strong_files]:
+        overlaps.remove(o)
+        others.append({"run_id": o["run_id"], "state": o["state"], "agent": o["agent"],
+                       "why": f"at the PR's base, wrote {', '.join(sorted(o['written'])[:3])}, but what it wrote isn't "
+                              "in the PR and another run's is"})
 
     where = report.store_flags(config, data_dir, public=True)
     tflag = f" --tenant {shlex.quote(tenant)}" if tenant else ""
@@ -1122,8 +1134,8 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
         caveats.append(f"{vault_unreadable} verified run{'s' * (vault_unreadable != 1)} had unreadable vault content")
 
     for o in others[:MAX_OVERLAP_HINTS] if say else ():   # at the PR's commits, but nothing of the PR: never added silently
-        say(f"also at this PR's base or commits, not included: run {o['run_id'][:12]} ({o['agent']}, {o['state']}; wrote "
-            f"none of the PR's files); pass --run {o['run_id'][:12]} to include it")
+        say(f"also at this PR's base or commits, not included: run {o['run_id'][:12]} ({o['agent']}, {o['state']}; "
+            f"{o['why']}); pass --run {o['run_id'][:12]} to include it")
     if len(matches) == 1:
         if say and caveats:
             say("; ".join(caveats))
@@ -1835,6 +1847,20 @@ def _wrote_pr_file(run, pr, strict=False):
     if strict:
         return any(_content_matches(c, _head_digest(pr, rel)) is True for rel, c in last.items())
     return bool(last) or any(rel in files for rel in calls)
+
+
+def _pr_files_written(run, pr):
+    """`(written, strong)`: the PR files a placed run wrote, and those it wrote with the PR's own evidence: one of its
+    looks saw a commit of the range, or its last write of the file is content some commit of the range holds.
+    lean: the newest 50 commits of the range are compared; raise it when a real PR needs more."""
+    files = {_norm_rel(f) for f in pr["files"]} - {""}
+    changes, calls = _written(run, pr["top"])[:2]
+    last = {c["rel"]: c for c in changes if c["rel"] in files}
+    written = set(last) | (set(calls) & files)
+    if any(h.startswith(s) for h in _heads(run["records"]) for s in pr["shas"]):
+        return written, written
+    return written, {rel for rel, c in last.items()
+                     if any(_content_matches(c, _head_digest(pr, rel, s)) is True for s in pr["shas"][-50:])}
 
 
 def _ancestor(sha, base, pr):

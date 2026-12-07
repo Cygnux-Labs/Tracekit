@@ -1666,6 +1666,28 @@ class ProofTest(unittest.TestCase):
         self.assertEqual((card["runs"][0]["verdict"], card["packet"]["foreign"]), ("verified", []))
         self.assertEqual(self._findings(card)["scope"]["status"], "missing")
 
+    def _calc_run(self, prompt, content):
+        return self._record_session(prompt=prompt, steps=[
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py", content)]}],
+            final_text="Done.")
+
+    def test_a_run_only_at_the_base_whose_content_is_not_in_the_pr_is_not_linked_when_another_runs_is(self):
+        repo, rng, sha = self._pr("calc.py")
+        mine = self._calc_run("Fix calc.py.", b"x")             # what the PR holds
+        other = self._calc_run("Tidy calc.py elsewhere.", b"y")   # a parallel session at the same base
+        said = []
+        doc = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, say=said.append)
+        self.assertEqual([r["run_id"] for r in doc["runs"]], [mine])
+        self.assertTrue(any(other[:12] in s and "at the PR's base, wrote calc.py, but what it wrote isn't in the PR and "
+                            "another run's is" in s and f"--run {other[:12]}" in s for s in said), said)
+
+    def test_runs_only_at_the_base_with_no_content_in_the_pr_are_all_linked(self):
+        repo, rng, sha = self._pr("calc.py")
+        a = self._calc_run("Fix calc.py.", b"y")   # a person edited before the first commit: nobody's content is in the PR
+        b = self._calc_run("Fix calc.py again.", b"z")
+        doc = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect)
+        self.assertEqual(sorted(r["run_id"] for r in doc["runs"]), sorted([a, b]))
+
     def test_the_refusal_for_an_open_run_names_it_and_says_which_runs_to_pass_instead_of_wait(self):
         repo, rng, sha = self._pr("calc.py")
         edit = [{"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]}]

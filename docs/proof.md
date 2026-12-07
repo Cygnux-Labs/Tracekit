@@ -80,7 +80,12 @@ repository's HEAD it saw (`head`, the hook's word, signed), so a run is the PR's
 base commit (a parent of the range's first commit) or a commit of the range; a range that holds the repository's first
 commit is also seen by a look before any commit. Being at the PR's commits is not enough: a run is included
 automatically only when it also wrote a PR file (a signed change to it, or a write call that names its path). Every other
-run placed at the PR's commits is listed on stderr, never added silently; pass `--run ID` to include it. Content is
+run placed at the PR's commits is listed on stderr, never added silently; pass `--run ID` to include it.
+Per PR file, the strongest evidence links: a run whose look saw a commit of the range, or whose last write of the file
+is content a commit of the range holds, is linked as it is. A run placed only at the base, with no such content, is a
+fallback for the files no such run wrote: when another run's evidence covers every file it wrote, it is listed as not
+included ("what it wrote isn't in the PR and another run's is"). When no run's content is in the PR (a person edited
+before the first commit), every run at the base that wrote the file is linked. Content is
 required for the placement only in two cases, where the look's commit is not the PR's own: a look that saw an ancestor of
 the base, and a look before any commit (`(initial)`). There the run's last write of a PR file must match the head's
 content, so a rebase or a first commit links honestly. For a look at the base or inside the range, content is not
