@@ -2219,7 +2219,14 @@ class ProofTest(unittest.TestCase):
                                ("pytest --collect-only -q", {}), ("pytest --co", {}),
                                ("PYTEST_ADDOPTS=--collect-only pytest", {}), ("make -i test", {}),
                                ("make -ik test", {}), ("ruff check --exit-zero .", {}), ("cargo test --no-run", {}),
-                               ("jest --passWithNoTests", {}), ("sh -c 'pytest --co'", {})):
+                               ("jest --passWithNoTests", {}), ("sh -c 'pytest --co'", {}),
+                               ("pytest --version", {}), ("pytest --help", {}), ("pytest -h", {}),
+                               ("pytest --setup-plan", {}), ("pytest --fixtures", {}), ("pytest --collect-o", {}),
+                               ("pytest --collect-only", {}), ("make -n test", {}), ("make --dry-run test", {}),
+                               ("make --just-print test", {}), ("npm test --if-present", {}),
+                               ("cargo test -- --list", {}), ("go test -list .", {}), ("go test -list=. ./...", {}),
+                               ("tox --notest", {}), ("ruff check --ignore ALL .", {}),
+                               ("ruff check --ignore=ALL .", {})):
             with self.subTest(command=command, extra=extra):
                 self._record_session(prompt="Fix.", steps=[
                     {"tool": "Bash", "args": {"command": command, **extra}, "stdout": "ok"}], final_text="Done.")
@@ -2240,6 +2247,18 @@ class ProofTest(unittest.TestCase):
                     {"tool": "Bash", "args": {"command": command}, "stdout": "1 passed"}], final_text="Done.")
                 tests = self._findings(proof.build(self.cfg, connect=self._connect))["tests"]
                 self.assertEqual(tests["last"], {"test": outcome})
+
+    def test_the_unknown_outcome_names_the_flag_the_check_ran_with(self):
+        for command, said in (("pytest --collect-only -q", "ran with --collect-only: runs no test"),
+                              ("pytest --version", "ran with --version: runs no test"),
+                              ("make -n test", "ran with -n: runs no test"),
+                              ("pytest -q || true", "piped on, followed by `||` or `;`, or run in the background"),
+                              ("! pytest -q", "negated with `!`")):
+            with self.subTest(command=command):
+                self._record_session(prompt="Fix.", steps=[
+                    {"tool": "Bash", "args": {"command": command}, "stdout": "ok"}], final_text="Done.")
+                tests = self._findings(proof.build(self.cfg, connect=self._connect))["tests"]
+                self.assertIn("an outcome is unknown: " + said if said.startswith("ran") else said, tests["summary"])
 
     def test_a_write_in_a_later_run_makes_the_earlier_runs_passing_check_stale(self):
         a = self._record_session(prompt="Fix.", steps=[

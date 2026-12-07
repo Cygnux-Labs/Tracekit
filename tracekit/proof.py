@@ -338,31 +338,43 @@ def _peeled(cmd):
     return (shlex.join(words) if negated else cmd), negated
 
 
-_RUNS_NOTHING = frozenset(("--collect-only", "--co", "--exit-zero", "--no-run", "--passWithNoTests",
-                           "--pass-with-no-tests", "--ignore-errors"))
-_NOTHING_IN_ENV = re.compile(r"^PYTEST_ADDOPTS=.*(?:--collect-only|--co\b)")
+_RUNS_NOTHING = frozenset(("--collect-only", "--co", "--no-run", "--version", "--help", "-h", "--setup-plan",
+                           "--fixtures", "--dry-run", "--just-print", "--if-present", "--list", "-list", "--notest"))
+_HIDES_STATUS = frozenset(("--exit-zero", "--passWithNoTests", "--pass-with-no-tests", "--ignore-errors"))
+# an abbreviation argparse accepts of --collect-only, `go test -list=RE`, `--ignore=ALL` (ruff), pytest's options in the env
+_RUNS_NOTHING_RE = re.compile(r"^(?:--collect-o(?:n(?:l(?:y)?)?)?|-list=.*|--ignore=(?:.*,)?ALL(?:,.*)?"
+                              r"|PYTEST_ADDOPTS=.*(?:--collect-only|--co\b).*)$")
 _MAKE_I = re.compile(r"^-[A-Za-z]*i[A-Za-z]*$")
+_MAKE_N = re.compile(r"^-[A-Za-z]*n[A-Za-z]*$")
+_STATUS_ELSEWHERE = ("the command was piped on, followed by `||` or `;`, or run in the background, so its exit status "
+                     "is not the check's")
 
 
 def _status_hidden(cmd, args):
-    """Whether the exit status a check's signed result carries is not the check's: the command is piped on, followed by
-    `||` or `;` or `&`, spans several lines, runs in the background (its result comes at once), or is told to run no
-    test or to ignore failures (`pytest --collect-only`, `make -i`, `ruff check --exit-zero`, `cargo test --no-run`,
-    `jest --passWithNoTests`). A test selection that matches nothing (`go test -run NoSuch`) is out of reach."""
-    if isinstance(args, dict) and args.get("run_in_background"):
-        return True
-    if "\n" in cmd.strip():
-        return True
+    """Why the exit status a check's signed result carries is not the check's, or `""`: the command is piped on,
+    followed by `||` or `;` or `&`, spans several lines, runs in the background (its result comes at once), or is told
+    to run no test or to ignore failures (the listed flags: `pytest --collect-only`, `--version`, `make -n`, `make -i`,
+    `ruff check --exit-zero`, `cargo test --no-run`, `jest --passWithNoTests`, ...). A test selection that matches
+    nothing (`go test -run NoSuch`) is out of reach."""
+    if isinstance(args, dict) and args.get("run_in_background") or "\n" in cmd.strip():
+        return _STATUS_ELSEWHERE
     try:
         lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
         lex.whitespace_split = True
         words = list(lex)
     except ValueError:   # a quote that never closes: nobody can say where the check ends
-        return True
+        return _STATUS_ELSEWHERE
+    if any(t in _SEPARATORS for t in words):
+        return _STATUS_ELSEWHERE
     inner = [w for t in words if " " in t for w in t.split()]   # `sh -c 'pytest --co'`: the quoted command's words too
-    return (any(t in _SEPARATORS for t in words)
-            or any(t in _RUNS_NOTHING or _NOTHING_IN_ENV.match(t) for t in words + inner)
-            or "make" in words and any(_MAKE_I.match(t) for t in words))
+    toks, make = words + inner, "make" in words
+    for i, t in enumerate(toks):
+        if (t in _RUNS_NOTHING or _RUNS_NOTHING_RE.match(t) or make and _MAKE_N.match(t)
+                or t == "--ignore" and toks[i + 1:i + 2] == ["ALL"]):
+            return f"ran with {t}: runs no test"
+        if t in _HIDES_STATUS or make and _MAKE_I.match(t):
+            return f"ran with {t}: its exit status is not the check's"
+    return ""
 
 
 def _check_outcome(decision, result_rec, res_body, transcript_fail):
@@ -431,14 +443,16 @@ def _extract_commands_and_checks(records, all_vault, packet=False):
         res_body = res_item[0] if res_item is not None else None
         call_redacted = is_redacted or bool(res_item is not None and not res_item[1])
         outcome = _check_outcome(decision, rrec, res_body, transcript_fails.get(d.get("tool_use_id")))
-        if outcome == "passed" and (negated or _status_hidden(cmd, body)):
-            outcome = "unknown"   # a pipe, `||`, `;`, `!` or a background run: the exit status is another command's
+        why = (negated and "negated with `!`, so its exit status is the opposite of the check's"
+               or _status_hidden(cmd, body)) if outcome == "passed" else ""
+        if why:
+            outcome = "unknown"   # a pipe, `||`, `;`, `!`, a background run or a flag: the exit status isn't the check's
         for fam in ("test", "lint", "build"):
             if fam in fams:
                 checks[fam]["count"] += 1
                 checks[fam]["redacted"] += int(call_redacted)
                 checks[fam]["last"] = {"command": _short_cmd(cmd), "status": outcome, "redacted": call_redacted}
-                check_runs.append({"seq": seq, "fam": fam, "status": outcome})
+                check_runs.append({"seq": seq, "fam": fam, "status": outcome, "why": why})
 
     grouped_list = [
         {"key": k, "label": label, "count": group_totals[k],
@@ -1918,7 +1932,7 @@ def _tests_finding(runs, pr=None):
         unopened += [(r["run_id"], s) for s in _unopened_shell(r)]
         ukeys += [(at.get(s, 0), s) for s in _unopened_shell(r)]
         for c in cmds["check_runs"]:
-            checks.append(((at.get(c["seq"], 0), c["seq"]), c["fam"], c["status"]))
+            checks.append(((at.get(c["seq"], 0), c["seq"]), c["fam"], c["status"], c["why"]))
             seqs.append((r["run_id"], c["seq"]))
         for call, rels in _written(r, pr["top"] if pr else None)[2]:
             key = (at.get(call, 0), call)
@@ -1926,9 +1940,10 @@ def _tests_finding(runs, pr=None):
                 writes.append(key)   # with no PR file list every write counts; else only a write of a PR file
             elif rels is None:
                 unsure.append(key)   # a write whose files were not opened: it may be a PR file
-    ran, last_ok = {}, {}
-    for key, fam, status in sorted(checks):   # the checks of every linked run, in the order they happened
+    ran, last_ok, last_why = {}, {}, {}
+    for key, fam, status, why in sorted(checks):   # the checks of every linked run, in the order they happened
         ran.setdefault(fam, []).append(status)
+        last_why[fam] = why
         if status == "passed":
             last_ok[fam] = key
     stale = [fam for fam, key in last_ok.items() if any(w > key for w in writes)]
@@ -1938,7 +1953,7 @@ def _tests_finding(runs, pr=None):
     # a command left out of a packet is evidence held back unless a test the card shows ran after it: it could be the
     # test that failed, or the write the checks never saw (a later lint proves neither). Only that, and a failed or
     # unknown check, fails the default gate. The effects of an unopened call are no mark it is compared with.
-    last_test = max((k for k, fam, _ in checks if fam == "test"), default=None)
+    last_test = max((k for k, fam, _, _ in checks if fam == "test"), default=None)
     held_back = any(last_test is None or k > last_test for k in ukeys)
     in_packet = bool(unopened) and all(r["entry"]["vault"]["status"] == "packet" for r in runs)
     if not ran:
@@ -1956,8 +1971,8 @@ def _tests_finding(runs, pr=None):
     word = ", ".join(f"{fam} {st}" for fam, st in last.items())
     failed = [fam for fam, st in last.items() if st != "passed"]
     if any(st == "unknown" for st in last.values()):
-        word += ("; an outcome is unknown: the command was piped on, followed by `||` or `;`, or run in the background, "
-                 "so its exit status is not the check's")
+        whys = dict.fromkeys(last_why[fam] for fam, st in last.items() if st == "unknown")
+        word += "; an outcome is unknown: " + "; ".join(whys)
     if stale:
         word += "; files were written after the last passing " + ", ".join(sorted(set(stale)))
     if doubt:

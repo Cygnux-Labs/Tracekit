@@ -37,8 +37,11 @@ and the record seqs it rests on. The text card, `--json` and `--junit` carry the
 - **Tests** takes a check's outcome from the signed result's status, never from output text. A write counts at the call
   that made it, so a test run's own cache is not "written after". A check whose status is not the check's has an
   unknown outcome: piped on, followed by `||` or `;`, run in the background, negated with a leading `!`, or told to run
-  nothing (`pytest --collect-only`, `--co`, also through `PYTEST_ADDOPTS`; `make -i`; `ruff check --exit-zero`;
-  `cargo test --no-run`; `jest --passWithNoTests`). `sh -c '<check>'` is read as the check. A `go test -run` pattern that
+  nothing: the listed flags `--collect-only` (and the shorter forms pytest accepts, `--co`, `--collect-o`...; also
+  through `PYTEST_ADDOPTS`), `--version`, `--help`/`-h`, `--setup-plan`, `--fixtures`, `make -n`/`--dry-run`/
+  `--just-print`, `make -i`, `npm run <x> --if-present`, `cargo test --no-run` and `cargo test -- --list`,
+  `go test -list`, `tox --notest`, `ruff check --exit-zero` and `--ignore ALL`, `jest --passWithNoTests`. The card
+  names the flag the check ran with. `sh -c '<check>'` is read as the check. A `go test -run` pattern that
   matches nothing is out of reach. When Scope has a PR file that differs, is unchecked or was not written by a run,
   Tests is at most partial at medium confidence, "the last passing check ran on content the PR's head doesn't hold".
 - **People** counts, it never ranks: prompts after the first, held calls, and who answered them (a person, the run's own
