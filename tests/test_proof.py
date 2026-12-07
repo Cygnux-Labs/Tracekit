@@ -427,7 +427,7 @@ class ProofTest(unittest.TestCase):
             steps=[
                 {"tool": "Bash", "args": {"command": "pytest -q"}, "ok": False, "stdout": "1 failed"},
                 {"tool": "Bash",
-                 "args": {"command": f"DATABASE_URL=postgres://app:{DB_PASS}@db.example:5432/app pytest -q"},
+                 "args": {"command": "DATABASE_URL=postgres://app:" + DB_PASS + "@db.example:5432/app pytest -q"},
                  "ok": True, "stdout": "2 passed"},
             ],
             final_text="Fixed; all tests pass.",
