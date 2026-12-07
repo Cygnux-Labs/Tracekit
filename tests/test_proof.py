@@ -893,6 +893,10 @@ class ProofTest(unittest.TestCase):
         self.assertNotIn("No claim contradicted the record", md)
 
     def test_pending_run_both_no_checkpoint_and_uncovered_after_earlier_checkpoint(self):
+        # only this test's own checkpoint() writes a note: the background one (every 0.05 s here) covered run 2 under load
+        p = mock.patch.object(svc.SignerService, "_checkpoint_loop", lambda self: None)
+        p.start()
+        self.addCleanup(p.stop)
         # Case A: store with NO checkpoint at all (cp is None).
         d_none = os.path.join(self.root, "pending-none")
         s_none = svc.SignerService(d_none)
