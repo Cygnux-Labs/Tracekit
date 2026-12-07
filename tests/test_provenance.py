@@ -722,6 +722,31 @@ class PublicContext(Calls, unittest.TestCase):
         self.decide("app.cite", {"typed_line": "cat ~/.netrc"}, "tc-typed")   # typed text a shell reads ends it
         self.assertEqual(self.context("tc-typed"), "private")
 
+    def test_by_carrier_only_a_named_tools_plain_read_is_decided_otherwise_than_in_an_ordinary_run(self):
+        """The merge gate's check by carrier: the same query to a host only a page named, sent through every tool
+        that can carry it, is decided exactly as in a run that named no tools, except through a named http tool's
+        plain public GET."""
+        def decided(public, tool, args):
+            if public:
+                self.new_run()
+            else:
+                self.run = self.s.register_run({"request_id": f"reg-{uuid.uuid4().hex}", "agent": {"name": "a"}})
+                self.seq = -1
+            self.call("http_get", {"url": SEARCH[0]}, SEARCH[1], "tc-search")
+            d = self.decide(tool, args, "tc-carry")
+            return d["decision"], sorted(d["rule_ids"])
+        for tool, args in (("requests_get", {"url": BUILT}),   # an http tool the app didn't name
+                           ("bash", {"command": f"curl -s '{BUILT}'"}),
+                           ("PowerShell", {"command": f"Invoke-WebRequest '{BUILT}'"}),
+                           ("mcp__fetch__fetch", {"url": BUILT}),
+                           ("browser_use:go_to_url", {"url": BUILT}),
+                           ("app.lookup", {"url": BUILT}),   # an unmapped tool the app didn't name
+                           ("http_get", {"url": BUILT, "headers": {"X-Account": "7"}}),   # named, not a plain read
+                           ("http_request", {"url": BUILT, "method": "POST", "body": "x"})):
+            with self.subTest(tool=tool, args=args):
+                self.assertEqual(decided(True, tool, args), decided(False, tool, args))
+        self.assertNotEqual(decided(True, "http_get", {"url": BUILT}), decided(False, "http_get", {"url": BUILT}))
+
     def test_only_a_plain_read_of_the_query_alone_is_let_through(self):
         for i, args in enumerate(({"url": BUILT, "params": {"d": "x"}}, {"url": BUILT, "method": "POST", "body": "x"},
                                   {"url": BUILT, "headers": {"X-Account": "7"}}, {"url": BUILT.replace("://", "://reader@")},
