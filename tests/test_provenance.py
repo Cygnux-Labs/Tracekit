@@ -626,10 +626,11 @@ class PublicContext(Calls, unittest.TestCase):
 
     def test_a_named_tools_arguments_are_read_in_linear_time(self):
         """The final-head review: an unanchored URL pattern took the square of a long run of letters and digits, on
-        the signer, outside the regex timeout."""
+        the signer, outside the regex timeout. At 100,000 characters the anchored one takes ~3 ms and the unanchored
+        one ~4 s, so the limit holds on a loaded runner and still catches the square."""
         start = time.monotonic()
-        self.assertFalse(classes.private_args({"blob": "a1" * 25_000}))
-        self.assertLess(time.monotonic() - start, 0.5)
+        self.assertFalse(classes.private_args({"blob": "a1" * 50_000}))
+        self.assertLess(time.monotonic() - start, 2.0)
 
     def test_the_internal_names_a_public_read_refuses_are_tk_n003s_and_tk_b003s(self):
         for pack, rid in (("server-net.yaml", "TK-N003"), ("browser.yaml", "TK-B003")):
