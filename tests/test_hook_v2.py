@@ -531,6 +531,8 @@ class HookV2(unittest.TestCase):
                          ("t1", "hook", "git", 0, False))
         self.assertEqual(sorted((c["op"], c["size"], "digest_commitment" in c) for c in d["changes"]),
                          [("created", 2, True), ("deleted", 0, False), ("modified", 6, True)])
+        self.assertEqual(d["head"], subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True,
+                                                   text=True, check=True).stdout.strip())   # where the work happened
         self.assertNotIn("new.txt", json.dumps(self.events()))   # paths are commitments, never in the record
         self.assertEqual(glob.glob(claude_code._state("s1", "t1", "ws")), [])   # its look is gone with the call
 

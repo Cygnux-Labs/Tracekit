@@ -780,6 +780,7 @@ function checkOpenshellPolicy(rep: Report, events: J[]) {
 const WS_OPS = ["created", "modified", "deleted"];
 const MAX_WORKSPACE_CHANGES = 200;   // the changes one workspace.effect record lists; `more` counts the rest
 const WS_ID = /^[A-Za-z0-9._:-]{1,128}$/u, WS_COMMIT = /^hmac-sha256:[0-9a-f]{64}$/u;
+const WS_HEAD = /^(?:[0-9a-f]{40}|\(initial\))$/u;   // the repository HEAD the hook's look saw (optional)
 const wsInt = (v: J): boolean => typeof v === "number" && Number.isInteger(v) && v >= 0;
 
 /**
@@ -794,7 +795,8 @@ function workspaceShape(e: J): J[] | null {
     && typeof get(d, "tool_call_id") === "string" && WS_ID.test(d.tool_call_id) && get(d, "source") === "hook"
     && (get(d, "scan") === "git" || get(d, "scan") === "walk") && Array.isArray(get(d, "changes"))
     && d.changes.length <= MAX_WORKSPACE_CHANGES && typeof get(d, "salt_id") === "string"
-    && typeof get(d, "truncated") === "boolean" && wsInt(get(d, "more")) && wsInt(get(d, "elapsed_ms")))) return null;
+    && typeof get(d, "truncated") === "boolean" && wsInt(get(d, "more")) && wsInt(get(d, "elapsed_ms"))
+    && (!("head" in d) || typeof d.head === "string" && WS_HEAD.test(d.head)))) return null;
   for (const c of d.changes as J[]) {
     if (!(isObj(c) && Object.keys(c).every((k) => ["op", "path_commitment", "size", "digest_commitment"].includes(k))
       && WS_OPS.includes(get(c, "op") as string) && typeof get(c, "path_commitment") === "string"

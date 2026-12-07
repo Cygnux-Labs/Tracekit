@@ -208,7 +208,8 @@ WORKSPACE_EFFECTS = {"as the signer writes it": {}, "a kernel sensor's word": {"
                          "changes": [{**workspace_change(), "op": "renamed"}]},
                      "a path in clear": {"changes": [{**workspace_change(), "path_commitment": "app.py"}]},
                      "more than the cap": {"changes": [workspace_change()] * 201},
-                     "a negative count": {"more": -1}, "no salt": {"salt_id": None}}
+                     "a negative count": {"more": -1}, "no salt": {"salt_id": None},
+                     "a head that is no commit": {"head": "main"}}
 
 def harness_data(**over):
     """An approval.harness record's data as the signer writes it (SignerService._complete)."""

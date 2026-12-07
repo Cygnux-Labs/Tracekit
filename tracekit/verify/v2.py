@@ -271,6 +271,7 @@ def _openshell_policy(rep, events):
 
 _WS_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _WS_COMMIT = re.compile(r"hmac-sha256:[0-9a-f]{64}")
+_WS_HEAD = re.compile(r"(?:[0-9a-f]{40}|\(initial\))")   # the repository HEAD the hook's look saw (format 1.9, optional)
 _WS_OPS = ("created", "modified", "deleted")
 MAX_WORKSPACE_CHANGES = 200   # the changes one workspace.effect record lists; `more` counts the rest
 
@@ -286,7 +287,8 @@ def _workspace_shape(e):
             and _WS_ID.fullmatch(d["tool_call_id"]) and d.get("source") == "hook" and d.get("scan") in ("git", "walk")
             and isinstance(d.get("changes"), list) and len(d["changes"]) <= MAX_WORKSPACE_CHANGES
             and isinstance(d.get("salt_id"), str) and type(d.get("truncated")) is bool
-            and all(type(d.get(k)) is int and d[k] >= 0 for k in ("more", "elapsed_ms"))):
+            and all(type(d.get(k)) is int and d[k] >= 0 for k in ("more", "elapsed_ms"))
+            and ("head" not in d or isinstance(d["head"], str) and _WS_HEAD.fullmatch(d["head"]))):
         return None
     for c in d["changes"]:
         if not (isinstance(c, dict) and set(c) <= {"op", "path_commitment", "size", "digest_commitment"}

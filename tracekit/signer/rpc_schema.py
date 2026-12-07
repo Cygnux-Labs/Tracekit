@@ -1,6 +1,8 @@
-"""The signer RPC contract, version 30: one JSON Schema per request and response, the error shape, and `SignerAPI`.
+"""The signer RPC contract, version 31: one JSON Schema per request and response, the error shape, and `SignerAPI`.
 
-Frozen: a change to any schema here is a new RPC_VERSION. Version 30 adds `observe_workspace` (the hook's report of what
+Frozen: a change to any schema here is a new RPC_VERSION. Version 31 adds observe_workspace's `head` (the repository's
+HEAD commit the hook's look saw, from git status's `# branch.oid`, or `(initial)` before the first commit: where the work
+happened, which the signer records in the ext `workspace.effect` as the hook's word). Version 30 adds `observe_workspace` (the hook's report of what
 changed on disk around a tool call, which the signer commits to as an `ext` record `workspace.effect`) and `complete`'s
 `app_allowed` (the hook says the app's own prompt allowed a held call: the signer records it as an `ext` record
 `approval.harness`, the app's word, never an approval), `spool` (the hook's account of the calls it kept while the
@@ -67,7 +69,7 @@ from typing import Protocol
 from tracekit.format.canon import MAX_SAFE_INT
 from tracekit.schema import _check
 
-RPC_VERSION = 30
+RPC_VERSION = 31
 RPC_MIN = 15   # the oldest client version a signer serves
 MAX_RAW_ARGS = 1 << 20   # characters of a raw arguments string
 MAX_EXTERNAL_RECORD = 1 << 16   # characters of an external system's own decision record
@@ -112,6 +114,7 @@ ID = _str(128, minLength=1, pattern=r"^[A-Za-z0-9._:-]+" + _END)
 SEQ = {"type": "integer", "minimum": 0, "maximum": MAX_SAFE_INT}
 U32 = {"type": "integer", "minimum": 0, "maximum": 4294967295}
 DIGEST = _str(71, pattern=r"^sha256:[0-9a-f]{64}" + _END)
+COMMIT = _str(40, pattern=r"^(?:[0-9a-f]{40}|\(initial\))" + _END)   # a git commit, or `(initial)` before the first one
 TOKEN = _str(1024, minLength=1)
 RULE_IDS = {"type": "array", "maxItems": 32, "items": _str(64)}
 REASON = _str(1024)
@@ -403,7 +406,7 @@ REQUESTS = {
                               changes={"type": "array", "maxItems": MAX_WORKSPACE_CHANGES, "items": _obj(
                                   ["op", "path", "size"], op={"enum": ["created", "modified", "deleted"]},
                                   path=_str(1024, minLength=1), size=SEQ, digest=DIGEST)},
-                              more=SEQ, truncated={"type": "boolean"}, elapsed_ms=SEQ),
+                              more=SEQ, truncated={"type": "boolean"}, elapsed_ms=SEQ, head=COMMIT),
     # the hook's account of the calls it kept while the signer was down (spool.py): each line stands for the event
     # call its failed send was, MACed under a key that moves on for each line (`mac`); the signer writes ext
     # `spool.window` and one ext `spool.event` per line. `spooled_under`: the run the lines were kept for (the caller's
