@@ -103,6 +103,10 @@ The packet is three files:
 | `openings.json` | for each record whose content a finding uses: the run id, the record's `run_seq`, the field (`args`, `paths` or `prompt`), the content, and that record's salt |
 | `proof.json` | the author's card, computed from those alone |
 
+After it writes the packet, the command computes the card CI will compute and says on stderr why CI will fail it, if
+it will (a test command that carries a secret cannot be opened: move the secret to an environment variable the shell
+reads, or CI marks Tests missing).
+
 What is opened by default:
 
 | Opened | Why |

@@ -2082,6 +2082,22 @@ class ProofTest(unittest.TestCase):
                 self.assertEqual(proof.failing(proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)), fails)
                 self._edit_json(path, lambda d: d["openings"].append(by_command[command]))
 
+    def test_the_author_is_told_when_the_reviewers_ci_will_fail_the_packet(self):
+        said = []
+        steps = [{"tool": "Write", "args": {"file_path": "calc.py", "content": "x"},
+                  "workspace": [_ws_change("modified", "calc.py")]},
+                 {"tool": "Bash", "args": {"command": f"GITHUB_TOKEN={SECRET} pytest -q"}, "stdout": "1 passed"}]
+        out, trust, repo, rng = self._packet(steps=steps, files=("calc.py",), say=said.append)
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertTrue(proof.failing(card))
+        self.assertTrue(any("the reviewer's CI will fail this packet: Tests" in s and "environment variable" in s
+                            for s in said), said)
+
+    def test_a_packet_the_reviewers_ci_passes_says_nothing_to_the_author(self):
+        said = []
+        self._packet(say=said.append)
+        self.assertEqual(said, [])
+
     def test_a_later_lint_does_not_clear_an_unopened_command_that_may_be_a_failing_test(self):
         steps = [{"tool": "Write", "args": {"file_path": "calc.py", "content": "x"},
                   "workspace": [_ws_change("modified", "calc.py")]},
@@ -2352,14 +2368,14 @@ class ProofTest(unittest.TestCase):
 
     PROMPT = "Fix add() in calc.py so test_calc.py passes."
 
-    def _packet(self, open_prompts=False, steps=None, files=("calc.py", "test_calc.py")):
+    def _packet(self, open_prompts=False, steps=None, files=("calc.py", "test_calc.py"), say=None):
         """A session on a PR, its packet written by the author side, and what a reviewer needs: (dir, trust, repo, range)."""
         repo, rng, sha = self._pr(*files)
         self._record_session(prompt=self.PROMPT, steps=self._pr_steps(sha, steps or self._happy_steps()[:-1]),
                              final_text="Fixed.")
         out = os.path.join(self.root, "packet")
         self.author_doc = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, packet_out=out,
-                                      open_prompts=open_prompts)
+                                      open_prompts=open_prompts, say=say)
         trust = view.write_trust(os.path.join(self.root, "pin.json"), view.store_trust(self.cfg)[0])
         return out, trust, repo, rng
 

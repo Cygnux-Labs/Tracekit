@@ -1314,8 +1314,10 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                                      "closing: wait a few seconds and rerun; if it is the session you are in, finish it "
                                      "first). Or pass --open to write it with the run open, which a reviewer's gate "
                                      "fails, or --run with the closed runs to leave it out")
-                _write_packet(packet_out, r, cp[1], trust, graded, results[0]["tenant"], pr,
-                              connect, open_prompts)
+                card = _write_packet(packet_out, r, cp[1], trust, graded, results[0]["tenant"], pr,
+                                     connect, open_prompts)
+                for line in _ci_would_fail(card) if say else ():
+                    say(f"the reviewer's CI will fail this packet: {line}")
         finally:
             r.close()
 
@@ -1587,7 +1589,7 @@ def _write_packet(out_dir, reader, note, trust, graded, tenant, pr, connect, ope
     os.makedirs(os.path.dirname(out_dir), exist_ok=True)
     stage = tempfile.mkdtemp(prefix=".tk-packet-", dir=os.path.dirname(out_dir))   # nothing is in place until all is made
     try:
-        _stage_packet(stage, reader, note, trust, graded, tenant, pr, connect, open_prompts)
+        card = _stage_packet(stage, reader, note, trust, graded, tenant, pr, connect, open_prompts)
         os.makedirs(out_dir, exist_ok=True)
         for stale in (PACKET_RUNS, PACKET_DIR):   # the layout of an earlier packet of this directory
             old = os.path.join(out_dir, stale)
@@ -1599,6 +1601,7 @@ def _write_packet(out_dir, reader, note, trust, graded, tenant, pr, connect, ope
             os.replace(os.path.join(stage, name), os.path.join(out_dir, name))
     finally:
         shutil.rmtree(stage, ignore_errors=True)
+    return card
 
 
 def _stage_packet(stage, reader, note, trust, graded, tenant, pr, connect, open_prompts):
@@ -1635,6 +1638,17 @@ def _stage_packet(stage, reader, note, trust, graded, tenant, pr, connect, open_
     card = _packet_card(runs, reps, openings, pr)
     for name, doc in ((PACKET_OPENINGS, {"format": 1, "openings": openings}), (PACKET_CARD, {"format": 1, "card": card})):
         bundle_v2.write_atomic(os.path.join(stage, name), json.dumps(doc, indent=1).encode("utf-8"))
+    return card
+
+
+def _ci_would_fail(card):
+    """The lines that say why the reviewer's CI will fail `card` (the packet's own card, computed as CI computes it), or
+    none when it passes."""
+    lines = [f"{f['title']}: {f['summary']}" + (
+        " (a command that carries a secret can't be opened: move the secret to an environment variable the shell "
+        "reads, or CI will mark Tests missing)" if f["id"] == "tests" and "not opened" in f["summary"] else "")
+        for f in card["findings"] if _fails(f, "default")]
+    return lines or ["the packet itself does not verify"] if failing(card) else []
 
 
 def _finding(fid, title, status, confidence, summary, seqs=(), **detail):
