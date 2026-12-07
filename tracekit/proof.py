@@ -1077,7 +1077,7 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
         hits, unmatched = _match_commits(_extract_run_commits(records, opened_vault), target_shas)
         me = {"records": records, "opened": opened_vault, "salts": salts}
         placed = _positioned(me, pr)
-        if not _heads(records) and hits:   # a harness whose looks say no `head` (only Claude Code's does): as before, by
+        if not _heads(records) and hits:   # a harness whose looks say no `head` (claude_code.LOOKS's do): as before, by
             placed = True                  # the commit its own output names; a packet can't be made of it (build)
         wrote = placed and _wrote_pr_file(me, pr)
         if placed and not wrote:   # at the PR's commits, but wrote none of its files: listed, never added silently
@@ -1358,7 +1358,8 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                         raise ValueError(f"no packet written: run {', '.join(x[:12] for x in elsewhere)} is not this PR's "
                                          "work as its signed looks show (none saw the PR's base or a commit of its range: "
                                          "another repository's run, or one whose app doesn't record the repository "
-                                         "position yet; only Claude Code's hook does). A packet holds only runs CI can "
+                                         "position yet; only the hooks of Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Kilo Code and Copilot CLI "
+                                         "do). A packet holds only runs CI can "
                                          "place")
                 still_open = [f"{x['run_id'][:12]} ({x['agent']})" for x in results if x["state"] != "final"]
                 if still_open and not include_open:

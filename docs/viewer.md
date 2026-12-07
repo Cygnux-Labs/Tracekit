@@ -1112,8 +1112,8 @@ export and trust commands (`tracekit export --v2` / `tracekit signer trust`).
   base commit or a commit of its range (the look's signed `head`) and that wrote a PR file (the link is **strong** and
   the card says it was made by position). A run at those commits that wrote none of the PR's files is listed on stderr,
   never added; `--run` includes it. A run that only touched a same-named file elsewhere is not linked: the command exits
-  `2` without guessing and lists up to 3 of those. A run whose looks say no `head` (only Claude Code's hook records it
-  today) is placed only by the commit its own `git commit` output names. A run whose looks carry a `head` must be placed this way, whatever its output names. Because commit matching reads retained content from the dev signer's content vault, `--config` and `--data-dir`
+  `2` without guessing and lists up to 3 of those. A run whose looks say no `head` (only the hooks of Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Kilo Code and Copilot CLI
+  record it today) is placed only by the commit its own `git commit` output names. A run whose looks carry a `head` must be placed this way, whatever its output names. Because commit matching reads retained content from the dev signer's content vault, `--config` and `--data-dir`
   require explicit `--run` IDs.
 
 - **Review before posting (`gh`)**: `tracekit proof` has no GitHub client and makes no network requests. Every agent-

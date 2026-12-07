@@ -1481,6 +1481,81 @@ class CopilotMCPPolicy(HarnessCase):
         os.environ["TRACEKIT_SIGNER"] = ac._serve(self, signer.handle_frame)
 
 
+class LookAtTheFolder(HarnessCase):
+    """Each app whose hooks give a call a before and an after event, one id on both and its folder gets the look Claude
+    Code's hook takes (claude_code.LOOKS): what the call changed, and the repository's head, go to observe_workspace."""
+
+    # (harness, before, after, extra fields of the after event): each app's own shape of a shell call that writes a file
+    APPS = (
+        ("codex", {"session_id": "s", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "c1",
+                   "tool_input": {"command": "echo x > new.txt"}}, "PostToolUse", {"tool_response": ""}),
+        ("cursor", {"conversation_id": "s", "hook_event_name": "preToolUse", "tool_name": "Shell", "tool_use_id": "c1",
+                    "tool_input": {"command": "echo x > new.txt"}}, "postToolUse", {"tool_output": ""}),
+        ("gemini", {"session_id": "s", "hook_event_name": "BeforeTool", "tool_name": "run_shell_command",
+                    "tool_input": {"command": "echo x > new.txt"}}, "AfterTool", {"tool_response": {}}),
+        ("opencode", {"session_id": "s", "hook_event_name": "tool.execute.before", "tool_name": "bash",
+                      "tool_use_id": "c1", "tool_input": {"command": "echo x > new.txt"}}, "tool.execute.after",
+         {"tool_response": ""}),
+        ("kilo", {"session_id": "s", "hook_event_name": "tool.execute.before", "tool_name": "bash",
+                  "tool_use_id": "c1", "tool_input": {"command": "echo x > new.txt"}}, "tool.execute.after",
+         {"tool_response": ""}),
+        ("copilot", {"sessionId": "s", "hook_event_name": "preToolUse", "toolCallId": "c1", "toolName": "bash",
+                     "toolArgs": {"command": "echo x > new.txt"}}, "postToolUse", {"toolResult": {}}),
+    )
+
+    def setUp(self):
+        super().setUp()
+        if not shutil.which("git"):
+            self.skipTest("needs git")
+        self.looks, self.signer = [], FakeSigner(lambda tool, args: ("allow", []))
+
+        def handle(identity, frame):
+            if frame["method"] == "observe_workspace":
+                self.looks.append(dict(frame))
+            return getattr(self.signer, frame.pop("method"))(frame)
+        os.environ["TRACEKIT_SIGNER"] = ac._serve(self, handle)
+
+    def repo(self, name):
+        repo = os.path.join(ac.tmpdir(self), name)
+        os.makedirs(repo)
+        with open(os.path.join(repo, "a.txt"), "w") as f:
+            f.write("a\n")
+        for cmd in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
+            subprocess.run(["git", "-C", repo, *cmd], check=True, capture_output=True)
+        return repo, subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True,
+                                    check=True).stdout.strip()
+
+    def call(self, harness, before, after, more, repo):
+        where = {"workspace_roots": [repo]} if harness == "cursor" else {"cwd": repo}
+        code, _, err = self.hook(harness, {**before, **where})
+        self.assertEqual(code, 0, err)
+        with open(os.path.join(repo, "new.txt"), "w") as f:   # what the command did
+            f.write("x\n")
+        code, _, err = self.hook(harness, {**before, **where, "hook_event_name": after, **more})
+        self.assertEqual(code, 0, err)
+
+    def test_each_app_with_paired_events_records_what_a_call_changed_and_where(self):
+        for harness, before, after, more in self.APPS:
+            with self.subTest(harness=harness):
+                self.looks.clear()
+                repo, head = self.repo(harness)
+                self.call(harness, before, after, more, repo)
+                [look] = self.looks
+                self.assertEqual((look["scan"], look["head"], [c["op"] for c in look["changes"]]),
+                                 ("git", head, ["created"]))
+
+    def test_a_read_only_call_and_an_app_without_paired_events_take_no_look(self):
+        repo, _ = self.repo("read")
+        self.call("gemini", {"session_id": "r", "hook_event_name": "BeforeTool", "tool_name": "read_file",
+                             "tool_input": {"file_path": os.path.join(repo, "a.txt")}}, "AfterTool",
+                  {"tool_response": {}}, repo)
+        repo, _ = self.repo("goose")
+        self.call("goose", {"session_id": "g", "hook_event_name": "PreToolUse", "tool_name": "shell",
+                            "tool_call_id": "c1", "tool_input": {"command": "echo x > new.txt"}}, "PostToolUse",
+                  {"tool_response": ""}, repo)
+        self.assertEqual(self.looks, [])
+
+
 class CodeBuddyDeferredCalls(HarnessCase):
     """#757's review: CodeBuddy Code's bundled code (2.183.0) sends a deferred tool's call twice under one call id,
     the DeferExecuteTool wrapper's PreToolUse and the deferred tool's own (or, when its permission check ran the hooks,

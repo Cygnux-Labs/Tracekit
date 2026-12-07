@@ -2079,7 +2079,8 @@ class ProofTest(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:   # a packet needs looks CI can place
             proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect,
                         packet_out=os.path.join(self.root, "nohead-packet"))
-        self.assertIn("only Claude Code's hook does", str(ctx.exception))
+        self.assertIn("only the hooks of Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Kilo Code and Copilot CLI do",
+                      str(ctx.exception))
 
     def test_a_run_is_placed_by_a_base_a_range_commit_or_a_look_before_any_commit(self):
         def run(*heads):
@@ -2992,8 +2993,9 @@ class ProofCommitMatchingInputTests(unittest.TestCase):
 
 
 class ProofDocsTests(unittest.TestCase):
-    def test_every_surface_says_only_claude_codes_hook_records_the_position(self):
+    def test_every_surface_names_the_apps_whose_hooks_record_the_position(self):
         for name in ("docs/proof.md", "docs/limits.md", "README.md"):
             with self.subTest(doc=name), open(os.path.join(ROOT, name), encoding="utf-8") as f:
                 text = " ".join(f.read().split())
-                self.assertRegex(text, r"(?i)only Claude Code's hook[^.]*\b(?:records|does)\b", name)
+                self.assertRegex(text, r"(?i)only the hooks of Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Kilo Code "
+                                       r"and Copilot CLI record\b", name)

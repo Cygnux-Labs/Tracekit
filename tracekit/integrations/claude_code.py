@@ -155,6 +155,8 @@ REFUSALS = ("The user doesn't want to proceed with this tool use.",
 NO_POST_REPL = ("no PostToolUse came by the end of the session for this Code Mode script: refused as a whole (another "
                 "hook, the harness), interrupted, or it didn't finish")
 READ_ONLY = frozenset({"Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "TodoWrite"})   # no look at the folder
+# the apps whose hooks give a call a before and an after event, one id on both and its folder: a look brackets the call
+LOOKS = frozenset({"claude-code", "codex", "cursor", "gemini-cli", "opencode", "kilo", "copilot"})
 REPL = "REPL"   # Claude Code's Code Mode tool: its code's own tool calls reach the hooks as calls of their own
 # a call Code Mode refused while its script ran, one line of the REPL's tool_response.refusedCalls (2.1.325):
 # - "Bash", refused: "<the error the code saw, JSON-quoted>"
@@ -1295,7 +1297,7 @@ def _beside(cwd):
 def _look_start(tool, cwd):
     """Begin the session's folder look before a call that may change it, beside its decide; None for a tool that
     only reads (READ_ONLY)."""
-    return None if AGENT != "claude-code" or tool in READ_ONLY else _beside(cwd)
+    return None if AGENT not in LOOKS or tool in READ_ONLY else _beside(cwd)
 
 
 def _look_keep(sid, tid, look):
