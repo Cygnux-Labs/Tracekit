@@ -2082,6 +2082,21 @@ class ProofTest(unittest.TestCase):
                 self.assertEqual(proof.failing(proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)), fails)
                 self._edit_json(path, lambda d: d["openings"].append(by_command[command]))
 
+    def test_a_later_lint_does_not_clear_an_unopened_command_that_may_be_a_failing_test(self):
+        steps = [{"tool": "Write", "args": {"file_path": "calc.py", "content": "x"},
+                  "workspace": [_ws_change("modified", "calc.py")]},
+                 {"tool": "Bash", "args": {"command": "make hidden"}},
+                 {"tool": "Bash", "args": {"command": "ruff check ."}, "stdout": "All checks passed"}]
+        out, trust, repo, rng = self._packet(steps=steps, files=("calc.py",))
+        path = os.path.join(out, "openings.json")
+        with open(path, encoding="utf-8") as f:
+            ops = json.load(f)["openings"]
+        gone = next(o["run_seq"] for o in ops if o["field"] == "args" and o["content"].get("command") == "make hidden")
+        self._edit_json(path, lambda d: d.__setitem__("openings", [o for o in d["openings"] if o["run_seq"] != gone]))
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(self._findings(card)["tests"]["last"], {"lint": "passed"})
+        self.assertTrue(proof.failing(card))
+
     def test_a_call_a_secret_rule_fired_on_is_left_out_of_a_packet_without_being_held_back(self):
         def ev(seq, data):
             return {"event": {"type": "policy.decision", "run_seq": seq, "ts": f"2026-12-07T10:00:{seq:02d}Z",

@@ -1935,11 +1935,11 @@ def _tests_finding(runs, pr=None):
     doubt = [fam for fam, key in last_ok.items() if any(w > key for w in unsure)]
     named = (f"{len(unopened)} shell call{'s' * (len(unopened) != 1)} not opened (records "
              f"{_refs([s for _, s in unopened])}): a check may be among them") if unopened else ""
-    # a command left out of a packet is evidence held back unless a check the card shows ran after it: it could be the
-    # check that failed, or the write the checks never saw. Only that, and a failed or unknown check, fails the default
-    # gate. The effects of an unopened call are no mark it is compared with.
-    last_check = max((k for k, _, _ in checks), default=None)
-    held_back = any(last_check is None or k > last_check for k in ukeys)
+    # a command left out of a packet is evidence held back unless a test the card shows ran after it: it could be the
+    # test that failed, or the write the checks never saw (a later lint proves neither). Only that, and a failed or
+    # unknown check, fails the default gate. The effects of an unopened call are no mark it is compared with.
+    last_test = max((k for k, fam, _ in checks if fam == "test"), default=None)
+    held_back = any(last_test is None or k > last_test for k in ukeys)
     in_packet = bool(unopened) and all(r["entry"]["vault"]["status"] == "packet" for r in runs)
     if not ran:
         if shell and not unread:
