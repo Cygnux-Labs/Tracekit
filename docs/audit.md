@@ -32,7 +32,7 @@ denied and held calls (--all for every call):
 (The numbers above are an example, not a measurement.)
 
 - `ROOT` is a Claude Code transcripts' folder (Codex's with `--agent codex`, Cursor's with `--agent cursor`,
-  Cline's with `--agent cline`, Gemini CLI's with `--agent gemini`, Qwen Code's with `--agent qwen`, OpenCode's data folder with `--agent opencode`, Kilo Code's data folder with `--agent kilo`, and another agent's once it has a reader); a folder that doesn't exist is
+  Cline's with `--agent cline`, Gemini CLI's with `--agent gemini`, Qwen Code's with `--agent qwen`, Copilot CLI's with `--agent copilot`, OpenCode's data folder with `--agent opencode`, Kilo Code's data folder with `--agent kilo`, and another agent's once it has a reader); a folder that doesn't exist is
   an error (exit 2). With no ROOT and no `--calls`, audit reads every known agent's default folder that exists
   (see [What it reads](#what-it-reads)), and exits 2 when there is none.
 - `--calls FILE` reads the calls from a [calls file](#calls-file) instead (`-` for stdin). FILE must be a regular
@@ -40,14 +40,14 @@ denied and held calls (--all for every call):
   exits 2 with the reason; for a FILE that isn't a regular file, what it is: a directory, a pipe, a symlink (audit
   follows none), or another file that isn't regular, such as `/dev/null`.
 - `--agent NAME` takes an agent's name as `tracekit init --agent` does (`claude`, `codex`, `cursor`, `gemini`,
-  `qwen`, `opencode`, `kilo`, ...). With `--calls`, each call is decided as that agent's Tracekit hook would decide it: a call the hook
+  `qwen`, `copilot`, `opencode`, `kilo`, ...). With `--calls`, each call is decided as that agent's Tracekit hook would decide it: a call the hook
   denies before it maps it (OpenCode's and Kilo's `batch`, Kilo's `notebook_execute`, goose's Code Mode, Crush's `agent`, `agentic_fetch`, `agent_dispatch` and `agent_send`, a Devin
   call missing the argument it is decided on) is a deny by `TK-HOOK-BLOCKED`; the others are mapped as the hook maps
   them, so `run_shell_command` or `Shell` is decided as `Bash`. A line the mapping can't take (nested too deep) counts
   as malformed. Without `--agent`, names are taken as Tracekit's (`Bash`, `Write`, `Edit`, `Read`, `WebFetch`,
   `mcp__<server>__<tool>`). With ROOT, it names the reader that reads ROOT, and its calls are mapped as with
-  `--calls`. An agent with no reader (every agent but `claude`, `codex`, `cursor`, `cline`, `gemini`, `qwen`, `opencode` and `kilo`)
-  needs `--calls FILE`, and `--agent claude`, `codex`, `cursor`, `cline`, `gemini`, `qwen`, `opencode` or `kilo` a ROOT or `--calls FILE`:
+  `--calls`. An agent with no reader (every agent but `claude`, `codex`, `cursor`, `cline`, `gemini`, `qwen`, `copilot`, `opencode` and `kilo`)
+  needs `--calls FILE`, and `--agent claude`, `codex`, `cursor`, `cline`, `gemini`, `qwen`, `copilot`, `opencode` or `kilo` a ROOT or `--calls FILE`:
   without them it exits 2.
 - `--policy` selects a policy file (default: the dev pack, `tracekit/policy2/packs/dev.yaml`).
 - `--since` limits the replay (e.g. `7d`, `24h`, `30m`, or an ISO-8601 time, UTC unless it gives an offset); a call
@@ -83,6 +83,7 @@ One reader per agent, each with its default folder:
 | `cline` | `$CLINE_SESSION_DATA_DIR`, else `$CLINE_DATA_DIR/sessions`, else `~/.cline/data/sessions` (`$CLINE_DIR` moves `~/.cline`); and, for tasks from before Cline 4.0, `saoudrizwan.claude-dev/tasks` in VS Code's global storage: `~/Library/Application Support/Code/User/globalStorage` (macOS), `~/.config/Code/User/globalStorage` (Linux), `%APPDATA%\Code\User\globalStorage` (Windows) |
 | `gemini` | `$GEMINI_CLI_HOME/.gemini/tmp` and `$GEMINI_CLI_HOME/.cache/.gemini/tmp` when `GEMINI_CLI_HOME` is set, else `~/.gemini/tmp` and `~/.cache/.gemini/tmp` (the second is Gemini CLI's macOS Seatbelt sandbox runtime folder) |
 | `qwen` | `$QWEN_RUNTIME_DIR/projects` when it is set, else `$QWEN_HOME/projects`, else `~/.qwen/projects` |
+| `copilot` | `$COPILOT_HOME/session-state` when it is set, else `~/.copilot/session-state` |
 | `opencode` | `$XDG_DATA_HOME/opencode` when it is set, else `~/.local/share/opencode` (`opencode.db`) |
 | `kilo` | `$XDG_DATA_HOME/kilo` when it is set, else `~/.local/share/kilo` (`kilo.db`) |
 
@@ -153,6 +154,18 @@ telemetry holds counts as well, and one both hold counts once. Each call is deci
 decides it, so `run_shell_command` is decided as `Bash`. A line that isn't JSON, or a record of the wrong shape, counts
 as one malformed entry; a session file with no Qwen Code record in it (an empty file, or one that isn't Qwen Code's)
 is reported unreadable, never read as a session with no calls.
+
+GitHub Copilot CLI's reader reads each session's `events.jsonl` under its `session-state` folder (give that, the
+folder that holds it, such as `~/.copilot`, or one session's folder as ROOT; any other folder is refused, naming the
+one to give): `<session id>/events.jsonl`, one event a line. The session's other files are not read. Its folder is in
+`$COPILOT_HOME` when it is set (Copilot CLI's own folder: it replaces `~/.copilot`), else in `~/.copilot`. A call is a
+`tool.execution_start` event, which Copilot CLI writes for each call the model asks for before its permission check,
+so a call the person turned down counts too; a sub-agent's calls are in its parent session's file (with `agentId`)
+and count there. A call's time is the event's `occurredAt` (on a copy recorded later), else its `timestamp`; it
+counts once in its session, by its id, so a resumed session or an event written twice doesn't count it again. Each
+call is decided as Copilot CLI's Tracekit hook decides it, so `bash` is decided as `Bash` and `view` as `Read`. A
+line that isn't JSON, or a `tool.execution_start` whose data, tool name or arguments aren't what Copilot CLI writes,
+counts as one malformed entry.
 
 OpenCode's reader reads the `part` table of its SQLite database, `opencode.db`, as OpenCode 1.x writes it (give
 OpenCode's data folder, `~/.local/share/opencode`, as ROOT; any other folder is refused, naming what to give). The
