@@ -1036,10 +1036,14 @@ def _run(a):
                 helper = None
                 print(f"tracekit: {e}; kill it yourself if it is stuck", file=sys.stderr)
                 status = 1
-        if other:
-            print(f"a process that isn't Tracekit's helper (pid {other}) answered on its socket: the socket is removed, "
+        if other and other == helper:
+            # the pid that answered is the lock's holder, so `down` stopped it: it was never the helper
+            print(f"a process that isn't Tracekit's helper (pid {other}) held the helper's lock and answered on its "
+                  "socket: stopped it and removed the socket")
+        elif other:
+            print(f"a process that isn't Tracekit's helper (pid {other}) answered on its socket: the socket is removed; "
                   "the process is left running (check what it is)")
-        if helper:
+        if helper and helper != other:
             print(f"hook helper stopped (pid {helper})")
         pid = autospawn.down()
         print(f"dev signer stopped (pid {pid})" if pid else "no dev signer running")

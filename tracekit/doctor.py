@@ -939,13 +939,25 @@ def _hook_helper(add):
     except (OSError, autospawn.SignerUnavailable):
         return
     pid = hook_helper.pid(d)
+    said = hook_client.listener_program(pid) if pid else None
+    if said and said[1] and hook_client.is_helper_vector(said[1]) and not hook_client.is_helper_program(*said):
+        # what the client refuses on: another install's helper answers here, so every call runs its own hook until
+        # it ends. Checked before `hook_helper.foreign`, which fires on the same listener and would call it a stranger.
+        add("D-HOOK-HELPER", False, f"pid {pid} runs another install's helper program (root {said[1][-1]}): the "
+            "client refuses it, so every call runs its own hook until that helper ends",
+            f"`tracekit down` stops it, and the next call starts one from this install; {fix}", bad=WARN)
+        return
     other = hook_helper.foreign(d)
     if other is not None:
         add("D-HOOK-HELPER", False, f"a process that isn't Tracekit's helper (pid {other}) listens on "
             f"{os.path.join(d, hook_client.SOCK)}: the hook's thin client refuses it and runs the full hook, but what it "
             "answers to a client that doesn't check is not decided or recorded by the signer (a program of yours took "
-            "the socket's path)", f"`tracekit down` removes its socket (it leaves the process running); find out what "
-            f"pid {other} is, and stop it if it is not yours", bad=FAIL)
+            "the socket's path)",
+            # `down` signals only the lock's holder, so which of the two it does here depends on who the listener is
+            ("`tracekit down` stops it, because it holds the helper's lock, and removes its socket"
+             if other == pid else
+             "`tracekit down` removes its socket (it leaves the process running)")
+            + f"; find out what pid {other} is, and stop it if it is not yours", bad=FAIL)
         return
     notes = []
     for name in (hook_client.FALLBACK_NOTE, hook_client.LOG):
