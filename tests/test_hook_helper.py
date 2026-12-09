@@ -103,6 +103,26 @@ sys.exit(hook_client.main(sys.argv[2:]))
 """
 # a helper that holds the lock and takes a call's request, then says it will run it and goes away before "go" (argv[3]
 # "gone"), or says nothing and prints how long the client keeps the connection open after it ("silent")
+SWAP_DOWN = """
+import os, signal, subprocess, sys, time
+sys.path.insert(0, %r)
+from tracekit.integrations import hook_client, hook_helper
+from tracekit import cli
+real = hook_helper.evict
+def evict(d):
+    helper = hook_client.lock_holder(d)
+    os.kill(helper, signal.SIGKILL)
+    while hook_client.lock_holder(d) == helper:
+        time.sleep(0.01)
+    os.unlink(os.path.join(d, hook_client.SOCK))
+    taker = subprocess.Popen(sys.argv[1:], stdout=subprocess.PIPE, text=True)
+    assert taker.stdout.readline().strip() == "ready"
+    print("taker", taker.pid, flush=True)
+    return real(d)
+hook_helper.evict = evict
+sys.exit(cli.main(["down"]))
+"""
+
 HOLDER = """
 import fcntl, os, socket, sys, time
 path, lock, mode = sys.argv[1:4]
@@ -455,6 +475,22 @@ class Helper(unittest.TestCase):
         self.assertIsNone(other.poll(), "a program holding the lock was signalled")
         self.assertEqual(hook_helper.pid(self.run_dir), other.pid, "it no longer holds the lock")
 
+    def test_down_names_a_program_that_took_the_lock_after_it_read_the_holders_program(self):
+        """`down` reads the lock holder's program and only then evicts. A program that kills the helper, takes the
+        lock and the socket in between has no helper's shape, so `down` must name it rather than call it the helper
+        (the review of #1346, 12-09 17:23, item 2)."""
+        self.start_helper()
+        swap = os.path.join(self.cwd, "swap_down.py")
+        with open(swap, "w") as f:
+            f.write(SWAP_DOWN % ROOT)
+        down = subprocess.run([sys.executable, swap, sys.executable, "-I", "-c", HOLDER, self.sock,
+                               os.path.join(self.run_dir, hook_client.LOCK), "silent"],
+                              capture_output=True, text=True, env=dict(os.environ), timeout=120)
+        taker = re.search(r"taker (\d+)", down.stdout)
+        self.assertTrue(taker, down.stdout + down.stderr)
+        self.assertIn(f"isn't Tracekit's helper (pid {taker.group(1)}) held the helper's lock", down.stdout)
+        self.assertNotIn("hook helper stopped", down.stdout)
+
     def test_a_stranger_on_the_socket_does_not_cost_an_older_helper_its_life(self):
         """The refused peer is the stranger, not the lock holder behind it: with an older install's helper stopped
         and a program on its socket, a real call ends neither (the review of #1346, point 5, behaviour 3)."""
@@ -472,6 +508,7 @@ class Helper(unittest.TestCase):
                 pass   # it ended: a signal it received while stopped is acted on as it runs again
         self.addCleanup(resume)
         fake, log = self.fake()
+        self.assertIn(f"isn't Tracekit's helper (pid {fake.pid})", self.doctor_row()[2], "doctor hid the stranger")
         code, out, err = self.call({"hook_event_name": "PreToolUse", "tool_name": "Read", "session_id": "st",
                                     "tool_input": {"file_path": "/etc/hosts"}, "tool_use_id": "t1",
                                     "transcript_path": self.transcript, "cwd": self.cwd}, ("PreToolUse",), True)
@@ -511,7 +548,7 @@ class Helper(unittest.TestCase):
                               text=True, env=dict(os.environ), timeout=120, check=False)
         self.assertIn("held the helper's lock", down.stdout)
         self.assertNotIn("hook helper stopped", down.stdout)
-        self.assertIsNone(impostor.poll(), "the impostor was not stopped")
+        self.assertEqual(impostor.wait(timeout=10), -signal.SIGTERM, "the impostor was not stopped")
 
     def test_a_payload_the_harness_writes_slowly_still_goes_through_the_helper(self):
         """The client reads the payload before it connects, so the helper's wait for "go" covers only sending it

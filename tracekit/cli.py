@@ -1038,7 +1038,8 @@ def _run(a):
                 helper = None
                 print(f"tracekit: {e}; kill it yourself if it is stuck", file=sys.stderr)
                 status = 1
-        if other and other == helper and said and said[1] and hook_client.is_helper_vector(said[1]):
+        if other and other == helper == holder and said and said[1] and \
+                hook_client.is_helper_vector(said[1]):
             # the pid that answered is the lock's holder AND runs a helper's vector: after an upgrade that is another
             # install's helper, which the client refuses but which is a helper, not an impostor
             other = None
