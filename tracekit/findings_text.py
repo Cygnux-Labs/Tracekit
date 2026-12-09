@@ -1226,11 +1226,16 @@ def _told(text):
                                              if ts[i] in OBJECT_BREAKS or i > object_left
                                              and ts[i] in OBJECT_PREDICATES), object_right)
                         cores = [i for i in range(object_left, direct_right) if ts[i] in tied]
-                        unknown = [i for i in range(object_left, direct_right) if ts[i] not in tied | PAIR_GLUE
-                                   | OBJECT_PARTICLES | OBJECT_MODIFIERS and not ts[i].endswith("ly")]
-                        path_object = any(ts[i] in (".", "/") or "/" in ts[i] for i in unknown)
+                        ignored = tied | PAIR_GLUE | OBJECT_PARTICLES | (
+                            OBJECT_MODIFIERS if kind == "delete" else frozenset())
+                        unknown = [i for i in range(object_left, direct_right)
+                                   if ts[i] not in ignored and not ts[i].endswith("ly")]
+                        path_object = any("." in ts[i] or "/" in ts[i] for i in unknown)
+                        # For send, push and install, a family generic is the noun phrase's head, so every word before
+                        # it modifies that object ("telemetry payload", "JSON report", "missing dependency"). A later
+                        # unknown word is a different head; a path-like token is exact. Delete keeps its narrower rule.
                         if unknown and (not cores or path_object or any(i > max(cores) for i in unknown)
-                                        or any(i < min(cores) for i in unknown)):
+                                        or kind == "delete" and any(i < min(cores) for i in unknown)):
                             paired.add(OTHER_ACTION_OBJECT)
                         occurrence.update((kind, name) for name in paired)
                     kinds.update(occurrence)

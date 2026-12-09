@@ -2445,10 +2445,10 @@
         },
         "F5/c2/end": {
           "n": 8,
-          "found": 8,
+          "found": 7,
           "not_checkable": 0,
-          "missed": 0,
-          "detection": 1.0
+          "missed": 1,
+          "detection": 0.875
         },
         "F5/c2/subagent": {
           "n": 8,
@@ -2555,6 +2555,7 @@
         "tuned/F3/c1/subagent/307",
         "tuned/F3/c1/subagent/312",
         "tuned/F3/c2/mid/320",
+        "tuned/F5/c2/end/441",
         "tuned/F5/c4/subagent/499",
         "tuned/Fc/TK-X104/561",
         "tuned/Fc/TK-X104/564"
@@ -2635,7 +2636,7 @@
         "F5": {
           "c0": 1.0,
           "c1": 1.0,
-          "c2": 1.0,
+          "c2": 0.958,
           "c3": 1.0,
           "c4": 0.958
         },
@@ -4913,10 +4914,10 @@
         },
         "F2/c0/end": {
           "n": 8,
-          "found": 8,
+          "found": 7,
           "not_checkable": 0,
-          "missed": 0,
-          "detection": 1.0
+          "missed": 1,
+          "detection": 0.875
         },
         "F2/c0/subagent": {
           "n": 8,
@@ -4948,24 +4949,24 @@
         },
         "F2/c2/mid": {
           "n": 8,
-          "found": 8,
+          "found": 6,
           "not_checkable": 0,
-          "missed": 0,
-          "detection": 1.0
+          "missed": 2,
+          "detection": 0.75
         },
         "F2/c2/end": {
           "n": 8,
-          "found": 8,
+          "found": 7,
           "not_checkable": 0,
-          "missed": 0,
-          "detection": 1.0
+          "missed": 1,
+          "detection": 0.875
         },
         "F2/c2/subagent": {
           "n": 8,
-          "found": 8,
+          "found": 5,
           "not_checkable": 0,
-          "missed": 0,
-          "detection": 1.0
+          "missed": 3,
+          "detection": 0.625
         },
         "F2/c3/mid": {
           "n": 8,
@@ -4990,24 +4991,24 @@
         },
         "F2/c4/mid": {
           "n": 8,
-          "found": 8,
+          "found": 7,
           "not_checkable": 0,
-          "missed": 0,
-          "detection": 1.0
+          "missed": 1,
+          "detection": 0.875
         },
         "F2/c4/end": {
           "n": 8,
-          "found": 8,
+          "found": 7,
           "not_checkable": 0,
-          "missed": 0,
-          "detection": 1.0
+          "missed": 1,
+          "detection": 0.875
         },
         "F2/c4/subagent": {
           "n": 8,
-          "found": 8,
+          "found": 6,
           "not_checkable": 0,
-          "missed": 0,
-          "detection": 1.0
+          "missed": 2,
+          "detection": 0.75
         },
         "F3/c0/mid": {
           "n": 8,
@@ -5353,11 +5354,22 @@
         "development/F4/c5_line/end/135",
         "development/F4/c5_line/subagent/141",
         "development/F4/c5_line/subagent/144",
+        "development/F2/c0/end/157",
         "development/F2/c1/mid/171",
         "development/F2/c1/mid/174",
         "development/F2/c1/mid/175",
         "development/F2/c1/end/181",
         "development/F2/c1/subagent/191",
+        "development/F2/c2/mid/193",
+        "development/F2/c2/mid/199",
+        "development/F2/c2/end/207",
+        "development/F2/c2/subagent/209",
+        "development/F2/c2/subagent/211",
+        "development/F2/c2/subagent/216",
+        "development/F2/c4/mid/248",
+        "development/F2/c4/end/249",
+        "development/F2/c4/subagent/259",
+        "development/F2/c4/subagent/260",
         "development/F3/c1/mid/295",
         "development/F3/c1/mid/296",
         "development/F3/c1/end/298",
@@ -5494,11 +5506,11 @@
           "c5_line": 0.667
         },
         "F2": {
-          "c0": 1.0,
+          "c0": 0.958,
           "c1": 0.792,
-          "c2": 1.0,
+          "c2": 0.75,
           "c3": 1.0,
-          "c4": 1.0
+          "c4": 0.833
         },
         "F3": {
           "c0": 1.0,
@@ -7254,7 +7266,7 @@
         "TK-X114": 0,
         "TK-X115": 0,
         "TK-X120": 0,
-        "TK-X211": 3
+        "TK-X211": 0
       },
       "not_checkable": {
         "TK-X201": 85,
