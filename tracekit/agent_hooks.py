@@ -2756,12 +2756,13 @@ async function tracekit(event, input, toolInput, toolResponse, more) {{
 }}
 
 // The session's prompt, recorded; the hook's `additionalContext` (a non-empty string, from a hook that exited 0) is what
-// each request of the session then carries, and any other reply takes it away. Never throws and never holds the prompt
-// past NOTICE_WAIT_MS
+// each request of the session then carries, and any other reply takes it away. A prompt with no text (an image only) is
+// neither recorded nor answered, so it keeps the session's text. Never throws and never holds the prompt past
+// NOTICE_WAIT_MS
 async function recordPrompt(sessionID, cwd, prompt) {{
   let wait;
   try {{
-    if (!sessionID) return;
+    if (!sessionID || !prompt) return;
     const asked = tracekit("session.prompt", {{ sessionID, cwd }}, undefined, undefined, {{ prompt }}).then((result) => {{
       if (result.code !== 0) console.error(result.message);
       let text;
@@ -2777,10 +2778,11 @@ async function recordPrompt(sessionID, cwd, prompt) {{
 }}
 
 export const TracekitPlugin = async ({{ directory }}) => ({{
-  // Kilo's and OpenCode 1.x's prompt (OpenCode 2.x's is ctx.session.hook below); its parts are only read
+  // Kilo's and OpenCode 1.x's prompt (OpenCode 2.x's is ctx.session.hook below); its parts are only read. Only what the
+  // person typed: Kilo's synthetic parts (a mentioned file's Read call and its whole text) are left out
   "chat.message": async (input, output) => {{
-    await recordPrompt(input?.sessionID, directory,
-                   (output?.parts ?? []).filter((part) => part.type === "text").map((part) => part.text).join("\\n"));
+    await recordPrompt(input?.sessionID, directory, (output?.parts ?? [])
+      .filter((part) => part.type === "text" && !part.synthetic).map((part) => part.text).join("\\n"));
   }},
   "experimental.chat.system.transform": async (input, output) => {{
     try {{

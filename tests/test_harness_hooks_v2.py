@@ -2199,11 +2199,14 @@ const cleanup = await mod.default.setup({ location: { directory: process.argv[2]
   tool: { hook }, session: { hook }, event: { subscribe: stream } });
 const plugin = await mod.TracekitPlugin({ directory: "/w" });
 let n = 0;
-const parts = [{ type: "text", text: "Fix" }, { type: "file", url: "x" }, { type: "text", text: "it." }];
+// Kilo resolves a mentioned file into synthetic parts: its Read call and the file's whole text, which the person didn't type
+const parts = [{ type: "text", text: "Fix" }, { type: "file", url: "x" }, { type: "text", text: "it." },
+               { type: "text", text: "Called the Read tool with the following input: {\"filePath\":\"x\"}", synthetic: true }];
+const typed = JSON.stringify(parts), image = [{ type: "file", url: "y", mime: "image/png" }];
 const apis = {
-  v2: { prompt: (sid) => hooks.prompt({ sessionID: sid, messageID: "m" + n++, prompt: { text: "Fix it." } }),
+  v2: { prompt: (sid, empty) => hooks.prompt({ sessionID: sid, messageID: "m" + n++, prompt: { text: empty ? "" : "Fix it." } }),
         system: async (sid) => { const e = { sessionID: sid, model: {}, system: [] }; await hooks.context(e); return e.system; } },
-  named: { prompt: (sid) => plugin["chat.message"]({ sessionID: sid }, { message: {}, parts }),
+  named: { prompt: (sid, empty) => plugin["chat.message"]({ sessionID: sid }, { message: {}, parts: empty ? image : parts }),
            system: async (sid) => { const o = { system: ["base"] };
                                     await plugin["experimental.chat.system.transform"](sid ? { sessionID: sid } : {}, o);
                                     return o.system.slice(1); } },
@@ -2214,10 +2217,12 @@ const failures = { throws: { fail: true }, nonzero: { out: text, code: 1 }, notj
                    number: { out: '{"additionalContext":5}' } };
 const out = {};
 for (const [name, api] of Object.entries(apis)) {
-  const o = out[name] = { failures: {} }, ask = async (sid, r) => { reply = r; await api.prompt(`${name}:${sid}`); };
+  const o = out[name] = { failures: {} }, ask = async (sid, r, empty) => { reply = r; await api.prompt(`${name}:${sid}`, empty); };
   await ask("a", { out: text });
   o.given = [await api.system(`${name}:a`), await api.system(`${name}:a`), await api.system(`${name}:b`),
              await api.system(undefined)];
+  await ask("a", {}, true);   // an image only: no text to record, so no hook and the session keeps its text
+  o.kept = await api.system(`${name}:a`);
   await ask("a", { out: "{}" });   // the off switch, or a hook with nothing to add
   o.removed = await api.system(`${name}:a`);
   for (const [kind, r] of Object.entries(failures)) {
@@ -2240,8 +2245,7 @@ end("v2:gone");   // the session is deleted
 await wait(100);
 out.after_delete = await apis.v2.system("v2:gone");
 cleanup();
-out.unchanged = JSON.stringify(parts) === JSON.stringify([{ type: "text", text: "Fix" }, { type: "file", url: "x" },
-                                                          { type: "text", text: "it." }]);
+out.unchanged = JSON.stringify(parts) === typed;
 out.sent = sent.filter(([ev]) => ev !== "session.deleted").map(([ev, p, stdout]) => [ev, p.prompt, stdout]);
 process.stdout.write(JSON.stringify(out));
 """
@@ -2264,6 +2268,7 @@ process.stdout.write(JSON.stringify(out));
                     with self.subTest(export=name):
                         o = got[name]
                         self.assertEqual(o["given"], [[entry], [entry], [], []])   # every request, its session only
+                        self.assertEqual(o["kept"], [entry])   # an image-only prompt keeps it
                         self.assertEqual(o["removed"], [])   # a reply without text takes it away
                         self.assertEqual(o["failures"], dict.fromkeys(("throws", "nonzero", "notjson", "nokey", "empty",
                                                                        "number"), []))
@@ -2271,6 +2276,7 @@ process.stdout.write(JSON.stringify(out));
                 self.assertEqual((got["tool"], got["unchanged"]), ([], True))   # tool events ignore stdout; parts kept
                 self.assertEqual((got["before_delete"], got["after_delete"]),
                                  ([{"type": "text", "text": note}], []))
+                # what the person typed only: no synthetic part, and no hook for the image-only prompt
                 self.assertEqual({(ev, prompt) for ev, prompt, _ in got["sent"] if ev == "session.prompt"},
                                  {("session.prompt", "Fix it."), ("session.prompt", "Fix\nit.")})
                 self.assertEqual({(ev.split(".")[0], stdout) for ev, _, stdout in got["sent"]},

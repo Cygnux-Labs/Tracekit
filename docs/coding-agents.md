@@ -750,7 +750,8 @@ session, also across an idle close of its run (OpenCode and Kilo Code get the te
 message to you. `TRACEKIT_AGENT_NOTICE=0` in the agent's environment turns it off; any error (the signer unreachable
 for the record included) gives nothing and never blocks the prompt. For Kilo Code and OpenCode 1.x the plugin gets the
 text from a `chat.message` hook, so their prompts are now recorded too (untrusted, as OpenCode 2.x's are), where they
-weren't before.
+weren't before: only the text the person typed, not the synthetic parts Kilo adds for a mentioned file (its Read call
+and the file's text). A prompt with no text (an image only) is not recorded and keeps the session's notice.
 
 The v2 hooks give it to every app whose own documentation says a hook can add text to the model's context at an event
 Tracekit hooks, in the shape that documentation gives, once per session, after the same signed record:
