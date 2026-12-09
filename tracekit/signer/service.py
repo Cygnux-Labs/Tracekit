@@ -295,9 +295,9 @@ the vault says so. `content_get` (the `content_read` grant, never a default) ret
 caller can open the commitment (no salt, `redacted`, for content redaction changed: it opens nothing, or for a model
 exchange redaction changed whose tool_uses carry args_commitments, which the salt would open), and writes a signed
 `content.accessed` into the tenant's signer run; `content_erase` deletes a run's key and blobs, and retention (checked
-at start and every CONTENT_SWEEP_S, bounded to CONTENT_SWEEP_LIMIT items per sweep) counts retention_days from when
-each record's content was written — pruning expired records from a long run while keeping recent ones, and erasing the
-run whole (with its replay and findings runs) once nothing newer than retention_days remains — then writes
+at start and every CONTENT_SWEEP_S, deleting at most CONTENT_SWEEP_LIMIT items per sweep) counts retention_days from
+when each record's content was written — pruning expired records from a long run while keeping recent ones, and erasing
+the run whole (with its replay and findings runs) once nothing newer than retention_days remains — then writes
 `content.erased`. Records are never changed.
 
 Provenance (docs/policy-v2.md): each open run has an index, in memory only, of the
@@ -496,7 +496,7 @@ LESSON_ANSWER = (frozenset(("approve", "retire", "restore", "add")), re.compile(
 ANSWER_RUN = frozenset(("run.registered", "run.closing", "run.final"))   # what else such a run holds
 ANSWERS_KEPT = 64
 CONTENT_SWEEP_S = 3600.0
-CONTENT_SWEEP_LIMIT = 1000   # max records/runs expired per sweep call so large stores stay bounded
+CONTENT_SWEEP_LIMIT = 1000   # max records/runs deleted per sweep pass so backlogs drain across ticks
 ERASED = object()   # _data_key of a run whose content was erased
 QUARANTINE_DENIES = 100   # TK-QUARANTINE decisions a quarantined run records; later calls are refused unrecorded
 MAX_CONSTRAINTS = 32   # live file constraints a run takes (constraint_add); past it every write is held
@@ -6751,6 +6751,10 @@ class SignerService:
         """{(tenant, run_id): [(tenant, replay or findings run id)]}: of `runs` (content_runs), those whose
         run.registered names a run in `replay_of` (tracekit why) or `analyzes` (a findings run, whose reviewer model
         call keeps what it sent of that run), by that run. Each run's first record is read at most once and cached."""
+        # lean: caches each run's replay_of/analyzes link in memory once read (and populates new runs in
+        # _register_run), so steady-state sweeps do no log reads; the first whole-run expiry or content_erase after a
+        # signer start still reads the first record of every uncached vault run, inside the writer item during
+        # expire_content. Persist an index by replay_of/analyzes when restarted vaults hold tens of thousands of runs.
         out = {}
         for log_id, tenant, run_id, _ in runs:
             if log_id != self.log.log_id:
@@ -6795,12 +6799,13 @@ class SignerService:
         return (submit or self.log.write)(fn)
 
     def expire_content(self, now=None, limit=CONTENT_SWEEP_LIMIT):
-        """Expire vault content written more than retention_days before `now`, bounded to at most `limit` records or
-        erased runs per call (None: unbounded). A long run keeps its recent records and loses only those older than
+        """Expire vault content written more than retention_days before `now`, deleting at most `limit` records or
+        erased runs per pass (None: unlimited). A long run keeps its recent records and loses only those older than
         retention; once nothing newer than retention remains, the run is erased whole along with its replay and
-        findings runs (their content never outlives their run's). The dev signer (isolation same-user), where lessons
-        live, keeps a run of a person's answers to lessons alone (_answers). Returns True when more expired content
-        remains for a later sweep."""
+        findings runs. While a long run is only pruned in part, a replay or findings run keeps its copy for
+        retention_days from when the copy was made, and loses it sooner only when the source run is erased whole. The
+        dev signer (isolation same-user), where lessons live, keeps a run of a person's answers to lessons alone
+        (_answers). Returns True when more expired content remains for a later sweep."""
         days = self.content["retention_days"]
         cutoff = (time.time() if now is None else now) - days * 86400
         due = [r for r in self.log.write(lambda tx: self.log.storage.content_runs(before=cutoff))

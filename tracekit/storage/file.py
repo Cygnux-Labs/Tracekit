@@ -711,8 +711,11 @@ class FileStorage(_Records, Storage):
         seq, now = int(seq), time.time()
         d = self._vault(log_id, tenant, run_id)
         with self._disk():
-            _write_new(os.path.join(d, str(seq)), blob)
+            # Append the index line before writing the blob: a crash between the two leaves a harmless index line
+            # with no blob (content_expire_run lists blobs from disk and drops the line on the next prune), whereas
+            # writing the blob first would leave an unindexed blob dated by the run's oldest `stored` timestamp.
             self._vault_index_append(os.path.join(d, "index"), seq, now)
+            _write_new(os.path.join(d, str(seq)), blob)
         if self._vault_runs is not None:
             k = (log_id, tenant, run_id)
             if k in self._vault_runs and now < self._vault_runs[k]:
@@ -726,6 +729,12 @@ class FileStorage(_Records, Storage):
         return None if data is None else json.loads(data).get("erased_through")
 
     def content_expire_run(self, log_id, tenant, run_id, cutoff, limit=None):
+        # lean: `limit` caps how many blobs one sweep unlinks, not what it reads: each prune lists the run's directory
+        # and reads and rewrites its whole `index` on the writer (~50 ms at 20k kept records, ~200 ms at 100k, once an
+        # hour for a long run), and a finished run with 100k expired blobs drains over 100 passes (~17 s of writer time
+        # in all) while remaining blobs stay readable until the last pass; move to segmented or SQLite-backed indexes
+        # (or tombstone the key immediately once no blob is newer than cutoff) if single runs keep tens of thousands
+        # of blobs.
         key_path = self._vault(log_id, tenant, run_id, "key")
         raw = _read_if(key_path)
         if raw is None:

@@ -383,6 +383,54 @@ class On(Vault):
             self.assertEqual(got[2]["content"], {"cmd": "pwd"})
             self.assertEqual(got[3]["content"], {"result": {"out": "new"}})
 
+    def test_content_put_appends_index_before_writing_blob(self):
+        """Index line lands before the blob so a crash between them leaves a harmless orphan index line (dropped on
+        the next prune) rather than an unindexed blob dated to the run's oldest `stored` timestamp and erased early."""
+        from tracekit.storage import file as file_store
+        t0 = 1_700_000_000.0
+        self.s.close()
+        clock = [t0]
+        with mock.patch("time.time", lambda: clock[0]):
+            self.open(content={"retain": True, "retention_days": 7})
+            st, log_id, key = self.s.log.storage, self.s.log.log_id, (self.run["tenant"], self.run["run_id"])
+            old_d, old_c = self.tool({"cmd": "uname"}, {"out": "day0"}, tcid="t-day0")
+            # On day 6, record write ordering and simulate a crash between index append and blob write on one call.
+            clock[0] = t0 + 6 * DAY
+            order = []
+            orig_append, orig_write = st._vault_index_append, file_store._write_new
+
+            def rec_append(path, seq, now):
+                order.append(("index", seq))
+                return orig_append(path, seq, now)
+
+            def fail_blob_once(path, data):
+                order.append(("blob", os.path.basename(path)))
+                if os.path.basename(path) == str(old_c + 1):
+                    raise OSError("simulated crash before blob write")
+                return orig_write(path, data)
+
+            with mock.patch.object(st, "_vault_index_append", rec_append), \
+                    mock.patch.object(file_store, "_write_new", fail_blob_once):
+                crashed_d, ok_c = self.tool({"cmd": "pwd"}, {"out": "day6"}, tcid="t-day6")
+            self.assertEqual(order[:4], [("index", crashed_d), ("blob", str(crashed_d)),
+                                         ("index", ok_c), ("blob", str(ok_c))])
+            # The crashed decision left an index line without a blob (not_retained); the completed result landed whole.
+            self.assertIsNone(st.content_get(log_id, *key, crashed_d))
+            idx_before = open(st._vault(log_id, *key, "index"), encoding="ascii").read()
+            self.assertIn(f"{crashed_d} ", idx_before)
+            self.assertEqual(self.get(crashed_d, ok_c)[0], {"seq": crashed_d, "state": "not_retained"})
+            self.assertEqual(self.get(ok_c)[0]["content"], {"result": {"out": "day6"}})
+            # On day 7+1h (past 7-day retention for day 0, still 6 days left for day 6): day 0 expires, the orphan
+            # index line is dropped cleanly, and day 6's blob is kept rather than erased early.
+            clock[0] = t0 + 7 * DAY + 3600
+            self.assertFalse(self.s.expire_content(now=clock[0]))
+            got = self.get(old_d, old_c, crashed_d, ok_c)
+            self.assertEqual([i.get("state") for i in got[:3]], ["erased", "erased", "not_retained"])
+            self.assertEqual(got[3]["content"], {"result": {"out": "day6"}})
+            idx_after = open(st._vault(log_id, *key, "index"), encoding="ascii").read()
+            self.assertNotIn(f"{crashed_d} ", idx_after)
+            self.assertIn(f"{ok_c} ", idx_after)
+
     def test_failed_partial_prune_writes_no_record_and_retry_prunes(self):
         t0 = 1_700_000_000.0
         self.s.close()
