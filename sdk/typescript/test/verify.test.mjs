@@ -317,7 +317,10 @@ test("the page's samples: the clean one verifies, the tampered copy fails; witho
     assert.match(bad.report.checks.find((c) => c.check === "signatures").problems[0], /hash does not match the event/);
     // no trust config: every check that needs no pinned key, never VERIFIED
     const alone = await verify(sample("sample.tkb"), null);
-    assert.deepEqual([alone.code, alone.report.warnings, alone.report.failures], [2, ["trust config"], []]);
+    // sample.tkb predates run.registered's policy_hash/engine fields (#1367): "policy binding (unverifiable)" is the
+    // correct, informational warning for a bundle from before this check could say anything, not a regression
+    assert.deepEqual([alone.code, alone.report.warnings, alone.report.failures],
+      [2, ["trust config", "policy binding (unverifiable)"], []]);
     assert.match(alone.report.integrity, /^UNVERIFIABLE \(no trust config: /);
     assert.equal(alone.report.assurance, "none: no trust config pins a log key or witness");
     assert.ok(!alone.report.checks.some((c) => c.check === "witness quorum"));
@@ -347,7 +350,10 @@ test("the page's words: the verdict, what to do next, and a meaning for every li
   const ok = await words(sample("sample.tkb"));
   assert.equal(ok.v.word, "VERIFIED");
   assert.match(ok.v.notMeans, /doesn't mean the agent behaved well/);
-  assert.deepEqual(ok.steps, []);
+  // sample.tkb predates run.registered's policy_hash/engine fields (#1367), so it carries the one informational
+  // "policy binding (unverifiable)" warning every pre-existing bundle now does; the verdict itself is unaffected
+  assert.deepEqual(ok.steps, [{ text: "Read the 1 warning(s) below: each says what to look at. They don't change "
+    + "the verdict (with --strict the command line exits 3)." }]);
   const bad = await words(sample("sample-tampered.tkb"));
   assert.deepEqual([bad.v.word, bad.v.means.endsWith("Failed: signatures.")], ["FAILED", true]);
   assert.deepEqual(bad.steps.map((s) => s.command), ["shasum -a 256 'my run.tkb'",
@@ -430,8 +436,10 @@ test("the page's words: the verdict, what to do next, and a meaning for every li
   // the Findings line, when a bundle has one, as the CLIs' --json carry it
   assert.equal(asJson(Object.assign(new ok.report.constructor(), ok.report, { findings: "1 signed" }), 0).findings,
     "1 signed");
+  // sample.tkb predates run.registered's policy_hash/engine fields (#1367), so it carries the one informational
+  // "policy binding (unverifiable)" warning every pre-existing bundle now does: --strict would exit 3 for it
   assert.ok(asText(ok.report, ok.code).endsWith("\nIntegrity: VERIFIED.\n" + `Assurance: ${ok.report.assurance}.\n`
-    + "\nExit code 0.\n"));
+    + "\nExit code 0 (3 with --strict: 1 warning(s)).\n"));
   const facts = Object.fromEntries(summarize(await readZip(sample("sample.tkb")), ok.report));
   assert.match(facts.Records, /^12 signed record\(s\) in 1 run\(s\), 2026-/);
   assert.deepEqual([facts["Tool calls"], facts["Held for approval"], facts.Gaps, facts.Agents],

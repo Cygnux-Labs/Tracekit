@@ -150,7 +150,7 @@ The invariants (I0–I10) every change is checked against:
 | I4 | Runs are registered before their first action and closed by a signed `run.final` |
 | I5 | Identity proves the workload, not the tenant or user; tenant and principal are labelled attested or asserted |
 | I6 | Gaps are signed, never silent; clients can't forge gap or tamper records |
-| I7 | A stable log key signs checkpoints; `alg` and `kid` are signed; messages are domain-separated; key retirement is positional; time comes from witnesses or timestamps |
+| I7 | A stable log key signs checkpoints; `alg` and `kid` are signed; messages are domain-separated; key retirement is positional; time comes from witnesses or timestamps; a `policy.decision`'s `policy_hash`/`engine` is checked against the `run.registered` or `policy.loaded` recorded before it in chain order (#1367), never asserted from the decision alone |
 | I8 | Old evidence stays verifiable: frozen per-version verifiers, additive formats, golden bundles never regenerated |
 | I9 | The verifier and its trust config don't come from the party being verified |
 | I10 | Canonical JSON is JCS; out-of-range integers, non-finite numbers, duplicate keys and lone surrogates are rejected |

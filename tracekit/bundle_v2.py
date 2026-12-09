@@ -106,7 +106,11 @@ VERSIONS = {
     # records of its span tree (ext.otel on calls, ext otel agent and link records), the application's report beside the
     # signed records; constraint.lifted: a later prompt of the person ended a live constraint (the signer writes it from
     # the hook's constraint_lift)
-    "1.9.0": {"types": [], "fields": {"run.label": ["app_allowed"]}, "values": {},
+    # policy.loaded and run.registered's policy_hash/engine (#1367): the policy the signer had bound at registration
+    # and at each start while a run stayed open, so a verifier can tell a policy.decision's policy_hash/engine was
+    # the one actually live at that point, not just a value that exists somewhere
+    "1.9.0": {"types": ["policy.loaded"], "fields": {"run.label": ["app_allowed"],
+              "run.registered": ["policy_hash", "engine"]}, "values": {},
               "ext": ["workspace.effect", "approval.harness", "spool.window", "spool.event",
               "otel", "constraint.lifted"]},
 }

@@ -1480,6 +1480,7 @@ def _verify(rep, manifest, files, trust, v1_ledger, v1_key, monitor_reports, rev
     _constraints(rep, runs)
     _incidents(rep, runs, policies)
     _labels(rep, runs, policies)
+    _policy_binding(rep, runs)
     vault = collections.Counter(r["event"]["type"] for r in every if r["event"].get("type") in ("content.accessed",
                                                                                               "content.erased"))
     if vault:   # signer records of the content vault (docs/privacy.md): who read or erased retained content
@@ -1920,6 +1921,43 @@ def _labels(rep, runs, policies):
                   "out wouldn't show (export the run with the signer's config, which bundles the policies its records "
                   "cite, or add the policy's text to the trust config's `policies`)", sorted(unbundled)[:20],
                   warn=True)
+
+
+def _policy_binding(rep, runs):
+    """The policy-liveness check (#1367, module docstring): whether each policy.decision names the
+    (policy_hash, engine) that was actually bound at that point in its own run's chain, not just a
+    policy_hash that happens to exist somewhere. The active binding comes from this run's own
+    run.registered (if written with the fields) and from each policy.loaded after it, in run_seq
+    order; nothing outside this one run's chain is needed, so a single-run bundle answers it alone.
+    A decision before any binding is unverifiable for this check alone, never silently read as
+    matching, and never changes the bundle's integrity verdict or exit code the way a real mismatch
+    does: that is its own, separate, failing check."""
+    verified, mismatches, unverifiable = 0, [], 0
+    for name, rs in runs.items():
+        events = [r["event"] for r in rs if isinstance(r["event"].get("data"), dict)]
+        active = None
+        for e in events:
+            d, t = e.get("data", {}), e.get("type")
+            if t in ("run.registered", "policy.loaded") and "policy_hash" in d and "engine" in d:
+                active = (d["policy_hash"], d["engine"])
+            elif t == "policy.decision" and "policy_hash" in d:
+                seen = (d["policy_hash"], d.get("engine"))
+                if active is None:
+                    unverifiable += 1
+                elif seen != active:
+                    mismatches.append(f"{name[:80]} seq {e.get('seq')}: decision names "
+                                       f"{str(seen[0])[:80]}/{seen[1]}, {str(active[0])[:80]}/{active[1]} was bound")
+                else:
+                    verified += 1
+    if verified or mismatches:
+        rep.check("policy binding", not mismatches,
+                  _found(mismatches, f"{verified} decision(s) matched the policy bound at that point",
+                         "policy binding"), mismatches[:20])
+    if unverifiable:
+        rep.check("policy binding (unverifiable)", False,
+                  f"{unverifiable} decision(s) with no run.registered/policy.loaded binding before them: a bundle "
+                  "from before this field existed, or a run that registered before it, reads as unverifiable for "
+                  "this one check, not as a failure", warn=True)
 
 
 def _policies_at(events, srcs):

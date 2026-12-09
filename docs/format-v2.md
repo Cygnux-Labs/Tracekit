@@ -118,6 +118,15 @@ held_call_unresolved}` for it. Key records: `signer.epoch{keys:
 [{kid, alg, spki, cert?}], bridge?}` (`cert`: the key's issuance entry from a record-key issuer, [issuer.md](issuer.md))
 and `key.retire{kid, last_seq}`. The log's last record, if it is ever closed: `log.closed{final_seq}`.
 
+Policy binding (format 1.9, #1367): `run.registered` carries the `policy_hash`/`engine` live in the signer when the
+run registered, the same two fields `policy.decision` already carries. A run already open across a start gets
+`policy.loaded{policy_hash, engine, reason: startup}`, signer-authored into that run before the signer takes its
+first call: one signer holds one policy for every tenant, so every open run gets the identical binding, and there is
+no other load path yet to give `reason` a second value. A verifier walks a run's own chain in `run_seq` order,
+carrying forward whichever binding it last saw from `run.registered` or `policy.loaded`, and checks each
+`policy.decision` against it: matching is live and verified, differing is a binding mismatch, no binding seen yet is
+unverifiable for this one check and never read as a mismatch. Nothing outside the one run's own chain is needed.
+
 Provenance (format 1.1, [policy](policy-v2.md#provenance-untrusted-and-from-untrusted)): `input.observed{source,
 trust, output: {hash, size, redacted}, redaction, salt_id}` records content that entered the run through the
 `observe` RPC (a mail, a ticket, the task), committed to as a tool result is (§2), never in clear; `source` is the

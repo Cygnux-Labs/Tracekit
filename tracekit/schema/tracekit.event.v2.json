@@ -92,6 +92,7 @@
         "run.end",
         "tool.call",
         "policy.decision",
+        "policy.loaded",
         "approval",
         "tool.result",
         "error",
@@ -362,6 +363,22 @@
         "properties": {
           "data": {
             "$ref": "#/$defs/policy_decision"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "policy.loaded"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/policy_loaded"
           }
         }
       }
@@ -1894,6 +1911,33 @@
         }
       }
     },
+    "policy_loaded": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "policy_hash",
+        "engine",
+        "reason"
+      ],
+      "description": "format 1.9: signer-authored (source signer), written into every run still open when the signer starts, and into a newly-registering run's own run.registered. Binds the policy a policy.decision names to the one actually live when it was made, the gap run.registered/policy.decision alone leave open across a restart (#1367).",
+      "properties": {
+        "policy_hash": {
+          "$ref": "#/$defs/hash",
+          "description": "the policy live in the signer at this point, same value as on policy.decision"
+        },
+        "engine": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "matching engine id@version live at this point, same value as on policy.decision"
+        },
+        "reason": {
+          "enum": [
+            "startup"
+          ],
+          "description": "why this binding was (re)written; the only value today, there is no runtime policy reload/hot-swap yet"
+        }
+      }
+    },
     "approval": {
       "type": "object",
       "additionalProperties": false,
@@ -2638,6 +2682,15 @@
         "identity"
       ],
       "properties": {
+        "policy_hash": {
+          "$ref": "#/$defs/hash",
+          "description": "format 1.9: the policy live in the signer when this run registered, same value as on policy.decision. Absent on a bundle from before this field existed, not absent by signer choice: a policy.decision in such a run is unverifiable for the policy-liveness check, never silently read as matching."
+        },
+        "engine": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "format 1.9: matching engine id@version live when this run registered, same value as on policy.decision"
+        },
         "agent": {
           "type": "object",
           "additionalProperties": false,

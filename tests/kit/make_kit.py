@@ -556,6 +556,43 @@ def vectors():
         "run-label-two-policies-omitted", first, after(secret), after(sent), policy_dir=policies), t, 1, "FAILED",
          failed_check=["run labels"], addon="run labels", needs="1.8.0",
          decided_by="§3 (run labels), §11 step 9 (each record under the policy its decision names)")
+
+    # policy binding (#1367): a decision's policy_hash/engine checked against run.registered or policy.loaded, in
+    # chain order, never a self-reported match
+    PB_A, PB_B, PB_ENGINE = "sha256:" + "11" * 32, "sha256:" + "22" * 32, "re2@1.0"
+
+    def pb_decision(h):
+        return ("policy.decision", {"tool_use_id": "t1", "decision": "allow", "rule_ids": [],
+                                    "policy_hash": h, "engine": PB_ENGINE}, {"tool_call_id": "t1"})
+
+    def pb_bundle(name, registered_extra, *records):
+        lg = log()
+        lg.add("run.registered", {"agent": {"name": "agent"},
+                                  "identity": {"scheme": "token", "subject": "svc", "attested": True},
+                                  **registered_extra})
+        for typ, data, fields in records:
+            lg.add(typ, data, **fields)
+        lg.final()
+        return bundle_of(lg, name)
+
+    case("a decision matching the policy bound at registration", pb_bundle(
+        "policy-binding-live-registered", {"policy_hash": PB_A, "engine": PB_ENGINE}, pb_decision(PB_A)),
+         t, 0, "VERIFIED", "witnessed", addon="policy binding", needs="1.9.0",
+         decided_by="§3 (policy binding), §11 step 9")
+    case("a decision matching the policy policy.loaded bound after a restart", pb_bundle(
+        "policy-binding-live-loaded", {},
+        ("policy.loaded", {"policy_hash": PB_B, "engine": PB_ENGINE, "reason": "startup"}, {}), pb_decision(PB_B)),
+         t, 0, "VERIFIED", "witnessed", addon="policy binding", needs="1.9.0",
+         decided_by="§3 (policy binding: a start backfills every run still open), §11 step 9")
+    case("a decision naming a policy other than the one bound", pb_bundle(
+        "policy-binding-mismatch", {"policy_hash": PB_A, "engine": PB_ENGINE}, pb_decision(PB_B)),
+         t, 1, "FAILED", failed_check=["policy binding"], addon="policy binding", needs="1.9.0",
+         decided_by="§3 (policy binding: never silently read as matching), §11 step 9")
+    case("a decision with no run.registered or policy.loaded binding before it", pb_bundle(
+        "policy-binding-unverifiable", {}, pb_decision(PB_A)),
+         t, 0, "VERIFIED", "witnessed", addon="policy binding", needs="1.9.0",
+         decided_by="§3 (policy binding: unverifiable, never a mismatch), §11 step 9")
+
     case("an agent's approval", closed(
         "agent-approval",
         ("policy.decision", {"tool_use_id": "t1", "decision": "ask", "rule_ids": ["PAY"], "decision_id": "d1",
