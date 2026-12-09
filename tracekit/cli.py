@@ -598,6 +598,13 @@ def _parser():
                    "(`tracekit analyze --v2`, `tracekit why`) and replay runs, which the verifier checks")
     p.add_argument("--json", action="store_true", help="print what was written as one JSON object, for scripts (with "
                    "--v2: the verifier version the bundle needs, verifier_min_version, and the records that raised it)")
+    p.add_argument("--html", metavar="FILE", help="with --v2 --run: also write the run as one HTML page that opens "
+                   "with no server, built from the bundle it writes once that verifies (a run that doesn't gets a "
+                   "FAILED page); private by default: tool names, decisions and counts, no prompt, command, path, "
+                   "argument or approver name")
+    p.add_argument("--content", action="store_true", help="with --html, from the dev store or --data-dir: add each "
+                   "call's arguments, the changed files and who answered each hold (each read a signed "
+                   "content.accessed record)")
 
     p = sub.add_parser("watch", help="what your agents are doing, one plain sentence each as it happens (the signer's "
                                      "notices: tracekit.signer.notice)")
@@ -1155,7 +1162,8 @@ def _run(a):
         return _approvals(a)
     if a.cmd == "grant":
         return _grant(a)
-    if a.cmd == "export" and (a.v2 or a.dev or a.data_dir or a.config or a.run_set or a.tenant):   # each names a v2 store
+    if a.cmd == "export" and (a.v2 or a.dev or a.data_dir or a.config or a.run_set or a.tenant
+                              or a.html):   # each names a v2 store
         return _export_v2(a)
     if a.cmd == "watch":
         from tracekit.signer import notice
@@ -1417,8 +1425,19 @@ def _export_v2(a, show=print):
         print("tracekit export --v2: needs --run RUN_ID or --run-set, and one of --dev, --config or --data-dir at most",
               file=sys.stderr)
         return 2
+    if a.html and (not a.run or a.run_set or a.with_findings) or a.content and not a.html:
+        print("tracekit export --html: one run (--run RUN_ID), without --run-set or --with-findings; --content goes "
+              "with --html", file=sys.stderr)
+        return 2
+    if a.content and a.config:
+        print("tracekit export --html --content: from the dev store or --data-dir", file=sys.stderr)
+        return 2
     if not (a.dev or a.config or a.data_dir) and os.environ.get("TRACEKIT_SIGNER", "").startswith(("https://",
                                                                                                     "http://")):
+        if a.html:
+            print("tracekit export --html: from the signer's store (--dev, --config or --data-dir), not over its API",
+                  file=sys.stderr)
+            return 2
         return _export_remote(a, show)
     reader = None
 
@@ -1481,8 +1500,13 @@ def _export_v2(a, show=print):
             if note is None:
                 raise ValueError(f"the signer wrote no checkpoint covering run {a.run!r} within {NUDGE_WAIT_S:g}s")
         reopen()   # opened after the note: holds its records
-        info = export(reader, tenant, a.run, note[1], a.out, with_runs=about,
-                      policy_dir=os.path.join(cfg["data_dir"], "policies"))
+        if a.html:
+            info = _export_html(a, cfg, reader, tenant, note[1], show)
+            if not info["html_verified"]:
+                return 1
+        else:
+            info = export(reader, tenant, a.run, note[1], a.out, with_runs=about,
+                          policy_dir=os.path.join(cfg["data_dir"], "policies"))
         info["final"] = "run.final" in kinds
         if a.otel or a.otel_endpoint:
             info["otel"] = _otel_v2(a, info["bundle"])
@@ -1494,6 +1518,35 @@ def _export_v2(a, show=print):
             reader.close()
     show(_exported(a, info, f"run {a.run}" + (f" and {len(about)} findings or replay run(s) about it" if about else "")))
     return 0
+
+
+def _export_html(a, cfg, reader, tenant, note, show=print):
+    """`tracekit export --v2 --html`: the bundle at a.out, checked as tracekit view checks a run (view.check), and the
+    page built from the records that check returned (run_page); prints what the page discloses before writing it."""
+    import tempfile
+
+    from . import run_page, view
+    from .bundle_v2 import write_atomic
+    vkeys, _ = view.store_trust(cfg)
+    info = {}
+    with tempfile.TemporaryDirectory(prefix="tk-html-") as tmp:
+        trust = view.write_trust(os.path.join(tmp, "trust.json"), vkeys, cfg.get("witnesses") or ())
+        rep, code, _, records = view.check(reader, tenant, a.run, note, trust, out=a.out,
+                                           policy_dir=os.path.join(cfg["data_dir"], "policies"), info=info)
+    content = None
+    if a.content and not code and records:
+        purpose = "tracekit export --html"
+        read = view.dev_content_source(purpose) if not a.data_dir else view.store_content_source(a.data_dir, purpose)
+        content = read(a.run, [r for r in records if view.wanted(r)]) if read else {}
+    for line in run_page.disclosure(a.html, a.out, a.content):
+        show(line)
+    sha = run_page.digest(a.out) if os.path.exists(a.out) else ""
+    page = run_page.page(a.run, records, rep, code, os.path.basename(a.out), sha, content)
+    write_atomic(a.html, page.encode("utf-8"))
+    info["html"], info["html_verified"] = a.html, not code
+    show(f"wrote {a.html}: " + ("the run's page" if not code else
+                                f"a FAILED page (the run does not verify: {', '.join(rep.failures) or 'unreadable'})"))
+    return info
 
 
 def _export_remote(a, show=print):
