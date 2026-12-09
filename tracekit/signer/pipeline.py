@@ -79,7 +79,7 @@ FINAL_KEYS = ("tenant", "run_id", "run_seq", "head", "closed", "final", "owner",
 # run labels that made its run condition rules apply (a retry's decision records them again)
 CALL_KEYS = ("tool_call_id", "attempt", "decision", "rule_ids", "decision_id", "commitment", "tool", "nondeterministic",
              "detect_ids", "via", "caller", "refused", "ended", "reason", "reasons", "policy_hash", "run_labels",
-             "agent_id")
+             "agent_id", "joined_approval")
 TENANT_GAPS = ("witness_failed", "witness_late", "clock_skew", "degraded_unanchored")
 RESULTS_PER_CALL = 8   # tool.results kept per tool_call_id for checking what a gateway saw sent (an id may be reused)
 # the AI approver (approver_state): how long a person's answer counts as a precedent; the circuit breaker's agreement of
@@ -1023,6 +1023,10 @@ class RecordLog:
         # lean: final runs stay in `runs` as final_run stubs, so tokens, run_exists and late writes answer from memory;
         # look them up in storage instead once a signer holds millions of runs
         self.live = {k: True for k, r in runs.items() if not r["final"] and k[1] != SIGNER_RUN[1]}   # the runs sweep visits
+        # A retry could have joined after the last snapshot without writing evidence of the join.
+        for a in approvals.values():
+            if a["state"] in ("requested", "approved") and not a.get("incident_id"):
+                a["sharing_unknown"] = True
         self.approvals, self.approval_index = approvals, index   # approval_id -> state; (tenant, run, call, attempt) -> id
         self.ended = ended   # approval_id -> the state of an approval of a final run, for people to read (prune_ended)
         prune_ended(dict.pop, self.ended, time.time())

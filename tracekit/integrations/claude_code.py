@@ -1235,7 +1235,11 @@ def _pre(client, p, sid, tid, end=None):
                                       f"{see_it}; take it back before it runs with `{bang}{cmd} revoke {aid}`.",
                                       "wait as the first line says, then make the identical call again; if it is "
                                       "held again, tell the person and pass on what it says."))
-            if _may_ask(client, p):   # Claude Code's own prompt; the person's answer reaches the signer only as _post says
+            own = False
+            if _may_ask(client, p):
+                with contextlib.suppress(RPCError, SignerUnavailable):
+                    own = run.call("call_state", tool_call_id=tid).get("approval_id") == aid
+            if own:   # a joined retry uses the person's existing hold, including in native prompt mode
                 keep(approval_id=aid, prompted=True, said=_what(tool, args), risky=_risk(tool, args, d, "allowed by you in Claude Code's prompt")[1])
                 print(json.dumps({"hookSpecificOutput": {
                     "hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason":

@@ -2,7 +2,9 @@
 import asyncio
 import unittest
 
+import test_signer_service as ts
 from tracekit.integrations.held import HeldCalls
+from tracekit.signer import service as svc
 
 
 class Escalated(unittest.TestCase):
@@ -21,6 +23,55 @@ class Escalated(unittest.TestCase):
             "c1", "pay", {}))
         self.assertIn("escalated the call to people", why)
         self.assertNotIn("approval_abandon", calls)
+
+
+class SharedWait(unittest.TestCase):
+    def test_a_short_wait_does_not_withdraw_the_hold_for_other_sdk_calls(self):
+        signer = svc.SignerService(ts.tmpdir(self), policy=ts.PAY_ASKS)
+        self.addCleanup(signer.close)
+        run = signer.register_run({"request_id": "reg", "agent": {"name": "sdk-test"}})
+        args = {"to": "test", "cents": 1}
+
+        async def calls():
+            loop = asyncio.get_running_loop()
+            holds = asyncio.Queue()
+            ran = []
+
+            class Signer:
+                def __getattr__(self, method):
+                    return getattr(signer, method)
+
+                def approval_request(self, req):
+                    hold = signer.approval_request(req)
+                    loop.call_soon_threadsafe(holds.put_nowait, hold["approval_id"])
+                    return hold
+
+            class McpCalls(HeldCalls):
+                CLASS = "mcp"
+
+            long = McpCalls(Signer(), run, approval_wait_s=10)
+            short = McpCalls(Signer(), run, approval_wait_s=0.05)
+
+            async def call(gate, tcid):
+                why, _, passed = await gate._gate(tcid, "pay", args)
+                if why is None:
+                    ran.append(passed)
+                return why
+
+            first = asyncio.create_task(call(long, "first"))
+            aid = await asyncio.wait_for(holds.get(), 5)
+            why = await call(short, "short")
+            self.assertEqual(await asyncio.wait_for(holds.get(), 5), aid)
+            self.assertIn("no one approved the call", why)
+            self.assertNotIn("withdrawn", why)
+            retry = asyncio.create_task(call(long, "retry"))
+            self.assertEqual(await asyncio.wait_for(holds.get(), 5), aid)
+            signer.approval_decide({"request_id": "approve", "approval_id": aid, "decision": "approve"})
+            results = await asyncio.gather(first, retry)
+            self.assertEqual(results.count(None), 1, results)
+            self.assertEqual(ran, [args])
+
+        asyncio.run(calls())
 
 
 class Refusal(unittest.TestCase):

@@ -2851,17 +2851,18 @@ class SignerService:
                else None)
         return ext, why
 
-    def _capped(self, key, run, tool, tcid, agent):
+    def _capped(self, key, run, tool, tcid, agent, *, joining=False):
         """Why the signer's state (on the writer) makes an eligible call of run `key` a person's to answer, or None:
         an agent or a person said no to the same call in this run, the run's or the tenant's agent reviews are used up,
         or agent approvals were switched off since the decision."""
         if any(k in run.get("person_only", {}) for k in person_only_keys({"tool": tool, "tool_call_id": tcid,
                                                                           "agent": agent})):
             return "reask_after_reject: an agent or a person did not approve this call in this run; people answer it"
-        if run.get("agent_reviews", 0) >= AGENT_REVIEWS_PER_RUN:
+        if not joining and run.get("agent_reviews", 0) >= AGENT_REVIEWS_PER_RUN:
             return f"the run has had {AGENT_REVIEWS_PER_RUN} agent reviews; people answer the rest"
         since = time.time() - AGENT_REVIEWS_WINDOW_S
-        if sum(u["tenant"] == key[0] and u["requested"] > since for u in self.log.agent["uses"].values()) >= \
+        if not joining and sum(u["tenant"] == key[0] and u["requested"] > since
+                               for u in self.log.agent["uses"].values()) >= \
                 AGENT_REVIEWS_PER_TENANT:
             return f"the tenant has had {AGENT_REVIEWS_PER_TENANT} agent reviews this hour; people answer the rest"
         return "agent approvals are switched off" if self.log.agent["off"] else None
@@ -4649,23 +4650,25 @@ class SignerService:
         found.sort(key=lambda aid: self.log.approvals[aid].get("not_before", "") > now)   # stable: oldest first
         return prefer if prefer in found else found[0] if found else None
 
-    def _pending_twin(self, key, call, digest):
+    def _pending_twin(self, key, call, digest, requester, eligible):
         """(on the writer) The approval of run `key` still waiting for an answer to exactly the call `call` (decided
         `ask`, args digest `digest`): the agent's retry of it, under a new tool call id, joins that hold instead of
         opening another (one notice, one agent review). The same tool, arguments (the commitment opens with the digest),
-        rules and policy, never an incident's hold, one whose own call already ran, or any when a person or an agent
+        rules, policy and approver eligibility, never an incident's hold, one whose own call already ran, or any when a person or an agent
         said no to the same call (_said_no: its retry asks again, and records the gap); a different argument is a new
         hold."""
         if not (call and call["decision"] == "ask" and digest and self._same(call, digest)) \
                 or self._said_no(key, call["tool"], call.get("via"), digest):
             return None
-        now, ran = _iso(time.time()), self.log.runs[key]["results"]
+        now, run = _iso(time.time()), self.log.runs[key]
         return next((aid for aid, a in self.log.approvals.items()
                      if a["run_key"] == key and a["state"] == "requested" and not a.get("incident_id")
-                     and (a.get("agent") or {}).get("eligible")   # lean: holds an agent may answer only (the review cap)
+                     and a["requester"] == requester
+                     and bool((a.get("agent") or {}).get("eligible") and not a["escalated"]) == eligible
+                     and run["calls"].get(a["tool_call_id"], {}).get("caller") == call.get("caller")
                      and a["tool"] == call["tool"] and a.get("via") == call.get("via")
                      and a["policy_hash"] == self.policy.policy_hash and set(call["rule_ids"]) <= set(a["rule_ids"])
-                     and a["expires_at"] > now and a["tool_call_id"] not in ran
+                     and a["expires_at"] > now and a["tool_call_id"] not in run["results"]
                      and self._opens(a["commitment"], a["label"], digest)), None)
 
     def _said_no(self, key, tool, via, digest):
@@ -4700,6 +4703,10 @@ class SignerService:
             call = run["calls"].get(tcid)
             self._hold(call, holder, tcid)
             had = self.log.approval_index.get((*key, tcid, attempt))
+            if not had and call and call["attempt"] == attempt:
+                joined = call.get("joined_approval")
+                if joined and self.log.approvals[joined]["requester"] == sub:
+                    had = joined
             if had:   # one approval per call attempt: asking again returns it, whatever its state (as approval_wait)
                 a = self.log.approvals[had]
                 return {"approval_id": had, "state": "requested" if _waiting(a, time.time()) else a["state"],
@@ -4715,15 +4722,9 @@ class SignerService:
                 a = self.log.approvals[reuse]   # an agent's veto delay has passed (_waiting)
                 return {"approval_id": reuse, "state": "requested" if _waiting(a, time.time()) else "approved",
                         "expires_at": a["expires_at"]}
-            if pending := self._pending_twin(key, call, digest):   # the same call retried while it waits: one hold,
-                return {"approval_id": pending, "state": "requested",   # one notice, one agent review
-                        "expires_at": self.log.approvals[pending]["expires_at"]}
             # a held run's approvals: answered by people only, on a budget of the run's own, not its owner's
             held = run.get("held") or []   # the hold a call was decided under, while it still holds the run
             iid = call.get("incident") if call.get("incident") in held else held[0] if held else None
-            self.quotas.check_count("pending_approvals", sum(
-                a["state"] == "requested" and bool(a.get("incident_id")) == bool(iid)
-                and (a["run_key"] == key if iid else a["requester"] == sub) for a in self.log.approvals.values()))
             expires_at = _iso(time.time() + self.ttl_s)
             binding = {"v": 1, "approval_id": aid, "tenant": key[0], "run_id": key[1], "tool_call_id": tcid,
                        "attempt": attempt, "tool": p["tool"], "args_commitment": self._commit("approval.request:" + sid, digest),
@@ -4745,9 +4746,12 @@ class SignerService:
                 data["passkey"] = True
             agent, reask, ai = dict(call.get("agent") or {}), False, None
             spend, target, untrusted = agent.pop("spend", {}), agent.pop("target", None), agent.pop("untrusted", True)
+            pending = None
             if agent.get("eligible"):
+                if not iid:
+                    pending = self._pending_twin(key, call, digest, sub, True)
                 reason = f"held by incident {iid}: people answer it" if iid else \
-                    self._capped(key, run, p["tool"], tcid, agent)
+                    self._capped(key, run, p["tool"], tcid, agent, joining=pending is not None)
                 if reason:
                     agent.update(eligible=False, reason=reason)
                     reask = reason.startswith("reask_after_reject")
@@ -4756,6 +4760,16 @@ class SignerService:
                                                  call["dotenv"])
                 if why and agent.get("eligible"):
                     agent.update(eligible=False, reason=why[:1024])
+            if not iid and not agent.get("eligible"):
+                pending = self._pending_twin(key, call, digest, sub, False)
+            if pending:
+                a = self.log.approvals[pending]
+                tx.set(a, "shared", True)
+                tx.set(call, "joined_approval", pending)
+                return {"approval_id": pending, "state": "requested", "expires_at": a["expires_at"]}
+            self.quotas.check_count("pending_approvals", sum(
+                a["state"] == "requested" and bool(a.get("incident_id")) == bool(iid)
+                and (a["run_key"] == key if iid else a["requester"] == sub) for a in self.log.approvals.values()))
             if agent:
                 data["agent"] = agent
             # the copy decide made (of the parsed args, so a raw copy stays valid JSON)
@@ -5542,15 +5556,19 @@ class SignerService:
             self._hold(run["calls"].get(a["tool_call_id"]), (None, None), a["tool_call_id"])
             if a["state"] not in LIVE:
                 raise RPCError("approval_not_pending", a["state"])
+            # This RPC carries only the hold's ID. A caller's local timeout cannot withdraw a shared hold.
+            if a.get("shared") or a.get("sharing_unknown"):
+                return {"approval_id": aid, "state": a["state"]}
             tx.set(a, "state", "expired")
             data = {"approval_id": aid, **({"reason": privacy.redact_text(req["reason"])[0]} if "reason" in req else {})}
             tx.emit(run, "approval.abandoned", data, request_id=req["request_id"], tool_call_id=a["tool_call_id"],
                     attempt=a["attempt"])
             return {"approval_id": aid, "state": "expired"}
         out = self.log.submit(identity, "approval_abandon", req, fn, key)
-        self._drop_args(aid)
-        with self._cond:
-            self._cond.notify_all()
+        if out["state"] == "expired":
+            self._drop_args(aid)
+            with self._cond:
+                self._cond.notify_all()
         return out
 
     def _close_run(self, identity, req):

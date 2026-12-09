@@ -175,8 +175,8 @@ class Scenarios(rc.Harness):
 
     def test_approve_then_retry_runs_the_same_call_once(self):
         aid = self.ask(PAY)
-        _, _, early = self.retry(tcid="tc-2")   # sent again before anyone answered: asks on its own
-        self.assertNotEqual(early["approval_id"], aid)
+        _, _, early = self.retry(tcid="tc-2")   # sent again before anyone answered: joins the hold
+        self.assertEqual(early["approval_id"], aid)
         self.assertEqual(early["state"], "requested")
         self.approve(aid)
         req, d, again = self.retry(tcid="tc-3")
@@ -192,7 +192,7 @@ class Scenarios(rc.Harness):
         self.refused_with("TK-APPROVAL-CONSUMED", self.consume(hint=aid))   # nor does the first attempt run now
         self.refused_with("TK-APPROVAL-CONSUMED", self.consume(tcid="tc-3", hint=aid))   # nor the retry twice
         types = self.types()
-        self.assertEqual((types.count("approval.consumed"), types.count("approval.request")), (1, 3))
+        self.assertEqual((types.count("approval.consumed"), types.count("approval.request")), (1, 2))
         self.assertNotIn("capture.gap", types)   # tc-3 ran under a consumed approval
         used = self.stored("approval.consumed")
         self.assertEqual(used["ext"]["approval.decision"], d["decision_id"])   # the retry's, not the held call's
@@ -307,10 +307,11 @@ class Scenarios(rc.Harness):
         """A call that ran under the approval never runs under it again; one with an approval of its own keeps it; an
         allowed call asks for none; and the approval stays for the call it was asked for."""
         aid = self.ask(PAY)
-        _, _, own = self.retry(tcid="tc-5")   # asked before the approval: its own, still waiting
+        other_args = dict(PAY, cents=1)
+        _, _, own = self.retry(other_args, tcid="tc-5")
         self.approve(aid)
-        self.refused_with("TK-APPROVAL-REQUESTED", self.consume(tcid="tc-5"))
-        self.refused_with("TK-APPROVAL-UNBOUND", self.consume(tcid="tc-5", hint=aid))
+        self.refused_with("TK-APPROVAL-REQUESTED", self.consume(other_args, tcid="tc-5"))
+        self.refused_with("TK-APPROVAL-UNBOUND", self.consume(other_args, tcid="tc-5", hint=aid))
         self.assertEqual(self.call("approval_request", self.run_req(tool_call_id="tc-5"))["approval_id"],
                          own["approval_id"])
         self.retry(tcid="tc-2")
@@ -476,11 +477,52 @@ class TestRealSigner(unittest.TestCase):
                        "tool": "pay", "args_source": "parsed", "args": PAY})
         return self.s.approval_request({"request_id": f"a{tcid}", **self.run, "tool_call_id": tcid})
 
+    def test_join_survives_snapshot_and_one_waiter_cannot_abandon_it(self):
+        aid = self.pending()
+        joined = self.retry("tc-2", 1)
+        self.assertEqual(joined["approval_id"], aid)
+        req = {"request_id": "atc-2", **self.run, "tool_call_id": "tc-2"}
+        self.assertEqual(self.s.approval_request(req), joined)
+        self.restart()
+        abandon = {"request_id": "abandon", **self.run, "approval_id": aid}
+        self.assertEqual(self.s.approval_abandon(abandon)["state"], "requested")
+        self.assertEqual(self.s.approval_request(req), joined)
+        events = (r["event"] for r in self.s.log.storage.iter_run("default", self.run["run_id"]))
+        self.assertEqual(sum(e["type"] == "approval.request" for e in events), 1)
+        self.s.approval_decide({"request_id": "h", "approval_id": aid, "decision": "approve"})
+        self.assertTrue(self.consume(tool_call_id="tc-2", approval_id_hint=aid)["ok"])
+        self.assertFalse(self.consume(approval_id_hint=aid)["ok"])
+
+    def test_a_join_after_the_last_snapshot_cannot_be_withdrawn_after_restart(self):
+        aid = self.pending()
+        self.s.snapshot()
+        self.assertEqual(self.retry("tc-2", 1)["approval_id"], aid)
+        with mock.patch.object(self.s, "snapshot"):
+            self.s.close()
+        self.s = self.open()
+        abandon = {"request_id": "abandon", **self.run, "approval_id": aid}
+        self.assertEqual(self.s.approval_abandon(abandon)["state"], "requested")
+        self.s.approval_decide({"request_id": "h", "approval_id": aid, "decision": "approve"})
+        self.assertTrue(self.consume(tool_call_id="tc-2", approval_id_hint=aid)["ok"])
+
+    def test_a_joined_t2_retry_gets_the_signers_sealed_arguments(self):
+        self.s.close()
+        policy = ts.Engine({"ask": [{"id": "TEST-PAY", "tool": "pay", "pattern": "^", "approval": {"executor": "t2"}}]})
+        self.s = svc.SignerService(self.dir, policy=policy)
+        self.addCleanup(self.s.close)
+        aid = self.pending()
+        self.assertEqual(self.retry("tc-2", 1)["approval_id"], aid)
+        self.s.approval_decide({"request_id": "h", "approval_id": aid, "decision": "approve"})
+        out = self.consume(tool_call_id="tc-2", approval_id_hint=aid)
+        self.assertEqual((out["ok"], out["approval_id"], out["args"]), (True, aid, PAY))
+        self.assertFalse(self.consume(approval_id_hint=aid)["ok"])
+
     def test_a_yes_before_a_later_no_to_the_same_call_lets_no_retry_run(self):
         """A person approved the call (tc-1), then rejected the agent's early retry of it (tc-2): the next retry was told
         "a person rejected this exact call" and ran on the earlier yes. The latest answer is the no, so it asks again."""
         aid = self.pending()
-        early = self.retry("tc-2", 1)["approval_id"]
+        with mock.patch.object(self.s, "_pending_twin", return_value=None):
+            early = self.retry("tc-2", 1)["approval_id"]   # a hold recorded by an older signer
         self.assertNotEqual(early, aid)
         self.s.approval_decide({"request_id": "h1", "approval_id": aid, "decision": "approve"})
         self.s.approval_decide({"request_id": "h2", "approval_id": early, "decision": "reject"})
@@ -490,7 +532,8 @@ class TestRealSigner(unittest.TestCase):
 
     def test_a_retry_takes_an_approval_usable_now_over_one_in_an_agents_veto_delay(self):
         aid = self.pending()
-        later = self.retry("tc-2", 1)["approval_id"]
+        with mock.patch.object(self.s, "_pending_twin", return_value=None):
+            later = self.retry("tc-2", 1)["approval_id"]   # a hold recorded by an older signer
         for h, a in (("h1", aid), ("h2", later)):
             self.s.approval_decide({"request_id": h, "approval_id": a, "decision": "approve"})
         self.s.log.approvals[aid]["not_before"] = svc._iso(time.time() + 60)   # as an agent approver's veto delay
@@ -688,7 +731,7 @@ class TestRealSigner(unittest.TestCase):
                                                      "decision": "approve"})
             self.assertEqual(cm.exception.code, code)
         held = self.retry("tc-2", 1)
-        self.assertNotEqual(held["approval_id"], aid)
+        self.assertEqual((held["approval_id"], held["state"]), (aid, "requested"))
         self.assertEqual(self.consume(tool_call_id="tc-2", approval_id_hint=aid)["rule_ids"], ["TK-APPROVAL-UNBOUND"])
         person = CallerIdentity("uid", "990001", True)
         self.assertFalse(self.s.call(person, "approval_decide", {"request_id": "p", "approval_id": aid,
