@@ -435,7 +435,8 @@ class Engines(unittest.TestCase):
         with mock.patch.object(engine, "REGEX_TIMEOUT_S", 0.2):
             start = time.monotonic()
             d = e.decide("Bash", {"command": "a" * 60000})
-        self.assertLess(time.monotonic() - start, 1)   # ten rules took 0.2 s each when every match had its own timeout
+        # ten rules took 0.2 s each (2 s) when every match had its own timeout: scaled, but kept under that
+        self.assertLess(time.monotonic() - start, min(1 * machine_scale(), 1.5))
         self.assertEqual((d["verdict"], d["rule_ids"], d.get("nondeterministic")), ("deny", ["S0"], True))
 
     @pytest.mark.serial
@@ -1360,8 +1361,9 @@ class Speed(unittest.TestCase):
                         self.assertNotIn("nondeterministic", d)
                         self.assertLess(time.perf_counter() - start, self.BUDGET_S * scale)
 
+    @pytest.mark.serial   # (a wall-clock budget: CI runs it on its own)
     def test_the_corpus_decides_within_budget(self):
-        e = Engine(pc.build(os.path.join(PACKS, "server.yaml"))[0])
+        e, scale = Engine(pc.build(os.path.join(PACKS, "server.yaml"))[0]), machine_scale()
         calls = list(corpus_calls())
         for tool, args in calls:
             e.decide(tool, args)
@@ -1371,8 +1373,8 @@ class Speed(unittest.TestCase):
             e.decide(tool, args)
             took.append(time.perf_counter() - start)
         took.sort()
-        self.assertLess(took[len(took) // 2], 0.002)        # 45 us on an M-series laptop
-        self.assertLess(took[len(took) * 99 // 100], 0.01)  # 100 us
+        self.assertLess(took[len(took) // 2], 0.002 * scale)        # 45 us on an M-series laptop
+        self.assertLess(took[len(took) * 99 // 100], 0.01 * scale)  # 100 us
 
 
 def _over_budget(item, scale):
