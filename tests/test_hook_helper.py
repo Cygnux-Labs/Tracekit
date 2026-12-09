@@ -506,7 +506,7 @@ class Helper(unittest.TestCase):
         impostor = self.holder("silent")   # holds the lock, listens, answers nothing
         row = self.doctor_row()
         self.assertIn("isn't Tracekit's helper", row[2])
-        self.assertIn("stops it, because it holds the helper's lock", row[2])
+        self.assertIn("stops it, because it holds the helper's lock", row[3])   # the fix column
         down = subprocess.run([sys.executable, "-m", "tracekit", "down"], capture_output=True,
                               text=True, env=dict(os.environ), timeout=120, check=False)
         self.assertIn("held the helper's lock", down.stdout)
