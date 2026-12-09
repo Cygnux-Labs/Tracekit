@@ -63,12 +63,18 @@ def comparable(state):
     for r in state["runs"]:
         r.pop("active", None)
         r.pop("closing_at", None)
+        # #1367: every start appends its own policy.loaded to each still-open run (grace_s=60 keeps all 30 of this
+        # test's runs open throughout), so two independently cold-started recoveries legitimately diverge in raw
+        # chain position and hash while every other field, logically, still matches
+        r.pop("head", None)
+        r.pop("run_seq", None)
     return json.loads(json.dumps(state))
 
 
 class TestSnapshots(Case):
     def test_open_reads_only_the_records_after_the_snapshot(self):
-        # closed runs stay in their grace window: an open writes nothing of its own (its sweep finishes none)
+        # closed runs stay in their grace window, so sweeping finishes none; an open with nothing to sweep still
+        # writes its own policy.loaded into every run still open from before it (#1367), one record each
         s = self.open(grace_s=60)
         runs = [self.register(s) for _ in range(30)]
         for run in runs[:10]:
@@ -80,13 +86,16 @@ class TestSnapshots(Case):
         self.crash(s)
         total = s.log.storage.tree.size
         s, indexed, replayed = self.read_on_open(grace_s=60)
-        self.assertEqual(indexed, list(range(snap, total)))
-        self.assertEqual(replayed, [snap - 1] + list(range(snap, total)))   # its last record, then the tail
+        mine = len(s.log.live)   # this start's own policy.loaded, written (and so indexed) right after the replay
+        self.assertEqual(indexed, list(range(snap, total)) + list(range(total, total + mine)))
+        self.assertEqual(replayed, [snap - 1] + list(range(snap, total)))   # its last record, then the tail; never
+        # its own fresh writes, which iter_range (unlike _index) never reads back
         state = comparable(s.log._state())
         self.crash(s)
         shutil.rmtree(os.path.join(self.dir, "store", "snapshots"))
         s, indexed, _ = self.read_on_open(grace_s=60)
-        self.assertEqual(indexed, list(range(total)))
+        mine2 = len(s.log.live)   # this (separate) start's own policy.loaded, same count, different chain position
+        self.assertEqual(indexed, list(range(total + mine)) + list(range(total + mine, total + mine + mine2)))
         self.assertEqual(comparable(s.log._state()), state)   # the same state as a full replay
         self.call(s, "close_run", runs[11])   # a run from before the snapshot, and its token, still known
 

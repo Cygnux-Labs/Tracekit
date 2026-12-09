@@ -467,9 +467,11 @@ class TestService(unittest.TestCase):
         with open(os.path.join(self.dir, "store", "records.jsonl"), "ab") as f:
             f.write(b'{"v":2,"event":{"seq":')
         s = self.open()
+        # this restart's own policy.loaded (#1367) into the still-open run takes run_seq 2, before the refused call
+        # below (which writes nothing) and the completion after it
         self.refused("client_seq_reused", s, "decide", self.ev(run, 0, tool_call_id="t2", tool="t", args_source="parsed", args={}))
         self.assertEqual(s.complete(self.ev(run, 1, tool_call_id="t", decision_id=d["decision_id"], status="ok",
-                                            args_digest=event_hash({"tool": "t", "args": {}})))["run_seq"], 2)
+                                            args_digest=event_hash({"tool": "t", "args": {}})))["run_seq"], 3)
         s.close()
         gaps = [r["event"]["data"] for r in records(self.dir) if r["event"]["type"] == "capture.gap"]
         self.assertEqual(len(gaps), 1)

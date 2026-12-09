@@ -231,6 +231,15 @@ export const MEANING: Record<string, Partial<Record<Check["status"], string>>> =
   },
   "label policies": { warn: "Policies runs were decided under that neither the bundle nor the trust config carries: "
     + "their labels are the signer's word, and one it left out wouldn't show." },
+  "policy binding": {
+    pass: "Every policy.decision names the policy and matching engine the signer actually had bound at that point "
+      + "in its own run.",
+    fail: "A policy.decision names a policy or engine other than the one the signer had bound at that point: a "
+      + "rollback, a swap, or a decision backdated to before it.",
+  },
+  "policy binding (unverifiable)": { warn: "A policy.decision with no run.registered or policy.loaded binding "
+    + "before it in its own run: a bundle from before this field existed, or a run that registered before it. Not "
+    + "read as a mismatch." },
   "content vault": { pass: "Who read or erased retained content, as the signer recorded it." },
   "tiers": {
     pass: "Tool calls by how they were captured: T2 gateway or executor, T1 adapter, T3 import (receipt only).",

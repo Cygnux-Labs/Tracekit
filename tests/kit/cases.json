@@ -160,7 +160,11 @@
   "kit/vectors/zip-bad-crc.tkb": "f54257173c5fb5a720b7e7184cca1eec06601f6590a5c8015927af0603ba3c3b",
   "kit/vectors/zip-entry-gap.tkb": "7b9e8ed95e15f0fba07cc16c9c9b6c3c8bd3b094d975cce72b7a40e1dbdb8c83",
   "kit/vectors/zip-eocd-wrong-count.tkb": "df3d0aa51f378d18f32f5e04f77ad178f214b7d9d3f5acb86eb726c9e255e40e",
-  "kit/vectors/zip-local-header-mismatch.tkb": "0728d0a5636c3b65217eca0bfb07d31eb00a212d81a82322b9c0ab099c9c8dde"
+  "kit/vectors/zip-local-header-mismatch.tkb": "0728d0a5636c3b65217eca0bfb07d31eb00a212d81a82322b9c0ab099c9c8dde",
+  "kit/vectors/policy-binding-live-loaded.tkb": "a2ae10b9324ed187ac2d6db33e6f7b9a121a1995e2604e3c5683efb72f3e8ffc",
+  "kit/vectors/policy-binding-live-registered.tkb": "703bd5db799e480d4b595a5aae61d61d7e20e9a41ae056cb1b5c9721695f1867",
+  "kit/vectors/policy-binding-mismatch.tkb": "9505e2c28ed2d528ae56686fb15784d854ffd7057ffccbcb2a7d4f54b90c02ff",
+  "kit/vectors/policy-binding-unverifiable.tkb": "e49cc04f3a93956de9f61e047f1ac7722f686e69d52f3a0ec8149e98c3fb89bf"
  },
  "cases": [
   {
@@ -1998,6 +2002,56 @@
     "bundle readable"
    ],
    "decided_by": "§9 (zip layout and limits), §11 step 2"
+  },
+  {
+   "name": "a decision matching the policy bound at registration",
+   "input": "kit/vectors/policy-binding-live-registered.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 0,
+   "verdict": "VERIFIED",
+   "level": "witnessed",
+   "failed_check": null,
+   "decided_by": "§3 (policy binding), §11 step 9",
+   "addon": "policy binding",
+   "needs": "1.9.0"
+  },
+  {
+   "name": "a decision matching the policy policy.loaded bound after a restart",
+   "input": "kit/vectors/policy-binding-live-loaded.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 0,
+   "verdict": "VERIFIED",
+   "level": "witnessed",
+   "failed_check": null,
+   "decided_by": "§3 (policy binding: a start backfills every run still open), §11 step 9",
+   "addon": "policy binding",
+   "needs": "1.9.0"
+  },
+  {
+   "name": "a decision naming a policy other than the one bound",
+   "input": "kit/vectors/policy-binding-mismatch.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 1,
+   "verdict": "FAILED",
+   "level": null,
+   "failed_check": [
+    "policy binding"
+   ],
+   "decided_by": "§3 (policy binding: never silently read as matching), §11 step 9",
+   "addon": "policy binding",
+   "needs": "1.9.0"
+  },
+  {
+   "name": "a decision with no run.registered or policy.loaded binding before it",
+   "input": "kit/vectors/policy-binding-unverifiable.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 0,
+   "verdict": "VERIFIED",
+   "level": "witnessed",
+   "failed_check": null,
+   "decided_by": "§3 (policy binding: unverifiable, never a mismatch), §11 step 9",
+   "addon": "policy binding",
+   "needs": "1.9.0"
   }
  ],
  "primitives": [

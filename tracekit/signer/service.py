@@ -1600,6 +1600,7 @@ class SignerService:
         except Exception:   # as the ticker: the signer still starts
             self._loop_error("ticker")
         self._rebuild()   # after the sweep: a run it closed decides nothing more
+        self._load_policy_into_open_runs()   # before any call: no policy.decision of this start precedes its binding
         self._ticker = threading.Thread(target=self._tick_loop, name="tracekit-signer-ticker", daemon=True)
         self._ticker.start()
         self._checkpointer = threading.Thread(target=self._checkpoint_loop, name="tracekit-signer-checkpointer",
@@ -2185,6 +2186,21 @@ class SignerService:
             tx.pop(self.log.approvals, aid)
             tx.set(self.log.ended, aid, dict(a, ended=time.time()))
         return expired
+
+    def _load_policy_into_open_runs(self):
+        """Write policy.loaded into every run still open from before this start, so a verifier
+        reading only that run's own chain can tell this process's policy was already bound before
+        its first policy.decision, the same way run.registered binds a run that registers after
+        this point. One signer holds one policy for every tenant (#1367), so every open run, of
+        whichever tenant, gets the identical binding; `reason` has one value today because there
+        is no other load path yet (no runtime reload/hot-swap: a new or older policy means a
+        restart)."""
+        def fn(tx):
+            for key in list(self.log.live):
+                tx.emit(self.log.runs[key], "policy.loaded", {
+                    "policy_hash": self.policy.policy_hash, "engine": self.policy.engine, "reason": "startup",
+                }, source="signer")
+        self.log.write(fn)
 
     def sweep(self, now=None, wall=None):
         """Close idle runs, write run.final for runs whose grace window has passed, expire approvals and write the
@@ -3722,9 +3738,12 @@ class SignerService:
                 tx.set(run, "principal", principal)
             # a box channel's run records the identity its transport established, the daemon's (a closed format field),
             # and its box in ext.box; its isolation is unknown, whatever this signer's own: no general claim covers it
+            # policy_hash/engine: the policy live at registration, the same two fields policy.decision already
+            # carries, so a verifier has a binding for this run from its very first record (#1367)
             data = {"agent": req["agent"], "fail_modes": self.fail_modes,
                     "signer_isolation": "unknown" if boxed else self.isolation or self._isolation(identity),
-                    "identity": _recorded(identity.claims["daemon"] if boxed else identity)}
+                    "identity": _recorded(identity.claims["daemon"] if boxed else identity),
+                    "policy_hash": self.policy.policy_hash, "engine": self.policy.engine}
             data.update({k: req[k] for k in ("analyzes", "replay_of", "investigation", "caller") if k in req})
             if up:
                 data.update(parent_run=parent["run_id"], session=run["session"])
@@ -6947,7 +6966,9 @@ class SignerService:
                     tx.emit(run, "run.registered", {
                         "agent": {"name": agents[tid]}, "signer_isolation": "unknown", "fidelity": "none",
                         "identity": {"scheme": identity.scheme, "subject": identity.subject[:256],
-                                     "attested": identity.attested}}, tier=signer_otel.TIER)
+                                     "attested": identity.attested},
+                        "policy_hash": self.policy.policy_hash, "engine": self.policy.engine},
+                        tier=signer_otel.TIER)
                 elif run["source"] != "import" or run["final"] or run["owner"] != own:
                     out["rejected"] += len(per_span)
                     out["errors"].append(f"trace {tid}: " + ("its run is final" if run["final"] else
