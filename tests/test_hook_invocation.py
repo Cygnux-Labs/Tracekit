@@ -373,6 +373,23 @@ class PluginShim(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn(f"{recorded} -I -c", self.calls())
 
+    def test_init_for_an_agent_says_when_it_records_no_python_for_the_plugins_hook(self):
+        """A Python outside a uv tool or pipx install, without --allow-hook-python: init still sets the rest up, records
+        nothing and says the plugin's hook has no Python, so a person sees the install is partial."""
+        venv = self.fake_python(os.path.join(self.d, "venv-python"))
+        client = os.path.join(self.home, ".tracekit-client")
+        env = {"HOME": self.home, "USERPROFILE": self.home, "XDG_DATA_HOME": self.data, "LOCALAPPDATA": self.data,
+               "TRACEKIT_CLIENT_HOME": client}
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, env), mock.patch.object(sys, "executable", venv), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            self.assertEqual(cli.main(["init", "--dev", "--v2", "--agent", "codex", "--no-hooks"]), 0)
+        self.assertIn("hook Python not recorded", err.getvalue())
+        config = os.path.join(client, "config.json")
+        if os.path.exists(config):
+            with open(config) as f:
+                self.assertNotIn("hook_python", json.load(f))
+
     def test_a_recorded_python_outside_a_tool_install_is_refused_unless_a_person_allowed_it(self):
         """The record is the one Python the hook runs, so a record anywhere an agent can write (a project's .venv) would
         let it choose that Python: only a uv tool or pipx install of tracekit-ai's folder is run, or one init recorded with
