@@ -797,12 +797,29 @@ def _c_unescape(kind, body):
     return _C_ESCAPE.sub(one, body)
 
 
+_PY_ESC = re.compile(r"\\([0-7]{1,3}|.)", re.S)
+
+
+def _py_escape(m, known, wide):
+    """An escape Python warns about, written as what Python makes of it, so decoding it neither warns nor fails under
+    `-W error` (an unknown `\\X` is the backslash and X; an octal over 0o377 is that character, or its low byte)."""
+    e = m[1]
+    if e[0] in "01234567":
+        v = int(e, 8)
+        return m[0] if v <= 0o377 else "\\U%08x" % v if wide else "\\x%02x" % (v & 0xFF)
+    return m[0] if e in known else "\\" + m[0]
+
+
 def _py_value(prefix, quote, body):
-    """A Python literal's text as Python makes it (bytes read as Latin-1), else `body` as written."""
+    """A Python literal's text as Python makes it (bytes read as Latin-1), else `body` as written. Escapes Python warns
+    about are rewritten first, so the text never depends on the reading process's warning filters."""
     if "\\" not in body and "\r" not in body:   # no escape and no newline Python rewrites: the text is the body
         return body
+    p = prefix.lower()
+    text = body if "r" in p else _PY_ESC.sub(
+        lambda m: _py_escape(m, "\n\r\\'\"abfnrtvx" + ("" if "b" in p else "NuU"), "b" not in p), body)
     try:
-        v = ast.literal_eval(prefix + quote + body + quote)
+        v = ast.literal_eval(prefix + quote + text + quote)
     except (SyntaxError, ValueError, MemoryError, RecursionError):
         return body
     return v.decode("latin-1") if isinstance(v, bytes) else v if isinstance(v, str) else body

@@ -1313,7 +1313,7 @@ class Lessons(unittest.TestCase):
             first = read[kept]
             self.service.expire_content(now=later)
         self.assertGreater(first, svc.ANSWERS_KEPT)
-        self.assertEqual(read[kept] - first, 1)   # then only its first record (the replay lookup), never all of it
+        self.assertEqual(read[kept] - first, 0)   # cached: neither _answers nor the replay lookup re-reads it
         self.assertEqual((held(kept), held(over)), (True, False))
         with mock.patch.object(self.service, "isolation", None):   # a signer that isn't the dev one: erased as before
             self.service.expire_content(now=later)

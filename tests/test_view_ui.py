@@ -493,6 +493,44 @@ def answer(seq, call, how, run="r1", **v2):
     return {"event": "tk_alert", "session_id": run, "tk_seq": seq, "v2": {"tool_use_id": call, "approval": how, **v2}}
 
 
+class RunReviewWords(unittest.TestCase):
+    """#1206: the run review said COVERAGE, MONITORABILITY and `TK-X201 for 4: …`. Its lines say what each means in plain
+    words now; the precise terms are the tooltips."""
+
+    def js(self, names, call):
+        return json.loads(page_js(["esc", "plural", *names], f"process.stdout.write(JSON.stringify({call}));"))
+
+    def test_monitorability_says_how_many_actions_a_person_can_read_the_reasoning_of(self):
+        needs_node(self)
+        self.assertEqual(self.js(["FORM", "reasoningWords"], 'reasoningWords({"actions": 5, "readable": 2, "forms": '
+                                 '{"full": 0, "summary": 2, "withheld": 1, "none": 2, "unknown": 0}})'),
+                         "you can read why the agent acted for 2 of its 5 actions · 2 as a summary, 1 withheld or "
+                         "sealed, 2 with none recorded")
+        self.assertEqual(self.js(["FORM", "reasoningWords"], 'reasoningWords({"actions": 1, "readable": 1, "forms": '
+                                 '{"full": 1}})'), "you can read why the agent acted for 1 of its 1 action · 1 in full")
+
+    def test_a_check_that_could_not_run_says_what_it_looks_for_its_rule_id_in_the_tooltip(self):
+        # a check's title names a finding: framed as what was looked for, it doesn't read as one found
+        needs_node(self)
+        html = self.js(["uncheckedHtml"], 'uncheckedHtml([{"rule": "TK-X201", "title": "Action with no reasoning '
+                       'before it", "code": "no_response", "n": 4, "text": "no model response was recorded for this '
+                       'call"}])')
+        self.assertTrue(html.startswith('<div title="TK-X201 · no_response">looking for “Action with no reasoning '
+                                        'before it”, 4 couldn&#39;t be checked: no model response was recorded for this '
+                                        'call</div>'))
+        self.assertIn("an unchecked item never counts as a pass", html)
+
+    def test_the_review_labels_its_lines_in_plain_words_the_old_terms_kept_as_tooltips(self):
+        start = PAGE.index("    function reviewHtml(r, cmds = true) {")
+        body = PAGE[start:PAGE.index("\n    }\n", start)]
+        self.assertIn('line(null, "CROSS-CHECK", c ? c.words', body)
+        self.assertIn('"COVERAGE " + (c ? `layers', body)
+        self.assertIn('line(null, "REASONING", reasoningWords(m), "", "MONITORABILITY "', body)
+        self.assertIn("<dt title=\"NOT CHECKABLE\">COULDN'T CHECK</dt>", body)
+        for old in ('line(null, "COVERAGE"', 'line(null, "MONITORABILITY"', "<dt>NOT CHECKABLE</dt>", "${g.rule} for"):
+            self.assertNotIn(old, body)
+
+
 class WaitingForYou(unittest.TestCase):
     def test_every_runs_unanswered_holds_count_and_each_opens_its_record(self):
         """The page showed a hold only inside its own run: nothing said a person was needed somewhere else."""
