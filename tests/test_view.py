@@ -2323,6 +2323,19 @@ class View(unittest.TestCase):
         with self.assertRaises(ValueError):
             view.server(None, "127.0.0.1", 0, None)
 
+    def test_the_viewers_own_imports_wake_its_why_watcher(self):
+        with mock.patch.object(view, "server") as server, mock.patch.object(view.Store, "watch") as watch, \
+                mock.patch.object(view.signal, "signal"), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            server.return_value.serve_forever.side_effect = KeyboardInterrupt
+            server.return_value.server_address = ("127.0.0.1", 7778)
+            self.assertEqual(view.main(["--data-dir", self.d]), 0)
+        feed, store = server.call_args[0][0], server.call_args[0][8]
+        watch.assert_called_once_with(view.MIRROR_WATCH_S)
+        store._wake.clear()   # main's stop() set it on the way out
+        feed.on_run("default", "r1", None)   # an import goes: the watcher reads it at once
+        self.assertTrue(store._wake.is_set())
+
     def test_why_logs_default_to_the_data_dir_when_present(self):
         before = {t.ident for t in threading.enumerate()}
         def why(*args):
