@@ -241,6 +241,30 @@ class Panels(unittest.TestCase):
             process.stdout.write(JSON.stringify([runSentence({ verdict: "verified", otel: o }), runSentence({ verdict: "verified" })]));"""))
         self.assertEqual(out, ["Verified. 0 decided · 7 reported by the application.", "Verified. 0 calls."])
 
+    def test_the_review_sentence_counts_each_call_once(self):
+        """The sentence read "9 calls: 6 ran, 2 blocked, 2 held (1 approved, 1 rejected)": the approved hold that ran was
+        counted as ran and as held, so the counts added up to 10. Each call is now counted once."""
+        needs_node(self)
+        out = json.loads(page_js(["plural", "otelCalls", "runCalls", "ANSWER", "lastAnswer", "ended", "appPill", "heldCall",
+                                  "OPENHOLD", "runSentence"], """
+            const S = { recs: [], sessions: new Map([["fin", { end: 9 }], ["open", { end: null }]]) }, STOPPED = "";
+            const call = (session, v2, more = {}) => ({ agent: { session }, v2, approvals: [], ...more });
+            const ok = { tk_seq: 1 }, answer = approval => [{ v2: { approval } }];
+            const ran = s => call(s, { decision: "allow" }, { post: ok }), blocked = s => call(s, { decision: "deny" }, { denied: true });
+            const held = (s, a, post) => call(s, { decision: "ask" }, { approvals: a ? answer(a) : [], ...(post ? { post: ok } : {}) });
+            const sentence = list => { S.actList = list; return runSentence({ verdict: "verified" }); };
+            const issue = ["fin", "fin", "fin", "fin", "fin"].map(ran).concat([blocked("fin"), blocked("fin"), held("fin", "approve", true), held("fin", "reject")]);
+            process.stdout.write(JSON.stringify([
+              sentence(issue),
+              sentence([ran("fin"), held("fin"), held("fin", "approve", true), held("fin", "reject")]),
+              sentence([ran("open"), held("open"), call("open", { decision: "allow" })]),
+              sentence([ran("fin"), { ...blocked("fin"), post: ok }, blocked("fin"), held("fin", null, true)])]));"""))
+        self.assertEqual(out, [
+            "Verified. 9 calls: 6 ran (1 after a hold: 1 approved), 2 blocked, 1 held (1 rejected).",
+            "Verified. 4 calls: 2 ran (1 after a hold: 1 approved), 0 blocked, 2 held (1 not answered, 1 rejected).",
+            "Verified. 3 calls: 1 ran, 0 blocked, 1 held (1 not answered yet), 1 without a result.",
+            "Verified. 4 calls: 3 ran (1 after a hold: 1 not answered; 1 blocked, ran anyway), 1 blocked."])
+
     def test_the_tree_puts_each_after_its_parent_and_keeps_orphans_and_loops(self):
         """Panel 1 listed runs by time and sub-agents one level under main: who started whom was not shown."""
         needs_node(self)
@@ -1090,7 +1114,7 @@ class Permissions(unittest.TestCase):
             process.stdout.write(JSON.stringify([S.actList.map(a => [a.id, callState(a)]), runSentence({{ verdict: "verified" }})]));"""))
         self.assertEqual(read[0], [[jkey("r1", "c1"), ["s-ok", "ALLOWED IN CLAUDE CODE"]],
                                    [jkey("r1", "c2"), ["s-err", "NOT ANSWERED · RAN ANYWAY"]]])
-        self.assertEqual(read[1], "Verified. 2 calls: 2 ran, 0 blocked, 2 held (1 allowed in claude code, 1 not answered yet).")
+        self.assertEqual(read[1], "Verified. 2 calls: 2 ran (2 after a hold: 1 allowed in claude code, 1 not answered yet), 0 blocked.")
         self.assertEqual(out[0], [["c2", "all ask expired", "s-err", "NOT ANSWERED · RAN ANYWAY"],
                                   ["c1", "all ask", "s-ok", "ALLOWED IN CLAUDE CODE"]])
         self.assertEqual(out[1], ["s-ok", "ALLOWED IN CLAUDE CODE"])
@@ -4008,7 +4032,7 @@ class ApproveThenRetry(unittest.TestCase):
         self.assertEqual(out["live"], [[[[2, "APPROVED"], [5, "TO ANSWER"]], True, 3], [[[2, "APPROVED · RAN"]], True, 2]])
         self.assertEqual(out["load"], [[[2, "APPROVED · RAN"]], True, 3])
         self.assertIn("the agent sent this call again, with its id", out["under"])
-        self.assertEqual(out["sentence"], "Verified. 1 call: 1 ran, 0 blocked, 1 held (1 approved).")
+        self.assertEqual(out["sentence"], "Verified. 1 call: 1 ran (1 after a hold: 1 approved), 0 blocked.")
         self.assertEqual(out["perm"], [["c1", "APPROVED · RAN"]])
         hz = json.loads(page_js(["dict", "FIELD", "FILE_TOOLS", "subject", "rel", "category", "ANSWER", "lseq", "vis", "treeOrder",
                                  "HZMAX", "hzRad", "hzPath", "HZVERB", "HZNOUN", "hzCmd", "hzSh", "HZPRE", "HZNOP", "hzDataWords", "hzHost", "hzPlace", "hzRest", "HZBAND", "hzPack", "hzNest", "hzWhere", "used", "foldsOf", "FOLDS", "callKey", "actsOf", "latestAct", "couldRun", "tuid", "hzData"], f"""
