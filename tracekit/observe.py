@@ -829,7 +829,11 @@ def main(argv=None):
     prices = None
     if a.prices:
         from .usage import Prices
-        prices = Prices.load(a.prices)
+        try:
+            prices = Prices.load(a.prices)
+        except (OSError, ValueError) as e:
+            print(f"tracekit observe: --prices {a.prices}: {e}", file=sys.stderr)
+            return 2
     path, code = ledger_path(a.home, a.bundle)
     if path is None:
         return code
