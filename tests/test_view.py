@@ -3003,6 +3003,27 @@ class WhyPage(WhyServer):
 
 
 
+class MirrorWatch(unittest.TestCase):
+    def test_an_idle_viewer_scans_its_imports_when_one_changes_not_twice_a_second(self):
+        """The why watcher over the viewer's own imports polled every 0.5 s, statting every run's files (#1390: about a
+        tenth of a core for 70 runs on Windows, with no page open); each import now wakes it instead."""
+        why_dir = ts.tmpdir(self)
+        run = _target(why_dir, "r1", "default")
+        os.makedirs(run)
+        open(os.path.join(run, "events.jsonl"), "w").close()
+        store = Store(why_dir, ingest=False)
+        scans, scan = [], store.scan
+        store.scan = lambda *a: (scans.append(time.monotonic()), scan(*a))
+        store.watch(view.MIRROR_WATCH_S)
+        self.addCleanup(store.stop, 0)
+        self.assertTrue(wait_for(lambda: scans, 5))
+        time.sleep(1.5)
+        self.assertEqual(len(scans), 1)   # the first scan, then nothing while idle
+        view.mirror_run(why_dir, "default", "r1", None, wake=store.wake)   # it failed verification: its import goes
+        self.assertTrue(wait_for(lambda: len(scans) == 2, 5))   # read at once, not in a minute
+        self.assertEqual(store.paths(), [])
+
+
 class OneViewer(unittest.TestCase):
     """`tracekit view` is the one viewer: the v1 ledger or bundle (`tracekit observe`) and why logs alone (`tracekit
     why serve`) on its server, token and nav; the old commands keep working and say so."""
