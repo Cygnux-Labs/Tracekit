@@ -165,7 +165,9 @@ and count there. A call's time is the event's `occurredAt` (on a copy recorded l
 counts once in its session, by its id, so a resumed session or an event written twice doesn't count it again. Each
 call is decided as Copilot CLI's Tracekit hook decides it, so `bash` is decided as `Bash` and `view` as `Read`. A
 line that isn't JSON, or a `tool.execution_start` whose data, tool name or arguments aren't what Copilot CLI writes,
-counts as one malformed entry.
+counts as one malformed entry. An `events.jsonl` with neither a `session.start` nor a `tool.execution_start` event
+in it (an empty file, or a format the reader doesn't know) is reported unreadable, never read as a session with no
+calls; a session with a `session.start` and no tool call reads as 0 calls.
 
 OpenCode's reader reads the `part` table of its SQLite database, `opencode.db`, as OpenCode 1.x writes it (give
 OpenCode's data folder, `~/.local/share/opencode`, as ROOT; any other folder is refused, naming what to give). The

@@ -1599,6 +1599,30 @@ class TestAudit(unittest.TestCase):
         self.assertEqual([(c["tool"], c["verdict"]) for c in report["calls"]][-1], ("Bash", "deny"))
         self.assertEqual(len(report["calls"]), 2)
 
+    def test_a_copilot_cli_event_log_it_cant_read_is_unreadable_never_an_empty_session(self):
+        """#1372 review: an events.jsonl with neither a session.start nor a tool.execution_start event in it (events
+        named as a later Copilot CLI might name them, an empty file, lines that aren't JSON) is reported unreadable,
+        and no session, call or malformed line is counted for it."""
+        state = self.root / "session-state"
+        _write_jsonl(state / "a" / "events.jsonl", [
+            {"type": "session.begin", "data": {"sessionId": "a"}},
+            {"type": "tool.call_started", "data": {"toolCallId": "c1", "toolName": "bash", "arguments": {}}}])
+        _write_jsonl(state / "b" / "events.jsonl", [])
+        _write_jsonl(state / "c" / "events.jsonl", ["not json", "{broken"])
+        report = audit.audit(str(state), agent="copilot")
+        self.assertEqual(sorted(Path(u["path"]).parent.name for u in report["unreadable"]), ["a", "b", "c"])
+        self.assertTrue(all(u["error"] == "no Copilot CLI session event in it" for u in report["unreadable"]))
+        self.assertEqual((report["sessions"], report["calls"], report["skipped_malformed"]), (0, [], 0))
+
+    def test_a_copilot_cli_session_with_no_tool_calls_reads_as_zero_calls(self):
+        """A session with a session.start and no tool call (a chat that used no tools) is read, not unreadable."""
+        _write_jsonl(self.root / "session-state" / "s1" / "events.jsonl", [
+            {"type": "session.start", "data": {"sessionId": "s1"}},
+            {"type": "user.message", "data": {"content": "hi"}},
+            {"type": "assistant.message", "data": {"content": "hello"}}])
+        report = audit.audit(str(self.root / "session-state"), agent="copilot")
+        self.assertEqual((report["calls"], report["unreadable"], report["skipped_malformed"]), ([], [], 0))
+
     def test_copilot_cli_since_goes_by_each_calls_time_its_occurred_at_first(self):
         _write_jsonl(self.root / "session-state" / "s1" / "events.jsonl", [
             _copilot_call("c1", "bash", {"command": "rm -rf /"}, days_ago=10),

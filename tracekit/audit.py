@@ -782,7 +782,8 @@ def _copilot(root: str, since_ts: float, unreadable: list):
     event's `occurredAt` (on a copy recorded later), else its `timestamp`. A call counts once in its session, by its
     id: a resumed session, or an event written twice, repeats it. A line that isn't JSON, or a tool.execution_start
     whose data, toolName or arguments aren't what Copilot CLI writes, is a malformed entry; the session's other
-    events and files aren't read."""
+    events and files aren't read. A file with neither a `session.start` nor a `tool.execution_start` event in it (a
+    format the reader doesn't know) goes into `unreadable`, never counts as a session with no calls."""
     seen: set[bytes] = set()
     folder, above = _copilot_layout(os.path.realpath(root))
     for path, _ in _iter_transcripts(folder, unreadable):
@@ -793,12 +794,13 @@ def _copilot(root: str, since_ts: float, unreadable: list):
         if err:
             unreadable.append({"path": path, "error": err})
             continue
-        session = parts[0]
+        session, known, bad = parts[0], False, 0
         try:
             for _n, entry in transcript_entries(f, final=True):
                 if entry is None:
-                    yield None
+                    bad += 1   # counted once the file reads as Copilot CLI's
                     continue
+                known = known or entry.get("type") in ("session.start", "tool.execution_start")
                 if entry.get("type") != "tool.execution_start":
                     continue
                 call = _copilot_call(entry)
@@ -820,8 +822,13 @@ def _copilot(root: str, since_ts: float, unreadable: list):
                 yield at, session, tool, args
         except OSError as e:   # a read that fails (a line nested past what json.loads takes is malformed)
             unreadable.append({"path": path, "error": f"cannot read: {type(e).__name__}: {e}"})
+            continue
         finally:
             f.close()
+        if not known:   # no event Copilot CLI writes: unreadable, not a clean session
+            unreadable.append({"path": path, "error": "no Copilot CLI session event in it"})
+            continue
+        yield from [None] * bad
 
 
 def _copilot_call(entry: dict):
