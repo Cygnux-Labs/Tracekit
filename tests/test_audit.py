@@ -76,6 +76,7 @@ def _write_json(path: Path, doc):
 
 QWEN_RECORDED = Path(__file__).parent / "data" / "audit" / "qwen-code-0.27.4"
 OPENCODE_RECORDED = Path(__file__).parent / "data" / "audit" / "opencode-1.19.5" / "rows.json"
+COPILOT_SESSIONS = Path(__file__).parent / "data" / "audit" / "copilot-cli"
 
 
 def _qwen_rec(kind, days_ago=0, session="q1", **extra):
@@ -96,6 +97,13 @@ def _qwen_logged(cid, name, args, days_ago=0, session="q1"):
     return _qwen_rec("system", days_ago, session, subtype="ui_telemetry", systemPayload={"uiEvent": {
         "event.name": "qwen-code.tool_call", "call_id": cid, "function_name": name, "function_args": args,
         "status": "success"}})
+
+
+def _copilot_call(cid, name, args, days_ago=0, **extra):
+    """A Copilot CLI tool.execution_start event, the line its events.jsonl holds for each tool call (#1331)."""
+    at = (datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat().replace("+00:00", "Z")
+    return {"type": "tool.execution_start", "data": {"toolCallId": cid, "toolName": name, "arguments": args},
+            "id": f"e-{cid}", "timestamp": at, "parentId": None, **extra}
 
 
 def _home(home: Path) -> dict:
@@ -120,6 +128,7 @@ class TestAudit(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        os.environ.pop("COPILOT_HOME", None)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -1539,6 +1548,119 @@ class TestAudit(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out)["agents"],
                          {"qwen": {"folder": str(self.root / "rt" / "projects"), "calls": 9, "sessions": 2}})
+
+    def _copilot_sessions(self) -> Path:
+        """The Copilot CLI session in tests/data/audit/copilot-cli, copied to <root>/.copilot."""
+        dst = self.root / ".copilot"
+        shutil.copytree(COPILOT_SESSIONS / "session-state", dst / "session-state")
+        return dst
+
+    def test_copilot_cli_session_is_read_as_its_hook_maps_it(self):
+        """#1331: every tool.execution_start of the session, mapped as Copilot CLI's hook maps it (bash as Bash, view
+        as Read), the call the person turned down too, which the default policy denies."""
+        copilot = self._copilot_sessions()
+        code, out, err = _run(str(copilot / "session-state"), "--agent", "copilot", "--json")
+        self.assertEqual(code, 0, err)
+        report = json.loads(out)
+        self.assertEqual([(c["tool"], c["verdict"]) for c in report["calls"]],
+                         [("Bash", "allow"), ("Read", "allow"), ("Edit", "allow"), ("Bash", "deny")])
+        self.assertEqual({c["session"] for c in report["calls"]}, {"5f0c2a8e-3b1d-4e7a-9c61-2d8f4b7a1e90"})
+        self.assertEqual((report["skipped_malformed"], report["unreadable"]), (0, []))
+        self.assertEqual(report["agents"], {"copilot": {"folder": str(copilot / "session-state"), "calls": 4,
+                                                        "sessions": 1}})
+
+    def test_copilot_cli_call_counts_once_in_its_session_by_its_id(self):
+        """An event written twice (a resumed session) and a sub-agent's call copied into the session (agentId,
+        occurredAt) count once; the same id in another session counts there; a call with no id counts each time."""
+        state = self.root / "session-state"
+        call = _copilot_call("c1", "bash", {"command": "ls"})
+        _write_jsonl(state / "s1" / "events.jsonl", [
+            call, call, {**call, "agentId": "a1", "occurredAt": call["timestamp"]}])
+        noid = _copilot_call("x", "view", {"path": "a"})
+        del noid["data"]["toolCallId"]
+        _write_jsonl(state / "s2" / "events.jsonl", [call, noid, noid])
+        calls = audit.audit(str(state), agent="copilot")["calls"]
+        self.assertEqual(sorted((c["session"], c["tool"]) for c in calls),
+                         [("s1", "Bash"), ("s2", "Bash"), ("s2", "Read"), ("s2", "Read")])
+
+    def test_copilot_cli_lines_of_the_wrong_shape_are_malformed_and_the_rest_is_read(self):
+        """A line that isn't JSON, and a tool.execution_start whose data, toolName or arguments aren't Copilot CLI's,
+        are each one malformed entry; a call with no arguments is read; other events aren't calls."""
+        good = _copilot_call("c1", "bash", {"command": "rm -rf /"})
+        noargs = _copilot_call("c2", "list_powershell", {})
+        del noargs["data"]["arguments"]
+        _write_jsonl(self.root / "session-state" / "s1" / "events.jsonl", [
+            {"type": "session.start", "data": {"sessionId": "s1"}}, "not json",
+            {"type": "tool.execution_start", "data": "x"}, _copilot_call("c3", 7, {}),
+            _copilot_call("c4", "bash", "ls"), noargs, good,
+            {"type": "tool.execution_complete", "data": {"toolCallId": "c1", "success": False}}])
+        report = audit.audit(str(self.root / "session-state"), agent="copilot")
+        self.assertEqual(report["skipped_malformed"], 4)
+        self.assertEqual([(c["tool"], c["verdict"]) for c in report["calls"]][-1], ("Bash", "deny"))
+        self.assertEqual(len(report["calls"]), 2)
+
+    def test_a_copilot_cli_event_log_it_cant_read_is_unreadable_never_an_empty_session(self):
+        """#1372 review: an events.jsonl with neither a session.start nor a tool.execution_start event in it (events
+        named as a later Copilot CLI might name them, an empty file, lines that aren't JSON) is reported unreadable,
+        and no session, call or malformed line is counted for it."""
+        state = self.root / "session-state"
+        _write_jsonl(state / "a" / "events.jsonl", [
+            {"type": "session.begin", "data": {"sessionId": "a"}},
+            {"type": "tool.call_started", "data": {"toolCallId": "c1", "toolName": "bash", "arguments": {}}}])
+        _write_jsonl(state / "b" / "events.jsonl", [])
+        _write_jsonl(state / "c" / "events.jsonl", ["not json", "{broken"])
+        report = audit.audit(str(state), agent="copilot")
+        self.assertEqual(sorted(Path(u["path"]).parent.name for u in report["unreadable"]), ["a", "b", "c"])
+        self.assertTrue(all(u["error"] == "no Copilot CLI session event in it" for u in report["unreadable"]))
+        self.assertEqual((report["sessions"], report["calls"], report["skipped_malformed"]), (0, [], 0))
+
+    def test_a_copilot_cli_session_with_no_tool_calls_reads_as_zero_calls(self):
+        """A session with a session.start and no tool call (a chat that used no tools) is read, not unreadable."""
+        _write_jsonl(self.root / "session-state" / "s1" / "events.jsonl", [
+            {"type": "session.start", "data": {"sessionId": "s1"}},
+            {"type": "user.message", "data": {"content": "hi"}},
+            {"type": "assistant.message", "data": {"content": "hello"}}])
+        report = audit.audit(str(self.root / "session-state"), agent="copilot")
+        self.assertEqual((report["calls"], report["unreadable"], report["skipped_malformed"]), ([], [], 0))
+
+    def test_copilot_cli_since_goes_by_each_calls_time_its_occurred_at_first(self):
+        _write_jsonl(self.root / "session-state" / "s1" / "events.jsonl", [
+            _copilot_call("c1", "bash", {"command": "rm -rf /"}, days_ago=10),
+            _copilot_call("c2", "bash", {"command": "rm -rf /"},   # a copy recorded today of a call made 10 days ago
+                          occurredAt=(datetime.now(timezone.utc) - timedelta(days=10)).isoformat()),
+            _copilot_call("c3", "bash", {"command": "ls"}, days_ago=1)])
+        report = audit.audit(str(self.root / "session-state"), agent="copilot", since="7d")
+        self.assertEqual(report["counts"], {"allow": 1, "ask": 0, "deny": 0, "flag": 0})
+
+    def test_copilot_cli_root_is_its_session_state_folder_what_holds_it_or_one_session(self):
+        """Each level of ROOT reads the same session, and a folder that is none of them is refused with the folder to
+        give, not read as a clean zero; a session's other files aren't read."""
+        copilot = self._copilot_sessions()
+        session = copilot / "session-state" / "5f0c2a8e-3b1d-4e7a-9c61-2d8f4b7a1e90"
+        _write_jsonl(session / "files" / "x.jsonl", [_copilot_call("f1", "bash", {"command": "rm -rf /"})])
+        for root in (copilot, copilot / "session-state", session):
+            with self.subTest(root=str(root)):
+                report = audit.audit(str(root), agent="copilot")
+                self.assertEqual((len(report["calls"]), report["sessions"], report["unreadable"]), (4, 1, []))
+        other = self.root / "other"
+        _write_jsonl(other / "s.jsonl", [_copilot_call("c1", "bash", {"command": "ls"})])
+        code, _, err = _run(str(other), "--agent", "copilot")
+        self.assertEqual(code, 2)
+        self.assertIn("~/.copilot/session-state", err)
+
+    def test_copilot_cli_folder_is_copilot_home_else_home(self):
+        """Copilot CLI keeps its sessions in session-state/ of $COPILOT_HOME, else of ~/.copilot; with no ROOT, audit
+        reads that folder."""
+        home = self.root / "home"
+        with mock.patch.dict(os.environ, _home(home)):
+            self.assertEqual(audit.copilot_root(), str(home / ".copilot" / "session-state"))
+            os.environ["COPILOT_HOME"] = str(self.root / "ch")
+            self.assertEqual(audit.copilot_root(), str(self.root / "ch" / "session-state"))
+            shutil.copytree(COPILOT_SESSIONS / "session-state", self.root / "ch" / "session-state")
+            code, out, err = _run("--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["agents"],
+                         {"copilot": {"folder": str(self.root / "ch" / "session-state"), "calls": 4, "sessions": 1}})
 
     def test_share_over_a_calls_file(self):
         _write_jsonl(self.root / "calls.jsonl", [_line("Bash", {"command": "rm -rf /"}, session="s1")])
