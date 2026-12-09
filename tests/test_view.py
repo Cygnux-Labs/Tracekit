@@ -1001,6 +1001,36 @@ class Translate(unittest.TestCase):
             if r["event"] == "tk_model"]
         self.assertEqual(line["text"], "model m · Bash")   # it read "model m → None  · Bash · None ms"
 
+    def test_a_response_of_its_usage_alone_says_so_not_no_tool_calls(self):
+        """The 2nd review of #1294: the late token record Codex's hook signs holds no message and no tool use, and the
+        row read "no tool calls" as if the model had answered with none. A message with none still says that."""
+        usage = {"input_tokens": 16000, "cache_read_tokens": 97, "output_tokens": 38}
+        text = lambda **more: [r["text"] for r in self.feed(v2rec(1, "model.exchange", {  # noqa: E731
+            "phase": "response", "model": "m", "exchange_id": "x", "usage": usage, **more})) if r["event"] == "tk_model"]
+        self.assertEqual(text(), ["model m · usage only: no message or tool call in record · 16097 in / 38 out tok"])
+        self.assertEqual(text(content_digest="sha256:a"), ["model m · no tool calls · 16097 in / 38 out tok"])
+        self.assertEqual(text(error={"kind": "timeout"}), ["model m · no tool calls · 16097 in / 38 out tok"])
+        # the v1 observer's rows (its ledger's, OTLP's: no content_digest there) read as they did
+        v1 = observe.Translator().feed(v2rec(1, "model.exchange", {"phase": "response", "model": "m", "exchange_id": "x",
+                                                                    "usage": usage}))
+        self.assertEqual([r["text"] for r in v1], ["model m · no tool calls · 16097 in / 38 out tok"])
+
+    def test_a_streamed_answer_is_not_a_usage_only_record(self):
+        """The 3rd review of #1294: the Vercel AI SDK adapter's streamed answer has no content_digest, but it has a stop
+        reason (an abandoned stream, `streamed`) and is a response, not a usage record."""
+        usage = {"input_tokens": 16000, "cache_read_tokens": 97, "output_tokens": 38}
+        text = lambda **more: [r["text"] for r in self.feed(v2rec(1, "model.exchange", {  # noqa: E731
+            "phase": "response", "model": "m", "exchange_id": "x", "usage": usage, **more}))
+            if r["event"] == "tk_model"]
+        for what, more, row in (("text", {"streamed": True, "stop_reason": "stop"}, "model m stop · no tool calls"),
+                                ("abandoned", {"streamed": True}, "model m · no tool calls"),
+                                ("tool call", {"streamed": True, "stop_reason": "tool-calls",
+                                               "tool_uses": [{"id": "c", "name": "Bash"}]}, "model m tool-calls · Bash"),
+                                ("stop reason alone", {"stop_reason": "stop"}, "model m stop · no tool calls"),
+                                ("tool use alone", {"tool_uses": [{"id": "c", "name": "Bash"}]}, "model m · Bash")):
+            with self.subTest(what):
+                self.assertEqual(text(**more), [row + " · 16097 in / 38 out tok"])
+
     def test_review_counts_a_run_and_points_at_its_first_records(self):
         recs = [v2rec(1, "run.registered", {"agent": {"name": "a"}}),
                 v2rec(2, "policy.decision", {"decision": "allow"}), v2rec(3, "policy.decision", {"decision": "deny"}),
@@ -1026,6 +1056,23 @@ class Translate(unittest.TestCase):
                                        "gap:reconcile.hook_missing": 8})
         self.assertEqual((rv["first_ts"], rv["last_ts"]), ("2026-10-10T17:00:01.000000Z", "2026-10-10T17:00:10.000000Z"))
         json.dumps(rv)   # served to the page as is
+
+    def test_coverage_without_the_models_requests_says_nothing_was_matched_against(self):
+        # #1206: "0 matched between them" with only the signer's decisions read as a result; nothing was compared
+        self.assertEqual(view.coverage_words({"layers": ["L2"], "reconciled": 0}),
+                         "calls seen only through the signer's decisions, so there was nothing to match them against")
+        self.assertEqual(view.coverage_words({"layers": ["L1", "L2"], "reconciled": 0}, 2),
+                         "calls seen only through the run's state writes and the signer's decisions, so there was "
+                         "nothing to match them against · 2 run by the model provider")
+        self.assertEqual(view.coverage_words({}), "nothing recorded what saw the calls")
+        self.assertEqual(view.coverage_words({"layers": ["L2", "L3"], "reconciled": 3}),
+                         "calls seen through the signer's decisions and the model's own tool requests · 3 matched "
+                         "between them")
+        # something flagged unmatched means something was compared: no L3, yet the "matched · not matched" wording stays
+        self.assertEqual(view.coverage_words({"layers": ["L2"], "reconciled": 0,
+                                              "unreconciled": {"unexplained_effect": 1}}),
+                         "calls seen through the signer's decisions · 0 matched between them · 1 not matched (the run "
+                         "reached a host that no call explains)")
 
     def test_policy_reasons_of_a_configured_policy_by_its_hash(self):
         path = os.path.join(ts.tmpdir(self), "p.yaml")
@@ -1545,6 +1592,8 @@ class View(unittest.TestCase):
         run.complete("t1")
         unread = run.call("model_event", provider="anthropic", model="m", phase="response", exchange_id="msg_2",
                           content_digest=canon_hash({"x": 1}))["run_seq"]
+        run.call("model_event", provider="anthropic", model="m", phase="response", exchange_id="msg_3",
+                 usage={"input_tokens": 7, "output_tokens": 3})   # a late record's usage alone: nothing committed to say
         run.close()
         storage = self.service.log.storage
         self.assertTrue(wait_for(lambda: list(storage.iter_run("default", run.run_id))[-1]["event"]["type"] ==
@@ -1567,7 +1616,8 @@ class View(unittest.TestCase):
             ([{"kind": "committed", "text": "said something here; it is committed, and this viewer reads no content"}],
              "msg_2")])
         self.assertEqual(turns[1]["v2"]["run_seq"], unread)
-        self.assertEqual([r["v2"]["tool_ids"] for r in rows if r["event"] == "tk_model"], [["t1"]])
+        self.assertEqual([r["v2"]["exchange_id"] for r in rows if r["event"] == "tk_model" and r.get("usage")], ["msg_3"])
+        self.assertEqual([r["v2"]["tool_ids"] for r in rows if r["event"] == "tk_model"], [["t1"], []])
         found = [r for r in rows if r.get("tape") == "FINDING"]
         self.assertEqual([r["title"] for r in found], ["FINDING TK-X202 · Edit of a file not mentioned before",
                                                        "FINDINGS · 1 problem (1 medium) · reasoning readable before "
@@ -1747,7 +1797,11 @@ class View(unittest.TestCase):
         self.assertEqual(reviews["r1"]["findings"]["line"], "nothing found in what could be checked · reasoning "
                                                             "readable before 0 of 1 actions (0%)")
         self.assertEqual(reviews["r1"]["findings"]["not_checkable"], [
-            {"rule": "TK-X201", "code": "no_response", "n": 1, "text": findings_v2.REASONS["no_response"][0]}])
+            {"rule": "TK-X201", "title": findings_v2.TITLES["TK-X201"], "code": "no_response", "n": 1,
+             "text": findings_v2.REASONS["no_response"][0]}])
+        # the review's plain reasoning line reads the counts (#1206)
+        self.assertEqual({k: reviews["r1"]["findings"]["reasoning"][k] for k in ("actions", "readable")},
+                         {"actions": 1, "readable": 0})
 
     def test_a_run_still_being_written_shows_up_to_each_checkpoint(self):
         """A large run reached the page only once it stopped (~50 s late): a run whose records kept arriving was never
@@ -1938,6 +1992,9 @@ class View(unittest.TestCase):
         the store's next change, appended records or a partial line; every piece is hashed again every EDIT_S (an edit
         with no change the viewer sees, its modification time set back, shows then); and each edited run is checked
         again."""
+        patcher = mock.patch.object(view, "EDIT_S", 3600)   # a slow machine never reaches the quiet phase after 60 s
+        patcher.start()
+        self.addCleanup(patcher.stop)
         feed = store_feed(self, {"data_dir": self.d})
         first = self.finished_run()
         self.assertTrue(wait_for(lambda: feed.runs.get(("default", first), {}).get("count"), 15))
@@ -2912,7 +2969,7 @@ class WhyPage(WhyServer):
         self.assertIn(b'data-wtab="why"', page)
         self.assertEqual(unescaped(script_of(page.decode())), [])
         self.assertIn("DESK · RUNS · LIVE · APPROVALS · PERMISSIONS · HORIZON · INFLUENCE".encode(), page)
-        self.assertIn("1–7 · OVERVIEW · CALLS · TIMELINE · GRAPH · WHY · AGENTS · EVIDENCE".encode(), page)
+        self.assertIn("1–8 · TASK · OVERVIEW · CALLS · TIMELINE · GRAPH · WHY · AGENTS · EVIDENCE".encode(), page)
         self.assertIn(b'<option value="${esc(a)}"', page)   # an agent name with odd spaces still matches its filter
         self.assertEqual(self.request("GET", "/api/why/workspace", session)[0], 200)
 

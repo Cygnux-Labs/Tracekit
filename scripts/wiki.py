@@ -49,7 +49,7 @@ SECTIONS = [
                             "monitor.md", "issuer.md", "observability.md", "viewer.md", "horizon.md", "viewer-1.4.md",
                             "why.md", "migration.md", "portability.md", "public-witness.md"]),
     ("Verify the evidence", ["for-auditors.md", "verdicts.md", "format-v2.md", "auditor-guide.md", "sample/README.md",
-                             "signing.md", "graph.md", "guarantees.md"]),
+                             "signing.md", "graph.md", "proof.md", "guarantees.md"]),
     ("Security and privacy", ["threat-model-server.md", "threat-model-laptop.md", "security-checklist.md",
                               "review-packet.md", "privacy.md", "public-witness-privacy.md", "limits.md",
                               "support.md"]),

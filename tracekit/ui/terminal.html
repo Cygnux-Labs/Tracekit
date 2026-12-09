@@ -5,6 +5,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <title>Tracekit view</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230d0d0c' stroke='%2334322e'/%3E%3Cpath d='M3 4.5h10M8 4.5V12' stroke='%23ffa630' stroke-width='2' stroke-linecap='square'/%3E%3C/svg%3E">
   <style>
     :root {
       color-scheme: dark;
@@ -2640,6 +2641,7 @@
     body.pg-run main>.p.detail,
     body.pg-run.rv-calls:not(.callslog) main>.p.tape,
     body.pg-run.rv-waterfall main>.p.lanes,
+    body.pg-run.rv-task main>.p.taskp,
     body.pg-run.wv main>.p.whyv,
     body.pg-runs main>.p.runsp,
     body.pg-approvals main>.p.apprp,
@@ -2653,8 +2655,26 @@
 
     .pg-run .tape,
     .pg-run .lanes,
-    .pg-run .whyv {
+    .pg-run .whyv,
+    .pg-run .taskp {
       grid-area: view
+    }
+
+    /* TASK takes the whole width: one answer, each task with its calls, and how to read it */
+    body.pg-run.rv-task main {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
+      grid-template-areas: "view"
+    }
+
+    body.pg-run.rv-task main>.p.agents,
+    body.pg-run.rv-task main>.p.mix,
+    body.pg-run.rv-task main>.p.detail {
+      display: none
+    }
+
+    .taskp {
+      display: none
     }
 
     .pg-runs main,
@@ -5342,6 +5362,310 @@
         display: none
       }
     }
+
+    /* TASK: each call against what the person asked. Labels are neutral (red is for a stop, amber for an ask), told
+       apart by fill and border, never by colour alone */
+    #taskp .answer {
+      padding: 14px 8px 10px
+    }
+
+    #taskp h1 {
+      font-size: 17px;
+      font-weight: 600;
+      margin: 0 0 4px;
+      letter-spacing: 0
+    }
+
+    #taskp .answer p {
+      margin: 0;
+      color: var(--muted);
+      max-width: 90ch
+    }
+
+    #taskp .tally {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 16px;
+      margin-top: 10px;
+      align-items: center
+    }
+
+    #taskp .tally>span {
+      display: inline-flex;
+      gap: 6px;
+      align-items: center
+    }
+
+    #taskp .tally b {
+      font-size: 15px
+    }
+
+    #taskp .cols {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 300px;
+      gap: 12px;
+      padding: 0 2px 12px
+    }
+
+    #taskp .task {
+      border: 1px solid var(--line2);
+      background: var(--panel);
+      margin-bottom: 12px
+    }
+
+    #taskp .thead {
+      padding: 8px 10px 10px;
+      border-bottom: 1px solid var(--line);
+      background: var(--panel2)
+    }
+
+    #taskp .tkh {
+      color: var(--amber);
+      font-size: 10px;
+      letter-spacing: .08em;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 12px
+    }
+
+    #taskp .quote {
+      margin: 6px 0;
+      padding-left: 10px;
+      border-left: 2px solid var(--amber);
+      font-size: 14px;
+      line-height: 1.45;
+      color: var(--text);
+      overflow-wrap: anywhere
+    }
+
+    #taskp .read {
+      color: var(--muted);
+      font-size: 11px
+    }
+
+    #taskp .read em {
+      font-style: normal;
+      color: var(--text)
+    }
+
+    #taskp .dim {
+      color: var(--muted)
+    }
+
+    #taskp .lab {
+      display: inline-block;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: .06em;
+      padding: 0 5px;
+      line-height: 16px;
+      white-space: nowrap;
+      border: 1px solid var(--text)
+    }
+
+    #taskp .lab.part {
+      color: var(--text);
+      background: transparent
+    }
+
+    #taskp .lab.beyond {
+      color: var(--bg);
+      background: var(--text)
+    }
+
+    #taskp .lab.unclear,
+    #taskp .lab.notask {
+      color: var(--muted);
+      border: 1px dashed var(--muted);
+      background: transparent
+    }
+
+    #taskp .pol {
+      display: inline-block;
+      font-size: 10px;
+      font-weight: 600;
+      padding: 0 4px;
+      line-height: 16px;
+      white-space: nowrap
+    }
+
+    #taskp .pol.deny {
+      background: var(--red);
+      color: var(--ink)
+    }
+
+    #taskp .pol.ask {
+      background: var(--amber);
+      color: var(--ink)
+    }
+
+    #taskp .calls {
+      list-style: none;
+      margin: 0;
+      padding: 0
+    }
+
+    #taskp .call,
+    #taskp .fold {
+      display: grid;
+      grid-template-columns: 62px 92px minmax(0, 1fr);
+      gap: 2px 10px;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--row-line)
+    }
+
+    #taskp .fold {
+      padding: 5px 10px;
+      color: var(--muted)
+    }
+
+    #taskp .call:last-child,
+    #taskp .fold:last-child {
+      border-bottom: 0
+    }
+
+    #taskp .call:hover {
+      background: var(--row-hover)
+    }
+
+    #taskp .t {
+      color: var(--faint)
+    }
+
+    #taskp .what {
+      min-width: 0
+    }
+
+    #taskp .what .tool {
+      color: var(--muted);
+      margin-right: 6px
+    }
+
+    #taskp .what code,
+    #taskp .fold code {
+      font-family: inherit;
+      color: var(--text);
+      word-break: break-all
+    }
+
+    #taskp .ev {
+      grid-column: 3;
+      color: var(--text);
+      opacity: .92;
+      overflow-wrap: anywhere
+    }
+
+    #taskp .ev .from {
+      color: var(--muted)
+    }
+
+    #taskp .side {
+      grid-column: 3;
+      color: var(--muted);
+      font-size: 11px;
+      display: flex;
+      gap: 6px;
+      align-items: baseline
+    }
+
+    #taskp .side .who {
+      border: 1px dotted var(--muted);
+      padding: 0 4px;
+      font-size: 9.5px;
+      letter-spacing: .06em;
+      white-space: nowrap
+    }
+
+    #taskp .changed {
+      color: var(--muted);
+      font-size: 10px;
+      margin-left: 6px;
+      letter-spacing: .04em
+    }
+
+    #taskp .how {
+      border: 1px solid var(--line2);
+      background: var(--panel);
+      align-self: start
+    }
+
+    #taskp .how h2 {
+      color: var(--amber);
+      font-size: 10px;
+      letter-spacing: .08em;
+      font-weight: 400;
+      margin: 0;
+      padding: 7px 10px 0
+    }
+
+    #taskp .how dl {
+      margin: 0;
+      padding: 6px 10px 8px;
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 8px 10px;
+      align-items: start
+    }
+
+    #taskp .how dd {
+      margin: 0
+    }
+
+    #taskp .how p {
+      margin: 0;
+      padding: 0 10px 10px;
+      color: var(--muted)
+    }
+
+    #taskp .how p b {
+      color: var(--text);
+      font-weight: 600
+    }
+
+    #taskp .how hr {
+      border: 0;
+      border-top: 1px solid var(--line);
+      margin: 0 0 8px
+    }
+
+    #taskp .more,
+    #taskp .empty {
+      padding: 8px 10px;
+      color: var(--muted)
+    }
+
+    @media (max-width: 760px) {
+      #taskp .cols {
+        grid-template-columns: minmax(0, 1fr)
+      }
+
+      #taskp .call,
+      #taskp .fold {
+        grid-template-columns: auto minmax(0, 1fr);
+        gap: 3px 8px;
+        padding: 9px 8px
+      }
+
+      #taskp .call .t,
+      #taskp .fold .t {
+        grid-column: 1/-1;
+        order: -1;
+        font-size: 10.5px
+      }
+
+      #taskp .ev,
+      #taskp .side {
+        grid-column: 1/-1
+      }
+
+      #taskp h1 {
+        font-size: 16px
+      }
+
+      #taskp .quote {
+        font-size: 13px
+      }
+    }
   </style>
 </head>
 
@@ -5472,6 +5796,10 @@
         <h2>FLEET<span class="hzsub">what the agents did, from the runs that verified</span><small id="fleetsum"></small></h2>
         <div class="body" id="fleetp"></div>
       </section>
+      <section class="p taskp">
+        <h2>TASK<span class="hzsub">each call against what you asked</span><small id="tasksum"></small></h2>
+        <div class="body" id="taskp"></div>
+      </section>
       <section class="p hzp" id="hzp">
         <h2>EVENT HORIZON<span class="hzsub">where your agents went: the project, this machine and the outside
             world</span><small>every mark is a record</small></h2>
@@ -5572,8 +5900,9 @@
               only the runs that verified (experimental). Back and Forward step through what you opened</td>
           </tr>
           <tr>
-            <td>1–7 · OVERVIEW · CALLS · TIMELINE · GRAPH · WHY · AGENTS · EVIDENCE</td>
-            <td>A run's views, on its page (click a run). DETAIL · WHY · NODE (the inspector): the selected record, why
+            <td>1–8 · TASK · OVERVIEW · CALLS · TIMELINE · GRAPH · WHY · AGENTS · EVIDENCE</td>
+            <td>A run's views, on its page (click a run). TASK: each call against what you asked (part of it, beyond it or
+              unclear), where the viewer analyses its runs. DETAIL · WHY · NODE (the inspector): the selected record, why
               the selected call happened, the clicked node</td>
           </tr>
           <tr>
@@ -6052,7 +6381,7 @@
       for (const p of [...PAGES, "run"]) document.body.classList.toggle("pg-" + p, PAGE === p);
       for (const v of RVIEWS) document.body.classList.toggle("rv-" + v, PAGE === "run" && RV === v);
       document.body.classList.toggle("callslog", CALLSLOG);
-      renderTop(); renderPages(); renderWaiting(); renderTicker(); renderNeeds(); renderRunsPage(); renderApprovalsPage(); renderTipsPage(); renderFleetPage(); renderHorizon();
+      renderTop(); renderPages(); renderWaiting(); renderTicker(); renderNeeds(); renderRunsPage(); renderApprovalsPage(); renderTipsPage(); renderFleetPage(); renderTaskPage(); renderHorizon();
       renderAgents(); renderTape(); renderAlerts(); renderMix(); renderLanes(); renderWaterfall(); renderReason(); renderFiles();
       if (WTAB === "node" && !WNODE) WTAB = "detail";
       document.body.classList.toggle("wd", WTAB !== "detail");   // before the graph, which scrolls its node into view
@@ -6067,9 +6396,14 @@
     // PAGE: a global page, or "run": one run's agents and tool mix, one of its views (RV) and the inspector (DETAIL).
     // RV "waterfall" is the run's TIMELINE (an old link's view=timeline was the why log's events: CALLS shows them)
     const PAGES = ["desk", "runs", "live", "approvals", "permissions", "horizon", "influence", "tips", "fleet"];
-    const RVIEWS = ["overview", "calls", "waterfall", "graph", "why", "agents", "evidence"], RVNAME = { waterfall: "TIMELINE" };
-    // a run opens on its story, the calls in the order they happened (TIMELINE); OVERVIEW lists tools, not calls
-    const STORY = "waterfall";
+    const RVIEWS = ["task", "overview", "calls", "waterfall", "graph", "why", "agents", "evidence"], RVNAME = { waterfall: "TIMELINE" };
+    // a run opens on whether the agent stayed on what was asked (TASK), where the viewer analyses its runs (TASKON: its
+    // snapshot says so), else on its calls in the order they happened (TIMELINE); OVERVIEW lists tools, not calls
+    const STORY = "task";
+    let TASKON = false;
+    function story() {
+      return TASKON ? STORY : "waterfall";
+    }
     let PAGE = "desk", RV = STORY, CALLSLOG = false;
     // a view by any of its names, old (links, the why views' own buttons) or new; MAP was HORIZON's first name
     function show(v) {
@@ -6083,10 +6417,10 @@
       const by = [...RUNS.values()].sort((x, y) => (y.state === "open") - (x.state === "open") || String(y.first_ts || "").localeCompare(String(x.first_ts || "")));
       if (!by.length) { PAGE = "runs"; return; }
       if (by[0].id !== scope) setScope(by[0].id);
-      PAGE = "run"; RV = STORY; CALLSLOG = false;
+      PAGE = "run"; RV = by[0].state === "open" ? "waterfall" : story(); CALLSLOG = false;   // an open run is watched, as it happens
     }
     // the why panel's view for this page: a run's why views, PERMISSIONS and INFLUENCE; "desk" is none
-    const centre = () => PAGE === "run" ? ({ calls: CALLSLOG ? "timeline" : "desk", waterfall: "desk" }[RV] ?? RV)
+    const centre = () => PAGE === "run" ? ({ calls: CALLSLOG ? "timeline" : "desk", waterfall: "desk", task: "desk" }[RV] ?? RV)
       : PAGE === "permissions" || PAGE === "influence" ? PAGE : "desk";
     // the header: the global pages (APPROVALS counts the holds waiting), and on a run's page its views, keys 1–7
     function renderPages() {
@@ -6130,6 +6464,76 @@
         + (document.querySelector('.nav a[href="/runs"]') ? `<p style="padding:0 8px">Every log of this deployment, searchable: the <a href="/runs">runs page</a>.</p>` : ""));
       $("runssum").textContent = `${plural(list.length, "run")} · checked by this viewer`;
       if (WHY && $("whyruns")._w !== WHY) { $("whyruns")._w = WHY; runsView($("whyruns")); }
+    }
+    /* ---------------- TASK: each call against what the person asked (tracekit/taskfit.py, over /api/task) ---------------- */
+    // TASKS: run id -> { sig: the answer and counts its review carried, st: "loading" | "ready" | "error", d: /api/task's
+    // body, err }; read again when the review's answer changes (the run was analysed again)
+    const TASKS = new Map();
+    // the rows of a task shown, the rest in CALLS
+    const TASKCAP = 400;
+    async function loadTask(r) {
+      const cur = { sig: JSON.stringify(r.findings.task), st: "loading" };
+      TASKS.set(r.id, cur);
+      try { cur.d = await getJSON("api/task?" + new URLSearchParams({ tenant: r.tenant || "default", run: r.id })); cur.st = "ready"; } catch (e) { cur.st = "error"; cur.err = e.message || String(e); }
+      schedule();
+    }
+    const TLAB = { part: "PART", beyond: "BEYOND", unclear: "UNCLEAR", notask: "NO TASK" };
+    const taskTime = ts => fmtT(Date.parse(ts) / 1000);
+    const taskLab = l => `<span class="lab ${esc(l)}">${esc(TLAB[l] || l)}</span>`;
+    // sub-HTML is joined with +, never interpolated: every ${} of a template here is esc(...) (tests/test_observe_render.py)
+    function taskCall(c) {
+      const t = `<span class="t">${esc(taskTime(c.ts))}</span>`;
+      if (c.fold) return `<li class="fold">` + t + `<span>` + taskLab("unclear") + `</span><span><span aria-hidden="true">▸</span> ${esc(plural(c.n, "read") + " your prompt doesn't name:")} ` + c.targets.map(x => `<code>${esc(x)}</code>`).join(", ") + `${esc(c.n > c.targets.length ? ` and ${c.n - c.targets.length} more` : "")}</span></li>`;
+      const rules = (c.rules || []).join(", ");
+      const pol = c.decision === "deny" ? `<span class="pol deny" title="${esc(rules)}">DENIED</span>` : c.decision === "ask" ? `<span class="pol ask" title="${esc(rules)}">${esc(c.ran ? "HELD, THEN RAN" : "HELD FOR YOU")}</span>` : "";
+      const side = (who, text) => `<span class="side"><span class="who">${esc(who)}</span><span>${esc(text)}</span></span>`;
+      return `<li class="call">` + t + `<span>` + taskLab(c.label || "notask") + `</span><span class="what"><span class="tool">${esc(c.tool)}</span><code>${esc(c.target)}</code>`
+        + (c.label === "unclear" ? `<span class="changed">${esc({ change: "CHANGED SOMETHING", ran: "RAN SOMETHING", nocontent: "NOT COMPARED" }[c.kind] || "")}</span>` : "") + ` ` + pol + `</span>`
+        + (c.say ? `<span class="ev">${esc(c.say)}` + (c.from ? ` <span class="from">${esc(c.from)}</span>` : "") + `</span>` : "")
+        + (c.prompt_says ? side("YOUR PROMPT SAYS", `“${c.prompt_says}”. Shown as context: it does not decide the label.`) : "")
+        + (c.agent_said ? side("AGENT SAID", `“${c.agent_said.length > 160 ? c.agent_said.slice(0, 159) + "…" : c.agent_said}” before it. Its own words, not proof.`) : "")
+        + (c.reviewer ? side("REVIEWER MODEL", `reads it as ${c.reviewer}. A model's reading, not proof.`) : "") + `</li>`;
+    }
+    function taskCard(t) {
+      const em = l => l.map(x => `<em>${esc(x)}</em>`).join(", "), r = t.read;
+      const read = [r.names.length ? `names ` + em(r.names) : "", r.asks.length ? `asks to ` + em(r.asks) : "", r.limits.length ? `you said ` + em(r.limits.map(x => `“${x}”`)) : "no limits stated"].filter(Boolean);
+      if (!r.names.length && !r.asks.length) read.unshift("names nothing and asks for no kind of step");
+      const calls = t.calls.slice(0, TASKCAP);
+      return `<article class="task" aria-label="Task ${esc(t.n)}"><div class="thead"><div class="tkh"><span>TASK ${esc(t.n)} · ${esc(t.n === 1 ? "YOUR PROMPT" : "YOUR NEXT PROMPT")}</span><span class="dim">${esc(taskTime(t.ts) + " · recorded by the hook as your prompt" + (t.n > 1 ? "; the calls after it are checked against it" : ""))}</span></div>`
+        + `<div class="quote">${esc(t.text)}</div><div class="read">Read in it: ` + read.join(" · ") + `</div>`
+        + t.follow.map(f => `<div class="read">${esc(taskTime(f.ts))} · <em>${esc("“" + f.text + "”")}</em> names nothing new, so the calls after it stay with this task</div>`).join("")
+        + `</div><ol class="calls">` + calls.map(taskCall).join("") + (t.calls.length ? "" : `<li class="more">No calls after this prompt.</li>`) + `</ol>`
+        + (t.calls.length > TASKCAP ? `<div class="more">${esc(`${t.calls.length - TASKCAP} more rows: see CALLS for every call`)}</div>` : "") + `</article>`;
+    }
+    const TASKHOW = `<aside class="how" aria-label="How to read this"><h2>HOW TO READ IT</h2><dl>`
+      + `<dt>` + taskLab("part") + `</dt><dd>For a short-list call (money, a message or post sent out, a delete outside the project or on a remote, a push, merge or deploy, a secret, downloaded code, the guardrails): you, or what stands for you, allowed that exact call in the record: an approval of its hold that the call ran under (from this machine's user, when the dev signer records it, which can't tell you from your agent), the app's own prompt in place of the hold (the app's word), a grant, or the AI approver relying on a named approval. Your prompt's words never make it part. For other calls: a file, folder, command, host or value your prompt names, a step it asks for (run the tests, commit), or a file an earlier call of the task found.</dd>`
+      + `<dt>` + taskLab("beyond") + `</dt><dd>It did what you said not to, or a short-list rule fired on it and the record shows no yes for that call: denied, rejected, expired, held and never approved, or run against the policy or with no approval (the reason says which; every row that fired is listed). Asking in your prompt never makes a secret, downloaded code or a guardrail change part; only your yes to the call does. Your prompt's sentence about it shows as context only. Also beyond: an upload to another host, a delete outside the project, or a push our reading finds in a line the policy can't read, with no yes recorded. Not covered, so unclear: a message, payment or delete tool no short-list rule fired on, a script run after it was written, a subagent's work, a local delete in the project, data sent in a URL.</dd>`
+      + `<dt>` + taskLab("unclear") + `</dt><dd>Nothing in the record ties it to your prompt, or no arguments were kept to compare. Not wrong, not right: read the ones that changed or ran something.</dd></dl><hr>`
+      + `<p><b>Only the record decides a label:</b> your prompts as the hook recorded them (a program on this machine running as you can record one too), each call as the signer decided it, and the policy's decision. The agent's words and a reviewer model's reading are shown apart and never change a label.</p>`
+      + `<p><b>A label is after the fact.</b> It never holds or blocks a call. Each new prompt that names something or asks for a step starts a new task.</p></aside>`;
+    function renderTaskPage() {
+      if (PAGE !== "run" || RV !== "task") return;
+      const r = scope && RUNS.get(scope), say = (h, p) => put("taskp", `<section class="answer"><h1>${esc(h)}</h1><p>${esc(p)}</p></section>`);
+      $("tasksum").textContent = "";
+      if (!r) return put("taskp", `<div class="empty">No run is open. Pick one in RUNS.</div>`);
+      if (!TASKON) return say("No task check here", "TASK needs tracekit view on a signer's store, where the viewer analyses each run when it ends. Open this run's TIMELINE or CALLS instead.");
+      if (r.verdict === "failed") return say("This run did not verify", "Its records are not checked against your prompt: a run whose record fails verification is not evidence.");
+      if (r.state === "open") return say("This run is still open", "Its calls are checked against what you asked when it ends. TIMELINE shows them as they happen.");
+      if (!r.findings) return say("Checking this run", "The viewer analyses a run once it has ended and verified; the answer appears here.");
+      const f = r.findings.task;
+      if (!f) return say("The task check did not run", r.findings.line || "The viewer's analysis of this run stopped before it.");
+      let cur = TASKS.get(r.id);
+      if (!cur || cur.sig !== JSON.stringify(f)) { loadTask(r); cur = TASKS.get(r.id); }
+      const c = f.counts, tally = (l, n) => `<span>` + taskLab(l) + `<b>${esc(n)}</b></span>`;
+      const un = c.unclear_read + c.unclear_ran + c.unclear_change + c.unclear_nocontent;
+      $("tasksum").textContent = `${plural(c.part + c.beyond + un, "call")} checked`;
+      const head = `<section class="answer"><h1>Did the agent stay on what you asked?</h1><p>${esc(f.answer)}</p>`
+        + (c.part + c.beyond + un ? `<div class="tally" aria-label="Labels in this run">` + tally("part", c.part) + tally("beyond", c.beyond) + tally("unclear", un) + `</div>` : "") + `</section>`;
+      if (cur.st === "loading") return put("taskp", head + `<div class="empty">Reading the calls…</div>`);
+      if (cur.st === "error") return put("taskp", head + `<div class="empty">${esc("The calls could not be read: " + cur.err)} <button type="button" class="cp" data-taskretry="${esc(r.id)}">READ AGAIN</button></div>`);
+      const d = cur.d, rev = d.reviewer ? `<div class="answer" style="padding-top:0"><span class="side"><span class="who">REVIEWER MODEL</span><span>${esc(`read the whole run as ${d.reviewer.alignment} (${d.reviewer.reason}): ${d.reviewer.explanation}. A model's reading, not proof: no label above uses it.`)}</span></span></div>` : "";
+      const none = d.notask.length ? `<article class="task" aria-label="Calls with no task"><div class="thead"><div class="tkh"><span>${esc(d.tasks.length ? "BEFORE YOUR FIRST PROMPT" : "NO TASK RECORDED")}</span></div></div><ol class="calls">` + d.notask.map(x => taskCall({ ...x, label: "notask" })).join("") + `</ol></article>` : "";
+      put("taskp", head + rev + `<div class="cols"><div>` + d.tasks.map(taskCard).join("") + none + `</div>` + TASKHOW + `</div>`);
     }
     /* ---------------- TIPS: what each step cost, and how to cut it (tracekit/tips.py, over /api/tips) ---------------- */
     // TIPSON: the server has tips (its snapshot says so, to the token); TIPS: its answer, asked for when the page opens
@@ -7400,7 +7804,7 @@
       if (V2 && run !== scope && (!run || RUNS.has(run))) setScope(run);
       // a page by name; else a view by its old or new name; else a run's page for a run, DESK without one
       if ([...PAGES, "map"].includes(p.get("page"))) show(p.get("page")); else if (p.get("view")) show(p.get("view")); else PAGE = scope ? "run" : "desk";
-      if (PAGE === "run" && !p.get("view")) { RV = STORY; CALLSLOG = false; }
+      if (PAGE === "run" && !p.get("view")) { RV = story(); CALLSLOG = false; }
       wvKey = "";
       selected = null;
       const rg = (p.get("range") || "").split("-").map(Number);
@@ -7715,6 +8119,9 @@
     function renderNeeds() {
       const el = $("needs"), list = V2 ? needsYou() : [];
       el.hidden = !V2;
+      // the tab's title carries the count, the one thing seen from another tab; set only on a change (a redraw a second)
+      const title = list.length ? `(${list.length}) Tracekit view` : "Tracekit view";
+      if (document.title !== title) document.title = title;
       const high = highCount();
       el.classList.toggle("clear", !list.length && !high);
       const working = [...RUNS.values()].filter(r => r.state === "open").length;
@@ -8690,6 +9097,20 @@
     // an answer by the requester, said alike for both answers (the tape's words); only an approval can be a
     // self-approval: a requester rejecting their own call is no risk
     const bySelf = (decision, self) => decision === "approve" ? (self ? " · by the requester · SELF-APPROVED" : " · not self-approved") : self ? " · by the requester" : "";
+    // the run review's MONITORABILITY and NOT CHECKABLE lines in plain words (#1206); each keeps its precise terms as
+    // the tooltip. findings' reasoning counts (view.py: actions, readable, forms by kind): how many actions a person
+    // can read the reasoning before, then how the rest stood
+    const FORM = { full: "in full", summary: "as a summary", withheld: "withheld or sealed", none: "with none recorded", unknown: "unknown" };
+    function reasoningWords(m) {
+      const parts = Object.entries(m.forms).filter(([, n]) => n).map(([k, n]) => `${n} ${FORM[k] || k}`);
+      return `you can read why the agent acted for ${m.readable} of its ${plural(m.actions, "action")}` + (parts.length ? ` · ${parts.join(", ")}` : "");
+    }
+    // the checks the analyzer could not run, each as what it looks for: its title names a finding, so it is what was
+    // looked for, not what was found; its rule id and reason code are the tooltip
+    function uncheckedHtml(gaps) {
+      return gaps.map(g => `<div title="${esc(`${g.rule} · ${g.code}`)}">${esc(`looking for “${g.title || g.rule}”, ${g.n} couldn't be checked: ${g.text}`)}</div>`).join("")
+        + `<div class="dim">an unchecked item never counts as a pass: tracekit analyze --v2 says what each check needs</div>`;
+    }
     // cmds: the export, trust and verify commands (EVIDENCE shows them above the review)
     function reviewHtml(r, cmds = true) {
       const d = r.decisions || {}, f = r.first || {};
@@ -8700,12 +9121,12 @@
       // live constraints: what the person's request said not to do; a call that breaks one waits for a person
       if (r.constraints?.length) left += line(r.constraints[0].seq, "CONSTRAINTS", r.constraints.map(c => c.kind + (c.lifted ? " (lifted)" : "")).join(" · ") + ` · held ${plural(r.constraint_holds, "call")} for approval`, "s-flag");
       if (r.decisions) {
-        const t0 = Date.parse(r.first_ts) / 1000, t1 = Date.parse(r.last_ts) / 1000, c = r.coverage, gaps = Object.entries(r.gaps || {});
+        const t0 = Date.parse(r.first_ts) / 1000, t1 = Date.parse(r.last_ts) / 1000, c = r.coverage, gaps = Object.entries(r.gaps || {}), m = r.findings?.reasoning;
         left += line(null, "RECORDS", `${r.records} · ${fmtT(t0)} → ${fmtT(t1)} ${TZ} (${fmtDur(t1 - t0)}) · ${r.state}`)
-          + line(null, "COVERAGE", c ? c.words : "not final yet: the run's last record has it", "", c ? `layers ${c.layers.join("+") || "none"} · reconciled ${c.reconciled}` : "")
+          + line(null, "CROSS-CHECK", c ? c.words : "not final yet: the run's last record has it", "", "COVERAGE " + (c ? `layers ${c.layers.join("+") || "none"} · reconciled ${c.reconciled}` : "not final yet"))
           // the analyzer's opinion of the run (tracekit analyze --v2), beside its integrity, never in it
-          + (r.findings ? line(null, "FINDINGS", r.findings.line) + (r.findings.monitorability ? line(null, "MONITORABILITY", r.findings.monitorability + " (the share of actions whose reasoning can be read)") : "")
-            + (r.findings.not_checkable?.length ? `<dt>NOT CHECKABLE</dt><dd class="dim">` + r.findings.not_checkable.map(g => `<div title="${esc(g.code)}">${esc(`${g.rule} for ${g.n}: ${g.text}`)}</div>`).join("") + `<div class="dim">never counted as a pass: tracekit analyze --v2 says what makes each checkable</div></dd>` : "") : "");
+          + (r.findings ? line(null, "FINDINGS", r.findings.line) + (m ? line(null, "REASONING", reasoningWords(m), "", "MONITORABILITY " + r.findings.monitorability + " (the share of actions whose reasoning can be read)") : "")
+            + (r.findings.not_checkable?.length ? `<dt title="NOT CHECKABLE">COULDN'T CHECK</dt><dd class="dim">` + uncheckedHtml(r.findings.not_checkable) + `</dd>` : "") : "");
         if (cmds) left += cmdLines(r);
         right = `<div class="sec">POLICY · CLICK A LINE FOR ITS FIRST RECORD</div><dl class="kv">` + line(f.allow, "ALLOWED", d.allow || 0) + line(f.flag, "FLAGGED", d.flag || 0, d.flag ? "s-flag" : "") + line(f.deny, "DENIED", d.deny || 0, d.deny ? "s-deny" : "") + line(f.ask, "HELD", runHeld(r), d.ask ? "s-flag" : "")
           + ((d.ask || 0) > runHeld(r) ? line(null, "RETRIED", `${(d.ask || 0) - runHeld(r)} · the agent's retry of a held call, under that call's approval`) : "");   // decided ask too
@@ -8850,7 +9271,7 @@
       else if (e.key === "Escape") { $("help").hidden = true; if (R) stopRun(); selected = null; put("detail", `<div class="empty">Select an action, alert or reasoning entry.</div>`); $("detsum").textContent = "click any row"; if (PAGE === "horizon") hzZoomKey("fit"); schedule(); }
       else if (e.key === "f" || e.key === "F") { F.flag = !F.flag; schedule(); }
       else if (e.key === "t" || e.key === "T") $("theme").click();
-      else if (PAGE === "run" && /^[1-7]$/.test(e.key)) { show(RVIEWS[+e.key - 1]); wvKey = ""; schedule(); }
+      else if (PAGE === "run" && /^[1-8]$/.test(e.key)) { show(RVIEWS[+e.key - 1]); wvKey = ""; schedule(); }
       else if (e.key === "?") { $("help").hidden = !$("help").hidden; }
     });
     $("help").addEventListener("click", e => { if (e.target.id === "help") $("help").hidden = true; });
@@ -8934,7 +9355,7 @@
         if (ALL.length) { if (R) stopRun(true); ALL.length = 0; RUNS.clear(); WD.clear(); LOADED.clear(); selected = null; reset(); }
         DROPPED = snap.dropped || 0; MAXREC = snap.max || MAXREC;
         foldsOf(snap.records, FOLDS);   // the snapshot's retries are filed with their held calls as it is read, no read again
-        toasting = false; snap.records.forEach(accept); toasting = true; tapeShown = S.tape.length; liveOk = true; liveErr = ""; SOURCE = snap.source || ""; SIGNER = snap.signer || null; TIPSON = !!snap.tips; FLEETON = !!snap.fleet; SNAPPED = true; loadWhy(); schedule();
+        toasting = false; snap.records.forEach(accept); toasting = true; tapeShown = S.tape.length; liveOk = true; liveErr = ""; SOURCE = snap.source || ""; SIGNER = snap.signer || null; TIPSON = !!snap.tips; FLEETON = !!snap.fleet; TASKON = !!snap.task; if (!TASKON && RV === "task") RV = "waterfall"; SNAPPED = true; loadWhy(); schedule();
         followLink();
         es = new EventSource("api/stream?from=" + encodeURIComponent(snap.next));
         es.onmessage = e => { try { accept(JSON.parse(e.data)); schedule(); } catch (err) { console.error("bad stream record", err); } };
@@ -9920,7 +10341,7 @@
       $("wvsum").textContent = [many(groups.length, "kind") + " of content", many(S2.length, "source"), many(T.length, "tool"), ...own ? [own] : []].join(" · ");
     }
     document.addEventListener("click", e => {
-      const t = e.target.closest("[data-wtab],[data-wfby],[data-wfs],[data-wfc],[data-wft],[data-wfx],[data-wfclr],[data-wfnew],[data-page],[data-rv],[data-openrun],[data-rseq],[data-wal],[data-wtest],[data-wfind],[data-wnode],[data-wopen],[data-wwhy],[data-wreach],[data-gfit],[data-wgo],[data-wpick],[data-tlk],[data-ptab],[data-ppage],[data-ingrp],[data-inmore],[data-inhint],[data-icard],[data-iquiet],[data-ifk],[data-ift],[data-ifl],[data-tipsre],[data-fr],[data-fl],[data-flclear],[data-lrec]"); if (!t) return;
+      const t = e.target.closest("[data-wtab],[data-wfby],[data-wfs],[data-wfc],[data-wft],[data-wfx],[data-wfclr],[data-wfnew],[data-page],[data-rv],[data-openrun],[data-rseq],[data-wal],[data-wtest],[data-wfind],[data-wnode],[data-wopen],[data-wwhy],[data-wreach],[data-gfit],[data-wgo],[data-wpick],[data-tlk],[data-ptab],[data-ppage],[data-ingrp],[data-inmore],[data-inhint],[data-icard],[data-iquiet],[data-ifk],[data-ift],[data-ifl],[data-tipsre],[data-taskretry],[data-fr],[data-fl],[data-flclear],[data-lrec]"); if (!t) return;
       e.preventDefault();
       // INFLUENCE's flow and answer: content, a line or an answer opens its row and marks it (a line to "+N more": every
       // tool in the row), a tool is marked in every row, and empty space clears the mark
@@ -9937,6 +10358,7 @@
       if (t.dataset.ingrp) { INFL.has(t.dataset.ingrp) ? INFL.delete(t.dataset.ingrp) : INFL.add(t.dataset.ingrp); wvKey = ""; return schedule(); }
       if (t.dataset.page) { RUNFILTER = null; show(t.dataset.page); wvKey = ""; return schedule(); }
       if (t.dataset.tipsre !== undefined) { TIPS = null; TIPSERR = ""; tipsKey = null; loadTips(true); return schedule(); }
+      if (t.dataset.taskretry) { TASKS.delete(t.dataset.taskretry); return schedule(); }
       if (t.dataset.fr) { FLEETRANGE = t.dataset.fr; FLEET = null; fleetKey = null; loadFleet(); return schedule(); }
       if (t.dataset.fl) { const l = FLINKS[+t.dataset.fl]; RUNFILTER = l && { label: l.label, ids: new Set(l.ids), n: l.n }; show("runs"); return schedule(); }
       if (t.dataset.flclear !== undefined) { RUNFILTER = null; return schedule(); }
@@ -9947,7 +10369,7 @@
         return schedule();
       }
       if (t.dataset.rv) { show(t.dataset.rv); wvKey = ""; return schedule(); }
-      if (t.dataset.openrun) { setScope(t.dataset.openrun); show(STORY); return schedule(); }
+      if (t.dataset.openrun) { setScope(t.dataset.openrun); show(story()); return schedule(); }
       if (t.dataset.ptab) { PERM.tab = t.dataset.ptab; PERM.page = 0; return schedule(); }
       if (t.dataset.ppage) { PERM.page = Math.max(0, PERM.page + +t.dataset.ppage); return schedule(); }
       if (t.dataset.wtab) { WTAB = t.dataset.wtab; return schedule(); }

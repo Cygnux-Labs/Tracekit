@@ -99,6 +99,14 @@ def gemini_root():
     return os.path.join(os.environ.get("GEMINI_CLI_HOME") or os.path.expanduser("~"), ".gemini", "tmp")
 
 
+def gemini_roots():
+    """Gemini CLI's default folders: its normal tmp folder (gemini_root) and its macOS Seatbelt sandbox tmp folder
+    (.cache/.gemini/tmp under $GEMINI_CLI_HOME when set, else ~; gemini-cli: utils/paths.ts homedir,
+    config/storage.ts getGlobalRuntimeDir and getGlobalTempDir)."""
+    home = os.environ.get("GEMINI_CLI_HOME") or os.path.expanduser("~")
+    return [gemini_root(), os.path.join(home, ".cache", ".gemini", "tmp")]
+
+
 def _iter_transcripts(root: str, unreadable: list, suffixes: tuple = (".jsonl",)):
     """Yield (path, Claude Code session) for each file under root ending in one of `suffixes`, at any depth (a
     session's subagent files too). Follows no symlink; a folder it can't list goes into `unreadable`."""
@@ -617,63 +625,79 @@ def _qwen_calls(entry: dict):
                 yield (c["id"] if isinstance(c.get("id"), str) else None), c
 
 
+def _xdg_data_root(app: str) -> str:
+    """`app` in $XDG_DATA_HOME when set, else ~/.local/share (also on Windows)."""
+    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share"),
+                        app)
+
+
 def opencode_root():
     """OpenCode's data folder: opencode in $XDG_DATA_HOME when set, else ~/.local/share (also on Windows)."""
-    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share"),
-                        "opencode")
+    return _xdg_data_root("opencode")
 
 
-def _opencode_db(real: str) -> str:
-    """The database in the folder a ROOT names, OpenCode's data folder; else a ValueError naming what to give (a
-    folder that holds OpenCode's folder, or one without a database, is not read as a clean zero)."""
+def kilo_root():
+    """Kilo Code's data folder: kilo in $XDG_DATA_HOME when set, else ~/.local/share (also on Windows)."""
+    return _xdg_data_root("kilo")
+
+
+def _indefinite(label: str) -> str:
+    return f"an {label}" if label[:1].lower() in "aeiou" else f"a {label}"
+
+
+def _opencode_db(real: str, prefix: str = "opencode", label: str = "OpenCode",
+                 folder: str = "~/.local/share/opencode") -> str:
+    """The database in the folder a ROOT names, an agent's data folder; else a ValueError naming what to give (a
+    folder that holds the agent's folder, or one without a database, is not read as a clean zero)."""
     try:
-        names = sorted(n for n in os.listdir(real) if n.startswith("opencode") and n.endswith(".db"))
+        names = sorted(n for n in os.listdir(real) if n.startswith(prefix) and n.endswith(".db"))
     except OSError as e:   # a folder that can't be listed (mode 000): an unreadable default, an error as a ROOT
         raise ValueError(f"cannot list {real}: {e.strerror or e}") from None
-    if "opencode.db" in names:
-        return os.path.join(real, "opencode.db")
-    if names:   # another channel's (opencode-<channel>.db), when it is the only one
+    default = f"{prefix}.db"
+    if default in names:
+        return os.path.join(real, default)
+    if names:   # another channel's (<prefix>-<channel>.db), when it is the only one
         if len(names) == 1:
             return os.path.join(real, names[0])
-        raise ValueError(f"{real} holds {len(names)} OpenCode databases ({', '.join(names)}): give the one to read")
-    raise ValueError(f"{real} is not OpenCode's data folder: give the folder that holds opencode.db "
-                     f"(~/.local/share/opencode)")
+        raise ValueError(f"{real} holds {len(names)} {label} databases ({', '.join(names)}): give the one to read")
+    raise ValueError(f"{real} is not {label}'s data folder: give the folder that holds {default} ({folder})")
 
 
-def _opencode_errors(db: str, e: sqlite3.Error) -> ValueError:
-    """What a sqlite3 error means for OpenCode's database: not one (a file that isn't SQLite, or has no session and
-    part tables), or one that can't be read now (locked, no permission), said as it is."""
+def _opencode_errors(db: str, e: sqlite3.Error, label: str = "OpenCode") -> ValueError:
+    """What a sqlite3 error means for OpenCode/Kilo's database: not one (a file that isn't SQLite, or has no session
+    and part tables), or one that can't be read now (locked, no permission), said as it is."""
     msg = str(e)
     if "not a database" in msg or "no such table" in msg:
-        return ValueError(f"{db} is not an OpenCode database ({msg})")
+        return ValueError(f"{db} is not {_indefinite(label)} database ({msg})")
     return ValueError(f"cannot read {db}: {msg}" + ("; try again" if "locked" in msg or "busy" in msg else ""))
 
 
-def _opencode(root: str, since_ts: float, unreadable: list):
-    """OpenCode's reader: (time, session, tool, args) for each tool call in the `part` table of its database
-    (ROOT: its data folder), as OpenCode 1.x writes it. A call counts under its session's root (a subagent's session
-    has a parent_id), at the time it started; a part still pending is not a call yet. A call counts once by its call
-    id, tool, arguments and start time, not by its session (a forked session copies every part of its parent, with
-    the same call id): in the first session that holds it; a part without a call id is always counted. None for a
-    part whose JSON has "type":"tool" and isn't a tool call's shape. OpenCode 2.x's database (session_v2 or session_part) is
-    refused."""
-    db = _opencode_db(os.path.realpath(root))
+def _opencode(root: str, since_ts: float, unreadable: list, *, prefix: str = "opencode",
+              label: str = "OpenCode", folder: str = "~/.local/share/opencode", check_v2: bool = True):
+    """OpenCode/Kilo's reader: (time, session, tool, args) for each tool call in the `part` table of its database
+    (ROOT: its data folder), as OpenCode 1.x / Kilo Code writes it. A call counts under its session's root (a
+    subagent's session has a parent_id), at the time it started; a part still pending is not a call yet. A call counts
+    once by its call id, tool, arguments and start time, not by its session (a forked session copies every part of its
+    parent, with the same call id): in the first session that holds it; a part without a call id is always counted.
+    None for a part whose JSON has "type":"tool" and isn't a tool call's shape. When `check_v2` is set, OpenCode 2.x's
+    database (session_v2 or session_part) is refused."""
+    db = _opencode_db(os.path.realpath(root), prefix=prefix, label=label, folder=folder)
     err = _not_regular(db)
     if err:
         unreadable.append({"path": db, "error": f"cannot read: {err}"})
         return
-    try:   # read only: OpenCode may be running, and its -wal file is read with the database
+    try:   # read only: the agent may be running, and its -wal file is read with the database
         con = sqlite3.connect(pathlib.Path(db).as_uri() + "?mode=ro", uri=True)   # as_uri escapes # ? and %
     except sqlite3.Error as e:
-        raise _opencode_errors(db, e) from None
+        raise _opencode_errors(db, e, label=label) from None
     seen: set[bytes] = set()
     try:
         kinds = dict(con.execute("SELECT name, type FROM sqlite_master"))
-        if {"session_v2", "session_part"} & set(kinds):   # 2.0 to 2.2 have session_v2 only
+        if check_v2 and {"session_v2", "session_part"} & set(kinds):   # 2.0 to 2.2 have session_v2 only
             raise ValueError(f"{db} is OpenCode 2.x's database, which isn't read yet: turn its sessions into a "
                              f"calls file and use --calls FILE --agent opencode")
         if kinds.get("session") != "table" or kinds.get("part") != "table":   # a view can make the read run forever
-            raise ValueError(f"{db} is not an OpenCode database (it has no session and part tables)")
+            raise ValueError(f"{db} is not {_indefinite(label)} database (it has no session and part tables)")
         parent = dict(con.execute("SELECT id, parent_id FROM session"))
         for session, created, data in con.execute(
                 "SELECT session_id, time_created, data FROM part WHERE data LIKE '%\"type\":\"tool\"%'"):
@@ -712,9 +736,115 @@ def _opencode(root: str, since_ts: float, unreadable: list):
                 top, hops = parent[top], hops + 1
             yield at, top, part["tool"], state["input"]
     except sqlite3.Error as e:
-        raise _opencode_errors(db, e) from None
+        raise _opencode_errors(db, e, label=label) from None
     finally:
         con.close()
+
+
+def _kilo(root: str, since_ts: float, unreadable: list):
+    """Kilo Code's reader: (time, session, tool, args) for each tool call in the `part` table of kilo.db
+    (ROOT: its data folder), with the same schema as OpenCode 1.x."""
+    yield from _opencode(root, since_ts, unreadable, prefix="kilo", label="Kilo Code",
+                         folder="~/.local/share/kilo", check_v2=False)
+
+
+def copilot_root():
+    """GitHub Copilot CLI's sessions' folder: session-state/ in $COPILOT_HOME when set (Copilot CLI's own setting for
+    another config folder; its hooks file moves with it too), else in ~/.copilot (the Copilot SDK's docs:
+    setup/local-cli.md, setup/multi-tenancy.md)."""
+    return os.path.join(os.environ.get("COPILOT_HOME") or os.path.join(os.path.expanduser("~"), ".copilot"),
+                        "session-state")
+
+
+def _copilot_layout(real: str):
+    """(folder to walk, what stands above it in <session id>/events.jsonl) for a ROOT that is Copilot CLI's
+    session-state folder, the folder that holds it ($COPILOT_HOME, ~/.copilot) or one session's folder; a ValueError
+    for any other."""
+    if os.path.isdir(os.path.join(real, "session-state")):
+        return os.path.join(real, "session-state"), []
+    if os.path.isfile(os.path.join(real, "events.jsonl")):   # one session's folder
+        return real, [os.path.basename(real)]
+    try:
+        if os.path.basename(real) == "session-state" or any(os.path.isfile(os.path.join(real, d, "events.jsonl"))
+                                                            for d in os.listdir(real)):
+            return real, []
+    except OSError:   # a folder it can't list: _iter_transcripts reports it
+        return real, []
+    raise ValueError(f"{real} is not a Copilot CLI folder: give its session-state folder (~/.copilot/session-state, "
+                     "or session-state in $COPILOT_HOME), the folder that holds it, or one session's folder in it")
+
+
+def _copilot(root: str, since_ts: float, unreadable: list):
+    """GitHub Copilot CLI's reader: (time, session, tool, args) for each tool call in the sessions under root
+    (<session id>/events.jsonl, one event a line). A call is a `tool.execution_start` event, which Copilot CLI writes
+    for each call the model asks for, before its permission check, so a call the person turned down counts too; a
+    sub-agent's calls are in its parent session's file (with `agentId`) and count there. A call's time is the
+    event's `occurredAt` (on a copy recorded later), else its `timestamp`. A call counts once in its session, by its
+    id: a resumed session, or an event written twice, repeats it. A line that isn't JSON, or a tool.execution_start
+    whose data, toolName or arguments aren't what Copilot CLI writes, is a malformed entry; the session's other
+    events and files aren't read. A file with neither a `session.start` nor a `tool.execution_start` event in it (a
+    format the reader doesn't know) goes into `unreadable`, never counts as a session with no calls."""
+    seen: set[bytes] = set()
+    folder, above = _copilot_layout(os.path.realpath(root))
+    for path, _ in _iter_transcripts(folder, unreadable):
+        parts = above + os.path.relpath(path, folder).split(os.sep)
+        if len(parts) != 2 or parts[1] != "events.jsonl":
+            continue   # a session's other files
+        f, err = _safe_open(path)
+        if err:
+            unreadable.append({"path": path, "error": err})
+            continue
+        session, known, bad = parts[0], False, 0
+        try:
+            for _n, entry in transcript_entries(f, final=True):
+                if entry is None:
+                    bad += 1   # counted once the file reads as Copilot CLI's
+                    continue
+                known = known or entry.get("type") in ("session.start", "tool.execution_start")
+                if entry.get("type") != "tool.execution_start":
+                    continue
+                call = _copilot_call(entry)
+                if call is None:
+                    yield None
+                    continue
+                at, cid, tool, args = call
+                if at is not None and at.timestamp() < since_ts:
+                    continue
+                try:   # the same id and call again: a copy
+                    key = cid is not None and hashlib.sha256(json.dumps(
+                        [session, cid, tool, args], sort_keys=True, default=str).encode()).digest()
+                except (RecursionError, ValueError):   # arguments the encoder can't take: counted
+                    key = None
+                if key in seen:
+                    continue
+                if key:
+                    seen.add(key)
+                yield at, session, tool, args
+        except OSError as e:   # a read that fails (a line nested past what json.loads takes is malformed)
+            unreadable.append({"path": path, "error": f"cannot read: {type(e).__name__}: {e}"})
+            continue
+        finally:
+            f.close()
+        if not known:   # no event Copilot CLI writes: unreadable, not a clean session
+            unreadable.append({"path": path, "error": "no Copilot CLI session event in it"})
+            continue
+        yield from [None] * bad
+
+
+def _copilot_call(entry: dict):
+    """(time, call id, tool, args) of a Copilot CLI `tool.execution_start` event, None for one whose data isn't an
+    object, whose toolName isn't text or whose arguments aren't an object (absent arguments are none)."""
+    data = entry.get("data")
+    if not isinstance(data, dict) or not isinstance(data.get("toolName"), str):
+        return None
+    args = data.get("arguments")
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        return None
+    cid = data.get("toolCallId")
+    return (_entry_time(entry, "occurredAt") or _entry_time(entry), cid if isinstance(cid, str) else None,
+            data["toolName"], args)
 
 
 def _lenient(read, folder: str, unreadable: list):
@@ -736,11 +866,15 @@ READERS = {"claude": (default_root, "$CLAUDE_CONFIG_DIR/projects when it is set,
            "cline": (cline_roots, "$CLINE_SESSION_DATA_DIR, else $CLINE_DATA_DIR/sessions, else "
                      "~/.cline/data/sessions ($CLINE_DIR moves ~/.cline); and before 4.0, saoudrizwan.claude-dev/tasks "
                      "in VS Code's global storage", _cline),
-           "gemini": (gemini_root, "$GEMINI_CLI_HOME/.gemini/tmp when it is set, else ~/.gemini/tmp", _gemini),
+           "gemini": (gemini_roots, "$GEMINI_CLI_HOME/.gemini/tmp and $GEMINI_CLI_HOME/.cache/.gemini/tmp when "
+                      "GEMINI_CLI_HOME is set, else ~/.gemini/tmp and ~/.cache/.gemini/tmp", _gemini),
            "opencode": (opencode_root, "$XDG_DATA_HOME/opencode when it is set, else ~/.local/share/opencode "
                         "(opencode.db)", _opencode),
+           "kilo": (kilo_root, "$XDG_DATA_HOME/kilo when it is set, else ~/.local/share/kilo (kilo.db)", _kilo),
            "qwen": (qwen_root, "$QWEN_RUNTIME_DIR/projects when it is set, else $QWEN_HOME/projects, else "
-                    "~/.qwen/projects", _qwen)}
+                    "~/.qwen/projects", _qwen),
+           "copilot": (copilot_root, "$COPILOT_HOME/session-state when it is set, else ~/.copilot/session-state",
+                       _copilot)}
 
 
 def _defaults(default) -> list[str]:

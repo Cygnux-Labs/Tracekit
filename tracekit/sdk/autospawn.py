@@ -57,7 +57,7 @@ def _short(d):
     """`d`, or when its socket path is too long to bind (macOS caps socket paths at 104 bytes) a short dir of its own,
     /tmp/tk-<uid>.<12 hex of its path>: the same for every client and signer given `d`, and never another dir's (a
     side dir is `<dir>-<hex>`)."""
-    if not hasattr(socket, "AF_UNIX") or len(os.path.join(d, SOCK).encode()) <= 103:
+    if os.name == "nt" or not hasattr(socket, "AF_UNIX") or len(os.path.join(d, SOCK).encode()) <= 103:
         return d
     return f"/tmp/tk-{os.getuid()}.{hashlib.sha256(os.path.realpath(d).encode()).hexdigest()[:12]}"
 
@@ -81,9 +81,13 @@ def runtime_dir(create=True):
 
 def _private(d, create):
     """`d`, created 0700 with `create`, once it is a directory that is ours and private."""
-    if create:
-        os.makedirs(d, 0o700, exist_ok=True)
-    st = os.lstat(d)
+    try:
+        st = os.lstat(d)
+    except FileNotFoundError:
+        if not create:
+            raise
+        os.makedirs(d, 0o700, exist_ok=True)   # (does nothing to a path that is there: only a missing one is made)
+        st = os.lstat(d)
     if not stat.S_ISDIR(st.st_mode) or os.name == "posix" and (st.st_uid != os.getuid() or st.st_mode & 0o077):
         raise SignerUnavailable(f"{d} must be a directory owned by you with mode 0700 (chmod 700 {d}, or point "
                                 "TRACEKIT_RUNTIME_DIR at a folder you own)")

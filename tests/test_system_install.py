@@ -953,6 +953,29 @@ class ActionInputs(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "could not read file"):
                     mod.read_safe_summary(proof, ws)
 
+    def test_proof_mode_comment_posts_the_recomputed_card_under_the_ci_marker(self):
+        mod = self._load_comment_helper()
+        card = f"{mod.PROOF_MARKER}\n**Tracekit run proof** — Verified by CI against the pinned trust (`dev`): 3 tool calls.\n"
+        self.assertEqual(mod.render_proof_comment(card).split("\n", 1)[0], mod.MARKER)
+        self.assertNotIn(mod.PROOF_MARKER, mod.render_proof_comment(card))
+        long = mod.render_proof_comment(card + "x" * 70_000)
+        self.assertLessEqual(len(long), 65_536)
+        self.assertIn("Card truncated", long)
+        with tempfile.TemporaryDirectory() as temp:
+            posted = []
+            env = {"RUNNER_TEMP": temp, "TK_PROOF_PACKET": "packet", "TK_REPO": "example/demo", "TK_PR_NUMBER": "7",
+                   "TK_VERIFY_OUTCOME": "failure"}
+            with open(os.path.join(temp, "tracekit-verify.code"), "w", encoding="utf-8") as f:
+                f.write("1\n")
+            with mock.patch.object(mod, "upsert_comment", side_effect=lambda *a, **k: posted.append(a[2]) or ("created", 1)):
+                with open(os.path.join(temp, "tracekit-proof.md"), "w", encoding="utf-8") as f:
+                    f.write(card)
+                self.assertEqual(mod.main(env), 0)
+                os.unlink(os.path.join(temp, "tracekit-proof.md"))   # the packet could not be read at all: no card
+                self.assertEqual(mod.main(env), 0)
+        self.assertIn("Verified by CI against the pinned trust", posted[0])   # a failing gate still posts the card
+        self.assertIn("Tracekit CI verification: FAILED", posted[1])
+
     @unittest.skipUnless(os.name != "nt" and shutil.which("bash"),
                          "the composite action run block is exercised by Linux CI")
     def test_comment_step_upserts_verified_and_failed_against_fake_gh_api(self):

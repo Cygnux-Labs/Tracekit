@@ -21,12 +21,19 @@ or a local two-dot git range (`base..HEAD`) with no network.
 
     tracekit proof [RUN_ID ...] [--run RUN_ID ...] [--commits SPEC ...]
                    [--dev | --config signer.yaml | --data-dir DIR]
-                   [--log-vkey VKEY] [--tenant T] [--open] [--out FILE] [--json]
+                   [--log-vkey VKEY] [--tenant T] [--open] [--out FILE] [--json] [--fail-on LEVEL]
+
+The card grades six findings (Ask, Scope, Tests, People, Record, Policy), each present | partial | missing |
+inconclusive with a confidence and the record seqs it rests on. Exit 0: pass; 1: a run did not verify, or a finding at
+`--fail-on` or worse has medium confidence or higher or a check's last run failed (default: with `--packet` only what
+the proof says is wrong, `never` for the author's own card); 2: usage or read error.
 """
 import argparse
 import bisect
 import collections
 import functools
+import hashlib
+import hmac
 import html
 import io
 import json
@@ -37,8 +44,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from xml.etree import ElementTree
 
-from . import cli, findings_text, findings_v2, privacy, report, view
+from . import bundle_v2, cli, findings_text, findings_v2, privacy, report, taskfit, view
 from .core import one_line
 from .format import checkpoint
 from .policy2 import grammar
@@ -48,19 +56,32 @@ from .signer.rpc_schema import RPCError
 from .signer.service import signer_config
 from .storage.base import StorageCorrupt, StorageUnavailable
 from .verify import summary as verify_summary
-from .why.import_v2 import held_calls
-from .why.signed import EvidenceAlert, vault_content
+from .why.core import ts_seconds
+from .why.import_v2 import cite, held_calls
+from .why.signed import EvidenceAlert, opens, vault_content
 
 MARKER = "<!-- tracekit-proof -->"
 MAX_GROUP_CMDS = 5       # distinct commands shown per shell group; rest collapsed as "+N more"
 MAX_FILES = 12           # changed paths listed inline (matches view.py's named[:12])
 MAX_FINDINGS = 5         # text-check findings listed inline; rest summarised as "+N more"
+MAX_SOURCE = 64         # characters of an observed input's source the card shows
+MAX_SEQS = 50           # record seqs a finding keeps per run in its JSON
+MAX_SEQS_SHOWN = 6       # record seqs a finding names in the card
 MAX_COMMENT_CHARS = 65536  # GitHub pull request comment body limit
+FILE_WRITERS = frozenset(("Edit", "Write", "MultiEdit", "NotebookEdit"))
+CONFIDENCE = ("low", "medium", "high")
+# --fail-on LEVEL: the statuses that fail the gate (at medium confidence or higher)
+FAIL_ON = {"missing": {"missing"}, "partial": {"missing", "partial"},
+           "inconclusive": {"missing", "partial", "inconclusive"}, "never": set(), "default": set()}
 MAX_SCAN_RUNS = 50       # newest eligible runs scanned when matching --commits
 MAX_OVERLAP_HINTS = 3    # recent verified runs suggested on 0-match by workspace.effect overlap
 MIN_COMMIT_SHA = 7       # minimum hex prefix length for matching git commits
 CMD_WIDTH = report.CALL_WIDTH
-_HEX_SHA = re.compile(r"^[0-9a-fA-F]{7,40}$")
+# a call one of these rules fired on is never opened in a packet: its arguments hold what the rule is about
+SECRET_RULES = taskfit.SHORT_LIST["touching secrets or credentials, or sending them out"] | {"TK-S002", "TK-S003"}
+_SALT = re.compile(r"[0-9a-f]{64}")
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")   # characters XML 1.0 cannot carry
+_HEX_SHA =re.compile(r"^[0-9a-fA-F]{7,40}$")
 _GIT_COMMIT_LINE = re.compile(r"^\[(?:detached HEAD|[^\s\[\]]+)(?: \(root-commit\))? ([0-9a-fA-F]{7,40})\](?: |$)")
 _COMMIT_NONCREATE_OPTS = frozenset(("--dry-run", "--short", "--long", "--porcelain", "--null", "--help"))
 _GIT_INFO_OPTS = frozenset(("-h", "--help", "-v", "--version", "--html-path", "--man-path", "--info-path"))
@@ -111,11 +132,16 @@ def _home_regexes(path):
     return (re.compile(r"(?:(?<=file://)|(?<![A-Za-z0-9_./\\-]))/" + "/".join(segs) + _HOME_BOUND),)
 
 
+_ANY_HOME = re.compile(r"(?<![\w./\\:-])/(?:Users|home)/(?!Shared(?=/))[^/\s'\"`]+(?=/)")   # /Users/Shared is no one's
+
+
 def _strip_home(text):
-    """Replace your own qualifying home prefix (including alternate spellings of it) with `~`."""
+    """Replace a home prefix with `~`: your own (including alternate spellings of it) and any `/Users/<name>` or
+    `/home/<name>` (the author's, on a card CI recomputes). The content stays as signed in openings.json."""
     raw = os.path.expanduser("~")
     paths = (raw, os.path.realpath(raw)) if os.path.isabs(raw) else (raw,)
-    s = text
+    s = _ANY_HOME.sub("~", text)
+    s = s
     for h in sorted({os.path.normpath(p).rstrip("/\\") for p in paths}, key=len, reverse=True):
         for pat in _home_regexes(h):
             s = pat.sub("~", s)
@@ -160,8 +186,8 @@ def _tool_counts(counts):
 
 
 def _no_content_why(vault_status):
-    return {"alert": "vault content did not open its signed commitment",
-            "refused": "vault read refused"}.get(vault_status, "no retained content")
+    return {"alert": "vault content did not open its signed commitment", "refused": "vault read refused",
+            "packet": "not opened in the packet"}.get(vault_status, "no retained content")
 
 
 def _shell_group(cmd, fams):
@@ -217,15 +243,16 @@ def _select_runs(cfg, run_ids, tenant=None, include_open=False, wait_s=None, say
     return [pick[0][0]]
 
 
-def _read_vault(records, connect):
-    """Read vaulted content once for verified `records`: (opened_map, all_items, vault_status, detail)."""
+def _read_vault(records, connect, salts=None):
+    """Read vaulted content once for verified `records`: (opened_map, all_items, vault_status, detail). `salts`: a dict
+    that gets each opened item's salt by run_seq."""
     if connect is None:
         return {}, {}, "unavailable", None
     client = None
     try:
         client = connect()
         opened_map, all_items = {}, {}
-        for seq, body, opened in vault_content(client, records, "tracekit proof"):
+        for seq, body, opened in vault_content(client, records, "tracekit proof", salts=salts):
             all_items[seq] = (body, opened)
             if opened:
                 opened_map[seq] = body
@@ -286,9 +313,86 @@ def _extract_workspace(records, opened_vault):
     return {
         "source": "hook", "records": ws_records, "created": counts["created"], "modified": counts["modified"],
         "deleted": counts["deleted"], "total": sum(counts.values()) + extra_more, "more": extra_more,
-        "truncated": truncated, "paths_available": bool(by_path and unnamed == 0),
+        "truncated": truncated, "paths_available": bool(by_path and unnamed == 0), "unnamed": unnamed,
         "files": files[:MAX_FILES], "files_omitted": max(len(files) - MAX_FILES, 0),
     }
+
+
+_SEPARATORS = frozenset(("|", "||", "|&", ";", ";;", "&"))
+
+
+_SHELLS = frozenset(("sh", "bash", "zsh", "dash"))
+
+
+def _peeled(cmd):
+    """`(command, negated)`: `cmd` less a leading `!` (negated: its exit status is the opposite of the check's) and a
+    `sh -c '<command>'` wrapper, so the check inside is seen as one."""
+    try:
+        words = shlex.split(cmd)
+    except ValueError:
+        return cmd, False
+    negated = bool(words) and words[0] == "!"
+    words = words[negated:]
+    if len(words) == 3 and words[0] in _SHELLS and words[1] in ("-c", "-lc", "-ec"):
+        return _peeled(words[2])[0], negated
+    return (shlex.join(words) if negated else cmd), negated
+
+
+_RUNS_NOTHING = frozenset(("--collect-only", "--co", "--no-run", "--version", "--help", "-h", "--setup-plan",
+                           "--setup-only", "--markers", "--fixtures", "--fixtures-per-test", "--listTests",
+                           "--list-tests", "--dry-run", "--just-print", "--list", "-list", "--notest"))
+_HIDES_STATUS = frozenset(("--exit-zero", "--passWithNoTests", "--pass-with-no-tests", "--ignore-errors"))
+# an abbreviation argparse accepts of --collect-only, `go test -list=RE`, `--ignore=ALL` (ruff), pytest's options in the env
+_RUNS_NOTHING_RE = re.compile(r"^(?:--collect-o(?:n(?:l(?:y)?)?)?|-list=.*|--ignore=(?:.*,)?ALL(?:,.*)?"
+                              r"|PYTEST_ADDOPTS=.*(?:--collect-only|--co\b).*)$")
+_MAKE_I = re.compile(r"^-[A-Za-z]*i[A-Za-z]*$")
+_MAKE_N = re.compile(r"^-[A-Za-z]*n[A-Za-z]*$")
+_STATUS_ELSEWHERE = ("the command was piped on, followed by `||` or `;`, or run in the background, so its exit status "
+                     "is not the check's")
+
+
+def _status_hidden(cmd, args):
+    """Why the exit status a check's signed result carries is not the check's, or `""`: the command is piped on,
+    followed by `||` or `;` or `&`, spans several lines, runs in the background (its result comes at once), or is told
+    to run no test or to ignore failures (the listed flags: `pytest --collect-only`, `--version`, `make -n`, `make -i`,
+    `ruff check --exit-zero`, `cargo test --no-run`, `jest --passWithNoTests`, ...). A test selection that matches
+    nothing (`go test -run NoSuch`) is out of reach."""
+    if isinstance(args, dict) and args.get("run_in_background") or "\n" in cmd.strip():
+        return _STATUS_ELSEWHERE
+    try:
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        words = list(lex)
+    except ValueError:   # a quote that never closes: nobody can say where the check ends
+        return _STATUS_ELSEWHERE
+    if any(t in _SEPARATORS for t in words):
+        return _STATUS_ELSEWHERE
+    segments, cur = [], []
+    for t in words:   # `a && b`: each command's own words, so a flag of one is not another's
+        if t == "&&":
+            segments.append(cur)
+            cur = []
+        else:
+            cur.append(t)
+    for seg in [*segments, cur]:
+        line = _peeled(shlex.join(seg))[0]
+        if not {"test", "lint", "build"} & findings_text.command_facts(line)[0]:
+            continue   # `python --version && pytest`: the version call is no check
+        prog = next((w for w in seg if "=" not in w), "")
+        toks = list(seg)
+        if prog in _SHELLS and "-c" in seg[1:]:   # `sh -c 'pytest --co'`: the quoted command's words too
+            try:
+                toks += shlex.split(seg[seg.index("-c") + 1])
+            except (ValueError, IndexError):
+                return _STATUS_ELSEWHERE
+        make = os.path.basename(prog) == "make"
+        for i, t in enumerate(toks):
+            if (t in _RUNS_NOTHING or _RUNS_NOTHING_RE.match(t) or make and _MAKE_N.match(t)
+                    or t == "--ignore" and toks[i + 1:i + 2] == ["ALL"]):
+                return f"ran with {_code(t)}: runs no test"
+            if t in _HIDES_STATUS or make and _MAKE_I.match(t):
+                return f"ran with {_code(t)}: its exit status is not the check's"
+    return ""
 
 
 def _check_outcome(decision, result_rec, res_body, transcript_fail):
@@ -300,8 +404,10 @@ def _check_outcome(decision, result_rec, res_body, transcript_fail):
     return "passed"
 
 
-def _extract_commands_and_checks(records, all_vault):
-    """Group shell commands, count non-shell tools, and record test/lint/build outcomes (including redacted calls)."""
+def _extract_commands_and_checks(records, all_vault, packet=False):
+    """Group shell commands, count non-shell tools, and record test/lint/build outcomes (including redacted calls).
+    `packet`: a reviewer's packet opens shell calls and file writes only, so a call it did not open of a tool that is no
+    shell is an other tool, not an unread one."""
     folds, _ = held_calls(records)
     results_by_did = {r["event"]["data"]["decision_id"]: r for r in records
                       if r["event"]["type"] == "tool.result" and r["event"]["data"].get("decision_id")}
@@ -317,6 +423,7 @@ def _extract_commands_and_checks(records, all_vault):
     group_totals, other_tools, unreadable_tools, redacted_tools = (collections.Counter() for _ in range(4))
     shell_total = total_calls = redacted_calls = 0
     checks = {k: {"count": 0, "redacted": 0, "last": None} for k in ("test", "lint", "build")}
+    check_runs = []   # every check run in record order: its decision's run_seq, family and outcome
 
     for rec in records:
         e = rec["event"]
@@ -327,18 +434,21 @@ def _extract_commands_and_checks(records, all_vault):
         tool, decision = _clean(d.get("tool") or "unknown"), d.get("decision")
         item = all_vault.get(seq)
         if item is None:
-            (unreadable_tools if d.get("args_commitment") else other_tools)[tool] += 1
+            (unreadable_tools if d.get("args_commitment") and not (packet and d.get("tool") not in report.SHELL_TOOLS)
+             else other_tools)[tool] += 1
             continue
         body, opened = item
         is_redacted = not opened
         redacted_calls += int(is_redacted)
-        cmd = findings_text.shell_command(body)
+        # only a shell tool's command is a command: an MCP tool's `command` argument is not a test run
+        cmd = findings_text.shell_command(body) if d.get("tool") in report.SHELL_TOOLS else None
         if cmd is None:
             (redacted_tools if is_redacted else other_tools)[tool] += 1
             continue
 
         shell_total += 1
-        fams = findings_text.command_facts(cmd)[0]
+        inner, negated = _peeled(cmd)
+        fams = findings_text.command_facts(inner)[0]
         grp = _shell_group(cmd, fams)
         key = (cmd, is_redacted)
         groups[grp][key] += 1
@@ -351,11 +461,16 @@ def _extract_commands_and_checks(records, all_vault):
         res_body = res_item[0] if res_item is not None else None
         call_redacted = is_redacted or bool(res_item is not None and not res_item[1])
         outcome = _check_outcome(decision, rrec, res_body, transcript_fails.get(d.get("tool_use_id")))
+        why = (negated and "negated with `!`, so its exit status is the opposite of the check's"
+               or _status_hidden(cmd, body)) if outcome == "passed" else ""
+        if why:
+            outcome = "unknown"   # a pipe, `||`, `;`, `!`, a background run or a flag: the exit status isn't the check's
         for fam in ("test", "lint", "build"):
             if fam in fams:
                 checks[fam]["count"] += 1
                 checks[fam]["redacted"] += int(call_redacted)
                 checks[fam]["last"] = {"command": _short_cmd(cmd), "status": outcome, "redacted": call_redacted}
+                check_runs.append({"seq": seq, "fam": fam, "status": outcome, "why": why})
 
     grouped_list = [
         {"key": k, "label": label, "count": group_totals[k],
@@ -368,7 +483,7 @@ def _extract_commands_and_checks(records, all_vault):
         "total_calls": total_calls, "shell_total": shell_total, "redacted_calls": redacted_calls,
         "groups": grouped_list, "other_tools": dict(other_tools.most_common()),
         "unreadable_tools": dict(unreadable_tools.most_common()),
-        "redacted_tools": dict(redacted_tools.most_common()), "checks": checks,
+        "redacted_tools": dict(redacted_tools.most_common()), "checks": checks, "check_runs": check_runs,
     }
 
 
@@ -459,6 +574,15 @@ def _run_cmd(argv, cwd=None, timeout=30):
     return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False, timeout=timeout)
 
 
+def _git_says(args, cwd):
+    """The one-line answer of `git <args>` in `cwd`, or "" when git can't say (an older git, no repository, no git)."""
+    try:
+        proc = _run_cmd(["git", *args], cwd=cwd)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
 def _validate_range(spec):
     """Validate a two-dot git revision range like `base..HEAD` -> `(spec, merge_base_diff_spec)`.
 
@@ -500,35 +624,51 @@ def _parse_commit_tokens(commits):
 
 def _resolve_commits(commits=(), cwd=None):
     """Resolve `--commits` (explicit SHAs or local `git rev-list` two-dot ranges) to
-    `(commit_shas, changed_files, label)`. Never makes network requests or writes to git."""
+    `(commit_shas, changed_files, label, pr)` (`pr`: `_pr_info`). Never makes network requests or writes to git."""
     tokens = _parse_commit_tokens(commits)
-    shas, files = [], []
+    if _git_says(["rev-parse", "--show-object-format"], cwd) == "sha256":
+        raise ValueError("this repository uses SHA-256 object ids, which tracekit proof does not support yet "
+                         "(commit ids are read as 7-40 hex digits)")
+    shas, files, parents_of = [], [], {}   # `parents_of`: each commit in full -> its parents
     for kind, tok, diff_spec in tokens:
         if kind == "range":
             try:
-                proc = _run_cmd(["git", "rev-list", "--reverse", tok, "--"], cwd=cwd)
+                proc = _run_cmd(["git", "rev-list", "--reverse", "--parents", tok, "--"], cwd=cwd)
             except FileNotFoundError:
                 raise ValueError("git not found; pass explicit commit SHAs with --commits <sha>[,...]") from None
             except subprocess.TimeoutExpired:
                 raise ValueError(f"git rev-list {tok} timed out") from None
             if proc.returncode != 0:
                 err = one_line(proc.stderr or proc.stdout or f"exit {proc.returncode}")
+                if _git_says(["rev-parse", "--is-shallow-repository"], cwd) == "true":
+                    raise ValueError(f"commit range {tok!r}: the base isn't in this clone's history; fetch it "
+                                     f"(Actions: `fetch-depth: 0`) ({err})")
                 raise ValueError(f"git rev-list {tok!r} failed ({err})")
-            found = [ln.strip().lower() for ln in proc.stdout.split("\n") if _HEX_SHA.fullmatch(ln.strip())]
+            lines = [ln.lower().split() for ln in proc.stdout.split("\n") if ln.strip()]
+            found = [ln[0] for ln in lines if _HEX_SHA.fullmatch(ln[0])]
             if not found:
                 raise ValueError(f"commit range {tok!r} matched no commits")
             shas.extend(found)
+            parents_of.update({ln[0]: ln[1:] for ln in lines if _HEX_SHA.fullmatch(ln[0])})
             try:
-                diff = _run_cmd(["git", "-c", "core.quotepath=false", "diff", "--name-only", diff_spec, "--"], cwd=cwd)
+                diff = _run_cmd(["git", "-c", "core.quotepath=false", "diff", "--name-only", "--no-renames",
+                                 diff_spec, "--"], cwd=cwd)   # a rename is its old path deleted and its new one added
                 if diff.returncode == 0:
                     files.extend(ln.strip() for ln in diff.stdout.split("\n") if ln.strip())
             except (OSError, subprocess.TimeoutExpired):
                 pass
         else:
             shas.append(tok)
+            try:   # the commit in full, with its parents
+                one = _run_cmd(["git", "rev-list", "--parents", "-n", "1", tok, "--"], cwd=cwd).stdout.lower().split()
+                if one and _HEX_SHA.fullmatch(one[0]):
+                    parents_of[one[0]] = one[1:]
+                    shas[-1] = one[0]
+            except (OSError, subprocess.TimeoutExpired):
+                pass
             try:
                 diff = _run_cmd(["git", "-c", "core.quotepath=false", "diff-tree", "--no-commit-id",
-                                 "--name-only", "-r", "--root", tok, "--"], cwd=cwd)
+                                 "--name-only", "--no-renames", "-r", "--root", tok, "--"], cwd=cwd)
                 if diff.returncode == 0:
                     files.extend(ln.strip() for ln in diff.stdout.split("\n") if ln.strip())
             except (OSError, subprocess.TimeoutExpired):
@@ -537,7 +677,57 @@ def _resolve_commits(commits=(), cwd=None):
     files = list(dict.fromkeys(files))
     short = ", ".join(s[:7] for s in shas[:3]) + ("…" if len(shas) > 3 else "")
     label = f"commit {shas[0][:7]}" if len(shas) == 1 else f"{len(shas)} commits ({short})"
-    return shas, files, label
+    return shas, files, label, _pr_info(files, _commit_times(shas, cwd), shas, cwd, parents_of)
+
+
+def _without_packet(pr, packet_dir):
+    """`pr` less the packet's own directory: the files the packet is committed as are not the agent's work."""
+    rel = _rel(os.path.abspath(packet_dir), pr["top"]) if pr else None
+    if rel:
+        pr["files"] = [f for f in pr["files"] if not (_norm_rel(f) == rel or _norm_rel(f).startswith(rel + "/"))]
+        pr["packet"] = rel
+    return pr
+
+
+def _ignored(pr, paths):
+    """The `paths` (repository-relative) git ignores or that lie in the packet's directory: what a run writes beside the
+    work (a cache, a build directory), never the PR's."""
+    paths = [p for p in paths if p]
+    skip = {p for p in paths if pr.get("packet") and (p == pr["packet"] or p.startswith(pr["packet"] + "/"))}
+    rest = [p for p in paths if p not in skip]
+    if rest:
+        try:
+            out = subprocess.run(["git", "check-ignore", "-z", "--stdin"], cwd=pr["cwd"], input="\0".join(rest) + "\0",
+                                 capture_output=True, text=True, check=False, timeout=30).stdout
+            skip |= {p for p in out.split("\0") if p}
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return skip
+
+
+def _pr_info(files, times, shas, cwd, parents_of=None):
+    """What the card compares runs with: the PR's changed `files`, the commits' `times`, its commits `shas` (the last is
+    the head), the repository's top directory (where relative paths start) and `places`: the commits where a run's work
+    on this PR happened, the base (a parent of the range's first commit, outside the range) and each commit of the range;
+    `root`: the range holds a first commit, so a look before any commit (`(initial)`) saw it."""
+    parents_of = parents_of or {}
+    places = {*shas, *(p for ps in parents_of.values() for p in ps if p not in parents_of)}
+    try:
+        top = _run_cmd(["git", "rev-parse", "--show-toplevel"], cwd=cwd).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        top = ""
+    return {"files": files, "times": times, "shas": shas, "head": shas[-1], "cwd": cwd, "places": places,
+            "bases": sorted(places - set(shas)),
+            "root": any(not ps for ps in parents_of.values()), "top": os.path.realpath(top) if top else None}
+
+
+def _commit_times(shas, cwd):
+    """The commit times (seconds since the epoch) of `shas`, or [] when git can't say."""
+    try:
+        proc = _run_cmd(["git", "show", "-s", "--format=%ct", *shas, "--"], cwd=cwd)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return [int(ln) for ln in proc.stdout.split() if ln.isdigit()] if proc.returncode == 0 else []
 
 
 def _result_texts(body):
@@ -813,27 +1003,43 @@ def _norm_rel(path):
     return p.rstrip("/")
 
 
-def _overlapping_files(ws_paths, pr_files):
-    """Repo-relative `pr_files` matched by any opened `workspace.effect` path on a path-segment boundary."""
-    norm_ws = [_norm_rel(p) for p in ws_paths if p]
-    if not norm_ws:
-        return []
-    hits = []
-    for pf in pr_files:
-        npf = _norm_rel(pf).lstrip("/")
-        if not npf:
-            continue
-        suffix = "/" + npf
-        if any(w == npf or w.endswith(suffix) for w in norm_ws):
-            hits.append(npf)
-    return list(dict.fromkeys(hits))
+def _rel(path, top):
+    """The repository-relative path of `path` as a run recorded it (relative already, or absolute under the repository's
+    `top`), or None for one outside the repository, one with `..` in it or one `top` cannot place."""
+    p = _norm_rel(path)
+    if not p:
+        return None
+    if os.path.isabs(p):
+        real = os.path.realpath(p)
+        if not top or not (real == top or real.startswith(top + os.sep)):
+            return None
+        p = os.path.relpath(real, top).replace(os.sep, "/")
+    return None if ".." in p.split("/") else p
 
 
-def _match_runs_by_commits(r, cp, size, trust, target_shas, pr_files, match_label, tenant=None,
-                           include_open=False, connect=None, config=None, data_dir=None,
-                           max_runs=MAX_SCAN_RUNS, say=None):
-    """Scan up to `max_runs` newest eligible runs for `target_shas`; fail closed on verification failures,
-    0 matches, or >1 matches."""
+def _overlapping_files(ws_paths, pr):
+    """The PR's files that any opened `workspace.effect` path names exactly, by repository-relative path."""
+    names = {_rel(p, pr["top"]) for p in ws_paths if p}
+    return [f for f in dict.fromkeys(_norm_rel(f) for f in pr["files"]) if f in names]
+
+
+class Unverified(ValueError):
+    """A run the card would rest on failed verification: exit 1, not a usage or read error."""
+
+
+def _review(records, rep):
+    """(view.review of a verified run's records, each held call's outcome)."""
+    outcomes = {}
+    return view.review(records, rep, "verified", outcomes), outcomes
+
+
+def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, tenant=None,
+                           connect=None, config=None, data_dir=None, max_runs=MAX_SCAN_RUNS, say=None):
+    """Scan up to `max_runs` newest eligible runs for the ones that are this PR's work: placed at its base or commits by
+    their signed looks (`_positioned`; a run whose looks carry no `head` by the commit its own output names) and wrote a
+    PR file. Fails closed on verification failures. One run naming a commit of the range is the match; with none, every
+    placed run that wrote a PR file is linked (`{"files": [keys], "scan": ...}`); with none of those it fails closed
+    too. A run placed at the PR's commits that wrote none of its files is listed through `say`, never linked."""
     ordered = sorted(
         ((run["seqs"][-1], key) for key, run in r.runs.items()
          if key[1] != SIGNER_RUN[1] and (tenant is None or key[0] == tenant)),
@@ -842,58 +1048,67 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr_files, match_labe
     if not ordered:
         raise ValueError("no runs in store yet")
 
-    to_scan, skipped_open, capped = [], 0, False
-    if include_open:
-        to_scan = ordered[:max_runs]
-        capped = len(ordered) > max_runs
-    else:
-        for idx, (last_seq, key) in enumerate(ordered):
-            kinds, _, _ = cli._run_state(r, key)
-            if "run.final" not in kinds:
-                skipped_open += 1
-                continue
-            to_scan.append((last_seq, key))
-            if len(to_scan) == max_runs:
-                capped = idx + 1 < len(ordered)
-                break
+    # a run still open is scanned too (it is this PR's work if its looks say so): a packet is refused for it (build)
+    to_scan, capped = ordered[:max_runs], len(ordered) > max_runs
 
-    scanned_verified = skipped_uncovered = vault_unreadable = vault_unavailable = 0
-    failed_runs, matches, overlaps = [], [], []
+    scanned_verified = skipped_uncovered = skipped_open = vault_unreadable = vault_unavailable = 0
+    failed_runs, matches, overlaps, others = [], [], [], []
 
     for last_seq, (key_tenant, run_id) in to_scan:
         seqs = r.runs[(key_tenant, run_id)]["seqs"]
         covered = bisect.bisect_left(seqs, size)
         if not cp or covered == 0:
             skipped_uncovered += 1
+            skipped_open += not {"run.final", "run.closing"} & cli._run_state(r, (key_tenant, run_id))[0]
             continue
         rep, code, _, records = view.check(r, key_tenant, run_id, cp[1], trust)
         if code != 0:
             failed_runs.append(run_id)
             continue
         scanned_verified += 1
-        rv = view.review(records, rep, "verified", {})
-        opened_vault, all_vault, vault_status, vault_msg = _read_vault(records, connect)
+        rv, outcomes = _review(records, rep)
+        salts = {}
+        opened_vault, all_vault, vault_status, vault_msg = _read_vault(records, connect, salts)
         if vault_status != "ok":
             vault_unreadable += 1
             if vault_status == "unavailable":
                 vault_unavailable += 1
             continue
         hits, unmatched = _match_commits(_extract_run_commits(records, opened_vault), target_shas)
-        if hits:
+        me = {"records": records, "opened": opened_vault, "salts": salts}
+        placed = _positioned(me, pr)
+        if not _heads(records) and hits:   # a harness whose looks say no `head` (only Claude Code's does): as before, by
+            placed = True                  # the commit its own output names; a packet can't be made of it (build)
+        wrote = placed and _wrote_pr_file(me, pr)
+        if placed and not wrote:   # at the PR's commits, but wrote none of its files: listed, never added silently
+            others.append({"run_id": run_id, "state": rv["state"], "agent": _clean(rv["agent"] or "agent"),
+                           "why": "wrote none of the PR's files"})
+        elif hits and wrote:
             matches.append({
                 "key": (key_tenant, run_id), "first_seq": seqs[0], "last_seq": last_seq, "covered": covered,
                 "agent": _clean(rv["agent"] or "agent"), "state": rv["state"],
                 "hits": hits, "unmatched": unmatched,
-                "rep": rep, "records": records, "rv": rv, "opened_vault": opened_vault,
-                "all_vault": all_vault, "vault_status": vault_status, "vault_msg": vault_msg,
+                "rep": rep, "records": records, "rv": rv, "outcomes": outcomes, "opened_vault": opened_vault,
+                "all_vault": all_vault, "vault_status": vault_status, "vault_msg": vault_msg, "salts": salts,
             })
-        elif pr_files:
-            ov = _overlapping_files(_extract_opened_ws_paths(records, opened_vault), pr_files)
-            if ov:
+        elif wrote or pr["files"]:
+            ov = _overlapping_files(_extract_opened_ws_paths(records, opened_vault), pr)
+            if ov or wrote:   # a run is linked by where it worked; one that only names a PR path is a hint
+                written, strong = _pr_files_written(me, pr) if wrote else (set(), set())
                 overlaps.append({
                     "run_id": run_id, "agent": _clean(rv["agent"] or "agent"), "state": rv["state"],
-                    "overlap": ov, "last_seq": last_seq,
+                    "overlap": ov, "last_seq": last_seq, "key": (key_tenant, run_id), "tied": wrote,
+                    "written": written, "strong": strong,
                 })
+
+    # per PR file, the strongest evidence links: a run placed only at the base, whose content isn't in the PR, is a
+    # fallback for the files no in-range or content-matched run wrote; otherwise it is listed, never added
+    strong_files = set().union(*(o["strong"] for o in overlaps))
+    for o in [o for o in overlaps if o["tied"] and o["written"] and not o["strong"] and o["written"] <= strong_files]:
+        overlaps.remove(o)
+        others.append({"run_id": o["run_id"], "state": o["state"], "agent": o["agent"],
+                       "why": f"at the PR's base; its last write of {_clean(', '.join(sorted(o['written'])[:3]))} is not "
+                              "what any commit of the PR holds, and another run's is"})
 
     where = report.store_flags(config, data_dir, public=True)
     tflag = f" --tenant {shlex.quote(tenant)}" if tenant else ""
@@ -903,18 +1118,20 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr_files, match_labe
                  "(refusing to ignore runs whose records cannot be verified):"]
         for fid in failed_runs:
             lines.append(f"  - {fid} (inspect with: tracekit proof{where}{tflag} --run {shlex.quote(fid)})")
-        raise ValueError("\n".join(lines))
+        raise Unverified("\n".join(lines))
 
     if scanned_verified == 0:
         notes = []
-        if skipped_open:
-            notes.append(f"{skipped_open} open run{'s' * (skipped_open != 1)} skipped (pass --open to include)")
         if skipped_uncovered:
             notes.append(f"{skipped_uncovered} uncovered run{'s' * (skipped_uncovered != 1)} skipped (no checkpoint yet)")
         if capped:
             notes.append(f"scan stopped at {max_runs} newest eligible runs")
         tail = f" ({'; '.join(notes)})" if notes else ""
-        raise ValueError(f"no verified runs available to match {match_label}{tail}; pass --run ID to inspect a run")
+        why = ("; the run is still open: finish the session first, since the agent's own session can't write its packet "
+               "before it ends, or pass --run ID to inspect a run" if skipped_open else
+               "; a closed run is waiting for its checkpoint: wait a few seconds and rerun, or pass --run ID to inspect "
+               "a run" if skipped_uncovered else "; pass --run ID to inspect a run")
+        raise ValueError(f"no verified runs available to match {match_label}{tail}{why}")
 
     if vault_unavailable == scanned_verified:
         raise ValueError("cannot match commits: dev signer content vault is unavailable "
@@ -924,13 +1141,11 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr_files, match_labe
                          "(enable content retention or pass --run ID)")
 
     scan_stats = {
-        "scanned_verified": scanned_verified, "skipped_open": skipped_open,
+        "scanned_verified": scanned_verified,
         "skipped_uncovered": skipped_uncovered, "capped": capped,
         "vault_unreadable": vault_unreadable,
     }
     caveats = []
-    if skipped_open:
-        caveats.append(f"{skipped_open} open run{'s' * (skipped_open != 1)} skipped (pass --open to include)")
     if capped:
         caveats.append(f"scan stopped at {max_runs} newest eligible runs (older runs not scanned)")
     if skipped_uncovered:
@@ -938,6 +1153,9 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr_files, match_labe
     if vault_unreadable:
         caveats.append(f"{vault_unreadable} verified run{'s' * (vault_unreadable != 1)} had unreadable vault content")
 
+    for o in others[:MAX_OVERLAP_HINTS] if say else ():   # at the PR's commits, but nothing of the PR: never added silently
+        say(f"also at this PR's base or commits, not included: run {o['run_id'][:12]} ({o['agent']}, {o['state']}; "
+            f"{o['why']}); pass --run {o['run_id'][:12]} to include it")
     if len(matches) == 1:
         if say and caveats:
             say("; ".join(caveats))
@@ -957,11 +1175,15 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr_files, match_labe
             lines.append(f"Note: {'; '.join(caveats)}.")
         raise ValueError("\n".join(lines))
 
+    if any(o["tied"] for o in overlaps):   # runs whose work is in the PR's files; one that only names the path is not
+        if say and caveats:
+            say("; ".join(caveats))
+        return {"files": [o["key"] for o in sorted(overlaps, key=lambda o: o["last_seq"]) if o["tied"]],
+                "scan": scan_stats}
+
     scan_desc = (f"scanned the {scanned_verified} newest verified runs (cap {max_runs})" if capped else
                  f"scanned {scanned_verified} verified run{'s' * (scanned_verified != 1)}")
     notes = [scan_desc]
-    if skipped_open:
-        notes.append(f"{skipped_open} open run{'s' * (skipped_open != 1)} skipped (pass --open to include)")
     if skipped_uncovered:
         notes.append(f"{skipped_uncovered} uncovered run{'s' * (skipped_uncovered != 1)} skipped (no checkpoint yet)")
     if vault_unreadable:
@@ -969,7 +1191,8 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr_files, match_labe
     header = f"no verified run matched {match_label} ({'; '.join(notes)})."
     if overlaps:
         overlaps.sort(key=lambda o: (-len(o["overlap"]), -o["last_seq"]))
-        lines = [header, "Recent verified runs with overlapping hook-reported workspace files (pass --run ID to select one):"]
+        lines = [header, "Recent verified runs with overlapping hook-reported workspace files, none of whose looks saw "
+                 "this PR's base or commits (pass --run ID to name one yourself):"]
         for cand in overlaps[:MAX_OVERLAP_HINTS]:
             shown_f = ", ".join(_clean(p) for p in cand["overlap"][:4])
             if len(cand["overlap"]) > 4:
@@ -982,34 +1205,44 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr_files, match_labe
 
 def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_bundle=None,
           connect=None, config=None, data_dir=None, wait_s=None, say=None,
-          commits=(), repo_dir=None, max_scan_runs=MAX_SCAN_RUNS):
+          commits=(), repo_dir=None, max_scan_runs=MAX_SCAN_RUNS, inputs=None, packet_out=None, open_prompts=False):
     """Build the structured proof report for one or more runs from signer config `cfg`.
 
     Verifies every selected run first (`view.check`). A run that fails verification or has no checkpoint covering it
-    returns only its verdict fields (never its records or vault content).
+    returns only its verdict fields (never its records or vault content). `packet_out`: also write the reviewer's
+    packet (`_write_packet`) there once every run verified; `open_prompts` adds the prompts to its openings.
     """
-    matching = bool(commits)
-    if matching and run_ids:
-        raise ValueError("pass either --run / RUN_ID or --commits, not both")
-    if matching:
+    if packet_out and connect is None:
+        raise ValueError("cannot write a packet without retained content "
+                         "(--config and --data-dir do not read the content vault; use --dev with the dev signer running)")
+    matching = bool(commits) and not run_ids   # runs named with --run are the author's choice: --commits then gives the PR
+    if commits:
         _parse_commit_tokens(commits)
     if matching and connect is None:
         raise ValueError("cannot match commits without retained content "
                          "(--config and --data-dir do not read the content vault; use --dev with the dev signer running, or pass --run ID)")
 
     vkeys, trust_note = view.store_trust(cfg, log_vkey)
-    match_meta = None
+    match_meta, pr = None, None
     if matching:
-        target_shas, pr_files, match_label = _resolve_commits(commits=commits, cwd=repo_dir)
+        target_shas, _, match_label, pr = _resolve_commits(commits=commits, cwd=repo_dir)
+        if packet_out:
+            _without_packet(pr, packet_out)
         if not include_open:
             cli.recent_runs(cfg, tenant=tenant, wait_s=wait_s, say=say)
         keys = None
     else:
         keys = _select_runs(cfg, run_ids, tenant=tenant, include_open=include_open, wait_s=wait_s, say=say)
+        link = {"by": "run", "strength": "weak", "why": "named by the author; nothing ties it to a PR"} if run_ids else \
+            {"by": "newest", "strength": "weak", "why": "the newest finished run; nothing ties it to a PR"}
+        if commits:   # --run with --commits: the runs are named, the PR is the range; the content decides how strong
+            pr = _resolve_commits(commits=commits, cwd=repo_dir)[3]
+            if packet_out:
+                _without_packet(pr, packet_out)
         if out_bundle and len(keys) > 1:
             raise ValueError("--out writes one bundle; omit --out when passing multiple --run ids")
 
-    results = []
+    results, graded = [], []
     with tempfile.TemporaryDirectory(prefix="tk-proof-") as tmp:
         trust = view.write_trust(os.path.join(tmp, "trust.json"), vkeys, cfg.get("witnesses") or ())
         r = view.reader(cfg)
@@ -1030,18 +1263,25 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
             cached_match = None
             if matching:
                 cached_match = _match_runs_by_commits(
-                    r, cp, size, trust, target_shas, pr_files, match_label, tenant=tenant,
-                    include_open=include_open, connect=connect, config=config, data_dir=data_dir,
-                    max_runs=max_scan_runs, say=say)
-                keys = [cached_match["key"]]
-                match_meta = {
-                    "by": "commits",
-                    "commits": target_shas,
-                    "matched_commits": cached_match["hits"],
-                    "unmatched_commits": cached_match["unmatched"],
-                    "source": _MATCH_SOURCE,
-                    "scan": cached_match["scan"],
-                }
+                    r, cp, size, trust, target_shas, pr, match_label, tenant=tenant,
+                    connect=connect, config=config, data_dir=data_dir, max_runs=max_scan_runs, say=say)
+                if "files" in cached_match:
+                    keys = cached_match["files"]
+                    match_meta = {"by": "position", "commits": target_shas, "scan": cached_match["scan"],
+                                  "source": "its signed looks saw the PR's base or a commit of its range"}
+                    link = {"by": "position", "strength": "strong", "why": match_meta["source"]}
+                    cached_match = None
+                else:
+                    keys = [cached_match["key"]]
+                    match_meta = {
+                        "by": "commits",
+                        "commits": target_shas,
+                        "matched_commits": cached_match["hits"],
+                        "unmatched_commits": cached_match["unmatched"],
+                        "source": _MATCH_SOURCE,
+                        "scan": cached_match["scan"],
+                    }
+                    link = {"by": "commits", "strength": "strong", "why": _MATCH_SOURCE}
 
             for key_tenant, run_id in keys:
                 seqs = r.runs[(key_tenant, run_id)]["seqs"]
@@ -1055,9 +1295,10 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                 tmp_bundle = os.path.join(tmp, f"{run_id}.tkb") if out_bundle else None
                 if cached_match is not None and cached_match["key"] == (key_tenant, run_id) and not tmp_bundle:
                     rep, records = cached_match["rep"], cached_match["records"]
-                    rv = cached_match["rv"]
+                    rv, outcomes = cached_match["rv"], cached_match["outcomes"]
                     opened_vault, all_vault = cached_match["opened_vault"], cached_match["all_vault"]
-                    vault_status, vault_msg = cached_match["vault_status"], cached_match["vault_msg"]
+                    vault_status, vault_msg, salts = (cached_match["vault_status"], cached_match["vault_msg"],
+                                                      cached_match["salts"])
                 else:
                     rep, code, _, records = view.check(r, key_tenant, run_id, cp[1], trust, out=tmp_bundle)
                     if code != 0:
@@ -1066,12 +1307,14 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                                         "failure": _failure_summary(rep, code)})
                         continue
                     if cached_match is not None and cached_match["key"] == (key_tenant, run_id):
-                        rv = cached_match["rv"]
+                        rv, outcomes = cached_match["rv"], cached_match["outcomes"]
                         opened_vault, all_vault = cached_match["opened_vault"], cached_match["all_vault"]
-                        vault_status, vault_msg = cached_match["vault_status"], cached_match["vault_msg"]
+                        vault_status, vault_msg, salts = (cached_match["vault_status"], cached_match["vault_msg"],
+                                                          cached_match["salts"])
                     else:
-                        rv = view.review(records, rep, "verified", {})
-                        opened_vault, all_vault, vault_status, vault_msg = _read_vault(records, connect)
+                        rv, outcomes = _review(records, rep)
+                        salts = {}
+                        opened_vault, all_vault, vault_status, vault_msg = _read_vault(records, connect, salts)
 
                 written_bundle = None
                 if out_bundle and tmp_bundle and os.path.exists(tmp_bundle):
@@ -1081,7 +1324,6 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                     shutil.move(tmp_bundle, out_bundle)
                     written_bundle = os.path.basename(out_bundle)
 
-                prompt, prompt_state = _extract_prompt(records, opened_vault, all_vault)
                 short_id = run_id[:12]
                 bundle_label = written_bundle or f"run-{short_id}.tkb"
                 where = report.store_flags(config, data_dir, public=True)
@@ -1091,20 +1333,9 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                 author_cmds.append(f"tracekit signer trust{where} -o trust.json")
 
                 entry = {
-                    "run_id": run_id, "short_id": short_id, "tenant": key_tenant, "verdict": "verified",
-                    "integrity": rv["integrity"], "assurance": rv["assurance"],
-                    "assurance_label": _assurance_label(rv), "same_user": rv["same_user"],
-                    "anchoring": rv["anchoring"], "agent": _clean(rv["agent"] or "agent"), "state": rv["state"],
-                    "records": rv["records"], "uncovered": len(seqs) - covered,
-                    "decisions": {k: rv["decisions"].get(k, 0) for k in ("allow", "flag", "ask", "deny")},
-                    "total_calls": sum(rv["decisions"].values()), "holds": dict(rv["holds"]),
-                    "permissions": dict(rv["permissions"]), "gaps": dict(rv["gaps"]),
-                    "gap_words": rv.get("gap_words", {}), "total_gaps": sum(rv["gaps"].values()),
-                    "prompt": prompt, "prompt_state": prompt_state,
-                    "commands": _extract_commands_and_checks(records, all_vault),
-                    "workspace": _extract_workspace(records, opened_vault),
-                    "said_vs_did": _extract_said_vs_did(records, all_vault, vault_status),
-                    "vault": {"status": vault_status, "detail": vault_msg}, "bundle": written_bundle,
+                    **_entry(run_id, key_tenant, rv, len(seqs) - covered, records, opened_vault, all_vault,
+                             vault_status, vault_msg),
+                    "bundle": written_bundle,
                     "verify_commands": {
                         "reviewer": [f"tracekit verify {shlex.quote(bundle_label)} --trust <the base branch's trust.json>"],
                         "author": author_cmds,
@@ -1115,6 +1346,33 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                     entry["unmatched_commits"] = list(cached_match["unmatched"])
                     entry["target_commit_count"] = len(target_shas)
                 results.append(entry)
+                graded.append(_graded(run_id, records, opened_vault, entry, rv, outcomes, salts))
+            if packet_out:
+                if len(graded) != len(results) or not graded:
+                    raise Unverified("no packet written: a run did not verify")
+                if len({x["tenant"] for x in results}) > 1:
+                    raise ValueError("a packet holds the runs of one tenant; pass --tenant")
+                if pr:
+                    elsewhere = [g["run_id"] for g in graded if not _positioned(g, pr)]
+                    if elsewhere:
+                        raise ValueError(f"no packet written: run {', '.join(x[:12] for x in elsewhere)} is not this PR's "
+                                         "work as its signed looks show (none saw the PR's base or a commit of its range: "
+                                         "another repository's run, or one whose app doesn't record the repository "
+                                         "position yet; only Claude Code's hook does). A packet holds only runs CI can "
+                                         "place")
+                still_open = [f"{x['run_id'][:12]} ({x['agent']})" for x in results if x["state"] != "final"]
+                if still_open and not include_open:
+                    closed = [x["run_id"][:12] for x in results if x["state"] == "final"]
+                    raise ValueError(
+                        f"no packet written: run {', '.join(still_open)} is still open. If it is another session, "
+                        + (f"leave it out: pass --run {' --run '.join(closed)} (the closed runs) with the same --commits" if closed else
+                           "wait for it to finish, or name the runs you mean with --run")
+                        + "; if it is the session you are in, finish it first. Or pass --open to write it with the run "
+                          "open, which a reviewer's gate fails")
+                card = _write_packet(packet_out, r, cp[1], trust, graded, results[0]["tenant"], pr,
+                                     connect, open_prompts)
+                for line in _ci_would_fail(card) if say else ():
+                    say(f"the reviewer's CI will fail this packet: {line}")
         finally:
             r.close()
 
@@ -1122,7 +1380,884 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
            "label": "an author-side summary, not evidence", "runs": results}
     if match_meta is not None:
         doc["match"] = match_meta
+    if pr and graded:   # linked by where the work happened; a run named with --run that was elsewhere is no PR's
+        foreign = [g["run_id"] for g in graded if not _positioned(g, pr)]
+        link = ({"by": link["by"], "strength": "weak", "why": f"run{'s' * (len(foreign) != 1)} "
+                 f"{', '.join(x[:12] for x in foreign)}: none of its looks saw the PR's base or a commit of its range "
+                 "(another repository's, or its app doesn't record the repository position yet): the commit its own "
+                 "output names, or the author's naming it, is all that ties it to this PR"} if foreign else
+                {"by": link["by"], "strength": "strong", "why": _packet_link(graded, pr)["why"]})
+    doc["link"] = link
+    doc["findings"] = _grade(graded, [r for r in results if r["verdict"] != "verified"], pr, link)
+    if inputs is not None:
+        inputs.extend(graded)
     return doc
+
+
+def _sources(records):
+    """What a run's record was captured from: the sources of its observed inputs, the hook's workspace scan, the
+    transcript."""
+    return sorted({str(x["event"]["data"].get("source")) for x in records if x["event"]["type"] == "input.observed"}
+                  | {"hook workspace scan" for x in records if x["event"]["type"] == "ext"
+                     and (x["event"].get("data") or {}).get("name") == "workspace.effect"}
+                  | {"transcript" for x in records if x["event"]["type"] == "model.exchange"})
+
+
+def _entry(run_id, tenant, rv, uncovered, records, opened_vault, all_vault, vault_status, vault_msg):
+    """One verified run's summary (the card's per-run section), from its verified `records` and the content read for
+    them. `vault_status` "packet": that content is the openings of a reviewer's packet, nothing more."""
+    prompt, prompt_state = _extract_prompt(records, opened_vault, all_vault)
+    packet = vault_status == "packet"
+    return {
+        "run_id": run_id, "short_id": run_id[:12], "tenant": tenant, "verdict": "verified",
+        "integrity": rv["integrity"], "assurance": rv["assurance"],
+        "assurance_label": _assurance_label(rv), "same_user": rv["same_user"],
+        "anchoring": rv["anchoring"], "agent": _clean(rv["agent"] or "agent"), "state": rv["state"],
+        "records": rv["records"], "uncovered": uncovered,
+        "decisions": {k: rv["decisions"].get(k, 0) for k in ("allow", "flag", "ask", "deny")},
+        "total_calls": sum(rv["decisions"].values()), "holds": dict(rv["holds"]),
+        "permissions": dict(rv["permissions"]), "gaps": dict(rv["gaps"]),
+        "gap_words": rv.get("gap_words", {}), "total_gaps": sum(rv["gaps"].values()),
+        "prompt": prompt, "prompt_state": prompt_state,
+        "commands": _extract_commands_and_checks(records, all_vault, packet),
+        "workspace": _extract_workspace(records, opened_vault),
+        "said_vs_did": (_said_result("uncheckable", _no_content_why(vault_status)) if packet else
+                        _extract_said_vs_did(records, all_vault, vault_status)),
+        "vault": {"status": vault_status, "detail": vault_msg}, "sources": _sources(records),
+    }
+
+
+def _graded(run_id, records, opened, entry, rv, outcomes, salts):
+    """What `_grade` reads of one verified run. `salts`: run_seq -> the salt of each opened record, which opens the
+    digests of the files a workspace effect names."""
+    return {"run_id": run_id, "records": records, "opened": opened, "entry": entry, "review": rv, "outcomes": outcomes,
+            "folds": held_calls(records)[0], "commands": entry["commands"], "salts": salts}
+
+
+# The packet (docs/proof.md): `runs.tkb` (the linked runs' v2 bundle), `openings.json` (the content the findings use,
+# each with its record's salt) and `proof.json` (the author's card). A reviewer's CI verifies the bundle against the base
+# branch's trust.json, opens each opening against its record's signed commitment, and recomputes the card from those
+# alone: nothing in the packet is trusted unless it verifies.
+PACKET_RUNS, PACKET_OPENINGS, PACKET_CARD, PACKET_DIR = "runs.tkb", "openings.json", "proof.json", "runs"
+_CLAIM = {"missing": 0, "inconclusive": 1, "partial": 2, "present": 3}   # how much a finding's status claims
+
+
+def _field(e):
+    """What an opening of record `e` is called, or None for a record a packet does not open."""
+    if e["type"] == "ext" and (e.get("data") or {}).get("name") == "workspace.effect":
+        return "paths"
+    return {"policy.decision": "args", "input.observed": "prompt"}.get(e["type"])
+
+
+def _call_path(body):
+    return next((body[k] for k in ("file_path", "path", "notebook_path") if isinstance(body.get(k), str)), None) \
+        if isinstance(body, dict) else None
+
+
+_CACHE_DIRS = frozenset(("__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".hypothesis", ".tox", ".nox",
+                         ".ipynb_checkpoints"))
+
+
+def _in_cache(rel):
+    """Whether repository-relative `rel` lies in a tool's cache directory (what a test run writes beside the work)."""
+    return bool(rel) and not _CACHE_DIRS.isdisjoint(rel.split("/"))
+
+
+def _wanted(run, pr, open_prompts):
+    """The records of a verified run (`_graded`'s) a packet opens, which the author's vault has: every shell call's
+    command, except one a secret rule fired on; the call of a file-writing tool only when its path, relative to the
+    repository's top, is a PR file (its arguments are the content written, which the PR shows); a workspace effect only
+    when every path it names is a PR file or in a tool's cache directory (one salt opens every digest in the record, and
+    a small file's digest can be guessed: a test run's cache holds nothing to guess); a person's prompt only with
+    `open_prompts`. Tool output is never opened: a check's outcome is its signed
+    result's status."""
+    files = {_norm_rel(f) for f in pr["files"]} if pr else set()
+    top = pr["top"] if pr else None
+    out = []
+    for rec in run["records"]:
+        e, d = rec["event"], rec["event"].get("data") or {}
+        body = run["opened"].get(e["run_seq"])
+        if body is None:
+            continue
+        if e["type"] == "policy.decision":
+            if SECRET_RULES & set(d.get("rule_ids") or ()):
+                continue
+            path = _call_path(body)
+            if (d.get("tool") in report.SHELL_TOOLS and findings_text.shell_command(body) is not None) or (
+                    d.get("tool") in FILE_WRITERS and path and _rel(path, top) in files):
+                out.append(rec)
+        elif _field(e) == "paths":
+            paths = body.get("paths") if isinstance(body, dict) else None
+            if paths and all(isinstance(p, str) and (_rel(p, top) in files or _in_cache(_rel(p, top))) for p in paths):
+                out.append(rec)
+        elif open_prompts and view.is_person_prompt(d):
+            out.append(rec)
+    return out
+
+
+def _verify_openings(runs, openings):
+    """`(opened, dropped, salts)`: `opened` maps run_id -> {run_seq: content} for each opening of `openings` (the parsed
+    openings.json) that opens its record's signed commitment under its salt, `salts` the same for the salts; `dropped`
+    names each one that does not, with why. A salt opens its own record only, and a record is opened once."""
+    by_seq = {rid: {r["event"]["run_seq"]: r for r in recs} for rid, recs in runs.items()}
+    opened, dropped, salts = {}, [], {}
+    for o in openings if isinstance(openings, list) else []:
+        ok = isinstance(o, dict) and isinstance(o.get("run_id"), str) and type(o.get("run_seq")) is int
+        rid, seq = (o["run_id"], o["run_seq"]) if ok else (str(o)[:40], -1)
+        rec = by_seq.get(rid, {}).get(seq)
+        why = ("malformed" if not ok else "no such record in the verified runs" if rec is None else
+               "already opened" if seq in opened.get(rid, ()) else
+               "not a field of that record" if o.get("field") != _field(rec["event"]) else
+               "the record holds no commitment" if "commitment" not in cite(rec) else
+               "the salt is not 64 hex digits" if not (isinstance(o.get("salt"), str) and _SALT.fullmatch(o["salt"])) else
+               None if "content" in o and opens(rec, o["content"], o["salt"]) else
+               "the content does not open the record's signed commitment")
+        if why:
+            dropped.append({"run_id": rid, "run_seq": seq, "why": why})
+        else:
+            opened.setdefault(rid, {})[seq] = o["content"]
+            salts.setdefault(rid, {})[seq] = o["salt"]
+    return opened, dropped, salts
+
+
+def _packet_link(graded, pr):
+    """The link CI can recompute: by position. With the PR's range given, a run that is in the card was placed (one of its
+    signed looks saw the PR's base or a commit of the range), so the link is strong; with none, nothing ties the runs
+    to a PR. (A commit named in a run's own output is not re-checkable: tool output is not opened.)"""
+    if not pr:
+        return {"by": "packet", "strength": "weak", "why": "no PR range was given, so nothing ties the runs to this PR"}
+    return {"by": "position", "strength": "strong", "why": "each run's signed looks saw the PR's base or a commit of its "
+            "range (the hook's word)"}
+
+
+def _packet_card(runs, reps, openings, pr):
+    """The reviewer-side card of verified `runs` ({run_id: records}, `reps`: run_id -> the report of the bundle that
+    held it) and a packet's `openings`: graded from the records and the openings that open their commitments, nothing
+    else."""
+    opened, dropped, salts = _verify_openings(runs, openings)
+    graded, results = [], []
+    for run_id, records in runs.items():
+        rv, outcomes = _review(records, reps[run_id])
+        got = opened.get(run_id, {})
+        entry = {**_entry(run_id, None, rv, 0, records, got, {s: (c, True) for s, c in got.items()}, "packet", None),
+                 "bundle": None, "verify_commands": {}}
+        results.append(entry)
+        graded.append(_graded(run_id, records, got, entry, rv, outcomes, salts.get(run_id, {})))
+    foreign = []
+    if pr:   # a run none of whose looks saw the PR's base or commits is not this PR's: graded out, never shown
+        placed = [g for g in graded if _positioned(g, pr)]
+        foreign = [g["run_id"] for g in graded if g not in placed]
+        results = [x for x in results if x["run_id"] not in foreign]
+        graded = placed
+    packet = {"openings": sum(len(v) for v in opened.values()), "dropped": dropped, "claimed_more": [], "notes": [],
+              "foreign": foreign}
+    if not graded:
+        bad = [{"run_id": PACKET_RUNS, "short_id": PACKET_RUNS, "tenant": None, "verdict": "failed",
+                "integrity": "FAILED", "assurance": "none",
+                "failure": "no run in the packet worked on this PR (none of its looks saw the PR's base or a commit of "
+                           "its range): not this PR's work"}]
+        return {"marker": MARKER, "source": "packet", "trust": "the base branch's trust.json", "mode": "reviewer",
+                "label": "verified by CI against the pinned trust", "runs": bad, "link": None, "packet": packet,
+                "findings": _grade([], bad, pr, None)}
+    link = _packet_link(graded, pr)
+    return {"marker": MARKER, "source": "packet", "trust": "the base branch's trust.json", "mode": "reviewer",
+            "label": "verified by CI against the pinned trust", "runs": results, "link": link, "packet": packet,
+            "findings": _grade(graded, [], pr, link, dropped)}
+
+
+def _claimed_more(claimed, doc):
+    """What the author's `proof.json` card (`claimed`) says that the recomputed `doc` does not support."""
+    got = {f["id"]: f for f in doc["findings"]}
+    out = []
+    findings = claimed.get("findings") if isinstance(claimed, dict) else None
+    for f in findings if isinstance(findings, list) else []:
+        mine = got.get(f.get("id")) if isinstance(f, dict) and isinstance(f.get("id"), str) else None
+        status, conf = (f.get("status"), f.get("confidence")) if mine else (None, None)
+        if not (isinstance(status, str) and status in _CLAIM and isinstance(conf, str) and conf in CONFIDENCE):
+            continue
+        # a stronger status is more claimed; the confidence is compared only between findings of the same status
+        if _CLAIM[status] > _CLAIM[mine["status"]] or (
+                status == mine["status"] and CONFIDENCE.index(conf) > CONFIDENCE.index(mine["confidence"])):
+            out.append(f"{mine['title']}: the author's card says {status} ({conf}), CI's says "
+                       f"{mine['status']} ({mine['confidence']})")
+    link = claimed.get("link") if isinstance(claimed, dict) else None
+    if isinstance(link, dict) and link.get("strength") == "strong" and (doc.get("link") or {}).get("strength") != "strong":
+        out.append(f"Link: the author's card says strong, CI's says {(doc.get('link') or {}).get('strength') or 'none'}")
+    return out
+
+
+def _read_json(path):
+    """(parsed, None), or (None, why) when `path` is missing or not JSON."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f), None
+    except OSError as e:
+        return None, _clean(f"{os.path.basename(path)} could not be read ({e.strerror or type(e).__name__})")
+    except (ValueError, RecursionError):   # not JSON, not UTF-8, or nested past what Python can read
+        return None, f"{os.path.basename(path)} is not valid JSON"
+
+
+def _bundles(packet_dir):
+    """`(name, path)` of each bundle of the packet: `runs.tkb` (one run), else `runs/*.tkb` (several, one run each: a
+    run-set bundle holds every run of the tenant, which a packet of two runs must not hand over). ValueError when
+    there is none."""
+    single = os.path.join(packet_dir, PACKET_RUNS)
+    if os.path.isfile(single):
+        return [(PACKET_RUNS, single)]
+    many = os.path.join(packet_dir, PACKET_DIR)
+    found = sorted(n for n in os.listdir(many) if n.endswith(".tkb")) if os.path.isdir(many) else []
+    if not found:
+        raise ValueError(f"{packet_dir} holds no {PACKET_RUNS} and no {PACKET_DIR}/*.tkb")
+    return [(f"{PACKET_DIR}/{n}", os.path.join(many, n)) for n in found]
+
+
+def build_from_packet(packet_dir, trust, commits=(), repo_dir=None):
+    """The reviewer-side card of the packet in `packet_dir`: `runs.tkb` verified offline against the trust config
+    `trust` (a path), each opening verified against its record's signed commitment, and the card recomputed from those
+    alone. A bundle that does not verify gives a FAILED card and grades nothing. `commits`: the PR's range, as for the
+    author side (`base..head`), for the files it changed. Says so when `proof.json` claimed more than the records
+    support."""
+    from .why.import_v2 import bundle_records
+    pr = _without_packet(_resolve_commits(commits=commits, cwd=repo_dir)[3], packet_dir) if commits else None
+    runs, reps, bad = {}, {}, []
+    for name, path in _bundles(packet_dir):
+        try:
+            got, rep, code = bundle_records(path, trust)
+        except OSError as e:   # a directory, a file that cannot be read: a named failure, not a traceback
+            bad.append({"run_id": name, "short_id": name, "tenant": None, "verdict": "failed", "integrity": "FAILED",
+                        "assurance": "none", "failure": _clean(f"cannot read {name} ({e.strerror or type(e).__name__})")})
+            continue
+        if code != 0 or not got or any(rid in runs for rid in got):
+            why = (_failure_summary(rep, code) if code else "the bundle holds no run" if not got else
+                   "a run this packet already holds")
+            bad.append({"run_id": name, "short_id": name, "tenant": None, "verdict": "failed",
+                        "integrity": rep.integrity, "assurance": rep.assurance.split(";")[0], "failure": why})
+            continue
+        runs.update(got)
+        reps.update({rid: rep for rid in got})
+    if bad:
+        return {"marker": MARKER, "source": "packet", "trust": "the base branch's trust.json", "mode": "reviewer",
+                "label": "verified by CI against the pinned trust", "runs": bad, "link": None,
+                "findings": _grade([], bad, pr, None)}
+    openings, why = _read_json(os.path.join(packet_dir, PACKET_OPENINGS))
+    openings = (openings or {}).get("openings") if isinstance(openings, dict) else None
+    doc = _packet_card(runs, reps, openings, pr)
+    notes = doc["packet"]["notes"]
+    if openings is None:
+        notes.append(why or f"{PACKET_OPENINGS} holds no openings list: nothing was opened")
+    claimed, why = _read_json(os.path.join(packet_dir, PACKET_CARD))
+    if isinstance(claimed, dict) and isinstance(claimed.get("card"), dict):
+        doc["packet"]["claimed_more"] = _claimed_more(claimed["card"], doc)
+    else:
+        notes.append(why or f"{PACKET_CARD} is not a card")
+    return doc
+
+
+def _write_packet(out_dir, reader, note, trust, graded, tenant, pr, connect, open_prompts):
+    """Write the packet of the verified `graded` runs (one tenant) to `out_dir`. Reads each opening's content and salt
+    from the dev signer's vault (a signed `content.accessed` naming this purpose), exports the runs, and computes
+    `proof.json` from the exported records and these openings exactly as a reviewer's CI will. The packet is made in a
+    directory beside `out_dir` and moved in only when whole, so a failure leaves an earlier packet as it was. A run's
+    bundle is its own file (`runs/NNN.tkb` when there are several): a run-set bundle holds every run of the tenant."""
+    out_dir = os.path.abspath(out_dir)
+    os.makedirs(os.path.dirname(out_dir), exist_ok=True)
+    stage = tempfile.mkdtemp(prefix=".tk-packet-", dir=os.path.dirname(out_dir))   # nothing is in place until all is made
+    try:
+        card = _stage_packet(stage, reader, note, trust, graded, tenant, pr, connect, open_prompts)
+        os.makedirs(out_dir, exist_ok=True)
+        for stale in (PACKET_RUNS, PACKET_DIR):   # the layout of an earlier packet of this directory
+            old = os.path.join(out_dir, stale)
+            if os.path.isdir(old):
+                shutil.rmtree(old)
+            elif os.path.lexists(old):
+                os.unlink(old)
+        for name in sorted(os.listdir(stage)):
+            os.replace(os.path.join(stage, name), os.path.join(out_dir, name))
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    return card
+
+
+def _stage_packet(stage, reader, note, trust, graded, tenant, pr, connect, open_prompts):
+    from .why.import_v2 import bundle_records
+    runs, reps = {}, {}
+    if len(graded) > 1:
+        os.makedirs(os.path.join(stage, PACKET_DIR))
+    for i, g in enumerate(graded):
+        path = os.path.join(stage, PACKET_RUNS if len(graded) == 1 else f"{PACKET_DIR}/{i + 1:03d}.tkb")
+        bundle_v2.export(reader, tenant, g["run_id"], note, path)
+        got, rep, code = bundle_records(path, trust)
+        if code != 0:
+            raise ValueError(f"the exported bundle of run {g['run_id'][:12]} does not verify: {_failure_summary(rep, code)}")
+        runs.update(got)
+        reps.update({rid: rep for rid in got})
+    openings, client = [], None
+    try:
+        client = connect()
+        for g in graded:
+            want, salts = _wanted(g, pr, open_prompts), {}
+            by_seq = {r["event"]["run_seq"]: r for r in want}
+            for seq, content, opened in vault_content(client, want, "tracekit proof --packet-out", salts=salts):
+                if opened:
+                    openings.append({"run_id": g["run_id"], "run_seq": seq, "field": _field(by_seq[seq]["event"]),
+                                     "content": content, "salt": salts[seq]})
+    except (EvidenceAlert, RPCError, SignerUnavailable, Incompatible, OSError) as e:
+        raise ValueError(f"cannot write the packet's openings: {_clean(str(e))}") from None
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except OSError:
+                pass
+    card = _packet_card(runs, reps, openings, pr)
+    for name, doc in ((PACKET_OPENINGS, {"format": 1, "openings": openings}), (PACKET_CARD, {"format": 1, "card": card})):
+        bundle_v2.write_atomic(os.path.join(stage, name), json.dumps(doc, indent=1).encode("utf-8"))
+    return card
+
+
+def _ci_would_fail(card):
+    """The lines that say why the reviewer's CI will fail `card` (the packet's own card, computed as CI computes it), or
+    none when it passes."""
+    lines = [f"{f['title']}: {f['summary']}" + (
+        " (a command that carries a secret can't be opened: move the secret to an environment variable the shell "
+        "reads, or CI will mark Tests missing)" if f["id"] == "tests" and re.search(r"shell calls? not opened", f["summary"])
+        else "")
+        for f in card["findings"] if _fails(f, "default")]
+    return lines or ["the packet itself does not verify"] if failing(card) else []
+
+
+def _finding(fid, title, status, confidence, summary, seqs=(), **detail):
+    """One graded finding. `seqs`: (run_id, run_seq) of the signed records it rests on."""
+    by_run = {}
+    for rid, seq in seqs:
+        by_run.setdefault(rid, set()).add(seq)
+    return {"id": fid, "title": title, "status": status, "confidence": confidence, "summary": summary,
+            "seqs": {rid: sorted(s)[:MAX_SEQS] for rid, s in by_run.items()}, **detail}
+
+
+def _prompt_seqs(records):
+    return [r["event"]["run_seq"] for r in records
+            if r["event"]["type"] == "input.observed" and view.is_person_prompt(r["event"].get("data"))]
+
+
+def _written(run, top):
+    """`(changes, calls, writes, unnamed)` of a run (`_graded`'s), `top` the repository's top directory. `changes`: each
+    change an opened `workspace.effect` names, in record order, as {path, rel (repository-relative or None), op, commit
+    (its content digest's commitment), salt, ts, seq}; `calls`: `{rel: run_seq}` of the opened file-writing calls inside
+    the repository; `writes`: `(run_seq of the call, its files)` for each write the signed records show, opened or not
+    (an effect belongs to the call it was observed for, so a check's own side effects, such as a cache it wrote, come
+    after nothing; the files are repository-relative paths, None where a path is outside the repository, and the whole
+    is None where the paths were not opened); `unnamed`: effect records whose paths were not opened, `unopened` their
+    `(time, run_seq)`."""
+    changes, calls, writes, unnamed, unopened = [], {}, [], 0, []
+    decided = {(r["event"].get("data") or {}).get("tool_use_id"): r["event"]["run_seq"] for r in run["records"]
+               if r["event"]["type"] == "policy.decision"}
+    for rec in run["records"]:
+        e, d = rec["event"], rec["event"].get("data") or {}
+        if e["type"] == "ext" and d.get("name") == "workspace.effect" and isinstance(d.get("changes"), list):
+            kept = run["opened"].get(e["run_seq"])
+            paths = kept.get("paths") if isinstance(kept, dict) else None
+            named = isinstance(paths, list) and len(paths) == len(d["changes"])
+            if d["changes"]:
+                writes.append((decided.get(d.get("tool_call_id"), e["run_seq"]),
+                               [_rel(p, top) for p in paths if isinstance(p, str)] if named else None))
+            if named:
+                for p, c in zip(paths, d["changes"]):
+                    if isinstance(p, str) and p and isinstance(c, dict):
+                        changes.append({"path": p, "rel": _rel(p, top), "op": c.get("op"), "ts": e.get("ts"),
+                                        "commit": c.get("digest_commitment"), "salt": run["salts"].get(e["run_seq"]),
+                                        "seq": e["run_seq"]})
+            elif d["changes"]:
+                unnamed += 1
+                unopened.append((_ts(e), e["run_seq"]))
+        elif e["type"] == "policy.decision" and d.get("tool") in FILE_WRITERS and d.get("decision") != "deny":
+            p = _call_path(run["opened"].get(e["run_seq"]))
+            rel = _rel(p, top) if p else None
+            writes.append((e["run_seq"], [rel] if rel else None))   # a path that cannot be placed is an unsure write
+            if rel:
+                calls[rel] = e["run_seq"]
+    return changes, calls, writes, unnamed, unopened
+
+
+def _ts(event):
+    try:
+        return ts_seconds(event.get("ts"))
+    except ValueError:
+        return 0
+
+
+def _times(run):
+    """run_seq -> seconds since the epoch of each record of a run (0 for a time that cannot be read)."""
+    out = {}
+    for r in run["records"]:
+        try:
+            out[r["event"]["run_seq"]] = ts_seconds(r["event"].get("ts"))
+        except ValueError:
+            out[r["event"]["run_seq"]] = 0
+    return out
+
+
+def _blob(pr, commit, rel):
+    """The bytes `rel` has at `commit`, None when that commit has no such file, "?" when git can't say."""
+    cache = pr.setdefault("blobs", {})
+    if (commit, rel) not in cache:
+        try:
+            tree = _run_cmd(["git", "ls-tree", commit, "--", rel], cwd=pr["cwd"])
+            if tree.returncode != 0:
+                cache[commit, rel] = "?"
+            elif not tree.stdout.strip():
+                cache[commit, rel] = None
+            else:
+                blob = subprocess.run(["git", "show", f"{commit}:{rel}"], cwd=pr["cwd"], capture_output=True,
+                                      check=False, timeout=30)
+                cache[commit, rel] = blob.stdout if blob.returncode == 0 else "?"
+        except (OSError, subprocess.TimeoutExpired):
+            cache[commit, rel] = "?"
+    return cache[commit, rel]
+
+
+def _head_digest(pr, rel, commit=None):
+    """The `sha256:<hex>` digests a file's content at the PR's head (or `commit`) may have been written with, as a list:
+    as stored, with LF line endings and with CRLF ones (git stores LF where an agent on Windows wrote CRLF). None when
+    the commit has no such file, "?" when git can't say.
+    lean: only whole-file LF/CRLF is tried, not mixed endings, a changed final newline or any other filter; add a
+    variant here when a real checkout needs one."""
+    blob = _blob(pr, commit or pr["head"], rel)
+    if blob is None or blob == "?":
+        return blob
+    return ["sha256:" + hashlib.sha256(v).hexdigest()
+            for v in dict.fromkeys((blob, blob.replace(b"\r\n", b"\n"), re.sub(rb"\r?\n", b"\r\n", blob)))]
+
+
+def _content_matches(change, heads):
+    """Whether a run's last signed change of a file left content the PR has (`heads`: `_head_digest`'s): True, False, or
+    None when it cannot be told (no content digest, no salt, git can't say). The commitment is `HMAC(salt, digest)`,
+    opened with the salt of the record that holds it."""
+    if heads == "?":
+        return None
+    if heads is None:
+        return change["op"] == "deleted"
+    if change["op"] == "deleted":
+        return False
+    if not (change["commit"] and change["salt"]):
+        return None
+    try:
+        salt = bytes.fromhex(change["salt"])
+    except ValueError:
+        return None
+    return any(hmac.compare_digest(change["commit"], "hmac-sha256:" + hmac.new(salt, d.encode(), "sha256").hexdigest())
+               for d in heads)
+
+
+def _heads(records):
+    """The repository HEADs a run's signed looks saw (`head` of each ext workspace.effect): where its work happened."""
+    return {(r["event"].get("data") or {}).get("head") for r in records
+            if r["event"]["type"] == "ext" and (r["event"].get("data") or {}).get("name") == "workspace.effect"} - {None}
+
+
+def _wrote_pr_file(run, pr, strict=False):
+    """Whether a run (`_graded`'s, or its `records`, `opened` and `salts`) wrote a file the PR changes: a signed change
+    or an opened file-writing call of its path. `strict`: its last signed change of one has the content the PR's head has.
+    With no PR file list there is nothing to compare, so it did."""
+    files = {_norm_rel(f) for f in pr["files"]} - {""}
+    if not files:
+        return True
+    changes, calls = _written(run, pr["top"])[:2]
+    last = {c["rel"]: c for c in changes if c["rel"] in files}
+    if strict:
+        return any(_content_matches(c, _head_digest(pr, rel)) is True for rel, c in last.items())
+    return bool(last) or any(rel in files for rel in calls)
+
+
+def _pr_files_written(run, pr):
+    """`(written, strong)`: the PR files a placed run wrote, and those it wrote with the PR's own evidence: one of its
+    looks saw a commit of the range, or its last write of the file is content some commit of the range holds.
+    lean: the newest 50 commits of the range are compared; raise it when a real PR needs more."""
+    files = {_norm_rel(f) for f in pr["files"]} - {""}
+    changes, calls = _written(run, pr["top"])[:2]
+    last = {c["rel"]: c for c in changes if c["rel"] in files}
+    written = set(last) | (set(calls) & files)
+    if any(h.startswith(s) for h in _heads(run["records"]) for s in pr["shas"]):
+        return written, written
+    return written, {rel for rel, c in last.items()
+                     if any(_content_matches(c, _head_digest(pr, rel, s)) is True for s in pr["shas"][-50:])}
+
+
+def _ancestor(sha, base, pr):
+    """Whether commit `sha` is an ancestor of `base` in the PR's repository (git can't say, or `sha` is no commit: no)."""
+    if not _HEX_SHA.fullmatch(sha):
+        return False
+    try:
+        return _run_cmd(["git", "merge-base", "--is-ancestor", sha, base], cwd=pr["cwd"]).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _positioned(run, pr):
+    """Whether a run's work happened on this PR (`run`: `_graded`'s, or its `records`, `opened` and `salts`): one of its
+    signed looks saw the PR's base commit or a commit of its range (`pr["places"]`). A look before any commit (for a range
+    holding the repository's first commit) or at an ancestor of the base (the branch was rebased since) counts only
+    together with a last write of a PR file that has the head's content. Nothing else links a run to a PR: content is
+    shared across repositories and sessions (an empty file, a deleted one, `3.12`). The hook's word (the look's `head`);
+    a run whose looks carry none (an older hook, a walk outside git) cannot be placed."""
+    heads = _heads(run["records"])
+    if any(h.startswith(p) for h in heads for p in pr["places"]):   # a place may be a short SHA the author typed
+        return True
+    older = pr["root"] and "(initial)" in heads or any(_ancestor(h, b, pr) for h in sorted(heads)
+                                                       for b in pr.get("bases", ()))
+    return bool(older) and _wrote_pr_file(run, pr, strict=True)
+
+
+_FILE_EXTS = frozenset(("py", "js", "ts", "tsx", "jsx", "mjs", "cjs", "go", "rs", "rb", "java", "kt", "swift", "c", "h",
+                        "cc", "cpp", "hpp", "cs", "php", "sh", "bash", "sql", "md", "rst", "txt", "json", "yaml", "yml",
+                        "toml", "ini", "cfg", "lock", "xml", "html", "css", "scss", "vue", "svelte", "env", "csv", "ipynb"))
+
+
+def _named_files(text, extra_exts=()):
+    """The files a prompt names: a dotted word counts only as a file when its extension is a common one or one a PR file
+    has (`2.32.3`, `3.12` and `calc.add` are a version and a function)."""
+    fit = taskfit._prompt(text)
+    return sorted(n for n in fit["files"] | fit["paths"]
+                  if "." not in n or "/" in n or n.rsplit(".", 1)[1].lower() in _FILE_EXTS | set(extra_exts))
+
+
+def _ask_finding(runs):
+    """The request was captured: a person's prompt (the hook's trusted `<agent>:UserPromptSubmit`) or one a program sent
+    (`<agent>:sdk:UserPromptSubmit`, an SDK's own source of that name). A run with neither reports no prompts, which is
+    not a missing request: an SDK or framework run may simply not say."""
+    asked = [(r["run_id"], x["event"]["run_seq"], view.is_person_prompt(x["event"]["data"])) for r in runs
+             for x in r["records"] if x["event"]["type"] == "input.observed" and _is_prompt(x["event"].get("data"))]
+    if not asked:
+        return _finding("ask", "Ask", "inconclusive", "medium",
+                        "no prompt record was captured (an SDK or framework run may not report one)")
+    seqs = [(rid, seq) for rid, seq, _ in asked]
+    opened = sum(seq in r["opened"] for r in runs for rid, seq, _ in asked if rid == r["run_id"])
+    by_program = sum(not person for _, _, person in asked)
+    return _finding("ask", "Ask", "present", "high", f"{len(seqs)} signed prompt record{'s' * (len(seqs) != 1)}"
+                    + (f" ({by_program} sent by a program through an SDK)" if by_program else "") + "; "
+                    + ("text opened against its commitment" if opened else "text not opened"), seqs)
+
+
+def _is_prompt(data):
+    """A trusted observed input whose source names a prompt: the hook's, or a program's through an SDK."""
+    return (data or {}).get("trust") == "trusted" and str((data or {}).get("source") or "").endswith(":UserPromptSubmit")
+
+
+def _scope_finding(runs, pr):
+    """The PR's files against what the runs last wrote: a file counts as written by a run only when the run's last
+    signed change of it has the content digest the PR's head has (the content is what the run wrote); a run's file
+    outside the PR is listed, as is a PR file no run wrote."""
+    if pr is None:
+        return _finding("scope", "Scope", "inconclusive", "low", "no PR file list (pass --commits)")
+    files = list(dict.fromkeys(_norm_rel(f) for f in pr["files"] if _norm_rel(f)))
+    if not files:
+        return _finding("scope", "Scope", "inconclusive", "medium", "the PR changes no files")
+    inpr, last, calls, unnamed, outside, unop = set(files), {}, {}, 0, set(), {}
+    packet = all(r["entry"]["vault"]["status"] == "packet" for r in runs)
+    for r in runs:
+        changes, called, _, un, unop[r["run_id"]] = _written(r, pr["top"])
+        unnamed += un
+        for c in changes:
+            last[r["run_id"], c["rel"]] = c   # in record order: the last one stays
+            if c["rel"] not in inpr:
+                outside.add(c["rel"] or _norm_rel(c["path"]))
+        calls.update({f: (r["run_id"], s) for f, s in called.items()})
+    if not last and not calls:
+        if packet:
+            # a packet that names no file a run wrote does not show the PR is the run's work (a decoy run's packet)
+            return _finding("scope", "Scope", "missing", "medium", "the packet opens no file any run wrote, so nothing "
+                            "shows the PR's files are what a run wrote")
+        return _finding("scope", "Scope", "inconclusive", "medium",
+                        "no workspace effect or file-writing call path was opened, so what the runs wrote is unknown")
+    state, seqs, later = {}, [], {}
+    for f in files:
+        mine = [(rid, c) for (rid, rel), c in last.items() if rel == f]
+        if not mine:   # a file-writing call names it but no look has its content: written, not comparable
+            state[f] = "unchecked" if f in calls else "unwritten"
+            continue
+        verdicts = [_content_matches(c, _head_digest(pr, f)) for _, c in mine]
+        state[f] = "matched" if True in verdicts else "different" if False in verdicts else "unchecked"
+        if state[f] == "different":
+            later[f] = sum(k > (_ts({"ts": c["ts"]}), c["seq"]) for rid, c in mine for k in unop[rid])
+        seqs += [(rid, c["seq"]) for (rid, c), v in zip(mine, verdicts) if v]
+    by = {s: [f for f in files if state[f] == s] for s in ("matched", "different", "unchecked", "unwritten")}
+    named = sorted({n for r in runs for s in _prompt_seqs(r["records"]) if isinstance(r["opened"].get(s), str)
+                    for n in _named_files(r["opened"][s], {f.rsplit(".", 1)[1].lower() for f in files if "." in f})})
+    not_in_pr = [n for n in named if not any(f.lower().endswith(n.lower()) for f in files)]
+    status = ("present" if len(by["matched"]) == len(files) else "partial" if by["matched"] else
+              "inconclusive" if by["unchecked"] and not by["different"] else "missing")
+    conf = "high" if not unnamed and not by["unchecked"] else "medium"
+    bits = [f"{len(by['matched'])} of {len(files)} PR files hold what a run last wrote"]
+    after_ours = [f for f in by["different"] if later.get(f)]   # a record the packet does not open came after the write
+    for fs, words in (
+            ([f for f in by["different"] if f not in after_ours],
+             "{} is not what a run last wrote: it was changed after the agent's last write, by someone or something "
+             "else (check that change)"),
+            (after_ours, "{} is not what a run last wrote: a later call of the agent's own (a formatter, say) may have "
+                         "changed it"),
+            (by["unchecked"], "{} could not be compared (the run's record of it has no content digest)"),
+            (by["unwritten"], ("{} may be written by a run, not opened" + (" (the same look named other paths)"
+                                                                             if packet else ""))
+             if unnamed else "no run wrote {}")):
+        if fs:
+            bits.append(words.format(", ".join(_code(f) for f in fs[:MAX_FILES])))
+    if any(later.values()):
+        n = sum(later.values())
+        bits.append(f"{n} later record{'s' * (n != 1)} the packet does not open may be what changed it")
+    outside -= _ignored(pr, sorted(outside))
+    if outside:
+        bits.append(f"{len(outside)} file{'s' * (len(outside) != 1)} written outside the PR: "
+                    + ", ".join(_code(f) for f in sorted(outside)[:MAX_FILES]))
+    if unnamed:
+        bits.append(f"{unnamed} workspace record{'s' * (unnamed != 1)} not opened (naming files outside the PR)")
+    if not_in_pr:
+        bits.append("the ask names " + ", ".join(_code(f) for f in not_in_pr) + ", which the PR does not change")
+    return _finding("scope", "Scope", status, conf, "; ".join(bits), seqs, unwritten=by["unwritten"],
+                    different=by["different"], unchecked=by["unchecked"], outside=sorted(outside),
+                    named_not_in_pr=not_in_pr)
+
+
+def _unopened_shell(run):
+    """The run_seq of each signed decision of a shell tool with arguments committed to and no opened content: a call
+    whose command nobody can read, so a check may be among them. A call a secret rule fired on is left out of a packet on
+    purpose (its text is the secret), not held back."""
+    return [r["event"]["run_seq"] for r in run["records"]
+            if r["event"]["type"] == "policy.decision" and r["event"]["data"].get("args_commitment")
+            and not SECRET_RULES & set(r["event"]["data"].get("rule_ids") or ())
+            and r["event"]["data"].get("tool") in report.SHELL_TOOLS and r["event"]["run_seq"] not in run["opened"]
+            and r["event"]["run_seq"] not in run["folds"]]
+
+
+def _refs(seqs, limit=MAX_SEQS_SHOWN):
+    return ", ".join(map(str, seqs[:limit])) + (f", +{len(seqs) - limit} more" if len(seqs) > limit else "")
+
+
+def _tests_finding(runs, pr=None):
+    shell, unread, seqs, unopened, ukeys = 0, 0, [], [], []
+    files ={_norm_rel(f) for f in pr["files"]} if pr else None
+    checks, writes, unsure = [], [], []   # ((time, run_seq), fam, status); the key of a write that could touch a PR file
+    for r in runs:
+        cmds, at = r["commands"], _times(r)
+        shell += cmds["shell_total"]
+        unread += sum(cmds["unreadable_tools"].values()) + sum(cmds["redacted_tools"].values())
+        unopened += [(r["run_id"], s) for s in _unopened_shell(r)]
+        ukeys += [(at.get(s, 0), s) for s in _unopened_shell(r)]
+        for c in cmds["check_runs"]:
+            checks.append(((at.get(c["seq"], 0), c["seq"]), c["fam"], c["status"], c["why"]))
+            seqs.append((r["run_id"], c["seq"]))
+        for call, rels in _written(r, pr["top"] if pr else None)[2]:
+            key = (at.get(call, 0), call)
+            if files is None or rels is not None and files & set(rels):
+                writes.append(key)   # with no PR file list every write counts; else only a write of a PR file
+            elif rels is None:
+                unsure.append(key)   # a write whose files were not opened: it may be a PR file
+    ran, last_ok, last_why = {}, {}, {}
+    for key, fam, status, why in sorted(checks):   # the checks of every linked run, in the order they happened
+        ran.setdefault(fam, []).append(status)
+        last_why[fam] = why
+        if status == "passed":
+            last_ok[fam] = key
+    stale = [fam for fam, key in last_ok.items() if any(w > key for w in writes)]
+    doubt = [fam for fam, key in last_ok.items() if any(w > key for w in unsure)]
+    named = (f"{len(unopened)} shell call{'s' * (len(unopened) != 1)} not opened (records "
+             f"{_refs([s for _, s in unopened])}): a check may be among them") if unopened else ""
+    # a command left out of a packet is evidence held back unless a test the card shows ran after it: it could be the
+    # test that failed, or the write the checks never saw (a later lint proves neither). Only that, and a failed or
+    # unknown check, fails the default gate. The effects of an unopened call are no mark it is compared with.
+    last_test = max((k for k, fam, _, _ in checks if fam == "test"), default=None)
+    held_back = any(last_test is None or k > last_test for k in ukeys)
+    in_packet = bool(unopened) and all(r["entry"]["vault"]["status"] == "packet" for r in runs)
+    if not ran:
+        if shell and not unread:
+            return _finding("tests", "Tests", "missing", "medium", "shell calls were captured and no test, lint or build ran")
+        if in_packet:
+            return _finding("tests", "Tests", "missing", "medium", "no test, lint or build is visible in the packet; "
+                            f"{len(unopened)} shell call{'s' * (len(unopened) != 1)} not opened: a check may be among "
+                            "them", unopened, **({"gate": True} if held_back else {}))   # the records are the finding's own
+        if not unread:
+            return _finding("tests", "Tests", "inconclusive", "low", "no shell command ran, so no check could be seen")
+        return _finding("tests", "Tests", "inconclusive", "low", "no shell command was opened, so no check could be seen "
+                        f"({unread} call{'s' * (unread != 1)} with arguments not opened)")
+    last = {fam: st[-1] for fam, st in ran.items()}
+    word = ", ".join(f"{fam} {st}" for fam, st in last.items())
+    failed = [fam for fam, st in last.items() if st != "passed"]
+    if any(st == "unknown" for st in last.values()):
+        whys = dict.fromkeys(last_why[fam] for fam, st in last.items() if st == "unknown")
+        word += "; an outcome is unknown: " + "; ".join(whys)
+    if stale:
+        word += "; files were written after the last passing " + ", ".join(sorted(set(stale)))
+    if doubt:
+        word += ("; writes whose files were not opened came after the last passing " + ", ".join(sorted(set(doubt)))
+                 + " and may be PR files")
+    if unread:   # an unopened shell call may be a check that failed, or one that ran after these
+        word += "; " + (named or f"{unread} call{'s' * (unread != 1)} with arguments not opened")
+    gate = held_back and in_packet or any(st in ("failed", "unknown") for st in last.values())
+    if held_back and in_packet:   # no test is shown after the evidence held back: no claim that one passed
+        return _finding("tests", "Tests", "missing", "medium", "no test shown ran after the last command the packet "
+                        f"does not open: {named}; the checks the packet shows ran before it", seqs, last=last,
+                        stale=sorted(set(stale)), gate=True)
+    return _finding("tests", "Tests", "partial" if failed or stale else "present",
+                    "medium" if unread or doubt else "high", word + " (outcome is the signed result status)",
+                    seqs, last=last, stale=sorted(set(stale)), **({"gate": True} if gate else {}))
+
+
+def _people_finding(runs):
+    held = sum(r["entry"]["decisions"]["ask"] for r in runs)
+    kinds = collections.Counter()
+    answered = set()
+    for r in runs:
+        for a in r["review"]["approvals"]:
+            if a["tool_use_id"] in answered:
+                continue
+            answered.add(a["tool_use_id"])
+            kinds["an agent approver (model output)" if a["approver"].startswith("agent ") else
+                  "the run's own user (self-approved: the dev signer can't tell you from your agent)"
+                  if a["self_approved"] else "a person"] += 1
+    in_app = sum(n for r in runs for o, n in r["entry"]["holds"].items() if o.startswith("allowed by you in "))
+    if in_app:   # answered in the app's own prompt: the app's word, recorded in place of the signer's approval
+        kinds["the app's own prompt (its word)"] += in_app
+    unanswered = max(held - sum(kinds.values()), 0)
+    seqs = [(r["run_id"], s) for r in runs for s in _prompt_seqs(r["records"])[1:]]
+    after = len(seqs)   # each run's own first prompt is its ask, not a later prompt
+    bits = [f"{after} prompt{'s' * (after != 1)} after " + ("the first" if len(runs) == 1 else "each run's first")]
+    if held:
+        bits.append(f"{held} held call{'s' * (held != 1)}: " + ", ".join(
+            [f"{n} answered by {k}" for k, n in kinds.items()] + ([f"{unanswered} unanswered"] if unanswered else [])))
+    else:
+        bits.append("no held calls")
+    # an answer by the run's own user or in the app is a person's word as far as the record goes; an agent's, or none, is not
+    status = "partial" if kinds["an agent approver (model output)"] or unanswered else "present"
+    return _finding("people", "People", status, "high", "; ".join(bits), seqs, prompts_after_first=after,
+                    held=held, answered=dict(kinds), unanswered=unanswered)
+
+
+def _record_finding(runs, link, dropped=()):
+    gaps, uncovered, sources = collections.Counter(), 0, set()
+    for r in runs:
+        gaps.update(r["entry"]["gaps"])
+        uncovered += r["entry"]["uncovered"]
+        sources |= set(r["entry"]["sources"])
+    n = len(runs)
+    bits = [f"verified {n} run{'s' * (n != 1)}" + (f"; {sum(gaps.values())} gaps (" + ", ".join(
+        f"{_code(k)} {v}" for k, v in gaps.items()) + ")" if gaps else "; no gaps")]
+    if uncovered:
+        bits.append(f"{uncovered} newer records not covered by a checkpoint")
+    still_open = [r["run_id"][:12] for r in runs if r["entry"]["state"] != "final"]
+    if still_open:
+        bits.append(f"run{'s' * (len(still_open) != 1)} {', '.join(_code(x) for x in still_open)} still open when "
+                    "exported: what the agent did after is not in it")
+    if any(r["entry"]["same_user"] for r in runs):
+        bits.append("same-user signer")
+    bits.append(f"linked by {link['by']}" + (f" ({link['strength']})" if link["strength"] != "strong" else ""))
+    if dropped:
+        bits.insert(0, f"FAILED: {len(dropped)} opening{'s' * (len(dropped) != 1)} did not open "
+                       f"{'its' if len(dropped) == 1 else 'their'} signed commitment")
+    return _finding("record", "Record", "partial" if gaps or uncovered or dropped or still_open else "present", "high",
+                    "; ".join(bits),
+                    gaps=dict(gaps), sources=sorted(sources), **({"failed": True} if dropped else {}),
+                    **({"gate": True} if still_open else {}))
+
+
+def _policy_finding(runs):
+    by_rule, ended, ran_anyway = collections.Counter(), collections.Counter(), 0
+    seqs = []
+    for r in runs:
+        for rec in r["records"]:
+            e, d = rec["event"], rec["event"].get("data") or {}
+            if e["type"] == "policy.decision" and d.get("decision") in ("deny", "ask") and e["run_seq"] not in r["folds"]:
+                by_rule[(d["decision"], ", ".join(d.get("rule_ids") or ["no rule"]))] += 1
+                seqs.append((r["run_id"], e["run_seq"]))
+        ended.update(r["outcomes"].values())
+        ran_anyway += sum(" · ran anyway" in o for o in r["outcomes"].values()) \
+            + r["entry"]["permissions"].get("blocked · ran anyway", 0)
+    if not by_rule:
+        return _finding("policy", "Policy", "present", "high", "no call was denied or held")
+    rules = ", ".join(f"{'denied' if k == 'deny' else 'held'} by {_code(rule)} ({n})"
+                      for (k, rule), n in sorted(by_rule.items()))
+    ends = ", ".join(f"{n} {_code(o)}" for o, n in sorted(ended.items()))
+    return _finding("policy", "Policy", "partial" if ran_anyway else "present", "high",
+                    rules + (f"; holds ended: {ends}" if ends else "") + (f"; {ran_anyway} ran anyway" if ran_anyway else ""),
+                    seqs, rules={f"{k}:{rule}": n for (k, rule), n in sorted(by_rule.items())}, ended=dict(ended))
+
+
+def _grade(runs, bad, pr, link, dropped=()):
+    """The graded findings of the verified `runs` (dicts with `run_id`, `records`, `opened`, `entry`, `review`, `outcomes`,
+    `folds`, `commands`). Nothing is graded when any run failed to verify: the one finding says so."""
+    if bad:
+        why = "; ".join(f"{b['run_id'][:12]}: {b['failure']}" for b in bad)
+        return [_finding("record", "Record", "missing", "high", f"FAILED: {_clean(why)}", failed=True)]
+    scope, tests = _scope_finding(runs, pr), _tests_finding(runs, pr)
+    off = [f for k in ("different", "unchecked", "unwritten") for f in scope.get(k, ())]
+    if off and tests["status"] == "present":   # a passing check is no proof about content the PR's head does not hold
+        tests = {**tests, "status": "partial", "confidence": "medium", "summary": tests["summary"] + (
+            f"; the last passing check ran on content the PR's head doesn't hold ({_code(off[0])}"
+            + (f" and {len(off) - 1} more" if len(off) > 1 else "") + ": not what a run last wrote, or not written by one)")}
+    return [_ask_finding(runs), scope, tests, _people_finding(runs),
+            _record_finding(runs, link, dropped), _policy_finding(runs)]
+
+
+def _level(doc, fail_on):
+    """The gate's level: `fail_on` when given; else `default` for a card CI recomputed (it fails only on what the proof
+    says is wrong) and `never` for the author's own (`tracekit proof > proof.md && gh pr comment` keeps working: it fails
+    only on an unverified run)."""
+    return fail_on or ("default" if doc.get("mode") == "reviewer" else "never")
+
+
+def _fails(f, level):
+    """Whether finding `f` fails the gate at `level`. At `default`: a finding that says its record is wrong (`failed`) or
+    that evidence was held back or a check failed (`gate`, set by the finding: a check whose last run failed or whose
+    outcome is unknown, a command left out of the packet with no shown check after it, or a run still open when it was
+    exported). A stricter `--fail-on` adds a status at that level or worse, at medium confidence or higher."""
+    if level == "never":
+        return False
+    return bool(f.get("failed") or f.get("gate")
+                or level != "default" and f["status"] in FAIL_ON[level] and CONFIDENCE.index(f["confidence"]) >= 1)
+
+
+def failing(doc, fail_on=None):
+    """Whether `doc` fails the gate: a run that did not verify, or an opening that did not open its commitment (the
+    packet was changed), else a finding that `_fails` at the level (`--fail-on`, default `default` for the reviewer's
+    card, `never` for the author's)."""
+    if any(r["verdict"] != "verified" for r in doc["runs"]) or (doc.get("packet") or {}).get("dropped"):
+        return True
+    level = _level(doc, fail_on)
+    return any(_fails(f, level) for f in doc["findings"])
+
+
+def junit(doc, fail_on=None):
+    """JUnit XML of the findings, one testcase each: a failure where `failing` counts the finding, skipped where it is
+    inconclusive or low confidence, else a pass. The text is the finding's summary (for GitLab, Azure Pipelines,
+    Bitbucket and Jenkins)."""
+    level = _level(doc, fail_on)
+    suite = ElementTree.Element("testsuite", name="tracekit proof")
+    counts = collections.Counter()
+    for f in doc["findings"]:
+        case = ElementTree.SubElement(suite, "testcase", classname="tracekit.proof", name=f["title"])
+        text = _CONTROL.sub("", f"{f['status']} ({f['confidence']} confidence): {f['summary']}")
+        if f.get("failed") or _fails(f, level):
+            ElementTree.SubElement(case, "failure", message=text).text = text
+            counts["failures"] += 1
+        elif f["status"] == "inconclusive":
+            ElementTree.SubElement(case, "skipped", message=text)
+            counts["skipped"] += 1
+        else:
+            ElementTree.SubElement(case, "system-out").text = text
+    suite.set("tests", str(len(doc["findings"])))
+    suite.set("failures", str(counts["failures"]))
+    suite.set("skipped", str(counts["skipped"]))
+    return '<?xml version="1.0" encoding="UTF-8"?>\n' + ElementTree.tostring(suite, encoding="unicode") + "\n"
+
+
+def _findings_block(doc):
+    lines = ["**Findings**"]
+    for f in doc["findings"]:
+        refs = ""
+        if f["seqs"]:   # a record seq is a run's: with several runs each is named beside its run
+            many = len(f["seqs"]) > 1
+            refs = " (" + "; ".join(
+                (f"run {_code(rid[:12])}, " if many else "") + f"records {_refs(ss)}" for rid, ss in f["seqs"].items()) + ")"
+        lines.append(f"- **{f['title']}** — {f['status']} · {f['confidence']}: {f['summary']}{refs}")
+    return "\n".join(lines)
 
 
 def _redacted_note(cmds):
@@ -1135,9 +2270,9 @@ def _redacted_note(cmds):
 def _top_checks_phrase(run):
     """Short checks clause for the opening sentence."""
     cmds, vault_st = run["commands"], run["vault"]["status"]
-    has_unread = vault_st != "ok" or bool(cmds["unreadable_tools"])
+    has_unread = vault_st not in ("ok", "packet") or bool(cmds["unreadable_tools"])
     red_note = _redacted_note(cmds)
-    ran = [(name, cmds["checks"][k]["last"]["status"]) for k, name in (("lint", "lint"), ("build", "build"), ("test", "tests"))
+    ran =[(name, cmds["checks"][k]["last"]["status"]) for k, name in (("lint", "lint"), ("build", "build"), ("test", "tests"))
            if cmds["checks"][k]["count"] > 0]
     if not ran:
         if has_unread and run["total_calls"] > 0:
@@ -1175,11 +2310,12 @@ def _format_files_line(ws, vault_status):
     if ws["more"]:
         parts.append(f"+{ws['more']} more not listed")
     summary = ", ".join(parts) or "0 changes"
-    if ws["paths_available"] and ws["files"]:
+    if ws["files"]:   # the names that were opened are shown; the rest are said not to be
         listed = ", ".join(_code(f["path"]) for f in ws["files"]) + (f", +{ws['files_omitted']} more" if ws["files_omitted"] else "")
-        line = f"{summary} ({listed})"
+        line = f"{summary} ({listed}" + (f"; {ws['unnamed']} more record{'s' * (ws['unnamed'] != 1)} not opened "
+                                          f"— {_no_content_why(vault_status)}" if ws["unnamed"] else "") + ")"
     else:
-        line = f"{summary} (names kept privately — {_no_content_why(vault_status)})"
+        line = f"{summary} (names not shown — {_no_content_why(vault_status)})"
     return line + ("; hook scan was truncated" if ws["truncated"] else "")
 
 
@@ -1199,8 +2335,8 @@ def _format_check_line(label, info, red_note, has_unread):
     return f"- {label}: {badge} — {_code(last['command'])} ({tail})"
 
 
-def _render_single_run(run, heading=None):
-    """Render one run as Markdown lines."""
+def _render_single_run(run, heading=None, reviewer=False, tests=None):
+    """Render one run as Markdown lines. `reviewer`: a card CI recomputed from a packet (no said-against-did)."""
     if run["verdict"] != "verified":
         lead = f"### Run {_code(run['run_id'][:12])}\n\n" if heading else ""
         return f"{lead}**Tracekit run proof** — {run['verdict'].upper()} ({_code(run['run_id'][:12])}): {_code(run['failure'])}"
@@ -1213,12 +2349,19 @@ def _render_single_run(run, heading=None):
                  "file changes unknown (scan truncated)" if ws["total"] == 0 and ws["truncated"] else
                  f"{ws['total']} file{'s' * (ws['total'] != 1)} changed")
     open_note = " (run still open)" if run["state"] != "final" else ""
-    lead_note = "" if heading else " (an author-side summary, not evidence)"
+    lead_note = "" if heading or reviewer else " (an author-side summary, not evidence)"
+    said_bit = "" if reviewer else f", {_top_said_phrase(said)}"
+    # the headline agrees with the Tests finding, which sees every linked run and the packet's gaps
+    # (the author's own phrase says more about checks it could not read, so it yields only to a "partial" Tests)
+    checks_bit = (_top_checks_phrase(run) if not tests or tests["status"] == "present"
+                  or not reviewer and tests["status"] != "partial" else
+                  f"tests {tests['status']} (see Tests below)")
 
     lines = ([f"### {heading}", ""] if heading else []) + [
-        f"**Tracekit run proof**{lead_note} — Verified ({_code(run['assurance_label'])}){open_note}: "
+        f"**Tracekit run proof**{lead_note} — Verified{' by CI against the pinned trust' * reviewer} "
+        f"({_code(run['assurance_label'])}){open_note}: "
         f"{run['total_calls']} tool call{'s' * (run['total_calls'] != 1)} ({', '.join(call_bits)}), "
-        f"{files_bit}, {_top_checks_phrase(run)}, {_top_said_phrase(said)}.",
+        f"{files_bit}, {checks_bit}{said_bit}.",
         "",
         "**Asked:** " + (_code(run["prompt"]) if run["prompt_state"] == "shown" else
                          "not shown (redacted — commitment not opened)" if run["prompt_state"] == "redacted" else
@@ -1289,7 +2432,9 @@ def _render_single_run(run, heading=None):
         lines += ["**Policy & gaps:**", *attention, ""]
 
     # Said against did (rule title stays prose; every finding detail goes through _code())
-    if said["status"] == "clean":
+    if reviewer:
+        pass
+    elif said["status"] == "clean":
         lines.append("**Said against did:** No claim contradicted the record.")
     elif said["status"] == "no_messages":
         lines.append("**Said against did:** No model messages recorded to check.")
@@ -1324,20 +2469,28 @@ def _render_single_run(run, heading=None):
         f"<summary>Verify this run (<code>{html.escape(_clean(run['short_id']), quote=False)}</code> · "
         f"{run['records']} signed records{commit_note})</summary>",
         "",
-        "This comment is an author-side summary, not evidence.",
-        "",
-        "**Reviewer — verify the attached bundle against the base branch's `trust.json`:**",
-        "",
-        *_code_block(run["verify_commands"]["reviewer"]),
-        "",
-        "**Author — export this run's bundle and (once, for the base branch) its trust file:**",
-        *([f"(Bundle written to {_code(run['bundle'])}.)"] if run["bundle"] else []),
-        "",
-        *_code_block(run["verify_commands"]["author"]),
-        "",
+        *(["CI verified this run's signed records against the base branch's `trust.json`, and recomputed this card "
+           "from them and from the packet's openings that opened their signed commitments. Nothing the author wrote "
+           "in the packet was trusted." + (" The signer runs as the author's own user, so the records show that "
+                                           "nothing changed after signing, not that the author could not have "
+                                           "written them." if run["same_user"] else ""), ""] if reviewer else [
+            "This comment is an author-side summary, not evidence.",
+            "",
+            "**Reviewer — verify the attached bundle against the base branch's `trust.json`:**",
+            "",
+            *_code_block(run["verify_commands"]["reviewer"]),
+            "",
+            "**Author — export this run's bundle and (once, for the base branch) its trust file:**",
+            *([f"(Bundle written to {_code(run['bundle'])}.)"] if run["bundle"] else []),
+            "",
+            *_code_block(run["verify_commands"]["author"]),
+            "",
+        ]),
         f"- Agent: {_code(run['agent'])} ({_code(run['state'])})",
         f"- Integrity: {_code(run['integrity'])} · Assurance: {_code(run['assurance_label'])}",
         f"- Run ID: {_code(run['run_id'])}",
+        "- Captured from " + (", ".join(_code(s[:MAX_SOURCE]) for s in run["sources"]) or "tool calls only")
+        + "; it cannot see what happened outside the agent's hooks and the observed workspace",
         *([f"- Matched PR commit{'s' * (len(mc) != 1)}: {', '.join(_code(c) for c in mc)} ({_MATCH_SOURCE})"] if mc else []),
         *([f"- Matched {len(mc)} of {target_n} PR commits; not matched by any scanned run: "
            f"{', '.join(_code(c) for c in unmatched)}"] if unmatched else []),
@@ -1352,9 +2505,48 @@ def _omitted_note(count, kind):
 
 
 def _render_doc(doc, all_runs=None, dropped_runs=0):
-    runs = doc["runs"]
+    """The card: its first paragraph, then the graded findings, then each run's detail."""
+    head, _, rest = _render_runs(doc, all_runs, dropped_runs).partition("\n\n")
+    n = len((doc.get("packet") or {}).get("dropped") or ())
+    if n and all(r["verdict"] == "verified" for r in doc["runs"]):
+        head = head.replace(MARKER + "\n", f"{MARKER}\n**Tracekit run proof** — FAILED: {n} opening{'s' * (n != 1)} in the "
+                            "packet did not open the signed commitment of its record (listed below); the packet was "
+                            f"changed.\n\n", 1)
+    if dropped_runs:
+        note, _, rest = rest.partition("\n\n")
+        head += "\n\n" + note
+    if any(r["verdict"] != "verified" for r in doc["runs"]) or not doc.get("findings"):
+        return "\n\n".join(x for x in (head, rest, _packet_block(doc)) if x)   # a FAILED card says what in the packet did it
+    return "\n\n".join(x for x in (head, _findings_block(doc), _packet_block(doc), rest) if x)
+
+
+def _packet_block(doc):
+    """What CI found wrong with the author's packet: openings dropped, and claims `proof.json` made beyond the records."""
+    p, lines = doc.get("packet") or {}, []
+    if p.get("dropped"):
+        lines += [f"**{len(p['dropped'])} opening{'s' * (len(p['dropped']) != 1)} dropped** (nothing was graded from "
+                  f"{'it' if len(p['dropped']) == 1 else 'them'}):",
+                  *(f"- run {_code(d['run_id'][:12])}, record {d['run_seq']}: {_clean(d['why'])}" for d in p["dropped"][:MAX_FINDINGS]),
+                  *([f"- +{len(p['dropped']) - MAX_FINDINGS} more"] if len(p["dropped"]) > MAX_FINDINGS else [])]
+    if p.get("foreign"):
+        lines += [f"**{len(p['foreign'])} run{'s' * (len(p['foreign']) != 1)} in the packet {'is' if len(p['foreign']) == 1 else 'are'} "
+                  "not this PR's work** (none of its looks saw the PR's base or a commit of its range; graded out, and its "
+                  "commands are not shown):",
+                  *(f"- run {_code(rid[:12])}" for rid in p["foreign"][:MAX_FINDINGS])]
+    if p.get("claimed_more"):
+        lines += ["**The author's `proof.json` and CI's card differ** (CI's is graded from the verified records; "
+                  "the author's says more):",
+                  *(f"- {_clean(c)}" for c in p["claimed_more"])]
+    if p.get("notes"):
+        lines += ["**Packet notes:**", *(f"- {_clean(n)}" for n in p["notes"])]
+    return "\n".join(lines)
+
+
+def _render_runs(doc, all_runs, dropped_runs):
+    runs, reviewer = doc["runs"], doc.get("mode") == "reviewer"
+    tests = next((f for f in doc.get("findings") or () if f["id"] == "tests"), None)
     if len(runs) == 1 and not dropped_runs:
-        return MARKER + "\n" + _render_single_run(runs[0])
+        return MARKER + "\n" + _render_single_run(runs[0], reviewer=reviewer, tests=tests)
     header_runs = all_runs if all_runs is not None else runs
     bad = [r for r in header_runs if r["verdict"] != "verified"]
     if bad:
@@ -1364,14 +2556,16 @@ def _render_doc(doc, all_runs=None, dropped_runs=0):
         ])
     total_calls = sum(r["total_calls"] for r in header_runs)
     total_files = sum(r["workspace"]["total"] for r in header_runs)
-    lines = [MARKER, f"**Tracekit run proof ({len(header_runs)} runs)** (an author-side summary, not evidence) — "
+    who = "verified by CI against the pinned trust" if reviewer else "an author-side summary, not evidence"
+    lines = [MARKER, f"**Tracekit run proof ({len(header_runs)} runs)** ({who}) — "
              f"All {len(header_runs)} runs verified ({total_calls} tool calls, {total_files} file changes across runs).", ""]
     if dropped_runs:
         lines += [_omitted_note(dropped_runs, "run"), ""]
     for i, r in enumerate(runs):
         if i:
             lines += ["", "---", ""]
-        lines.append(_render_single_run(r, heading=f"Run {_code(r['short_id'])} ({_code(r['agent'])})"))
+        lines.append(_render_single_run(r, heading=f"Run {_code(r['short_id'])} ({_code(r['agent'])})",
+                                        reviewer=reviewer, tests=tests))
     return "\n".join(lines)
 
 
@@ -1451,7 +2645,7 @@ def main(argv=None):
     ap.add_argument("--run", dest="runs", action="append", default=[], metavar="RUN_ID",
                     help="run id to summarise (repeatable for multi-run PRs)")
     ap.add_argument("--commits", action="append", default=[], metavar="SPEC",
-                    help="match a verified run to commit SHA(s) (comma-separated or repeatable) or a local two-dot git range like origin/main..HEAD (fails closed if 0 or >1 runs match)")
+                    help="the PR's commit SHA(s) (comma-separated or repeatable) or a local two-dot git range like origin/main..HEAD: links the runs whose signed workspace looks saw the PR's base or one of its commits and that wrote a PR file (others at those commits are listed on stderr, `--run` includes one); fails closed when none is placed")
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--dev", action="store_true", help="the same-user dev signer's store (the default)")
     g.add_argument("--config", help="signer.yaml: read its store (reads no content vault)")
@@ -1461,23 +2655,58 @@ def main(argv=None):
     ap.add_argument("--open", action="store_true", help="allow runs that are still open (for default selection or --commits matching)")
     ap.add_argument("--out", metavar="FILE", help="also export the verified .tkb bundle to FILE (single run only)")
     ap.add_argument("--json", action="store_true", help="print the summary as one JSON object")
+    ap.add_argument("--fail-on", choices=[k for k in FAIL_ON if k != "default"], default=None, metavar="LEVEL",
+                    help="also exit 1 when a finding of this status or worse has medium confidence or higher: missing, "
+                         "partial, inconclusive; never: no finding fails it. Default: with --packet (the reviewer's CI) "
+                         "only what the proof says is wrong fails it (a run that fails to verify, a packet that was "
+                         "changed, a check that failed or whose outcome is unknown, a command left out with no shown "
+                         "check after it, a run still open when exported); otherwise (the author's card) only an unverified run. "
+                         "Exit 2: usage or read error")
+    ap.add_argument("--junit", metavar="FILE", help="also write the findings as JUnit XML, one testcase each")
+    ap.add_argument("--packet-out", metavar="DIR", help="author side: also write the packet a reviewer's CI checks "
+                    f"({PACKET_RUNS}, {PACKET_OPENINGS}, {PACKET_CARD}) to DIR")
+    ap.add_argument("--open-prompts", action="store_true", help="with --packet-out: open the person's prompts too "
+                    "(by default only shell commands, workspace paths and the paths of PR files written are opened)")
+    ap.add_argument("--packet", metavar="DIR", help="reviewer side: verify the packet in DIR offline against --trust "
+                    "and print the card CI recomputed (takes --commits BASE..HEAD, --fail-on, --json, --junit)")
+    ap.add_argument("--trust", metavar="FILE", help="with --packet: the trust.json the base branch pins "
+                    "(`tracekit signer trust -o trust.json`)")
     a = ap.parse_args(argv)
+    if a.packet and not a.trust:
+        ap.error("--packet needs --trust trust.json")
+    if a.trust and not a.packet:
+        ap.error("--trust goes with --packet")
+    if a.open_prompts and not a.packet_out:
+        ap.error("--open-prompts goes with --packet-out")
+    if a.packet and (a.runs or a.run_ids or a.packet_out or a.out or a.config or a.data_dir or a.tenant or a.log_vkey
+                     or a.open):
+        ap.error("--packet reads the packet only: it takes --commits, --fail-on, --json and --junit")
 
     dev = not (a.config or a.data_dir)
-    if dev and os.environ.get("TRACEKIT_SIGNER"):
+    if dev and not a.packet and os.environ.get("TRACEKIT_SIGNER"):
         print(f"tracekit proof: TRACEKIT_SIGNER names {os.environ['TRACEKIT_SIGNER']}, but proof reads the dev "
               "signer's store: for a configured signer pass --config signer.yaml", file=sys.stderr)
     try:
-        doc = build(signer_config(a.config, a.data_dir), run_ids=[*a.runs, *a.run_ids], tenant=a.tenant,
-                    log_vkey=a.log_vkey, include_open=a.open, out_bundle=a.out,
-                    connect=report.running if dev else None, config=a.config, data_dir=a.data_dir,
-                    say=lambda s: print(f"tracekit proof: {s}", file=sys.stderr),
-                    commits=a.commits)
+        if a.packet:
+            doc = build_from_packet(a.packet, a.trust, commits=a.commits)
+        else:
+            doc = build(signer_config(a.config, a.data_dir), run_ids=[*a.runs, *a.run_ids], tenant=a.tenant,
+                        log_vkey=a.log_vkey, include_open=a.open, out_bundle=a.out,
+                        connect=report.running if dev else None, config=a.config, data_dir=a.data_dir,
+                        say=lambda s: print(f"tracekit proof: {s}", file=sys.stderr),
+                        commits=a.commits, packet_out=a.packet_out, open_prompts=a.open_prompts)
     except (OSError, ValueError, StorageCorrupt, StorageUnavailable) as e:
         print(f"tracekit proof: {e}", file=sys.stderr)
-        return 1
+        return 1 if isinstance(e, Unverified) else 2
+    if a.junit:
+        try:
+            with open(a.junit, "w", encoding="utf-8") as f:
+                f.write(junit(doc, a.fail_on))
+        except OSError as e:
+            print(f"tracekit proof: {e}", file=sys.stderr)
+            return 2
     print(json.dumps(doc, indent=2) if a.json else markdown(doc))
-    return int(any(r["verdict"] != "verified" for r in doc["runs"]))
+    return int(failing(doc, a.fail_on))
 
 
 if __name__ == "__main__":

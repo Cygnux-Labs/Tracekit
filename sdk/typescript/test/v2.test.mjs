@@ -898,6 +898,14 @@ test("the validator refuses schema keywords it does not implement", () => {
   assert.throws(() => validate({ allOf: [] }, "x"), /unsupported schema keywords at \$: allOf/);
 });
 
+test("a workspace look's head is a 40-hex commit or (initial), nothing else", () => {
+  const head = REQUESTS.observe_workspace.properties.head;
+  for (const ok of ["ab".repeat(20), "(initial)"]) assert.deepEqual(validate(head, ok), [], ok);
+  for (const bad of ["main", "AB".repeat(20), "ab".repeat(19), "ab".repeat(21), "(initial) ", "", "(initial)\n"]) {
+    assert.notDeepEqual(validate(head, bad), [], JSON.stringify(bad));
+  }
+});
+
 test("an identity takes every character the signer's Python takes: a line feed is the only one refused", () => {
   const caller = REQUESTS.decide.properties.caller;
   for (const id of ["uid:990102\r x", "uid:a b", "uid:a b"]) assert.deepEqual(validate(caller, id), [], id);

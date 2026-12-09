@@ -1,0 +1,227 @@
+# Proof on a pull request
+
+You are about to merge a pull request an agent wrote. The diff shows what changed. It does not show whether the agent
+ran the tests after its last edit, which of the PR's files it actually wrote, who answered the call it was held on, or
+whether any of that is what the agent says it did.
+
+`tracekit proof` (experimental) answers from the agent's signed session. It grades six findings, each from signed records
+or from content checked against its signed commitment, and it can hand the reviewer's CI everything it needs to check
+the card without trusting the author: the card the CI posts says what CI verified, not what the author wrote.
+
+The command's flags are in [viewer](viewer.md#proof-on-a-pull-request); this page is the pull-request workflow.
+
+## The card
+
+Every finding has a status (`present`, `partial`, `missing` or `inconclusive`), a confidence (`high`, `medium` or `low`)
+and the record seqs it rests on. The text card, `--json` and `--junit` carry the same findings.
+
+| Finding | `present` | `partial` | `missing` | `inconclusive` |
+|---|---|---|---|---|
+| **Ask** | a person's prompt (a trusted `<agent>:UserPromptSubmit` record) or one a program sent through an SDK (`<agent>:sdk:UserPromptSubmit`) was captured | | | no prompt record at all (an SDK or framework run may not report one) |
+| **Scope** | every file the PR changed holds what a linked run last wrote | some PR files do | no PR file does, or the packet opens no file a run wrote | no PR file list, or a file's content could not be compared |
+| **Tests** | a test, lint or build ran and its last run passed, with no PR file written after it, and Scope has no file that differs, is unchecked or was not written by a run | the last run failed, its outcome is unknown, a PR file was written after it, or the last passing check ran on content the PR's head does not hold | shell calls were captured and no check ran, or a command left out of the packet has no shown check after it | no shell command ran or was opened |
+| **People** | no held calls, or every one was answered by a person, by the run's own user (self-approved: the agent runs as that user) or in the app's own prompt (the app's word) | a hold was answered by an agent approver (model output), or not at all | | |
+| **Record** | verified, no gaps | gaps (by kind) or records no checkpoint covers | | |
+| **Policy** | no call denied or held, or each hold ended as the signer recorded | a denied or held call ran anyway | | |
+
+- **Scope** compares `git diff --name-only` of the PR with the files the linked runs wrote. This is the only place
+  content is graded: a PR file counts as written by a run only when the run's last signed workspace change of it has the
+  content digest the PR's head has (LF and CRLF line endings count as one content). One that differs reads "changed after
+  the agent's last write, by someone or something else (check that change)"; when later records the packet does not
+  open exist it says instead that a later call of the agent's own (a formatter, say) may have changed it, with their
+  count; a file a run's record names with no digest is unchecked; a file no run wrote is listed as that, except where a
+  look the packet does not open (it also named paths outside the PR) may hold the write: then it reads "may be written
+  by a run, not opened". It also lists a file a run wrote outside the PR
+  (git-ignored paths and the packet's own directory are left out). A test's cache write is not a reason to call a PR
+  file unchecked. When the prompt is opened it also lists a file the ask names that the PR does not change, as
+  information (a version such as `2.32.3` or a name such as `calc.add` is not read as a file).
+  Example: `2 of 2 PR files hold what a run last wrote; 2 files written outside the PR: notes.txt, tmp/x.log (records 15, 20)`.
+- **Tests** takes a check's outcome from the signed result's status, never from output text. A write counts at the call
+  that made it, so a test run's own cache is not "written after". A check whose status is not the check's has an
+  unknown outcome: piped on, followed by `||` or `;`, run in the background, negated with a leading `!`, or told to run
+  nothing: the listed flags `--collect-only` (and the shorter forms pytest accepts, `--co`, `--collect-o`...; also
+  through `PYTEST_ADDOPTS`), `--version`, `--help`/`-h`, `--setup-plan`, `--fixtures`, `make -n`/`--dry-run`/
+  `--just-print`, `make -i`, `--setup-only`, `--markers`, `--fixtures-per-test`, `--listTests`, `--list-tests`, `cargo test --no-run`
+  and `cargo test -- --list`,
+  `go test -list`, `tox --notest`, `ruff check --exit-zero` and `--ignore ALL`, `jest --passWithNoTests`. The card
+  names the flag the check ran with, and only the flags of the check's own command count (`python --version &&
+  pytest` and `-k 'not --help'` are not runs-nothing). `npm test --if-present` runs the script when it exists, so it
+  reads as the check's own status. `sh -c '<check>'` is read as the check. A `go test -run` pattern that
+  matches nothing is out of reach. When Scope has a PR file that differs, is unchecked or was not written by a run,
+  Tests is at most partial at medium confidence, "the last passing check ran on content the PR's head doesn't hold".
+- **People** counts, it never ranks: prompts after the first, held calls, and who answered them (a person, the run's own
+  user, an agent approver, or nobody), grouped as [`tracekit report`](viewer.md) groups them.
+- **Policy** is Tracekit's own: the denied and held calls by rule and how each hold ended.
+
+**What fails the job.** By default the reviewer side fails the job only on what the proof says is wrong: a bundle that
+does not verify, an opening that does not open its commitment (the card's first line says FAILED), a check whose last run
+failed or whose outcome is unknown (see Tests above), a shell command left out of the packet with no shown check after it
+(evidence held back where it could be the check that failed, or a write the checks never saw; a call a secret rule fired
+on is left out on purpose and does not count), a run still open when exported (how it ended is not in the evidence), and a
+packet none of whose runs worked on this PR. Everything else (no tests ran, a PR file changed after the agent's last write,
+a self-approval, a command left out before a shown check) is shown on the card with what to check and does not fail the
+job.
+
+**What a green default gate proves.** The packet is intact, every run in the card was at this PR's base or commits and
+wrote its files (the hook's word; graded out and named otherwise), no test is hidden after the last one shown, and the
+linked runs' last checks passed. It does not prove the PR's head was tested, and a lint or build before the last test
+that the packet leaves out does not fail it (the card says so at medium confidence): Scope says which files the agent's last writes do and do not match, and Tests says so when
+they differ. `--fail-on missing|partial|inconclusive` makes it stricter (a finding of that status or worse at
+medium confidence or higher also fails), and `never` fails only an unverified packet. The author's own card, without
+`--packet`, fails only an unverified run unless `--fail-on` is given, so `tracekit proof > proof.md && gh pr comment` keeps
+working. The exit code is `0` for a pass, `1` for a failure, and `2` for a usage or read error.
+
+## Author: write the packet
+
+```sh
+tracekit proof --commits origin/main..HEAD --packet-out .tracekit/packet
+tracekit signer trust -o .tracekit/trust.json        # once: commit it on the base branch
+git add .tracekit/packet && git commit -m "Add the agent's proof packet"
+```
+
+`--commits` links the run to the PR by where it worked. The hook's look at the folder after a call records the
+repository's HEAD it saw (`head`, the hook's word, signed), so a run is the PR's work when one of its looks saw the PR's
+base commit (a parent of the range's first commit) or a commit of the range; a range that holds the repository's first
+commit is also seen by a look before any commit. Being at the PR's commits is not enough: a run is included
+automatically only when it also wrote a PR file (a signed change to it, or a write call that names its path). Every other
+run placed at the PR's commits is listed on stderr, never added silently; pass `--run ID` to include it.
+Per PR file, the strongest evidence links: a run whose look saw a commit of the range, or whose last write of the file
+is content a commit of the range holds, is linked as it is. A run placed only at the base, with no such content, is a
+fallback for the files no such run wrote: when another run's evidence covers every file it wrote, it is listed as not
+included ("what it wrote isn't in the PR and another run's is"). When no run's content is in the PR (a person edited
+before the first commit), every run at the base that wrote the file is linked. Content is
+required for the placement only in two cases, where the look's commit is not the PR's own: a look that saw an ancestor of
+the base, and a look before any commit (`(initial)`). There the run's last write of a PR file must match the head's
+content, so a rebase or a first commit links honestly. For a look at the base or inside the range, content is not
+required, so a person's touch-ups after the agent stay honest. What a run wrote is the same in every repository (an
+empty file, a deleted file, `3.12`), so content alone never links a run: it grades Scope.
+
+Only Claude Code's hook records the repository position (`head`) today. A run from another app has no `head` on its
+looks, so it is never placed: when exactly one such run names a commit of the range in its own `git commit` output it
+is linked weakly by that commit (a SHA in tool output is not re-checked by CI, and a packet can't carry it); otherwise
+the author's packet refuses it (the refusal says the app doesn't record the repository position yet and that only
+Claude Code's hook does), as it refuses a run still open (the refusal names it: if it is another session, pass `--run` with the closed runs and
+the same `--commits`; if it is the session you are in, finish it first; or pass `--open`, which a reviewer's gate
+fails).
+To name the runs yourself, use `--run ID --commits RANGE`: they must be placed the same way. When several runs name a
+commit of the range, the command refuses and lists them.
+The card says how strongly: **strong** when the runs are placed; **weak** for a run named without a range, or the newest
+one.
+
+The packet is three files:
+
+| File | What it holds |
+|---|---|
+| `runs.tkb` | the linked run, as the v2 bundle `tracekit export --v2` writes: signed records and salted commitments only. With several runs, one bundle each in `runs/001.tkb`, `runs/002.tkb` ...: a run-set bundle would hold every run of your signer's tenant |
+| `openings.json` | for each record whose content a finding uses: the run id, the record's `run_seq`, the field (`args`, `paths` or `prompt`), the content, and that record's salt |
+| `proof.json` | the author's card, computed from those alone |
+
+After it writes the packet, the command computes the card CI will compute and says on stderr why CI will fail it, if
+it will (a test command that carries a secret cannot be opened: move the secret to an environment variable the shell
+reads, or CI marks Tests missing).
+
+What is opened by default:
+
+| Opened | Why |
+|---|---|
+| the command of every shell tool's call (not an MCP tool's), except one a secret rule fired on | to tell a test run from a `git push`, and a check from any other command |
+| the paths of a workspace effect, only when every path it names is a PR file or in a tool's cache directory (`__pycache__`, `.pytest_cache`, ...) | one salt opens every content digest in the record, and a small file's content can be guessed from its digest |
+| the arguments of a file-writing call, only for a file the PR changed (its path inside the repository equals a PR file) | its arguments are the content written, which the PR shows |
+| the person's prompts, only with `--open-prompts` | a prompt may hold anything the person typed: you choose |
+
+**Tool output is never opened.** A check's outcome is the status of its signed result, so the packet carries no test
+output, no file a `Read` returned and nothing a command printed. The cost: a test command that exits `0` after printing a
+failure (a pipe into `tail`, say) reads as passed. The signer already redacted what it kept; content it changed has no
+salt and cannot be opened.
+
+## Reviewer: verify it in CI
+
+```sh
+tracekit proof --packet .tracekit/packet --trust .tracekit/trust.json --commits origin/main..HEAD
+```
+
+CI does not trust the packet:
+
+1. It verifies `runs.tkb` offline against the pinned trust.
+2. It checks each opening against its record's signed commitment: `HMAC-SHA256(salt, digest of the content)` must equal
+   the commitment in the signed record ([format-v2.md](format-v2.md), section 2; a call's digest covers its tool name and
+   arguments). A salt opens its own record only. An opening that fails is dropped and named in the card.
+3. It recomputes the card from verified records and verified openings alone. `--commits` is the PR's range, for the files it
+   changed and for the places a run's looks must have seen: a run none of whose looks did is graded out, named, and its
+   commands are not shown; when none is left the card is FAILED.
+4. If the author's `proof.json` says more than CI's card, the card says so as a difference, finding by finding.
+
+A packet whose bundle fails verification prints a FAILED card and exits `1`.
+
+CI's checkout must hold the PR's base: in a shallow clone the range fails with "the base isn't in this clone's history;
+fetch it" (in Actions, `fetch-depth: 0`). A repository that uses SHA-256 object ids is not supported yet: the command
+says so and exits `2`.
+
+```markdown
+**Tracekit run proof** — Verified by CI against the pinned trust (`dev, same-user signer, no witness`): 4 tool calls (4 allowed, 0 blocked, 0 held, 0 gaps), 1 file changed, tests passed.
+
+**Findings**
+- **Ask** — present · high: 1 signed prompt record; text not opened (records 1)
+- **Scope** — present · high: 1 of 1 PR files hold what a run last wrote (records 5)
+- **Tests** — present · high: test passed (outcome is the signed result status) (records 2, 8)
+- **People** — present · high: 0 prompts after the first; no held calls
+- **Record** — present · high: verified 1 run; no gaps; same-user signer; linked by position
+- **Policy** — present · high: no call was denied or held
+```
+
+The Record line is short on purpose: what the record was captured from and what it cannot see (the agent's hooks and
+the observed workspace are all it has) are in the collapsed block under each run. A weak link says so on the line.
+
+One opening of a shell call changed after export:
+
+```markdown
+**1 opening dropped** (nothing was graded from it):
+- run `f466b7aa290e`, record 2: the content does not open the record's signed commitment
+```
+
+### The GitHub Action
+
+```yaml
+on:
+  pull_request:
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0                      # the PR's range needs history
+      - uses: Cygnux-Labs/Tracekit@<release-tag-or-sha>   # a release that has proof-packet, not main
+        with:
+          proof-packet: .tracekit/packet
+          trust: .tracekit/trust.json         # a file in the PR's checkout is read from its base commit
+          # fail-on: partial                  # stricter than the default; empty fails only on what the proof says is wrong
+          comment: "true"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+```
+
+In proof mode the Action reads `trust` from the base commit (the same rule as for `bundle`: a trust file in the pull
+request's checkout is read as it was at the base, and one the pull request adds is refused), runs the reviewer side above, writes the card to the step summary, posts or updates the one
+`github-actions[bot]` comment it already keeps (a read-only fork token degrades to a notice), uploads the JUnit file as the
+`tracekit-proof-junit` artifact, and fails the job per `fail-on`. `proof-commits` overrides the range, which defaults to
+the pull request's base and head commits. Proof mode ignores `strict`, `require-anchor`, `key` and `witness` (those are for
+`bundle`), and the action says so with an error when it is given neither `bundle` nor `proof-packet`.
+
+### Other forges
+
+`--junit FILE` writes one testcase per finding: a failure where `--fail-on` counts the finding, skipped where it is
+inconclusive. Point GitLab (`artifacts:reports:junit`), Azure Pipelines (`PublishTestResults`), Bitbucket or Jenkins at it,
+and let the exit code fail the job:
+
+```sh
+tracekit proof --packet .tracekit/packet --trust .tracekit/trust.json --commits origin/main..HEAD --junit proof.xml
+```
+
+## What it cannot see
+
+The rows are in [limits](limits.md): the card is graded from what the agent's hooks and the observed workspace recorded,
+a tool output is never opened, and a link by position is the hook's word about where the run worked, not proof the run
+produced the PR.

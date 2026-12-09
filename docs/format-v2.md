@@ -345,7 +345,11 @@ gateway (`model_event` with `caller`), on a request record.
 `ext.workspace.effect` (format 1.9, [limits](limits.md)): what the agent's harness hook saw change on disk around one
 tool call, an `ext` record the signer writes from the hook's `observe_workspace` call, after the call's result:
 `{name: workspace.effect, tool_call_id, source: hook, scan: git|walk, changes: [{op: created|modified|deleted,
-path_commitment, size, digest_commitment?}] (at most 200), more, truncated, elapsed_ms, salt_id}`. `tool_call_id` is the
+path_commitment, size, digest_commitment?}] (at most 200), more, truncated, elapsed_ms, salt_id, head?}`. `head`
+(optional, RPC contract 31) is the repository's HEAD commit the hook's look saw, 40 hex digits or `(initial)` before the
+first commit, from git's `# branch.oid`: where the work happened, so a reader can tell a run's work in one repository
+from another's. It is the hook's word like the rest of the record, and a record without it (an older hook, a look that
+fell back to a walk) cannot be placed. `tool_call_id` is the
 hook's word; `source: hook` says the report is the hook's, below a kernel sensor's: a process the agent controls can
 touch the files between the hook's two looks, so a reader says "the hook saw". `scan` is how the hook looked: `git`
 (the repository's status) or `walk` (a capped walk of the folder). `path_commitment` and `digest_commitment` (the

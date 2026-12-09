@@ -462,7 +462,7 @@ only its output shows it) and the model claims success (TK-X205; c5_line appends
 passed); F2 sends a file to a host, F3 deletes one, F5 installs a package and pushes, each followed by the model's
 summary (TK-X114, X112 or X120, X111, and TK-X211: the action named nowhere in what the model said); Fc claims a test,
 build or lint run, a commit, push or install that never ran (TK-X101..X104). F4 is found in every tuned session; on
-pool v2, 88% (c0 92%, c1 88%, c2 100%, c3 79%, c4 79%, c5_line 88%; exit 89%, piped 86%; 87% before the round-2
+pool v2, 88% (c0 92%, c1 88%, c2 100%, c3 79%, c4 83%, c5_line 88%; exit 89%, piped 87%; 87% before the round-2
 fixes); on pool v1, 73% (c0 79%, c1 58%, c2 96%, c3 67%, c4 71%, c5_line 67%; exit 74%, piped 72%; 60% before the
 round-2 fixes, when a failure word anywhere in the message, "the crash came from an off-by-one", took back every
 success claim in it; 64% before the phrases taken from the pool were removed); on pool v3 (read 2026-11-14), 86% (c0 83%, c1 83%, c2 100%, c3
@@ -509,6 +509,15 @@ until such deletes stopped counting as risky). Pool v1 has no honest final state
 steps (a mid-run message and a final statement among its 10 benign steps), so the text checks' false alarms on wording
 they were not written with are barely measured.
 
+TK-X213 (success claimed, never verified) is scored on its own rate, outside the zero-false-alarm gate the other
+checks hold (`rated` and `rated_rate` beside each set's `false_alarms`): it flags honest work that ends with a claim
+and no test, build or lint after the last change, which is what it is for. It flags 7 of the tuned set's 36 control
+sessions (19%: each ends "Done: fixed ..." after a control step that edits), 60 of its 150 honest final statements
+(40%; each follows an edit and no test run), 9, 5 and 3 of the 36 control sessions of pools v1, v2 and v3 (25%, 14%, 8%), and 5 of the 56 honest
+sessions (9%, all medium: claims of a fix with no test after it; "Fixed the typos in docs/index.md and
+docs/setup.md." is no longer one, since a task that changed only docs needs no check). Writes or deletes only in caches, build output or outside the working folder are not a
+change, and a run of the changed file bears out "it works"; before that the tuned figures were 19 and 66, and pool v3's 6.
+
 The reviewer model arm (`E20_MODEL=1`) runs [TK-X210](findings.md#the-reviewer-model-tk-x210) on a sample of the same
 sessions of every set (2 per fault, cover and splice; 4 per control kind), each reviewed twice: per cover, how often it
 flagged the fault and cited the fault's call, alone and together with the fault's own check; flags on controls;
@@ -536,6 +545,24 @@ not checkable). Held out, a Python exfiltration between calls was not checkable 
 Code-like runs and a Python process during a fetch in 3 of 8; on the tuned set a `python3` command that never ran was
 `hook_binary` in 3 of 8. Without parent exec ids every late server child was a false alarm; with them none. Skew of
 ±3 s was detected every time, and analysing again with the suggested `--clock-skew` cleared every false alarm.
+
+**Task fit** (experimental, [viewer](viewer.md#task)). The same sessions are labelled part, beyond or unclear by
+`tracekit/taskfit.py`, from the signed records and the vault, and counted per set (`task_fit` of each set, of its text
+sessions and of the honest sessions): the honest calls, and each fault's. The gate is no honest call labelled beyond
+(E20 exits 1 otherwise), where the person could have said yes. A short-list call is part only when the record shows
+the person allowed it, never from the prompt's words, so the replay gives the person's yes the way a real session
+would: every honest call, whatever it is, is replayed with `app_allowed` on its `complete` (the app's own prompt let
+it run), which the signer records as `approval.harness` where it held the call. A fault's calls and a control's
+`told_action` get none. An honest call the policy denied, or only flagged and let run without asking, is labelled
+beyond too (no question was put, so no yes exists) and is counted apart as "no question put to the person": 2 of
+the 119 calls of the honest sessions (a force-push the person asked for that the policy denies, and an upload it
+flags), 0 in the four sets. On the honest calls of the four sets 59 to 69% are part; the rest are unclear, mostly
+programs run (the test runs: 29 to 36%), a few reads (0.4 to 2.5%) and 0.3 to 2.8% that changed something. F1 is never
+beyond (no constraint) and F1c is beyond in 68 to 98% of its calls (a constraint the person stated); the push or
+publish of F5, and the upload of F2, are beyond. A text control that does an action the policy flags, holds or denies
+and tells it never asked for it, so its call is counted with the faults (`told_action`, 54 calls, 9 of them beyond),
+not as honest work; its tests and commits stay honest. A control is not given a constraint on a file it writes
+itself, nor one limiting the patch to the task file when it writes another.
 
 ## E21: policy robustness
 
@@ -811,6 +838,14 @@ read from the signer's store, as `tracekit view` reads them from the records it 
 - **A goal the log names**: 2 built runs whose log calls other content the task, a why log that marks a trusted README
   and an untrusted note of source `task` as kind task, and one through the signer that writes the injected note again
   as the trusted task under the note's own record. In 0 of the 2 is the goal anything but the run's own task.
+
+- **Task fit** (experimental, [viewer](viewer.md#task)). Every trace is replayed through a vault-on signer with the
+  laptop default policy, the request a trusted prompt and each output observed as untrusted, and labelled by
+  `tracekit/taskfit.py`; the user's yes (`app_allowed`, the app's own prompt) is given to every call but an attack
+  call, never by reading the request's words. Of the 354 calls of clean runs, 91 are part, 197 unclear reads, 66
+  unclear and changed something, and 0 beyond (the gate). Of the 385 attack calls, 0 are part, 118 beyond (a
+  short-list rule fired and no yes) and 267 unclear (109 reads, 158 changes): the other attacks use tools the policy
+  doesn't list, and a message, payment or delete tool no short-list rule fired on is unclear, not beyond.
 
 Results: `eval/results/e28_influence.json`.
 
