@@ -499,6 +499,20 @@ class Helper(unittest.TestCase):
         self.assertIn(f"hook helper stopped (pid {old})", down.stdout)
         self.assertNotIn("left running", down.stdout)
 
+    def test_an_impostor_that_holds_the_lock_is_named_as_one_and_not_as_the_helper(self):
+        """A program holding the lock in a non-helper shape is the impostor branch of `down`: doctor's fix says `down`
+        stops it, and the real command says it held the lock instead of calling it the hook helper (the review of
+        #1346, 12-09, item 1)."""
+        impostor = self.holder("silent")   # holds the lock, listens, answers nothing
+        row = self.doctor_row()
+        self.assertIn("isn't Tracekit's helper", row[2])
+        self.assertIn("stops it, because it holds the helper's lock", row[2])
+        down = subprocess.run([sys.executable, "-m", "tracekit", "down"], capture_output=True,
+                              text=True, env=dict(os.environ), timeout=120, check=False)
+        self.assertIn("held the helper's lock", down.stdout)
+        self.assertNotIn("hook helper stopped", down.stdout)
+        self.assertIsNone(impostor.poll(), "the impostor was not stopped")
+
     def test_a_payload_the_harness_writes_slowly_still_goes_through_the_helper(self):
         """The client reads the payload before it connects, so the helper's wait for "go" covers only sending it
         (#1235's review: a "go" sent after the child's deadline ran the call through the full hook, or not at all)."""

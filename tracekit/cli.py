@@ -1004,7 +1004,7 @@ def _run(a):
     if a.cmd == "down":
         from . import install
         from .sdk import autospawn
-        status, other, helper = 0, None, None
+        status, other, helper, said, holder = 0, None, None, None, None
         if install.WINDOWS_HOOK_HELPER:
             from .integrations import hook_windows_pipe
             try:
@@ -1025,9 +1025,11 @@ def _run(a):
                     print(f"tracekit: could not verify or stop the Windows hook helper: {e}", file=sys.stderr)
                     status = 1
         elif install.HELPER_PLATFORM:
-            from .integrations import hook_helper
+            from .integrations import hook_client, hook_helper
             try:
                 run = autospawn.runtime_dir(create=False)
+                holder = hook_helper.pid(run)
+                said = hook_client.listener_program(holder) if holder else None
                 other = hook_helper.evict(run)
                 helper = hook_helper.stop(run)
             except (OSError, autospawn.SignerUnavailable):   # no runtime dir: none runs
@@ -1036,8 +1038,12 @@ def _run(a):
                 helper = None
                 print(f"tracekit: {e}; kill it yourself if it is stuck", file=sys.stderr)
                 status = 1
+        if other and other == helper and said and said[1] and hook_client.is_helper_vector(said[1]):
+            # the pid that answered is the lock's holder AND runs a helper's vector: after an upgrade that is another
+            # install's helper, which the client refuses but which is a helper, not an impostor
+            other = None
         if other and other == helper:
-            # the pid that answered is the lock's holder, so `down` stopped it: it was never the helper
+            # the pid that answered is the lock's holder and has no helper's shape, so `down` stopped an impostor
             print(f"a process that isn't Tracekit's helper (pid {other}) held the helper's lock and answered on its "
                   "socket: stopped it and removed the socket")
         elif other:
