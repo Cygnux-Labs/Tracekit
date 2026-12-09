@@ -103,26 +103,6 @@ sys.exit(hook_client.main(sys.argv[2:]))
 """
 # a helper that holds the lock and takes a call's request, then says it will run it and goes away before "go" (argv[3]
 # "gone"), or says nothing and prints how long the client keeps the connection open after it ("silent")
-SWAP_DOWN = """
-import os, signal, subprocess, sys, time
-sys.path.insert(0, %r)
-from tracekit.integrations import hook_client, hook_helper
-from tracekit import cli
-real = hook_helper.evict
-def evict(d):
-    helper = hook_client.lock_holder(d)
-    os.kill(helper, signal.SIGKILL)
-    while hook_client.lock_holder(d) == helper:
-        time.sleep(0.01)
-    os.unlink(os.path.join(d, hook_client.SOCK))
-    taker = subprocess.Popen(sys.argv[1:], stdout=subprocess.PIPE, text=True)
-    assert taker.stdout.readline().strip() == "ready"
-    print("taker", taker.pid, flush=True)
-    return real(d)
-hook_helper.evict = evict
-sys.exit(cli.main(["down"]))
-"""
-
 HOLDER = """
 import fcntl, os, socket, sys, time
 path, lock, mode = sys.argv[1:4]
@@ -158,6 +138,28 @@ while True:
     except (EOFError, OSError):
         pass   # a peer that hung up before it said anything: this program is still here, and still holds the lock
     c.close()
+"""
+
+# tracekit down where a program takes the helper's lock and socket after down has read the lock
+# holder's program and before it evicts (the review of #1346, 12-09 17:23, item 2)
+SWAP_DOWN = """
+import os, signal, subprocess, sys, time
+sys.path.insert(0, %r)
+from tracekit.integrations import hook_client, hook_helper
+from tracekit import cli
+real = hook_helper.evict
+def evict(d):
+    helper = hook_client.lock_holder(d)
+    os.kill(helper, signal.SIGKILL)
+    while hook_client.lock_holder(d) == helper:
+        time.sleep(0.01)
+    os.unlink(os.path.join(d, hook_client.SOCK))
+    taker = subprocess.Popen(sys.argv[1:], stdout=subprocess.PIPE, text=True)
+    assert taker.stdout.readline().strip() == "ready"
+    print("taker", taker.pid, flush=True)
+    return real(d)
+hook_helper.evict = evict
+sys.exit(cli.main(["down"]))
 """
 
 
