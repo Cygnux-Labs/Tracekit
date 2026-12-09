@@ -48,7 +48,8 @@ _MISSING = object()
 def new_run(tenant, run_id):
     """`closed`: run.closing written, late records only; `final`: run.final written, nothing more. `active` and
     `closing_at` are monotonic times for the idle and grace clocks; `registered`, its run.registered's time (none in a
-    snapshot before 1.4). `prov`: the run's provenance index (SignerService._index), memory only; None after a restart
+    snapshot before 1.4). `finished`: decision_id -> each decision that completed, with its `done` time (decide may be
+    sent again for a tool_call_id, which replaces its entry in `calls`; SignerService._parent_link reads these). `prov`: the run's provenance index (SignerService._index), memory only; None after a restart
     until SignerService._rebuild rebuilds it (unavailable: no content vault to rebuild it from). `writers`: who
     wrote each stream first (writer()), `tails`: the last client_seq a close_run said each stream ended at; both memory
     and snapshot only. `stream_ts`: the time of each stream's last client event (a client_counter_gap's from_ts);
@@ -63,9 +64,9 @@ def new_run(tenant, run_id):
     tool result digests are checked against (SignerService._results_checked)."""
     return {"tenant": tenant, "run_id": run_id, "run_seq": 0, "head": ZERO_HASH, "streams": {}, "writers": {},
             "tails": {}, "stream_ts": {}, "spooled": {}, "spool_calls": {}, "closed": False, "results": {},
-            "final": False, "calls": {}, "decisions": {}, "denied": {}, "states": {}, "owner": None, "source": "sdk",
-            "principal": None, "people": (None, None), "harness": None, "active": time.monotonic(), "closing_at": None,
-            "rec": reconcile.new(), "digests": {}, "prov": None, "replay": False}
+            "final": False, "calls": {}, "decisions": {}, "finished": {}, "denied": {}, "states": {}, "owner": None,
+            "source": "sdk", "principal": None, "people": (None, None), "harness": None, "active": time.monotonic(),
+            "closing_at": None, "rec": reconcile.new(), "digests": {}, "prov": None, "replay": False}
 
 
 # the streams: a gateway's close_run may still name one (SignerService._close_run); `replay`: a findings or replay run,
@@ -711,6 +712,7 @@ def finish(run, did, when=None):
     call = run["decisions"].pop(did, None)
     if call and when is not None:
         call["done"] = when
+        run["finished"][did] = call
         last = run["calls"].get(call["tool_call_id"])
         if last is not None and last.get("decision_id") == did:
             last["done"] = when
@@ -768,6 +770,7 @@ class RecordLog:
             if "calls" in r:
                 r["calls"] = {t: {k: c.get(k) for k in CALL_KEYS} for t, c in run["calls"].items()}
                 r["decisions"] = {d: c and {k: c.get(k) for k in CALL_KEYS} for d, c in run["decisions"].items()}
+                r["finished"] = {d: {k: c.get(k) for k in CALL_KEYS} for d, c in run["finished"].items()}
             for k in ("active", "closing_at"):
                 if r.get(k) is not None:
                     r[k] += wall

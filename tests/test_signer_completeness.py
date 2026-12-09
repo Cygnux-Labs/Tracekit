@@ -644,11 +644,11 @@ class TestParentLink(Completeness):
         self.assertEqual(self.links(child), [None])
 
     def decided(self, parent, **times):
-        """Set the decision time (and completion time) of each call: tcid=(at, done)."""
+        """Set the decision time (and completion time) of each call: tcid=(at, done), or decision id=(at, done)."""
         run = self.s.log.runs[("default", parent["run_id"])]
-        for c in [*run["decisions"].values(), *run["calls"].values()]:
-            if c["tool_call_id"] in times:
-                c["at"], c["done"] = times[c["tool_call_id"]]
+        for c in [*run["decisions"].values(), *run["calls"].values(), *run["finished"].values()]:
+            if c["decision_id"] in times or c["tool_call_id"] in times:
+                c["at"], c["done"] = times.get(c["decision_id"]) or times[c["tool_call_id"]]
                 if c["done"] is None:
                     del c["done"]
 
@@ -670,6 +670,25 @@ class TestParentLink(Completeness):
         self.assertEqual(self.links(child), [{"basis": "ambiguous", "candidates": [
             {"run_id": parent["run_id"], "tool_call_id": "bg"},
             {"run_id": parent["run_id"], "tool_call_id": "make-test"}]}])
+
+    def test_a_decide_sent_again_for_a_completed_call_does_not_take_it_out_of_the_candidates(self):
+        """A process with the run's token can decide a finished call's id again (a retry looks the same); the call
+        it replaces in `calls` stays a candidate, live and after a restart."""
+        parent = self.bound(100)
+        self.shell(parent, 0, "make-test")   # a sub-agent's long run, still open
+        did = self.shell(parent, 1, "bg")["decision_id"]
+        self.finish_call(parent, 2, "bg")
+        self.shell(parent, 3, "bg")   # the same id and arguments again, after it completed
+        began = time.time() - 30
+        times = {"make-test": (began - 100, None), did: (began - 1, began + 0.1)}
+        self.decided(parent, **times)
+        live = self.child(started=began + 5, shell_started=began)
+        self.restart()
+        self.decided(parent, **times)
+        replayed = self.child(started=began + 5, shell_started=began)
+        want = {"basis": "ambiguous", "candidates": [{"run_id": parent["run_id"], "tool_call_id": "bg"},
+                                                     {"run_id": parent["run_id"], "tool_call_id": "make-test"}]}
+        self.assertEqual(self.links(live, replayed), [want, want])
 
     def test_a_call_that_finished_before_the_command_began_is_not_a_candidate(self):
         parent = self.bound(100)

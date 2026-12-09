@@ -3219,6 +3219,7 @@ class SignerService:
         """Note when `call` (decision `did`) completed, as pipeline.finish does on replay."""
         when = time.time()
         tx.set(call, "done", when)
+        tx.set(run["finished"], did, call)
         last = run["calls"].get(call["tool_call_id"])
         if last is not None and last is not call and last.get("decision_id") == did:
             tx.set(last, "done", when)
@@ -3808,8 +3809,7 @@ class SignerService:
         slack = harness_helper.tick()
         open_calls = []
         for rid, r in seen.items():
-            calls = {c["decision_id"]: c for c in [*(c for c in r["calls"].values() if c.get("done")),
-                                                   *self._open_calls((tenant, rid), r)]}
+            calls = {c["decision_id"]: c for c in [*r["finished"].values(), *self._open_calls((tenant, rid), r)]}
             for c in calls.values():
                 cls = self.policy.tool_class(c.get("tool") or "")
                 if cls not in PROCESS_CLASSES:
@@ -3819,7 +3819,8 @@ class SignerService:
                 # and still open or completed after it; a start that can't be told links nothing
                 if (began is not None and c.get("at") is not None and c["at"] <= began + slack
                         and (c.get("done") is None or c["done"] >= began)):
-                    open_calls.append((rid, c["tool_call_id"]))
+                    if (rid, c["tool_call_id"]) not in open_calls:   # a retry of one call names it once
+                        open_calls.append((rid, c["tool_call_id"]))
         if len(open_calls) == 1:
             return {"basis": "observed", "run_id": open_calls[0][0], "tool_call_id": open_calls[0][1]}
         if len(open_calls) > 1:
