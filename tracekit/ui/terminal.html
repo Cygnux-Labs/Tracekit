@@ -9061,9 +9061,14 @@
       if (r.verdict === "failed") return "Failed verification: " + (changed ? changed[1] : failLines(r.report).join(" · ").replace(/^\[FAIL\]\s*/, "") || "see the verifier report") + ". None of its records are shown.";
       if (r.verdict === "pending" && /^RE-CHECKING/.test(r.integrity || "")) return "Being checked again: the store's bytes changed after the viewer read them, so its last verdict no longer stands.";
       if (r.verdict !== "verified") return "Pending: no checkpoint covers this run's last record yet.";
-      const acts = S.actList, held = acts.filter(heldCall), by = new Map();
-      for (const a of held) { const w = (ANSWER[lastAnswer(a)] || (a.appAllowed && a.post ? appPill(a.appAllowed) : ended(a) ? "not answered" : OPENHOLD)).toLowerCase(); by.set(w, (by.get(w) || 0) + 1); }
-      let out = "Verified" + (STOPPED ? " · checks stopped" : "") + ". " + runCalls(r, acts.length) + (acts.length ? `: ${acts.filter(a => a.post).length} ran, ${acts.filter(a => a.denied).length} blocked, ${held.length} held` + (held.length ? " (" + [...by].map(([w, n]) => n + " " + w).join(", ") + ")" : "") : "") + ".";
+      // each call counted once, so the counts add up to the run's calls: one that ran (a held one after its hold, a
+      // blocked one anyway), else blocked, else held, else without a result
+      const answers = list => { const by = new Map(); for (const a of list) { const w = (ANSWER[lastAnswer(a)] || (a.appAllowed && a.post ? appPill(a.appAllowed) : ended(a) ? "not answered" : OPENHOLD)).toLowerCase(); by.set(w, (by.get(w) || 0) + 1); } return [...by].map(([w, n]) => n + " " + w).join(", "); };
+      const acts = S.actList, ran = acts.filter(a => a.post), heldRan = ran.filter(heldCall), anyway = ran.filter(a => a.denied).length;
+      const blocked = acts.filter(a => a.denied && !a.post).length, held = acts.filter(a => heldCall(a) && !a.post), rest = acts.length - ran.length - blocked - held.length;
+      const how = [...(heldRan.length ? [`${heldRan.length} after a hold: ${answers(heldRan)}`] : []), ...(anyway ? [`${anyway} blocked, ran anyway`] : [])];
+      let out = "Verified" + (STOPPED ? " · checks stopped" : "") + ". " + runCalls(r, acts.length) + (acts.length ? `: ${ran.length} ran` + (how.length ? ` (${how.join("; ")})` : "") + `, ${blocked} blocked`
+        + (held.length ? `, ${held.length} held (${answers(held)})` : "") + (rest ? `, ${rest} without a result` : "") : "") + ".";
       const kept = r.hook ? Object.values(r.hook).reduce((s, n) => s + n, 0) : 0;   // the hook's account of an outage: its word, not signed calls
       if (kept) out += ` The hook also kept ${plural(kept, "call")} while the signer was down (${Object.entries(r.hook).filter(([, n]) => n).map(([k, n]) => n + " " + k).join(", ")}): its account, not signed decisions.`;
       const fs = S.recs.filter(x => x.v2?.finding?.kind === "finding"), hi = fs.filter(x => x.severity === "high").length;

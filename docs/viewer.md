@@ -221,13 +221,13 @@ The limits are in [limits](limits.md#viewer).
 
 ### A run's review
 
-![The run review: its sentence (8 calls: 5 ran, 1 blocked, 3 held; 2 findings, 1 high), integrity VERIFIED, assurance dev, the run's constraints, findings and what can't be checked](viewer/1.5/review.png)
+![The run review: its sentence (8 calls: 5 ran (1 after a hold: 1 approved), 1 blocked, 2 held (1 rejected, 1 expired); 2 findings, 1 high), integrity VERIFIED, assurance dev, the run's constraints, findings and what can't be checked](viewer/1.5/review.png)
 
-With a run selected and no row, panel 8 is the run review. It opens with one sentence ("Verified. 8 calls: 5 ran, 1
-blocked, 3 held (1 rejected, 1 approved, 1 expired). 2 findings, 1 high."), then Integrity, Assurance, how many calls
-were allowed, flagged, denied and held, who approved, gaps in words (the gap's kind is the line's tooltip), CROSS-CHECK
-(what saw the calls and how many matched between them, or that there was nothing to match them against when only
-the signer's decisions saw them; the coverage layers are its tooltip) and anchoring (a dev run, which has
+With a run selected and no row, panel 8 is the run review. It opens with one sentence ("Verified. 8 calls: 5 ran (1
+after a hold: 1 approved), 1 blocked, 2 held (1 rejected, 1 expired). 2 findings, 1 high."), then Integrity, Assurance,
+how many calls were allowed, flagged, denied and held, who approved, gaps in words (the gap's kind is the line's
+tooltip), CROSS-CHECK (what saw the calls and how many matched between them, or that there was nothing to match them
+against when only the signer's decisions saw them; the coverage layers are its tooltip) and anchoring (a dev run, which has
 no outside witness, says so as a fact, not as a warning; a run that should have one still shows the verifier's line in amber).
 A client gap marks the run "may have read a secret" as a low note: the record can't rule it out, and no call is known to have done it.
 An open run's EVIDENCE shows the verifier's report of the head its header names. Click a line to jump to its first record. Every verdict here is operator-side: for evidence, verify the
