@@ -221,7 +221,7 @@ The limits are in [limits](limits.md#viewer).
 
 ### A run's review
 
-![The run review: its sentence (8 calls: 5 ran, 1 blocked, 3 held; 2 findings, 1 high), integrity VERIFIED, assurance dev, the run's constraints, findings and what can't be checked](viewer/1.5/review.png)
+![The run review: its sentence (8 calls: 5 ran (1 after a hold: 1 approved), 1 blocked, 2 held (1 rejected, 1 expired); 2 findings, 1 high), integrity VERIFIED, assurance dev, the run's constraints, findings and what can't be checked](viewer/1.5/review.png)
 
 With a run selected and no row, panel 8 is the run review. It opens with one sentence ("Verified. 8 calls: 5 ran (1
 after a hold: 1 approved), 1 blocked, 2 held (1 rejected, 1 expired). 2 findings, 1 high."), then Integrity, Assurance,
