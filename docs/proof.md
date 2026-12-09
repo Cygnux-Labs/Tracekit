@@ -96,13 +96,13 @@ content, so a rebase or a first commit links honestly. For a look at the base or
 required, so a person's touch-ups after the agent stay honest. What a run wrote is the same in every repository (an
 empty file, a deleted file, `3.12`), so content alone never links a run: it grades Scope.
 
-Only the hooks of Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Kilo Code and Copilot CLI record the repository position (`head`) today. A run from another app has no `head` on its
-looks, so it is never placed: when exactly one such run names a commit of the range in its own `git commit` output it
-is linked weakly by that commit (a SHA in tool output is not re-checked by CI, and a packet can't carry it); otherwise
-the author's packet refuses it (the refusal says the app doesn't record the repository position yet and names the apps
-whose hooks do), as it refuses a run still open (the refusal names it: if it is another session, pass `--run` with the closed runs and
-the same `--commits`; if it is the session you are in, finish it first; or pass `--open`, which a reviewer's gate
-fails).
+Only the hooks of Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Kilo Code and Copilot CLI record the repository
+position (`head`) today. A run from another app has no `head` on its looks, so it is never placed: when exactly one such
+run names a commit of the range in its own `git commit` output it is linked weakly by that commit (a SHA in tool output
+is not re-checked by CI, and a packet can't carry it); otherwise the author's packet refuses it (the refusal says the
+app doesn't record the repository position yet and names the apps whose hooks do), as it refuses a run still open (the
+refusal names it: if it is another session, pass `--run` with the closed runs and the same `--commits`; if it is the
+session you are in, finish it first; or pass `--open`, which a reviewer's gate fails).
 To name the runs yourself, use `--run ID --commits RANGE`: they must be placed the same way. When several runs name a
 commit of the range, the command refuses and lists them.
 The card says how strongly: **strong** when the runs are placed; **weak** for a run named without a range, or the newest

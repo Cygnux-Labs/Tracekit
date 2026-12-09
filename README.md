@@ -93,9 +93,9 @@ tracekit proof --packet .tracekit/packet --trust .tracekit/trust.json --commits 
 
 CI verifies the signed records against keys the base branch pins, opens each piece of content against the commitment the
 signer made, drops and names any that fails, and recomputes the card from what verified. A changed byte fails the card
-on its first line. A run is linked to the PR by where it worked, which today only the hooks of Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Kilo Code and Copilot CLI
-record; a run from another app is included when you name it with `--run`. The GitHub Action posts it as one comment; `--junit` and the
-exit code serve other forges.
+on its first line. A run is linked to the PR by where it worked, which today only the hooks of Claude Code, Codex,
+Cursor, Gemini CLI, OpenCode, Kilo Code and Copilot CLI record; a run from another app is included when you name it
+with `--run`. The GitHub Action posts it as one comment; `--junit` and the exit code serve other forges.
 [How it works](docs/proof.md).
 
 ## Try it in 5 seconds

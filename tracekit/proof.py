@@ -1358,8 +1358,8 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                         raise ValueError(f"no packet written: run {', '.join(x[:12] for x in elsewhere)} is not this PR's "
                                          "work as its signed looks show (none saw the PR's base or a commit of its range: "
                                          "another repository's run, or one whose app doesn't record the repository "
-                                         "position yet; only the hooks of Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Kilo Code and Copilot CLI "
-                                         "do). A packet holds only runs CI can "
+                                         "position yet; only the hooks of Claude Code, Codex, Cursor, Gemini CLI, "
+                                         "OpenCode, Kilo Code and Copilot CLI do). A packet holds only runs CI can "
                                          "place")
                 still_open = [f"{x['run_id'][:12]} ({x['agent']})" for x in results if x["state"] != "final"]
                 if still_open and not include_open:
