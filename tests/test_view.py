@@ -3832,7 +3832,7 @@ class DemoStoreContent(unittest.TestCase):
             own.checkpoint()
             own.call(me, "close_run", {"request_id": "cls-1", "run_id": run["run_id"],
                                        "run_token": run["run_token"]})
-            # Push closing_at 15s into the past (past default GRACE_S=10s, well inside grace_s=120s) before snapshot.
+            # Push closing_at 15s into the past (past default GRACE_S=5s, well inside grace_s=120s) before snapshot.
             own.log.runs[("default", run["run_id"])]["closing_at"] = time.monotonic() - 15.0
             own.checkpoint()
         finally:

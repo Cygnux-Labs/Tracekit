@@ -965,14 +965,14 @@ The command exits 1 when the store or a run fails, or a run can't be checked, as
   read only with `--content`. With none read, command-derived JSON counts are `null` and text says `not counted`; with
   only some read, text says `at least`. Every JSON row has `shell_calls` with `total`, `read`, and `complete`. With
   `--data-dir --content`, a same-user signer opens retained arguments and reading content writes only the signed
-  `content.accessed` records it always did (and a checkpoint note over them on close), without sweeping, finalizing runs,
-  or expiring retained content. Tokens use FLEET's once-per-turn counting. Response records without a usage object are named separately,
-  joined only by a shared exchange or tool_use id (a record with usage under that id counts the turn), and make a
-  token total an `at least` count. `--prices FILE` takes the
-  same table as `tracekit cost`; unnamed models are unpriced, never $0. The `work` object in `--json` has totals and
-  rows by agent and identity. From `tracekit demo --server --keep`, then run
-  `tracekit report --data-dir <dir>/data --content` (without `--content` the same section reads
-  `not counted (no shell call's arguments read)` and `shell calls not read: 5 (pass --content)`):
+  `content.accessed` records it always did (and a checkpoint note over them on close), without sweeping, finalizing
+  runs, or expiring retained content. Tokens use FLEET's once-per-turn counting. Response records without a usage
+  object are named separately, joined only by a shared exchange or tool_use id (a record with usage under that id
+  counts the turn), and make a token total an `at least` count. `--prices FILE` takes the same table as
+  `tracekit cost`; unnamed models are unpriced, never $0. The `work` object in `--json` has totals and rows by agent
+  and identity. From `tracekit demo --server --keep`, then run `tracekit report --data-dir <dir>/data --content`
+  (without `--content` the same section reads `not counted (no shell call's arguments read)` and
+  `shell calls not read: 5 (pass --content)`):
 
   ```text
   Work done (from signed records; agents' calls and hooks' reports):
