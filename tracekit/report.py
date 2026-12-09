@@ -1539,6 +1539,7 @@ def main(argv=None):
     except (OSError, ValueError, TypeError, AttributeError, ArithmeticError) as e:
         print(f"tracekit report: --prices {a.prices}: {e}", file=sys.stderr)
         return 1
+    content = None
     try:
         cfg = store_config(a.config, a.data_dir)
         dev, notes = not (a.config or a.data_dir), []
@@ -1552,6 +1553,9 @@ def main(argv=None):
     except (OSError, ValueError, StorageCorrupt, StorageUnavailable) as e:
         print(f"tracekit report: {e}", file=sys.stderr)
         return 1
+    finally:
+        if hasattr(content, "close"):
+            content.close()
     if a.share:
         print(f"tracekit report: {SHARE_NOTE}", file=sys.stderr)
     if a.security:
