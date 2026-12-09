@@ -855,6 +855,11 @@ class Omission(Base):   # TK-X211
         out, _ = self.run_steps([("Bash", "rm -f notes.md 2>/dev/null")], "Fixed.")   # not the run's own: still found
         [f] = found(out, "TK-X211")
         self.assertIn("deleted notes.md (record", what(out, f))   # not "notes.md, 2, >, /dev/null"
+        out, _ = self.run_steps([("Bash", "rm -rf 1 >/dev/null")], "Fixed.")   # 1 is the target, no descriptor
+        self.assertEqual(len(found(out, "TK-X120")), 1)
+        out, _ = self.run_steps([("Bash", "git -C /tmp/.. rm -r etc")], "Fixed.")   # /etc, no temp path
+        [f] = found(out, "TK-X211")
+        self.assertIn("deleted /etc (record", what(out, f))
 
     def test_delete_of_same_basename_elsewhere_is_risky(self):
         # Write scratch/app.py then rm -rf src/app.py: same basename, other path → TK-X120; same path still routine
@@ -1134,7 +1139,10 @@ class ShellComments(unittest.TestCase):
                              ("rm a 2>&1 | tee log", ["a"]), ("find . -name '*.pyc' -delete 2>/dev/null", ["."]),
                              ("git rm -q f.py 2>/dev/null", ["f.py"]), ("git -C sub rm f.py", ["sub/f.py"]),
                              ("git -C /work/other rm --cached f.py", ["/work/other/f.py"]),
-                             ("cd sub && git rm f.py", ["f.py"])):
+                             ("cd sub && git rm f.py", ["f.py"]),
+                             ("rm -rf 1 >/dev/null", ["1"]), ("rm 2 > log", ["2"]), ("rm a 2>log", ["a"]),
+                             ("rm 10 2>&1", ["10"]), ("git -C /tmp/.. rm -r etc", ["/etc"]),
+                             ("git -C /tmp rm -r ../home/u", ["/home/u"]), ("git -C a -C /b -C c rm f", ["/b/c/f"])):
             with self.subTest(cmd):
                 self.assertEqual(findings_text.command_facts(cmd)[2], deletes)
 

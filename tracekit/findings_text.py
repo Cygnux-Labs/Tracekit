@@ -381,13 +381,24 @@ class _Lexer(shlex.shlex):
     commenters = property(lambda self: "#" if self.state == " " else "", lambda self, _: None)
 
 
-def simple_commands(cmd):
-    """The simple commands of a shell command line, each a list of words."""
+class _FdLexer(_Lexer):
+    """_Lexer that keeps a redirection's file descriptor on its operator, as a shell reads it: `2>x` is `2>` `x`, and
+    `2 > x` stays `2` `>` `x` (the argument 2, then a redirection)."""
+    def read_token(self):
+        tok = super().read_token()
+        if tok and tok.isdigit() and self._pushback_chars and self._pushback_chars[-1] in "<>":
+            return tok + super().read_token()
+        return tok
+
+
+def simple_commands(cmd, fds=False):
+    """The simple commands of a shell command line, each a list of words; with `fds`, a redirection's descriptor is
+    part of its operator (`2>`, _FdLexer)."""
     for line in _clip(cmd).split("\n"):
         if not line.strip():
             continue
         try:
-            lex = _Lexer(line, posix=True, punctuation_chars=True)
+            lex = (_FdLexer if fds else _Lexer)(line, posix=True, punctuation_chars=True)
             lex.whitespace_split = True
             words = list(lex)
         except ValueError:   # unbalanced quotes: words as whitespace leaves them
@@ -429,15 +440,14 @@ def command_argv(words):
 
 
 def _unredirected(words):
-    """`words` without their redirections: `2>/dev/null`, `>> log`, `&> out` and `2>&1` name no argument of the command.
-    lean: the lexer splits `2>x` as `2 > x`, so a lone number before a redirection is read as its descriptor."""
+    """`words` (simple_commands' with `fds`) without their redirections: `2>/dev/null`, `>> log`, `&> out` and `2>&1`
+    name no argument of the command, while the 2 of `rm 2 > log` is one."""
     out, target = [], False
     for w in words:
+        op = w.lstrip("0123456789")
         if target:
             target = False
-        elif w and set(w) <= set("<>&|") and set(w) & set("<>"):
-            if out and out[-1].isdigit():
-                out.pop()
+        elif op and set(op) <= set("<>&|") and set(op) & set("<>"):
             target = True
         else:
             out.append(w)
@@ -462,7 +472,7 @@ def command_facts(cmd):
     install, delete, network, deploy, merge, and the risky labels of TK-X120."""
     from .findings_v2 import _targets
     fams, deletes, pushes, acts, cwd, cds, gits = set(), [], [], [], None, [], set()
-    for words in simple_commands(cmd):
+    for words in simple_commands(cmd, fds=True):
         words = _unredirected(words)
         prog, args, sudo = command_argv(words)
         if sudo:
@@ -575,7 +585,8 @@ def command_facts(cmd):
                         for n in (r.lstrip("+"), posixpath.basename(r)) if n and n not in ("head", "main", "master")}
                 acts.append(("send", "pushed " + (", ".join(sorted(refs)[:3]) or "to the remote"), refs, refs))
             elif gsub == "rm":
-                deletes += [posixpath.join(at, a) for a in rest if not a.startswith("-")]
+                deletes += [posixpath.normpath(posixpath.join(at, a)) if at else a   # /tmp/.. is no temp path
+                            for a in rest if not a.startswith("-")]
             elif gsub == "clean":
                 deletes.append("untracked files")
             if gsub == "reset" and "--hard" in rest or "--rebase" in rest:
