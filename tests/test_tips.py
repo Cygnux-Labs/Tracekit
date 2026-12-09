@@ -770,10 +770,11 @@ class Sources(unittest.TestCase):
         """_shown walks the filesystem up to home, so it runs once a project, not once a call. The page still gets each
         project's last call's folder, in the same order."""
         root = tmp(self)
-        calls = {f"toolu_{i}": {"project": f"p{i % 2}", "cwd": os.path.join(root, f"p{i % 2}", *["sub"] * (i == 299))}
-                 for i in range(300)}
+        calls = {f"toolu_{i}": {"project": f"p{(i + 1) % 2}", "cwd": os.path.join(root, f"p{(i + 1) % 2}")}
+                 for i in range(300)}   # p1 is added first, so first-add order is not sorted order
         calls["toolu_a"] = {"project": "p0", "cwd": None}   # p0's last call ran nowhere: its folder is the one before
         calls["toolu_b"] = {"project": "p2", "cwd": ""}   # p2 has no folder at all
+        calls["toolu_z"] = {"project": "p1", "cwd": os.path.join(root, "p1", "sub")}   # p1 last updated after p0
         with mock.patch.dict(os.environ, {"HOME": root, "USERPROFILE": root}):
             today = {c["project"]: tips._shown(c["cwd"]) for c in calls.values() if c.get("cwd")}
             with mock.patch.object(tips, "_shown", wraps=tips._shown) as shown, \
@@ -781,7 +782,7 @@ class Sources(unittest.TestCase):
                 tips.lessons_part([], {}, calls, None, NOW, T0)
         self.assertEqual(shown.call_count, 2)
         self.assertEqual(list(page.call_args.args[6].items()), list(today.items()))
-        self.assertEqual(today, {"p0": "~/p0", "p1": "~/p1/sub"})
+        self.assertEqual(list(today.items()), [("p1", "~/p1/sub"), ("p0", "~/p0")])
 
     def test_with_nothing_to_read_every_tip_says_why(self):
         out = tips.build([], None, NOW)
