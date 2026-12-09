@@ -2255,7 +2255,7 @@ class HeldCalls(unittest.TestCase):
         code, _, err = self.pre(f"tracekit approvals approve {aid}", "t2")
         self.assertEqual(code, 2)
         self.assertIn("TK-D012", err)
-        self.assertNotEqual(self.held(self.UPLOAD, "t3"), aid)
+        self.assertEqual(self.held(self.UPLOAD, "t3"), aid)
 
 
 class InitV2(unittest.TestCase):

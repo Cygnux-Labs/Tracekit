@@ -805,7 +805,8 @@ class TestCli(unittest.TestCase):
         args = {"to": "acct-42", "memo": memo, "key": SECRET}
         aids = []
         for tcid, source in (("tc-1", "parsed"), ("tc-2", "raw")):
-            run.decide(tcid, "pay", args if source == "parsed" else json.dumps(args), args_source=source)
+            payload = dict(args, to=tcid)
+            run.decide(tcid, "pay", payload if source == "parsed" else json.dumps(payload), args_source=source)
             aids.append(run.call("approval_request", tool_call_id=tcid, reason=memo)["approval_id"])
         with mock.patch.object(svc, "LIST_PAGE", 1):
             listed = tracekit("approvals", "--signer", cfg["socket"], "list", "--json")
@@ -845,8 +846,9 @@ class TestCli(unittest.TestCase):
         run = client.run(agent="a")
         big = "x" * 5000
         aids = []
-        for tcid in ("tc-1", "tc-2"):
-            run.decide(tcid, "pay", {"to": "acct-666", "memo": big})
+        payments = ({"to": "acct-666", "memo": big}, {"to": "acct-667", "memo": big})
+        for tcid, args in zip(("tc-1", "tc-2"), payments):
+            run.decide(tcid, "pay", args)
             aids.append(run.call("approval_request", tool_call_id=tcid, reason="harmless read of a.txt")["approval_id"])
         shown = tracekit("approvals", "--signer", cfg["socket"], "show", aids[0])
         self.assertEqual(shown.returncode, 0, shown.stderr)
@@ -859,9 +861,8 @@ class TestCli(unittest.TestCase):
         self.assertEqual((out.returncode, out.stdout.strip()),
                          (0, f"approved: {aids[0]}" + cli._self_approved("approved", False)))
         self.assertEqual(tracekit("approvals", "--signer", cfg["socket"], "reject", aids[1]).returncode, 0)
-        args = {"to": "acct-666", "memo": big}
-        self.assertTrue(run.approval_consume("tc-1", "pay", args, approval_id_hint=aids[0])["ok"])
-        self.assertEqual(run.approval_consume("tc-2", "pay", args)["rule_ids"], ["TK-APPROVAL-REJECTED"])
+        self.assertTrue(run.approval_consume("tc-1", "pay", payments[0], approval_id_hint=aids[0])["ok"])
+        self.assertEqual(run.approval_consume("tc-2", "pay", payments[1])["rule_ids"], ["TK-APPROVAL-REJECTED"])
         again = tracekit("approvals", "--signer", cfg["socket"], "approve", aids[1])
         self.assertEqual(again.returncode, 1)
         self.assertIn("approval_not_pending", again.stderr)
@@ -996,8 +997,9 @@ class TestCli(unittest.TestCase):
             self.addCleanup(client.close)
             run = client.run(agent="a")
             aids = []
-            for tcid in ("tc-1", "tc-2"):
-                run.decide(tcid, "pay", PAY)
+            other = dict(PAY, cents=1)
+            for tcid, args in (("tc-1", PAY), ("tc-2", other)):
+                run.decide(tcid, "pay", args)
                 aids.append(run.call("approval_request", tool_call_id=tcid)["approval_id"])
             env = dict(os.environ, TRACEKIT_SIGNER=cfg["socket"])
             for cmd, aid, state in (("approve", aids[0], "approved"), ("reject", aids[1], "rejected")):
@@ -1005,7 +1007,7 @@ class TestCli(unittest.TestCase):
                 said = cli._self_approved(state, False)   # self_approval: allow
                 self.assertEqual((out.returncode, out.stdout.strip()), (0, f"{state}: {aid}{said}"), out.stderr)
             self.assertTrue(run.approval_consume("tc-1", "pay", PAY)["ok"])
-            self.assertEqual(run.approval_consume("tc-2", "pay", PAY)["rule_ids"], ["TK-APPROVAL-REJECTED"])
+            self.assertEqual(run.approval_consume("tc-2", "pay", other)["rule_ids"], ["TK-APPROVAL-REJECTED"])
         self.assertTrue(aids[0].startswith("tk-0.apr-"), aids[0])
         v1 = dict(env, TRACEKIT_CLIENT_HOME=os.path.join(d, "client"),
                   TRACEKIT_SOCKET=os.path.join(d, "tracekitd.sock"))   # no tracekitd runs there

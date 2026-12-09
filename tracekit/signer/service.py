@@ -4766,6 +4766,7 @@ class SignerService:
                 a = self.log.approvals[pending]
                 tx.set(a, "shared", True)
                 tx.set(call, "joined_approval", pending)
+                tx.set(call, "pending", None)
                 return {"approval_id": pending, "state": "requested", "expires_at": a["expires_at"]}
             self.quotas.check_count("pending_approvals", sum(
                 a["state"] == "requested" and bool(a.get("incident_id")) == bool(iid)
