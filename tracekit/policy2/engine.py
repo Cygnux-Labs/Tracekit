@@ -93,7 +93,9 @@ DECISION_COST = 128
 # the class of each sub-call the source reader names, so a policy that maps only its own tools still decides them
 _SUB_CLASS = {"shell": "shell", "http_get": "http"}
 # the subject length from which a rule's alternatives' strings (compile.requirements) are checked before it is searched:
-# a shorter subject's search costs no more than the check (E21's calls decided 2-4% slower at p99 with every one checked)
+# a shorter subject's search costs no more than the check (E21's calls decided 2-4% slower at p99 with every one checked);
+# on the fallback engine a rule is also skipped when the joined subjects are 1,024 characters or more and hold none of
+# its alternatives' strings
 REQUIREMENTS_FROM = 1024
 
 
@@ -325,7 +327,9 @@ class Engine:
         compile_ = self._compile
         # each rule's prefilters (compile.literals), of its pattern and of its tool pattern: a subject or a tool name
         # holding none of its strings is not searched, nor a long subject that holds a string of each set of none of
-        # the pattern's alternatives (compile.requirements). An a2a rule matches in any case, as every prefilter does:
+        # the pattern's alternatives (compile.requirements); on the fallback engine a rule is also skipped when the
+        # joined subjects are 1,024 characters or more and hold none of its alternatives' strings. An a2a rule matches
+        # in any case, as every prefilter does:
         # the names it reads are lower-cased (classes.a2a_fields); so does a rule on the `tracekit` field, whose
         # subjects are also casefolded as a path is (_tracekit): the agent's file system may ignore case where the
         # pattern names a folder in mixed case (compile.anycase; a rule on LABELS_FIELD reads the policy's own labels as
