@@ -75,6 +75,13 @@ class DocTables(unittest.TestCase):
                     bad.append(f"{os.path.relpath(path, ROOT)}:{i + 1}")
         self.assertEqual(bad, [])
 
+    def test_findings_reasons_do_not_claim_tk_x211_emits_size(self):
+        lines = read(os.path.join(ROOT, "docs", "findings.md")).splitlines()
+        rule = "\n".join(line for line in lines if line.startswith("| TK-X211 |"))
+        size = next(line for line in lines if line.startswith("| `size` |"))
+        self.assertNotIn("`size`", rule)
+        self.assertNotIn("TK-X211", size)
+
 
 def documented_authorize():
     """(where, its `authorize` mapping) for every signer config the docs and deploy examples give."""
