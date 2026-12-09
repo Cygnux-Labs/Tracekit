@@ -165,20 +165,25 @@ content: {retain: true, retention_days: 30, max_record_bytes: 1048576}   # defau
   tenant's signer run (`tracekit/signer`). From the shell: `tracekit signer content get --run R --seq N... --purpose
   CASE-1`; from Python: `Client().content_get({...})`.
 - **Erasure.** `tracekit signer content erase --run R [--reason TEXT]` (the `content_erase` grant, never a default), and
-  retention: at the signer's start and every hour after, runs whose key was stored more than `retention_days` ago,
-  except, on the dev signer, a run holding nothing but a person's answers to TIPS' lessons, at most 64 (each
+  retention: at the signer's start and every hour after, retention counts per record from when each piece of content was
+  recorded (not from the run's start). A long run keeps content recorded within `retention_days` and loses only records
+  older than `retention_days` (each pruned record reads back as `erased`, with a signed `content.erased` noting the
+  pruned range, while newer records stay readable); once nothing newer than `retention_days` remains, the run is erased
+  whole (deleting its wrapped key and blobs, as on a short run or `content_erase`). Each sweep caps its work to a fixed
+  batch (1,000 records or erased runs) and resumes on the next tick when more is due, so expiry stays bounded on a large
+  store. On the dev signer, a run holding nothing but a person's answers to TIPS' lessons, at most 64 (each
   `tracekit:lessons:person` observe is an action, a lesson's id, its text's sha256 and, on a retire, the record that
-  disproved it (`RUN:SEQ`); the signer refuses any other value under that source), which the Claude Code hook reads
-  back before it gives a lesson
+  disproved it (`RUN:SEQ`); the signer refuses any other value under that source), is kept past retention, which the
+  Claude Code hook reads back before it gives a lesson
   ([coding agents](coding-agents.md#lessons-at-the-first-prompt)). Other signers keep no such exception.
-  Both delete the run's wrapped key and its blobs, then write a signed `content.erased{run_id, reason, by}`: the record
-  is written only once the key is gone (a storage error writes none, and the erasure can be retried). The signer keeps
-  nothing more for an erased run in its live store. Erasure doesn't reach copies taken before it: a backup, a WAL
+  Both full erasure and per-record pruning write a signed `content.erased{run_id, reason, by}` only after the storage
+  deletion succeeds (a storage error writes none, and the erasure can be retried). Once a run is erased whole, the
+  signer keeps nothing more for it in its live store. Erasure doesn't reach copies taken before it: a backup, a WAL
   archive or a replica of the store still holds the run's wrapped key and blobs, and opens with `keys/content.key`
   ([limits](limits.md#content-vault-11)). Records and commitments are untouched, and bundles still verify. Erasing a
-  run (on request or by retention) also erases its `tracekit why` replay runs (runs whose `run.registered` names it in
-  `replay_of`) and its findings runs (`analyzes`), each with its own `content.erased`: a replay run's requests and a
-  reviewer model's call (`tracekit analyze --v2 --review`) copy the run's content, so their content never outlives the
+  run whole (on request or by retention) also erases its `tracekit why` replay runs (runs whose `run.registered` names
+  it in `replay_of`) and its findings runs (`analyzes`), each with its own `content.erased`: a replay run's requests and
+  a reviewer model's call (`tracekit analyze --v2 --review`) copy the run's content, so their content never outlives the
   run's.
 - **Transcript lines (Claude Code).** The transcript tailer commits to each line it reports, whole: a prompt, the
   model's thinking (a summary, or only its sealed signature), its text and its tool uses, with the line's working
