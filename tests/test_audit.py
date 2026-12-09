@@ -1160,6 +1160,49 @@ class TestAudit(unittest.TestCase):
             self.assertIn("$CODEX_HOME/sessions", " ".join(helped.getvalue().split()))
             self.assertIn("~/.codex/sessions", " ".join(helped.getvalue().split()))
 
+    def test_codex_archived_sessions_read_alongside_sessions(self):
+        home = self.root / "home"
+        codex_home = self.root / "codex_home"
+        sessions = codex_home / "sessions"
+        archived = codex_home / "archived_sessions"
+        _write_jsonl(sessions / "2026" / "11" / "12" / "rollout-active.jsonl", [
+            _rollout({"type": "function_call", "name": "exec_command", "call_id": "cx1",
+                      "arguments": json.dumps({"cmd": "ls"})})])
+        _write_jsonl(archived / "rollout-old.jsonl", [
+            _rollout({"type": "function_call", "name": "exec_command", "call_id": "cx2",
+                      "arguments": json.dumps({"cmd": "pwd"})})])
+        with mock.patch.dict(os.environ, {**_home(home), "CODEX_HOME": str(codex_home)}):
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+            code, out, err = _run("--json")
+        self.assertEqual(code, 0, err)
+        report = json.loads(out)
+        self.assertEqual(set(report["agents"]), {"codex"})
+        self.assertEqual(report["agents"]["codex"]["calls"], 2)
+        self.assertEqual(report["agents"]["codex"]["sessions"], 2)
+        folders = report["agents"]["codex"]["folder"]
+        self.assertIsInstance(folders, list)
+        self.assertEqual(len(folders), 2)
+        self.assertTrue(os.path.samefile(folders[0], sessions))
+        self.assertTrue(os.path.samefile(folders[1], archived))
+
+    def test_codex_only_archived_sessions_exists(self):
+        home = self.root / "home"
+        archived = home / ".codex" / "archived_sessions"
+        _write_jsonl(archived / "rollout-only.jsonl", [
+            _rollout({"type": "function_call", "name": "exec_command", "call_id": "cx1",
+                      "arguments": json.dumps({"cmd": "echo hi"})})])
+        with mock.patch.dict(os.environ, _home(home)):
+            os.environ.pop("CODEX_HOME", None)
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+            self.assertEqual(audit.codex_root(), str(home / ".codex" / "sessions"))
+            self.assertEqual(audit.codex_roots(),
+                             [str(home / ".codex" / "sessions"), str(archived)])
+            code, out, err = _run("--json")
+        self.assertEqual(code, 0, err)
+        report = json.loads(out)
+        self.assertEqual(report["agents"]["codex"]["calls"], 1)
+        self.assertTrue(os.path.samefile(report["agents"]["codex"]["folder"], archived))
+
     def _gemini_sessions(self) -> Path:
         """A Gemini CLI tmp folder (#715): a session written as JSON lines, its subagent's file, a session from before
         v0.39 (one JSON object), and a project file that isn't a session."""
