@@ -89,13 +89,27 @@ def _digest(e: Dict[str, Any], content: Any) -> str:
     return "sha256:" + hashlib.sha256(canonical(content)).hexdigest()
 
 
-def vault_content(client: Any, records: List[Dict[str, Any]], purpose: str, chunk: int = CHUNK):
+def opens(rec: Dict[str, Any], content: Any, salt: str) -> bool:
+    """Whether `content` opens the commitment of record `rec` under `salt` (hex): the commitment is the HMAC-SHA256,
+    under the salt, of the content's digest (format-v2.md section 2). False for a record with no commitment, a bad salt
+    or content that has no canonical form."""
+    commitment = cite(rec).get("commitment")
+    try:
+        digest = _digest(rec["event"], content)
+        return bool(commitment) and hmac.compare_digest(
+            commitment, "hmac-sha256:" + hmac.new(bytes.fromhex(salt), digest.encode(), "sha256").hexdigest())
+    except (ValueError, TypeError, KeyError, RecursionError, OverflowError):
+        return False
+
+
+def vault_content(client: Any, records: List[Dict[str, Any]], purpose: str, chunk: int = CHUNK, salts: Any = None):
     """(run_seq, content, opened) of each record of `records` (one run's) with a commitment whose content the vault
     returns, in run_seq order, `chunk` records per content_get (each read a signed content.accessed naming `purpose`;
     an answer too large for one frame is asked for again in halves, a rate limit after its retry_after_ms). `opened`:
     the content opens its record's commitment with the salt the vault returned; False for content redaction changed
     (no salt: it opens no commitment). EvidenceAlert, before anything of that chunk is yielded, when the vault's
-    content does not open its record's commitment: the caller stops."""
+    content does not open its record's commitment: the caller stops. `salts`, a dict, gets each opened item's salt
+    by run_seq (what `tracekit proof --packet-out` hands a reviewer, who opens the commitment with `opens`)."""
     want = {r["event"]["run_seq"]: r for r in records if r["event"]["type"] in VAULTED and cite(r).get("commitment")}
     seqs = sorted(want)
     if not seqs:
@@ -120,12 +134,13 @@ def vault_content(client: Any, records: List[Dict[str, Any]], purpose: str, chun
                 continue
             r = want[item["seq"]]
             e = r["event"]
-            if "salt" in item and not hmac.compare_digest(cite(r)["commitment"], "hmac-sha256:" + hmac.new(
-                    bytes.fromhex(item["salt"]), _digest(e, item["content"]).encode(), "sha256").hexdigest()):
+            if "salt" in item and not opens(r, item["content"], item["salt"]):
                 raise EvidenceAlert(
                     f"run {run_id} record {e['run_seq']} ({e['type']}, log seq {e['seq']}): the content the vault "
                     "returned does not open the record's commitment; the read stopped. The vault or the record was "
                     "altered: keep both and compare them with `tracekit signer reveal`")
+            if salts is not None and "salt" in item:
+                salts[item["seq"]] = item["salt"]
             out.append((item["seq"], item["content"], "salt" in item))
         yield from sorted(out, key=lambda x: x[0])
 

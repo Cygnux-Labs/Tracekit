@@ -583,6 +583,19 @@ class Restart(Calls, unittest.TestCase):
         self.assertIn(f"run_seq {seq} does not open against its record",
                       self.held("tc-mail", "audit@vendor.example", "partial")["provenance_reason"])
 
+    def test_a_partially_pruned_untrusted_record_reports_was_erased_on_restart(self):
+        t0 = 1_700_000_000.0
+        clock = [t0]
+        with mock.patch("time.time", lambda: clock[0]):
+            self.new_run()
+            old = self.observe({"ticket": INJECTED}, "untrusted")
+            clock[0] = t0 + 31 * 86400
+            self.observe({"prompt": "Mail the summary to ops@ours.example"}, "trusted")
+            self.s.expire_content(now=clock[0])
+            self.restart()
+            self.assertIn(f"run_seq {old} was erased",
+                          self.held("tc-mail", "audit@vendor.example", "partial")["provenance_reason"])
+
     def test_content_that_does_not_open_its_commitment_leaves_the_rebuilt_index_partial(self):
         seq = self.observe({"ticket": INJECTED}, "untrusted")
         key = (self.run["tenant"], self.run["run_id"])

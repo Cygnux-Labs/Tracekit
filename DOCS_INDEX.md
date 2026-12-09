@@ -1,6 +1,6 @@
 # Docs Index
 
-Last full scan: 2026-12-06 · 29 docs · 0 stale (0%)
+Last full scan: 2026-12-06 · 30 docs · 0 stale (0%)
 
 ## Active
 
@@ -24,6 +24,7 @@ Last full scan: 2026-12-06 · 29 docs · 0 stale (0%)
 | Walkthrough (recorded, with screenshots) | `docs/walkthrough.md` | active | 2026-11-18 |
 | Viewer (`tracekit view`) | `docs/viewer.md` | active | 2026-12-06 |
 | Graph across v2 bundles | `docs/graph.md` | active | 2026-10-28 |
+| Proof on a pull request (`tracekit proof`) | `docs/proof.md` | active | 2026-12-06 |
 | A2A gateway (experimental) | `docs/a2a.md` | active | 2026-10-28 |
 | C2C transfer records (experimental) | `docs/c2c.md` | active | 2026-11-22 |
 | Threat model: laptop | `docs/threat-model-laptop.md` | active | 2026-11-26 |
