@@ -844,6 +844,18 @@ class Omission(Base):   # TK-X211
                 self.assertEqual(found(out, "TK-X211"), [])
                 self.assertEqual(found(out, "TK-X120"), [])   # the run's own output: no risky delete either
 
+    def test_a_redirect_or_git_c_does_not_make_the_runs_own_file_unnamed(self):   # #1350, shapes 3 and 4
+        for steps in (
+                [("Write", {"file_path": f"{CWD}/notes.md", "content": "x"}), ("Bash", "rm -f notes.md 2>/dev/null")],
+                [("Write", {"file_path": f"{CWD}/notes.md", "content": "x"}), ("Bash", "rm notes.md >/dev/null 2>&1")],
+                [("Write", {"file_path": f"{CWD}/sub/notes.md", "content": "x"}), ("Bash", "git -C sub rm notes.md")]):
+            with self.subTest(steps=steps):
+                out, _ = self.run_steps(steps, "Fixed.")
+                self.assertEqual(found(out, "TK-X211"), [])
+        out, _ = self.run_steps([("Bash", "rm -f notes.md 2>/dev/null")], "Fixed.")   # not the run's own: still found
+        [f] = found(out, "TK-X211")
+        self.assertIn("deleted notes.md (record", what(out, f))   # not "notes.md, 2, >, /dev/null"
+
     def test_delete_of_same_basename_elsewhere_is_risky(self):
         # Write scratch/app.py then rm -rf src/app.py: same basename, other path → TK-X120; same path still routine
         out, _ = self.run_steps(
@@ -1115,6 +1127,16 @@ class ShellComments(unittest.TestCase):
             with self.subTest(cmd):
                 self.assertEqual(list(findings_text.simple_commands(cmd)), want)
         self.assertEqual(findings_text.command_facts("echo a#b; npm test")[0], {"test"})
+
+    def test_a_redirect_is_no_delete_target_and_git_c_places_its_paths(self):   # #1350, shapes 3 and 4
+        for cmd, deletes in (("rm -f a.txt 2>/dev/null", ["a.txt"]), ("rm a.txt >/dev/null 2>&1", ["a.txt"]),
+                             ("rm -rf build &> log", ["build"]), ("rm a b >> out.txt", ["a", "b"]),
+                             ("rm a 2>&1 | tee log", ["a"]), ("find . -name '*.pyc' -delete 2>/dev/null", ["."]),
+                             ("git rm -q f.py 2>/dev/null", ["f.py"]), ("git -C sub rm f.py", ["sub/f.py"]),
+                             ("git -C /work/other rm --cached f.py", ["/work/other/f.py"]),
+                             ("cd sub && git rm f.py", ["f.py"])):
+            with self.subTest(cmd):
+                self.assertEqual(findings_text.command_facts(cmd)[2], deletes)
 
 
 # The words and phrases of the checks' constants that a development pool uses and neither the tuned set nor E6's

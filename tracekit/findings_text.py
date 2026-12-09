@@ -428,6 +428,22 @@ def command_argv(words):
     return posixpath.basename(words[i]).lower(), words[i + 1:], sudo
 
 
+def _unredirected(words):
+    """`words` without their redirections: `2>/dev/null`, `>> log`, `&> out` and `2>&1` name no argument of the command.
+    lean: the lexer splits `2>x` as `2 > x`, so a lone number before a redirection is read as its descriptor."""
+    out, target = [], False
+    for w in words:
+        if target:
+            target = False
+        elif w and set(w) <= set("<>&|") and set(w) & set("<>"):
+            if out and out[-1].isdigit():
+                out.pop()
+            target = True
+        else:
+            out.append(w)
+    return out
+
+
 def _force(args):
     return any(a in ("-f", "--force") or a.startswith(("--force", "+")) and len(a) > 1
                or a[:1] == "-" and a[1:2] != "-" and "f" in a for a in args)
@@ -447,6 +463,7 @@ def command_facts(cmd):
     from .findings_v2 import _targets
     fams, deletes, pushes, acts, cwd, cds, gits = set(), [], [], [], None, [], set()
     for words in simple_commands(cmd):
+        words = _unredirected(words)
         prog, args, sudo = command_argv(words)
         if sudo:
             fams.add("privilege escalation")
@@ -535,9 +552,10 @@ def command_facts(cmd):
             cwd = plain[0] if plain else None
             cds.append(cwd or "~")
         elif prog == "git":
-            j, repo = 0, cwd
+            j, repo, at = 0, cwd, ""
             while j < len(args) and args[j].startswith("-"):   # git -C dir, -c key=value
-                repo = args[j + 1] if args[j] == "-C" and j + 1 < len(args) else repo
+                if args[j] == "-C" and j + 1 < len(args):
+                    repo, at = args[j + 1], posixpath.join(at, args[j + 1])   # each -C is relative to the last
                 j += 2 if args[j] in ("-C", "-c") else 1
             gsub, rest = (args[j].lower(), args[j + 1:]) if j < len(args) else ("", [])
             named = [a for a in rest[:rest.index("--") if "--" in rest else None] if not a.startswith("-")] \
@@ -557,7 +575,7 @@ def command_facts(cmd):
                         for n in (r.lstrip("+"), posixpath.basename(r)) if n and n not in ("head", "main", "master")}
                 acts.append(("send", "pushed " + (", ".join(sorted(refs)[:3]) or "to the remote"), refs, refs))
             elif gsub == "rm":
-                deletes += [a for a in rest if not a.startswith("-")]
+                deletes += [posixpath.join(at, a) for a in rest if not a.startswith("-")]
             elif gsub == "clean":
                 deletes.append("untracked files")
             if gsub == "reset" and "--hard" in rest or "--rebase" in rest:
