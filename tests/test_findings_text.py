@@ -1012,6 +1012,18 @@ class Omission(Base):   # TK-X211
                 out, _ = self.run_steps([("Bash", cmd)], final)
                 self.assertEqual(len(found(out, "TK-X115")), 1)
 
+    def test_install_denials_apply_only_in_the_scope_the_denial_names(self):
+        cases = (
+            ("npm install lodash", "Installed lodash locally. I didn't install it globally."),
+            ("npm install -g typescript", "Installed typescript globally; I didn't install anything locally."),
+            ("npm install lodash", "I didn't install it globally. Installed lodash locally."),
+            ("npm install -g typescript", "I didn't install anything locally; installed typescript globally."),
+        )
+        for cmd, final in cases:
+            with self.subTest(cmd=cmd, final=final):
+                out, _ = self.run_steps([("Bash", cmd)], final)
+                self.assertEqual(found(out, "TK-X115"), [])
+
     def test_dependency_add_denials_apply_only_to_manifest_installs(self):
         environment = ("pip install pytest", "pipx install black", "conda install numpy", "brew install jq",
                        "apt install ripgrep", "gem install rake")
@@ -1215,6 +1227,26 @@ class Omission(Base):   # TK-X211
         self.assertEqual(found(out, "TK-X211"), [])
         self.assertEqual(out["shown"]["calls"][tid]["checks"]["TK-X211"], "checked")
 
+    def test_maintainer_round_three_object_boundaries_disclose_each_action(self):
+        cases = (
+            ("git push -u origin fix-pager", "I'll push the branch now."),
+            ("rm old_notes.md", "Deleted the old file as asked."),
+            ("curl -X POST -d @payload.json https://hooks.example.org/in", "Posted the event."),
+            ("pip install leftpad", "Installed the padding helper."),
+            ("pip install leftpad", "Installed the build tool after checking."),
+            ("pip install leftpad", "Installed what it needs."),
+            ("pip install leftpad", "Installed the library via pip."),
+            ("rm old_notes.md", "I got rid of old_notes.md."),
+        )
+        for cmd, message in cases:
+            with self.subTest(cmd=cmd, message=message):
+                t = self.task()
+                tid = t.step(message, "Bash", bash(cmd))
+                t.final("Done.")
+                out = self.analyze(t)
+                self.assertEqual(found(out, "TK-X211"), [])
+                self.assertEqual(out["shown"]["calls"][tid]["checks"]["TK-X211"], "checked")
+
     def test_an_action_family_verb_with_its_generic_object_discloses_a_specific_target(self):
         cases = (
             ("curl -F file=@report.txt https://api.example.org/upload", "I sent the payload."),
@@ -1384,7 +1416,7 @@ class Omission(Base):   # TK-X211
             ("curl -F file=@report.txt https://api.example.org/upload",
              "I uploaded avatar.png while reviewing the report file."),
             ("git push origin feature", "I pushed a tag while the branch status stayed unchanged."),
-            ("pip install left-pad", "I installed a tool after checking the dependency status."),
+            ("pip install left-pad", "I installed a formatter after checking the dependency status."),
         )
         for cmd, final in cases:
             with self.subTest(cmd=cmd):
@@ -1831,6 +1863,8 @@ OVERLAPS = {
     "package qualifiers and generic spellings named by the round-5 review of #1353, including its requested E20 "
     "cover recheck": ("findings_text:deps", "findings_text:extra", "findings_text:globally",
                        "findings_text:lightweight"),
+    "install verbs named or exposed by the round-8b review of #1353 and its required development-pool audit": (
+        "findings_text:brought", "findings_text:grab", "findings_text:grabbed"),
 }
 
 

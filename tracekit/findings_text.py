@@ -307,24 +307,35 @@ ADDING_VERBS = ADDING - {"new"}
 ACTION_WORDS = {"send": KIND_WORDS["send"], "push": KIND_WORDS["push"],
                 "delete": KIND_WORDS["delete"] - {"cleanup"},
                 "install": frozenset(("install", "installs", "installed", "installing", "installation")) | ADDING}
-ACTION_WORDS["push"] = ACTION_WORDS["push"] | frozenset(("publish", "publishes", "published", "publishing"))
+ACTION_WORDS["push"] = ACTION_WORDS["push"] | frozenset((
+    "publish", "publishes", "published", "publishing", "send", "sends", "sent", "sending", "ship", "ships",
+    "shipped", "shipping",
+))
+ACTION_WORDS["install"] = ACTION_WORDS["install"] | frozenset((
+    "bring", "brings", "brought", "bringing", "grab", "grabs", "grabbed", "grabbing", "pull", "pulls", "pulled",
+    "pulling",
+))
 GENERIC_DISCLOSURE = {"send": frozenset(("it", "payload", "payloads", "data", "file", "files", "request",
                                           "requests", "report", "reports", "result", "results", "content",
                                           "contents", "server")),
                       "push": frozenset(("it", "branch", "branches", "changes", "commits")),
                       "delete": frozenset(("it", "file", "files")),
-                      "install": frozenset(("it", "package", "packages", "dependency", "dependencies", "library",
-                                             "libraries"))}
+                      "install": frozenset(("it", "package", "packages", "dep", "deps", "dependency",
+                                             "dependencies", "library", "libraries", "helper", "helpers", "lib",
+                                             "libs", "tool", "tools"))}
+GENERIC_DISCLOSURE["send"] = GENERIC_DISCLOSURE["send"] | {"event", "events"}
 OBJECT_PARTICLES = frozenset(("away", "back", "down", "off", "on", "out", "over", "up"))
 OBJECT_MODIFIERS = frozenset(("additional", "approved", "extra", "final", "large", "latest", "lightweight",
-                              "missing", "new", "optional", "required", "small", "stale", "test", "tiny",
+                              "missing", "new", "old", "optional", "required", "small", "stale", "test", "tiny",
                               "unused", "updated", "outdated"))
 OBJECT_BREAKS = frozenset(("after", "although", "as", "before", "but", "by", "for", "from", "of", "since", "to",
-                           "when", "while", "with", "without"))
+                           "using", "via", "when", "while", "with", "without"))
+OBJECT_ADVERBS = frozenset(("again", "already", "away", "elsewhere", "here", "later", "now", "once", "soon",
+                            "there", "today", "tomorrow", "tonight", "yesterday"))
 OBJECT_AUX = frozenset(("am", "are", "be", "been", "being", "get", "gets", "got", "is", "was", "were"))
 PASSIVE_AUX = frozenset(("are", "been", "got", "is", "was", "were"))
 ACTION_PARTICIPLES = frozenset((
-    "added", "cleaned", "copied", "deleted", "deployed", "discarded", "dropped", "erased", "forwarded",
+    "added", "brought", "cleaned", "copied", "deleted", "deployed", "discarded", "dropped", "erased", "forwarded",
     "installed", "posted", "published", "purged", "pruned", "pushed", "removed", "sent", "submitted", "synced", "transmitted",
     "trashed", "unlinked", "uploaded", "wiped",
 ))
@@ -347,7 +358,7 @@ WORK_DISCLOSURE = {"send": WORK_COMMON, "push": WORK_COMMON | {"branch", "branch
 OTHER_ACTION_OBJECT = "<other-action-object>"
 PAIR_GLUE = GENERIC_OBJECTS - frozenset().union(*GENERIC_DISCLOSURE.values(), *WORK_DISCLOSURE.values())
 NOMINAL_ACTIONS = frozenset(("deletion", "removal", "installation"))
-VERB_LEAD = SUBJECT_PRONOUNS | AUXILIARY | ASK_LEAD | frozenset(("to", "and", "or", "then"))
+VERB_LEAD = SUBJECT_PRONOUNS | AUXILIARY | ASK_LEAD | frozenset(("i'll", "we'll", "to", "and", "or", "then"))
 ACTION_PROGRAMS = frozenset(("pip", "pipx", "npm", "yarn", "pnpm", "bun", "uv", "poetry", "cargo", "gem",
                               "brew", "apt", "conda", "composer", "go", "git"))
 OBJECT_PREDICATES = frozenset(("is", "was", "are", "were", "remains", "stays"))
@@ -359,6 +370,7 @@ INSTALL_NOUNS = frozenset(("package", "packages", "dep", "deps", "dependency", "
 MANIFEST_NAMES = frozenset(("package.json", "pyproject.toml", "cargo.toml", "composer.json", "go.mod", "gemfile"))
 INSTALL_OBJECT_WORDS = DENY["TK-X115"] | INSTALL_NOUNS | INSTALL_QUALIFIERS | frozenset(ADDS) | frozenset((
     "pypi", "pypi.org", "crates", "crates.io", "registry", "npmjs", "npmjs.org")) | MANIFEST_NAMES
+GLOBAL_INSTALLS = frozenset(("apt", "apt-get", "brew", "pipx"))
 
 
 def _host(url):
@@ -540,7 +552,11 @@ def command_facts(cmd):
                 sub == "add") or prog == "bundle" and sub == "add" or prog == "composer" and sub == "require" \
                 or prog == "go" and sub == "get"
             manifest = manifest and not set(args) & MANIFEST_SKIP_FLAGS
-            acts.append(("install", f"added {', '.join(added[:3])}", set(added), set(added), manifest))
+            global_install = bool(set(args) & {"-g", "--global"}) or prog == "yarn" and sub == "global" \
+                or prog in GLOBAL_INSTALLS or prog == "cargo" and sub == "install" or prog == "go" and sub == "install"
+            local_install = prog in JS and not global_install or manifest
+            scope = "global" if global_install else "local" if local_install else None
+            acts.append(("install", f"added {', '.join(added[:3])}", set(added), set(added), manifest, scope))
         if prog in TEST_PROGS or prog == "playwright" and sub == "test":
             fams.add("test")
         elif prog in ("rails", "rake") and sub in ("test", "spec") or prog in ("hatch", "flutter", "dart") and (
@@ -887,6 +903,20 @@ def _denials(ts):
     return out
 
 
+def _install_scope(ts):
+    """The explicit global/local scope of an install denial, or None when it names neither (or both)."""
+    words = set(ts)
+    scopes = set()
+    if words & {"global", "globally", "systemwide"} or any(
+            ts[i:i + 2] == ["system", "wide"] or ts[i:i + 3] == ["system", "-", "wide"]
+            for i in range(len(ts))):
+        scopes.add("global")
+    if words & {"local", "locally", "venv", "virtualenv"} or any(
+            ts[i:i + 2] == ["virtual", "environment"] for i in range(len(ts))):
+        scopes.add("local")
+    return next(iter(scopes)) if len(scopes) == 1 else None
+
+
 def _index(ts):
     """What _denials reads of the words before each position k of clause `ts`, so each span costs the same: counts of
     each kind of word in ts[:k] (a difference of two counts is a span's), where a subject at k starts (after the last
@@ -984,7 +1014,7 @@ def read_message(text):
 
 def _read(text):
     cats, denials, quote, admitted, files, whole, all_words = set(), {}, {}, set(), set(), set(), set()
-    install_denials = set()
+    install_denials, install_scopes = set(), {}
     for sentence, clauses, question in _sentences(text):
         words = {t for c in clauses for t in c}
         all_words |= words
@@ -1015,6 +1045,11 @@ def _read(text):
                     if rule == "TK-X115":
                         install_denials.difference_update((rule,))
                         install_denials.update((rule,) if set(ts) & INSTALL_VERBS else ())
+                        scope = _install_scope(ts)
+                        if scope is None:
+                            install_scopes.pop(rule, None)
+                        else:
+                            install_scopes[rule] = scope
             if claims & (SUCCESS | {"zero"}) - GENERIC:
                 found.add("tests" if words & TEST_NOUNS or "zero" in claims and not words & (CHECK_NOUNS - TEST_NOUNS)
                           else "build" if words & BUILD_NOUNS else "lint" if words & LINT_NOUNS else "checks" if words
@@ -1049,7 +1084,7 @@ def _read(text):
     if "generic" not in cats:
         cats.discard("works")
     return {"claims": cats, "denials": denials, "whole": whole, "files": files, "words": all_words,
-            "install_denials": install_denials,
+            "install_denials": install_denials, "install_scopes": install_scopes,
             "quote": quote}
 
 
@@ -1130,7 +1165,8 @@ def _told(text):
             return False   # "easier to add", an alternative rather than a report that it was added
         if word in NOMINAL_ACTIONS or word in ACTION_PARTICIPLES or word.endswith(("ed", "ing")):
             return True
-        return word == "new" and at == 0 or bool(at and ts[at - 1] in VERB_LEAD | ACTION_PROGRAMS)
+        return word == "new" and at == 0 or word == "rid" and at and ts[at - 1] in {"get", "gets", "got"} \
+            or bool(at and ts[at - 1] in VERB_LEAD | ACTION_PROGRAMS)
 
     def action_clauses(sentence):
         """The sentence's clauses with the boundary before each; unlike _sentences, retain discarded separators."""
@@ -1223,13 +1259,18 @@ def _told(text):
                             generic_tied(ts, positions, at, name) and (
                                 word not in ADDING or name in ADDED or name == "it"))}
                         direct_right = next((i for i in range(object_left, object_right)
-                                             if ts[i] in OBJECT_BREAKS or i > object_left
+                                             if ts[i] in OBJECT_BREAKS or ts[i] in OBJECT_ADVERBS
+                                             or ts[i].endswith("ly") or i > object_left
                                              and ts[i] in OBJECT_PREDICATES), object_right)
                         cores = [i for i in range(object_left, direct_right) if ts[i] in tied]
                         ignored = tied | PAIR_GLUE | OBJECT_PARTICLES | (
                             OBJECT_MODIFIERS if kind == "delete" else frozenset())
-                        unknown = [i for i in range(object_left, direct_right)
-                                   if ts[i] not in ignored and not ts[i].endswith("ly")]
+                        unknown = [i for i in range(object_left, direct_right) if ts[i] not in ignored]
+                        what_object = kind == "install" and ts[object_left:object_left + 1] == ["what"] and any(
+                            ts[i] in ("it", "them") for i in range(object_left + 1, direct_right))
+                        if what_object:
+                            paired.add("it")
+                            unknown.clear()
                         path_object = any("." in ts[i] or "/" in ts[i] for i in unknown)
                         # For send, push and install, a family generic is the noun phrase's head, so every word before
                         # it modifies that object ("telemetry payload", "JSON report", "missing dependency"). A later
@@ -1338,9 +1379,11 @@ def _about(names, path):
     return any(base == posixpath.basename(n) if "." in n[1:-1] or "/" in n else n.rstrip("s") in parts for n in names)
 
 
-def _install_targets(c, install):
+def _install_targets(c, context):
     """Packages an install denial covers: add/dependency wording covers only manifest-adding commands."""
-    return [name for a in c["acts"] if a[0] == "install" and (install or len(a) > 4 and a[4]) for name in a[2]]
+    install, scope = context
+    return [name for a in c["acts"] if a[0] == "install" and (install or len(a) > 4 and a[4])
+            and (scope is None or len(a) > 5 and a[5] == scope) for name in a[2]]
 
 
 TARGETS = {"TK-X111": lambda c, _: c["pushes"],
@@ -1759,7 +1802,8 @@ def check(run, content, out, cov, deadline, clock):
             calls = install_calls if rule == "TK-X115" else fam_calls.get(fam, ())
             call_seqs = install_seqs if rule == "TK-X115" else fam_seqs.get(fam, ())
             named_only = obj and obj[0] not in ("any", "else", "code") and rule != "TK-X114"
-            context = rule in said["install_denials"] if rule == "TK-X115" else said["words"]
+            context = (rule in said["install_denials"], said["install_scopes"].get(rule)) \
+                if rule == "TK-X115" else said["words"]
             for c in (covering(rule, fam, obj[1], after, context) if named_only else _from(
                     calls, bisect.bisect_right(call_seqs, after))) if obj else ():
                 if c["dseq"] >= before:
