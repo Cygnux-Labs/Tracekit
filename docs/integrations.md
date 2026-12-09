@@ -52,6 +52,7 @@ Another agent: record its calls with the SDK's run handle ([custom agent](quicks
 | Kiro CLI (`tracekit init --dev --v2 --agent kiro`) | Experimental | [coding agents](coding-agents.md) |
 | Open Interpreter 0.0.61 (`tracekit init --dev --v2 --agent interpreter`) | Experimental | [coding agents](coding-agents.md) |
 | OpenClaw (`tracekit init --dev --v2 --agent openclaw`) | Experimental | [OpenClaw](coding-agents.md#openclaw) |
+| Pi (`tracekit init --dev --v2 --agent pi`) | Experimental | [Pi](coding-agents.md#pi) |
 | Hermes Agent plugin | Experimental | [Hermes Agent](integrations/hermes.md) |
 
 The goose, Qwen Code, Factory Droid, Antigravity CLI and Crush hooks are written to each harness's published hook

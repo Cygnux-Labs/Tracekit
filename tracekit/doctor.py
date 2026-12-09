@@ -569,7 +569,7 @@ def _dev_harnesses():
                 pass
             continue
         for path in (agent_hooks.config_path(harness), agent_hooks.config_path(harness, os.getcwd())):
-            if harness in agent_hooks.PLUGIN_TOOLS or harness in ("cline", "openclaw"):   # a JavaScript plugin or Cline's hook
+            if harness in agent_hooks.PLUGIN_TOOLS or harness in ("cline", "openclaw", "pi"):   # a JS plugin or Cline's hook
                 # files, not a JSON hook config
                 try:
                     if agent_hooks._version(install.agent_file(path).decode("utf-8", "replace")) == "v2":
@@ -598,7 +598,7 @@ def _hook_commands(harness, path):
     if harness == "gptme":
         argv = _gptme_argv(path)
         return [shlex.join(argv)] if argv else []
-    if harness in (*agent_hooks.PLUGIN_TOOLS, "openclaw"):
+    if harness in (*agent_hooks.PLUGIN_TOOLS, "openclaw", "pi"):
         m = re.search(r"^const commands = (.*);\r?$", install.agent_file(path).decode("utf-8", "replace"), re.M)
         return list(_loads(m.group(1)).values()) if m else []
     hooks = _harness_hooks(harness, _config(harness, path))
@@ -1333,7 +1333,7 @@ def _harness_hook_checks(add, harnesses, prod, home=None):
         fix = REINIT if prod else f"tracekit init --dev --v2 --agent {harness}"   # collect() adds system init's agent
         if harness == "opencode":
             _opencode_loads(add, path, fix, FAIL if prod else WARN)
-        if harness not in agent_hooks.HARNESSES or harness in agent_hooks.PLUGIN_TOOLS:   # a JavaScript plugin
+        if harness not in agent_hooks.HARNESSES or harness in (*agent_hooks.PLUGIN_TOOLS, "pi"):   # a JavaScript plugin
             continue
         if harness == "openclaw":
             _openclaw_checks(add, path, fix)

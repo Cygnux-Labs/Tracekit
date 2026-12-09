@@ -1481,6 +1481,133 @@ class OpenCodeTools(unittest.TestCase):
         self.assertIsNone(blocked(["/w/a.png", "/w/b.png"]))
 
 
+class PiTools(unittest.TestCase):
+    """Pi's extension (#1356): its built-in tools under Tracekit's names, each file tool decided on the path Pi
+    resolves, its events in the Claude Code shape, and the extension tracekit init writes."""
+
+    def test_built_in_tools_are_tracekits_and_file_tools_are_decided_on_the_path_pi_resolves(self):
+        cwd = "/w/project"
+        for name, ti, want, path in (
+                ("bash", {"command": "ls"}, "Bash", None),
+                ("powershell", {"command": "dir"}, "PowerShell", None),   # as Claude Code's PowerShell tool
+                ("read", {"path": "notes.txt"}, "Read", "/w/project/notes.txt"),
+                ("write", {"path": "../out.txt", "content": "x"}, "Write", "/w/out.txt"),
+                ("edit", {"path": "/etc/hosts", "edits": []}, "Edit", "/etc/hosts"),
+                ("grep", {"pattern": "x", "path": "src"}, "Grep", "/w/project/src"),
+                ("find", {"pattern": "*.py"}, "Glob", "/w/project"),   # grep, find and ls default to the folder
+                ("ls", {}, "LS", "/w/project"),
+                ("read", {"path": "@notes.txt"}, "Read", "/w/project/notes.txt"),   # one @ dropped, as Pi does
+                ("read", {"path": "@@notes.txt"}, "Read", "/w/project/@notes.txt"),
+                ("read", {"path": "a\u00a0b.txt"}, "Read", "/w/project/a b.txt"),   # a Unicode space read as a space
+                ("read", {"path": "file:///w/a%20b.txt"}, "Read", "/w/a b.txt"),
+                ("mcp__notes__search", {"q": "x"}, "mcp__notes__search", None),
+                ("codemode", {"code": "return 1"}, "codemode", None)):   # its calls each reach tool_call
+            with self.subTest(name=name, ti=ti):
+                mapped, args = agent_hooks.tool("pi", name, ti, cwd=cwd)
+                self.assertEqual(mapped, want)
+                if path:
+                    self.assertEqual((args["file_path"], args["paths"]), (path, [path]))
+                else:
+                    self.assertNotIn("file_path", args)
+
+    def test_home_and_git_bash_paths_are_read_as_pi_reads_them(self):
+        with mock.patch.dict(os.environ, {"HOME": "/home/u", "USERPROFILE": "/home/u"}):
+            _, args = agent_hooks.tool("pi", "write", {"path": "~/.pi/agent/settings.json"}, cwd="/w")
+        self.assertEqual(os.path.normpath(args["file_path"]), os.path.normpath("/home/u/.pi/agent/settings.json"))
+        # on Windows Pi reads Git Bash's /c/... as C:\...; a POSIX session's /c is a folder of its own
+        _, args = agent_hooks.tool("pi", "read", {"path": "/c/Users/u/notes.txt"}, cwd="C:\\w")
+        self.assertEqual(args["file_path"], "C:\\Users\\u\\notes.txt")
+        _, args = agent_hooks.tool("pi", "read", {"path": "/c/notes.txt"}, cwd="/w")
+        self.assertEqual(args["file_path"], "/c/notes.txt")
+
+    def test_events_are_claude_codes_and_only_a_typed_prompt_is_the_persons(self):
+        base = {"session_id": "s-1", "cwd": "/w", "transcript_path": "/home/u/.pi/agent/sessions/s.jsonl"}
+        q = agent_hooks.normalise("pi", dict(base, hook_event_name="tool_call", tool_name="read", tool_use_id="t-1",
+                                             tool_input={"path": "a.txt"}))
+        self.assertEqual((q["hook_event_name"], q["session_id"], q["tool_use_id"], q["tool_name"],
+                          q["tool_input"]["file_path"], q["transcript_path"]),
+                         ("PreToolUse", "s-1", "t-1", "Read", "/w/a.txt", base["transcript_path"]))
+        response = {"content": [{"type": "text", "text": "ENOENT: no such file"}]}
+        q = agent_hooks.normalise("pi", dict(base, hook_event_name="tool_result", tool_name="read", tool_use_id="t-1",
+                                             tool_input={"path": "a.txt"}, tool_response=response, is_error=True))
+        self.assertEqual((q["hook_event_name"], q["error"], q["tool_response"]),
+                         ("PostToolUseFailure", "ENOENT: no such file", response))
+        q = agent_hooks.normalise("pi", dict(base, hook_event_name="tool_result", tool_name="bash", tool_use_id="t-2",
+                                             tool_input={"command": "ls"}, tool_response=response, is_error=False))
+        self.assertEqual(q["hook_event_name"], "PostToolUse")
+        for source, want in (("interactive", "user"), ("rpc", "rpc"), ("extension", "extension"), (None, "non-user")):
+            with self.subTest(source=source):
+                q = agent_hooks.normalise("pi", dict(base, hook_event_name="input", prompt="hi", source=source))
+                self.assertEqual((q["hook_event_name"], q["prompt"], q["source"]), ("UserPromptSubmit", "hi", want))
+        q = agent_hooks.normalise("pi", dict(base, hook_event_name="session_start", reason="resume"))
+        self.assertEqual((q["hook_event_name"], q["source"]), ("SessionStart", "resume"))
+        q = agent_hooks.normalise("pi", dict(base, hook_event_name="session_shutdown", reason="quit"))
+        self.assertEqual((q["hook_event_name"], q["reason"]), ("SessionEnd", "quit"))
+        self.assertIsNone(agent_hooks.normalise("pi", dict(base, hook_event_name="turn_end")))
+        self.assertIn("tool_call", agent_hooks.PRE)
+
+    def test_a_call_tracekit_cannot_read_is_denied_in_the_hook(self):
+        for name, ti in (("write", {"content": "x"}), ("read", {"path": 7}), ("bash", {}), ("powershell", {"command": ""})):
+            with self.subTest(name=name, ti=ti):
+                reason = agent_hooks._blocked("pi", {"tool_name": name, "tool_input": ti, "cwd": "/w"})
+                self.assertRegex(reason, rf"^Blocked by Tracekit: Pi's {name} call")
+        for name, ti in (("ls", {}), ("read", {"path": "a"}), ("bash", {"command": "ls"}), ("mcp__s__t", {})):
+            with self.subTest(name=name, ti=ti):
+                self.assertIsNone(agent_hooks._blocked("pi", {"tool_name": name, "tool_input": ti, "cwd": "/w"}))
+
+    def test_the_v1_hook_records_no_prompt_a_person_did_not_type(self):
+        out = io.StringIO()
+        payload = {"session_id": "s", "cwd": "/w", "prompt": "hi", "source": "extension"}
+        with mock.patch.object(agent_hooks.H, "main", side_effect=AssertionError("recorded")):
+            self.assertEqual(agent_hooks.run("pi", json.dumps(payload), stdout=out, event="input"), 0)
+        self.assertEqual(out.getvalue(), "")
+
+    def test_the_extension_blocks_unless_the_hook_exits_zero_and_records_the_other_events(self):
+        import re
+        text = agent_hooks._pi_extension("/usr/bin/python3", True)
+        self.assertEqual(text.splitlines()[0], agent_hooks._plugin_marker("pi"))
+        self.assertEqual(json.loads(re.search(r"^const commands = (.*);$", text, re.M).group(1)),
+                         {ev: ["/usr/bin/python3", "-I", "-m", agent_hooks.V2_MODULE, "pi", ev]
+                          for ev in agent_hooks.PI_EVENTS})
+        for event in agent_hooks.PI_EVENTS:
+            self.assertIn(f'pi.on("{event}"', text)
+        # a held call's hook waits for its approval when told how long; one that fails or doesn't answer blocks
+        self.assertIn('TRACEKIT_APPROVAL_WAIT: "540"', text)
+        self.assertIn("KILL_MS = 600000", text)
+        call = text.split('pi.on("tool_call"', 1)[1].split('pi.on("tool_result"', 1)[0]
+        self.assertRegex(call, r"if \(answer\.code !== 0\) \{[^}]*block: true")
+
+    def test_install_upgrade_uninstall_and_collision(self):
+        from tracekit.install import SettingsError
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        self.assertEqual(agent_hooks.config_path("pi", d), os.path.join(d, ".pi", "extensions", "tracekit.ts"))
+        self.assertEqual(agent_hooks.config_path("pi", None, d),
+                         os.path.join(d, ".pi", "agent", "extensions", "tracekit.ts"))
+        path = agent_hooks.config_path("pi", d)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            agent_hooks.install("pi", d, uninstall=True)   # nothing installed: nothing made
+        self.assertEqual((out.getvalue(), os.path.exists(os.path.join(d, ".pi"))), ("", False))
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent_hooks.install("pi", d, python="/opt/tracekit/python")
+            agent_hooks.install("pi", d, python="/opt/tracekit/python")
+        with open(path, encoding="utf-8") as f:
+            self.assertIn('["/opt/tracekit/python", "-I", "-m", "tracekit.agent_hooks", "pi", "tool_call"]', f.read())
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent_hooks.install("pi", d, v2=True, python="/opt/tracekit/python")
+        with open(path, encoding="utf-8") as f:
+            self.assertIn(agent_hooks.V2_MODULE, f.read())
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent_hooks.install("pi", d, uninstall=True)
+        self.assertFalse(os.path.exists(path))
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("export default function (pi) {}\n")
+        with self.assertRaises(SettingsError):
+            agent_hooks.install("pi", d)
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "export default function (pi) {}\n")
+
+
 class GptmeTools(unittest.TestCase):
     def test_gptme_native_shell_background_matches_gptme_truth_values(self):
         for background in (True, "1", "TrUe", "yes", "ON", False, None, 1, "false", " true "):
@@ -3413,9 +3540,10 @@ class HarnessList(unittest.TestCase):
             rows = []
             doctor._harness_hook_checks(lambda rid, ok, detail, fix, bad=None: rows.append(detail), found, False, d)
         self.assertEqual(sorted(found), sorted(agent_hooks.HARNESSES))
-        # Cline's hooks are script files with no timeout of their own: doctor checks there's one copy of them
+        # Cline's hooks are script files with no timeout of their own: doctor checks there's one copy of them; Pi
+        # runs a tool_call handler with no timeout of its own (its extension kills a hook after 600 s)
         self.assertEqual({h for h in agent_hooks.HARNESSES if any(r.startswith(f"{h} pre-tool timeout") for r in rows)},
-                         set(agent_hooks.HARNESSES) - set(agent_hooks.PLUGIN_TOOLS) - {"cline", "gptme"})
+                         set(agent_hooks.HARNESSES) - set(agent_hooks.PLUGIN_TOOLS) - {"cline", "gptme", "pi"})
         self.assertIn(f"Tracekit's Cline hooks are in one place ({found['cline']})", rows)
         # on Windows Cline's CLI runs a .ps1 hook under the execution policy: one that runs no local script never
         # starts it, and every call runs
@@ -3866,7 +3994,7 @@ class Installer(unittest.TestCase):
     def test_install_merge_idempotent_uninstall(self):
         d = tempfile.mkdtemp()
         try:
-            for h in (x for x in agent_hooks.HARNESSES if x not in (*agent_hooks.PLUGIN_TOOLS, "cline", "gptme", "jcode", "kiro", "openclaw")):   # JSON (Kiro's file is Tracekit's own)
+            for h in (x for x in agent_hooks.HARNESSES if x not in (*agent_hooks.PLUGIN_TOOLS, "cline", "gptme", "jcode", "kiro", "openclaw", "pi")):   # JSON (Kiro's file is Tracekit's own)
                 path = agent_hooks.config_path(h, d)
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 mine = {"hooks": {"SessionStart" if h != "cursor" else "sessionStart": [{"hooks": [{"type": "command", "command": "echo mine"}]}
@@ -4042,7 +4170,7 @@ class Installer(unittest.TestCase):
         from tracekit.install import SettingsError
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
-        for h in (x for x in agent_hooks.HARNESSES if x not in (*agent_hooks.PLUGIN_TOOLS, "cline", "gptme", "jcode", "kiro", "openclaw")):   # JSON configs (Kiro's file is Tracekit's own)
+        for h in (x for x in agent_hooks.HARNESSES if x not in (*agent_hooks.PLUGIN_TOOLS, "cline", "gptme", "jcode", "kiro", "openclaw", "pi")):   # JSON configs (Kiro's file is Tracekit's own)
             ev, bad = {"cursor": "preToolUse", "codex": "PreToolUse", "gemini": "BeforeTool", "goose": "PreToolUse", "qwen": "PreToolUse",
                        "droid": "PreToolUse", "antigravity": "PreToolUse", "crush": "PreToolUse",
                        "devin": "PreToolUse", "openhands": "PreToolUse", "codebuddy": "PreToolUse",
