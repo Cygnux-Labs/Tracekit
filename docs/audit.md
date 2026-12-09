@@ -79,7 +79,7 @@ One reader per agent, each with its default folder:
 | Agent | Default folder |
 |---|---|
 | `claude` | `$CLAUDE_CONFIG_DIR/projects` when it is set, else `~/.claude/projects` |
-| `codex` | `$CODEX_HOME/sessions` when it is set, else `~/.codex/sessions`; its Code Mode's nested tool calls are read too |
+| `codex` | `$CODEX_HOME/sessions` and `$CODEX_HOME/archived_sessions` when it is set, else `~/.codex/sessions` and `~/.codex/archived_sessions`; its Code Mode's nested tool calls are read too |
 | `interpreter` | `$INTERPRETER_HOME/sessions` when it is set, else `~/.openinterpreter/sessions`; [`INTERPRETER_HOME`](https://github.com/openinterpreter/open-interpreter/blob/cc09c2e27612fd23e3247d7e390d53a3a4bcb4d9/codex-rs/utils/home-dir/src/lib.rs#L5-L35) and the [`sessions/YYYY/MM/DD/rollout-*.jsonl` layout](https://github.com/openinterpreter/open-interpreter/blob/cc09c2e27612fd23e3247d7e390d53a3a4bcb4d9/codex-rs/rollout/src/recorder.rs#L1700-L1721) come from Open Interpreter's source at `cc09c2e2` (`rust-v0.0.71`), not a run |
 | `cursor` | `~/.cursor/projects` |
 | `cline` | `$CLINE_SESSION_DATA_DIR`, else `$CLINE_DATA_DIR/sessions`, else `~/.cline/data/sessions` (`$CLINE_DIR` moves `~/.cline`); and, for tasks from before Cline 4.0, `saoudrizwan.claude-dev/tasks` in VS Code's global storage: `~/Library/Application Support/Code/User/globalStorage` (macOS), `~/.config/Code/User/globalStorage` (Linux), `%APPDATA%\Code\User\globalStorage` (Windows) |
@@ -100,14 +100,12 @@ under that session. Each line is a JSON object; assistant messages may contain `
 was read already (a resumed or forked session's file repeats the calls it copied) counts once. The reader reuses
 `tracekit.hook.transcript_entries` and the policy engine from `tracekit.policy2.engine`.
 
-Codex's reader reads `rollout-*.jsonl` files under `$CODEX_HOME/sessions/YYYY/MM/DD/` when `CODEX_HOME` is set, else
-`~/.codex/sessions/YYYY/MM/DD/`. To replay Codex only, use `tracekit audit "$CODEX_HOME/sessions" --agent codex --since 7d`,
-or `tracekit audit ~/.codex/sessions --agent codex --since 7d` when `CODEX_HOME` is unset. Each `response_item` call
+Codex's reader reads `rollout-*.jsonl` files under `$CODEX_HOME/sessions/YYYY/MM/DD/` and `$CODEX_HOME/archived_sessions/` when `CODEX_HOME` is set, else `~/.codex/sessions/YYYY/MM/DD/` and `~/.codex/archived_sessions/`. To replay Codex only, use `tracekit audit "$CODEX_HOME/sessions" --agent codex --since 7d` (or `archived_sessions`), or `tracekit audit ~/.codex/sessions --agent codex --since 7d` when `CODEX_HOME` is unset. Each `response_item` call
 is rebuilt as the PreToolUse payload Codex sends for it (`exec_command` arrives as `Bash` with its `cmd` as `command`,
 and MCP tools arrive as `mcp__<server>__<tool>`), then decided as Tracekit's Codex hook decides that payload
 (`apply_patch` as an `Edit` of the files its patch names). Calls without a matching PreToolUse hook, such as
 `write_stdin`, are skipped. Repeated calls with the same id and mapped contents count once; calls with no valid id
-are counted without deduplication.
+are counted without deduplication. When both `sessions` and `archived_sessions` are read with no ROOT, each folder is read separately, so a rollout copied into both folders (Codex moves a rollout when archiving) counts in each.
 
 Codex's Code Mode gives the model one `exec` tool whose script calls the real tools, and a rollout records those nested calls only as `event_msg` lines of type `item_completed`, not as `response_item` calls. The reader decides each of them as the hook did: a `CommandExecution` as `Bash` (the `-lc` script of its argv), a `FileChange` as an `Edit` of its files, a `McpToolCall` as `mcp__<server>__<tool>` and an `ImageView` as a `Read` of its path; a call that failed or was declined is decided too, as the hook decided it before it ran, and a command the user typed themselves, or input to a running one, is skipped. An item whose id a `response_item` call holds, or that the file repeats, counts once. An item the reader can't read (an `Extension` item, a kind it doesn't know, a shape it doesn't expect) is counted as not readable, never dropped: the report and `--share` say "Codex Code Mode nested calls: N read, M not readable (not decided)" (`nested_calls` in `--json`) whenever the rollouts hold any.
 

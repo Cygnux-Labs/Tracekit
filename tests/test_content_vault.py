@@ -398,15 +398,17 @@ class On(Vault):
             clock[0] = t0 + 6 * DAY
             order = []
             orig_append, orig_write = st._vault_index_append, file_store._write_new
+            vault = os.path.dirname(st._vault(log_id, *key, "index"))
 
             def rec_append(path, seq, now):
                 order.append(("index", seq))
                 return orig_append(path, seq, now)
 
             def fail_blob_once(path, data):
-                order.append(("blob", os.path.basename(path)))
-                if os.path.basename(path) == str(old_c + 1):
-                    raise OSError("simulated crash before blob write")
+                if os.path.dirname(path) == vault:   # the signer's checkpoint timer writes its note through here too
+                    order.append(("blob", os.path.basename(path)))
+                    if os.path.basename(path) == str(old_c + 1):
+                        raise OSError("simulated crash before blob write")
                 return orig_write(path, data)
 
             with mock.patch.object(st, "_vault_index_append", rec_append), \

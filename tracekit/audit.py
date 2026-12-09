@@ -53,6 +53,12 @@ def interpreter_root():
                         "sessions")
 
 
+def codex_roots():
+    """Codex's default folders: sessions/ (codex_root) and archived_sessions/ beside it."""
+    sessions = codex_root()
+    return [sessions, os.path.join(os.path.dirname(sessions), "archived_sessions")]
+
+
 def _session_from_path(path: str) -> str:
     """Best-effort session id from a Claude Code transcript's path under the root: a subagent's file
     (<session>/subagents/agent-*.jsonl, a workflow's agents' in <session>/subagents/workflows/<workflow>/) counts under
@@ -868,7 +874,8 @@ def _lenient(read, folder: str, unreadable: list):
 # (time, session, tool, args), None for a line it counts as malformed
 READERS = {"claude": (default_root, "$CLAUDE_CONFIG_DIR/projects when it is set, else ~/.claude/projects",
                       _claude_code),
-           "codex": (codex_root, "$CODEX_HOME/sessions when it is set, else ~/.codex/sessions", _codex),
+           "codex": (codex_roots, "$CODEX_HOME/sessions and $CODEX_HOME/archived_sessions when it is set, else "
+                     "~/.codex/sessions and ~/.codex/archived_sessions", _codex),
            "interpreter": (interpreter_root, "$INTERPRETER_HOME/sessions when it is set, else "
                            "~/.openinterpreter/sessions", _codex),
            "cursor": (cursor_root, "~/.cursor/projects", _cursor),
