@@ -21,6 +21,7 @@ import time
 import tracemalloc
 import unittest
 import uuid
+import warnings
 from contextlib import redirect_stderr, redirect_stdout, suppress
 from unittest import mock
 
@@ -4101,6 +4102,25 @@ class Round14(unittest.TestCase):
                       "python3 -c 'import subprocess; subprocess.run([\"ps\", \"-p\", str(pid)])'",
                       "python3 -c 'print(\"a\\x20b\")'",
                       "node -e 'console.log(`a ${b} c`)'", "ruby -e 'puts \"a #{b} c\"'"])
+
+    def test_an_escape_python_warns_about_hides_nothing_whatever_the_warning_filters(self):
+        """A literal holding an escape Python warns about (`\\.`, an octal over 0o377) was read as written when warnings
+        were errors (`-W error`), so its other escapes weren't decoded and `os.system("echo \\. ; r\\x6d -rf ~")` was
+        allowed. Those escapes are written as what Python makes of them first: the same text, and no warning, under any
+        filters."""
+        lines = ["python3 -c 'import os; os.system(\"echo \\. ; r\\x6d -rf ~\")'",
+                 "python3 -c 'import os; os.system(\"echo \\777 ; r\\x6d -rf ~\")'",
+                 "python3 -c 'import os; os.system(b\"echo \\777 \\N ; r\\x6d -rf ~\".decode())'"]
+        for action in ("error", "always"):
+            with self.subTest(warnings=action), warnings.catch_warnings(record=True) as seen:
+                warnings.simplefilter(action)
+                self.denied("TK-D004", lines)
+                self.assertEqual([str(w.message) for w in seen], [])
+        for prefix, body, want in (("", "a\\.b\\777", "a\\.bǿ"), ("b", "\\777\\N\\u0041", "\xff\\N\\u0041"),
+                                   ("r", "\\x6d\\.", "\\x6d\\."), ("", "\\\\.\\x6d\\9", "\\.m\\9")):
+            with self.subTest(literal=prefix + body), warnings.catch_warnings():
+                warnings.simplefilter("error")
+                self.assertEqual(shell._py_value(prefix, '"', body), want)
 
     def test_a_heredoc_given_through_a_stream_path_is_the_program(self):
         """`python3 /dev/stdin <<'EOF'` runs the heredoc, as `python3 -` does; awk -f -, perl /dev/stdin, node
