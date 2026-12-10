@@ -26,16 +26,20 @@ AGENT = CallerIdentity("uid", "501", True)
 class Store:
     """A real SignerService over a scratch data dir, called as the hook calls it (no socket): `run()` registers a run,
     `call(run, ...)` decides a call and, with `result`, completes it; `hold(run, ...)` decides one the policy holds and
-    asks for its approval, which nobody answers."""
+    asks for its approval, which nobody answers; with `vault`, `read(run)` reads its first call from the content vault,
+    as the viewer does."""
 
-    def __init__(self, case, idle_s=svc.IDLE_S):
+    def __init__(self, case, idle_s=svc.IDLE_S, vault=False):
         self.dir = tmpdir(case)
         policy = os.path.join(self.dir, "policy.yaml")
         with open(policy, "w", encoding="utf-8") as f:
             f.write(POLICY)
         self.cfg = {"data_dir": os.path.join(self.dir, "data")}
         self.signer = svc.SignerService(self.cfg["data_dir"], policy=svc.load_policy(policy), grace_s=0,
-                                        idle_s=idle_s, approvals={"self_approval": "allow"})
+                                        idle_s=idle_s, approvals={"self_approval": "allow"},
+                                        **({"content": {**svc.CONTENT, "retain": True},
+                                            "authorize": {"uid:501": sorted(svc.DEFAULT_GRANTS | {svc.CONTENT_READ})}}
+                                           if vault else {}))
         case.addCleanup(self.signer.close)
         self.seq = {}
 
@@ -47,6 +51,9 @@ class Store:
         run = {"run_id": r["run_id"], "run_token": r["run_token"]}
         self.seq[run["run_id"]] = 0
         return run
+
+    def read(self, run_id):
+        return self.signer.call(AGENT, "content_get", {"run_id": run_id, "seqs": [1], "purpose": "test"})
 
     def _next(self, run):
         n = self.seq[run["run_id"]]
@@ -150,6 +157,23 @@ class Postmortem(unittest.TestCase):
         rep = postmortem.account(s.cfg, killed)
         self.assertEqual(rep["ending"], "unknown")
         self.assertIn(postmortem.UNKNOWN, postmortem.text(rep))
+
+    def test_reading_a_run_after_it_went_quiet_doesnt_make_it_seem_quiet_only_since(self):
+        """Reading a run's calls (the viewer, tracekit report, this command's own account) signs a content.accessed:
+        counted, it would make the killed run silent only since it was read, and leave it out of the list."""
+        s = Store(self, vault=True)
+        s.finished()
+        killed, _ = self.killed_mid_call(s)
+        s.read(killed)
+        s.signer.checkpoint()
+        self.assertEqual(s.records()[-1][1], "content.accessed")
+        [row] = postmortem.listing(s.cfg)["runs"]   # the default threshold: ten minutes
+        self.assertEqual((row["run_id"], row["ending"], row["silent_s"]), (killed, "unknown", None))
+        self.assertIn(postmortem.UNKNOWN_READ, row["how"])
+        s.finished()   # a newer record that isn't a read: the silence is measured again, up to it
+        [row] = postmortem.listing(s.cfg, silent_s=0)["runs"]
+        self.assertEqual((row["run_id"], row["ending"]), (killed, "silent"))
+        self.assertIn("silent for at least", row["how"])
 
     def test_a_run_the_signer_closed_for_being_idle_counts_with_its_final_record(self):
         s = Store(self, idle_s=60)

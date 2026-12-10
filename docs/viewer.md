@@ -1049,20 +1049,22 @@ tracekit postmortem RUN --data-dir ./data    # a signer data dir's store; --conf
 tracekit postmortem RUN --json               # the account as one JSON object
 ```
 
-A run is listed when the signer closed it for being idle (the agent never closed it), or when it is still open and
-has had no record for `--silent`. That silence is read from the records alone: the time of the newest record in the
-log, of any run, the signer's own included, less the time of the run's last record: at least that long. The signer
-stamps both, so neither
-the hook's clock nor this machine's is read. When the run's last record is the newest in the log, its silence isn't
-known from the records: the dev signer exits after 15 minutes without a call and writes nothing as it stops, so a run
-whose agent stopped is often the newest thing in the log. It is listed all the same, with *nothing newer is in the
-log: how long it has been silent isn't known from the records*. The command says how long a run was silent, never
-why: a long build or test run is quiet too.
+A run is listed when the signer closed it for being idle (the agent never closed it), or when it is still open and has
+had no record for `--silent`. That silence is read from the records alone: the time of the newest record in the log, of
+any run, the signer's own included, less the time of the run's last record: at least that long. The signer stamps both,
+so neither the hook's clock nor this machine's is read. A read of what was recorded isn't counted: the viewer,
+`tracekit report` and this command's own account each sign a `content.accessed` when they read a run's calls, and
+counting it would make a run seem quiet only since someone looked at it. When the run's last record is the newest in the
+log, reads apart, its silence isn't known from the records: the dev signer exits after 15 minutes without a call and
+writes nothing as it stops, so a run whose agent stopped is often the newest thing in the log. It is listed all the
+same, with *nothing newer is in the log: how long it has been silent isn't known from the records* (or *nothing newer is
+in the log but reads of what was recorded: …*). The command says how long a run was silent, never why: a long build or
+test run is quiet too.
 
 A run's account, from a scripted agent killed with `kill -9` while its test run had no result:
 
 ```text
-Run 4df006a8d3bf5299ec8bc9a5a15c8f8d (claude-code): still open, silent for at least 11 s by the log's newer records (its last record: 2026-12-10 00:53 GMT).
+Run 545a26635cf2bc0ff5be463bdcb599f4 (claude-code): still open, last record at 2026-12-10 06:17 GMT; nothing newer is in the log but reads of what was recorded: how long it has been silent isn't known from the records.
 All 9 records verified (the signer's checkpoint of 10 records, at dev assurance).
 
 Its last 4 calls of 4, oldest first:
@@ -1072,11 +1074,11 @@ Its last 4 calls of 4, oldest first:
   Bash pytest -q tests/test_pager.py · allowed · no result recorded
 A call with no result recorded may have been running when the run went quiet, or its result never reached the signer; what it changed on disk, if anything, isn't in the record.
 
-Held calls nobody answered: 1: Bash git push origin main (approval apr-e3da0d6535dffb2d7e714a33ef3bd8d8).
+Held calls nobody answered: 1: Bash git push origin main (approval apr-790ff0dd10dd38f19a0677a6a6355874).
 Files the hook reported changed: 1 (1 modified), the hook's word, not checked against the disk.
 Gaps: none signed.
 
-Next: `tracekit export --v2 --dev --run 4df006a8d3bf5299ec8bc9a5a15c8f8d` makes a bundle of it as it stands, for `tracekit verify` to check.
+Next: `tracekit export --v2 --dev --run 545a26635cf2bc0ff5be463bdcb599f4` makes a bundle of it as it stands, for `tracekit verify` to check.
 ```
 
 The account reads the store as `tracekit report` does: every record is checked against the newest checkpoint, then the

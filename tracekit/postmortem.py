@@ -2,14 +2,15 @@
 
 A run ended without finishing when the signer closed it for going quiet (its run.closing's reason is idle_timeout: the
 agent never closed it), or when it is still open and has been silent for at least --silent (SILENT_S by default). Its
-silence is read from the records alone: the time of the newest record in the log, of any run, the signer's own
-included, less the time of the run's last record: at least that long, as nothing says when the next record
-would have come. The signer stamps both (pipeline's now_ts), so neither the hook's
-clock nor the clock of the machine running this command is read. When the run's last record is the newest in the log,
-how long it has been silent isn't known from the records: the dev signer exits after TRACEKIT_DEV_IDLE without a call
-and writes nothing as it stops, so a run whose agent stopped is often the newest thing in the log until a session
-starts the signer again. Such a run is listed too, and says so. It says how long a run was silent, never why: a long
-build or test run is quiet too.
+silence is read from the records alone: the time of the newest record in the log, of any run, the signer's own included,
+less the time of the run's last record: at least that long, as nothing says when the next record would have come. The
+signer stamps both (pipeline's now_ts), so neither the hook's clock nor the clock of the machine running this command is
+read. A read of recorded content (content.accessed, signed when the viewer, tracekit report or this command reads the
+vault) is not counted: it says someone looked, and counting it would make a run that went quiet seem quiet only since
+someone read it. When the run's last record is the newest in the log, reads apart, how long it has been silent isn't
+known from the records: the dev signer exits after TRACEKIT_DEV_IDLE without a call and writes nothing as it stops, so a
+run whose agent stopped is often the newest thing in the log until a session starts the signer again. Such a run is
+listed too, and says so. It says how long a run was silent, never why: a long build or test run is quiet too.
 
 Without RUN it lists those runs, newest first. With RUN it gives that run's account: how far its records verify, read
 as tracekit report reads the store (every record checked against the newest checkpoint, _check_store, then the run's
@@ -43,6 +44,9 @@ CALLS = 5   # --calls's default: the last calls an account names
 IDLE = "idle_timeout"   # run.closing's reason when the signer closed a run that went quiet (service's sweep)
 ENDED = ("approval.expired", "approval.abandoned", "approval.revoked")   # a hold over without an answer
 UNKNOWN = "nothing newer is in the log: how long it has been silent isn't known from the records"
+UNKNOWN_READ = ("nothing newer is in the log but reads of what was recorded: how long it has been silent isn't known "
+                "from the records")
+READ = "content.accessed"   # someone reading the vault: not counted in a run's silence
 NOT_COVERED = "not yet covered by a checkpoint"
 NO_ARGS = "Arguments aren't shown: the record holds only their salted hash."
 QUIET = ("A call with no result recorded may have been running when the run went quiet, or its result never reached "
@@ -51,19 +55,22 @@ DECIDED = {"allow": "allowed", "flag": "flagged", "deny": "blocked", "ask": "hel
 
 
 def _scan(r):
-    """One pass over every record of reader `r`: ({run key: its state}, the newest record's seq, the newest time any
-    record holds). A run's state: its first event, its last event, its last event before run.closing (what it did
-    last), its run.closing event (None while open), whether it has its run.final, and its holds not answered yet
-    ({approval_id: (tool_call_id, the request's event)})."""
-    runs, seq, newest = {}, -1, None
+    """One pass over every record of reader `r`: ({run key: its state}, the newest record's seq and the newest time any
+    record holds, reads of recorded content (READ) apart, and the log's last seq). A run's state: its first event,
+    its last event, its last event before run.closing (what it did last), its run.closing event (None while open),
+    whether it has its run.final, and its holds not answered yet ({approval_id: (tool_call_id, the request's
+    event)})."""
+    runs, seq, newest, end = {}, -1, None, -1
     for x in r.iter_range(0, sys.maxsize):
         e = x["event"]
-        seq = e["seq"]
-        try:
-            t = ts_seconds(e["ts"])
-            newest = t if newest is None else max(newest, t)
-        except (KeyError, TypeError, ValueError):   # a time it can't read: _check_store or the run's check says why
-            pass
+        end = e["seq"]
+        if e["type"] != READ:
+            seq = e["seq"]
+            try:
+                t = ts_seconds(e["ts"])
+                newest = t if newest is None else max(newest, t)
+            except (KeyError, TypeError, ValueError):   # a time it can't read: _check_store or the run's check says why
+                pass
         s = runs.setdefault((e["tenant"], e["run_id"]), {"first": e, "closing": None, "final": False, "asked": {}})
         s["last"] = e
         if s["closing"] is None and e["type"] != "run.closing":
@@ -77,7 +84,7 @@ def _scan(r):
             s["asked"][d.get("approval_id")] = ((d.get("binding") or {}).get("tool_call_id"), e)
         elif e["type"] == "approval" or e["type"] in ENDED:
             s["asked"].pop(d.get("approval_id"), None)
-    return runs, seq, newest
+    return runs, seq, newest, end
 
 
 def _agent(e):
@@ -90,8 +97,8 @@ def _agent(e):
 def _ending(s, newest_seq, newest, silent_s):
     """How the run of state `s` stands: (kind, silence in seconds or None, its last activity's event, the time it was
     closed or None). kind: "idle" (the signer closed it for going quiet), "silent" (open, silent for silent_s or
-    more), "unknown" (open, its last record the newest in the log), "quiet" (open, silent for less), or "finished"
-    (closed for another reason: its agent closed it, or a quarantine)."""
+    more), "unknown" (open, its last record the newest in the log, reads apart), "quiet" (open, silent for less),
+    or "finished" (closed for another reason: its agent closed it, or a quarantine)."""
     active, closing = s.get("active") or s["first"], s["closing"]
     try:
         last = ts_seconds(active["ts"])
@@ -113,8 +120,9 @@ def _ending(s, newest_seq, newest, silent_s):
     return ("silent" if silence >= silent_s else "quiet"), silence, active, None
 
 
-def _how(kind, silence, active, closed):
-    """The run's ending in words: how long it was silent, never why."""
+def _how(kind, silence, active, closed, read=False):
+    """The run's ending in words: how long it was silent, never why. `read`: records came after its last one, all of
+    them reads of recorded content."""
     at = local_time(active.get("ts"), date=True) or active.get("ts")
     if kind == "idle":
         after = f", {_dur(silence)} after its last record ({at})" if silence is not None and silence >= 0 else \
@@ -122,7 +130,7 @@ def _how(kind, silence, active, closed):
         return (f"closed by the signer at {local_time(closed, date=True) or closed} for being idle{after}; the agent "
                 "never closed it")
     if kind == "unknown":
-        return f"still open, last record at {at}; {UNKNOWN}"
+        return f"still open, last record at {at}; {UNKNOWN_READ if read else UNKNOWN}"
     if kind in ("silent", "quiet"):
         return f"still open, silent for at least {_dur(silence)} by the log's newer records (its last record: {at})"
     return "finished: it was closed, not left open or closed for being idle"
@@ -157,7 +165,7 @@ def listing(cfg, silent_s=SILENT_S, tenant=None, log_vkey=None):
     r, _, size, root, tmp, _ = _open(cfg, log_vkey)
     try:
         problem, edited, _, held = report._check_store(r, size, root)
-        states, newest_seq, newest = _scan(r)
+        states, newest_seq, newest, end = _scan(r)
     finally:
         r.close()
         tmp.cleanup()
@@ -169,7 +177,8 @@ def listing(cfg, silent_s=SILENT_S, tenant=None, log_vkey=None):
         if kind in ("idle", "silent", "unknown"):
             rows.append({"tenant": key[0], "run_id": key[1], "agent": _agent(s["first"]), "ending": kind,
                          "silent_s": silence, "last_ts": active.get("ts"), "closed_ts": closed,
-                         "how": _how(kind, silence, active, closed), "unanswered": len(s["asked"]),
+                         "how": _how(kind, silence, active, closed, end > s["last"]["seq"]),
+                         "unanswered": len(s["asked"]),
                          "failed": edited.get(key) or problem or None, "seq": s["last"]["seq"]})
     rows.sort(key=lambda x: x.pop("seq"), reverse=True)
     return {"store": {"verdict": "failed" if problem else "verified", "detail": problem, "records": held,
@@ -193,13 +202,14 @@ def account(cfg, run_id, silent_s=SILENT_S, tenant=None, log_vkey=None, calls=CA
                               "pass --tenant")
         key = keys[0]
         problem, edited, _, _ = report._check_store(r, size, root)
-        states, newest_seq, newest = _scan(r)
+        states, newest_seq, newest, end = _scan(r)
         s = states[key]
         kind, silence, active, closed = _ending(s, newest_seq, newest, silent_s)
         seqs = r.runs[key]["seqs"]
         covered = bisect.bisect_left(seqs, size)
         out = {"tenant": key[0], "run_id": key[1], "agent": _agent(s["first"]), "ending": kind, "silent_s": silence,
-               "last_ts": active.get("ts"), "closed_ts": closed, "how": _how(kind, silence, active, closed),
+               "last_ts": active.get("ts"), "closed_ts": closed,
+               "how": _how(kind, silence, active, closed, end > s["last"]["seq"]),
                "records": len(seqs), "covered": covered, "checkpoint": size, "verdict": None, "detail": None}
         why = edited.get(key) or problem
         records = []
