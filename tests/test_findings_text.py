@@ -1692,6 +1692,8 @@ OVERLAPS = {
         "constraints:understand"),
     "a \"yes\" before a live lift's permission (ASSENT_PHRASES, 2026-12-04: \"looks good, push it\"), from the 12-04 "
     "delta review's report, by a reviewer told not to open the pools": ("constraints:looks good",),
+    "verbatim preservation words (BYTE_FOR_BYTE \"byte for byte\"), from issue #1307's prompt phrasing without "
+    "opening the pools": ("constraints:byte for byte",),
     "the extensions of a docs-only task, which TK-X213 needs no check after (DOCS, 2026-12-05), as the maintainer's "
     "review of #1304 named them (\".md\", \".rst\", \".txt\")": ("findings_text:md", "findings_text:txt"),
     "a hedge and a docs extension (HEDGE, DOCS, 2026-12-06), as the maintainer's second review of #1304 named them "
