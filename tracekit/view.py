@@ -1264,6 +1264,20 @@ def dev_content_source(purpose="tracekit view", connect=None, say=None, chunk=No
     return read
 
 
+def content_allowed(cfg):
+    """False, and why on stderr, when the store has an edited record (the check tracekit report makes): no signer is
+    opened over it, since a read could sign a content.accessed onto it."""
+    from . import report   # report imports this module
+    r = reader(cfg)
+    try:
+        problem, edited, _, _ = report._check_store(r, 0, None)
+    finally:
+        r.close()
+    if problem or edited:
+        print(f"tracekit view: {report.no_content(problem, edited)}", file=sys.stderr)
+    return not (problem or edited)
+
+
 def store_content_source(data_dir, purpose="tracekit view"):
     """dev_content_source for a signer data dir that is not the dev signer's (a `tracekit demo --keep` store): a
     same-user signer opened over it in content_only mode, granting this user only content_read and serving content_get
@@ -2418,7 +2432,8 @@ def main(argv=None):
                     if os.path.isdir(os.path.join(cfg["data_dir"], WHY_DIR)) else "--why"
             feed = None if runs or alone else StoreFeed(cfg, a.log_vkey, mirror,
                                                         dev_content_source() if dev else
-                                                        store_content_source(cfg["data_dir"]) if a.content and a.data_dir else None,
+                                                        store_content_source(cfg["data_dir"])
+                                                        if a.content and a.data_dir and content_allowed(cfg) else None,
                                                         dev_analysis() if dev else None, signer)
             if feed:   # FLEET: the verified runs' summaries
                 feed.fleet = fleet.Page(feed, prices, a.prices and os.path.basename(a.prices))

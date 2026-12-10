@@ -7,6 +7,7 @@ import http.client
 import io
 import json
 import os
+import pathlib
 import re
 import shutil
 import signal
@@ -3812,45 +3813,82 @@ class DemoStoreContent(unittest.TestCase):
             self.assertIsNone(view.store_content_source(d))
         self.assertIn("tracekit view --dev", err.getvalue())
 
-    def test_a_store_the_signer_refuses_is_served_without_commands_and_says_why(self):
-        """A store whose last record was edited fails the signer's replay: `--content` ended in a StorageCorrupt
-        traceback. It reads commands for no run, the viewer serves its page, and stderr says why."""
+    def kept_demo_store(self):
         from tracekit import demo_server
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             demo_server.main(keep=True)
         data = os.path.join(re.search(r"^kept (\S+)", out.getvalue(), re.M)[1], "data")
         self.addCleanup(shutil.rmtree, os.path.dirname(data), True)
+        return data
+
+    def edit_record(self, data, seq):
+        """Set the ts of record `seq` of the store, keeping its hash: the record no longer matches it."""
         path = os.path.join(data, "store", "records.jsonl")
         with open(path, encoding="utf-8") as f:
             lines = f.read().splitlines()
-        rec = json.loads(lines[-1])
-        rec["event"]["ts"] = "2001-01-01T00:00:00.000000Z"   # the hash stays: the record no longer matches it
-        lines[-1] = json.dumps(rec, separators=(",", ":"))
+        rec = json.loads(lines[seq])
+        rec["event"]["ts"] = "2001-01-01T00:00:00.000000Z"
+        lines[seq] = json.dumps(rec, separators=(",", ":"))
         with open(path, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            self.assertIsNone(view.store_content_source(data))
-        for want in ("tracekit view: the store's signer won't open it (seq ", "so commands aren't shown",
-                     "tracekit signer fsck"):
-            self.assertIn(want, err.getvalue())
+
+    def serve_content(self, data):
+        """(exit code, stderr, the spy on store_content_source) of `tracekit view --data-dir --content` over `data`."""
         srv = mock.Mock(server_address=("127.0.0.1", 1))
         srv.serve_forever.side_effect = KeyboardInterrupt
         registered, err = [], io.StringIO()
-        with mock.patch.object(view.atexit, "register", side_effect=lambda f, *a: registered.append(a)), \
+        with mock.patch.object(view.atexit, "register", side_effect=lambda f, *a: a and registered.append(a)), \
                 mock.patch.object(view, "server", return_value=srv), mock.patch.object(view.signal, "signal"), \
                 mock.patch.object(view.StoreFeed, "_watch", lambda feed: None), \
                 mock.patch.object(view.StoreFeed, "_mirrors", lambda feed: None), \
                 mock.patch.object(view.Store, "watch"), mock.patch.object(view.Store, "stop"), \
+                mock.patch.object(view, "store_content_source", wraps=view.store_content_source) as source, \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-            self.assertEqual(view.main(["--data-dir", data, "--content"]), 0)
+            code = view.main(["--data-dir", data, "--content"])
         for a in registered:
             self.addCleanup(shutil.rmtree, a[0], True)
-        self.assertIn("the store's signer won't open it", err.getvalue())
-        self.assertNotIn("Traceback", err.getvalue())
-        with open(path, encoding="utf-8") as f:
+        return code, err.getvalue(), source
+
+    def test_a_store_the_signer_refuses_is_served_without_commands_and_says_why(self):
+        """A store whose last record was edited fails the signer's replay: `--content` ended in a StorageCorrupt
+        traceback. It reads commands for no run, the viewer serves its page, and stderr says why."""
+        data = self.kept_demo_store()
+        self.edit_record(data, -1)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertIsNone(view.store_content_source(data))   # if the store is edited after the check
+        for want in ("tracekit view: the store's signer won't open it (seq ", "so commands aren't shown",
+                     "tracekit signer fsck"):
+            self.assertIn(want, err.getvalue())
+        code, err, _ = self.serve_content(data)
+        self.assertEqual(code, 0)
+        self.assertIn("tracekit view: the store has an edited record, so commands aren't shown; "
+                      "run `tracekit signer fsck` to see it\n", err)
+        self.assertNotIn("Traceback", err)
+        with open(os.path.join(data, "store", "records.jsonl"), encoding="utf-8") as f:
             self.assertNotIn("content.accessed", f.read())
+
+    def test_a_store_with_an_edited_record_before_its_snapshot_is_never_opened_by_a_signer(self):
+        """The signer's replay starts from the newest snapshot and re-checks only its last record: an edit before that
+        wasn't seen, so `--content` read the commands of the runs that verify and signed a content.accessed for each
+        onto a store with an edited record. The viewer checks the store once at startup and opens no signer."""
+        data = self.kept_demo_store()
+        store = os.path.join(data, "store")
+        self.edit_record(data, 12)
+
+        def state():
+            return ([pathlib.Path(store, n).read_bytes() for n in ("records.jsonl", "checkpoint.note")],
+                    sorted(os.listdir(os.path.join(store, "snapshots"))))
+        before = state()
+        self.assertLess(12, max(int(n.split(".")[0]) for n in before[1]) - 1)   # the replay doesn't reach the edit
+        code, err, source = self.serve_content(data)
+        self.assertEqual(code, 0)
+        source.assert_not_called()
+        self.assertIn("tracekit view: the store has an edited record, so commands aren't shown; "
+                      "run `tracekit signer fsck` to see it\n", err)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(state(), before)   # no content.accessed, no snapshot, no checkpoint
 
     def test_content_only_reads_leave_closing_run_for_own_signer_with_observer_coverage(self):
         """Opening a store with store_content_source or `tracekit report --data-dir --content` writes no records when

@@ -7,6 +7,7 @@ import datetime
 import io
 import json
 import os
+import pathlib
 import re
 import shlex
 import socket
@@ -988,11 +989,41 @@ class WeeklyReport(unittest.TestCase):
         self.assertEqual(code, 1)   # a run failed
         self.assertIn("\nIntegrity: the store FAILED; ", out)
         self.assertIn(f"  FAILED   run {self.edited} (cursor): record {i} {weekly.EDITED}\n", out)
-        for want in ("the store's signer won't open it (seq ", "so commands aren't shown", "tracekit signer fsck"):
-            self.assertIn(want, err)
+        self.assertIn("tracekit report: the store has an edited record, so commands aren't shown; "
+                      "run `tracekit signer fsck` to see it\n", err)
         self.assertNotIn("Traceback", err)
         with open(path, encoding="utf-8") as f:
             self.assertEqual(f.read().splitlines(), lines)   # nothing written: no content.accessed for any run
+
+    def test_content_on_a_store_with_an_edited_record_before_its_snapshot_reads_and_signs_nothing(self):
+        """The signer's replay starts from the newest snapshot and re-checks only its last record: an edit before that
+        wasn't seen, so `--content` read the commands of the runs that verify and signed a content.accessed for each onto
+        a store with an edited record. No signer is opened over a store that fails its check."""
+        [i] = self.edit(lambda e: (e["run_id"], e["type"]) == (self.before, "run.final"), ts="2001-01-01T00:00:00.000000Z")
+        store = os.path.join(self.cfg["data_dir"], "store")
+
+        def state():
+            return ([pathlib.Path(store, n).read_bytes() for n in ("records.jsonl", "checkpoint.note")],
+                    sorted(os.listdir(os.path.join(store, "snapshots"))))
+        before = state()
+        self.assertLess(i, max(int(n.split(".")[0]) for n in before[1]) - 1)   # the replay doesn't reach the edit
+        code, out, err = self.command("--content")
+        self.assertEqual(state(), before)   # no content.accessed, no snapshot, no checkpoint
+        self.assertEqual(code, 1)
+        self.assertIn("\nIntegrity: the store FAILED; ", out)
+        self.assertIn(f"  FAILED   run {self.before} (claude-code): record {i} {weekly.EDITED}\n", out)
+        self.assertIn("tracekit report: the store has an edited record, so commands aren't shown; "
+                      "run `tracekit signer fsck` to see it\n", err)
+        self.assertNotIn("Traceback", err)
+
+    def test_build_reads_no_content_from_a_store_that_fails_its_check(self):
+        """The gate is in build(), so the dev signer's content source is held back as `--data-dir --content`'s is."""
+        self.edit(lambda e: (e["run_id"], e["type"]) == (self.before, "run.final"), ts="2001-01-01T00:00:00.000000Z")
+        read, said = mock.Mock(return_value={}), []
+        rep = self.build(content=read, say=said.append, work_content=True)
+        read.assert_not_called()
+        self.assertEqual(rep["store"]["verdict"], "failed")
+        self.assertIn("the store has an edited record, so commands aren't shown; run `tracekit signer fsck` to see it", said)
 
     def test_a_run_renamed_to_the_signer_run_is_listed_failed(self):
         """The report skipped every run named tracekit/signer, in any tenant, unchecked, and a file store files a record

@@ -508,6 +508,12 @@ def _check_store(r, size, root):
     return None, edited, count, n
 
 
+def no_content(problem, edited):
+    """The line (told by report and view) for a store that failed its check: --content reads nothing from it."""
+    return ("the store has an edited record" if edited else f"the store failed its check ({problem})") + \
+        ", so commands aren't shown; run `tracekit signer fsck` to see it"
+
+
 def _failed(rep):
     """The first failing check of verify.v2's report, with its first problem."""
     return next((f"{c['check']}: {(c['problems'] or [c['detail']])[0]}"[:200] for c in rep.checks
@@ -675,6 +681,10 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
                      "doesn't match its event): each run holding one is listed FAILED" or
                      f"every record matches the signer's checkpoint of {size:,} records",
                      "records": held, "covered": size, "newer": max(held - size, 0)}
+            if content and store["verdict"] != "verified":   # no read signs a content.accessed onto an edited store
+                content = None
+                if say:
+                    say(no_content(problem, edited))
             chosen = []   # (row, its run in the store, how many of its records to check: those the checkpoint covers)
             for key, run in sorted(r.runs.items()):
                 why = edited.get(key) or problem and STORE_FAILED
@@ -1495,6 +1505,19 @@ def store_config(config, data_dir):
     return load_config(config) if config else {"data_dir": data_dir or dev_data_dir(create=False)}
 
 
+def lazy_content(data_dir):
+    """view.store_content_source over `data_dir`, opened at the first read: build() reads none from a store that fails
+    its check, and opening the signer first could sign onto it."""
+    src = []
+
+    def read(run_id, records):
+        if not src:
+            src.append(view.store_content_source(data_dir, "tracekit report"))
+        return src[0](run_id, records) if src[0] else {}
+    read.close = lambda: src and src[0] and src[0].close()
+    return read
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="tracekit report", description="what the agents did in a window, on one page, "
                                  "from the v2 signer's store (read as tracekit view reads it, while the signer runs): "
@@ -1540,7 +1563,7 @@ def main(argv=None):
         cfg = store_config(a.config, a.data_dir)
         dev, notes = not (a.config or a.data_dir), []
         content = None if a.share or a.security else view.dev_content_source("tracekit report", running, notes.append) if dev else \
-            view.store_content_source(a.data_dir, "tracekit report") if a.content else None
+            lazy_content(a.data_dir) if a.content else None
         rep = build(cfg, a.since, time.time() if a.until is None else a.until, a.tenant, a.log_vkey,
                     # --share shows no call, so it reads none: each read is a signed content.accessed record
                     content,
