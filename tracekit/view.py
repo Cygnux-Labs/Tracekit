@@ -1264,7 +1264,7 @@ def dev_content_source(purpose="tracekit view", connect=None, say=None, chunk=No
     return read
 
 
-def store_content_source(data_dir, purpose="tracekit view"):
+def store_content_source(data_dir, purpose="tracekit view", hint=None):
     """dev_content_source for a signer data dir that is not the dev signer's (a `tracekit demo --keep` store): a
     same-user signer opened over it in content_only mode, granting this user only content_read and serving content_get
     on a socket in a temp dir, so each read is still one signed content.accessed record in that store without sweeping,
@@ -1279,7 +1279,7 @@ def store_content_source(data_dir, purpose="tracekit view"):
         service = svc.SignerService(data_dir, isolation="same-user", fsck_every_s=0,
                                     authorize={svc._dev_identity(): [svc.CONTENT_READ]}, content_only=True)
     except BlockingIOError:   # the store's own signer is running: it answers content reads (`tracekit view --dev`)
-        command = "tracekit view --dev" if purpose == "tracekit view" else "tracekit report --content"
+        command = hint or ("tracekit view --dev" if purpose == "tracekit view" else "tracekit report --content")
         print(f"{purpose}: a signer is running on {data_dir}, so commands are shown through it: "
               f"use `{command}` with the dev store", file=sys.stderr)
         return None
