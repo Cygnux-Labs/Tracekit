@@ -128,6 +128,153 @@ def lock_holder(d):
         os.close(fd)
 
 
+HELPER_CODE = "import sys; sys.path.insert(0, sys.argv[1]); from tracekit.integrations.hook_helper import serve; serve()"   # what start_helper runs, and the whole of a listener's identity
+
+
+def _same_program(a, b):
+    """Whether two paths name one executable: a symlinked interpreter, a stub that execs the real one, or one
+    reached by another spelling."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return os.path.realpath(a) == os.path.realpath(b)
+
+
+def _own_exe():
+    """This client's own interpreter, as the kernel names it: on macOS `sys.executable` is often a stub that
+    execs the framework's real `Python`, and it is that binary a listener's vector names."""
+    said = listener_program(os.getpid())
+    return said[0] if said and said[0] else sys.executable
+
+
+def is_helper_vector(argv):
+    """Whether `argv` has the shape start_helper starts, whatever install it belongs to: this interpreter run as
+    `-I -c HELPER_CODE <root>`. What tells another install's helper from a program that merely holds the lock, so
+    the two are treated differently: one is ended and replaced, the other is only refused."""
+    return len(argv) == 5 and argv[1] == "-I" and argv[2] == "-c" and argv[3] == HELPER_CODE
+
+
+END_WAIT_S = 2.0   # how long the client waits for a helper it ended to let its lock go, before starting one
+
+
+def end_older_helper(d, refused):
+    """SIGTERM the listener the client just refused, when it is this user's lock holder, its vector has the helper's
+    shape, and it is not this install's helper; then wait, bounded, until it lets the lock go. Its pid, or None.
+
+    Three tests carry the weight, and one of them is a life. `holder == refused` keeps a program that merely
+    answered on the socket's path — a stranger — from costing this install's own helper its life: the peer refused
+    is the stranger, not the helper behind it. The helper's shape says it is a helper of some install rather than an
+    unrelated program. `not is_helper_program` says it is not THIS install's, the only case where ending it is
+    right: `serve()` resets its idle clock on every `accept()`, so an older install's helper that the client refuses
+    would answer every call and never idle out, and every call would run the full hook for good (about 8.6x slower
+    for the session, the review's number). The wait is what makes the replacement happen at all: `start_helper`
+    does nothing for RESTART_S after a start, and a helper still ending holds the lock, so a start without the wait
+    is lost."""
+    import signal
+    import time
+    if refused is None or refused == os.getpid():
+        return None
+    try:
+        holder = lock_holder(d)   # (its module imports fcntl: no reader and no lock on Windows, where hand never runs)
+    except ImportError:
+        return None
+    if holder != refused:
+        return None
+    said = listener_program(holder)
+    if not said or not said[1] or not is_helper_vector(said[1]) or is_helper_program(*said):
+        return None
+    try:
+        os.kill(holder, signal.SIGTERM)
+    except OSError:
+        return None
+    end = time.monotonic() + END_WAIT_S
+    while time.monotonic() < end:
+        try:
+            if lock_holder(d) != holder:
+                break
+        except ImportError:
+            break
+        time.sleep(0.02)
+    return holder
+
+
+def is_helper_program(exe, argv, install_root=None):
+    """Whether a listener is this install's helper: kernel-reported executable `exe`, the whole argument vector
+    `argv` a process was started with, and the one way start_helper starts it.
+
+    `exe` is compared with this client's own interpreter as the kernel names it, never with `argv[0]`: on macOS
+    `argv[0]` is the framework's binary while `sys.executable` is a stub, so comparing those would refuse the real
+    helper. `argv[3]` is compared exactly with HELPER_CODE, so a `-c` text that only mentions the import is not
+    accepted. The caller reads the vector (listener_program); this decides it, so it holds on every platform.
+    """
+    root_ = root() if install_root is None else install_root
+    if not exe or not is_helper_vector(argv):
+        return False
+    # exact, not samefile: samefile resolves a relative argv[4] against this client's cwd rather than the
+    # listener's, and start_helper always passes the absolute root, so any other spelling is another install
+    return _same_program(exe, _own_exe()) and argv[4] == root_
+
+
+def _darwin_program(pid):
+    """(executable, argv) of `pid` from libproc and KERN_PROCARGS2; argv is [] when the kernel's block cannot be
+    read (the caller then says nothing about the program).
+
+    The block is argc, then exec_path, then NUL padding, then the argc arguments, then the environment, then
+    Apple's own strings: the arguments are words[1:1 + argc] after exec_path, not the last argc words."""
+    import ctypes   # (not ctypes.util: finding the library cost about 60 ms a hook call in review)
+    libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+    libc.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    libc.proc_pidpath.restype = ctypes.c_int
+    libc.sysctl.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_uint, ctypes.c_void_p,
+                            ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t]
+    libc.sysctl.restype = ctypes.c_int
+    exe_buf = ctypes.create_string_buffer(4096)
+    if libc.proc_pidpath(pid, exe_buf, len(exe_buf)) <= 0:
+        return None
+    exe = exe_buf.value.decode("utf-8", "surrogateescape")
+    mib = (ctypes.c_int * 3)(1, 49, pid)   # CTL_KERN, KERN_PROCARGS2
+    size = ctypes.c_size_t(0)
+    if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0 or size.value < 4:
+        return exe, []
+    blocked = ctypes.create_string_buffer(size.value)
+    if libc.sysctl(mib, 3, blocked, ctypes.byref(size), None, 0) != 0:
+        return exe, []
+    data = blocked.raw[:size.value]
+    count = int.from_bytes(data[:4], sys.byteorder)
+    rest = data[4:]
+    rest = rest[rest.find(b"\0"):]   # after exec_path
+    rest = rest.lstrip(b"\0")        # the padding the kernel leaves before the arguments
+    argv = []
+    for _ in range(count):            # exactly argc strings, empties included: an empty argument is an argument
+        end = rest.find(b"\0")
+        argv.append(rest if end < 0 else rest[:end])
+        rest = rest[end + 1:] if end >= 0 else b""
+    return exe, [w.decode("utf-8", "surrogateescape") for w in argv]
+
+
+HAVE_READER = sys.platform == "darwin" or os.path.isdir("/proc/self")   # can this platform read a peer's program
+
+
+def listener_program(pid):
+    """(executable, argv) of process `pid` as the kernel reports it, or None where this platform cannot say
+    (Windows, or a process that has gone): the caller then refuses nothing on the program's account."""
+    if sys.platform == "darwin":
+        try:
+            return _darwin_program(pid)
+        except (OSError, ValueError):
+            return None
+    try:
+        exe = os.readlink(f"/proc/{pid}/exe")
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            cmdline = f.read()
+    except OSError:
+        return None
+    words = cmdline.split(b"\0")
+    if words and words[-1] == b"":   # cmdline ends with the last argument's NUL, and only that one is dropped
+        words.pop()
+    return exe, [w.decode("utf-8", "surrogateescape") for w in words]
+
+
 def foreign(d, sock):
     """Why the process at the other end of `sock` (a connection to the socket in `d`) is not the helper: another user's,
     or not the holder of the helper's lock. None when it is."""
@@ -137,6 +284,15 @@ def foreign(d, sock):
     holder = lock_holder(d)
     if holder != pid:
         return f"{NOT_HELPER} (pid {pid}; the helper's lock is " + (f"held by pid {holder})" if holder else "not held)")
+    said = listener_program(pid)
+    if not HAVE_READER:
+        return None   # no reader on this platform (Windows): the uid and lock checks are all there is to go on
+    if said is None or not said[1]:
+        # a listener can blank its cmdline or hide its own exe (PR_SET_DUMPABLE), so where a reader exists an
+        # unreadable program is not the helper; only "no reader here" says nothing
+        return f"{NOT_HELPER} (pid {pid}'s program cannot be read)"
+    if not is_helper_program(*said):
+        return f"{NOT_HELPER} (pid {pid} runs {said[0]}, not this install's helper)"
     return None
 
 
@@ -254,12 +410,11 @@ def start_helper(d):
         finally:
             os.close(log)
         return
-    code = "import sys; sys.path.insert(0, sys.argv[1]); from tracekit.integrations.hook_helper import serve; serve()"
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
     os.close(os.open(marker, flags, 0o600))
     log = os.open(os.path.join(d, LOG), flags, 0o600)
     try:
-        subprocess.Popen([sys.executable, "-I", "-c", code, root()], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+        subprocess.Popen([sys.executable, "-I", "-c", HELPER_CODE, root()], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                          start_new_session=True)
     finally:
         os.close(log)
@@ -287,6 +442,19 @@ def hand(d, args, stdin, sock):
         raise Fallback(f"no helper answered ({e.strerror or type(e).__name__}); started one for the next call")
     why = foreign(d, sock)
     if why:
+        try:
+            refused = peer(sock)[0]   # the listener that answered: the only process this call may end
+        except OSError:
+            refused = None
+        if end_older_helper(d, refused):
+            # RESTART_S exists so a helper that cannot start is not respawned on every call. This is not that
+            # case: the helper just ended was a working one from another install, and its marker would keep every
+            # call on the full hook until it ages out (16 s in the review's run, 8 of 8 calls with a replaced
+            # interpreter). The start below is wanted, so the marker for the old helper goes.
+            try:
+                os.unlink(os.path.join(d, STARTED))
+            except OSError:
+                pass
         start_helper(d)   # a helper that starts takes the socket back from the program that took it
         raise Fallback(why)
     umask = os.umask(0)
