@@ -492,7 +492,8 @@ class Translator(observe.Translator):
         ext = e.get("ext") if isinstance(e.get("ext"), dict) else {}
         out = self._v2(e, rec, t, d)
         call = d.get("tool_use_id") or (d.get("binding") or {}).get("tool_call_id") or e.get("tool_call_id")
-        asked = self.requests.get(d.get("approval_id"), ("", [], None))[2]
+        aid = d.get("approval_id")
+        asked = self.requests.get(aid, ("", [], None))[2] if isinstance(aid, str) else None
         # an approval's later records (one that expired at run.final names no call) are its request's call's; one filed
         # under the agent's retry of that call, which used its approval (signer _reusable), names it as `held`
         info = {"type": t, "run_seq": e.get("run_seq"), "tool_use_id": call or asked,
@@ -656,6 +657,8 @@ class Translator(observe.Translator):
                              (e.get("ext") or {}).get("grant"), dict) else {})})
             return [r]
         aid = d.get("approval_id")
+        if not isinstance(aid, str):
+            aid = None
         tool, rule_ids, asked = self.requests.get(aid, ("", [], None))
         was = self.held.get(aid, OPEN)
         now = held_outcome(was, t, d, e.get("source")) if t == "approval" or t in OUTCOMES else was
@@ -894,6 +897,11 @@ class Translator(observe.Translator):
                         + (" · the hook's report" if named else " · the hook's report; file names are kept privately"),
                         "EFFECT", workspace={**n, "more": more, "truncated": cut,
                                              **({"files": named[:12]} if named else {})})
+        if t == "ext" and e.get("source") == "signer" and d.get("name") == "approval.joined" \
+                and aid and isinstance(d.get("decision_id"), str):
+            return note("RETRY JOINED A HOLD", f"This retry joined the hold for {asked}" if asked else
+                        "This retry joined an existing hold", "STATE", joined=True, held=asked,
+                        decision_id=d["decision_id"])
         if t == "ext" and d.get("name") == "approval.harness":   # the app's own prompt allowed a held call: its word, no approval
             app = APPS.get(d.get("harness"), "the app")
             word = f"allowed by you in {app} (the app's word)"
@@ -1075,7 +1083,8 @@ def review(records, rep, verdict, outcomes=None):
     # held_calls has them
     # dids: decision_id -> its call; ran: the calls a tool.result names
     perms, calls, asked, cur, ids, dids, ran = {}, {}, set(), {}, {}, {}, set()
-    folds, owners = held_calls(records)
+    joins = {}
+    folds, owners = held_calls(records, joins=joins)
     for rec in records:
         e = rec["event"]
         t, d = e["type"], e.get("data") or {}
@@ -1089,7 +1098,10 @@ def review(records, rep, verdict, outcomes=None):
             if d.get("parent_run"):   # the run that started this one: panel 1 shows it under its parent
                 out["parent"] = d["parent_run"]
         elif t == "policy.decision" and e.get("run_seq") in folds:
-            out["retries"] += 1   # the held call's retry with its id (LangGraph): that call
+            out["retries"] += 1
+            if e["run_seq"] in joins:
+                out["decisions"]["ask"] += 1   # a signed retry ask, counted under its original hold
+                out["constraint_holds"] += "TK-CONSTRAINT" in (d.get("rule_ids") or ())
             cur[d.get("tool_use_id")] = cur[(d.get("tool_use_id"), e.get("attempt"))] = folds[e["run_seq"]]
             dids[d.get("decision_id")] = folds[e["run_seq"]]
         elif t == "policy.decision":
@@ -1106,13 +1118,6 @@ def review(records, rep, verdict, outcomes=None):
                 asked.add(seq)
         elif t == "tool.result" and d.get("decision_id") and d["decision_id"] in dids:
             ran.add(dids[d["decision_id"]])
-        elif t == "ext" and e.get("source") == "signer" and d.get("name") == "approval.joined" \
-                and isinstance(d.get("decision_id"), str) and isinstance(d.get("approval_id"), str):
-            retry, held = dids.get(d["decision_id"]), owners.get(d["approval_id"])
-            if retry in asked and retry != held and retry == cur.get((e.get("tool_call_id"), e.get("attempt"))):
-                del perms[retry]
-                asked.remove(retry)
-                out["retries"] += 1
         elif t == "ext" and d.get("name") == "approval.harness" and d.get("in_place_of_gap") is True \
                 and perms.get(cur.get(d.get("tool_call_id"))) == OPEN:   # the app's word, before the call's result, never over an answer
             perms[cur[d["tool_call_id"]]] = f"allowed by you in {APPS.get(d.get('harness'), 'the app')} (the app's word)"
@@ -1165,7 +1170,8 @@ def review(records, rep, verdict, outcomes=None):
             # the call that tried it: the latest under its id and attempt (any attempt, for a record naming none)
             mine = cur.get(own if e.get("attempt") is None else (own, e.get("attempt")))
             held = owners.get(d.get("approval_id"))
-            if own and own != calls.get(d.get("approval_id"), own) and mine in perms and held in perms:
+            if own and own != calls.get(d.get("approval_id"), own) and mine != held and mine not in joins \
+                    and mine in perms and held in perms:
                 del perms[mine]   # the agent's retry of a held call under its approval (signer _reusable), with another
                 asked.discard(mine)   # id: one held call, whose outcome the retry's use is
                 out["retries"] += 1
@@ -1181,8 +1187,15 @@ def review(records, rep, verdict, outcomes=None):
             out["first"][key] = e.get("seq")
     # a hold the run ended without an answer to
     ended = {c: "not answered" if o == OPEN and (out["state"] == "final" or c in ran) else o for c, o in perms.items()}
+    for retry, held in joins.items():
+        if retry in ran and retry not in folds:
+            hold = ended.get(held)
+            outcome = hold if ended[retry] == "not answered" and hold in ("expired", "abandoned", "rejected", "revoked") \
+                else ended[retry]
+            ended[retry] = f"{outcome} · ran anyway"
     # one the policy refused, or a hold nobody approved, whose result the signer signed under that decision: it ran
-    ended = {c: f"{o} · ran anyway" if c in ran and (o == "blocked" or c in asked and not o.startswith(("approved", "allowed by you")))
+    ended = {c: f"{o} · ran anyway" if c in ran and c not in joins
+             and (o == "blocked" or c in asked and not o.startswith(("approved", "allowed by you")))
              else o for c, o in ended.items()}
     tree = otel_agents.build([rec["event"] for rec in records if rec["event"].get("span_id")])
     if tree["agents"] or tree["calls"]:   # an imported trace: the agents its application reported, and what is under each

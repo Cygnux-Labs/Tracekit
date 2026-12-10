@@ -752,6 +752,24 @@ class Translate(unittest.TestCase):
         return v2rec(seq, "approval", {"tool_use_id": "c1", "approval_id": "apr-1", "decision": "approve",
                                        "approver_identity": {"scheme": "uid", "subject": "501", "attested": True}, **kw})
 
+    def test_a_later_consume_does_not_hide_a_joined_retry_that_already_ran(self):
+        from tracekit.why.import_v2 import _calls
+
+        records = [*self.HELD,
+                   v2rec(4, "policy.decision", {"tool_use_id": "c2", "decision_id": "retry", "tool": "Bash",
+                                                "decision": "ask", "rule_ids": ["TK-A032"]}, attempt=0),
+                   v2rec(5, "ext", {"name": "approval.joined", "approval_id": "apr-1", "decision_id": "retry"},
+                         source="signer", tool_call_id="c2", attempt=0),
+                   v2rec(6, "tool.result", {"tool_use_id": "c2", "decision_id": "retry", "ok": True}, attempt=0),
+                   self.approved(7),
+                   v2rec(8, "approval.consumed", {"approval_id": "apr-1"}, tool_call_id="c2", attempt=0,
+                         ext={"approval.decision": "retry"})]
+        rep = mock.Mock(integrity="VERIFIED", assurance="dev")
+        self.assertEqual(view.review(records, rep, "verified")["holds"],
+                         {"approved · ran": 1, "not answered · ran anyway": 1})
+        self.assertEqual(_calls(records)[4]["result"], records[5])
+        self.assertNotIn("approval", _calls(records)[4])
+
     def test_the_agents_retry_that_ran_under_a_held_calls_approval_is_that_held_call(self):
         """Approve, then retry: the signer files the consume under the retry's own tool call id. The run review and
         tracekit report counted two holds for one held action, "approved" and "approved · ran"; in an open run the

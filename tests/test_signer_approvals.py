@@ -20,7 +20,7 @@ from unittest import mock
 import test_bundle_v2 as tb
 import test_rpc_contract as rc
 import test_signer_service as ts
-from tracekit import cli, schema, view
+from tracekit import cli, fleet, schema, view
 from tracekit.client import DEFAULT_SOCKET
 from tracekit.bundle_v2 import export
 from tracekit.format.canon import canonical, event_hash
@@ -533,6 +533,12 @@ class TestRealSigner(unittest.TestCase):
         checked = mock.Mock(integrity="VERIFIED", assurance="dev")
         review = view.review(records, checked, "verified")
         self.assertEqual(review["holds"], {"not answered yet": 1})
+        self.assertEqual([call[2] for call in fleet.summarize(records, view.Translator().verdicts)["calls"]], [fleet.HELD])
+        translator = view.Translator()
+        tape = [row for rec in records for row in translator.feed(rec) if row["v2"].get("joined")]
+        self.assertEqual([(row["v2"]["tool_use_id"], row["v2"]["held"], row["v2"]["approval_id"]) for row in tape],
+                         [(f"tc-{n}", "tc-1", aid) for n in range(2, 5)])
+        self.assertTrue(all("joined" in row["text"] and "tc-1" in row["text"] for row in tape), tape)
         self.s.approval_decide({"request_id": "h", "approval_id": aid, "decision": "approve"})
         self.assertTrue(self.consume(tool_call_id="tc-4", approval_id_hint=aid)["ok"])
         self.s.complete({"request_id": "done", **self.run, "stream": "s", "client_seq": 4, "tool_call_id": "tc-4",
@@ -557,6 +563,26 @@ class TestRealSigner(unittest.TestCase):
         self.assertEqual(review["holds"], {"approved · ran": 1})
         self.assertEqual(list(outcomes.values()), ["approved · ran"])
         self.assertEqual((review["decisions"], review["retries"]), ({"ask": 4}, 3))
+        self.assertEqual([call[2] for call in fleet.summarize(records, view.Translator().verdicts)["calls"]], [fleet.HELD])
+
+    def test_a_joined_retry_that_runs_without_using_the_approval_stays_visible(self):
+        aid = self.pending()
+        self.assertEqual(self.retry("tc-2", 1)["approval_id"], aid)
+        self.assertEqual(self.retry("tc-3", 2)["approval_id"], aid)
+        decision = self.s.log.runs["default", self.run["run_id"]]["calls"]["tc-2"]["decision_id"]
+        self.s.complete({"request_id": "done", **self.run, "stream": "s", "client_seq": 3, "tool_call_id": "tc-2",
+                         "decision_id": decision, "status": "ok",
+                         "args_digest": event_hash({"tool": "pay", "args": PAY})})
+        self.s.close_run({"request_id": "close", **self.run})
+        self.s.sweep(now=time.monotonic() + svc.GRACE_S + 1)
+        records = list(self.s.log.storage.iter_run("default", self.run["run_id"]))
+        checked = mock.Mock(integrity="VERIFIED", assurance="dev")
+        review = view.review(records, checked, "verified")
+        self.assertEqual(review["holds"], {"expired": 1, "expired · ran anyway": 1})
+        self.assertEqual(review["permissions"], review["holds"])
+        self.assertEqual(review["hold_examples"]["expired · ran anyway"], "tc-2")
+        self.assertEqual([call[2] for call in fleet.summarize(records, view.Translator().verdicts)["calls"]],
+                         [fleet.HELD, fleet.HELD])
 
     def test_a_joined_t2_retry_gets_the_signers_sealed_arguments(self):
         self.s.close()
