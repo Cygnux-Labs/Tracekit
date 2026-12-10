@@ -148,9 +148,11 @@ NO_POST = ("no PostToolUse came by the end of the session: declined (the harness
 NOT_RUN = "not run, refused or unanswered: no result for the call is in Claude Code's transcript"
 NOT_RUN_REFUSED = "not run: refused in Claude Code's prompt"   # its transcript holds Claude Code's refusal as the result
 # lean: Claude Code's refusal texts as of 2026-11; a new wording falls back to the gap, which is the safe side; update
-# when Claude Code changes them
+# when Claude Code changes them. REFUSALS start its prompt's refusal; REFUSED_P is all of the result `claude -p` gives a
+# held call it refuses (seen in Claude Code 2.1.339), never a part of one: a command's own output can be any text
 REFUSALS = ("The user doesn't want to proceed with this tool use.",
             "The user doesn't want to take this action right now.")
+REFUSED_P = re.compile(r"Claude requested permissions to [^\n]+, but you haven't granted it yet\.")
 # the same for a Code Mode script (Claude Code 2.1.325+: its REPL tool), refused as a whole or unfinished (#862)
 NO_POST_REPL = ("no PostToolUse came by the end of the session for this Code Mode script: refused as a whole (another "
                 "hook, the harness), interrupted, or it didn't finish")
@@ -1845,7 +1847,8 @@ def _refused(block):
     text = block.get("content")
     if isinstance(text, list):
         text = " ".join(x.get("text", "") for x in text if isinstance(x, dict))
-    return block.get("is_error") is True and isinstance(text, str) and text.strip().startswith(REFUSALS)
+    return block.get("is_error") is True and isinstance(text, str) and (
+        text.strip().startswith(REFUSALS) or REFUSED_P.fullmatch(text.strip()) is not None)
 
 
 def _unrun_reason(transcript, tid):
