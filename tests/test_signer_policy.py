@@ -3941,6 +3941,33 @@ class CodingPack(unittest.TestCase):
                 with self.subTest(pack=pack, engine=engine, command=command[:80]):
                     self.assertIn("TK-F015", e.decide("Bash", {"command": command})["rule_ids"])
 
+    def test_git_steps_in_a_worktree_are_judged_as_in_the_main_checkout_in_every_pack(self):
+        # #1387: git's folder in a worktree (-C's, or the one a work tree writer runs in) read as a write of the
+        # worktree itself, so a merge, a checkout of a branch, a pull or a stash there was held at every step
+        w = "/home/u/p/.claude/worktrees/w"
+        allowed = codebuddy_too((f"cd {w} && git merge origin/main", f"cd {w} && git checkout -b fix",
+                                 f"cd {w} && git pull --ff-only", f"cd {w} && git stash", f"git -C {w} add src/a.py",
+                                 f"git -C {w}/ fetch", "git -C .claude/worktrees/w commit -m x",
+                                 r"git -C 'C:\p\.claude\worktrees\w' fetch", "git -C .Claude/Worktrees/W fetch"))
+        # what it names in the worktree, content that isn't the repository's own, and a folder that isn't a worktree
+        held = codebuddy_too((f"cd {w} && git checkout main -- .claude/settings.json", f"cd {w} && git apply p.diff",
+                              "git -C .claude/worktrees/w/.claude merge m", "git -C .claude/worktrees fetch",
+                              "git -C .claude/worktrees/.w fetch", "git -C .claude/worktrees/w/.. fetch",
+                              "git -C .claude//worktrees/w fetch", "git -C .claude/worktrees/$W fetch",
+                              "git -C ~/.claude merge m", "cd ~/.claude && git pull",
+                              # two -C's join; --work-tree and --git-dir may point at two places; a cd out of it
+                              "git -C .claude -C worktrees/w fetch", "git -C /home/u/p -C .claude/worktrees/w fetch",
+                              "git --git-dir=/tmp/o/.git --work-tree=.claude/worktrees/w fetch",
+                              "git --git-dir=/tmp/o/.git --work-tree=.claude/worktrees/w checkout main",
+                              "git --work-tree .claude/worktrees/w fetch", f"cd {w} && cd .. && git merge m"))
+        for pack, engine, e in self.every_pack():
+            for command in allowed:
+                with self.subTest(pack=pack, engine=engine, command=command):
+                    self.assertNotIn("TK-F015", e.decide("Bash", {"command": command})["rule_ids"])
+            for command in held:
+                with self.subTest(pack=pack, engine=engine, command=command):
+                    self.assertIn("TK-F015", e.decide("Bash", {"command": command})["rule_ids"])
+
     # #500: ANTHROPIC_BASE_URL (where the agent's model calls go) is flagged wherever a call names it: on a shell line
     # (TK-F017, from every shell tool: the line holds an assignment prefix the argv never held, and the text a heredoc
     # or echo writes) and in a file tool's arguments (TK-F016). The ways to set or remove it are too many to list, so a
