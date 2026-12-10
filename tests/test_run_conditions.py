@@ -2,6 +2,7 @@
 signer's run.label records and their replay, a person's clear, both verifiers' `run labels` check, and the laptop
 pack's TK-Q001, TK-L001 and executed_against_policy."""
 import contextlib
+import gc
 import importlib.util
 import io
 import json
@@ -792,10 +793,15 @@ class TestRequesterScale(Case):
             for i in range(n):   # as n owners that each labelled a run in the last hour leave it
                 s.s.log.carry[f"uid:{10_000_000 + i}"] = {"secrets_access": {f"default\0r{i}": [2, now]}}
             run = s.register()
-            t = time.perf_counter()
-            for _ in range(200):
-                s.decide(run, TestRequesters.README)
-            return (time.perf_counter() - t) / 200
+            gc.collect()   # time the decides alone: no collection in the window walks what was set up here
+            gc.freeze()
+            try:
+                t = time.perf_counter()
+                for _ in range(200):
+                    s.decide(run, TestRequesters.README)
+                return (time.perf_counter() - t) / 200
+            finally:
+                gc.unfreeze()
         base, big = per_decide(0), per_decide(100_000)
         self.assertLess(big, 2 * base + 0.002 * machine_scale(), (base, big))
 
