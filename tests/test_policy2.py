@@ -167,6 +167,13 @@ class Compile(unittest.TestCase):
                 self.assertEqual(errors + pc._lint(pol, path), [])
                 self.assertEqual(pc.policy_hash(pol), pc.RELEASED[name],
                                  f"{name} changed: set its hash in tracekit/policy2/compile.py RELEASED")
+                # the fallback compiles a pattern at its first match, so a bundled one it refuses would surface as
+                # denies in use: here each compiles, the rules' own and those the engine derives (_search_parts'
+                # parts, unless_cli's commands, bounds)
+                laters = _laters(vars(Engine(pol, "regex")))
+                self.assertGreater(len(laters), len(pol.get("deny", [])))
+                for later in laters:
+                    later.compiled()
 
     def test_a_bundled_pack_at_its_released_hash_builds_without_a_lint(self):
         with mock.patch.object(pc, "_lint", side_effect=AssertionError("linted")):
@@ -180,7 +187,7 @@ class Compile(unittest.TestCase):
         from tracekit import policy
         path = os.path.join(PACKS, "dev.yaml")
         pol = pc.build(path)[0]
-        for cached in (policy.parsed, pc.check_pattern, pc._lint_pattern):
+        for cached in (policy.parsed, pc.check_pattern, pc._lint_pattern, pc.literals, pc.prefixes, pc.requirements):
             cached.cache_clear()
         with mock.patch.object(policy._sre_p, "parse", wraps=policy._sre_p.parse) as parse:
             self.assertEqual(pc._lint(pol, path), [])
@@ -191,6 +198,44 @@ class Compile(unittest.TestCase):
                                        if r.get("field") == pc.LABELS_FIELD})
         self.assertGreater(len(counts), 200)
         self.assertEqual(max(counts.values()), 1, counts.most_common(3))
+
+    def test_a_cached_parse_is_left_as_parsed(self):
+        # every caller of policy.parsed shares one tree per pattern: one that changed it would change every prefilter
+        # and check of that pattern after it, and a wrong prefilter skips a rule. After each bundled pack's build, lint
+        # and engines, each cached tree still equals a fresh parse
+        from tracekit import policy
+        policy.parsed.cache_clear()
+        patterns, real_parse = set(), policy._sre_p.parse
+        with mock.patch.object(policy._sre_p, "parse", side_effect=lambda p, *a, **k: (
+                patterns.add(p) if not a and not k else None) or real_parse(p, *a, **k)):
+            for name in sorted(pc.RELEASED):
+                path = os.path.join(PACKS, name)
+                pol = pc.build(path)[0]
+                pc._lint(pol, path)
+                for backend in BACKENDS:
+                    Engine(pol, backend)
+        self.assertGreater(len(patterns), 700)
+        hits = policy.parsed.cache_info().hits
+        for p in sorted(patterns):
+            with self.subTest(pattern=p[:60]):
+                self.assertEqual(_tree(policy.parsed(p)), _tree(real_parse(p)))
+        self.assertEqual(policy.parsed.cache_info().hits - hits, len(patterns))   # each compared tree was the cached one
+
+    @pytest.mark.serial
+    def test_the_dev_pack_builds_and_loads_within_a_cpu_budget(self):
+        # issue 769: a dev signer's start was nearly all the dev pack's build and Engine. On a Linux laptop (machine_scale
+        # 1.3): the fallback took 2.9 s (py3.12) and 3.7 s (py3.9) before, 0.63 s and 0.79 s now; RE2 0.88 s before,
+        # 0.72 s now. The budget fails the old fallback cost and leaves the new one about twice its time
+        from tracekit import policy
+        path = os.path.join(PACKS, "dev.yaml")
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                for cached in (policy.parsed, pc.check_pattern, pc._lint_pattern, pc.literals, pc.prefixes,
+                               pc.requirements):
+                    cached.cache_clear()
+                start = time.process_time()
+                Engine(pc.build(path)[0], backend)
+                self.assertLess(time.process_time() - start, 1.25 * machine_scale())
 
     def test_a_changed_or_moved_bundled_pack_is_linted_in_full(self):
         copy = os.path.join(self.d, "packs")
@@ -222,14 +267,25 @@ class Compile(unittest.TestCase):
         self.assertIsNone(later._c)
         real = regex.compile
         with mock.patch.object(regex, "compile", side_effect=lambda p, *a, **k: (_ for _ in ()).throw(
-                regex.error("no")) if "rm" in p else real(p, *a, **k)):
-            d = Engine(pol, "regex").decide("Bash", {"command": "rm -rf build"})
-        self.assertEqual((d["verdict"], d["rule_ids"]), ("deny", ["F"]))
+                regex.error("no")) if "rm" in p else real(p, *a, **k)) as compile_, \
+                self.assertLogs("tracekit", "ERROR") as logged:
+            failing = Engine(pol, "regex")
+            for _ in range(3):   # tried and logged once; each call after denies the same
+                d = failing.decide("Bash", {"command": "rm -rf build"})
+                self.assertEqual((d["verdict"], d["rule_ids"]), ("deny", ["F"]))
+            self.assertEqual(sum("rm" in c.args[0] for c in compile_.call_args_list), 1)
+        self.assertEqual(len(logged.records), 1)
+        self.assertIn("can't compile policy pattern 'rm -rf'", logged.output[0])
         self.assertEqual(e.decide("Bash", {"command": "rm -rf build"})["verdict"], "flag")
         self.assertIsNotNone(later._c)
         if HAVE_RE2:
             self.assertNotIsInstance([x for _, r, _, x, *_ in Engine(pol, "re2").rules if r["id"] == "F"][0],
                                      engine._Later)
+        # the persistence rules' patterns are searched by the shell reading, outside decide's handling of a pattern
+        # that fails: compiled with the engine (a bundled pack's compile in its release test)
+        targets = Engine(pc.build(os.path.join(PACKS, "dev.yaml"))[0], "regex")._persistent_targets
+        self.assertEqual(len(targets), 2)
+        self.assertFalse(any(type(t) is engine._Later for t in targets))
 
     def test_oversize_is_ask_or_deny_and_inherited(self):
         self.assertIn("oversize must be ask or deny", "\n".join(self.errors("oversize: flag\n")))
@@ -328,6 +384,30 @@ PATTERNS = [r"^(sudo|doas)\b", r"a$", r"\s", r"\S+\s\S+", r"[\s]x", r"\bfoo\b", 
 SUBJECTS = ["sudo id", "a\n", "a", "x\x0by", "\x0bx", " x", "éfoo", "foo_bar", "é", "\n", "A", "ééé", "123", "x=", "",
             "rm -rf /", "-f -r rm", "]", "cat .env", "{}", "\ud800", "/usr/bin/sudo id", "command sudo id",
             "x=1 sudo id", "curl x | /bin/sh", "bash -c 'doas id'", "echo \"open"]
+
+
+def _laters(found, seen=None):
+    """Every engine._Later in an Engine's attributes (vars(engine)), however deep in its lists, tuples and dicts."""
+    seen = set() if seen is None else seen
+    out = []
+    for x in (found.values() if isinstance(found, dict) else found):
+        if id(x) in seen:
+            continue
+        seen.add(id(x))
+        if type(x) is engine._Later:
+            out.append(x)
+        elif isinstance(x, (list, tuple, dict, set, frozenset)):
+            out += _laters(x, seen)
+    return out
+
+
+def _tree(t):
+    """An sre parse tree as plain nested tuples, to compare one with another."""
+    if isinstance(t, (list, tuple)) or type(t).__name__ == "SubPattern":
+        return tuple(_tree(x) for x in (t.data if hasattr(t, "data") else t))
+    if hasattr(t, "name") and not isinstance(t, str):   # an sre opcode
+        return str(t)
+    return t
 
 
 def corpus_policy():

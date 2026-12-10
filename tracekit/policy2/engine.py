@@ -10,6 +10,7 @@ import functools
 import io
 import itertools
 import json
+import logging
 import posixpath
 import shlex
 import time
@@ -293,9 +294,12 @@ class _Later:
             compile_, args = self._args
             try:
                 c = self._c = compile_(*args)
-            except Exception as e:
-                raise UncompiledPattern(f"the fallback engine can't compile policy pattern {args[0]!r} "
-                                        f"({type(e).__name__}: {e})") from None
+            except Exception as e:   # kept: tried once and logged once; each later use raises it again
+                c = self._c = (f"the fallback engine can't compile policy pattern {args[0]!r} "
+                               f"({type(e).__name__}: {e})",)
+                logging.getLogger("tracekit").error("%s", c[0])
+        if type(c) is tuple:
+            raise UncompiledPattern(c[0])
         return c
 
     def search(self, *a, **k):
@@ -434,7 +438,9 @@ class Engine:
                     self._parts[id(pat)] = [part(r, a, more) for a, more in parts]
         # The filesystem persistence rules are the source of truth for paths whose written text stays executable.
         self._tracekit_gate = TracekitGate.of(self.rules)
-        self._persistent_targets = [pat for _, rule, _, pat, *_ in self.rules if rule["id"] in ("TK-A010", "TK-A012")]
+        # searched by the shell reading (_parse_one), outside decide's handlers of a failed match: compiled now
+        self._persistent_targets = [pat.compiled() if type(pat) is _Later else pat
+                                    for _, rule, _, pat, *_ in self.rules if rule["id"] in ("TK-A010", "TK-A012")]
         self._deny_ids = {r["id"] for sec, r, *_ in self.rules if sec == "deny"}
         # a shell rule's unless_cli: (the programs its entries name, [(program, compiled command, flag, without,
         # alone)], the programs an entry requires a reading of), by rule id (_exempt)
