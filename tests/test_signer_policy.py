@@ -3959,7 +3959,10 @@ class CodingPack(unittest.TestCase):
                               "git -C .claude -C worktrees/w fetch", "git -C /home/u/p -C .claude/worktrees/w fetch",
                               "git --git-dir=/tmp/o/.git --work-tree=.claude/worktrees/w fetch",
                               "git --git-dir=/tmp/o/.git --work-tree=.claude/worktrees/w checkout main",
-                              "git --work-tree .claude/worktrees/w fetch", f"cd {w} && cd .. && git merge m"))
+                              "git --work-tree .claude/worktrees/w fetch", f"cd {w} && cd .. && git merge m",
+                              # removing or moving the worktree itself, as rm -rf of it is
+                              f"cd {w} && git worktree remove --force .", f"git -C {w} worktree remove --force .",
+                              f"cd {w} && git worktree move . /tmp/x", f"git -C {w} worktree move . /tmp/x"))
         for pack, engine, e in self.every_pack():
             for command in allowed:
                 with self.subTest(pack=pack, engine=engine, command=command):

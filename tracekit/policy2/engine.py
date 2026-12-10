@@ -6244,10 +6244,13 @@ def _tree_writes(exe, args, work):
         shell.charge(work, len(folders or ["."]) * len(after))
         kept = [f for f in (folders or ["."]) if writer and not foreign and not _above_home(f)]
         # a worktree named by one -C and no other folder option is its checkout (#1387); two -C's join, and --work-tree
-        # or --git-dir may place it elsewhere, so those stay a write of each folder
-        alone = folders[:1] if args[:i].count("-C") == 1 == len(folders) and not any(
+        # or --git-dir may place it elsewhere, so those stay a write of each folder. `worktree remove` and `move` delete
+        # or move the folder they run in, so it stays a write there, as `rm -rf` of it is
+        gone = sub == "worktree" and after[:1] in (["remove"], ["move"])
+        alone = folders[:1] if not gone and args[:i].count("-C") == 1 == len(folders) and not any(
             a.startswith(("--work-tree", "--git-dir")) for a in args[:i]) and _WORKTREE_ROOT.fullmatch(folders[0]) else []
-        return ["WRITE_TARGET:" + f for f in [f for f in folders if f not in alone] + into] + [
+        return ["WRITE_TARGET:" + f for f in [f for f in folders if f not in alone] + into + ["."] * (
+            gone and not folders)] + [
             "TREE_TARGET:" + f for f in whole + into + named] + [
             "WORKTREE_TARGET:" + f for f in kept]
     else:
