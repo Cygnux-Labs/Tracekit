@@ -781,7 +781,7 @@ def _approval_decision(rep, events):
 
 
 def _approval_joined(rep, events):
-    """ext.approval.joined (1.10.0): a signer record joining an approval to its retry decision."""
+    """ext.approval.joined (1.9.0): a signer record joining an approval to its retry decision."""
     requests, decisions = {}, {}
     for e in events:
         d = e.get("data") or {}

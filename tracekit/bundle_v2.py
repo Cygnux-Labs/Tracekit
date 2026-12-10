@@ -108,9 +108,7 @@ VERSIONS = {
     # the hook's constraint_lift)
     "1.9.0": {"types": [], "fields": {"run.label": ["app_allowed"]}, "values": {},
               "ext": ["workspace.effect", "approval.harness", "spool.window", "spool.event",
-              "otel", "constraint.lifted"]},
-    # approval.joined records that an approval request was joined to a retry attempt.
-    "1.10.0": {"types": [], "fields": {}, "values": {}, "ext": ["approval.joined"]},
+              "otel", "constraint.lifted", "approval.joined"]},
 }
 # the version that added the non-critical slot: an `ext` field on any record, and the `ext` record type. A record that
 # uses it needs that version (an older one fails its schema); a verifier from it on checks the record's signature, chain

@@ -986,6 +986,9 @@ random `approval_id`, the rule ids, the requester's identity, an expiry, and a b
 of this one call. Asking again for the same call attempt returns the same approval, whatever its state. `reason` is the
 agent's own words: the approver sees it marked as unverified, never as the arguments.
 
+A retry that matches a waiting hold returns that hold's `approval_id`. The signer writes `ext.approval.joined`
+in place of a new `approval.request`, linking the hold to the retry's earlier `ask` decision.
+
 **Who may call:** any caller with the default grants (a local user, or the dev token), or one whose `authorize` entry
 lists `approval_request`. A box's agent channel may call it too.
 

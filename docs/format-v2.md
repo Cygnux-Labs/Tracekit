@@ -439,7 +439,7 @@ the `approval.harness` record sets the call's run labels itself, and the `run.la
 `app_allowed: true` (a format 1.9 field, which raises `verifier_min_version` to `1.9.0` through the version table
 because older verifiers do not read `ext.approval.harness` as a label source).
 
-`ext.approval.joined` (1.10.0, [approvals](approvals.md#approve-then-retry)): the signer records that a retry
+`ext.approval.joined` (1.9.0, [approvals](approvals.md#approve-then-retry)): the signer records that a retry
 joined a pending hold. The record has `source: signer`, the retry's `tool_call_id` and `attempt`, and data
 `{name: approval.joined, approval_id, decision_id}`. The IDs point to the existing approval request and the
 retry's earlier `ask` decision in the same run. The join keeps the existing hold and its deadline. Only an
@@ -743,8 +743,7 @@ them, all critical; from 1.4.0 the bundle layouts it reads, critical too (`layou
 | 1.8.0 | `playbook.entry`, `precedent.revoked`, `approver.enabled`, `approver.switched` | `approval.request`: `ai`; `approval.revoked`: `person`; `approval`: `relied_on`, `run_clean`; `approval.suggested`, `approval.escalated`: `relied_on` | — | — |
 | 1.6.0 | — | — | `ext` `self_approved`: `true` (an `intent.grant` the run's own user issued: a self-approval, which makes the assurance `dev`) | `box`: on `run.registered`, `{id, image_digest, allow, engine, channel?}`, the label of a Tracekit Box box's run (a `box_daemons` uid's) and, copied with `parent_run`, of each run its agent channel registered; the signer takes the engine from its config. Read as `boxed agent`: `PROOF AGAINST THE BOXED AGENT (micro-VM)` and no more; `intent.grant` and `intent.revoked` (`ext` records of source `signer`) and `grant` (on a `policy.decision`), a person's [intent grant](intent-grants.md) and the payments it released |
 | 1.8.0 | `run.label`, `run.writer` | `policy.decision`: `run_labels`; `run.registered`: `caller` | — | `approval.decision`: on `approval.consumed`, the `policy.decision` of the same run, `tool_call_id` and attempt that the approval was used for (a string id); checked by `approval decision` (warning when the bundle doesn't hold it before the consume) |
-| 1.9.0 | — | `run.label`: `app_allowed` | — | `workspace.effect`, `approval.harness`, `spool.window`, `spool.event`, `otel`, `constraint.lifted` |
-| 1.10.0 | — | — | — | `approval.joined` |
+| 1.9.0 | — | `run.label`: `app_allowed` | — | `workspace.effect`, `approval.harness`, `spool.window`, `spool.event`, `otel`, `constraint.lifted`, `approval.joined` |
 
 Layouts (critical): 1.4.0 adds `run parts`, a run in parts (above).
 
