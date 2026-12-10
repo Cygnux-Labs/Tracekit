@@ -1,10 +1,10 @@
 """`tracekit diff`: compare two verified runs from the v2 signer's store side by side
 (docs/viewer.md#comparing-two-runs).
 
-Reads the signer's store without its lock (`view.reader`, as `tracekit view` and `tracekit report` do) and checks
-both runs against the newest checkpoint before printing anything from either run. If the store fails its checkpoint
-check, or either run is missing, ambiguous across tenants, uncovered by the checkpoint, or fails verification, the
-command names the problem, shows nothing from either run, and exits 1.
+Reads the signer's store without its lock (`report.verify_store`, as `tracekit view` and `tracekit report` do) and
+checks both runs against the newest checkpoint before printing anything from either run. If the store fails its
+checkpoint check, or either run is missing, ambiguous across tenants, uncovered by the checkpoint, or fails
+verification, the command names the problem, shows nothing from either run, and exits 1.
 
 Without `--content`, it never reads the content vault and writes no `content.accessed` records: calls are aligned by
 tool name alone (explicitly labelled `"aligned by tool only (commands not opened: --content)"`), and file paths and
@@ -24,11 +24,9 @@ import json
 import os
 import shlex
 import sys
-import tempfile
 
-from . import bundle_v2, constraints, findings_text, fleet, report, view
+from . import constraints, findings_text, report, view
 from .core import middle, one_line
-from .format import checkpoint
 from .policy import subject
 from .signer.pipeline import SIGNER_RUN
 from .signer.service import _escaped
@@ -40,7 +38,6 @@ from .why.signed import EvidenceAlert
 
 CALL_WIDTH = report.CALL_WIDTH
 TOOL_ONLY_LABEL = "aligned by tool only (commands not opened: --content)"
-UNOPENED_ARGS_LABEL = "aligned by tool only (arguments not opened)"
 
 
 def _resolve_run(r, run_id, tenant):
@@ -80,54 +77,6 @@ def _run_identity(records):
             ident = view._who(d["identity"]) if isinstance(d.get("identity"), dict) else None
             return agent if isinstance(agent, str) else None, ident
     return None, None
-
-
-def _tokens_and_cost(records, prices):
-    """Token counts and optional model cost using FLEET's once-per-turn counting."""
-    tokens = model_turns = unpriced = 0
-    cost = None
-    for _, model, *counts in fleet._turns(records):
-        model_turns += 1
-        n = sum(counts)
-        tokens += n
-        usd = fleet._usd(prices, model, counts)
-        if usd is None:
-            unpriced += n
-        else:
-            cost = (cost or 0.0) + usd
-    if cost is not None:
-        cost = round(cost, 6)
-    return {
-        "tokens": tokens,
-        "model_turns": model_turns,
-        "model_turns_without_usage": report._turns_without_usage(records),
-        "cost": cost,
-        "unpriced_tokens": unpriced,
-    }
-
-
-def _wanted_content_records(records):
-    """Records whose retained content `tracekit diff --content` opens: decision args and workspace.effect paths."""
-    calls = _calls(records)
-    wanted = []
-    seen = set()
-    for seq in sorted(calls):
-        call = calls[seq]
-        if (call.get("approval") or {}).get("retry_of"):
-            continue
-        rec = call["decision"]
-        e = rec["event"]
-        if (e.get("data") or {}).get("args_commitment") and e["run_seq"] not in seen:
-            wanted.append(rec)
-            seen.add(e["run_seq"])
-    for rec in records:
-        e = rec["event"]
-        d = e.get("data") or {}
-        if (e["type"] == "ext" and d.get("name") == "workspace.effect" and d.get("paths_commitment")
-                and e["run_seq"] not in seen):
-            wanted.append(rec)
-            seen.add(e["run_seq"])
-    return wanted
 
 
 def _extract_calls(records, outcomes, tr, opened, use_content):
@@ -193,6 +142,19 @@ def align_calls(calls_a, calls_b, use_content=False):
     keys_b = [(c["tool"], c["target"]) if use_content else (c["tool"],) for c in calls_b]
     sm = difflib.SequenceMatcher(None, keys_a, keys_b, autojunk=False)
     rows = []
+
+    def _side_row(kind, call):
+        return {
+            "kind": kind,
+            "tool": call["tool"],
+            "target": call["target"],
+            "match_basis": None,
+            "decision_diff": False,
+            "outcome_diff": False,
+            "a": _call_side(call) if kind == "only_a" else None,
+            "b": _call_side(call) if kind == "only_b" else None,
+        }
+
     for tag, i1, i2, j1, j2 in sm.get_opcodes():
         if tag == "equal":
             for ca, cb in zip(calls_a[i1:i2], calls_b[j1:j2]):
@@ -201,88 +163,36 @@ def align_calls(calls_a, calls_b, use_content=False):
                     or ca["rules"] != cb["rules"]
                     or ca["hold_outcome"] != cb["hold_outcome"]
                 )
-                outcome_diff = ca["ok"] != cb["ok"]
-                match_basis = "tool_and_target" if (use_content and ca["target"] is not None) else "tool_only"
                 rows.append({
                     "kind": "matched",
                     "tool": ca["tool"],
                     "target": ca["target"],
-                    "match_basis": match_basis,
+                    "match_basis": "tool_and_target" if (use_content and ca["target"] is not None) else "tool_only",
                     "decision_diff": decision_diff,
-                    "outcome_diff": outcome_diff,
+                    "outcome_diff": ca["ok"] != cb["ok"],
                     "a": _call_side(ca),
                     "b": _call_side(cb),
                 })
         elif tag == "delete":
-            for ca in calls_a[i1:i2]:
-                rows.append({
-                    "kind": "only_a",
-                    "tool": ca["tool"],
-                    "target": ca["target"],
-                    "match_basis": None,
-                    "decision_diff": False,
-                    "outcome_diff": False,
-                    "a": _call_side(ca),
-                    "b": None,
-                })
+            rows.extend(_side_row("only_a", ca) for ca in calls_a[i1:i2])
         elif tag == "insert":
-            for cb in calls_b[j1:j2]:
-                rows.append({
-                    "kind": "only_b",
-                    "tool": cb["tool"],
-                    "target": cb["target"],
-                    "match_basis": None,
-                    "decision_diff": False,
-                    "outcome_diff": False,
-                    "a": None,
-                    "b": _call_side(cb),
-                })
+            rows.extend(_side_row("only_b", cb) for cb in calls_b[j1:j2])
         elif tag == "replace":
             # Strict keys: emit `only_a` then `only_b` rather than inventing a pairing between different calls.
-            for ca in calls_a[i1:i2]:
-                rows.append({
-                    "kind": "only_a",
-                    "tool": ca["tool"],
-                    "target": ca["target"],
-                    "match_basis": None,
-                    "decision_diff": False,
-                    "outcome_diff": False,
-                    "a": _call_side(ca),
-                    "b": None,
-                })
-            for cb in calls_b[j1:j2]:
-                rows.append({
-                    "kind": "only_b",
-                    "tool": cb["tool"],
-                    "target": cb["target"],
-                    "match_basis": None,
-                    "decision_diff": False,
-                    "outcome_diff": False,
-                    "a": None,
-                    "b": _call_side(cb),
-                })
+            rows.extend(_side_row("only_a", ca) for ca in calls_a[i1:i2])
+            rows.extend(_side_row("only_b", cb) for cb in calls_b[j1:j2])
     decision_diffs = [row for row in rows if row["kind"] == "matched" and row["decision_diff"]]
     return rows, decision_diffs
 
 
-def _extract_files(records, opened, use_content):
-    """Signed `workspace.effect` counts and (with `--content`) opened paths and operations."""
-    counts = {"reported": 0, "created": 0, "modified": 0, "deleted": 0, "more": 0, "truncated": 0}
+def _opened_file_paths(records, opened):
+    """Extract opened `workspace.effect` path -> ops mapping and count of unopened non-empty effect records."""
     ops_by_path = collections.defaultdict(list)
     unopened = 0
     for rec in records:
         e = rec["event"]
         d = e.get("data") or {}
         if not (e["type"] == "ext" and d.get("name") == "workspace.effect" and isinstance(d.get("changes"), list)):
-            continue
-        counts["reported"] += 1
-        for change in d["changes"]:
-            if isinstance(change, dict) and change.get("op") in ("created", "modified", "deleted"):
-                counts[change["op"]] += 1
-        if type(d.get("more")) is int and d["more"] > 0:
-            counts["more"] += d["more"]
-        counts["truncated"] += d.get("truncated") is True
-        if not use_content:
             continue
         kept = opened.get(e["run_seq"])
         paths = kept.get("paths") if isinstance(kept, dict) else None
@@ -294,14 +204,12 @@ def _extract_files(records, opened, use_content):
                         ops_by_path[path].append(op)
         elif d["changes"]:
             unopened += 1
-    return counts, dict(ops_by_path), unopened
+    return dict(ops_by_path), unopened
 
 
-def _diff_files(records_a, opened_a, records_b, opened_b, use_content):
-    """Compare hook-reported `workspace.effect` counts and (with `--content`) opened file sets."""
-    counts_a, paths_a, unopened_a = _extract_files(records_a, opened_a, use_content)
-    counts_b, paths_b, unopened_b = _extract_files(records_b, opened_b, use_content)
-    if not use_content:
+def _diff_files(records_a, opened_a, counts_a, records_b, opened_b, counts_b, available):
+    """Compare hook-reported `workspace.effect` counts (from `report._work_done`) and opened file path sets."""
+    if not available:
         return {
             "available": False,
             "complete": False,
@@ -311,6 +219,8 @@ def _diff_files(records_a, opened_a, records_b, opened_b, use_content):
             "only_b": [],
             "both": [],
         }
+    paths_a, unopened_a = _opened_file_paths(records_a, opened_a)
+    paths_b, unopened_b = _opened_file_paths(records_b, opened_b)
     set_a, set_b = set(paths_a), set(paths_b)
     complete = (
         unopened_a == 0 and unopened_b == 0
@@ -328,66 +238,33 @@ def _diff_files(records_a, opened_a, records_b, opened_b, use_content):
     }
 
 
-def _extract_checks(calls, use_content):
-    """Classify shell calls into tests, builds, commits, and pushes using `report`'s classifiers."""
-    row = {
-        "tests": {"asked": 0, "ran": 0, "passed": 0},
-        "builds": {"asked": 0, "ran": 0, "passed": 0},
-        "commits": {"asked": 0, "made": 0},
-        "pushes": {"asked": 0, "ran": 0, "failed": 0, "denied": 0},
-        "shell_calls": {"total": 0, "read": 0, "complete": True},
-        "items": [],
-    }
+def _check_items(calls):
+    """Itemized check commands (push/commit/test/build) from opened shell calls, matching `report._work_done`."""
+    items = []
     for call in calls:
-        if call["tool"] not in report.SHELL_TOOLS:
-            continue
-        row["shell_calls"]["total"] += 1
-        if not use_content:
+        if call["tool"] not in report.SHELL_TOOLS or call["body"] is None:
             continue
         command = findings_text.shell_command(call["body"])
         if command is None:
             continue
-        row["shell_calls"]["read"] += 1
-        result = call["result"]
-        ran = result is not None
-        passed = bool(result and (result["event"].get("data") or {}).get("ok") is True)
+        ran = call["result"] is not None
+        passed = bool(call["result"] and (call["result"]["event"].get("data") or {}).get("ok") is True)
         cmd_disp = middle(one_line(command), CALL_WIDTH, "…")
-        actions = constraints.shell({"command": command})
-        if "push" in actions["git"]:
-            row["pushes"]["asked"] += 1
-            row["pushes"]["ran"] += ran
-            row["pushes"]["failed"] += bool(result and not passed)
-            row["pushes"]["denied"] += call["decision"] == "deny"
-            row["items"].append({
-                "kind": "push", "run_seq": call["run_seq"], "command": cmd_disp,
-                "decision": call["decision"], "ran": ran, "passed": passed,
-            })
+        kinds = []
+        if "push" in constraints.shell({"command": command})["git"]:
+            kinds.append("push")
         if report._commit_command(command):
-            row["commits"]["asked"] += 1
-            row["commits"]["made"] += passed
-            row["items"].append({
-                "kind": "commit", "run_seq": call["run_seq"], "command": cmd_disp,
-                "decision": call["decision"], "ran": ran, "passed": passed,
-            })
+            kinds.append("commit")
         categories = report._work_command(command)
-        if "test" in categories:
-            row["tests"]["asked"] += 1
-            row["tests"]["ran"] += ran
-            row["tests"]["passed"] += passed
-            row["items"].append({
-                "kind": "test", "run_seq": call["run_seq"], "command": cmd_disp,
+        for kind in ("test", "build"):
+            if kind in categories:
+                kinds.append(kind)
+        for kind in kinds:
+            items.append({
+                "kind": kind, "run_seq": call["run_seq"], "command": cmd_disp,
                 "decision": call["decision"], "ran": ran, "passed": passed,
             })
-        if "build" in categories:
-            row["builds"]["asked"] += 1
-            row["builds"]["ran"] += ran
-            row["builds"]["passed"] += passed
-            row["items"].append({
-                "kind": "build", "run_seq": call["run_seq"], "command": cmd_disp,
-                "decision": call["decision"], "ran": ran, "passed": passed,
-            })
-    row["shell_calls"]["complete"] = row["shell_calls"]["read"] == row["shell_calls"]["total"]
-    return report._unknown_work_counts(row)
+    return items
 
 
 def build(cfg, run_a, run_b, tenant=None, log_vkey=None, content=None, open_content=None,
@@ -404,90 +281,37 @@ def build(cfg, run_a, run_b, tenant=None, log_vkey=None, content=None, open_cont
     source = view.store_name(cfg)
     note_list = list(notes)
     alerts = []
+    side_keys = {}
+    not_covered_map = {}
 
-    verified_runs = {}
-    statuses = {}
-    with tempfile.TemporaryDirectory(prefix="tk-diff-") as tmp:
-        trust = view.write_trust(os.path.join(tmp, "trust.json"), vkeys)
-        r = view.reader(cfg)
-        try:
-            cp = r.checkpoint_latest()
-            if cp and cp[0] > r.tree.size:
-                r.close()
-                r = view.reader(cfg)
-            size, root = 0, None
-            if cp:
-                try:
-                    _, size, root, _ = checkpoint.open_note(cp[1], vkeys)
-                except checkpoint.NoteError as e:
-                    raise ValueError(
-                        f"the store's newest checkpoint doesn't verify against the log key it pins ({e}), "
-                        "so no run can be verified against it: pin the signer's key with --log-vkey "
-                        "(tracekit signer vkey)"
-                    ) from None
-            problem, edited, count, held = report._check_store(r, size, root)
-            store = {
-                "verdict": "failed" if problem or edited else "verified",
-                "detail": (
-                    problem
-                    or count and f"{count:,} record{'s' * (count != 1)} edited (a record's hash doesn't match its event)"
-                    or f"every record matches the signer's checkpoint of {size:,} records"
-                ),
-                "records": held,
-                "covered": size,
-                "newer": max(held - size, 0),
-            }
-            keys = None
-            if size > 0:
-                try:
-                    keys = bundle_v2.key_records(r, size)
-                except Exception:
-                    pass
-            checked_cache = {}
-            for side, rid in (("a", run_a), ("b", run_b)):
-                key, bad_verdict, bad_detail = _resolve_run(r, rid, tenant)
-                if key is None:
-                    statuses[side] = {"run_id": rid, "verdict": bad_verdict, "detail": bad_detail}
-                    continue
-                run_meta = r.runs[key]
-                covered = bisect.bisect_left(run_meta["seqs"], size)
-                not_covered = len(run_meta["seqs"]) - covered
-                why = edited.get(key) or (report.STORE_FAILED if problem else None)
-                if why:
-                    statuses[side] = {"tenant": key[0], "run_id": key[1], "verdict": "failed", "detail": why}
-                    continue
-                if cp is None or covered == 0:
-                    statuses[side] = {
-                        "tenant": key[0], "run_id": key[1], "verdict": "pending",
-                        "detail": "no checkpoint covers it yet",
-                    }
-                    continue
-                if key in checked_cache:
-                    statuses[side], verified_runs[side] = checked_cache[key]
-                    continue
-                try:
-                    rep, code, _, records = view.check(r, *key, cp[1], trust, keys=keys)
-                except Exception as exc:
-                    st = {"tenant": key[0], "run_id": key[1], "verdict": "error",
-                          "detail": f"not checked: {type(exc).__name__}: {exc}"[:200]}
-                    statuses[side] = st
-                    checked_cache[key] = (st, None)
-                    continue
-                if code:
-                    st = {"tenant": key[0], "run_id": key[1], "verdict": "failed", "detail": report._failed(rep)}
-                    statuses[side] = st
-                    checked_cache[key] = (st, None)
-                    continue
-                st = {
-                    "tenant": key[0], "run_id": key[1], "verdict": "verified",
-                    "detail": rep.assurance.split(";")[0],
+    def select(r, size, problem, edited):
+        statuses = {}
+        targets = []
+        for side, rid in (("a", run_a), ("b", run_b)):
+            key, bad_verdict, bad_detail = _resolve_run(r, rid, tenant)
+            if key is None:
+                statuses[side] = {"run_id": rid, "verdict": bad_verdict, "detail": bad_detail}
+                continue
+            side_keys[side] = key
+            run_meta = r.runs[key]
+            covered = bisect.bisect_left(run_meta["seqs"], size)
+            not_covered_map[side] = len(run_meta["seqs"]) - covered
+            why = edited.get(key) or (report.STORE_FAILED if problem else None)
+            if why:
+                statuses[side] = {"tenant": key[0], "run_id": key[1], "verdict": "failed", "detail": why}
+                continue
+            if size == 0 or covered == 0:
+                statuses[side] = {
+                    "tenant": key[0], "run_id": key[1], "verdict": "pending",
+                    "detail": "no checkpoint covers it yet",
                 }
-                vdata = {"key": key, "rep": rep, "records": records, "not_covered": not_covered}
-                statuses[side] = st
-                verified_runs[side] = vdata
-                checked_cache[key] = (st, vdata)
-        finally:
-            r.close()
+                continue
+            row = {"tenant": key[0], "run_id": key[1], "verdict": "pending", "detail": ""}
+            statuses[side] = row
+            targets.append((row, key, covered))
+        return statuses, targets
+
+    store, statuses, verified = report.verify_store(cfg, vkeys, select)
 
     # Fail closed before opening content or exposing any data from either run.
     if store["verdict"] != "verified" or any(statuses[s]["verdict"] != "verified" for s in ("a", "b")):
@@ -518,12 +342,20 @@ def build(cfg, run_a, run_b, tenant=None, log_vkey=None, content=None, open_cont
             reader_fn = open_content()
             owned_reader = True
         try:
-            if reader_fn is not None:
+            if reader_fn is None:
+                note_list.append("no retained content could be opened (content source unavailable)")
+            else:
                 opened_cache = {}
                 for side in ("a", "b"):
-                    key = verified_runs[side]["key"]
-                    recs = verified_runs[side]["records"]
-                    wanted = _wanted_content_records(recs)
+                    key = side_keys[side]
+                    recs = verified[key][1]
+                    wanted = [
+                        rec for rec in recs
+                        if view.wanted(rec) and (
+                            rec["event"]["type"] == "policy.decision"
+                            or (rec["event"].get("data") or {}).get("name") == "workspace.effect"
+                        )
+                    ]
                     if not wanted:
                         continue
                     if key in opened_cache:
@@ -548,17 +380,20 @@ def build(cfg, run_a, run_b, tenant=None, log_vkey=None, content=None, open_cont
 
     run_summaries = {}
     run_calls = {}
+    work_by_side = {}
     for side in ("a", "b"):
-        vdata = verified_runs[side]
-        records = vdata["records"]
-        rep = vdata["rep"]
+        key = side_keys[side]
+        rep, records = verified[key]
         outcomes = {}
         rv = view.review(records, rep, "verified", outcomes)
         agent, identity = _run_identity(records)
-        tok = _tokens_and_cost(records, prices)
+        opened_keyed = {(key, seq): body for seq, body in opened[side].items()} if use_content else {}
+        work = report._work_done([(key, agent, identity, records)], opened_keyed, prices, prices_source)
+        work_by_side[side] = work
+        cost = round(work["cost"], 6) if work["cost"] is not None else None
         run_summaries[side] = {
-            "tenant": vdata["key"][0],
-            "run_id": vdata["key"][1],
+            "tenant": key[0],
+            "run_id": key[1],
             "verdict": "verified",
             "detail": statuses[side]["detail"],
             "agent": agent,
@@ -567,14 +402,18 @@ def build(cfg, run_a, run_b, tenant=None, log_vkey=None, content=None, open_cont
             "first_ts": records[0]["event"].get("ts") if records else None,
             "last_ts": records[-1]["event"].get("ts") if records else None,
             "duration_s": _run_duration(records),
-            "not_covered": vdata["not_covered"],
+            "not_covered": not_covered_map[side],
             "calls": {
                 "total": sum(rv["decisions"].values()),
                 **{k: rv["decisions"].get(k, 0) for k in report.DECISIONS},
             },
             "holds": dict(rv["holds"]),
             "gaps": sum(rv["gaps"].values()),
-            **tok,
+            "tokens": work["tokens"],
+            "model_turns": work["model_turns"],
+            "model_turns_without_usage": work["model_turns_without_usage"],
+            "cost": cost,
+            "unpriced_tokens": work["unpriced_tokens"],
         }
         run_calls[side] = _extract_calls(records, outcomes, tr, opened[side], use_content)
 
@@ -593,15 +432,36 @@ def build(cfg, run_a, run_b, tenant=None, log_vkey=None, content=None, open_cont
         ),
     }
 
-    alignment, decision_diffs = align_calls(run_calls["a"], run_calls["b"], use_content=use_content)
+    any_opened = bool(opened["a"] or opened["b"])
+    any_call_opened = any(c["target"] is not None for c in run_calls["a"] + run_calls["b"])
+    content_read = bool(use_content and any_opened)
+    alignment_mode = "tool_and_target" if any_call_opened else "tool_only"
+    alignment_note = None if any_call_opened else TOOL_ONLY_LABEL
+
+    alignment, decision_diffs = align_calls(run_calls["a"], run_calls["b"], use_content=any_call_opened)
     files = _diff_files(
-        verified_runs["a"]["records"], opened["a"],
-        verified_runs["b"]["records"], opened["b"],
-        use_content=use_content,
+        verified[side_keys["a"]][1], opened["a"], work_by_side["a"]["files"],
+        verified[side_keys["b"]][1], opened["b"], work_by_side["b"]["files"],
+        available=content_read,
     )
-    checks_a = _extract_checks(run_calls["a"], use_content=use_content)
-    checks_b = _extract_checks(run_calls["b"], use_content=use_content)
-    checks = {"available": bool(use_content), "a": checks_a, "b": checks_b}
+    checks_available = bool(
+        content_read and (
+            work_by_side["a"]["shell_calls"]["read"] > 0
+            or work_by_side["b"]["shell_calls"]["read"] > 0
+            or (work_by_side["a"]["shell_calls"]["total"] == 0 and work_by_side["b"]["shell_calls"]["total"] == 0)
+        )
+    )
+    checks = {
+        "available": checks_available,
+        "a": {
+            **{k: work_by_side["a"][k] for k in ("tests", "builds", "commits", "pushes", "shell_calls")},
+            "items": _check_items(run_calls["a"]) if checks_available else [],
+        },
+        "b": {
+            **{k: work_by_side["b"][k] for k in ("tests", "builds", "commits", "pushes", "shell_calls")},
+            "items": _check_items(run_calls["b"]) if checks_available else [],
+        },
+    }
 
     if not use_content:
         note_list.append("calls are " + TOOL_ONLY_LABEL + "; file paths and shell checks were not opened")
@@ -612,11 +472,11 @@ def build(cfg, run_a, run_b, tenant=None, log_vkey=None, content=None, open_cont
         "trust": trust_note,
         "tenant": tenant,
         "store": store,
-        "content_read": bool(use_content),
-        "alignment_mode": "tool_and_target" if use_content else "tool_only",
-        "alignment_note": None if use_content else TOOL_ONLY_LABEL,
-        "prices": prices and {"source": prices_source, "currency": prices.currency, "models": len(prices.models)},
-        "currency": prices.currency if prices else None,
+        "content_read": content_read,
+        "alignment_mode": alignment_mode,
+        "alignment_note": alignment_note,
+        "prices": work_by_side["a"]["prices"],
+        "currency": work_by_side["a"]["currency"],
         "runs": run_summaries,
         "delta": delta,
         "alignment": alignment,
@@ -679,14 +539,7 @@ def _fmt_call_label(row, side_key=None):
 
 
 def _fmt_files_counts(counts):
-    if not counts["reported"]:
-        return "none reported"
-    parts = [f"{counts[k]:,} {k}" for k in ("created", "modified", "deleted") if counts[k]]
-    if counts["more"]:
-        parts.append(f"{counts['more']:,} more")
-    if counts["truncated"]:
-        parts.append("truncated")
-    return ", ".join(parts) or "0 changed reported"
+    return report._work_files({"files": counts})
 
 
 def _fmt_check_metric(kind, data, prefix):
@@ -763,11 +616,8 @@ def text(diff, config=None, data_dir=None):
         + ")",
     ]
 
-    # Aligned calls
-    if diff["content_read"]:
-        header_note = "aligned by tool and target"
-    else:
-        header_note = TOOL_ONLY_LABEL
+    # Aligned calls: driven strictly by whether targets were actually opened.
+    header_note = "aligned by tool and target" if diff["alignment_mode"] == "tool_and_target" else TOOL_ONLY_LABEL
     out += ["", f"Aligned calls ({header_note}):"]
     if not diff["alignment"]:
         out.append("  (no tool calls)")
@@ -777,9 +627,7 @@ def text(diff, config=None, data_dir=None):
             label = _fmt_call_label(row)
             sa, sb = _fmt_side_status(row["a"]), _fmt_side_status(row["b"])
             status_part = f"A: {sa} -> B: {sb}" if (row["decision_diff"] or row["outcome_diff"]) else f"A: {sa} | B: {sb}"
-            tag = ""
-            if row["match_basis"] == "tool_only":
-                tag = f"  [{TOOL_ONLY_LABEL if not diff['content_read'] else UNOPENED_ARGS_LABEL}]"
+            tag = f"  [{TOOL_ONLY_LABEL}]" if row["match_basis"] == "tool_only" else ""
             out.append(f"  {mark} {label}  {status_part}{tag}")
         elif row["kind"] == "only_a":
             out.append(f"  - {_fmt_call_label(row, 'a')}  only in A: {_fmt_side_status(row['a'])}")
@@ -791,9 +639,7 @@ def text(diff, config=None, data_dir=None):
     if not diff["decision_diffs"]:
         out.append("  none")
     for row in diff["decision_diffs"]:
-        tag = ""
-        if row["match_basis"] == "tool_only":
-            tag = f"  [{TOOL_ONLY_LABEL if not diff['content_read'] else UNOPENED_ARGS_LABEL}]"
+        tag = f"  [{TOOL_ONLY_LABEL}]" if row["match_basis"] == "tool_only" else ""
         out.append(
             f"  {_fmt_call_label(row)}  A(#{row['a']['run_seq']}): {_fmt_side_status(row['a'])} "
             f"-> B(#{row['b']['run_seq']}): {_fmt_side_status(row['b'])}{tag}"
@@ -908,7 +754,8 @@ def main(argv=None):
             if dev:
                 open_content = lambda: view.dev_content_source("tracekit diff", report.running, notes.append)  # noqa: E731
             else:
-                open_content = lambda: view.store_content_source(a.data_dir, "tracekit diff")  # noqa: E731
+                hint = f"tracekit diff {shlex.quote(a.run_a)} {shlex.quote(a.run_b)} --content"
+                open_content = lambda: view.store_content_source(a.data_dir, "tracekit diff", hint=hint)  # noqa: E731
         res = build(
             cfg, a.run_a, a.run_b,
             tenant=a.tenant,

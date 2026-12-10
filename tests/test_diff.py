@@ -17,6 +17,7 @@ from tracekit import cli, diff as run_diff, view  # noqa: E402
 from tracekit.identity.base import CallerIdentity  # noqa: E402
 from tracekit.sdk.client import Client  # noqa: E402
 from tracekit.signer import service as svc  # noqa: E402
+from tracekit.why.signed import EvidenceAlert  # noqa: E402
 
 POLICY_A = """description: diff test policy
 deny:
@@ -111,6 +112,27 @@ class AlignCallsUnit(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["kind"], "matched")
         self.assertEqual(rows[0]["match_basis"], "tool_only")
+
+    def test_reordered_calls_emit_one_match_plus_only_a_and_only_b(self):
+        calls_a = [
+            _mk_call(1, "Read", target="a.py"),
+            _mk_call(2, "Edit", target="a.py"),
+        ]
+        calls_b = [
+            _mk_call(1, "Edit", target="a.py"),
+            _mk_call(2, "Read", target="a.py"),
+        ]
+        for use_content in (False, True):
+            with self.subTest(use_content=use_content):
+                rows, diffs = run_diff.align_calls(calls_a, calls_b, use_content=use_content)
+                self.assertEqual(diffs, [])
+                self.assertEqual(len(rows), 3)
+                kinds = [r["kind"] for r in rows]
+                self.assertEqual(sorted(kinds), ["matched", "only_a", "only_b"])
+                self.assertEqual(
+                    [r["match_basis"] for r in rows if r["kind"] == "matched"],
+                    ["tool_and_target" if use_content else "tool_only"],
+                )
 
 
 @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "no Unix sockets")
@@ -432,6 +454,60 @@ class DiffStoreEndToEnd(unittest.TestCase):
         key_t1, verdict_t1, _ = run_diff._resolve_run(fake_reader, "dup", "t1")
         self.assertEqual(key_t1, ("t1", "dup"))
         self.assertIsNone(verdict_t1)
+
+    def test_content_commitment_failure_suppresses_content_and_records_alert(self):
+        def failing_vault(run_id, recs):
+            raise EvidenceAlert("vault commitment mismatch")
+
+        res = run_diff.build(self.cfg, self.run_a, self.run_b, content=failing_vault, use_content=True)
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["content_read"])
+        self.assertEqual(res["alignment_mode"], "tool_only")
+        self.assertEqual(res["alignment_note"], run_diff.TOOL_ONLY_LABEL)
+        self.assertFalse(res["files"]["available"])
+        self.assertFalse(res["checks"]["available"])
+        self.assertEqual(len(res["alerts"]), 2)
+        self.assertTrue(any(self.run_a in al and "CONTENT NOT SHOWN" in al for al in res["alerts"]))
+        self.assertTrue(any(self.run_b in al and "CONTENT NOT SHOWN" in al for al in res["alerts"]))
+        rendered = run_diff.text(res, data_dir=self.cfg["data_dir"])
+        self.assertIn(f"Aligned calls ({run_diff.TOOL_ONLY_LABEL}):", rendered)
+        self.assertIn(f"[{run_diff.TOOL_ONLY_LABEL}]", rendered)
+        self.assertIn("CONTENT NOT SHOWN", rendered)
+        for hidden in ("pytest -q", "tests/test_calc.py", "git commit"):
+            self.assertNotIn(hidden, rendered)
+
+    def test_content_flag_when_nothing_opened_stays_tool_only_and_prints_full_cli_hint(self):
+        # Live signer is running on self.cfg["data_dir"], so store_content_source returns None and prints a hint.
+        code, out, err = self._run_cli(self.run_a, self.run_b, "--data-dir", self.cfg["data_dir"], "--content")
+        self.assertEqual(code, 0)
+        self.assertIn(f"use `tracekit diff {self.run_a} {self.run_b} --content` with the dev store", err)
+        self.assertIn(f"Aligned calls ({run_diff.TOOL_ONLY_LABEL}):", out)
+        self.assertIn(f"[{run_diff.TOOL_ONLY_LABEL}]", out)
+        self.assertNotIn("Aligned calls (aligned by tool and target):", out)
+        self.assertIn("not opened (pass --content)", out)
+        self.assertIn("not counted (pass --content to open shell commands)", out)
+
+        code_j, out_j, _ = self._run_cli(
+            self.run_a, self.run_b, "--data-dir", self.cfg["data_dir"], "--content", "--json",
+        )
+        self.assertEqual(code_j, 0)
+        data = json.loads(out_j)
+        self.assertTrue(data["ok"])
+        self.assertFalse(data["content_read"])
+        self.assertEqual(data["alignment_mode"], "tool_only")
+        self.assertEqual(data["alignment_note"], run_diff.TOOL_ONLY_LABEL)
+        self.assertFalse(data["files"]["available"])
+        self.assertFalse(data["checks"]["available"])
+
+        # Same fallback when the vault reader returns empty (e.g., expired or missing retained content).
+        res_empty = run_diff.build(self.cfg, self.run_a, self.run_b, content=lambda _rid, _recs: {}, use_content=True)
+        self.assertTrue(res_empty["ok"])
+        self.assertFalse(res_empty["content_read"])
+        self.assertEqual(res_empty["alignment_mode"], "tool_only")
+        self.assertEqual(res_empty["alignment_note"], run_diff.TOOL_ONLY_LABEL)
+        rendered_empty = run_diff.text(res_empty, data_dir=self.cfg["data_dir"])
+        self.assertIn(f"Aligned calls ({run_diff.TOOL_ONLY_LABEL}):", rendered_empty)
+        self.assertIn(f"[{run_diff.TOOL_ONLY_LABEL}]", rendered_empty)
 
     def test_cli_validation_and_help(self):
         code, _, err = self._run_cli(self.run_a, self.run_b, "--config", "x.yaml", "--content")
