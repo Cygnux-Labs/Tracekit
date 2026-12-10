@@ -49,7 +49,8 @@ def new_run(tenant, run_id):
     """`closed`: run.closing written, late records only; `final`: run.final written, nothing more. `active` and
     `closing_at` are monotonic times for the idle and grace clocks; `registered`, its run.registered's time (none in a
     snapshot before 1.4). `finished`: decision_id -> each decision that completed, with its `done` time (decide may be
-    sent again for a tool_call_id, which replaces its entry in `calls`; SignerService._parent_link reads these). `prov`: the run's provenance index (SignerService._index), memory only; None after a restart
+    sent again for a tool_call_id, which replaces its entry in `calls`; SignerService._parent_link reads these).
+    `prov`: the run's provenance index (SignerService._index), memory only; None after a restart
     until SignerService._rebuild rebuilds it (unavailable: no content vault to rebuild it from). `writers`: who
     wrote each stream first (writer()), `tails`: the last client_seq a close_run said each stream ended at; both memory
     and snapshot only. `stream_ts`: the time of each stream's last client event (a client_counter_gap's from_ts);
@@ -834,6 +835,7 @@ class RecordLog:
                     r.setdefault("stream_ts", {})   # before 1.9
                     r.setdefault("spooled", {})
                     r.setdefault("spool_calls", {})
+                    r.setdefault("finished", {})   # before 1.9: a completion since the snapshot is kept
                     r.setdefault("results", {})   # before 1.3: results recorded since the snapshot are checked
                     r.setdefault("replay", False)   # before 1.4: set already in a findings or replay run's state
                     if r["source"] == "import":

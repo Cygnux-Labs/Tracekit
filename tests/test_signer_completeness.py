@@ -14,7 +14,7 @@ from unittest import mock
 
 from test_detect import EGRESS, SECRET, engine as detecting
 from test_signer_lifecycle import FAIL_MODES, Lifecycle
-from test_signer_service import ME, OTHER, PAY_ASKS, records
+from test_signer_service import ME, OTHER, PAY_ASKS, records, rewrite_snapshot
 from tracekit import agent_hooks, gateway, parsers
 from tracekit.deploy import files
 from tracekit.format.canon import event_hash
@@ -689,6 +689,20 @@ class TestParentLink(Completeness):
         want = {"basis": "ambiguous", "candidates": [{"run_id": parent["run_id"], "tool_call_id": "bg"},
                                                      {"run_id": parent["run_id"], "tool_call_id": "make-test"}]}
         self.assertEqual(self.links(live, replayed), [want, want])
+
+    def test_a_snapshot_written_before_completions_were_kept_still_takes_the_next_one(self):
+        parent = self.bound(100)
+        self.shell(parent, 0, "old")
+        self.close()
+        rewrite_snapshot(self.dir, lambda r: r.pop("finished"))   # as a snapshot written before 1.9 holds the run
+        self.open()
+        self.assertIsNotNone(self.s.log.storage.snapshot)   # it started from the edited snapshot
+        did = self.shell(parent, 1, "done")["decision_id"]
+        self.finish_call(parent, 2, "done")
+        began = time.time() - 30
+        self.decided(parent, old=(began - 20, None), **{did: (began - 1, began + 0.1)})
+        child = self.child(started=began + 5, shell_started=began)
+        self.assertEqual(self.links(child)[0]["basis"], "ambiguous")
 
     def test_a_call_that_finished_before_the_command_began_is_not_a_candidate(self):
         parent = self.bound(100)

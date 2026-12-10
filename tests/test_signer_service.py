@@ -67,21 +67,28 @@ def records(data_dir):
         return [json.loads(line) for line in f.read().splitlines()]
 
 
-def drop_call_keys(data_dir, *keys):
-    """Rewrite the latest snapshot of the closed signer at `data_dir` as one written before its calls kept `keys`."""
+def rewrite_snapshot(data_dir, edit):
+    """Rewrite the latest snapshot of the closed signer at `data_dir` after `edit` changed its runs."""
     snaps = os.path.join(data_dir, "store", "snapshots")
     path = os.path.join(snaps, max(os.listdir(snaps), key=lambda n: int(n.split(".")[0])))
     with open(path, "rb") as f:
         snap = json.loads(f.read().partition(b"\n")[2])
     for r in snap["state"]["runs"]:
-        for c in [*r.get("calls", {}).values(), *filter(None, r.get("decisions", {}).values())]:
-            for k in keys:
-                c.pop(k, None)
+        edit(r)
     body = json.dumps(snap, separators=(",", ":")).encode()
     with open(os.path.join(data_dir, "keys", "snapshot.key"), "rb") as f:
         mac = file_storage._mac(f.read(), body)
     with open(path, "wb") as f:
         f.write(mac + b"\n" + body)
+
+
+def drop_call_keys(data_dir, *keys):
+    """Rewrite the latest snapshot of the closed signer at `data_dir` as one written before its calls kept `keys`."""
+    def edit(r):
+        for c in [*r.get("calls", {}).values(), *filter(None, r.get("decisions", {}).values())]:
+            for k in keys:
+                c.pop(k, None)
+    rewrite_snapshot(data_dir, edit)
 
 
 class TestServiceContract(SignerContract, unittest.TestCase):
