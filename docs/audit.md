@@ -31,7 +31,8 @@ denied and held calls (--all for every call):
 
 (The numbers above are an example, not a measurement.)
 
-- `ROOT` is a Claude Code transcripts' folder (Codex's with `--agent codex`, Cursor's with `--agent cursor`,
+- `ROOT` is a Claude Code transcripts' folder (Codex's with `--agent codex`, Open Interpreter's with
+  `--agent interpreter`, Cursor's with `--agent cursor`,
   Cline's with `--agent cline`, Gemini CLI's with `--agent gemini`, Qwen Code's with `--agent qwen`, Copilot CLI's with `--agent copilot`, OpenCode's data folder with `--agent opencode`, Kilo Code's data folder with `--agent kilo`, and another agent's once it has a reader); a folder that doesn't exist is
   an error (exit 2). With no ROOT and no `--calls`, audit reads every known agent's default folder that exists
   (see [What it reads](#what-it-reads)), and exits 2 when there is none.
@@ -39,15 +40,15 @@ denied and held calls (--all for every call):
   file: a pipe (as `<(...)` gives) goes to `--calls -`. A file it can't open, or `--calls -` with no standard input,
   exits 2 with the reason; for a FILE that isn't a regular file, what it is: a directory, a pipe, a symlink (audit
   follows none), or another file that isn't regular, such as `/dev/null`.
-- `--agent NAME` takes an agent's name as `tracekit init --agent` does (`claude`, `codex`, `cursor`, `gemini`,
+- `--agent NAME` takes an agent's name as `tracekit init --agent` does (`claude`, `codex`, `interpreter`, `cursor`, `gemini`,
   `qwen`, `copilot`, `opencode`, `kilo`, ...). With `--calls`, each call is decided as that agent's Tracekit hook would decide it: a call the hook
   denies before it maps it (OpenCode's and Kilo's `batch`, Kilo's `notebook_execute`, goose's Code Mode, Crush's `agent`, `agentic_fetch`, `agent_dispatch` and `agent_send`, a Devin
   call missing the argument it is decided on) is a deny by `TK-HOOK-BLOCKED`; the others are mapped as the hook maps
   them, so `run_shell_command` or `Shell` is decided as `Bash`. A line the mapping can't take (nested too deep) counts
   as malformed. Without `--agent`, names are taken as Tracekit's (`Bash`, `Write`, `Edit`, `Read`, `WebFetch`,
   `mcp__<server>__<tool>`). With ROOT, it names the reader that reads ROOT, and its calls are mapped as with
-  `--calls`. An agent with no reader (every agent but `claude`, `codex`, `cursor`, `cline`, `gemini`, `qwen`, `copilot`, `opencode` and `kilo`)
-  needs `--calls FILE`, and `--agent claude`, `codex`, `cursor`, `cline`, `gemini`, `qwen`, `copilot`, `opencode` or `kilo` a ROOT or `--calls FILE`:
+  `--calls`. An agent with no reader (every agent but `claude`, `codex`, `interpreter`, `cursor`, `cline`, `gemini`, `qwen`, `copilot`, `opencode` and `kilo`)
+  needs `--calls FILE`, and `--agent claude`, `codex`, `interpreter`, `cursor`, `cline`, `gemini`, `qwen`, `copilot`, `opencode` or `kilo` a ROOT or `--calls FILE`:
   without them it exits 2.
 - `--policy` selects a policy file (default: the dev pack, `tracekit/policy2/packs/dev.yaml`).
 - `--since` limits the replay (e.g. `7d`, `24h`, `30m`, or an ISO-8601 time, UTC unless it gives an offset); a call
@@ -78,7 +79,8 @@ One reader per agent, each with its default folder:
 | Agent | Default folder |
 |---|---|
 | `claude` | `$CLAUDE_CONFIG_DIR/projects` when it is set, else `~/.claude/projects` |
-| `codex` | `$CODEX_HOME/sessions` when it is set, else `~/.codex/sessions`; its Code Mode's nested tool calls are read too |
+| `codex` | `$CODEX_HOME/sessions` and `$CODEX_HOME/archived_sessions` when it is set, else `~/.codex/sessions` and `~/.codex/archived_sessions`; its Code Mode's nested tool calls are read too |
+| `interpreter` | `$INTERPRETER_HOME/sessions` when it is set, else `~/.openinterpreter/sessions`; [`INTERPRETER_HOME`](https://github.com/openinterpreter/open-interpreter/blob/cc09c2e27612fd23e3247d7e390d53a3a4bcb4d9/codex-rs/utils/home-dir/src/lib.rs#L5-L35) and the [`sessions/YYYY/MM/DD/rollout-*.jsonl` layout](https://github.com/openinterpreter/open-interpreter/blob/cc09c2e27612fd23e3247d7e390d53a3a4bcb4d9/codex-rs/rollout/src/recorder.rs#L1700-L1721) come from Open Interpreter's source at `cc09c2e2` (`rust-v0.0.71`), not a run |
 | `cursor` | `~/.cursor/projects` |
 | `cline` | `$CLINE_SESSION_DATA_DIR`, else `$CLINE_DATA_DIR/sessions`, else `~/.cline/data/sessions` (`$CLINE_DIR` moves `~/.cline`); and, for tasks from before Cline 4.0, `saoudrizwan.claude-dev/tasks` in VS Code's global storage: `~/Library/Application Support/Code/User/globalStorage` (macOS), `~/.config/Code/User/globalStorage` (Linux), `%APPDATA%\Code\User\globalStorage` (Windows) |
 | `gemini` | `$GEMINI_CLI_HOME/.gemini/tmp` and `$GEMINI_CLI_HOME/.cache/.gemini/tmp` when `GEMINI_CLI_HOME` is set, else `~/.gemini/tmp` and `~/.cache/.gemini/tmp` (the second is Gemini CLI's macOS Seatbelt sandbox runtime folder) |
@@ -98,16 +100,17 @@ under that session. Each line is a JSON object; assistant messages may contain `
 was read already (a resumed or forked session's file repeats the calls it copied) counts once. The reader reuses
 `tracekit.hook.transcript_entries` and the policy engine from `tracekit.policy2.engine`.
 
-Codex's reader reads `rollout-*.jsonl` files under `$CODEX_HOME/sessions/YYYY/MM/DD/` when `CODEX_HOME` is set, else
-`~/.codex/sessions/YYYY/MM/DD/`. To replay Codex only, use `tracekit audit "$CODEX_HOME/sessions" --agent codex --since 7d`,
-or `tracekit audit ~/.codex/sessions --agent codex --since 7d` when `CODEX_HOME` is unset. Each `response_item` call
+Codex's reader reads `rollout-*.jsonl` files under `$CODEX_HOME/sessions/YYYY/MM/DD/` and `$CODEX_HOME/archived_sessions/` when `CODEX_HOME` is set, else `~/.codex/sessions/YYYY/MM/DD/` and `~/.codex/archived_sessions/`. To replay Codex only, use `tracekit audit "$CODEX_HOME/sessions" --agent codex --since 7d` (or `archived_sessions`), or `tracekit audit ~/.codex/sessions --agent codex --since 7d` when `CODEX_HOME` is unset. Each `response_item` call
 is rebuilt as the PreToolUse payload Codex sends for it (`exec_command` arrives as `Bash` with its `cmd` as `command`,
 and MCP tools arrive as `mcp__<server>__<tool>`), then decided as Tracekit's Codex hook decides that payload
 (`apply_patch` as an `Edit` of the files its patch names). Calls without a matching PreToolUse hook, such as
 `write_stdin`, are skipped. Repeated calls with the same id and mapped contents count once; calls with no valid id
-are counted without deduplication.
+are counted without deduplication. When both `sessions` and `archived_sessions` are read with no ROOT, each folder is read separately, so a rollout copied into both folders (Codex moves a rollout when archiving) counts in each.
 
 Codex's Code Mode gives the model one `exec` tool whose script calls the real tools, and a rollout records those nested calls only as `event_msg` lines of type `item_completed`, not as `response_item` calls. The reader decides each of them as the hook did: a `CommandExecution` as `Bash` (the `-lc` script of its argv), a `FileChange` as an `Edit` of its files, a `McpToolCall` as `mcp__<server>__<tool>` and an `ImageView` as a `Read` of its path; a call that failed or was declined is decided too, as the hook decided it before it ran, and a command the user typed themselves, or input to a running one, is skipped. An item whose id a `response_item` call holds, or that the file repeats, counts once. An item the reader can't read (an `Extension` item, a kind it doesn't know, a shape it doesn't expect) is counted as not readable, never dropped: the report and `--share` say "Codex Code Mode nested calls: N read, M not readable (not decided)" (`nested_calls` in `--json`) whenever the rollouts hold any.
+
+Open Interpreter uses the same reader, including native and Code Mode nested calls; aliases such as `bash` and
+`read_file` are mapped as its live hook maps them.
 
 Cursor's reader reads the agent transcripts Cursor writes for each chat, of its IDE's agent and of the `cursor-agent`
 CLI: `<project>/agent-transcripts/<id>/<id>.jsonl` under its folder (an older build's flat `<id>.jsonl`, and a

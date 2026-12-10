@@ -653,8 +653,12 @@ class Channels(unittest.TestCase):
         ready = threading.Event()
         calls = 0
 
+        mine = []   # this test's sender thread: webhook.post is patched process-wide, so only its calls count
+
         def fake_post(url, body):
             nonlocal calls
+            if threading.current_thread() not in mine:   # a sender thread another test left running
+                return 204
             calls += 1
             if calls == 1:
                 started.set()
@@ -665,6 +669,8 @@ class Channels(unittest.TestCase):
         dropped = mock.Mock()
         with mock.patch.object(webhook, "post", side_effect=fake_post), mock.patch.object(webhook, "BACKOFF_S", (0, 0)):
             s = webhook.Sender("https://discord.test/api/webhooks/1/tok", ("deny",), None, dropped, fmt="discord")
+            self.addCleanup(s.close)   # a failed assertion below must not leave the thread running for the next test
+            mine.append(s._thread)
             s.put([records[0]])
             self.assertTrue(started.wait(5))
             s.put(records[1:])
