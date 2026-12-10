@@ -529,6 +529,16 @@ def tools(path):
         raise ValueError(f"{path}: {e}") from None
 
 
+def _quote_hint(key, *values, listed=False):
+    """How to fix a yes/no/on/off (or true/false) left unquoted where text belongs: the policy reader takes them as
+    YAML 1.1 booleans, as PyYAML does. "" when no value is a bool."""
+    b = next((v for v in values if isinstance(v, bool)), None)
+    if b is None:
+        return ""
+    words, word = ("yes, on or true", "yes") if b else ("no, off or false", "no")
+    return f" (an unquoted {words} reads as {str(b).lower()}; quote it: {key}: {f'[{word!r}]' if listed else repr(word)})"
+
+
 def build(path, seen=(), _resolve=None):
     """Return (effective_policy, errors). `extends` names a relative file, or a list of them merged in order; the
     result records each parent's policy_hash. `_resolve` is the function used to resolve each `extends:` target
@@ -550,11 +560,13 @@ def build(path, seen=(), _resolve=None):
         errors.append(f"{path}: tools must map tool names to classes")
         pol["tools"] = {}
     if not (isinstance(pol.get("untrusted", []), list) and all(isinstance(u, str) for u in pol.get("untrusted", []))):
-        errors.append(f"{path}: untrusted must list tool classes and tool name globs")
+        errors.append(f"{path}: untrusted must list tool classes and tool name globs"
+                      + _quote_hint("untrusted", *(pol["untrusted"] if isinstance(pol["untrusted"], list) else []), listed=True))
         pol["untrusted"] = []
     for key in ("handoffs", "structured_output"):   # tool names reconciliation reads in its own way
         if not (isinstance(pol.get(key, []), list) and all(isinstance(h, str) for h in pol.get(key, []))):
-            errors.append(f"{path}: {key} must list tool name globs")
+            errors.append(f"{path}: {key} must list tool name globs"
+                          + _quote_hint(key, *(pol[key] if isinstance(pol[key], list) else []), listed=True))
             pol[key] = []
         for h in pol.get(key, []):
             if len(re.sub(r"\[[^]]*\]|[*?]", "", h)) < 3:   # a glob this loose names any tool
@@ -564,8 +576,10 @@ def build(path, seen=(), _resolve=None):
             isinstance(x, dict) and len(set(x) & {"tool", "label"}) == 1 and set(x) <= {"tool", "label", "hosts"}
             and isinstance(x.get("tool", x.get("label")), str) and isinstance(x.get("hosts"), list) and x["hosts"]
             and all(isinstance(h, str) and h for h in x["hosts"]) for x in explains)):
+        hosts = [h for x in explains if isinstance(x, dict) and isinstance(x.get("hosts"), list) for h in x["hosts"]] \
+            if isinstance(explains, list) else []
         errors.append(f"{path}: explains must list {{tool or label, hosts: [host globs]}}: the hosts a tool's own "
-                      f"dependencies reach ({wiki_url('docs/egress.md', 'explains')})")
+                      f"dependencies reach ({wiki_url('docs/egress.md', 'explains')})" + _quote_hint("hosts", *hosts, listed=True))
         pol["explains"] = []
     base = pol.pop("extends", None)
     parents = []
@@ -630,11 +644,12 @@ def _lint(pol, path):
     for sec in SECTIONS:
         for r in pol.get(sec, []):
             if not isinstance(r, dict) or not isinstance(r.get("id"), str) or not isinstance(r.get("pattern"), str):
-                errors.append(f"{path}: {sec} rule needs a string id and pattern: {r!r}")
+                hint = next((h for k in ("id", "pattern") if (h := _quote_hint(k, r.get(k)))), "") if isinstance(r, dict) else ""
+                errors.append(f"{path}: {sec} rule needs a string id and pattern: {r!r}{hint}")
                 continue
             where = f"{path}: {sec} rule {r['id']}"
             errors += [f"{where}: unknown key {k!r}" for k in sorted(set(r) - RULE_KEYS)]
-            errors += [f"{where}: {k} must be a string"
+            errors += [f"{where}: {k} must be a string{_quote_hint(k, r[k])}"
                        for k in sorted(set(r) & RULE_KEYS - {"approval", "unless_cli", "when"}) if not isinstance(r[k], str)]
             if "unless_cli" in r:
                 errors += [f"{where}: unless_cli: {e}" for e in _lint_cli(r)]

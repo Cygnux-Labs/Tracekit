@@ -4,7 +4,8 @@ tests check both give the same result for the shipped policies).
 Supported: block mappings and lists (indentation), `- key: value` list items, comments,
 single-quoted (backslashes literal, '' for a quote) and double-quoted (JSON escapes) strings,
 plain scalars (true/false/null/~, ints, floats, strings), flow lists `[a, 'b']` and flow mappings `{a: 1, b: [c]}`,
-also split over lines.
+also split over lines. Booleans are YAML 1.1's, as PyYAML reads them: true/false, yes/no and on/off, in values.
+A plain key stays a string (PyYAML makes `on:` the key True): a tool named `on` in a `tools:` map stays `on`.
 Not supported (rejected, not guessed): anchors, tags, block scalars (| >), multi-doc.
 """
 import json
@@ -17,6 +18,9 @@ class YAMLError(ValueError):
 
 _INT = re.compile(r"^[-+]?\d+$")
 _FLOAT = re.compile(r"^[-+]?(\d+\.\d*|\.\d+)([eE][-+]?\d+)?$")
+# YAML 1.1's booleans, the ones PyYAML's safe_load resolves
+_TRUE = {w for v in ("true", "yes", "on") for w in (v, v.capitalize(), v.upper())}
+_FALSE = {w for v in ("false", "no", "off") for w in (v, v.capitalize(), v.upper())}
 
 
 def _strip_comment(line, depth=0):
@@ -93,9 +97,9 @@ def _scalar(tok, lineno):
                 raise YAMLError(f"line {lineno}: a flow mapping item is not `key: value`: {item.strip()[:80]!r}")
             out[kv[0]] = _scalar(kv[1], lineno)
         return out
-    if t in ("true", "True", "TRUE"):
+    if t in _TRUE:
         return True
-    if t in ("false", "False", "FALSE"):
+    if t in _FALSE:
         return False
     if t in ("null", "~", "Null", "NULL"):
         return None
