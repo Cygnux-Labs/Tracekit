@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import tracemalloc
 import unittest
@@ -220,20 +221,40 @@ class Compile(unittest.TestCase):
                 self.assertEqual(_tree(policy.parsed(p)), _tree(real_parse(p)))
         self.assertEqual(policy.parsed.cache_info().hits - hits, len(patterns))   # each compared tree was the cached one
 
+    # One cold start's CPU time in a child Python, for test_the_dev_pack_builds_and_loads_in_a_third_of_mains_time:
+    # "shipped" builds and loads dev.yaml as released; "upfront" as main did, the lint run and each pattern compiled
+    # at the Engine's start. A child: no cache of an earlier test, no thread of one counted by process_time.
+    START = textwrap.dedent("""\
+        import os, sys, time
+        from tracekit.policy2 import compile as pc, engine
+        backend, mode = sys.argv[1:]
+        if mode == "upfront":
+            pc.RELEASED = {}
+            later = engine._Later.__init__
+            def eager(self, *args):
+                later(self, *args)
+                self.compiled()
+            engine._Later.__init__ = eager
+        start = time.process_time()
+        engine.Engine(pc.build(os.path.join(pc.PACKS, "dev.yaml"))[0], backend)
+        print(time.process_time() - start)
+        """)
+
+    def _start_cpu(self, backend, mode):
+        out = subprocess.run([sys.executable, "-c", self.START, backend, mode], capture_output=True, text=True,
+                             check=True, cwd=ROOT, env={**os.environ, "PYTHONPATH": ROOT})
+        return float(out.stdout)
+
     @pytest.mark.serial
-    def test_the_dev_pack_builds_and_loads_within_a_cpu_budget(self):
-        # issue 769: a dev signer's start was nearly all the dev pack's build and Engine. On a Linux laptop (machine_scale
-        # 1.3): the fallback took 2.9 s (py3.12) and 3.7 s (py3.9) before, 0.63 s and 0.79 s now; RE2 0.88 s before,
-        # 0.72 s now. The budget fails the old fallback cost and leaves the new one about twice its time
-        path = os.path.join(PACKS, "dev.yaml")
+    def test_the_dev_pack_builds_and_loads_in_a_third_of_mains_time(self):
+        # issue 769: a dev signer's start was nearly all the dev pack's build and Engine. A ratio of two cold starts on
+        # one machine, not a budget in seconds: CI runners differ by more than machine_scale says. On a Linux laptop
+        # the shipped start takes about 0.3 of main's on either engine; a lint or an up-front compile back gives 1
         for backend in BACKENDS:
             with self.subTest(backend=backend):
-                _clear_caches()
-                regex.purge()   # the regex and re modules' own caches of compiled patterns (any earlier test's)
-                re.purge()
-                start = time.process_time()
-                Engine(pc.build(path)[0], backend)
-                self.assertLess(time.process_time() - start, 1.25 * machine_scale())
+                shipped = min(self._start_cpu(backend, "shipped") for _ in range(3))
+                upfront = min(self._start_cpu(backend, "upfront") for _ in range(3))
+                self.assertLess(shipped, 0.6 * upfront, f"shipped {shipped:.2f} s, main's way {upfront:.2f} s")
 
     def test_a_changed_or_moved_bundled_pack_is_linted_in_full(self):
         copy = os.path.join(self.d, "packs")
