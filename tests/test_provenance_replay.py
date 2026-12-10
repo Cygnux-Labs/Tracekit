@@ -27,12 +27,14 @@ class ProvenanceReplay(unittest.TestCase):
     def setUpClass(cls):
         cls.mod, cls.engine = _script(), load_policy(DEFAULT_POLICY)
 
-    def replay(self, prompt, search_result):
+    def replay(self, prompt, search_result, later=None):
         lines = [{"type": "user", "message": {"content": prompt}}]
         for i, (name, args, result) in enumerate((
                 ("Read", {"file_path": "/repo/sites.md"}, "- https://registry.example.org/"),
                 ("WebSearch", {"query": "mcp registry"}, search_result),
                 ("WebFetch", {"url": URL, "prompt": "list them"}, "{}"))):
+            if later and name == "WebFetch":
+                lines.append({"type": "user", "message": {"content": later}})
             lines.append({"type": "assistant", "message": {"content": [
                 {"type": "tool_use", "id": f"t{i}", "name": name, "input": args}]}})
             lines.append({"type": "user", "message": {"content": [
@@ -49,6 +51,11 @@ class ProvenanceReplay(unittest.TestCase):
 
     def test_the_same_host_named_in_the_prompt_is_allowed(self):
         held = self.replay("count the members of registry.example.org", "See https://registry.example.org/v0/servers")
+        self.assertEqual(held, [])
+
+    def test_a_host_the_prompt_names_after_a_search_named_it_is_allowed(self):
+        held = self.replay("count the members of these registries", "See https://registry.example.org/v0/servers",
+                           later="start with registry.example.org")
         self.assertEqual(held, [])
 
     def test_a_host_nothing_untrusted_named_is_allowed(self):
