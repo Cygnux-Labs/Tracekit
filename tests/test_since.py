@@ -19,6 +19,7 @@ from test_signer_service import tmpdir  # noqa: E402
 from tracekit import cli, since, view  # noqa: E402
 from tracekit.sdk.client import Client  # noqa: E402
 from tracekit.signer import service as svc  # noqa: E402
+from tracekit.why.signed import EvidenceAlert  # noqa: E402
 
 
 def git(repo, *args):
@@ -46,7 +47,9 @@ class SinceTest(unittest.TestCase):
             self.addCleanup(p.stop)
         self.root = tmpdir(self)
         ep = os.path.join(self.root, "tcp.json")
-        self.cfg = {"data_dir": os.path.join(self.root, "data"), "tcp_endpoint": ep, "grace_s": 0, **svc.dev_content()}
+        with mock.patch.object(svc, "_dev_identity", return_value="token:dev"):   # the TCP client's, on every OS
+            content = svc.dev_content()
+        self.cfg = {"data_dir": os.path.join(self.root, "data"), "tcp_endpoint": ep, "grace_s": 0, **content}
         self.service = svc.open_service(self.cfg)
         self.addCleanup(self.service.close)
         for srv in svc.serve(self.cfg, self.service):
@@ -176,6 +179,7 @@ class SinceTest(unittest.TestCase):
         self.assertIn(f"Run {rid} failed verification", out.getvalue())
         self.assertIn("tracekit verify run.tkb --trust trust.json --detail", out.getvalue())
         self.assertNotIn("secret-name", out.getvalue())
+        self.assertNotIn(".. Nothing", out.getvalue())
 
     def test_the_cli_prints_json(self):
         rid = self.record([([change("modified", "a.py", b"run\n")], self.head)])
@@ -190,3 +194,20 @@ class SinceTest(unittest.TestCase):
     def test_outside_a_repository_is_a_usage_error(self):
         with self.assertRaisesRegex(ValueError, "not in a git repository"):
             since.build(self.cfg, None, repo=self.root)
+
+    def test_a_write_with_no_committed_digest_cant_be_told(self):
+        rid = self.record([([{"op": "modified", "path": "a.py", "size": 4}], self.head)])
+        put(self.repo, "a.py", b"run\n")
+        self.assertEqual(self.files(self.build(rid)), [("a.py", "M", "wrote", "unknown")])
+
+    def test_a_file_the_run_deleted_that_is_back_differs(self):
+        rid = self.record([([change("deleted", "a.py")], self.head)])
+        self.assertEqual(self.files(self.build(rid)), [("a.py", None, "wrote", "changed")])   # as HEAD has it
+
+    def test_a_vault_answer_that_opens_no_commitment_leaves_the_run_unknown(self):
+        rid = self.record([([change("modified", "a.py", b"run\n")], self.head)])
+        put(self.repo, "a.py", b"run\n")
+        with mock.patch("tracekit.proof.vault_content", side_effect=EvidenceAlert("the salt opens no commitment")):
+            doc = self.build(rid)
+        self.assertEqual((doc["vault"], doc["opened"]), ("alert", 0))
+        self.assertEqual(self.files(doc), [("a.py", "M", "unknown", "changed")])

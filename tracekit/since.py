@@ -159,7 +159,7 @@ def text(doc):
     """What a person reads of `build`'s answer."""
     rid = doc["run_id"]
     if not doc["verified"]:
-        return "\n".join([f"Run {rid} failed verification: {doc['failure']}. Nothing from it is shown.",
+        return "\n".join([f"Run {rid} failed verification: {doc['failure'].rstrip('.')}. Nothing from it is shown.",
                           "To see why, export it and verify it:", *(f"  {c}" for c in doc["next"])])
     h = doc["head"]
     if h["run"] is None:
