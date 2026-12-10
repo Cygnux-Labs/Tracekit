@@ -33,6 +33,7 @@ BACKENDS = ("re2", "regex") if importlib.util.find_spec("re2") else ("regex",)
 TESTS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS)
 sys.path.insert(0, TESTS)
+from factories import machine_scale   # noqa: E402
 from test_containment import ME, OP, Signer as _Signer   # noqa: E402
 from test_detect import e17_digest   # noqa: E402
 
@@ -796,7 +797,7 @@ class TestRequesterScale(Case):
                 s.decide(run, TestRequesters.README)
             return (time.perf_counter() - t) / 200
         base, big = per_decide(0), per_decide(100_000)
-        self.assertLess(big, 2 * base + 0.002, (base, big))
+        self.assertLess(big, 2 * base + 0.002 * machine_scale(), (base, big))
 
 
 class TestClear(Case):
