@@ -30,6 +30,7 @@ experimental.
 | `tracekit why`: investigation, replay, signed findings | [why](why.md) |
 | `tracekit graph`: graph and report built from v2 bundles | [graph](graph.md) |
 | `tracekit report`: a week of a signer's store on one page, as text or JSON | [viewer](viewer.md#weekly-report) |
+| `tracekit postmortem`: a plain account of a run that ended without finishing, as text or JSON | [viewer](viewer.md#a-run-that-ended-without-finishing) |
 | `tracekit proof`: a graded card of one or more v2 runs for a pull request, and the packet a reviewer's CI verifies on its own | [proof](proof.md) · [viewer](viewer.md#proof-on-a-pull-request) |
 | `tracekit audit`: the transcripts of the agents in [audit's readers table](audit.md#what-it-reads) replayed through the policy, read-only and not a record | [audit](audit.md) |
 | `tracekit tips`: the viewer's TIPS page as text or JSON | [viewer](viewer.md#tracekit-tips) |
