@@ -394,7 +394,7 @@ def _routine(path, placed, created, bases):
     parts = [x for x in posixpath.normpath(path.lower()).split("/") if x not in ("", ".")]
     if not parts:
         return False
-    if path.startswith(TEMP) or parts[0] in BUILT or parts[-1] in BUILT or parts[-1].endswith(BUILT_SUFFIXES):
+    if _temp(path) or parts[0] in BUILT or parts[-1] in BUILT or parts[-1].endswith(BUILT_SUFFIXES):
         return True
     if placed is not None:
         return placed.lower() in created
@@ -410,13 +410,40 @@ class _Lexer(shlex.shlex):
     commenters = property(lambda self: "#" if self.state == " " else "", lambda self, _: None)
 
 
-def simple_commands(cmd):
-    """The simple commands of a shell command line, each a list of words."""
+class _Op(str):
+    """A word _FdLexer read as an operator: `>` as written, not the quoted or escaped `'>'` or `\\>`, an argument."""
+
+
+class _FdLexer(_Lexer):
+    """_Lexer that keeps a redirection's file descriptor on its operator, as a shell reads it: `2>x` is `2>` `x`, and
+    `2 > x` stays `2` `>` `x` (the argument 2, then a redirection); an operator as written is an _Op."""
+    def read_token(self):
+        first = self._first()
+        tok = super().read_token()
+        if tok and tok.isdigit() and self._pushback_chars and self._pushback_chars[-1] in "<>":
+            return _Op(tok + super().read_token())   # the pushed-back character is an operator's, unquoted
+        return _Op(tok) if tok and first and first in self.punctuation_chars else tok
+
+    def _first(self):
+        """The first character the next token starts with, whitespace aside, without reading it."""
+        if self._pushback_chars:
+            return self._pushback_chars[-1]
+        at = self.instream.tell()
+        c = self.instream.read(1)
+        while c and c in self.whitespace:
+            c = self.instream.read(1)
+        self.instream.seek(at)
+        return c
+
+
+def simple_commands(cmd, fds=False):
+    """The simple commands of a shell command line, each a list of words; with `fds`, a redirection's descriptor is
+    part of its operator (`2>`, _FdLexer)."""
     for line in _clip(cmd).split("\n"):
         if not line.strip():
             continue
         try:
-            lex = _Lexer(line, posix=True, punctuation_chars=True)
+            lex = (_FdLexer if fds else _Lexer)(line, posix=True, punctuation_chars=True)
             lex.whitespace_split = True
             words = list(lex)
         except ValueError:   # unbalanced quotes: words as whitespace leaves them
@@ -457,6 +484,21 @@ def command_argv(words):
     return posixpath.basename(words[i]).lower(), words[i + 1:], sudo
 
 
+def _unredirected(words):
+    """`words` (simple_commands' with `fds`) without their redirections: `2>/dev/null`, `>> log`, `&> out` and `2>&1`
+    name no argument of the command, while the 2 of `rm 2 > log` is one, and so are the quoted `'>'` and `\\>`."""
+    out, target = [], False
+    for w in words:
+        op = w.lstrip("0123456789")
+        if target:
+            target = False
+        elif isinstance(w, _Op) and op and set(op) <= set("<>&|") and set(op) & set("<>"):
+            target = True
+        else:
+            out.append(w)
+    return out
+
+
 def _force(args):
     return any(a in ("-f", "--force") or a.startswith(("--force", "+")) and len(a) > 1
                or a[:1] == "-" and a[1:2] != "-" and "f" in a for a in args)
@@ -475,7 +517,9 @@ def command_facts(cmd):
     install, delete, network, deploy, merge, and the risky labels of TK-X120."""
     from .findings_v2 import _targets
     fams, deletes, pushes, acts, cwd, cds, gits = set(), [], [], [], None, [], set()
-    for words in simple_commands(cmd):
+    moved = []   # (name, where): a git rm path -C places, which the policy parser's write targets name as written
+    for words in simple_commands(cmd, fds=True):
+        words = _unredirected(words)
         prog, args, sudo = command_argv(words)
         if sudo:
             fams.add("privilege escalation")
@@ -576,9 +620,11 @@ def command_facts(cmd):
             cwd = plain[0] if plain else None
             cds.append(cwd or "~")
         elif prog == "git":
-            j, repo = 0, cwd
+            j, repo, at = 0, cwd, ""
             while j < len(args) and args[j].startswith("-"):   # git -C dir, -c key=value
-                repo = args[j + 1] if args[j] == "-C" and j + 1 < len(args) else repo
+                if args[j] == "-C" and j + 1 < len(args):   # each -C is relative to the last, unless the shell
+                    d = args[j + 1]                              # makes it absolute (~, $HOME)
+                    repo, at = d, d if d.startswith(("~", "$")) else posixpath.join(at, d)
                 j += 2 if args[j] in ("-C", "-c") else 1
             gsub, rest = (args[j].lower(), args[j + 1:]) if j < len(args) else ("", [])
             named = [a for a in rest[:rest.index("--") if "--" in rest else None] if not a.startswith("-")] \
@@ -598,7 +644,10 @@ def command_facts(cmd):
                         for n in (r.lstrip("+"), posixpath.basename(r)) if n and n not in ("head", "main", "master")}
                 acts.append(("send", "pushed " + (", ".join(sorted(refs)[:3]) or "to the remote"), refs, refs))
             elif gsub == "rm":
-                deletes += [a for a in rest if not a.startswith("-")]
+                for a in rest:
+                    if not a.startswith("-"):
+                        deletes.append(posixpath.normpath(posixpath.join(at, a)) if at else a)   # /tmp/.. no temp
+                        moved += [(a, deletes[-1])] if at else []
             elif gsub == "clean":
                 deletes.append("untracked files")
             if gsub == "reset" and "--hard" in rest or "--rebase" in rest:
@@ -615,6 +664,9 @@ def command_facts(cmd):
         acts.append(("send", "published a package", set(), set()))
     paths, _, unsettled = _targets(cmd)
     writes = [p for p in paths if not p.startswith("/dev/")]
+    for name, where in moved:   # placed as its delete is, so the two cancel: no file of the run's own (TK-X211)
+        if name in writes:
+            writes[writes.index(name)] = where
     scratch = {p for p in writes + deletes if _temp(p) or cds and not p.startswith(("/", "~")) and all(
         _temp(posixpath.join(d, p)) for d in cds)}
     if scratch and set(writes) <= scratch | set(unsettled):   # its other readings of a word it doesn't settle: temp

@@ -13,6 +13,7 @@ from unittest import mock
 
 import pytest
 
+from factories import machine_scale
 from tracekit.policy2 import compile as pc, engine, grammar, shell
 from tracekit.policy2.engine import Engine
 from tracekit.signer import service as svc
@@ -237,7 +238,7 @@ class Reader(unittest.TestCase):
     def test_a_64_kib_argv_reads_in_under_50_ms_for_each_table(self):
         # each program's argv at 64 KiB in the shapes a reader could spend on: plain words, one short cluster, a
         # repeated flag (a cluster was sliced a letter at a time: 80 ms; terraform's words joined per prefix: seconds)
-        size = 64 * 1024 - 64
+        size, scale = 64 * 1024 - 64, machine_scale()
         start_of = {"aws": ["secretsmanager", "batch-get-secret-value"], "gcloud": ["run", "deploy"],
                     "gh": ["release", "create"], "docker": ["volume", "rm"], "kubectl": ["delete"], "git": ["add"],
                     "npm": ["install"], "pip": ["install"], "terraform": ["destroy"], "curl": []}
@@ -251,7 +252,7 @@ class Reader(unittest.TestCase):
                     start = time.perf_counter()
                     grammar.read({"argv": argv, "via": []})
                     took.append(time.perf_counter() - start)
-                self.assertLess(min(took), 0.05, (program, word[:8], n))
+                self.assertLess(min(took), 0.05 * scale, (program, word[:8], n))
 
     def test_a_table_that_fails_to_load_reads_as_text(self):
         # a truncated or invalid table: the command doesn't fit (read as text), never an engine error

@@ -208,6 +208,42 @@ class FlowMappings(unittest.TestCase):
         with self.assertRaises(yamlmini.YAMLError):
             yamlmini.loads("a: {b c}")
 
+    def test_a_list_item_that_is_a_list_or_a_mapping_is_never_read_as_a_string(self):
+        # `- - a`, as PyYAML writes a list in a list, was the string "- a"; an item whose key this parser can't read
+        # (a `#` or `:` in it) was the whole line as a string, where PyYAML reads a mapping
+        for text, want in (("- - a\n", [["a"]]), ("- -\n", [[None]]), ("- - - a\n", [[["a"]]]),
+                           ("- - a\n  - b\n- c\n", [["a", "b"], "c"]), ("k:\n-   - a\n    - b\n", {"k": [["a", "b"]]}),
+                           ("- - k: v\n    k2: w\n", [[{"k": "v", "k2": "w"}]])):
+            with self.subTest(text):
+                self.assertEqual(yamlmini.loads(text), want)
+        for text in ("- C#: x\n", "- a:b: c\n", "- :x: v\n", "- k#1:\n"):
+            with self.subTest(text), self.assertRaisesRegex(yamlmini.YAMLError, "line 1: expected 'key: value'"):
+                yamlmini.loads(text)
+
+    def test_what_pyyaml_writes_reads_back_the_same(self):
+        """Differential, from a fixed seed: nested lists and mappings of plain words, as PyYAML's block style writes
+        them (indent 2 and 4). yamlmini reads each back as PyYAML does."""
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest("PyYAML is not installed")
+        r = random.Random(1074)
+
+        def value(depth):
+            kind = r.random() if depth < 4 else 0
+            if kind < 0.4:
+                return r.choice(["a", "b c", "x-y", "1", "true", "path/to", "-"])
+            if kind < 0.7:
+                return [value(depth + 1) for _ in range(r.randint(1, 3))]
+            return {r.choice(["k", "a-b", "x"]) + str(i): value(depth + 1) for i in range(r.randint(1, 3))}
+
+        for _ in range(500):
+            doc = [value(1) for _ in range(r.randint(1, 3))] if r.random() < 0.5 else {"k": value(1), "x": value(1)}
+            for indent in (2, 4):
+                text = yaml.safe_dump(doc, default_flow_style=False, indent=indent)
+                with self.subTest(text=text):
+                    self.assertEqual(yamlmini.loads(text), yaml.safe_load(text))
+
     def test_the_container_signer_config_loads_without_pyyaml(self):
         path = os.path.join(HERE, "..", "deploy", "docker", "signer.yaml.example")
         with mock.patch.dict("sys.modules", {"yaml": None}):

@@ -166,8 +166,51 @@ func TestRunPartsAndRegistry(t *testing.T) {
 	})
 }
 
-// Test a signed registry containing two registrations for the same run.
+// A run.registered after a run's first record breaks its chain, and a run-set range that holds a run's
+// run.registered or run.final leaf twice fails, as the reference verifier does (format-v2.md §11 steps 6 and 7).
 func TestRunSetRejectsLaterRegistration(t *testing.T) {
+	result := runSetFixture(t, []string{"run.registered", "tool.call", "run.registered", "run.final"}, []int{0, 2, 3})
+	if result.ExitCode != 1 || len(result.Checks) != 1 || result.Checks[0].Check != "run chain" ||
+		!strings.Contains(result.Detail, "run_seq 2 (seq 3) is a run.registered after its first record") {
+		t.Fatalf("a run.registered in the run's chain was not rejected: %+v", result)
+	}
+	result = runSetFixture(t, []string{"run.registered", "tool.call", "tool.call", "run.final"}, []int{0, 0, 3})
+	if result.ExitCode != 1 || len(result.Checks) != 1 || result.Checks[0].Check != "run-set" ||
+		!strings.Contains(result.Detail, "a second run.registered for run 'run-a' (seq 1)") {
+		t.Fatalf("a second run.registered leaf was not rejected: %+v", result)
+	}
+	result = runSetFixture(t, []string{"run.registered", "tool.call", "tool.call", "run.final"}, []int{0, 3, 3})
+	if result.ExitCode != 1 || len(result.Checks) != 1 || result.Checks[0].Check != "run-set" ||
+		!strings.Contains(result.Detail, "a second run.final for run 'run-a' (seq 4)") {
+		t.Fatalf("a second run.final leaf was not rejected: %+v", result)
+	}
+}
+
+// A gap leaf in a tenant's registry is a gap that concerns every tenant, or one in that tenant's run tracekit/signer
+// (a late write after run.final), as the signer writes them (format-v2.md §3, §7); no other gap or tamper record.
+func TestRunSetGapLeaves(t *testing.T) {
+	for _, gap := range []string{"capture.gap@tracekit/signer", "capture.gap@tracekit/signer@beta"} { // also another
+		// tenant's signer-run gap, as Python and TypeScript accept it: it only adds to the tenant-level gaps warning
+		result := runSetFixture(t, []string{"run.registered", "tool.call", "run.final", gap}, []int{0, 2, 3})
+		if result.ExitCode != 0 || len(result.Checks) != 1 || result.Checks[0].Check != "tenant-level gaps" {
+			t.Fatalf("%s: a gap in a signer run was not accepted: %+v", gap, result)
+		}
+	}
+	for _, kinds := range [][]string{
+		{"run.registered", "tool.call", "run.final", "capture.gap@run-b"}, // a gap in an agent run
+		{"run.registered", "tool.call", "run.final", "trace.tamper@tracekit/signer"},
+	} {
+		result := runSetFixture(t, kinds, []int{0, 2, 3})
+		if result.ExitCode != 1 || !strings.Contains(result.Detail, "non-tenant-level gap or tamper in registry") {
+			t.Fatalf("%v: a gap leaf the signer never writes was accepted: %+v", kinds, result)
+		}
+	}
+}
+
+// runSetFixture verifies the fixture bundle with its run rewritten as records of `kinds` and a run-set 0..n whose
+// n leaves point to the records at the indexes `pointed`. A kind `type@run` (or `type@run@tenant`) is a record of that
+// other run, in the record tree and not in the bundle.
+func runSetFixture(t *testing.T, kinds []string, pointed []int) Verification {
 	files, trust := bundleFixture(t)
 	var runName string
 	for name := range files {
@@ -192,27 +235,41 @@ func TestRunSetRejectsLaterRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	prev := keyRecord.hash
-	var records [][]byte
+	var records, bundled [][]byte
 	hashes := []string{prev}
-	for i, kind := range []string{"run.registered", "tool.call", "run.registered", "run.final"} {
+	runSeq, runPrev := map[string]int{}, map[string]string{}
+	for i, spec := range kinds {
+		kind, runID, other := strings.Cut(spec, "@")
+		if !other {
+			runID = "run-a"
+		}
+		runID, tenant, _ := strings.Cut(runID, "@")
 		ev := make(map[string]any)
 		for k, v := range template.ev {
 			ev[k] = v
 		}
+		if tenant != "" {
+			ev["tenant"] = tenant
+		}
 		ev["id"] = fmt.Sprintf("%032x", i+2)
 		ev["seq"] = float64(i + 1)
-		ev["run_seq"] = float64(i)
+		ev["run_id"] = runID
+		ev["run_seq"] = float64(runSeq[runID])
 		ev["prev_hash"] = prev
 		ev["run_prev_hash"] = ZeroHash
-		if i > 0 {
-			ev["run_prev_hash"] = prev
+		if runSeq[runID] > 0 {
+			ev["run_prev_hash"] = runPrev[runID]
 		}
 		ev["type"] = kind
-		if kind == "tool.call" {
+		switch kind {
+		case "tool.call":
 			ev["data"] = map[string]any{"tool_use_id": "call", "name": "Read", "input": map[string]any{}}
-		}
-		if kind == "run.final" {
-			ev["data"] = map[string]any{"head_run_seq": float64(i - 1), "head_hash": prev}
+		case "run.final":
+			ev["data"] = map[string]any{"head_run_seq": float64(runSeq[runID] - 1), "head_hash": runPrev[runID]}
+		case "capture.gap":
+			ev["data"] = map[string]any{"kind": "late_activity", "reason": "a write after run.final"}
+		case "trace.tamper":
+			ev["data"] = map[string]any{"path": "x", "before": map[string]any{}, "after": map[string]any{}}
 		}
 		canonical, err := Canonical(ev)
 		if err != nil {
@@ -232,6 +289,11 @@ func TestRunSetRejectsLaterRegistration(t *testing.T) {
 			t.Fatal(err)
 		}
 		records = append(records, raw)
+		if runID == "run-a" {
+			bundled = append(bundled, raw)
+		}
+		runSeq[runID]++
+		runPrev[runID] = hash
 		hashes = append(hashes, hash)
 		prev = hash
 	}
@@ -295,28 +357,28 @@ func TestRunSetRejectsLaterRegistration(t *testing.T) {
 	for i := range recordLeaves {
 		inclusion[fmt.Sprint(i)] = encPath(path(recordLeaves, i))
 	}
-	proofs, _ := json.Marshal(map[string]any{"checkpoint": "checkpoints/5.note", "tree_size": 5, "inclusion": inclusion})
+	head := fmt.Sprintf("checkpoints/%d.note", len(recordLeaves))
+	proofs, _ := json.Marshal(map[string]any{"checkpoint": head, "tree_size": len(recordLeaves), "inclusion": inclusion})
 	delete(files, "checkpoints/3.note")
-	files["checkpoints/5.note"] = note(logKey, recordLeaves)
+	files[head] = note(logKey, recordLeaves)
 	files["proofs/records.json"] = proofs
-	files[runName] = append(bytes.Join(records, []byte{'\n'}), '\n')
+	files[runName] = append(bytes.Join(bundled, []byte{'\n'}), '\n')
 	salt := sha256.Sum256([]byte("tenant-specific registry test salt"))
 	origin := registryOrigin(logKey.Name, salt[:])
 	registryKey := renamedLogKey(logKey, origin)
-	rid := sha256.Sum256(append(append([]byte{}, salt[:]...), []byte("run-a")...))
 	logID, _ := hex.DecodeString("0123456789abcdef0123456789abcdef")
 	var leaves [][]byte
 	var leafHashes [][32]byte
-	for _, i := range []int{0, 2, 3} {
+	var pointedRecords [][]byte
+	for _, i := range pointed {
 		rec, err := decodeRecord(records[i])
 		if err != nil {
 			t.Fatal(err)
 		}
+		pointedRecords = append(pointedRecords, records[i])
 		raw := make([]byte, 89)
-		raw[0] = 1
-		if i == 3 {
-			raw[0] = 2
-		}
+		raw[0] = map[any]byte{"run.registered": 1, "run.final": 2, "capture.gap": 5, "trace.tamper": 6}[rec.ev["type"]]
+		rid := sha256.Sum256(append(append([]byte{}, salt[:]...), []byte(rec.ev["run_id"].(string))...))
 		copy(raw[1:33], rid[:])
 		copy(raw[33:49], logID)
 		binary.BigEndian.PutUint64(raw[49:57], rec.seq)
@@ -329,15 +391,12 @@ func TestRunSetRejectsLaterRegistration(t *testing.T) {
 	for i, leaf := range leaves {
 		entries = append(entries, map[string]any{"leaf": base64.StdEncoding.EncodeToString(leaf), "inclusion": encPath(path(leafHashes, i))})
 	}
-	spec, _ := json.Marshal(map[string]any{"tenant_salt": base64.StdEncoding.EncodeToString(salt[:]), "from": 0, "to": 3, "consistency": []any{}, "leaves": entries})
+	spec, _ := json.Marshal(map[string]any{"tenant_salt": base64.StdEncoding.EncodeToString(salt[:]), "from": 0, "to": len(leaves), "consistency": []any{}, "leaves": entries})
 	files["registry/run-set.json"] = spec
-	files["registry/records.jsonl"] = append(bytes.Join([][]byte{records[0], records[2], records[3]}, []byte{'\n'}), '\n')
-	files["checkpoints/registry-3.note"] = note(registryKey, leafHashes)
+	files["registry/records.jsonl"] = append(bytes.Join(pointedRecords, []byte{'\n'}), '\n')
+	files[fmt.Sprintf("checkpoints/registry-%d.note", len(leaves))] = note(registryKey, leafHashes)
 	fixtureManifest(files)
-	result := VerifyBundle(fixtureZip(files), trust)
-	if result.ExitCode == 0 || !strings.Contains(result.Detail, "registry leaf not present in bundled run") {
-		t.Fatalf("later registration was not rejected: %+v", result)
-	}
+	return VerifyBundle(fixtureZip(files), trust)
 }
 
 func TestConsistencyProofs(t *testing.T) {
