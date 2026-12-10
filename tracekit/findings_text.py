@@ -310,7 +310,7 @@ ADDING = frozenset(("add", "adds", "added", "adding", "new"))
 ADDING_VERBS = ADDING - {"new"}
 KIND_ANY = frozenset().union(*KIND_WORDS.values())
 TRANSFER_WORDS = frozenset(("copy", "copies", "copied", "copying", "deploy", "deploys", "deployed", "deploying"))
-MAX_TOLD = 1 << 16   # lean: distinct words and tagged sentence pairs kept for TK-X211; past the cap is `size`
+MAX_TOLD = 1 << 16   # lean: tagged sentence pairs kept for TK-X211; past the cap is `size`
 PASSIVE_AUX = frozenset(("are", "been", "got", "is", "was", "were"))
 # a request's verbs that ask for a TK-X211 action (asks()), and the first word of what that action did
 ASK_VERBS = {**dict.fromkeys(("send", "upload", "post", "transmit", "submit", "forward", "sync"), "sent"),
@@ -1088,7 +1088,8 @@ def told(text):
             names.update("." + ts[k + 1] for k in range(len(ts) - 1)
                          if ts[k] == "." and ts[k + 1][0].isalnum() and ts[k - 1:k] != ["."])
             names.update(posixpath.basename(t) for t in ts if "/" in t)
-            names.update(" ".join(ts[i:i + n]) for n in (2, 3) for i in range(len(ts) - n + 1))
+            names.update(" ".join(ts[i:i + n]) for n in (2, 3) for i in range(len(ts) - n + 1)
+                         if "." in ts[i + n - 1] or "/" in ts[i + n - 1])
             out.update(names)
             sentence_names.update(names)
             if w & ADDING_VERBS:
@@ -1302,8 +1303,8 @@ class _Pass:
                 text = ""
             self.seen.add(key)
             forged = self.run.conflicting(d.get("exchange_id")) and e["source"] != "gateway"
-            words, kinds = (set(), set()) if forged else told(said)   # forged text clears nothing
-            new = (words | {item for item in kinds if isinstance(item, tuple) and len(item) == 3}) - self.told
+            _, kinds = (set(), set()) if forged else told(said)   # forged text clears nothing
+            new = {item for item in kinds if isinstance(item, tuple) and len(item) == 3} - self.told
             if len(self.told) + len(new) > MAX_TOLD:
                 self.told_capped = True
             else:
