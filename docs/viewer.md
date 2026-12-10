@@ -536,6 +536,29 @@ These totals can differ from the FLEET page.
 Where a store has no such records (no AI approver decisions, no model exchanges, no findings), the panel says so
 instead of showing zeros. `/api/fleet?range=24h|7d|30d&tz=ZONE` answers the page, for the token only.
 
+#### A run's usual range
+
+Where FLEET is on, a run's review ends with **USUAL RANGE**: for each of calls, held calls, denied calls, errors, file
+changes, tokens and duration, the run's number beside what the same agent's runs usually do, marked **ABOVE IT** or
+**BELOW IT** when it is outside: "30 calls · usually 3 to 5 calls (median 4) · ABOVE IT". It is a way to notice a run
+worth opening, not a verdict, and it never holds, denies or changes a policy decision.
+
+- **The same agent** is the runs of the same tenant registered under the same agent name (the app's own claim, as in
+  AGENTS). The baseline is the last 20 of them that are final and began before this run, with the run itself left out.
+- **Only the runs FLEET counts**: verified up to a covering checkpoint, not waiting for a re-check, and not findings or
+  replay runs. A run that failed verification is never in a range and has none; the footer counts this tenant's runs
+  that were left out.
+- **The range** is the 10th to 90th percentile of the baseline by nearest rank, with its median, so one huge run among
+  the 20 doesn't move it much. Under 5 runs it says "not enough runs" and shows none; from 5 to 9 runs those
+  percentiles are the smallest and largest run, so it says "the last N runs ranged from" instead of "usually".
+- **The numbers** are FLEET's per-run summary: calls counted in each class as FLEET counts them, tokens of each model
+  turn once, duration from the run's first signed record to its last, and file changes from the hook's
+  `workspace.effect` records: each change a look lists plus those it found past its list (`more`). Paths there are
+  commitments, so a file changed by two calls counts twice. A run with no such record shows no file changes recorded,
+  not 0. A run still open shows its numbers so far.
+
+`/api/usual?tenant=T&run=R` answers it, for the token only; 404 for a run FLEET does not count.
+
 ### TIPS
 
 **TIPS** reads the last 7 days. First, **LESSONS**: what your coding agents keep relearning, which a person approves
@@ -785,6 +808,7 @@ instead; `?token=` on an `/api/` path is refused (401), so the token never sits 
 | `/api/rows?tenant=T&run=R` | `{rows}`: one run's rows from its bundle as verified (exported from the store, verified, then translated), for a run whose records left the live view (the page asks for it when you select such a run); checked again only once the run's own records grow, refused (404) once the viewer's own re-check fails the run, and answered 503 with `Retry-After` while two other runs are being checked (only a check reads the store; a run the viewer hasn't verified yet is 404); an OIDC session reads its tenant's runs only |
 | `/api/why/workspace`, `/api/why/runs/<id>` | the why logs, with `--why` ([below](#why)) |
 | `/api/fleet?range=24h\|7d\|30d&tz=ZONE` | the FLEET page ([above](#fleet)): the range's counts by day, issues, agents, tools, models, the AI approver's agreement and what was not counted; the token only, never an OIDC session |
+| `/api/usual?tenant=T&run=R` | a run against its agent's usual range ([above](#a-runs-usual-range)): each measure's value, the baseline's 10th to 90th percentile and median, and the runs it is over; the token only |
 | `/api/tips` | the TIPS page ([above](#tips)): what was read, the window, the price table's date and the three tips; the token only, never an OIDC session (it reads local transcripts and every tenant's runs), worked out again at most once a minute, or now with `?fresh=1` |
 
 The run pages and their API (`/runs`, `/api/runs`, `/api/run`, `/api/bundle`) are the central viewer's, served only

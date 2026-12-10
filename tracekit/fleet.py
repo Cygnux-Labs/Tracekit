@@ -41,6 +41,10 @@ RANGES = {"24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400}
 SEVERITY = {"critical": "high", "high": "high", "medium": "med"}
 MATCH_S = 300   # a signed model turn and one the other source signed with the same token counts this close are one
 PROJECT_AFTER_S = 86400   # less than one day of a month is noise, not a useful projection
+# a run's usual range: the agent's last USUAL_RUNS final runs; under USUAL_LEAST no range, under USUAL_WIDE the 10th and
+# 90th percentiles by nearest rank are the smallest and largest run, so the range is what those runs spanned
+USUAL_RUNS, USUAL_LEAST, USUAL_WIDE = 20, 5, 10
+MEASURES = ("calls", "held", "denied", "errors", "files", "tokens", "duration")
 
 
 def _turns(records):
@@ -92,12 +96,13 @@ def summarize(records, rules):
     """What one verified run adds to the page, from its `records` (as the viewer verified them): its agent, when it
     began and was last written, whether it is final, its calls (time, tool, flags, signer-observed milliseconds or
     None), the held and denied calls by rule (`marks`), its model turns, the holds an AI approver and a person both
-    answered (`pairs`) and, for a findings run, its signed findings (about `analyzes`). `rules(decision data)`: its
+    answered (`pairs`), its file changes the hook reported (`files`, None with no workspace.effect) and, for a findings
+    run, its signed findings (about `analyzes`). `rules(decision data)`: its
     rules as [{"id", "reason", "section"}] (view.Translator.verdicts)."""
     evs = [r["event"] for r in records]
     out = {"count": len(records), "agent": None, "analyzes": None, "replay_of": None, "final": False, "first": ts_seconds(evs[0]["ts"]),
            "last": ts_seconds(evs[-1]["ts"]), "calls": [], "marks": [], "tokens": _turns(records), "pairs": [],
-           "findings": []}
+           "findings": [], "files": None}
     verdicts = {}   # approval id -> {"agent": verdict, "person": verdict, "t": when}
     for e in evs:
         t, d = e["type"], e.get("data") or {}
@@ -107,6 +112,12 @@ def summarize(records, rules):
             out["replay_of"] = d.get("replay_of")
         elif t == "run.final":
             out["final"] = True
+        elif t == "ext" and d.get("name") == "workspace.effect" and isinstance(d.get("changes"), list):
+            # each change a look lists, then those it found past them (`more`, never one it lists): file changes, not
+            # distinct files, as the paths are commitments under a salt of each record's own
+            more = d["more"] if type(d.get("more")) is int and d["more"] > 0 else 0
+            out["files"] = (out["files"] or 0) + more + sum(
+                isinstance(c, dict) and c.get("op") in ("created", "modified", "deleted") for c in d["changes"])
         elif t in ("approval", "approval.suggested") and d.get("decision") in ("approve", "reject"):
             who = "agent" if d.get("approver_kind") == "agent" else "person"
             if t == "approval" or who == "agent":
@@ -401,6 +412,41 @@ def build(runs, now, span, tz_name, prices=None):
     return out
 
 
+def _measures(s):
+    """The numbers of a run's summary `usual` compares: calls in each class as build counts them, file changes (None
+    where no look was recorded), tokens and seconds from its first record to its last."""
+    flags = [c[2] for c in s["calls"]]
+    return {"calls": len(flags), "held": sum(bool(f & HELD) for f in flags), "denied": sum(bool(f & DENIED) for f in flags),
+            "errors": sum(bool(f & ERROR) for f in flags), "files": s["files"],
+            "tokens": sum(sum(n) for _, _, *n in s["tokens"]), "duration": round(s["last"] - s["first"])}
+
+
+def usual(runs, key):
+    """Where run `key` sits against its agent's usual range, from `runs` ({(tenant, run_id): summary} of the runs that
+    verified, as build takes them); None when `key` is not one of them or is no agent's run (analysis or replay). The
+    baseline is the last USUAL_RUNS final runs of its tenant registered under its agent name that began before it. Each
+    measure gets the baseline's median and 10th to 90th percentile by nearest rank, and `outside` "above" or "below"
+    when the run is past them; with fewer than USUAL_LEAST runs that have the measure, none. It only informs."""
+    s = runs.get(key)
+    if s is None or s["analyzes"] or s["replay_of"]:
+        return None
+    base = sorted((k for k, x in runs.items() if k[0] == key[0] and k != key and x["agent"] == s["agent"] and x["final"]
+                   and not x["analyzes"] and not x["replay_of"] and x["first"] < s["first"]),
+                  key=lambda k: -runs[k]["first"])[:USUAL_RUNS]
+    mine, theirs = _measures(s), [_measures(runs[k]) for k in base]
+    out = {"agent": s["agent"], "final": s["final"], "runs": [k[1] for k in base], "least": USUAL_LEAST,
+           "wide": USUAL_WIDE, "measures": []}
+    for m in MEASURES:
+        xs, v = sorted(x[m] for x in theirs if x[m] is not None), mine[m]
+        row = {"measure": m, "value": v, "n": len(xs), "median": None, "low": None, "high": None, "outside": None}
+        if len(xs) >= USUAL_LEAST:
+            row.update(median=_pct(xs, .5), low=_pct(xs, .1), high=_pct(xs, .9))
+            if v is not None:
+                row["outside"] = "above" if v > row["high"] else "below" if v < row["low"] else None
+        out["measures"].append(row)
+    return out
+
+
 class Page:
     """/api/fleet's answer: build() over the runs `feed` (a view.StoreFeed) has verified, with what it left out. Worked
     out again at most every `ttl` seconds for each range and time zone asked for, one request at a time."""
@@ -425,3 +471,14 @@ class Page:
                 body = json.dumps(out, ensure_ascii=False)
                 self.kept[span, tz] = now, body
             return body
+
+    def usual(self, tenant, run_id):
+        """/api/usual's answer: usual() of a run over the runs `feed` has verified, with the runs of its tenant FLEET
+        leaves out and how many of the store's runs it has not checked yet; None when the run is not one FLEET counts."""
+        runs, rest = self.feed.fleet_state()
+        out = usual(runs, (tenant, run_id))
+        if out is None:
+            return None
+        out["not_counted"] = {k: [x for x in rest[k] if x["tenant"] == tenant] for k in ("failed", "pending", "unread")}
+        out["unchecked"] = rest["unchecked"]   # runs the viewer has not checked yet: the baseline may grow
+        return json.dumps(out, ensure_ascii=False)
