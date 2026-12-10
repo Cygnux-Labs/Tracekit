@@ -155,8 +155,8 @@ _EXPERIMENTAL = {"why": "tracekit why", "gateway": "the LLM gateway", "egress": 
                  "analyze": "tracekit analyze", "observe": "tracekit observe (the v1 ledger)",
                  "srt-decider": "the srt-proxy decider", "follow": "tracekit follow",
                  "sensor": "the kernel sensor import", "graph": "tracekit graph", "pcm": "tracekit pcm",
-                 "report": "tracekit report", "proof": "tracekit proof", "since": "tracekit since", "audit": "tracekit audit", "tips": "tracekit tips",
-                 "verify-model": "tracekit verify-model"}
+                 "report": "tracekit report", "proof": "tracekit proof", "audit": "tracekit audit", "tips": "tracekit tips",
+                 "since": "tracekit since", "verify-model": "tracekit verify-model"}
 _MOVED = {"sql": "query", "proofpack": "proofpack", "causeway": "causeway"}  # now separate packages under contrib/
 GRANTS = "intent grants (tracekit grant, approvals approve --grant)"   # experimental, as their --help ends
 SIGNER_HELP = ("the signer: its Unix socket, tcp://host:port, or https://host:port (http:// on a loopback "
