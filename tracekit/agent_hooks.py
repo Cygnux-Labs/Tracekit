@@ -2422,12 +2422,12 @@ def _fit(lines, limit=500):
 def context_reply(harness, event, text, say=""):
     """The JSON `harness`'s hook prints to add `text` to the model's context at `event` (Claude Code's name for it),
     in the shape its own documentation gives (Cursor's sessionStart: additional_context; OpenHands' UserPromptSubmit:
-    a top-level additionalContext; Gemini CLI's: hookSpecificOutput.additionalContext, which its page gives with no
-    event name; the others': that with the event's name), with the person's `say` line where the app has a
-    systemMessage."""
+    a top-level additionalContext, as is what the OpenCode and Kilo Code plugin reads; Gemini CLI's:
+    hookSpecificOutput.additionalContext, which its page gives with no event name; the others': that with the event's
+    name), with the person's `say` line where the app has a systemMessage."""
     if harness == "cursor":
         return {"additional_context": text}
-    if harness in ("openhands", "gptme"):   # gptme's: what its Tracekit plugin reads to yield a pinned system message
+    if harness in ("openhands", "gptme", "opencode", "kilo"):   # the last three: what their Tracekit plugin reads
         return {"additionalContext": text}
     out = {"additionalContext": text} if harness == "gemini" else {"hookEventName": event, "additionalContext": text}
     return {"hookSpecificOutput": out, **({"systemMessage": say} if say else {})}
@@ -2704,7 +2704,9 @@ def _opencode_plugin(python, v2, harness="opencode"):
     1.x plugin. OpenCode runs plugins with Bun and awaits a before hook, so the hook's process, spawned without blocking
     OpenCode's event loop (parallel calls are decided at once), holds the call until Tracekit allows or denies it (or a
     person approves it); one that doesn't answer in time is killed and its call blocked. Each event's command names the
-    event, and runs the hook as install._hook_command does (python, or this interpreter)."""
+    event, and runs the hook as install._hook_command does (python, or this interpreter). The prompt hook's reply, when
+    it has text to add (the notice that the session is recorded: claude_code.NOTICE_EACH_PROMPT), is kept per session
+    and added to each model request through the app's system-context hook, since it isn't kept in the transcript."""
     from .install import _dev_hook_argv
     module = V2_MODULE if v2 else "tracekit.agent_hooks"
     commands = {ev: [python, "-I", "-m", module, harness, ev] if python else
@@ -2716,6 +2718,10 @@ const commands = {json.dumps(commands)};
 // above the most a hook takes to answer, a held call's approval wait included (Tracekit's APPROVAL_WAIT_S), as the
 // other coding agents' pre-tool timeout: a hook still running then hung, so it is killed and its call blocked
 const KILL_MS = 600000;
+// a prompt waits this long for its hook's text; later the prompt goes on without it, and a late reply serves the next request
+const NOTICE_WAIT_MS = 5000;
+// lean: a session's text lives as long as the server, one short string per session (a deleted session's is dropped in 2.x)
+const notices = new Map();   // sessionID -> the text its prompt hook last gave
 
 async function tracekit(event, input, toolInput, toolResponse, more) {{
   const payload = {{
@@ -2734,13 +2740,14 @@ async function tracekit(event, input, toolInput, toolResponse, more) {{
       cmd: commands[event],
       cwd: input.cwd,
       stdin: new TextEncoder().encode(JSON.stringify(payload)),
-      stdout: "ignore",
+      stdout: event === "session.prompt" ? "pipe" : "ignore",
       stderr: "pipe",
     }});
     timer = setTimeout(() => {{ killed = true; hook.kill("SIGKILL"); }}, KILL_MS);
-    const [message] = await Promise.all([new Response(hook.stderr).text(), hook.exited]);
+    const [message, output] = await Promise.all([new Response(hook.stderr).text(), new Response(hook.stdout).text(),
+                                                 hook.exited]);
     return killed ? {{ code: 1, message: `[tracekit] the hook did not answer in ${{KILL_MS / 1000}} s: stopped` }}
-      : {{ code: hook.exitCode, message: message.trim() }};
+      : {{ code: hook.exitCode, message: message.trim(), output }};
   }} catch (error) {{
     return {{ code: 1, message: `[tracekit] hook error (${{error}})` }};
   }} finally {{
@@ -2748,7 +2755,43 @@ async function tracekit(event, input, toolInput, toolResponse, more) {{
   }}
 }}
 
+// The session's prompt, recorded; the hook's `additionalContext` (a non-empty string, from a hook that exited 0) is what
+// each request of the session then carries, and any other reply takes it away. A prompt with no text (an image only) is
+// neither recorded nor answered, so it keeps the session's text. Never throws and never holds the prompt past
+// NOTICE_WAIT_MS
+async function recordPrompt(sessionID, cwd, prompt) {{
+  let wait;
+  try {{
+    if (!sessionID || !prompt) return;
+    const asked = tracekit("session.prompt", {{ sessionID, cwd }}, undefined, undefined, {{ prompt }}).then((result) => {{
+      if (result.code !== 0) console.error(result.message);
+      let text;
+      try {{ text = result.code === 0 && JSON.parse(result.output).additionalContext; }} catch (error) {{}}
+      if (typeof text === "string" && text) notices.set(sessionID, text); else notices.delete(sessionID);
+    }});
+    await Promise.race([asked, new Promise((done) => {{ wait = setTimeout(done, NOTICE_WAIT_MS); }})]);
+  }} catch (error) {{
+    console.error(`[tracekit] the prompt was not recorded (${{error}})`);
+  }} finally {{
+    clearTimeout(wait);
+  }}
+}}
+
 export const TracekitPlugin = async ({{ directory }}) => ({{
+  // Kilo's and OpenCode 1.x's prompt (OpenCode 2.x's is ctx.session.hook below); its parts are only read. Only what the
+  // person typed: Kilo's synthetic parts (a mentioned file's Read call and its whole text) are left out
+  "chat.message": async (input, output) => {{
+    await recordPrompt(input?.sessionID, directory, (output?.parts ?? [])
+      .filter((part) => part.type === "text" && !part.synthetic).map((part) => part.text).join("\\n"));
+  }},
+  "experimental.chat.system.transform": async (input, output) => {{
+    try {{
+      const text = notices.get(input?.sessionID);
+      if (text) output.system.push(text);
+    }} catch (error) {{
+      console.error(`[tracekit] the notice was not added (${{error}})`);
+    }}
+  }},
   "tool.execute.before": async (input, output) => {{
     if (input.tool === "batch") {{   // OpenCode runs the calls inside a batch with no plugin hooks
       throw new Error({batch_error});
@@ -2790,17 +2833,30 @@ export default {{
         try {{
           if (prompted.has(event.messageID)) return;
           prompted.add(event.messageID);
-          const result = await tracekit("session.prompt", {{ sessionID: event.sessionID, cwd: ctx.location.directory }},
-                                        undefined, undefined, {{ prompt: event.prompt.text }});
-          if (result.code !== 0) console.error(result.message);
+          await recordPrompt(event.sessionID, ctx.location.directory, event.prompt.text);
         }} catch (error) {{
           console.error(`[tracekit] the prompt was not recorded (${{error}})`);
         }}
       }});
+      // runs before each model request of the agent loop; what it pushes into `system` is not kept in the transcript.
+      // Its own try: an OpenCode without the hook still records prompts and session ends
+      try {{
+        await ctx.session.hook("context", async (event) => {{
+          try {{
+            const text = notices.get(event.sessionID);
+            if (text) event.system.push({{ type: "text", text }});
+          }} catch (error) {{
+            console.error(`[tracekit] the notice was not added (${{error}})`);
+          }}
+        }});
+      }} catch (error) {{
+        console.error(`[tracekit] the notice that the session is recorded is not given (${{error}})`);
+      }}
       // a deleted session is over, so its run closes; OpenCode 2.x sends plugins no other session end
       const ended = new AbortController();
       (async () => {{
         for await (const event of ctx.event.subscribe({{ types: ["session.deleted"], signal: ended.signal }})) {{
+          notices.delete(event.data.sessionID);
           const result = await tracekit("session.deleted", {{ sessionID: event.data.sessionID,
                                                               cwd: ctx.location.directory }});
           if (result.code !== 0) console.error(result.message);

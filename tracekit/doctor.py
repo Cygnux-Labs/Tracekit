@@ -939,13 +939,27 @@ def _hook_helper(add):
     except (OSError, autospawn.SignerUnavailable):
         return
     pid = hook_helper.pid(d)
+    said = hook_client.listener_program(pid) if pid else None
     other = hook_helper.foreign(d)
+    if other in (None, pid) and said and said[1] and hook_client.is_helper_vector(said[1]) and \
+            not hook_client.is_helper_program(*said):
+        # what the client refuses on: another install's helper answers here, so every call runs its own hook until
+        # it ends. Only when the refused listener IS that holder, or nothing answered: `foreign` first, so a
+        # program on the socket is not hidden behind this WARN (the review of #1346, 12-09 17:23, item 3)
+        add("D-HOOK-HELPER", False, f"pid {pid} runs another install's helper program (root {said[1][-1]}): the "
+            "client refuses it, so every call runs its own hook until that helper ends",
+            f"`tracekit down` stops it, and the next call starts one from this install; {fix}", bad=WARN)
+        return
     if other is not None:
         add("D-HOOK-HELPER", False, f"a process that isn't Tracekit's helper (pid {other}) listens on "
             f"{os.path.join(d, hook_client.SOCK)}: the hook's thin client refuses it and runs the full hook, but what it "
             "answers to a client that doesn't check is not decided or recorded by the signer (a program of yours took "
-            "the socket's path)", f"`tracekit down` removes its socket (it leaves the process running); find out what "
-            f"pid {other} is, and stop it if it is not yours", bad=FAIL)
+            "the socket's path)",
+            # `down` signals only the lock's holder, so which of the two it does here depends on who the listener is
+            ("`tracekit down` stops it, because it holds the helper's lock, and removes its socket"
+             if other == pid else
+             "`tracekit down` removes its socket (it leaves the process running)")
+            + f"; find out what pid {other} is, and stop it if it is not yours", bad=FAIL)
         return
     notes = []
     for name in (hook_client.FALLBACK_NOTE, hook_client.LOG):
@@ -1866,14 +1880,13 @@ def _unsent_spools():
     state files), over every session whose state the runtime dir keeps (none when there is no runtime dir: doctor
     creates nothing). The files are the agent's to write: one that isn't a spool state is skipped."""
     import glob
-    import hashlib
     from .integrations import claude_code
     from .sdk import autospawn
     try:
         run = autospawn.runtime_dir(create=False)
     except OSError:
         return []
-    tag = hashlib.sha256(claude_code.SPOOL.encode()).hexdigest()   # (as claude_code._state names its file)
+    tag = claude_code.SPOOL_TAG   # (as claude_code._spool_base names its file)
     out = []
     for f in sorted(glob.glob(os.path.join(glob.escape(run), f"claude-code-*.{tag}.*.json"))):
         try:

@@ -1254,37 +1254,56 @@ def dev_content_source(purpose="tracekit view", connect=None, say=None, chunk=No
         except (SignerUnavailable, OSError):
             state["client"] = None
         return out
+
+    def close():
+        client = state["client"]
+        state["client"] = None
+        if hasattr(client, "close"):
+            client.close()
+    read.close = close
     return read
 
 
-def store_content_source(data_dir, purpose="tracekit view"):
+def store_content_source(data_dir, purpose="tracekit view", hint=None):
     """dev_content_source for a signer data dir that is not the dev signer's (a `tracekit demo --keep` store): a
-    same-user signer opened over it, which grants this user content_read and serves content_get on a socket in a temp
-    dir, so each read is still one signed content.accessed record in that store. None where there are no Unix sockets."""
+    same-user signer opened over it in content_only mode, granting this user only content_read and serving content_get
+    on a socket in a temp dir, so each read is still one signed content.accessed record in that store without sweeping,
+    finalizing runs, pruning approval files, expiring retained content, or snapshotting. None where there are no Unix
+    sockets."""
     if not hasattr(socket, "AF_UNIX"):   # lean: the dev signer's TCP endpoint (tcp_dev) is not wired here; add it for Windows
         return None
     from .signer import service as svc
     from .transport import answering_hello, hello
     from .transport.unix import UnixServer
     try:
-        service = svc.SignerService(data_dir, isolation="same-user", fsck_every_s=0, content={"retain": True},
-                                    authorize={svc._dev_identity(): sorted(svc.DEFAULT_GRANTS | {svc.CONTENT_READ})})
+        service = svc.SignerService(data_dir, isolation="same-user", fsck_every_s=0,
+                                    authorize={svc._dev_identity(): [svc.CONTENT_READ]}, content_only=True)
     except BlockingIOError:   # the store's own signer is running: it answers content reads (`tracekit view --dev`)
-        command = "tracekit view --dev" if purpose == "tracekit view" else "tracekit report --content"
+        command = hint or ("tracekit view --dev" if purpose == "tracekit view" else "tracekit report --content")
         print(f"{purpose}: a signer is running on {data_dir}, so commands are shown through it: "
               f"use `{command}` with the dev store", file=sys.stderr)
         return None
     d = tempfile.mkdtemp(prefix="tk-view-", dir="/tmp" if os.path.isdir("/tmp") else None)   # macOS caps socket paths
     srv = UnixServer(os.path.join(d, "signer.sock"), answering_hello(service.handle_frame, hello()))
     threading.Thread(target=srv.serve_forever, args=(0.2,), daemon=True).start()
+    read = dev_content_source(purpose, connect=lambda: Client(os.path.join(d, "signer.sock")))
+    close_client = read.close
+    closed = False
 
     def close():
+        nonlocal closed
+        if closed:
+            return
+        closed = True
+        atexit.unregister(close)
+        close_client()
         srv.shutdown()
         srv.server_close()
         service.close()
         shutil.rmtree(d, ignore_errors=True)
     atexit.register(close)
-    return dev_content_source(purpose, connect=lambda: Client(os.path.join(d, "signer.sock")))
+    read.close = close
+    return read
 
 
 def dev_analysis():
@@ -1387,6 +1406,8 @@ class StoreFeed:
             self._mlock.notify_all()
         for t in self.threads:
             t.join()
+        if hasattr(self.content, "close"):
+            self.content.close()
 
     def _watch(self):
         seen = None
@@ -2328,11 +2349,7 @@ def main(argv=None):
         return 2
     try:
         prices = a.prices and Prices.load(a.prices)
-        for model in prices.models if prices else ():   # each entry is priced once now: a bad table fails here
-            if not math.isfinite(prices.cost(model, {"input_tokens": 1, "output_tokens": 1, "cache_read_tokens": 1,
-                                                     "cache_write_tokens": 1})):   # NaN would reach the page's JSON
-                raise ValueError(f"{model}: a price that isn't a finite number")
-    except (OSError, ValueError, TypeError, AttributeError, ArithmeticError) as e:   # "per": 0 divides by zero
+    except (OSError, ValueError) as e:
         print(f"tracekit view: --prices {a.prices}: {e}", file=sys.stderr)
         return 2
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))   # a stop runs atexit too: the temp dirs go

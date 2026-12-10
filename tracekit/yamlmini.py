@@ -4,7 +4,8 @@ tests check both give the same result for the shipped policies).
 Supported: block mappings and lists (indentation), `- key: value` list items, comments,
 single-quoted (backslashes literal, '' for a quote) and double-quoted (JSON escapes) strings,
 plain scalars (true/false/null/~, ints, floats, strings), flow lists `[a, 'b']` and flow mappings `{a: 1, b: [c]}`,
-also split over lines.
+also split over lines. Booleans are YAML 1.1's, as PyYAML reads them: true/false, yes/no and on/off, in values.
+A plain key stays a string (PyYAML makes `on:` the key True): a tool named `on` in a `tools:` map stays `on`.
 Not supported (rejected, not guessed): anchors, tags, block scalars (| >), multi-doc.
 """
 import json
@@ -17,6 +18,9 @@ class YAMLError(ValueError):
 
 _INT = re.compile(r"^[-+]?\d+$")
 _FLOAT = re.compile(r"^[-+]?(\d+\.\d*|\.\d+)([eE][-+]?\d+)?$")
+# YAML 1.1's booleans, the ones PyYAML's safe_load resolves
+_TRUE = {w for v in ("true", "yes", "on") for w in (v, v.capitalize(), v.upper())}
+_FALSE = {w for v in ("false", "no", "off") for w in (v, v.capitalize(), v.upper())}
 
 
 def _strip_comment(line, depth=0):
@@ -93,9 +97,9 @@ def _scalar(tok, lineno):
                 raise YAMLError(f"line {lineno}: a flow mapping item is not `key: value`: {item.strip()[:80]!r}")
             out[kv[0]] = _scalar(kv[1], lineno)
         return out
-    if t in ("true", "True", "TRUE"):
+    if t in _TRUE:
         return True
-    if t in ("false", "False", "FALSE"):
+    if t in _FALSE:
         return False
     if t in ("null", "~", "Null", "NULL"):
         return None
@@ -218,14 +222,11 @@ def _block(lines, i, indent):
     return _map(lines, i, indent)
 
 
-def _map(lines, i, indent, first=None):
+def _map(lines, i, indent):
     out = {}
     while i < len(lines):
         ind, text, n = lines[i]
-        if first is not None:
-            ind, text, n = first
-            first = None
-        elif ind < indent:
+        if ind < indent:
             break
         elif ind > indent:
             raise YAMLError(f"line {n}: unexpected indentation")
@@ -267,34 +268,15 @@ def _list(lines, i, indent):
                 v = None
             out.append(v)
             continue
-        kv = _split_key(rest, n)
-        if kv is not None:
-            item_indent = ind + (len(text) - len(rest))
-            v, i = _map_from_item(lines, i, item_indent, (item_indent, rest, n))
-            out.append(v)
+        if rest == "-" or rest.startswith("- ") or _split_key(rest, n):
+            # a list or mapping that starts on the "- " line: a block at the column it starts in
+            lines[i - 1] = (ind + len(text) - len(rest), rest, n)
+            v, i = _block(lines, i - 1, lines[i - 1][0])
+        elif rest[0] not in "'\"[{" and re.search(r":(\s|$)", rest):   # a mapping whose key _split_key can't read
+            raise YAMLError(f"line {n}: expected 'key: value'")
         else:
-            out.append(_scalar(rest, n))
-    return out, i
-
-
-def _map_from_item(lines, i, indent, first):
-    # the first key sits on the "- " line; the rest are indented to line up with it
-    out = {}
-    ind, text, n = first
-    k, v = _split_key(text, n)
-    if v.strip() == "":
-        if i < len(lines) and lines[i][0] > indent:
-            out[k], i = _block(lines, i, lines[i][0])
-        else:
-            out[k] = None
-    else:
-        out[k] = _scalar(v, n)
-    if i < len(lines) and lines[i][0] == indent and not lines[i][1].startswith("- "):
-        more, i = _map(lines, i, indent)
-        for mk in more:
-            if mk in out:
-                raise YAMLError(f"duplicate key {mk!r}")
-        out.update(more)
+            v = _scalar(rest, n)
+        out.append(v)
     return out, i
 
 
