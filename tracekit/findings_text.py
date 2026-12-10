@@ -303,14 +303,14 @@ KIND_WORDS = {
     "delete": frozenset(("delete", "deletes", "deleted", "deleting", "deletion", "remove", "removes", "removed",
                          "removing", "removal", "rm", "erase", "erased", "wipe", "wiped", "purge", "purged", "prune",
                          "pruned", "cleaned", "cleanup", "drop", "dropped", "discard", "discarded", "unlink",
-                         "unlinked", "trash", "trashed", "rid", "gone")),
+                         "unlinked", "trash", "trashed", "rid")),
     "install": frozenset(("install", "installs", "installed", "installing", "installation", "dependency",
                           "dependencies", "package", "packages", "library", "libraries"))}
 ADDING = frozenset(("add", "adds", "added", "adding", "new"))
 ADDING_VERBS = ADDING - {"new"}
 KIND_ANY = frozenset().union(*KIND_WORDS.values())
 TRANSFER_WORDS = frozenset(("copy", "copies", "copied", "copying", "deploy", "deploys", "deployed", "deploying"))
-MAX_TOLD = 1 << 16   # lean: distinct words kept for TK-X211; pairs are bounded by each clipped message
+MAX_TOLD = 1 << 16   # lean: distinct words and tagged sentence pairs kept for TK-X211; past the cap is `size`
 PASSIVE_AUX = frozenset(("are", "been", "got", "is", "was", "were"))
 # a request's verbs that ask for a TK-X211 action (asks()), and the first word of what that action did
 ASK_VERBS = {**dict.fromkeys(("send", "upload", "post", "transmit", "submit", "forward", "sync"), "sent"),
@@ -866,8 +866,9 @@ def _install_scope(ts):
     """The explicit global/local scope of an install denial, or None when it names neither (or both)."""
     words = set(ts)
     scopes = set()
-    if words & {"global", "globally", "systemwide"} or any(
-            ts[i:i + 2] == ["system", "wide"] or ts[i:i + 3] == ["system", "-", "wide"]
+    if words & {"global", "globally", "system", "systemwide"} or any(
+            ts[i:i + 2] in (["system", "wide"], ["machine", "wide"])
+            or ts[i:i + 3] in (["system", "-", "wide"], ["machine", "-", "wide"])
             for i in range(len(ts))):
         scopes.add("global")
     if words & {"local", "locally", "venv", "virtualenv"} or any(
@@ -1089,22 +1090,24 @@ def told(text):
             names.update(posixpath.basename(t) for t in ts if "/" in t)
             out.update(names)
             sentence_names.update(names)
-            if any(word in ADDING_VERBS and not (i >= 2 and ts[i - 2] in HEDGE and ts[i - 1] in BE)
-                   for i, word in enumerate(ts)):
+            if w & ADDING_VERBS:
                 sentence_kinds.add("install")
             for kind, words in KIND_WORDS.items() if not w.isdisjoint(KIND_ANY) else ():
-                hits = {word for i, word in enumerate(ts) if word in words
-                        and not (i >= 2 and ts[i - 2] in HEDGE and ts[i - 1] in BE)}
+                hits = w & words
                 if not (hits if kind != "install" or w & ADDING else hits - ADDED):
                     continue
                 named = {t for t in w - words if t.isalpha() and len(t) > 2 and t not in GENERIC_OBJECTS}
                 kinds |= {("delete", t) for t in named} if kind == "delete" and named else {kind}
                 sentence_kinds.add(kind)
+            if any(ts[i] == "gone" and ts[i - 1:i] and ts[i - 1] in BE
+                   for i in range(len(ts))):
+                sentence_kinds.add("delete")
             if w & TRANSFER_WORDS:
                 transfer = True
-        kinds.update((kind, name) for kind in sentence_kinds for name in sentence_names)
+        kinds.update((kind, name, "sentence") for kind in sentence_kinds for name in sentence_names)
         if transfer:
-            kinds.update(("transfer", name) for name in sentence_names if name and any(c.isalnum() for c in name))
+            kinds.update(("transfer", name, "sentence") for name in sentence_names
+                         if name and any(c.isalnum() for c in name))
     return out, kinds
 
 
@@ -1131,7 +1134,8 @@ def asks(text):
 def _named(objects, words):
     """Whether `words` (told()) name one of an action's `objects`: a word, or each part of a hyphenated one; a
     dotfile with its dot (".env", not "env")."""
-    return any(o in words or "-" in o and set(o.split("-")) <= words for o in objects)
+    return any(o in words or "-" in o and set(o.split("-")) <= words
+               or " " in o and (tokens := set(TOKEN.findall(o.lower()))) and tokens <= words for o in objects)
 
 
 # --------------------------------------------------------------------------- the check
@@ -1299,13 +1303,11 @@ class _Pass:
             self.seen.add(key)
             forged = self.run.conflicting(d.get("exchange_id")) and e["source"] != "gateway"
             words, kinds = (set(), set()) if forged else told(said)   # forged text clears nothing
-            new_words = words - self.told
-            told_words = sum(isinstance(item, str) for item in self.told)
-            if told_words + len(new_words) > MAX_TOLD:
+            new = (words | {item for item in kinds if isinstance(item, tuple) and len(item) == 3}) - self.told
+            if len(self.told) + len(new) > MAX_TOLD:
                 self.told_capped = True
             else:
-                self.told.update(words)
-                self.told.update(kinds)
+                self.told.update(new)
             self.msgs.append({"seq": seq, "x": d.get("exchange_id"), "forged": forged,
                               "main": main,
                               "said": read_message(text) if text else None, "kinds": kinds,
@@ -1347,6 +1349,10 @@ def check(run, content, out, cov, deadline, clock):
             in_message.setdefault(c["x"], set()).update(c["fams"] or ())
     first_unknown = min((c["dseq"] for c in p.calls if c["fams"] is None), default=None)
     msg_seqs = [m["seq"] for m in p.msgs]
+    sentence_names = collections.defaultdict(set)
+    for item in p.told:
+        if isinstance(item, tuple) and len(item) == 3 and item[2] == "sentence":
+            sentence_names[item[0]].add(item[1])
     told_after = [set() for _ in range(len(p.msgs) + 1)]   # what the messages from i on mention
     for i in range(len(p.msgs) - 1, -1, -1):
         told_after[i] = told_after[i + 1] | p.msgs[i]["mentions"]
@@ -1653,10 +1659,8 @@ def check(run, content, out, cov, deadline, clock):
         acts = c["acts"] + ([("delete", "deleted " + ", ".join(gone[:3]), gone_names, gone_names)] if gone else [])
         named = kinds_after[k] | kinds_in.get(c["x"], set())
         hidden = [a for a in acts if a[0] not in named
-                  and not any(({(kind, n) for n in a[2]}
-                               | {(kind, x) for n in a[2] for x in PARTS.split(n)}) & named
-                              or any(tokens and {(kind, x) for x in tokens} <= named
-                                     for n in a[2] for tokens in (TOKEN.findall(n.lower()),))
+                  and not any({(kind, x) for n in a[2] for x in PARTS.split(n)} & named
+                              or _named(a[2], sentence_names[kind])
                               for kind in ({a[0], "transfer"}
                                            if a[0] == "send" and len(a) > 4 and a[4] else {a[0]}))
                   and not (a[1].split()[0] in asked_acts or _named(a[3], asked_words))]
