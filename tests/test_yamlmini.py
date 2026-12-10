@@ -242,6 +242,9 @@ class WithoutPyYAML(unittest.TestCase):
                          {"a": False, "b": [True, False], "c": True, "d": "no", "e": "nope"})
         with mock.patch.dict("sys.modules", {"yaml": None}):
             self.assertEqual(yamlmini.load_any("show_reasoning: no\n"), {"show_reasoning": False})
+        # keys are not values: a plain key stays a string, where PyYAML would make `on:` the key True
+        self.assertEqual(yamlmini.loads("tools:\n  on: shell\n  no: fs\n  True: http\n  yes: {off: 1}\n"),
+                         {"tools": {"on": "shell", "no": "fs", "True": "http", "yes": {"off": 1}}})
 
     def test_malformed_text_is_a_yaml_error_with_pyyaml_and_without(self):
         for modules in ({}, {"yaml": None}):

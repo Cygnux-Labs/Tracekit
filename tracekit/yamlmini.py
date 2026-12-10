@@ -4,7 +4,8 @@ tests check both give the same result for the shipped policies).
 Supported: block mappings and lists (indentation), `- key: value` list items, comments,
 single-quoted (backslashes literal, '' for a quote) and double-quoted (JSON escapes) strings,
 plain scalars (true/false/null/~, ints, floats, strings), flow lists `[a, 'b']` and flow mappings `{a: 1, b: [c]}`,
-also split over lines. Booleans are YAML 1.1's, as PyYAML reads them: true/false, yes/no and on/off.
+also split over lines. Booleans are YAML 1.1's, as PyYAML reads them: true/false, yes/no and on/off, in values.
+A plain key stays a string (PyYAML makes `on:` the key True): a tool named `on` in a `tools:` map stays `on`.
 Not supported (rejected, not guessed): anchors, tags, block scalars (| >), multi-doc.
 """
 import json

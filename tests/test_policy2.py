@@ -113,6 +113,19 @@ class Compile(unittest.TestCase):
                        "rule C: duplicate id", "rule C: pattern: "):
             self.assertIn(needle, text)
 
+    def test_an_unquoted_yes_no_on_off_where_text_belongs_names_the_fix(self):
+        """The policy reader takes yes/no/on/off as booleans, as PyYAML does: the error says to quote the word."""
+        for text, needle in (("deny:\n  - {id: A, pattern: no}\n", "quote it: pattern: 'no'"),
+                             ("deny:\n  - {id: off, pattern: x}\n", "quote it: id: 'no'"),
+                             ("flag:\n  - {id: A, pattern: x, reason: yes}\n", "reason must be a string (an unquoted yes, on or true"),
+                             ("untrusted: [http, on]\n", "quote it: untrusted: ['yes']"),
+                             ("handoffs: [No]\n", "quote it: handoffs: ['no']"),
+                             ("explains:\n  - {tool: x, hosts: [off]}\n", "quote it: hosts: ['no']")):
+            with self.subTest(text=text):
+                self.assertIn(needle, "\n".join(self.errors("version: v\n" + text)))
+        self.assertEqual(self.errors("version: v\ndeny:\n  - {id: A, pattern: 'no'}\nuntrusted: ['on']\n"), [])
+        self.assertNotIn("quote it", "\n".join(self.errors("version: v\ndeny:\n  - {id: A, pattern: 3}\n")))
+
     def test_lint_refuses_an_id_the_engine_or_the_signer_gives_a_decision(self):
         # a flag rule named TK-CONSTRAINT kept a broken live constraint from holding the call (the signer saw the id);
         # TK-HOOK-BLOCKED is tracekit audit's (#730): a pack rule with that id would mix up audit's reason for it
