@@ -209,6 +209,28 @@ class Compile(unittest.TestCase):
             self.assertEqual(pc.build(os.path.join(moved, "browser.yaml"))[1], [])
         lint.assert_called_once()
 
+    def test_the_fallback_compiles_a_policy_pattern_at_its_first_match_and_denies_one_it_cannot(self):
+        # issue 769: compiling every pattern was most of a signer's start on the fallback; a call reaches few of them
+        pol, errors = pc.build(self.write("p.yaml", "tools:\n  Bash: shell\nflag:\n"
+                                          "  - {id: F, class: shell, pattern: 'rm -rf'}\n"))
+        self.assertEqual(errors, [])
+        e = Engine(pol, "regex")
+        later = [x for _, r, _, x, *_ in e.rules if r["id"] == "F"][0]
+        self.assertIsInstance(later, engine._Later)
+        self.assertIsNone(later._c)
+        self.assertEqual(e.decide("Bash", {"command": "ls"})["verdict"], "allow")   # its prefilter passes over it
+        self.assertIsNone(later._c)
+        real = regex.compile
+        with mock.patch.object(regex, "compile", side_effect=lambda p, *a, **k: (_ for _ in ()).throw(
+                regex.error("no")) if "rm" in p else real(p, *a, **k)):
+            d = Engine(pol, "regex").decide("Bash", {"command": "rm -rf build"})
+        self.assertEqual((d["verdict"], d["rule_ids"]), ("deny", ["F"]))
+        self.assertEqual(e.decide("Bash", {"command": "rm -rf build"})["verdict"], "flag")
+        self.assertIsNotNone(later._c)
+        if HAVE_RE2:
+            self.assertNotIsInstance([x for _, r, _, x, *_ in Engine(pol, "re2").rules if r["id"] == "F"][0],
+                                     engine._Later)
+
     def test_oversize_is_ask_or_deny_and_inherited(self):
         self.assertIn("oversize must be ask or deny", "\n".join(self.errors("oversize: flag\n")))
         self.assertNotIn("oversize must be", "\n".join(self.errors("oversize: deny\n")))

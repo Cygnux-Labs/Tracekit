@@ -273,6 +273,40 @@ def _has_non_quant_digit(pattern):
 _WIDE_RX_CACHE = {}
 
 
+class UncompiledPattern(TimeoutError):
+    """A policy pattern the fallback engine couldn't compile at its first match: decide denies on it, as on a match
+    out of time (a TimeoutError). The lint compiles each pattern of a policy as the fallback does before a signer
+    starts on it (compile._lint_pattern; a bundled pack's in its release test), so this is for what it doesn't
+    see: a pattern a rule's pattern is wrapped or split into (unless_cli's commands, _search_parts)."""
+
+
+class _Later:
+    """A fallback pattern compiled on its first use (Engine): compiled(), or used as the compiled pattern."""
+    __slots__ = ("_args", "_c")
+
+    def __init__(self, compile_, *args):
+        self._args, self._c = (compile_, args), None
+
+    def compiled(self):
+        c = self._c
+        if c is None:
+            compile_, args = self._args
+            try:
+                c = self._c = compile_(*args)
+            except Exception as e:
+                raise UncompiledPattern(f"the fallback engine can't compile policy pattern {args[0]!r} "
+                                        f"({type(e).__name__}: {e})") from None
+        return c
+
+    def search(self, *a, **k):
+        return self.compiled().search(*a, **k)
+
+    def fullmatch(self, *a, **k):
+        return self.compiled().fullmatch(*a, **k)
+
+    def __getattr__(self, name):   # flags, pattern, groups: as the compiled pattern's
+        return getattr(self.compiled(), name)
+
 def _backend(name):
     """Return (engine id, compile(pattern, anycase=False, given=False), match(compiled, text, full, deadline)); only the
     fallback uses the deadline: [seconds left] of the 1 s (REGEX_TIMEOUT_S) its regex matches of one decision (or bounds
@@ -299,6 +333,8 @@ def _backend(name):
     ignorecase = int(regex.IGNORECASE)
 
     def match(c, s, full, deadline):
+        if type(c) is _Later:
+            c = c.compiled()
         if deadline[0] <= 0:   # spent: a tiny match could finish inside any floor, so the outcome would vary by machine
             raise TimeoutError("the fallback's 1 s for this decision is spent")
         start = time.perf_counter()
@@ -324,7 +360,9 @@ class Engine:
         self.policy, self.policy_hash = policy, policy_hash(policy)
         self.tool_class = functools.lru_cache(maxsize=1024)(self.tool_class)   # a glob scan per call otherwise
         self.engine, self._compile, self._match = _backend(backend)
-        compile_ = self._compile
+        # the fallback compiles the policy's own patterns on their first match (issue 769: compiling them all took
+        # most of a signer's start on it, and a call reaches few of them); RE2's compile is cheap and stays here
+        compile_ = self._compile if self.engine.startswith("re2@") else functools.partial(_Later, self._compile)
         # each rule's prefilters (compile.literals), of its pattern and of its tool pattern: a subject or a tool name
         # holding none of its strings is not searched, nor a long subject that holds a string of each set of none of
         # the pattern's alternatives (compile.requirements); on the fallback engine a rule is also skipped when the
