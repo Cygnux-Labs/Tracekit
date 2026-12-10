@@ -1577,6 +1577,16 @@ class PiTools(unittest.TestCase):
         call = text.split('pi.on("tool_call"', 1)[1].split('pi.on("tool_result"', 1)[0]
         self.assertRegex(call, r"if \(answer\.code !== 0\) \{[^}]*block: true")
 
+    def test_config_path_follows_pi_coding_agent_dir(self):
+        # Pi reads $PI_CODING_AGENT_DIR, ~ expanded, in place of ~/.pi/agent; a project's and another home's are kept
+        with mock.patch.dict(os.environ, {"PI_CODING_AGENT_DIR": os.path.join("~", "pa"), "HOME": os.path.abspath("h"),
+                                          "USERPROFILE": os.path.abspath("h")}):
+            self.assertEqual(agent_hooks.config_path("pi"), os.path.abspath(os.path.join("h", "pa", "extensions",
+                                                                                         "tracekit.ts")))
+            self.assertEqual(agent_hooks.config_path("pi", "p"), os.path.join("p", ".pi", "extensions", "tracekit.ts"))
+            self.assertEqual(agent_hooks.config_path("pi", None, "o"),
+                             os.path.join("o", ".pi", "agent", "extensions", "tracekit.ts"))
+
     def test_install_upgrade_uninstall_and_collision(self):
         from tracekit.install import SettingsError
         d = tempfile.mkdtemp()

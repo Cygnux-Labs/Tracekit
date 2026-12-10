@@ -810,22 +810,23 @@ def _dev_signer():
 # is USERPROFILE on Windows
 USER_ENV = ("USERPROFILE" if os.name == "nt" else "HOME", "CLAUDE_CONFIG_DIR", "TRACEKIT_CLIENT_HOME", "CODEX_HOME",
             "XDG_CONFIG_HOME", "CRUSH_GLOBAL_CONFIG", "COPILOT_HOME", "CODEBUDDY_CONFIG_DIR", "QWEN_HOME",
-            "INTERPRETER_HOME")
+            "INTERPRETER_HOME", "PI_CODING_AGENT_DIR")
 
 
 def _user_hook_files():
     """(the realpaths of the user's own hook files, the USER_ENV variables set to a relative path). A file such a
     variable places resolves against doctor's working directory, so it isn't counted as the user's (the XDG spec says
-    to ignore a relative XDG_CONFIG_HOME, and Codex, Qwen Code and Open Interpreter resolve a relative CODEX_HOME,
-    QWEN_HOME or INTERPRETER_HOME against their own directory)."""
+    to ignore a relative XDG_CONFIG_HOME, and Codex, Qwen Code, Open Interpreter and Pi resolve a relative CODEX_HOME,
+    QWEN_HOME, INTERPRETER_HOME or PI_CODING_AGENT_DIR against their own directory)."""
     from . import agent_hooks
-    relative = [k for k in USER_ENV if os.environ.get(k) and not os.path.isabs(
-        os.path.expanduser(os.environ[k]) if k == "QWEN_HOME" else os.environ[k])]   # Qwen Code expands ~
+    relative = [k for k in USER_ENV if os.environ.get(k) and not os.path.isabs(   # Qwen Code and Pi expand ~
+        os.path.expanduser(os.environ[k]) if k in ("QWEN_HOME", "PI_CODING_AGENT_DIR") else os.environ[k])]
     record = os.environ.get("TRACEKIT_CLIENT_HOME") or os.path.expanduser("~")   # init's record is under it
     paths = [install.user_settings(), os.path.join(os.path.expanduser("~"), ".claude", "settings.json"),
              *(install.user_settings_all() if os.path.isabs(record) else ()),   # + the absolute paths it records
              *(agent_hooks.config_path(h) for h in agent_hooks.HARNESSES   # it resolves CODEX_HOME itself
-               if {"codex": "CODEX_HOME", "qwen": "QWEN_HOME", "interpreter": "INTERPRETER_HOME"}.get(h)
+               if {"codex": "CODEX_HOME", "qwen": "QWEN_HOME", "interpreter": "INTERPRETER_HOME",
+                   "pi": "PI_CODING_AGENT_DIR"}.get(h)
                not in relative)]
     return {os.path.realpath(p) for p in paths if os.path.isabs(p)}, relative
 

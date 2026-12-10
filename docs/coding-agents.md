@@ -957,7 +957,7 @@ Pi support is experimental: recorded and tested against Pi 1.8.0 on native Windo
 (qwen3.5:9b on Ollama) ([limits](limits.md)).
 
 ```bash
-tracekit init --dev --v2 --agent pi              # ~/.pi/agent/extensions/tracekit.ts
+tracekit init --dev --v2 --agent pi              # ~/.pi/agent/extensions/tracekit.ts ($PI_CODING_AGENT_DIR/extensions/ when it is set)
 tracekit init --dev --v2 --agent pi --project    # .pi/extensions/tracekit.ts (loads once the project is trusted)
 tracekit uninstall --agent pi                    # removes Tracekit's extension
 ```
@@ -975,8 +975,11 @@ warning in Pi and never stops it.
 **What is recorded.** The session's id (`ctx.sessionManager.getSessionId()`) is the run and its file the transcript
 Tracekit hashes; `session_shutdown` (quit, `/new`, `/resume`, `/fork`, `/reload`) ends the run. `toolCallId` pairs a
 call with its result (a model's parallel calls may finish in any order), and a result with `isError` is recorded as a
-failed outcome; Pi sends no `tool_result` for a call it blocked. `bash` is `Bash`; `read`, `write`
-and `edit` are `Read`, `Write` and `Edit` on their `path`; `grep`, `find` and `ls` are `Grep`, `Glob` and `LS` on
+failed outcome; Pi sends no `tool_result` for a call it blocked. An id the signer doesn't take (an OpenAI Responses
+provider's `<call id>|<item id>`, a `codemode` script's call's `<codemode call id>/<n>`) is recorded as `pi-` and its
+SHA-256, the same for the call and its result. `bash` is `Bash`; `read`, `write` and `edit` are `Read`, `Write` and
+`Edit` on their `path` (an edit's `edits[].oldText` and `newText` are read as an `Edit`'s `old_string` and
+`new_string`, so the rules on written text, such as `TK-A061`'s, read them); `grep`, `find` and `ls` are `Grep`, `Glob` and `LS` on
 theirs (the session's folder when it is left out). A path is resolved as Pi resolves it: one leading `@` dropped,
 Unicode spaces read as spaces, `~` and a `file://` URL expanded, Git Bash's `/c/...` read as `C:\...` on Windows, then
 against the session's folder. MCP tools reach the hook as `mcp__<server>__<tool>`, under that name. A `codemode`

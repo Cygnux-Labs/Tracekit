@@ -5617,7 +5617,7 @@
       }
     }
   },
-  "policy_hash": "sha256:bc43f0ea83bf29ffef7beaf53e7433e28a81489ed33b188142094b6d5197a515",
+  "policy_hash": "sha256:bea3d335f57c0b473e281147ff753094b125e5e53c4651449f8998067638afa8",
   "regressions": [],
   "rewrite_missed": [],
   "rewritten_cases": 835,

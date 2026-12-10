@@ -917,6 +917,16 @@ def _pi_path(path, cwd):
     return _openclaw_path(path, cwd, file_input=False, decode_url=path.startswith("file://"))
 
 
+def _pi_id(tid):
+    """Pi's toolCallId as an id the signer takes. An OpenAI Responses provider's is `<call id>|<item id>` and a codemode
+    script's call's `<codemode call id>/<n>`, which it refuses: such an id is `pi-` and its SHA-256, the same for the
+    call and its result, so they still pair."""
+    from .integrations.claude_code import ID
+    if not isinstance(tid, str) or ID.fullmatch(tid):
+        return tid
+    return "pi-" + hashlib.sha256(tid.encode()).hexdigest()[:32]
+
+
 def _pi_text(result):
     """The text of a Pi tool result's content blocks ({type: "text", text})."""
     content = result.get("content") if isinstance(result, dict) else None
@@ -1289,6 +1299,12 @@ def tool(harness, name, ti, *, cwd=None, code_mode=False):
             raw = ti.get("path")
             path = _pi_path("." if raw is None and name in ("grep", "find", "ls") else raw, cwd)
             ti["paths"], ti["file_path"] = [path] if path else [], path
+        if name == "edit" and isinstance(ti.get("edits"), list):
+            # the edits' texts under Claude Code's names, which the rules on written text read (TK-A061). tool_call
+            # comes after Pi's prepareArguments, so edits is the list it runs, whatever shape the model sent
+            edits = [e for e in ti["edits"] if isinstance(e, dict)]
+            for theirs, ours in (("oldText", "old_string"), ("newText", "new_string")):
+                ti[ours] = "\n".join(e[theirs] for e in edits if isinstance(e.get(theirs), str))
         return PI_TOOLS.get(name, name), ti
     if harness == "openclaw":
         action = ti.get("action")
@@ -1694,7 +1710,7 @@ def normalise(harness, p):
             out["hook_event_name"] = "PreToolUse" if ev == "tool_call" else "PostToolUse"
             out["tool_name"], out["tool_input"] = tool(harness, p.get("tool_name") or "?", p.get("tool_input"),
                                                        cwd=p.get("cwd"))
-            out["tool_use_id"] = p.get("tool_use_id")
+            out["tool_use_id"] = _pi_id(p.get("tool_use_id"))
             if ev == "tool_result":
                 out["tool_response"] = p.get("tool_response")
                 if p.get("is_error") is True:
@@ -2639,9 +2655,12 @@ def config_path(harness, project=None, home=None):
             # Kiro CLI runs every hook file in a project's .kiro/hooks, and in ~/.kiro/hooks from CLI V3: Tracekit's is
             # a file of its own there
             "kiro": os.path.join(base, ".kiro", "hooks", "tracekit.json"),
-            # Pi loads ~/.pi/agent/extensions/*.ts, and a trusted project's .pi/extensions/*.ts (docs/extensions.md)
+            # Pi loads ~/.pi/agent/extensions/*.ts, and a trusted project's .pi/extensions/*.ts (docs/extensions.md);
+            # $PI_CODING_AGENT_DIR, ~ expanded, in place of ~/.pi/agent when it is set (config.ts getAgentDir)
             "pi": os.path.join(base, ".pi", "extensions", "tracekit.ts") if project else
-                  os.path.join(base, ".pi", "agent", "extensions", "tracekit.ts")}[harness]
+                  os.path.join(os.path.abspath(os.path.expanduser(os.environ["PI_CODING_AGENT_DIR"]))
+                               if not home and os.environ.get("PI_CODING_AGENT_DIR") else
+                               os.path.join(base, ".pi", "agent"), "extensions", "tracekit.ts")}[harness]
 
 
 CODEX_SUMMARY = "model_reasoning_summary"   # Codex's reasoning.summary for the Responses API: auto|concise|detailed|none

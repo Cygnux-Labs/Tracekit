@@ -43,6 +43,14 @@ CODEX_DENY = 0 if os.name == "nt" else 2   # agent_hooks._exit: a blocked Codex 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "harness")
 
 
+def node_strips_types():
+    """Whether Node runs TypeScript with --experimental-strip-types (22.6 or later), as Pi's extension needs."""
+    if not shutil.which("node"):
+        return False
+    p = subprocess.run(["node", "--experimental-strip-types", "-e", ""], capture_output=True, timeout=60)
+    return p.returncode == 0
+
+
 def cases(harness):
     with open(os.path.join(DATA, harness + ".json"), encoding="utf-8") as f:
         return json.load(f)
@@ -373,6 +381,23 @@ class Mapping(HarnessCase):
         # Pi sessions with a live model (qwen3.5:9b on Ollama); the folder and home replaced by C:\work\pi-rec and
         # C:\Users\user
         self.check("pi")
+
+    def test_pi_call_ids_the_signer_refuses_are_one_it_takes_for_the_call_and_its_result(self):
+        # Pi 1.8.0 names an OpenAI Responses provider's call `<call id>|<item id>` (openai-responses-shared.ts) and a
+        # codemode script's call `<codemode call id>/<n>` (nested-tool-calls.ts); an id the signer takes is kept
+        base = {"session_id": "s-1", "cwd": "/w", "tool_name": "bash", "tool_input": {"command": "ls"}}
+        result = dict(base, hook_event_name="tool_result", tool_response={"content": []}, is_error=False)
+        for tid in ("call_abc123|fc_68a1b2c3", "call_abc123/0"):
+            with self.subTest(tid=tid):
+                code, out, err = self.hook("pi", dict(base, hook_event_name="tool_call", tool_use_id=tid))
+                self.assertEqual(code, 0, err)
+                sent = self.sent[-1]["tool_call_id"]
+                self.assertRegex(sent, r"^pi-[0-9a-f]{32}$")
+                self.assertEqual(agent_hooks.normalise("pi", dict(result, tool_use_id=tid))["tool_use_id"], sent)
+                self.assertEqual(self.hook("pi", dict(result, tool_use_id=tid))[0], 0)
+        self.assertNotEqual(*(agent_hooks.normalise("pi", dict(result, tool_use_id=t))["tool_use_id"]
+                              for t in ("call_abc123|fc_1", "call_abc123|fc_2")))
+        self.assertEqual(agent_hooks.normalise("pi", dict(result, tool_use_id="call_0_1"))["tool_use_id"], "call_0_1")
 
     def test_openclaw_denies_calls_it_cant_decide_before_the_signer(self):
         # a call that sends nothing Tracekit decides it on, and typed text a line editor would act on, is denied in
@@ -2577,7 +2602,7 @@ assert.equal(await hooks.after_tool_call(event, context), undefined);
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("ENOENT", p.stderr)
 
-    @unittest.skipUnless(shutil.which("node"), "runs the installed Pi extension under Node")
+    @unittest.skipUnless(node_strips_types(), "runs the installed Pi extension under Node 22.6 or later")
     def test_pi_extension_sends_each_event_and_blocks_unless_the_hook_exits_zero(self):
         d = ac.tmpdir(self)
         path, log = os.path.join(d, "extensions", "tracekit.ts"), os.path.join(d, "calls.jsonl")
@@ -2624,7 +2649,7 @@ assert.deepEqual(notices, []);
                                       tool_response={"content": [{"type": "text", "text": "x"}]}))
         self.assertEqual(end, dict(session, hook_event_name="session_shutdown", reason="quit"))
 
-    @unittest.skipUnless(shutil.which("node"), "runs the installed Pi extension under Node")
+    @unittest.skipUnless(node_strips_types(), "runs the installed Pi extension under Node 22.6 or later")
     def test_pi_blocks_only_the_tool_call_when_its_hook_cannot_start(self):
         d = ac.tmpdir(self)
         path = os.path.join(d, "extensions", "tracekit.ts")
