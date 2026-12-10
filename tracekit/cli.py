@@ -482,7 +482,7 @@ def _parser():
     p.add_argument("rest", nargs=argparse.REMAINDER)
     p = sub.add_parser("proof", help="graded card of what one or more verified v2 runs did, for a pull request: ask, "
                        "scope, tests, people, record, policy; a packet a reviewer's CI verifies on its own "
-                       "(--commits, --packet-out, --packet, --fail-on, --junit)",
+                       "(--commits, --packet-out, --packet, --note-out, --note, --fail-on, --junit)",
                        add_help=False)
     p.add_argument("rest", nargs=argparse.REMAINDER)
     p = sub.add_parser("report", help="what the agents did this week, on one page, from the v2 signer's store: runs, "

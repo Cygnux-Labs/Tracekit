@@ -11,7 +11,7 @@ Using 1.4.x? Its viewer, as it was then, is on [Viewer 1.4](viewer-1.4.md).
 | `tracekit view --why DIR` | why logs alone, each run's events on the tape |
 | `tracekit view --ledger [HOME]`, `tracekit view --bundle FILE` | the v1 ledger (`tracekitd`), or a v1 bundle once it verifies; loopback only |
 | `tracekit view --config signer.yaml` with `view.logs` | every log of a central deployment ([below](#central-viewer)) |
-| `tracekit proof` (`--run`, `--commits`, `--packet-out`, `--packet`, `--fail-on`, `--junit`) | not a page: a graded card of what one or more runs did, for a pull request, that a reviewer's CI can verify on its own ([below](#proof-on-a-pull-request), [proof](proof.md)) |
+| `tracekit proof` (`--run`, `--commits`, `--packet-out`, `--packet`, `--note-out`, `--note`, `--notes-ref`, `--fail-on`, `--junit`) | not a page: a graded card of what one or more runs did, for a pull request, that a reviewer's CI can verify on its own ([below](#proof-on-a-pull-request), [proof](proof.md)) |
 | `tracekit report` (`--dev`, `--config signer.yaml`, `--data-dir DIR`) | not a page: a week of the signer's store as plain text or JSON ([below](#weekly-report)) |
 | `tracekit diff RUN_A RUN_B` (`--dev`, `--config signer.yaml`, `--data-dir DIR`) | not a page: side-by-side comparison of two verified runs from the store ([below](#comparing-two-runs)) |
 | `tracekit tips` (`--dev`, `--data-dir DIR`) | not a page: the TIPS page's tips as plain text or JSON ([below](#tracekit-tips)) |
@@ -1083,13 +1083,16 @@ at the end), the files it changed (from `workspace.effect`), the outcome of test
 from the text checks in `tracekit analyze --v2`, and separate verification commands for the reviewer and the author.
 Under the first line it grades six findings (Ask, Scope, Tests, People, Record, Policy), each `present`, `partial`,
 `missing` or `inconclusive` with a confidence and the record seqs it rests on; `--fail-on` turns them into an exit code,
-`--junit FILE` into JUnit XML, and `--packet-out` into a packet a reviewer's CI verifies without trusting the author.
+`--junit FILE` into JUnit XML, and `--packet-out` or `--note-out` into a packet (in a directory or a git note under
+`refs/notes/tracekit`) that a reviewer's CI verifies without trusting the author.
 That workflow, and the Action's proof mode, are on the [proof page](proof.md).
 
 ```bash
 tracekit proof                                          # the dev signer's last finished run
 tracekit proof --commits origin/main..HEAD --packet-out .tracekit/packet   # also write the reviewer's packet
 tracekit proof --packet .tracekit/packet --trust trust.json --commits origin/main..HEAD   # reviewer side, offline
+tracekit proof --commits origin/main..HEAD --note-out   # attach the packet as a git note on HEAD
+tracekit proof --note --trust trust.json --commits origin/main..HEAD       # verify the git note, offline
 tracekit proof --commits origin/main..HEAD --fail-on partial --junit proof.xml            # a gate and a JUnit file
 tracekit proof <run_id>                                 # positional RUN_ID (or repeatable --run)
 tracekit proof --commits origin/main..HEAD --out run.tkb > proof.md  # match one verified run to PR commits locally

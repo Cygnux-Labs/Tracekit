@@ -1,5 +1,6 @@
 """`tracekit proof`: verified Markdown summary of one or more v2 runs for a pull request.
 python3 -m pytest tests/test_proof.py -q"""
+import base64
 import contextlib
 import hashlib
 import io
@@ -9,11 +10,13 @@ import re
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import zipfile
 from unittest import mock
 from xml.etree import ElementTree
 
@@ -2884,6 +2887,300 @@ class ProofTest(unittest.TestCase):
         self.assertEqual(_run_cli([*base, "--run", "nope"])[0], 2)
         self.assertEqual(_run_cli([*base, "--fail-on", "sometimes"])[0], 2)
         self.assertEqual(_run_cli([*base, "--run", stale, "--fail-on", "never"])[0], 0)
+
+    def _git_in(self, repo, *args, stdin=None):
+        env = {**os.environ, "GIT_AUTHOR_NAME": "Demo", "GIT_AUTHOR_EMAIL": "demo@example.invalid",
+               "GIT_COMMITTER_NAME": "Demo", "GIT_COMMITTER_EMAIL": "demo@example.invalid"}
+        proc = subprocess.run(["git", *args], cwd=repo, env=env, input=stdin, capture_output=True, check=False)
+        self.assertEqual(proc.returncode, 0, f"git {' '.join(args)} failed: {proc.stderr.decode('utf-8', 'replace')}")
+        return proc.stdout
+
+    def _attach_raw_note(self, repo, commit, raw_bytes, ref="refs/notes/tracekit"):
+        oid = self._git_in(repo, "hash-object", "-w", "--stdin", stdin=raw_bytes).decode().strip()
+        self._git_in(repo, "notes", f"--ref={ref}", "add", "-f", "-C", oid, commit)
+
+    def _note_session(self, open_prompts=False, steps=None, files=("calc.py", "test_calc.py"), notes_ref=None):
+        """A PR session with both a git note and a reference packet dir: (repo, rng, sha, trust, packet_dir)."""
+        repo, rng, sha = self._pr(*files)
+        self._git_in(repo, "config", "user.name", "Demo")
+        self._git_in(repo, "config", "user.email", "demo@example.invalid")
+        self._record_session(prompt=self.PROMPT, steps=self._pr_steps(sha, steps or self._happy_steps()[:-1]),
+                             final_text="Fixed.")
+        packet_dir = os.path.join(self.root, f"packet-{sha[:8]}")
+        proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect,
+                    packet_out=packet_dir, open_prompts=open_prompts)
+        proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect,
+                    note_out=True, notes_ref=notes_ref, open_prompts=open_prompts)
+        trust = view.write_trust(os.path.join(self.root, f"pin-{sha[:8]}.json"), view.store_trust(self.cfg)[0])
+        return repo, rng, sha, trust, packet_dir
+
+    def test_git_note_round_trip_through_bare_remote_matches_packet_card(self):
+        repo, rng, sha, trust, packet_dir = self._note_session()
+        # No files added to the repository tree.
+        self.assertEqual(self._git_in(repo, "status", "--porcelain"), b"")
+
+        # Push branches and refs/notes/tracekit to a local bare remote.
+        bare = os.path.join(self.root, "remote.git")
+        self._git_in(self.root, "init", "--bare", bare)
+        self._git_in(repo, "remote", "add", "origin", bare)
+        self._git_in(repo, "push", "origin", "main", "feat/pr", "refs/notes/tracekit")
+
+        # Clean clone does not fetch notes by default -> FAILED card, exit 1 (even under --fail-on never).
+        clone = os.path.join(self.root, "clone")
+        self._git_in(self.root, "clone", "--branch", "feat/pr", bare, clone)
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(clone)
+            code, md_missing, err = _run_cli(["proof", "--note", "--trust", trust, "--commits", "origin/main..HEAD",
+                                              "--fail-on", "never"])
+            self.assertEqual(code, 1, err)
+            self.assertIn("note not backed by a verified run", md_missing)
+            self.assertIn("refs/notes/tracekit", md_missing)
+            self.assertNotIn("**Findings**", md_missing)
+
+            # Fetch notes ref and verify offline -> identical card to --packet, exit 0.
+            self._git_in(clone, "fetch", "origin", "+refs/notes/tracekit:refs/notes/tracekit")
+            junit_out = os.path.join(self.root, "note-proof.xml")
+            code, md_note, err = _run_cli(["proof", "--note", "--trust", trust, "--commits", "origin/main..HEAD",
+                                           "--junit", junit_out])
+            self.assertEqual(code, 0, err)
+            packet_doc = proof.build_from_packet(packet_dir, trust, commits=[rng], repo_dir=repo)
+            self.assertEqual(md_note.strip(), proof.markdown(packet_doc).strip())
+            suite = ElementTree.parse(junit_out).getroot()
+            self.assertEqual((suite.get("tests"), suite.get("failures")), ("6", "0"))
+        finally:
+            os.chdir(old_cwd)
+
+        # Custom --notes-ref and --open-prompts also round-trip cleanly alongside the default ref.
+        proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect,
+                    note_out=True, notes_ref="custom/proof", open_prompts=True)
+        doc2 = proof.build_from_note(trust, commits=[rng], notes_ref="refs/notes/custom/proof", repo_dir=repo)
+        self.assertEqual(doc2["runs"][0]["verdict"], "verified")
+        self.assertIn(f"**Asked:** `{self.PROMPT}`", proof.markdown(doc2))
+        self.assertEqual(doc2["note"]["ref"], "refs/notes/custom/proof")
+
+    def test_note_out_refuses_to_overwrite_existing_note_until_removed(self):
+        repo, rng, sha, _, _ = self._note_session()
+        with self.assertRaisesRegex(ValueError, rf"already has a note.*git notes --ref=tracekit remove {sha[:12]}"):
+            proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, note_out=True)
+        self._git_in(repo, "notes", "--ref=tracekit", "remove", sha)
+        proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, note_out=True)
+
+    def test_forged_and_misplaced_notes_fail_closed_and_grade_nothing(self):
+        repo, rng, sha, trust, _ = self._note_session()
+        orig_raw = self._git_in(repo, "notes", "--ref=tracekit", "show", sha)
+        orig_env = json.loads(orig_raw.decode("utf-8"))
+        orig_zip = base64.b64decode(orig_env["packet"])
+
+        # 1. No note on the PR head commit (notes ref exists on another commit).
+        self._git_in(repo, "notes", "--ref=tracekit", "remove", sha)
+        self._attach_raw_note(repo, self._git_in(repo, "rev-parse", "main").decode().strip(), orig_raw)
+        doc_no_note = proof.build_from_note(trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(doc_no_note["runs"][0]["verdict"], "failed")
+        self.assertIn("note not backed by a verified run", doc_no_note["runs"][0]["failure"])
+        self.assertIn("no note on commit", doc_no_note["runs"][0]["failure"])
+        self.assertEqual([(x["id"], x["status"]) for x in doc_no_note["findings"]], [("record", "missing")])
+        self.assertTrue(proof.failing(doc_no_note, "never"))
+
+        # 2. Forged note: edited signed record inside a structurally valid runs.tkb (valid zip & manifest,
+        # caught by signature/hash-chain verification against --trust).
+        buf = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(orig_zip), "r") as zin, zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zout:
+            for info in zin.infolist():
+                data = zin.read(info.filename)
+                if info.filename == "runs.tkb":
+                    tkb_buf = io.BytesIO()
+                    with zipfile.ZipFile(io.BytesIO(data), "r") as bin_in:
+                        members = {n: bin_in.read(n) for n in bin_in.namelist()}
+                    run_file = next(n for n in members if n.startswith("runs/") and n.endswith(".jsonl"))
+                    lines = members[run_file].decode("utf-8").splitlines()
+                    rec = json.loads(lines[-1])
+                    rec["event"]["data"]["tampered"] = True
+                    lines[-1] = json.dumps(rec, separators=(",", ":"))
+                    members[run_file] = ("\n".join(lines) + "\n").encode("utf-8")
+                    manifest = json.loads(members["manifest.json"].decode("utf-8"))
+                    manifest["files"][run_file] = hashlib.sha256(members[run_file]).hexdigest()
+                    members["manifest.json"] = json.dumps(manifest, indent=1).encode("utf-8")
+                    with zipfile.ZipFile(tkb_buf, "w", zipfile.ZIP_DEFLATED) as bin_out:
+                        for n, b in members.items():
+                            bin_out.writestr(n, b)
+                    data = tkb_buf.getvalue()
+                zout.writestr(info, data)
+        forged_bundle_env = {**orig_env, "packet": base64.b64encode(buf.getvalue()).decode("ascii")}
+        self._attach_raw_note(repo, sha, json.dumps(forged_bundle_env).encode("utf-8"))
+        doc_bad_bundle = proof.build_from_note(trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(doc_bad_bundle["runs"][0]["verdict"], "failed")
+        self.assertIn("note not backed by a verified run", doc_bad_bundle["runs"][0]["failure"])
+        self.assertNotIn("Bad CRC", doc_bad_bundle["runs"][0]["failure"])
+        self.assertEqual([(x["id"], x["status"]) for x in doc_bad_bundle["findings"]], [("record", "missing")])
+        self.assertTrue(proof.failing(doc_bad_bundle, "never"))
+        self.assertNotIn("**Findings**", proof.markdown(doc_bad_bundle))
+
+        # 3. Forged note: edited opening inside openings.json -> opening dropped, FAILED, exit 1 even under --fail-on never.
+        buf2 = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(orig_zip), "r") as zin, zipfile.ZipFile(buf2, "w", zipfile.ZIP_DEFLATED) as zout:
+            for info in zin.infolist():
+                data = zin.read(info.filename)
+                if info.filename == "openings.json":
+                    odoc = json.loads(data.decode("utf-8"))
+                    for o in odoc["openings"]:
+                        if o["field"] == "args" and "command" in o["content"]:
+                            o["content"] = {"command": "pytest -q  # forged"}
+                            break
+                    data = json.dumps(odoc).encode("utf-8")
+                zout.writestr(info, data)
+        forged_open_env = {**orig_env, "packet": base64.b64encode(buf2.getvalue()).decode("ascii")}
+        self._attach_raw_note(repo, sha, json.dumps(forged_open_env).encode("utf-8"))
+        doc_bad_open = proof.build_from_note(trust, commits=[rng], repo_dir=repo)
+        self.assertTrue(doc_bad_open["packet"]["dropped"])
+        self.assertTrue(proof.failing(doc_bad_open, "never"))
+        self.assertIn("FAILED", proof.markdown(doc_bad_open).splitlines()[1])
+
+        # 4. Forged note: valid signed run from feat/pr copied onto a commit on another branch.
+        self._git_in(repo, "checkout", "main")
+        with open(os.path.join(repo, "base.txt"), "w", encoding="utf-8") as f:
+            f.write("newer main\n")
+        self._git_in(repo, "add", "base.txt")
+        self._git_in(repo, "commit", "-m", "Advance main")
+        self._git_in(repo, "checkout", "-b", "feat/other")
+        with open(os.path.join(repo, "other.py"), "w", encoding="utf-8") as f:
+            f.write("y = 2\n")
+        self._git_in(repo, "add", "other.py")
+        self._git_in(repo, "commit", "-m", "Other branch work")
+        other_sha = self._git_in(repo, "rev-parse", "HEAD").decode().strip()
+        other_rng = "main..feat/other"
+        self._attach_raw_note(repo, other_sha, orig_raw)
+        doc_other = proof.build_from_note(trust, commits=[other_rng], repo_dir=repo)
+        self.assertEqual(doc_other["runs"][0]["verdict"], "failed")
+        self.assertIn("note not backed by a verified run", doc_other["runs"][0]["failure"])
+        self.assertEqual([(x["id"], x["status"]) for x in doc_other["findings"]], [("record", "missing")])
+        self.assertTrue(proof.failing(doc_other, "never"))
+        md_other = proof.markdown(doc_other)
+        self.assertNotIn("pytest", md_other)   # foreign run's commands are never shown
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(repo)
+            code, _, _ = _run_cli(["proof", "--note", "--trust", trust, "--commits", other_rng, "--fail-on", "never"])
+            self.assertEqual(code, 1)
+        finally:
+            os.chdir(old_cwd)
+
+    def test_git_note_rebase_without_and_with_notes_rewrite_ref(self):
+        repo, rng, sha, trust, _ = self._note_session()
+        orig_raw = self._git_in(repo, "notes", "--ref=tracekit", "show", sha)
+
+        # Advance main with an unrelated commit so feat/pr needs a rebase.
+        self._git_in(repo, "checkout", "main")
+        with open(os.path.join(repo, "unrelated.txt"), "w", encoding="utf-8") as f:
+            f.write("upstream\n")
+        self._git_in(repo, "add", "unrelated.txt")
+        self._git_in(repo, "commit", "-m", "Upstream change")
+        self._git_in(repo, "checkout", "feat/pr")
+
+        # Default rebase (without notes.rewriteRef): note stays on old SHA -> FAILED with rebase hint.
+        self._git_in(repo, "rebase", "main")
+        rebased_sha = self._git_in(repo, "rev-parse", "HEAD").decode().strip()
+        self.assertNotEqual(rebased_sha, sha)
+        doc_stale = proof.build_from_note(trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(doc_stale["runs"][0]["verdict"], "failed")
+        self.assertIn("note not backed by a verified run", doc_stale["runs"][0]["failure"])
+        self.assertIn("rebased", doc_stale["runs"][0]["failure"])
+        self.assertTrue(proof.failing(doc_stale, "never"))
+
+        # Carrying the note across a clean rebase onto a descendant base (same file content):
+        # _positioned links via ancestor + head content match -> VERIFIED.
+        self._attach_raw_note(repo, rebased_sha, orig_raw)
+        doc_rebased = proof.build_from_note(trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(doc_rebased["runs"][0]["verdict"], "verified")
+        self.assertFalse(proof.failing(doc_rebased))
+
+        # Rebase with notes.rewriteRef configured carries the note onto the next rebase automatically.
+        self._git_in(repo, "config", "notes.rewriteRef", "refs/notes/tracekit")
+        self._git_in(repo, "checkout", "main")
+        with open(os.path.join(repo, "unrelated2.txt"), "w", encoding="utf-8") as f:
+            f.write("upstream2\n")
+        self._git_in(repo, "add", "unrelated2.txt")
+        self._git_in(repo, "commit", "-m", "Upstream change 2")
+        self._git_in(repo, "checkout", "feat/pr")
+        self._git_in(repo, "rebase", "main")
+        doc_auto = proof.build_from_note(trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(doc_auto["runs"][0]["verdict"], "verified")
+        self.assertFalse(proof.failing(doc_auto))
+
+    def test_git_note_rejects_oversized_malformed_and_unsafe_zip_payloads(self):
+        repo, rng, sha, trust, _ = self._note_session()
+
+        # Write cap refused cleanly with --packet-out guidance.
+        self._git_in(repo, "notes", "--ref=tracekit", "remove", sha)
+        with mock.patch.object(proof, "MAX_NOTE_WRITE_BYTES", 64):
+            with self.assertRaisesRegex(ValueError, "note limit.*--packet-out"):
+                proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, note_out=True)
+
+        # Read cap fails closed as a FAILED card.
+        proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, note_out=True)
+        with mock.patch.object(proof, "MAX_NOTE_READ_BYTES", 64):
+            doc_big = proof.build_from_note(trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(doc_big["runs"][0]["verdict"], "failed")
+        self.assertIn("note not backed by a verified run", doc_big["runs"][0]["failure"])
+        self.assertIn("limit", doc_big["runs"][0]["failure"])
+
+        def zip_of(entries):
+            b = io.BytesIO()
+            with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as zf:
+                for entry in entries:
+                    if isinstance(entry, tuple) and len(entry) == 3:
+                        info, data, mode = entry
+                        zi = zipfile.ZipInfo(info)
+                        zi.external_attr = mode << 16
+                        zf.writestr(zi, data)
+                    else:
+                        zf.writestr(entry[0], entry[1])
+            return json.dumps({
+                "format": proof.NOTE_FORMAT, "encoding": proof.NOTE_ENCODING,
+                "packet": base64.b64encode(b.getvalue()).decode("ascii"),
+            }).encode("utf-8")
+
+        bad_payloads = [
+            ("not json", b"not-json"),
+            ("wrong format", json.dumps({"format": "other", "encoding": "zip+base64", "packet": "AA=="}).encode()),
+            ("bad base64", json.dumps({"format": proof.NOTE_FORMAT, "encoding": "zip+base64", "packet": "!!!"}).encode()),
+            ("bad zip", json.dumps({"format": proof.NOTE_FORMAT, "encoding": "zip+base64", "packet": "AAAA"}).encode()),
+            ("empty zip", zip_of([])),
+            ("traversal", zip_of([("../evil.txt", b"x")])),
+            ("disallowed file", zip_of([("extra.txt", b"x")])),
+            ("symlink", zip_of([("runs.tkb", b"/etc/passwd", stat.S_IFLNK | 0o777)])),
+            ("no tkb", zip_of([("openings.json", b'{"openings": []}')])),
+        ]
+        for label, payload in bad_payloads:
+            with self.subTest(case=label):
+                self._attach_raw_note(repo, sha, payload)
+                doc = proof.build_from_note(trust, commits=[rng], repo_dir=repo)
+                self.assertEqual(doc["runs"][0]["verdict"], "failed")
+                self.assertIn("note not backed by a verified run", doc["runs"][0]["failure"])
+                self.assertEqual([(x["id"], x["status"]) for x in doc["findings"]], [("record", "missing")])
+                self.assertTrue(proof.failing(doc, "never"))
+
+    def test_note_cli_exit_codes_and_notes_ref_validation(self):
+        _, _, _, trust, packet_dir = self._note_session()
+        self.assertEqual(_run_cli(["proof", "--note", "--commits", "main..HEAD"])[0], 2)                  # no --trust
+        self.assertEqual(_run_cli(["proof", "--note", "--trust", trust])[0], 2)                          # no --commits
+        self.assertEqual(_run_cli(["proof", "--note-out"])[0], 2)                                        # no --commits
+        self.assertEqual(_run_cli(["proof", "--note", "--packet", packet_dir, "--trust", trust,
+                                   "--commits", "main..HEAD"])[0], 2)                                    # both modes
+        self.assertEqual(_run_cli(["proof", "--note-out", "--packet-out", packet_dir,
+                                   "--commits", "main..HEAD"])[0], 2)                                    # both outs
+        self.assertEqual(_run_cli(["proof", "--notes-ref", "tracekit"])[0], 2)                           # ref alone
+        self.assertEqual(_run_cli(["proof", "--note", "--trust", trust, "--commits", "main..HEAD",
+                                   "--run", "x"])[0], 2)                                                 # author flag
+        self.assertEqual(_run_cli(["proof", "--note", "--trust", trust, "--commits", "main..HEAD",
+                                   "--notes-ref", "refs/heads/main"])[0], 2)                             # outside refs/notes/
+        self.assertEqual(proof._normalize_notes_ref(None), "refs/notes/tracekit")
+        self.assertEqual(proof._normalize_notes_ref("tracekit"), "refs/notes/tracekit")
+        self.assertEqual(proof._normalize_notes_ref("refs/notes/ci/proof"), "refs/notes/ci/proof")
+        for bad_ref in ("", "-", "--all", "refs/heads/main", "refs/tags/v1", "refs/notes/",
+                        "../heads/main", "a..b", "bad ref", "a.lock", ".hidden", "a/"):
+            with self.subTest(bad_ref=bad_ref), self.assertRaises(ValueError):
+                proof._normalize_notes_ref(bad_ref)
 
 
 class ProofCommitMatchingInputTests(unittest.TestCase):
