@@ -243,16 +243,16 @@ def _select_runs(cfg, run_ids, tenant=None, include_open=False, wait_s=None, say
     return [pick[0][0]]
 
 
-def _read_vault(records, connect, salts=None):
+def _read_vault(records, connect, salts=None, purpose="tracekit proof"):
     """Read vaulted content once for verified `records`: (opened_map, all_items, vault_status, detail). `salts`: a dict
-    that gets each opened item's salt by run_seq."""
+    that gets each opened item's salt by run_seq; `purpose`: what each signed content.accessed says the read was for."""
     if connect is None:
         return {}, {}, "unavailable", None
     client = None
     try:
         client = connect()
         opened_map, all_items = {}, {}
-        for seq, body, opened in vault_content(client, records, "tracekit proof", salts=salts):
+        for seq, body, opened in vault_content(client, records, purpose, salts=salts):
             all_items[seq] = (body, opened)
             if opened:
                 opened_map[seq] = body
@@ -1823,10 +1823,13 @@ def _head_digest(pr, rel, commit=None):
     lean: only whole-file LF/CRLF is tried, not mixed endings, a changed final newline or any other filter; add a
     variant here when a real checkout needs one."""
     blob = _blob(pr, commit or pr["head"], rel)
-    if blob is None or blob == "?":
-        return blob
+    return blob if blob is None or blob == "?" else _digests(blob)
+
+
+def _digests(data):
+    """`_head_digest`'s digests of the bytes `data`: as stored, with LF line endings and with CRLF ones."""
     return ["sha256:" + hashlib.sha256(v).hexdigest()
-            for v in dict.fromkeys((blob, blob.replace(b"\r\n", b"\n"), re.sub(rb"\r?\n", b"\r\n", blob)))]
+            for v in dict.fromkeys((data, data.replace(b"\r\n", b"\n"), re.sub(rb"\r?\n", b"\r\n", data)))]
 
 
 def _content_matches(change, heads):

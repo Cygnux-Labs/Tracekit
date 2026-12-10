@@ -142,7 +142,7 @@ _DELEGATED = {"observe": "observe", "analyze": "findings", "otel": "otlp", "cost
               "why": "why.cli", "reviewer": "reviewer", "srt-decider": "srt_decider",
               "openshell-middleware": "openshell", "follow": "follow",
               "sensor": "sensor", "ingest": "ingest", "graph": "graph", "pcm": "pcm.cli",
-              "report": "report", "proof": "proof", "audit": "audit", "tips": "tips",
+              "report": "report", "proof": "proof", "since": "since", "audit": "audit", "tips": "tips",
               "verify-model": "model_receipt", "feedback": "feedback"}  # subcommands with their own parsers
 # delegated subcommands that are experimental (docs/support.md); otel has its own --experimental gate
 _EXPERIMENTAL = {"why": "tracekit why", "gateway": "the LLM gateway", "egress": "the egress observer",
@@ -155,7 +155,7 @@ _EXPERIMENTAL = {"why": "tracekit why", "gateway": "the LLM gateway", "egress": 
                  "analyze": "tracekit analyze", "observe": "tracekit observe (the v1 ledger)",
                  "srt-decider": "the srt-proxy decider", "follow": "tracekit follow",
                  "sensor": "the kernel sensor import", "graph": "tracekit graph", "pcm": "tracekit pcm",
-                 "report": "tracekit report", "proof": "tracekit proof", "audit": "tracekit audit", "tips": "tracekit tips",
+                 "report": "tracekit report", "proof": "tracekit proof", "since": "tracekit since", "audit": "tracekit audit", "tips": "tracekit tips",
                  "verify-model": "tracekit verify-model"}
 _MOVED = {"sql": "query", "proofpack": "proofpack", "causeway": "causeway"}  # now separate packages under contrib/
 GRANTS = "intent grants (tracekit grant, approvals approve --grant)"   # experimental, as their --help ends
@@ -241,7 +241,7 @@ def main(argv=None):
 # every command is in exactly one group), then what Tracekit does that is not a command of its own
 _GROUPS = (
     ("Start here", "init up down status doctor demo feedback"),
-    ("See what agents did", "view watch last proof report audit tips why graph cost analyze"),
+    ("See what agents did", "view watch last proof since report audit tips why graph cost analyze"),
     ("Approvals", "approvals grant pending approve reject"),
     ("Evidence", "export verify verify-model pcm"),
     ("Policy", "policy"),
@@ -483,6 +483,10 @@ def _parser():
     p = sub.add_parser("proof", help="graded card of what one or more verified v2 runs did, for a pull request: ask, "
                        "scope, tests, people, record, policy; a packet a reviewer's CI verifies on its own "
                        "(--commits, --packet-out, --packet, --fail-on, --junit)",
+                       add_help=False)
+    p.add_argument("rest", nargs=argparse.REMAINDER)
+    p = sub.add_parser("since", help="what changed in this repository since a verified run last looked at it: the "
+                       "files that differ from its HEAD, and whether the run wrote each (--content, --json)",
                        add_help=False)
     p.add_argument("rest", nargs=argparse.REMAINDER)
     p = sub.add_parser("report", help="what the agents did this week, on one page, from the v2 signer's store: runs, "
