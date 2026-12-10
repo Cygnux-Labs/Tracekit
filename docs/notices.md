@@ -89,7 +89,9 @@ notices:
 Paths are relative to `signer.yaml`. SMTP credentials are accepted only from `secret_file`, never inline; on Unix the
 file must not be readable by group or other users (`chmod 600 smtp.secret`). A `secret_file` cannot be used with
 `security: none`: a loopback relay needs no AUTH, and AUTH is allowed only over TLS. Email uses verified TLS by default;
-`security: none` is accepted only for `localhost`, `127.0.0.1` or `::1`. Email, Discord and Teams each take their own
+`security: none` is accepted only for `localhost`, `127.0.0.1` or `::1`. The signer greets the SMTP server in `EHLO`
+with the domain of `from` without looking up this machine's name in DNS, so a server that rejects a `HELO`/`EHLO` name
+that isn't the sender's host needs `from` on a domain it accepts. Email, Discord and Teams each take their own
 non-empty `events` list, defaulting to `[ask]`; the top-level `notices.events` list does not apply to them, so a top-level
 `events: [deny]` still sends asks to email, Discord and Teams. After every email batch, the sender waits 30 seconds before taking the next batch,
 so up to 100 waiting notices can share it; a newly queued ask ends that wait, and asks come first in each email. SMTP
