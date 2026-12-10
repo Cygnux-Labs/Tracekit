@@ -14,7 +14,7 @@ import posixpath
 import re
 
 from .. import privacy, yamlmini
-from ..policy import PolicyError, _sre_c, _sre_p, check_regex
+from ..policy import PolicyError, _sre_c, check_regex, parsed
 from ..wiki import wiki_url
 
 SECTIONS = ("deny", "ask", "flag")
@@ -293,7 +293,7 @@ def check_pattern(pattern):
         check_regex(pattern)
     except re.error as e:
         raise PolicyError(f"bad regex: {e}") from e
-    _walk(_sre_p.parse(pattern))
+    _walk(parsed(pattern))
 
 
 @functools.lru_cache(maxsize=4096)
@@ -321,13 +321,14 @@ def _lint_pattern(pattern, labels=False):
 MAX_EXACT = 64   # strings an exact set of the literal walk may hold before it gives up on exactness
 
 
+@functools.lru_cache(maxsize=4096)   # a tuple or None, read never changed: shared (issue 769)
 def literals(pattern):
     """The prefilter of a checked pattern: a tuple of lower-case ASCII strings of two or more characters, one of which
     is in the lower-cased text of every match (so a subject holding none of them can't match), or None when the
     pattern has no such set. Case variants fold (`[Mm][Ee]` is "me"); a class of more than eight characters, an
     optional or repeated part and any non-ASCII character end a literal run. A string holding another of the set is
     left out: the shorter one is in every subject the longer one is."""
-    items = _sre_p.parse(pattern)
+    items = parsed(pattern)
     exact, req = _seq(items)
     req = exact if exact is not None else req
     if not req or min(map(len, req)) < 2:
@@ -362,12 +363,13 @@ def _after_prefix(items):
 PREFIX_MAX = 256   # the most strings compile.prefixes gives a pattern (str.startswith reads them in one call)
 
 
+@functools.lru_cache(maxsize=4096)   # a tuple or None, read never changed: shared (issue 769)
 def prefixes(pattern):
     """The lower-case strings every match of a checked pattern starts with: a tuple, one of which starts each subject
     it matches (`^(?:curl|wget)( |$)` gives curl and wget), or None when an alternative of its top level isn't anchored
     (`^`) and then exact for a character or more, or they are over PREFIX_MAX. The engine searches a rule only in a
     subject that starts with one (Engine.decide), a look at its first characters."""
-    items = list(_sre_p.parse(pattern))
+    items = list(parsed(pattern))
     alts = items[0][1][1] if len(items) == 1 and items[0][0] == _sre_c.BRANCH else [items]
     out = set()
     for alt in alts:
@@ -405,12 +407,13 @@ def _prefix(items):
     return run, True
 
 
+@functools.lru_cache(maxsize=4096)   # a tuple or None, read never changed: shared (issue 769)
 def requirements(pattern):
     """A finer prefilter of a checked pattern whose top level holds a group of alternatives (`^(psql…|sqlite3…)`): per
     alternative, each set of lower-case strings of two or more characters one of which every match through it holds
     (literals() keeps one set of a sequence, and the union of the alternatives'), so a subject that holds a string of
     each set of no alternative can't match; None for another pattern, or when an alternative has no such set."""
-    items = list(_sre_p.parse(pattern))
+    items = list(parsed(pattern))
     for k, (op, av) in enumerate(items):
         if op == _sre_c.SUBPATTERN and len(av[-1]) == 1 and av[-1][0][0] == _sre_c.BRANCH:
             alts = av[-1][0][1][1]

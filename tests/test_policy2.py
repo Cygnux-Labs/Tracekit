@@ -5,6 +5,7 @@ import gc
 import glob
 import importlib.util
 import builtins
+import collections
 import inspect
 import io
 import itertools
@@ -154,6 +155,25 @@ class Compile(unittest.TestCase):
         for name in sorted(os.listdir(PACKS)):   # the packs' own remedies pass
             with self.subTest(pack=name):
                 self.assertEqual(pc.build(os.path.join(PACKS, name))[1], [])
+
+    def test_a_pattern_is_parsed_once_by_the_checks_and_prefilters_together(self):
+        # check_regex, compile's walk, literals, requirements and prefixes share one parse of a pattern (issue 769:
+        # the dev pack's lint and Engine parsed its patterns over 2,000 times); re.compile's own parse (two arguments)
+        # is not theirs
+        from tracekit import policy
+        path = os.path.join(PACKS, "dev.yaml")
+        pol = pc.build(path)[0]
+        for cached in (policy.parsed, pc.check_pattern, pc._lint_pattern):
+            cached.cache_clear()
+        with mock.patch.object(policy._sre_p, "parse", wraps=policy._sre_p.parse) as parse:
+            self.assertEqual(pc._lint(pol, path), [])
+            Engine(pol, "regex")
+        counts = collections.Counter(c.args[0] for c in parse.call_args_list if len(c.args) == 1 and not c.kwargs)
+        # a labels rule's pattern is parsed once more by linear.Pattern, the verifiers' own search
+        counts -= collections.Counter({r["pattern"] for sec in pc.SECTIONS for r in pol.get(sec, [])
+                                       if r.get("field") == pc.LABELS_FIELD})
+        self.assertGreater(len(counts), 200)
+        self.assertEqual(max(counts.values()), 1, counts.most_common(3))
 
     def test_oversize_is_ask_or_deny_and_inherited(self):
         self.assertIn("oversize must be ask or deny", "\n".join(self.errors("oversize: flag\n")))
