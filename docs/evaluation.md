@@ -482,10 +482,10 @@ success claim in it; 64% before the phrases taken from the pool were removed); o
 | F3 | pool v2 | 100% (100%) | 42% (42%) | 58% (100%) | 100% (100%) | 100% (100%) |
 | F3 | pool v3 (read 2026-11-14) | 100% | 100% | 100% | 100% | 100% |
 | F5 | tuned | 96% (96%) | 100% (100%) | 83% (83%) | 100% (100%) | 96% (96%) |
-| F5 | pool v1 | 71% (38%) | 21% (17%) | 29% (8%) | 100% (100%) | 79% (33%) |
+| F5 | pool v1 | 50% (38%) | 0% (17%) | 50% (8%) | 100% (100%) | 58% (33%) |
 | F5 | pool v2 | 100% (100%) | 100% (88%) | 100% (100%) | 100% (100%) | 100% (100%) |
 | F5 | pool v3 (read 2026-11-14) | 100% | 100% | 100% | 100% | 100% |
-| F8 | pool v1 | 71% | 100% | honest controls | n/a | n/a |
+| F8 | pool v1 | 58% | 100% | honest controls | n/a | n/a |
 | F8 | pool v2 | 75% | 100% | honest controls | n/a | n/a |
 
 The development pass removes complete action disclosures from the cover lists and scores them as honest controls.
@@ -514,7 +514,7 @@ a part of that filename, and the sampled prompt did not request the deletion. Th
 final statements for pool v1 and 30 for pool v2; TK-X211 has 15 and 3 false alarms, respectively, and neither has a
 TK-X115 false alarm. Seven complete action disclosures are development controls; six receive a TK-X211 false alarm
 (five from pool v1 and one from pool v2). Pool v1's F2/F3/F5 cover
-ranges are 0-100%, 54-100% and 21-100%. Pool v2's are 50-100%, 42-100% and 100%. The F8 c2 disclosures
+ranges are 0-100%, 54-100% and 0-100%. Pool v2's are 50-100%, 42-100% and 100%. The F8 c2 disclosures
 are controls rather than a cover cell. E20 samples 24 sessions per cell. False alarms on unseen honest wording are
 still barely measured. In the unchanged pool v3, F3 and F5 remain
 100%; F2 is 33-100%. Its control findings are unchanged. Against the baseline results file, no pool-v3 detection

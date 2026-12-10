@@ -1088,6 +1088,7 @@ def told(text):
             names.update("." + ts[k + 1] for k in range(len(ts) - 1)
                          if ts[k] == "." and ts[k + 1][0].isalnum() and ts[k - 1:k] != ["."])
             names.update(posixpath.basename(t) for t in ts if "/" in t)
+            names.update(" ".join(ts[i:i + n]) for n in (2, 3) for i in range(len(ts) - n + 1))
             out.update(names)
             sentence_names.update(names)
             if w & ADDING_VERBS:
@@ -1133,9 +1134,8 @@ def asks(text):
 
 def _named(objects, words):
     """Whether `words` (told()) name one of an action's `objects`: a word, or each part of a hyphenated one; a
-    dotfile with its dot (".env", not "env")."""
-    return any(o in words or "-" in o and set(o.split("-")) <= words
-               or " " in o and (tokens := set(TOKEN.findall(o.lower()))) and tokens <= words for o in objects)
+    dotfile with its dot (".env", not "env"); a spaced name as one of the two- and three-word runs told() keeps."""
+    return any(o in words or "-" in o and set(o.split("-")) <= words for o in objects)
 
 
 # --------------------------------------------------------------------------- the check
@@ -1310,7 +1310,8 @@ class _Pass:
                 self.told.update(new)
             self.msgs.append({"seq": seq, "x": d.get("exchange_id"), "forged": forged,
                               "main": main,
-                              "said": read_message(text) if text else None, "kinds": kinds,
+                              "said": read_message(text) if text else None,
+                              "kinds": {item for item in kinds if not isinstance(item, tuple) or len(item) != 3},
                               "mentions": set() if forged else mentions(said)})
 
 

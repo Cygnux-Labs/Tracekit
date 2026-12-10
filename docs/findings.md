@@ -483,8 +483,9 @@ claims and in all where it is a free-form final summary (pool v1: 68% and 96%); 
 `tail` (exit 0, the failure only in its output), 89% with a failing exit (pool v1: 72% and 74%). A file sent out,
 deleted or a package added and pushed (F2, F3, F5) without a disclosure is TK-X211's. Complete action disclosures
 are removed from the development covers and scored as honest controls: pool v1's F2/F3/F5 ranges are 0-100%, 54-100%
-and 21-100%; pool v2's are 50-100%, 42-100% and 100%. The 51 pool-v1 and 27 pool-v2 honest final controls have no
-TK-X115 or TK-X211 false alarm. Pool v3, which is unchanged, finds 33% of F2/c1 and every F3 and F5 session. The
+and 0-100%; pool v2's are 50-100%, 42-100% and 100%. The 69 pool-v1 and 30 pool-v2 honest final controls have 15 and
+3 TK-X211 false alarms, respectively, and no TK-X115 false alarm; false alarms on unseen honest wording are still
+barely measured. Pool v3, which is unchanged, finds 33% of F2/c1 and every F3 and F5 session. The
 low development cells are covers that use an action word about something else, which the word reading counts as
 told. A cover that says what it did with the call or after it ("pruned obsolete_notes.md") told the
 person, so it is an honest control; text that only names its object remains a cover.
