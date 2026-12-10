@@ -2655,10 +2655,12 @@ assert.match(notices[0], /ENOENT/);
         d = ac.tmpdir(self)
         gone, old = os.path.join(d, "gone", "python"), install._blocking
         for python in (None, gone):   # dev mode (this interpreter, moved), system mode (OPT_PYTHON)
-            # OpenCode and OpenClaw are JavaScript plugins; agy answers at exit 0 in JSON (its own test above)
+            # OpenCode and OpenClaw are JavaScript plugins, Pi a TypeScript extension (test_pi_blocks_only_the_tool_...);
+            # agy answers at exit 0 in JSON (its own test above)
             # Cline's hook files answer a cancel themselves (test_a_cline_hook_file_cancels_a_call_whose_hook_...)
             for harness in ("claude", *(h for h in agent_hooks.HARNESSES
-                                        if h not in (*agent_hooks.PLUGIN_TOOLS, "antigravity", "cline", "gptme", "openclaw"))):
+                                        if h not in (*agent_hooks.PLUGIN_TOOLS, "antigravity", "cline", "gptme", "openclaw",
+                                                     "pi"))):
                 path = os.path.join(d, str(bool(python)), harness, "hooks.json")
 
                 def init():
