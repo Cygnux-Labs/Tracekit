@@ -2099,9 +2099,9 @@ def build_from_note(trust, commits, notes_ref=None, repo_dir=None):
                 r["failure"] = f"note not backed by a verified run: {r.get('failure') or 'verification failed'}"
         doc["findings"] = _grade([], bad, pr, None)
         return doc
-    verified_ids = {r["run_id"] for r in doc["runs"]}
-    if set(meta["runs"]) != verified_ids:
-        return _note_failed_doc("note runs list does not match the verified runs in the packet", full_ref, head, pr)
+    packet_ids = {r["run_id"] for r in doc["runs"]} | set((doc.get("packet") or {}).get("foreign") or ())
+    if set(meta["runs"]) != packet_ids:
+        return _note_failed_doc("note runs list does not match the runs in the packet", full_ref, head, pr)
     return doc
 
 

@@ -265,12 +265,13 @@ On a pull request from a fork, the author pushes `refs/notes/tracekit` to their 
 fork's URL instead of `origin`.
 
 The note itself is written by the author and proves nothing on its own. `--note` checks `packet_sha256` against the
-decoded zip and `runs` against the verified runs, extracts only allowed deflated packet files into a temporary directory
-under strict size and path checks, and runs the exact same offline verification and position re-linking as `--packet`.
-On a verified note it produces the same card as the same packet in the tree. When the notes ref is not fetched, the head
-commit has no note, the note is malformed, mismatched, or over the limit, the bundle fails verification against
-`--trust`, or no run in the note is placed at the PR's commits, CI prints a FAILED card reading
-`note not backed by a verified run`, grades nothing, and exits `1` (even under `--fail-on never`).
+decoded zip and `runs` against every verified run held in the packet's bundles (including any graded out as not this
+PR's work), extracts only allowed deflated packet files into a temporary directory under strict size and path checks,
+and runs the exact same offline verification and position re-linking as `--packet`. On a verified note it produces the
+same card as the same packet in the tree. When the notes ref is not fetched, the head commit has no note, the note is
+malformed, mismatched, or over the limit, the bundle fails verification against `--trust`, or no run in the note is
+placed at the PR's commits, CI prints a FAILED card reading `note not backed by a verified run`, grades nothing, and
+exits `1` (even under `--fail-on never`).
 
 ### Rebase and amend
 

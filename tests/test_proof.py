@@ -3192,6 +3192,57 @@ class ProofTest(unittest.TestCase):
         self.assertEqual(doc_auto["runs"][0]["verdict"], "verified")
         self.assertFalse(proof.failing(doc_auto))
 
+    def test_two_run_git_note_rebased_with_one_foreign_run_matches_packet(self):
+        repo, rng, sha = self._pr("calc.py", "test_calc.py")
+        self._git_in(repo, "config", "user.name", "Demo")
+        self._git_in(repo, "config", "user.email", "demo@example.invalid")
+
+        # Run 1 saw main (base commit) and wrote both PR files; run 2 saw only feat/pr's pre-rebase commit `sha`.
+        r1 = self._record_session(prompt=self.PROMPT, steps=self._happy_steps()[:-1],
+                                  final_text="Fixed.", head=self.head)
+        r2 = self._record_session(prompt="Re-run tests on the branch commit.", steps=[
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}},
+        ], final_text="Verified.", head=sha)
+
+        packet_dir = os.path.join(self.root, f"packet-two-{sha[:8]}")
+        proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, packet_out=packet_dir)
+        proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, note_out=True)
+        note_env = json.loads(self._git_in(repo, "notes", "--ref=tracekit", "show", sha).decode("utf-8"))
+        self.assertEqual(set(note_env["runs"]), {r1, r2})
+        trust = view.write_trust(os.path.join(self.root, f"pin-two-{sha[:8]}.json"), view.store_trust(self.cfg)[0])
+
+        # Advance main and rebase feat/pr while carrying the note via notes.rewriteRef.
+        self._git_in(repo, "checkout", "main")
+        with open(os.path.join(repo, "upstream.txt"), "w", encoding="utf-8") as f:
+            f.write("upstream\n")
+        self._git_in(repo, "add", "upstream.txt")
+        self._git_in(repo, "commit", "-m", "Upstream change")
+        self._git_in(repo, "checkout", "feat/pr")
+        self._git_in(repo, "-c", "notes.rewriteRef=refs/notes/tracekit", "rebase", "main")
+
+        # After rebase, r1 stays placed (saw ancestor of new main + matching content), while r2 is graded out as foreign.
+        # --note must match --packet verbatim (Markdown, JSON less source/note, exit 0).
+        note_doc = proof.build_from_note(trust, commits=[rng], repo_dir=repo)
+        packet_doc = proof.build_from_packet(packet_dir, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual([r["run_id"] for r in note_doc["runs"]], [r1])
+        self.assertEqual(note_doc["packet"]["foreign"], [r2])
+        self.assertEqual(packet_doc["packet"]["foreign"], [r2])
+        self.assertFalse(proof.failing(note_doc))
+        self.assertEqual(proof.markdown(note_doc), proof.markdown(packet_doc))
+        self.assertEqual(
+            {k: v for k, v in note_doc.items() if k not in ("source", "note")},
+            {k: v for k, v in packet_doc.items() if k != "source"},
+        )
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(repo)
+            code, md_cli, err = _run_cli(["proof", "--note", "--trust", trust, "--commits", rng])
+            self.assertEqual(code, 0, err)
+            self.assertEqual(md_cli.strip(), proof.markdown(packet_doc).strip())
+        finally:
+            os.chdir(old_cwd)
+
     def test_git_note_rejects_oversized_and_malformed_envelopes(self):
         repo, rng, sha, trust, _ = self._note_session()
 
