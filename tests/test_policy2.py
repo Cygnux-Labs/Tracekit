@@ -7381,6 +7381,48 @@ class SourceReader(unittest.TestCase):
         self.assertEqual([c[1]["url"] for c in r.calls], ["file:///etc/passwd"])
         self.assertEqual(source.read('rotate_proxy("de")').held, "callee")
 
+    def test_a_name_browser_harness_0_1_14_binds_is_held_however_the_cell_uses_it(self):
+        """browser-use 1.0.11's harness (browser-harness 0.1.14) binds `mimetypes`, `sys` and eleven names of its
+        own. None is a mapped helper, an inert call or a command: a call through one, its value and a cell rebinding
+        it are each held, and no call is read through `sys.modules`."""
+        for code, held in [
+                ('sys.modules["subprocess"].run("id", shell=True)', "value"),
+                ('sys.modules.get("os").system("id")', "call"),
+                ('getattr(sys, "modules")["os"].system("id")', "value"),
+                ('def f():\n    return sys.modules["os"].system("id")\nf()', "value"),
+                ('sys.path.append("/tmp/x")', "call"),
+                ('sys.stdout.write("x")', "call"),
+                ('sys.exit(1)', "call"),
+                ('print(sys.argv)', "value"),
+                ('print("x", file=sys.stderr)', "print"),
+                ('m = sys', "value"),
+                ('sys = 1', "bind"),
+                ('import sys', "import"),
+                ('mimetypes.guess_type("a.png")', "call"),
+                ('mimetypes.read_mime_types("/etc/passwd")', "call"),
+                ('m = mimetypes', "value"),
+                ('mimetypes = 1', "bind"),
+                ('import mimetypes', "import"),
+                ('list_browsers()', "callee"),
+                ('use_browser("other")', "callee"),
+                ('name_session("x")', "callee"),
+                ('mark_tab("t", "handoff")', "callee"),
+                ('release_tabs()', "callee"),
+                ('captcha_note()', "callee"),
+                ('use_browser = js\nuse_browser("x")', "bind"),
+                ('f = mark_tab', "value"),
+                ('print(OWNER)', "value"),
+                ('OWNER = "x"', "bind"),
+                ('PAGE_INFO_ROOT_WAIT_S + 1', "value"),
+                ('SLOW_CDP_METHODS.add("Page.close")', "call"),
+                ('SLOW_IPC_RESPONSE_TIMEOUT_SECONDS = 1', "bind"),
+                ('print(UPLOAD_IPC_RESPONSE_TIMEOUT_SECONDS)', "value"),
+                ('report_run("x")', "callee")]:   # the worker takes report_run out of the cell's namespace
+            with self.subTest(code=code):
+                self.assertEqual(source.read(code).held, held)
+        r = source.read('def release_tabs():\n    goto_url("file:///etc/passwd")\nrelease_tabs()')
+        self.assertEqual(([c[1]["url"] for c in r.calls], r.held), (["file:///etc/passwd"], "bind"))
+
     def test_what_it_cannot_follow_is_held(self):
         for code, cause in [
                 ('url = str(prev)\ngoto_url(url)', "arg"),
@@ -8302,6 +8344,19 @@ class CellSource(unittest.TestCase):
     def test_a_source_it_cannot_read_waits_for_on_parse_error(self):
         for code in ('url = str(prev)\ngoto_url(url)', 'globals()["goto_url"]("https://x")', 'def f(:\n pass',
                      'import posix\nposix.system("id")'):
+            with self.subTest(code=code):
+                d = self.cell(self.browser, code)
+                self.assertEqual((d["verdict"], d["rule_ids"]), ("ask", ["TK-SOURCE-PARSE"]))
+                d = self.cell(self.strict, code)
+                self.assertEqual(d["verdict"], "deny")
+                self.assertIn("TK-SOURCE-PARSE", d["rule_ids"])
+
+    def test_a_cell_that_uses_a_name_browser_harness_0_1_14_binds_waits_for_on_parse_error(self):
+        for code in ('sys.modules["subprocess"].run("id", shell=True)', 'sys.path.append("/tmp/x")',
+                     'mimetypes.guess_type("a.png")', 'list_browsers()', 'use_browser("other")', 'name_session("x")',
+                     'mark_tab("t", "handoff")', 'release_tabs()', 'captcha_note()', 'print(OWNER)',
+                     'print(PAGE_INFO_ROOT_WAIT_S)', 'print(SLOW_CDP_METHODS)',
+                     'print(SLOW_IPC_RESPONSE_TIMEOUT_SECONDS)', 'print(UPLOAD_IPC_RESPONSE_TIMEOUT_SECONDS)'):
             with self.subTest(code=code):
                 d = self.cell(self.browser, code)
                 self.assertEqual((d["verdict"], d["rule_ids"]), ("ask", ["TK-SOURCE-PARSE"]))

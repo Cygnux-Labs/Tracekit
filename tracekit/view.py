@@ -100,7 +100,8 @@ from .why.server import Store
 POLL_S = 1.0
 # the checks of runs that grew take at most 1/(1 + BACKOFF) of a core: after one, none for BACKOFF x its CPU time
 BACKOFF = 40
-MIRROR_BACKOFF = 100   # a run's graph is imported again no sooner than this x its last import's CPU time after it
+MIRROR_WATCH_S = 60   # the why watcher's pause over the viewer's own imports, which wake it as each lands (mirror_run)
+MIRROR_BACKOFF = 100  # a run's graph is imported again no sooner than this x its last import's CPU time after it
 # a run that did not grow is verified again this long after its last check, one run a pass: in a Postgres store, and
 # a run that failed or could not be checked
 RECHECK_S = 300
@@ -1971,11 +1972,11 @@ def shown(feed):
         return [r for r in feed.records if r is not observe.RETRACTED]
 
 
-def mirror_run(why_dir, tenant, run_id, records, reasons=None):
+def mirror_run(why_dir, tenant, run_id, records, reasons=None, wake=None):
     """Import one verified v2 run as a why run under `why_dir` (why.import_v2, from the records only), replacing an
     earlier import of it, so GRAPH, WHY, AGENTS and INFLUENCE work on a store with no why logs; with `records` None (the
     run failed verification), remove its import. A reader sees the old import, the new one or, between the two
-    renames, neither: never part of one."""
+    renames, neither: never part of one. `wake()` then: the why watcher reads it at once, not at its next poll."""
     # lean: the whole run is imported again each time it grows; import only the new records if long runs make it slow
     from .why.import_v2 import _target, import_records
     target = _target(why_dir, run_id, tenant)
@@ -1989,6 +1990,8 @@ def mirror_run(why_dir, tenant, run_id, records, reasons=None):
             _rename(path, target)
     finally:
         shutil.rmtree(stage, True)
+    if wake:
+        wake()
 
 
 def _rename(src, dst):
@@ -2395,7 +2398,8 @@ def main(argv=None):
         if not (v1 or alone or runs or a.why or (why_dir and os.path.isdir(why_dir))):   # no why logs: the store's own
             why_dir = tempfile.mkdtemp(prefix="tk-view-why-")
             atexit.register(remove_later, why_dir)
-            mirror = functools.partial(mirror_run, why_dir)
+            woken = []   # the why Store, once made: each import wakes its watcher
+            mirror = functools.partial(mirror_run, why_dir, wake=lambda: woken and woken[0].wake())
         if v1:
             ledger, code = observe.ledger_path(a.ledger, a.bundle, "tracekit view")
             if ledger is None:
@@ -2429,6 +2433,8 @@ def main(argv=None):
                     ingest=not mirror) \
             if (feed or alone) and why_dir and (a.why or os.path.isdir(why_dir)) else None
         feed = why.out if alone else feed
+        if why and mirror:
+            woken.append(why)
         srv = server(feed, a.host, a.port, token, tls, login, desk, runs, why)
     except BaseException as e:
         if hasattr(feed, "close"):
@@ -2455,7 +2461,7 @@ def main(argv=None):
             if feed.tips.codex and os.path.isdir(feed.tips.codex):   # Codex CLI's sessions too, for the context tip
                 print(f"  tips: Codex CLI's sessions in {feed.tips.codex}, read-only", flush=True)
         if why and mirror:
-            why.watch()
+            why.watch(MIRROR_WATCH_S)   # only this viewer writes its temp dir, and each import wakes the watcher
             print("  graphs: each verified run is drawn as a graph too, from a copy in a temp dir", flush=True)
         elif why:
             why.watch()

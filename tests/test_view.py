@@ -2323,6 +2323,19 @@ class View(unittest.TestCase):
         with self.assertRaises(ValueError):
             view.server(None, "127.0.0.1", 0, None)
 
+    def test_the_viewers_own_imports_wake_its_why_watcher(self):
+        with mock.patch.object(view, "server") as server, mock.patch.object(view.Store, "watch") as watch, \
+                mock.patch.object(view.signal, "signal"), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            server.return_value.serve_forever.side_effect = KeyboardInterrupt
+            server.return_value.server_address = ("127.0.0.1", 7778)
+            self.assertEqual(view.main(["--data-dir", self.d]), 0)
+        feed, store = server.call_args[0][0], server.call_args[0][8]
+        watch.assert_called_once_with(view.MIRROR_WATCH_S)
+        store._wake.clear()   # main's stop() set it on the way out
+        feed.on_run("default", "r1", None)   # an import goes: the watcher reads it at once
+        self.assertTrue(store._wake.is_set())
+
     def test_why_logs_default_to_the_data_dir_when_present(self):
         before = {t.ident for t in threading.enumerate()}
         def why(*args):
@@ -3001,6 +3014,27 @@ class WhyPage(WhyServer):
         self.assertEqual(self.request("POST", "/api/why/runs/r/tests", JSON, body)[0], 200)
         self.assertEqual(self.request("POST", "/api/why/runs/no-such/tests", JSON, body)[0], 404)
 
+
+
+class MirrorWatch(unittest.TestCase):
+    def test_an_idle_viewer_scans_its_imports_when_one_changes_not_twice_a_second(self):
+        """The why watcher over the viewer's own imports polled every 0.5 s, statting every run's files (#1390: about a
+        tenth of a core for 70 runs on Windows, with no page open); each import now wakes it instead."""
+        why_dir = ts.tmpdir(self)
+        run = _target(why_dir, "r1", "default")
+        os.makedirs(run)
+        open(os.path.join(run, "events.jsonl"), "w").close()
+        store = Store(why_dir, ingest=False)
+        scans, scan = [], store.scan
+        store.scan = lambda *a: (scans.append(time.monotonic()), scan(*a))
+        store.watch(view.MIRROR_WATCH_S)
+        self.addCleanup(store.stop, 0)
+        self.assertTrue(wait_for(lambda: scans, 5))
+        time.sleep(1.5)
+        self.assertEqual(len(scans), 1)   # the first scan, then nothing while idle
+        view.mirror_run(why_dir, "default", "r1", None, wake=store.wake)   # it failed verification: its import goes
+        self.assertTrue(wait_for(lambda: len(scans) == 2, 5))   # read at once, not in a minute
+        self.assertEqual(store.paths(), [])
 
 
 class OneViewer(unittest.TestCase):
