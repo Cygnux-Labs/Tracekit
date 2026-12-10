@@ -1,5 +1,6 @@
 """Policy v2: compiler and lint, engine conformance (RE2 vs regex) and the structural shell parser."""
 import ast
+import contextlib
 import functools
 import gc
 import glob
@@ -35,7 +36,7 @@ sys.path.insert(0, ROOT)
 from factories import SLOWER, machine_scale, process_pool  # noqa: E402
 from tracekit import cli  # noqa: E402
 from tracekit.policy import PolicyError, _sre_c, _sre_p  # noqa: E402
-from tracekit.policy2 import classes, compile as pc, engine, shell, source  # noqa: E402
+from tracekit.policy2 import _prefilters, classes, compile as pc, engine, shell, source  # noqa: E402
 from tracekit.policy2.engine import MAX_SUBJECT, Engine  # noqa: E402
 
 HAVE_RE2 = importlib.util.find_spec("re2") is not None
@@ -189,7 +190,9 @@ class Compile(unittest.TestCase):
         path = os.path.join(PACKS, "dev.yaml")
         pol = pc.build(path)[0]
         _clear_caches()
-        with mock.patch.object(policy._sre_p, "parse", wraps=policy._sre_p.parse) as parse:
+        # computed, as for a pack's own patterns: the generated table (compile.generated) would answer these unparsed
+        with mock.patch.dict(_prefilters.TABLE, clear=True), \
+                mock.patch.object(policy._sre_p, "parse", wraps=policy._sre_p.parse) as parse:
             self.assertEqual(pc._lint(pol, path), [])
             Engine(pol, "regex")
         counts = collections.Counter(c.args[0] for c in parse.call_args_list if len(c.args) == 1 and not c.kwargs)
@@ -206,8 +209,9 @@ class Compile(unittest.TestCase):
         from tracekit import policy
         _clear_caches()
         patterns, real_parse = set(), policy._sre_p.parse
-        with mock.patch.object(policy._sre_p, "parse", side_effect=lambda p, *a, **k: (
-                patterns.add(p) if not a and not k else None) or real_parse(p, *a, **k)):
+        with mock.patch.dict(_prefilters.TABLE, clear=True), \
+                mock.patch.object(policy._sre_p, "parse", side_effect=lambda p, *a, **k: (
+                    patterns.add(p) if not a and not k else None) or real_parse(p, *a, **k)):
             for name in sorted(pc.RELEASED):
                 path = os.path.join(PACKS, name)
                 pol = pc.build(path)[0]
@@ -800,6 +804,223 @@ def passes(lits, req, low):
     """Whether a lower-cased subject passes a rule's prefilters (compile.literals and compile.requirements)."""
     return (lits is None or any(s in low for s in lits)) and (
         req is None or any(all(any(s in low for s in one) for one in alt) for alt in req))
+
+
+def _gen_prefilters():
+    spec = importlib.util.spec_from_file_location("gen_prefilters", os.path.join(ROOT, "scripts", "gen_prefilters.py"))
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    return gen
+
+
+@functools.lru_cache(maxsize=None)
+def aimed_texts():
+    """{(pattern, literal): a text the pattern matches that holds the literal and none of the pattern's other ones, or
+    None where the walk found none}, for each literal of each pattern of the generated table (issue 769). The literals
+    are the computed ones, not the table's: a string the table lost is still aimed at, and its text then fails it."""
+    sys.path.insert(0, os.path.join(ROOT, "eval"))
+    import policy_identity_corpus as wide
+    search = Engine({"tools": {}}, "regex")._compile
+    texts = {}
+    for pattern in _prefilters.TABLE:
+        lits = pc.literals.computed(pattern)
+        for literal in lits or ():
+            texts[pattern, literal] = wide.aimed(pattern, literal, lits, search(pattern, True).search)
+    return texts
+
+
+def _holds(alt, low):
+    return all(any(s in low for s in one) for one in alt)
+
+
+def _implies(alt, other):
+    """Whether every text holding the alternative `alt` holds `other` too (each string of one of its sets has one of
+    each of other's sets inside it): then no text holds `alt` alone, and losing it skips nothing."""
+    return all(any(all(any(t in s for t in theirs) for s in ours) for ours in alt) for theirs in other)
+
+
+@functools.lru_cache(maxsize=None)
+def requirement_texts():
+    """{(pattern, place): a text the pattern matches that holds the strings of its requirements' alternative at
+    `place` (compile.requirements: computed, not the table's) and of no other alternative, or None where the walk
+    found none}: so a table that lost or narrowed that alternative would skip the rule on it (issue 769). An
+    alternative that implies another has no such text and no entry."""
+    sys.path.insert(0, os.path.join(ROOT, "eval"))
+    import policy_identity_corpus as wide
+    search = Engine({"tools": {}}, "regex")._compile
+    texts = {}
+    for pattern in _prefilters.TABLE:
+        req = pc.requirements.computed(pattern)
+        for place, alt in enumerate(req or ()):
+            if any(_implies(alt, a) for i, a in enumerate(req) if i != place):
+                continue
+            ours = {s for one in alt for s in one}
+            others = [s for i, a in enumerate(req) if i != place for one in a for s in one if s not in ours]
+            texts[pattern, place] = None
+            # aimed at the strings of its smallest set first: what sets it apart (`cat` of a reader's program and path)
+            for target in [s for one in sorted(alt, key=len) for s in sorted(one, key=lambda s: (-len(s), s))][:2]:
+                text = wide.aimed(pattern, target, others + [target], search(pattern, True).search)
+                low = text and text.lower()
+                if text and _holds(alt, low) and not any(_holds(a, low) for i, a in enumerate(req) if i != place):
+                    texts[pattern, place] = text
+                    break
+    return texts
+
+
+@functools.lru_cache(maxsize=None)
+def part_texts():
+    """{(pattern, part): a text the part (an alternative engine._search_parts gives, computed, not the table's)
+    matches and the pattern's other parts don't, or None where the walk found none}: so a table that lost that part
+    would leave the fallback engine's search of the rule blind to it (issue 769)."""
+    sys.path.insert(0, os.path.join(ROOT, "eval"))
+    import policy_identity_corpus as wide
+    search = Engine({"tools": {}}, "regex")._compile
+    texts = {}
+    for pattern in _prefilters.TABLE:
+        parts = [a for a, _ in engine._search_parts.computed(pattern) or ()]
+        for part in parts:
+            others = [search(a, True).search for a in parts if a != part]
+            lits = pc.literals.computed(part) or ()
+            texts[pattern, part] = None
+            for literal in sorted(lits, key=lambda s: (-len(s), s))[:2]:
+                text = wide.aimed(part, literal, lits, search(part, True).search)
+                if text and not any(o(text) for o in others):
+                    texts[pattern, part] = text
+                    break
+    return texts
+
+
+def _decisions(pol, backend, calls, table=None):
+    """Each call's decision by a fresh Engine of `pol`, with the generated table as given (None: as loaded)."""
+    _clear_caches()
+    with mock.patch.dict(_prefilters.TABLE, table if table is not None else {}, clear=table is not None):
+        e = Engine(pol, backend)
+        out = [json.dumps(e.decide(tool, args), sort_keys=True, default=str) for tool, args in calls]
+    _clear_caches()
+    return out
+
+
+class GeneratedPrefilters(unittest.TestCase):
+    """tracekit/policy2/_prefilters.py (scripts/gen_prefilters.py): the prefilters of the bundled packs' patterns,
+    read at an Engine's start instead of computed (issue 769). A wrong one would skip a rule on a call it matches."""
+
+    def test_the_module_is_what_the_generator_writes_from_the_packs_now(self):
+        gen = _gen_prefilters()
+        with open(gen.OUT, encoding="utf-8") as f:
+            loaded = f.read().splitlines()
+        now = gen.render().splitlines()
+        changed = sorted(set(loaded) ^ set(now))   # short: the module is 1 MB, a whole diff of it floods the log
+        self.assertEqual(changed, [], f"{len(changed)} lines differ, run scripts/gen_prefilters.py; first: "
+                                      f"{[line[:120] for line in changed[:3]]}")
+        with tempfile.TemporaryDirectory() as d:   # a pack's new pattern: the module is no longer what it writes
+            copy = os.path.join(d, "packs")
+            shutil.copytree(PACKS, copy)
+            with open(os.path.join(copy, "coding.yaml"), "a", encoding="utf-8") as f:
+                f.write("\n  - {id: TK-NEW, class: shell, pattern: 'tk-new-[0-9]+x'}\n")
+            with mock.patch.object(pc, "PACKS", copy):
+                self.assertIn("tk-new-[0-9]+x", gen.render())
+        _clear_caches()
+
+    def test_each_entry_is_what_its_functions_compute(self):
+        fns = (pc.literals, pc.prefixes, pc.requirements, engine._search_parts)
+        self.assertGreater(len(_prefilters.TABLE), 700)
+        for pattern, row in _prefilters.TABLE.items():
+            self.assertEqual(row, tuple(fn.computed(pattern) for fn in fns), pattern)
+        _clear_caches()
+
+    def test_an_engine_of_a_bundled_pack_computes_no_prefilter(self):
+        """The point of the table: an Engine's start over the bundled packs reads every prefilter, computing none."""
+        computed = []
+        fns = [(pc, "literals"), (pc, "prefixes"), (pc, "requirements"), (engine, "_search_parts")]
+        for name in sorted(os.listdir(PACKS)):
+            if not name.endswith(".yaml"):
+                continue
+            pol = pc.build(os.path.join(PACKS, name))[0]
+            for backend in BACKENDS:
+                _clear_caches()
+                with contextlib.ExitStack() as stack:
+                    for mod, fn in fns:
+                        real = getattr(mod, fn).computed
+                        stack.enter_context(mock.patch.object(getattr(mod, fn), "computed",
+                                                              lambda p, fn=fn, real=real: computed.append((fn, p)) or real(p)))
+                    Engine(pol, backend)
+                with self.subTest(pack=name, backend=backend):
+                    self.assertEqual(computed, [])
+                computed.clear()
+        _clear_caches()
+
+    def test_a_pattern_outside_the_table_is_computed(self):
+        pattern = r"tk-not-in-a-pack-(?:alpha|beta)x"
+        self.assertNotIn(pattern, _prefilters.TABLE)
+        self.assertEqual(pc.literals(pattern), ("tk-not-in-a-pack-alphax", "tk-not-in-a-pack-betax"))
+
+    def test_every_aimed_text_passes_its_loaded_prefilters_and_fails_them_without_its_literal(self):
+        """The mutation check, for every literal at once: an aimed text holds its literal and none of the pattern's
+        others, so a table that dropped that literal would skip the rule on it."""
+        texts = aimed_texts()
+        found = {k: t for k, t in texts.items() if t is not None}
+        self.assertGreater(len(found), 0.95 * len(texts))   # 4,180 of 4,335 at the time of writing
+        for (pattern, literal), text in found.items():
+            lits, pre, req, _ = _prefilters.TABLE[pattern]
+            low = text.lower()
+            with self.subTest(pattern=pattern, literal=literal):
+                self.assertTrue(passes(lits, req, low))
+                self.assertTrue(not pre or low.startswith(pre))
+                self.assertFalse(passes(tuple(s for s in lits if s != literal), req, low))
+
+    def test_every_requirement_text_passes_the_loaded_requirements_and_fails_them_without_its_alternative(self):
+        """The mutation check for compile.requirements, each alternative at once: its text holds that alternative and
+        no other, so a table that lost or narrowed it would skip the rule on that text."""
+        texts = requirement_texts()
+        found = {k: t for k, t in texts.items() if t is not None}
+        self.assertGreater(len(found), 0.9 * len(texts))   # 1,688 of 1,780 at the time of writing
+        for (pattern, place), text in found.items():
+            lits, pre, req, _ = _prefilters.TABLE[pattern]
+            low = text.lower()
+            with self.subTest(pattern=pattern, place=place):
+                self.assertTrue(passes(lits, req, low))
+                self.assertFalse(passes(lits, req[:place] + req[place + 1:], low))
+
+    def test_every_part_text_is_found_by_the_loaded_parts_and_not_without_its_part(self):
+        """The mutation check for engine._search_parts, each part at once: its text is matched by the pattern and by a
+        part of the loaded entry, and by no part once that one is gone."""
+        search = Engine({"tools": {}}, "regex")._compile
+        texts = part_texts()
+        found = {k: t for k, t in texts.items() if t is not None}
+        self.assertGreater(len(found), 0.9 * len(texts))
+        for (pattern, part), text in found.items():
+            loaded = [a for a, _ in _prefilters.TABLE[pattern][3]]
+            with self.subTest(pattern=pattern, part=part):
+                self.assertTrue(search(pattern, True).search(text))
+                self.assertIn(part, loaded)
+                self.assertTrue(any(search(a, True).search(text) for a in loaded))
+                self.assertFalse(any(search(a, True).search(text) for a in loaded if a != part))
+
+    @pytest.mark.serial
+    def test_decisions_with_the_loaded_table_are_those_with_computed_prefilters(self):
+        sys.path.insert(0, os.path.join(ROOT, "eval"))
+        import policy_identity_corpus as wide
+        pol = pc.build(os.path.join(PACKS, "dev.yaml"))[0]
+        ours = {r[f] for s in pc.SECTIONS for r in pol.get(s, []) for f in ("pattern", "unless") if r.get(f)}
+        aimed = sorted((k, t) for k, t in aimed_texts().items() if t is not None and k[0] in ours)
+        calls = list(corpus_calls()) + [c for (_, literal), text in aimed[::4] for c in wide.prefilter_calls(text, literal)]
+        self.assertGreater(len(calls), 8000)
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                self.assertEqual(_decisions(pol, backend, calls), _decisions(pol, backend, calls, table={}))
+
+    def test_one_literal_dropped_from_the_loaded_table_changes_a_decision(self):
+        """The differential above fails on a table missing one string: one of TK-D001's (sudo and its kin), dropped."""
+        pol = pc.build(os.path.join(PACKS, "dev.yaml"))[0]
+        rule = next(r for r in pol["deny"] if r["id"] == "TK-D001")
+        pattern, row = rule["pattern"], _prefilters.TABLE[rule["pattern"]]
+        literal, text = next((lit, t) for (p, lit), t in sorted(aimed_texts().items()) if p == pattern and t)
+        calls = [("Bash", {"command": text})]
+        dropped = {**_prefilters.TABLE, pattern: (tuple(s for s in row[0] if s != literal),) + row[1:]}
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                self.assertIn("TK-D001", _decisions(pol, backend, calls)[0])
+                self.assertNotEqual(_decisions(pol, backend, calls), _decisions(pol, backend, calls, table=dropped))
 
 
 class Prefilter(unittest.TestCase):
@@ -2465,7 +2686,9 @@ class Shell(unittest.TestCase):
                             isinstance(node.body[0].value, ast.Constant) and isinstance(node.body[0].value.value, str):
                         skip.add(id(node.body[0].value))
                 if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in (
-                        "_FOLD_RESERVED", "RELEASED") for t in node.targets):   # RELEASED: the packs' hashes
+                        "_FOLD_RESERVED", "RELEASED", "TABLE") for t in node.targets):
+                    # RELEASED: the packs' hashes; TABLE (_prefilters.py): the packs' prefilter strings, data from
+                    # their patterns as the packs are, not words the parser reads
                     for sub in ast.walk(node.value):
                         skip.add(id(sub))
             for node in ast.walk(tree):
