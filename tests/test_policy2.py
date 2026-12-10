@@ -187,8 +187,7 @@ class Compile(unittest.TestCase):
         from tracekit import policy
         path = os.path.join(PACKS, "dev.yaml")
         pol = pc.build(path)[0]
-        for cached in (policy.parsed, pc.check_pattern, pc._lint_pattern, pc.literals, pc.prefixes, pc.requirements):
-            cached.cache_clear()
+        _clear_caches()
         with mock.patch.object(policy._sre_p, "parse", wraps=policy._sre_p.parse) as parse:
             self.assertEqual(pc._lint(pol, path), [])
             Engine(pol, "regex")
@@ -204,7 +203,7 @@ class Compile(unittest.TestCase):
         # and check of that pattern after it, and a wrong prefilter skips a rule. After each bundled pack's build, lint
         # and engines, each cached tree still equals a fresh parse
         from tracekit import policy
-        policy.parsed.cache_clear()
+        _clear_caches()
         patterns, real_parse = set(), policy._sre_p.parse
         with mock.patch.object(policy._sre_p, "parse", side_effect=lambda p, *a, **k: (
                 patterns.add(p) if not a and not k else None) or real_parse(p, *a, **k)):
@@ -226,13 +225,12 @@ class Compile(unittest.TestCase):
         # issue 769: a dev signer's start was nearly all the dev pack's build and Engine. On a Linux laptop (machine_scale
         # 1.3): the fallback took 2.9 s (py3.12) and 3.7 s (py3.9) before, 0.63 s and 0.79 s now; RE2 0.88 s before,
         # 0.72 s now. The budget fails the old fallback cost and leaves the new one about twice its time
-        from tracekit import policy
         path = os.path.join(PACKS, "dev.yaml")
         for backend in BACKENDS:
             with self.subTest(backend=backend):
-                for cached in (policy.parsed, pc.check_pattern, pc._lint_pattern, pc.literals, pc.prefixes,
-                               pc.requirements):
-                    cached.cache_clear()
+                _clear_caches()
+                regex.purge()   # the regex and re modules' own caches of compiled patterns (any earlier test's)
+                re.purge()
                 start = time.process_time()
                 Engine(pc.build(path)[0], backend)
                 self.assertLess(time.process_time() - start, 1.25 * machine_scale())
@@ -384,6 +382,13 @@ PATTERNS = [r"^(sudo|doas)\b", r"a$", r"\s", r"\S+\s\S+", r"[\s]x", r"\bfoo\b", 
 SUBJECTS = ["sudo id", "a\n", "a", "x\x0by", "\x0bx", " x", "éfoo", "foo_bar", "é", "\n", "A", "ééé", "123", "x=", "",
             "rm -rf /", "-f -r rm", "]", "cat .env", "{}", "\ud800", "/usr/bin/sudo id", "command sudo id",
             "x=1 sudo id", "curl x | /bin/sh", "bash -c 'doas id'", "echo \"open"]
+
+
+def _clear_caches():
+    """Empty the caches a pattern's parse, checks and prefilters fill, so a test's count or time is its own."""
+    from tracekit import policy
+    for cached in (policy.parsed, pc.check_pattern, pc._lint_pattern, pc.literals, pc.prefixes, pc.requirements):
+        cached.cache_clear()
 
 
 def _laters(found, seen=None):
