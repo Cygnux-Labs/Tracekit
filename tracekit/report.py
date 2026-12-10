@@ -1532,11 +1532,7 @@ def main(argv=None):
         ap.error("--since must be before --until (default: now)")
     try:
         prices = a.prices and Prices.load(a.prices)
-        for model in prices.models if prices else ():
-            if not math.isfinite(prices.cost(model, {"input_tokens": 1, "output_tokens": 1,
-                                                     "cache_read_tokens": 1, "cache_write_tokens": 1})):
-                raise ValueError(f"{model}: a price that isn't a finite number")
-    except (OSError, ValueError, TypeError, AttributeError, ArithmeticError) as e:
+    except (OSError, ValueError) as e:
         print(f"tracekit report: --prices {a.prices}: {e}", file=sys.stderr)
         return 1
     content = None
