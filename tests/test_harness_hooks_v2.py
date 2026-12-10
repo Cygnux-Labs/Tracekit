@@ -1371,11 +1371,13 @@ class SessionNotice(HarnessCase):
     def setUp(self):
         super().setUp()
         os.environ.pop(claude_code.NOTICE_OFF)
-        self.frames = []
+        self.frames, self.refuse = [], False
 
         def handle(identity, frame):
             if frame["method"] == "observe":
                 self.frames.append({k: frame[k] for k in ("source", "trust", "value")})
+                if self.refuse and frame["source"] == claude_code.NOTICE_SOURCE:
+                    raise RPCError("quota_exceeded", "events_per_s")
             return getattr(self.signer, frame.pop("method"))(frame)
         self.signer = FakeSigner(lambda tool, args: ("allow", []))
         os.environ["TRACEKIT_SIGNER"] = ac._serve(self, handle)
@@ -1424,6 +1426,45 @@ class SessionNotice(HarnessCase):
             with self.subTest(harness=harness):
                 self.assertIsNone(self.answer(harness, first))
         self.assertEqual(self.notices(), [])
+
+    # OpenCode and Kilo Code add the text to every model request (the plugin's system-context hooks keep it from the
+    # prompt hook's reply): their hook gives it again at each prompt, without a second signed observe
+    PROMPT = {"hook_event_name": "session.prompt", "prompt": "Fix it."}
+    REPLY = {"additionalContext": claude_code.NOTICE}
+
+    def test_opencode_and_kilo_get_it_at_every_prompt_with_one_signed_observe_of_its_sha256(self):
+        digest = hashlib.sha256(claude_code.NOTICE.encode()).hexdigest()
+        for harness in ("opencode", "kilo"):
+            with self.subTest(harness=harness):
+                before = len(self.notices())
+                for _ in range(3):
+                    self.assertEqual(self.answer(harness, self.PROMPT), self.REPLY)
+                [seen] = self.notices()[before:]
+                self.assertEqual((seen["trust"], seen["value"]), ("trusted", {"sha256": digest}))
+                self.assertEqual(hashlib.sha256(self.REPLY["additionalContext"].encode()).hexdigest(),
+                                 seen["value"]["sha256"])
+
+    def test_opencode_gets_nothing_again_when_its_text_is_not_the_one_signed(self):
+        self.assertEqual(self.answer("opencode", self.PROMPT), self.REPLY)
+        with mock.patch.object(claude_code, "system_signer", return_value=True):   # the signer is now a system one
+            self.assertIsNone(self.answer("opencode", self.PROMPT))
+        self.assertEqual(len(self.notices()), 1)
+
+    def test_opencode_and_kilo_get_none_with_TRACEKIT_AGENT_NOTICE_0_at_any_prompt(self):
+        os.environ[claude_code.NOTICE_OFF] = "0"
+        for harness in ("opencode", "kilo"):
+            with self.subTest(harness=harness):
+                self.assertIsNone(self.answer(harness, self.PROMPT))
+                self.assertIsNone(self.answer(harness, self.PROMPT))
+        self.assertEqual(self.notices(), [])
+
+    def test_a_notice_the_signer_would_not_take_is_not_given_and_the_next_prompt_signs_it(self):
+        self.refuse = True
+        self.assertIsNone(self.answer("opencode", self.PROMPT))
+        self.refuse = False
+        self.assertEqual(self.answer("opencode", self.PROMPT), self.REPLY)
+        self.assertEqual(self.answer("opencode", self.PROMPT), self.REPLY)
+        self.assertEqual(len(self.notices()), 2)   # the refused one was recorded by the fake before it refused
 
 
 class CopilotMCPPolicy(HarnessCase):
@@ -2117,15 +2158,129 @@ class Installer(unittest.TestCase):
                     '  v1: Object.keys(await mod.TracekitPlugin({ directory: "/w" })).sort() }));\n')
         p = subprocess.run(["node", os.path.join(d, "drive.mjs"), d], capture_output=True, text=True, timeout=120)
         got = json.loads(p.stdout or "null") or self.fail(p.stderr)
-        self.assertEqual(got["hooks"], ["execute.after", "execute.before", "prompt"])
+        self.assertEqual(got["hooks"], ["context", "execute.after", "execute.before", "prompt"])
         self.assertEqual((got["subscribed"], got["aborted"], got["unchanged"]), (["session.deleted"], True, True))
         self.assertEqual(sorted(map(tuple, got["sent"])), [
             ("session.deleted", {"hook_event_name": "session.deleted", "session_id": "oc2-s", "cwd": d}),
             ("session.prompt", {"hook_event_name": "session.prompt", "session_id": "oc2-s", "cwd": d,
                                 "prompt": "keep away from prod"})])
-        self.assertEqual(got["v1"], ["tool.execute.after", "tool.execute.before"])   # 1.x: tool hooks only, as before
+        self.assertEqual(got["v1"], ["chat.message", "experimental.chat.system.transform", "tool.execute.after",
+                                     "tool.execute.before"])
         self.assertIn("[tracekit] hook error (Error: no python)", p.stderr)
         self.assertIn("[tracekit] the prompt was not recorded (TypeError", p.stderr)
+
+    # the plugin keeps each session's notice from its prompt hook's reply and adds it to every model request: OpenCode
+    # 2.x's context hook (event.system takes {type, text}) and, for Kilo and OpenCode 1.x, chat.message (the prompt)
+    # with experimental.chat.system.transform (output.system is a string[]); Bun's spawn and its 5 s wait stood in
+    NOTICE_DRIVER = r"""
+const real = globalThis.setTimeout;
+globalThis.setTimeout = (fn, ms, ...a) => real(fn, ms === 5000 ? 50 : ms, ...a);   // the plugin's 5 s wait
+const NOTICE = process.argv[3], text = JSON.stringify({ additionalContext: NOTICE });
+let reply = {};
+const sent = [];
+globalThis.Bun = { spawn: ({ cmd, stdin, stdout }) => {
+  if (reply.fail) throw new Error("no python");
+  const ev = cmd.at(-1).match(/(?:^|')((?:session|tool)[.][a-z.]+)(?:'|$)/)?.[1];
+  sent.push([ev, JSON.parse(new TextDecoder().decode(stdin)), stdout]);
+  const r = reply, later = (v) => new Promise((done) => real(() => done(v), r.delay || 0));
+  return { stdout: stdout === "pipe" ? new Response(new ReadableStream({ async pull(c) {
+             await later(); c.enqueue(new TextEncoder().encode(r.out || "")); c.close(); } })).body : undefined,
+           stderr: "", exited: later(r.code || 0), exitCode: r.code || 0, kill: () => {} };
+} };
+let end;
+const ended = new Promise((done) => { end = done; });
+async function* stream({ signal }) {
+  yield { type: "session.deleted", data: { sessionID: await ended } };
+  await new Promise((done) => signal.addEventListener("abort", done));
+}
+const mod = await import("./tracekit.mjs");
+const hooks = {}, hook = async (name, cb) => { hooks[name] = cb; };
+const cleanup = await mod.default.setup({ location: { directory: process.argv[2] },
+  tool: { hook }, session: { hook }, event: { subscribe: stream } });
+const plugin = await mod.TracekitPlugin({ directory: "/w" });
+let n = 0;
+// Kilo resolves a mentioned file into synthetic parts: its Read call and the file's whole text, which the person didn't type
+const parts = [{ type: "text", text: "Fix" }, { type: "file", url: "x" }, { type: "text", text: "it." },
+               { type: "text", text: "Called the Read tool with the following input: {\"filePath\":\"x\"}", synthetic: true }];
+const typed = JSON.stringify(parts), image = [{ type: "file", url: "y", mime: "image/png" }];
+const apis = {
+  v2: { prompt: (sid, empty) => hooks.prompt({ sessionID: sid, messageID: "m" + n++, prompt: { text: empty ? "" : "Fix it." } }),
+        system: async (sid) => { const e = { sessionID: sid, model: {}, system: [] }; await hooks.context(e); return e.system; } },
+  named: { prompt: (sid, empty) => plugin["chat.message"]({ sessionID: sid }, { message: {}, parts: empty ? image : parts }),
+           system: async (sid) => { const o = { system: ["base"] };
+                                    await plugin["experimental.chat.system.transform"](sid ? { sessionID: sid } : {}, o);
+                                    return o.system.slice(1); } },
+};
+const wait = (ms) => new Promise((done) => real(done, ms));
+const failures = { throws: { fail: true }, nonzero: { out: text, code: 1 }, notjson: { out: "hello" },
+                   nokey: { out: '{"x":1}' }, empty: { out: '{"additionalContext":""}' },
+                   number: { out: '{"additionalContext":5}' } };
+const out = {};
+for (const [name, api] of Object.entries(apis)) {
+  const o = out[name] = { failures: {} }, ask = async (sid, r, empty) => { reply = r; await api.prompt(`${name}:${sid}`, empty); };
+  await ask("a", { out: text });
+  o.given = [await api.system(`${name}:a`), await api.system(`${name}:a`), await api.system(`${name}:b`),
+             await api.system(undefined)];
+  await ask("a", {}, true);   // an image only: no text to record, so no hook and the session keeps its text
+  o.kept = await api.system(`${name}:a`);
+  await ask("a", { out: "{}" });   // the off switch, or a hook with nothing to add
+  o.removed = await api.system(`${name}:a`);
+  for (const [kind, r] of Object.entries(failures)) {
+    await ask(kind, r);   // resolves: the prompt goes in
+    o.failures[kind] = await api.system(`${name}:${kind}`);
+  }
+  await ask("late", { out: text, delay: 300 });
+  o.late = [await api.system(`${name}:late`)];
+  await wait(500);
+  o.late.push(await api.system(`${name}:late`));
+}
+reply = { out: text };
+await plugin["tool.execute.before"]({ tool: "bash", callID: "c1", sessionID: "named:c" }, { args: {} });
+out.tool = await apis.named.system("named:c");
+reply = { out: text };
+await apis.v2.prompt("v2:gone");
+out.before_delete = await apis.v2.system("v2:gone");
+reply = {};
+end("v2:gone");   // the session is deleted
+await wait(100);
+out.after_delete = await apis.v2.system("v2:gone");
+cleanup();
+out.unchanged = JSON.stringify(parts) === typed;
+out.sent = sent.filter(([ev]) => ev !== "session.deleted").map(([ev, p, stdout]) => [ev, p.prompt, stdout]);
+process.stdout.write(JSON.stringify(out));
+"""
+
+    @unittest.skipUnless(shutil.which("node"), "runs the OpenCode plugin under Node, with Bun's spawn stood in")
+    def test_the_plugin_adds_the_notice_its_prompt_hook_gave_to_every_request_of_that_session(self):
+        for agent in ("opencode", "kilo"):
+            with self.subTest(agent=agent):
+                d = ac.tmpdir(self)
+                with mock.patch("os.getcwd", return_value=d):
+                    self.assertEqual(self.cli("init", "--dev", "--v2", "--agent", agent, "--project")[0], 0)
+                shutil.copy(agent_hooks.config_path(agent, d), os.path.join(d, "tracekit.mjs"))
+                with open(os.path.join(d, "drive.mjs"), "w") as f:
+                    f.write(self.NOTICE_DRIVER)
+                p = subprocess.run(["node", os.path.join(d, "drive.mjs"), d, claude_code.NOTICE], capture_output=True,
+                                   text=True, timeout=120)
+                got = json.loads(p.stdout or "null") or self.fail(p.stderr)
+                note = claude_code.NOTICE
+                for name, entry in (("v2", {"type": "text", "text": note}), ("named", note)):
+                    with self.subTest(export=name):
+                        o = got[name]
+                        self.assertEqual(o["given"], [[entry], [entry], [], []])   # every request, its session only
+                        self.assertEqual(o["kept"], [entry])   # an image-only prompt keeps it
+                        self.assertEqual(o["removed"], [])   # a reply without text takes it away
+                        self.assertEqual(o["failures"], dict.fromkeys(("throws", "nonzero", "notjson", "nokey", "empty",
+                                                                       "number"), []))
+                        self.assertEqual(o["late"], [[], [entry]])   # past 5 s: none now, the next request has it
+                self.assertEqual((got["tool"], got["unchanged"]), ([], True))   # tool events ignore stdout; parts kept
+                self.assertEqual((got["before_delete"], got["after_delete"]),
+                                 ([{"type": "text", "text": note}], []))
+                # what the person typed only: no synthetic part, and no hook for the image-only prompt
+                self.assertEqual({(ev, prompt) for ev, prompt, _ in got["sent"] if ev == "session.prompt"},
+                                 {("session.prompt", "Fix it."), ("session.prompt", "Fix\nit.")})
+                self.assertEqual({(ev.split(".")[0], stdout) for ev, _, stdout in got["sent"]},
+                                 {("session", "pipe"), ("tool", "ignore")})
 
     def test_init_dev_v2_replaces_v1_and_uninstall_removes_it(self):
         d = ac.tmpdir(self)

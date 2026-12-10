@@ -744,9 +744,10 @@ run with the code `tracekit verify` runs. The page is the observer's terminal, f
   (`tracekit view --dev`, 1.2.2), each call also shows what it ran: its redacted arguments from the dev signer's
   [content vault](privacy.md#the-content-vault), read once per run and refresh (a `content.accessed` record each).
 - **A demo store's commands**: `tracekit demo --server --keep` prints `tracekit view --content --data-dir DIR`, which shows
-  that store's calls with what they ran. It opens a same-user signer over the store for the reads, so each one is a signed
-  `content.accessed` record in that store, as `--dev`'s are. It refuses a store whose signer is running and says to use
-  `tracekit view --dev` instead.
+  that store's calls with what they ran. It opens a same-user signer over the store for content reads only, so reading
+  content writes only the signed `content.accessed` records it always did (and a checkpoint note over them on close) —
+  never sweeping or finalizing runs, pruning approval files, or expiring retained content. It refuses a store whose signer
+  is running and says to use `tracekit view --dev` instead.
 - **Asked and said** (with the dev signer's content): a person's prompt is a `PROMPT` row, and what the model said a
   `THINK` or `SAYS` row and an entry of the Reasoning panel, labelled by its form (full, summary, withheld: sealed or
   absent). A call's detail shows what was said before it in the message that asked for it, marked "signed before this
@@ -963,15 +964,16 @@ The command exits 1 when the store or a run fails, or a run can't be checked, as
   `ok: true`, which is the client's word rather than an observed exit code or test-case count. Work-done commands are
   read only with `--content`. With none read, command-derived JSON counts are `null` and text says `not counted`; with
   only some read, text says `at least`. Every JSON row has `shell_calls` with `total`, `read`, and `complete`. With
-  `--data-dir --content`, a same-user signer opens retained arguments and each read adds a signed `content.accessed`
-  record. When that signer won't open the store (a record was edited), the page comes without commands and stderr
-  says why. Tokens use FLEET's once-per-turn counting. Response records without a usage object are named separately,
-  joined only by a shared exchange or tool_use id (a record with usage under that id counts the turn), and make a
-  token total an `at least` count. `--prices FILE` takes the
-  same table as `tracekit cost`; unnamed models are unpriced, never $0. The `work` object in `--json` has totals and
-  rows by agent and identity. From `tracekit demo --server --keep`, then run
-  `tracekit report --data-dir <dir>/data --content` (without `--content` the same section reads
-  `not counted (no shell call's arguments read)` and `shell calls not read: 5 (pass --content)`):
+  `--data-dir --content`, a same-user signer opens retained arguments and reading content writes only the signed
+  `content.accessed` records it always did (and a checkpoint note over them on close), without sweeping, finalizing
+  runs, or expiring retained content. When that signer won't open the store (a record was edited), the page comes
+  without commands and stderr says why. Tokens use FLEET's once-per-turn counting. Response records without a usage
+  object are named separately, joined only by a shared exchange or tool_use id (a record with usage under that id
+  counts the turn), and make a token total an `at least` count. `--prices FILE` takes the same table as
+  `tracekit cost`; unnamed models are unpriced, never $0. The `work` object in `--json` has totals and rows by agent
+  and identity. From `tracekit demo --server --keep`, then run `tracekit report --data-dir <dir>/data --content`
+  (without `--content` the same section reads `not counted (no shell call's arguments read)` and
+  `shell calls not read: 5 (pass --content)`):
 
   ```text
   Work done (from signed records; agents' calls and hooks' reports):

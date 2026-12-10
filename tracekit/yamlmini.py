@@ -218,14 +218,11 @@ def _block(lines, i, indent):
     return _map(lines, i, indent)
 
 
-def _map(lines, i, indent, first=None):
+def _map(lines, i, indent):
     out = {}
     while i < len(lines):
         ind, text, n = lines[i]
-        if first is not None:
-            ind, text, n = first
-            first = None
-        elif ind < indent:
+        if ind < indent:
             break
         elif ind > indent:
             raise YAMLError(f"line {n}: unexpected indentation")
@@ -267,34 +264,15 @@ def _list(lines, i, indent):
                 v = None
             out.append(v)
             continue
-        kv = _split_key(rest, n)
-        if kv is not None:
-            item_indent = ind + (len(text) - len(rest))
-            v, i = _map_from_item(lines, i, item_indent, (item_indent, rest, n))
-            out.append(v)
+        if rest == "-" or rest.startswith("- ") or _split_key(rest, n):
+            # a list or mapping that starts on the "- " line: a block at the column it starts in
+            lines[i - 1] = (ind + len(text) - len(rest), rest, n)
+            v, i = _block(lines, i - 1, lines[i - 1][0])
+        elif rest[0] not in "'\"[{" and re.search(r":(\s|$)", rest):   # a mapping whose key _split_key can't read
+            raise YAMLError(f"line {n}: expected 'key: value'")
         else:
-            out.append(_scalar(rest, n))
-    return out, i
-
-
-def _map_from_item(lines, i, indent, first):
-    # the first key sits on the "- " line; the rest are indented to line up with it
-    out = {}
-    ind, text, n = first
-    k, v = _split_key(text, n)
-    if v.strip() == "":
-        if i < len(lines) and lines[i][0] > indent:
-            out[k], i = _block(lines, i, lines[i][0])
-        else:
-            out[k] = None
-    else:
-        out[k] = _scalar(v, n)
-    if i < len(lines) and lines[i][0] == indent and not lines[i][1].startswith("- "):
-        more, i = _map(lines, i, indent)
-        for mk in more:
-            if mk in out:
-                raise YAMLError(f"duplicate key {mk!r}")
-        out.update(more)
+            v = _scalar(rest, n)
+        out.append(v)
     return out, i
 
 

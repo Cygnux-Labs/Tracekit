@@ -195,7 +195,11 @@ NOTICE_OFF = "TRACEKIT_AGENT_NOTICE"   # 0: the hook gives no notice
 _BOTH = ("UserPromptSubmit", "SessionStart")
 NOTICE_EVENTS = {"claude-code": _BOTH, "codex": _BOTH, "qwen-code": _BOTH, "droid": _BOTH,
                  "codebuddy-code": _BOTH, "gemini-cli": _BOTH, "devin": ("UserPromptSubmit",),
-                 "openhands": ("UserPromptSubmit",), "cursor": ("SessionStart",), "gptme": ("SessionStart",)}
+                 "openhands": ("UserPromptSubmit",), "cursor": ("SessionStart",), "gptme": ("SessionStart",),
+                 "opencode": ("UserPromptSubmit",), "kilo": ("UserPromptSubmit",)}
+# the apps whose plugin adds the text to every model request, from the reply of the session's prompt hook (it isn't
+# kept in the transcript): their hook gives it at each prompt, signed once
+NOTICE_EACH_PROMPT = ("opencode", "kilo")
 OUT = {}   # what handle leaves for harness_hooks to write in the app's own JSON (agent_hooks._reply): say, link
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 TESTS = re.compile(r"(?:^|[\s;&|(])(?:pytest|py\.test|tox|jest|vitest|rspec|phpunit|(?:npm|yarn|pnpm|bun)(?: run)? test|"
@@ -2115,12 +2119,12 @@ def _lessons(client, p, sid, transcript, event, prompt=None):
         return None
 
 
-def _flag(path, key):
+def _flag(path, key, value=True):
     with open(path[:-len(".json")] + ".lock", "a") as lk:   # as _run: parallel hooks must not lose its other keys
         lock_file(lk)
         st = _load(path)
         if st:
-            files.write_json(path, dict(st, **{key: True}))
+            files.write_json(path, dict(st, **{key: value}))
 
 
 def _notice(client, sid, event, resumed=False, source=None):
@@ -2131,7 +2135,9 @@ def _notice(client, sid, event, resumed=False, source=None):
     messages to a new conversation only. None, and nothing given, when TRACEKIT_AGENT_NOTICE=0, the app's own docs give
     its hook no way to add context at this event, the session had it, or anything fails (the signer unreachable for the
     record too): a prompt is never blocked for it. The observe goes on a stream of its own, one event long, so one the
-    signer doesn't take leaves no client_seq gap in the session's (a gap marks its provenance partial)."""
+    signer doesn't take leaves no client_seq gap in the session's (a gap marks its provenance partial). An app in
+    NOTICE_EACH_PROMPT gets the text again at each later prompt, with no second observe, while its sha256 is the signed
+    one (the session's state keeps it)."""
     events = NOTICE_EVENTS.get(AGENT, ())
     if event not in events or os.environ.get(NOTICE_OFF) == "0" or (
             event == "SessionStart" and not resumed and "UserPromptSubmit" in events) or (
@@ -2140,10 +2146,12 @@ def _notice(client, sid, event, resumed=False, source=None):
     try:
         path = _state(sid)
         st = _load(path)
-        if not st or st.get("ended") or event == "UserPromptSubmit" and st.get("notice"):
+        if not st or st.get("ended"):
             return None
         text = NOTICE_SYSTEM if client and system_signer(client.signer) else NOTICE
         value = {"sha256": hashlib.sha256(text.encode()).hexdigest()}
+        if event == "UserPromptSubmit" and st.get("notice"):
+            return text if AGENT in NOTICE_EACH_PROMPT and st["notice"] == value["sha256"] else None
         try:
             RunHandle(client, st).call("observe", stream=uuid.uuid4().hex, client_seq=0, source=NOTICE_SOURCE,
                                        trust="trusted", value=value)
@@ -2151,7 +2159,7 @@ def _notice(client, sid, event, resumed=False, source=None):
             if e.code not in GONE:
                 raise
             _run(client, sid, send="observe", source=NOTICE_SOURCE, trust="trusted", value=value)
-        _flag(path, "notice")
+        _flag(path, "notice", value["sha256"])
         return text
     except Exception:   # advice only: the prompt goes on without it
         return None

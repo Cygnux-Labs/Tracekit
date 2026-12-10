@@ -367,7 +367,7 @@ from tracekit.identity.base import CallerIdentity
 from tracekit.identity import webauthn
 from tracekit.identity.oidc import keys, person
 from tracekit.locking import lock_file
-from tracekit.policy2 import classes, compile as policy_compile, engine
+from tracekit.policy2 import classes, compile as policy_compile, engine, shell
 from tracekit.policy2.engine import Engine
 from tracekit.signer import config_keys
 from tracekit.signer.config_keys import CONFIG_KEYS, DECISION_IMPORT, ON_BEHALF, OPERATOR
@@ -577,6 +577,14 @@ def _carry(policy, d, b):
                          **({"when": b["when"]} if b.get("when") else {})})
 
 
+def _snake_mcp(mcp):
+    """mcp:<server>/<tool> with its server in lower case and its tool's name in lower case, a camelCase word joined by
+    `_` (approvalsApprove: approvals_approve), as the packs' MCP rules name tools; a `-` stays one (a rule reads `_`
+    and `-` as it means to: TK-C002 holds grant_permissions, not Wassette's grant-network-permission)."""
+    server, _, name = mcp[4:].partition("/")
+    return f"mcp:{server.lower()}/{re.sub(r'(?<=[a-z0-9])(?=[A-Z])', '_', name).lower()}"
+
+
 def _in_workdir(policy, tool, args, d, untrusted, cls=None):
     """`d`, shell call `tool`'s decision (in class `cls`, when the policy maps the tool to another), and each of its
     readings in the working directory and environment it names (classes.in_workdir), the strictest standing; held
@@ -656,9 +664,17 @@ def evaluate(policy, tool, args, hint=None, untrusted=None):
             # Claude Code's PowerShell tool (in any case) is an unknown tool (held on the server packs), and is also read as a
             # shell line, which counts only where a deny or ask rule of the pack matches it: PowerShell's own
             # syntax, which bash can't read, isn't held for that alone (TK-SHELL-PARSE is no pack rule)
-            b = policy.decide("Bash", args, untrusted=untrusted)
+            token = shell.POWERSHELL.set(True)   # (rm and rmdir are Remove-Item there)
+            try:
+                b = policy.decide("Bash", args, untrusted=untrusted)
+            finally:
+                shell.POWERSHELL.reset(token)
             d = _stricter(d, b) if any(sec != "flag" and r["id"] in b["rule_ids"] for sec, r, *_ in policy.rules) \
                 else _carry(policy, d, b)
+        # an MCP tool named in another case (approvalsApprove, TRACEKIT/APPROVE) is also checked with its server and
+        # name in lower case, a camelCase word joined by `_`, so a rule written for snake_case reads it; a reading only
+        # ever makes the decision stricter
+        mcps += [m for m in dict.fromkeys(map(_snake_mcp, mcps)) if m not in mcps]
         for mcp in mcps:
             if mcp != tool:
                 d = _stricter(d, policy.decide(mcp, args, untrusted=untrusted))
@@ -1237,7 +1253,7 @@ class SignerService:
                  harness_binding=None, record_key=None, route=None, oidc=None, decision_keys=None, webhooks=(),
                  notices=None, content=None, gateway_wait_s=GATEWAY_WAIT_S, suspensions=None, posture=None,
                  observe_grace_s=OBSERVE_GRACE_S, verify_tool_results=None, box_daemons=None,
-                 witness_start_s=None, grants=None):
+                 witness_start_s=None, grants=None, content_only=False):
         """`identity` answers the in-process SignerAPI calls (default: this process's uid); transports call
         handle_frame with the identity they established. `policy` is a policy2 Engine (default: load_policy()).
         `open_storage()` defaults to the store `storage_config` (the `storage` config section) names, else file storage
@@ -1262,7 +1278,11 @@ class SignerService:
         `content`: the `content` config section (the content vault; see the module docstring), or None (off).
         `suspensions`: the shared suspension list's path (default data_dir/suspensions.json).
         `posture` ({network, tool_calls}), `observe_grace_s` and `verify_tool_results`: see the config keys.
-        `box_daemons`: Tracekit Box daemon identity (uid:<n>) -> its engine (see the module docstring)."""
+        `box_daemons`: Tracekit Box daemon identity (uid:<n>) -> its engine (see the module docstring).
+        `content_only`: internal flag for content-only store readers (`view.store_content_source`): skips startup
+        maintenance/sweeps/rebuilds, background threads, refusal flushes, and close snapshots so reads write only
+        `content.accessed` records and their checkpoint note."""
+        self._content_only = bool(content_only)
         self.box_daemons = dict(box_daemons or {})
         self.grant_ceilings = grantlib.ceilings(grants)   # signer.yaml's grants section: {intent: {currency: max}}
         if not all(isinstance(k, str) and re.fullmatch(r"uid:[0-9]+", k) and v in ENGINES
@@ -1524,29 +1544,30 @@ class SignerService:
                 if hybrid and not any(base64.b64decode(line.rsplit(" ", 1)[1])[:4] == mine for line in hybrid):
                     raise ValueError("this log's notes carry a hybrid line from another SLH-DSA key, or the hybrid key "
                                      "is no longer configured: restore the log's log-slh.key (pinned by verifiers)")
-            d = files.open_dir(data_dir)
-            try:
-                files.write(d, "log.vkey", "".join(k + "\n" for k in vkeys).encode("ascii"), 0o644)
-                storage.meta_put("log_vkey", self.vkey)
-                if logkey.HYGIENE.get("core_limit") is not None:   # a serving signer (harden() ran), not a CLI command
-                    files.write(d, "hygiene.json", json.dumps(logkey.HYGIENE).encode("ascii"), 0o644)
-                for a in self.anchors:
-                    files.write(d, "rekor.pub", (base64.b64encode(a.spki).decode("ascii") + "\n").encode("ascii"), 0o644)
-            finally:
-                files.close(d)
-            _mkdir(self._args_dir)
-            os.chmod(self._args_dir, 0o700)
-            # the compiled policy, named by its policy_hash, for `tracekit export --v2` to bundle (the verifier
-            # recomputes a run's incidents from it)
-            _mkdir(os.path.join(data_dir, "policies"))
-            try:
-                _write_new(os.path.join(data_dir, "policies", policy.policy_hash[len("sha256:"):] + ".json"),
-                           policy_compile.canonical(policy.policy).encode("utf-8"))
-            except FileExistsError:
-                pass
-            for aid in os.listdir(self._args_dir):   # left by a crash, or by an approval_request that was rolled back
-                if self.log.approvals.get(aid, {}).get("state") not in LIVE:
-                    self._drop_args(aid)
+            if not self._content_only:
+                d = files.open_dir(data_dir)
+                try:
+                    files.write(d, "log.vkey", "".join(k + "\n" for k in vkeys).encode("ascii"), 0o644)
+                    storage.meta_put("log_vkey", self.vkey)
+                    if logkey.HYGIENE.get("core_limit") is not None:   # a serving signer (harden() ran), not a CLI command
+                        files.write(d, "hygiene.json", json.dumps(logkey.HYGIENE).encode("ascii"), 0o644)
+                    for a in self.anchors:
+                        files.write(d, "rekor.pub", (base64.b64encode(a.spki).decode("ascii") + "\n").encode("ascii"), 0o644)
+                finally:
+                    files.close(d)
+                _mkdir(self._args_dir)
+                os.chmod(self._args_dir, 0o700)
+                # the compiled policy, named by its policy_hash, for `tracekit export --v2` to bundle (the verifier
+                # recomputes a run's incidents from it)
+                _mkdir(os.path.join(data_dir, "policies"))
+                try:
+                    _write_new(os.path.join(data_dir, "policies", policy.policy_hash[len("sha256:"):] + ".json"),
+                               policy_compile.canonical(policy.policy).encode("utf-8"))
+                except FileExistsError:
+                    pass
+                for aid in os.listdir(self._args_dir):   # left by a crash, or by an approval_request that was rolled back
+                    if self.log.approvals.get(aid, {}).get("state") not in LIVE:
+                        self._drop_args(aid)
             self._check_notes(acknowledge_rollback)
             self._check_witnesses(witnesses, acknowledge_rollback,
                                   WITNESS_START_S if witness_start_s is None else witness_start_s)
@@ -1590,28 +1611,31 @@ class SignerService:
         self.metrics.add(metrics.Gauge(
             "tracekit_signer_anchor_lag_records", "Records in the latest record tree note not anchored yet.",
             lambda: self._lag(self.anchors), "anchor"))
-        self._exporter = otel_out and signer_otel.Exporter(
+        self._exporter = None if self._content_only else (otel_out and signer_otel.Exporter(
             otel_out["endpoint"], otel_out.get("headers", {}), lambda key: list(self.log.storage.iter_run(*key)),
-            self.metrics.otel_dropped)
-        try:   # a run idle past idle_s while the signer was down closes before a call can go on with it: the call that
-            self.sweep()   # wakes a dev signer (which exits with no client connected) lands before the ticker's first sweep
-        except RPCError:   # storage down: the ticker retries
-            pass
-        except Exception:   # as the ticker: the signer still starts
-            self._loop_error("ticker")
-        self._rebuild()   # after the sweep: a run it closed decides nothing more
-        self._ticker = threading.Thread(target=self._tick_loop, name="tracekit-signer-ticker", daemon=True)
-        self._ticker.start()
-        self._checkpointer = threading.Thread(target=self._checkpoint_loop, name="tracekit-signer-checkpointer",
-                                              daemon=True)
-        self._checkpointer.start()
-        if fsck_every_s:
-            self._fsck = threading.Thread(target=self._fsck_loop, name="tracekit-signer-fsck", daemon=True)
-            self._fsck.start()
-        self._publishers = [threading.Thread(target=self._publish_loop, args=(w,), name=f"tracekit-witness-{i}",
-                                             daemon=True) for i, w in enumerate(self.witnesses + self.anchors)]
-        for t in self._publishers:
-            t.start()
+            self.metrics.otel_dropped))
+        self._ticker = self._checkpointer = self._fsck = None
+        self._publishers = []
+        if not self._content_only:
+            try:   # a run idle past idle_s while the signer was down closes before a call can go on with it: the call that
+                self.sweep()   # wakes a dev signer (which exits with no client connected) lands before the ticker's first sweep
+            except RPCError:   # storage down: the ticker retries
+                pass
+            except Exception:   # as the ticker: the signer still starts
+                self._loop_error("ticker")
+            self._rebuild()   # after the sweep: a run it closed decides nothing more
+            self._ticker = threading.Thread(target=self._tick_loop, name="tracekit-signer-ticker", daemon=True)
+            self._ticker.start()
+            self._checkpointer = threading.Thread(target=self._checkpoint_loop, name="tracekit-signer-checkpointer",
+                                                  daemon=True)
+            self._checkpointer.start()
+            if fsck_every_s:
+                self._fsck = threading.Thread(target=self._fsck_loop, name="tracekit-signer-fsck", daemon=True)
+                self._fsck.start()
+            self._publishers = [threading.Thread(target=self._publish_loop, args=(w,), name=f"tracekit-witness-{i}",
+                                                 daemon=True) for i, w in enumerate(self.witnesses + self.anchors)]
+            for t in self._publishers:
+                t.start()
 
     def _tamper(self, kind, path, before, after, acknowledged, why):
         """A signed trace.tamper (a rollback is tenant-level); unless acknowledged, client writes are refused."""
@@ -2309,18 +2333,22 @@ class SignerService:
         self._nudged.set()
         for wake in self._wake.values():
             wake.set()
-        self._ticker.join()
+        if self._ticker:
+            self._ticker.join()
         if self._exporter:
             self._exporter.close()
-        self._checkpointer.join()
-        if self.fsck_every_s:
+        if self._checkpointer:
+            self._checkpointer.join()
+        if self._fsck:
             self._fsck.join()
         for t in self._publishers:
             t.join()
-        self.flush_refusals()
+        if not self._content_only:
+            self.flush_refusals()
         try:
             self.checkpoint()
-            self.snapshot()
+            if not self._content_only:
+                self.snapshot()
         except (RPCError, StorageUnavailable, OSError):   # storage down: the next start's notes cover these records
             pass
         self.log.close()
@@ -3119,7 +3147,8 @@ class SignerService:
 
         def untrusted(subject, field=None):
             if field == "link":   # a URL exactly as untrusted content gave it (provenance's `url`), from a complete index
-                s = idx.get(self._key("url", provenance.norm(subject))) if st["state"] == "complete" and idx else None
+                s = idx.get(self._key("url", subject)) if st["state"] == "complete" and idx and \
+                    provenance.norm(subject) == subject else None   # as sent: norm drops what the request carries
                 return [("url", s)] if s and s["trust"] == "untrusted" else []
             if st["state"] != "complete":
                 return [st["state"]]
