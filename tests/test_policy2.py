@@ -156,6 +156,23 @@ class Compile(unittest.TestCase):
             with self.subTest(pack=name):
                 self.assertEqual(pc.build(os.path.join(PACKS, name))[1], [])
 
+    def test_each_bundled_pack_lints_clean_and_builds_to_its_released_hash(self):
+        # build skips the lint of a bundled pack at its released hash (issue 769), so this is where the packs are
+        # linted: in full, and a pack changed without its hash in compile.RELEASED fails here
+        self.assertEqual(set(pc.RELEASED), {n for n in os.listdir(PACKS) if n.endswith(".yaml")})
+        for name in sorted(pc.RELEASED):
+            with self.subTest(pack=name):
+                path = os.path.join(PACKS, name)
+                pol, errors = pc.build(path)
+                self.assertEqual(errors + pc._lint(pol, path), [])
+                self.assertEqual(pc.policy_hash(pol), pc.RELEASED[name],
+                                 f"{name} changed: set its hash in tracekit/policy2/compile.py RELEASED")
+
+    def test_a_bundled_pack_at_its_released_hash_builds_without_a_lint(self):
+        with mock.patch.object(pc, "_lint", side_effect=AssertionError("linted")):
+            pol, errors = pc.build(os.path.join(PACKS, "dev.yaml"))
+        self.assertEqual((errors, pc.policy_hash(pol)), ([], pc.RELEASED["dev.yaml"]))
+
     def test_a_pattern_is_parsed_once_by_the_checks_and_prefilters_together(self):
         # check_regex, compile's walk, literals, requirements and prefixes share one parse of a pattern (issue 769:
         # the dev pack's lint and Engine parsed its patterns over 2,000 times); re.compile's own parse (two arguments)
@@ -174,6 +191,23 @@ class Compile(unittest.TestCase):
                                        if r.get("field") == pc.LABELS_FIELD})
         self.assertGreater(len(counts), 200)
         self.assertEqual(max(counts.values()), 1, counts.most_common(3))
+
+    def test_a_changed_or_moved_bundled_pack_is_linted_in_full(self):
+        copy = os.path.join(self.d, "packs")
+        shutil.copytree(PACKS, copy)
+        bad = "\n  - {id: TK-NEW, class: shell, pattern: x, remedy: 'Push.'}\n"   # onto its last section, flag
+        with open(os.path.join(copy, "coding.yaml"), "a", encoding="utf-8") as f:
+            f.write(bad)   # a parent of dev.yaml: dev.yaml itself is byte for byte as released
+        with mock.patch.object(pc, "PACKS", copy):
+            for name in ("coding.yaml", "dev.yaml"):
+                with self.subTest(pack=name):
+                    self.assertIn("flag rule TK-NEW: remedy is for a deny or ask rule",
+                                  "\n".join(pc.build(os.path.join(copy, name))[1]))
+        moved = os.path.join(self.d, "moved")   # an unchanged pack outside the packs folder
+        shutil.copytree(PACKS, moved)
+        with mock.patch.object(pc, "_lint", wraps=pc._lint) as lint:
+            self.assertEqual(pc.build(os.path.join(moved, "browser.yaml"))[1], [])
+        lint.assert_called_once()
 
     def test_oversize_is_ask_or_deny_and_inherited(self):
         self.assertIn("oversize must be ask or deny", "\n".join(self.errors("oversize: flag\n")))
@@ -2284,8 +2318,8 @@ class Shell(unittest.TestCase):
                     if node.body and isinstance(node.body[0], ast.Expr) and \
                             isinstance(node.body[0].value, ast.Constant) and isinstance(node.body[0].value.value, str):
                         skip.add(id(node.body[0].value))
-                if isinstance(node, ast.Assign) and \
-                        any(isinstance(t, ast.Name) and t.id == "_FOLD_RESERVED" for t in node.targets):
+                if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in (
+                        "_FOLD_RESERVED", "RELEASED") for t in node.targets):   # RELEASED: the packs' hashes
                     for sub in ast.walk(node.value):
                         skip.add(id(sub))
             for node in ast.walk(tree):

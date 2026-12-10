@@ -621,8 +621,34 @@ def build(path, seen=(), _resolve=None):
                 merged[sec] = items
         merged["extends"] = [policy_hash(p) for p in parents] if isinstance(base, list) else policy_hash(parents[0])
         pol = merged
-    return pol, errors + _lint(pol, path)
+    return pol, errors + ([] if not errors and _released(pol, path) else _lint(pol, path))
 
+
+PACKS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "packs")
+# Each bundled pack's policy_hash as released: its build with every parent merged in, so a change to the pack or to
+# any pack it extends gives another hash. The lint of a policy depends on nothing else, and the release test
+# (tests/test_policy2.py, Compile) lints each pack in full and fails while a hash here is not its pack's; so a bundled
+# pack that builds to its hash here is one already linted clean, and build skips the lint, most of a signer's start
+# (issue 769). An edited installed pack, a copy elsewhere, a user pack or one extending a bundled pack is linted.
+RELEASED = {
+    "browser.yaml": "sha256:d5a4054654ebff3680c3840fcaea5c6842748137e7dd28444d3f212aff53a934",
+    "coding.yaml": "sha256:ef2efbc15c91240d83aca00b27e5af62225369b155a4fe6d8925383c6f3ca5e4",
+    "dev.yaml": "sha256:d4bd2a3f71d970a2da132b98d3c9fa7c16a6525ad4343699ed72ccf6a620d950",
+    "server-cloud.yaml": "sha256:eec297914f50b4983ee815b86a951bf52f2eeb0f7572b4433a670f73ca31ae0b",
+    "server-comms.yaml": "sha256:a2aec58f79bc3682290943b0ce818df9d2b02948610849a2669e1b2fc89cc9e1",
+    "server-core.yaml": "sha256:23ef0dc69b5b9de28fd739d46985cae33e7814992871b1c44543d9188706f431",
+    "server-data.yaml": "sha256:445e1333f93fb3e5837b670e8778bbf59eccc0e8de1a14d65b87e45f9f58271f",
+    "server-net.yaml": "sha256:721dd1cffea3fbaa24b2b481b028c5c2e1de523aa260b5513c800c96527bdf88",
+    "server.yaml": "sha256:59476039f55deba5d18f5bceb7b4efec29bad471dc4e522ec5678776c6c24889",
+    "strict.yaml": "sha256:e59185d6cfd6baeba83ff1f42009a03f6741878068595db05e9c42ee6de3fe5c",
+}
+
+
+def _released(pol, path):
+    """True for a bundled pack, in the packs folder itself, that builds to its hash in RELEASED."""
+    name = os.path.basename(path)
+    return (name in RELEASED and os.path.dirname(os.path.realpath(path)) == os.path.realpath(PACKS)
+            and policy_hash(pol) == RELEASED[name])
 
 def item_id(x):
     """The id a detection entry is merged and named by: a respond entry's trigger, anything else's id."""
