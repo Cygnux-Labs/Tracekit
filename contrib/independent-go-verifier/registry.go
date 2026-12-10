@@ -229,7 +229,14 @@ func verifyRunSet(files map[string][]byte, log VKey, witnesses []VKey, quorum in
 		keyRecords[fmt.Sprintf("%d/%s", rec.seq, rec.hash)] = true
 	}
 	seenFinal := make(map[string]bool)
+	seenRegistered := make(map[string]bool)
 	targeted := make(map[string]bool)
+	type runLeaf struct {
+		key, id, kind string
+		seq           uint64
+		hash          string
+	}
+	var runLeaves []runLeaf
 	var rangeTenant string
 	for i, leafValue := range leaves {
 		leaf, err := object(leafValue)
@@ -310,8 +317,11 @@ func verifyRunSet(files map[string][]byte, log VKey, witnesses []VKey, quorum in
 			}
 		}
 		if kind == "capture.gap" || kind == "trace.tamper" {
+			// a gap or tamper record that concerns every tenant, or a gap in the tenant's own run tracekit/signer
+			// (late_activity, a gateway's client_counter_gap), which has a leaf in that tenant's registry only
+			// (format-v2.md §3, §7)
 			data, err := object(rec.ev["data"])
-			if err != nil || data["tenant_level"] != true {
+			if err != nil || data["tenant_level"] != true && (kind != "capture.gap" || id != signerRun) {
 				return errors.New("non-tenant-level gap or tamper in registry")
 			}
 		}
@@ -323,37 +333,48 @@ func verifyRunSet(files map[string][]byte, log VKey, witnesses []VKey, quorum in
 			}
 			key := tenant + "/" + id
 			targeted[key] = true
-			run, found := runIndex[key]
-			if !found {
-				if kind == "run.final" {
-					return errors.New("registry final points to missing run")
-				}
-				continue
-			}
+			// one run.registered and one run.final per run among all the range's leaves, whether or not the bundle
+			// holds the run: a second is a second run under its name (format-v2.md §11 step 7). Counted before a leaf
+			// is matched with the bundled runs, so a second registration is reported as the reference verifier does.
+			seen := seenRegistered
 			if kind == "run.final" {
-				if seenFinal[key] {
-					return errors.New("duplicate run.final registry leaf")
-				}
-				seenFinal[key] = true
+				seen = seenFinal
 			}
-			matched := false
-			records := run.records
-			if kind == "run.registered" && len(records) > 0 {
-				records = records[:1]
+			if seen[key] {
+				return fmt.Errorf("a second %s for run '%s' (seq %d)", kind, id, seq)
 			}
-			for _, r := range records {
-				if r.seq == seq && r.hash == rec.hash && r.ev["type"] == kind {
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				return errors.New("registry leaf not present in bundled run")
-			}
+			seen[key] = true
+			runLeaves = append(runLeaves, runLeaf{key, id, kind, seq, rec.hash})
 		}
 	}
-	if rangeTenant == "" {
-		return errors.New("run-set registry has no run leaves")
+	// a range from a > 0 may hold no run leaf (only gaps, key retirements or log.closed): it names no tenant, and any
+	// bundled run then fails as outside the registry's tenant, as in the reference verifier
+	for _, leaf := range runLeaves {
+		run, found := runIndex[leaf.key]
+		if !found {
+			if leaf.kind == "run.final" {
+				return errors.New("registry final points to missing run")
+			}
+			continue
+		}
+		// a bundled run's run.registered in the range is its first record: the run chain check implies it, kept as a guard
+		records := run.records
+		if leaf.kind == "run.registered" && len(records) > 0 {
+			records = records[:1]
+		}
+		matched := false
+		for _, r := range records {
+			if r.seq == leaf.seq && r.hash == leaf.hash && r.ev["type"] == leaf.kind {
+				matched = true
+				break
+			}
+		}
+		if !matched && leaf.kind == "run.registered" {
+			return fmt.Errorf("run '%s' is registered in the range by a record that is not its first", leaf.id)
+		}
+		if !matched {
+			return errors.New("registry leaf not present in bundled run")
+		}
 	}
 	unmatched := 0
 	for _, run := range runs {

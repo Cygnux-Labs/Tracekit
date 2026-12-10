@@ -367,7 +367,7 @@ from tracekit.identity.base import CallerIdentity
 from tracekit.identity import webauthn
 from tracekit.identity.oidc import keys, person
 from tracekit.locking import lock_file
-from tracekit.policy2 import classes, compile as policy_compile, engine
+from tracekit.policy2 import classes, compile as policy_compile, engine, shell
 from tracekit.policy2.engine import Engine
 from tracekit.signer import config_keys
 from tracekit.signer.config_keys import CONFIG_KEYS, DECISION_IMPORT, ON_BEHALF, OPERATOR
@@ -577,6 +577,14 @@ def _carry(policy, d, b):
                          **({"when": b["when"]} if b.get("when") else {})})
 
 
+def _snake_mcp(mcp):
+    """mcp:<server>/<tool> with its server in lower case and its tool's name in lower case, a camelCase word joined by
+    `_` (approvalsApprove: approvals_approve), as the packs' MCP rules name tools; a `-` stays one (a rule reads `_`
+    and `-` as it means to: TK-C002 holds grant_permissions, not Wassette's grant-network-permission)."""
+    server, _, name = mcp[4:].partition("/")
+    return f"mcp:{server.lower()}/{re.sub(r'(?<=[a-z0-9])(?=[A-Z])', '_', name).lower()}"
+
+
 def _in_workdir(policy, tool, args, d, untrusted, cls=None):
     """`d`, shell call `tool`'s decision (in class `cls`, when the policy maps the tool to another), and each of its
     readings in the working directory and environment it names (classes.in_workdir), the strictest standing; held
@@ -656,9 +664,17 @@ def evaluate(policy, tool, args, hint=None, untrusted=None):
             # Claude Code's PowerShell tool (in any case) is an unknown tool (held on the server packs), and is also read as a
             # shell line, which counts only where a deny or ask rule of the pack matches it: PowerShell's own
             # syntax, which bash can't read, isn't held for that alone (TK-SHELL-PARSE is no pack rule)
-            b = policy.decide("Bash", args, untrusted=untrusted)
+            token = shell.POWERSHELL.set(True)   # (rm and rmdir are Remove-Item there)
+            try:
+                b = policy.decide("Bash", args, untrusted=untrusted)
+            finally:
+                shell.POWERSHELL.reset(token)
             d = _stricter(d, b) if any(sec != "flag" and r["id"] in b["rule_ids"] for sec, r, *_ in policy.rules) \
                 else _carry(policy, d, b)
+        # an MCP tool named in another case (approvalsApprove, TRACEKIT/APPROVE) is also checked with its server and
+        # name in lower case, a camelCase word joined by `_`, so a rule written for snake_case reads it; a reading only
+        # ever makes the decision stricter
+        mcps += [m for m in dict.fromkeys(map(_snake_mcp, mcps)) if m not in mcps]
         for mcp in mcps:
             if mcp != tool:
                 d = _stricter(d, policy.decide(mcp, args, untrusted=untrusted))
@@ -3131,7 +3147,8 @@ class SignerService:
 
         def untrusted(subject, field=None):
             if field == "link":   # a URL exactly as untrusted content gave it (provenance's `url`), from a complete index
-                s = idx.get(self._key("url", provenance.norm(subject))) if st["state"] == "complete" and idx else None
+                s = idx.get(self._key("url", subject)) if st["state"] == "complete" and idx and \
+                    provenance.norm(subject) == subject else None   # as sent: norm drops what the request carries
                 return [("url", s)] if s and s["trust"] == "untrusted" else []
             if st["state"] != "complete":
                 return [st["state"]]

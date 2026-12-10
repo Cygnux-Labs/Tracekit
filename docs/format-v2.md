@@ -100,7 +100,8 @@ its record hash is that of `"seq": 1`. It adds to v1:
 (`capture.gap`, `trace.tamper`) are written only with `source: signer`; the `kind`s are listed in the schema's
 `capture_gap` and `trace_tamper` definitions. A gap marked `tenant_level: true` (`witness_failed`, `witness_late`,
 `clock_skew`, `degraded_unanchored`, and rollback tamper records) concerns every tenant (§7). A run `tracekit/signer`
-(the signer's own, or a tenant's) holds only signer records and has no `run.registered`.
+(the signer's own, or a tenant's) holds only signer records and has no `run.registered`. Every other run's first record
+is its `run.registered`, and it holds no other.
 
 Lifecycle records: `run.registered` (agent, the caller identity, `signer_isolation` and `fail_modes` from the signer's
 own measurement and config, and with harness binding the `harness{name, exe, pid, start_time, attested}` process the
@@ -614,11 +615,12 @@ type u8 ‖ H(tenant_salt ‖ run_id) 32B ‖ record log_id 16B ‖ seq u64 big-
 | 2 | `run.final` |
 | 3 | `log.closed` |
 | 4 | `key.retire` |
-| 5 | `capture.gap` (tenant-level only) |
+| 5 | `capture.gap` (tenant-level, or in the tenant's run `tracekit/signer`) |
 | 6 | `trace.tamper` (tenant-level only) |
 
 `run.registered` and `run.final` get a leaf in their run's tenant's registry; `log.closed`, `key.retire` and
-tenant-level gaps get one in every tenant's registry. `tenant_salt = HMAC-SHA256(registry salt, tenant)`, `H` is
+tenant-level gaps get one in every tenant's registry, and a gap in a tenant's run `tracekit/signer` (§3) one in that
+tenant's. `tenant_salt = HMAC-SHA256(registry salt, tenant)`, `H` is
 SHA-256. The registry's checkpoint origin is `<record log origin>/registry/<first 32 hex of SHA-256("registry " ‖
 tenant_salt)>`, signed by the same log key, so the origin never carries the tenant's name. Worked example (registry
 salt = 32 zero bytes, tenant `acme`, log origin `tracekit.example.org/log/1`):
@@ -630,11 +632,13 @@ registry origin    tracekit.example.org/log/1/registry/62d28187e34b4d26bb63c6d6f
 ```
 
 A **run-set** is the range of registry leaves `a..b−1` between two registry checkpoints. It proves which runs of the
-tenant were registered and finalised in that window: a run deleted, a second `run.final`, or a withheld `key.retire`
-shows as a missing or extra leaf. A bundle with a run-set carries the tenant salt, so its holder can test guessed run
-ids against this tenant's leaves; other tenants' leaves stay opaque. In `registry/run-set.json` (§9), `from` and `to`
-are integer tokens: a number with a fraction or exponent (`4.0`, `4e0`), or any other type, makes the run-set
-INCOMPLETE.
+tenant were registered and finalised in that window: a run deleted, a second `run.registered` or `run.final`, or a
+withheld `key.retire` shows as a missing or extra leaf. A run registered before `a` has its `run.registered` leaf
+before the range, so a run-set from `a` > 0 can't check its registrations: the verifier warns, and a run-set from 0
+or `tracekit monitor` checks them. A bundle with a run-set carries the tenant salt, so its holder can test guessed
+run ids against this tenant's leaves; other tenants' leaves stay opaque. In `registry/run-set.json` (§9), `from`
+and `to` are integer tokens: a number with a fraction or exponent (`4.0`, `4e0`), or any other type,
+makes the run-set INCOMPLETE.
 
 ## 8. Anchors
 
@@ -913,15 +917,18 @@ line and verdict is in [verdicts](verdicts.md).
    a run's records under a second name would count twice). For each run, every record must: verify under the keys
    valid at its seq (§4); be a schema-valid `tracekit.event.v2` event of this `log_id`; have `run_seq` = its index,
    `run_prev_hash` = the previous record's `hash` (zeros first), the first record's tenant and run_id, a seq above the
-   previous record's; and follow no `run.final`. The run's first and last records must be included in the
-   checkpointed tree.
+   previous record's; and follow no `run.final`. A run's first record is its `run.registered` and it holds no other,
+   unless it is a run `tracekit/signer`, which holds none (§3; `run chain` fails otherwise). The run's first and last
+   records must be included in the checkpointed tree.
 7. **Run-set** (with `registry/run-set.json`). Open the registry notes at `a` and `b` with the pinned log key renamed
    to the registry origin of §7 and the pinned witnesses; each needs `witnesses_required` cosignatures, and caps the
    assurance level by the same rule as the checkpoint; check consistency `a → b` (no proof when `a` = 0); require
    `b > 0` and exactly `b − a`
    leaves, each included in the registry tree at `b`, each pointing to the record on its line of `registry/records.jsonl`
    (one line per leaf, in leaf order, and no other line) with that hash, seq, type, log_id and run hash, included in
-   the record tree. One `run.final` per run; every run final in the range present in
+   the record tree. One `run.registered` and one `run.final` per run (tenant and run_id) among all the range's
+   leaves, whether or not the bundle holds the run; a bundled run's `run.registered` in the range its first record;
+   every run final in the range present in
    the bundle from its `run.registered` (when in the range) to that `run.final`; every bundled run but one the target
    of a leaf; every bundled run of the tenant the range's run leaves name (the run-set line names it). Every
    `key.retire` leaf in the range must be among the key records. A `log.closed` in the range must be
