@@ -1096,6 +1096,58 @@ class Killed(BaseException):
     """A tailer killed: it stops where it is, says nothing and cleans nothing up."""
 
 
+class WindowsOs:
+    """claude_code's `os` as Windows has it, for the one name the hook asks."""
+    name = "nt"
+
+    def __getattr__(self, k):
+        return getattr(os, k)
+
+
+class HookWithNoTailer(unittest.TestCase):
+    """A run no tailer reads says so in a signed gap (#1394), not by silence."""
+
+    def setUp(self):
+        from tracekit.integrations import claude_code
+        self.cc, self.d = claude_code, tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        env = mock.patch.dict(os.environ, {"TRACEKIT_RUNTIME_DIR": self.d})
+        env.start()
+        self.addCleanup(env.stop)
+        self.client = mock.Mock()
+        self.client.register_run.return_value = {"run_id": "run-1", "run_token": "tok"}
+        self.client.call.return_value = {"run_token": "delegated"}
+
+    def event(self, name, **payload):
+        p = {"hook_event_name": name, "session_id": "s1", **payload}
+        with mock.patch.object(self.cc.subprocess, "Popen"), mock.patch.object(self.cc, "system_config", return_value=None),                 contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.cc._handle(self.client, p, name, "s1", None), 0)
+
+    def gaps(self):
+        return [c.args[1]["reason"] for c in self.client.call.call_args_list if c.args[0] == "tailer_lost"]
+
+    def test_windows_records_one_gap_per_run_for_the_tailer_it_cannot_run(self):
+        with mock.patch.object(self.cc, "os", WindowsOs()):
+            self.event("SessionStart", transcript_path=os.path.join(self.d, "t.jsonl"), source="startup")
+            self.event("SessionStart", transcript_path=os.path.join(self.d, "t.jsonl"), source="resume")
+        self.assertEqual(len(self.gaps()), 1)
+        self.assertIn("does not run on Windows", self.gaps()[0])
+
+    def test_a_session_whose_payloads_name_no_transcript_records_a_gap_at_session_end(self):
+        self.event("SessionStart", source="startup")
+        self.assertEqual(self.gaps(), [])
+        self.event("SessionEnd", reason="other")
+        self.assertEqual(len(self.gaps()), 1)
+        self.assertIn("named its transcript", self.gaps()[0])
+        methods = [c.args[0] for c in self.client.call.call_args_list]
+        self.assertLess(methods.index("tailer_lost"), methods.index("close_run"))   # a closed run takes no more
+
+    def test_a_session_that_named_its_transcript_records_no_such_gap(self):
+        self.event("SessionStart", transcript_path=os.path.join(self.d, "t.jsonl"), source="startup")
+        self.event("SessionEnd", reason="other")
+        self.assertFalse([g for g in self.gaps() if "named its transcript" in g])
+
+
 @unittest.skipIf(os.name == "nt", "the tailer is POSIX-only")
 class HookRestartsTheTailer(unittest.TestCase):
     """A dev-mode run's tailer that stops is started again by the run's next hook event (claude_code._restart), against
