@@ -635,24 +635,14 @@ def _answer(a):
         + " · break-glass" * a["break_glass"]
 
 
-def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None, notes=(), prices=None,
-          prices_source=None, work_content=False, security=False):
-    """The report (what --json prints) of the runs of config `cfg`'s store with a record in [since, until), seconds since
-    the epoch, of `tenant` or of every tenant. `content(run_id, records)`: the retained arguments of those decisions
-    ({run_seq: args}), view.dev_content_source's. `say(text)`: told how many runs are checked before the checks.
-    `work_content`: add shell decisions to those read through `content`; without it, only example calls are read.
-    `notes`: lines the report shows as they are, such as why its calls show no arguments (the list that
-    view.dev_content_source's `say` adds to while the report is built)."""
-    vkeys, note = view.store_trust(cfg, log_vkey)
-    tr = view.Translator(view.policy_reasons([cfg["policy"]] if cfg.get("policy") else [],
-                                             cfg.get("data_dir") and os.path.join(cfg["data_dir"], "policies")))
-    rules, waits, alerts, unread, hold_examples = {}, [], [], collections.Counter(), {}
-    work_runs = []
-    totals = {k: collections.Counter() for k in ("decisions", "holds", "answered", "gaps", "retries")}
-    words, first_ts = {}, None   # first_ts: the first record in the window, of any run
-    outages = collections.Counter()   # the hooks' accounts of signer outages: windows, events, windows that failed their check
-    policy_calls, policy_runs = collections.Counter(), collections.defaultdict(set)
-    observed_runs = set()
+def verify_store(cfg, vkeys, select, on_verified=None, say=None):
+    """Open `cfg`'s store read-only, check its newest checkpoint and every record against it (`_check_store`), let
+    `select(r, size, problem, edited)` choose runs to verify, read key records once, and verify each chosen run with
+    `view.check`. `select` returns `(rows, targets)` where `targets` is a list of `(row, key, count)` triples for runs
+    with `count > 0` covered records. Each target `row` has its `verdict` and `detail` updated in place; for verified
+    runs, `on_verified(row, key, rep, records)` is called when provided, else `verified[key] = (rep, records)` is
+    returned as `(store, rows, verified)`."""
+    verified = {}
     with tempfile.TemporaryDirectory(prefix="tk-report-") as tmp:
         trust = view.write_trust(os.path.join(tmp, "trust.json"), vkeys)
         r = view.reader(cfg)
@@ -675,85 +665,132 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
                      "doesn't match its event): each run holding one is listed FAILED" or
                      f"every record matches the signer's checkpoint of {size:,} records",
                      "records": held, "covered": size, "newer": max(held - size, 0)}
-            chosen = []   # (row, its run in the store, how many of its records to check: those the checkpoint covers)
-            for key, run in sorted(r.runs.items()):
-                why = edited.get(key) or problem and STORE_FAILED
-                if not edited.get(key) and (key[1] == SIGNER_RUN[1] or tenant and key[0] != tenant):
-                    continue   # checked above: listed only when it holds an edited record
-                covered = bisect.bisect_left(run["seqs"], size)
-                placed = 0 if why else covered   # the records that place it in time, and that its check reads
-                first, last = [next(r.iter_range(s, s + 1)) for s in (run["seqs"][0], run["seqs"][placed - 1])]
-                if placed:   # its first and last records the checkpoint covers, checked above: their times are signed
-                    try:
-                        if ts_seconds(last["event"]["ts"]) < since or ts_seconds(first["event"]["ts"]) >= until:
-                            continue
-                    except (KeyError, TypeError, ValueError):   # a signed time it can't read: shown, its check says why
-                        pass
-                # a run no checkpoint covers, or one that fails: named from the store, never counted
-                d = first["event"].get("data") or {}
-                name = (d.get("agent") or {}).get("name") if isinstance(d.get("agent"), dict) else None
-                chosen.append(({"tenant": key[0], "run_id": key[1], "agent": name if isinstance(name, str) else None,
-                                "identity": view._who(d["identity"]) if isinstance(d.get("identity"), dict) else None,
-                                "first_ts": first["event"].get("ts"), "last_ts": last["event"].get("ts"),
-                                "state": None, "verdict": "failed" if why else "pending",
-                                "detail": why or "no checkpoint covers it yet",
-                                "calls": {}, "gaps": 0, "not_covered": len(run["seqs"]) - covered},
-                               run, placed))
-            checked = [x for x in chosen if x[2]]
-            if say and checked:
-                say(f"checking {len(checked)} run{'s' * (len(checked) != 1)} ({sum(x[2] for x in checked):,} records) "
+            rows, targets = select(r, size, problem, edited)
+            if say and targets:
+                say(f"checking {len(targets)} run{'s' * (len(targets) != 1)} ({sum(n for _, _, n in targets):,} records) "
                     "with the verifier, as tracekit view does: a busy week can take a minute")
-            runs = [row for row, *_ in chosen]
             keys = None
-            if size > 0 and checked:
+            if size > 0 and targets:
                 try:
                     keys = bundle_v2.key_records(r, size)
                 except Exception:
                     # one that fails: each run's check reads them itself, and fails or errs on its own
                     pass
-            for row, run, _ in checked:
-                key = row["tenant"], row["run_id"]
+            checked_cache = {}
+            for row, key, _ in targets:
+                if key in checked_cache:
+                    st, res = checked_cache[key]
+                    row.update(st)
+                    if res is not None:
+                        if on_verified is not None:
+                            on_verified(row, key, *res)
+                        else:
+                            verified[key] = res
+                    continue
                 try:
                     rep, code, _, records = view.check(r, *key, cp[1], trust, keys=keys)
                 except Exception as x:   # one run never stops the others being reported, as in the viewer
-                    row.update(verdict="error", detail=f"not checked: {type(x).__name__}: {x}"[:200])
+                    st = {"verdict": "error", "detail": f"not checked: {type(x).__name__}: {x}"[:200]}
+                    row.update(st)
+                    checked_cache[key] = (st, None)
                     continue
                 if code:
-                    row.update(verdict="failed", detail=_failed(rep))
+                    st = {"verdict": "failed", "detail": _failed(rep)}
+                    row.update(st)
+                    checked_cache[key] = (st, None)
                     continue
-                mine = [x for x in records if since <= ts_seconds(x["event"]["ts"]) < until]
-                work_runs.append((key, row["agent"], row["identity"], mine))
-                first_ts = min([first_ts or until] + [ts_seconds(x["event"]["ts"]) for x in mine[:1]])
-                outcomes = {}   # each hold's: what it came to
-                rv = view.review(mine, rep, "verified", outcomes)
-                row.update(verdict="verified", detail=rep.assurance.split(";")[0],
-                           state=view.review(records, rep, "verified")["state"], calls=dict(rv["decisions"]),
-                           gaps=sum(rv["gaps"].values()))
-                held, held_waits = _tally(key, mine, tr, rules, unread)
-                waits += held_waits
-                if security:
-                    _security_tally(key, mine, policy_calls, policy_runs, observed_runs)
-                _hold_rules(tr, rules, mine, held_waits, outcomes)
-                for outcome, call in rv["hold_examples"].items():   # the first call of each outcome, of any run
-                    if outcome not in hold_examples and call in held:
-                        hold_examples[outcome] = key, held[call][2]
-                totals["decisions"].update(rv["decisions"])
-                totals["holds"].update(rv["holds"])
-                totals["retries"]["n"] += rv["retries"]
-                # answers to the holds in the window only, as Holds counts them
-                totals["answered"].update(_answer(a) for a in rv["approvals"]
-                                          if a["decision"] in ("approve", "reject") and a["tool_use_id"] in held)
-                totals["gaps"].update(rv["gaps"])
-                lacks = spool.read(mine)[1]
-                for x in mine:
-                    d = x["event"].get("data") or {}
-                    if x["event"]["type"] == "ext" and d.get("name") == "spool.window" and type(d.get("lines")) is int:
-                        cut = any(n.startswith("the seal counts")
-                                  for n in lacks.get((x["event"]["run_id"], x["event"].get("run_seq")), []))
-                        outages.update(windows=1, events=d["lines"], failed=d.get("integrity") != "ok" or cut)
-                words.update(rv.get("gap_words", {}))
+                st = {"verdict": "verified", "detail": rep.assurance.split(";")[0]}
+                row.update(st)
+                checked_cache[key] = (st, (rep, records))
+                if on_verified is not None:
+                    on_verified(row, key, rep, records)
+                else:
+                    verified[key] = (rep, records)
         finally:
             r.close()
+    return store, rows, verified
+
+
+def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None, notes=(), prices=None,
+          prices_source=None, work_content=False, security=False):
+    """The report (what --json prints) of the runs of config `cfg`'s store with a record in [since, until), seconds since
+    the epoch, of `tenant` or of every tenant. `content(run_id, records)`: the retained arguments of those decisions
+    ({run_seq: args}), view.dev_content_source's. `say(text)`: told how many runs are checked before the checks.
+    `work_content`: add shell decisions to those read through `content`; without it, only example calls are read.
+    `notes`: lines the report shows as they are, such as why its calls show no arguments (the list that
+    view.dev_content_source's `say` adds to while the report is built)."""
+    vkeys, note = view.store_trust(cfg, log_vkey)
+    tr = view.Translator(view.policy_reasons([cfg["policy"]] if cfg.get("policy") else [],
+                                             cfg.get("data_dir") and os.path.join(cfg["data_dir"], "policies")))
+    rules, waits, alerts, unread, hold_examples = {}, [], [], collections.Counter(), {}
+    work_runs = []
+    totals = {k: collections.Counter() for k in ("decisions", "holds", "answered", "gaps", "retries")}
+    words, first_ts = {}, None   # first_ts: the first record in the window, of any run
+    outages = collections.Counter()   # the hooks' accounts of signer outages: windows, events, windows that failed their check
+    policy_calls, policy_runs = collections.Counter(), collections.defaultdict(set)
+    observed_runs = set()
+
+    def select(r, size, problem, edited):
+        chosen = []   # (row, key, how many of its records to check: those the checkpoint covers)
+        for key, run in sorted(r.runs.items()):
+            why = edited.get(key) or problem and STORE_FAILED
+            if not edited.get(key) and (key[1] == SIGNER_RUN[1] or tenant and key[0] != tenant):
+                continue   # checked above: listed only when it holds an edited record
+            covered = bisect.bisect_left(run["seqs"], size)
+            placed = 0 if why else covered   # the records that place it in time, and that its check reads
+            first, last = [next(r.iter_range(s, s + 1)) for s in (run["seqs"][0], run["seqs"][placed - 1])]
+            if placed:   # its first and last records the checkpoint covers, checked above: their times are signed
+                try:
+                    if ts_seconds(last["event"]["ts"]) < since or ts_seconds(first["event"]["ts"]) >= until:
+                        continue
+                except (KeyError, TypeError, ValueError):   # a signed time it can't read: shown, its check says why
+                    pass
+            # a run no checkpoint covers, or one that fails: named from the store, never counted
+            d = first["event"].get("data") or {}
+            name = (d.get("agent") or {}).get("name") if isinstance(d.get("agent"), dict) else None
+            chosen.append(({"tenant": key[0], "run_id": key[1], "agent": name if isinstance(name, str) else None,
+                            "identity": view._who(d["identity"]) if isinstance(d.get("identity"), dict) else None,
+                            "first_ts": first["event"].get("ts"), "last_ts": last["event"].get("ts"),
+                            "state": None, "verdict": "failed" if why else "pending",
+                            "detail": why or "no checkpoint covers it yet",
+                            "calls": {}, "gaps": 0, "not_covered": len(run["seqs"]) - covered},
+                           key, placed))
+        return [row for row, *_ in chosen], [x for x in chosen if x[2]]
+
+    def on_verified(row, key, rep, records):
+        nonlocal first_ts
+        mine = [x for x in records if since <= ts_seconds(x["event"]["ts"]) < until]
+        work_runs.append((key, row["agent"], row["identity"], mine))
+        first_ts = min([first_ts or until] + [ts_seconds(x["event"]["ts"]) for x in mine[:1]])
+        outcomes = {}   # each hold's: what it came to
+        rv = view.review(mine, rep, "verified", outcomes)
+        row.update(state=view.review(records, rep, "verified")["state"], calls=dict(rv["decisions"]),
+                   gaps=sum(rv["gaps"].values()))
+        held, held_waits = _tally(key, mine, tr, rules, unread)
+        waits.extend(held_waits)
+        if security:
+            _security_tally(key, mine, policy_calls, policy_runs, observed_runs)
+        _hold_rules(tr, rules, mine, held_waits, outcomes)
+        for outcome, call in rv["hold_examples"].items():   # the first call of each outcome, of any run
+            if outcome not in hold_examples and call in held:
+                hold_examples[outcome] = key, held[call][2]
+        totals["decisions"].update(rv["decisions"])
+        totals["holds"].update(rv["holds"])
+        totals["retries"]["n"] += rv["retries"]
+        # answers to the holds in the window only, as Holds counts them
+        totals["answered"].update(_answer(a) for a in rv["approvals"]
+                                  if a["decision"] in ("approve", "reject") and a["tool_use_id"] in held)
+        totals["gaps"].update(rv["gaps"])
+        lacks = spool.read(mine)[1]
+        for x in mine:
+            d = x["event"].get("data") or {}
+            if x["event"]["type"] == "ext" and d.get("name") == "spool.window" and type(d.get("lines")) is int:
+                cut = any(n.startswith("the seal counts")
+                          for n in lacks.get((x["event"]["run_id"], x["event"].get("run_seq")), []))
+                outages.update(windows=1, events=d["lines"], failed=d.get("integrity") != "ok" or cut)
+        words.update(rv.get("gap_words", {}))
+
+    store, runs, _ = verify_store(cfg, vkeys, select, on_verified=on_verified, say=say)
     wanted = collections.defaultdict(list)   # a run's example decisions: one content read per run
     for key, x in [ex for g in rules.values() for ex in g["examples"]] + list(hold_examples.values()):
         wanted[key].append(x)
@@ -1532,13 +1569,10 @@ def main(argv=None):
         ap.error("--since must be before --until (default: now)")
     try:
         prices = a.prices and Prices.load(a.prices)
-        for model in prices.models if prices else ():
-            if not math.isfinite(prices.cost(model, {"input_tokens": 1, "output_tokens": 1,
-                                                     "cache_read_tokens": 1, "cache_write_tokens": 1})):
-                raise ValueError(f"{model}: a price that isn't a finite number")
-    except (OSError, ValueError, TypeError, AttributeError, ArithmeticError) as e:
+    except (OSError, ValueError) as e:
         print(f"tracekit report: --prices {a.prices}: {e}", file=sys.stderr)
         return 1
+    content = None
     try:
         cfg = store_config(a.config, a.data_dir)
         dev, notes = not (a.config or a.data_dir), []
@@ -1552,6 +1586,9 @@ def main(argv=None):
     except (OSError, ValueError, StorageCorrupt, StorageUnavailable) as e:
         print(f"tracekit report: {e}", file=sys.stderr)
         return 1
+    finally:
+        if hasattr(content, "close"):
+            content.close()
     if a.share:
         print(f"tracekit report: {SHARE_NOTE}", file=sys.stderr)
     if a.security:
