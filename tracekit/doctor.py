@@ -569,7 +569,7 @@ def _dev_harnesses():
                 pass
             continue
         for path in (agent_hooks.config_path(harness), agent_hooks.config_path(harness, os.getcwd())):
-            if harness in agent_hooks.PLUGIN_TOOLS or harness in ("cline", "openclaw"):   # a JavaScript plugin or Cline's hook
+            if harness in agent_hooks.PLUGIN_TOOLS or harness in ("cline", "openclaw", "pi"):   # a JS plugin or Cline's hook
                 # files, not a JSON hook config
                 try:
                     if agent_hooks._version(install.agent_file(path).decode("utf-8", "replace")) == "v2":
@@ -598,7 +598,7 @@ def _hook_commands(harness, path):
     if harness == "gptme":
         argv = _gptme_argv(path)
         return [shlex.join(argv)] if argv else []
-    if harness in (*agent_hooks.PLUGIN_TOOLS, "openclaw"):
+    if harness in (*agent_hooks.PLUGIN_TOOLS, "openclaw", "pi"):
         m = re.search(r"^const commands = (.*);\r?$", install.agent_file(path).decode("utf-8", "replace"), re.M)
         return list(_loads(m.group(1)).values()) if m else []
     hooks = _harness_hooks(harness, _config(harness, path))
@@ -810,22 +810,23 @@ def _dev_signer():
 # is USERPROFILE on Windows
 USER_ENV = ("USERPROFILE" if os.name == "nt" else "HOME", "CLAUDE_CONFIG_DIR", "TRACEKIT_CLIENT_HOME", "CODEX_HOME",
             "XDG_CONFIG_HOME", "CRUSH_GLOBAL_CONFIG", "COPILOT_HOME", "CODEBUDDY_CONFIG_DIR", "QWEN_HOME",
-            "INTERPRETER_HOME")
+            "INTERPRETER_HOME", "PI_CODING_AGENT_DIR")
 
 
 def _user_hook_files():
     """(the realpaths of the user's own hook files, the USER_ENV variables set to a relative path). A file such a
     variable places resolves against doctor's working directory, so it isn't counted as the user's (the XDG spec says
-    to ignore a relative XDG_CONFIG_HOME, and Codex, Qwen Code and Open Interpreter resolve a relative CODEX_HOME,
-    QWEN_HOME or INTERPRETER_HOME against their own directory)."""
+    to ignore a relative XDG_CONFIG_HOME, and Codex, Qwen Code, Open Interpreter and Pi resolve a relative CODEX_HOME,
+    QWEN_HOME, INTERPRETER_HOME or PI_CODING_AGENT_DIR against their own directory)."""
     from . import agent_hooks
-    relative = [k for k in USER_ENV if os.environ.get(k) and not os.path.isabs(
-        os.path.expanduser(os.environ[k]) if k == "QWEN_HOME" else os.environ[k])]   # Qwen Code expands ~
+    relative = [k for k in USER_ENV if os.environ.get(k) and not os.path.isabs(   # Qwen Code and Pi expand ~
+        os.path.expanduser(os.environ[k]) if k in ("QWEN_HOME", "PI_CODING_AGENT_DIR") else os.environ[k])]
     record = os.environ.get("TRACEKIT_CLIENT_HOME") or os.path.expanduser("~")   # init's record is under it
     paths = [install.user_settings(), os.path.join(os.path.expanduser("~"), ".claude", "settings.json"),
              *(install.user_settings_all() if os.path.isabs(record) else ()),   # + the absolute paths it records
              *(agent_hooks.config_path(h) for h in agent_hooks.HARNESSES   # it resolves CODEX_HOME itself
-               if {"codex": "CODEX_HOME", "qwen": "QWEN_HOME", "interpreter": "INTERPRETER_HOME"}.get(h)
+               if {"codex": "CODEX_HOME", "qwen": "QWEN_HOME", "interpreter": "INTERPRETER_HOME",
+                   "pi": "PI_CODING_AGENT_DIR"}.get(h)
                not in relative)]
     return {os.path.realpath(p) for p in paths if os.path.isabs(p)}, relative
 
@@ -1333,7 +1334,7 @@ def _harness_hook_checks(add, harnesses, prod, home=None):
         fix = REINIT if prod else f"tracekit init --dev --v2 --agent {harness}"   # collect() adds system init's agent
         if harness == "opencode":
             _opencode_loads(add, path, fix, FAIL if prod else WARN)
-        if harness not in agent_hooks.HARNESSES or harness in agent_hooks.PLUGIN_TOOLS:   # a JavaScript plugin
+        if harness not in agent_hooks.HARNESSES or harness in (*agent_hooks.PLUGIN_TOOLS, "pi"):   # a JavaScript plugin
             continue
         if harness == "openclaw":
             _openclaw_checks(add, path, fix)

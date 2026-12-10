@@ -1,6 +1,6 @@
 """Hooks for Codex CLI, Cursor, Gemini CLI, OpenCode, Kilo Code, goose, Qwen Code, Factory Droid, Antigravity CLI, Crush,
-Devin (CLI and Desktop), Cline (CLI and VS Code extension), GitHub Copilot CLI, CodeBuddy Code, jcode, Kiro CLI and Open
-Interpreter, on the Claude Code pipeline.
+Devin (CLI and Desktop), Cline (CLI and VS Code extension), GitHub Copilot CLI, CodeBuddy Code, jcode, Kiro CLI, Open
+Interpreter and Pi, on the Claude Code pipeline.
 
     tracekit init --dev --agent codex        # ~/.codex/hooks.json
     tracekit init --dev --agent cursor       # ~/.cursor/hooks.json
@@ -19,6 +19,7 @@ Interpreter, on the Claude Code pipeline.
     tracekit init --dev --agent jcode        # the [hooks] table of ~/.jcode/config.toml ($JCODE_HOME/config.toml)
     tracekit init --dev --agent kiro         # ~/.kiro/hooks/tracekit.json (project: .kiro/hooks/tracekit.json)
     tracekit init --dev --agent interpreter  # ~/.openinterpreter/hooks.json (project: .openinterpreter/hooks.json)
+    tracekit init --dev --agent pi           # ~/.pi/agent/extensions/tracekit.ts (project: .pi/extensions/tracekit.ts)
     (add --project to write the project-level file instead; not for jcode, which reads its user config only)
 
 Each harness's hook payload is translated into the Claude Code hook shape, then handled by tracekit.hook: the same
@@ -129,6 +130,11 @@ Tool names are mapped onto Tracekit's policy vocabulary so the default rules app
             mcp__<server>_<tool> (Kiro joins server and tool with `_`, so a server name with `_` in it can't be split
             off); each file tool is decided on the path it reads, and a file, shell or fetch call without it is denied
 
+    Pi      bash, powershell, read, write, edit, grep, find, ls, mcp__<server>__<tool>
+            -> Bash, PowerShell (as Claude Code's), Read, Write, Edit, Grep, Glob, LS (each on the path it reads,
+            resolved as Pi resolves it; grep, find and ls default to the session's folder), MCP names as they are;
+            a codemode script's calls each reach the extension's tool_call under their own name
+
 What each harness exposes decides what Tracekit can see: Gemini CLI, Droid, Devin, OpenHands, jcode, Cline's VS Code
 extension and Kiro CLI do not give tool calls an id before they run, so pre and post events are paired by (tool,
 arguments) in order (jcode's by its 16 KB copy of the input, the only one both of its events carry), and Antigravity
@@ -160,7 +166,7 @@ AGENT_NAMES = {"codex": "codex", "cursor": "cursor", "gemini": "gemini-cli", "op
                "goose": "goose", "qwen": "qwen-code", "droid": "droid", "antigravity": "antigravity", "crush": "crush",
                "devin": "devin", "cline": "cline", "gptme": "gptme", "openhands": "openhands",
                "copilot": "copilot", "codebuddy": "codebuddy-code", "jcode": "jcode", "kiro": "kiro-cli",
-               "interpreter": "open-interpreter", "openclaw": "openclaw"}
+               "interpreter": "open-interpreter", "openclaw": "openclaw", "pi": "pi"}
 HARNESSES = tuple(AGENT_NAMES)
 V2_MODULE = "tracekit.integrations.harness_hooks"
 CURSOR_SAID = ("afterAgentThought", "afterAgentResponse")   # Cursor's events with what its model said (v2 records them)
@@ -278,6 +284,12 @@ DEVIN_TOOLS = {"exec": "Bash", "write_to_process": "Bash", "read": "Read", "writ
                "apply_patch": "Edit", "grep": "Grep", "glob": "Glob", "webfetch": "WebFetch"}
 DEVIN_EVENTS = ("PreToolUse", "PostToolUse", "UserPromptSubmit", "SessionStart", "SessionEnd")
 # OpenClaw's built-in tools (recorded on 2026.11.10). exec is Bash unless the Gateway identifies it as Code Mode.
+# Pi's built-in tools (1.8.0, dist/core/tools): each file tool reads `path`, which grep, find and ls may leave out (the
+# session's folder). powershell (native Windows, opted into in Pi's settings) is decided as Claude Code's PowerShell tool:
+# an unknown tool, and also as a shell line where a deny or ask rule reads it (signer/service.py)
+PI_TOOLS = {"bash": "Bash", "powershell": "PowerShell", "read": "Read", "write": "Write", "edit": "Edit", "grep": "Grep",
+            "find": "Glob", "ls": "LS"}
+PI_EVENTS = ("tool_call", "tool_result", "session_start", "session_shutdown", "input")
 OPENCLAW_TOOLS = {"exec": "Bash", "read": "Read", "write": "Write", "edit": "Edit", "apply_patch": "Edit",
                   "web_fetch": "WebFetch"}
 # a key Devin's read, write or edit may read its path from. Devin is closed source, and its decoder may match a key
@@ -889,6 +901,40 @@ def _openclaw_file_paths(path, cwd, *, patch=False):
     return [resolved]
 
 
+def _pi_path(path, cwd):
+    """The file Pi's tool acts on (resolveToCwd, 1.8.0 utils/paths.js): Unicode spaces read as a space, one leading @
+    dropped, Git Bash's /c/x read as C:\\x on Windows, ~ and a file:// URL expanded, then against the session's
+    folder."""
+    if not isinstance(path, str):
+        return None
+    path = re.sub(r"[\u00a0\u2000-\u200a\u202f\u205f\u3000]", " ", path).removeprefix("@")
+    windows = isinstance(cwd, str) and bool(ntpath.splitdrive(cwd)[0])
+    drive = re.fullmatch(r"/(?:mnt/|cygdrive/)?([A-Za-z])(?:/(.*))?", path, re.S) if windows and "\\" not in path else None
+    if drive:
+        path = f"{drive[1].upper()}:\\" + (drive[2] or "").replace("/", "\\")
+    if path == "~" or path.startswith("~/") or windows and path.startswith("~\\"):
+        path = os.path.expanduser(path)
+    return _openclaw_path(path, cwd, file_input=False, decode_url=path.startswith("file://"))
+
+
+def _pi_id(tid):
+    """Pi's toolCallId as an id the signer takes. An OpenAI Responses provider's is `<call id>|<item id>` and a codemode
+    script's call's `<codemode call id>/<n>`, which it refuses: such an id is `pi-` and its SHA-256, the same for the
+    call and its result, so they still pair."""
+    from .integrations.claude_code import ID
+    if not isinstance(tid, str) or ID.fullmatch(tid):
+        return tid
+    return "pi-" + hashlib.sha256(tid.encode()).hexdigest()[:32]
+
+
+def _pi_text(result):
+    """The text of a Pi tool result's content blocks ({type: "text", text})."""
+    content = result.get("content") if isinstance(result, dict) else None
+    if not isinstance(content, list):
+        return ""
+    return "\n".join(b["text"] for b in content if isinstance(b, dict) and isinstance(b.get("text"), str))
+
+
 _OPENCLAW_NAMED_KEYS = {"enter": "\r", "return": "\r", "tab": "\t", "space": " ", "escape": "\x1b", "esc": "\x1b",
                         "bspace": "\x7f", "backspace": "\x7f"}
 _OPENCLAW_ESCAPE_KEYS = (frozenset(("up down right left home end pageup pgup ppage pagedown pgdn npage "
@@ -1248,6 +1294,18 @@ def tool(harness, name, ti, *, cwd=None, code_mode=False):
             ti["paths"] = files
             ti["file_path"] = files[0] if files else None
         return tools.get(name, name), ti
+    if harness == "pi":
+        if name in ("read", "write", "edit", "grep", "find", "ls"):
+            raw = ti.get("path")
+            path = _pi_path("." if raw is None and name in ("grep", "find", "ls") else raw, cwd)
+            ti["paths"], ti["file_path"] = [path] if path else [], path
+        if name == "edit" and isinstance(ti.get("edits"), list):
+            # the edits' texts under Claude Code's names, which the rules on written text read (TK-A061). tool_call
+            # comes after Pi's prepareArguments, so edits is the list it runs, whatever shape the model sent
+            edits = [e for e in ti["edits"] if isinstance(e, dict)]
+            for theirs, ours in (("oldText", "old_string"), ("newText", "new_string")):
+                ti[ours] = "\n".join(e[theirs] for e in edits if isinstance(e.get(theirs), str))
+        return PI_TOOLS.get(name, name), ti
     if harness == "openclaw":
         action = ti.get("action")
         if name == "exec":
@@ -1643,6 +1701,30 @@ def normalise(harness, p):
         if ev == "session.deleted":   # OpenCode 2.x: the session was deleted
             return dict(out, hook_event_name="SessionEnd", reason="session deleted")
         return None
+    if harness == "pi":
+        # the extension sends Pi's own event names and fields: toolCallId as tool_use_id, input as tool_input, the
+        # result's content as tool_response with isError, ctx.sessionManager's id and file as session_id and
+        # transcript_path. Only a prompt typed in the app (input's source "interactive") is the person's
+        out["session_id"] = p.get("session_id")
+        if ev in ("tool_call", "tool_result"):
+            out["hook_event_name"] = "PreToolUse" if ev == "tool_call" else "PostToolUse"
+            out["tool_name"], out["tool_input"] = tool(harness, p.get("tool_name") or "?", p.get("tool_input"),
+                                                       cwd=p.get("cwd"))
+            out["tool_use_id"] = _pi_id(p.get("tool_use_id"))
+            if ev == "tool_result":
+                out["tool_response"] = p.get("tool_response")
+                if p.get("is_error") is True:
+                    out.update(hook_event_name="PostToolUseFailure", error=_pi_text(p.get("tool_response"))
+                               or "the call failed")
+            return out
+        if ev == "input":
+            source = "user" if p.get("source") == "interactive" else str(p.get("source") or "non-user")
+            return dict(out, hook_event_name="UserPromptSubmit", prompt=p.get("prompt"), source=source)
+        if ev == "session_start":
+            return dict(out, hook_event_name="SessionStart", source=p.get("reason"))
+        if ev == "session_shutdown":
+            return dict(out, hook_event_name="SessionEnd", reason=p.get("reason") or "session end")
+        return None
     if harness == "openclaw":
         # the plugin sends OpenClaw's before_tool_call / after_tool_call as tool.execute.before / .after (PRE holds
         # those names: an event named otherwise would be read as a post-event and its call allowed), toolName as
@@ -1784,7 +1866,7 @@ class Tee(io.StringIO):
         return super().write(s)
 
 
-PRE = ("PreToolUse", "preToolUse", "BeforeTool", "tool.execute.before")
+PRE = ("PreToolUse", "preToolUse", "BeforeTool", "tool.execute.before", "tool_call")
 STOPPED_LINES = ("Why: ", "Instead: ", "Person: ", "Agent: ")   # how the lines after a stop's first go on (stopped)
 # the harnesses whose call ids _paired_ids makes
 PAIRED = ("gemini", "droid", "antigravity", "devin", "cline", "openhands", "jcode", "kiro")
@@ -2141,6 +2223,14 @@ def _blocked(harness, p, raw="", line=None):
             return (f"Blocked by Tracekit: jcode's mcp connect sets the environment variable {str(odd)[:64]!r}, which "
                     "isn't a shell name, so Tracekit can't decide the command it starts as a shell line; use names "
                     "of letters, digits and _ that don't start with a digit.")
+    if harness == "pi":   # Pi checks a built-in tool's arguments before tool_call; one Tracekit can't read is denied
+        name = str(p.get("tool_name") or "?")
+        mapped, ti = tool(harness, name, p.get("tool_input"), cwd=p.get("cwd"))
+        if name in ("read", "write", "edit", "grep", "find", "ls") and not ti.get("file_path"):
+            return (f"Blocked by Tracekit: Pi's {name} call names no path Tracekit can resolve against the session's "
+                    "folder, so it can't decide which file the tool acts on.")
+        if mapped in ("Bash", "PowerShell") and not (isinstance(ti.get("command"), str) and ti["command"]):
+            return f"Blocked by Tracekit: Pi's {name} call has no command Tracekit can read."
     if harness == "openclaw":   # a call that sends nothing Tracekit decides it on is denied here, as Devin's and Kiro's are
         mapped, ti = tool(harness, name, p.get("tool_input"), cwd=p.get("cwd"),
                           code_mode=p.get("tool_kind") == "code_mode_exec")
@@ -2316,7 +2406,8 @@ def run(harness, raw, stdout=None, stderr=None, event=None):
     q = normalise(harness, p)
     if q and (harness == "droid" and q["hook_event_name"] == "SubagentStop" or
               harness == "gptme" and q["hook_event_name"] == "PromptObserved" or
-              harness in PLUGIN_TOOLS and q["hook_event_name"] == "UserPromptSubmit"):
+              harness in PLUGIN_TOOLS and q["hook_event_name"] == "UserPromptSubmit" or
+              harness == "pi" and q["hook_event_name"] == "UserPromptSubmit" and q["source"] != "user"):
         q = None   # v1 has no untrusted prompt or sub-droid report observation
     if q is None:
         _reply(harness, stdout, True, "", is_pre)
@@ -2563,7 +2654,13 @@ def config_path(harness, project=None, home=None):
                                     os.path.join(base, ".copilot"), "hooks", "tracekit.json"),
             # Kiro CLI runs every hook file in a project's .kiro/hooks, and in ~/.kiro/hooks from CLI V3: Tracekit's is
             # a file of its own there
-            "kiro": os.path.join(base, ".kiro", "hooks", "tracekit.json")}[harness]
+            "kiro": os.path.join(base, ".kiro", "hooks", "tracekit.json"),
+            # Pi loads ~/.pi/agent/extensions/*.ts, and a trusted project's .pi/extensions/*.ts (docs/extensions.md);
+            # $PI_CODING_AGENT_DIR, ~ expanded, in place of ~/.pi/agent when it is set (config.ts getAgentDir)
+            "pi": os.path.join(base, ".pi", "extensions", "tracekit.ts") if project else
+                  os.path.join(os.path.abspath(os.path.expanduser(os.environ["PI_CODING_AGENT_DIR"]))
+                               if not home and os.environ.get("PI_CODING_AGENT_DIR") else
+                               os.path.join(base, ".pi", "agent"), "extensions", "tracekit.ts")}[harness]
 
 
 CODEX_SUMMARY = "model_reasoning_summary"   # Codex's reasoning.summary for the Responses API: auto|concise|detailed|none
@@ -2874,7 +2971,7 @@ export default {{
 
 
 def _install_opencode(path, uninstall=False, v2=False, python=None, harness="opencode"):
-    """Install one owned local plugin without overwriting an OpenCode (or Kilo) plugin that is not Tracekit's."""
+    """Install one owned local plugin without overwriting an OpenCode (or Kilo, or Pi) plugin that is not Tracekit's."""
     from .deploy import files
     from .install import SettingsError
     path = os.path.abspath(path)
@@ -2893,7 +2990,8 @@ def _install_opencode(path, uninstall=False, v2=False, python=None, harness="ope
             if raw is not None and _plugin_marker(harness) not in text:
                 raise SettingsError(f"{path} is not Tracekit's plugin; Tracekit did not change it.")
             old = _version(text)
-            plugin = None if uninstall else _opencode_plugin(python, v2, harness).encode("utf-8")
+            plugin = None if uninstall else (_pi_extension(python, v2) if harness == "pi" else
+                                             _opencode_plugin(python, v2, harness)).encode("utf-8")
             if raw not in (None, plugin):
                 files.backup(d, name, raw)
             if uninstall:
@@ -2908,6 +3006,93 @@ def _install_opencode(path, uninstall=False, v2=False, python=None, harness="ope
         raise SettingsError(f"{path}: {e}") from e
     _said(path, {old} - {None}, uninstall, v2)
     return path
+
+
+PI_EXTENSION = r"""__MARKER__
+import { spawn } from "node:child_process";
+
+const commands = __COMMANDS__;
+// above the most a hook takes to answer, a held call's approval wait included (Tracekit's APPROVAL_WAIT_S), as the
+// other coding agents' pre-tool timeout: a hook still running then hung, so it is killed and its call blocked
+const KILL_MS = 600000;
+
+type Answer = { code: number; message: string };
+
+function tracekit(event: string, cwd: string, payload: Record<string, unknown>): Promise<Answer> {
+  return new Promise((resolve) => {
+    let done = false, stderr = "";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (answer: Answer) => { if (!done) { done = true; clearTimeout(timer); resolve(answer); } };
+    try {
+      const argv = commands[event];
+      // a held call's hook waits for its approval only when it is told how long (TRACEKIT_APPROVAL_WAIT, seconds)
+      const env = { TRACEKIT_APPROVAL_WAIT: "__WAIT__", ...process.env };
+      const child = spawn(argv[0], argv.slice(1), { cwd, env, stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
+      timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        finish({ code: 1, message: `[tracekit] the hook did not answer in ${KILL_MS / 1000} s: stopped` });
+      }, KILL_MS);
+      child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-4096); });
+      child.on("error", (error) => finish({ code: 1, message: `[tracekit] hook error (${error})` }));
+      child.on("close", (code) => finish({ code: code === null ? 1 : code, message: stderr.trim() }));
+      child.stdin.on("error", () => {});
+      child.stdin.end(JSON.stringify({ hook_event_name: event, ...payload }));
+    } catch (error) {
+      finish({ code: 1, message: `[tracekit] hook error (${error})` });
+    }
+  });
+}
+
+// the session's id is the run, its file the transcript; cwd is where Pi's tools resolve a relative path
+function session(ctx: any): Record<string, unknown> {
+  return { session_id: ctx.sessionManager.getSessionId(), transcript_path: ctx.sessionManager.getSessionFile(),
+           cwd: ctx.cwd, model: ctx.model?.id };
+}
+
+// an event that is only recorded never stops Pi: what went wrong is shown, and Pi goes on
+async function record(event: string, ctx: any, fields: Record<string, unknown>) {
+  try {
+    const answer = await tracekit(event, ctx.cwd, { ...session(ctx), ...fields });
+    if (answer.code !== 0 && answer.message) ctx.ui.notify(answer.message, "warning");
+  } catch (error) {
+    ctx.ui.notify(`[tracekit] the ${event} event was not recorded (${error})`, "warning");
+  }
+}
+
+export default function (pi: any) {
+  // Pi awaits tool_call and blocks the call when a handler throws, so a hook that can't answer blocks it too
+  pi.on("tool_call", async (event: any, ctx: any) => {
+    const answer = await tracekit("tool_call", ctx.cwd, {
+      ...session(ctx), tool_name: event.toolName, tool_use_id: event.toolCallId, tool_input: event.input,
+      parent_tool_use_id: event.parentToolCallId,
+    });
+    if (answer.code !== 0) {   // blocked (2), or the hook could not decide the call: it doesn't run
+      return { block: true, reason: answer.message || "Blocked by Tracekit: the hook could not decide this call" };
+    }
+  });
+  pi.on("tool_result", (event: any, ctx: any) => record("tool_result", ctx, {
+    tool_name: event.toolName, tool_use_id: event.toolCallId, tool_input: event.input,
+    parent_tool_use_id: event.parentToolCallId, tool_response: { content: event.content }, is_error: event.isError,
+  }));
+  // the prompt as typed, before Pi expands a skill or template in it; source says who sent it
+  pi.on("input", (event: any, ctx: any) => record("input", ctx, { prompt: event.text, source: event.source }));
+  pi.on("session_start", (event: any, ctx: any) => record("session_start", ctx, { reason: event.reason }));
+  pi.on("session_shutdown", (event: any, ctx: any) => record("session_shutdown", ctx, { reason: event.reason }));
+}
+"""
+
+
+def _pi_extension(python, v2):
+    """Pi's extension tracekit.ts (Pi loads TypeScript as it is): tool_call spawns the hook without blocking Pi's event
+    loop and returns {block: true, reason} unless it exits 0, and blocks after 600 s; tool_result, input, session_start
+    and session_shutdown are recorded. The hook runs as install._hook_command does (python, or this interpreter)."""
+    from .install import _dev_hook_argv
+    from .integrations.claude_code import APPROVAL_WAIT_S
+    module = V2_MODULE if v2 else "tracekit.agent_hooks"
+    commands = {ev: [python, "-I", "-m", module, "pi", ev] if python else _dev_hook_argv(module, "entry", ("pi", ev))
+                for ev in PI_EVENTS}
+    return PI_EXTENSION.replace("__WAIT__", str(APPROVAL_WAIT_S)).replace("__MARKER__", _plugin_marker("pi")).replace(
+        "__COMMANDS__", json.dumps(commands))
 
 
 OPENCLAW_PLUGIN = r"""__MARKER__
@@ -3839,7 +4024,7 @@ def install(harness, project=None, uninstall=False, v2=False, python=None, path=
         return _install_gptme(path, uninstall, v2, python)
     if harness == "jcode":
         return _install_jcode(path, uninstall, v2, python)
-    if harness in PLUGIN_TOOLS:
+    if harness in PLUGIN_TOOLS or harness == "pi":
         return _install_opencode(path, uninstall, v2, python, harness)
     if harness == "goose":
         return _install_goose(path, uninstall, v2, python)

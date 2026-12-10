@@ -71,6 +71,7 @@ experimental.
 | jcode hooks (checked against hook payloads recorded from jcode v1.0.0-preview.424 on Linux, driven by a scripted model) | [coding agents](coding-agents.md) |
 | Open Interpreter hooks (checked against payloads recorded from Open Interpreter 0.0.61 on Linux, driven by a scripted model) | [coding agents](coding-agents.md) |
 | The OpenClaw Gateway plugin (checked against captured payloads from OpenClaw 2026.11.10 on one Linux machine) | [OpenClaw](coding-agents.md#openclaw) |
+| The Pi extension (checked against payloads recorded from Pi 1.8.0 on Windows 11 with a live local model) | [Pi](coding-agents.md#pi) |
 | The gptme plugin (checked against hook payloads recorded from gptme 0.36.0 on WSL2, driven by a scripted model) | [coding agents](coding-agents.md) |
 | OpenHands hooks (tested through the released CLI's SDK, 1.21.0: its `HookManager` with its real tools and Tracekit's installer) | [coding agents](coding-agents.md) |
 | The Hermes Agent plugin (`integrations/hermes/`; tested against a stand-in for the sequential path of Hermes's agent loop and its plugin hook dispatch as v0.22.5's source defines them, not a running Hermes) | [Hermes Agent](integrations/hermes.md) |

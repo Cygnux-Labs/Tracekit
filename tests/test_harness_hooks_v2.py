@@ -43,6 +43,14 @@ CODEX_DENY = 0 if os.name == "nt" else 2   # agent_hooks._exit: a blocked Codex 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "harness")
 
 
+def node_strips_types():
+    """Whether Node runs TypeScript with --experimental-strip-types (22.6 or later), as Pi's extension needs."""
+    if not shutil.which("node"):
+        return False
+    p = subprocess.run(["node", "--experimental-strip-types", "-e", ""], capture_output=True, timeout=60)
+    return p.returncode == 0
+
+
 def cases(harness):
     with open(os.path.join(DATA, harness + ".json"), encoding="utf-8") as f:
         return json.load(f)
@@ -367,6 +375,29 @@ class Mapping(HarnessCase):
         # The two exec payloads came from the generated plugin's stdin on the real OpenClaw 2026.11.10 Gateway
         # smoke run in #1185. gateway_before is the raw, redacted Gateway capture; request is the signer expectation.
         self.check("openclaw")
+
+    def test_pi(self):
+        # Pi 1.8.0's tool_call payloads (Node 24.12.0, Windows 11), recorded from the generated extension's stdin in real
+        # Pi sessions with a live model (qwen3.5:9b on Ollama); the folder and home replaced by C:\work\pi-rec and
+        # C:\Users\user
+        self.check("pi")
+
+    def test_pi_call_ids_the_signer_refuses_are_one_it_takes_for_the_call_and_its_result(self):
+        # Pi 1.8.0 names an OpenAI Responses provider's call `<call id>|<item id>` (openai-responses-shared.ts) and a
+        # codemode script's call `<codemode call id>/<n>` (nested-tool-calls.ts); an id the signer takes is kept
+        base = {"session_id": "s-1", "cwd": "/w", "tool_name": "bash", "tool_input": {"command": "ls"}}
+        result = dict(base, hook_event_name="tool_result", tool_response={"content": []}, is_error=False)
+        for tid in ("call_abc123|fc_68a1b2c3", "call_abc123/0"):
+            with self.subTest(tid=tid):
+                code, out, err = self.hook("pi", dict(base, hook_event_name="tool_call", tool_use_id=tid))
+                self.assertEqual(code, 0, err)
+                sent = self.sent[-1]["tool_call_id"]
+                self.assertRegex(sent, r"^pi-[0-9a-f]{32}$")
+                self.assertEqual(agent_hooks.normalise("pi", dict(result, tool_use_id=tid))["tool_use_id"], sent)
+                self.assertEqual(self.hook("pi", dict(result, tool_use_id=tid))[0], 0)
+        self.assertNotEqual(*(agent_hooks.normalise("pi", dict(result, tool_use_id=t))["tool_use_id"]
+                              for t in ("call_abc123|fc_1", "call_abc123|fc_2")))
+        self.assertEqual(agent_hooks.normalise("pi", dict(result, tool_use_id="call_0_1"))["tool_use_id"], "call_0_1")
 
     def test_openclaw_denies_calls_it_cant_decide_before_the_signer(self):
         # a call that sends nothing Tracekit decides it on, and typed text a line editor would act on, is denied in
@@ -2323,15 +2354,15 @@ process.stdout.write(JSON.stringify(out));
                         with open(path, encoding="utf-8") as f:
                             self.assertNotIn("tracekit", f.read())
                         continue
-                    if harness in agent_hooks.PLUGIN_TOOLS:
+                    if harness in (*agent_hooks.PLUGIN_TOOLS, "pi"):   # a JavaScript plugin, Pi's TypeScript extension
                         with open(path) as f:
                             plugin = f.read()
                         self.assertEqual(agent_hooks._version(plugin), "v2")
                         commands = json.loads(plugin.split("const commands = ", 1)[1].split(";\n", 1)[0])
+                        events = agent_hooks.PI_EVENTS if harness == "pi" else (
+                            "tool.execute.before", "tool.execute.after", "session.prompt", "session.deleted")
                         self.assertEqual(commands, {ev: install._dev_hook_argv(harness_hooks.__name__, "entry",
-                                                                               (harness, ev))
-                                                    for ev in ("tool.execute.before", "tool.execute.after",
-                                                               "session.prompt", "session.deleted")})
+                                                                               (harness, ev)) for ev in events})
                         again = self.cli("init", "--dev", "--v2", "--agent", harness, "--project")[1].splitlines()
                         self.assertEqual(again[0], f"v2 {harness} hooks: {path}")
                         code, out = self.cli("uninstall", "--agent", harness, "--project")
@@ -2571,6 +2602,77 @@ assert.equal(await hooks.after_tool_call(event, context), undefined);
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("ENOENT", p.stderr)
 
+    @unittest.skipUnless(node_strips_types(), "runs the installed Pi extension under Node 22.6 or later")
+    def test_pi_extension_sends_each_event_and_blocks_unless_the_hook_exits_zero(self):
+        d = ac.tmpdir(self)
+        path, log = os.path.join(d, "extensions", "tracekit.ts"), os.path.join(d, "calls.jsonl")
+        recorder = ('import json, sys\np = json.load(sys.stdin)\nwith open(sys.argv[1], "a", encoding="utf-8") as out:\n'
+                    '    print(json.dumps(p), file=out)\n'
+                    'if p.get("tool_name") == "denied":\n    print("Blocked by Tracekit: sample", file=sys.stderr)\n'
+                    '    sys.exit(2)\n')
+        with mock.patch.object(install, "_dev_hook_argv", return_value=[sys.executable, "-c", recorder, log]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            agent_hooks.install("pi", v2=True, path=path)
+        script = """
+import assert from "node:assert/strict";
+import extension from "./tracekit.ts";
+
+const hooks = {}, notices = [];
+extension({ on: (name, handler) => { hooks[name] = handler; } });
+assert.deepEqual(Object.keys(hooks).sort(), ["input", "session_shutdown", "session_start", "tool_call", "tool_result"]);
+const ctx = { cwd: process.cwd(), model: { id: "sample-model" }, ui: { notify: (m, level) => notices.push([m, level]) },
+              sessionManager: { getSessionId: () => "s-1", getSessionFile: () => "/sessions/s-1.jsonl" } };
+await hooks.session_start({ reason: "startup" }, ctx);
+assert.equal(await hooks.input({ text: "/skill:x list files", source: "interactive" }, ctx), undefined);
+const allowed = { toolName: "read", toolCallId: "t-1", input: { path: "notes.txt" } };
+assert.equal(await hooks.tool_call(allowed, ctx), undefined);
+assert.deepEqual(await hooks.tool_call({ toolName: "denied", toolCallId: "t-2", input: {} }, ctx),
+                 { block: true, reason: "Blocked by Tracekit: sample" });
+await hooks.tool_result({ ...allowed, content: [{ type: "text", text: "x" }], details: { big: 1 }, isError: false }, ctx);
+await hooks.session_shutdown({ reason: "quit" }, ctx);
+assert.deepEqual(notices, []);
+"""
+        p = subprocess.run(["node", "--experimental-strip-types", "--input-type=module", "-e", script],
+                           cwd=os.path.dirname(path), capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        with open(log, encoding="utf-8") as f:
+            start, prompt, call, denied, result, end = map(json.loads, f)
+        session = {"session_id": "s-1", "transcript_path": "/sessions/s-1.jsonl",
+                   "cwd": os.path.realpath(os.path.dirname(path)), "model": "sample-model"}
+        self.assertEqual(start, dict(session, hook_event_name="session_start", reason="startup"))
+        self.assertEqual(prompt, dict(session, hook_event_name="input", prompt="/skill:x list files", source="interactive"))
+        self.assertEqual(call, dict(session, hook_event_name="tool_call", tool_name="read", tool_use_id="t-1",
+                                    tool_input={"path": "notes.txt"}))
+        self.assertEqual(denied["tool_name"], "denied")
+        self.assertEqual(result, dict(session, hook_event_name="tool_result", tool_name="read", tool_use_id="t-1",
+                                      tool_input={"path": "notes.txt"}, is_error=False,
+                                      tool_response={"content": [{"type": "text", "text": "x"}]}))
+        self.assertEqual(end, dict(session, hook_event_name="session_shutdown", reason="quit"))
+
+    @unittest.skipUnless(node_strips_types(), "runs the installed Pi extension under Node 22.6 or later")
+    def test_pi_blocks_only_the_tool_call_when_its_hook_cannot_start(self):
+        d = ac.tmpdir(self)
+        path = os.path.join(d, "extensions", "tracekit.ts")
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent_hooks.install("pi", v2=True, python=os.path.join(d, "gone", "python"), path=path)
+        script = """
+import assert from "node:assert/strict";
+import extension from "./tracekit.ts";
+
+const hooks = {}, notices = [];
+extension({ on: (name, handler) => { hooks[name] = handler; } });
+const ctx = { cwd: process.cwd(), ui: { notify: (m) => notices.push(m) },
+              sessionManager: { getSessionId: () => "s", getSessionFile: () => undefined } };
+const reply = await hooks.tool_call({ toolName: "read", toolCallId: "t", input: { path: "notes.txt" } }, ctx);
+assert.equal(reply.block, true);
+assert.match(reply.reason, /ENOENT/);
+assert.equal(await hooks.input({ text: "hi", source: "interactive" }, ctx), undefined);   // the prompt goes on
+assert.match(notices[0], /ENOENT/);
+"""
+        p = subprocess.run(["node", "--experimental-strip-types", "--input-type=module", "-e", script],
+                           cwd=os.path.dirname(path), capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
     @unittest.skipUnless(os.name == "posix", "a POSIX shell wraps the hook")
     def test_a_hook_that_cannot_start_blocks_only_a_tool_call(self):
         # init before 1.3 wrapped every event's command to fail closed, so a Python that moved blocked each prompt too;
@@ -2578,10 +2680,12 @@ assert.equal(await hooks.after_tool_call(event, context), undefined);
         d = ac.tmpdir(self)
         gone, old = os.path.join(d, "gone", "python"), install._blocking
         for python in (None, gone):   # dev mode (this interpreter, moved), system mode (OPT_PYTHON)
-            # OpenCode and OpenClaw are JavaScript plugins; agy answers at exit 0 in JSON (its own test above)
+            # OpenCode and OpenClaw are JavaScript plugins, Pi a TypeScript extension (test_pi_blocks_only_the_tool_...);
+            # agy answers at exit 0 in JSON (its own test above)
             # Cline's hook files answer a cancel themselves (test_a_cline_hook_file_cancels_a_call_whose_hook_...)
             for harness in ("claude", *(h for h in agent_hooks.HARNESSES
-                                        if h not in (*agent_hooks.PLUGIN_TOOLS, "antigravity", "cline", "gptme", "openclaw"))):
+                                        if h not in (*agent_hooks.PLUGIN_TOOLS, "antigravity", "cline", "gptme", "openclaw",
+                                                     "pi"))):
                 path = os.path.join(d, str(bool(python)), harness, "hooks.json")
 
                 def init():
