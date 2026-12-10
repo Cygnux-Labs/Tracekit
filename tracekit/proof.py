@@ -1396,8 +1396,11 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                     card = _write_packet(packet_out, r, cp[1], trust, graded, results[0]["tenant"], pr,
                                          connect, open_prompts)
                 else:
-                    card = _write_note(pr["head"], full_notes_ref, r, cp[1], trust, graded, results[0]["tenant"], pr,
-                                       connect, open_prompts, cwd=repo_dir)
+                    card, note_size = _write_note(pr["head"], full_notes_ref, r, cp[1], trust, graded,
+                                                  results[0]["tenant"], pr, connect, open_prompts, cwd=repo_dir)
+                    if say:
+                        say(f"attached the packet ({note_size:,} bytes) as a note on {pr['head'][:12]} in "
+                            f"{full_notes_ref}; push it: git push origin {full_notes_ref}")
                 for line in _ci_would_fail(card) if say else ():
                     say(f"the reviewer's CI will fail this packet: {line}")
         finally:
@@ -1863,15 +1866,15 @@ def _write_note(commit, full_ref, reader, note, trust, graded, tenant, pr, conne
             raise ValueError(f"commit {commit[:12]} already has a note in {full_ref}; remove it first with "
                              f"`git notes --ref={short_ref} remove {commit[:12]}`")
         raise ValueError(f"git notes add failed: {err}")
-    return card
+    return card, len(note_bytes)
 
 
 def _note_failed_doc(reason, full_ref, head, pr):
     """FAILED reviewer card for a missing, unreadable, malformed, forged or misplaced git note (grades nothing)."""
     msg = f"note not backed by a verified run: {reason}"
     bad = [{
-        "run_id": head,
-        "short_id": head[:12],
+        "run_id": "note",
+        "short_id": "note",
         "tenant": None,
         "verdict": "failed",
         "integrity": "FAILED",
@@ -1891,65 +1894,83 @@ def _note_failed_doc(reason, full_ref, head, pr):
     }
 
 
-def _extract_note_packet(raw, dst):
-    """Parse an untrusted `tracekit.proof.note.v1` JSON blob and strictly extract its zip packet into `dst`.
-    Returns an error string on any violation, or None on success.
-    """
-    if len(raw) > MAX_NOTE_READ_BYTES:
-        return f"note exceeds the {MAX_NOTE_READ_BYTES // (1024 * 1024)} MiB limit ({len(raw):,} bytes)"
-    try:
-        env = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, RecursionError):
-        return "note is not valid UTF-8 JSON"
-    if not isinstance(env, dict):
-        return "note envelope is not a JSON object"
-    if env.get("format") != NOTE_FORMAT:
-        return f"unsupported note format {env.get('format')!r} (expected {NOTE_FORMAT!r})"
-    if env.get("encoding") != NOTE_ENCODING:
-        return f"unsupported note encoding {env.get('encoding')!r} (expected {NOTE_ENCODING!r})"
-    encoded = env.get("packet")
-    if not isinstance(encoded, str) or not encoded:
-        return "note envelope holds no packet payload"
-    try:
-        zip_bytes = base64.b64decode(encoded.encode("ascii"), validate=True)
-    except (UnicodeEncodeError, ValueError):
-        return "note packet is not valid base64"
-    try:
-        zf = zipfile.ZipFile(io.BytesIO(zip_bytes), "r")
-    except (zipfile.BadZipFile, OSError, ValueError):
-        return "note packet is not a valid zip archive"
-    with zf:
-        infos = zf.infolist()
-        if not infos:
-            return "note packet archive is empty"
-        if len(infos) > MAX_NOTE_ZIP_ENTRIES:
-            return f"note packet archive has {len(infos)} entries, over the {MAX_NOTE_ZIP_ENTRIES}-entry limit"
-        seen, total = set(), 0
-        for info in infos:
-            name = info.filename
-            if info.is_dir():
-                return f"note packet archive contains unexpected directory {name!r}"
-            if stat.S_ISLNK(info.external_attr >> 16):
-                return f"note packet archive contains disallowed symlink {name!r}"
-            if not _NOTE_ZIP_MEMBER.fullmatch(name):
-                return f"note packet archive contains disallowed entry {name!r}"
-            if name in seen:
-                return f"note packet archive contains duplicate entry {name!r}"
-            seen.add(name)
-            try:
-                with zf.open(info, "r") as src:
-                    data = src.read(MAX_NOTE_ZIP_ENTRY_BYTES + 1)
-            except (zipfile.BadZipFile, zlib.error, RuntimeError, EOFError, OSError):
-                return f"cannot read note packet entry {name!r}"
-            if len(data) > MAX_NOTE_ZIP_ENTRY_BYTES:
-                return f"note packet entry {name!r} exceeds the {MAX_NOTE_ZIP_ENTRY_BYTES // (1024 * 1024)} MiB limit"
-            total += len(data)
-            if total > MAX_NOTE_ZIP_TOTAL_BYTES:
-                return f"note packet exceeds the {MAX_NOTE_ZIP_TOTAL_BYTES // (1024 * 1024)} MiB uncompressed limit"
-            out_path = os.path.join(dst, *name.split("/"))
-            os.makedirs(os.path.dirname(out_path), exist_ok=True)
-            with open(out_path, "wb") as out:
-                out.write(data)
+def _limit_label(n):
+    return f"{n // (1024 * 1024)} MiB" if n >= 1024 * 1024 and n % (1024 * 1024) == 0 else f"{n:,} bytes"
+
+
+def _validate_note_limits(entry_count, entry_bytes=0, total_bytes=0, *,
+                          max_entries=MAX_NOTE_ZIP_ENTRIES,
+                          max_entry_bytes=MAX_NOTE_ZIP_ENTRY_BYTES,
+                          max_total_bytes=MAX_NOTE_ZIP_TOTAL_BYTES,
+                          entry_name=None):
+    """Validate note packet archive entry-count and uncompressed byte limits. Returns an error string or None."""
+    if entry_count <= 0:
+        return "note packet archive is empty"
+    if entry_count > max_entries:
+        return f"note packet archive has {entry_count} entries, over the {max_entries}-entry limit"
+    if entry_bytes > max_entry_bytes:
+        who = f" {entry_name!r}" if entry_name else ""
+        return f"note packet entry{who} exceeds the {_limit_label(max_entry_bytes)} limit"
+    if total_bytes > max_total_bytes:
+        return f"note packet exceeds the {_limit_label(max_total_bytes)} uncompressed limit"
+    return None
+
+
+def _validate_note_entry_meta(name, *, is_dir=False, is_symlink=False, compress_type=zipfile.ZIP_DEFLATED, seen=()):
+    """Validate one zip member's metadata before opening or extracting it. Returns an error string or None."""
+    if is_dir:
+        return f"note packet archive contains unexpected directory {name!r}"
+    if is_symlink:
+        return f"note packet archive contains disallowed symlink {name!r}"
+    if compress_type != zipfile.ZIP_DEFLATED:
+        return f"note packet entry {name!r} uses unsupported compression method {compress_type} (expected deflated)"
+    if not _NOTE_ZIP_MEMBER.fullmatch(name):
+        return f"note packet archive contains disallowed entry {name!r}"
+    if name in seen:
+        return f"note packet archive contains duplicate entry {name!r}"
+    return None
+
+
+def _extract_note_zip(zf, dst, *,
+                      max_entries=MAX_NOTE_ZIP_ENTRIES,
+                      max_entry_bytes=MAX_NOTE_ZIP_ENTRY_BYTES,
+                      max_total_bytes=MAX_NOTE_ZIP_TOTAL_BYTES):
+    """Strictly extract allowed deflated packet entries from zipfile-like `zf` into `dst`. Returns error string or None."""
+    infos = zf.infolist()
+    err = _validate_note_limits(len(infos), max_entries=max_entries,
+                                max_entry_bytes=max_entry_bytes, max_total_bytes=max_total_bytes)
+    if err is not None:
+        return err
+    seen, total = set(), 0
+    for info in infos:
+        name = info.filename
+        err = _validate_note_entry_meta(
+            name,
+            is_dir=info.is_dir(),
+            is_symlink=stat.S_ISLNK(info.external_attr >> 16),
+            compress_type=info.compress_type,
+            seen=seen,
+        )
+        if err is not None:
+            return err
+        seen.add(name)
+        try:
+            with zf.open(info, "r") as src:
+                data = src.read(max_entry_bytes + 1)
+        except (zipfile.BadZipFile, zlib.error, NotImplementedError, RuntimeError, EOFError, OSError):
+            return f"cannot read note packet entry {name!r}"
+        total += len(data)
+        err = _validate_note_limits(len(infos), len(data), total,
+                                    max_entries=max_entries,
+                                    max_entry_bytes=max_entry_bytes,
+                                    max_total_bytes=max_total_bytes,
+                                    entry_name=name)
+        if err is not None:
+            return err
+        out_path = os.path.join(dst, *name.split("/"))
+        os.makedirs(os.path.dirname(out_path), exist_ok=True)
+        with open(out_path, "wb") as out:
+            out.write(data)
     has_single = PACKET_RUNS in seen
     has_many = any(n.startswith(f"{PACKET_DIR}/") for n in seen)
     if has_single and has_many:
@@ -1959,11 +1980,57 @@ def _extract_note_packet(raw, dst):
     return None
 
 
+def _extract_note_packet(raw, dst):
+    """Parse an untrusted `tracekit.proof.note.v1` JSON blob, check `packet_sha256` and `runs`, and strictly extract
+    its zip packet into `dst`. Returns `({"runs": [...]}, None)` on success, or `(None, error_str)` on any violation.
+    """
+    if len(raw) > MAX_NOTE_READ_BYTES:
+        return None, f"note exceeds the {MAX_NOTE_READ_BYTES // (1024 * 1024)} MiB limit ({len(raw):,} bytes)"
+    try:
+        env = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None, "note is not valid UTF-8 JSON"
+    if not isinstance(env, dict):
+        return None, "note envelope is not a JSON object"
+    if env.get("format") != NOTE_FORMAT:
+        return None, f"unsupported note format {env.get('format')!r} (expected {NOTE_FORMAT!r})"
+    if env.get("encoding") != NOTE_ENCODING:
+        return None, f"unsupported note encoding {env.get('encoding')!r} (expected {NOTE_ENCODING!r})"
+    env_runs = env.get("runs")
+    if (not isinstance(env_runs, list) or not env_runs
+            or not all(isinstance(r, str) and r for r in env_runs)
+            or len(set(env_runs)) != len(env_runs)):
+        return None, "note envelope runs must be a non-empty list of unique run ids"
+    digest = env.get("packet_sha256")
+    if not (isinstance(digest, str) and _SALT.fullmatch(digest)):
+        return None, "note envelope packet_sha256 must be 64 lowercase hex digits"
+    encoded = env.get("packet")
+    if not isinstance(encoded, str) or not encoded:
+        return None, "note envelope holds no packet payload"
+    try:
+        zip_bytes = base64.b64decode(encoded.encode("ascii"), validate=True)
+    except (UnicodeEncodeError, ValueError):
+        return None, "note packet is not valid base64"
+    actual_sha256 = hashlib.sha256(zip_bytes).hexdigest()
+    if not hmac.compare_digest(actual_sha256, digest):
+        return None, "note packet_sha256 does not match the packet payload"
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(zip_bytes), "r")
+    except (zipfile.BadZipFile, OSError, ValueError):
+        return None, "note packet is not a valid zip archive"
+    with zf:
+        err = _extract_note_zip(zf, dst)
+    if err is not None:
+        return None, err
+    return {"runs": env_runs}, None
+
+
 def build_from_note(trust, commits, notes_ref=None, repo_dir=None):
     """The reviewer-side card from a git note on the head commit of `commits` in `notes_ref` (default
-    `refs/notes/tracekit`). Treats the note and its JSON envelope as untrusted, strictly extracts the packet into a
-    temp directory, and delegates verification and position re-linking to `build_from_packet` unchanged. Every missing,
-    corrupt, forged or misplaced note returns a FAILED card ("note not backed by a verified run") that grades nothing.
+    `refs/notes/tracekit`). Treats the note and its JSON envelope as untrusted, checks `packet_sha256` and `runs`,
+    strictly extracts deflated packet entries into a temp directory, and delegates verification and position
+    re-linking to `build_from_packet` unchanged. Every missing, corrupt, forged or misplaced note returns a FAILED
+    card ("note not backed by a verified run") that grades nothing.
     """
     full_ref = _normalize_notes_ref(notes_ref, cwd=repo_dir)
     if not commits:
@@ -2018,7 +2085,7 @@ def build_from_note(trust, commits, notes_ref=None, repo_dir=None):
         return _note_failed_doc(f"cannot read note object for commit {head[:12]}", full_ref, head, pr)
 
     with tempfile.TemporaryDirectory(prefix="tk-note-verify-") as tmp:
-        err = _extract_note_packet(blob.stdout, tmp)
+        meta, err = _extract_note_packet(blob.stdout, tmp)
         if err is not None:
             return _note_failed_doc(err, full_ref, head, pr)
         doc = build_from_packet(tmp, trust, commits=commits, repo_dir=repo_dir)
@@ -2031,6 +2098,10 @@ def build_from_note(trust, commits, notes_ref=None, repo_dir=None):
             if not str(r.get("failure") or "").startswith("note not backed by a verified run"):
                 r["failure"] = f"note not backed by a verified run: {r.get('failure') or 'verification failed'}"
         doc["findings"] = _grade([], bad, pr, None)
+        return doc
+    verified_ids = {r["run_id"] for r in doc["runs"]}
+    if set(meta["runs"]) != verified_ids:
+        return _note_failed_doc("note runs list does not match the verified runs in the packet", full_ref, head, pr)
     return doc
 
 
