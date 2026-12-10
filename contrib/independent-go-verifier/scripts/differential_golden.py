@@ -148,6 +148,7 @@ KNOWN_GAPS = {
             "log tail",   # whether a run-set's registry range ends in log.closed
             "label policies",   # a policy the run was decided under that the bundle doesn't carry: Go reads no bundle
                                 # with run labels (they need a 1.8 verifier)
+            "run-set",   # its second line, a warning: a range from above registry size 0 doesn't check registrations
         },
         "failed_checks": set(),
     },

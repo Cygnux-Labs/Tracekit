@@ -13,6 +13,7 @@ Using 1.4.x? Its viewer, as it was then, is on [Viewer 1.4](viewer-1.4.md).
 | `tracekit view --config signer.yaml` with `view.logs` | every log of a central deployment ([below](#central-viewer)) |
 | `tracekit proof` (`--run`, `--commits`, `--packet-out`, `--packet`, `--fail-on`, `--junit`) | not a page: a graded card of what one or more runs did, for a pull request, that a reviewer's CI can verify on its own ([below](#proof-on-a-pull-request), [proof](proof.md)) |
 | `tracekit report` (`--dev`, `--config signer.yaml`, `--data-dir DIR`) | not a page: a week of the signer's store as plain text or JSON ([below](#weekly-report)) |
+| `tracekit diff RUN_A RUN_B` (`--dev`, `--config signer.yaml`, `--data-dir DIR`) | not a page: side-by-side comparison of two verified runs from the store ([below](#comparing-two-runs)) |
 | `tracekit tips` (`--dev`, `--data-dir DIR`) | not a page: the TIPS page's tips as plain text or JSON ([below](#tracekit-tips)) |
 
 `tracekit observe` and `tracekit why serve` still work as before and print one line pointing here. A single bundle's
@@ -58,7 +59,7 @@ it for that finding in the inspector, with what happened, why it matters and the
 claimed things and nothing contradicts them it reads `Said vs did: what the agent said it did matches the record.`
 (`..., in what could be checked.` when some of its messages could not be read: never a pass), and a run whose agent
 claimed nothing has no line. The words are `tracekit last`'s first line, from the text checks of
-`tracekit analyze --v2` that read what the agent said (TK-X205, TK-X213, TK-X101..X104, TK-X111..X114,
+`tracekit analyze --v2` that read what the agent said (TK-X205, TK-X213, TK-X101..X104, TK-X111..X115,
 [findings](findings.md#v2-runs-what-was-asked-said-and-done-tracekit-analyze---v2)): the analyzer's opinion of the run,
 beside its integrity, never in it. It is neither red nor amber, which on these pages mean a stop and an ask.
 
@@ -221,12 +222,13 @@ The limits are in [limits](limits.md#viewer).
 
 ### A run's review
 
-![The run review: its sentence (8 calls: 5 ran, 1 blocked, 3 held; 2 findings, 1 high), integrity VERIFIED, assurance dev, the run's constraints, findings and what can't be checked](viewer/1.5/review.png)
+![The run review: its sentence (8 calls: 5 ran (1 after a hold: 1 approved), 1 blocked, 2 held (1 rejected, 1 expired); 2 findings, 1 high), integrity VERIFIED, assurance dev, the run's constraints, findings and what can't be checked](viewer/1.5/review.png)
 
-With a run selected and no row, panel 8 is the run review. It opens with one sentence ("Verified. 8 calls: 5 ran, 1
-blocked, 3 held (1 rejected, 1 approved, 1 expired). 2 findings, 1 high."), then Integrity, Assurance, how many calls
-were allowed, flagged, denied and held, who approved, gaps in words (the gap's kind is the line's tooltip), coverage in
-words (what saw the calls and how many matched between them; the layers are its tooltip) and anchoring (a dev run, which has
+With a run selected and no row, panel 8 is the run review. It opens with one sentence ("Verified. 8 calls: 5 ran (1
+after a hold: 1 approved), 1 blocked, 2 held (1 rejected, 1 expired). 2 findings, 1 high."), then Integrity, Assurance,
+how many calls were allowed, flagged, denied and held, who approved, gaps in words (the gap's kind is the line's
+tooltip), CROSS-CHECK (what saw the calls and how many matched between them, or that there was nothing to match them
+against when only the signer's decisions saw them; the coverage layers are its tooltip) and anchoring (a dev run, which has
 no outside witness, says so as a fact, not as a warning; a run that should have one still shows the verifier's line in amber).
 A client gap marks the run "may have read a secret" as a low note: the record can't rule it out, and no call is known to have done it.
 An open run's EVIDENCE shows the verifier's report of the head its header names. Click a line to jump to its first record. Every verdict here is operator-side: for evidence, verify the
@@ -743,19 +745,23 @@ run with the code `tracekit verify` runs. The page is the observer's terminal, f
   (`tracekit view --dev`, 1.2.2), each call also shows what it ran: its redacted arguments from the dev signer's
   [content vault](privacy.md#the-content-vault), read once per run and refresh (a `content.accessed` record each).
 - **A demo store's commands**: `tracekit demo --server --keep` prints `tracekit view --content --data-dir DIR`, which shows
-  that store's calls with what they ran. It opens a same-user signer over the store for the reads, so each one is a signed
-  `content.accessed` record in that store, as `--dev`'s are. It refuses a store whose signer is running and says to use
-  `tracekit view --dev` instead.
+  that store's calls with what they ran. It opens a same-user signer over the store for content reads only, so reading
+  content writes only the signed `content.accessed` records it always did (and a checkpoint note over them on close) —
+  never sweeping or finalizing runs, pruning approval files, or expiring retained content. It refuses a store whose signer
+  is running and says to use `tracekit view --dev` instead.
 - **Asked and said** (with the dev signer's content): a person's prompt is a `PROMPT` row, and what the model said a
   `THINK` or `SAYS` row and an entry of the Reasoning panel, labelled by its form (full, summary, withheld: sealed or
   absent). A call's detail shows what was said before it in the message that asked for it, marked "signed before this
   call" only when its record is older than the decision. It is the model's account: self-reported, not proof. Without
   content, a line shows as said, its text not kept here (the record holds only its commitment).
 - **Run review** (detail, with a run selected and no row): Integrity and Assurance, allowed / flagged / denied / held
-  and who approved, gaps by kind, coverage. Each line opens its first record. Once a dev run is final, its
+  and who approved, gaps by kind, the cross-check (its coverage terms the tooltip). Each line opens its first record.
+  Once a dev run is final, its
   [findings](findings.md#v2-runs-what-was-asked-said-and-done-tracekit-analyze---v2) (`tracekit analyze --v2`) are
-  `FINDING` alerts with links to the records they cite, and the review's FINDINGS, MONITORABILITY and NOT CHECKABLE
-  lines, beside the integrity line, never in it.
+  `FINDING` alerts with links to the records they cite, and the review's FINDINGS, REASONING (for how many actions
+  you can read why the agent acted; its monitorability counts are the tooltip) and COULDN'T CHECK (each check that
+  could not run, as what it was looking for, its rule id and reason code the tooltip) lines, beside the integrity
+  line, never in it.
 - **Replay** (with a run selected): `SPACE` plays or pauses, `←` `→` step one record, `D` `H` `G` jump to the next deny,
   hold or gap, `L` or `ESC` returns to live. The header and tape show the run as of the playhead; the timeline marks
   it.
@@ -959,14 +965,15 @@ The command exits 1 when the store or a run fails, or a run can't be checked, as
   `ok: true`, which is the client's word rather than an observed exit code or test-case count. Work-done commands are
   read only with `--content`. With none read, command-derived JSON counts are `null` and text says `not counted`; with
   only some read, text says `at least`. Every JSON row has `shell_calls` with `total`, `read`, and `complete`. With
-  `--data-dir --content`, a same-user signer opens retained arguments and each read adds a signed `content.accessed`
-  record. Tokens use FLEET's once-per-turn counting. Response records without a usage object are named separately,
-  joined only by a shared exchange or tool_use id (a record with usage under that id counts the turn), and make a
-  token total an `at least` count. `--prices FILE` takes the
-  same table as `tracekit cost`; unnamed models are unpriced, never $0. The `work` object in `--json` has totals and
-  rows by agent and identity. From `tracekit demo --server --keep`, then run
-  `tracekit report --data-dir <dir>/data --content` (without `--content` the same section reads
-  `not counted (no shell call's arguments read)` and `shell calls not read: 5 (pass --content)`):
+  `--data-dir --content`, a same-user signer opens retained arguments and reading content writes only the signed
+  `content.accessed` records it always did (and a checkpoint note over them on close), without sweeping, finalizing
+  runs, or expiring retained content. Tokens use FLEET's once-per-turn counting. Response records without a usage
+  object are named separately, joined only by a shared exchange or tool_use id (a record with usage under that id
+  counts the turn), and make a token total an `at least` count. `--prices FILE` takes the same table as
+  `tracekit cost`; unnamed models are unpriced, never $0. The `work` object in `--json` has totals and rows by agent
+  and identity. From `tracekit demo --server --keep`, then run `tracekit report --data-dir <dir>/data --content`
+  (without `--content` the same section reads `not counted (no shell call's arguments read)` and
+  `shell calls not read: 5 (pass --content)`):
 
   ```text
   Work done (from signed records; agents' calls and hooks' reports):
@@ -1029,6 +1036,41 @@ It reads the store without the signer's lock, as the viewer does, and never star
 report is the operator's view of the operator's own store, so its verdicts are operator-side (`dev` assurance on a
 laptop): to hand evidence to an auditor, export the runs that matter and have them verified with keys they pinned
 ([auditor guide](auditor-guide.md)). Its limits are in [limits](limits.md#weekly-report-tracekit-report).
+
+## Comparing two runs
+
+**(experimental)** `tracekit diff RUN_A RUN_B` compares two verified runs from the same v2 signer store side by side:
+the same task run under another model, prompt or policy.
+
+```bash
+tracekit diff RUN_A RUN_B                          # dev store, signed metadata only (no vault read)
+tracekit diff RUN_A RUN_B --content                # open targets, workspace.effect paths and shell checks
+tracekit diff RUN_A RUN_B --data-dir DIR --content # compare two runs in a specific data dir
+tracekit diff RUN_A RUN_B --prices prices.json     # add model token cost from a tracekit cost price table
+tracekit diff RUN_A RUN_B --json                   # machine-readable JSON output
+```
+
+- **Verify first, fail closed**: `tracekit diff` opens the store read-only through `view.reader` without taking the
+  signer's write lock, checks the store against its newest checkpoint, and verifies both `RUN_A` and `RUN_B` through
+  `verify.v2` (against the store's log key or `--log-vkey`) before showing anything. If the store fails verification or
+  either run is missing, ambiguous across tenants (pass `--tenant`), uncovered by a checkpoint, or fails verification,
+  the command names the offending run and its failure detail, prints nothing from either run, and exits `1`.
+- **Without `--content` (default)**: no vault content is read and no `content.accessed` records are written. The output
+  shows each run's header (`agent`, `state`, `assurance`, `duration`), summary counts and deltas (`B - A` for calls by
+  decision, holds, gaps, duration, tokens and optional `--prices` cost), hook-reported `workspace.effect` file-change
+  counts, and aligned calls. Because v2 records hold only salted argument commitments, calls align by tool name alone;
+  both the section header and every matched row are explicitly labelled
+  `aligned by tool only (commands not opened: --content)` so two `Bash` calls running different commands are not
+  mistaken for the same call.
+- **With `--content`**: retained call arguments and `workspace.effect` paths are opened from the dev signer (while it is
+  running) or via a content-only same-user signer over `--data-dir` (each read writes a signed `content.accessed` record
+  and verifies the commitment). Calls align strictly on `(tool, target)` using `policy.subject` with `only_a` then
+  `only_b` rows for differences (no speculative pairing across different targets). Comparing whether one run skipped
+  tests while the other ran them is a `--content` run for this reason: telling `Bash` commands apart and classifying
+  tests, builds, commits and pushes requires opening the retained arguments. `--content` also adds the per-path file
+  diff (`only in A`, `only in B`, `in both`) from opened `workspace.effect` records.
+- **Operator summary, not evidence**: like `tracekit report`, every verdict is operator-side; the footer prints the
+  `tracekit export --v2`, `tracekit signer trust` and `tracekit verify` commands to verify each run offline.
 
 ## Proof on a pull request
 

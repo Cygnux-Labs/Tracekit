@@ -1079,6 +1079,23 @@ class Translate(unittest.TestCase):
         self.assertEqual((rv["first_ts"], rv["last_ts"]), ("2026-10-10T17:00:01.000000Z", "2026-10-10T17:00:10.000000Z"))
         json.dumps(rv)   # served to the page as is
 
+    def test_coverage_without_the_models_requests_says_nothing_was_matched_against(self):
+        # #1206: "0 matched between them" with only the signer's decisions read as a result; nothing was compared
+        self.assertEqual(view.coverage_words({"layers": ["L2"], "reconciled": 0}),
+                         "calls seen only through the signer's decisions, so there was nothing to match them against")
+        self.assertEqual(view.coverage_words({"layers": ["L1", "L2"], "reconciled": 0}, 2),
+                         "calls seen only through the run's state writes and the signer's decisions, so there was "
+                         "nothing to match them against · 2 run by the model provider")
+        self.assertEqual(view.coverage_words({}), "nothing recorded what saw the calls")
+        self.assertEqual(view.coverage_words({"layers": ["L2", "L3"], "reconciled": 3}),
+                         "calls seen through the signer's decisions and the model's own tool requests · 3 matched "
+                         "between them")
+        # something flagged unmatched means something was compared: no L3, yet the "matched · not matched" wording stays
+        self.assertEqual(view.coverage_words({"layers": ["L2"], "reconciled": 0,
+                                              "unreconciled": {"unexplained_effect": 1}}),
+                         "calls seen through the signer's decisions · 0 matched between them · 1 not matched (the run "
+                         "reached a host that no call explains)")
+
     def test_policy_reasons_of_a_configured_policy_by_its_hash(self):
         path = os.path.join(ts.tmpdir(self), "p.yaml")
         with open(path, "w", encoding="utf-8") as f:
@@ -1802,7 +1819,11 @@ class View(unittest.TestCase):
         self.assertEqual(reviews["r1"]["findings"]["line"], "nothing found in what could be checked · reasoning "
                                                             "readable before 0 of 1 actions (0%)")
         self.assertEqual(reviews["r1"]["findings"]["not_checkable"], [
-            {"rule": "TK-X201", "code": "no_response", "n": 1, "text": findings_v2.REASONS["no_response"][0]}])
+            {"rule": "TK-X201", "title": findings_v2.TITLES["TK-X201"], "code": "no_response", "n": 1,
+             "text": findings_v2.REASONS["no_response"][0]}])
+        # the review's plain reasoning line reads the counts (#1206)
+        self.assertEqual({k: reviews["r1"]["findings"]["reasoning"][k] for k in ("actions", "readable")},
+                         {"actions": 1, "readable": 0})
 
     def test_a_run_still_being_written_shows_up_to_each_checkpoint(self):
         """A large run reached the page only once it stopped (~50 s late): a run whose records kept arriving was never
@@ -2323,6 +2344,19 @@ class View(unittest.TestCase):
                       "the viewer)\n  reading 2 Postgres logs, read-only\n", out.getvalue())
         with self.assertRaises(ValueError):
             view.server(None, "127.0.0.1", 0, None)
+
+    def test_the_viewers_own_imports_wake_its_why_watcher(self):
+        with mock.patch.object(view, "server") as server, mock.patch.object(view.Store, "watch") as watch, \
+                mock.patch.object(view.signal, "signal"), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            server.return_value.serve_forever.side_effect = KeyboardInterrupt
+            server.return_value.server_address = ("127.0.0.1", 7778)
+            self.assertEqual(view.main(["--data-dir", self.d]), 0)
+        feed, store = server.call_args[0][0], server.call_args[0][8]
+        watch.assert_called_once_with(view.MIRROR_WATCH_S)
+        store._wake.clear()   # main's stop() set it on the way out
+        feed.on_run("default", "r1", None)   # an import goes: the watcher reads it at once
+        self.assertTrue(store._wake.is_set())
 
     def test_why_logs_default_to_the_data_dir_when_present(self):
         before = {t.ident for t in threading.enumerate()}
@@ -3002,6 +3036,27 @@ class WhyPage(WhyServer):
         self.assertEqual(self.request("POST", "/api/why/runs/r/tests", JSON, body)[0], 200)
         self.assertEqual(self.request("POST", "/api/why/runs/no-such/tests", JSON, body)[0], 404)
 
+
+
+class MirrorWatch(unittest.TestCase):
+    def test_an_idle_viewer_scans_its_imports_when_one_changes_not_twice_a_second(self):
+        """The why watcher over the viewer's own imports polled every 0.5 s, statting every run's files (#1390: about a
+        tenth of a core for 70 runs on Windows, with no page open); each import now wakes it instead."""
+        why_dir = ts.tmpdir(self)
+        run = _target(why_dir, "r1", "default")
+        os.makedirs(run)
+        open(os.path.join(run, "events.jsonl"), "w").close()
+        store = Store(why_dir, ingest=False)
+        scans, scan = [], store.scan
+        store.scan = lambda *a: (scans.append(time.monotonic()), scan(*a))
+        store.watch(view.MIRROR_WATCH_S)
+        self.addCleanup(store.stop, 0)
+        self.assertTrue(wait_for(lambda: scans, 5))
+        time.sleep(1.5)
+        self.assertEqual(len(scans), 1)   # the first scan, then nothing while idle
+        view.mirror_run(why_dir, "default", "r1", None, wake=store.wake)   # it failed verification: its import goes
+        self.assertTrue(wait_for(lambda: len(scans) == 2, 5))   # read at once, not in a minute
+        self.assertEqual(store.paths(), [])
 
 
 class OneViewer(unittest.TestCase):
@@ -3778,6 +3833,317 @@ class DemoStoreContent(unittest.TestCase):
         with contextlib.redirect_stderr(err):
             self.assertIsNone(view.store_content_source(d))
         self.assertIn("tracekit view --dev", err.getvalue())
+
+    def test_content_only_reads_leave_closing_run_for_own_signer_with_observer_coverage(self):
+        """Opening a store with store_content_source or `tracekit report --data-dir --content` writes no records when
+        no content is read, adds only N `content.accessed` records for N reads (leaving a closing run, `meta("origin")`,
+        `approvals/`, and `snapshots/` untouched), and lets the store's own signer finalise the run with observer
+        coverage afterwards."""
+        import tempfile
+        from tracekit import report as weekly
+        from tracekit.identity.base import CallerIdentity
+        from tracekit.storage.file import FileReader
+
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        me = CallerIdentity("uid", str(os.getuid()), True)
+        obs = CallerIdentity("mtls", "spiffe://acme/egress", True)
+        auth = {svc._dev_identity(): sorted(svc.DEFAULT_GRANTS | {svc.CONTENT_READ}),
+                "mtls:spiffe://acme/egress": ["observe_effect"]}
+        pol = Engine({"tools": {"Bash": "shell"},
+                      "deny": [{"id": "T-FORCE", "tool": "Bash", "pattern": "git push --force"}]})
+        custom_origin = "example.test/store-1391"
+
+        def all_records():
+            reader = FileReader(os.path.join(d, "store"))
+            return sorted((r for tenant, rid in reader.runs for r in reader.iter_run(tenant, rid)),
+                          key=lambda r: r["event"]["seq"])
+
+        def read_meta_origin():
+            st = FileStorage(os.path.join(d, "store"))
+            try:
+                return st.meta("origin")
+            finally:
+                st.close()
+
+        def snaps():
+            p = os.path.join(d, "store", "snapshots")
+            return sorted((name, os.path.getsize(os.path.join(p, name))) for name in os.listdir(p)) if os.path.isdir(p) else []
+
+        def open_own():
+            return svc.SignerService(d, policy=pol, isolation="same-user", fsck_every_s=0,
+                                     grace_s=120, idle_s=3600, observe_grace_s=120, origin=custom_origin,
+                                     content={"retain": True, "retention_days": 90}, authorize=auth)
+
+        # Create a run with two vaulted shell decisions, then close it after a checkpoint while still inside grace_s.
+        own = open_own()
+        try:
+            own.call(obs, "observe_effect", {"request_id": "obs-0", "instance": "obs-1", "effects": []})
+            run = own.call(me, "register_run", {"request_id": "reg-1", "agent": {"name": "demo-agent"}})
+            for seq, (tcid, cmd) in enumerate((("c1", "git status"), ("c2", "git push --force origin main"))):
+                own.call(me, "decide", {"request_id": f"dec-{seq}", "run_id": run["run_id"],
+                                        "run_token": run["run_token"], "stream": "main", "client_seq": seq,
+                                        "tool_call_id": tcid, "tool": "Bash", "args_source": "parsed",
+                                        "args": {"command": cmd}})
+            own.checkpoint()
+            own.call(me, "close_run", {"request_id": "cls-1", "run_id": run["run_id"],
+                                       "run_token": run["run_token"]})
+            # Push closing_at 15s into the past (past default GRACE_S=5s, well inside grace_s=120s) before snapshot.
+            own.log.runs[("default", run["run_id"])]["closing_at"] = time.monotonic() - 15.0
+            own.checkpoint()
+        finally:
+            own.close()
+
+        # Leave a synthetic file in approvals/ to prove content_only does not prune _args_dir.
+        leftover = os.path.join(d, "approvals", "unreferenced-1391")
+        with open(leftover, "wb") as f:
+            f.write(b"keep")
+
+        before = all_records()
+        before_origin = read_meta_origin()
+        before_snaps = snaps()
+        self.assertEqual(before_origin, custom_origin)
+        self.assertTrue(before_snaps)
+        self.assertFalse([r for r in before if r["event"]["type"] == "run.final"])
+
+        # 1. Reading NO content via store_content_source leaves record count and store state unchanged.
+        src0 = view.store_content_source(d)
+        self.assertIsNotNone(src0)
+        src0.close()
+        self.assertEqual(len(all_records()), len(before))
+        self.assertEqual(read_meta_origin(), before_origin)
+        self.assertEqual(snaps(), before_snaps)
+        self.assertTrue(os.path.exists(leftover))
+
+        # 2. `tracekit report --data DIR --content` over a window with no reads leaves record count unchanged.
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = weekly.main(["--data", d, "--content", "--since", "2020-01-01", "--until", "2020-01-02"])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(all_records()), len(before))
+
+        # 3. N=2 reads via store_content_source add exactly 2 content.accessed records and nothing else.
+        decs = sorted([r for r in before if r["event"]["type"] == "policy.decision"],
+                      key=lambda r: r["event"]["run_seq"])
+        self.assertEqual(len(decs), 2)
+        src = view.store_content_source(d)
+        self.addCleanup(src.close)
+        got1 = src(run["run_id"], [decs[0]])
+        got2 = src(run["run_id"], [decs[1]])
+        src.close()
+        self.assertEqual([c["command"] for c in got1.values()], ["git status"])
+        self.assertEqual([c["command"] for c in got2.values()], ["git push --force origin main"])
+
+        after_viewer = all_records()
+        added_viewer = after_viewer[len(before):]
+        self.assertEqual(len(added_viewer), 2)
+        self.assertEqual([r["event"]["type"] for r in added_viewer], ["content.accessed", "content.accessed"])
+        self.assertEqual(read_meta_origin(), before_origin)
+        self.assertEqual(snaps(), before_snaps)
+        self.assertTrue(os.path.exists(leftover))
+        self.assertFalse([r for r in after_viewer if r["event"]["type"] == "run.final"])
+
+        # 4. `tracekit report --data-dir DIR --content --json` reads commands and adds only content.accessed records.
+        rep_out = io.StringIO()
+        with contextlib.redirect_stdout(rep_out):
+            code = weekly.main(["--data-dir", d, "--content", "--json"])
+        self.assertEqual(code, 0)
+        rep = json.loads(rep_out.getvalue())
+        self.assertEqual(rep["store"]["verdict"], "verified")
+        self.assertEqual(rep["work"]["shell_calls"]["read"], 2)
+        after_report = all_records()
+        added_report = after_report[len(after_viewer):]
+        self.assertTrue(added_report)
+        self.assertTrue(all(r["event"]["type"] == "content.accessed" for r in added_report))
+        self.assertFalse([r for r in after_report if r["event"]["type"] == "run.final"])
+        self.assertEqual(read_meta_origin(), before_origin)
+        self.assertEqual(snaps(), before_snaps)
+        self.assertTrue(os.path.exists(leftover))
+
+        # 5. Reopening the store's own signer still lets the egress observer report and finalises the closing run.
+        own2 = open_own()
+        try:
+            obs_ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+            own2.call(obs, "observe_effect", {
+                "request_id": "obs-1", "instance": "obs-1",
+                "effects": [{"kind": "net", "host": "api.example.com", "port": 443, "bytes_out": 10, "bytes_in": 20,
+                             "connections": 1, "first_ts": obs_ts, "last_ts": obs_ts,
+                             "run_id": run["run_id"], "run_token": run["run_token"]}]})
+            own2.sweep(time.monotonic() + 125.0)
+            own2.checkpoint()
+        finally:
+            own2.close()
+
+        final_recs = [r for r in all_records() if r["event"]["run_id"] == run["run_id"]]
+        self.assertTrue(any(r["event"]["type"] == "effect.observed" for r in final_recs))
+        finals = [r for r in final_recs if r["event"]["type"] == "run.final"]
+        self.assertEqual(len(finals), 1)
+        sec_out = io.StringIO()
+        with contextlib.redirect_stdout(sec_out):
+            sec_code = weekly.main(["--data-dir", d, "--security"])
+        self.assertEqual(sec_code, 0)
+        self.assertIn("an egress observer or kernel sensor reported in 1 of 1 runs", sec_out.getvalue())
+
+    def test_content_only_preserves_content_past_default_retention_inside_stores_own(self):
+        """Content older than the default retention (30 days) but inside the store's own longer retention (90 days)
+        must not be expired when store_content_source or a content_only SignerService reads the store."""
+        import tempfile
+        from tracekit.identity.base import CallerIdentity
+        from tracekit.storage.file import FileReader
+
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        me = CallerIdentity("uid", str(os.getuid()), True)
+        auth = {svc._dev_identity(): sorted(svc.DEFAULT_GRANTS | {svc.CONTENT_READ})}
+        pol = Engine({"tools": {"Bash": "shell"}})
+        day = 86400.0
+        t0 = 1_700_000_000.0
+        t45 = t0 + 45 * day
+
+        def open_own():
+            return svc.SignerService(d, policy=pol, isolation="same-user", fsck_every_s=0,
+                                     grace_s=0, idle_s=3600,
+                                     content={"retain": True, "retention_days": 90}, authorize=auth)
+
+        with mock.patch("time.time", return_value=t0):
+            own = open_own()
+            try:
+                run = own.call(me, "register_run", {"request_id": "reg-ret", "agent": {"name": "ret-agent"}})
+                own.call(me, "decide", {"request_id": "dec-ret", "run_id": run["run_id"],
+                                        "run_token": run["run_token"], "stream": "main", "client_seq": 0,
+                                        "tool_call_id": "c1", "tool": "Bash",
+                                        "args_source": "parsed", "args": {"command": "echo keep-for-90d"}})
+                own.call(me, "close_run", {"request_id": "cls-ret", "run_id": run["run_id"],
+                                           "run_token": run["run_token"]})
+                own.sweep(time.monotonic() + 1.0, wall=t0)
+                own.checkpoint()
+            finally:
+                own.close()
+
+        reader = FileReader(os.path.join(d, "store"))
+        decs = [r for tenant, rid in reader.runs for r in reader.iter_run(tenant, rid)
+                if r["event"]["type"] == "policy.decision"]
+        before_count = sum(1 for tenant, rid in reader.runs for _ in reader.iter_run(tenant, rid))
+
+        # At day 45 (past default 30d retention, inside 90d), with fast TICK_S, reading via store_content_source keeps content.
+        with mock.patch("time.time", return_value=t45), mock.patch.object(svc, "TICK_S", 0.01):
+            src = view.store_content_source(d)
+            self.addCleanup(src.close)
+            time.sleep(0.05)
+            got = src(run["run_id"], decs)
+            src.close()
+        self.assertEqual([c["command"] for c in got.values()], ["echo keep-for-90d"])
+
+        # Also check direct content_only=True with explicit content={"retain": True}: no background threads, no expiry.
+        with mock.patch("time.time", return_value=t45), mock.patch.object(svc, "TICK_S", 0.01):
+            ro = svc.SignerService(d, isolation="same-user", fsck_every_s=0, content={"retain": True},
+                                   authorize={svc._dev_identity(): [svc.CONTENT_READ]}, content_only=True)
+            try:
+                self.assertIsNone(ro._ticker)
+                self.assertIsNone(ro._checkpointer)
+                self.assertIsNone(ro._fsck)
+                self.assertEqual(ro._publishers, [])
+                time.sleep(0.05)
+            finally:
+                ro.close()
+
+        reader2 = FileReader(os.path.join(d, "store"))
+        all2 = sorted((r for tenant, rid in reader2.runs for r in reader2.iter_run(tenant, rid)),
+                      key=lambda r: r["event"]["seq"])
+        self.assertEqual(len(all2), before_count + 1)
+        self.assertEqual(all2[-1]["event"]["type"], "content.accessed")
+        self.assertFalse([r for r in all2 if r["event"]["type"] == "content.erased"])
+
+        # Store's own signer at day 45 still sees the content intact under its 90-day retention.
+        with mock.patch("time.time", return_value=t45):
+            own2 = open_own()
+            try:
+                self.assertFalse(own2.expire_content(now=t45))
+                res = own2.call(me, "content_get", {"run_id": run["run_id"],
+                                                    "seqs": [decs[0]["event"]["run_seq"]], "purpose": "verify"})
+                self.assertEqual(res["items"][0]["content"]["command"], "echo keep-for-90d")
+            finally:
+                own2.close()
+
+    def test_content_only_narrows_grants_skips_open_run_rebuild_and_stays_internal(self):
+        """content_only skips open-run provenance _rebuild (no spurious content.accessed), narrows grants to
+        content_read without writing refusal.summary on close, and is not exposed in signer config keys."""
+        import tempfile
+        from tracekit.identity.base import CallerIdentity
+        from tracekit.signer import config_keys
+        from tracekit.signer.rpc_schema import RPCError
+        from tracekit.storage.file import FileReader
+
+        self.assertNotIn("content_only", config_keys.CONFIG_KEYS)
+
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        me = CallerIdentity("uid", str(os.getuid()), True)
+        auth = {svc._dev_identity(): sorted(svc.DEFAULT_GRANTS | {svc.CONTENT_READ})}
+
+        # Create an OPEN run with a retained untrusted input.observed record (which normal startup _rebuild reads).
+        own = svc.SignerService(d, isolation="same-user", fsck_every_s=0, grace_s=0, idle_s=3600,
+                                content={"retain": True}, authorize=auth)
+        try:
+            run = own.call(me, "register_run", {"request_id": "reg-open", "agent": {"name": "open-agent"}})
+            own.call(me, "observe", {"request_id": "obs-open", "run_id": run["run_id"],
+                                     "run_token": run["run_token"], "stream": "main", "client_seq": 0,
+                                     "source": "tool_output", "trust": "untrusted", "value": "some observed text"})
+            own.checkpoint()
+        finally:
+            own.close()
+
+        def all_records():
+            reader = FileReader(os.path.join(d, "store"))
+            return sorted((r for tenant, rid in reader.runs for r in reader.iter_run(tenant, rid)),
+                          key=lambda r: r["event"]["seq"])
+
+        before = all_records()
+        # Opening & closing store_content_source over an open run writes 0 records (no _rebuild content.accessed).
+        src = view.store_content_source(d)
+        self.assertIsNotNone(src)
+        src.close()
+        self.assertEqual(len(all_records()), len(before))
+
+        # Direct content_only signer with narrowed {CONTENT_READ} refuses status & register_run and writes no refusal.summary.
+        ro = svc.SignerService(d, isolation="same-user", fsck_every_s=0,
+                               authorize={svc._dev_identity(): [svc.CONTENT_READ]}, content_only=True)
+        try:
+            for method, req in (("status", {}), ("register_run", {"request_id": "r2", "agent": {"name": "x"}})):
+                with self.assertRaises(RPCError) as ctx:
+                    ro.call(me, method, req)
+                self.assertEqual(ctx.exception.code, "forbidden")
+        finally:
+            ro.close()
+        self.assertEqual(len(all_records()), len(before))
+
+        # A store that never enabled content retention stays without keys/content.key and gains 0 records on read.
+        d2 = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d2, True)
+        no_vault = svc.SignerService(d2, isolation="same-user", fsck_every_s=0, grace_s=0, idle_s=3600,
+                                     authorize=auth)
+        try:
+            run2 = no_vault.call(me, "register_run", {"request_id": "reg-nv", "agent": {"name": "nv-agent"}})
+            no_vault.call(me, "decide", {"request_id": "dec-nv", "run_id": run2["run_id"],
+                                         "run_token": run2["run_token"], "stream": "main", "client_seq": 0,
+                                         "tool_call_id": "c1", "tool": "Bash", "args_source": "parsed",
+                                         "args": {"command": "echo hi"}})
+            no_vault.checkpoint()
+        finally:
+            no_vault.close()
+        nv_before = [r for t, rid in FileReader(os.path.join(d2, "store")).runs
+                     for r in FileReader(os.path.join(d2, "store")).iter_run(t, rid)]
+        nv_decs = [r for r in nv_before if r["event"]["type"] == "policy.decision"]
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            src2 = view.store_content_source(d2)
+            self.addCleanup(src2.close)
+            self.assertEqual(src2(run2["run_id"], nv_decs), {})
+            src2.close()
+        self.assertFalse(os.path.exists(os.path.join(d2, "keys", "content.key")))
+        nv_after = [r for t, rid in FileReader(os.path.join(d2, "store")).runs
+                    for r in FileReader(os.path.join(d2, "store")).iter_run(t, rid)]
+        self.assertEqual(len(nv_after), len(nv_before))
 
 
 if __name__ == "__main__":

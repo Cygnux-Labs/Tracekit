@@ -46,6 +46,19 @@ def codex_root():
                         "sessions")
 
 
+def interpreter_root():
+    """Open Interpreter sessions in $INTERPRETER_HOME/sessions when set, else ~/.openinterpreter/sessions."""
+    home = os.environ.get("INTERPRETER_HOME")
+    return os.path.join(os.path.realpath(home) if home else os.path.join(os.path.expanduser("~"), ".openinterpreter"),
+                        "sessions")
+
+
+def codex_roots():
+    """Codex's default folders: sessions/ (codex_root) and archived_sessions/ beside it."""
+    sessions = codex_root()
+    return [sessions, os.path.join(os.path.dirname(sessions), "archived_sessions")]
+
+
 def _session_from_path(path: str) -> str:
     """Best-effort session id from a Claude Code transcript's path under the root: a subagent's file
     (<session>/subagents/agent-*.jsonl, a workflow's agents' in <session>/subagents/workflows/<workflow>/) counts under
@@ -748,6 +761,105 @@ def _kilo(root: str, since_ts: float, unreadable: list):
                          folder="~/.local/share/kilo", check_v2=False)
 
 
+def copilot_root():
+    """GitHub Copilot CLI's sessions' folder: session-state/ in $COPILOT_HOME when set (Copilot CLI's own setting for
+    another config folder; its hooks file moves with it too), else in ~/.copilot (the Copilot SDK's docs:
+    setup/local-cli.md, setup/multi-tenancy.md)."""
+    return os.path.join(os.environ.get("COPILOT_HOME") or os.path.join(os.path.expanduser("~"), ".copilot"),
+                        "session-state")
+
+
+def _copilot_layout(real: str):
+    """(folder to walk, what stands above it in <session id>/events.jsonl) for a ROOT that is Copilot CLI's
+    session-state folder, the folder that holds it ($COPILOT_HOME, ~/.copilot) or one session's folder; a ValueError
+    for any other."""
+    if os.path.isdir(os.path.join(real, "session-state")):
+        return os.path.join(real, "session-state"), []
+    if os.path.isfile(os.path.join(real, "events.jsonl")):   # one session's folder
+        return real, [os.path.basename(real)]
+    try:
+        if os.path.basename(real) == "session-state" or any(os.path.isfile(os.path.join(real, d, "events.jsonl"))
+                                                            for d in os.listdir(real)):
+            return real, []
+    except OSError:   # a folder it can't list: _iter_transcripts reports it
+        return real, []
+    raise ValueError(f"{real} is not a Copilot CLI folder: give its session-state folder (~/.copilot/session-state, "
+                     "or session-state in $COPILOT_HOME), the folder that holds it, or one session's folder in it")
+
+
+def _copilot(root: str, since_ts: float, unreadable: list):
+    """GitHub Copilot CLI's reader: (time, session, tool, args) for each tool call in the sessions under root
+    (<session id>/events.jsonl, one event a line). A call is a `tool.execution_start` event, which Copilot CLI writes
+    for each call the model asks for, before its permission check, so a call the person turned down counts too; a
+    sub-agent's calls are in its parent session's file (with `agentId`) and count there. A call's time is the
+    event's `occurredAt` (on a copy recorded later), else its `timestamp`. A call counts once in its session, by its
+    id: a resumed session, or an event written twice, repeats it. A line that isn't JSON, or a tool.execution_start
+    whose data, toolName or arguments aren't what Copilot CLI writes, is a malformed entry; the session's other
+    events and files aren't read. A file with neither a `session.start` nor a `tool.execution_start` event in it (a
+    format the reader doesn't know) goes into `unreadable`, never counts as a session with no calls."""
+    seen: set[bytes] = set()
+    folder, above = _copilot_layout(os.path.realpath(root))
+    for path, _ in _iter_transcripts(folder, unreadable):
+        parts = above + os.path.relpath(path, folder).split(os.sep)
+        if len(parts) != 2 or parts[1] != "events.jsonl":
+            continue   # a session's other files
+        f, err = _safe_open(path)
+        if err:
+            unreadable.append({"path": path, "error": err})
+            continue
+        session, known, bad = parts[0], False, 0
+        try:
+            for _n, entry in transcript_entries(f, final=True):
+                if entry is None:
+                    bad += 1   # counted once the file reads as Copilot CLI's
+                    continue
+                known = known or entry.get("type") in ("session.start", "tool.execution_start")
+                if entry.get("type") != "tool.execution_start":
+                    continue
+                call = _copilot_call(entry)
+                if call is None:
+                    yield None
+                    continue
+                at, cid, tool, args = call
+                if at is not None and at.timestamp() < since_ts:
+                    continue
+                try:   # the same id and call again: a copy
+                    key = cid is not None and hashlib.sha256(json.dumps(
+                        [session, cid, tool, args], sort_keys=True, default=str).encode()).digest()
+                except (RecursionError, ValueError):   # arguments the encoder can't take: counted
+                    key = None
+                if key in seen:
+                    continue
+                if key:
+                    seen.add(key)
+                yield at, session, tool, args
+        except OSError as e:   # a read that fails (a line nested past what json.loads takes is malformed)
+            unreadable.append({"path": path, "error": f"cannot read: {type(e).__name__}: {e}"})
+            continue
+        finally:
+            f.close()
+        if not known:   # no event Copilot CLI writes: unreadable, not a clean session
+            unreadable.append({"path": path, "error": "no Copilot CLI session event in it"})
+            continue
+        yield from [None] * bad
+
+
+def _copilot_call(entry: dict):
+    """(time, call id, tool, args) of a Copilot CLI `tool.execution_start` event, None for one whose data isn't an
+    object, whose toolName isn't text or whose arguments aren't an object (absent arguments are none)."""
+    data = entry.get("data")
+    if not isinstance(data, dict) or not isinstance(data.get("toolName"), str):
+        return None
+    args = data.get("arguments")
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        return None
+    cid = data.get("toolCallId")
+    return (_entry_time(entry, "occurredAt") or _entry_time(entry), cid if isinstance(cid, str) else None,
+            data["toolName"], args)
+
+
 def _lenient(read, folder: str, unreadable: list):
     """A default folder's reader: a folder it refuses (an agent's folder that holds no sessions yet) is unreadable, and
     the other agents' folders are still read; an explicit ROOT it refuses is an error."""
@@ -762,7 +874,10 @@ def _lenient(read, folder: str, unreadable: list):
 # (time, session, tool, args), None for a line it counts as malformed
 READERS = {"claude": (default_root, "$CLAUDE_CONFIG_DIR/projects when it is set, else ~/.claude/projects",
                       _claude_code),
-           "codex": (codex_root, "$CODEX_HOME/sessions when it is set, else ~/.codex/sessions", _codex),
+           "codex": (codex_roots, "$CODEX_HOME/sessions and $CODEX_HOME/archived_sessions when it is set, else "
+                     "~/.codex/sessions and ~/.codex/archived_sessions", _codex),
+           "interpreter": (interpreter_root, "$INTERPRETER_HOME/sessions when it is set, else "
+                           "~/.openinterpreter/sessions", _codex),
            "cursor": (cursor_root, "~/.cursor/projects", _cursor),
            "cline": (cline_roots, "$CLINE_SESSION_DATA_DIR, else $CLINE_DATA_DIR/sessions, else "
                      "~/.cline/data/sessions ($CLINE_DIR moves ~/.cline); and before 4.0, saoudrizwan.claude-dev/tasks "
@@ -773,7 +888,9 @@ READERS = {"claude": (default_root, "$CLAUDE_CONFIG_DIR/projects when it is set,
                         "(opencode.db)", _opencode),
            "kilo": (kilo_root, "$XDG_DATA_HOME/kilo when it is set, else ~/.local/share/kilo (kilo.db)", _kilo),
            "qwen": (qwen_root, "$QWEN_RUNTIME_DIR/projects when it is set, else $QWEN_HOME/projects, else "
-                    "~/.qwen/projects", _qwen)}
+                    "~/.qwen/projects", _qwen),
+           "copilot": (copilot_root, "$COPILOT_HOME/session-state when it is set, else ~/.copilot/session-state",
+                       _copilot)}
 
 
 def _defaults(default) -> list[str]:
@@ -858,8 +975,14 @@ def audit(root: str | None = None, policy_path: str | None = None, since: str | 
         name = agent or "claude"
         sources = [(name, root, READERS[name][2](root, since_ts, unreadable))]
     else:
-        sources = [(name, folder, _lenient(read(folder, since_ts, unreadable), folder, unreadable))
-                   for name, (default, _, read) in READERS.items() for folder in _defaults(default)]
+        sources, seen_folders = [], set()
+        for name, (default, _, read) in READERS.items():
+            for folder in _defaults(default):
+                real = os.path.realpath(folder)
+                if real in seen_folders:
+                    continue
+                seen_folders.add(real)
+                sources.append((name, folder, _lenient(read(folder, since_ts, unreadable), folder, unreadable)))
 
     counts = {"allow": 0, "ask": 0, "deny": 0, "flag": 0}
     by_rule: dict[str, int] = {}
@@ -888,7 +1011,15 @@ def audit(root: str | None = None, policy_path: str | None = None, since: str | 
                     # then mapped
                     blocked = _blocked(hook, {"tool_name": tool, "tool_input": args}, json.dumps(
                         {"tool_name": tool, "tool_input": args, "toolCall": {"name": tool, "args": args}}))
+                    reader_paths = args.get("paths") if hook == "interpreter" and isinstance(args, dict) else []
+                    reader_paths = ([path for path in reader_paths if isinstance(path, str)]
+                                    if isinstance(reader_paths, list) else [])
                     tool, args = hook_tool(hook, tool, args)
+                    if reader_paths and isinstance(args, dict):
+                        hook_paths = args.get("paths")
+                        hook_paths = ([path for path in hook_paths if isinstance(path, str)]
+                                      if isinstance(hook_paths, list) else [])
+                        args["paths"] = list(dict.fromkeys([*hook_paths, *reader_paths]))
                 except RecursionError:   # nested past what the mapping takes, as json.loads counts such a line
                     skipped_malformed += 1
                     continue

@@ -188,6 +188,18 @@ class SpoolEngine(unittest.TestCase):
             self.keep()
         self.assertFalse(os.path.exists(os.path.join(self.dir, "elsewhere")))
 
+    def test_a_platform_without_o_nofollow_keeps_and_acks_lines(self):
+        # Windows' os has no O_NOFOLLOW: every append and ack raised AttributeError, so a Windows hook kept nothing
+        # while the signer was down
+        nofollow = getattr(os, "O_NOFOLLOW", None)
+        if nofollow is not None:
+            del os.O_NOFOLLOW
+            self.addCleanup(setattr, os, "O_NOFOLLOW", nofollow)
+        self.keep(3)
+        [(lines, _, _)] = self.sp.batches()
+        self.sp.ack(lines[:2])
+        self.assertEqual([x["i"] for x in self.sp.read()], [2])
+
     def test_a_refused_spool_is_kept_and_not_sent(self):
         self.keep()
         self.sp.refuse("invalid_request: x")

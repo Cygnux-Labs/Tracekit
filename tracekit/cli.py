@@ -142,7 +142,7 @@ _DELEGATED = {"observe": "observe", "analyze": "findings", "otel": "otlp", "cost
               "why": "why.cli", "reviewer": "reviewer", "srt-decider": "srt_decider",
               "openshell-middleware": "openshell", "follow": "follow",
               "sensor": "sensor", "ingest": "ingest", "graph": "graph", "pcm": "pcm.cli",
-              "report": "report", "proof": "proof", "audit": "audit", "tips": "tips",
+              "report": "report", "diff": "diff", "proof": "proof", "audit": "audit", "tips": "tips",
               "verify-model": "model_receipt", "feedback": "feedback"}  # subcommands with their own parsers
 # delegated subcommands that are experimental (docs/support.md); otel has its own --experimental gate
 _EXPERIMENTAL = {"why": "tracekit why", "gateway": "the LLM gateway", "egress": "the egress observer",
@@ -155,7 +155,7 @@ _EXPERIMENTAL = {"why": "tracekit why", "gateway": "the LLM gateway", "egress": 
                  "analyze": "tracekit analyze", "observe": "tracekit observe (the v1 ledger)",
                  "srt-decider": "the srt-proxy decider", "follow": "tracekit follow",
                  "sensor": "the kernel sensor import", "graph": "tracekit graph", "pcm": "tracekit pcm",
-                 "report": "tracekit report", "proof": "tracekit proof", "audit": "tracekit audit", "tips": "tracekit tips",
+                 "report": "tracekit report", "diff": "tracekit diff", "proof": "tracekit proof", "audit": "tracekit audit", "tips": "tracekit tips",
                  "verify-model": "tracekit verify-model"}
 _MOVED = {"sql": "query", "proofpack": "proofpack", "causeway": "causeway"}  # now separate packages under contrib/
 GRANTS = "intent grants (tracekit grant, approvals approve --grant)"   # experimental, as their --help ends
@@ -241,7 +241,7 @@ def main(argv=None):
 # every command is in exactly one group), then what Tracekit does that is not a command of its own
 _GROUPS = (
     ("Start here", "init up down status doctor demo feedback"),
-    ("See what agents did", "view watch last proof report audit tips why graph cost analyze"),
+    ("See what agents did", "view watch last proof report diff audit tips why graph cost analyze"),
     ("Approvals", "approvals grant pending approve reject"),
     ("Evidence", "export verify verify-model pcm"),
     ("Policy", "policy"),
@@ -487,6 +487,10 @@ def _parser():
     p.add_argument("rest", nargs=argparse.REMAINDER)
     p = sub.add_parser("report", help="what the agents did this week, on one page, from the v2 signer's store: runs, "
                        "calls, holds, denies and flags by rule, gaps, integrity (--since, --json, --share)",
+                       add_help=False)
+    p.add_argument("rest", nargs=argparse.REMAINDER)
+    p = sub.add_parser("diff", help="compare two verified runs from the v2 signer's store side by side: aligned calls, "
+                       "decisions, files, checks, tokens and time (--content, --prices, --json)",
                        add_help=False)
     p.add_argument("rest", nargs=argparse.REMAINDER)
     p = sub.add_parser("audit", help="replay your coding agents' past tool calls (their transcripts, see docs/audit.md, or a calls file) "
@@ -828,11 +832,14 @@ def _run(a):
                 return 2
             try:
                 anchoring = _init_dev_witness(a.no_witness, a.public_witness)
+                note = install.record_hook_python(a.allow_hook_python)   # the plugin's hook runs only this Python
                 path = None if a.no_hooks else agent_hooks.install(a.agent, a.project, v2=True)
                 summary = path and a.agent == "codex" and not a.no_thinking_summaries and agent_hooks.codex_reasoning(path)
             except install.SettingsError as e:
                 print(f"tracekit: {e}", file=sys.stderr)
                 return 1
+            if note and not path:   # as the Claude Code branch: the plugin's hook is what this Python can't run
+                print(note, file=sys.stderr)
             print(f"v2 {a.agent} hooks:", path or "not installed")
             print(install.DEV_MODE_LINE)
             print(*anchoring, sep="\n")
@@ -1004,7 +1011,7 @@ def _run(a):
     if a.cmd == "down":
         from . import install
         from .sdk import autospawn
-        status, other, helper = 0, None, None
+        status, other, helper, said, holder = 0, None, None, None, None
         if install.WINDOWS_HOOK_HELPER:
             from .integrations import hook_windows_pipe
             try:
@@ -1025,9 +1032,11 @@ def _run(a):
                     print(f"tracekit: could not verify or stop the Windows hook helper: {e}", file=sys.stderr)
                     status = 1
         elif install.HELPER_PLATFORM:
-            from .integrations import hook_helper
+            from .integrations import hook_client, hook_helper
             try:
                 run = autospawn.runtime_dir(create=False)
+                holder = hook_helper.pid(run)
+                said = hook_client.listener_program(holder) if holder else None
                 other = hook_helper.evict(run)
                 helper = hook_helper.stop(run)
             except (OSError, autospawn.SignerUnavailable):   # no runtime dir: none runs
@@ -1036,10 +1045,19 @@ def _run(a):
                 helper = None
                 print(f"tracekit: {e}; kill it yourself if it is stuck", file=sys.stderr)
                 status = 1
-        if other:
-            print(f"a process that isn't Tracekit's helper (pid {other}) answered on its socket: the socket is removed, "
+        if other and other == helper == holder and said and said[1] and \
+                hook_client.is_helper_vector(said[1]):
+            # the pid that answered is the lock's holder AND runs a helper's vector: after an upgrade that is another
+            # install's helper, which the client refuses but which is a helper, not an impostor
+            other = None
+        if other and other == helper:
+            # the pid that answered is the lock's holder and has no helper's shape, so `down` stopped an impostor
+            print(f"a process that isn't Tracekit's helper (pid {other}) held the helper's lock and answered on its "
+                  "socket: stopped it and removed the socket")
+        elif other:
+            print(f"a process that isn't Tracekit's helper (pid {other}) answered on its socket: the socket is removed; "
                   "the process is left running (check what it is)")
-        if helper:
+        if helper and helper != other:
             print(f"hook helper stopped (pid {helper})")
         pid = autospawn.down()
         print(f"dev signer stopped (pid {pid})" if pid else "no dev signer running")
