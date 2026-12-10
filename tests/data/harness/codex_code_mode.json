@@ -1,0 +1,151 @@
+[
+ {
+  "name": "Code Mode: one exec call runs pwd and ls (Codex 0.174; 0.171's rollouts have the same shape)",
+  "rollout": [
+   {
+    "type": "session_meta",
+    "payload": {
+     "id": "00000000-0000-4000-8000-0000000000a1",
+     "cli_version": "0.174.0-alpha.17"
+    }
+   },
+   {
+    "type": "turn_context",
+    "payload": {
+     "turn_id": "00000000-0000-4000-8000-0000000000b1",
+     "model": "gpt-5.1-codex"
+    }
+   },
+   {
+    "type": "response_item",
+    "payload": {
+     "type": "message",
+     "role": "user",
+     "content": [
+      {
+       "type": "input_text",
+       "text": "run two commands"
+      }
+     ]
+    }
+   },
+   {
+    "type": "response_item",
+    "payload": {
+     "type": "custom_tool_call",
+     "status": "completed",
+     "call_id": "call_00000000000000000000000000000001",
+     "name": "exec",
+     "input": "text(await tools.exec_command({cmd:\"pwd\"}))\ntext(await tools.exec_command({cmd:\"ls\"}))\n"
+    }
+   },
+   {
+    "type": "event_msg",
+    "payload": {
+     "type": "item_completed",
+     "thread_id": "00000000-0000-4000-8000-0000000000a1",
+     "turn_id": "00000000-0000-4000-8000-0000000000b1",
+     "item": {
+      "type": "CommandExecution",
+      "id": "exec-00000000-0000-4000-8000-0000000000c1",
+      "command": [
+       "/bin/zsh",
+       "-lc",
+       "pwd"
+      ],
+      "source": "unified_exec_startup",
+      "status": "completed"
+     }
+    }
+   },
+   {
+    "type": "event_msg",
+    "payload": {
+     "type": "item_completed",
+     "thread_id": "00000000-0000-4000-8000-0000000000a1",
+     "turn_id": "00000000-0000-4000-8000-0000000000b1",
+     "item": {
+      "type": "CommandExecution",
+      "id": "exec-00000000-0000-4000-8000-0000000000c2",
+      "command": [
+       "/bin/zsh",
+       "-lc",
+       "ls"
+      ],
+      "source": "unified_exec_startup",
+      "status": "completed"
+     }
+    }
+   },
+   {
+    "type": "response_item",
+    "payload": {
+     "type": "custom_tool_call_output",
+     "call_id": "call_00000000000000000000000000000001",
+     "output": [
+      {
+       "type": "input_text",
+       "text": "Script completed"
+      }
+     ]
+    }
+   }
+  ],
+  "hooks": [
+   {
+    "session_id": "00000000-0000-4000-8000-0000000000a1",
+    "turn_id": "00000000-0000-4000-8000-0000000000b1",
+    "cwd": "/w",
+    "model": "gpt-5.1-codex",
+    "permission_mode": "default",
+    "tool_name": "Bash",
+    "hook_event_name": "PreToolUse",
+    "tool_input": {
+     "command": "pwd"
+    },
+    "tool_use_id": "exec-00000000-0000-4000-8000-0000000000c1"
+   },
+   {
+    "session_id": "00000000-0000-4000-8000-0000000000a1",
+    "turn_id": "00000000-0000-4000-8000-0000000000b1",
+    "cwd": "/w",
+    "model": "gpt-5.1-codex",
+    "permission_mode": "default",
+    "tool_name": "Bash",
+    "hook_event_name": "PostToolUse",
+    "tool_input": {
+     "command": "pwd"
+    },
+    "tool_response": "/w\n",
+    "tool_use_id": "exec-00000000-0000-4000-8000-0000000000c1"
+   },
+   {
+    "session_id": "00000000-0000-4000-8000-0000000000a1",
+    "turn_id": "00000000-0000-4000-8000-0000000000b1",
+    "cwd": "/w",
+    "model": "gpt-5.1-codex",
+    "permission_mode": "default",
+    "tool_name": "Bash",
+    "hook_event_name": "PreToolUse",
+    "tool_input": {
+     "command": "ls"
+    },
+    "tool_use_id": "exec-00000000-0000-4000-8000-0000000000c2"
+   },
+   {
+    "session_id": "00000000-0000-4000-8000-0000000000a1",
+    "turn_id": "00000000-0000-4000-8000-0000000000b1",
+    "cwd": "/w",
+    "model": "gpt-5.1-codex",
+    "permission_mode": "default",
+    "tool_name": "Bash",
+    "hook_event_name": "PostToolUse",
+    "tool_input": {
+     "command": "ls"
+    },
+    "tool_response": "",
+    "tool_use_id": "exec-00000000-0000-4000-8000-0000000000c2"
+   }
+  ]
+ }
+]

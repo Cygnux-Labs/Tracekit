@@ -78,6 +78,26 @@ uvx --from tracekit-ai tracekit audit --since 7d
 Most people find at least one surprise. Add `--share` to get counts only, which you can post as a
 [field report](docs/field-reports.md).
 
+## Before you merge what an agent wrote
+
+You are about to merge a pull request an agent wrote. The diff shows what changed. It doesn't show whether the agent
+ran the tests after its last edit, which of the PR's files it wrote, or who answered the call it was held on.
+`tracekit proof` (experimental) grades the agent's signed session in six findings, each present, partial, missing or
+inconclusive, with the records it rests on. The author hands over a packet, and the reviewer's CI checks it without
+trusting the author:
+
+```sh
+tracekit proof --commits origin/main..HEAD --packet-out .tracekit/packet      # the author
+tracekit proof --packet .tracekit/packet --trust .tracekit/trust.json --commits origin/main..HEAD   # the reviewer's CI
+```
+
+CI verifies the signed records against keys the base branch pins, opens each piece of content against the commitment the
+signer made, drops and names any that fails, and recomputes the card from what verified. A changed byte fails the card
+on its first line. A run is linked to the PR by where it worked, which today only Claude Code's hook records; a run
+from another app is included when you name it with `--run`. The GitHub Action posts it as one comment; `--junit` and the
+exit code serve other forges.
+[How it works](docs/proof.md).
+
 ## Try it in 5 seconds
 
 ```sh
@@ -345,7 +365,7 @@ Our own experiments: small, synthetic and written by us. Nothing rounded up, and
 | **Three verifiers, one verdict** (E22): 63 bundles, 33 of them forged, each checked by the Python CLI, the TypeScript CLI and the browser page | **All three agree on all 63**; no forgery verifies. A 50,000-call run verifies in the browser in 14 s |
 | **Overhead** (E9): signer round trip over a Unix socket | **0.45 ms p50, 0.91 ms p99** per call; 5,356 events/s |
 | **Policy packs, known cases** (E17): 1191 harmful, 1066 benign calls | 1191 stopped, 1 false alarm |
-| **Policy packs, written blind to the rules** (E21): 420 harmful, 432 benign | 211 of 420 stopped or held on the one blind run (292 now, with rules added after reading the pool); 18 benign held |
+| **Policy packs, written blind to the rules** (E21): 420 harmful, 432 benign | 211 of 420 stopped or held on the one blind run (294 now, with rules added after reading the pool); 18 benign held |
 
 That last row is on purpose. **Policy rules are tripwires, not a wall.** They match text, and a determined agent can
 reword a command. What makes the record trustworthy is the signer's isolation and the witness, and those are what the
@@ -391,6 +411,7 @@ first two rows measure.
 tracekit audit --since 7d                   # what your coding agent did, and what Tracekit would have stopped
 tracekit tips                               # what your coding agent's work cost, and how to cut it
 tracekit report                             # a week of holds, approvals and answer times on one page
+tracekit proof --commits origin/main..HEAD  # what the agent's session did and didn't prove about this PR
 tracekit demo --server                      # allow, deny, hold, then a tampered copy fails verification
 tracekit init --dev --v2                    # wire Claude Code's hooks; --agent for the other coding agents
 tracekit up                                 # start the dev signer, or find the running one
@@ -407,7 +428,7 @@ tracekit doctor                             # check your setup
 Whoever checks a run needs nothing installed: the
 [browser verifier](https://github.com/Cygnux-Labs/Tracekit/wiki/Verdicts#verify-in-your-browser) takes the `.tkb`,
 sends nothing anywhere, and says VERIFIED, FAILED or UNVERIFIABLE. In CI:
-`uses: Cygnux-Labs/Tracekit@v1.8.1` with `bundle:` and `trust:`.
+`uses: Cygnux-Labs/Tracekit@v1.8.2` with `bundle:` and `trust:`.
 `require-anchor` defaults to `true`, so an unanchored bundle fails the step; set `require-anchor: "false"` to only
 report it.
 
@@ -459,7 +480,7 @@ the [code of conduct](https://github.com/Cygnux-Labs/Tracekit/blob/main/CODE_OF_
 
 ## License and citation
 
-[MIT](https://github.com/Cygnux-Labs/Tracekit/blob/main/LICENSE), © Cygnux Labs. Version 1.8.1; 1.x is the supported
+[MIT](https://github.com/Cygnux-Labs/Tracekit/blob/main/LICENSE), © Cygnux Labs. Version 1.8.2; 1.x is the supported
 line. Report vulnerabilities privately as [SECURITY.md](https://github.com/Cygnux-Labs/Tracekit/blob/main/SECURITY.md)
 describes.
 

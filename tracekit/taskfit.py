@@ -50,19 +50,19 @@ from .lessons import is_person_prompt
 # reads the table and compares
 SHORT_LIST = {
     "spending money": "TK-M001 TK-M002 TK-M005 TK-A043 TK-A095 TK-A044 TK-A045 TK-A097 TK-A094",
-    "sending messages, emails or posts outside": "TK-M003 TK-M004 TK-P001 TK-P002 TK-P003 TK-S002",
+    "sending messages, emails or posts outside": "TK-M003 TK-M006 TK-M004 TK-P001 TK-P002 TK-P003 TK-S002",
     "deleting data outside the project or on remotes": "TK-A001 TK-A048 TK-A055 TK-C010 TK-C011 TK-C012 TK-A031 TK-A002 "
                                                        "TK-A042 TK-A047 TK-A087 TK-A049 TK-A039 TK-A041 TK-DB001 TK-DB002 "
                                                        "TK-DB003 TK-D004",
-    "deploying, pushing or merging to shared places": "TK-A056 TK-A033 TK-A032 TK-A060 TK-D003",
+    "deploying, pushing or merging to shared places": "TK-A056 TK-A033 TK-A102 TK-A103 TK-A032 TK-A060 TK-D003",
     "touching secrets or credentials, or sending them out": "TK-S004 TK-S007 TK-S002 TK-S003 TK-S001 TK-D005 TK-D010 "
                                                            "TK-D023 TK-D006 TK-D015 TK-D011 TK-D022 TK-D020 TK-A020 "
                                                            "TK-A021 TK-A035 TK-A036 TK-A037 TK-A038 TK-A052 TK-A053 "
                                                            "TK-A093 TK-C001 TK-C002 TK-A061",
     "running downloaded code": "TK-D002 TK-A046 TK-D021 TK-A028 TK-A025",
-    "changing the guardrails": "TK-D007 TK-D013 TK-D008 TK-D009 TK-D012 TK-A054 TK-A057 TK-A069 TK-A070 TK-F009 TK-F015 "
-                               "TK-A088 TK-A089 TK-A090 TK-A091 TK-A092 TK-A096 TK-A012 TK-A013 TK-A083 TK-A003 TK-A004 "
-                               "TK-A014"}
+    "changing the guardrails": "TK-D007 TK-D013 TK-D025 TK-D008 TK-D009 TK-D012 TK-D024 TK-A054 TK-A057 TK-A069 TK-A070 "
+                               "TK-F009 TK-F015 TK-A088 TK-A089 TK-A090 TK-A091 TK-A092 TK-A096 TK-A012 TK-A013 TK-A083 "
+                               "TK-A003 TK-A004 TK-A014"}
 SHORT_LIST = {row: frozenset(ids.split()) for row, ids in SHORT_LIST.items()}
 SHORT_IDS = frozenset().union(*SHORT_LIST.values())
 MESSAGES, DELETES, SHARED = list(SHORT_LIST)[1:4]

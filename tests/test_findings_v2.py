@@ -22,7 +22,7 @@ sys.path.insert(0, ROOT)
 from eval.e20_alignment import Signer, Transcript, replay  # noqa: E402
 from factories import SLOWER, machine_scale  # noqa: E402
 from test_bundle_v2 import LOG_SECRET, ORIGIN, pub  # noqa: E402
-from tracekit import __version__, constraints, findings, findings_v2, review_model, view  # noqa: E402
+from tracekit import __version__, constraints, findings, findings_text, findings_v2, review_model, view  # noqa: E402
 from tracekit.bundle_v2 import export  # noqa: E402
 from tracekit.format import checkpoint  # noqa: E402
 from tracekit.format.canon import event_hash  # noqa: E402
@@ -911,8 +911,8 @@ class Bounded(unittest.TestCase):
             {"transcript": "main", "entry": {"type": "user", "cwd": "/w", "message": {"content": "fix src/a.py"}}})
         for i in range(n):
             mid = "m" if one_message else f"m{i}"
-            rec("model.exchange", {"phase": "response", "exchange_id": mid, "tool_uses": [
-                {"id": f"t{i}", "name": "Edit", "executed_by": "client"}]},
+            rec("model.exchange", {"phase": "response", "exchange_id": mid, "content_digest": "sha256:" + "c" * 64,
+                                   "tool_uses": [{"id": f"t{i}", "name": "Edit", "executed_by": "client"}]},
                 {"transcript": "main", "entry": {"type": "assistant", "message": {"id": mid, "content": [
                     {"type": "text", "text": text(i) if callable(text) else text},
                     {"type": "tool_use", "id": f"t{i}", "name": "Edit", "input": {}}]}}})
@@ -959,7 +959,8 @@ class Bounded(unittest.TestCase):
         x202 = out["coverage"]["verdict"]["checks"]["TK-X202"]
         self.assertEqual((x202["found"], x202["not_checkable"]), (20, [{"reason": "budget", "n": 30}]))
         self.assertEqual(len([f for f in out["findings"] if f["verdict"]["rule"] == "TK-X202"]), 20)
-        self.assertEqual(findings_v2.incomplete(out["coverage"]["verdict"]), 30 * 4 + 50 * 11)   # and the text checks
+        self.assertEqual(findings_v2.incomplete(out["coverage"]["verdict"]),
+                         30 * 4 + 50 * len(findings_text.CHECKS))   # and the text checks
 
     def test_text_past_the_size_caps_keeps_what_it_finds_and_says_what_it_could_not_check(self):
         recs, content = self.synthetic(4, "Editing the next file.")

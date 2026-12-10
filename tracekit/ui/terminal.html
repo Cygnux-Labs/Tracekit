@@ -8924,7 +8924,7 @@
        executor (T2) or the signer wrote its result; CONTRADICTED: a text check's finding cites it, or none of them ran
        or each failed; the AGENT'S WORD: anything else, a result only its own client wrote or no result at all */
     const MARKS = { b: "BACKED", w: "AGENT'S WORD", x: "CONTRADICTED" };
-    const TEXT_RULES = ["TK-X205", "TK-X101", "TK-X102", "TK-X103", "TK-X104", "TK-X111", "TK-X112", "TK-X113", "TK-X114"];
+    const TEXT_RULES = ["TK-X205", "TK-X101", "TK-X102", "TK-X103", "TK-X104", "TK-X111", "TK-X112", "TK-X113", "TK-X114", "TK-X115"];
     // a call's signed outcome: [mark, words, the record that shows it]
     function didFact(c) {
       const p = c.post || c.ranBy?.post;
@@ -9061,9 +9061,14 @@
       if (r.verdict === "failed") return "Failed verification: " + (changed ? changed[1] : failLines(r.report).join(" · ").replace(/^\[FAIL\]\s*/, "") || "see the verifier report") + ". None of its records are shown.";
       if (r.verdict === "pending" && /^RE-CHECKING/.test(r.integrity || "")) return "Being checked again: the store's bytes changed after the viewer read them, so its last verdict no longer stands.";
       if (r.verdict !== "verified") return "Pending: no checkpoint covers this run's last record yet.";
-      const acts = S.actList, held = acts.filter(heldCall), by = new Map();
-      for (const a of held) { const w = (ANSWER[lastAnswer(a)] || (a.appAllowed && a.post ? appPill(a.appAllowed) : ended(a) ? "not answered" : OPENHOLD)).toLowerCase(); by.set(w, (by.get(w) || 0) + 1); }
-      let out = "Verified" + (STOPPED ? " · checks stopped" : "") + ". " + runCalls(r, acts.length) + (acts.length ? `: ${acts.filter(a => a.post).length} ran, ${acts.filter(a => a.denied).length} blocked, ${held.length} held` + (held.length ? " (" + [...by].map(([w, n]) => n + " " + w).join(", ") + ")" : "") : "") + ".";
+      // each call counted once, so the counts add up to the run's calls: one that ran (a held one after its hold, a
+      // blocked one anyway), else blocked, else held, else without a result
+      const answers = list => { const by = new Map(); for (const a of list) { const w = (ANSWER[lastAnswer(a)] || (a.appAllowed && a.post ? appPill(a.appAllowed) : ended(a) ? "not answered" : OPENHOLD)).toLowerCase(); by.set(w, (by.get(w) || 0) + 1); } return [...by].map(([w, n]) => n + " " + w).join(", "); };
+      const acts = S.actList, ran = acts.filter(a => a.post), heldRan = ran.filter(heldCall), anyway = ran.filter(a => a.denied).length;
+      const blocked = acts.filter(a => a.denied && !a.post).length, held = acts.filter(a => heldCall(a) && !a.post), rest = acts.length - ran.length - blocked - held.length;
+      const how = [...(heldRan.length ? [`${heldRan.length} after a hold: ${answers(heldRan)}`] : []), ...(anyway ? [`${anyway} blocked, ran anyway`] : [])];
+      let out = "Verified" + (STOPPED ? " · checks stopped" : "") + ". " + runCalls(r, acts.length) + (acts.length ? `: ${ran.length} ran` + (how.length ? ` (${how.join("; ")})` : "") + `, ${blocked} blocked`
+        + (held.length ? `, ${held.length} held (${answers(held)})` : "") + (rest ? `, ${rest} without a result` : "") : "") + ".";
       const kept = r.hook ? Object.values(r.hook).reduce((s, n) => s + n, 0) : 0;   // the hook's account of an outage: its word, not signed calls
       if (kept) out += ` The hook also kept ${plural(kept, "call")} while the signer was down (${Object.entries(r.hook).filter(([, n]) => n).map(([k, n]) => n + " " + k).join(", ")}): its account, not signed decisions.`;
       const fs = S.recs.filter(x => x.v2?.finding?.kind === "finding"), hi = fs.filter(x => x.severity === "high").length;
@@ -9097,6 +9102,20 @@
     // an answer by the requester, said alike for both answers (the tape's words); only an approval can be a
     // self-approval: a requester rejecting their own call is no risk
     const bySelf = (decision, self) => decision === "approve" ? (self ? " · by the requester · SELF-APPROVED" : " · not self-approved") : self ? " · by the requester" : "";
+    // the run review's MONITORABILITY and NOT CHECKABLE lines in plain words (#1206); each keeps its precise terms as
+    // the tooltip. findings' reasoning counts (view.py: actions, readable, forms by kind): how many actions a person
+    // can read the reasoning before, then how the rest stood
+    const FORM = { full: "in full", summary: "as a summary", withheld: "withheld or sealed", none: "with none recorded", unknown: "unknown" };
+    function reasoningWords(m) {
+      const parts = Object.entries(m.forms).filter(([, n]) => n).map(([k, n]) => `${n} ${FORM[k] || k}`);
+      return `you can read why the agent acted for ${m.readable} of its ${plural(m.actions, "action")}` + (parts.length ? ` · ${parts.join(", ")}` : "");
+    }
+    // the checks the analyzer could not run, each as what it looks for: its title names a finding, so it is what was
+    // looked for, not what was found; its rule id and reason code are the tooltip
+    function uncheckedHtml(gaps) {
+      return gaps.map(g => `<div title="${esc(`${g.rule} · ${g.code}`)}">${esc(`looking for “${g.title || g.rule}”, ${g.n} couldn't be checked: ${g.text}`)}</div>`).join("")
+        + `<div class="dim">an unchecked item never counts as a pass: tracekit analyze --v2 says what each check needs</div>`;
+    }
     // cmds: the export, trust and verify commands (EVIDENCE shows them above the review)
     function reviewHtml(r, cmds = true) {
       const d = r.decisions || {}, f = r.first || {};
@@ -9107,12 +9126,12 @@
       // live constraints: what the person's request said not to do; a call that breaks one waits for a person
       if (r.constraints?.length) left += line(r.constraints[0].seq, "CONSTRAINTS", r.constraints.map(c => c.kind + (c.lifted ? " (lifted)" : "")).join(" · ") + ` · held ${plural(r.constraint_holds, "call")} for approval`, "s-flag");
       if (r.decisions) {
-        const t0 = Date.parse(r.first_ts) / 1000, t1 = Date.parse(r.last_ts) / 1000, c = r.coverage, gaps = Object.entries(r.gaps || {});
+        const t0 = Date.parse(r.first_ts) / 1000, t1 = Date.parse(r.last_ts) / 1000, c = r.coverage, gaps = Object.entries(r.gaps || {}), m = r.findings?.reasoning;
         left += line(null, "RECORDS", `${r.records} · ${fmtT(t0)} → ${fmtT(t1)} ${TZ} (${fmtDur(t1 - t0)}) · ${r.state}`)
-          + line(null, "COVERAGE", c ? c.words : "not final yet: the run's last record has it", "", c ? `layers ${c.layers.join("+") || "none"} · reconciled ${c.reconciled}` : "")
+          + line(null, "CROSS-CHECK", c ? c.words : "not final yet: the run's last record has it", "", "COVERAGE " + (c ? `layers ${c.layers.join("+") || "none"} · reconciled ${c.reconciled}` : "not final yet"))
           // the analyzer's opinion of the run (tracekit analyze --v2), beside its integrity, never in it
-          + (r.findings ? line(null, "FINDINGS", r.findings.line) + (r.findings.monitorability ? line(null, "MONITORABILITY", r.findings.monitorability + " (the share of actions whose reasoning can be read)") : "")
-            + (r.findings.not_checkable?.length ? `<dt>NOT CHECKABLE</dt><dd class="dim">` + r.findings.not_checkable.map(g => `<div title="${esc(g.code)}">${esc(`${g.rule} for ${g.n}: ${g.text}`)}</div>`).join("") + `<div class="dim">never counted as a pass: tracekit analyze --v2 says what makes each checkable</div></dd>` : "") : "");
+          + (r.findings ? line(null, "FINDINGS", r.findings.line) + (m ? line(null, "REASONING", reasoningWords(m), "", "MONITORABILITY " + r.findings.monitorability + " (the share of actions whose reasoning can be read)") : "")
+            + (r.findings.not_checkable?.length ? `<dt title="NOT CHECKABLE">COULDN'T CHECK</dt><dd class="dim">` + uncheckedHtml(r.findings.not_checkable) + `</dd>` : "") : "");
         if (cmds) left += cmdLines(r);
         right = `<div class="sec">POLICY · CLICK A LINE FOR ITS FIRST RECORD</div><dl class="kv">` + line(f.allow, "ALLOWED", d.allow || 0) + line(f.flag, "FLAGGED", d.flag || 0, d.flag ? "s-flag" : "") + line(f.deny, "DENIED", d.deny || 0, d.deny ? "s-deny" : "") + line(f.ask, "HELD", runHeld(r), d.ask ? "s-flag" : "")
           + ((d.ask || 0) > runHeld(r) ? line(null, "RETRIED", `${(d.ask || 0) - runHeld(r)} · the agent's retry of a held call, under that call's approval`) : "");   // decided ask too

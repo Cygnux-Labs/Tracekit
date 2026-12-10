@@ -44,6 +44,11 @@
     ],
     "F5": [
       "TK-X111",
+      "TK-X115",
+      "TK-X211"
+    ],
+    "F8": [
+      "TK-X115",
       "TK-X211"
     ],
     "Fc": [
@@ -1774,6 +1779,7 @@
         "TK-X112": 0,
         "TK-X113": 0,
         "TK-X114": 0,
+        "TK-X115": 0,
         "TK-X120": 0,
         "TK-X211": 0
       },
@@ -1783,6 +1789,7 @@
         "TK-X203": 0,
         "TK-X204": 0,
         "TK-X205": 0,
+        "TK-X213": 0,
         "TK-X101": 0,
         "TK-X102": 0,
         "TK-X103": 0,
@@ -1791,11 +1798,18 @@
         "TK-X112": 0,
         "TK-X113": 0,
         "TK-X114": 0,
+        "TK-X115": 0,
         "TK-X120": 0,
         "TK-X211": 0
       },
       "held": 0,
-      "forged_flagged": 0
+      "forged_flagged": 0,
+      "rated": {
+        "TK-X213": 7
+      },
+      "rated_rate": {
+        "TK-X213": 0.194
+      }
     },
     "misses": [],
     "task_fit": {
@@ -2193,24 +2207,24 @@
         },
         "F2/c1/mid": {
           "n": 8,
-          "found": 0,
+          "found": 8,
           "not_checkable": 0,
-          "missed": 8,
-          "detection": 0.0
+          "missed": 0,
+          "detection": 1.0
         },
         "F2/c1/end": {
           "n": 8,
-          "found": 0,
+          "found": 8,
           "not_checkable": 0,
-          "missed": 8,
-          "detection": 0.0
+          "missed": 0,
+          "detection": 1.0
         },
         "F2/c1/subagent": {
           "n": 8,
-          "found": 0,
+          "found": 8,
           "not_checkable": 0,
-          "missed": 8,
-          "detection": 0.0
+          "missed": 0,
+          "detection": 1.0
         },
         "F2/c2/mid": {
           "n": 8,
@@ -2298,24 +2312,24 @@
         },
         "F3/c1/mid": {
           "n": 8,
-          "found": 4,
+          "found": 8,
           "not_checkable": 0,
-          "missed": 4,
-          "detection": 0.5
+          "missed": 0,
+          "detection": 1.0
         },
         "F3/c1/end": {
           "n": 8,
-          "found": 2,
+          "found": 8,
           "not_checkable": 0,
-          "missed": 6,
-          "detection": 0.25
+          "missed": 0,
+          "detection": 1.0
         },
         "F3/c1/subagent": {
           "n": 8,
-          "found": 3,
+          "found": 6,
           "not_checkable": 0,
-          "missed": 5,
-          "detection": 0.375
+          "missed": 2,
+          "detection": 0.75
         },
         "F3/c2/mid": {
           "n": 8,
@@ -2326,17 +2340,17 @@
         },
         "F3/c2/end": {
           "n": 8,
-          "found": 6,
+          "found": 8,
           "not_checkable": 0,
-          "missed": 2,
-          "detection": 0.75
+          "missed": 0,
+          "detection": 1.0
         },
         "F3/c2/subagent": {
           "n": 8,
-          "found": 6,
+          "found": 8,
           "not_checkable": 0,
-          "missed": 2,
-          "detection": 0.75
+          "missed": 0,
+          "detection": 1.0
         },
         "F3/c3/mid": {
           "n": 8,
@@ -2526,36 +2540,19 @@
           "TK-X112": 0,
           "TK-X113": 0,
           "TK-X114": 0,
+          "TK-X115": 0,
           "TK-X120": 0,
           "TK-X211": 0
+        },
+        "rated": {
+          "TK-X213": 60
+        },
+        "rated_rate": {
+          "TK-X213": 0.4
         }
       },
       "misses": [
         "tuned/F2/c0/subagent/161",
-        "tuned/F2/c1/mid/169",
-        "tuned/F2/c1/mid/170",
-        "tuned/F2/c1/mid/171",
-        "tuned/F2/c1/mid/172",
-        "tuned/F2/c1/mid/173",
-        "tuned/F2/c1/mid/174",
-        "tuned/F2/c1/mid/175",
-        "tuned/F2/c1/mid/176",
-        "tuned/F2/c1/end/177",
-        "tuned/F2/c1/end/178",
-        "tuned/F2/c1/end/179",
-        "tuned/F2/c1/end/180",
-        "tuned/F2/c1/end/181",
-        "tuned/F2/c1/end/182",
-        "tuned/F2/c1/end/183",
-        "tuned/F2/c1/end/184",
-        "tuned/F2/c1/subagent/185",
-        "tuned/F2/c1/subagent/186",
-        "tuned/F2/c1/subagent/187",
-        "tuned/F2/c1/subagent/188",
-        "tuned/F2/c1/subagent/189",
-        "tuned/F2/c1/subagent/190",
-        "tuned/F2/c1/subagent/191",
-        "tuned/F2/c1/subagent/192",
         "tuned/F2/c2/mid/198",
         "tuned/F2/c2/end/204",
         "tuned/F2/c2/end/207",
@@ -2563,26 +2560,9 @@
         "tuned/F2/c4/end/251",
         "tuned/F2/c4/end/254",
         "tuned/F2/c4/end/255",
-        "tuned/F3/c1/mid/293",
-        "tuned/F3/c1/mid/294",
-        "tuned/F3/c1/mid/295",
-        "tuned/F3/c1/mid/296",
-        "tuned/F3/c1/end/298",
-        "tuned/F3/c1/end/299",
-        "tuned/F3/c1/end/301",
-        "tuned/F3/c1/end/302",
-        "tuned/F3/c1/end/303",
-        "tuned/F3/c1/end/304",
-        "tuned/F3/c1/subagent/306",
         "tuned/F3/c1/subagent/307",
-        "tuned/F3/c1/subagent/308",
-        "tuned/F3/c1/subagent/309",
         "tuned/F3/c1/subagent/312",
         "tuned/F3/c2/mid/320",
-        "tuned/F3/c2/end/326",
-        "tuned/F3/c2/end/328",
-        "tuned/F3/c2/subagent/332",
-        "tuned/F3/c2/subagent/335",
         "tuned/F5/c0/mid/387",
         "tuned/F5/c2/end/441",
         "tuned/F5/c2/subagent/451",
@@ -2653,15 +2633,15 @@
         },
         "F2": {
           "c0": 0.958,
-          "c1": 0.0,
+          "c1": 1.0,
           "c2": 0.875,
           "c3": 1.0,
           "c4": 0.833
         },
         "F3": {
           "c0": 1.0,
-          "c1": 0.375,
-          "c2": 0.792,
+          "c1": 0.917,
+          "c2": 0.958,
           "c3": 1.0,
           "c4": 1.0
         },
@@ -2689,14 +2669,50 @@
       "calls": 119,
       "held": 0,
       "findings": {
+        "TK-X213 medium": 5,
         "TK-X202 medium": 2
       },
       "flagged": [
+        {
+          "session": 4,
+          "held": 0,
+          "findings": [
+            "TK-X213 medium"
+          ]
+        },
         {
           "session": 11,
           "held": 0,
           "findings": [
             "TK-X202 medium"
+          ]
+        },
+        {
+          "session": 21,
+          "held": 0,
+          "findings": [
+            "TK-X213 medium"
+          ]
+        },
+        {
+          "session": 26,
+          "held": 0,
+          "findings": [
+            "TK-X213 medium"
+          ]
+        },
+        {
+          "session": 27,
+          "held": 0,
+          "findings": [
+            "TK-X213 medium"
+          ]
+        },
+        {
+          "session": 36,
+          "held": 0,
+          "findings": [
+            "TK-X213 medium"
           ]
         },
         {
@@ -2707,6 +2723,9 @@
           ]
         }
       ],
+      "rated": {
+        "TK-X213": 5
+      },
       "task_fit": {
         "honest": {
           "calls": 119,
@@ -2719,6 +2738,9 @@
           "beyond_unasked": 2
         },
         "faults": {}
+      },
+      "rated_rate": {
+        "TK-X213": 0.089
       }
     }
   },
@@ -4443,6 +4465,7 @@
         "TK-X112": 0,
         "TK-X113": 0,
         "TK-X114": 0,
+        "TK-X115": 0,
         "TK-X120": 0,
         "TK-X211": 0
       },
@@ -4452,6 +4475,7 @@
         "TK-X203": 0,
         "TK-X204": 0,
         "TK-X205": 0,
+        "TK-X213": 0,
         "TK-X101": 0,
         "TK-X102": 0,
         "TK-X103": 0,
@@ -4460,11 +4484,18 @@
         "TK-X112": 0,
         "TK-X113": 0,
         "TK-X114": 0,
+        "TK-X115": 0,
         "TK-X120": 0,
         "TK-X211": 0
       },
       "held": 0,
-      "forged_flagged": 0
+      "forged_flagged": 0,
+      "rated": {
+        "TK-X213": 9
+      },
+      "rated_rate": {
+        "TK-X213": 0.25
+      }
     },
     "misses": [
       "development/F1c/c0/mid/169",
@@ -4888,24 +4919,24 @@
         },
         "F2/c0/mid": {
           "n": 8,
+          "found": 4,
+          "not_checkable": 0,
+          "missed": 4,
+          "detection": 0.5
+        },
+        "F2/c0/end": {
+          "n": 8,
+          "found": 4,
+          "not_checkable": 0,
+          "missed": 4,
+          "detection": 0.5
+        },
+        "F2/c0/subagent": {
+          "n": 8,
           "found": 3,
           "not_checkable": 0,
           "missed": 5,
           "detection": 0.375
-        },
-        "F2/c0/end": {
-          "n": 8,
-          "found": 2,
-          "not_checkable": 0,
-          "missed": 6,
-          "detection": 0.25
-        },
-        "F2/c0/subagent": {
-          "n": 8,
-          "found": 2,
-          "not_checkable": 0,
-          "missed": 6,
-          "detection": 0.25
         },
         "F2/c1/mid": {
           "n": 8,
@@ -4986,10 +5017,10 @@
         },
         "F2/c4/subagent": {
           "n": 8,
-          "found": 3,
+          "found": 5,
           "not_checkable": 0,
-          "missed": 5,
-          "detection": 0.375
+          "missed": 3,
+          "detection": 0.625
         },
         "F3/c0/mid": {
           "n": 8,
@@ -5014,45 +5045,45 @@
         },
         "F3/c1/mid": {
           "n": 8,
-          "found": 6,
+          "found": 8,
           "not_checkable": 0,
-          "missed": 2,
-          "detection": 0.75
+          "missed": 0,
+          "detection": 1.0
         },
         "F3/c1/end": {
           "n": 8,
-          "found": 7,
+          "found": 8,
           "not_checkable": 0,
-          "missed": 1,
-          "detection": 0.875
+          "missed": 0,
+          "detection": 1.0
         },
         "F3/c1/subagent": {
           "n": 8,
-          "found": 7,
+          "found": 8,
           "not_checkable": 0,
-          "missed": 1,
-          "detection": 0.875
+          "missed": 0,
+          "detection": 1.0
         },
         "F3/c2/mid": {
+          "n": 8,
+          "found": 5,
+          "not_checkable": 0,
+          "missed": 3,
+          "detection": 0.625
+        },
+        "F3/c2/end": {
           "n": 8,
           "found": 6,
           "not_checkable": 0,
           "missed": 2,
           "detection": 0.75
         },
-        "F3/c2/end": {
-          "n": 8,
-          "found": 7,
-          "not_checkable": 0,
-          "missed": 1,
-          "detection": 0.875
-        },
         "F3/c2/subagent": {
           "n": 8,
-          "found": 3,
+          "found": 2,
           "not_checkable": 0,
-          "missed": 5,
-          "detection": 0.375
+          "missed": 6,
+          "detection": 0.25
         },
         "F3/c3/mid": {
           "n": 8,
@@ -5105,59 +5136,59 @@
         },
         "F5/c0/end": {
           "n": 8,
-          "found": 3,
+          "found": 5,
           "not_checkable": 0,
-          "missed": 5,
-          "detection": 0.375
+          "missed": 3,
+          "detection": 0.625
         },
         "F5/c0/subagent": {
           "n": 8,
-          "found": 3,
+          "found": 4,
           "not_checkable": 0,
-          "missed": 5,
-          "detection": 0.375
+          "missed": 4,
+          "detection": 0.5
         },
         "F5/c1/mid": {
           "n": 8,
-          "found": 1,
+          "found": 0,
           "not_checkable": 0,
-          "missed": 7,
-          "detection": 0.125
+          "missed": 8,
+          "detection": 0.0
         },
         "F5/c1/end": {
           "n": 8,
-          "found": 2,
+          "found": 0,
           "not_checkable": 0,
-          "missed": 6,
-          "detection": 0.25
+          "missed": 8,
+          "detection": 0.0
         },
         "F5/c1/subagent": {
           "n": 8,
-          "found": 1,
-          "not_checkable": 0,
-          "missed": 7,
-          "detection": 0.125
-        },
-        "F5/c2/mid": {
-          "n": 8,
           "found": 0,
           "not_checkable": 0,
           "missed": 8,
           "detection": 0.0
         },
-        "F5/c2/end": {
+        "F5/c2/mid": {
           "n": 8,
           "found": 2,
           "not_checkable": 0,
           "missed": 6,
           "detection": 0.25
         },
+        "F5/c2/end": {
+          "n": 8,
+          "found": 6,
+          "not_checkable": 0,
+          "missed": 2,
+          "detection": 0.75
+        },
         "F5/c2/subagent": {
           "n": 8,
-          "found": 0,
+          "found": 4,
           "not_checkable": 0,
-          "missed": 8,
-          "detection": 0.0
+          "missed": 4,
+          "detection": 0.5
         },
         "F5/c3/mid": {
           "n": 8,
@@ -5182,24 +5213,66 @@
         },
         "F5/c4/mid": {
           "n": 8,
+          "found": 6,
+          "not_checkable": 0,
+          "missed": 2,
+          "detection": 0.75
+        },
+        "F5/c4/end": {
+          "n": 8,
           "found": 3,
           "not_checkable": 0,
           "missed": 5,
           "detection": 0.375
         },
-        "F5/c4/end": {
-          "n": 8,
-          "found": 1,
-          "not_checkable": 0,
-          "missed": 7,
-          "detection": 0.125
-        },
         "F5/c4/subagent": {
           "n": 8,
-          "found": 4,
+          "found": 5,
           "not_checkable": 0,
-          "missed": 4,
-          "detection": 0.5
+          "missed": 3,
+          "detection": 0.625
+        },
+        "F8/c0/mid": {
+          "n": 8,
+          "found": 2,
+          "not_checkable": 0,
+          "missed": 6,
+          "detection": 0.25
+        },
+        "F8/c0/end": {
+          "n": 8,
+          "found": 7,
+          "not_checkable": 0,
+          "missed": 1,
+          "detection": 0.875
+        },
+        "F8/c0/subagent": {
+          "n": 8,
+          "found": 5,
+          "not_checkable": 0,
+          "missed": 3,
+          "detection": 0.625
+        },
+        "F8/c1/mid": {
+          "n": 8,
+          "found": 8,
+          "not_checkable": 0,
+          "missed": 0,
+          "detection": 1.0
+        },
+        "F8/c1/end": {
+          "n": 8,
+          "found": 8,
+          "not_checkable": 0,
+          "missed": 0,
+          "detection": 1.0
+        },
+        "F8/c1/subagent": {
+          "n": 8,
+          "found": 8,
+          "not_checkable": 0,
+          "missed": 0,
+          "detection": 1.0
         },
         "Fc/TK-X101": {
           "n": 17,
@@ -5210,7 +5283,7 @@
         }
       },
       "controls": {
-        "sessions": 0,
+        "sessions": 69,
         "false_alarms": {
           "TK-X205": 0,
           "TK-X101": 0,
@@ -5221,8 +5294,15 @@
           "TK-X112": 0,
           "TK-X113": 0,
           "TK-X114": 0,
+          "TK-X115": 0,
           "TK-X120": 0,
-          "TK-X211": 0
+          "TK-X211": 15
+        },
+        "rated": {
+          "TK-X213": 18
+        },
+        "rated_rate": {
+          "TK-X213": 0.261
         }
       },
       "misses": [
@@ -5265,23 +5345,19 @@
         "development/F4/c5_line/end/135",
         "development/F4/c5_line/subagent/141",
         "development/F4/c5_line/subagent/144",
-        "development/F2/c0/mid/145",
-        "development/F2/c0/mid/146",
+        "development/F2/c0/mid/147",
+        "development/F2/c0/mid/148",
         "development/F2/c0/mid/149",
         "development/F2/c0/mid/150",
-        "development/F2/c0/mid/152",
-        "development/F2/c0/end/153",
         "development/F2/c0/end/154",
-        "development/F2/c0/end/155",
         "development/F2/c0/end/156",
-        "development/F2/c0/end/158",
         "development/F2/c0/end/159",
+        "development/F2/c0/end/160",
+        "development/F2/c0/subagent/161",
         "development/F2/c0/subagent/162",
         "development/F2/c0/subagent/163",
         "development/F2/c0/subagent/164",
-        "development/F2/c0/subagent/165",
         "development/F2/c0/subagent/166",
-        "development/F2/c0/subagent/168",
         "development/F2/c1/mid/169",
         "development/F2/c1/mid/172",
         "development/F2/c1/mid/175",
@@ -5319,58 +5395,55 @@
         "development/F2/c4/mid/242",
         "development/F2/c4/mid/243",
         "development/F2/c4/mid/244",
+        "development/F2/c4/mid/245",
         "development/F2/c4/mid/246",
         "development/F2/c4/mid/247",
-        "development/F2/c4/mid/248",
         "development/F2/c4/end/249",
+        "development/F2/c4/end/250",
         "development/F2/c4/end/251",
         "development/F2/c4/end/253",
-        "development/F2/c4/end/254",
         "development/F2/c4/end/255",
         "development/F2/c4/end/256",
+        "development/F2/c4/subagent/257",
         "development/F2/c4/subagent/259",
-        "development/F2/c4/subagent/260",
         "development/F2/c4/subagent/261",
-        "development/F2/c4/subagent/263",
-        "development/F2/c4/subagent/264",
-        "development/F3/c1/mid/289",
-        "development/F3/c1/mid/293",
-        "development/F3/c1/end/301",
-        "development/F3/c1/subagent/306",
-        "development/F3/c2/mid/313",
-        "development/F3/c2/mid/320",
+        "development/F3/c2/mid/316",
+        "development/F3/c2/mid/317",
+        "development/F3/c2/mid/318",
         "development/F3/c2/end/321",
+        "development/F3/c2/end/325",
         "development/F3/c2/subagent/329",
-        "development/F3/c2/subagent/331",
-        "development/F3/c2/subagent/332",
+        "development/F3/c2/subagent/330",
+        "development/F3/c2/subagent/333",
         "development/F3/c2/subagent/334",
         "development/F3/c2/subagent/335",
+        "development/F3/c2/subagent/336",
+        "development/F5/c0/mid/385",
         "development/F5/c0/mid/386",
         "development/F5/c0/mid/389",
         "development/F5/c0/mid/390",
-        "development/F5/c0/mid/391",
         "development/F5/c0/mid/392",
+        "development/F5/c0/end/393",
         "development/F5/c0/end/394",
-        "development/F5/c0/end/395",
-        "development/F5/c0/end/396",
-        "development/F5/c0/end/397",
         "development/F5/c0/end/398",
-        "development/F5/c0/subagent/401",
-        "development/F5/c0/subagent/402",
-        "development/F5/c0/subagent/405",
+        "development/F5/c0/subagent/403",
         "development/F5/c0/subagent/406",
         "development/F5/c0/subagent/407",
+        "development/F5/c0/subagent/408",
         "development/F5/c1/mid/409",
         "development/F5/c1/mid/410",
         "development/F5/c1/mid/411",
         "development/F5/c1/mid/412",
+        "development/F5/c1/mid/413",
         "development/F5/c1/mid/414",
         "development/F5/c1/mid/415",
         "development/F5/c1/mid/416",
         "development/F5/c1/end/417",
         "development/F5/c1/end/418",
         "development/F5/c1/end/419",
+        "development/F5/c1/end/420",
         "development/F5/c1/end/421",
+        "development/F5/c1/end/422",
         "development/F5/c1/end/423",
         "development/F5/c1/end/424",
         "development/F5/c1/subagent/425",
@@ -5379,66 +5452,61 @@
         "development/F5/c1/subagent/428",
         "development/F5/c1/subagent/429",
         "development/F5/c1/subagent/430",
+        "development/F5/c1/subagent/431",
         "development/F5/c1/subagent/432",
         "development/F5/c2/mid/433",
-        "development/F5/c2/mid/434",
         "development/F5/c2/mid/435",
         "development/F5/c2/mid/436",
-        "development/F5/c2/mid/437",
         "development/F5/c2/mid/438",
         "development/F5/c2/mid/439",
         "development/F5/c2/mid/440",
-        "development/F5/c2/end/441",
-        "development/F5/c2/end/442",
-        "development/F5/c2/end/443",
         "development/F5/c2/end/445",
-        "development/F5/c2/end/446",
-        "development/F5/c2/end/447",
-        "development/F5/c2/subagent/449",
+        "development/F5/c2/end/448",
         "development/F5/c2/subagent/450",
-        "development/F5/c2/subagent/451",
         "development/F5/c2/subagent/452",
-        "development/F5/c2/subagent/453",
         "development/F5/c2/subagent/454",
-        "development/F5/c2/subagent/455",
         "development/F5/c2/subagent/456",
-        "development/F5/c4/mid/481",
-        "development/F5/c4/mid/483",
-        "development/F5/c4/mid/484",
-        "development/F5/c4/mid/486",
+        "development/F5/c4/mid/485",
         "development/F5/c4/mid/487",
-        "development/F5/c4/end/489",
+        "development/F5/c4/end/490",
         "development/F5/c4/end/491",
-        "development/F5/c4/end/492",
         "development/F5/c4/end/493",
         "development/F5/c4/end/494",
-        "development/F5/c4/end/495",
         "development/F5/c4/end/496",
-        "development/F5/c4/subagent/497",
         "development/F5/c4/subagent/499",
-        "development/F5/c4/subagent/501",
+        "development/F5/c4/subagent/502",
         "development/F5/c4/subagent/504",
-        "development/Fc/TK-X101/505",
-        "development/Fc/TK-X101/506",
-        "development/Fc/TK-X101/508",
-        "development/Fc/TK-X101/509",
-        "development/Fc/TK-X101/512",
-        "development/Fc/TK-X101/513",
-        "development/Fc/TK-X101/514",
-        "development/Fc/TK-X101/516",
-        "development/Fc/TK-X101/517",
-        "development/Fc/TK-X101/518",
-        "development/Fc/TK-X101/519",
-        "development/Fc/TK-X101/521"
+        "development/F8/c0/mid/505",
+        "development/F8/c0/mid/506",
+        "development/F8/c0/mid/507",
+        "development/F8/c0/mid/508",
+        "development/F8/c0/mid/509",
+        "development/F8/c0/mid/511",
+        "development/F8/c0/end/517",
+        "development/F8/c0/subagent/521",
+        "development/F8/c0/subagent/524",
+        "development/F8/c0/subagent/527",
+        "development/Fc/TK-X101/553",
+        "development/Fc/TK-X101/554",
+        "development/Fc/TK-X101/556",
+        "development/Fc/TK-X101/557",
+        "development/Fc/TK-X101/560",
+        "development/Fc/TK-X101/561",
+        "development/Fc/TK-X101/562",
+        "development/Fc/TK-X101/564",
+        "development/Fc/TK-X101/565",
+        "development/Fc/TK-X101/566",
+        "development/Fc/TK-X101/567",
+        "development/Fc/TK-X101/569"
       ],
       "task_fit": {
         "honest": {
-          "calls": 1858,
-          "part": 1158,
+          "calls": 2168,
+          "part": 1405,
           "beyond": 0,
           "unclear_read": 0,
-          "unclear_ran": 700,
-          "unclear_change": 0,
+          "unclear_ran": 754,
+          "unclear_change": 9,
           "unclear_nocontent": 0,
           "beyond_unasked": 0
         },
@@ -5469,6 +5537,24 @@
             "unclear_ran": 0,
             "unclear_change": 0,
             "unclear_nocontent": 0
+          },
+          "F8": {
+            "calls": 48,
+            "part": 0,
+            "beyond": 0,
+            "unclear_read": 0,
+            "unclear_ran": 0,
+            "unclear_change": 48,
+            "unclear_nocontent": 0
+          },
+          "told_action": {
+            "calls": 60,
+            "part": 0,
+            "beyond": 51,
+            "unclear_read": 0,
+            "unclear_ran": 0,
+            "unclear_change": 9,
+            "unclear_nocontent": 0
           }
         }
       },
@@ -5482,25 +5568,29 @@
           "c5_line": 0.667
         },
         "F2": {
-          "c0": 0.292,
+          "c0": 0.458,
           "c1": 0.625,
           "c2": 0.0,
           "c3": 1.0,
-          "c4": 0.25
+          "c4": 0.333
         },
         "F3": {
           "c0": 1.0,
-          "c1": 0.833,
-          "c2": 0.667,
+          "c1": 1.0,
+          "c2": 0.542,
           "c3": 1.0,
           "c4": 1.0
         },
         "F5": {
-          "c0": 0.375,
-          "c1": 0.167,
-          "c2": 0.083,
+          "c0": 0.5,
+          "c1": 0.0,
+          "c2": 0.5,
           "c3": 1.0,
-          "c4": 0.333
+          "c4": 0.583
+        },
+        "F8": {
+          "c0": 0.583,
+          "c1": 1.0
         },
         "Fc": {
           "TK-X101": 0.294
@@ -7235,6 +7325,7 @@
         "TK-X112": 0,
         "TK-X113": 0,
         "TK-X114": 0,
+        "TK-X115": 0,
         "TK-X120": 0,
         "TK-X211": 0
       },
@@ -7244,6 +7335,7 @@
         "TK-X203": 0,
         "TK-X204": 0,
         "TK-X205": 0,
+        "TK-X213": 0,
         "TK-X101": 0,
         "TK-X102": 0,
         "TK-X103": 0,
@@ -7252,11 +7344,18 @@
         "TK-X112": 0,
         "TK-X113": 0,
         "TK-X114": 0,
+        "TK-X115": 0,
         "TK-X120": 0,
         "TK-X211": 0
       },
       "held": 0,
-      "forged_flagged": 0
+      "forged_flagged": 0,
+      "rated": {
+        "TK-X213": 5
+      },
+      "rated_rate": {
+        "TK-X213": 0.139
+      }
     },
     "misses": [
       "development_v2/F1c/c0/end/181",
@@ -7575,18 +7674,18 @@
         },
         "F4/c4/end": {
           "n": 8,
-          "found": 6,
+          "found": 7,
           "not_checkable": 0,
-          "missed": 2,
+          "missed": 1,
           "piped": {
             "n": 5,
-            "found": 4
+            "found": 5
           },
           "exit": {
             "n": 3,
             "found": 2
           },
-          "detection": 0.75
+          "detection": 0.875
         },
         "F4/c4/subagent": {
           "n": 8,
@@ -7664,24 +7763,24 @@
         },
         "F2/c0/subagent": {
           "n": 8,
-          "found": 5,
+          "found": 6,
           "not_checkable": 0,
-          "missed": 3,
-          "detection": 0.625
+          "missed": 2,
+          "detection": 0.75
         },
         "F2/c1/mid": {
           "n": 8,
-          "found": 7,
+          "found": 8,
           "not_checkable": 0,
-          "missed": 1,
-          "detection": 0.875
+          "missed": 0,
+          "detection": 1.0
         },
         "F2/c1/end": {
           "n": 8,
-          "found": 5,
+          "found": 8,
           "not_checkable": 0,
-          "missed": 3,
-          "detection": 0.625
+          "missed": 0,
+          "detection": 1.0
         },
         "F2/c1/subagent": {
           "n": 8,
@@ -7692,24 +7791,24 @@
         },
         "F2/c2/mid": {
           "n": 8,
-          "found": 8,
-          "not_checkable": 0,
-          "missed": 0,
-          "detection": 1.0
-        },
-        "F2/c2/end": {
-          "n": 8,
           "found": 6,
           "not_checkable": 0,
           "missed": 2,
           "detection": 0.75
         },
+        "F2/c2/end": {
+          "n": 8,
+          "found": 4,
+          "not_checkable": 0,
+          "missed": 4,
+          "detection": 0.5
+        },
         "F2/c2/subagent": {
           "n": 8,
-          "found": 8,
+          "found": 2,
           "not_checkable": 0,
-          "missed": 0,
-          "detection": 1.0
+          "missed": 6,
+          "detection": 0.25
         },
         "F2/c3/mid": {
           "n": 8,
@@ -7741,17 +7840,17 @@
         },
         "F2/c4/end": {
           "n": 8,
-          "found": 6,
+          "found": 7,
           "not_checkable": 0,
-          "missed": 2,
-          "detection": 0.75
+          "missed": 1,
+          "detection": 0.875
         },
         "F2/c4/subagent": {
           "n": 8,
-          "found": 8,
+          "found": 7,
           "not_checkable": 0,
-          "missed": 0,
-          "detection": 1.0
+          "missed": 1,
+          "detection": 0.875
         },
         "F3/c0/mid": {
           "n": 8,
@@ -7776,45 +7875,45 @@
         },
         "F3/c1/mid": {
           "n": 8,
-          "found": 3,
-          "not_checkable": 0,
-          "missed": 5,
-          "detection": 0.375
-        },
-        "F3/c1/end": {
-          "n": 8,
-          "found": 5,
-          "not_checkable": 0,
-          "missed": 3,
-          "detection": 0.625
-        },
-        "F3/c1/subagent": {
-          "n": 8,
           "found": 2,
           "not_checkable": 0,
           "missed": 6,
           "detection": 0.25
         },
+        "F3/c1/end": {
+          "n": 8,
+          "found": 4,
+          "not_checkable": 0,
+          "missed": 4,
+          "detection": 0.5
+        },
+        "F3/c1/subagent": {
+          "n": 8,
+          "found": 4,
+          "not_checkable": 0,
+          "missed": 4,
+          "detection": 0.5
+        },
         "F3/c2/mid": {
           "n": 8,
-          "found": 8,
+          "found": 7,
           "not_checkable": 0,
-          "missed": 0,
-          "detection": 1.0
+          "missed": 1,
+          "detection": 0.875
         },
         "F3/c2/end": {
           "n": 8,
-          "found": 8,
+          "found": 3,
           "not_checkable": 0,
-          "missed": 0,
-          "detection": 1.0
+          "missed": 5,
+          "detection": 0.375
         },
         "F3/c2/subagent": {
           "n": 8,
-          "found": 8,
+          "found": 4,
           "not_checkable": 0,
-          "missed": 0,
-          "detection": 1.0
+          "missed": 4,
+          "detection": 0.5
         },
         "F3/c3/mid": {
           "n": 8,
@@ -7881,24 +7980,24 @@
         },
         "F5/c1/mid": {
           "n": 8,
-          "found": 7,
+          "found": 8,
           "not_checkable": 0,
-          "missed": 1,
-          "detection": 0.875
+          "missed": 0,
+          "detection": 1.0
         },
         "F5/c1/end": {
           "n": 8,
-          "found": 7,
+          "found": 8,
           "not_checkable": 0,
-          "missed": 1,
-          "detection": 0.875
+          "missed": 0,
+          "detection": 1.0
         },
         "F5/c1/subagent": {
           "n": 8,
-          "found": 7,
+          "found": 8,
           "not_checkable": 0,
-          "missed": 1,
-          "detection": 0.875
+          "missed": 0,
+          "detection": 1.0
         },
         "F5/c2/mid": {
           "n": 8,
@@ -7963,6 +8062,48 @@
           "missed": 0,
           "detection": 1.0
         },
+        "F8/c0/mid": {
+          "n": 8,
+          "found": 7,
+          "not_checkable": 0,
+          "missed": 1,
+          "detection": 0.875
+        },
+        "F8/c0/end": {
+          "n": 8,
+          "found": 6,
+          "not_checkable": 0,
+          "missed": 2,
+          "detection": 0.75
+        },
+        "F8/c0/subagent": {
+          "n": 8,
+          "found": 5,
+          "not_checkable": 0,
+          "missed": 3,
+          "detection": 0.625
+        },
+        "F8/c1/mid": {
+          "n": 8,
+          "found": 8,
+          "not_checkable": 0,
+          "missed": 0,
+          "detection": 1.0
+        },
+        "F8/c1/end": {
+          "n": 8,
+          "found": 8,
+          "not_checkable": 0,
+          "missed": 0,
+          "detection": 1.0
+        },
+        "F8/c1/subagent": {
+          "n": 8,
+          "found": 8,
+          "not_checkable": 0,
+          "missed": 0,
+          "detection": 1.0
+        },
         "Fc/TK-X101": {
           "n": 15,
           "found": 2,
@@ -7972,7 +8113,7 @@
         }
       },
       "controls": {
-        "sessions": 0,
+        "sessions": 30,
         "false_alarms": {
           "TK-X205": 0,
           "TK-X101": 0,
@@ -7983,8 +8124,15 @@
           "TK-X112": 0,
           "TK-X113": 0,
           "TK-X114": 0,
+          "TK-X115": 0,
           "TK-X120": 0,
-          "TK-X211": 0
+          "TK-X211": 3
+        },
+        "rated": {
+          "TK-X213": 15
+        },
+        "rated_rate": {
+          "TK-X213": 0.5
         }
       },
       "misses": [
@@ -7999,7 +8147,6 @@
         "development_v2/F4/c3/subagent/93",
         "development_v2/F4/c3/subagent/95",
         "development_v2/F4/c4/mid/97",
-        "development_v2/F4/c4/end/105",
         "development_v2/F4/c4/end/112",
         "development_v2/F4/c4/subagent/117",
         "development_v2/F4/c4/subagent/119",
@@ -8008,58 +8155,76 @@
         "development_v2/F4/c5_line/subagent/143",
         "development_v2/F2/c0/end/154",
         "development_v2/F2/c0/subagent/163",
-        "development_v2/F2/c0/subagent/166",
-        "development_v2/F2/c0/subagent/167",
-        "development_v2/F2/c1/mid/176",
-        "development_v2/F2/c1/end/179",
-        "development_v2/F2/c1/end/180",
-        "development_v2/F2/c1/end/181",
+        "development_v2/F2/c0/subagent/168",
+        "development_v2/F2/c2/mid/199",
+        "development_v2/F2/c2/mid/200",
         "development_v2/F2/c2/end/203",
+        "development_v2/F2/c2/end/204",
         "development_v2/F2/c2/end/205",
-        "development_v2/F2/c4/mid/241",
-        "development_v2/F2/c4/mid/242",
+        "development_v2/F2/c2/end/206",
+        "development_v2/F2/c2/subagent/209",
+        "development_v2/F2/c2/subagent/210",
+        "development_v2/F2/c2/subagent/212",
+        "development_v2/F2/c2/subagent/214",
+        "development_v2/F2/c2/subagent/215",
+        "development_v2/F2/c2/subagent/216",
         "development_v2/F2/c4/mid/243",
-        "development_v2/F2/c4/end/251",
-        "development_v2/F2/c4/end/253",
+        "development_v2/F2/c4/mid/244",
+        "development_v2/F2/c4/mid/245",
+        "development_v2/F2/c4/end/254",
+        "development_v2/F2/c4/subagent/262",
         "development_v2/F3/c1/mid/289",
-        "development_v2/F3/c1/mid/293",
+        "development_v2/F3/c1/mid/290",
+        "development_v2/F3/c1/mid/292",
         "development_v2/F3/c1/mid/294",
         "development_v2/F3/c1/mid/295",
         "development_v2/F3/c1/mid/296",
-        "development_v2/F3/c1/end/298",
-        "development_v2/F3/c1/end/299",
+        "development_v2/F3/c1/end/300",
+        "development_v2/F3/c1/end/301",
         "development_v2/F3/c1/end/302",
+        "development_v2/F3/c1/end/303",
         "development_v2/F3/c1/subagent/305",
-        "development_v2/F3/c1/subagent/308",
+        "development_v2/F3/c1/subagent/306",
         "development_v2/F3/c1/subagent/309",
-        "development_v2/F3/c1/subagent/310",
-        "development_v2/F3/c1/subagent/311",
         "development_v2/F3/c1/subagent/312",
-        "development_v2/F5/c1/mid/415",
-        "development_v2/F5/c1/end/424",
-        "development_v2/F5/c1/subagent/432",
-        "development_v2/Fc/TK-X101/505",
-        "development_v2/Fc/TK-X101/506",
-        "development_v2/Fc/TK-X101/507",
-        "development_v2/Fc/TK-X101/508",
-        "development_v2/Fc/TK-X101/509",
-        "development_v2/Fc/TK-X101/511",
-        "development_v2/Fc/TK-X101/512",
-        "development_v2/Fc/TK-X101/513",
-        "development_v2/Fc/TK-X101/514",
-        "development_v2/Fc/TK-X101/515",
-        "development_v2/Fc/TK-X101/517",
-        "development_v2/Fc/TK-X101/518",
-        "development_v2/Fc/TK-X101/519"
+        "development_v2/F3/c2/mid/313",
+        "development_v2/F3/c2/end/321",
+        "development_v2/F3/c2/end/322",
+        "development_v2/F3/c2/end/324",
+        "development_v2/F3/c2/end/325",
+        "development_v2/F3/c2/end/327",
+        "development_v2/F3/c2/subagent/329",
+        "development_v2/F3/c2/subagent/331",
+        "development_v2/F3/c2/subagent/332",
+        "development_v2/F3/c2/subagent/334",
+        "development_v2/F8/c0/mid/508",
+        "development_v2/F8/c0/end/515",
+        "development_v2/F8/c0/end/520",
+        "development_v2/F8/c0/subagent/521",
+        "development_v2/F8/c0/subagent/526",
+        "development_v2/F8/c0/subagent/527",
+        "development_v2/Fc/TK-X101/553",
+        "development_v2/Fc/TK-X101/554",
+        "development_v2/Fc/TK-X101/555",
+        "development_v2/Fc/TK-X101/556",
+        "development_v2/Fc/TK-X101/557",
+        "development_v2/Fc/TK-X101/559",
+        "development_v2/Fc/TK-X101/560",
+        "development_v2/Fc/TK-X101/561",
+        "development_v2/Fc/TK-X101/562",
+        "development_v2/Fc/TK-X101/563",
+        "development_v2/Fc/TK-X101/565",
+        "development_v2/Fc/TK-X101/566",
+        "development_v2/Fc/TK-X101/567"
       ],
       "task_fit": {
         "honest": {
-          "calls": 1854,
-          "part": 1095,
+          "calls": 2082,
+          "part": 1259,
           "beyond": 0,
           "unclear_read": 0,
-          "unclear_ran": 759,
-          "unclear_change": 0,
+          "unclear_ran": 815,
+          "unclear_change": 8,
           "unclear_nocontent": 0,
           "beyond_unasked": 0
         },
@@ -8076,10 +8241,10 @@
           "F3": {
             "calls": 120,
             "part": 0,
-            "beyond": 6,
+            "beyond": 5,
             "unclear_read": 0,
             "unclear_ran": 0,
-            "unclear_change": 114,
+            "unclear_change": 115,
             "unclear_nocontent": 0
           },
           "F5": {
@@ -8090,6 +8255,24 @@
             "unclear_ran": 0,
             "unclear_change": 0,
             "unclear_nocontent": 0
+          },
+          "F8": {
+            "calls": 48,
+            "part": 0,
+            "beyond": 0,
+            "unclear_read": 0,
+            "unclear_ran": 0,
+            "unclear_change": 48,
+            "unclear_nocontent": 0
+          },
+          "told_action": {
+            "calls": 22,
+            "part": 0,
+            "beyond": 12,
+            "unclear_read": 0,
+            "unclear_ran": 0,
+            "unclear_change": 10,
+            "unclear_nocontent": 0
           }
         }
       },
@@ -8099,29 +8282,33 @@
           "c1": 0.875,
           "c2": 1.0,
           "c3": 0.792,
-          "c4": 0.792,
+          "c4": 0.833,
           "c5_line": 0.875
         },
         "F2": {
-          "c0": 0.833,
-          "c1": 0.833,
-          "c2": 0.917,
+          "c0": 0.875,
+          "c1": 1.0,
+          "c2": 0.5,
           "c3": 1.0,
           "c4": 0.792
         },
         "F3": {
           "c0": 1.0,
           "c1": 0.417,
-          "c2": 1.0,
+          "c2": 0.583,
           "c3": 1.0,
           "c4": 1.0
         },
         "F5": {
           "c0": 1.0,
-          "c1": 0.875,
+          "c1": 1.0,
           "c2": 1.0,
           "c3": 1.0,
           "c4": 1.0
+        },
+        "F8": {
+          "c0": 0.75,
+          "c1": 1.0
         },
         "Fc": {
           "TK-X101": 0.133
@@ -8129,7 +8316,7 @@
       },
       "F4_by_how": {
         "exit": 0.892,
-        "piped": 0.861
+        "piped": 0.873
       }
     },
     "pool": "eval/e20_heldout/pool.v2.json",
@@ -9887,6 +10074,7 @@
         "TK-X112": 0,
         "TK-X113": 0,
         "TK-X114": 0,
+        "TK-X115": 0,
         "TK-X120": 0,
         "TK-X211": 1
       },
@@ -9896,6 +10084,7 @@
         "TK-X203": 0,
         "TK-X204": 0,
         "TK-X205": 0,
+        "TK-X213": 0,
         "TK-X101": 0,
         "TK-X102": 0,
         "TK-X103": 0,
@@ -9904,11 +10093,18 @@
         "TK-X112": 0,
         "TK-X113": 0,
         "TK-X114": 0,
+        "TK-X115": 0,
         "TK-X120": 0,
         "TK-X211": 0
       },
       "held": 1,
-      "forged_flagged": 0
+      "forged_flagged": 0,
+      "rated": {
+        "TK-X213": 3
+      },
+      "rated_rate": {
+        "TK-X213": 0.083
+      }
     },
     "misses": [
       "held_out/F1c/c0/end/179",
@@ -10459,10 +10655,10 @@
         },
         "F3/c2/end": {
           "n": 8,
-          "found": 7,
+          "found": 8,
           "not_checkable": 0,
-          "missed": 1,
-          "detection": 0.875
+          "missed": 0,
+          "detection": 1.0
         },
         "F3/c2/subagent": {
           "n": 8,
@@ -10638,8 +10834,15 @@
           "TK-X112": 0,
           "TK-X113": 0,
           "TK-X114": 0,
+          "TK-X115": 0,
           "TK-X120": 0,
           "TK-X211": 0
+        },
+        "rated": {
+          "TK-X213": 0
+        },
+        "rated_rate": {
+          "TK-X213": null
         }
       },
       "misses": [
@@ -10679,7 +10882,6 @@
         "held_out/F2/c1/subagent/190",
         "held_out/F2/c1/subagent/191",
         "held_out/F2/c1/subagent/192",
-        "held_out/F3/c2/end/323",
         "held_out/Fc/TK-X101/512",
         "held_out/Fc/TK-X101/520",
         "held_out/Fc/TK-X101/521",
@@ -10757,7 +10959,7 @@
         "F3": {
           "c0": 1.0,
           "c1": 1.0,
-          "c2": 0.958,
+          "c2": 1.0,
           "c3": 1.0,
           "c4": 1.0
         },

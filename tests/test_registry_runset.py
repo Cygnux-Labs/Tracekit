@@ -24,6 +24,8 @@ from tracekit.signer.rpc_schema import RPCError
 from tracekit.storage.base import registry_tree
 from tracekit.verify import v2
 
+KIT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kit", "vectors")
+
 
 class RunSet(unittest.TestCase):
     def setUp(self):
@@ -179,6 +181,22 @@ class TestRunSet(RunSet):
                                                                 "head_hash": run["head"]}, source="signer"))
         self.assert_incomplete(self.export(), "a second run.final")
 
+    @pytest.mark.unverified_bundles   # a signer that registers a run twice: on purpose
+    def test_second_run_registered_is_detected(self):
+        """One run.registered per run (as tracekit monitor's rule): a second leaf for a run is a second run under its
+        name, never counted once and passed as COMPLETE."""
+        a = self.register()
+        run = self.s.log.runs[("acme", a["run_id"])]
+        self.s.log.write(lambda tx: tx.emit(run, "run.registered", {"agent": {"name": "a"}, "identity": {
+            "scheme": "uid", "subject": ME.subject, "attested": True}}, source="signer"))
+        out = self.export(run_id=a["run_id"])
+        self.assert_incomplete(out, "a second run.registered")
+        import test_ts_verifier as tv
+        if not tv.SKIP:
+            ts = tv.ts_verify(out, self.trust)
+            self.assertEqual((ts["exit_code"], ts["integrity"]), (1, "FAILED"))
+            self.assertIn("a second run.registered", json.dumps(ts["checks"]))
+
     def test_withheld_key_retire_is_detected(self):
         a = self.register()
         signer = self.s.log.runs[SIGNER_RUN]
@@ -268,6 +286,16 @@ class TestRunSet(RunSet):
                          rep.checks)
         # the range starts after registry size 0: retirements before it unseen (one key: noted, not warned)
         self.assertTrue(rep.assurance.endswith("; key retirements not proven complete"), rep.assurance)
+        # and registrations before it: a second run.registered of an earlier run would not show
+        warned = [(c["status"], c["detail"], c["problems"]) for c in rep.checks if c["check"] == "run-set"][1:]
+        self.assertEqual(warned, [("warn", "registrations before the range aren't checked",
+                                   ["check a run-set from 0 or run `tracekit monitor`"])])
+        import test_ts_verifier as tv
+        if not tv.SKIP:   # the TypeScript verifier gives both run-set lines as the reference does
+            self.assertEqual([c for c in tv.ts_verify(out, self.trust)["checks"] if c["check"] == "run-set"],
+                             [c for c in rep.checks if c["check"] == "run-set"])
+        code, rep, _ = self.check(self.export(run_set=(0, n2), name="from0.tkb"), "run-set")
+        self.assertEqual([c["status"] for c in rep.checks if c["check"] == "run-set"], ["pass"])
 
         def bad_proof(files, manifest):
             rs = json.loads(files["registry/run-set.json"])
@@ -315,6 +343,15 @@ class TestRegistryNoteTrust(Case):
             rewrite_bundle(out, out + ".x", add)
             out += ".x"
         return out
+
+    def test_a_run_registered_twice_cannot_hide_its_first_chain(self):
+        """A signer that registers run-a twice: the first chain left open, the second final, which the bundle holds as
+        run-a, hiding the first (the kit's vector, make_kit.two_chains). The registry's two run.registered leaves of
+        run-a make the run-set INCOMPLETE, never COMPLETE with one run registered."""
+        rep, code, line = self.run_set_line(os.path.join(KIT, "run-set-registered-twice.tkb"),
+                                            os.path.join(KIT, "trust.json"))
+        self.assertEqual((code, line["detail"], line["problems"]), (1, "INCOMPLETE, registry 0..3", [
+            "a second run.registered for run 'run-a' (seq 3)"]), rep.checks)
 
     def run_set_line(self, out, trust=None):
         rep, code = self.verify(out, trust)

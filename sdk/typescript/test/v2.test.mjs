@@ -84,6 +84,9 @@ print(json.dumps([event_hash({"tool": t, "args": loads_strict(a) if isinstance(a
 test("the request schemas are rpc_schema.py's", { skip: NO_PY }, () => {
   const theirs = JSON.parse(py("import json; from tracekit.signer import rpc_schema as s; print(json.dumps([s.RPC_VERSION, s.REQUESTS]))"));
   assert.deepEqual([RPC_VERSION, REQUESTS], theirs);
+  assert.equal(RPC_VERSION, 32);
+  const findingRules = REQUESTS.review_finding.properties.review.properties.verdict.oneOf[0].properties.rule.enum;
+  assert.ok(findingRules.includes("TK-X115"));
 });
 
 test("a real dev signer, started on demand: decide/complete, deny and continue, pipelined calls", { skip: NO_SIGNER }, async (t) => {
@@ -896,6 +899,14 @@ test("system mode: its signer wins and another TRACEKIT_SIGNER is refused", (t) 
 test("the validator refuses schema keywords it does not implement", () => {
   assert.deepEqual(validate({ type: "string" }, "x"), []);
   assert.throws(() => validate({ allOf: [] }, "x"), /unsupported schema keywords at \$: allOf/);
+});
+
+test("a workspace look's head is a 40-hex commit or (initial), nothing else", () => {
+  const head = REQUESTS.observe_workspace.properties.head;
+  for (const ok of ["ab".repeat(20), "(initial)"]) assert.deepEqual(validate(head, ok), [], ok);
+  for (const bad of ["main", "AB".repeat(20), "ab".repeat(19), "ab".repeat(21), "(initial) ", "", "(initial)\n"]) {
+    assert.notDeepEqual(validate(head, bad), [], JSON.stringify(bad));
+  }
 });
 
 test("an identity takes every character the signer's Python takes: a line feed is the only one refused", () => {

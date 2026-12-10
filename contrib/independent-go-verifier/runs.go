@@ -132,11 +132,18 @@ func checkRunEvidence(files map[string][]byte, keys map[string]recordedKey, logI
 			if rec.ev["log_id"] != logID {
 				return nil, 0, failure{"signatures", errors.New("run log_id mismatch")}
 			}
-			if i == 0 {
-				// the signer's own run of a tenant holds signer records and no run.registered (format-v2.md §3)
-				if rec.ev["type"] != "run.registered" && id != signerRun {
-					return chainBroken(errors.New("run must start with run.registered"))
+			// a run's one run.registered is its first record; the signer's own run of a tenant holds signer records
+			// and no run.registered (format-v2.md §3)
+			if first := i == 0 && id != signerRun; (rec.ev["type"] == "run.registered") != first {
+				name, what := id, "a run.registered in a signer run"
+				if first {
+					what = "not its run.registered"
+				} else if i > 0 {
+					name, what = run.id, "a run.registered after its first record"
 				}
+				return chainBroken(fmt.Errorf("run '%s' run_seq %d (seq %d) is %s", name, i, rec.seq, what))
+			}
+			if i == 0 {
 				digest := sha256.Sum256([]byte(tenant + "/" + id))
 				if hex.EncodeToString(digest[:])[:32] != group {
 					return chainBroken(errors.New("run filename mismatches identity"))

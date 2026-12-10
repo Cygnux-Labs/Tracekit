@@ -531,6 +531,8 @@ class HookV2(unittest.TestCase):
                          ("t1", "hook", "git", 0, False))
         self.assertEqual(sorted((c["op"], c["size"], "digest_commitment" in c) for c in d["changes"]),
                          [("created", 2, True), ("deleted", 0, False), ("modified", 6, True)])
+        self.assertEqual(d["head"], subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True,
+                                                   text=True, check=True).stdout.strip())   # where the work happened
         self.assertNotIn("new.txt", json.dumps(self.events()))   # paths are commitments, never in the record
         self.assertEqual(glob.glob(claude_code._state("s1", "t1", "ws")), [])   # its look is gone with the call
 
@@ -2523,6 +2525,8 @@ class InitV2(unittest.TestCase):
             self.assertEqual(install.plugin_enabled([user]), (managed, install.PLUGIN))
 
     def test_init_dev_v2_writes_the_hook(self):
+        from tracekit import doctor
+
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
         with mock.patch("os.getcwd", return_value=d):
@@ -2532,10 +2536,17 @@ class InitV2(unittest.TestCase):
         self.assertEqual(set(hooks), set(install.TOOL_EVENTS + install.OTHER_EVENTS))
         cmd = hooks["PreToolUse"][0]["hooks"][0]["command"]
         self.assertEqual(cmd, install._hook_command(install.V2_HOOK, args=("PreToolUse",)))
+        if os.name == "nt":
+            argv = install._dev_hook_argv(install.V2_HOOK, "_entry", ("PreToolUse",))
+            self.assertIn(f'"{argv[0]}" -I -S -c "', cmd)
+            self.assertIn("site.main", cmd)
+            self.assertEqual(install._windows_hook_fallback(cmd.split(' -I -S -c "', 1)[1][:-1]), argv)
         self.assertEqual(hooks["Stop"][0]["hooks"][0]["command"],   # never blocks: Stop would send Claude back to work
                          install._hook_command(install.V2_HOOK, args=("Stop",), pre=False))
-        self.assertIn(" -I ", cmd)
-        self.assertTrue(os.path.isabs(shlex.split(cmd)[0]), cmd)
+        argv = doctor._hook_argv(cmd)
+        self.assertIsNotNone(argv)
+        self.assertEqual(argv[1], "-I")
+        self.assertTrue(os.path.isabs(argv[0]), cmd)
         self.assertTrue(all(install._is_ours(g) for gs in hooks.values() for g in gs))
         # #587: init gave the agent nothing on what to do when a call is stopped; it points to the lines that do
         self.assertIn("\n" + cli.guidance() + "\n", self.out)

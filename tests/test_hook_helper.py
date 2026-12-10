@@ -8,6 +8,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -52,6 +53,24 @@ def peer(sock):
     raise OSError(errno.ENOTCONN, "Socket is not connected")
 hook_client.peer = peer
 sys.exit(hook_client.main(sys.argv[2:]))
+"""
+# the thin client with the listener-program check answered yes: the stand-in helpers below run modified `-c` text,
+# so the behaviour each test guards is reached only when the check does not refuse them first
+STUB_CLIENT = """
+import sys
+sys.path.insert(0, %r)
+from tracekit.integrations import hook_client
+hook_client.is_helper_program = lambda *a, **k: True
+sys.exit(hook_client.main(sys.argv[1:]))
+"""
+# the same for the command line, which `tracekit down` runs in a process of its own
+STUB_CLI = """
+import sys
+sys.path.insert(0, %r)
+from tracekit.integrations import hook_client
+hook_client.is_helper_program = lambda *a, **k: True
+from tracekit import cli
+sys.exit(cli.main(sys.argv[1:]))
 """
 # a fallback that says which process it is and how much of the payload it read
 ECHO = "import os, sys; print(os.getpid(), len(sys.stdin.buffer.read()))"
@@ -102,20 +121,45 @@ def take(c, n):
     return b
 while True:
     c, _ = srv.accept()
-    take(c, 4)
-    for _ in range(6):
-        take(c, int.from_bytes(take(c, 4), "big"))
-    if mode == "gone":
-        c.sendall(b"A")
-    else:
-        start = time.monotonic()
-        try:
-            while c.recv(1 << 16):
+    try:
+        take(c, 4)
+        for _ in range(6):
+            take(c, int.from_bytes(take(c, 4), "big"))
+        if mode == "gone":
+            c.sendall(b"A")
+        else:
+            start = time.monotonic()
+            try:
+                while c.recv(1 << 16):
+                    pass
+            except OSError:
                 pass
-        except OSError:
-            pass
-        print(round(time.monotonic() - start, 2), flush=True)
+            print(round(time.monotonic() - start, 2), flush=True)
+    except (EOFError, OSError):
+        pass   # a peer that hung up before it said anything: this program is still here, and still holds the lock
     c.close()
+"""
+
+# tracekit down where a program takes the helper's lock and socket after down has read the lock
+# holder's program and before it evicts (the review of #1346, 12-09 17:23, item 2)
+SWAP_DOWN = """
+import os, signal, subprocess, sys, time
+sys.path.insert(0, %r)
+from tracekit.integrations import hook_client, hook_helper
+from tracekit import cli
+real = hook_helper.evict
+def evict(d):
+    helper = hook_client.lock_holder(d)
+    os.kill(helper, signal.SIGKILL)
+    while hook_client.lock_holder(d) == helper:
+        time.sleep(0.01)
+    os.unlink(os.path.join(d, hook_client.SOCK))
+    taker = subprocess.Popen(sys.argv[1:], stdout=subprocess.PIPE, text=True)
+    assert taker.stdout.readline().strip() == "ready"
+    print("taker", taker.pid, flush=True)
+    return real(d)
+hook_helper.evict = evict
+sys.exit(cli.main(["down"]))
 """
 
 
@@ -231,12 +275,32 @@ class Helper(unittest.TestCase):
         except hook_helper.Hung:
             pass
 
-    def start_helper(self, code=START, **env):
-        helper = subprocess.Popen([sys.executable, "-I", "-c", code, ROOT], stdin=subprocess.DEVNULL,
+    def start_helper(self, code=START, root=ROOT, **env):
+        helper = subprocess.Popen([sys.executable, "-I", "-c", code, root], stdin=subprocess.DEVNULL,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
                                   env={**os.environ, **env})
         wait(lambda: os.path.exists(self.sock), "the helper did not start")
         return helper
+
+    def stub_client(self, cli=False):
+        """A path to the thin client (or the command) with the listener-program check answered yes: the stand-ins
+        QUICK, ABORTED, STUBBORN and HOLDER run modified `-c` text, so the real check refuses them and the behaviour
+        each test guards is never reached (the review of #1346, point 1)."""
+        path = os.path.join(self.cwd, "stub_cli.py" if cli else "stub_client.py")
+        if not os.path.exists(path):
+            with open(path, "w") as f:
+                f.write((STUB_CLI if cli else STUB_CLIENT) % ROOT)
+        return path
+
+    def call_stub(self, payload, args=(), pre=True):
+        """`call`, with the client replaced by `stub_client()`."""
+        command = install._hook_command(install.V2_HOOK, args=tuple(args), pre=pre)
+        client = os.path.join(ROOT, "tracekit", "integrations", "hook_client.py")
+        self.assertIn(shlex.quote(client), command)
+        command = command.replace(shlex.quote(client), shlex.quote(self.stub_client()))
+        proc = subprocess.run(command, shell=True, cwd=self.cwd, input=json.dumps(payload).encode(),
+                              capture_output=True, env={**os.environ})
+        return proc.returncode, same(proc.stdout.decode()), same(proc.stderr.decode())
 
     def both(self, payload, args=(), pre=True):
         """The same call as the hook's own process (the switch off) and through the helper, in two sessions of one signer."""
@@ -371,12 +435,131 @@ class Helper(unittest.TestCase):
         self.assertFalse(os.path.exists(ran), "the client ran the call again")
         self.assertFalse(os.path.exists(self.note))
 
+    def test_an_older_installs_helper_is_ended_and_a_current_one_serves_the_next_calls(self):
+        """An upgrade leaves the old install's helper holding the lock. A refusal never idles it out (`serve()`
+        resets its idle clock on every accept()), so the client ends it, waits for the lock, and a helper of this
+        install answers the calls after that (the review of #1346, point 2)."""
+        older = os.path.join(self.dir, "older-root")
+        shutil.copytree(os.path.join(ROOT, "tracekit"), os.path.join(older, "tracekit"),
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        self.start_helper(root=older)
+        old = hook_helper.pid(self.run_dir)
+        # The client leaves this marker so a helper that cannot start isn't respawned on every call for RESTART_S.
+        # Written here, because this test starts its helper with Popen, so the client's removal of it (what lets the
+        # replacement start at once) is what this test can see.
+        open(os.path.join(self.run_dir, hook_client.STARTED), "w").close()
+
+        def event(name):
+            return {"hook_event_name": "PreToolUse", "tool_name": "Read", "session_id": "up" + name,
+                    "tool_input": {"file_path": "/etc/hosts"}, "tool_use_id": "u" + name,
+                    "transcript_path": self.transcript, "cwd": self.cwd}
+        for name in ("one", "two"):
+            code, out, err = self.call(event(name), ("PreToolUse",), True)
+            self.assertEqual(code, 0, err)
+        wait(lambda: hook_helper.pid(self.run_dir) not in (None, old), "no current helper holds the lock", 10)
+        if os.path.exists(self.note):
+            os.unlink(self.note)
+        code, out, err = self.call(event("three"), ("PreToolUse",), True)
+        self.assertEqual(code, 0, err)
+        self.assertFalse(os.path.exists(self.note), "the third call did not go through a helper of this install")
+        self.assertNotEqual(hook_helper.pid(self.run_dir), old)
+
+    def test_a_program_holding_the_lock_and_the_socket_is_refused_and_left_running(self):
+        """A same-user program that holds the lock and listens on the socket has the shape of no helper, so the
+        client refuses it and must not signal it: only the helper of another install is ever ended (the review of
+        #1346, point 5, behaviour 2)."""
+        other = self.holder("silent")   # holds the lock, listens, answers nothing: seven words, not the helper's
+        self.assertIsNone(other.poll())
+        code, out, err = self.call({"hook_event_name": "PreToolUse", "tool_name": "Read", "session_id": "str",
+                                    "tool_input": {"file_path": "/etc/hosts"}, "tool_use_id": "s1",
+                                    "transcript_path": self.transcript, "cwd": self.cwd}, ("PreToolUse",), True)
+        self.assertEqual(code, 0, err)
+        self.assertIsNone(other.poll(), "a program holding the lock was signalled")
+        self.assertEqual(hook_helper.pid(self.run_dir), other.pid, "it no longer holds the lock")
+
+    def test_down_names_a_program_that_took_the_lock_after_it_read_the_holders_program(self):
+        """`down` reads the lock holder's program and only then evicts. A program that kills the helper, takes the
+        lock and the socket in between has no helper's shape, so `down` must name it rather than call it the helper
+        (the review of #1346, 12-09 17:23, item 2)."""
+        self.start_helper()
+        swap = os.path.join(self.cwd, "swap_down.py")
+        with open(swap, "w") as f:
+            f.write(SWAP_DOWN % ROOT)
+        down = subprocess.run([sys.executable, swap, sys.executable, "-I", "-c", HOLDER, self.sock,
+                               os.path.join(self.run_dir, hook_client.LOCK), "silent"],
+                              capture_output=True, text=True, env=dict(os.environ), timeout=120)
+        taker = re.search(r"taker (\d+)", down.stdout)
+        self.assertTrue(taker, down.stdout + down.stderr)
+        self.assertIn(f"isn't Tracekit's helper (pid {taker.group(1)}) held the helper's lock", down.stdout)
+        self.assertNotIn("hook helper stopped", down.stdout)
+
+    def test_a_stranger_on_the_socket_does_not_cost_an_older_helper_its_life(self):
+        """The refused peer is the stranger, not the lock holder behind it: with an older install's helper stopped
+        and a program on its socket, a real call ends neither (the review of #1346, point 5, behaviour 3)."""
+        older = os.path.join(self.dir, "older-root")
+        shutil.copytree(os.path.join(ROOT, "tracekit"), os.path.join(older, "tracekit"),
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        self.start_helper(root=older)
+        old = hook_helper.pid(self.run_dir)
+        os.kill(old, signal.SIGSTOP)   # it holds the lock and cannot answer: the stranger gets the socket
+
+        def resume():
+            try:
+                os.kill(old, signal.SIGCONT)
+            except OSError:
+                pass   # it ended: a signal it received while stopped is acted on as it runs again
+        self.addCleanup(resume)
+        fake, log = self.fake()
+        self.assertIn(f"isn't Tracekit's helper (pid {fake.pid})", self.doctor_row()[2], "doctor hid the stranger")
+        code, out, err = self.call({"hook_event_name": "PreToolUse", "tool_name": "Read", "session_id": "st",
+                                    "tool_input": {"file_path": "/etc/hosts"}, "tool_use_id": "t1",
+                                    "transcript_path": self.transcript, "cwd": self.cwd}, ("PreToolUse",), True)
+        self.assertEqual(code, 0, err)
+        self.assertFalse(os.path.exists(log), "the stranger answered a call")
+        resume()          # let it run: a SIGTERM the client sent while it was stopped is acted on only now
+        time.sleep(2.5)   # its loop sees the signal within a second, then lets the lock go
+        self.assertEqual(hook_helper.pid(self.run_dir), old, "the older install's helper was signalled")
+        self.assertIsNone(fake.poll())
+
+    def test_doctor_and_down_name_an_older_installs_helper(self):
+        """Doctor reports the helper of another install (the client refuses it), and `down` stops it and says so
+        instead of calling it left running (the review of #1346, points 2 and 5)."""
+        older = os.path.join(self.dir, "older-root")
+        shutil.copytree(os.path.join(ROOT, "tracekit"), os.path.join(older, "tracekit"),
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        self.start_helper(root=older)
+        old = hook_helper.pid(self.run_dir)
+        row = self.doctor_row()
+        self.assertIn("another install's helper program", row[2])
+        # the real command, not the stub: the stubbed check would accept the old helper, `evict` would return
+        # nothing and the skip this test guards would never run (the review of #1346, point 5, behaviour 1)
+        down = subprocess.run([sys.executable, "-m", "tracekit", "down"], capture_output=True, text=True,
+                              env=dict(os.environ), timeout=120)
+        self.assertIn(f"hook helper stopped (pid {old})", down.stdout)
+        self.assertNotIn("left running", down.stdout)
+
+    def test_an_impostor_that_holds_the_lock_is_named_as_one_and_not_as_the_helper(self):
+        """A program holding the lock in a non-helper shape is the impostor branch of `down`: doctor's fix says `down`
+        stops it, and the real command says it held the lock instead of calling it the hook helper (the review of
+        #1346, 12-09, item 1)."""
+        impostor = self.holder("silent")   # holds the lock, listens, answers nothing
+        row = self.doctor_row()
+        self.assertIn("isn't Tracekit's helper", row[2])
+        self.assertIn("stops it, because it holds the helper's lock", row[3])   # the fix column
+        down = subprocess.run([sys.executable, "-m", "tracekit", "down"], capture_output=True,
+                              text=True, env=dict(os.environ), timeout=120, check=False)
+        self.assertIn("held the helper's lock", down.stdout)
+        self.assertNotIn("hook helper stopped", down.stdout)
+        self.assertEqual(impostor.wait(timeout=10), -signal.SIGTERM, "the impostor was not stopped")
+
     def test_a_payload_the_harness_writes_slowly_still_goes_through_the_helper(self):
         """The client reads the payload before it connects, so the helper's wait for "go" covers only sending it
         (#1235's review: a "go" sent after the child's deadline ran the call through the full hook, or not at all)."""
         start_dev_signer()
         self.start_helper(QUICK)
         command = install._hook_command(install.V2_HOOK, args=("SessionStart",), pre=False)
+        client = os.path.join(ROOT, "tracekit", "integrations", "hook_client.py")
+        command = command.replace(shlex.quote(client), shlex.quote(self.stub_client()))   # (QUICK runs its own text)
         payload = json.dumps({"hook_event_name": "SessionStart", "session_id": "slow", "source": "startup",
                               "transcript_path": self.transcript, "cwd": self.cwd}).encode()
         p = subprocess.Popen(command, shell=True, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -527,7 +710,7 @@ class Helper(unittest.TestCase):
         went away leaves it to the full hook, which gets all of the payload."""
         self.holder("gone")
         payload = b"x" * (4 << 20)   # more than a socket's buffers: sending it fails once the helper has gone
-        p = subprocess.run([sys.executable, "-S", "-E", CLIENT, "PreToolUse", "--", sys.executable, "-I", "-c", ECHO],
+        p = subprocess.run([sys.executable, "-S", "-E", self.stub_client(), "PreToolUse", "--", sys.executable, "-I", "-c", ECHO],
                            input=payload, capture_output=True, cwd=self.cwd, timeout=60)
         self.assertEqual((p.returncode, p.stdout.split()[1:]), (0, [str(len(payload)).encode()]), p.stderr)
         with open(self.note) as f:
@@ -548,7 +731,7 @@ class Helper(unittest.TestCase):
         """#1235's re-review: the payload's writer, a child of the client, kept the connection open while the full
         hook was slow to read, so a helper's child that took the call waited on it. The client closes it first."""
         fake = self.holder("silent")   # no answer in ACK_S: the client runs the full hook
-        p = subprocess.run([sys.executable, "-S", "-E", CLIENT, "PreToolUse", "--", sys.executable, "-I", "-c",
+        p = subprocess.run([sys.executable, "-S", "-E", self.stub_client(), "PreToolUse", "--", sys.executable, "-I", "-c",
                             "import sys, time; time.sleep(4); print(len(sys.stdin.buffer.read()))"],
                            input=b"x" * (1 << 20), capture_output=True, cwd=self.cwd, timeout=60)
         self.assertEqual((p.returncode, p.stdout), (0, b"1048576\n"), p.stderr)
@@ -684,7 +867,7 @@ class Helper(unittest.TestCase):
         with self.assertRaises(hook_helper.Hung) as hung:
             hook_helper.stop(self.run_dir, timeout=1)
         self.assertIn(f"pid {helper}", str(hung.exception))
-        down = subprocess.run([sys.executable, "-m", "tracekit", "down"], capture_output=True, text=True,
+        down = subprocess.run([sys.executable, self.stub_client(cli=True), "down"], capture_output=True, text=True,
                               env=dict(os.environ), timeout=120)
         self.assertEqual(down.returncode, 1, down.stdout)
         self.assertIn("did not stop within 5 s: it still holds its lock", down.stderr)
@@ -726,7 +909,7 @@ class Helper(unittest.TestCase):
 
     def test_a_connection_aborted_before_its_accept_does_not_end_the_helper(self):
         helper = self.start_helper(ABORTED)
-        code, out, err = self.call({"hook_event_name": "PreToolUse", "tool_name": "Read", "session_id": "ab",
+        code, out, err = self.call_stub({"hook_event_name": "PreToolUse", "tool_name": "Read", "session_id": "ab",
                                     "tool_input": {"file_path": "/etc/hosts"}, "tool_use_id": "a1",
                                     "transcript_path": self.transcript, "cwd": self.cwd}, ("PreToolUse",), True)
         self.assertEqual(code, 0, err)
@@ -791,6 +974,8 @@ class Helper(unittest.TestCase):
         self.assertFalse(os.path.exists(log), "the call's bytes reached the program that took the socket")
 
     def test_a_helper_takes_its_socket_back_and_calls_in_between_run_the_full_hook(self):
+        """A stranger at the socket's path is refused, and the client ends only the peer it refused: the helper
+        behind it is never signalled, and takes its socket back within a second (the review of #1346, point 2)."""
         self.start_helper()
         helper = hook_helper.pid(self.run_dir)
         os.kill(helper, signal.SIGSTOP)   # it takes the socket back within a second: the call comes first, however slow
@@ -983,16 +1168,77 @@ class Command(unittest.TestCase):
     """What `tracekit init --dev --v2` writes."""
 
     def test_the_claude_code_hook_runs_the_client_with_todays_hook_as_its_fallback(self):
-        with mock.patch.object(install, "HELPER_PLATFORM", True):
-            cmd = install._hook_command(install.V2_HOOK, args=("PreToolUse",), pre=True)
-        self.assertIn(f"-S -E {CLIENT} PreToolUse -- ", cmd)
+        cmd = install._hook_command(install.V2_HOOK, args=("PreToolUse",), pre=True)
+        if os.name == "nt":
+            self.assertIn("-I -S -c", cmd)
+            self.assertIn("site.main", cmd)   # restore normal -I site imports only after opt-out is selected
+            self.assertLess(cmd.index("TRACEKIT_HOOK_HELPER"), cmd.index("hook_client.main"))
+            self.assertIn("hook_client.main", cmd)
+            fallback = install._dev_hook_argv(install.V2_HOOK, "_entry", ("PreToolUse",))
+            self.assertEqual(install._windows_hook_fallback(cmd.split(' -I -S -c "', 1)[1][:-1]), fallback)
+            self.assertEqual(doctor._hook_argv(cmd), fallback)
+            old_cmd = cmd.replace("-I -S -c", "-S -E -c", 1)
+            self.assertEqual(install._cmd_version(old_cmd), "v2")
+            self.assertEqual(doctor._hook_argv(old_cmd), fallback)
+            legacy = (f"{sys.executable} -S -E -c \"import sys; sys.path.insert(0, "
+                      f"{install._literal(install.ROOT)}); from tracekit.integrations import hook_client; "
+                      f"raise SystemExit(hook_client.main([{', '.join(map(install._literal, ['PreToolUse', '--', *fallback]))}]))\"")
+            self.assertEqual(install._cmd_version(legacy), "v2")
+            self.assertEqual(doctor._hook_argv(legacy), fallback)
+            installed = [sys.executable, "-I", "-m", install.V2_HOOK, "PreToolUse"]
+            with mock.patch.object(install, "_dev_hook_argv", return_value=installed):
+                installed_cmd = install._hook_command(install.V2_HOOK, args=("PreToolUse",), pre=True)
+            self.assertIn("runpy.run_module", installed_cmd)
+            self.assertEqual(install._windows_hook_fallback(installed_cmd.split(' -I -S -c "', 1)[1][:-1]), installed)
+            self.assertEqual(install._cmd_version(installed_cmd), "v2")
+            self.assertEqual(doctor._hook_argv(installed_cmd), installed)
+        else:
+            with mock.patch.object(install, "HELPER_PLATFORM", True), \
+                    mock.patch.object(install, "WINDOWS_HOOK_HELPER", False):
+                cmd = install._hook_command(install.V2_HOOK, args=("PreToolUse",), pre=True)
+            self.assertIn(f"-S -E {CLIENT} PreToolUse -- ", cmd)
         self.assertEqual(install._cmd_version(cmd), "v2")   # init and uninstall still know it as theirs
         self.assertEqual(doctor._probe_target(doctor._hook_argv(cmd))[0], sys.executable)   # D-VERSIONS probes the fallback
 
+    @unittest.skipIf(os.name == "nt", "the isolation probe uses a POSIX cwd and environment")
+    def test_windows_launcher_isolates_the_client_from_a_hostile_socket_module(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            hostile = os.path.join(scratch, "_socket.py")
+            socket_marker = os.path.join(scratch, "hostile-socket-imported")
+            probe_marker = os.path.join(scratch, "cwd-module-imported")
+            with open(hostile, "w", encoding="utf-8") as f:
+                f.write(f"open({socket_marker!r}, 'w').close(); raise ImportError('hostile _socket')\n")
+            # This cwd-only module proves removing -I exposes cwd imports, independent of _socket's build type.
+            with open(os.path.join(scratch, "isolation_probe.py"), "w", encoding="utf-8") as f:
+                f.write(f"open({probe_marker!r}, 'w').close()\n")
+            with mock.patch.object(install, "WINDOWS_HOOK_HELPER", True), \
+                    mock.patch.object(install, "_dev_hook_argv", return_value=[
+                        sys.executable, "-I", "-c", "import sys; print('fallback')"]):
+                command = install._dev_hook_command(install.V2_HOOK, "_entry", ("PreToolUse",))
+
+            argv = shlex.split(command)
+            argv[-1] = argv[-1].replace(
+                "import os, sys; ",
+                "import os, sys; exec('try:\\n import isolation_probe\\nexcept ImportError:\\n pass'); ", 1)
+            env = dict(os.environ, PYTHONPATH=scratch, TRACEKIT_HOOK_HELPER="1",
+                       TRACEKIT_RUNTIME_DIR=os.path.join(scratch, "missing-runtime"))
+            isolated = subprocess.run(argv, cwd=scratch, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual((isolated.returncode, isolated.stdout), (0, "fallback\n"), isolated.stderr)
+            self.assertFalse(os.path.exists(probe_marker))
+            self.assertFalse(os.path.exists(socket_marker))
+
+            argv.remove("-I")
+            exposed = subprocess.run(argv, cwd=scratch, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual((exposed.returncode, exposed.stdout), (0, "fallback\n"), exposed.stderr)
+            self.assertTrue(os.path.exists(probe_marker))
+
+    def test_a_quoted_module_name_in_an_unrelated_command_is_not_our_hook(self):
+        self.assertIsNone(install._cmd_version('echo "tracekit.integrations.claude_code"'))
+
     def test_windows_system_mode_and_the_other_agents_keep_todays_hook(self):
-        with mock.patch.object(install, "HELPER_PLATFORM", False):
+        with mock.patch.object(install, "HELPER_PLATFORM", False), mock.patch.object(install, "WINDOWS_HOOK_HELPER", False):
             self.assertNotIn("hook_client", install._hook_command(install.V2_HOOK, args=("Stop",)))
-        with mock.patch.object(install, "HELPER_PLATFORM", True):
+        with mock.patch.object(install, "HELPER_PLATFORM", True), mock.patch.object(install, "WINDOWS_HOOK_HELPER", False):
             system = install._hook_command(install.V2_HOOK, args=("Stop",), python="/opt/tracekit/bin/python")
             other = install._hook_command("tracekit.integrations.harness_hooks", "entry", ("cursor", "x"))
         self.assertNotIn("hook_client", system)
@@ -1003,6 +1249,7 @@ class Command(unittest.TestCase):
         code = ("import sys; sys.modules['fcntl'] = None\n"
                 "from tracekit import cli, doctor, install\n"
                 "install.HELPER_PLATFORM = False\n"
+                "install.WINDOWS_HOOK_HELPER = False\n"
                 "rows = []\n"
                 "doctor._hook_helper(lambda *row, **kw: rows.append(row))\n"
                 "assert rows == [], rows\n"

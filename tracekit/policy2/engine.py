@@ -93,7 +93,9 @@ DECISION_COST = 128
 # the class of each sub-call the source reader names, so a policy that maps only its own tools still decides them
 _SUB_CLASS = {"shell": "shell", "http_get": "http"}
 # the subject length from which a rule's alternatives' strings (compile.requirements) are checked before it is searched:
-# a shorter subject's search costs no more than the check (E21's calls decided 2-4% slower at p99 with every one checked)
+# a shorter subject's search costs no more than the check (E21's calls decided 2-4% slower at p99 with every one checked);
+# on the fallback engine a rule is also skipped when the joined subjects are 1,024 characters or more and hold none of
+# its alternatives' strings
 REQUIREMENTS_FROM = 1024
 
 
@@ -117,6 +119,158 @@ _RuleEntry = collections.namedtuple(
     ("sec", "rule", "tool_re", "pat", "unless", "lits", "req", "tool_lits", "key", "ids",
      "parts", "pre", "cli", "rid", "fold_ascii", "tag", "raw_field", "unless_lits"),
 )
+
+
+_QUANT_RE = re.compile(r"\{\d+(?:,\d*)?\}")
+_DIGITS_RE = re.compile(r"[0-9]+")
+
+
+def _widen_digits(pattern):
+    """Return (widened_pattern, sensitive) where every construct distinguishing ASCII digits '0'..'9' is widened to
+    accept all 10 digits (L(pattern) <= L(widened_pattern)), keeping exact length so digit-length equivalence classes
+    match identically under `widened_pattern`."""
+    out, i, n, sensitive = [], 0, len(pattern), False
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = pattern[i + 1]
+            if nxt == "x" and i + 3 < n:
+                try:
+                    if 0x30 <= int(pattern[i + 2:i + 4], 16) <= 0x39:
+                        sensitive = True
+                        out.append("[0-9]")
+                        i += 4
+                        continue
+                except ValueError:
+                    pass
+                out.append(pattern[i:i + 4])
+                i += 4
+                continue
+            if nxt == "u" and i + 5 < n:
+                try:
+                    if 0x30 <= int(pattern[i + 2:i + 6], 16) <= 0x39:
+                        sensitive = True
+                        out.append("[0-9]")
+                        i += 6
+                        continue
+                except ValueError:
+                    pass
+                out.append(pattern[i:i + 6])
+                i += 6
+                continue
+            if nxt == "U" and i + 9 < n:
+                try:
+                    if 0x30 <= int(pattern[i + 2:i + 10], 16) <= 0x39:
+                        sensitive = True
+                        out.append("[0-9]")
+                        i += 10
+                        continue
+                except ValueError:
+                    pass
+                out.append(pattern[i:i + 10])
+                i += 10
+                continue
+            if nxt.isdigit():
+                sensitive = True
+                out.append(pattern[i:i + 2])
+                i += 2
+                continue
+            out.append(pattern[i:i + 2])
+            i += 2
+            continue
+        if ch == "(" and pattern.startswith("(?P<", i):
+            end = pattern.find(">", i + 4)
+            if end >= 0:
+                out.append(pattern[i:end + 1])
+                i = end + 1
+                continue
+        if ch == "{":
+            m = _QUANT_RE.match(pattern, i)
+            if m:
+                out.append(m.group(0))
+                i = m.end()
+                continue
+            out.append(ch)
+            i += 1
+        elif ch == "[":
+            j = i + 1
+            if j < n and pattern[j] == "^":
+                j += 1
+            if j < n and pattern[j] == "]":
+                j += 1
+            while j < n and pattern[j] != "]":
+                j += 2 if pattern[j] == "\\" and j + 1 < n else 1
+            cls_str = pattern[i:j + 1] if j < n else pattern[i:]
+            if any(c.isdigit() for c in cls_str) or "\\x" in cls_str or "\\u" in cls_str or "\\U" in cls_str:
+                try:
+                    cpat = re.compile(cls_str, re.ASCII)
+                    hits = sum(1 for d in "0123456789" if cpat.fullmatch(d))
+                except Exception:
+                    hits = 1
+                if 0 < hits < 10:
+                    sensitive = True
+                    out.append(f"(?:{cls_str}|[0-9])")
+                else:
+                    out.append(cls_str)
+            else:
+                out.append(cls_str)
+            i = j + 1 if j < n else n
+        elif "0" <= ch <= "9":
+            sensitive = True
+            out.append("[0-9]")
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out), sensitive
+
+
+def _wide_lits(lits):
+    if lits is None:
+        return None
+    out = []
+    for x in lits:
+        best = max(_DIGITS_RE.split(x), key=len)
+        if not best:
+            return None
+        out.append(best)
+    return tuple(dict.fromkeys(out))
+
+
+def _wide_pre(pre):
+    if pre is None:
+        return None
+    out = []
+    for x in pre:
+        head = _DIGITS_RE.split(x, 1)[0]
+        if not head:
+            return None
+        out.append(head)
+    return tuple(dict.fromkeys(out))
+
+
+def _wide_req(req):
+    if req is None:
+        return None
+    out = []
+    for alt in req:
+        kept = []
+        for group in alt:
+            wg = _wide_lits(group)
+            if wg is not None:
+                kept.append(wg)
+        if not kept:
+            return None
+        out.append(tuple(kept))
+    return tuple(out)
+
+
+def _has_non_quant_digit(pattern):
+    """Fast pre-check: whether `pattern` has any digit outside `{m,n}` quantifiers or a hex/unicode escape."""
+    return bool(_DIGITS_RE.search(_QUANT_RE.sub("", pattern)))
+
+
+_WIDE_RX_CACHE = {}
 
 
 def _backend(name):
@@ -173,7 +327,9 @@ class Engine:
         compile_ = self._compile
         # each rule's prefilters (compile.literals), of its pattern and of its tool pattern: a subject or a tool name
         # holding none of its strings is not searched, nor a long subject that holds a string of each set of none of
-        # the pattern's alternatives (compile.requirements). An a2a rule matches in any case, as every prefilter does:
+        # the pattern's alternatives (compile.requirements); on the fallback engine a rule is also skipped when the
+        # joined subjects are 1,024 characters or more and hold none of its alternatives' strings. An a2a rule matches
+        # in any case, as every prefilter does:
         # the names it reads are lower-cased (classes.a2a_fields); so does a rule on the `tracekit` field, whose
         # subjects are also casefolded as a path is (_tracekit): the agent's file system may ignore case where the
         # pattern names a folder in mixed case (compile.anycase; a rule on LABELS_FIELD reads the policy's own labels as
@@ -252,6 +408,7 @@ class Engine:
         self.flag_ids = frozenset(r["id"] for sec, r, *_ in self.rules if sec == "flag")   # signer.service.evaluate's
         self._sections = {r["id"]: sec for sec, r, *_ in self.rules}
         self._of = {}
+        self._wide_specs = None
         # whether a rule's tool pattern takes a tool name, by (pattern, name)
         self._names = {}
         # an ask rule's approval.agent patterns: (rule id, argument name) -> compiled
@@ -407,7 +564,7 @@ class Engine:
             self._names[tool_re, name] = got
         return got
 
-    def decide(self, tool, args, cls=None, untrusted=None, _hidden=0, _budget=None, _pieces=True, labels=()):
+    def decide(self, tool, args, cls=None, untrusted=None, _hidden=0, _budget=None, _pieces=True, labels=(), _fold=True):
         """Return {verdict, rule_ids, policy_hash, engine[, nondeterministic][, oversize]} for one tool call
         (`oversize`: the subjects TK-OVERSIZE stands for, named by their rule and field). `cls` overrides the class the
         policy maps the tool to. `untrusted(subject, field)`: the hits of the subject's values that only
@@ -433,7 +590,7 @@ class Engine:
         if cls == "a2a" and fields.get("unreadable"):
             hits["deny"].append("TK-A2A-NAME")   # a name with spellings its rules can't see (classes.a2a_fields)
         parsed, oversize, on_parse_error = ([], [], [], [], []), [], self.policy.get("on_parse_error", "ask")
-        cause, pieces_read = None, False
+        cause, pieces_read, folded, parse_end, fold_ratio = None, False, False, 0, 1.0
         work, deadline = _budget or ([0], [REGEX_TIMEOUT_S])   # (shell.charge; _backend)
         nondeterministic = False
         if cls == "browser" and isinstance(tool, str) and tool in source_reader.CELLS:
@@ -484,7 +641,17 @@ class Engine:
                 hits["deny"].append("TK-OVERSIZE")
                 oversize.append("the shell command")
             else:
-                parsed, unread = self._parse(args, command, work, fallback=not _hidden, pieces=_pieces)
+                try_fold = _fold and _pieces and not _hidden and _budget is None and (
+                    (isinstance(command, str) and "for " in command) or
+                    (isinstance(command, list) and any(isinstance(c, str) and "for " in c for c in command)))
+                parsed, unread = self._parse(args, command, work, fallback=not _hidden, pieces=_pieces, fold=try_fold)
+                parse_end = work[0]
+                if try_fold and unread:
+                    return self.decide(tool, args, cls, untrusted, _hidden, _budget, _pieces, labels, _fold=False)
+                folded = bool(parsed and parsed[5:] and parsed[5].get("folded"))
+                fold_ratio = parsed[5].get("fold_ratio", 1.0) if folded else 1.0
+                if folded and parsed[5].get("fold_unsafe"):
+                    return self.decide(tool, args, cls, untrusted, _hidden, _budget, _pieces, labels, _fold=False)
                 if _hidden and unread:   # (the parser can't read it as a command)
                     return {"verdict": "allow", "rule_ids": [], "policy_hash": self.policy_hash, "engine": self.engine,
                             "unparsed": True}
@@ -558,10 +725,15 @@ class Engine:
                 have = in_set[text] = frozenset(set_matcher.Match(text))
             return not have.isdisjoint(ids) if self_every in have else any(map(text.__contains__, lits))
 
+        finds_called = untrusted_skipped = False
+        exempted = set() if folded else None
+
         def finds(pattern, anycase, whole, texts):
             """Whether a regex the call gives (pgrep's, grep's) matches one of `texts`, on this engine's backend: linear
             on re2, within the decision's deadline on the fallback (TimeoutError). One the backend refuses (its syntax,
             its size) may match anything."""
+            nonlocal finds_called
+            finds_called = True
             try:
                 rx = self._compile(pattern, anycase, True)
             except Exception:   # re2.error, regex.error or compile.PolicyError: whatever the backend can't compile
@@ -572,6 +744,7 @@ class Engine:
             """The id a rule gives the call (its own, or TK-OVERSIZE when it matches none of the subjects it can read
             and one is over MAX_SUBJECT), else None; TimeoutError past the deadline. `held`: its subjects' joined text
             is known to hold one of its prefilter strings."""
+            nonlocal untrusted_skipped
             tool_re = entry.tool_re
             if tool_re is not None and not self._named(tool_re, entry.tool_lits, name, low_name, deadline):
                 return None
@@ -608,8 +781,11 @@ class Engine:
                         qcur = memo[q] = _prepare(raw_subjects + quoted, tag) if quoted else cur
                     cur, key = qcur, q
             texts, lows, joined, big = cur
-            lits, ids = entry.lits, entry.ids
-            if texts and (lits is None or held or holds(lits, ids, joined)):
+            lits, ids, req = entry.lits, entry.ids, entry.req
+            joined_req = set_matcher is None and req is not None and len(joined) >= REQUIREMENTS_FROM
+            if texts and (lits is None or held or holds(lits, ids, joined)) and (
+                    not joined_req or
+                    any(all(any(map(joined.__contains__, s)) for s in alt) for alt in req)):
                 # a rule matching in any case (rx in __init__) reads an ASCII subject as it reads one of the same lower
                 # case, which _tracekit gives beside it (TK-D007 searched 8 subjects of `rm $env:USERPROFILE\.kiro\…`,
                 # 4 of them twins): each read once
@@ -619,7 +795,7 @@ class Engine:
                     parts = [x for x in parts if any(map(joined.__contains__, x[1]))]
                 if parts is None or parts:
                     has_from = key[1]
-                    pre, req, pat = entry.pre, entry.req, entry.pat
+                    pre, pat = entry.pre, entry.pat
                     cli, unless_lits, raw_field = entry.cli, entry.unless_lits, entry.raw_field
                     for subject, low in zip(texts, lows):
                         if folded is not None and subject.isascii():
@@ -633,18 +809,23 @@ class Engine:
                                     any(map(low.__contains__, lits)) if ids is None or (
                                         set_matcher is not None and len(lits) <= _RE2_SMALL_LITS and low not in in_set)
                                     else holds(lits, ids, low))) and (
-                                req is None or len(low) < REQUIREMENTS_FROM or
+                                req is None or (joined_req and len(texts) == 1) or len(low) < REQUIREMENTS_FROM or
                                 any(all(any(map(low.__contains__, s)) for s in alt) for alt in req)) and (
                                 self_match(pat, subject, False, deadline) if parts is None else any(
                                     self._part_hit(part, subject, low, deadline) for part in parts
-                                    if low.startswith(part[2]) and any(map(low.__contains__, part[1])))) and (
-                                cli is not None or not (unless is not None and (
+                                    if low.startswith(part[2]) and any(map(low.__contains__, part[1])))):
+                            if cli is None and unless is not None and (
                                     unless_lits is None or any(map(low.__contains__, unless_lits))) and self_match(
                                         unless, subject, False, deadline) and (
                                     (marked := getattr(subject, "marked", None)) is None or
-                                    self_match(unless, marked, False, deadline)))) and (
-                                not has_from or untrusted is not None and _brought(untrusted, subject, raw_field,
-                                                                                   fields)):
+                                    self_match(unless, marked, False, deadline)):
+                                if exempted is not None:
+                                    exempted.add(entry.rid)
+                                continue
+                            if has_from and not (untrusted is not None and _brought(untrusted, subject, raw_field, fields)):
+                                if exempted is not None and untrusted is not None:
+                                    untrusted_skipped = True
+                                continue
                             if cli is None:
                                 return entry.rid
                             # the pattern matches: read its commands by their grammars (_cli_hit); none hits, the subjects
@@ -652,6 +833,10 @@ class Engine:
                             if found := self._cli_hit(entry.rule, pat, unless, cli, key, args, fields, parsed, untrusted,
                                                       deadline, name):
                                 return found
+                            if exempted is not None:
+                                exempted.add(entry.rid)
+                                if has_from and untrusted is not None:
+                                    untrusted_skipped = True
                             break
             if big:   # the rule's own verdict: a flag rule cannot block a large call
                 field = entry.raw_field or ("argv" if is_shell else "the whole arguments")
@@ -755,6 +940,17 @@ class Engine:
         # rules read the same subjects). A reading the budget cut short moves none
         written = [x for x in self._of[cls, "deny"] if x.rid in hits["deny"]] if hits["deny"] else []
         same = len(parsed) > 5 and not parsed[5]["more"]
+        if folded and (finds_called or untrusted_skipped or (hits["deny"] and not same) or
+                       spent or work[0] > shell.MAX_WORK or
+                       parse_end + (work[0] - parse_end) * fold_ratio > shell.MAX_WORK or
+                       (not nondeterministic and not hits["deny"] and not hits["ask"] and work[0] <= shell.MAX_WORK and
+                        bool(shell.hidden_commands(parsed[0], parsed[2]))) or
+                       self._fold_needs_unfold(rules, self._of[cls, "when"], memo, args, fields, parsed, name, low_name,
+                                               deadline, work, gate, finds,
+                                               {r for sec in SECTIONS for r in hits[sec]} | {r for _, r in cond} | exempted,
+                                               in_set) or
+                       parse_end + (work[0] - parse_end) * fold_ratio > shell.MAX_WORK):
+            return self.decide(tool, args, cls, untrusted, _hidden, _budget, _pieces, labels, _fold=False)
         if is_shell and on_parse_error == "ask" and written and not nondeterministic and not _hidden and not same \
                 and (not isinstance(command, str) or _SECOND.search(command)):
             parsed, memo = self._parse(args, command, work, readings=False, pieces=_pieces)[0], {}
@@ -951,7 +1147,122 @@ class Engine:
             return True
         return False
 
-    def _parse(self, args, command, work, readings=True, fallback=True, pieces=True):
+    def _fold_needs_unfold(self, rules, when_rules, memo, args, fields, parsed, name, low_name, deadline, work, gate,
+                           finds, hit_ids, in_set):
+        """Return True if any digit-sensitive rule (pattern, unless or unless_cli) in the policy could distinguish two
+        folded same-digit-length loop values. Uses widened over-approximations (`_widen_digits`) with widened prefilters
+        so clean loops verify in sub-millisecond time while any potential digit hit falls back to the full parse."""
+        if self._wide_specs is None:
+            specs = []
+            for entry in (*self._of["shell"], *self._of["shell", "when"]):
+                rule = entry.rule
+                ac = anycase(rule)
+                if _has_non_quant_digit(rule["pattern"]):
+                    wl = _wide_lits(entry.lits)
+                    specs.append((entry, rule["pattern"], ac, wl, _wide_pre(entry.pre),
+                                  _wide_req(entry.req), False, wl == entry.lits and entry.ids is not None))
+                if "unless" in rule and _has_non_quant_digit(rule["unless"]):
+                    specs.append((entry, rule["unless"], ac, _wide_lits(entry.unless_lits), None, None, True, False))
+                if rule.get("unless_cli"):
+                    for c in rule["unless_cli"]:
+                        if _has_non_quant_digit(c["command"]):
+                            specs.append((entry, "(?:%s)" % c["command"], False, None, None, None, True, False))
+            self._wide_specs = specs
+        active = {id(e) for e in rules} | {id(e) for e in when_rules}
+        set_matcher = self._set
+        self_every = self._every if set_matcher is not None else None
+        sub_cache = {}
+        for entry, raw_pat, ac, wlits, wpre, wreq, is_unless, same_ids in self._wide_specs:
+            if id(entry) not in active:
+                continue
+            if is_unless and entry.rid not in hit_ids:
+                continue
+            if entry.tool_re is not None and not self._named(entry.tool_re, entry.tool_lits, name, low_name, deadline):
+                continue
+            key = entry.key
+            cur = memo.get(key)
+            if cur is None:
+                if key[0] not in args and key[0] not in _SHELL_READ:
+                    cur = memo[key] = _NO_SUBJECTS
+                    memo[key + ("read",)] = []
+                elif key[0] == "tracekit" and gate is not None and not gate.touches(parsed, work):
+                    cur = memo[key] = _NO_SUBJECTS
+                    memo[key + ("read",)] = []
+                else:
+                    try:
+                        subjects = self._subjects("shell", key[0], args, fields, parsed, key[1], finds, work, name)
+                    except shell.ParseError:
+                        return True
+                    cur = memo[key] = _prepare(subjects, entry.tag)
+                    memo[key + ("read",)] = subjects
+            if is_unless and (qcur := memo.get(key + ("quoted",))) is not None:
+                cur = qcur
+            texts, lows, joined, big = cur
+            if big:
+                return True
+            if not texts:
+                continue
+            if wpre is not None and not any(low.startswith(wpre) for low in lows):
+                continue
+            if same_ids and set_matcher is not None:
+                if (have := in_set.get(joined)) is None:
+                    have = in_set[joined] = frozenset(set_matcher.Match(joined))
+                if self_every in have and have.isdisjoint(entry.ids):
+                    continue
+            seen = sub_cache.get(id(joined))
+            if seen is None:
+                seen = sub_cache[id(joined)] = {}
+            if wlits is not None and not (same_ids and set_matcher is not None and self_every in in_set.get(joined, ())):
+                hit_lit = False
+                for x in wlits:
+                    h = seen.get(x)
+                    if h is None:
+                        h = seen[x] = x in joined
+                    if h:
+                        hit_lit = True
+                        break
+                if not hit_lit:
+                    continue
+            if wreq is not None:
+                hit_req = False
+                for alt in wreq:
+                    alt_ok = True
+                    for grp in alt:
+                        grp_ok = False
+                        for x in grp:
+                            h = seen.get(x)
+                            if h is None:
+                                h = seen[x] = x in joined
+                            if h:
+                                grp_ok = True
+                                break
+                        if not grp_ok:
+                            alt_ok = False
+                            break
+                    if alt_ok:
+                        hit_req = True
+                        break
+                if not hit_req:
+                    continue
+            cache_key = (self.engine, raw_pat, ac)
+            got = _WIDE_RX_CACHE.get(cache_key)
+            if got is None:
+                wp, sens = _widen_digits(raw_pat)
+                rx = self._compile(wp, ac) if sens else None
+                got = (sens, rx)
+                if len(_WIDE_RX_CACHE) < 1024:
+                    _WIDE_RX_CACHE[cache_key] = got
+            sens, rx = got
+            if not sens:
+                continue
+            try:
+                if any(self._match(rx, s, False, deadline) for s in texts):
+                    return True
+            except TimeoutError:
+                return True
+        return False
+
+    def _parse(self, args, command, work, readings=True, fallback=True, pieces=True, fold=False):
         """(shell.analyse() of a shell call, or what _plain() reads of one the parser can't read; why it can't, its
         ParseError's cause, else None). `readings`: False reads the command only as written (shell.analyse); `work`:
         the decision's budget (shell.charge), which _plain() spends too. `fallback`: False leaves _plain() out (None
@@ -959,21 +1270,21 @@ class Engine:
         shell runs it (LangChain's ShellTool), and each entry on its own too, as its own shell runs it (OpenAI's shell
         tool, Cline's run_commands), where an open quote, a trailing \\ or a here-doc in one can't hide the next: the
         call is decided on what either reading finds. `pieces`: shell.analyse's."""
-        parts = [self._parse_one(args, command, work, readings, fallback, pieces)]
+        parts = [self._parse_one(args, command, work, readings, fallback, pieces, fold)]
         for c in commands_each(args):
-            parts.append(self._parse_one({"command": c}, c, work, readings, fallback, pieces))
+            parts.append(self._parse_one({"command": c}, c, work, readings, fallback, pieces, fold))
         return parts[0] if len(parts) == 1 else (None if any(p is None for p, _ in parts) else
                                                  joined_readings([p for p, _ in parts]),
                                                  next((c for _, c in parts if c), None))
 
-    def _parse_one(self, args, command, work, readings=True, fallback=True, pieces=True):
+    def _parse_one(self, args, command, work, readings=True, fallback=True, pieces=True, fold=False):
         """_parse's reading of one shell call as written."""
         # a file a line writes text into, as written and resolved (_normal: C:\u\.bashrc is C:/u/.bashrc)
         target = (lambda t: any(p.search(_text(f.casefold())) for f in {t, _normal(t)}
                                 for p in self._persistent_targets)) if self._persistent_targets else None
         start = work[0]
         try:
-            return _shell(args, target, readings, work, pieces), None
+            return _shell(args, target, readings, work, pieces, fold), None
         except shell.ParseError as e:
             if not fallback:
                 return None, e.cause
@@ -1468,13 +1779,14 @@ def joined_readings(parts):
     if all(len(p) > 5 for p in parts):
         learned = [p[5] for p in parts]
         out.append({k: (any(d[k] for d in learned) if isinstance(learned[0][k], bool) else
+                        max(d[k] for d in learned) if isinstance(learned[0][k], (int, float)) else
                         set().union(*(d[k] for d in learned)) if isinstance(learned[0][k], set) else
                         _merged(d[k] for d in learned) if isinstance(learned[0][k], dict) else
                         [x for d in learned for x in d[k]]) for k in learned[0]})
     return tuple(out)
 
 
-def _shell(args, persistent_target=None, readings=True, work=None, pieces=True):
+def _shell(args, persistent_target=None, readings=True, work=None, pieces=True, fold=False):
     """shell.analyse() of a shell call: (commands, normalised lines, other words that name something, files
     redirections write, code). `command` or `cmd` is a command line or an argv list; `commands` (OpenAI's shell tool)
     a list of command lines. Anything else, or more than one of them, raises ParseError."""
@@ -1484,9 +1796,9 @@ def _shell(args, persistent_target=None, readings=True, work=None, pieces=True):
     value = args[present[0]] if present else ""
     strings = isinstance(value, list) and value and all(isinstance(a, str) for a in value)
     if isinstance(value, str):
-        return shell.analyse(value, persistent_target, readings, work, pieces=pieces)
+        return shell.analyse(value, persistent_target, readings, work, pieces=pieces, fold=fold)
     if strings and present == ["commands"]:
-        return shell.analyse("\n".join(value), persistent_target, readings, work, pieces=pieces)
+        return shell.analyse("\n".join(value), persistent_target, readings, work, pieces=pieces, fold=fold)
     if strings:
         return shell.analyse_argv(value, readings, work)
     raise shell.ParseError("the command is neither a string nor a list of strings")
@@ -1823,6 +2135,48 @@ _EXPORT_FUNC_FLAG = re.compile(r"-[a-zA-Z]*[fF][a-zA-Z]*")
 _PS_ENV_FLAG = re.compile(r"[A-Za-z]*e[A-Za-z]*|-[A-Za-z]*E[A-Za-z]*")
 
 
+# a variable's name shaped like a secret's, as TK-F031 reads one (upper, title or lower case): a name (_NAME_WORD) that
+# holds one of these, each searched for (a match of the name around it backtracks: quadratic in its length)
+_SECRET_NAME = re.compile(r"SECRET|Secret|secret|TOKEN|Token|token|PASSWORD|Password|password|PASSWD|passwd|"
+                          r"PASSPHRASE|Passphrase|passphrase|CREDENTIAL|Credential|credential|API_?KEY|Api_?Key|"
+                          r"api_?key|ACCESS_?KEY|Access_?Key|access_?key|PRIVATE_?KEY|Private_?Key|private_?key")
+_NAME_WORD = re.compile(r"[A-Za-z0-9_]+")
+
+
+def _secret_print(command):
+    """Whether a command is printenv of a name shaped like a secret's (_SECRET_NAME: TK-F031's names) on this host."""
+    return _program(command["argv"]) == "printenv" and "ssh" not in command.get("via", ()) and any(
+        _NAME_WORD.fullmatch(a) and _SECRET_NAME.search(a) for a in command["argv"][1:])
+
+
+# curl's options that send a value given as `@-` as the request's body (each may be joined to a short one: `-d@-`)
+_CURL_STDIN_DATA = {"-d", "--data", "--data-ascii", "--data-binary", "--data-urlencode", "--json"}
+_CURL_STDIN_SHORT = re.compile(r"-[A-Za-z]*?([dFT])(.*)", re.S)
+
+
+def _stdin_body(command):
+    """Whether a sender sends what it reads on stdin as a request's body or upload: curl's data option given `@-`
+    (`--data-urlencode name@-`), -F's `name=@-` or `name=<-`, -T's `-` or `.`; wget's `--post-file` or `--body-file`
+    given `-`; nc, ncat, netcat and socat as they are. (curl's `--data-raw @-` sends the text `@-`.)"""
+    prog, args = _program(command["argv"]), command["argv"][1:]
+    if prog in ("nc", "ncat", "netcat", "socat"):
+        return True
+    for i, a in enumerate(args):
+        nxt = args[i + 1] if i + 1 < len(args) else ""
+        if prog == "wget":
+            name, eq, value = a.partition("=")
+            if name in ("--post-file", "--body-file") and (value if eq else nxt) == "-":
+                return True
+        elif prog == "curl":
+            m = None if a.startswith("--") else _CURL_STDIN_SHORT.fullmatch(a)
+            kind, value = (m.group(1), m.group(2) or nxt) if m else (
+                "d" if a in _CURL_STDIN_DATA else "F" if a == "--form" else "T" if a == "--upload-file" else "", nxt)
+            if kind == "d" and value.endswith("@-") or kind == "F" and value.endswith(("=@-", "=<-")) or \
+                    kind == "T" and value in ("-", "."):
+                return True
+    return False
+
+
 def _environment_dump(command, files=()):
     """Whether a command prints the whole environment: env or printenv with no command or name, export, set, declare
     or typeset with no name (but declare -f's functions), BSD ps's `e` (ps eww, macOS's -E), code that reads it whole
@@ -1875,7 +2229,10 @@ def _environment_sent(parsed):
     reaches it: the parse's `reaches`; `$(env)` in a heredoc), unless a stage on the way only counts or hashes it (wc,
     sha256sum); a file it is written into, then read or sent (`env > /tmp/e; curl -T /tmp/e …`); a redirection to
     /dev/tcp or /dev/udp on a line that prints it; and a sender that reads a process's environ file itself (`curl -d
-    @/proc/self/environ`). parsed: shell.analyse's."""
+    @/proc/self/environ`). And `SENT:printenv <sender>` for printenv of a secret's name (_secret_print) piped into a
+    later stage that sends its stdin as a body or an upload (_stdin_body: `printenv AWS_SECRET_ACCESS_KEY | curl -d @-
+    …`), not ssh: one in the sender's own words (`curl -H "Authorization: Bearer $(printenv TOKEN)"`) reads as `$TOKEN`
+    there does, the way a token is given to its own API. parsed: shell.analyse's."""
     commands = parsed[0]
     files, dumps, more = set(), [], True
     while more:   # (a file the environment is written into is read as it, until the line writes it into no more)
@@ -1885,24 +2242,28 @@ def _environment_sent(parsed):
                 d["pipeline"] == c["pipeline"] and (d.get("stage") or 0) < (c.get("stage") or 0) for d in dumps)
             for a in c["argv"][1:] if not a.startswith("-")}
         more, files = held != files, held
-    if not dumps:
+    secrets = [c for c in commands if _secret_print(c)]
+    if not dumps and not secrets:
         return []
     senders = [c for c in commands if _sends(c)]
-    out = [f"SENT:environ {_program(s['argv'])}" for s in senders if _program(s["argv"]) != "ssh" and
+    out = [f"SENT:environ {_program(s['argv'])}" for s in senders if dumps and _program(s["argv"]) != "ssh" and
            _environment_dump({"argv": ["", *s["argv"][1:]], "in": s.get("in", ())}, files)]
-    if any(re.match(r"/dev/(?:tcp|udp)/", w) for c in commands for w in list(c.get("out", ())) + list(c.get("in", ()))):
+    if dumps and any(re.match(r"/dev/(?:tcp|udp)/", w) for c in commands
+                     for w in list(c.get("out", ())) + list(c.get("in", ()))):
         out.append("SENT:environ /dev/tcp")
-    summaries, at_of = {}, {}   # per pipeline: the stages that only count or hash; each sender's stages by program
-    for c in commands:
+    summaries, at_of, body_of = {}, {}, {}   # per pipeline: the stages that only count or hash; each sender's stages
+    for c in commands:                        # by program, and each one's that sends its stdin as a body
         if _program(c["argv"]) in _SUMMARIES:
             summaries.setdefault(c.get("pipeline"), []).append((c.get("stage") or 0))
     # where each sender reads: its own stage, and each stage it is inside (inside: a block, a loop, a subshell, code a
     # shell or eval runs, a substitution or a process substitution, behind any wrapper, each reads that stage's input)
     for s in senders:
-        at_of.setdefault((s.get("pipeline"), False), {}).setdefault(_program(s["argv"]), []).append((s.get("stage") or 0))
-        for p, k in dict.fromkeys(s.get("reaches") or ()):
-            at_of.setdefault((p, True), {}).setdefault(_program(s["argv"]), []).append(k)
-    for stages in [*summaries.values(), *(v for by in at_of.values() for v in by.values())]:
+        for table in (at_of, body_of) if _program(s["argv"]) != "ssh" and _stdin_body(s) else (at_of,):
+            table.setdefault((s.get("pipeline"), False), {}).setdefault(_program(s["argv"]), []).append(
+                (s.get("stage") or 0))
+            for p, k in dict.fromkeys(s.get("reaches") or ()):
+                table.setdefault((p, True), {}).setdefault(_program(s["argv"]), []).append(k)
+    for stages in [*summaries.values(), *(v for t in (at_of, body_of) for by in t.values() for v in by.values())]:
         stages.sort()
 
     def until(p, stage):   # the first stage after `stage` that only counts or hashes
@@ -1910,16 +2271,20 @@ def _environment_sent(parsed):
         i = bisect.bisect_right(ks, stage)
         return ks[i] if i < len(ks) else float("inf")
 
-    def reached(p, stage, same):   # the senders reading pipeline p after `stage` (or at it: `same`), by program
+    def reached(p, stage, same, table):   # the senders reading pipeline p after `stage` (or at it: `same`), by program
         end = until(p, stage)
-        return [prog for inside in (False, True) for prog, ks in at_of.get((p, inside), {}).items()
+        return [prog for inside in (False, True) for prog, ks in table.get((p, inside), {}).items()
                 if (i := (bisect.bisect_left if same and not inside else bisect.bisect_right)(ks, stage)) < len(ks)
                 and ks[i] <= end]
-    for d in dumps:
+    for i, d in enumerate(dumps + secrets):   # (a secret's printenv names a variable: never a dump)
         own = d.get("pipeline"), (d.get("stage") or 0)
         # a printer inside a substitution or block prints out of it from its own pipeline's last stage
         spots = [own] + [spot for spot in dict.fromkeys(d.get("reaches") or ()) if until(*own) == float("inf")]
-        out += [f"SENT:{_program(d['argv'])} {prog}" for p, stage in spots for prog in reached(p, stage, (p, stage) != own)]
+        if i >= len(dumps):   # (only into a later stage: never the sender's own words or herestring)
+            out += [f"SENT:printenv {prog}" for p, stage in spots for prog in reached(p, stage, False, body_of)]
+            continue
+        out += [f"SENT:{_program(d['argv'])} {prog}" for p, stage in spots
+                for prog in reached(p, stage, (p, stage) != own, at_of)]
         if "<<" in d.get("via", ()):   # in a heredoc's substitution: what reads that heredoc
             out += [f"SENT:{_program(d['argv'])} {_program(s['argv'])}" for s in senders if any(
                 ("$(" in t or "`" in t) and _program(d["argv"]) in t for t in s.get("stdin", ()))]
@@ -2731,8 +3096,7 @@ def _release_published(command):
 # words a docker or podman global option may be followed by, a verb's name, for _docker_words; buildx's own option
 # that takes a value; compose's (docker compose --help)
 _IMAGE_VERBS = {"build", "buildx", "builder", "compose", "image", "push"}
-_COMPOSE_VALUED = {"-f", "--file", "-p", "--project-name", "--profile", "--env-file", "--project-directory", "--ansi",
-                   "--parallel", "--progress"}
+_COMPOSE_VALUED = shell.COMPOSE_VALUED
 _PUSH_SWITCH = re.compile(r"--push(?:=(.*))?", re.S)
 _REGISTRY = re.compile(r"(?:^|[,=.])\s*(?:type=registry|push=(?:true|1))\s*(?:,|$)", re.I)   # (bake's --set too)
 _TRUE_WORDS = {"1", "t", "T", "TRUE", "true", "True"}
@@ -5609,7 +5973,8 @@ _KNOWN_PROGRAMS = frozenset((
     "7z", "7za", "7zr", "7zz", "7zip", "patch", "unar", "cabextract", "jar", "lha", "lzh", "unrar", "ar", "hdiutil", "find",
     "rm", "unlink", "shred", "truncate", "tee", "cp", "mv", "install", "ln", "link", "dd", "ssh", "telnet", "dig", "nslookup",
     "host", "sed", "perl", "ruby", "node", "nodejs", "php", "lua",
-    "osascript", "ed", "red", "ex", "vim", "vi", "nvim", "emacs"))
+    "osascript", "ed", "red", "ex", "vim", "vi", "nvim", "emacs",
+    "get-content", "gc", "select-string", "get-childitem", "gci"))   # (PowerShell's readers: _PS_READERS, _PS_LISTERS)
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 
 
@@ -5940,9 +6305,11 @@ _SQL_WRITE = re.compile(r"(?im)\b(?:insert|update|delete|drop|create|alter|repla
 
 # TK-D007's allowlists (#589): the programs that may read a file's contents under Tracekit's dirs (which files they
 # may read there the pack's `unless` names: the installed package and /etc/tracekit's client.json and policy), and
-# the programs that may list one; any other program there acts
-_PLAIN_READERS = {"cat", "head", "tail", "grep", "egrep", "fgrep", "sed", "jq"}
-_LISTERS = {"ls", "stat", "test", "[", "find"}
+# the programs that may list one, PowerShell's readers and listers among them (Get-Content and its alias gc, type,
+# Select-String; Get-ChildItem, gci, dir), by the lower-case names the parser gives them; any other program there acts
+_PS_READERS, _PS_LISTERS = {"get-content", "gc", "type", "select-string"}, {"get-childitem", "gci", "dir"}
+_PLAIN_READERS = {"cat", "head", "tail", "grep", "egrep", "fgrep", "sed", "jq"} | _PS_READERS
+_LISTERS = {"ls", "stat", "test", "[", "find"} | _PS_LISTERS
 _NAVIGATE = ("cd", "pushd", "popd")
 # a later pipeline stage that only filters text: what an earlier stage prints goes no further than the terminal
 _FILTERS = {"head", "tail", "grep", "egrep", "fgrep", "wc", "sort", "uniq", "cut", "tr", "sed", "jq", "column", "nl",
@@ -6317,6 +6684,161 @@ def _finds(pattern, flags, texts, finds):
     return finds(pattern, "i" in flags, "x" in flags, texts)
 
 
+# Windows' process stops: PowerShell's Stop-Process (spps; kill with -Name) and taskkill /IM, by the names they stop, and a
+# Get-Process (gps) piped to one; the signer's process names on Windows (the dev signer runs as python -m tracekit
+# signer, through py or pythonw too), matched as Windows matches one: any case, without .exe, with * and ? globs
+_WIN_STOPS = frozenset(("stop-process", "spps", "kill", "taskkill", "tskill", "pskill"))
+_WIN_PIPED = frozenset(("stop-process", "spps", "kill"))   # (the stops a Get-Process feeds)
+_WIN_FINDS = frozenset(("get-process", "gps"))
+_WIN_FILTERS = frozenset(("where-object", "where", "?"))   # a Get-Process's output narrowed by name
+_WIN_EACH = frozenset(("foreach-object", "foreach", "%"))
+_WIN_STARTS = frozenset(("start-process", "saps", "start"))
+_WIN_WRAPPERS = _WIN_EACH | _WIN_STARTS | {"wmic"}   # run or stand for a stop (_win_wrapped)
+_WIN_IMAGE = re.compile(r"(?i)\s*imagename\s+(eq|ne|gt|lt|ge|le)\s+(\S+)\s*")   # taskkill /FI's filter on the name
+_WIN_NAME_TEST = re.compile(
+    r"(?i)(?:\$(?:_|psitem)\.|-property\s+)?(?:process)?name\s+-[ic]?(eq|like|match|in|contains|\w+)\s+(?:-value\s+)?"
+    r"(['\"]?[^\s})]+)")   # Where-Object's
+_WIN_WMIC = re.compile(r"(?i)\b(?:name|commandline|executablepath)\s*(?:=|\blike\b)\s*['\"(]*([^'\")\s]+)")
+_WIN_START_VALUED = ("-filepath", "-argumentlist", "-args", "-credential", "-workingdirectory", "-verb", "-windowstyle",
+                     "-redirectstandarderror", "-redirectstandardinput", "-redirectstandardoutput")
+_WIN_WORDS = re.compile(r"""(?:"[^"]*"|'[^']*'|[^\s,"'])+""")   # an argument list's words: by blanks and commas, not inside quotes
+_WIN_SIGNER = re.compile(r"pythonw?[0-9.]*|py|tracekitd?")
+_WIN_SIGNER_NAMES = ("python", "python3", "pythonw", "py", "tracekit", "tracekitd")
+_WIN_NAME_OPTIONS = ("-n", "-na", "-nam", "-name", "-processname")   # (PowerShell takes an unambiguous prefix)
+_WHATIF = re.compile(r"-wh(?:a(?:t(?:i(?:f)?)?)?)?(?::\$true)?", re.I)   # (-w is -WarningAction's too)
+
+
+def _win_names(argv):
+    """The process names a Windows stop or Get-Process names: Stop-Process's, kill's and Get-Process's -Name (or
+    -ProcessName, any case, a list by commas, `-Name:x` too), Get-Process's first word that is no option, and taskkill's
+    /IM (or -IM, or //IM as Git Bash's MSYS writes a switch it shouldn't rewrite). kill's `-n` is -Name only as
+    PowerShell reads it, with no process id after its value: bash's `kill -n SIG PID` gives a signal."""
+    program, args, out = shell.base_name(argv[0]), argv[1:], []
+    for i, a in enumerate(args):
+        low = a.casefold()
+        value = args[i + 1] if i + 1 < len(args) else ""
+        if program == "taskkill":
+            low = low[1:] if low.startswith("//") else low
+            if low in ("/fi", "-fi") and (m := _WIN_IMAGE.fullmatch(value)):   # (a name another way than eq: any may match)
+                out.append(m.group(2) if m.group(1).casefold() == "eq" else "*")
+            else:
+                out += [value] if low in ("/im", "-im") else [low[4:]] if low.startswith(("/im:", "-im:")) else []
+        elif program in ("tskill", "pskill"):   # tskill NAME [/A /V], pskill [-t -x] [\\computer] NAME
+            if not out and not a.startswith(("-", "/", "\\")):
+                out.append(a)
+        elif program == "kill" and low == "-n" and any(not w.startswith("-") for w in args[i + 2:]):
+            continue
+        elif low in _WIN_NAME_OPTIONS:
+            out += value.split(",")
+        elif low.split(":", 1)[0] in _WIN_NAME_OPTIONS and ":" in low:
+            out += a.split(":", 1)[1].split(",")
+        elif program in _WIN_FINDS and not a.startswith("-") and (i == 0 or not args[i - 1].startswith("-")):
+            out += a.split(",")
+    return [n.strip() for n in out if n.strip()]
+
+
+def _win_names_signer(names):
+    """Whether one of the process names may be the signer's: its name, a glob that matches it, or one the line builds."""
+    for n in names:
+        name = n.casefold().removesuffix(".exe")
+        if _EXPANDS.search(n) or _WIN_SIGNER.fullmatch(name) or any(
+                fnmatch.fnmatchcase(s, name) for s in _WIN_SIGNER_NAMES):
+            return True
+    return False
+
+
+def _win_stops_signer(commands):
+    """Whether the line stops the signer with Windows' tools: a Stop-Process, spps, kill -Name, taskkill /IM or /FI
+    "IMAGENAME …", tskill or pskill that names it, a wmic process delete or terminate, or a Start-Process of one of
+    them (_win_wrapped), or a Get-Process, or a Where-Object on Name, that names it piped to a Stop-Process, spps, kill
+    or ForEach-Object Kill later in the same pipeline; not a stop given -WhatIf (any prefix PowerShell takes,
+    `-WhatIf:$true`), which only says what it would stop.
+    lean: a stop by process id (Stop-Process -Id, taskkill /PID) isn't read, nor a Get-Process inside a parenthesized
+    expression (bash can't parse it: a Bash call's line is held as unread), a ForEach-Object script block
+    (`{ $_.Kill() }`) or a CIM Terminate; read them if an agent uses them."""
+    found = {}
+    commands = [d for c in commands for d in [c, *({**c, "argv": argv} for argv in _win_wrapped(c["argv"]))]]
+
+    def stops(c):
+        return shell.base_name(c["argv"][0]) in _WIN_STOPS and not any(_WHATIF.fullmatch(a) for a in c["argv"][1:])
+    for c in commands:
+        program = shell.base_name(c["argv"][0])
+        if stops(c) and (program != "kill" or any(a.casefold().split(":", 1)[0] in _WIN_NAME_OPTIONS
+                                                  for a in c["argv"][1:])) \
+                and _win_names_signer(_win_names(c["argv"])):
+            return True
+        if program in _WIN_FINDS and _win_names_signer(_win_names(c["argv"])) or program in _WIN_FILTERS and \
+                _win_names_signer(_win_filter_names(c["argv"][1:])):
+            found.setdefault(c["pipeline"], []).append(c.get("stage", 0))
+    return any(c["pipeline"] in found and stops(c) and shell.base_name(c["argv"][0]) in _WIN_PIPED
+               and c.get("stage", 0) > min(found[c["pipeline"]]) for c in commands)
+
+
+_WIN_PLAIN_ALT = re.compile(r"\^?[\w-]+\$?(?:\|\^?[\w-]+\$?)*")   # a|b|c, each part with an ^ before or a $ after
+
+
+def _win_match_names(pattern):
+    """The signer's process names a Where-Object `-match` pattern matches, read without running the pattern: a plain
+    alternation (`a|b`, a part anchored with `^` or `$`) is tested part by part against each name; any other pattern
+    (a regex character, a `$` expansion) is read as matching every name."""
+    if not _WIN_PLAIN_ALT.fullmatch(pattern):
+        return ["*"]
+    parts = [(p.startswith("^"), p.strip("^$").casefold(), p.endswith("$")) for p in pattern.split("|")]
+    return [s for s in _WIN_SIGNER_NAMES if any(
+        s == p if head and tail else s.startswith(p) if head else s.endswith(p) if tail else p in s
+        for head, p, tail in parts)] + [p for _, p, _ in parts if _WIN_SIGNER.fullmatch(p)]   # (a part that is a name: python311)
+
+
+def _win_filter_names(args):
+    """The process names every name test of a Where-Object gives: `Name -eq python`, `ProcessName -like 'py*'` (a
+    wildcard), `$_.Name -match x` (a pattern: the signer's names it matches), `-Property Name -EQ -Value
+    python` (a list for -in); `*` for a test that matches the others (-ne, -notlike)."""
+    out = []
+    for m in _WIN_NAME_TEST.finditer(" ".join(args)):
+        op, value = m.group(1).casefold(), m.group(2).replace("'", "").replace('"', "")
+        if op not in ("eq", "like", "match", "in", "contains"):
+            out.append("*")
+        elif op == "match":
+            out += _win_match_names(value)
+        else:
+            out += [n for n in re.split(r"[\s,]+", value) if n]
+    return out
+
+
+def _win_wrapped(argv):
+    """The stops a Windows command stands for, each as the command that stops it: `Start-Process taskkill
+    -ArgumentList '/IM python.exe /F'` (also its arguments as a list after the program, after any valued option such as
+    -Verb or -WindowStyle) is that taskkill; cmd's `start [title] taskkill /IM python.exe /F` too (the program and every
+    word after it); `wmic process where name='python.exe' delete` (or `call terminate`, also as a Start-Process's
+    arguments) a `taskkill /IM`; `ForEach-Object Kill` a Stop-Process."""
+    program, args = shell.base_name(argv[0]), argv[1:]
+    if program in _WIN_EACH and re.search(r"(?i)\bkill\b", " ".join(args)):
+        yield ["stop-process"]
+    elif program == "wmic" and args[:1] and args[0].casefold() == "process" and re.search(
+            r"(?i)\bdelete\b|\bcall\s+terminate\b", " ".join(args)) and (m := _WIN_WMIC.search(" ".join(args))):
+        yield ["taskkill", "/IM", m.group(1).replace("%", "*")]
+    elif program in _WIN_STARTS:
+        named, words, i = {}, [], 0
+        while i < len(args):
+            option, _, joined = args[i].casefold().partition(":")
+            if option in _WIN_START_VALUED:
+                named[option] = joined or args[i + 1:i + 2] and args[i + 1] or ""
+                i += 1 if joined else 2
+                continue
+            if not args[i].startswith("-"):
+                words.append(args[i])
+            i += 1
+        file = named.get("-filepath") or (words.pop(0) if words else None)
+        given = named.get("-argumentlist") or named.get("-args") or (words[0] if words else "")
+        runs = [[file, *(w.strip("'\"") for w in _WIN_WORDS.findall(given))]] if file else []
+        if program == "start":   # (cmd's start: a title, switches, then the program and all that follows it)
+            runs += [args[j:] for j in range(min(len(args), 4))]
+        for run in runs:
+            yield run
+            if shell.base_name(run[0]) == "wmic":
+                yield from _win_wrapped(run)
+
+
 def _kills_signer(commands, finds):
     """The signer a line may stop by what finds it, as `kill <its command line>` (TK-D007's kill), once: a pkill or a
     killall whose pattern or name matches it, or a kill given pids at run time (a substitution, a variable, xargs)
@@ -6324,7 +6846,10 @@ def _kills_signer(commands, finds):
     pipeline (a grep -v drops nothing here; awk's regexes and strings are its patterns). Matched against the signer's
     command lines with pgrep -f, else its names; pidof and killall match a whole name (killall -r and -m a regex).
     Each pipeline is read once, from its last stage: what follows a ps is folded in as the stages are passed.
-    lean: a ps with no -C, grep or awk, and grep's basic-regex groups, aren't read; read them if one is used."""
+    lean: a ps with no -C, grep or awk, and grep's basic-regex groups, aren't read; read them if one is used.
+    Windows' stops too (_win_stops_signer)."""
+    if _win_stops_signer(commands):
+        return ["kill " + _SIGNER_LINES[0]]
     killer = any(c["argv"][0] == "kill" and (c["via"][-1:] in (["xargs"], ["parallel"]) or any(
         "$" in a or "`" in a for a in c["argv"][1:])) for c in commands)
     # a kill of every process the user may signal (pid -1: `kill -9 -1`, `kill -s KILL -1`, `kill -- -1`)
@@ -6473,6 +6998,8 @@ def _asks_help(argv):
 
 
 # the effects that name no file the line writes (what a held line holds, a word a program only names): not TARGET subjects
+_LOOP_META = re.compile(r"[$`*?[]")
+_IN_WS = re.compile(r"\sin\s")
 _NOT_ACTED_ON = ("ROOT_TARGET:", "SAFE_MODE_TARGET:", "INTO_TARGET:", "TREE_TARGET:", "WORKTREE_TARGET:", "NAMED_TARGET:",
                  "INSIDE_TARGET:")
 
@@ -6558,7 +7085,8 @@ def _tracekit(parsed, finds, work):
             {"read": read, "list": listed, "deep": deep}["deep" if feeds or c["glob"] else kind].extend(at(named, bases))
         act += [] if c.get("data_stdin") else c["stdin"]
     # a loop over literal words is read in its body already (shell.py knows the variable's values there)
-    loops = [h for line in parsed[1] for h in _LOOP.findall(line) if re.search(r"[$`*?[]", h)]
+    loops = [h for line in parsed[1] if "in" in line and _LOOP_META.search(line) and _IN_WS.search(line)
+             for h in _LOOP.findall(line) if _LOOP_META.search(h)]
     (deep if roams else act).extend(at(loops))
     reads, private = set(learned["read"]) if learned else set(), _private(learned, commands, "\n".join(act))
     for r in refs:
@@ -6646,7 +7174,8 @@ class TracekitGate:
     def touches(self, parsed, work):
         """Whether _tracekit's subjects may match one of the rules."""
         commands = parsed[0]
-        if any(c["argv"][0] in _KILLERS for c in commands) or any(r.startswith("HOME=") for r in parsed[2]):
+        if any(c["argv"][0] in _KILLERS or shell.base_name(c["argv"][0]) in _WIN_STOPS | _WIN_FINDS | _WIN_WRAPPERS
+               for c in commands) or any(r.startswith("HOME=") for r in parsed[2]):
             return True
         # (the parse's lines only for a loop's words: they repeat the commands')
         texts = [" ".join(c["argv"]) for c in commands] + parsed[2] + parsed[3] + [
@@ -6656,6 +7185,8 @@ class TracekitGate:
             texts += parsed[1]
         blob = "\n".join(dict.fromkeys(texts))
         if len(blob) * 8 > MAX_SUBJECT:
+            return True
+        if len(parsed) > 5 and parsed[5].get("folded") and len(blob) * 8 * parsed[5].get("fold_ratio", 1.0) > MAX_SUBJECT:
             return True
         folded = blob if blob.isascii() else unicodedata.normalize("NFKC", blob)
         low = folded.casefold()

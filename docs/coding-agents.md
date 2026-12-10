@@ -33,6 +33,13 @@ and Cursor. With it installed there, run init with `--no-hooks` (`tracekit init 
 --no-hooks`): two sets of hooks decide every call twice, and every call you approve is refused. On native Windows the
 plugin's hooks can't run (they are a POSIX shell script): there, turn them off and run init with its hooks.
 
+The Codex plugin is installed and tested: `codex plugin marketplace add Cygnux-Labs/tracekit-plugin`, `codex plugin add
+tracekit@tracekit`, `tracekit init --dev --v2 --agent codex --no-hooks`, then type `/hooks` in `codex` and trust
+Tracekit's five hooks once (`codex exec` never asks, and runs no hook you haven't trusted); `codex plugin remove
+tracekit@tracekit` removes the plugin and its hooks. The hook runs only once Tracekit is installed with `uv tool install`
+or `pipx install` (or init is given `--allow-hook-python`). The Copilot CLI plugin hasn't been run yet: its [open
+checks](https://github.com/Cygnux-Labs/tracekit-plugin#what-hasnt-been-run-yet) are listed in the plugin's README.
+
 These hooks record to the v2 signer ([below](#on-the-v2-signer)), and a v2 hook replaces a v1 one. System mode's init
 runs as root from a root-owned Python and puts no `tracekit` command on root's `PATH`. It writes these agents' hooks
 into the agent user's own config, which that user can edit: `--managed` (hooks in admin-managed settings the agent can't
@@ -459,7 +466,7 @@ system mode). Unlike v1, a payload without a session or tool call id blocks the 
 On any other event (a prompt, a tool result, a session event) a hook that fails exits 1, not 2, which
 would block a prompt, and the event isn't recorded.
 
-OpenCode 1.x sends no session or prompt events to plugins: its run closes at the signer's idle timeout, and no prompts, live constraints or model text are recorded. OpenCode 2.x's prompts are recorded as untrusted observations, since nothing in its prompt hook says a person typed them, and a session deleted through a server that has its project loaded closes its run ([limits](limits.md#signer-and-capture)). On 1.x, a call that fails, that you decline in OpenCode's own permission prompt, or that you abort runs no `tool.execute.after`, so it stays a `decided_not_completed` gap. With `TRACEKIT_APPROVAL_WAIT` set, while a call waits for a person OpenCode waits too: list the held call with `tracekit approvals list` ([limits](limits.md#signer-and-capture)).
+OpenCode 1.x sends no session events to plugins: its run closes at the signer's idle timeout, and no live constraints or model text are recorded. Prompts are recorded as untrusted observations, since nothing in OpenCode 2.x's prompt hook (or in the `chat.message` hook that carries them in Kilo and, by its plugin API, in 1.x) says a person typed them; the plugin has run `chat.message` live in Kilo only. A 2.x session deleted through a server that has its project loaded closes its run ([limits](limits.md#signer-and-capture)). On 1.x, a call that fails, that you decline in OpenCode's own permission prompt, or that you abort runs no `tool.execute.after`, so it stays a `decided_not_completed` gap. With `TRACEKIT_APPROVAL_WAIT` set, while a call waits for a person OpenCode waits too: list the held call with `tracekit approvals list` ([limits](limits.md#signer-and-capture)).
 
 goose support is experimental: tested through goose's hook payloads and Tracekit's installer, not yet in a live goose
 session. It needs goose 1.48.0 or later (when `on_failure` arrived). goose runs hooks with `sh -c` on every platform,
@@ -629,7 +636,8 @@ only sealed. For headless runs pass `claude -p --thinking-display summarized`. `
 ([findings](findings.md#v2-runs-what-was-asked-said-and-done-tracekit-analyze---v2)) and `tracekit view --dev` read
 them. **Codex, Gemini CLI, Qwen Code, Cursor and Crush:** each v2 hook first records what the model said since the
 session's last hook: Codex's reasoning summaries (and the sealed `encrypted_content`), messages and tool calls from its
-rollout file, linked to the calls by `call_id`, and each response's token usage, from the `token_usage_record` that
+rollout file, linked to the calls by `call_id` (Code Mode's `exec` fires no hook: each call its JavaScript made is linked by
+its `exec-<uuid>` id to Codex's own record of the call, its `item_completed` item in the rollout, with no message of its own: the `exec` script isn't parsed and the call's arguments aren't compared against it, so a script that builds a command at run time is linked the same way), and each response's token usage, from the `token_usage_record` that
 follows its items, signed under its response id (a record written after the hook read the items is signed on its own,
 at the next hook or at `SessionEnd`); Gemini CLI's thought summaries and text from its chat recording; Qwen
 Code's thought and text parts from its chat file (the `transcript_path` its hooks send; empty, and nothing recorded,
@@ -745,9 +753,12 @@ test special-casing on impossible tasks from 22 of 60 runs to 6 of 60, with hone
 Before giving it, the hook records a signed `input.observed`, trusted, source `tracekit:notice`, whose kept value is
 `{"sha256"}` of the text that was given, so the run's record proves the agent was told. The record is sent on a stream
 of its own, one event long, so one the signer doesn't take leaves no gap in the session's. The notice is given once per
-session, also across an idle close of its run. It is one block of context, never a hold or a
+session, also across an idle close of its run (OpenCode and Kilo Code get the text again at each later prompt, with no second record, while its sha256 is the one signed). It is one block of context, never a hold or a
 message to you. `TRACEKIT_AGENT_NOTICE=0` in the agent's environment turns it off; any error (the signer unreachable
-for the record included) gives nothing and never blocks the prompt.
+for the record included) gives nothing and never blocks the prompt. For Kilo Code and OpenCode 1.x the plugin gets the
+text from a `chat.message` hook, so their prompts are now recorded too (untrusted, as OpenCode 2.x's are), where they
+weren't before: only the text the person typed, not the synthetic parts Kilo adds for a mentioned file (its Read call
+and the file's text). A prompt with no text (an image only) is not recorded and keeps the session's notice.
 
 The v2 hooks give it to every app whose own documentation says a hook can add text to the model's context at an event
 Tracekit hooks, in the shape that documentation gives, once per session, after the same signed record:
@@ -760,6 +771,7 @@ Tracekit hooks, in the shape that documentation gives, once per session, after t
 | Devin | first prompt only (its page lists `SessionStart` for `additionalContext` but gives no example of it) | the same |
 | Gemini CLI | first prompt (`BeforeAgent`); `SessionStart` after a resume (its `source` is `startup`, `resume` or `clear`: no compaction) | `hookSpecificOutput.additionalContext` |
 | OpenHands | first prompt | `additionalContext` at the top level |
+| OpenCode, Kilo Code | every prompt, one signed record per session: the plugin keeps the hook's text and pushes it into the system context of each model request (OpenCode 2.x's `context` hook; `experimental.chat.system.transform` in Kilo and, by its plugin API, OpenCode 1.x, which hasn't been run), as it isn't kept in the transcript; the text reaches the model only (nothing in the app shows it to you), and what you see is its signed `tracekit:notice` record | Tracekit's plugin reads the hook's `additionalContext` |
 | Cursor | each `sessionStart` (its `beforeSubmitPrompt` takes no context) | `additional_context` |
 | gptme | a new conversation's session start (`SESSION_START`, whose documented example yields a pinned system `Message`); none when the conversation is resumed, as gptme gives a hook's session-start messages to a new conversation only | Tracekit's gptme plugin reads the hook's `additionalContext` and yields that `Message` |
 
@@ -776,8 +788,6 @@ The other apps get none, each for the reason found in its own documentation or s
 | Cline | not documented: its hooks page defers to the SDK plugins, whose `beforeRun` returns `appendContext`; no prompt or task-start output is given |
 | Crush | `context` is documented for its tool events (`PreToolUse`, `PostToolUse`, `PostToolUseFailure`) only; its `SessionStart`, the one other event Tracekit hooks, isn't documented as taking it |
 | goose | not documented: its hooks are observation-only except the blocking of a tool call or a stop |
-| OpenCode | documented but not one we can use as is: the hook Tracekit registers, `prompt`, adds context only by rewriting the person's own message text, and the system-prompt `context` hook isn't one Tracekit registers |
-| Kilo Code | documented (`chat.message`, `experimental.chat.system.transform`) but not events Tracekit's Kilo plugin registers (it registers the tool hooks) |
 | jcode | `session_start`, the one non-tool event Tracekit hooks, is documented as an observer whose output isn't returned to the model (docs/HOOKS.md in its repository); context is documented only for `pre_tool` and `post_tool_feedback`, tool events |
 
 ### Hooks name their event

@@ -37,7 +37,7 @@ export { MAX_ENTRIES, MAX_ENTRY, MAX_TOTAL, Unusable, readZip } from "./zip.js";
 export { StrictJSONError, canonicalize, strictParse, strictParseBytes } from "./jcs.js";
 
 /** This verifier's release (the package's). */
-export const VERSION = "1.8.1";
+export const VERSION = "1.8.2";
 /** The newest bundle format version this verifier reads: the reference's VERSIONS' newest row (tracekit/bundle_v2.py),
  * or VERSION when later (tracekit/verify/v2.py READS); a bundle needing a later one is UNVERIFIABLE. */
 export const READS = "1.9.0";
@@ -53,6 +53,7 @@ const MAX_LINES = MAX_ENTRY / MIN_RECORD;   // per JSON lines file
 const CLASSES = ["public", "customer", "tracekit", "operator"];
 const KEY_TYPES = ["signer.epoch", "key.retire"];
 const ZERO_HASH = "sha256:" + "0".repeat(64);
+const SIGNER_RUN = "tracekit/signer";   // a tenant's run of signer records, which holds no run.registered (§3)
 const MATRIX = ["model_calls", "tool_calls", "network", "processes", "services"];
 const COVERED = ["none", "reported", "observed", "enforced"];   // weakest first
 const SEVERITIES = ["critical", "high", "medium", "low", "info"];   // a signed finding's, worst first
@@ -491,18 +492,22 @@ async function check(rep: Report, manifest: J, files: Map<string, Uint8Array>, t
         break;
       }
       const end = Math.min(records.length, start + RECORD_BATCH);
-      const chainErrs: (string | null)[] = [], tasks: Promise<void>[] = [], probs: string[][] = [], errs: unknown[] = [];
+      const chainErrs: string[][] = [], tasks: Promise<void>[] = [], probs: string[][] = [], errs: unknown[] = [];
       let syncErr: unknown = NO_ERR;
       for (let i = start; i < end; i++) {
         const r = records[i], prev = i ? records[i - 1] : null;
-        let chainErr: string | null = null;
+        const chainErr: string[] = [];
         try {
           const e = at(r, "event");   // its link to the one before first: it costs nothing
           if (!same(get(e, "run_seq"), i) || !same(get(e, "run_prev_hash"), prev ? at(prev, "hash") : ZERO_HASH)
               || !same([get(e, "tenant"), get(e, "run_id")], [get(head, "tenant"), get(head, "run_id")])
               || prev && (num(at(e, "seq")) <= num(at(at(prev, "event"), "seq")) || get(prev.event, "type") === "run.final"))
-            chainErr = `run ${repr(cut(str(get(head, "run_id")), 200))} run_seq ${i} (seq ${repr(get(e, "seq"))}) does not `
-              + "continue the run";
+            chainErr.push(`run ${repr(cut(str(get(head, "run_id")), 200))} run_seq ${i} (seq ${repr(get(e, "seq"))}) does not `
+              + "continue the run");
+          const first = i === 0 && get(head, "run_id") !== SIGNER_RUN;   // §3: a run's one run.registered is its first
+          if ((get(e, "type") === "run.registered") !== first)            // record; a run tracekit/signer holds none
+            chainErr.push(`run ${repr(cut(str(get(head, "run_id")), 200))} run_seq ${i} (seq ${repr(get(e, "seq"))}) is `
+              + (first ? "not its run.registered" : i ? "a run.registered after its first record" : "a run.registered in a signer run"));
           const kmap = keysAtMap(num(at(e, "seq")));
           const recProblems: string[] = [];
           const idx = tasks.length;
@@ -780,6 +785,7 @@ function checkOpenshellPolicy(rep: Report, events: J[]) {
 const WS_OPS = ["created", "modified", "deleted"];
 const MAX_WORKSPACE_CHANGES = 200;   // the changes one workspace.effect record lists; `more` counts the rest
 const WS_ID = /^[A-Za-z0-9._:-]{1,128}$/u, WS_COMMIT = /^hmac-sha256:[0-9a-f]{64}$/u;
+const WS_HEAD = /^(?:[0-9a-f]{40}|\(initial\))$/u;   // the repository HEAD the hook's look saw (optional)
 const wsInt = (v: J): boolean => typeof v === "number" && Number.isInteger(v) && v >= 0;
 
 /**
@@ -794,7 +800,8 @@ function workspaceShape(e: J): J[] | null {
     && typeof get(d, "tool_call_id") === "string" && WS_ID.test(d.tool_call_id) && get(d, "source") === "hook"
     && (get(d, "scan") === "git" || get(d, "scan") === "walk") && Array.isArray(get(d, "changes"))
     && d.changes.length <= MAX_WORKSPACE_CHANGES && typeof get(d, "salt_id") === "string"
-    && typeof get(d, "truncated") === "boolean" && wsInt(get(d, "more")) && wsInt(get(d, "elapsed_ms")))) return null;
+    && typeof get(d, "truncated") === "boolean" && wsInt(get(d, "more")) && wsInt(get(d, "elapsed_ms"))
+    && (!("head" in d) || typeof d.head === "string" && WS_HEAD.test(d.head)))) return null;
   for (const c of d.changes as J[]) {
     if (!(isObj(c) && Object.keys(c).every((k) => ["op", "path_commitment", "size", "digest_commitment"].includes(k))
       && WS_OPS.includes(get(c, "op") as string) && typeof get(c, "path_commitment") === "string"
@@ -2238,8 +2245,9 @@ async function checkRunSet(rep: Report, rs: J, jsonl: (n: string) => J[], file: 
     await checkRecord(r, problems);
     pointed.push(r);
     if (type === "run.registered" || type === "run.final") targets.add(await runName(at(e, "tenant"), e.run_id));
-    if (type === "run.registered") {
+    if (type === "run.registered") {   // one per run: a second is a second run under its name, which counting by name hides
       tenant = e.tenant;
+      if (registered.has(e.run_id)) problems.push(`a second run.registered for run ${repr(cut(e.run_id, 200))} (seq ${seq})`);
       registered.set(e.run_id, r);
     } else if (type === "run.final") {
       tenant = e.tenant;
@@ -2258,6 +2266,11 @@ async function checkRunSet(rep: Report, rs: J, jsonl: (n: string) => J[], file: 
         || registered.has(runId) && at(recs[0], "hash") !== at(registered.get(runId), "hash"))
       problems.push(`run ${repr(cut(runId, 200))} is final in the range but its records are not in the bundle`);
   }
+  for (const [runId, reg] of registered) {   // an open run in the bundle starts with its run.registered in the range
+    const recs = runs.get(await runName(tenant, runId));
+    if (!finals.has(runId) && recs?.length && at(recs[0], "hash") !== at(reg, "hash"))
+      problems.push(`run ${repr(cut(runId, 200))} is registered in the range by a record that is not its first`);
+  }
   if ([...runs.values()].some((rs) => !same(get(at(rs[0], "event"), "tenant"), tenant)))
     problems.push("a run in the bundle is not of the run-set's tenant");
   const untargeted = [...runs.keys()].filter((n) => !targets.has(n)).length;
@@ -2270,6 +2283,9 @@ async function checkRunSet(rep: Report, rs: J, jsonl: (n: string) => J[], file: 
   rep.check("run-set", !problems.length, !problems.length ? `COMPLETE, ${span}${named} (${registered.size} runs registered, `
     + `${finals.size} final, ${open} open` + (gaps.size ? `; tenant-level gaps: ${counted}` : "") + ")" : `INCOMPLETE, ${span}`,
   problems);
+  // a run registered before the range has its run.registered leaf there, which no line here checks
+  if (lo > 0) rep.check("run-set", false, "registrations before the range aren't checked",
+    ["check a run-set from 0 or run `tracekit monitor`"], true);
   if (gaps.size) rep.check("tenant-level gaps", false, `${[...gaps.values()].reduce((a, b) => a + b, 0)} in the range: ${counted}`,
     [], true);
   rep.check("log tail", truthy(closed), truthy(closed) ? `none: log.closed at seq ${str(closed.seq)} is the last record`

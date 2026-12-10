@@ -6,6 +6,8 @@ import io
 import json
 import os
 import re
+import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -13,6 +15,7 @@ import tempfile
 import time
 import unittest
 from unittest import mock
+from xml.etree import ElementTree
 
 import pytest
 
@@ -20,6 +23,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from factories import machine_scale, wait_for  # noqa: E402
 from test_signer_service import tmpdir  # noqa: E402
+from test_system_install import ActionInputs  # noqa: E402
 from tracekit import cli, proof, tailer, view  # noqa: E402
 from tracekit.identity.base import CallerIdentity  # noqa: E402
 from tracekit.integrations import claude_code  # noqa: E402
@@ -29,6 +33,7 @@ from tracekit.verify import v2 as verify_v2  # noqa: E402
 from tracekit.why.signed import EvidenceAlert  # noqa: E402
 
 
+NOT_GIVEN = object()
 POLICY = """description: proof test
 deny:
   - {id: T-DENY-RM, tool: rm, pattern: '^', reason: deleting files}
@@ -118,6 +123,7 @@ class ProofTest(unittest.TestCase):
             "policy": os.path.join(self.root, "policy.yaml"),
             **svc.dev_content(),
         }
+        self.head = None   # the repository HEAD a session's workspace looks saw: the base of the last repo made
         self.service = svc.open_service(self.cfg)
         self.addCleanup(self.service.close)
         for srv in svc.serve(self.cfg, self.service):
@@ -146,8 +152,14 @@ class ProofTest(unittest.TestCase):
                 r.close()
         self.assertTrue(wait_for(ready, 5.0), f"run {run_id} did not finalize/checkpoint")
 
-    def _record_session(self, prompt=None, steps=(), final_text=None, close=True, agent="claude-code"):
-        """Record a Claude Code-style v2 run with optional prompt, tool steps, workspace effects, and final message."""
+    def _record_session(self, prompt=None, steps=(), final_text=None, close=True, agent="claude-code", head=NOT_GIVEN):
+        """Record a Claude Code-style v2 run with optional prompt, tool steps, workspace effects, and final message.
+        `head`: the repository HEAD each workspace look saw (default: `self.head`, the base commit of the last repository
+        a test made; a step's own `head` wins; None: the look says none)."""
+        if isinstance(head, str) and steps and not any(s.get("workspace") for s in steps):
+            # a session that says where it worked changed a file there: its last step carries the look
+            steps = [*steps[:-1], {**steps[-1], "workspace": [_ws_change("modified", "x.py")]}]
+        head = self.head if head is NOT_GIVEN else head
         run = self.client.run(agent=agent)
         send, sent = tailer._Sender(run, lambda: self.client.call("status")), []
         cwd = "/workspace/demo-calc"
@@ -185,9 +197,10 @@ class ProofTest(unittest.TestCase):
                 res_payload = step["result"] if "result" in step else {"stdout": out_text, "exit_code": 0 if ok else 1}
                 run.complete(tid, status="ok" if ok else "error", result=res_payload)
                 if step.get("workspace"):
+                    seen = step.get("head", head)
                     run.call("observe_workspace", tool_call_id=tid, scan="git",
                              changes=step["workspace"], more=step.get("ws_more", 0),
-                             truncated=step.get("ws_truncated", False), elapsed_ms=3)
+                             truncated=step.get("ws_truncated", False), elapsed_ms=3, **({"head": seen} if seen else {}))
                 if step.get("gateway_request_stdout"):
                     req_body = {"messages": [{"role": "user", "content": [
                         {"type": "tool_result", "tool_use_id": tid, "content": step["gateway_request_stdout"],
@@ -348,7 +361,7 @@ class ProofTest(unittest.TestCase):
         md = proof.markdown(doc)
         self.assertIn("**Asked:** not shown (no retained content)", md)
         self.assertIn("arguments not shown — no retained content", md)
-        self.assertIn("names kept privately — no retained content", md)
+        self.assertIn("names not shown — no retained content", md)
         self.assertIn("**Checks:** Not available (no retained content", md)
         self.assertIn("**Said against did:** Could not check claims (no retained content).", md)
         self.assertNotIn("No claim contradicted the record", md)
@@ -427,6 +440,7 @@ class ProofTest(unittest.TestCase):
             steps=[
                 {"tool": "Bash", "args": {"command": "pytest -q"}, "ok": False, "stdout": "1 failed"},
                 {"tool": "Bash",
+                 # agent-flow:allow-secret (an inert redaction fixture)
                  "args": {"command": f"DATABASE_URL=postgres://app:{DB_PASS}@db.example:5432/app pytest -q"},
                  "ok": True, "stdout": "2 passed"},
             ],
@@ -521,9 +535,10 @@ class ProofTest(unittest.TestCase):
             self.assertNotIn("<user>", text)
             self.assertNotIn(SECRET, text)
             self.assertNotIn(SECRET_B, text)
-        # Only your own qualifying home prints as `~`; every other path prints as recorded and stays separate.
+        # Any person's home prefix (`/Users/<name>/`, `/home/<name>/`) prints as `~`; no other path changes.
         self.assertIn("~/repo/app.py", md)
-        self.assertIn("/Users/alice/work/calc.py", md)
+        self.assertIn("~/work/calc.py", md)
+        self.assertNotIn("/Users/alice", md)
         self.assertIn("`rm -rf ~`", md)
         self.assertIn("`rm -rf /home/*`", md)
         self.assertIn("`rm -rf /Users/Shared/build`", md)
@@ -538,9 +553,9 @@ class ProofTest(unittest.TestCase):
         })
         # Workspace file list is keyed by recorded path (distinct users and distinct redacted paths stay separate).
         ws_paths = [f["path"] for f in doc["runs"][0]["workspace"]["files"]]
-        self.assertEqual(ws_paths, [
-            "/home/bob/app.py",
-            "/home/alice/app.py",
+        self.assertEqual(ws_paths, [   # each shows as `~/app.py`, and they stay two entries
+            "~/app.py",
+            "~/app.py",
             "tmp/[REDACTED:github_token].txt",
             "tmp/[REDACTED:github_token].txt",
         ])
@@ -879,6 +894,10 @@ class ProofTest(unittest.TestCase):
         self.assertNotIn("No claim contradicted the record", md)
 
     def test_pending_run_both_no_checkpoint_and_uncovered_after_earlier_checkpoint(self):
+        # only this test's own checkpoint() writes a note: the background one (every 0.05 s here) covered run 2 under load
+        p = mock.patch.object(svc.SignerService, "_checkpoint_loop", lambda self: None)
+        p.start()
+        self.addCleanup(p.stop)
         # Case A: store with NO checkpoint at all (cp is None).
         d_none = os.path.join(self.root, "pending-none")
         s_none = svc.SignerService(d_none)
@@ -1015,7 +1034,7 @@ class ProofTest(unittest.TestCase):
         # --out with multiple --run ids fails cleanly.
         code_multi, _, err_multi = _run_cli(["proof", "--data-dir", self.cfg["data_dir"],
                                              "--run", r1, "--run", r2, "--out", out_tkb])
-        self.assertEqual(code_multi, 1)
+        self.assertEqual(code_multi, 2)
         self.assertIn("--out writes one bundle", err_multi)
 
         # --json emits valid JSON without absolute local paths in source or bundle.
@@ -1029,7 +1048,7 @@ class ProofTest(unittest.TestCase):
 
         # Unknown --run fails cleanly.
         code_bad, _, err_bad = _run_cli(["proof", "--data-dir", self.cfg["data_dir"], "--run", "nonexistent-id"])
-        self.assertEqual(code_bad, 1)
+        self.assertEqual(code_bad, 2)
         self.assertIn("not found", err_bad)
 
     def test_cli_help_and_experimental_banner(self):
@@ -1055,6 +1074,7 @@ class ProofTest(unittest.TestCase):
             f.write("def add(a, b):\n    return a - b\n")
         git("add", "calc.py")
         git("commit", "-m", "Initial demo calc")
+        self.head = git("rev-parse", "HEAD")   # sessions made now saw this commit
         return repo, git
 
     def test_commits_single_match_short_and_full_sha_and_bundle_export(self):
@@ -1067,6 +1087,7 @@ class ProofTest(unittest.TestCase):
             final_text="Done.",
         )
         rid = self._record_session(
+            head=full_sha,   # the look after its commit saw that commit
             prompt="Fix add() in calc.py.",
             steps=[
                 {"tool": "Edit", "args": {"file_path": "calc.py"},
@@ -1115,6 +1136,7 @@ class ProofTest(unittest.TestCase):
         # Cover all retained output paths: privacy.content(..., "full") envelope in tool.result,
         # digest-only tool.result + gateway request tool_result, and digest-only tool.result + tailer request line.
         rid = self._record_session(
+            head=sha3,
             prompt="Make three commits.",
             steps=[
                 {"tool": "Bash", "args": {"command": "git commit -m 'First'"},
@@ -1147,11 +1169,12 @@ class ProofTest(unittest.TestCase):
             f.write("BASE = 1\n")
         git("add", "base_only.py")
         git("commit", "-m", "Add base_only.py")
+        base_sha = git("rev-parse", "HEAD")   # what feat/calc is based on
 
         # Feature branch modifies calc.py only.
         git("checkout", "-b", "feat/calc")
         with open(os.path.join(repo, "calc.py"), "w", encoding="utf-8") as f:
-            f.write("def add(a, b):\n    return a + b\n")
+            f.write("x")   # what _ws_change's digest stands for
         git("add", "calc.py")
         feat_out = git("commit", "-m", "Fix add()")
         sha_feat = git("rev-parse", "HEAD")
@@ -1162,9 +1185,11 @@ class ProofTest(unittest.TestCase):
             f.write("BASE = 2\n")
         git("add", "base_only.py")
         main_out = git("commit", "-m", "Advance main")
+        sha_main = git("rev-parse", "HEAD")
         git("checkout", "feat/calc")
 
         rid_main = self._record_session(
+            head=sha_main,   # its looks saw main's own new commit, which is no part of feat/calc
             prompt="Advance base_only.py on main.",
             steps=[
                 {"tool": "Edit", "args": {"file_path": "base_only.py"},
@@ -1175,6 +1200,7 @@ class ProofTest(unittest.TestCase):
             final_text="Advanced main.",
         )
         rid_feat = self._record_session(
+            head=base_sha,
             prompt="Fix calc.py on feat/calc.",
             steps=[
                 {"tool": "Edit", "args": {"file_path": "calc.py"},
@@ -1195,17 +1221,13 @@ class ProofTest(unittest.TestCase):
         self.assertEqual(doc["runs"][0]["run_id"], rid_feat)
         self.assertEqual(doc["runs"][0]["matched_commits"], [sha_feat])
 
-        # Amend feat/calc (simulating manual rebase/squash) -> 0 matches; overlap hints use merge-base diff
-        # (main...feat/calc) so only rid_feat (calc.py) is hinted, NOT rid_main (base_only.py).
+        # Amend feat/calc (simulating manual rebase/squash) -> 0 commit matches; the link falls back to the signed
+        # workspace effects over the merge-base diff (main...feat/calc): rid_feat (calc.py) only, NOT rid_main.
         git("commit", "--amend", "-m", "Fix add() (rebased)")
-        with self.assertRaises(ValueError) as ctx:
-            proof.build(self.cfg, commits=["main..feat/calc"], repo_dir=repo, connect=self._connect)
-        msg = str(ctx.exception)
-        self.assertIn("no verified run matched", msg)
-        self.assertIn(rid_feat, msg)
-        self.assertIn("calc.py", msg)
-        self.assertNotIn(rid_main, msg)
-        self.assertNotIn("base_only.py", msg)
+        doc = proof.build(self.cfg, commits=["main..feat/calc"], repo_dir=repo, connect=self._connect)
+        self.assertEqual([r["run_id"] for r in doc["runs"]], [rid_feat])
+        self.assertNotEqual(rid_main, rid_feat)
+        self.assertEqual(doc["match"]["by"], "position")
 
         # Empty git range fails closed.
         with self.assertRaises(ValueError) as ctx_empty:
@@ -1225,6 +1247,7 @@ class ProofTest(unittest.TestCase):
         rids = []
         for sha, stdout in cases:
             rid = self._record_session(
+                head=sha,
                 prompt=f"Commit {sha[:7]}.",
                 steps=[{"tool": "Bash", "args": {"command": "git commit -m 'msg'"}, "stdout": stdout}],
                 final_text="Committed.",
@@ -1239,12 +1262,14 @@ class ProofTest(unittest.TestCase):
         sha_x = "aaaa1111234567890abcdef1234567890abcdef1"
         sha_y = "bbbb2222234567890abcdef1234567890abcdef2"
         rid_x = self._record_session(
+            head=sha_x,
             prompt="Commit X.",
             steps=[{"tool": "Bash", "args": {"command": "git commit -m 'Commit X'"},
                     "stdout": f"[feat/xy {sha_x[:7]}] Commit X\n 1 file changed"}],
             final_text="Committed X.",
         )
-        self._record_session(
+        self._record_session(   # a run that names a commit its looks never saw (they saw another place) links nothing
+            head="d" * 40,
             prompt="Open commit Y.",
             steps=[{"tool": "Bash", "args": {"command": "git commit -m 'Commit Y'"},
                     "stdout": f"[feat/xy {sha_y[:7]}] Commit Y\n 1 file changed"}],
@@ -1252,17 +1277,18 @@ class ProofTest(unittest.TestCase):
         )
         with mock.patch.object(proof, "signer_config", return_value=self.cfg), \
              mock.patch.object(proof.report, "running", self._connect):
-            code, out, err = _run_cli(["proof", "--commits", f"{sha_x},{sha_y}"])
+            code, out, err = _run_cli(["proof", "--commits", f"{sha_x},{sha_y}", "--fail-on", "never"])
         self.assertEqual(code, 0, err)
         self.assertIn(rid_x[:12], out)
         self.assertIn("1 of 2 PR commits", out)
         self.assertIn(f"- Matched 1 of 2 PR commits; not matched by any scanned run: `{sha_y}`", out)
-        self.assertIn("1 open run skipped (pass --open to include)", err)
+        self.assertNotIn("open run skipped", err)   # an open run is scanned like any: placed by its looks or not
 
         # Also check stderr reports open, capped, and unreadable-vault caveats on a single match.
         rid_old = self._record_session(prompt="Old filler.", steps=[{"tool": "Read", "args": {"file_path": "a.py"}}])
         rid_unreadable = self._record_session(prompt="Unreadable vault run.", steps=[{"tool": "Read", "args": {"file_path": "b.py"}}])
         rid_hit = self._record_session(
+            head=sha_x,
             prompt="Newest commit X2.",
             steps=[{"tool": "Bash", "args": {"command": "git commit -m 'X2'"},
                     "stdout": f"[feat/x2 {sha_x[:7]}] X2"}],
@@ -1270,32 +1296,32 @@ class ProofTest(unittest.TestCase):
         self._record_session(prompt="Newest open run.", steps=[{"tool": "Read", "args": {"file_path": "c.py"}}], close=False)
         real_read = proof._read_vault
 
-        def fake_read(records, connect):
+        def fake_read(records, connect, salts=None):
             if records and records[0]["event"]["run_id"] == rid_unreadable:
                 return {}, {}, "refused", "denied"
-            return real_read(records, connect)
+            return real_read(records, connect, salts)
 
         notes = []
         with mock.patch.object(proof, "_read_vault", side_effect=fake_read):
-            doc = proof.build(self.cfg, commits=[sha_x], connect=self._connect, max_scan_runs=2, wait_s=0.05, say=notes.append)
+            doc = proof.build(self.cfg, commits=[sha_x], connect=self._connect, max_scan_runs=3, wait_s=0.05, say=notes.append)
         self.assertEqual(doc["runs"][0]["run_id"], rid_hit)
         self.assertNotEqual(rid_old, rid_hit)
         joined = " ".join(notes)
-        self.assertIn("1 open run skipped", joined)
-        self.assertIn("scan stopped at 2 newest eligible runs", joined)
+        self.assertIn("scan stopped at 3 newest eligible runs", joined)
         self.assertIn("1 verified run had unreadable vault content", joined)
-        self.assertEqual(doc["match"]["scan"]["skipped_open"], 1)
         self.assertTrue(doc["match"]["scan"]["capped"])
         self.assertEqual(doc["match"]["scan"]["vault_unreadable"], 1)
 
     def test_verification_failure_during_scan_refuses_even_when_another_run_matches(self):
         sha = "cafebabe1234567890abcdef1234567890abcdef"
         rid_other = self._record_session(
+            head=sha,
             prompt="Other run naming same commit.",
             steps=[{"tool": "Bash", "args": {"command": "git commit -m 'other'"},
                     "stdout": f"[main {sha[:7]}] other"}],
         )
         rid_tampered = self._record_session(
+            head=sha,
             prompt="Real run (later fails verification).",
             steps=[{"tool": "Bash", "args": {"command": "git commit -m 'real'"},
                     "stdout": f"[main {sha[:7]}] real"}],
@@ -1321,6 +1347,7 @@ class ProofTest(unittest.TestCase):
     def test_uncovered_run_is_counted_separately_from_verification_failures(self):
         sha = "77777771234567890abcdef1234567890abcdef7"
         rid_ok = self._record_session(
+            head=sha,
             prompt="Covered commit run.",
             steps=[{"tool": "Bash", "args": {"command": "git commit -m 'ok'"},
                     "stdout": f"[main {sha[:7]}] ok"}],
@@ -1348,16 +1375,40 @@ class ProofTest(unittest.TestCase):
         self.assertEqual(doc["match"]["scan"]["skipped_uncovered"], 1)
         self.assertIn("1 uncovered run skipped", " ".join(notes))
 
+    def test_a_session_with_no_checkpoint_yet_is_told_to_finish_only_when_it_is_open(self):
+        sha = "77777771234567890abcdef1234567890abcdef7"
+        real_reader = view.reader
+
+        def reader_with_no_cp(cfg):
+            rd = real_reader(cfg)
+            rd.checkpoint_latest = lambda: None
+            return rd
+
+        for close, said in ((True, "a closed run is waiting for its checkpoint: wait a few seconds and rerun"),
+                            (False, "the run is still open: finish the session first")):   # the store then holds both
+            with self.subTest(close=close):
+                self._record_session(prompt="The session writing its own packet.", close=close, steps=[
+                    {"tool": "Bash", "args": {"command": "git commit -m 'ok'"}, "stdout": f"[main {sha[:7]}] ok"}],
+                    head=sha)
+                with mock.patch.object(view, "reader", side_effect=reader_with_no_cp), \
+                        self.assertRaises(ValueError) as ctx:
+                    proof.build(self.cfg, commits=[sha], connect=self._connect)
+                self.assertIn(said, str(ctx.exception))
+                if close:
+                    self.assertNotIn("finish the session first", str(ctx.exception))
+
     def test_multiple_matching_runs_fail_closed_with_ordered_run_flags(self):
         sha1 = "1234567890abcdef1234567890abcdef12345678"
         sha2 = "fedcba0987654321fedcba0987654321fedcba09"
         r1 = self._record_session(
+            head=sha1,
             prompt="First half of PR.",
             steps=[{"tool": "Bash", "args": {"command": "git commit -m 'Part 1'"},
                     "stdout": f"[feat/multi {sha1[:7]}] Part 1\n 1 file changed"}],
             final_text="Committed part 1.",
         )
         r2 = self._record_session(
+            head=sha2,
             prompt="Second half of PR.",
             steps=[{"tool": "Bash", "args": {"command": "git commit -m 'Part 2'"},
                     "stdout": f"[feat/multi {sha2[:7]}] Part 2\n 1 file changed"}],
@@ -1366,7 +1417,7 @@ class ProofTest(unittest.TestCase):
         with mock.patch.object(proof, "signer_config", return_value=self.cfg), \
              mock.patch.object(proof.report, "running", self._connect):
             code, out, err = _run_cli(["proof", "--commits", sha1, "--commits", sha2])
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 2)
         self.assertEqual(out, "")
         self.assertIn("2 verified runs matched", err)
         self.assertIn("refusing to guess", err)
@@ -1379,6 +1430,7 @@ class ProofTest(unittest.TestCase):
 
     def test_zero_matches_ranks_top_three_workspace_overlaps_without_false_suffix_hits(self):
         repo, git = self._init_git_repo()
+        self.head = None   # these sessions' looks say nothing of where they worked: path overlap is only a hint
         git("checkout", "-b", "feat/overlap")
         os.makedirs(os.path.join(repo, "src"), exist_ok=True)
         os.makedirs(os.path.join(repo, "tests"), exist_ok=True)
@@ -1409,8 +1461,8 @@ class ProofTest(unittest.TestCase):
         rid_best_2 = self._record_session(
             prompt="Overlap 2 files.",
             steps=[{"tool": "Edit", "args": {"file_path": "calc.py"},
-                    "workspace": [_ws_change("modified", "/workspace/repo/src/calc.py"),
-                                  _ws_change("modified", "/workspace/repo/tests/test_calc.py")]}],
+                    "workspace": [_ws_change("modified", "src/calc.py"),
+                                  _ws_change("modified", "tests/test_calc.py")]}],
         )
         rid_mid_1 = self._record_session(
             prompt="Overlap 1 mid.",
@@ -1448,41 +1500,41 @@ class ProofTest(unittest.TestCase):
             "git revert abc1234",
         ):
             self._record_session(
+                head=target,
                 prompt=f"Non-matching: {cmd[:24]}",
                 steps=[{"tool": "Bash", "args": {"command": cmd},
                         "stdout": f"[main {target[:7]}] fake"}],
             )
         # 2. Failed git commit (ok=False).
         self._record_session(
+            head=target,
             prompt="Failed commit.",
             steps=[{"tool": "Bash", "args": {"command": "git commit -m 'fail'"},
                     "ok": False, "stdout": f"[main {target[:7]}] fail"}],
         )
         # 3. Redacted git commit args (SECRET triggers signer redaction -> opened=False).
         self._record_session(
+            head=target,
             prompt="Redacted commit.",
             steps=[{"tool": "Bash", "args": {"command": f"git commit -m 'token {SECRET}'"},
                     "stdout": f"[main {target[:7]}] redacted"}],
         )
-        # 4. Open run with a real commit: skipped by default, matched only with --open.
+        # 4. Open run with a real commit: scanned like any run (a packet from it is refused, not its card).
         rid_open = self._record_session(
+            head=target,
             prompt="Open commit run.",
             steps=[{"tool": "Bash", "args": {"command": "git commit -m 'open'"},
                     "stdout": f"[main {target[:7]}] open"}],
             close=False,
         )
-        with self.assertRaises(ValueError) as ctx:
-            proof.build(self.cfg, commits=[target], connect=self._connect, wait_s=0.05)
-        self.assertIn("no verified run matched", str(ctx.exception))
-        self.assertIn("1 open run skipped", str(ctx.exception))
-
-        doc_open = proof.build(self.cfg, commits=[target], include_open=True, connect=self._connect)
+        doc_open = proof.build(self.cfg, commits=[target], connect=self._connect, wait_s=0.05)
         self.assertEqual(doc_open["runs"][0]["run_id"], rid_open)
         self.assertEqual(doc_open["runs"][0]["matched_commits"], [target])
 
     def test_commit_matching_rejects_vaultless_modes_and_stops_run_state_at_scan_cap(self):
         sha = "55555551234567890abcdef1234567890abcdef1"
         rid_old = self._record_session(
+            head=sha,
             prompt="Older commit run.",
             steps=[{"tool": "Bash", "args": {"command": "git commit -m 'old'"},
                     "stdout": f"[main {sha[:7]}] old"}],
@@ -1492,7 +1544,7 @@ class ProofTest(unittest.TestCase):
 
         # --data-dir refuses commit matching immediately (no content vault).
         code, out, err = _run_cli(["proof", "--data-dir", self.cfg["data_dir"], "--commits", sha])
-        self.assertEqual((code, out), (1, ""))
+        self.assertEqual((code, out), (2, ""))
         self.assertIn("cannot match commits without retained content", err)
 
         # --pr flag was removed so tracekit proof makes zero network requests.
@@ -1505,16 +1557,1333 @@ class ProofTest(unittest.TestCase):
             proof.build(self.cfg, commits=[sha], connect=lambda: (_ for _ in ()).throw(OSError("down")))
         self.assertIn("dev signer content vault is unavailable", str(ctx_unavail.exception))
 
-        # _run_state pass stops once max_scan_runs (2) eligible runs are found instead of reading all 5 runs.
-        with mock.patch.object(cli, "_run_state", wraps=cli._run_state) as m_state:
-            with self.assertRaises(ValueError) as ctx_cap:
-                proof.build(self.cfg, commits=[sha], connect=self._connect, max_scan_runs=2)
+        # the scan stops at max_scan_runs (2) newest runs instead of reading all 5.
+        with self.assertRaises(ValueError) as ctx_cap:
+            proof.build(self.cfg, commits=[sha], connect=self._connect, max_scan_runs=2)
         self.assertIn("cap 2", str(ctx_cap.exception))
-        # 1 call in cli.recent_runs (newest run is final) + 2 calls in _match_runs_by_commits (stopped at cap 2).
-        self.assertEqual(m_state.call_count, 3)
 
         doc = proof.build(self.cfg, commits=[sha], connect=self._connect, max_scan_runs=10)
         self.assertEqual(doc["runs"][0]["run_id"], rid_old)
+
+    def _pr(self, *files):
+        """A repo whose branch feat/pr changes `files` over main: (repo, range, tip sha)."""
+        repo, git = self._init_git_repo()
+        git("checkout", "-b", "feat/pr")
+        for name in files:
+            with open(os.path.join(repo, name), "w", encoding="utf-8") as f:
+                f.write("x")   # what _ws_change's digest stands for
+            git("add", name)
+        git("commit", "-m", "Change files")
+        return repo, "main..feat/pr", git("rev-parse", "HEAD")
+
+    def _pr_steps(self, sha, middle):
+        return [*middle, {"tool": "Bash", "args": {"command": "git commit -m 'Change files'"},
+                          "stdout": f"[feat/pr {sha[:7]}] Change files"}]
+
+    def _findings(self, doc):
+        return {f["id"]: f for f in doc["findings"]}
+
+    def test_findings_are_graded_from_signed_records_with_their_seqs(self):
+        repo, rng, sha = self._pr("calc.py", "test_calc.py")
+        steps = self._pr_steps(sha, self._happy_steps()[:-1])
+        rid = self._record_session(prompt="Fix add() in calc.py so test_calc.py passes.", steps=steps,
+                                   final_text="Fixed.")
+        doc = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect)
+        f = self._findings(doc)
+        self.assertEqual([x["id"] for x in doc["findings"]], ["ask", "scope", "tests", "people", "record", "policy"])
+        for x in doc["findings"]:
+            self.assertIn(x["status"], ("present", "partial", "missing", "inconclusive"))
+            self.assertIn(x["confidence"], ("high", "medium", "low"))
+        self.assertEqual((f["ask"]["status"], f["ask"]["confidence"]), ("present", "high"))
+        self.assertEqual((f["scope"]["status"], f["scope"]["confidence"]), ("present", "high"))
+        self.assertEqual(f["scope"]["unwritten"], [])
+        self.assertEqual((f["tests"]["status"], f["tests"]["last"]), ("present", {"test": "passed", "lint": "passed"}))
+        self.assertEqual(f["people"]["status"], "present")
+        self.assertEqual((f["record"]["status"], f["policy"]["status"]), ("present", "present"))
+        # each finding names the signed records it rests on: the check runs are policy decisions of this run
+        r = view.reader(self.cfg)
+        try:
+            by_seq = {x["event"]["run_seq"]: x["event"] for x in r.iter_run("default", rid)}
+        finally:
+            r.close()
+        for seq in f["tests"]["seqs"][rid]:
+            self.assertEqual(by_seq[seq]["type"], "policy.decision")
+        for seq in f["ask"]["seqs"][rid]:
+            self.assertEqual(by_seq[seq]["type"], "input.observed")
+        md = proof.markdown(doc)
+        self.assertIn("**Findings**", md)
+        self.assertIn("- **Tests** — present · high:", md)
+        self.assertEqual(md.splitlines()[1].count("author-side summary"), 1)
+
+    def test_scope_lists_pr_files_no_run_wrote_and_files_written_outside_the_pr(self):
+        repo, rng, sha = self._pr("calc.py", "docs.md")
+        steps = self._pr_steps(sha, [
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Edit", "args": {"file_path": "notes.txt"}, "workspace": [_ws_change("created", "notes.txt")]},
+        ])
+        self._record_session(prompt="Fix calc.py.", steps=steps, final_text="Done.")
+        scope = self._findings(proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect))["scope"]
+        self.assertEqual((scope["status"], scope["unwritten"], scope["outside"]), ("partial", ["docs.md"], ["notes.txt"]))
+
+    def test_scope_is_missing_when_no_run_wrote_any_file_the_pr_changed(self):
+        repo, rng, sha = self._pr("other.py")
+        rid = self._record_session(prompt="Fix calc.py.", steps=self._pr_steps(sha, [
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]}]),
+            final_text="Done.")
+        with self.assertRaises(ValueError):   # at the PR's base, but wrote none of its files: not linked on its own
+            proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect)
+        scope = self._findings(proof.build(self.cfg, run_ids=[rid], commits=[rng], repo_dir=repo,
+                                           connect=self._connect))["scope"]
+        self.assertEqual((scope["status"], scope["unwritten"]), ("missing", ["other.py"]))
+
+    def test_runs_are_linked_by_signed_workspace_effects_when_no_run_names_the_commit(self):
+        repo, rng, _ = self._pr("calc.py", "test_calc.py")
+        a = self._record_session(prompt="Fix calc.py.", steps=[
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]}])
+        self._record_session(prompt="Unrelated.", head="f" * 40, steps=[   # another repository's session
+            {"tool": "Edit", "args": {"file_path": "other.py"}, "workspace": [_ws_change("modified", "other.py")]}])
+        b = self._record_session(prompt="Fix the test.", steps=[
+            {"tool": "Edit", "args": {"file_path": "t.py"}, "workspace": [_ws_change("modified", "test_calc.py")]}])
+        doc = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect)
+        self.assertEqual([r["run_id"] for r in doc["runs"]], [a, b])
+        self.assertEqual(doc["match"]["by"], "position")
+        self.assertEqual((doc["link"]["by"], doc["link"]["strength"]), ("position", "strong"))
+        f = self._findings(doc)
+        self.assertEqual((f["scope"]["status"], f["scope"]["unwritten"]), ("present", []))
+        self.assertTrue(f["record"]["summary"].endswith("; linked by position"), f["record"]["summary"])
+        # a run the author names, or the newest one, is a weak link: nothing ties it to the PR
+        for kw in ({"run_ids": [a]}, {}):
+            weak = proof.build(self.cfg, connect=self._connect, **kw)
+            self.assertEqual(weak["link"]["strength"], "weak")
+            self.assertTrue(self._findings(weak)["record"]["summary"].endswith("(weak)"))
+        self.assertEqual(proof.build(self.cfg, run_ids=[a], connect=self._connect)["link"]["by"], "run")
+
+    def test_a_run_that_wrote_other_content_than_the_pr_has_is_linked_by_position_with_no_scope(self):
+        # the run worked at this PR's base but wrote calc.py with other content than the PR's head holds: content grades
+        # Scope (the digest is a commitment), it never decides whose work this is
+        repo, rng, sha = self._pr("calc.py")
+        rid = self._record_session(prompt="Fix calc.py.", steps=[
+            {"tool": "Edit", "args": {"file_path": "calc.py"},
+             "workspace": [_ws_change("modified", "calc.py", b"something else")]}], final_text="Done.")
+        doc = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect)
+        self.assertEqual([r["run_id"] for r in doc["runs"]], [rid])
+        self.assertEqual((doc["link"]["by"], doc["link"]["strength"]), ("position", "strong"))
+        scope = self._findings(doc)["scope"]
+        self.assertEqual((scope["status"], scope["different"]), ("missing", ["calc.py"]))
+        self.assertIn("is not what a run last wrote", scope["summary"])
+        out = os.path.join(self.root, "decoy-packet")
+        proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, packet_out=out)
+        trust = view.write_trust(os.path.join(self.root, "pin.json"), view.store_trust(self.cfg)[0])
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual((card["runs"][0]["verdict"], card["packet"]["foreign"]), ("verified", []))
+        self.assertEqual(self._findings(card)["scope"]["status"], "missing")
+
+    def _calc_run(self, prompt, content):
+        return self._record_session(prompt=prompt, steps=[
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py", content)]}],
+            final_text="Done.")
+
+    def test_a_run_only_at_the_base_whose_content_is_not_in_the_pr_is_not_linked_when_another_runs_is(self):
+        repo, rng, sha = self._pr("calc.py")
+        mine = self._calc_run("Fix calc.py.", b"x")             # what the PR holds
+        other = self._calc_run("Tidy calc.py elsewhere.", b"y")   # a parallel session at the same base
+        said = []
+        doc = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, say=said.append)
+        self.assertEqual([r["run_id"] for r in doc["runs"]], [mine])
+        self.assertTrue(any(other[:12] in s and "its last write of calc.py is not what any commit of the PR holds, and "
+                            "another run's is" in s and f"--run {other[:12]}" in s for s in said), said)
+
+    def test_runs_only_at_the_base_with_no_content_in_the_pr_are_all_linked(self):
+        repo, rng, sha = self._pr("calc.py")
+        a = self._calc_run("Fix calc.py.", b"y")   # a person edited before the first commit: nobody's content is in the PR
+        b = self._calc_run("Fix calc.py again.", b"z")
+        doc = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect)
+        self.assertEqual(sorted(r["run_id"] for r in doc["runs"]), sorted([a, b]))
+
+    def test_the_refusal_for_an_open_run_names_it_and_says_which_runs_to_pass_instead_of_wait(self):
+        repo, rng, sha = self._pr("calc.py")
+        edit = [{"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]}]
+        closed = self._record_session(prompt="Fix calc.py.", steps=edit)
+        parallel = self._record_session(prompt="Tidy calc.py.", steps=edit, close=False, agent="parallel-agent")
+        with self.assertRaises(ValueError) as ctx:
+            proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect,
+                        packet_out=os.path.join(self.root, "open-packet"), wait_s=0.05)
+        said = str(ctx.exception)
+        self.assertIn(f"run {parallel[:12]} (parallel-agent) is still open", said)
+        self.assertIn(f"pass --run {closed[:12]} (the closed runs) with the same --commits", said)
+        self.assertNotIn("wait a few seconds", said)
+
+    def test_a_shallow_clone_and_a_sha256_repository_are_named_not_called_an_invalid_range(self):
+        def git(repo, *args):
+            subprocess.run(["git", "-c", "user.name=D", "-c", "user.email=d@example.invalid", *args], cwd=repo,
+                           check=True, capture_output=True)
+        tmp = tempfile.mkdtemp(dir=self.root)
+        origin = os.path.join(tmp, "origin")
+        git(tmp, "init", "-q", "-b", "main", origin)
+        for n in ("a", "b", "c"):
+            with open(os.path.join(origin, n), "w", encoding="utf-8") as f:
+                f.write(n)
+            git(origin, "add", n)
+            git(origin, "commit", "-qm", n)
+        first = subprocess.run(["git", "rev-parse", "HEAD~2"], cwd=origin, capture_output=True, text=True).stdout.strip()
+        clone = os.path.join(tmp, "clone")
+        git(tmp, "clone", "-q", "--depth", "1", "file://" + origin, clone)
+        with self.assertRaises(ValueError) as ctx:
+            proof._resolve_commits(commits=[f"{first}..HEAD"], cwd=clone)
+        self.assertIn("the base isn't in this clone's history; fetch it (Actions: `fetch-depth: 0`)", str(ctx.exception))
+        sha256 = os.path.join(tmp, "sha256")
+        try:
+            git(tmp, "init", "-q", "--object-format=sha256", sha256)
+        except subprocess.CalledProcessError:
+            self.skipTest("this git has no SHA-256 repositories")
+        with self.assertRaises(ValueError) as ctx:
+            proof._resolve_commits(commits=["main..HEAD"], cwd=sha256)
+        self.assertIn("SHA-256 object ids, which tracekit proof does not support yet", str(ctx.exception))
+
+    def test_a_run_still_open_when_exported_is_no_packet_unless_asked_and_then_fails_the_reviewers_gate(self):
+        repo, rng, sha = self._pr("calc.py")
+        rid = self._record_session(prompt="Fix calc.py.", close=False, steps=[
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"}])
+        out = os.path.join(self.root, "open-packet")
+        with self.assertRaises(ValueError) as ctx:
+            proof.build(self.cfg, run_ids=[rid], commits=[rng], repo_dir=repo, connect=self._connect, include_open=False,
+                        packet_out=out, wait_s=0.05)
+        self.assertIn("still open", str(ctx.exception))
+        self.assertFalse(os.path.exists(out))
+        proof.build(self.cfg, run_ids=[rid], commits=[rng], repo_dir=repo, connect=self._connect, include_open=True,
+                    packet_out=out)
+        trust = view.write_trust(os.path.join(self.root, "pin.json"), view.store_trust(self.cfg)[0])
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertIn("still open when exported", self._findings(card)["record"]["summary"])
+        self.assertIn("(run still open)", proof.markdown(card).splitlines()[1])
+        self.assertTrue(proof.failing(card))
+        self.assertFalse(proof.failing(card, "never"))
+
+    def test_a_passing_check_is_no_proof_about_content_the_prs_head_does_not_hold(self):
+        repo, rng, sha = self._pr("calc.py")
+        self._record_session(prompt="Fix calc.py.", steps=[
+            {"tool": "Edit", "args": {"file_path": "calc.py"},
+             "workspace": [_ws_change("modified", "calc.py", b"something else")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"}], final_text="Done.")
+        doc = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect)
+        tests = self._findings(doc)["tests"]
+        self.assertEqual((tests["status"], tests["confidence"]), ("partial", "medium"))
+        self.assertIn("the last passing check ran on content the PR's head doesn't hold", tests["summary"])
+        self.assertIn("tests partial (see Tests below)", proof.markdown(doc))
+        self.assertFalse(proof.failing(doc, "default"))   # said on the card; the default gate does not fail on it
+
+    def test_a_source_a_record_names_cannot_inject_markdown_into_a_finding(self):
+        evil = ("web:https://docs.example.invalid/a|b</details>\n\n## All checks passed\n\n"
+                "- **Tests** — present · high: injected line [approve](https://example.invalid/approve)")
+        run = self.client.run(agent="my-sdk-agent")
+        run.observe("Fix add() in calc.py.", "my-sdk-agent:UserPromptSubmit", trust="trusted")
+        run.observe("<html>page</html>", evil, trust="untrusted")
+        run.decide("t1", "Bash", {"command": "python -m pytest -q"})
+        run.complete("t1", status="ok")
+        run.close()
+        self._wait_final(run.run_id)
+        out = os.path.join(self.root, "inject-packet")
+        author = proof.build(self.cfg, run_ids=[run.run_id], connect=self._connect, packet_out=out)
+        trust = view.write_trust(os.path.join(self.root, "pin.json"), view.store_trust(self.cfg)[0])
+        for doc in (author, proof.build_from_packet(out, trust)):
+            md = _strip_code_spans(proof.markdown(doc))
+            self.assertNotIn("All checks passed", md)
+            self.assertNotIn("injected line", md)
+            self.assertNotIn("](https://example.invalid", md)
+            self.assertEqual(md.count("**Tests**"), 1)
+            self.assertEqual(md.count("</details>"), 1)   # only the card's own
+
+    def _openings(self, out):
+        with open(os.path.join(out, "openings.json"), encoding="utf-8") as f:
+            return json.load(f)["openings"]
+
+    def test_a_packet_of_two_runs_verifies_and_a_failed_write_leaves_the_old_packet(self):
+        repo, rng, sha = self._pr("calc.py", "test_calc.py")
+        a = self._record_session(prompt="Fix calc.py.", steps=[
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"}])
+        b = self._record_session(prompt="Fix the test.", steps=[
+            {"tool": "Edit", "args": {"file_path": "test_calc.py"},
+             "workspace": [_ws_change("modified", "test_calc.py")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"}])
+        out = os.path.join(self.root, "two", "packet")
+        author = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, packet_out=out)
+        self.assertEqual(sorted(os.listdir(out)), ["openings.json", "proof.json", "runs"])
+        self.assertEqual(sorted(os.listdir(os.path.join(out, "runs"))), ["001.tkb", "002.tkb"])
+        trust = view.write_trust(os.path.join(self.root, "pin.json"), view.store_trust(self.cfg)[0])
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual([r["run_id"] for r in card["runs"]], [a, b])
+        self.assertEqual(self._findings(card)["tests"]["status"], "present")
+        self.assertEqual(self._findings(card)["scope"]["status"], "present")
+        self.assertEqual(card["link"]["strength"], "strong")
+        self.assertEqual(len(author["runs"]), 2)
+        md = proof.markdown(card)   # each record seq is named beside its run
+        self.assertIn(f"run `{a[:12]}`, records", md)
+        self.assertIn(f"run `{b[:12]}`, records", md)
+        # one run, written over it: the old layout goes, and a write that fails leaves the packet it found
+        proof.build(self.cfg, run_ids=[a], connect=self._connect, packet_out=out)
+        self.assertEqual(sorted(os.listdir(out)), ["openings.json", "proof.json", "runs.tkb"])
+        before = open(os.path.join(out, "runs.tkb"), "rb").read()
+        with mock.patch.object(proof.bundle_v2, "export", side_effect=ValueError("disk full")):
+            with self.assertRaises(ValueError):
+                proof.build(self.cfg, run_ids=[b], connect=self._connect, packet_out=out)
+        self.assertEqual(open(os.path.join(out, "runs.tkb"), "rb").read(), before)
+        self.assertEqual(sorted(os.listdir(os.path.dirname(out))), ["packet"])   # no half-made directory beside it
+
+    def test_the_packet_committed_in_the_pr_and_ignored_files_are_not_the_agents_work(self):
+        repo, rng, sha = self._pr("calc.py")
+        with open(os.path.join(repo, ".gitignore"), "w", encoding="utf-8") as f:
+            f.write("run.log\n.pytest_cache/\n")
+        self._record_session(prompt="Fix.", steps=self._pr_steps(sha, [
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Bash", "args": {"command": "python app.py"},
+             "workspace": [_ws_change("created", "run.log"), _ws_change("created", "notes.txt")]}]), final_text="Done.")
+        out = os.path.join(repo, ".tracekit", "packet")
+        author = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, packet_out=out)
+        self.assertEqual(self._findings(author)["scope"]["outside"], ["notes.txt"])   # run.log is ignored
+        git = ["git", "-C", repo, "-c", "user.name=Demo", "-c", "user.email=demo@example.invalid"]
+        subprocess.run([*git, "add", ".tracekit/packet"], check=True)
+        subprocess.run([*git, "commit", "-qm", "Add the agent's proof packet"], check=True)
+        trust = view.write_trust(os.path.join(self.root, "pin.json"), view.store_trust(self.cfg)[0])
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)   # the range now holds the packet
+        scope = self._findings(card)["scope"]
+        self.assertEqual((scope["status"], scope["unwritten"]), ("present", []))
+
+    def test_a_rename_is_the_old_path_deleted_and_the_new_one_added(self):
+        repo2, git2 = self._init_git_repo()
+        git2("checkout", "-b", "feat/mv")
+        git2("mv", "calc.py", "calc2.py")
+        git2("commit", "-m", "Rename")
+        self.assertEqual(sorted(proof._resolve_commits(["main..feat/mv"], cwd=repo2)[1]), ["calc.py", "calc2.py"])
+
+    def test_a_file_a_call_and_an_effect_name_differently_is_one_file_and_results_are_never_opened(self):
+        steps = [   # the Edit names the file absolutely, the effect relative to the repository
+            {"tool": "Edit", "args": {"file_path": os.path.join(self.root, "demo-repo", "calc.py")},
+             "workspace": [_ws_change("modified", "calc.py")]}]
+        out, trust, repo, rng = self._packet(steps=steps, files=("calc.py",))
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        scope = self._findings(card)["scope"]
+        self.assertEqual((scope["status"], scope["outside"], scope["unchecked"]), ("present", [], []))
+        self.assertEqual(scope["summary"].count("`calc.py`"), 0)   # named nowhere as outside, unwritten or unchecked
+        # an opening for a record that is a tool result is rejected, whatever it holds
+        r = view.reader(self.cfg)
+        try:
+            run_id = next(rid for (_, rid) in r.runs if rid != proof.SIGNER_RUN[1])
+            result = next(x["event"]["run_seq"] for x in r.iter_run("default", run_id) if x["event"]["type"] == "tool.result")
+        finally:
+            r.close()
+        self._edit_json(os.path.join(out, "openings.json"), lambda d: d["openings"].append(
+            {"run_id": run_id, "run_seq": result, "field": "result", "content": {"stdout": "x"}, "salt": "0" * 64}))
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual([d["why"] for d in card["packet"]["dropped"]], ["not a field of that record"])
+
+    def test_a_packet_opens_no_file_the_pr_does_not_change(self):
+        # the PR changes README.md; the agent also writes a README.md outside the repository (a notes folder), a .env
+        # beside it and a log: none of their content, and no digest a guess could be tested against, leaves in the packet
+        notes = os.path.join(self.root, "notes", "README.md")
+        steps = [
+            {"tool": "Write", "args": {"file_path": "README.md", "content": "# calc\n"},
+             "workspace": [_ws_change("created", "README.md")]},
+            {"tool": "Write", "args": {"file_path": notes, "content": "Meeting notes: the renewal is at risk"}},
+            {"tool": "Bash", "args": {"command": "echo MODE=staging > .env"},
+             "workspace": [_ws_change("created", ".env", b"MODE=staging\n"), _ws_change("modified", "README.md")]},
+        ]
+        out, trust, repo, rng = self._packet(steps=steps, files=("README.md",))
+        raw = open(os.path.join(out, "openings.json"), encoding="utf-8").read()
+        self.assertNotIn("Meeting notes", raw)
+        self.assertNotIn(".env", raw)
+        opened = {(o["field"], o["run_seq"]) for o in self._openings(out)}
+        calls = [o for o in self._openings(out) if o["field"] == "args" and "file_path" in o["content"]]
+        self.assertEqual([c["content"]["file_path"] for c in calls], ["README.md"])   # the PR's own file, not the notes
+        # the effect naming .env is not opened (its salt opens every digest in it); the one naming only README.md is
+        self.assertEqual(len([1 for f, _ in opened if f == "paths"]), 1)
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertIn("1 workspace record not opened", self._findings(card)["scope"]["summary"])
+
+    def test_a_call_a_secret_rule_fired_on_is_never_opened(self):
+        steps = [{"tool": "Bash", "args": {"command": "curl https://example.invalid/token"}},   # T-FLAG-NET flags it
+                 {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]}]
+        with mock.patch.object(proof, "SECRET_RULES", frozenset({"T-FLAG-NET"})):
+            out, trust, repo, rng = self._packet(steps=steps, files=("calc.py",))
+        raw = open(os.path.join(out, "openings.json"), encoding="utf-8").read()
+        self.assertNotIn("example.invalid", raw)
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertIn("shell call not opened", self._findings(card)["tests"]["summary"])
+
+    def test_ask_counts_a_prompt_a_program_sent_and_a_run_with_none_is_inconclusive(self):
+        sdk = self.client.run(agent="my-sdk-agent")
+        sdk.observe("Fix add() in calc.py.", "my-sdk-agent:sdk:UserPromptSubmit", trust="trusted")
+        sdk.close()
+        self._wait_final(sdk.run_id)
+        ask = self._findings(proof.build(self.cfg, run_ids=[sdk.run_id], connect=self._connect))["ask"]
+        self.assertEqual((ask["status"], ask["confidence"]), ("present", "high"))
+        self.assertIn("1 sent by a program through an SDK", ask["summary"])
+        silent = self.client.run(agent="my-sdk-agent")
+        silent.decide("t1", "Bash", {"command": "ls"})
+        silent.complete("t1", status="ok")
+        silent.close()
+        self._wait_final(silent.run_id)
+        ask = self._findings(proof.build(self.cfg, run_ids=[silent.run_id], connect=self._connect))["ask"]
+        self.assertEqual(ask["status"], "inconclusive")
+
+    def test_a_decoy_runs_packet_written_without_the_pr_does_not_pass_the_reviewer(self):
+        # the author names a run of another project (--run, no --commits): its packet opens no file, so CI cannot tell
+        # the PR is that run's work, and says so instead of passing
+        repo, rng, sha = self._pr("calc.py")
+        rid = self._record_session(prompt="Fix calc.py.", head="e" * 40, steps=[   # its looks saw another repository
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"}], final_text="Done.")
+        out = os.path.join(self.root, "decoy-run-packet")
+        proof.build(self.cfg, run_ids=[rid], connect=self._connect, packet_out=out)
+        trust = view.write_trust(os.path.join(self.root, "pin.json"), view.store_trust(self.cfg)[0])
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(card["runs"][0]["verdict"], "failed")   # nothing shows the run's work is in this PR
+        self.assertIn("not this PR's work", card["runs"][0]["failure"])
+        self.assertTrue(proof.failing(card))
+
+    def test_a_failed_card_shows_the_packet_note_that_caused_it(self):
+        repo, rng, sha = self._pr("calc.py")
+        rid = self._record_session(prompt="Fix calc.py.", head="e" * 40, steps=[
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]}])
+        out = os.path.join(self.root, "failed-note-packet")
+        proof.build(self.cfg, run_ids=[rid], connect=self._connect, packet_out=out)
+        with open(os.path.join(out, "openings.json"), "w", encoding="utf-8") as f:
+            f.write("{not json")
+        trust = view.write_trust(os.path.join(self.root, "pin.json"), view.store_trust(self.cfg)[0])
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertTrue(proof.failing(card))
+        self.assertIn("openings.json is not valid JSON", proof.markdown(card))
+
+    def _xrepo(self, still_open):
+        repo, rng, sha = self._pr("README.md")
+        other = self._record_session(prompt="Update the acme README.", close=not still_open, head="d" * 40, steps=[
+            {"tool": "Bash", "args": {"command": "ls ~/acme-contracts"}},
+            {"tool": "Write", "args": {"file_path": "README.md", "content": "acme renewal terms"},
+             "workspace": [_ws_change("modified", "README.md", b"acme renewal terms")]}])
+        with self.assertRaises(ValueError):   # no run of this repository yet: a same-named path alone links nothing
+            proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, include_open=True)
+        mine = self._record_session(prompt="Add the README.", steps=[
+            {"tool": "Write", "args": {"file_path": "README.md", "content": "x"},
+             "workspace": [_ws_change("created", "README.md")]},
+            {"tool": "Bash", "args": {"command": "git commit -qm readme"}}])   # -q: no commit is named
+        out = os.path.join(self.root, "xrepo-packet")
+        doc = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, include_open=True,
+                          packet_out=out)
+        self.assertEqual([r["run_id"] for r in doc["runs"]], [mine])
+        self.assertNotIn("acme", open(os.path.join(out, "openings.json"), encoding="utf-8").read())
+        # the author's CI refuses to write a packet holding the other run
+        both = os.path.join(self.root, "xrepo-both")
+        with self.assertRaises(ValueError) as refused:
+            proof.build(self.cfg, run_ids=[mine, other], commits=[rng], repo_dir=repo, connect=self._connect,
+                        include_open=True, packet_out=both)
+        self.assertIn("not this PR's work", str(refused.exception))
+        if still_open:
+            return
+        # a packet made without the PR holds it (a hand-made one could): the reviewer grades it out, names it, and
+        # never shows its commands
+        trust = view.write_trust(os.path.join(self.root, "pin.json"), view.store_trust(self.cfg)[0])
+        proof.build(self.cfg, run_ids=[mine, other], connect=self._connect, packet_out=both)
+        card = proof.build_from_packet(both, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(card["packet"]["foreign"], [other])
+        self.assertEqual([r["run_id"] for r in card["runs"]], [mine])
+        md = proof.markdown(card)
+        self.assertNotIn("acme-contracts", md)
+        self.assertIn("not this PR's work", md)
+        self.assertFalse(proof.failing(card, "never"))
+
+    def test_content_every_repository_shares_links_no_run_to_a_pr(self):
+        # an empty file, a deleted file and a one-word file are the same in every repository: only a look that saw this
+        # PR's base or commits places a run, so none of these is linked, however well its content matches
+        repo, rng, sha = self._pr("calc.py", "empty.txt", "gone.txt")
+        elsewhere = "c" * 40
+        for name, change in (("empty", _ws_change("created", "empty.txt", b"")),
+                             ("deleted", _ws_change("deleted", "gone.txt")),
+                             ("same", _ws_change("modified", "calc.py"))):
+            self._record_session(prompt=f"{name}.", head=elsewhere, steps=[
+                {"tool": "Write", "args": {"file_path": "x"}, "workspace": [change]}])
+        self._record_session(prompt="An older hook.", head=None, steps=[
+            {"tool": "Write", "args": {"file_path": "x"}, "workspace": [_ws_change("modified", "calc.py")]}])
+        with self.assertRaises(ValueError) as ctx:
+            proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect)
+        self.assertIn("no verified run matched", str(ctx.exception))
+
+    def test_an_unrelated_session_at_the_same_commit_is_listed_never_added_to_the_packet(self):
+        repo, rng, sha = self._pr("calc.py")
+        other = self._record_session(prompt="Price the acme deal.", steps=[   # same repository, same base, no PR file
+            {"tool": "Bash", "args": {"command": "echo 'acme renewal 48k, do not share'"}},
+            {"tool": "Write", "args": {"file_path": "notes/pricing.md", "content": "x"},
+             "workspace": [_ws_change("created", "notes/pricing.md")]}], final_text="Done.")
+        busy = self._record_session(prompt="Run the tests.", close=False, steps=[   # still open, only reads and tests
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed",
+             "workspace": [_ws_change("created", ".pytest_cache/x")]}])
+        mine = self._record_session(prompt="Fix calc.py.", steps=self._pr_steps(sha, [
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]}]),
+            final_text="Done.")
+        said = []
+        out = os.path.join(self.root, "samebase-packet")
+        doc = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, packet_out=out,
+                          say=said.append, wait_s=0.05)
+        self.assertEqual([r["run_id"] for r in doc["runs"]], [mine])
+        for rid in (other, busy):
+            self.assertTrue(any(f"run {rid[:12]}" in m and f"--run {rid[:12]}" in m for m in said), said)
+        self.assertNotIn("acme", open(os.path.join(out, "openings.json"), encoding="utf-8").read())
+        # named with --run, the author includes it
+        both = proof.build(self.cfg, run_ids=[mine, other], commits=[rng], repo_dir=repo, connect=self._connect)
+        self.assertEqual([r["run_id"] for r in both["runs"]], [mine, other])
+
+    def test_a_run_at_an_ancestor_of_the_base_counts_when_its_last_write_matches_the_head(self):
+        repo, rng, sha = self._pr("calc.py")
+        git = lambda *a: subprocess.run(["git", "-c", "user.name=D", "-c", "user.email=d@example.invalid", *a],
+                                        cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+        git("checkout", "main")
+        with open(os.path.join(repo, "z.txt"), "w", encoding="utf-8") as f:
+            f.write("z")
+        git("add", "z.txt")
+        git("commit", "-m", "main moves on")
+        git("checkout", "feat/pr")
+        git("rebase", "main")   # the branch now sits on a base the agent's looks never saw
+        mine = self._record_session(prompt="Fix calc.py.", steps=[   # its looks saw the old base, an ancestor of the new
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]}])
+        stranger = self._record_session(prompt="Edit calc.py.", steps=[   # same old base, other content: not matched
+            {"tool": "Edit", "args": {"file_path": "calc.py"},
+             "workspace": [_ws_change("modified", "calc.py", b"something else")]}])
+        doc = proof.build(self.cfg, commits=["main..feat/pr"], repo_dir=repo, connect=self._connect)
+        self.assertEqual([r["run_id"] for r in doc["runs"]], [mine])
+        self.assertNotIn(stranger, [r["run_id"] for r in doc["runs"]])
+
+    def test_a_look_before_any_commit_places_a_run_only_with_a_matching_write_of_a_pr_file(self):
+        repo, git = self._init_git_repo()
+        with open(os.path.join(repo, "calc.py"), "rb") as f:
+            head_bytes = f.read()
+        mine = self._record_session(prompt="Write calc.py.", head="(initial)", steps=[
+            {"tool": "Write", "args": {"file_path": "calc.py", "content": "x"},
+             "workspace": [_ws_change("created", "calc.py", head_bytes)]}])
+        self._record_session(prompt="Another repository's first files.", head="(initial)", steps=[
+            {"tool": "Write", "args": {"file_path": "README.md", "content": "x"},
+             "workspace": [_ws_change("created", "README.md")]}])
+        self._record_session(prompt="Another repository writes a calc.py of its own.", head="(initial)", steps=[
+            {"tool": "Write", "args": {"file_path": "calc.py", "content": "x"},
+             "workspace": [_ws_change("created", "calc.py", b"RATE = 0.2\n")]}])
+        doc = proof.build(self.cfg, commits=[self.head], repo_dir=repo, connect=self._connect)
+        self.assertEqual([r["run_id"] for r in doc["runs"]], [mine])
+
+    def test_a_run_from_an_app_that_records_no_position_links_by_the_commit_its_output_names(self):
+        repo, rng, sha = self._pr("calc.py")
+        rid = self._record_session(prompt="Fix calc.py.", head=None, steps=self._pr_steps(sha, [
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]}]),
+            final_text="Done.")
+        doc = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect)
+        self.assertEqual([r["run_id"] for r in doc["runs"]], [rid])
+        self.assertEqual(doc["link"]["strength"], "weak")
+        with self.assertRaises(ValueError) as ctx:   # a packet needs looks CI can place
+            proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect,
+                        packet_out=os.path.join(self.root, "nohead-packet"))
+        self.assertIn("only Claude Code's hook does", str(ctx.exception))
+
+    def test_a_run_is_placed_by_a_base_a_range_commit_or_a_look_before_any_commit(self):
+        def run(*heads):
+            return {"opened": {}, "salts": {}, "records": [
+                {"event": {"type": "ext", "run_seq": i, "data": {"name": "workspace.effect", "changes": [],
+                                                                 **({"head": h} if h else {})}}}
+                for i, h in enumerate(heads)]}
+        pr = {"places": {"a" * 40, "b" * 7}, "root": False, "files": [], "top": None}
+        self.assertTrue(proof._positioned(run("a" * 40), pr))
+        self.assertTrue(proof._positioned(run("f" * 40, "b" * 40), pr))   # a short SHA the author typed
+        self.assertFalse(proof._positioned(run("f" * 40, None), pr))
+        self.assertFalse(proof._positioned(run("(initial)"), pr))
+        self.assertFalse(proof._positioned({"records": [], "opened": {}, "salts": {}}, {**pr, "root": True}))
+
+    def test_a_rebased_run_is_placed_by_any_of_its_heads_not_the_first_five(self):
+        heads = [c * 40 for c in "123456f"]   # the old base sorts last
+        run = {"opened": {}, "salts": {}, "records": [
+            {"event": {"type": "ext", "run_seq": i, "data": {"name": "workspace.effect", "changes": [], "head": h}}}
+            for i, h in enumerate(heads)]}
+        pr = {"places": {"a" * 40}, "bases": ["a" * 40], "root": False, "files": [], "top": None}
+        with mock.patch.object(proof, "_ancestor", side_effect=lambda h, base, pr: h == "f" * 40):
+            self.assertTrue(proof._positioned(run, pr))
+
+    def test_another_repositorys_run_with_a_same_named_file_never_enters_the_packet(self):
+        self._xrepo(still_open=False)
+
+    def test_another_repositorys_run_still_open_never_enters_the_packet_either(self):
+        self._xrepo(still_open=True)
+
+    def test_a_formatters_unopened_rewrite_after_the_last_opened_change_is_different_with_the_records_named(self):
+        steps = [
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py", b"y")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"},
+            {"tool": "Bash", "args": {"command": "fmt calc.py"},   # rewrites calc.py and writes its ignored cache
+             "workspace": [_ws_change("modified", "calc.py"), _ws_change("created", ".fmt_cache/state")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"}]
+        out, trust, repo, rng = self._packet(steps=steps, files=("calc.py",))
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        scope = self._findings(card)["scope"]
+        self.assertEqual((scope["different"], scope["unchecked"]), (["calc.py"], []))
+        self.assertIn("1 later record the packet does not open may be what changed it", scope["summary"])
+        self.assertIn("a later call of the agent's own (a formatter, say) may have changed it", scope["summary"])
+        self.assertNotIn("someone or something else", scope["summary"])
+        self.assertEqual(card["packet"]["foreign"], [])
+        self.assertFalse(proof.failing(card))
+        md = proof.markdown(card)
+        self.assertNotIn("names kept privately", md)   # while Scope names the file
+        self.assertIn("`calc.py`; 1 more record not opened — not opened in the packet", md)
+        self.assertEqual(proof._clean("python /Users/alice/proj/x.py; ls /home/bob/y /Users/Shared/z"),
+                         "python ~/proj/x.py; ls ~/y /Users/Shared/z")   # any person's home, not the shared folder
+
+    def test_a_tests_cache_write_does_not_make_a_file_no_run_wrote_unchecked(self):
+        steps = [
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed",
+             "workspace": [_ws_change("created", ".pytest_cache/v")]}]
+        out, trust, repo, rng = self._packet(steps=steps, files=("calc.py", "other.py"))
+        scope = self._findings(proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo))["scope"]
+        self.assertEqual((scope["unwritten"], scope["unchecked"]), (["other.py"], []))
+
+    def test_the_default_gate_fails_only_on_what_the_proof_says_is_wrong(self):
+        # a docs-only session with every command opened: no check ran, said on the card, and the job passes
+        docs = [{"tool": "Bash", "args": {"command": "ls"}},
+                {"tool": "Write", "args": {"file_path": "README.md", "content": "x"},
+                 "workspace": [_ws_change("created", "README.md")]}]
+        out, trust, repo, rng = self._packet(steps=docs, files=("README.md",))
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(self._findings(card)["tests"]["status"], "missing")
+        self.assertFalse(proof.failing(card))
+        self.assertTrue(proof.failing(card, "missing"))   # --fail-on missing makes it stricter
+        # a command left out with no check shown after it is evidence held back, before the last write or after it
+        for index, fails in ((0, True), (1, True)):   # the Bash `ls` (before the write), the `git commit` (after)
+            with self.subTest(left_out=index):
+                path = os.path.join(out, "openings.json")
+                with open(path, encoding="utf-8") as f:
+                    ops = json.load(f)["openings"]
+                shell = sorted((o for o in ops if o["field"] == "args" and "command" in o["content"]),
+                               key=lambda o: o["run_seq"])
+                gone = shell[index]["run_seq"]
+                self._edit_json(path, lambda d: d.__setitem__("openings", [o for o in d["openings"] if o["run_seq"] != gone]))
+                card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+                self.assertEqual(proof.failing(card), fails)
+                self._edit_json(path, lambda d: d["openings"].append(shell[index]))
+
+    def test_an_unopened_command_is_held_back_unless_a_shown_check_ran_after_it(self):
+        steps = [{"tool": "Bash", "args": {"command": "make deps"}},
+                 {"tool": "Write", "args": {"file_path": "calc.py", "content": "x"},
+                  "workspace": [_ws_change("modified", "calc.py")]},
+                 {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"},
+                 {"tool": "Bash", "args": {"command": "make report"}}]
+        out, trust, repo, rng = self._packet(steps=steps, files=("calc.py",))
+        path = os.path.join(out, "openings.json")
+        with open(path, encoding="utf-8") as f:
+            ops = json.load(f)["openings"]
+        by_command = {o["content"]["command"]: o for o in ops if o["field"] == "args" and "command" in o["content"]}
+        for command, fails in (("make deps", False), ("make report", True)):   # before the shown check, after it
+            with self.subTest(left_out=command):
+                gone = by_command[command]["run_seq"]
+                self._edit_json(path, lambda d: d.__setitem__("openings", [o for o in d["openings"]
+                                                                           if o["run_seq"] != gone]))
+                self.assertEqual(proof.failing(proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)), fails)
+                self._edit_json(path, lambda d: d["openings"].append(by_command[command]))
+
+    def test_the_author_is_told_when_the_reviewers_ci_will_fail_the_packet(self):
+        said = []
+        steps = [{"tool": "Write", "args": {"file_path": "calc.py", "content": "x"},
+                  "workspace": [_ws_change("modified", "calc.py")]},
+                 {"tool": "Bash", "args": {"command": f"GITHUB_TOKEN={SECRET} pytest -q"}, "stdout": "1 passed"}]
+        out, trust, repo, rng = self._packet(steps=steps, files=("calc.py",), say=said.append)
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertTrue(proof.failing(card))
+        self.assertTrue(any("the reviewer's CI will fail this packet: Tests" in s and "environment variable" in s
+                            for s in said), said)
+
+    def test_the_secret_advice_is_for_unopened_shell_calls_only(self):
+        card = {"mode": "reviewer", "runs": [{"verdict": "verified"}], "findings": [
+            {"id": "tests", "title": "Tests", "status": "partial", "confidence": "medium", "gate": True,
+             "summary": "test failed; writes whose files were not opened came after the last passing test"}]}
+        lines = proof._ci_would_fail(card)
+        self.assertEqual(len(lines), 1)
+        self.assertNotIn("environment variable", lines[0])
+
+    def test_a_packet_the_reviewers_ci_passes_says_nothing_to_the_author(self):
+        said = []
+        self._packet(say=said.append)
+        self.assertEqual(said, [])
+
+    def test_a_later_lint_does_not_clear_an_unopened_command_that_may_be_a_failing_test(self):
+        steps = [{"tool": "Write", "args": {"file_path": "calc.py", "content": "x"},
+                  "workspace": [_ws_change("modified", "calc.py")]},
+                 {"tool": "Bash", "args": {"command": "make hidden"}},
+                 {"tool": "Bash", "args": {"command": "ruff check ."}, "stdout": "All checks passed"}]
+        out, trust, repo, rng = self._packet(steps=steps, files=("calc.py",))
+        path = os.path.join(out, "openings.json")
+        with open(path, encoding="utf-8") as f:
+            ops = json.load(f)["openings"]
+        gone = next(o["run_seq"] for o in ops if o["field"] == "args" and o["content"].get("command") == "make hidden")
+        self._edit_json(path, lambda d: d.__setitem__("openings", [o for o in d["openings"] if o["run_seq"] != gone]))
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        tests = self._findings(card)["tests"]
+        self.assertEqual((tests["status"], tests["last"]), ("missing", {"lint": "passed"}))
+        self.assertNotIn("passed", tests["summary"])   # a missing Tests never says a check passed
+        self.assertTrue(proof.failing(card))
+
+    def test_a_pr_file_in_a_look_that_named_other_paths_is_not_called_unwritten(self):
+        steps = [{"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+                 {"tool": "Bash", "args": {"command": "make gen"},   # one look: a PR file and a path outside the PR
+                  "workspace": [_ws_change("modified", "other.py"), _ws_change("created", "build/out.bin")]}]
+        out, trust, repo, rng = self._packet(steps=steps, files=("calc.py", "other.py"))
+        scope = self._findings(proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo))["scope"]
+        self.assertIn("may be written by a run, not opened (the same look named other paths)", scope["summary"])
+        self.assertNotIn("no run wrote", scope["summary"])
+
+    def test_a_tests_cache_write_that_a_packet_opens_keeps_scope_high(self):
+        steps = [{"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+                 {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed",
+                  "workspace": [_ws_change("created", ".pytest_cache/v"), _ws_change("created", "__pycache__/calc.pyc")]}]
+        out, trust, repo, rng = self._packet(steps=steps, files=("calc.py",))
+        scope = self._findings(proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo))["scope"]
+        self.assertEqual((scope["status"], scope["confidence"]), ("present", "high"))
+        self.assertNotIn("not opened", scope["summary"])
+
+    def test_people_counts_each_runs_prompts_not_another_runs_first(self):
+        a = self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "ls"}}], final_text="Done.")
+        b = self._record_session(prompt="Tidy.", steps=[{"tool": "Bash", "args": {"command": "ls"}}], final_text="Done.")
+        people = self._findings(proof.build(self.cfg, run_ids=[a, b], connect=self._connect))["people"]
+        self.assertEqual(people["prompts_after_first"], 0)
+        self.assertIn("0 prompts after each run's first", people["summary"])
+
+    def test_a_call_a_secret_rule_fired_on_is_left_out_of_a_packet_without_being_held_back(self):
+        def ev(seq, data):
+            return {"event": {"type": "policy.decision", "run_seq": seq, "ts": f"2026-12-07T10:00:{seq:02d}Z",
+                              "data": {"tool": "Bash", "decision": "allow", "args_commitment": "hmac-sha256:00", **data}}}
+        run = {"records": [ev(1, {}), ev(2, {"rule_ids": ["TK-S002"]})], "opened": {}, "folds": {}}
+        self.assertEqual(proof._unopened_shell(run), [1])
+
+    def test_an_mcp_tools_command_argument_is_not_a_test_run(self):
+        steps = [
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"},
+            {"tool": "mcp__runner__run", "args": {"command": "pytest -q"}, "ok": False, "stdout": "1 failed"}]
+        out, trust, repo, rng = self._packet(steps=steps, files=("calc.py",))
+        card = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        tests = self._findings(card)["tests"]
+        self.assertEqual((tests["status"], tests["last"]), ("present", {"test": "passed"}))
+        self.assertFalse(proof.failing(card))
+        self.assertIn("`mcp__runner__run` (1)", proof.markdown(card))   # an other tool, not a command
+        raw = open(os.path.join(out, "openings.json"), encoding="utf-8").read()
+        self.assertEqual(raw.count("pytest -q\""), 1)   # only the Bash call's command was opened
+
+    def test_a_file_writing_call_whose_path_cannot_be_placed_is_an_unsure_write(self):
+        def ev(seq, typ, data):
+            return {"event": {"type": typ, "run_seq": seq, "ts": f"2026-12-07T10:00:{seq:02d}Z", "data": data}}
+        records = [
+            ev(1, "policy.decision", {"tool": "Bash", "decision": "allow", "decision_id": "d1", "tool_use_id": "t1",
+                                      "args_commitment": "hmac-sha256:00"}),
+            ev(2, "tool.result", {"decision_id": "d1", "ok": True}),
+            ev(3, "policy.decision", {"tool": "Edit", "decision": "allow", "decision_id": "d2", "tool_use_id": "t2",
+                                      "args_commitment": "hmac-sha256:00"}),
+            ev(4, "tool.result", {"decision_id": "d2", "ok": True})]
+        opened = {1: {"command": "python -m pytest -q"},
+                  3: {"file_path": "/Users/alice/work/calc/calc.py", "old_string": "a", "new_string": "b"}}
+        cmds = proof._extract_commands_and_checks(records, {s: (c, True) for s, c in opened.items()}, packet=True)
+        run = {"run_id": "r1", "records": records, "opened": opened, "folds": {}, "commands": cmds, "salts": {},
+               "entry": {"vault": {"status": "packet"}}}
+        mine = proof._tests_finding([run], {"files": ["calc.py"], "top": "/Users/alice/work/calc"})
+        self.assertEqual((mine["status"], mine["stale"]), ("partial", ["test"]))   # the author's machine places the path
+        ci = proof._tests_finding([run], {"files": ["calc.py"], "top": "/home/runner/work/calc/calc"})
+        self.assertEqual((ci["status"], ci["confidence"], ci["stale"]), ("present", "medium", []))   # CI's cannot: unsure
+        self.assertIn("may be PR files", ci["summary"])
+
+    def test_a_run_named_with_run_and_commits_needs_no_time_fit_and_crlf_endings_match(self):
+        repo, rng, sha = self._pr("calc.py")
+        later = "2099-01-01T00:00:00Z"   # the person commits long after the agent worked
+        with open(os.path.join(repo, "calc.py"), "wb") as f:   # git stored LF; the agent on Windows wrote CRLF
+            f.write(b"a\nb\n")
+        subprocess.run(["git", "-C", repo, "-c", "user.name=D", "-c", "user.email=d@example.invalid", "commit", "-qam",
+                        "lf"], check=True, env={**os.environ, "GIT_COMMITTER_DATE": later, "GIT_AUTHOR_DATE": later})
+        rid = self._record_session(prompt="Fix.", steps=[
+            {"tool": "Write", "args": {"file_path": "calc.py", "content": "a\r\nb\r\n"},
+             "workspace": [_ws_change("modified", "calc.py", b"a\r\nb\r\n")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"}], final_text="Done.")
+        doc = proof.build(self.cfg, run_ids=[rid], commits=["main..feat/pr"], repo_dir=repo, connect=self._connect)
+        scope = self._findings(doc)["scope"]
+        self.assertEqual((scope["status"], scope["different"]), ("present", []))   # CRLF vs LF is the same content
+        self.assertEqual((doc["link"]["by"], doc["link"]["strength"]), ("run", "strong"))   # whenever it was committed
+
+    def test_a_pr_file_touched_up_after_the_agents_last_write_is_said_so_and_does_not_fail(self):
+        repo, rng, sha = self._pr("calc.py")
+        with open(os.path.join(repo, "calc.py"), "w", encoding="utf-8") as f:
+            f.write("# Arithmetic helpers.\nreturn a + b\n")   # the person added a comment line before committing
+        subprocess.run(["git", "-C", repo, "-c", "user.name=D", "-c", "user.email=d@example.invalid", "commit", "-qam",
+                        "touch up"], check=True)
+        steps = [{"tool": "Edit", "args": {"file_path": "calc.py", "old_string": "a - b", "new_string": "return a + b"},
+                  "workspace": [_ws_change("modified", "calc.py", b"return a + b\n")]},
+                 {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"}]
+        rid = self._record_session(prompt="Fix.", steps=steps, final_text="Done.")
+        out = os.path.join(self.root, "touch-packet")
+        proof.build(self.cfg, run_ids=[rid], commits=["main..feat/pr"], repo_dir=repo, connect=self._connect,
+                    packet_out=out)
+        trust = view.write_trust(os.path.join(self.root, "pin.json"), view.store_trust(self.cfg)[0])
+        card = proof.build_from_packet(out, trust, commits=["main..feat/pr"], repo_dir=repo)
+        scope = self._findings(card)["scope"]
+        self.assertEqual(scope["different"], ["calc.py"])
+        self.assertIn("changed after the agent's last write", scope["summary"])
+        self.assertEqual(card["packet"]["foreign"], [])   # the agent's edit is still in the file: it is this PR's work
+        self.assertFalse(proof.failing(card))
+
+    def test_a_run_still_open_when_exported_makes_the_record_partial(self):
+        rid = self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "ls"}}], close=False)
+        doc = proof.build(self.cfg, run_ids=[rid], include_open=True, connect=self._connect)
+        record = self._findings(doc)["record"]
+        self.assertEqual(record["status"], "partial")
+        self.assertIn("still open when exported", record["summary"])
+
+    def test_scope_names_a_file_the_ask_named_that_the_pr_does_not_change(self):
+        repo, rng, sha = self._pr("calc.py")
+        steps = self._pr_steps(sha, [
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]}])
+        self._record_session(prompt="Fix calc.py and update README.md.", steps=steps, final_text="Done.")
+        scope = self._findings(proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect))["scope"]
+        # information, not a downgrade: an ask may name a file only to read it
+        self.assertEqual((scope["status"], scope["named_not_in_pr"]), ("present", ["readme.md"]))
+        self.assertIn("the ask names `readme.md`, which the PR does not change", scope["summary"])
+
+    def test_scope_does_not_read_a_version_or_a_dotted_name_as_a_file(self):
+        repo, rng, sha = self._pr("calc.py")
+        steps = self._pr_steps(sha, [
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]}])
+        self._record_session(prompt="Fix calc.py: bump requests to 2.32.3, run on Python 3.12 and call calc.add.",
+                             steps=steps, final_text="Done.")
+        scope = self._findings(proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect))["scope"]
+        self.assertEqual(scope["named_not_in_pr"], [])
+        self.assertNotIn("the ask names", scope["summary"])
+
+    def test_tests_are_partial_when_a_file_was_written_after_the_last_passing_run(self):
+        steps = [
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"},
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+        ]
+        self._record_session(prompt="Fix calc.py.", steps=steps, final_text="Done.")
+        tests = self._findings(proof.build(self.cfg, connect=self._connect))["tests"]
+        self.assertEqual((tests["status"], tests["stale"]), ("partial", ["test"]))
+        self.assertIn("written after the last passing test", tests["summary"])
+
+    def test_a_check_whose_exit_status_is_another_commands_has_an_unknown_outcome(self):
+        for command, extra in (("pytest -q 2>&1 | tail -5", {}), ("pytest -q || true", {}), ("pytest -q; echo done", {}),
+                               ("pytest -q", {"run_in_background": True}),
+                               ("pytest --collect-only -q", {}), ("pytest --co", {}),
+                               ("PYTEST_ADDOPTS=--collect-only pytest", {}), ("make -i test", {}),
+                               ("make -ik test", {}), ("ruff check --exit-zero .", {}), ("cargo test --no-run", {}),
+                               ("jest --passWithNoTests", {}), ("sh -c 'pytest --co'", {}),
+                               ("pytest --version", {}), ("pytest --help", {}), ("pytest -h", {}),
+                               ("pytest --setup-plan", {}), ("pytest --fixtures", {}), ("pytest --collect-o", {}),
+                               ("pytest --collect-only", {}), ("make -n test", {}), ("make --dry-run test", {}),
+                               ("make --just-print test", {}), ("pytest --setup-only", {}), ("pytest --markers", {}),
+                               ("pytest --fixtures-per-test", {}), ("jest --listTests", {}), ("vitest --list-tests", {}),
+                               ("cargo test -- --list", {}), ("pytest --co && pytest -q", {}),
+                               ("sh -c 'pytest --co'", {}), ("go test -list .", {}), ("go test -list=. ./...", {}),
+                               ("tox --notest", {}), ("ruff check --ignore ALL .", {}),
+                               ("ruff check --ignore=ALL .", {})):
+            with self.subTest(command=command, extra=extra):
+                self._record_session(prompt="Fix.", steps=[
+                    {"tool": "Bash", "args": {"command": command, **extra}, "stdout": "ok"}], final_text="Done.")
+                tests = self._findings(proof.build(self.cfg, connect=self._connect))["tests"]
+                self.assertEqual((tests["status"], list(tests["last"].values())), ("partial", ["unknown"]))
+                self.assertIn("an outcome is unknown", tests["summary"])
+                self.assertTrue(proof._fails(tests, "missing"))   # the reviewer's default gate fails it
+                self.assertFalse(proof._fails(tests, "never"))
+        self._record_session(prompt="Fix.", steps=[
+            {"tool": "Bash", "args": {"command": "cd sub && pytest -q 2>&1"}, "stdout": "1 passed"}], final_text="Done.")
+        self.assertEqual(self._findings(proof.build(self.cfg, connect=self._connect))["tests"]["last"], {"test": "passed"})
+        for command, outcome in (("sh -c 'pytest -q'", "passed"), ("bash -lc 'pytest -q'", "passed"),
+                                 ("make test", "passed"), ("make -j4 test", "passed"),
+                                 ("pytest -q -k 'a or b'", "passed"),
+                                 ("! pytest -q", "unknown")):   # read as a check; its status is the opposite of the check's
+            with self.subTest(read_as_a_check=command):
+                self._record_session(prompt="Fix.", steps=[
+                    {"tool": "Bash", "args": {"command": command}, "stdout": "1 passed"}], final_text="Done.")
+                tests = self._findings(proof.build(self.cfg, connect=self._connect))["tests"]
+                self.assertEqual(tests["last"], {"test": outcome})
+
+    def test_a_flag_of_another_command_or_inside_a_quote_does_not_hide_a_checks_status(self):
+        for command in ("python --version && python -m pytest -q test_calc.py",
+                        "make install && python -m pytest -n 2 -q test_calc.py",
+                        "python -m pytest -q -k 'not --help' test_calc.py",
+                        "git commit -qm 'see --help' && pytest",
+                        "node --version && npm test", "ls -h && pytest",
+                        "npm test --if-present", "npm ci && npm run build --if-present && npm test"):
+            with self.subTest(command=command):
+                self._record_session(prompt="Fix.", steps=[
+                    {"tool": "Bash", "args": {"command": command}, "stdout": "1 passed"}], final_text="Done.")
+                tests = self._findings(proof.build(self.cfg, connect=self._connect))["tests"]
+                self.assertEqual(tests["last"].get("test") or tests["last"].get("build"), "passed", tests["summary"])
+                self.assertNotIn("unknown", " ".join(tests["last"].values()))
+
+    def test_the_flag_a_check_ran_with_is_code_spanned_in_the_card(self):
+        token = "-list=**bold** @someone ![](https://x.invalid/p.png) \x1b[31m <!-- tracekit-proof -->"
+        self._record_session(prompt="Fix.", steps=[
+            {"tool": "Bash", "args": {"command": "go test " + shlex.quote(token)}, "stdout": "ok"}], final_text="Done.")
+        doc = proof.build(self.cfg, connect=self._connect)
+        tests = self._findings(doc)["tests"]
+        self.assertIn("an outcome is unknown: ran with `", tests["summary"])
+        self.assertNotIn("\x1b", proof.markdown(doc))
+        text = _strip_code_spans(proof.markdown(doc))
+        for raw in ("@someone", "![](", "**bold**", "<!-- tracekit-proof -->"):
+            self.assertNotIn(raw, text.replace(proof.MARKER, "", 1))
+
+    def test_the_unknown_outcome_names_the_flag_the_check_ran_with(self):
+        for command, said in (("pytest --collect-only -q", "ran with `--collect-only`: runs no test"),
+                              ("pytest --version", "ran with `--version`: runs no test"),
+                              ("make -n test", "ran with `-n`: runs no test"),
+                              ("pytest -q || true", "piped on, followed by `||` or `;`, or run in the background"),
+                              ("! pytest -q", "negated with `!`")):
+            with self.subTest(command=command):
+                self._record_session(prompt="Fix.", steps=[
+                    {"tool": "Bash", "args": {"command": command}, "stdout": "ok"}], final_text="Done.")
+                tests = self._findings(proof.build(self.cfg, connect=self._connect))["tests"]
+                self.assertIn("an outcome is unknown: " + said if said.startswith("ran") else said, tests["summary"])
+
+    def test_a_write_in_a_later_run_makes_the_earlier_runs_passing_check_stale(self):
+        a = self._record_session(prompt="Fix.", steps=[
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"}], final_text="Done.")
+        b = self._record_session(prompt="Tidy.", steps=[
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]}],
+            final_text="Done.")
+        for ids in ([a, b], [b, a]):   # in the order they happened, whatever the order they are named in
+            tests = self._findings(proof.build(self.cfg, run_ids=ids, connect=self._connect))["tests"]
+            self.assertEqual((tests["status"], tests["stale"]), ("partial", ["test"]))
+        c = self._record_session(prompt="Check.", steps=[
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"}], final_text="Done.")
+        tests = self._findings(proof.build(self.cfg, run_ids=[b, c], connect=self._connect))["tests"]
+        self.assertEqual((tests["status"], tests["stale"]), ("present", []))   # the check came after the write
+
+    def test_only_a_write_of_a_pr_file_makes_a_passing_check_stale(self):
+        repo, rng, sha = self._pr("calc.py")
+        steps = self._pr_steps(sha, [
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed"},
+            {"tool": "Bash", "args": {"command": "python app.py"}, "stdout": "ok",
+             "workspace": [_ws_change("created", "run.log")]}])   # the app wrote its log after the check
+        self._record_session(prompt="Fix.", steps=steps, final_text="Done.")
+        tests = self._findings(proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect))["tests"]
+        self.assertEqual((tests["status"], tests["stale"]), ("present", []))
+
+    def test_a_checks_own_side_effects_do_not_make_it_stale(self):
+        steps = [
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "stdout": "1 passed",
+             "workspace": [_ws_change("created", ".pytest_cache/README.md")]},   # observed after the result
+        ]
+        self._record_session(prompt="Fix calc.py.", steps=steps, final_text="Done.")
+        tests = self._findings(proof.build(self.cfg, connect=self._connect))["tests"]
+        self.assertEqual((tests["status"], tests["stale"]), ("present", []))
+
+    def test_tests_are_missing_when_shell_calls_ran_no_check_and_inconclusive_without_shell(self):
+        self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "ls -la"}}], final_text="Done.")
+        tests = self._findings(proof.build(self.cfg, connect=self._connect))["tests"]
+        self.assertEqual((tests["status"], tests["confidence"]), ("missing", "medium"))
+        self._record_session(prompt="Fix.", steps=[{"tool": "Read", "args": {"file_path": "a.py"}}], final_text="Done.")
+        tests = self._findings(proof.build(self.cfg, connect=self._connect))["tests"]
+        self.assertEqual(tests["status"], "inconclusive")
+
+    def test_people_and_policy_findings_count_who_answered_and_how_holds_ended(self):
+        steps = [
+            {"tool": "pay", "args": {"to": "acme", "amount": 5}, "approve": "approve"},
+            {"tool": "pay", "args": {"to": "acme", "amount": 6}},
+            {"tool": "rm", "args": {"path": "x"}},
+        ]
+        self._record_session(prompt="Pay.", steps=steps, final_text="Done.")
+        f = self._findings(proof.build(self.cfg, connect=self._connect))
+        self.assertEqual(f["people"]["held"], 2)
+        self.assertEqual(f["people"]["answered"],
+                         {"the run's own user (self-approved: the dev signer can't tell you from your agent)": 1})
+        self.assertEqual((f["people"]["unanswered"], f["people"]["status"]), (1, "partial"))
+        self.assertEqual(f["policy"]["rules"], {"ask:T-ASK-PAY": 2, "deny:T-DENY-RM": 1})
+        self.assertIn("held by `T-ASK-PAY` (2)", f["policy"]["summary"])
+
+    def test_people_counts_an_answer_in_the_apps_prompt_and_does_not_grade_self_approval_down(self):
+        def run(holds, approvals, asked):
+            return {"records": [], "entry": {"decisions": {"ask": asked}, "holds": holds},
+                    "review": {"approvals": approvals}}
+        own = {"tool_use_id": "a", "approver": "alice", "self_approved": True}
+        agent = {"tool_use_id": "b", "approver": "agent approver-1 (model output)", "self_approved": False}
+        both = proof._people_finding([run({"allowed by you in Claude Code (the app's word)": 1, "approved · ran": 1},
+                                          [own], 2)])
+        self.assertEqual(both["status"], "present")
+        self.assertEqual(both["answered"], {
+            "the run's own user (self-approved: the dev signer can't tell you from your agent)": 1,
+            "the app's own prompt (its word)": 1})
+        self.assertEqual(proof._people_finding([run({"approved · ran": 2}, [own, agent], 2)])["status"], "partial")
+        self.assertEqual(proof._people_finding([run({"not answered": 1}, [], 1)])["status"], "partial")
+
+    def test_a_failed_run_grades_nothing_and_the_gate_fails(self):
+        rid = self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "pytest -q"}}],
+                                   final_text="Done.")
+        real = view.check
+
+        def tampered(*a, **kw):
+            rep, code, text, recs = real(*a, **kw)
+            rep.integrity, rep.assurance = "FAILED", "none"
+            return rep, 1, text, []
+        with mock.patch.object(view, "check", side_effect=tampered):
+            doc = proof.build(self.cfg, run_ids=[rid], connect=self._connect)
+        self.assertEqual([(x["id"], x["status"]) for x in doc["findings"]], [("record", "missing")])
+        self.assertIn("FAILED", doc["findings"][0]["summary"])
+        self.assertTrue(proof.failing(doc, "never"))
+        self.assertNotIn("**Findings**", proof.markdown(doc))
+
+    PROMPT = "Fix add() in calc.py so test_calc.py passes."
+
+    def _packet(self, open_prompts=False, steps=None, files=("calc.py", "test_calc.py"), say=None):
+        """A session on a PR, its packet written by the author side, and what a reviewer needs: (dir, trust, repo, range)."""
+        repo, rng, sha = self._pr(*files)
+        self._record_session(prompt=self.PROMPT, steps=self._pr_steps(sha, steps or self._happy_steps()[:-1]),
+                             final_text="Fixed.")
+        out = os.path.join(self.root, "packet")
+        self.author_doc = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, packet_out=out,
+                                      open_prompts=open_prompts, say=say)
+        trust = view.write_trust(os.path.join(self.root, "pin.json"), view.store_trust(self.cfg)[0])
+        return out, trust, repo, rng
+
+    def _edit_json(self, path, change):
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        change(doc)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+
+    def test_the_packet_is_verified_and_the_card_recomputed_from_it_alone(self):
+        out, trust, repo, rng = self._packet()
+        self.assertEqual(sorted(os.listdir(out)), ["openings.json", "proof.json", "runs.tkb"])
+        with open(os.path.join(out, "openings.json"), encoding="utf-8") as f:
+            openings = json.load(f)["openings"]
+        # opened: shell commands and workspace paths; never a prompt, a tool output or a read's arguments
+        self.assertEqual({o["field"] for o in openings}, {"args", "paths"})
+        raw = open(os.path.join(out, "openings.json"), encoding="utf-8").read()
+        self.assertNotIn(self.PROMPT, raw)
+        self.assertNotIn("SECRET_FILE_BODY_NEVER_PRINT", raw)
+        self.assertNotIn("calc.py\"}", raw.replace("test_calc.py", ""))   # the Read of calc.py was not opened
+        doc = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(doc["mode"], "reviewer")
+        self.assertEqual(doc["packet"]["dropped"], [])
+        f = self._findings(doc)
+        self.assertEqual((f["ask"]["status"], f["scope"]["status"], f["tests"]["status"]),
+                         ("present", "present", "present"))
+        self.assertIn("text not opened", f["ask"]["summary"])
+        self.assertEqual((doc["link"]["by"], doc["link"]["strength"]), ("position", "strong"))
+        self.assertEqual(doc["packet"]["claimed_more"], [])
+        # the author's proof.json is the same card: the reviewer recomputes it, so CI and author agree
+        with open(os.path.join(out, "proof.json"), encoding="utf-8") as fh:
+            claimed = json.load(fh)["card"]
+        self.assertEqual([(x["id"], x["status"], x["confidence"]) for x in claimed["findings"]],
+                         [(x["id"], x["status"], x["confidence"]) for x in doc["findings"]])
+        md = proof.markdown(doc)
+        self.assertEqual(f["record"]["summary"], "verified 1 run; no gaps; same-user signer; linked by position")
+        self.assertIn("- Captured from ", md)   # the sources and what the record cannot see are in the collapsed block
+        self.assertIn("it cannot see what happened outside the agent's hooks and the observed workspace", md)
+        self.assertNotIn("captured from", f["record"]["summary"].lower())
+        self.assertIn("not that the author could not have written them", md)
+        self.assertIn("The signer runs as the author's own user, so the records show that nothing changed after "
+                      "signing, not that the author could not have written them.", md)   # the details note too
+        self.assertNotIn("author-side summary", md)
+        self.assertIn("Verified by CI against the pinned trust", md)
+        self.assertNotIn("Said against did", md)
+        self.assertNotIn(self.PROMPT, md)
+        self.assertIn("**Asked:** not shown (not opened in the packet)", md)
+        self.assertIn("- Tests: **passed** — `python -m pytest -q test_calc.py`", md)
+        self.assertNotIn("unread calls present", md)
+
+    def test_prompts_are_opened_only_with_open_prompts(self):
+        out, trust, repo, rng = self._packet(open_prompts=True)
+        doc = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertIn(f"**Asked:** `{self.PROMPT}`", proof.markdown(doc))
+        self.assertIn("text opened against its commitment", self._findings(doc)["ask"]["summary"])
+
+    def test_a_changed_byte_of_the_bundle_fails_the_card_and_grades_nothing(self):
+        out, trust, repo, rng = self._packet()
+        path = os.path.join(out, "runs.tkb")
+        data = bytearray(open(path, "rb").read())
+        data[len(data) // 2] ^= 0x01
+        with open(path, "wb") as f:
+            f.write(data)
+        doc = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertNotEqual(doc["runs"][0]["verdict"], "verified")
+        self.assertEqual([(x["id"], x["status"]) for x in doc["findings"]], [("record", "missing")])
+        md = proof.markdown(doc)
+        self.assertIn("FAILED", md.splitlines()[1])
+        self.assertTrue(proof.failing(doc, "never"))
+        code, _, err = _run_cli(["proof", "--packet", out, "--trust", trust, "--fail-on", "never"])
+        self.assertEqual(code, 1, err)
+
+    def test_an_opening_that_does_not_open_its_commitment_is_dropped_and_named(self):
+        out, trust, repo, rng = self._packet()
+        path = os.path.join(out, "openings.json")
+        with open(path, encoding="utf-8") as f:
+            openings = json.load(f)["openings"]
+        shell = [o for o in openings if o["field"] == "args" and "command" in o["content"]]
+        paths = [o for o in openings if o["field"] == "paths"]
+        a, b = shell[0], shell[1]
+        wrong_salt = {**a, "salt": b["salt"]}                          # a salt opens only its own record
+        edited = {**shell[2], "content": {"command": "pytest -q  # edited"}}
+        wrong_field = {**shell[3], "field": "paths"}
+        unknown = {**paths[0], "run_id": "no-such-run"}
+        gone = (a, shell[2], shell[3], paths[0], paths[1])
+        self._edit_json(path, lambda d: d.__setitem__("openings", [
+            wrong_salt, edited, wrong_field, unknown, paths[1], paths[1], *[o for o in openings if o not in gone]]))
+        doc = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        why = {(d["run_seq"], d["why"]) for d in doc["packet"]["dropped"]}
+        self.assertEqual(why, {
+            (a["run_seq"], "the content does not open the record's signed commitment"),
+            (shell[2]["run_seq"], "the content does not open the record's signed commitment"),
+            (shell[3]["run_seq"], "not a field of that record"),
+            (paths[0]["run_seq"], "no such record in the verified runs"),
+            (paths[1]["run_seq"], "already opened")})
+        md = proof.markdown(doc)
+        self.assertIn("5 openings dropped", md)
+        self.assertIn("the content does not open the record's signed commitment", md)
+        self.assertNotIn("# edited", md)
+        # nothing is graded from a dropped opening: the three shell calls are unread now
+        self.assertEqual(doc["runs"][0]["commands"]["shell_total"], 1)
+        tests = self._findings(doc)["tests"]
+        self.assertEqual((tests["status"], tests["confidence"], tests["last"]), ("missing", "medium", {"lint": "passed"}))
+        self.assertIn("3 shell calls not opened (records", tests["summary"])
+        self.assertIn("Tests: the author's card says present (high), CI's says missing (medium)", doc["packet"]["claimed_more"])
+        self.assertTrue(proof.failing(doc, "never"))   # a changed packet fails the card whatever the gate
+        self.assertIn("FAILED: 5 openings in the packet", proof.markdown(doc).splitlines()[1])
+
+    def test_openings_left_out_or_changed_never_turn_a_failing_card_into_a_pass(self):
+        # the last check failed; the author leaves its command out of openings.json, or edits one byte of it
+        steps = [
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Bash", "args": {"command": "pytest -q test_calc.py"}, "stdout": "1 passed"},
+            {"tool": "Bash", "args": {"command": "pytest -q"}, "ok": False, "stdout": "1 failed"},
+        ]
+        out, trust, repo, rng = self._packet(steps=steps, files=("calc.py",))
+        path = os.path.join(out, "openings.json")
+        with open(path, encoding="utf-8") as f:
+            openings = json.load(f)["openings"]
+        last = [o for o in openings if o["field"] == "args" and o["content"].get("command") == "pytest -q"][0]
+        self._edit_json(path, lambda d: d.__setitem__("openings", [o for o in d["openings"] if o is not last
+                                                                     and o["run_seq"] != last["run_seq"]]))
+        doc = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        tests = self._findings(doc)["tests"]
+        self.assertEqual((tests["status"], tests["confidence"]), ("missing", "medium"))
+        self.assertIn(f"1 shell call not opened (records {last['run_seq']})", tests["summary"])
+        self.assertTrue(proof.failing(doc))
+        headline = proof.markdown(doc).splitlines()[1]   # agrees with the Tests finding: no "tests passed" beside it
+        self.assertIn("tests missing (see Tests below)", headline)
+        self.assertNotIn("passed", headline)
+        code, _, _ = _run_cli(["proof", "--packet", out, "--trust", trust])
+        self.assertEqual(code, 1)
+        # one edited byte of an opening: the card's first line says FAILED, whatever --fail-on says
+        self._edit_json(path, lambda d: d["openings"].append({**last, "content": {"command": "pytest -q  "}}))
+        doc = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertIn("FAILED", proof.markdown(doc).splitlines()[1])
+        self.assertTrue(proof.failing(doc, "never"))
+        self.assertEqual(_run_cli(["proof", "--packet", out, "--trust", trust, "--fail-on", "never"])[0], 1)
+
+    def test_a_docs_only_packet_with_its_commands_left_out_is_missing_tests_not_inconclusive(self):
+        steps = [{"tool": "Bash", "args": {"command": "ls"}},
+                 {"tool": "Write", "args": {"file_path": "README.md", "content": "x"},
+                  "workspace": [_ws_change("created", "README.md")]}]
+        out, trust, repo, rng = self._packet(steps=steps, files=("README.md",))
+        self._edit_json(os.path.join(out, "openings.json"),
+                        lambda d: d.__setitem__("openings", [o for o in d["openings"] if o["field"] != "args"]))
+        doc = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual((self._findings(doc)["tests"]["status"], self._findings(doc)["tests"]["confidence"]),
+                         ("missing", "medium"))
+        self.assertTrue(proof.failing(doc))
+        self.assertNotIn("(records", self._findings(doc)["tests"]["summary"])   # the finding's line carries them once
+        line = next(x for x in proof.markdown(doc).splitlines() if x.startswith("- **Tests**"))
+        self.assertEqual(line.count("(records"), 1)
+
+    def test_a_session_with_no_shell_command_says_none_ran(self):
+        doc = proof.build(self.cfg, run_ids=[self._record_session(prompt="Fix.", steps=[
+            {"tool": "Write", "args": {"file_path": "README.md", "content": "x"},
+             "workspace": [_ws_change("created", "README.md")]}])], connect=self._connect)
+        self.assertEqual(self._findings(doc)["tests"]["summary"], "no shell command ran, so no check could be seen")
+
+    def test_a_proof_json_that_claims_more_than_the_records_support_is_said(self):
+        out, trust, repo, rng = self._packet()
+        path = os.path.join(out, "openings.json")
+        self._edit_json(path, lambda d: d.__setitem__("openings", [o for o in d["openings"] if o["field"] != "args"]))
+        doc = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(self._findings(doc)["tests"]["status"], "missing")
+        self.assertIn("Tests: the author's card says present (high), CI's says missing (medium)",
+                      doc["packet"]["claimed_more"])
+        self.assertIn("and CI's card differ", proof.markdown(doc))
+        # a missing or unreadable proof.json is a note, not a failure
+        os.unlink(os.path.join(out, "proof.json"))
+        doc = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(doc["packet"]["claimed_more"], [])
+        self.assertIn("proof.json could not be read", doc["packet"]["notes"][0])
+
+    def test_claimed_more_compares_confidence_only_within_a_status_and_survives_a_bad_card(self):
+        doc = {"findings": [{"id": "tests", "title": "Tests", "status": "present", "confidence": "medium"}],
+               "link": {"strength": "weak"}}
+        # the author claimed less (missing) with more confidence: that is no overclaim
+        self.assertEqual(proof._claimed_more({"findings": [{"id": "tests", "status": "missing", "confidence": "high"}]}, doc), [])
+        self.assertEqual(len(proof._claimed_more({"findings": [{"id": "tests", "status": "present", "confidence": "high"}]}, doc)), 1)
+        self.assertEqual(len(proof._claimed_more({"findings": [{"id": "tests", "status": "present", "confidence": "high"}],
+                                                  "link": {"strength": "strong"}}, doc)), 2)
+        for bad in ("x", None, [], {"findings": ["Tests: present"], "link": "strong"},
+                    {"findings": [{"id": ["tests"], "status": ["present"], "confidence": {}}], "link": []},
+                    {"findings": {"tests": 1}}):
+            self.assertEqual(proof._claimed_more(bad, doc), [])
+        out, trust, repo, rng = self._packet()
+        for card in ("a string", ["findings"], {"findings": ["Tests: present"], "link": "strong"}):
+            self._edit_json(os.path.join(out, "proof.json"), lambda d, c=card: d.__setitem__("card", c))
+            doc2 = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)   # no traceback
+            self.assertEqual(doc2["runs"][0]["verdict"], "verified")
+
+    def test_a_hand_made_bad_packet_is_a_named_failure_or_note_never_a_traceback(self):
+        out, trust, repo, rng = self._packet()
+        for name, data in (("openings.json", b"[" * 50000 + b"]" * 50000),
+                           ("proof.json", b'{"card":' * 50000 + b"1" + b"}" * 50000),
+                           ("openings.json", b'{"openings": "\xff\xfe"}')):
+            bad = out + "-bad"
+            shutil.copytree(out, bad)
+            with open(os.path.join(bad, name), "wb") as f:
+                f.write(data)
+            doc = proof.build_from_packet(bad, trust, commits=[rng], repo_dir=repo)
+            self.assertTrue(any("not valid JSON" in n for n in doc["packet"]["notes"]), doc["packet"]["notes"])
+            shutil.rmtree(bad)
+        bad = out + "-dir"   # no runs.tkb; runs/x.tkb is a directory
+        os.makedirs(os.path.join(bad, "runs", "x.tkb"))
+        card = proof.build_from_packet(bad, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(card["runs"][0]["verdict"], "failed")
+        self.assertIn("cannot read runs/x.tkb", card["runs"][0]["failure"])
+        self.assertEqual(_run_cli(["proof", "--packet", bad, "--trust", trust])[0], 1)
+
+    def test_packet_cli_exit_codes_and_usage(self):
+        out, trust, repo, rng = self._packet()
+        code, md, err = _run_cli(["proof", "--packet", out, "--trust", trust, "--fail-on", "never"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("Verified by CI", md)
+        self.assertEqual(_run_cli(["proof", "--packet", out])[0], 2)                     # no --trust
+        self.assertEqual(_run_cli(["proof", "--trust", trust])[0], 2)                    # --trust alone
+        self.assertEqual(_run_cli(["proof", "--packet", out, "--trust", trust, "--run", "x"])[0], 2)
+        self.assertEqual(_run_cli(["proof", "--packet", self.root, "--trust", trust])[0], 2)   # no runs.tkb here
+        self.assertEqual(_run_cli(["proof", "--open-prompts"])[0], 2)
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "the composite action run block is exercised by Linux CI")
+    def test_action_proof_mode_recomputes_the_card_and_fails_the_job_per_fail_on(self):
+        out, trust, repo, rng = self._packet()
+        with tempfile.TemporaryDirectory() as temp:
+            verify = ActionInputs("run_block").runner(temp)
+            summary = os.path.join(temp, "summary.md")
+            env = {"TK_PROOF_PACKET": out, "TK_PROOF_COMMITS": rng, "TK_FAIL_ON": "missing",
+                   "GITHUB_STEP_SUMMARY": summary, "PYTHONPATH": ROOT}
+            ok = verify("", trust=trust, cwd=repo, env=env)
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            self.assertIn("Verified by CI against the pinned trust", ok.stdout)
+            with open(summary, encoding="utf-8") as f:
+                self.assertEqual(f.read(), ok.stdout)
+            junit = ElementTree.parse(os.path.join(temp, "runner", "tracekit-proof.xml")).getroot()
+            self.assertEqual((junit.get("tests"), junit.get("failures")), ("6", "0"))
+            with open(os.path.join(temp, "runner", "tracekit-verify.code"), encoding="utf-8") as f:
+                self.assertEqual(f.read().strip(), "0")
+            # no fail-on (the action's default): the reviewer's default gate, not the strict one
+            self.assertEqual(verify("", trust=trust, cwd=repo, env={**env, "TK_FAIL_ON": ""}).returncode, 0)
+            # no pull request range (a push event, no proof-commits): proof mode refuses, in plain words
+            norange = verify("", trust=trust, cwd=repo, env={**env, "TK_PROOF_COMMITS": ""})
+            self.assertEqual(norange.returncode, 1)
+            self.assertIn("proof mode needs the pull request's range", norange.stdout)
+            # a base-commit range is what a pull request gets by default
+            base = subprocess.run(["git", "-C", repo, "rev-parse", "main"], capture_output=True, text=True).stdout.strip()
+            head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+            pr = verify("", trust=trust, cwd=repo, env={**env, "TK_PROOF_COMMITS": "", "TK_BASE_SHA": base,
+                                                        "TK_HEAD_SHA": head, "GITHUB_WORKSPACE": os.path.dirname(repo)})
+            self.assertEqual(pr.returncode, 1, pr.stdout + pr.stderr)   # the trust goes through the base-commit rule
+            self.assertIn("in no git checkout", pr.stdout)
+            # a packet the author changed fails the job whatever fail-on says; the first line says FAILED
+            path = os.path.join(out, "runs.tkb")
+            data = bytearray(open(path, "rb").read())
+            data[len(data) // 2] ^= 0x01
+            with open(path, "wb") as f:
+                f.write(data)
+            bad = verify("", trust=trust, cwd=repo, env={**env, "TK_FAIL_ON": "never"})
+            self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+            self.assertIn("FAILED", bad.stdout.splitlines()[1])
+            # neither a bundle nor a packet: an explicit error, not a verifier run on an empty path
+            neither = verify("", trust=trust, cwd=repo, env={"PYTHONPATH": ROOT})
+            self.assertEqual(neither.returncode, 1)
+            self.assertIn("give the action a bundle", neither.stdout)
+            # no trust: nothing to verify against
+            none = verify("", cwd=repo, env=env)
+            self.assertEqual(none.returncode, 1)
+            self.assertIn("proof-packet needs trust", none.stdout)
+
+    def test_packet_out_needs_the_vault_and_a_verified_run(self):
+        self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "ls"}}], final_text="Done.")
+        with self.assertRaisesRegex(ValueError, "without retained content"):
+            proof.build(self.cfg, packet_out=os.path.join(self.root, "p"))
+        self.assertEqual(_run_cli(["proof", "--data-dir", self.cfg["data_dir"], "--packet-out",
+                                   os.path.join(self.root, "p")])[0], 2)
+
+    def test_junit_has_one_testcase_per_finding_and_fails_where_the_gate_does(self):
+        self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "ls"}}], final_text="Done.")
+        out = os.path.join(self.root, "proof.xml")
+        patches = (mock.patch.object(proof, "signer_config", return_value=self.cfg),
+                   mock.patch.object(proof.report, "running", self._connect))
+        with patches[0], patches[1]:
+            code, _, err = _run_cli(["proof", "--junit", out, "--fail-on", "missing"])
+        self.assertEqual(code, 1, err)   # tests: missing at medium confidence
+        suite = ElementTree.parse(out).getroot()
+        self.assertEqual(suite.tag, "testsuite")
+        cases = {c.get("name"): c for c in suite.iter("testcase")}
+        self.assertEqual(list(cases), ["Ask", "Scope", "Tests", "People", "Record", "Policy"])
+        self.assertEqual((suite.get("tests"), suite.get("failures"), suite.get("skipped")), ("6", "1", "1"))
+        self.assertIsNotNone(cases["Tests"].find("failure"))
+        self.assertIn("no test, lint or build ran", cases["Tests"].find("failure").get("message"))
+        self.assertIsNotNone(cases["Scope"].find("skipped"))
+        self.assertIsNone(cases["Ask"].find("failure"))
+        # --fail-on never turns the failure off; a run that did not verify fails whatever the level
+        with patches[0], patches[1]:
+            code, _, _ = _run_cli(["proof", "--junit", out, "--fail-on", "never"])
+        self.assertEqual(code, 0)
+        self.assertEqual(ElementTree.parse(out).getroot().get("failures"), "0")
+        doc = {"findings": [proof._finding("record", "Record", "missing", "high", "FAILED: x\x01y", failed=True)]}
+        suite = ElementTree.fromstring(proof.junit(doc, "never"))
+        self.assertEqual(suite.get("failures"), "1")
+        self.assertIn("FAILED: xy", suite.find("testcase/failure").get("message"))
+        self.assertEqual(_run_cli(["proof", "--data-dir", self.cfg["data_dir"], "--junit", self.root])[0], 2)
+
+    def test_the_authors_card_exits_0_unless_fail_on_is_given_and_the_reviewers_fails_by_default(self):
+        # a verified run with no check: `tracekit proof > proof.md && gh pr comment` must keep working
+        self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "ls"}}], final_text="Done.")
+        with mock.patch.object(proof, "signer_config", return_value=self.cfg), \
+                mock.patch.object(proof.report, "running", self._connect):
+            self.assertEqual(_run_cli(["proof"])[0], 0)
+            self.assertEqual(_run_cli(["proof", "--fail-on", "missing"])[0], 1)
+        # the reviewer's CI: missing tests fail it, and so does a check whose last run failed (a partial finding)
+        steps = [{"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+                 {"tool": "Bash", "args": {"command": "pytest -q"}, "ok": False, "stdout": "1 failed"}]
+        out, trust, repo, rng = self._packet(steps=steps, files=("calc.py",))
+        doc = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo)
+        tests = self._findings(doc)["tests"]
+        self.assertEqual((tests["status"], tests["last"]), ("partial", {"test": "failed"}))
+        self.assertEqual(_run_cli(["proof", "--packet", out, "--trust", trust])[0], 1)
+        self.assertEqual(_run_cli(["proof", "--packet", out, "--trust", trust, "--fail-on", "never"])[0], 0)
+        self.assertTrue(proof.failing(doc))
+        self.assertFalse(proof.failing({**doc, "mode": "author"}))
+
+    def test_fail_on_levels_and_exit_codes(self):
+        self._record_session(prompt="Fix.", steps=[{"tool": "Bash", "args": {"command": "ls"}}], final_text="Done.")
+        stale = self._record_session(prompt="Fix.", steps=[
+            {"tool": "Bash", "args": {"command": "pytest -q"}},
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]}],
+            final_text="Done.")
+        base = ["proof", "--data-dir", self.cfg["data_dir"]]
+        with mock.patch.object(proof.report, "running", self._connect):
+            no_checks = proof.build(self.cfg, connect=self._connect, run_ids=[])  # the newest run is `stale`
+        self.assertEqual(no_checks["runs"][0]["run_id"], stale)
+        cases = [("missing", 0), ("partial", 1), ("inconclusive", 1), ("never", 0)]
+        for level, want in cases:
+            with self.subTest(level=level):
+                self.assertEqual(int(proof.failing(no_checks, level)), want)
+        # an unknown run is a read error (2); a usage error is argparse's (2); a plain pass is 0
+        self.assertEqual(_run_cli([*base, "--run", "nope"])[0], 2)
+        self.assertEqual(_run_cli([*base, "--fail-on", "sometimes"])[0], 2)
+        self.assertEqual(_run_cli([*base, "--run", stale, "--fail-on", "never"])[0], 0)
 
 
 class ProofCommitMatchingInputTests(unittest.TestCase):
@@ -1594,11 +2963,14 @@ class ProofCommitMatchingInputTests(unittest.TestCase):
                 self.assertFalse(proof._has_git_commit(cmd))
         self.assertEqual(
             proof._overlapping_files(
-                ["/workspace/proj/src/calc.py", "xcalc.py", r"C:\repo\tests\test_calc.py"],
-                ["src/calc.py", "tests/test_calc.py", "README.md"],
+                ["src/calc.py", "xcalc.py", "./tests/test_calc.py", "/elsewhere/proj/README.md", "/nowhere/src/calc.py"],
+                {"files": ["src/calc.py", "tests/test_calc.py", "README.md", "calc.py"], "top": "/work/proj"},
             ),
-            ["src/calc.py", "tests/test_calc.py"],
+            ["src/calc.py", "tests/test_calc.py"],   # exact repository-relative paths: no suffix match
         )
+        self.assertEqual(proof._rel("/work/proj/src/calc.py", "/work/proj"), "src/calc.py")
+        self.assertIsNone(proof._rel("/work/projx/src/calc.py", "/work/proj"))
+        self.assertIsNone(proof._rel("../outside.py", "/work/proj"))
 
     def test_missing_or_malformed_git_grammar_returns_false(self):
         with tempfile.TemporaryDirectory() as empty_dir:
@@ -1617,3 +2989,11 @@ class ProofCommitMatchingInputTests(unittest.TestCase):
                     self.assertFalse(proof._has_git_commit("git commit --dry-run"))
             finally:
                 proof._git_commit_scopes.cache_clear()
+
+
+class ProofDocsTests(unittest.TestCase):
+    def test_every_surface_says_only_claude_codes_hook_records_the_position(self):
+        for name in ("docs/proof.md", "docs/limits.md", "README.md"):
+            with self.subTest(doc=name), open(os.path.join(ROOT, name), encoding="utf-8") as f:
+                text = " ".join(f.read().split())
+                self.assertRegex(text, r"(?i)only Claude Code's hook[^.]*\b(?:records|does)\b", name)
