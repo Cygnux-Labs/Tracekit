@@ -6,6 +6,7 @@ import html.parser as html_parser
 import http.client
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -686,6 +687,67 @@ class Store(unittest.TestCase):
         status4, out4 = self.get(c, "/api/fleet?range=7d&tz=UTC")
         self.assertEqual((status4, builds[0], out4["seal"]["chain"]), (200, 3, False))
 
+    def test_poll_between_listing_and_verification_rebuilds_when_run_verifies(self):
+        """A /api/fleet poll after a new run is listed and before it verifies caches 'unchecked'; _verify's own
+        fleet_version bump must invalidate that cache so the next poll shows the verified run within the 60 s limit."""
+        self.build_store()
+        feed = view.StoreFeed(self.cfg)
+        self.addCleanup(feed.close)
+        feed.fleet = fleet.Page(feed)   # default 60 s reuse limit
+        self.assertTrue(wait_for(lambda: len(feed.fleet_runs) == 3 and not feed.checking(), 30))
+        feed.close()   # drive refresh() deterministically so the poll lands between listing and _verify
+        c = self.serve(feed)
+
+        extra = self.client.run(agent="gemini")
+        extra.decide("g1", "Read", {"file_path": "b"})
+        extra.complete("g1")
+        self.finish(extra)
+
+        feed.pace = time.monotonic() + 3600   # list the new run without verifying it yet
+        feed.refresh()
+        status1, out1 = self.get(c, "/api/fleet?range=7d&tz=UTC")
+        self.assertEqual((status1, out1["not_counted"]["unchecked"], out1["totals"]["calls"]), (200, 1, 6))
+        self.assertNotIn("gemini", {a["agent"] for a in out1["agents"]})
+
+        ver_listed = feed.fleet_version
+        feed.pace = 0
+        feed.refresh()   # listed is unchanged; only _verify's bump can invalidate the cached answer
+        status2, out2 = self.get(c, "/api/fleet?range=7d&tz=UTC")
+        self.assertEqual((status2, out2["not_counted"]["unchecked"], out2["totals"]["calls"]), (200, 0, 7))
+        self.assertIn("gemini", {a["agent"] for a in out2["agents"]})
+        self.assertGreater(feed.fleet_version, ver_listed)
+
+    def test_poll_between_listing_and_verification_rebuilds_when_run_fails_verification(self):
+        """A /api/fleet poll before a bad run finishes verifying sees an 'all clear' seal; _verify's bump on failure
+        must invalidate the cache so the next poll lists the failed run and flips the seal."""
+        self.build_store()
+        feed = view.StoreFeed(self.cfg)
+        self.addCleanup(feed.close)
+        feed.fleet = fleet.Page(feed)   # default 60 s reuse limit
+        self.assertTrue(wait_for(lambda: len(feed.fleet_runs) == 3 and not feed.checking(), 30))
+        feed.close()   # drive refresh() deterministically so the poll lands between listing and _verify
+        c = self.serve(feed)
+
+        bad2 = self.client.run(agent="gemini")
+        bad2.decide("b2", "Read", {"file_path": "b"})
+        bad2.complete("b2")
+        self.finish(bad2)
+        self.edit_run(bad2.run_id)
+
+        feed.pace = time.monotonic() + 3600   # list bad2 without verifying it yet
+        feed.refresh()
+        status1, out1 = self.get(c, "/api/fleet?range=7d&tz=UTC")
+        self.assertEqual((status1, out1["not_counted"]["unchecked"], out1["not_counted"]["failed"], out1["seal"]["chain"]),
+                         (200, 1, [], True))
+
+        ver_listed = feed.fleet_version
+        feed.pace = 0
+        feed.refresh()   # listed is unchanged; only _verify's bump on failure can invalidate the cached answer
+        status2, out2 = self.get(c, "/api/fleet?range=7d&tz=UTC")
+        self.assertEqual((status2, out2["not_counted"]["unchecked"], out2["seal"]["chain"]), (200, 0, False))
+        self.assertEqual([x["id"] for x in out2["not_counted"]["failed"]], [bad2.run_id])
+        self.assertGreater(feed.fleet_version, ver_listed)
+
 
 class Page(unittest.TestCase):
     NAMES = ["esc", "plural", "fmtD", "fmtDur", "WFMODELS", "wfModelMark", "tipTicks", "fmtInt", "fmtTok", "fleetUsd", "fleetMs",
@@ -1011,3 +1073,56 @@ class Page(unittest.TestCase):
             process.stdout.write(JSON.stringify({ afterVisible, afterHidden, afterShown, whileLoading, onOtherPage }));
         """))
         self.assertEqual(got, {"afterVisible": 1, "afterHidden": 1, "afterShown": 2, "whileLoading": 2, "onOtherPage": 2})
+
+    def test_fleet_load_timeout_resets_loading_count_and_recovers_on_next_refresh(self):
+        """A hanging /api/fleet fetch aborts after FLEET_TIMEOUT_MS, brings fleetLoading back to 0, records the error,
+        and lets the next refreshFleet() recover cleanly."""
+        from test_view import page_js
+        from test_view_ui import needs_node
+        needs_node(self)
+        page = observe.read_text(observe.UI)
+        self.assertIn("const FLEET_TIMEOUT_MS = 30000;", page)
+        load_fn = re.search(r"^    async function loadFleet\(.*?^    }$", page, re.M | re.S).group(0)
+        get_fn = re.search(r"^    async function getJSON\(.*?^    }$", page, re.M | re.S).group(0)
+        got = json.loads(page_js(["refreshFleet"], load_fn + "\n" + get_fn + """
+            const FLEET_TIMEOUT_MS = 25;
+            let PAGE = "fleet", FLEETON = true, FLEET = { seq: 1 }, FLEETERR = "", FLEETRANGE = "7d", FLEETASKED = "7d";
+            let FLEETZONE = "UTC", fleetLoading = 0, ENDED = "", SNAPPED = true, calls = 0, scheduled = 0, aborted = 0;
+            const document = { visibilityState: "visible" };
+            const schedule = () => { scheduled++; };
+            const endLive = () => {};
+            const fetch = (path, opts) => {
+              calls++;
+              if (calls === 1) {
+                return new Promise((_, reject) => {
+                  opts.signal.addEventListener("abort", () => {
+                    aborted++;
+                    const err = new Error("aborted");
+                    err.name = "AbortError";
+                    reject(err);
+                  });
+                });
+              }
+              return Promise.resolve({ status: 200, ok: true, json: async () => ({ seq: 2 }) });
+            };
+            (async () => {
+              const first = loadFleet();
+              const loadingDuringHang = fleetLoading;
+              refreshFleet();   // skipped while the first request is in flight
+              const callsDuringHang = calls;
+              await first;
+              const afterTimeout = { loading: fleetLoading, err: FLEETERR, aborted, fleet: FLEET, calls };
+              refreshFleet();   // fleetLoading is back to 0, so the next refresh runs and recovers
+              await new Promise(r => setTimeout(r, 15));
+              const afterRecover = { loading: fleetLoading, err: FLEETERR, fleet: FLEET, calls, scheduled };
+              process.stdout.write(JSON.stringify({ loadingDuringHang, callsDuringHang, afterTimeout, afterRecover }));
+            })();
+        """))
+        self.assertEqual(got["loadingDuringHang"], 1)
+        self.assertEqual(got["callsDuringHang"], 1)
+        self.assertEqual(got["afterTimeout"], {
+            "loading": 0, "err": "timed out after 0.025 s", "aborted": 1, "fleet": {"seq": 1}, "calls": 1,
+        })
+        self.assertEqual(got["afterRecover"], {
+            "loading": 0, "err": "", "fleet": {"seq": 2}, "calls": 2, "scheduled": 2,
+        })

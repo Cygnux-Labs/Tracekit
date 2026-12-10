@@ -6714,10 +6714,14 @@
     // FLINKS: the run lists the page's numbers open on RUNS, which RUNFILTER then narrows to
     let FLEETON = false, FLEET = null, FLEETERR = "", FLEETRANGE = "7d", FLEETASKED = "", fleetKey = null, FLINKS = [], RUNFILTER = null, fleetLoading = 0;
     const FLEETZONE = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; } })();
+    const FLEET_TIMEOUT_MS = 30000;
     async function loadFleet() {
       const asked = FLEETASKED = FLEETRANGE; FLEETERR = ""; fleetLoading++;
-      try { const d = await getJSON("api/fleet?range=" + asked + "&tz=" + encodeURIComponent(FLEETZONE)); if (asked === FLEETRANGE) FLEET = d; } catch (e) { FLEETERR = e.message || String(e); }
-      finally { fleetLoading--; }
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), FLEET_TIMEOUT_MS);
+      try { const d = await getJSON("api/fleet?range=" + asked + "&tz=" + encodeURIComponent(FLEETZONE), { signal: ctrl.signal }); if (asked === FLEETRANGE) FLEET = d; }
+      catch (e) { FLEETERR = ctrl.signal.aborted ? `timed out after ${FLEET_TIMEOUT_MS / 1000} s` : (e.message || String(e)); }
+      finally { clearTimeout(timer); fleetLoading--; }
       schedule();
     }
     function refreshFleet() {
@@ -9334,10 +9338,10 @@
     // CHECKING: how many of the store's runs it has not read yet; SIGNER: the signer a run's commands name (runCmds)
     // ENDED: why the viewer refused this page's session after it had worked
     let liveOk = false, liveErr = "", SOURCE = "", STOPPED = "", CHECKING = 0, SIGNER = null, ENDED = "";
-    async function getJSON(path) {
+    async function getJSON(path, opts) {
       const ended = () => Object.assign(new Error(ENDED), { fatal: true });
       if (ENDED) throw ended();
-      const r = await fetch(path, { credentials: "same-origin" });
+      const r = await fetch(path, { credentials: "same-origin", ...opts });
       // refused after it worked (a why log's 403 is an OIDC session's, which has none): the viewer restarted, with a new
       // token and session key, or the session ended
       if (SNAPPED && (r.status === 401 || r.status === 403 && !path.startsWith("api/why/"))) {
