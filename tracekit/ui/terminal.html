@@ -9129,6 +9129,7 @@
     }
     const UNAME = { calls: ["CALLS", "call"], held: ["HELD", "held call"], denied: ["DENIED", "denied call"], errors: ["ERRORS", "error"], files: ["FILES CHANGED", "file change"], tokens: ["TOKENS", "token"], duration: ["DURATION", ""] };
     // one line per measure: the run's number, the baseline's range and median, and ABOVE or BELOW when it is past it
+    // (fleet.py marks it from d.wide runs); a measure the run did not record (no file look, no model turn) says so
     function usualHtml(r) {
       if (!FLEETON) return "";
       let cur = USUAL.get(r.id);
@@ -9144,7 +9145,7 @@
       const num = (m, v) => m === "duration" ? fmtDur(v) : fmtInt(v), val = (m, v) => num(m, v) + (UNAME[m][1] ? " " + UNAME[m][1] + (v === 1 ? "" : "s") : "");
       const rows = d.measures.map(x => {
         const k = UNAME[x.measure][0];
-        if (x.value == null) return `<dt>${esc(k)}</dt><dd class="dim">${esc("no file changes recorded for this run")}</dd>`;
+        if (x.value == null) return `<dt>${esc(k)}</dt><dd class="dim">${esc(`no ${x.measure === "tokens" ? "token counts" : "file changes"} recorded for this run`)}</dd>`;
         const range = x.median == null ? `not enough runs with it recorded (${x.n} of ${d.least})`
           : x.low === x.high ? (x.n < d.wide ? `each of the last ${x.n} runs: ` : "always ") + val(x.measure, x.low)
           : (x.n < d.wide ? `the last ${x.n} runs ranged from ` : "usually ") + `${num(x.measure, x.low)} to ${val(x.measure, x.high)} (median ${num(x.measure, x.median)})`;

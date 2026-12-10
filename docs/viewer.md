@@ -550,12 +550,15 @@ worth opening, not a verdict, and it never holds, denies or changes a policy dec
   that were left out.
 - **The range** is the 10th to 90th percentile of the baseline by nearest rank, with its median, so one huge run among
   the 20 doesn't move it much. Under 5 runs it says "not enough runs" and shows none; from 5 to 9 runs those
-  percentiles are the smallest and largest run, so it says "the last N runs ranged from" instead of "usually".
+  percentiles are the smallest and largest run, so it says "the last N runs ranged from" instead of "usually" and marks
+  nothing: a new run falls outside the extremes of N runs about 2 times in N + 1, so ABOVE IT and BELOW IT appear only
+  from 10 runs.
 - **The numbers** are FLEET's per-run summary: calls counted in each class as FLEET counts them, tokens of each model
   turn once, duration from the run's first signed record to its last, and file changes from the hook's
   `workspace.effect` records: each change a look lists plus those it found past its list (`more`). Paths there are
   commitments, so a file changed by two calls counts twice. A run with no such record shows no file changes recorded,
-  not 0. A run still open shows its numbers so far.
+  not 0, and a run with no model turn (not every app reports them) shows no token counts recorded, not 0 tokens;
+  neither enters a baseline for that measure. A run still open shows its numbers so far.
 
 `/api/usual?tenant=T&run=R` answers it, for the token only; 404 for a run FLEET does not count.
 

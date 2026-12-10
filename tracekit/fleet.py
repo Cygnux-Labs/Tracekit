@@ -42,7 +42,8 @@ SEVERITY = {"critical": "high", "high": "high", "medium": "med"}
 MATCH_S = 300   # a signed model turn and one the other source signed with the same token counts this close are one
 PROJECT_AFTER_S = 86400   # less than one day of a month is noise, not a useful projection
 # a run's usual range: the agent's last USUAL_RUNS final runs; under USUAL_LEAST no range, under USUAL_WIDE the 10th and
-# 90th percentiles by nearest rank are the smallest and largest run, so the range is what those runs spanned
+# 90th percentiles by nearest rank are the smallest and largest run, so the range is what those runs spanned and a run
+# past it is not marked (a new run falls outside n runs' extremes 2 times in n + 1)
 USUAL_RUNS, USUAL_LEAST, USUAL_WIDE = 20, 5, 10
 MEASURES = ("calls", "held", "denied", "errors", "files", "tokens", "duration")
 
@@ -414,11 +415,13 @@ def build(runs, now, span, tz_name, prices=None):
 
 def _measures(s):
     """The numbers of a run's summary `usual` compares: calls in each class as build counts them, file changes (None
-    where no look was recorded), tokens and seconds from its first record to its last."""
+    where no look was recorded), tokens (None where no model turn was recorded) and seconds from its first record to its
+    last."""
     flags = [c[2] for c in s["calls"]]
     return {"calls": len(flags), "held": sum(bool(f & HELD) for f in flags), "denied": sum(bool(f & DENIED) for f in flags),
             "errors": sum(bool(f & ERROR) for f in flags), "files": s["files"],
-            "tokens": sum(sum(n) for _, _, *n in s["tokens"]), "duration": round(s["last"] - s["first"])}
+            "tokens": sum(sum(n) for _, _, *n in s["tokens"]) if s["tokens"] else None,
+            "duration": round(s["last"] - s["first"])}
 
 
 def usual(runs, key):
@@ -426,7 +429,8 @@ def usual(runs, key):
     verified, as build takes them); None when `key` is not one of them or is no agent's run (analysis or replay). The
     baseline is the last USUAL_RUNS final runs of its tenant registered under its agent name that began before it. Each
     measure gets the baseline's median and 10th to 90th percentile by nearest rank, and `outside` "above" or "below"
-    when the run is past them; with fewer than USUAL_LEAST runs that have the measure, none. It only informs."""
+    when the run is past them and USUAL_WIDE or more runs have the measure; with fewer than USUAL_LEAST, none. It only
+    informs."""
     s = runs.get(key)
     if s is None or s["analyzes"] or s["replay_of"]:
         return None
@@ -441,7 +445,7 @@ def usual(runs, key):
         row = {"measure": m, "value": v, "n": len(xs), "median": None, "low": None, "high": None, "outside": None}
         if len(xs) >= USUAL_LEAST:
             row.update(median=_pct(xs, .5), low=_pct(xs, .1), high=_pct(xs, .9))
-            if v is not None:
+            if v is not None and len(xs) >= USUAL_WIDE:
                 row["outside"] = "above" if v > row["high"] else "below" if v < row["low"] else None
         out["measures"].append(row)
     return out

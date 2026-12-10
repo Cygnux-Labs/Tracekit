@@ -414,11 +414,34 @@ class Usual(unittest.TestCase):
         self.assertEqual(len(out["runs"]), 4)
         self.assertEqual({(x["median"], x["low"], x["high"], x["outside"]) for x in out["measures"]},
                          {(None, None, None, None)})
-        # the fifth makes one: from 5 to 9 runs the range is what they spanned
+        # the fifth makes one: from 5 to 9 runs the range is what they spanned, and a run past it is not marked
         out = fleet.usual(runs_of(*base, agent_run("b4", 7, NOW - 2 * DAY), agent_run("big", 900, NOW - DAY)),
                           ("default", "big"))
         calls = out["measures"][0]
-        self.assertEqual((calls["n"], calls["low"], calls["high"], calls["outside"]), (5, 3, 7, "above"))
+        self.assertEqual((calls["n"], calls["low"], calls["high"], calls["outside"]), (5, 3, 7, None))
+        # the mark comes with the tenth run: 9 runs are still too few
+        ten = [agent_run(f"t{i}", 3 + i % 5, NOW - (20 - i) * DAY) for i in range(10)]
+        for n, big, small in ((9, None, None), (10, "above", "below")):
+            for v, mark in ((900, big), (0, small)):
+                out = fleet.usual(runs_of(*ten[:n], agent_run("me", v, NOW - DAY)), ("default", "me"))
+                self.assertEqual((out["measures"][0]["n"], out["measures"][0]["outside"]), (n, mark))
+
+    def test_a_run_with_no_model_turn_has_no_token_count_not_0(self):
+        def quiet(run, at):   # 3 calls and no model turn: an app that does not report them
+            r = Run(run, "claude-code", at)
+            for i in range(3):
+                r.call(f"c{i}", "Read", ok=True, took=0)
+            return r
+
+        base = [agent_run(f"b{i}", 3, NOW - (20 - i) * DAY) for i in range(10)] + [quiet("q", NOW - 2 * DAY)]
+        out = fleet.usual(runs_of(*base, quiet("me", NOW - DAY)), ("default", "me"))
+        rows = {x["measure"]: x for x in out["measures"]}
+        self.assertEqual((rows["tokens"]["value"], rows["tokens"]["n"], rows["tokens"]["outside"]), (None, 10, None))
+        self.assertEqual((rows["calls"]["value"], rows["calls"]["n"]), (3, 11))   # its other measures still count
+        # a run with turns is compared only against the runs that recorded tokens
+        out = fleet.usual(runs_of(*base, agent_run("me", 3, NOW - DAY)), ("default", "me"))
+        self.assertEqual([(x["value"], x["n"], x["median"]) for x in out["measures"] if x["measure"] == "tokens"],
+                         [(110, 10, 110)])
 
     def test_the_baseline_is_the_agents_earlier_final_runs_of_its_tenant(self):
         base = [agent_run(f"b{i}", 3, NOW - (30 - i) * DAY) for i in range(fleet.USUAL_RUNS + 3)]
@@ -763,6 +786,12 @@ class Page(unittest.TestCase):
         html = self.usual(few)
         self.assertIn("30 calls · the last 6 runs ranged from 3 to 5 calls", html)
         self.assertIn("110 tokens · each of the last 6 runs: 110 tokens", html)
+        self.assertNotIn("ABOVE IT", html)   # under 10 runs no mark
+        # a run with no model turn: no token count recorded, not "0 tokens"
+        rows = [dict(x, value=None, outside=None) if x["measure"] == "tokens" else x for x in d["measures"]]
+        html = self.usual(dict(d, measures=rows))
+        self.assertIn("no token counts recorded for this run", html)
+        self.assertNotIn("tokens ·", html)   # no number and no range on its line
         few["runs"] = few["runs"][:3]
         self.assertIn("Not enough runs: 3 of the 5 needed", self.usual(few))
         self.assertIn("still checking 2 runs: the range can change", self.usual(dict(few, unchecked=2)))
