@@ -976,6 +976,24 @@ class WeeklyReport(unittest.TestCase):
                      "record's hash was rewritten"):
             self.assertIn(line + "\n", page)
 
+    def test_content_on_a_store_the_signer_refuses_still_gives_the_page(self):
+        """The signer replays the store when `--content` opens it and refuses one whose last record was edited: the
+        command printed that and exited with no page. It reads commands for no run, the page comes, and stderr says why."""
+        [i] = self.edit(lambda e: (e["run_id"], e["type"]) == (self.edited, "run.final"), ts="2001-01-01T00:00:00.000000Z")
+        path = os.path.join(self.cfg["data_dir"], "store", "records.jsonl")
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        self.assertEqual(i, len(lines) - 1)   # the last record: the signer always re-checks it on open
+        code, out, err = self.command("--content")
+        self.assertEqual(code, 1)   # a run failed
+        self.assertIn("\nIntegrity: the store FAILED; ", out)
+        self.assertIn(f"  FAILED   run {self.edited} (cursor): record {i} {weekly.EDITED}\n", out)
+        for want in ("the store's signer won't open it (seq ", "so commands aren't shown", "tracekit signer fsck"):
+            self.assertIn(want, err)
+        self.assertNotIn("Traceback", err)
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read().splitlines(), lines)   # nothing written: no content.accessed for any run
+
     def test_a_run_renamed_to_the_signer_run_is_listed_failed(self):
         """The report skipped every run named tracekit/signer, in any tenant, unchecked, and a file store files a record
         under the run_id its event holds: in dev mode the agent's user renamed a run's records to the signer's run,

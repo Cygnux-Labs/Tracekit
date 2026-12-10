@@ -3812,6 +3812,46 @@ class DemoStoreContent(unittest.TestCase):
             self.assertIsNone(view.store_content_source(d))
         self.assertIn("tracekit view --dev", err.getvalue())
 
+    def test_a_store_the_signer_refuses_is_served_without_commands_and_says_why(self):
+        """A store whose last record was edited fails the signer's replay: `--content` ended in a StorageCorrupt
+        traceback. It reads commands for no run, the viewer serves its page, and stderr says why."""
+        from tracekit import demo_server
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            demo_server.main(keep=True)
+        data = os.path.join(re.search(r"^kept (\S+)", out.getvalue(), re.M)[1], "data")
+        self.addCleanup(shutil.rmtree, os.path.dirname(data), True)
+        path = os.path.join(data, "store", "records.jsonl")
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        rec = json.loads(lines[-1])
+        rec["event"]["ts"] = "2001-01-01T00:00:00.000000Z"   # the hash stays: the record no longer matches it
+        lines[-1] = json.dumps(rec, separators=(",", ":"))
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertIsNone(view.store_content_source(data))
+        for want in ("tracekit view: the store's signer won't open it (seq ", "so commands aren't shown",
+                     "tracekit signer fsck"):
+            self.assertIn(want, err.getvalue())
+        srv = mock.Mock(server_address=("127.0.0.1", 1))
+        srv.serve_forever.side_effect = KeyboardInterrupt
+        registered, err = [], io.StringIO()
+        with mock.patch.object(view.atexit, "register", side_effect=lambda f, *a: registered.append(a)), \
+                mock.patch.object(view, "server", return_value=srv), mock.patch.object(view.signal, "signal"), \
+                mock.patch.object(view.StoreFeed, "_watch", lambda feed: None), \
+                mock.patch.object(view.StoreFeed, "_mirrors", lambda feed: None), \
+                mock.patch.object(view.Store, "watch"), mock.patch.object(view.Store, "stop"), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            self.assertEqual(view.main(["--data-dir", data, "--content"]), 0)
+        for a in registered:
+            self.addCleanup(shutil.rmtree, a[0], True)
+        self.assertIn("the store's signer won't open it", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+        with open(path, encoding="utf-8") as f:
+            self.assertNotIn("content.accessed", f.read())
+
 
 if __name__ == "__main__":
     unittest.main()

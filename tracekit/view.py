@@ -1274,6 +1274,10 @@ def store_content_source(data_dir, purpose="tracekit view"):
         print(f"{purpose}: a signer is running on {data_dir}, so commands are shown through it: "
               f"use `{command}` with the dev store", file=sys.stderr)
         return None
+    except StorageCorrupt as e:   # an edited record: no run's commands are read, the page still comes
+        print(f"{purpose}: the store's signer won't open it ({str(e).split('; run ')[0]}), so commands aren't shown; "
+              "run `tracekit signer fsck` to see the edited records", file=sys.stderr)
+        return None
     d = tempfile.mkdtemp(prefix="tk-view-", dir="/tmp" if os.path.isdir("/tmp") else None)   # macOS caps socket paths
     srv = UnixServer(os.path.join(d, "signer.sock"), answering_hello(service.handle_frame, hello()))
     threading.Thread(target=srv.serve_forever, args=(0.2,), daemon=True).start()

@@ -964,7 +964,8 @@ The command exits 1 when the store or a run fails, or a run can't be checked, as
   read only with `--content`. With none read, command-derived JSON counts are `null` and text says `not counted`; with
   only some read, text says `at least`. Every JSON row has `shell_calls` with `total`, `read`, and `complete`. With
   `--data-dir --content`, a same-user signer opens retained arguments and each read adds a signed `content.accessed`
-  record. Tokens use FLEET's once-per-turn counting. Response records without a usage object are named separately,
+  record. When that signer won't open the store (a record was edited), the page comes without commands and stderr
+  says why. Tokens use FLEET's once-per-turn counting. Response records without a usage object are named separately,
   joined only by a shared exchange or tool_use id (a record with usage under that id counts the turn), and make a
   token total an `at least` count. `--prices FILE` takes the
   same table as `tracekit cost`; unnamed models are unpriced, never $0. The `work` object in `--json` has totals and
