@@ -1279,7 +1279,7 @@ def store_content_source(data_dir, purpose="tracekit view"):
         service = svc.SignerService(data_dir, isolation="same-user", fsck_every_s=0,
                                     authorize={svc._dev_identity(): [svc.CONTENT_READ]}, content_only=True)
     except BlockingIOError:   # the store's own signer is running: it answers content reads (`tracekit view --dev`)
-        command = "tracekit view --dev" if purpose == "tracekit view" else "tracekit report --content"
+        command = "tracekit view --dev" if purpose == "tracekit view" else f"{purpose} --content"
         print(f"{purpose}: a signer is running on {data_dir}, so commands are shown through it: "
               f"use `{command}` with the dev store", file=sys.stderr)
         return None

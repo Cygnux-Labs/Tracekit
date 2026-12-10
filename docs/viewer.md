@@ -13,6 +13,7 @@ Using 1.4.x? Its viewer, as it was then, is on [Viewer 1.4](viewer-1.4.md).
 | `tracekit view --config signer.yaml` with `view.logs` | every log of a central deployment ([below](#central-viewer)) |
 | `tracekit proof` (`--run`, `--commits`, `--packet-out`, `--packet`, `--fail-on`, `--junit`) | not a page: a graded card of what one or more runs did, for a pull request, that a reviewer's CI can verify on its own ([below](#proof-on-a-pull-request), [proof](proof.md)) |
 | `tracekit report` (`--dev`, `--config signer.yaml`, `--data-dir DIR`) | not a page: a week of the signer's store as plain text or JSON ([below](#weekly-report)) |
+| `tracekit diff RUN_A RUN_B` (`--dev`, `--config signer.yaml`, `--data-dir DIR`) | not a page: side-by-side comparison of two verified runs from the store ([below](#comparing-two-runs)) |
 | `tracekit tips` (`--dev`, `--data-dir DIR`) | not a page: the TIPS page's tips as plain text or JSON ([below](#tracekit-tips)) |
 
 `tracekit observe` and `tracekit why serve` still work as before and print one line pointing here. A single bundle's
@@ -1035,6 +1036,41 @@ It reads the store without the signer's lock, as the viewer does, and never star
 report is the operator's view of the operator's own store, so its verdicts are operator-side (`dev` assurance on a
 laptop): to hand evidence to an auditor, export the runs that matter and have them verified with keys they pinned
 ([auditor guide](auditor-guide.md)). Its limits are in [limits](limits.md#weekly-report-tracekit-report).
+
+## Comparing two runs
+
+**(experimental)** `tracekit diff RUN_A RUN_B` compares two verified runs from the same v2 signer store side by side:
+the same task run under another model, prompt or policy.
+
+```bash
+tracekit diff RUN_A RUN_B                          # dev store, signed metadata only (no vault read)
+tracekit diff RUN_A RUN_B --content                # open targets, workspace.effect paths and shell checks
+tracekit diff RUN_A RUN_B --data-dir DIR --content # compare two runs in a specific data dir
+tracekit diff RUN_A RUN_B --prices prices.json     # add model token cost from a tracekit cost price table
+tracekit diff RUN_A RUN_B --json                   # machine-readable JSON output
+```
+
+- **Verify first, fail closed**: `tracekit diff` opens the store read-only through `view.reader` without taking the
+  signer's write lock, checks the store against its newest checkpoint, and verifies both `RUN_A` and `RUN_B` through
+  `verify.v2` (against the store's log key or `--log-vkey`) before showing anything. If the store fails verification or
+  either run is missing, ambiguous across tenants (pass `--tenant`), uncovered by a checkpoint, or fails verification,
+  the command names the offending run and its failure detail, prints nothing from either run, and exits `1`.
+- **Without `--content` (default)**: no vault content is read and no `content.accessed` records are written. The output
+  shows each run's header (`agent`, `state`, `assurance`, `duration`), summary counts and deltas (`B - A` for calls by
+  decision, holds, gaps, duration, tokens and optional `--prices` cost), hook-reported `workspace.effect` file-change
+  counts, and aligned calls. Because v2 records hold only salted argument commitments, calls align by tool name alone;
+  both the section header and every matched row are explicitly labelled
+  `aligned by tool only (commands not opened: --content)` so two `Bash` calls running different commands are not
+  mistaken for the same call.
+- **With `--content`**: retained call arguments and `workspace.effect` paths are opened from the dev signer (while it is
+  running) or via a content-only same-user signer over `--data-dir` (each read writes a signed `content.accessed` record
+  and verifies the commitment). Calls align strictly on `(tool, target)` using `policy.subject` with `only_a` then
+  `only_b` rows for differences (no speculative pairing across different targets). Comparing whether one run skipped
+  tests while the other ran them is a `--content` run for this reason: telling `Bash` commands apart and classifying
+  tests, builds, commits and pushes requires opening the retained arguments. `--content` also adds the per-path file
+  diff (`only in A`, `only in B`, `in both`) from opened `workspace.effect` records.
+- **Operator summary, not evidence**: like `tracekit report`, every verdict is operator-side; the footer prints the
+  `tracekit export --v2`, `tracekit signer trust` and `tracekit verify` commands to verify each run offline.
 
 ## Proof on a pull request
 
