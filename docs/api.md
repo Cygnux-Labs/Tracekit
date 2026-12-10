@@ -1460,8 +1460,8 @@ or a break-glass identity, and not an identity any run of the tenant had as its 
 ### `approval_abandon`
 
 Tells the signer that the adapter stopped waiting for a paused call. For an unshared hold, the signer returns
-`expired`, records `approval.abandoned`, and refuses a later consume. A shared or recovered hold keeps its current
-state and deadline for other attempts.
+`expired`, records `approval.abandoned`, and refuses a later consume. A shared hold keeps its current
+state and deadline for other attempts. The signed `approval.joined` record lets the signer recover the join after restart.
 
 **Who may call:** any caller with the default grants (a local user, or the dev token), or one whose `authorize` entry
 lists `approval_abandon`. A box's agent channel may call it too.

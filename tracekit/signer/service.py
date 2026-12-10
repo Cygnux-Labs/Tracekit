@@ -4665,7 +4665,6 @@ class SignerService:
                      if a["run_key"] == key and a["state"] == "requested" and not a.get("incident_id")
                      and a["requester"] == requester
                      and bool((a.get("agent") or {}).get("eligible") and not a["escalated"]) == eligible
-                     and run["calls"].get(a["tool_call_id"], {}).get("caller") == call.get("caller")
                      and a["tool"] == call["tool"] and a.get("via") == call.get("via")
                      and a["policy_hash"] == self.policy.policy_hash and set(call["rule_ids"]) <= set(a["rule_ids"])
                      and a["expires_at"] > now and a["tool_call_id"] not in run["results"]
@@ -4764,6 +4763,9 @@ class SignerService:
                 pending = self._pending_twin(key, call, digest, sub, False)
             if pending:
                 a = self.log.approvals[pending]
+                tx.emit(run, "ext", {"name": "approval.joined", "approval_id": pending,
+                                     "decision_id": call["decision_id"]},
+                        source="signer", request_id=req["request_id"], tool_call_id=tcid, attempt=attempt)
                 tx.set(a, "shared", True)
                 tx.set(call, "joined_approval", pending)
                 tx.set(call, "pending", None)
@@ -5558,7 +5560,7 @@ class SignerService:
             if a["state"] not in LIVE:
                 raise RPCError("approval_not_pending", a["state"])
             # This RPC carries only the hold's ID. A caller's local timeout cannot withdraw a shared hold.
-            if a.get("shared") or a.get("sharing_unknown"):
+            if a.get("shared"):
                 return {"approval_id": aid, "state": a["state"]}
             tx.set(a, "state", "expired")
             data = {"approval_id": aid, **({"reason": privacy.redact_text(req["reason"])[0]} if "reason" in req else {})}

@@ -19,7 +19,8 @@ Each sentence is one of six kinds. Most calls are none of them: an ordinary allo
 
 If the agent sends the same call again while it waits, a retry with the same approval requirements joins the
 hold you were already told about. You can answer it once. A change in arguments or who may answer, or a retry
-after the approval expires, gets its own notice. Each attempt still has a signed decision.
+after the approval expires, gets its own notice. Each attempt has a signed decision, and each join has a signed
+`approval.joined` record that connects the retry to the notice's hold in the run review.
 [How retries work](approvals.md#approve-then-retry).
 
 Agent-chosen text (a tool name, a command, a path) is shown on one line with its control characters removed: a newline, a tab or a terminal escape sequence in it can't start a line that looks like Tracekit's own, and a `[see it:` in it is shown as `(see it:`, so the `[see it: …]` link a line ends with is always the signer's. This holds in every channel and in the app's own lines (Claude Code's window, the block messages); the record keeps the text as the agent sent it.

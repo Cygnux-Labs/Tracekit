@@ -1239,7 +1239,7 @@ def _pre(client, p, sid, tid, end=None):
             if _may_ask(client, p):
                 with contextlib.suppress(RPCError, SignerUnavailable):
                     own = run.call("call_state", tool_call_id=tid).get("approval_id") == aid
-            if own:   # a joined retry uses the person's existing hold, including in native prompt mode
+            if own:   # only the call that opened the hold reaches Claude Code's prompt; joined retries stay blocked on it
                 keep(approval_id=aid, prompted=True, said=_what(tool, args), risky=_risk(tool, args, d, "allowed by you in Claude Code's prompt")[1])
                 print(json.dumps({"hookSpecificOutput": {
                     "hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason":

@@ -780,11 +780,48 @@ def _approval_decision(rep, events):
                   "naming a policy.decision of their run, call id and attempt before it", warn=True)
 
 
+def _approval_joined(rep, events):
+    """ext.approval.joined (1.10.0): a signer record joining an approval to its retry decision."""
+    requests, decisions = {}, {}
+    for e in events:
+        d = e.get("data") or {}
+        if e.get("type") == "approval.request" and isinstance(d.get("approval_id"), str):
+            requests.setdefault((e.get("run_id"), d["approval_id"]), []).append(e)
+        if e.get("type") == "policy.decision" and isinstance(d.get("decision_id"), str):
+            decisions.setdefault((e.get("run_id"), d["decision_id"]), []).append(e)
+    joined, bad = 0, []
+    for e in events:
+        d = e.get("data") or {}
+        if e.get("type") != "ext" or d.get("name") != "approval.joined":
+            continue
+        joined += 1
+        aid, did, tcid = d.get("approval_id"), d.get("decision_id"), e.get("tool_call_id")
+        if not all(isinstance(x, str) for x in (aid, did, tcid)):
+            bad.append(e.get("seq"))
+            continue
+        prior = lambda xs: [r for r in xs if r.get("run_seq", 0) < e.get("run_seq", 0)]
+        reqs = prior(requests.get((e.get("run_id"), aid), ()))
+        decs = prior(decisions.get((e.get("run_id"), did), ()))
+        if (e.get("source") != "signer" or not any(
+                (r.get("data") or {}).get("binding", {}).get("tool") == (decision.get("data") or {}).get("tool")
+                and decision.get("tool_call_id", (decision.get("data") or {}).get("tool_use_id")) == tcid
+                and decision.get("attempt", 0) == e.get("attempt", 0)
+                and (decision.get("data") or {}).get("decision") == "ask"
+                for r in reqs for decision in decs)):
+            bad.append(e.get("seq"))
+    if joined:
+        rep.check("joined approvals", not bad,
+                  f"{joined} record(s) link an earlier approval request to a retry decision for the same tool"
+                  if not bad else f"the record(s) at seq {', '.join(str(s) for s in bad[:5])} carry "
+                  "ext.approval.joined without a matching earlier request and retry decision", warn=True)
+
+
 # the ext names this verifier interprets (bundle_v2.VERSIONS rows' "ext"): name -> check(rep, the events carrying it),
 # whose lines are its own: every other line of the report reads the same without them (format-v2.md §9). Names that
 # share a check are read together, once: a grant, its revocation and the calls it released
 EXT_CHECKS = {"amended": _amended, "openshell.policy": _openshell_policy, "box": _box, "approval.decision":
-              _approval_decision, "intent.grant": _grants, "intent.revoked": _grants, "grant": _grants,
+              _approval_decision, "approval.joined": _approval_joined, "intent.grant": _grants,
+              "intent.revoked": _grants, "grant": _grants,
               "workspace.effect": _workspace_effect, "approval.harness": _approval_harness,
               "spool.window": _spool_records, "spool.event": _spool_records, "otel": _otel,
               "constraint.lifted": _constraint_lifted}
@@ -1062,6 +1099,8 @@ def _ext(rep, events, full):
             _spool_records: [e for e in events if e.get("type") == "capture.gap"] if carry.keys() & {
                 "spool.window", "spool.event"} else [],
             _approval_decision: [e for e in events if e.get("type") == "policy.decision"],
+            _approval_joined: [e for e in events if e.get("type") in ("approval.request", "policy.decision")]
+            if "approval.joined" in carry else [],
             _constraint_lifted: [e for e in events if e.get("type") in ("constraint.added", "input.observed")]
             if "constraint.lifted" in carry else []}
 

@@ -979,6 +979,10 @@ class RecordLog:
                 a = approvals[e["data"]["approval_id"]] = approval(e["tenant"], e["run_id"], e["data"], e["ts"])
                 index[(e["tenant"], e["run_id"], a["tool_call_id"], a["attempt"])] = e["data"]["approval_id"]
                 by_run.setdefault(a["run_key"], []).append(e["data"]["approval_id"])
+            elif e["type"] == "ext" and e["source"] == "signer" and e["data"].get("name") == "approval.joined":
+                aid = e["data"]["approval_id"]
+                approvals[aid]["shared"] = True
+                run["calls"][e["tool_call_id"]]["joined_approval"] = aid
             elif e["type"] == "approval":
                 approvals[e["data"]["approval_id"]]["state"] = ("approved" if e["data"]["decision"] == "approve"
                                                                  else "rejected")
@@ -1023,10 +1027,6 @@ class RecordLog:
         # lean: final runs stay in `runs` as final_run stubs, so tokens, run_exists and late writes answer from memory;
         # look them up in storage instead once a signer holds millions of runs
         self.live = {k: True for k, r in runs.items() if not r["final"] and k[1] != SIGNER_RUN[1]}   # the runs sweep visits
-        # A retry could have joined after the last snapshot without writing evidence of the join.
-        for a in approvals.values():
-            if a["state"] in ("requested", "approved") and not a.get("incident_id"):
-                a["sharing_unknown"] = True
         self.approvals, self.approval_index = approvals, index   # approval_id -> state; (tenant, run, call, attempt) -> id
         self.ended = ended   # approval_id -> the state of an approval of a final run, for people to read (prune_ended)
         prune_ended(dict.pop, self.ended, time.time())

@@ -1058,9 +1058,9 @@ def review(records, rep, verdict, outcomes=None):
     when the run's records have left the live view; `holds`: the same outcomes, of the calls held for a person (decided
     ask) only, and `hold_examples` the first such call (its tool_use_id) of each; `outcomes`, a dict when given, gets
     each such call's (its decision's run_seq -> outcome), which stays out of the counts. `otel`, for an imported trace: the
-    agents its application reported, with the calls directly in each, and the calls in none (otel_agents.summary). The agent's retry of a held call, which
-    used that call's approval, is that call: its use is the held call's outcome, counted once (`retries` counts them). Counts keep each snapshot
-    small whatever the run's size."""
+    agents its application reported, with the calls directly in each, and the calls in none (otel_agents.summary).
+    A retry that joined or used an approval counts under the original hold. `retries` counts those attempts.
+    Counts keep each snapshot small whatever the run's size."""
     out = {"verdict": verdict, "integrity": rep.integrity, "assurance": rep.assurance.split(";")[0],
            "anchoring": anchoring(rep), "same_user": same_user(rep), "label": OPERATOR_SIDE, "agent": None,
            "records": len(records),
@@ -1106,6 +1106,13 @@ def review(records, rep, verdict, outcomes=None):
                 asked.add(seq)
         elif t == "tool.result" and d.get("decision_id") and d["decision_id"] in dids:
             ran.add(dids[d["decision_id"]])
+        elif t == "ext" and e.get("source") == "signer" and d.get("name") == "approval.joined" \
+                and isinstance(d.get("decision_id"), str) and isinstance(d.get("approval_id"), str):
+            retry, held = dids.get(d["decision_id"]), owners.get(d["approval_id"])
+            if retry in asked and retry != held and retry == cur.get((e.get("tool_call_id"), e.get("attempt"))):
+                del perms[retry]
+                asked.remove(retry)
+                out["retries"] += 1
         elif t == "ext" and d.get("name") == "approval.harness" and d.get("in_place_of_gap") is True \
                 and perms.get(cur.get(d.get("tool_call_id"))) == OPEN:   # the app's word, before the call's result, never over an answer
             perms[cur[d["tool_call_id"]]] = f"allowed by you in {APPS.get(d.get('harness'), 'the app')} (the app's word)"

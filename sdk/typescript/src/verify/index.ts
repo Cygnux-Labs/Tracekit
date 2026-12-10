@@ -40,7 +40,7 @@ export { StrictJSONError, canonicalize, strictParse, strictParseBytes } from "./
 export const VERSION = "1.8.1";
 /** The newest bundle format version this verifier reads: the reference's VERSIONS' newest row (tracekit/bundle_v2.py),
  * or VERSION when later (tracekit/verify/v2.py READS); a bundle needing a later one is UNVERIFIABLE. */
-export const READS = "1.9.0";
+export const READS = "1.10.0";
 /** The browser verifier of the latest release (docs/RELEASING.md). */
 const PAGE = "https://cygnux-labs.github.io/Tracekit/verify/";
 export const EXIT_OK = 0, EXIT_FAIL = 1, EXIT_BAD = 2, EXIT_WARN = 3;
@@ -1471,13 +1471,47 @@ export function checkApprovalDecision(rep: Report, events: J[]): void {
     [], true);
 }
 
+function checkApprovalJoined(rep: Report, events: J[]): void {
+  const requests = new Map<string, J[]>(), decisions = new Map<string, J[]>(), key = (e: J, id: string) =>
+    JSON.stringify([get(e, "run_id"), id]), at = (v: J): number => typeof v === "number" ? v : 0;
+  for (const e of events) {
+    const d = get(e, "data");
+    if (get(e, "type") === "approval.request" && isObj(d) && typeof d.approval_id === "string")
+      requests.set(key(e, d.approval_id), [...(requests.get(key(e, d.approval_id)) ?? []), e]);
+    if (get(e, "type") === "policy.decision" && isObj(d) && typeof d.decision_id === "string")
+      decisions.set(key(e, d.decision_id), [...(decisions.get(key(e, d.decision_id)) ?? []), e]);
+  }
+  let n = 0;
+  const bad: J[] = [];
+  for (const e of events) {
+    const d = get(e, "data");
+    if (get(e, "type") !== "ext" || !isObj(d) || d.name !== "approval.joined") continue;
+    n++;
+    const aid = d.approval_id, did = d.decision_id, tcid = get(e, "tool_call_id");
+    const before = (xs: J[]) => xs.filter((x) => at(get(x, "run_seq")) < at(get(e, "run_seq")));
+    const reqs = typeof aid === "string" ? before(requests.get(key(e, aid)) ?? []) : [];
+    const decs = typeof did === "string" ? before(decisions.get(key(e, did)) ?? []) : [];
+    if (get(e, "source") !== "signer" || typeof aid !== "string" || typeof did !== "string"
+      || typeof tcid !== "string" || !reqs.some((r) => decs.some((decision) =>
+        get(get(r, "data"), "binding") && get(get(get(r, "data"), "binding"), "tool") === get(get(decision, "data"), "tool")
+        && (get(decision, "tool_call_id") ?? get(get(decision, "data"), "tool_use_id")) === tcid
+        && at(get(decision, "attempt")) === at(get(e, "attempt"))
+        && get(get(decision, "data"), "decision") === "ask"))) bad.push(e);
+  }
+  if (n) rep.check("joined approvals", bad.length === 0,
+    bad.length === 0 ? String(n) + " record(s) link an earlier approval request to a retry decision for the same tool"
+      : "the record(s) at seq " + bad.slice(0, 5).map((e) => str(get(e, "seq"))).join(", ") + " carry "
+        + "ext.approval.joined without a matching earlier request and retry decision", [], true);
+}
+
 /**
  * The ext names this verifier interprets (the VERSIONS rows' "ext" in tracekit/bundle_v2.py): name -> its check, whose
  * lines are its own: every other line of the report reads the same without them (docs/format-v2.md §9). Names that
  * share a check are read together, once: a grant, its revocation and the calls it released.
  */
 const EXT_CHECKS = new Map<string, ExtCheck>([["amended", checkAmended], ["openshell.policy", checkOpenshellPolicy],
-  ["box", checkBox], ["approval.decision", checkApprovalDecision], ["intent.grant", checkGrants],
+  ["box", checkBox], ["approval.decision", checkApprovalDecision], ["approval.joined", checkApprovalJoined],
+  ["intent.grant", checkGrants],
   ["intent.revoked", checkGrants], ["grant", checkGrants], ["workspace.effect", checkWorkspaceEffect],
   ["approval.harness", checkApprovalHarness], ["spool.window", checkSpoolRecords],
   ["spool.event", checkSpoolRecords], ["otel", checkOtel], ["constraint.lifted", checkConstraintLifted]]);
@@ -1566,6 +1600,8 @@ export async function checkExt(rep: Report, events: J[], full: J, floats: Floats
     [checkSpoolRecords, carry.has("spool.window") || carry.has("spool.event")
       ? events.filter((e) => get(e, "type") === "capture.gap") : []],
     [checkApprovalDecision, events.filter((e) => get(e, "type") === "policy.decision")],
+    [checkApprovalJoined, carry.has("approval.joined")
+      ? events.filter((e) => ["approval.request", "policy.decision"].includes(get(e, "type"))) : []],
     [checkConstraintLifted, carry.has("constraint.lifted")
       ? events.filter((e) => ["constraint.added", "input.observed"].includes(get(e, "type"))) : []]]);
   const run = async (f: ExtCheck) => {   // once, over the records of every name it reads and what it reads beside them

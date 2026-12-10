@@ -126,9 +126,9 @@ An identical retry sent while its hold waits joins the same approval and keeps i
 from the same requester and custody path, be covered by the same policy and rules, and have the same eligibility
 for an agent answer. An incident hold, a retry after a rejection or expiry, or a call with different arguments
 asks on its own. A wait on a shared approval uses the ID the person sees. A caller that stops waiting leaves the
-shared hold open for the others until it is answered or expires. Once one attempt consumes the approval, the
-others cannot use it. The next retry asks again. After a signer restart, a recovered hold stays
-answerable until its original deadline because another caller may have joined since the last snapshot.
+shared hold open for the others until it is answered or expires. Each join is signed as `approval.joined`, so after a
+signer restart replay can restore sharing only when a join was recorded. Once one attempt consumes the approval, the
+others cannot use it. The next retry asks again.
 
 Each attempt has its own signed `policy.decision` record.
 A consume from this signer also carries `ext.approval.decision`, the decision it ran
@@ -908,8 +908,9 @@ An approval expires, with a signed `approval.expired` (on an approval agents may
 - an agent's approval, `agent_consume_s` after it may be consumed (`consume_window`).
 
 When an adapter gives up waiting, it can call `approval_abandon`. The signer signs `approval.abandoned` for an
-unshared hold and refuses later consumes. A shared or recovered hold keeps its current state so someone else can
-still answer or consume it. Coding-agent hooks normally leave the hold `requested` for the agent's
+unshared hold and refuses later consumes. A shared hold keeps its current state and deadline so the person can
+still answer and another attempt can use the approval. After a restart, the signer recovers joins from signed
+`approval.joined` records. Coding-agent hooks normally leave the hold `requested` for the agent's
 [retry](#approve-then-retry). While an approval is pending, the run's idle
 timeout is paused. The signer's copy of the arguments is deleted once the approval is consumed, rejected, expired or
 abandoned.

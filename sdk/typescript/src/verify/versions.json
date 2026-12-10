@@ -5,5 +5,6 @@
   "1.4.0": {"types": ["constraint.added"], "fields": {"effect.observed": ["sensor", "denied"], "review": ["cites"], "model.exchange": ["said_only"], "capture.gap": ["sensor"]}, "values": {"capture.gap": {"kind": ["constraint_refused"]}}, "ext": ["amended", "openshell.policy"], "layout": ["run parts"]},
   "1.6.0": {"types": [], "fields": {}, "values": {"ext": {"self_approved": [true]}}, "ext": ["box", "grant", "intent.grant", "intent.revoked"]},
   "1.8.0": {"types": ["run.label", "run.writer", "playbook.entry", "precedent.revoked", "approver.enabled", "approver.switched"], "fields": {"policy.decision": ["run_labels"], "run.registered": ["caller"], "approval.request": ["ai"], "approval.revoked": ["person"], "approval": ["relied_on", "run_clean"], "approval.suggested": ["relied_on"], "approval.escalated": ["relied_on"]}, "values": {}, "ext": ["approval.decision"]},
-  "1.9.0": {"types": [], "fields": {"run.label": ["app_allowed"]}, "values": {}, "ext": ["workspace.effect", "approval.harness", "spool.window", "spool.event", "otel", "constraint.lifted"]}
+  "1.9.0": {"types": [], "fields": {"run.label": ["app_allowed"]}, "values": {}, "ext": ["workspace.effect", "approval.harness", "spool.window", "spool.event", "otel", "constraint.lifted"]},
+  "1.10.0": {"types": [], "fields": {}, "values": {}, "ext": ["approval.joined"]}
 }
