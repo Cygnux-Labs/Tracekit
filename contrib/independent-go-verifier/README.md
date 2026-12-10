@@ -40,8 +40,9 @@ reports them, with that status, the gate compares the verdict only (`KNOWN_GAPS`
   failures), `signing key`, `policy unchanged during run`, `capture sources`, `harness attribution`, `approvals`,
   `coverage` and `opt-in content capture`.
 - v2: `coverage` (including `reconcile.*` records), `tiers` (including split capture paths), `fail-open classes`,
-  `break-glass approvals`, `log tail` and `label policies` (Go reads no bundle with run labels: one needs a 1.8
-  verifier, and Go's reports it `UNVERIFIABLE`).
+  `break-glass approvals`, `log tail`, `label policies` (Go reads no bundle with run labels: one needs a 1.8
+  verifier, and Go's reports it `UNVERIFIABLE`) and the second `run-set` line, the warning `registrations before the
+  range aren't checked` of a run-set from registry size above 0.
 
 Each is a warning in the Python verifier, except `counter has no gaps`, which fails only together with `chain intact`,
 so none of them decides a verdict alone. Evidence Go doesn't support fails closed, so its verdict differs from Python's
@@ -55,15 +56,14 @@ An invalid `signer.pub` stops the v1 verifier at `signatures valid` (exit 1, as 
 also reports the checks that don't need the key, and fails every bundled checkpoint under `head matches a witness
 checkpoint`.
 
-The Go verifier rejects some inputs accepted by Python: a run with a findings companion, two log keys, v2 numeric spellings `run_seq: -0` or `tree_size: 18.0`, noncanonical base64 signatures or inclusion nodes, checkpoint filenames outside its constraints, v1 ZIP archives with more than 10,000 entries, and v1 ZIP members whose name or extra field contains a crafted ambiguous local-header signature. An open run whose run-set range contains a second `run.registered` leaf gets `FAILED` from Go and `VERIFIED TO HEAD (open)` from Python. A v1 manifest whose `seq_range` end is written as a float (`22.0`) fails Go's `manifest range`. These are false rejections and remain verdict differences if present in the golden corpus.
+The Go verifier rejects some inputs accepted by Python: a run with a findings companion, two log keys, v2 numeric spellings `run_seq: -0` or `tree_size: 18.0`, noncanonical base64 signatures or inclusion nodes, checkpoint filenames outside its constraints, v1 ZIP archives with more than 10,000 entries, and v1 ZIP members whose name or extra field contains a crafted ambiguous local-header signature. A run-set registry leaf of a gap or tamper record the signer never leafs (one not marked `tenant_level` and not a `capture.gap` of a run `tracekit/signer`) fails Go's `run-set`; Python and TypeScript count it with the tenant-level gaps. Go, like them, accepts a `capture.gap` of any run `tracekit/signer`, another tenant's or the signer's own, in a tenant's registry: it only adds to the `tenant-level gaps` warning. An empty run-set range (`from` = `to` > 0) fails Go's `run-set` (`run-set registry range must grow`); Python and TypeScript read it `COMPLETE` with 0 runs, VERIFIED. A v1 manifest whose `seq_range` end is written as a float (`22.0`) fails Go's `manifest range`. These are false rejections and remain verdict differences if present in the golden corpus.
 
 A manifest's `verifier_min_version` is compared with 1.4.0, the newest row of the format's version table (`VERSIONS` in `tracekit/bundle_v2.py`) Go implements (`formatVersion` in `verify.go`): above it a bundle may use entries Go doesn't know, so Go reports it `UNVERIFIABLE (needs tracekit >= x)`, as Python and TypeScript do for one above their own release version. Between the two (from 1.4.1 up to that release) the verdicts differ. The exporter declares only versions of that table, so only an edited manifest falls between them. Raise `formatVersion` when Go implements a new row.
 
 The conformance kit (`tests/kit`, format-v2 §13) has a case for each difference, with the section that decides it:
 `tests/test_go_verifier.py` scores tkverify against it as a verifier of format 1.4.0 (`KIT_KNOWN` lists the cases
-it answers otherwise: two pinned log keys). Its `proposed` cases hold the rules this verifier already applies and
-the format text doesn't state yet: integer tokens and canonical base64 in every bundle file, and a run other than
-a tenant's signer run (`tracekit/signer`, which holds no `run.registered`) starting with its `run.registered`.
+it answers otherwise: two pinned log keys). Its `proposed` cases hold the rule this verifier already applies and
+the format text doesn't state yet: integer tokens and canonical base64 in every bundle file.
 
 ## Run
 
