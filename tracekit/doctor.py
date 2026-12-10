@@ -1880,14 +1880,13 @@ def _unsent_spools():
     state files), over every session whose state the runtime dir keeps (none when there is no runtime dir: doctor
     creates nothing). The files are the agent's to write: one that isn't a spool state is skipped."""
     import glob
-    import hashlib
     from .integrations import claude_code
     from .sdk import autospawn
     try:
         run = autospawn.runtime_dir(create=False)
     except OSError:
         return []
-    tag = hashlib.sha256(claude_code.SPOOL.encode()).hexdigest()   # (as claude_code._state names its file)
+    tag = claude_code.SPOOL_TAG   # (as claude_code._spool_base names its file)
     out = []
     for f in sorted(glob.glob(os.path.join(glob.escape(run), f"claude-code-*.{tag}.*.json"))):
         try:
