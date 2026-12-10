@@ -412,6 +412,41 @@ class Zones(unittest.TestCase):
         page("7d", "UTC")
         self.assertEqual(list(page.kept), [("7d", "UTC")])   # what is older than the ttl is gone
 
+    def test_page_reuses_answer_until_fleet_version_changes_or_ttl_passes(self):
+        calls = [0]
+        now = [100.0]
+        feed = types.SimpleNamespace(
+            fleet_version=1,
+            fleet_state=lambda: (calls.__setitem__(0, calls[0] + 1) or {},
+                                 {"chain": True, "failed": [], "pending": [], "unread": [], "unchecked": 0}))
+        page = fleet.Page(feed)
+        self.assertEqual(page.ttl, 60)
+        with mock.patch.object(fleet.time, "monotonic", side_effect=lambda: now[0]):
+            b1 = page("7d", "UTC")
+            self.assertEqual(calls[0], 1)
+            now[0] = 130.0
+            self.assertEqual(page("7d", "UTC"), b1)   # unchanged within ttl: reused without calling fleet_state
+            self.assertEqual(calls[0], 1)
+            page("24h", "UTC")
+            self.assertEqual(calls[0], 2)
+            self.assertEqual(sorted(page.kept), [("24h", "UTC"), ("7d", "UTC")])
+            # a store change bumps fleet_version: rebuilds immediately and drops stale spans
+            feed.fleet_version = 2
+            now[0] = 135.0
+            page("7d", "UTC")
+            self.assertEqual(calls[0], 3)
+            self.assertEqual(list(page.kept), [("7d", "UTC")])
+            # once the 60 s reuse limit passes, rebuilds so range edges follow the clock
+            now[0] = 195.0
+            page("7d", "UTC")
+            self.assertEqual(calls[0], 4)
+            # ttl=0 never reuses
+            page0 = fleet.Page(feed, ttl=0)
+            page0("7d", "UTC")
+            page0("7d", "UTC")
+            self.assertEqual(calls[0], 6)
+            self.assertEqual(page0.kept, {})
+
 
 class Findings(unittest.TestCase):
     def test_the_viewers_findings_of_a_run_survive_its_next_summary(self):
@@ -606,6 +641,50 @@ class Store(unittest.TestCase):
         self.assertEqual(self.get(c, "/api/fleet", SESSION)[0], 403)
         self.assertTrue(self.get(c, "/api/snapshot")[1]["fleet"])
         self.assertNotIn("fleet", self.get(c, "/api/snapshot", SESSION)[1])
+
+    def test_cached_page_reuses_when_idle_and_rebuilds_when_a_new_run_verifies(self):
+        self.build_store()
+        feed = view.StoreFeed(self.cfg)
+        self.addCleanup(feed.close)
+        feed.fleet = fleet.Page(feed)   # default 60 s reuse limit
+        self.assertTrue(wait_for(lambda: len(feed.fleet_runs) == 3 and not feed.checking(), 30))
+        c = self.serve(feed)
+        orig = feed.fleet_state
+        builds = [0]
+
+        def counted():
+            builds[0] += 1
+            return orig()
+
+        feed.fleet_state = counted
+        status1, out1 = self.get(c, "/api/fleet?range=7d&tz=UTC")
+        self.assertEqual((status1, builds[0], out1["totals"]["calls"]), (200, 1, 6))
+        # an idle refresh with no store change keeps fleet_version steady and reuses the cached answer
+        ver = feed.fleet_version
+        feed.refresh()
+        self.assertEqual(feed.fleet_version, ver)
+        status2, out2 = self.get(c, "/api/fleet?range=7d&tz=UTC")
+        self.assertEqual((status2, builds[0], out2), (200, 1, out1))
+        # a newly verified run bumps fleet_version and shows up on the very next /api/fleet within the ttl
+        extra = self.client.run(agent="gemini")
+        extra.decide("g1", "Read", {"file_path": "b"})
+        extra.complete("g1")
+        self.finish(extra)
+        self.assertTrue(wait_for(lambda: len(feed.fleet_runs) == 4 and not feed.checking(), 30))
+        self.assertGreater(feed.fleet_version, ver)
+        status3, out3 = self.get(c, "/api/fleet?range=7d&tz=UTC")
+        self.assertEqual((status3, builds[0], out3["totals"]["calls"]), (200, 2, 7))
+        self.assertIn("gemini", {a["agent"] for a in out3["agents"]})
+        # marking a run for re-checking or stopping verification invalidates the cached answer at once
+        feed.close()   # stop the watcher before mutating its state directly so it cannot race the assertions
+        ver2 = feed.fleet_version
+        feed._again({("default", extra.run_id)})
+        self.assertGreater(feed.fleet_version, ver2)
+        ver3 = feed.fleet_version
+        feed._set_stopped("store unreadable")
+        self.assertGreater(feed.fleet_version, ver3)
+        status4, out4 = self.get(c, "/api/fleet?range=7d&tz=UTC")
+        self.assertEqual((status4, builds[0], out4["seal"]["chain"]), (200, 3, False))
 
 
 class Page(unittest.TestCase):
@@ -901,3 +980,34 @@ class Page(unittest.TestCase):
                          "links": {k: None for k in ("calls", "held", "denied", "errors")}} for i in range(3)]
         out["tools_total"] = 30
         self.assertIn("all 30 tools (top 3 shown)", self.render(out)["html"])
+
+    def test_fleet_refresh_pauses_while_hidden_and_refreshes_when_shown_again(self):
+        from test_view import page_js
+        from test_view_ui import needs_node
+        needs_node(self)
+        page = observe.read_text(observe.UI)
+        self.assertIn("setInterval(refreshFleet, 30000);", page)
+        self.assertIn('document.addEventListener("visibilitychange", refreshFleet);', page)
+        got = json.loads(page_js(["refreshFleet"], """
+            let PAGE = "fleet", FLEETON = true, FLEET = { ok: true }, fleetLoading = 0, loads = 0;
+            const document = { visibilityState: "visible" };
+            const loadFleet = () => { loads++; };
+            refreshFleet();
+            const afterVisible = loads;
+            document.visibilityState = "hidden";
+            refreshFleet();
+            refreshFleet();
+            const afterHidden = loads;
+            document.visibilityState = "visible";
+            refreshFleet();
+            const afterShown = loads;
+            fleetLoading = 1;
+            refreshFleet();
+            const whileLoading = loads;
+            fleetLoading = 0;
+            PAGE = "runs";
+            refreshFleet();
+            const onOtherPage = loads;
+            process.stdout.write(JSON.stringify({ afterVisible, afterHidden, afterShown, whileLoading, onOtherPage }));
+        """))
+        self.assertEqual(got, {"afterVisible": 1, "afterHidden": 1, "afterShown": 2, "whileLoading": 2, "onOtherPage": 2})

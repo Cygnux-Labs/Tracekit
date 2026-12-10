@@ -6712,14 +6712,19 @@
     /* ---------------- FLEET: what the agents did, from the runs that verified (fleet.py, over /api/fleet) ---------------- */
     // FLEETON: the server has it (its snapshot says so, to the token); FLEET: its answer for FLEETRANGE (24h, 7d or 30d);
     // FLINKS: the run lists the page's numbers open on RUNS, which RUNFILTER then narrows to
-    let FLEETON = false, FLEET = null, FLEETERR = "", FLEETRANGE = "7d", FLEETASKED = "", fleetKey = null, FLINKS = [], RUNFILTER = null;
+    let FLEETON = false, FLEET = null, FLEETERR = "", FLEETRANGE = "7d", FLEETASKED = "", fleetKey = null, FLINKS = [], RUNFILTER = null, fleetLoading = 0;
     const FLEETZONE = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; } })();
     async function loadFleet() {
-      const asked = FLEETASKED = FLEETRANGE; FLEETERR = "";
+      const asked = FLEETASKED = FLEETRANGE; FLEETERR = ""; fleetLoading++;
       try { const d = await getJSON("api/fleet?range=" + asked + "&tz=" + encodeURIComponent(FLEETZONE)); if (asked === FLEETRANGE) FLEET = d; } catch (e) { FLEETERR = e.message || String(e); }
+      finally { fleetLoading--; }
       schedule();
     }
-    setInterval(() => { if (PAGE === "fleet" && FLEETON && FLEET) loadFleet(); }, 30000);
+    function refreshFleet() {
+      if (PAGE === "fleet" && FLEETON && FLEET && !fleetLoading && document.visibilityState !== "hidden") loadFleet();
+    }
+    setInterval(refreshFleet, 30000);
+    document.addEventListener("visibilitychange", refreshFleet);
     const fmtInt = n => Number(n).toLocaleString("en-US");
     const fmtTok = n => n >= 1e9 ? (n / 1e9).toFixed(2) + "B" : n >= 1e6 ? (n / 1e6).toFixed(2) + "M" : n >= 1e4 ? (n / 1e3).toFixed(1) + "K" : fmtInt(n);
     const fleetUsd = (n, cur) => { try { return new Intl.NumberFormat("en-US", { style: "currency", currency: cur, maximumFractionDigits: n < 1 ? 4 : 2 }).format(n); } catch { return cur + " " + n.toFixed(2); } };
