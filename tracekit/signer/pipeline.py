@@ -48,7 +48,9 @@ _MISSING = object()
 def new_run(tenant, run_id):
     """`closed`: run.closing written, late records only; `final`: run.final written, nothing more. `active` and
     `closing_at` are monotonic times for the idle and grace clocks; `registered`, its run.registered's time (none in a
-    snapshot before 1.4). `prov`: the run's provenance index (SignerService._index), memory only; None after a restart
+    snapshot before 1.4). `finished`: decision_id -> each decision that completed, with its `done` time (decide may be
+    sent again for a tool_call_id, which replaces its entry in `calls`; SignerService._parent_link reads these).
+    `prov`: the run's provenance index (SignerService._index), memory only; None after a restart
     until SignerService._rebuild rebuilds it (unavailable: no content vault to rebuild it from). `writers`: who
     wrote each stream first (writer()), `tails`: the last client_seq a close_run said each stream ended at; both memory
     and snapshot only. `stream_ts`: the time of each stream's last client event (a client_counter_gap's from_ts);
@@ -63,9 +65,9 @@ def new_run(tenant, run_id):
     tool result digests are checked against (SignerService._results_checked)."""
     return {"tenant": tenant, "run_id": run_id, "run_seq": 0, "head": ZERO_HASH, "streams": {}, "writers": {},
             "tails": {}, "stream_ts": {}, "spooled": {}, "spool_calls": {}, "closed": False, "results": {},
-            "final": False, "calls": {}, "decisions": {}, "denied": {}, "states": {}, "owner": None, "source": "sdk",
-            "principal": None, "people": (None, None), "harness": None, "active": time.monotonic(), "closing_at": None,
-            "rec": reconcile.new(), "digests": {}, "prov": None, "replay": False}
+            "final": False, "calls": {}, "decisions": {}, "finished": {}, "denied": {}, "states": {}, "owner": None,
+            "source": "sdk", "principal": None, "people": (None, None), "harness": None, "active": time.monotonic(),
+            "closing_at": None, "rec": reconcile.new(), "digests": {}, "prov": None, "replay": False}
 
 
 # the streams: a gateway's close_run may still name one (SignerService._close_run); `replay`: a findings or replay run,
@@ -79,7 +81,7 @@ FINAL_KEYS = ("tenant", "run_id", "run_seq", "head", "closed", "final", "owner",
 # run labels that made its run condition rules apply (a retry's decision records them again)
 CALL_KEYS = ("tool_call_id", "attempt", "decision", "rule_ids", "decision_id", "commitment", "tool", "nondeterministic",
              "detect_ids", "via", "caller", "refused", "ended", "reason", "reasons", "policy_hash", "run_labels",
-             "agent_id")
+             "agent_id", "at", "done")
 TENANT_GAPS = ("witness_failed", "witness_late", "clock_skew", "degraded_unanchored")
 RESULTS_PER_CALL = 8   # tool.results kept per tool_call_id for checking what a gateway saw sent (an id may be reused)
 # the AI approver (approver_state): how long a person's answer counts as a precedent; the circuit breaker's agreement of
@@ -705,6 +707,19 @@ class Reply:
 _payload_json = json.JSONEncoder(sort_keys=True, default=repr).encode   # not built per request
 
 
+def finish(run, did, when=None):
+    """Decision `did` of `run` is no longer open: it completed at `when` (kept on the call, for what it was running
+    beside: Service._parent_link). Returns the call."""
+    call = run["decisions"].pop(did, None)
+    if call and when is not None:
+        call["done"] = when
+        run["finished"][did] = call
+        last = run["calls"].get(call["tool_call_id"])
+        if last is not None and last.get("decision_id") == did:
+            last["done"] = when
+    return call
+
+
 class RecordLog:
     def __init__(self, storage, open_storage, sign, quotas, salt, metrics, bridge=None, certify=None, detector=None,
                  labels=None):
@@ -756,6 +771,7 @@ class RecordLog:
             if "calls" in r:
                 r["calls"] = {t: {k: c.get(k) for k in CALL_KEYS} for t, c in run["calls"].items()}
                 r["decisions"] = {d: c and {k: c.get(k) for k in CALL_KEYS} for d, c in run["decisions"].items()}
+                r["finished"] = {d: {k: c.get(k) for k in CALL_KEYS} for d, c in run["finished"].items()}
             for k in ("active", "closing_at"):
                 if r.get(k) is not None:
                     r[k] += wall
@@ -819,6 +835,7 @@ class RecordLog:
                     r.setdefault("stream_ts", {})   # before 1.9
                     r.setdefault("spooled", {})
                     r.setdefault("spool_calls", {})
+                    r.setdefault("finished", {})   # before 1.9: a completion since the snapshot is kept
                     r.setdefault("results", {})   # before 1.3: results recorded since the snapshot are checked
                     r.setdefault("replay", False)   # before 1.4: set already in a findings or replay run's state
                     if r["source"] == "import":
@@ -938,7 +955,7 @@ class RecordLog:
                         "commitment": d.get("args_commitment"), "tool": d.get("tool"), "via": d.get("via"),
                         "caller": d.get("caller"), "nondeterministic": bool(d.get("nondeterministic")),
                         "detect_ids": d.get("detect", {}).get("rule_ids"), "policy_hash": d.get("policy_hash"),
-                        "reasons": d.get("reasons"), "run_labels": d.get("run_labels"),
+                        "reasons": d.get("reasons"), "run_labels": d.get("run_labels"), "at": epoch(e["ts"]),
                         **({"agent_id": e["agent_id"]} if e.get("agent_id", "main") != "main" else {})}
                 run["calls"][e["tool_call_id"]] = call
                 if call["decision_id"]:
@@ -956,7 +973,7 @@ class RecordLog:
                 del run["ran_under"]   # the result ran without the approval: the decision that consumed it stays open
             elif e["type"] == "tool.result" and "decision_id" in e["data"]:
                 if run.get("ran_under"):   # the result before this one had no executed_against_policy gap
-                    run["decisions"].pop(run.pop("ran_under")[1], None)
+                    finish(run, *run.pop("ran_under")[1:])
                 d, out = e["data"], e["data"].get("output") or {}
                 if out.get("hash") and e.get("tool_call_id"):
                     # lean: an ok result that also carried `error` counts as comparable after a restart (no shipped
@@ -964,7 +981,7 @@ class RecordLog:
                     run["results"][e["tool_call_id"]] = run["results"].get(e["tool_call_id"], [])[1 - RESULTS_PER_CALL:] + [
                         [d["decision_id"], out["hash"], d.get("ok") is True and out.get("size") != NO_RESULT,
                          out.get("redacted") is True, None]]
-                call = run["decisions"].pop(e["data"]["decision_id"], None)
+                call = finish(run, e["data"]["decision_id"], epoch(e["ts"]))
                 used = (e["tool_call_id"], e.get("attempt", 0))
                 a = approvals.get(index.get((e["tenant"], e["run_id"], *used)))
                 if a and a["state"] == "consumed" and ran(a)[:2] == used and (call or {}).get("decision") == "ask":
@@ -974,7 +991,7 @@ class RecordLog:
                     # change since) keeps that decision open on replay, so the run ends with a decided_not_completed
                     # gap the writer may not have written; record in tool.result the approval it ran under if one
                     # such run appears
-                    run["ran_under"] = (used[0], ran(a)[2])
+                    run["ran_under"] = (used[0], ran(a)[2], epoch(e["ts"]))
             elif e["type"] == "approval.request":
                 a = approvals[e["data"]["approval_id"]] = approval(e["tenant"], e["run_id"], e["data"], e["ts"])
                 index[(e["tenant"], e["run_id"], a["tool_call_id"], a["attempt"])] = e["data"]["approval_id"]
@@ -1010,7 +1027,7 @@ class RecordLog:
                     " through a gateway" if e["data"].get("gateway") else "")
         for run in runs.values():   # a run's last result had no executed_against_policy gap after it
             if run.get("ran_under"):
-                run["decisions"].pop(run.pop("ran_under")[1], None)
+                finish(run, *run.pop("ran_under")[1:])
         self.log_id = self.log_id or secrets.token_hex(16)
         self.agent, self.contain, self.carry = agent, contain, carry   # carry: labels.carry's
         self.runs, self.head, self.tenants, self.keys = runs, {"seq": size, "prev": prev, "closed": closed}, tenants, keys

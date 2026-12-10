@@ -195,6 +195,11 @@ export const MEANING: Record<string, Partial<Record<Check["status"], string>>> =
   "held calls": { warn: "A call held for a gateway or executor got no result before its run ended." },
   "gaps": { warn: "The signer recorded something a person should read: a gap, a tamper attempt or a mismatched "
     + "approval." },
+  "parent links": {
+    pass: "Runs that record the call that started them, and how that is known (observed by the signer, ambiguous, or "
+      + "claimed by the caller). None was contradicted.",
+    warn: "A run claims a parent call that the signer saw is not under that run's harness process: the claim is not proof.",
+  },
   "external decisions": {
     pass: "Decisions imported from another policy system: none disagreed with the signer's.",
     warn: "A decision imported from another policy system disagreed with the signer's: the signer's is the one that "

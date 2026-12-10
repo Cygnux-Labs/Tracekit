@@ -281,6 +281,18 @@ the observers that covered the run throughout.
 A run bound to a harness process that registers with `parent` writes a `run.child` record (`source: signer`,
 `data: {run_id}`: the child) in its parent run.
 
+A run that registers without a parent's token may carry `parent_link` in `run.registered` (format 1.9): the open call
+of another run that started it, and how that is known. `basis: observed` (with `run_id` and `tool_call_id`): the signer
+saw the run's harness process descend from the harness process of that run, which had exactly that one call that
+can start a process (a shell, an MCP server's tool or a tool the policy has no class for) running when the process its harness started for the call began (decided at or before it, one clock tick aside, and open or completed after it); it is the only basis the signer itself establishes. `basis: ambiguous` (with `candidates`, 2 to 16
+`{run_id, tool_call_id}`, and `more`, the number past them): several open calls could be the one, and none is picked.
+`basis: claimed` (with `run_id` and `tool_call_id`): the caller named them in `register_run`'s `parent_claim` and nothing
+was checked; `contradicted: true`, only on a claim, says the signer knows that run and its harness process is not in the caller's
+process chain. `more` comes only with all 16 candidates listed, and both verifiers warn (`parent links`) for each
+contradicted claim.
+`parent_run`, which a parent's run token proves, never comes with `parent_link`. A bundle with the field needs
+`verifier_min_version` 1.9.0.
+
 A gap in a tenant's run `tracekit/signer` (`late_activity`, a gateway's `client_counter_gap`) has a leaf in that
 tenant's registry (§7), so a run-set proves it; the verifier counts it with the tenant-level gaps. A
 `reconcile.hook_missing` for a tool use the LLM gateway reported is written as soon as a gateway request sends its
@@ -741,7 +753,7 @@ them, all critical; from 1.4.0 the bundle layouts it reads, critical too (`layou
 | 1.8.0 | `playbook.entry`, `precedent.revoked`, `approver.enabled`, `approver.switched` | `approval.request`: `ai`; `approval.revoked`: `person`; `approval`: `relied_on`, `run_clean`; `approval.suggested`, `approval.escalated`: `relied_on` | — | — |
 | 1.6.0 | — | — | `ext` `self_approved`: `true` (an `intent.grant` the run's own user issued: a self-approval, which makes the assurance `dev`) | `box`: on `run.registered`, `{id, image_digest, allow, engine, channel?}`, the label of a Tracekit Box box's run (a `box_daemons` uid's) and, copied with `parent_run`, of each run its agent channel registered; the signer takes the engine from its config. Read as `boxed agent`: `PROOF AGAINST THE BOXED AGENT (micro-VM)` and no more; `intent.grant` and `intent.revoked` (`ext` records of source `signer`) and `grant` (on a `policy.decision`), a person's [intent grant](intent-grants.md) and the payments it released |
 | 1.8.0 | `run.label`, `run.writer` | `policy.decision`: `run_labels`; `run.registered`: `caller` | — | `approval.decision`: on `approval.consumed`, the `policy.decision` of the same run, `tool_call_id` and attempt that the approval was used for (a string id); checked by `approval decision` (warning when the bundle doesn't hold it before the consume) |
-| 1.9.0 | — | `run.label`: `app_allowed` | — | `workspace.effect`, `approval.harness`, `spool.window`, `spool.event`, `otel`, `constraint.lifted` |
+| 1.9.0 | — | `run.label`: `app_allowed`; `run.registered`: `parent_link` | — | `workspace.effect`, `approval.harness`, `spool.window`, `spool.event`, `otel`, `constraint.lifted` |
 
 Layouts (critical): 1.4.0 adds `run parts`, a run in parts (above).
 
