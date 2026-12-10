@@ -162,9 +162,13 @@ REFUSED_LINE = re.compile(r'- "([^"]+)", refused: (".*")')
 RESUMED = ("resume", "fork")   # SessionStart sources whose transcript already holds the session's earlier history
 FRESH = ("startup", "clear")   # SessionStart sources of a new transcript
 ENDED = "ended"   # _state(sid, ENDED): a SessionEnd of the session came; kept as the session's state is (_prune)
-# _state(sid, SPOOL, run_id): what the hook kept of the session's events while the signer was down (tracekit.spool),
-# sent to the signer as its `spool` call once it answers again (_flush_spool)
+# _spool_base(_state(sid), run_id): what the hook kept of the session's events while the signer was down
+# (tracekit.spool), sent to the signer as its `spool` call once it answers again (_flush_spool)
 SPOOL = "spool"
+# the parts a name adds after the session's digest are cut to 16 hex, as a tailer's run id is: whole, a spool's or a
+# look's name with files.write's temp form around it was over Windows' 260-character MAX_PATH (#1434)
+SHORT = 16
+SPOOL_TAG = hashlib.sha256(SPOOL.encode()).hexdigest()[:SHORT]
 TALLY = "tally"   # _state(sid, TALLY): what the session's calls did, for the summary at Stop (_summary)
 ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")   # an id the signer takes (rpc_schema.ID)
 ASK_ENV = "TRACEKIT_ASK"   # 0: a held call is blocked with its approval's commands, never put to Claude Code's prompt
@@ -601,6 +605,17 @@ def _state(*ids):
     return os.path.join(autospawn.runtime_dir(), "claude-code-" + ".".join(names) + ".json")
 
 
+def _short(i):
+    """A name's part after the session's digest (SHORT)."""
+    return hashlib.sha256(i.encode("utf-8", "surrogatepass")).hexdigest()[:SHORT]
+
+
+def _look_path(sid, tid):
+    """Where _look_keep keeps the session's folder look for the call's PostToolUse: beside the session's state, as
+    nothing finds it by the call's state name."""
+    return f"{_state(sid)[:-len('.json')]}.{_short(tid)}.ws.json"
+
+
 def _transcript(p):
     """The session's transcript, which every Claude Code hook payload names (a subagent's too: the session's own)."""
     return p.get("transcript_path") if isinstance(p.get("transcript_path"), str) else None
@@ -702,14 +717,15 @@ def _next_seq(sid):
         return None
 
 
-def _spool_base(sid, run_id):
-    """The files of the session's spool for run `run_id`, without their extension (tracekit.spool.Spool)."""
-    return _state(sid, SPOOL, run_id)[:-len(".json")]
+def _spool_base(path, run_id):
+    """The files of the spool for run `run_id` of the session whose state is `path`, without their extension
+    (tracekit.spool.Spool)."""
+    return f"{path[:-len('.json')]}.{SPOOL_TAG}.{_short(run_id)}"
 
 
 def _spools(sid):
     """The session's spools, one for each run it kept events for."""
-    prefix = _state(sid, SPOOL)[:-len(".json")] + "."
+    prefix = f"{_state(sid)[:-len('.json')]}.{SPOOL_TAG}."
     return [spool.Spool(f[:-len(".json")]) for f in sorted(glob.glob(glob.escape(prefix) + "*.json"))]
 
 
@@ -755,7 +771,7 @@ def _spool_keep(sid, fields, used=0, seq=None, counted=True):
     with open(_state(sid)[:-len(".json")] + ".lock", "a") as lk:
         lock_file(lk)
         st = _load(_state(sid))
-        sp = st and spool.Spool(_spool_base(sid, st["run_id"]))
+        sp = st and spool.Spool(_spool_base(_state(sid), st["run_id"]))
         if not (st and not st.get("ended") and sp.state()):
             return False, False
         before = sp.pending()
@@ -839,8 +855,7 @@ def _register(client, path, prev=None, offsets=None, continues=True):
           **({"offsets": offsets} if offsets else {})}
     files.write_json(path, st)
     if out.get("spool_key"):   # the root key goes only into the spool's own state, which each line moves on (tracekit.spool)
-        spool.Spool(path[:-len(".json")] + "." + hashlib.sha256(SPOOL.encode()).hexdigest() + "."
-                    + hashlib.sha256(out["run_id"].encode()).hexdigest()).begin(out["run_id"], out["spool_key"])
+        spool.Spool(_spool_base(path, out["run_id"])).begin(out["run_id"], out["spool_key"])
     return st
 
 
@@ -1303,14 +1318,14 @@ def _look_keep(sid, tid, look):
     snap = look and look()
     if snap:
         with contextlib.suppress(OSError):
-            files.write_json(_state(sid, tid, "ws"), snap)
+            files.write_json(_look_path(sid, tid), snap)
 
 
 def _changed(client, sid, tid, after):
     """What the call changed in the folder `_look_keep` kept, sent as observe_workspace; nothing when it changed
     nothing. `after`: the folder's look begun beside the call's result (_beside). The call ran and its result is
     recorded: a report that can't be sent is only missing."""
-    path = _state(sid, tid, "ws")
+    path = _look_path(sid, tid)
     before = _load(path)
     if before is None:
         return
@@ -1458,7 +1473,7 @@ def _post(client, p, sid, tid):
     if not call or not st or call["run_id"] != st["run_id"]:
         print(f"[tracekit] no decision for tool call {tid}; result not recorded", file=sys.stderr)
         return 0
-    after = _beside(p.get("cwd")) if os.path.exists(_state(sid, tid, "ws")) else None   # git's time overlaps the rest
+    after = _beside(p.get("cwd")) if os.path.exists(_look_path(sid, tid)) else None   # git's time overlaps the rest
     from tracekit import model_receipt, privacy   # a PreToolUse never pays for them
     cc, ok, ti, resp, dotenv = _outcome(p)
     value = resp if resp is not None else ""
@@ -1873,7 +1888,7 @@ def _prune():
     call's, which one that never got its PostToolUse leaves behind, or a lock no state needs) after the signer's
     default run idle timeout, when the signer has closed its run. A session's ENDED marker is kept as its state is."""
     from tracekit.signer.service import IDLE_S
-    now, ended, spooled = time.time(), _state("", ENDED).rsplit(".", 2)[1], _state("", SPOOL).rsplit(".", 2)[1]
+    now, ended, spooled = time.time(), _state("", ENDED).rsplit(".", 2)[1], SPOOL_TAG
     for f in sorted(glob.glob(os.path.join(glob.escape(autospawn.runtime_dir()), "claude-code-*")),
                     key=lambda f: f.endswith(".lock")):   # the state first, then the locks it no longer needs
         # lean: a lock goes only once its session state has; a hook that resumes that very session at this instant
