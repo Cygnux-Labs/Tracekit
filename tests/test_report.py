@@ -1635,7 +1635,9 @@ class DataPage(unittest.TestCase):
         page = weekly.data_text(rep)
         block = page[page.index("Data touched"):]
         self.assertIn("bad\\u0000agent", block)
-        self.assertIn(f"    {long_path} (asked, denied: never ran)", block.splitlines())
+        lines = block.splitlines()
+        path_line = lines.index(f"    {long_path}")
+        self.assertEqual(lines[path_line + 1], "      (asked, denied: never ran)")
         self.assertIn("hosts seen:\n    seen.example (40 connections)", block)
         self.assertIn("collect.example", block)
         self.assertTrue(all(len(line) <= 80 or long_path in line or line.startswith("Source: ")
@@ -2817,6 +2819,51 @@ ask:
         self.assertIn("waiting.example (asked, no answer recorded yet, "
                       "run not finalized in what was checked)", page)
 
+    def test_open_run_name_outcomes_move_to_a_line_that_fits_80_columns(self):
+        d = tmpdir(self)
+        policy = os.path.join(d, "policy.yaml")
+        with open(policy, "w", encoding="utf-8") as f:
+            f.write("""description: open run name wrapping
+tools: {Read: fs, WebFetch: http}
+ask:
+  - {id: T-READ, tool: Read, pattern: '^', reason: read}
+  - {id: T-FETCH, tool: WebFetch, pattern: '^', reason: fetch}
+""")
+        path = "abcdefghijklmnopqrst"
+        host = "abcdefghijklmnop.com"
+
+        def setup(signer, rpc):
+            registered = rpc("register_run", {"agent": {"name": "codex"}})
+            run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+            for seq, (call_id, tool, args) in enumerate((
+                    ("read", "Read", {"file_path": path}),
+                    ("fetch", "WebFetch", {"url": f"https://{host}/private"}))):
+                rpc("decide", {**run, "stream": "hook", "client_seq": seq,
+                               "tool_call_id": call_id, "tool": tool, "args": args,
+                               "args_source": "parsed"})
+                rpc("approval_request", {**run, "tool_call_id": call_id})
+
+        def inspect(signer, ident):
+            from tracekit.why.signed import vault_content
+            client = types.SimpleNamespace(content_get=lambda req: signer.call(ident, "content_get", req))
+
+            def content(run_id, records):
+                return {seq: body for seq, body, opened in
+                        vault_content(client, records, "tracekit report") if opened}
+
+            return weekly.build({"data_dir": d, "policy": policy}, time.time() - 86400,
+                                time.time() + 60, content=content, data=True, data_content=True)
+
+        rep = _write_store(d, setup, policy=policy, dev_content=True, grace_s=3600,
+                           inspect_fn=inspect)
+        lines = weekly.data_text(rep).splitlines()
+        outcome = "      (asked, no answer recorded yet, run not finalized in what was checked)"
+        self.assertIn(f"    {path}", lines)
+        self.assertIn(f"    {host}", lines)
+        self.assertEqual(lines.count(outcome), 2)
+        self.assertTrue(all(len(line) <= 80 for line in lines),
+                        max(((len(line), line) for line in lines), default=None))
+
     def test_approval_after_until_is_used_before_calling_a_hold_unanswered(self):
         d = tmpdir(self)
         policy = os.path.join(d, "policy.yaml")
@@ -2916,6 +2963,66 @@ ask:
                            inspect_fn=inspect)
         page = " ".join(weekly.data_text(rep).split())
         self.assertIn("approved.example (asked, approved; its retry is outside what was checked)", page)
+
+    def test_same_id_approved_retry_after_until_is_named_as_outside(self):
+        d = tmpdir(self)
+        policy = os.path.join(d, "policy.yaml")
+        with open(policy, "w", encoding="utf-8") as f:
+            f.write("""description: same-id retry outside report window
+tools: {WebFetch: http}
+ask:
+  - {id: T-FETCH, tool: WebFetch, pattern: '^', reason: fetch}
+""")
+        cutoff = time.time() + 10
+
+        def stamp(offset):
+            return datetime.datetime.fromtimestamp(
+                cutoff + offset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+
+        def at(offset, rpc, method, fields):
+            with mock.patch("tracekit.signer.pipeline.now_ts", return_value=stamp(offset)):
+                return rpc(method, fields)
+
+        def setup(signer, rpc):
+            registered = rpc("register_run", {"agent": {"name": "codex"}})
+            run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+            args = {"url": "https://same-id.example/private"}
+            at(-3, rpc, "decide", {**run, "stream": "hook", "client_seq": 0,
+                                    "tool_call_id": "held", "tool": "WebFetch", "args": args,
+                                    "args_source": "parsed"})
+            aid = at(-2, rpc, "approval_request", {
+                **run, "tool_call_id": "held"})["approval_id"]
+            at(-1, rpc, "approval_decide", {"approval_id": aid, "decision": "approve"})
+            retry = at(1, rpc, "decide", {**run, "stream": "hook", "client_seq": 1,
+                                           "tool_call_id": "held", "tool": "WebFetch", "args": args,
+                                           "args_source": "parsed"})
+            consumed = at(2, rpc, "approval_consume", {
+                **run, "tool_call_id": "held", "tool": "WebFetch", "args_source": "raw",
+                "args": json.dumps(args, separators=(",", ":")), "approval_id_hint": aid})
+            self.assertTrue(consumed["ok"], consumed)
+            at(3, rpc, "complete", {**run, "stream": "hook", "client_seq": 2,
+                                     "tool_call_id": "held", "status": "ok",
+                                     "decision_id": retry["decision_id"],
+                                     "args_digest": canon.event_hash({"tool": "WebFetch", "args": args})})
+            at(4, rpc, "close_run", run)
+            with mock.patch("tracekit.signer.pipeline.now_ts", return_value=stamp(5)):
+                signer.sweep(time.monotonic() + 3601)
+
+        def inspect(signer, ident):
+            from tracekit.why.signed import vault_content
+            client = types.SimpleNamespace(content_get=lambda req: signer.call(ident, "content_get", req))
+
+            def content(run_id, records):
+                return {seq: body for seq, body, opened in
+                        vault_content(client, records, "tracekit report") if opened}
+
+            return weekly.build({"data_dir": d, "policy": policy}, time.time() - 86400,
+                                cutoff, content=content, data=True, data_content=True)
+
+        rep = _write_store(d, setup, policy=policy, dev_content=True, grace_s=3600,
+                           inspect_fn=inspect)
+        page = " ".join(weekly.data_text(rep).split())
+        self.assertIn("same-id.example (asked, approved; its retry is outside what was checked)", page)
 
     def test_in_window_approval_with_retry_after_until_is_named_as_outside(self):
         d = tmpdir(self)

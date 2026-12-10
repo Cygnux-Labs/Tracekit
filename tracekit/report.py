@@ -1675,6 +1675,15 @@ def _name_suffix(name):
     return f" ({'; '.join(bits)})"
 
 
+def _name_lines(value, name):
+    """Keep a private name whole, moving its outcome below it when together they exceed 80 columns."""
+    line = f"    {value}"
+    suffix = _name_suffix(name)
+    if not suffix or len(_escaped(line + suffix)) <= 80:
+        return [line + suffix]
+    return [line, f"      {suffix.lstrip()}"]
+
+
 def _seen_count(row):
     """A host count with what was counted, never a bare number."""
     count, unit = row["count"], row["unit"]
@@ -1733,9 +1742,9 @@ def data_text(rep):
         else:
             out.append(label)
             for name in paths["names"]:
-                line = f"    {name['path']}{_name_suffix(name)}"
-                out.append(line)
-                whole.append(line)
+                lines = _name_lines(name["path"], name)
+                out.extend(lines)
+                whole.append(lines[0])
         if paths["names"] is not None and paths["unread"]:
             out.append(f"    {paths['unread']:,} not read: {paths['why']}")
 
@@ -1783,9 +1792,9 @@ def data_text(rep):
             out.append(label)
             for name in hosts["names"]:
                 value = name["host"] or "a URL with no readable host"
-                line = f"    {value}{_name_suffix(name)}"
-                out.append(line)
-                whole.append(line)
+                lines = _name_lines(value, name)
+                out.extend(lines)
+                whole.append(lines[0])
         if hosts["names"] is not None and hosts["unread"]:
             out.append(f"    {hosts['unread']:,} not read: {hosts['why']}")
         omitted = row["unlisted_calls"]
