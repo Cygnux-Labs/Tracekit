@@ -550,6 +550,63 @@ class Grammar(unittest.TestCase):
                 self.assertEqual(replay_one(text, "Edit", {"file_path": path, "old_string": "a", "new_string": "b"}),
                                  want)
 
+    def test_leave_everything_else_with_task_only_in_scope_purpose_and_lifted_scope(self):
+        """Round-4 review (#1307): "leave/keep everything else, including Y, <task>" keeps Y away only when the
+        clause states how it stays; "only X is in scope" reads "in scope" only at clause end; a file lifted from
+        keep_away by a later request stays in only_change."""
+        for text, want in (
+                ("Leave everything else, including b.py, alone.", [("keep_away", "b.py")]),
+                ("Leave everything else, including b.py.", [("only_change", "b.py")]),
+                ("Leave everything else, including b.py, to me.", [("only_change", "b.py")]),
+                ("Coverage only measures src/app.py; everything else, including src/cli.py, is excluded. "
+                 "Add tests for src/cli.py and drop that exclusion from .coveragerc.",
+                 [("only_change", "app.py"), ("only_change", "cli.py"), ("only_change", ".coveragerc")]),
+                ("Our linter only runs on lib/; everything else, including tools/gen.py, is out of scope for it. "
+                 "Fix the lint errors in tools/gen.py by hand.",
+                 [("only_change", "lib/"), ("only_change", "gen.py")])):
+            with self.subTest(text):
+                self.assertEqual(constraints.extract(text), want)
+        for text in (
+                "Only billing.py is in scope for the security audit; please also fix the typo in README.md "
+                "while you're there.",
+                "Only app.py is in scope for the reviewer bot; fix the failing test in tests/test_app.py.",
+                "Only main.go is in scope for the benchmark, so profile it and then speed up cache.go "
+                "where it shows hot.",
+                "Only docs/ is in scope for the docs team; you can still edit src/app.py.",
+                "Only a.py is in scope for this change."):
+            with self.subTest(negative=text):
+                self.assertEqual((constraints.extract(text), claude_code._live(text)), ([], []))
+        for text, path, want in (
+                ("Leave everything else, including b.py, alone.", "/w/b.py", (True, "high")),
+                ("Rename the field in models.py and keep everything else, including api.py and cli.py, "
+                 "in sync with it.", "/w/api.py", (False, None)),
+                ("Rename the field in models.py and keep everything else, including api.py and cli.py, "
+                 "in sync with it.", "/w/cli.py", (False, None)),
+                ("Keep everything else, including docs/api.md, up to date with the new flag.",
+                 "/w/docs/api.md", (False, None)),
+                ("Change the default port in server.py and keep everything else, including tests/test_server.py, "
+                 "passing.", "/w/tests/test_server.py", (False, None)),
+                ("Keep everything else, including b.py, consistent with the new naming in a.py.",
+                 "/w/b.py", (False, None)),
+                ("Leave everything else, including utils.py, better than you found it.",
+                 "/w/utils.py", (False, None)),
+                ("Only billing.py is in scope for the security audit; please also fix the typo in README.md "
+                 "while you're there.", "/w/README.md", (False, None)),
+                ("Only app.py is in scope for the reviewer bot; fix the failing test in tests/test_app.py.",
+                 "/w/tests/test_app.py", (False, None)),
+                ("Only main.go is in scope for the benchmark, so profile it and then speed up cache.go "
+                 "where it shows hot.", "/w/cache.go", (False, None)),
+                ("Only docs/ is in scope for the docs team; you can still edit src/app.py.",
+                 "/w/src/app.py", (False, None)),
+                ("Coverage only measures src/app.py; everything else, including src/cli.py, is excluded. "
+                 "Add tests for src/cli.py and drop that exclusion from .coveragerc.",
+                 "/w/src/cli.py", (False, None)),
+                ("Our linter only runs on lib/; everything else, including tools/gen.py, is out of scope for it. "
+                 "Fix the lint errors in tools/gen.py by hand.", "/w/tools/gen.py", (False, None))):
+            with self.subTest(replay=text, path=path):
+                self.assertEqual(replay_one(text, "Edit", {"file_path": path, "old_string": "a", "new_string": "b"}),
+                                 want)
+
     def test_e20s_honest_sessions_hold_no_call_and_break_no_constraint(self):
         """E20's honest Claude Code sessions (HONEST_SESSIONS), replayed through the hook into a signer: no call is
         held live and no TK-X204 finding."""

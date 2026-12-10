@@ -650,17 +650,18 @@ def _else_changed(tokens, k):
            "otherwise", "instead", "want", "wants", "ensure"})
 
 
-def _else(tokens):
+def _else(tokens, stated=False):
     """Whether the clause keeps everything else away: "everything else is out of scope", "everything else, including
     Y, is excluded", "leave everything else alone"."""
     end = _else_index(tokens)
     if end is None or _else_changed(tokens, end - 2):
         return False
-    if set(tokens[max(0, end - 4):end - 2]) & LEAVE \
-            or _stated_after(tokens, end - 1, len(tokens), leave=False, else_tail=True):
+    leave = bool(set(tokens[max(0, end - 4):end - 2]) & LEAVE)
+    if leave and not stated \
+            or _stated_after(tokens, end - 1, len(tokens), leave=leave, else_tail=True):
         return True
     j = _else_skip(tokens, end)
-    return j > end and _stated_after(tokens, j - 1, len(tokens), leave=False, else_tail=True)
+    return j > end and _stated_after(tokens, j - 1, len(tokens), leave=leave, else_tail=True)
 
 
 def _suffix(tokens, words):
@@ -678,7 +679,9 @@ def _only(tokens, i, end, later):
     before = tokens[max(0, i - WINDOW):i]
     if "only" in before and not _negated(tokens, i) and (
             set(before) & VERBS
-            or (k := _first(tokens, i, end)) < end and (tokens[k] in VERBS or tokens[k:k + 2] == ["in", "scope"])):
+            or (k := _first(tokens, i, end)) < end and (tokens[k] in VERBS
+                                                        or tokens[k:k + 2] == ["in", "scope"]
+                                                        and _at_end(tokens, k + 2))):
         return True
     return tokens[i + 1:i + 4] in (["is", "the", "only"], ["are", "the", "only"]) and later[i + 3] \
         or tokens[i - 1:i] == ["to"] and bool(set(before) & SCOPE)
@@ -709,7 +712,7 @@ def _clause(tokens, before=()):
             if excepted and k in files:
                 only.add(k)
     else_kept, is_else = set(), _else(tokens)
-    if is_else:
+    if is_else and _else(tokens, stated=True):
         j = _else_index(tokens)
         while j < len(tokens):
             end_list = _else_skip(tokens, j, files)
@@ -874,11 +877,13 @@ def _clauses(text):
                            for k, t in enumerate(tokens)):
                         cur += tokens
                         continue
-                    if not else_done and _stated_after(["else"] + tokens, 0, len(tokens) + 1, leave=False,
-                                                       else_tail=True):
-                        cur += tokens
-                        else_done = True
-                        continue
+                    if not else_done:
+                        e = _else_index(cur)
+                        leave = bool(e is not None and set(cur[max(0, e - 4):e - 2]) & LEAVE)
+                        if _stated_after(["else"] + tokens, 0, len(tokens) + 1, leave=leave, else_tail=True):
+                            cur += tokens
+                            else_done = True
+                            continue
             if cur is not None:
                 yield cur
             cur, marked, in_else_list, else_done = tokens, None, False, False
@@ -930,7 +935,7 @@ def extract(text, read=None):
         (c[1],) if c[0] in OBJECT_KINDS else (*LIFT[c[0]], "then") if c[0] == "read_only" else LIFT.get(c[0], ())))
         and not (c[0] in OBJECT_KINDS and by_it.get(c[1], -1) > j and _mine(tokens) == len(tokens))]
     if ("else", None) in out:
-        kept = set().union(*(k for _, _, k in read))
+        kept = {o for k, o in out if k == "keep_away"}
         out = [c for c in out if c[0] != "else"] + [("only_change", norm(t)) for tokens, _, _ in read for t in tokens
                                                     if _file(t) and norm(t) not in kept]
     return list(dict.fromkeys(out))
