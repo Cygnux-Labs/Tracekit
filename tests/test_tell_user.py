@@ -530,7 +530,7 @@ class RealSigner(unittest.TestCase):
         self.assertEqual([e["type"] for e in events if e["type"].startswith("incident")], [])
         self.assertEqual([e["type"] for e in events if e["type"] == "tool.result"], [])
         self.assertEqual([e["data"]["reason"] for e in events if e["type"] == "approval.abandoned"],
-                         [claude_code.NOT_RUN_REFUSED])
+                         [claude_code.NOT_RUN_REFUSED_P])
 
     def test_a_push_that_ran_and_printed_claude_p_refusal_is_recorded_as_run_with_its_result(self):
         from tracekit.integrations.claude_code import _state
@@ -718,7 +718,11 @@ class ClaudePRefusal(unittest.TestCase):
     def test_all_of_an_error_result_is_a_refusal(self):
         for content in (self.REFUSED, " " + self.REFUSED + "\n", [{"type": "text", "text": self.REFUSED}]):
             with self.subTest(content=content):
-                self.assertEqual(self.reason(content, True), claude_code.NOT_RUN_REFUSED)
+                self.assertEqual(self.reason(content, True), claude_code.NOT_RUN_REFUSED_P)
+
+    def test_the_prompts_refusal_keeps_its_own_reason(self):
+        self.assertEqual(self.reason("The user doesn't want to proceed with this tool use. The tool use was rejected",
+                                     True), claude_code.NOT_RUN_REFUSED)
 
     def test_the_wording_in_a_result_that_is_not_an_error_or_in_part_of_one_may_have_run(self):
         for content, is_error in ((self.REFUSED, False), (self.REFUSED, None), ("Exit code 1\n" + self.REFUSED, True),
