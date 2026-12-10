@@ -71,6 +71,38 @@ medium confidence or higher also fails), and `never` fails only an unverified pa
 `--packet`, fails only an unverified run unless `--fail-on` is given, so `tracekit proof > proof.md && gh pr comment` keeps
 working. The exit code is `0` for a pass, `1` for a failure, and `2` for a usage or read error.
 
+## Since the run
+
+You come back to a checkout an agent worked in, and it has moved on: your edits, a pull, a teammate's commit.
+`tracekit since [RUN]` (experimental) says what differs from where the run left it, file by file, and which of those
+files the run wrote:
+
+```
+$ tracekit since
+Run 7eb2017ae5481bd174fd1fe3f3bb5207 (verified). Its last look saw HEAD 6aa92dd9a7fd; this checkout is at 6aa92dd9a7fd, with uncommitted changes (git's word: this checkout now, not evidence).
+  M  app.py   written by the run, differs from its last signed change of it
+  ?  new.txt  not written by the run (reads not opened: --content)
+Run side: the verified run's signed records, 3 record(s) opened from the content vault (each read a signed content.accessed). Git side: this checkout, unsigned.
+```
+
+- **The run's side** is its verified records: the HEAD its last workspace look saw, and its last signed change of each
+  file it wrote. A `workspace.effect` record holds commitments, not paths, so the paths come from the content vault
+  (`--dev`, the default; `--config` and `--data-dir` read no vault, and then what the run did to a file is "unknown").
+  Each read is a signed `content.accessed`. `--content` also opens the calls' arguments to say which files it read.
+- **Git's side** is this checkout now, not evidence: the files that differ from the run's HEAD, committed since or not,
+  untracked ones included (`git diff --name-status <head>`, `git ls-files -o --exclude-standard`).
+- **A file the run wrote** is compared by content with the run's last signed change of it, as Scope compares a PR file
+  (LF and CRLF count as one content): its own uncommitted write isn't taken for a later change, and your uncommitted
+  edit of it is found. A file that is as the run left it is listed only where git lists it.
+- **A run with no HEAD** (an older hook, a look that fell back to a walk) is "unknown": nothing is guessed. A HEAD that
+  isn't in this repository (history rewritten, a shallow clone) is said, and only the files the run wrote are compared.
+- **An unverified run** shows nothing from it, names the failure, prints the commands to export and verify it, and
+  exits 1. `--json` prints the same answer as one object.
+
+A look reports only the files that differ from HEAD before or after a call. So a commit or checkout by the run after
+its last change of a file is seen only through a later look at another HEAD (then a file as that HEAD has it is as the
+run left it). Without one, a file the run's checkout put back to HEAD reads as differing from its last signed change.
+
 ## Author: write the packet
 
 ```sh
