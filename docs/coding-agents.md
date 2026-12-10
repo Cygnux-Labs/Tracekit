@@ -33,6 +33,13 @@ and Cursor. With it installed there, run init with `--no-hooks` (`tracekit init 
 --no-hooks`): two sets of hooks decide every call twice, and every call you approve is refused. On native Windows the
 plugin's hooks can't run (they are a POSIX shell script): there, turn them off and run init with its hooks.
 
+The Codex plugin is installed and tested: `codex plugin marketplace add Cygnux-Labs/tracekit-plugin`, `codex plugin add
+tracekit@tracekit`, `tracekit init --dev --v2 --agent codex --no-hooks`, then type `/hooks` in `codex` and trust
+Tracekit's five hooks once (`codex exec` never asks, and runs no hook you haven't trusted); `codex plugin remove
+tracekit@tracekit` removes the plugin and its hooks. The hook runs only once Tracekit is installed with `uv tool install`
+or `pipx install` (or init is given `--allow-hook-python`). The Copilot CLI plugin hasn't been run yet: its [open
+checks](https://github.com/Cygnux-Labs/tracekit-plugin#what-hasnt-been-run-yet) are listed in the plugin's README.
+
 These hooks record to the v2 signer ([below](#on-the-v2-signer)), and a v2 hook replaces a v1 one. System mode's init
 runs as root from a root-owned Python and puts no `tracekit` command on root's `PATH`. It writes these agents' hooks
 into the agent user's own config, which that user can edit: `--managed` (hooks in admin-managed settings the agent can't

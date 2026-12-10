@@ -100,7 +100,8 @@ from .why.server import Store
 POLL_S = 1.0
 # the checks of runs that grew take at most 1/(1 + BACKOFF) of a core: after one, none for BACKOFF x its CPU time
 BACKOFF = 40
-MIRROR_BACKOFF = 100   # a run's graph is imported again no sooner than this x its last import's CPU time after it
+MIRROR_WATCH_S = 60   # the why watcher's pause over the viewer's own imports, which wake it as each lands (mirror_run)
+MIRROR_BACKOFF = 100  # a run's graph is imported again no sooner than this x its last import's CPU time after it
 # a run that did not grow is verified again this long after its last check, one run a pass: in a Postgres store, and
 # a run that failed or could not be checked
 RECHECK_S = 300
@@ -323,9 +324,16 @@ LAYER_WORDS = {"L1": "the run's state writes", "L2": "the signer's decisions", "
 
 def coverage_words(cov, provider_run=None):
     """What saw this run's calls and how they matched, from run.final's coverage: for a person, the layers and
-    kinds stay on the row for its tooltip."""
-    seen = " and ".join(LAYER_WORDS.get(x, x) for x in cov.get("layers") or []) or "nothing"
-    return (f"calls seen through {seen} · {cov.get('reconciled', 0)} matched between them"
+    kinds stay on the row for its tooltip. Calls are matched against the model's own tool requests (L3): without them,
+    and with nothing flagged unmatched, there was nothing to match against, which "0 matched between them" would read
+    as a result (#1206)."""
+    layers = cov.get("layers") or []
+    seen = " and ".join(LAYER_WORDS.get(x, x) for x in layers)
+    said = (f"calls seen through {seen} · {cov.get('reconciled', 0)} matched between them"
+            if "L3" in layers or cov.get("unreconciled")
+            else f"calls seen only through {seen}, so there was nothing to match them against" if layers
+            else "nothing recorded what saw the calls")
+    return (said
             + "".join(f" · {n} not matched ({GAP_WORDS.get('reconcile.' + k) or GAP_WORDS.get(k, k)})" for k, n in sorted((cov.get("unreconciled") or {}).items()))
             + (f" · {provider_run} run by the model provider" if provider_run else ""))
 
@@ -1768,16 +1776,18 @@ class StoreFeed:
                 "FINDING"), "v2": {"finding": v, "cites": f["cites"]}})
         actions, readable = findings_v2.monitorability(out["coverage"]["verdict"])
         cov = out["coverage"]["verdict"]
-        # each check that could not run, in words (its reason code is the tooltip)
-        gaps = [{"rule": r, "code": g["reason"], "n": g["n"],
+        # each check that could not run, in words: its title leads, its rule and reason code are the tooltip
+        gaps = [{"rule": r, "title": findings_v2.TITLES.get(r, r), "code": g["reason"], "n": g["n"],
                  "text": findings_v2.REASONS.get(g["reason"], (g["reason"],))[0]}
                 for r, c in cov["checks"].items() for g in c["not_checkable"]]
         said = out["summary"].split(": ", 1)[1]
         if gaps:   # "no problems found" only when every check could run
             said = said.replace("no problems found", "nothing found in what could be checked")
+        # the counts too, for the review's plain reasoning line (monitorability stays its tooltip)
         line = {"line": said, "not_checkable": gaps, "monitorability": (
             f"reasoning readable before {readable} of {actions} actions · "
             + ", ".join(f"{k} {n}" for k, n in cov["reasoning"].items())),
+            "reasoning": {"actions": actions, "readable": readable, "forms": cov["reasoning"]},
             **({"task": out["task"]} if "task" in out else {})}
         told = findings_text.said_vs_did(out)   # the run page's first line, as `tracekit last` prints it
         if told:
@@ -1941,11 +1951,11 @@ def shown(feed):
         return [r for r in feed.records if r is not observe.RETRACTED]
 
 
-def mirror_run(why_dir, tenant, run_id, records, reasons=None):
+def mirror_run(why_dir, tenant, run_id, records, reasons=None, wake=None):
     """Import one verified v2 run as a why run under `why_dir` (why.import_v2, from the records only), replacing an
     earlier import of it, so GRAPH, WHY, AGENTS and INFLUENCE work on a store with no why logs; with `records` None (the
     run failed verification), remove its import. A reader sees the old import, the new one or, between the two
-    renames, neither: never part of one."""
+    renames, neither: never part of one. `wake()` then: the why watcher reads it at once, not at its next poll."""
     # lean: the whole run is imported again each time it grows; import only the new records if long runs make it slow
     from .why.import_v2 import _target, import_records
     target = _target(why_dir, run_id, tenant)
@@ -1959,6 +1969,8 @@ def mirror_run(why_dir, tenant, run_id, records, reasons=None):
             _rename(path, target)
     finally:
         shutil.rmtree(stage, True)
+    if wake:
+        wake()
 
 
 def _rename(src, dst):
@@ -2365,7 +2377,8 @@ def main(argv=None):
         if not (v1 or alone or runs or a.why or (why_dir and os.path.isdir(why_dir))):   # no why logs: the store's own
             why_dir = tempfile.mkdtemp(prefix="tk-view-why-")
             atexit.register(remove_later, why_dir)
-            mirror = functools.partial(mirror_run, why_dir)
+            woken = []   # the why Store, once made: each import wakes its watcher
+            mirror = functools.partial(mirror_run, why_dir, wake=lambda: woken and woken[0].wake())
         if v1:
             ledger, code = observe.ledger_path(a.ledger, a.bundle, "tracekit view")
             if ledger is None:
@@ -2399,6 +2412,8 @@ def main(argv=None):
                     ingest=not mirror) \
             if (feed or alone) and why_dir and (a.why or os.path.isdir(why_dir)) else None
         feed = why.out if alone else feed
+        if why and mirror:
+            woken.append(why)
         srv = server(feed, a.host, a.port, token, tls, login, desk, runs, why)
     except BaseException as e:
         if hasattr(feed, "close"):
@@ -2425,7 +2440,7 @@ def main(argv=None):
             if feed.tips.codex and os.path.isdir(feed.tips.codex):   # Codex CLI's sessions too, for the context tip
                 print(f"  tips: Codex CLI's sessions in {feed.tips.codex}, read-only", flush=True)
         if why and mirror:
-            why.watch()
+            why.watch(MIRROR_WATCH_S)   # only this viewer writes its temp dir, and each import wakes the watcher
             print("  graphs: each verified run is drawn as a graph too, from a copy in a temp dir", flush=True)
         elif why:
             why.watch()

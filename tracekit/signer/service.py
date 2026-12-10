@@ -294,8 +294,10 @@ run_id, seq: the run_seq, commitment}), and stored through the storage; content 
 the vault says so. `content_get` (the `content_read` grant, never a default) returns it with each record's salt, so the
 caller can open the commitment (no salt, `redacted`, for content redaction changed: it opens nothing, or for a model
 exchange redaction changed whose tool_uses carry args_commitments, which the salt would open), and writes a signed
-`content.accessed` into the tenant's signer run; `content_erase` and retention (runs whose key was stored more than
-retention_days ago, checked at start and every CONTENT_SWEEP_S) delete a run's key and blobs, then write
+`content.accessed` into the tenant's signer run; `content_erase` deletes a run's key and blobs, and retention (checked
+at start and every CONTENT_SWEEP_S, deleting at most CONTENT_SWEEP_LIMIT items per sweep) counts retention_days from
+when each record's content was written — pruning expired records from a long run while keeping recent ones, and erasing
+the run whole (with its replay and findings runs) once nothing newer than retention_days remains — then writes
 `content.erased`. Records are never changed.
 
 Provenance (docs/policy-v2.md): each open run has an index, in memory only, of the
@@ -494,6 +496,7 @@ LESSON_ANSWER = (frozenset(("approve", "retire", "restore", "add")), re.compile(
 ANSWER_RUN = frozenset(("run.registered", "run.closing", "run.final"))   # what else such a run holds
 ANSWERS_KEPT = 64
 CONTENT_SWEEP_S = 3600.0
+CONTENT_SWEEP_LIMIT = 1000   # max records/runs deleted per sweep pass so backlogs drain across ticks
 ERASED = object()   # _data_key of a run whose content was erased
 QUARANTINE_DENIES = 100   # TK-QUARANTINE decisions a quarantined run records; later calls are refused unrecorded
 MAX_CONSTRAINTS = 32   # live file constraints a run takes (constraint_add); past it every write is held
@@ -1344,6 +1347,7 @@ class SignerService:
             raise ValueError("decision_keys maps system names to base64 Ed25519 public keys")
         self.content = content_config(content)
         self._answer_runs = {}   # expire_content's verdict on each closed run: a run of a person's answers or not
+        self._vault_links = {}   # (tenant, run_id) -> (tenant, replay_of or analyzes) | None; cached for _vault_replays
         if posture is not None and not (isinstance(posture, dict) and set(posture) <= {"network", "tool_calls"}
                                         and all(v in ("enforced", "open") for v in posture.values())):
             raise ValueError("posture takes network and tool_calls, each enforced or open (gateway_mandatory is a "
@@ -1784,11 +1788,14 @@ class SignerService:
         flushed, vaulted = time.monotonic(), -math.inf   # retention: on the first tick, then every CONTENT_SWEEP_S
         while not self._stop.wait(TICK_S):
             if self._content_key and time.monotonic() - vaulted >= CONTENT_SWEEP_S:
-                vaulted = time.monotonic()
                 try:
-                    self.expire_content()
+                    more = self.expire_content()
                 except Exception:   # storage down: the next sweep retries
+                    vaulted = time.monotonic()
                     self._loop_error("content retention")
+                else:
+                    if not more:
+                        vaulted = time.monotonic()
             try:
                 self.sweep()
             except RPCError:   # storage down: the next tick retries
@@ -2965,6 +2972,8 @@ class SignerService:
         decided = False
         policies = {self.policy.policy_hash: self.policy}   # policy_hash -> the policy (None: not kept)
         run, at, dk = {"prov": prov}, types.SimpleNamespace(set=dict.__setitem__), self._data_key(key)
+        erased_through = None if dk in (None, ERASED) else self.log.storage.content_erased_through(
+            self.log.log_id, *key)
         for r in self.log.storage.iter_run(*key):
             e, d = r["event"], r["event"]["data"]
             if e["run_prev_hash"] != head or event_hash(e) != r["hash"]:
@@ -2993,7 +3002,8 @@ class SignerService:
             else:
                 continue
             blob = None if dk in (None, ERASED) else self.log.storage.content_get(self.log.log_id, *key, seq)
-            value, why = None, "was erased" if dk is ERASED else "was too large to keep" if blob == b"" else \
+            pruned = blob is None and erased_through is not None and _committed(e) is not None and seq <= erased_through
+            value, why = None, "was erased" if dk is ERASED or pruned else "was too large to keep" if blob == b"" else \
                 "was not kept" if not blob else None
             if blob:
                 try:
@@ -3751,6 +3761,9 @@ class SignerService:
                 tx.set(run, "overlap", [other, False])
                 o = self.log.runs[(tenant, other)]
                 tx.set(o, "overlapped_by", [*o.get("overlapped_by", ()), run_id])
+            if self._content_key is not None:
+                of = req.get("replay_of") or req.get("analyzes")
+                self._vault_links[(tenant, run_id)] = (tenant, of) if of else None
             return out
         out = self.log.submit(identity, "register_run", req, fn)
         # the observers alive now cover the run from its start (a sensor import only a run of an identity its `runs`
@@ -6687,12 +6700,16 @@ class SignerService:
 
         def fn(tx, _):
             dk, items, size = self._data_key(key), [], 0
+            erased_through = None if dk in (None, ERASED) else self.log.storage.content_erased_through(
+                self.log.log_id, *key)
             for seq in req["seqs"]:
                 e = records.get(seq)
                 blob = None if dk in (None, ERASED) or e is None else \
                     self.log.storage.content_get(self.log.log_id, *key, seq)
                 if dk is ERASED or not blob:
-                    items.append({"seq": seq, "state": "erased" if dk is ERASED else
+                    pruned = (blob is None and e is not None and _committed(e) is not None
+                              and erased_through is not None and seq <= erased_through)
+                    items.append({"seq": seq, "state": "erased" if dk is ERASED or pruned else
                                   "too_large" if blob == b"" else "not_retained"})
                     continue
                 size += len(blob)
@@ -6733,15 +6750,37 @@ class SignerService:
     def _vault_replays(self, runs):
         """{(tenant, run_id): [(tenant, replay or findings run id)]}: of `runs` (content_runs), those whose
         run.registered names a run in `replay_of` (tracekit why) or `analyzes` (a findings run, whose reviewer model
-        call keeps what it sent of that run), by that run."""
-        # lean: reads the first record of every run with content in the vault per erasure or retention sweep; index runs
-        # by replay_of and analyzes when vaults hold many runs
+        call keeps what it sent of that run), by that run. Each run's first record is read at most once and cached."""
+        # lean: caches each run's replay_of/analyzes link in memory once read (and populates new runs in
+        # _register_run), so steady-state sweeps do no log reads; the first whole-run expiry or content_erase after a
+        # signer start still reads the first record of every uncached vault run, inside the writer item during
+        # expire_content. Persist an index by replay_of/analyzes when restarted vaults hold tens of thousands of runs.
         out = {}
         for log_id, tenant, run_id, _ in runs:
-            first = next(iter(self.log.storage.iter_run(tenant, run_id)), None) if log_id == self.log.log_id else None
-            of = first and (first["event"]["data"].get("replay_of") or first["event"]["data"].get("analyzes"))
-            if of:
-                out.setdefault((tenant, of), []).append((tenant, run_id))
+            if log_id != self.log.log_id:
+                continue
+            key = (tenant, run_id)
+            if key not in self._vault_links:
+                first = next(iter(self.log.storage.iter_run(tenant, run_id)), None)
+                of = first and (first["event"]["data"].get("replay_of") or first["event"]["data"].get("analyzes"))
+                self._vault_links[key] = (tenant, of) if of else None
+            parent = self._vault_links[key]
+            if parent:
+                out.setdefault(parent, []).append(key)
+        return out
+
+    def _erase_keys(self, tx, key, replays, reason, by):
+        out = None
+        for k in (key, *replays):
+            try:
+                self.log.storage.content_erase(self.log.log_id, *k)
+            except (OSError, StorageUnavailable) as e:
+                raise RPCError("unavailable", f"the content of run {k[1]} was not erased: {e}") from None
+            self._vault_links.pop(k, None)
+            why = reason if k == key else f"{reason} (a replay or findings run of run {key[1]})"[:1024]
+            seq = tx.emit(self.log.signer_run(tx, k[0]), "content.erased", {"run_id": k[1], "reason": why, "by": by},
+                          source="signer")
+            out = out or {"run_seq": seq}
         return out
 
     def _erase(self, key, reason, by, submit=None, replays=None):
@@ -6756,33 +6795,65 @@ class SignerService:
             raise RPCError("unavailable", f"the content of run {key[1]} was not erased: {e}") from None
 
         def fn(tx, _=None):
-            out = None
-            for k in (key, *replays):
-                try:
-                    self.log.storage.content_erase(self.log.log_id, *k)
-                except (OSError, StorageUnavailable) as e:
-                    raise RPCError("unavailable", f"the content of run {k[1]} was not erased: {e}") from None
-                why = reason if k == key else f"{reason} (a replay or findings run of run {key[1]})"[:1024]
-                seq = tx.emit(self.log.signer_run(tx, k[0]), "content.erased", {"run_id": k[1], "reason": why, "by": by},
-                              source="signer")
-                out = out or {"run_seq": seq}
-            return out
+            return self._erase_keys(tx, key, replays, reason, by)
         return (submit or self.log.write)(fn)
 
-    def expire_content(self, now=None):
-        """Erase the content of every run whose data key was stored more than retention_days before `now`, with its
-        replay and findings runs' (their content never outlives their run's). The dev signer (isolation same-user),
-        where lessons live, keeps a run of a person's answers to lessons alone (_answers)."""
-        cutoff = (time.time() if now is None else now) - self.content["retention_days"] * 86400
-        runs = self.log.write(lambda tx: self.log.storage.content_runs())
-        replays, done, dev = self._vault_replays(runs), set(), self.isolation == "same-user"
-        for log_id, tenant, run_id, stored in runs:
-            if log_id == self.log.log_id and stored < cutoff and (tenant, run_id) not in done \
-                    and not (dev and self._answers((tenant, run_id))):
-                todo = [k for k in replays.get((tenant, run_id), []) if k not in done]
-                self._erase((tenant, run_id), f"retention: kept {self.content['retention_days']} days", "signer",
-                            replays=todo)
-                done.update([(tenant, run_id), *todo])
+    def expire_content(self, now=None, limit=CONTENT_SWEEP_LIMIT):
+        """Expire vault content written more than retention_days before `now`, deleting at most `limit` records or
+        erased runs per pass (None: unlimited). A long run keeps its recent records and loses only those older than
+        retention; once nothing newer than retention remains, the run is erased whole along with its replay and
+        findings runs. While a long run is only pruned in part, a replay or findings run keeps its copy for
+        retention_days from when the copy was made, and loses it sooner only when the source run is erased whole. The
+        dev signer (isolation same-user), where lessons live, keeps a run of a person's answers to lessons alone
+        (_answers). Returns True when more expired content remains for a later sweep."""
+        days = self.content["retention_days"]
+        cutoff = (time.time() if now is None else now) - days * 86400
+        due = [r for r in self.log.write(lambda tx: self.log.storage.content_runs(before=cutoff))
+               if r[0] == self.log.log_id]
+        if not due:
+            return False
+        replays, done, dev = None, set(), self.isolation == "same-user"
+        budget, more = limit, False
+        for _, tenant, run_id, _ in due:
+            key = (tenant, run_id)
+            if key in done or (dev and self._answers(key)):
+                continue
+            if budget is not None and budget <= 0:
+                more = True
+                break
+
+            def fn(tx):
+                nonlocal replays
+                try:
+                    action, detail, run_more = self.log.storage.content_expire_run(
+                        self.log.log_id, *key, cutoff, limit=budget)
+                except (OSError, StorageUnavailable) as e:
+                    raise RPCError("unavailable", f"the content of run {key[1]} was not erased: {e}") from None
+                if action == "kept":
+                    return ("kept", 0, False, ())
+                if action == "pruned":
+                    span = f"seq {detail[0]}" if len(detail) == 1 else f"seqs {detail[0]}..{detail[-1]}"
+                    why = f"retention: kept {days} days ({len(detail)} record(s), {span})"[:1024]
+                    tx.emit(self.log.signer_run(tx, key[0]), "content.erased",
+                            {"run_id": key[1], "reason": why, "by": "signer"}, source="signer")
+                    return ("pruned", len(detail), run_more, ())
+                try:
+                    if replays is None:
+                        replays = self._vault_replays(self.log.storage.content_runs())
+                except (OSError, StorageUnavailable) as e:
+                    raise RPCError("unavailable", f"the content of run {key[1]} was not erased: {e}") from None
+                todo = [k for k in replays.get(key, []) if k not in done]
+                self._erase_keys(tx, key, todo, f"retention: kept {days} days", "signer")
+                return ("erase_all", max(1, detail) + len(todo), False, (key, *todo))
+
+            _, cost, run_more, erased = self.log.write(fn)
+            if erased:
+                done.update(erased)
+            if budget is not None:
+                budget -= max(1, cost)
+            if run_more:
+                more = True
+        return more
 
     def _answers(self, key):
         """Whether run `key` holds nothing but a person's answers to lessons (input.observed, source LESSON_ANSWERS:

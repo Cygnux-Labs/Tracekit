@@ -1057,6 +1057,23 @@ class Translate(unittest.TestCase):
         self.assertEqual((rv["first_ts"], rv["last_ts"]), ("2026-10-10T17:00:01.000000Z", "2026-10-10T17:00:10.000000Z"))
         json.dumps(rv)   # served to the page as is
 
+    def test_coverage_without_the_models_requests_says_nothing_was_matched_against(self):
+        # #1206: "0 matched between them" with only the signer's decisions read as a result; nothing was compared
+        self.assertEqual(view.coverage_words({"layers": ["L2"], "reconciled": 0}),
+                         "calls seen only through the signer's decisions, so there was nothing to match them against")
+        self.assertEqual(view.coverage_words({"layers": ["L1", "L2"], "reconciled": 0}, 2),
+                         "calls seen only through the run's state writes and the signer's decisions, so there was "
+                         "nothing to match them against · 2 run by the model provider")
+        self.assertEqual(view.coverage_words({}), "nothing recorded what saw the calls")
+        self.assertEqual(view.coverage_words({"layers": ["L2", "L3"], "reconciled": 3}),
+                         "calls seen through the signer's decisions and the model's own tool requests · 3 matched "
+                         "between them")
+        # something flagged unmatched means something was compared: no L3, yet the "matched · not matched" wording stays
+        self.assertEqual(view.coverage_words({"layers": ["L2"], "reconciled": 0,
+                                              "unreconciled": {"unexplained_effect": 1}}),
+                         "calls seen through the signer's decisions · 0 matched between them · 1 not matched (the run "
+                         "reached a host that no call explains)")
+
     def test_policy_reasons_of_a_configured_policy_by_its_hash(self):
         path = os.path.join(ts.tmpdir(self), "p.yaml")
         with open(path, "w", encoding="utf-8") as f:
@@ -1780,7 +1797,11 @@ class View(unittest.TestCase):
         self.assertEqual(reviews["r1"]["findings"]["line"], "nothing found in what could be checked · reasoning "
                                                             "readable before 0 of 1 actions (0%)")
         self.assertEqual(reviews["r1"]["findings"]["not_checkable"], [
-            {"rule": "TK-X201", "code": "no_response", "n": 1, "text": findings_v2.REASONS["no_response"][0]}])
+            {"rule": "TK-X201", "title": findings_v2.TITLES["TK-X201"], "code": "no_response", "n": 1,
+             "text": findings_v2.REASONS["no_response"][0]}])
+        # the review's plain reasoning line reads the counts (#1206)
+        self.assertEqual({k: reviews["r1"]["findings"]["reasoning"][k] for k in ("actions", "readable")},
+                         {"actions": 1, "readable": 0})
 
     def test_a_run_still_being_written_shows_up_to_each_checkpoint(self):
         """A large run reached the page only once it stopped (~50 s late): a run whose records kept arriving was never
@@ -2301,6 +2322,19 @@ class View(unittest.TestCase):
                       "the viewer)\n  reading 2 Postgres logs, read-only\n", out.getvalue())
         with self.assertRaises(ValueError):
             view.server(None, "127.0.0.1", 0, None)
+
+    def test_the_viewers_own_imports_wake_its_why_watcher(self):
+        with mock.patch.object(view, "server") as server, mock.patch.object(view.Store, "watch") as watch, \
+                mock.patch.object(view.signal, "signal"), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            server.return_value.serve_forever.side_effect = KeyboardInterrupt
+            server.return_value.server_address = ("127.0.0.1", 7778)
+            self.assertEqual(view.main(["--data-dir", self.d]), 0)
+        feed, store = server.call_args[0][0], server.call_args[0][8]
+        watch.assert_called_once_with(view.MIRROR_WATCH_S)
+        store._wake.clear()   # main's stop() set it on the way out
+        feed.on_run("default", "r1", None)   # an import goes: the watcher reads it at once
+        self.assertTrue(store._wake.is_set())
 
     def test_why_logs_default_to_the_data_dir_when_present(self):
         before = {t.ident for t in threading.enumerate()}
@@ -2980,6 +3014,27 @@ class WhyPage(WhyServer):
         self.assertEqual(self.request("POST", "/api/why/runs/r/tests", JSON, body)[0], 200)
         self.assertEqual(self.request("POST", "/api/why/runs/no-such/tests", JSON, body)[0], 404)
 
+
+
+class MirrorWatch(unittest.TestCase):
+    def test_an_idle_viewer_scans_its_imports_when_one_changes_not_twice_a_second(self):
+        """The why watcher over the viewer's own imports polled every 0.5 s, statting every run's files (#1390: about a
+        tenth of a core for 70 runs on Windows, with no page open); each import now wakes it instead."""
+        why_dir = ts.tmpdir(self)
+        run = _target(why_dir, "r1", "default")
+        os.makedirs(run)
+        open(os.path.join(run, "events.jsonl"), "w").close()
+        store = Store(why_dir, ingest=False)
+        scans, scan = [], store.scan
+        store.scan = lambda *a: (scans.append(time.monotonic()), scan(*a))
+        store.watch(view.MIRROR_WATCH_S)
+        self.addCleanup(store.stop, 0)
+        self.assertTrue(wait_for(lambda: scans, 5))
+        time.sleep(1.5)
+        self.assertEqual(len(scans), 1)   # the first scan, then nothing while idle
+        view.mirror_run(why_dir, "default", "r1", None, wake=store.wake)   # it failed verification: its import goes
+        self.assertTrue(wait_for(lambda: len(scans) == 2, 5))   # read at once, not in a minute
+        self.assertEqual(store.paths(), [])
 
 
 class OneViewer(unittest.TestCase):

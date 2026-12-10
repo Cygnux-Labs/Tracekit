@@ -276,8 +276,10 @@ class PluginSkills(unittest.TestCase):
 class DocTableCells(unittest.TestCase):
     def test_every_table_row_has_as_many_cells_as_its_header(self):
         """#644: a bare | inside a code span splits the cell on GitHub, so the row shows more cells than its header. An
-        escaped \\| is no border; fenced blocks are left out, kept as blank lines so line numbers stay true."""
+        escaped \\| is no border; fenced blocks are left out, kept as blank lines so line numbers stay true. #1412: a row
+        ends on a border, or the text after its last | is a cell GitHub doesn't show, with the count still matching."""
         sep = re.compile(r"^\|(\s*:?-+:?\s*\|)+$")
+        end = re.compile(r"(?<!\\)\|\s*$")
 
         def cells(line):
             return len(re.findall(r"(?<!\\)\|", line))
@@ -287,9 +289,11 @@ class DocTableCells(unittest.TestCase):
             lines = FENCE.sub(lambda m: "\n" * m.group(0).count("\n"), read(path)).splitlines()
             for i in range(len(lines) - 1):
                 if lines[i].startswith("|") and sep.match(lines[i + 1].strip()):
+                    if not end.search(lines[i]):
+                        bad.append(f"{os.path.relpath(path, ROOT)}:{i + 1}")
                     j = i + 2
                     while j < len(lines) and lines[j].startswith("|"):
-                        if cells(lines[j]) != cells(lines[i]):
+                        if cells(lines[j]) != cells(lines[i]) or not end.search(lines[j]):
                             bad.append(f"{os.path.relpath(path, ROOT)}:{j + 1}")
                         j += 1
         self.assertEqual(bad, [])
