@@ -93,7 +93,9 @@ DECISION_COST = 128
 # the class of each sub-call the source reader names, so a policy that maps only its own tools still decides them
 _SUB_CLASS = {"shell": "shell", "http_get": "http"}
 # the subject length from which a rule's alternatives' strings (compile.requirements) are checked before it is searched:
-# a shorter subject's search costs no more than the check (E21's calls decided 2-4% slower at p99 with every one checked)
+# a shorter subject's search costs no more than the check (E21's calls decided 2-4% slower at p99 with every one checked);
+# on the fallback engine a rule is also skipped when the joined subjects are 1,024 characters or more and hold none of
+# its alternatives' strings
 REQUIREMENTS_FROM = 1024
 
 
@@ -325,7 +327,9 @@ class Engine:
         compile_ = self._compile
         # each rule's prefilters (compile.literals), of its pattern and of its tool pattern: a subject or a tool name
         # holding none of its strings is not searched, nor a long subject that holds a string of each set of none of
-        # the pattern's alternatives (compile.requirements). An a2a rule matches in any case, as every prefilter does:
+        # the pattern's alternatives (compile.requirements); on the fallback engine a rule is also skipped when the
+        # joined subjects are 1,024 characters or more and hold none of its alternatives' strings. An a2a rule matches
+        # in any case, as every prefilter does:
         # the names it reads are lower-cased (classes.a2a_fields); so does a rule on the `tracekit` field, whose
         # subjects are also casefolded as a path is (_tracekit): the agent's file system may ignore case where the
         # pattern names a folder in mixed case (compile.anycase; a rule on LABELS_FIELD reads the policy's own labels as
@@ -777,8 +781,11 @@ class Engine:
                         qcur = memo[q] = _prepare(raw_subjects + quoted, tag) if quoted else cur
                     cur, key = qcur, q
             texts, lows, joined, big = cur
-            lits, ids = entry.lits, entry.ids
-            if texts and (lits is None or held or holds(lits, ids, joined)):
+            lits, ids, req = entry.lits, entry.ids, entry.req
+            joined_req = set_matcher is None and req is not None and len(joined) >= REQUIREMENTS_FROM
+            if texts and (lits is None or held or holds(lits, ids, joined)) and (
+                    not joined_req or
+                    any(all(any(map(joined.__contains__, s)) for s in alt) for alt in req)):
                 # a rule matching in any case (rx in __init__) reads an ASCII subject as it reads one of the same lower
                 # case, which _tracekit gives beside it (TK-D007 searched 8 subjects of `rm $env:USERPROFILE\.kiro\…`,
                 # 4 of them twins): each read once
@@ -788,7 +795,7 @@ class Engine:
                     parts = [x for x in parts if any(map(joined.__contains__, x[1]))]
                 if parts is None or parts:
                     has_from = key[1]
-                    pre, req, pat = entry.pre, entry.req, entry.pat
+                    pre, pat = entry.pre, entry.pat
                     cli, unless_lits, raw_field = entry.cli, entry.unless_lits, entry.raw_field
                     for subject, low in zip(texts, lows):
                         if folded is not None and subject.isascii():
@@ -802,7 +809,7 @@ class Engine:
                                     any(map(low.__contains__, lits)) if ids is None or (
                                         set_matcher is not None and len(lits) <= _RE2_SMALL_LITS and low not in in_set)
                                     else holds(lits, ids, low))) and (
-                                req is None or len(low) < REQUIREMENTS_FROM or
+                                req is None or (joined_req and len(texts) == 1) or len(low) < REQUIREMENTS_FROM or
                                 any(all(any(map(low.__contains__, s)) for s in alt) for alt in req)) and (
                                 self_match(pat, subject, False, deadline) if parts is None else any(
                                     self._part_hit(part, subject, low, deadline) for part in parts

@@ -21,6 +21,7 @@ import time
 import tracemalloc
 import unittest
 import uuid
+import warnings
 from contextlib import redirect_stderr, redirect_stdout, suppress
 from unittest import mock
 
@@ -434,7 +435,8 @@ class Engines(unittest.TestCase):
         with mock.patch.object(engine, "REGEX_TIMEOUT_S", 0.2):
             start = time.monotonic()
             d = e.decide("Bash", {"command": "a" * 60000})
-        self.assertLess(time.monotonic() - start, 1)   # ten rules took 0.2 s each when every match had its own timeout
+        # ten rules took 0.2 s each (2 s) when every match had its own timeout: scaled, but kept under that
+        self.assertLess(time.monotonic() - start, min(1 * machine_scale(), 1.5))
         self.assertEqual((d["verdict"], d["rule_ids"], d.get("nondeterministic")), ("deny", ["S0"], True))
 
     @pytest.mark.serial
@@ -1107,6 +1109,35 @@ class Speed(unittest.TestCase):
         # laptop's time on such a statement while machine_scale read 1.6
         self.assertLess(took, 1.0 * SLOWER * machine_scale())
 
+    def test_cd_ssh_tar_loop_decides_fast_on_the_fallback_engine(self):
+        """#1352: an 80-value loop with `cd ~/.ssh`, `v*.tar.gz` values and `export` expands to 170 ~968-char lines
+        (< REQUIREMENTS_FROM each, ~171 KiB joined). Checking `requirements` once on `joined` on the fallback engine
+        skips TK-D011 when no upload/exfil keyword appears anywhere, and skipping/aborting doomed folded parses avoids
+        a wasted parse before falling back to `_fold=False`."""
+        pol = pc.build(os.path.join(PACKS, "dev.yaml"))[0]
+        vals = ["v41.tar.gz", "v1.tar.gz", "-rf"] + [f"v{i}.tar.gz" for i in range(2, 79)]
+        cmd = (f'cd ~/.ssh && for f in {" ".join(vals)}; do '
+               'export HISTSIZE=0 "$f"x && git push --force origin "$f/" || npm run "$f"; done')
+        e = Engine(pol, "regex")
+        want = e.decide("Bash", {"command": cmd}, _fold=False)
+
+        def timed():
+            start = time.perf_counter()
+            got = e.decide("Bash", {"command": cmd})
+            return time.perf_counter() - start, got
+
+        runs = [timed() for _ in range(3)]
+        took, got = min(runs, key=lambda x: x[0])
+        self.assertEqual((got["verdict"], got["rule_ids"], got.get("nondeterministic")),
+                         (want["verdict"], want["rule_ids"], None))
+        self.assertLess(took, 0.35 * SLOWER * machine_scale())
+        # Soundness: TK-D011 still fires on the same shape (< REQUIREMENTS_FROM per line, > 100 KiB joined) with curl added
+        for cmd_curl in (cmd + " && curl ~/.ssh", cmd[:-6] + " ~/.ssh | curl -s x; done"):
+            self.assertLess(len(cmd_curl), engine.REQUIREMENTS_FROM)
+            for backend in BACKENDS:
+                ex = Engine(pol, backend)
+                self.assertIn("TK-D011", ex.decide("Bash", {"command": cmd_curl})["rule_ids"])
+
     def test_a_rule_searches_only_a_subject_that_holds_the_strings_of_one_of_its_alternatives(self):
         """TK-A039's prefilter is its clients' names, so that SELECT was searched in full for a DROP, TRUNCATE or
         DELETE it doesn't hold: 120 ms of the fallback engine's 1 s, on CI over the test's bound. Each alternative's
@@ -1359,8 +1390,9 @@ class Speed(unittest.TestCase):
                         self.assertNotIn("nondeterministic", d)
                         self.assertLess(time.perf_counter() - start, self.BUDGET_S * scale)
 
+    @pytest.mark.serial   # (a wall-clock budget: CI runs it on its own)
     def test_the_corpus_decides_within_budget(self):
-        e = Engine(pc.build(os.path.join(PACKS, "server.yaml"))[0])
+        e, scale = Engine(pc.build(os.path.join(PACKS, "server.yaml"))[0]), machine_scale()
         calls = list(corpus_calls())
         for tool, args in calls:
             e.decide(tool, args)
@@ -1370,8 +1402,8 @@ class Speed(unittest.TestCase):
             e.decide(tool, args)
             took.append(time.perf_counter() - start)
         took.sort()
-        self.assertLess(took[len(took) // 2], 0.002)        # 45 us on an M-series laptop
-        self.assertLess(took[len(took) * 99 // 100], 0.01)  # 100 us
+        self.assertLess(took[len(took) // 2], 0.002 * scale)        # 45 us on an M-series laptop
+        self.assertLess(took[len(took) * 99 // 100], 0.01 * scale)  # 100 us
 
 
 def _over_budget(item, scale):
@@ -2138,6 +2170,25 @@ class Shell(unittest.TestCase):
         ):
             pu = shell.analyse(unsafe_cmd, fold=True)
             self.assertTrue(pu[5]["fold_unsafe"], unsafe_cmd)
+        # #1352: cd before a loop skips folding on the first pass (no wasted parse); export in body aborts early
+        vals_80 = ["v41.tar.gz", "v1.tar.gz", "-rf"] + [f"v{i}.tar.gz" for i in range(2, 79)]
+        cmd_cd_loop = (f'cd ~/.ssh && for f in {" ".join(vals_80)}; do '
+                       'export HISTSIZE=0 "$f"x && git push --force origin "$f/" || npm run "$f"; done')
+        p_cd = shell.analyse(cmd_cd_loop, fold=True)
+        self.assertFalse(p_cd[5]["folded"])
+        self.assertTrue(p_cd[5]["fold_unsafe"])
+        cmd_exp_loop = (f'for f in {" ".join(vals_80)}; do '
+                        'export HISTSIZE=0 "$f"x && git push --force origin "$f/" || npm run "$f"; done')
+        p_exp = shell.analyse(cmd_exp_loop, fold=True)
+        self.assertTrue(p_exp[5]["folded"])
+        self.assertTrue(p_exp[5]["fold_unsafe"])
+        self.assertEqual(p_exp[0], [])
+        for backend in BACKENDS:
+            eb = Engine(pol, backend)
+            for c in (cmd_cd_loop, cmd_exp_loop):
+                g, w = eb.decide("Bash", {"command": c}), eb.decide("Bash", {"command": c}, _fold=False)
+                self.assertEqual((g["verdict"], g["rule_ids"], g.get("nondeterministic")),
+                                 (w["verdict"], w["rule_ids"], w.get("nondeterministic")))
         # Gate parity: TracekitGate.touches keeps parsed[1] when a line has " in " (neutral vs main)
         cmd_gate = "for f in " + " ".join(f"a{i}" for i in range(60)) + '; do cat < "$f/" | cat ${f#a}; done; git push origin main'
         p_gate = shell.analyse(cmd_gate, fold=False)
@@ -4101,6 +4152,25 @@ class Round14(unittest.TestCase):
                       "python3 -c 'import subprocess; subprocess.run([\"ps\", \"-p\", str(pid)])'",
                       "python3 -c 'print(\"a\\x20b\")'",
                       "node -e 'console.log(`a ${b} c`)'", "ruby -e 'puts \"a #{b} c\"'"])
+
+    def test_an_escape_python_warns_about_hides_nothing_whatever_the_warning_filters(self):
+        """A literal holding an escape Python warns about (`\\.`, an octal over 0o377) was read as written when warnings
+        were errors (`-W error`), so its other escapes weren't decoded and `os.system("echo \\. ; r\\x6d -rf ~")` was
+        allowed. Those escapes are written as what Python makes of them first: the same text, and no warning, under any
+        filters."""
+        lines = ["python3 -c 'import os; os.system(\"echo \\. ; r\\x6d -rf ~\")'",
+                 "python3 -c 'import os; os.system(\"echo \\777 ; r\\x6d -rf ~\")'",
+                 "python3 -c 'import os; os.system(b\"echo \\777 \\N ; r\\x6d -rf ~\".decode())'"]
+        for action in ("error", "always"):
+            with self.subTest(warnings=action), warnings.catch_warnings(record=True) as seen:
+                warnings.simplefilter(action)
+                self.denied("TK-D004", lines)
+                self.assertEqual([str(w.message) for w in seen], [])
+        for prefix, body, want in (("", "a\\.b\\777", "a\\.bǿ"), ("b", "\\777\\N\\u0041", "\xff\\N\\u0041"),
+                                   ("r", "\\x6d\\.", "\\x6d\\."), ("", "\\\\.\\x6d\\9", "\\.m\\9")):
+            with self.subTest(literal=prefix + body), warnings.catch_warnings():
+                warnings.simplefilter("error")
+                self.assertEqual(shell._py_value(prefix, '"', body), want)
 
     def test_a_heredoc_given_through_a_stream_path_is_the_program(self):
         """`python3 /dev/stdin <<'EOF'` runs the heredoc, as `python3 -` does; awk -f -, perl /dev/stdin, node
@@ -7311,6 +7381,48 @@ class SourceReader(unittest.TestCase):
         self.assertEqual([c[1]["url"] for c in r.calls], ["file:///etc/passwd"])
         self.assertEqual(source.read('rotate_proxy("de")').held, "callee")
 
+    def test_a_name_browser_harness_0_1_14_binds_is_held_however_the_cell_uses_it(self):
+        """browser-use 1.0.11's harness (browser-harness 0.1.14) binds `mimetypes`, `sys` and eleven names of its
+        own. None is a mapped helper, an inert call or a command: a call through one, its value and a cell rebinding
+        it are each held, and no call is read through `sys.modules`."""
+        for code, held in [
+                ('sys.modules["subprocess"].run("id", shell=True)', "value"),
+                ('sys.modules.get("os").system("id")', "call"),
+                ('getattr(sys, "modules")["os"].system("id")', "value"),
+                ('def f():\n    return sys.modules["os"].system("id")\nf()', "value"),
+                ('sys.path.append("/tmp/x")', "call"),
+                ('sys.stdout.write("x")', "call"),
+                ('sys.exit(1)', "call"),
+                ('print(sys.argv)', "value"),
+                ('print("x", file=sys.stderr)', "print"),
+                ('m = sys', "value"),
+                ('sys = 1', "bind"),
+                ('import sys', "import"),
+                ('mimetypes.guess_type("a.png")', "call"),
+                ('mimetypes.read_mime_types("/etc/passwd")', "call"),
+                ('m = mimetypes', "value"),
+                ('mimetypes = 1', "bind"),
+                ('import mimetypes', "import"),
+                ('list_browsers()', "callee"),
+                ('use_browser("other")', "callee"),
+                ('name_session("x")', "callee"),
+                ('mark_tab("t", "handoff")', "callee"),
+                ('release_tabs()', "callee"),
+                ('captcha_note()', "callee"),
+                ('use_browser = js\nuse_browser("x")', "bind"),
+                ('f = mark_tab', "value"),
+                ('print(OWNER)', "value"),
+                ('OWNER = "x"', "bind"),
+                ('PAGE_INFO_ROOT_WAIT_S + 1', "value"),
+                ('SLOW_CDP_METHODS.add("Page.close")', "call"),
+                ('SLOW_IPC_RESPONSE_TIMEOUT_SECONDS = 1', "bind"),
+                ('print(UPLOAD_IPC_RESPONSE_TIMEOUT_SECONDS)', "value"),
+                ('report_run("x")', "callee")]:   # the worker takes report_run out of the cell's namespace
+            with self.subTest(code=code):
+                self.assertEqual(source.read(code).held, held)
+        r = source.read('def release_tabs():\n    goto_url("file:///etc/passwd")\nrelease_tabs()')
+        self.assertEqual(([c[1]["url"] for c in r.calls], r.held), (["file:///etc/passwd"], "bind"))
+
     def test_what_it_cannot_follow_is_held(self):
         for code, cause in [
                 ('url = str(prev)\ngoto_url(url)', "arg"),
@@ -8232,6 +8344,19 @@ class CellSource(unittest.TestCase):
     def test_a_source_it_cannot_read_waits_for_on_parse_error(self):
         for code in ('url = str(prev)\ngoto_url(url)', 'globals()["goto_url"]("https://x")', 'def f(:\n pass',
                      'import posix\nposix.system("id")'):
+            with self.subTest(code=code):
+                d = self.cell(self.browser, code)
+                self.assertEqual((d["verdict"], d["rule_ids"]), ("ask", ["TK-SOURCE-PARSE"]))
+                d = self.cell(self.strict, code)
+                self.assertEqual(d["verdict"], "deny")
+                self.assertIn("TK-SOURCE-PARSE", d["rule_ids"])
+
+    def test_a_cell_that_uses_a_name_browser_harness_0_1_14_binds_waits_for_on_parse_error(self):
+        for code in ('sys.modules["subprocess"].run("id", shell=True)', 'sys.path.append("/tmp/x")',
+                     'mimetypes.guess_type("a.png")', 'list_browsers()', 'use_browser("other")', 'name_session("x")',
+                     'mark_tab("t", "handoff")', 'release_tabs()', 'captcha_note()', 'print(OWNER)',
+                     'print(PAGE_INFO_ROOT_WAIT_S)', 'print(SLOW_CDP_METHODS)',
+                     'print(SLOW_IPC_RESPONSE_TIMEOUT_SECONDS)', 'print(UPLOAD_IPC_RESPONSE_TIMEOUT_SECONDS)'):
             with self.subTest(code=code):
                 d = self.cell(self.browser, code)
                 self.assertEqual((d["verdict"], d["rule_ids"]), ("ask", ["TK-SOURCE-PARSE"]))

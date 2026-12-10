@@ -828,11 +828,14 @@ def _run(a):
                 return 2
             try:
                 anchoring = _init_dev_witness(a.no_witness, a.public_witness)
+                note = install.record_hook_python(a.allow_hook_python)   # the plugin's hook runs only this Python
                 path = None if a.no_hooks else agent_hooks.install(a.agent, a.project, v2=True)
                 summary = path and a.agent == "codex" and not a.no_thinking_summaries and agent_hooks.codex_reasoning(path)
             except install.SettingsError as e:
                 print(f"tracekit: {e}", file=sys.stderr)
                 return 1
+            if note and not path:   # as the Claude Code branch: the plugin's hook is what this Python can't run
+                print(note, file=sys.stderr)
             print(f"v2 {a.agent} hooks:", path or "not installed")
             print(install.DEV_MODE_LINE)
             print(*anchoring, sep="\n")
