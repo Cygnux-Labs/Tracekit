@@ -94,6 +94,7 @@ class Result(unittest.TestCase):
         call = {"run_id": "r", "decision_id": "d", "args_digest": "a"}
         with tempfile.NamedTemporaryFile() as kept, \
                 mock.patch.object(claude_code, "_state", return_value=kept.name), \
+                mock.patch.object(claude_code, "_look_path", return_value=kept.name), \
                 mock.patch.object(claude_code, "_load", return_value=call), \
                 mock.patch.object(client, "system_config", return_value=None), \
                 mock.patch.object(claude_code, "_beside", side_effect=lambda cwd: order.append("look")), \
