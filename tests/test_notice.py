@@ -47,6 +47,7 @@ class SMTPHandler(socketserver.StreamRequestHandler):
                 continue
             command = line.split(None, 1)[0].upper()
             if command in (b"EHLO", b"HELO"):
+                self.server.ehlo.append(line.strip())
                 self.wfile.write(b"250-localhost\r\n250 8BITMIME\r\n")
             elif command in (b"MAIL", b"RCPT", b"RSET"):
                 self.wfile.write(b"250 ok\r\n")
@@ -67,6 +68,7 @@ class SMTPServer(socketserver.ThreadingTCPServer):
     def __init__(self):
         super().__init__(("127.0.0.1", 0), SMTPHandler)
         self.messages = []
+        self.ehlo = []
 
 
 def rec(type_, seq=1, **data):
@@ -1295,6 +1297,38 @@ class Channels(unittest.TestCase):
                 mock.patch.object(webhook.smtplib, "SMTP", return_value=smtp):
             self.assertEqual(webhook.email(address, ["hello"]), 250)
         getfqdn.assert_not_called()
+
+    def test_email_delivery_does_not_wait_for_getfqdn_and_sends_sender_domain_in_ehlo(self):
+        try:
+            server = SMTPServer()
+        except PermissionError:
+            self.skipTest("this sandbox does not permit loopback listeners")
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        address = {"server": "127.0.0.1", "port": server.server_address[1], "from": "tracekit@example.org",
+                   "to": "me@example.org", "security": "none", "credentials": None}
+        release = threading.Event()
+
+        def slow_getfqdn(name=""):
+            release.wait(10 * machine_scale())
+            return "slow.example.invalid"
+
+        with mock.patch("socket.getfqdn", side_effect=slow_getfqdn) as getfqdn:
+            s = self.sender("email", address)
+            self.addCleanup(release.set)
+            s.put([decision("deny", ["TK-S004"])])
+            self.assertTrue(self.wait(lambda: len(server.messages) == 1))
+        getfqdn.assert_not_called()
+        self.assertEqual([cmd.lower() for cmd in server.ehlo], [b"ehlo example.org"])
+
+        tls_address = dict(address, port=465, security="tls")
+        smtp_ssl = mock.MagicMock()
+        with mock.patch("socket.getfqdn", side_effect=AssertionError("getfqdn should not be called")), \
+                mock.patch.object(webhook.smtplib, "SMTP_SSL", return_value=smtp_ssl) as ctor:
+            self.assertEqual(webhook.email(tls_address, ["hello"]), 250)
+        self.assertEqual(ctor.call_args.kwargs["local_hostname"], "example.org")
 
     def test_an_error_after_data_was_accepted_does_not_retry_the_message(self):
         address = {"server": "smtp.example.org", "port": 587, "from": "tracekit@example.org",

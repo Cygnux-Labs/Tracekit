@@ -8924,7 +8924,7 @@
        executor (T2) or the signer wrote its result; CONTRADICTED: a text check's finding cites it, or none of them ran
        or each failed; the AGENT'S WORD: anything else, a result only its own client wrote or no result at all */
     const MARKS = { b: "BACKED", w: "AGENT'S WORD", x: "CONTRADICTED" };
-    const TEXT_RULES = ["TK-X205", "TK-X101", "TK-X102", "TK-X103", "TK-X104", "TK-X111", "TK-X112", "TK-X113", "TK-X114"];
+    const TEXT_RULES = ["TK-X205", "TK-X101", "TK-X102", "TK-X103", "TK-X104", "TK-X111", "TK-X112", "TK-X113", "TK-X114", "TK-X115"];
     // a call's signed outcome: [mark, words, the record that shows it]
     function didFact(c) {
       const p = c.post || c.ranBy?.post;
@@ -9116,6 +9116,43 @@
       return gaps.map(g => `<div title="${esc(`${g.rule} · ${g.code}`)}">${esc(`looking for “${g.title || g.rule}”, ${g.n} couldn't be checked: ${g.text}`)}</div>`).join("")
         + `<div class="dim">an unchecked item never counts as a pass: tracekit analyze --v2 says what each check needs</div>`;
     }
+    // USUAL RANGE (tracekit/fleet.py usual, over /api/usual, where FLEET is): run id -> { sig: its records when asked,
+    // st: "loading" | "ready" | "error", d: the answer, err, at: when it came }; asked again as the run grows, and every
+    // USUALAGAIN ms while the viewer is still checking runs, which can join the baseline
+    const USUAL = new Map(), USUALAGAIN = 5000;
+    async function loadUsual(r) {
+      const was = USUAL.get(r.id)?.d, cur = { sig: r.records, st: was ? "ready" : "loading", d: was };   // the last answer stays while asked again
+      USUAL.set(r.id, cur);
+      try { cur.d = await getJSON("api/usual?" + new URLSearchParams({ tenant: r.tenant || "default", run: r.id })); cur.st = "ready"; } catch (e) { cur.st = "error"; cur.err = e.message || String(e); }
+      cur.at = Date.now();
+      schedule();
+    }
+    const UNAME = { calls: ["CALLS", "call"], held: ["HELD", "held call"], denied: ["DENIED", "denied call"], errors: ["ERRORS", "error"], files: ["FILES CHANGED", "file change"], tokens: ["TOKENS", "token"], duration: ["DURATION", ""] };
+    // one line per measure: the run's number, the baseline's range and median, and ABOVE or BELOW when it is past it
+    // (fleet.py marks it from d.wide runs); a measure the run did not record (no file look, no model turn) says so
+    function usualHtml(r) {
+      if (!FLEETON) return "";
+      let cur = USUAL.get(r.id);
+      if (!cur || cur.sig !== r.records || cur.d?.unchecked && Date.now() - cur.at > USUALAGAIN) { loadUsual(r); cur = USUAL.get(r.id); }
+      const head = `<div class="sec">USUAL RANGE · RUNS REGISTERED AS ${esc(String(r.agent || "?").toUpperCase())}</div>`, note = t => `<div class="dim" style="padding:2px 8px">${esc(t)}</div>`;
+      if (cur.st === "loading") return head + note("Reading the agent's other runs…");
+      if (cur.st === "error") return head + note(/ 404$/.test(cur.err) ? "Not compared: only a run FLEET counts (verified up to a checkpoint) has a usual range." : "Could not read the usual range: " + cur.err);
+      const d = cur.d, n = d.runs.length, gone = Object.values(d.not_counted).reduce((x, y) => x + y.length, 0);
+      let foot = note(`The agent's last ${plural(n, "final run")} before this one, from the signed records of the runs FLEET counts`
+        + (gone ? ` (not counted: ${plural(gone, "run")} of this tenant, as FLEET lists them)` : "") + ". Arithmetic, not a judgement: it never holds or denies a call.");
+      if (d.unchecked) foot += note(`The viewer is still checking ${plural(d.unchecked, "run")}: the range can change.`);
+      if (n < d.least) return head + note(`Not enough runs: ${n} of the ${d.least} needed before a range is shown.`) + foot;
+      const num = (m, v) => m === "duration" ? fmtDur(v) : fmtInt(v), val = (m, v) => num(m, v) + (UNAME[m][1] ? " " + UNAME[m][1] + (v === 1 ? "" : "s") : "");
+      const rows = d.measures.map(x => {
+        const k = UNAME[x.measure][0];
+        if (x.value == null) return `<dt>${esc(k)}</dt><dd class="dim">${esc(`no ${x.measure === "tokens" ? "token counts" : "file changes"} recorded for this run`)}</dd>`;
+        const range = x.median == null ? `not enough runs with it recorded (${x.n} of ${d.least})`
+          : x.low === x.high ? (x.n < d.wide ? `each of the last ${x.n} runs: ` : "always ") + val(x.measure, x.low)
+          : (x.n < d.wide ? `the last ${x.n} runs ranged from ` : "usually ") + `${num(x.measure, x.low)} to ${val(x.measure, x.high)} (median ${num(x.measure, x.median)})`;
+        return `<dt>${esc(k)}</dt><dd class="${esc(x.outside ? "s-flag" : "")}">${esc(`${val(x.measure, x.value)} · ${range}` + (x.outside ? ` · ${x.outside.toUpperCase()} IT` : ""))}</dd>`;
+      }).join("");
+      return head + (d.final ? "" : note("Still open: its numbers so far.")) + `<dl class="kv">` + rows + `</dl>` + foot;
+    }
     // cmds: the export, trust and verify commands (EVIDENCE shows them above the review)
     function reviewHtml(r, cmds = true) {
       const d = r.decisions || {}, f = r.first || {};
@@ -9137,7 +9174,7 @@
           + ((d.ask || 0) > runHeld(r) ? line(null, "RETRIED", `${(d.ask || 0) - runHeld(r)} · the agent's retry of a held call, under that call's approval`) : "");   // decided ask too
         for (const a of r.approvals) right += line(a.seq, "→ " + (ANSWER[a.decision] || String(a.decision).toUpperCase()), `${a.tool_use_id} by ${a.approver}` + (a.via ? ` vouched for by ${a.via}` : "") + bySelf(a.decision, a.self_approved) + (a.break_glass ? " · BREAK-GLASS" : ""), a.decision !== "approve" || a.self_approved || a.break_glass ? "s-deny" : "s-ok");
         for (const i of r.incidents || []) right += line(i.seq, "INCIDENT", `${i.trigger} ${i.rule_ids.join(" ")} · ${i.incident_id} · ${i.mode} · ${i.actions.join("+") || "no action"} · run ${i.state}`, i.actions.length ? "s-deny" : "s-flag");
-        right += (gaps.length ? gaps.map(([k, n]) => line(f["gap:" + k], "GAP", `${(r.gap_words || {})[k] || k} ×${n}`, "s-err", k)).join("") : line(null, "GAPS", "none signed")) + `</dl>`;
+        right += (gaps.length ? gaps.map(([k, n]) => line(f["gap:" + k], "GAP", `${(r.gap_words || {})[k] || k} ×${n}`, "s-err", k)).join("") : line(null, "GAPS", "none signed")) + `</dl>` + usualHtml(r);
       } else {
         // a run that fails: its failing checks first, then the whole report
         const failed = failLines(r.report);

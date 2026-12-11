@@ -29,6 +29,7 @@ inconclusive with a confidence and the record seqs it rests on. Exit 0: pass; 1:
 the proof says is wrong, `never` for the author's own card); 2: usage or read error.
 """
 import argparse
+import base64
 import bisect
 import collections
 import functools
@@ -41,9 +42,12 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import zipfile
+import zlib
 from xml.etree import ElementTree
 
 from . import bundle_v2, cli, findings_text, findings_v2, privacy, report, taskfit, view
@@ -243,16 +247,16 @@ def _select_runs(cfg, run_ids, tenant=None, include_open=False, wait_s=None, say
     return [pick[0][0]]
 
 
-def _read_vault(records, connect, salts=None):
+def _read_vault(records, connect, salts=None, purpose="tracekit proof"):
     """Read vaulted content once for verified `records`: (opened_map, all_items, vault_status, detail). `salts`: a dict
-    that gets each opened item's salt by run_seq."""
+    that gets each opened item's salt by run_seq; `purpose`: what each signed content.accessed says the read was for."""
     if connect is None:
         return {}, {}, "unavailable", None
     client = None
     try:
         client = connect()
         opened_map, all_items = {}, {}
-        for seq, body, opened in vault_content(client, records, "tracekit proof", salts=salts):
+        for seq, body, opened in vault_content(client, records, purpose, salts=salts):
             all_items[seq] = (body, opened)
             if opened:
                 opened_map[seq] = body
@@ -572,6 +576,13 @@ def _source_label(cfg, config, data_dir):
 
 def _run_cmd(argv, cwd=None, timeout=30):
     return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False, timeout=timeout)
+
+
+def _git_bytes(args, cwd=None, stdin=None, timeout=30):
+    return subprocess.run(
+        ["git", "-c", "safe.bareRepository=explicit", *args],
+        cwd=cwd, input=stdin, capture_output=True, check=False, timeout=timeout,
+    )
 
 
 def _git_says(args, cwd):
@@ -1205,16 +1216,24 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
 
 def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_bundle=None,
           connect=None, config=None, data_dir=None, wait_s=None, say=None,
-          commits=(), repo_dir=None, max_scan_runs=MAX_SCAN_RUNS, inputs=None, packet_out=None, open_prompts=False):
+          commits=(), repo_dir=None, max_scan_runs=MAX_SCAN_RUNS, inputs=None, packet_out=None, open_prompts=False,
+          note_out=False, notes_ref=None):
     """Build the structured proof report for one or more runs from signer config `cfg`.
 
     Verifies every selected run first (`view.check`). A run that fails verification or has no checkpoint covering it
     returns only its verdict fields (never its records or vault content). `packet_out`: also write the reviewer's
-    packet (`_write_packet`) there once every run verified; `open_prompts` adds the prompts to its openings.
+    packet (`_write_packet`) there once every run verified; `note_out`: attach the same packet as a git note on the
+    head commit of `commits` under `notes_ref` (default `refs/notes/tracekit`); `open_prompts` adds the prompts to its
+    openings.
     """
-    if packet_out and connect is None:
+    if packet_out and note_out:
+        raise ValueError("pass packet_out or note_out, not both")
+    if (packet_out or note_out) and connect is None:
         raise ValueError("cannot write a packet without retained content "
                          "(--config and --data-dir do not read the content vault; use --dev with the dev signer running)")
+    if note_out and not commits:
+        raise ValueError("--note-out needs --commits BASE..HEAD (or a commit SHA) to name the commit the note attaches to")
+    full_notes_ref = _normalize_notes_ref(notes_ref, cwd=repo_dir) if note_out else None
     matching = bool(commits) and not run_ids   # runs named with --run are the author's choice: --commits then gives the PR
     if commits:
         _parse_commit_tokens(commits)
@@ -1228,6 +1247,8 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
         target_shas, _, match_label, pr = _resolve_commits(commits=commits, cwd=repo_dir)
         if packet_out:
             _without_packet(pr, packet_out)
+        if note_out:
+            _check_note_target_free(pr["head"], full_notes_ref, cwd=repo_dir)
         if not include_open:
             cli.recent_runs(cfg, tenant=tenant, wait_s=wait_s, say=say)
         keys = None
@@ -1239,6 +1260,8 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
             pr = _resolve_commits(commits=commits, cwd=repo_dir)[3]
             if packet_out:
                 _without_packet(pr, packet_out)
+            if note_out:
+                _check_note_target_free(pr["head"], full_notes_ref, cwd=repo_dir)
         if out_bundle and len(keys) > 1:
             raise ValueError("--out writes one bundle; omit --out when passing multiple --run ids")
 
@@ -1347,7 +1370,7 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                     entry["target_commit_count"] = len(target_shas)
                 results.append(entry)
                 graded.append(_graded(run_id, records, opened_vault, entry, rv, outcomes, salts))
-            if packet_out:
+            if packet_out or note_out:
                 if len(graded) != len(results) or not graded:
                     raise Unverified("no packet written: a run did not verify")
                 if len({x["tenant"] for x in results}) > 1:
@@ -1369,8 +1392,15 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                            "wait for it to finish, or name the runs you mean with --run")
                         + "; if it is the session you are in, finish it first. Or pass --open to write it with the run "
                           "open, which a reviewer's gate fails")
-                card = _write_packet(packet_out, r, cp[1], trust, graded, results[0]["tenant"], pr,
-                                     connect, open_prompts)
+                if packet_out:
+                    card = _write_packet(packet_out, r, cp[1], trust, graded, results[0]["tenant"], pr,
+                                         connect, open_prompts)
+                else:
+                    card, note_size = _write_note(pr["head"], full_notes_ref, r, cp[1], trust, graded,
+                                                  results[0]["tenant"], pr, connect, open_prompts, cwd=repo_dir)
+                    if say:
+                        say(f"attached the packet ({note_size:,} bytes) as a note on {pr['head'][:12]} in "
+                            f"{full_notes_ref}; push it: git push origin {full_notes_ref}")
                 for line in _ci_would_fail(card) if say else ():
                     say(f"the reviewer's CI will fail this packet: {line}")
         finally:
@@ -1439,6 +1469,16 @@ def _graded(run_id, records, opened, entry, rv, outcomes, salts):
 # branch's trust.json, opens each opening against its record's signed commitment, and recomputes the card from those
 # alone: nothing in the packet is trusted unless it verifies.
 PACKET_RUNS, PACKET_OPENINGS, PACKET_CARD, PACKET_DIR = "runs.tkb", "openings.json", "proof.json", "runs"
+DEFAULT_NOTES_REF = "refs/notes/tracekit"
+NOTE_FORMAT = "tracekit.proof.note.v1"
+NOTE_ENCODING = "zip+base64"
+MAX_NOTE_WRITE_BYTES = 1 * 1024 * 1024        # 1 MiB encoded JSON note cap on write
+MAX_NOTE_READ_BYTES = 2 * 1024 * 1024         # 2 MiB encoded JSON note cap on read
+MAX_NOTE_ZIP_ENTRIES = 64                     # packet files ceiling inside a note
+MAX_NOTE_ZIP_ENTRY_BYTES = 8 * 1024 * 1024    # 8 MiB uncompressed per zip member
+MAX_NOTE_ZIP_TOTAL_BYTES = 16 * 1024 * 1024   # 16 MiB total uncompressed packet ceiling
+_NOTE_ZIP_MEMBER = re.compile(r"^(?:runs\.tkb|openings\.json|proof\.json|runs/[0-9]{3}\.tkb)$")
+_NOTE_REF_BAD = re.compile(r"(?:[\x00-\x20\x7f~^:?*\[\\]|//|\.\.|@\{)")
 _CLAIM = {"missing": 0, "inconclusive": 1, "partial": 2, "present": 3}   # how much a finding's status claims
 
 
@@ -1678,7 +1718,8 @@ def _write_packet(out_dir, reader, note, trust, graded, tenant, pr, connect, ope
     return card
 
 
-def _stage_packet(stage, reader, note, trust, graded, tenant, pr, connect, open_prompts):
+def _stage_packet(stage, reader, note, trust, graded, tenant, pr, connect, open_prompts,
+                  purpose="tracekit proof --packet-out"):
     from .why.import_v2 import bundle_records
     runs, reps = {}, {}
     if len(graded) > 1:
@@ -1697,7 +1738,7 @@ def _stage_packet(stage, reader, note, trust, graded, tenant, pr, connect, open_
         for g in graded:
             want, salts = _wanted(g, pr, open_prompts), {}
             by_seq = {r["event"]["run_seq"]: r for r in want}
-            for seq, content, opened in vault_content(client, want, "tracekit proof --packet-out", salts=salts):
+            for seq, content, opened in vault_content(client, want, purpose, salts=salts):
                 if opened:
                     openings.append({"run_id": g["run_id"], "run_seq": seq, "field": _field(by_seq[seq]["event"]),
                                      "content": content, "salt": salts[seq]})
@@ -1713,6 +1754,355 @@ def _stage_packet(stage, reader, note, trust, graded, tenant, pr, connect, open_
     for name, doc in ((PACKET_OPENINGS, {"format": 1, "openings": openings}), (PACKET_CARD, {"format": 1, "card": card})):
         bundle_v2.write_atomic(os.path.join(stage, name), json.dumps(doc, indent=1).encode("utf-8"))
     return card
+
+
+def _short_notes_ref(full_ref):
+    return full_ref.removeprefix("refs/notes/")
+
+
+def _normalize_notes_ref(ref, cwd=None):
+    """Validate and normalize `--notes-ref` to a full ref strictly under `refs/notes/`."""
+    if ref is None:
+        return DEFAULT_NOTES_REF
+    text = str(ref)
+    if not text or text.startswith("-") or _NOTE_REF_BAD.search(text) or text.endswith("/") or text.endswith("."):
+        raise ValueError(f"invalid --notes-ref {ref!r}: expected a notes ref under refs/notes/ (e.g. tracekit)")
+    if text.startswith("refs/"):
+        if not text.startswith("refs/notes/") or len(text) <= len("refs/notes/"):
+            raise ValueError(f"invalid --notes-ref {ref!r}: notes ref must live under refs/notes/")
+        full = text
+    else:
+        if text.startswith("/") or text.startswith("."):
+            raise ValueError(f"invalid --notes-ref {ref!r}: expected a notes ref under refs/notes/ (e.g. tracekit)")
+        full = f"refs/notes/{text}"
+    tail = full[len("refs/notes/"):]
+    for seg in tail.split("/"):
+        if not seg or seg.startswith(".") or seg.endswith(".") or seg.endswith(".lock"):
+            raise ValueError(f"invalid --notes-ref {ref!r}: not a valid git ref name under refs/notes/")
+    try:
+        chk = _git_bytes(["check-ref-format", full], cwd=cwd)
+    except (OSError, subprocess.TimeoutExpired):
+        return full
+    if chk.returncode != 0:
+        raise ValueError(f"invalid --notes-ref {ref!r}: not a valid git ref name under refs/notes/")
+    return full
+
+
+def _check_note_target_free(commit, full_ref, cwd=None):
+    """Verify `commit` exists in this repository and has no note on `full_ref` yet (refuse silent overwrite)."""
+    try:
+        rev = _git_bytes(["rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}"], cwd=cwd)
+    except FileNotFoundError:
+        raise ValueError("git not found; --note-out requires git") from None
+    except subprocess.TimeoutExpired:
+        raise ValueError("git rev-parse timed out") from None
+    if rev.returncode != 0:
+        raise ValueError(f"commit {commit[:12]} was not found in this git repository")
+    try:
+        existing = _git_bytes(["notes", f"--ref={full_ref}", "list", commit], cwd=cwd)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ValueError(f"cannot inspect git notes in {full_ref}: {_clean(str(e))}") from None
+    if existing.returncode == 0 and existing.stdout.strip():
+        short_ref = _short_notes_ref(full_ref)
+        raise ValueError(f"commit {commit[:12]} already has a note in {full_ref}; remove it first with "
+                         f"`git notes --ref={short_ref} remove {commit[:12]}`")
+
+
+def _encode_packet_note(stage_dir, run_ids):
+    """Pack a staged packet directory (`runs.tkb` or `runs/*.tkb`, `openings.json`, `proof.json`) into a deterministic
+    UTF-8 JSON git note (`tracekit.proof.note.v1`)."""
+    files = {}
+    for root, _, names in os.walk(stage_dir):
+        for name in sorted(names):
+            full = os.path.join(root, name)
+            rel = os.path.relpath(full, stage_dir).replace(os.sep, "/")
+            if not _NOTE_ZIP_MEMBER.fullmatch(rel):
+                raise ValueError(f"unexpected file in staged packet: {rel}")
+            with open(full, "rb") as f:
+                files[rel] = f.read()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for rel in sorted(files):
+            zf.writestr(bundle_v2.zip_entry(rel), files[rel])
+    zip_bytes = buf.getvalue()
+    envelope = {
+        "format": NOTE_FORMAT,
+        "runs": list(run_ids),
+        "packet_sha256": hashlib.sha256(zip_bytes).hexdigest(),
+        "encoding": NOTE_ENCODING,
+        "packet": base64.b64encode(zip_bytes).decode("ascii"),
+    }
+    return (json.dumps(envelope, indent=1) + "\n").encode("utf-8")
+
+
+def _write_note(commit, full_ref, reader, note, trust, graded, tenant, pr, connect, open_prompts, cwd=None):
+    """Stage the packet, enforce `MAX_NOTE_WRITE_BYTES`, and attach it verbatim to `commit` on `full_ref`."""
+    _check_note_target_free(commit, full_ref, cwd=cwd)
+    with tempfile.TemporaryDirectory(prefix="tk-note-") as stage:
+        card = _stage_packet(stage, reader, note, trust, graded, tenant, pr, connect, open_prompts,
+                             purpose="tracekit proof --note-out")
+        note_bytes = _encode_packet_note(stage, [g["run_id"] for g in graded])
+    if len(note_bytes) > MAX_NOTE_WRITE_BYTES:
+        raise ValueError(
+            f"the proof note would be {len(note_bytes):,} bytes, over the {MAX_NOTE_WRITE_BYTES // (1024 * 1024)} MiB "
+            f"note limit; use --packet-out DIR for large sessions so {full_ref} stays small"
+        )
+    try:
+        blob = _git_bytes(["hash-object", "-w", "--stdin"], cwd=cwd, stdin=note_bytes)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ValueError(f"cannot write note blob to git object store: {_clean(str(e))}") from None
+    if blob.returncode != 0:
+        err = _clean(blob.stderr.decode("utf-8", "replace") or blob.stdout.decode("utf-8", "replace"))
+        raise ValueError(f"git hash-object failed: {err}")
+    blob_oid = blob.stdout.decode("utf-8", "replace").strip()
+    try:
+        add = _git_bytes(["notes", f"--ref={full_ref}", "add", "-C", blob_oid, commit], cwd=cwd)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ValueError(f"cannot attach git note on {commit[:12]}: {_clean(str(e))}") from None
+    if add.returncode != 0:
+        err = _clean(add.stderr.decode("utf-8", "replace") or add.stdout.decode("utf-8", "replace"))
+        if "already exists" in err.lower():
+            short_ref = _short_notes_ref(full_ref)
+            raise ValueError(f"commit {commit[:12]} already has a note in {full_ref}; remove it first with "
+                             f"`git notes --ref={short_ref} remove {commit[:12]}`")
+        raise ValueError(f"git notes add failed: {err}")
+    return card, len(note_bytes)
+
+
+def _note_failed_doc(reason, full_ref, head, pr):
+    """FAILED reviewer card for a missing, unreadable, malformed, forged or misplaced git note (grades nothing)."""
+    msg = f"note not backed by a verified run: {reason}"
+    bad = [{
+        "run_id": "note",
+        "short_id": "note",
+        "tenant": None,
+        "verdict": "failed",
+        "integrity": "FAILED",
+        "assurance": "none",
+        "failure": msg,
+    }]
+    return {
+        "marker": MARKER,
+        "source": "note",
+        "note": {"ref": full_ref, "commit": head},
+        "trust": "the base branch's trust.json",
+        "mode": "reviewer",
+        "label": "verified by CI against the pinned trust",
+        "runs": bad,
+        "link": None,
+        "findings": _grade([], bad, pr, None),
+    }
+
+
+def _limit_label(n):
+    return f"{n // (1024 * 1024)} MiB" if n >= 1024 * 1024 and n % (1024 * 1024) == 0 else f"{n:,} bytes"
+
+
+def _validate_note_limits(entry_count, entry_bytes=0, total_bytes=0, *,
+                          max_entries=MAX_NOTE_ZIP_ENTRIES,
+                          max_entry_bytes=MAX_NOTE_ZIP_ENTRY_BYTES,
+                          max_total_bytes=MAX_NOTE_ZIP_TOTAL_BYTES,
+                          entry_name=None):
+    """Validate note packet archive entry-count and uncompressed byte limits. Returns an error string or None."""
+    if entry_count <= 0:
+        return "note packet archive is empty"
+    if entry_count > max_entries:
+        return f"note packet archive has {entry_count} entries, over the {max_entries}-entry limit"
+    if entry_bytes > max_entry_bytes:
+        who = f" {entry_name!r}" if entry_name else ""
+        return f"note packet entry{who} exceeds the {_limit_label(max_entry_bytes)} limit"
+    if total_bytes > max_total_bytes:
+        return f"note packet exceeds the {_limit_label(max_total_bytes)} uncompressed limit"
+    return None
+
+
+def _validate_note_entry_meta(name, *, is_dir=False, is_symlink=False, compress_type=zipfile.ZIP_DEFLATED, seen=()):
+    """Validate one zip member's metadata before opening or extracting it. Returns an error string or None."""
+    if is_dir:
+        return f"note packet archive contains unexpected directory {name!r}"
+    if is_symlink:
+        return f"note packet archive contains disallowed symlink {name!r}"
+    if compress_type != zipfile.ZIP_DEFLATED:
+        return f"note packet entry {name!r} uses unsupported compression method {compress_type} (expected deflated)"
+    if not _NOTE_ZIP_MEMBER.fullmatch(name):
+        return f"note packet archive contains disallowed entry {name!r}"
+    if name in seen:
+        return f"note packet archive contains duplicate entry {name!r}"
+    return None
+
+
+def _extract_note_zip(zf, dst, *,
+                      max_entries=MAX_NOTE_ZIP_ENTRIES,
+                      max_entry_bytes=MAX_NOTE_ZIP_ENTRY_BYTES,
+                      max_total_bytes=MAX_NOTE_ZIP_TOTAL_BYTES):
+    """Strictly extract allowed deflated packet entries from zipfile-like `zf` into `dst`. Returns error string or None."""
+    infos = zf.infolist()
+    err = _validate_note_limits(len(infos), max_entries=max_entries,
+                                max_entry_bytes=max_entry_bytes, max_total_bytes=max_total_bytes)
+    if err is not None:
+        return err
+    seen, total = set(), 0
+    for info in infos:
+        name = info.filename
+        err = _validate_note_entry_meta(
+            name,
+            is_dir=info.is_dir(),
+            is_symlink=stat.S_ISLNK(info.external_attr >> 16),
+            compress_type=info.compress_type,
+            seen=seen,
+        )
+        if err is not None:
+            return err
+        seen.add(name)
+        try:
+            with zf.open(info, "r") as src:
+                data = src.read(max_entry_bytes + 1)
+        except (zipfile.BadZipFile, zlib.error, NotImplementedError, RuntimeError, EOFError, OSError):
+            return f"cannot read note packet entry {name!r}"
+        total += len(data)
+        err = _validate_note_limits(len(infos), len(data), total,
+                                    max_entries=max_entries,
+                                    max_entry_bytes=max_entry_bytes,
+                                    max_total_bytes=max_total_bytes,
+                                    entry_name=name)
+        if err is not None:
+            return err
+        out_path = os.path.join(dst, *name.split("/"))
+        os.makedirs(os.path.dirname(out_path), exist_ok=True)
+        with open(out_path, "wb") as out:
+            out.write(data)
+    has_single = PACKET_RUNS in seen
+    has_many = any(n.startswith(f"{PACKET_DIR}/") for n in seen)
+    if has_single and has_many:
+        return f"note packet contains both {PACKET_RUNS} and {PACKET_DIR}/*.tkb"
+    if not (has_single or has_many):
+        return f"note packet holds no {PACKET_RUNS} and no {PACKET_DIR}/*.tkb"
+    return None
+
+
+def _extract_note_packet(raw, dst):
+    """Parse an untrusted `tracekit.proof.note.v1` JSON blob, check `packet_sha256` and `runs`, and strictly extract
+    its zip packet into `dst`. Returns `({"runs": [...]}, None)` on success, or `(None, error_str)` on any violation.
+    """
+    if len(raw) > MAX_NOTE_READ_BYTES:
+        return None, f"note exceeds the {MAX_NOTE_READ_BYTES // (1024 * 1024)} MiB limit ({len(raw):,} bytes)"
+    try:
+        env = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None, "note is not valid UTF-8 JSON"
+    if not isinstance(env, dict):
+        return None, "note envelope is not a JSON object"
+    if env.get("format") != NOTE_FORMAT:
+        return None, f"unsupported note format {env.get('format')!r} (expected {NOTE_FORMAT!r})"
+    if env.get("encoding") != NOTE_ENCODING:
+        return None, f"unsupported note encoding {env.get('encoding')!r} (expected {NOTE_ENCODING!r})"
+    env_runs = env.get("runs")
+    if (not isinstance(env_runs, list) or not env_runs
+            or not all(isinstance(r, str) and r for r in env_runs)
+            or len(set(env_runs)) != len(env_runs)):
+        return None, "note envelope runs must be a non-empty list of unique run ids"
+    digest = env.get("packet_sha256")
+    if not (isinstance(digest, str) and _SALT.fullmatch(digest)):
+        return None, "note envelope packet_sha256 must be 64 lowercase hex digits"
+    encoded = env.get("packet")
+    if not isinstance(encoded, str) or not encoded:
+        return None, "note envelope holds no packet payload"
+    try:
+        zip_bytes = base64.b64decode(encoded.encode("ascii"), validate=True)
+    except (UnicodeEncodeError, ValueError):
+        return None, "note packet is not valid base64"
+    actual_sha256 = hashlib.sha256(zip_bytes).hexdigest()
+    if not hmac.compare_digest(actual_sha256, digest):
+        return None, "note packet_sha256 does not match the packet payload"
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(zip_bytes), "r")
+    except (zipfile.BadZipFile, OSError, ValueError):
+        return None, "note packet is not a valid zip archive"
+    with zf:
+        err = _extract_note_zip(zf, dst)
+    if err is not None:
+        return None, err
+    return {"runs": env_runs}, None
+
+
+def build_from_note(trust, commits, notes_ref=None, repo_dir=None):
+    """The reviewer-side card from a git note on the head commit of `commits` in `notes_ref` (default
+    `refs/notes/tracekit`). Treats the note and its JSON envelope as untrusted, checks `packet_sha256` and `runs`,
+    strictly extracts deflated packet entries into a temp directory, and delegates verification and position
+    re-linking to `build_from_packet` unchanged. Every missing, corrupt, forged or misplaced note returns a FAILED
+    card ("note not backed by a verified run") that grades nothing.
+    """
+    full_ref = _normalize_notes_ref(notes_ref, cwd=repo_dir)
+    if not commits:
+        raise ValueError("--note needs --commits BASE..HEAD (or a commit SHA)")
+    _, _, _, pr = _resolve_commits(commits=commits, cwd=repo_dir)
+    head = pr["head"]
+
+    try:
+        ref_chk = _git_bytes(["rev-parse", "--verify", "--quiet", full_ref], cwd=repo_dir)
+    except FileNotFoundError:
+        raise ValueError("git not found; --note requires git") from None
+    except subprocess.TimeoutExpired:
+        return _note_failed_doc(f"git timed out checking {full_ref}", full_ref, head, pr)
+    if ref_chk.returncode != 0:
+        return _note_failed_doc(
+            f"notes ref {full_ref} is not present in this repository "
+            f"(fetch it first, e.g. git fetch origin +{full_ref}:{full_ref})",
+            full_ref, head, pr,
+        )
+
+    try:
+        listed = _git_bytes(["notes", f"--ref={full_ref}", "list", head], cwd=repo_dir)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return _note_failed_doc(f"cannot read {full_ref}: {_clean(str(e))}", full_ref, head, pr)
+    blob_oid = listed.stdout.decode("utf-8", "replace").strip().split()[0] if (
+        listed.returncode == 0 and listed.stdout.strip()) else ""
+    if not blob_oid:
+        return _note_failed_doc(
+            f"no note on commit {head[:12]} in {full_ref} (if the commit was rebased or amended, re-attach it with "
+            f"`tracekit proof --commits ... --note-out` or configure `notes.rewriteRef`)",
+            full_ref, head, pr,
+        )
+
+    try:
+        sized = _git_bytes(["cat-file", "-s", blob_oid], cwd=repo_dir)
+        size = int(sized.stdout.decode("utf-8", "replace").strip()) if sized.returncode == 0 else -1
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return _note_failed_doc(f"cannot read note object size for commit {head[:12]}", full_ref, head, pr)
+    if size < 0:
+        return _note_failed_doc(f"cannot inspect note object for commit {head[:12]}", full_ref, head, pr)
+    if size > MAX_NOTE_READ_BYTES:
+        return _note_failed_doc(
+            f"note on commit {head[:12]} is {size:,} bytes, over the {MAX_NOTE_READ_BYTES // (1024 * 1024)} MiB limit",
+            full_ref, head, pr,
+        )
+
+    try:
+        blob = _git_bytes(["cat-file", "blob", blob_oid], cwd=repo_dir)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return _note_failed_doc(f"cannot read note object for commit {head[:12]}: {_clean(str(e))}", full_ref, head, pr)
+    if blob.returncode != 0:
+        return _note_failed_doc(f"cannot read note object for commit {head[:12]}", full_ref, head, pr)
+
+    with tempfile.TemporaryDirectory(prefix="tk-note-verify-") as tmp:
+        meta, err = _extract_note_packet(blob.stdout, tmp)
+        if err is not None:
+            return _note_failed_doc(err, full_ref, head, pr)
+        doc = build_from_packet(tmp, trust, commits=commits, repo_dir=repo_dir)
+
+    doc["source"] = "note"
+    doc["note"] = {"ref": full_ref, "commit": head}
+    bad = [r for r in doc["runs"] if r["verdict"] != "verified"]
+    if bad:
+        for r in bad:
+            if not str(r.get("failure") or "").startswith("note not backed by a verified run"):
+                r["failure"] = f"note not backed by a verified run: {r.get('failure') or 'verification failed'}"
+        doc["findings"] = _grade([], bad, pr, None)
+        return doc
+    packet_ids = {r["run_id"] for r in doc["runs"]} | set((doc.get("packet") or {}).get("foreign") or ())
+    if set(meta["runs"]) != packet_ids:
+        return _note_failed_doc("note runs list does not match the runs in the packet", full_ref, head, pr)
+    return doc
 
 
 def _ci_would_fail(card):
@@ -1823,10 +2213,13 @@ def _head_digest(pr, rel, commit=None):
     lean: only whole-file LF/CRLF is tried, not mixed endings, a changed final newline or any other filter; add a
     variant here when a real checkout needs one."""
     blob = _blob(pr, commit or pr["head"], rel)
-    if blob is None or blob == "?":
-        return blob
+    return blob if blob is None or blob == "?" else _digests(blob)
+
+
+def _digests(data):
+    """`_head_digest`'s digests of the bytes `data`: as stored, with LF line endings and with CRLF ones."""
     return ["sha256:" + hashlib.sha256(v).hexdigest()
-            for v in dict.fromkeys((blob, blob.replace(b"\r\n", b"\n"), re.sub(rb"\r?\n", b"\r\n", blob)))]
+            for v in dict.fromkeys((data, data.replace(b"\r\n", b"\n"), re.sub(rb"\r?\n", b"\r\n", data)))]
 
 
 def _content_matches(change, heads):
@@ -2665,36 +3058,61 @@ def main(argv=None):
     ap.add_argument("--junit", metavar="FILE", help="also write the findings as JUnit XML, one testcase each")
     ap.add_argument("--packet-out", metavar="DIR", help="author side: also write the packet a reviewer's CI checks "
                     f"({PACKET_RUNS}, {PACKET_OPENINGS}, {PACKET_CARD}) to DIR")
-    ap.add_argument("--open-prompts", action="store_true", help="with --packet-out: open the person's prompts too "
-                    "(by default only shell commands, workspace paths and the paths of PR files written are opened)")
+    ap.add_argument("--note-out", action="store_true", help="author side: also attach the packet as a git note on the "
+                    f"head commit of --commits (under --notes-ref, default {DEFAULT_NOTES_REF}); refuses to overwrite "
+                    "an existing note")
+    ap.add_argument("--open-prompts", action="store_true", help="with --packet-out or --note-out: open the person's "
+                    "prompts too (by default only shell commands, workspace paths and the paths of PR files written "
+                    "are opened)")
     ap.add_argument("--packet", metavar="DIR", help="reviewer side: verify the packet in DIR offline against --trust "
                     "and print the card CI recomputed (takes --commits BASE..HEAD, --fail-on, --json, --junit)")
-    ap.add_argument("--trust", metavar="FILE", help="with --packet: the trust.json the base branch pins "
+    ap.add_argument("--note", action="store_true", help="reviewer side: read the packet from the git note on the head "
+                    f"commit of --commits (under --notes-ref, default {DEFAULT_NOTES_REF}), verify it offline against "
+                    "--trust, and print the card CI recomputed (takes --commits BASE..HEAD, --fail-on, --json, --junit)")
+    ap.add_argument("--notes-ref", default=None, metavar="REF", help="with --note-out or --note: git notes ref under "
+                    f"refs/notes/ (default: {_short_notes_ref(DEFAULT_NOTES_REF)}, i.e. {DEFAULT_NOTES_REF})")
+    ap.add_argument("--trust", metavar="FILE", help="with --packet or --note: the trust.json the base branch pins "
                     "(`tracekit signer trust -o trust.json`)")
     a = ap.parse_args(argv)
-    if a.packet and not a.trust:
-        ap.error("--packet needs --trust trust.json")
-    if a.trust and not a.packet:
-        ap.error("--trust goes with --packet")
-    if a.open_prompts and not a.packet_out:
-        ap.error("--open-prompts goes with --packet-out")
-    if a.packet and (a.runs or a.run_ids or a.packet_out or a.out or a.config or a.data_dir or a.tenant or a.log_vkey
-                     or a.open):
-        ap.error("--packet reads the packet only: it takes --commits, --fail-on, --json and --junit")
+    if a.packet and a.note:
+        ap.error("pass --packet or --note, not both")
+    if a.packet_out and a.note_out:
+        ap.error("pass --packet-out or --note-out, not both")
+    reviewer_mode = bool(a.packet or a.note)
+    if reviewer_mode and not a.trust:
+        ap.error(f"{'--note' if a.note else '--packet'} needs --trust trust.json")
+    if a.trust and not reviewer_mode:
+        ap.error("--trust goes with --packet or --note")
+    if a.note and not a.commits:
+        ap.error("--note needs --commits BASE..HEAD (or a commit SHA)")
+    if a.note_out and not a.commits:
+        ap.error("--note-out needs --commits BASE..HEAD (or a commit SHA)")
+    if a.open_prompts and not (a.packet_out or a.note_out):
+        ap.error("--open-prompts goes with --packet-out or --note-out")
+    if a.notes_ref is not None and not (a.note or a.note_out):
+        ap.error("--notes-ref goes with --note or --note-out")
+    if reviewer_mode and (a.runs or a.run_ids or a.packet_out or a.note_out or a.out or a.config or a.data_dir
+                          or a.tenant or a.log_vkey or a.open or a.open_prompts):
+        flag = "--note" if a.note else "--packet"
+        extra = ", --notes-ref" if a.note else ""
+        ap.error(f"{flag} reads the packet only: it takes --commits, --trust{extra}, --fail-on, --json and --junit")
 
     dev = not (a.config or a.data_dir)
-    if dev and not a.packet and os.environ.get("TRACEKIT_SIGNER"):
+    if dev and not reviewer_mode and os.environ.get("TRACEKIT_SIGNER"):
         print(f"tracekit proof: TRACEKIT_SIGNER names {os.environ['TRACEKIT_SIGNER']}, but proof reads the dev "
               "signer's store: for a configured signer pass --config signer.yaml", file=sys.stderr)
     try:
         if a.packet:
             doc = build_from_packet(a.packet, a.trust, commits=a.commits)
+        elif a.note:
+            doc = build_from_note(a.trust, commits=a.commits, notes_ref=a.notes_ref)
         else:
             doc = build(signer_config(a.config, a.data_dir), run_ids=[*a.runs, *a.run_ids], tenant=a.tenant,
                         log_vkey=a.log_vkey, include_open=a.open, out_bundle=a.out,
                         connect=report.running if dev else None, config=a.config, data_dir=a.data_dir,
                         say=lambda s: print(f"tracekit proof: {s}", file=sys.stderr),
-                        commits=a.commits, packet_out=a.packet_out, open_prompts=a.open_prompts)
+                        commits=a.commits, packet_out=a.packet_out, open_prompts=a.open_prompts,
+                        note_out=a.note_out, notes_ref=a.notes_ref)
     except (OSError, ValueError, StorageCorrupt, StorageUnavailable) as e:
         print(f"tracekit proof: {e}", file=sys.stderr)
         return 1 if isinstance(e, Unverified) else 2

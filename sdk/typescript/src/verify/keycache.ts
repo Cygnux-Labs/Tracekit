@@ -88,7 +88,7 @@ export function commitRunBatch(
   runLabel: () => string,
   marks: number,
   limit: number,
-  chainErrs: readonly (string | null)[],
+  chainErrs: readonly (readonly string[])[],
   probs: readonly (readonly string[])[],
   errs: readonly unknown[],
   syncErr: unknown,
@@ -103,7 +103,7 @@ export function commitRunBatch(
       chain.push(`run ${runLabel()}: ${rem} record(s) from run_seq ${i} on not checked, after ${limit} problems in the run`);
       return { stopped: true, unchecked: rem };
     }
-    if (chainErrs[k] !== null) chain.push(chainErrs[k]!);
+    for (const c of chainErrs[k]) chain.push(c);
     if (syncErr !== noErr && k === chainErrs.length - 1) throw syncErr;
     if (errs[k] !== noErr) throw errs[k];
     for (const p of probs[k]) problems.push(p);

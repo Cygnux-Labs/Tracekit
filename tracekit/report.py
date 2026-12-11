@@ -5,7 +5,8 @@ For "what did our coding agents do this week?": the runs with a record in the wi
 tool calls by decision; work done (files, pushes, commits, tests, builds, tokens and optional cost); the holds, who
 answered them and the longest wait; the denies and flags by rule, each with up
 to two example calls; the gaps by kind; and whether each run verifies. --security prints a separate page for a
-security reviewer. With --content, it reads work-done commands
+security reviewer. --data prints the files changed, paths file tools named and hosts observed or named, per run. With
+--content, it reads work-done commands
 from the dev signer's vault, or opens a same-user signer over --data-dir; each read adds a signed content.accessed
 record. Without --content it does not read work-done commands. --prices adds model cost from tracekit cost's price
 table. It reads the store as `tracekit view` does
@@ -23,7 +24,8 @@ evidence: its last lines say how to hand evidence over. --share prints its count
 report (docs/field-reports.md), and reads no content.
 
     tracekit report [--dev | --config signer.yaml | --data-dir DIR] [--log-vkey VKEY] [--since 7d|24h|DATE]
-                    [--until DATE] [--tenant T] [--content] [--prices FILE] [--json] [--security | --share]
+                    [--until DATE] [--tenant T] [--content] [--prices FILE] [--json]
+                    [--data | --security | --share]
 
 --json --share is refused.
 """
@@ -43,8 +45,8 @@ import tempfile
 import textwrap
 import time
 
-from . import (__version__, agent_hooks, bundle_v2, constraints, findings_effects, findings_text, fleet,
-               spool, view)
+from . import (__version__, agent_hooks, bundle_v2, constraints, egress, findings_effects, findings_text, fleet,
+               lessons, spool, view)
 from .agent_hooks import AGENT_NAMES
 from .core import local_time, middle, one_line
 from .format import canon, checkpoint
@@ -52,6 +54,7 @@ from .merkle import leaf_hash
 from .merkle.tiles import MemoryTileStore, Tree
 from .policy import subject
 from .policy2 import compile as policy_compile
+from .policy2 import classes as policy_classes
 from .policy2 import shell as shell_parser
 from .sdk import autospawn
 from .sdk.client import Client, SignerUnavailable
@@ -80,10 +83,13 @@ SHARE_NOTE = ("an agent name or rule id that isn't Tracekit's own is counted as 
 AGENTS = {"claude-code", *AGENT_NAMES.values(), "agentsh", "tracekit-why"}
 
 
+_CODING_TOOLS = policy_compile.tools(
+    os.path.join(os.path.dirname(policy_compile.__file__), "packs", "coding.yaml"))
+
+
 def _shell_tools():
     """Shell names from the shipped coding pack and every agent_hooks table that maps a raw name to Bash."""
-    coding = os.path.join(os.path.dirname(policy_compile.__file__), "packs", "coding.yaml")
-    packed = {name for name, cls in policy_compile.tools(coding).items() if cls == "shell"}
+    packed = {name for name, cls in _CODING_TOOLS.items() if cls == "shell"}
     effects = {name for name, kinds in findings_effects.KINDS.items() if kinds == findings_effects.ALL}
     mapped = {name for table in vars(agent_hooks).values() if isinstance(table, dict)   # CLINE_LEGACY too
               for name, canonical in table.items() if isinstance(name, str) and canonical == "Bash"}
@@ -91,6 +97,34 @@ def _shell_tools():
 
 
 SHELL_TOOLS = _shell_tools()
+
+
+def _data_tools():
+    """File and fetch tools from Tracekit's shipped tool maps, not a report-only copy."""
+    mapped = [(name, canonical) for table in vars(agent_hooks).values() if isinstance(table, dict)
+              for name, canonical in table.items() if isinstance(name, str) and isinstance(canonical, str)]
+    files = {name for name, cls in _CODING_TOOLS.items() if cls == "fs"}
+    files.update({*policy_classes.FS_OPS, *lessons.READS})
+    files.update(name for name, canonical in
+                 policy_classes.DEEP_AGENTS_TOOLS.items()
+                 if canonical in files)
+    files.update(name for name, canonical in mapped if canonical in files)
+    fetches = {name for name, cls in _CODING_TOOLS.items() if cls in ("http", "browser")}
+    fetches.update(name for name, canonical in mapped if canonical == "WebFetch")
+    fetches.add("WebFetch")
+    return frozenset(files), frozenset(fetches)
+
+
+FILE_TOOLS, FETCH_TOOLS = _data_tools()
+DATA_TOOLS = FILE_TOOLS | FETCH_TOOLS
+
+
+def _canonical_tool(tool):
+    """The canonical name an agent hook's tool-name translation table gives `tool`."""
+    for name, table in vars(agent_hooks).items():
+        if name.endswith("_TOOLS") and isinstance(table, dict) and isinstance(table.get(tool), str):
+            return table[tool]
+    return tool
 
 
 EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
@@ -372,12 +406,7 @@ def _work_done(runs, args, prices=None, prices_source=None):
                 row["cost"] = (row["cost"] or 0) + cost
         row["model_turns_without_usage"] += _turns_without_usage(records)
         calls = _calls(records)
-        ran_by = {(c.get("approval") or {}).get("ran_by"): c for c in calls.values()}
-        held_results = {}
-        for call in calls.values():
-            if (call.get("approval") or {}).get("retry_of") and \
-                    (held := ran_by.get(_call_id(call["decision"]))):
-                held_results[held["seq"]] = call.get("result")
+        held_results = _held_results(calls)
         for call in calls.values():
             if (call.get("approval") or {}).get("retry_of"):
                 continue
@@ -598,6 +627,295 @@ def _security_tally(key, records, policy_calls, policy_runs, observed_runs):
             observed_runs.add(key)
 
 
+def _named_paths(tool, body):
+    """Paths a file tool's opened arguments name, using the repository's path-key tables."""
+    if not isinstance(body, dict):
+        return []
+    keys = lessons.READS.get(_canonical_tool(tool), policy_classes.PATH_KEYS)
+    values = [body.get(k) for k in keys]
+    values += body.get("paths", []) if isinstance(body.get("paths"), list) else []
+    return list(dict.fromkeys(x for x in values if isinstance(x, str) and x))
+
+
+def _named_hosts(_tool, body):
+    """Hosts a fetch tool's opened URL arguments name; never URL paths, queries or userinfo."""
+    if not isinstance(body, dict):
+        return []
+    urls = [body.get("url"), *(body.get("urls", []) if isinstance(body.get("urls"), list) else [])]
+    hosts = []
+    for url in urls:
+        if isinstance(url, str):
+            info = policy_classes.url_info(url)
+            readings = [info.get("host")]
+            if info.get("ambiguous"):
+                try:
+                    raw = policy_classes.urlsplit(
+                        policy_classes.with_scheme(url)).hostname
+                    host = policy_classes._canonical_host(raw) if raw else None
+                    if host is not policy_classes._BAD:
+                        readings.append(host)
+                except ValueError:
+                    pass
+            readable = []
+            for reading in readings:
+                if not isinstance(reading, str):
+                    continue
+                brackets = reading.startswith("[") and reading.endswith("]")
+                host = reading[1:-1] if brackets else reading
+                try:
+                    checked = host.encode("idna").decode("ascii")
+                except UnicodeError:
+                    continue
+                if egress.HOST.fullmatch(checked):
+                    readable.append(f"[{checked}]" if brackets else checked)
+            readable = list(dict.fromkeys(readable))
+            hosts.extend({"host": host, "unreadable": False}
+                         for host in readable)
+            if not readable:
+                hosts.append({"host": None, "unreadable": True})
+    return list({(x["host"], x["unreadable"]): x for x in hosts}.values())
+
+
+def _held_results(calls):
+    """Held call seq -> the latest retry result that consumed its approval."""
+    ran_by = {(c.get("approval") or {}).get("ran_by"): c
+              for c in calls.values()}
+    results = {}
+    for call in calls.values():
+        approval = call.get("approval") or {}
+        if approval.get("retry_of") and call.get("result") is not None:
+            held = ran_by.get(_call_id(call["decision"]))
+            if held is not None:
+                results[held["seq"]] = call["result"]
+    return results
+
+
+def _call_outcome(call, calls, held_results=None, final_missing=False,
+                  approved_retry_outside=False):
+    """The short outcome placed beside a path or host an agent asked a tool to use."""
+    decision = call["decision"]["event"].get("data") or {}
+    result = call.get("result")
+    if result is None and (call.get("approval") or {}).get("ran_by"):
+        result = (held_results if held_results is not None else _held_results(calls)).get(call["seq"])
+    if result is not None:
+        return "ran"
+    if decision.get("decision") == "deny":
+        return "denied: never ran"
+    approval = (call.get("approval") or {}).get("decision")
+    if approval == "reject":
+        return "rejected: never ran"
+    if decision.get("decision") == "ask" and approval is None:
+        if final_missing:
+            return "no answer recorded yet, run not finalized in what was checked"
+        return "unanswered: never ran"
+    if approval == "approve" and approved_retry_outside:
+        return "approved; its retry is outside what was checked"
+    if approval in ("expired", "abandoned", "revoked"):
+        return f"{approval}: never ran"
+    return "no result"
+
+
+def _data_report(runs, opened, content_requested, unread_reasons=None,
+                 content_read=None, approved_retries_outside=None):
+    """The --data object from verified runs already read and checked by build."""
+    if content_read is None:
+        content_read = content_requested
+    rows = []
+    for key, agent, identity, records in runs:
+        unread_reason = (unread_reasons or {}).get(key, NO_ARGS)
+        effects = [r for r in records if r["event"]["type"] == "ext" and
+                   (r["event"].get("data") or {}).get("name") == "workspace.effect" and
+                   isinstance((r["event"].get("data") or {}).get("changes"), list)]
+        changes, more, truncated = {}, 0, False
+        effects_unread = None if not content_requested else 0
+        if content_requested:
+            for record in effects:
+                e, d = record["event"], record["event"]["data"]
+                body = opened.get((key, e["run_seq"]))
+                paths = body.get("paths") if isinstance(body, dict) else None
+                if not isinstance(paths, list) or len(paths) < len(d["changes"]):
+                    effects_unread += len(d["changes"])
+                    continue
+                for change, path in zip(d["changes"], paths):
+                    if isinstance(change, dict) and change.get("op") in ("created", "modified", "deleted") and \
+                            isinstance(path, str):
+                        changes[path] = change["op"]   # the last report for a path wins
+        for record in effects:
+            d = record["event"]["data"]
+            if type(d.get("more")) is int and d["more"] > 0:
+                more += d["more"]
+            truncated |= d.get("truncated") is True
+
+        calls = _calls(records)
+        outside_approvals = (approved_retries_outside or {}).get(key, set())
+        held_results = _held_results(calls)
+        file_calls, fetch_calls, shell_calls, other_calls = [], [], 0, 0
+        for call in calls.values():
+            if (call.get("approval") or {}).get("retry_of"):
+                continue
+            e = call["decision"]["event"]
+            tool = (e.get("data") or {}).get("tool")
+            if not isinstance(tool, str) or not tool:
+                continue
+            if tool in FILE_TOOLS:
+                file_calls.append(call)
+            if tool in FETCH_TOOLS:
+                fetch_calls.append(call)
+            if tool in SHELL_TOOLS:
+                shell_calls += 1
+            elif tool not in DATA_TOOLS:
+                other_calls += 1
+
+        final = next((r["event"].get("data") or {} for r in reversed(records)
+                      if r["event"]["type"] == "run.final"), None)
+        final_missing = final is None
+
+        def names(selected, extract, field):
+            if not content_requested:
+                return None, None
+            found = {}
+            unread = 0
+            for call in selected:
+                e = call["decision"]["event"]
+                tool = (e.get("data") or {}).get("tool")
+                body = opened.get((key, e["run_seq"]))
+                if body is None:
+                    unread += 1
+                    continue
+                outcome = _call_outcome(
+                    call, calls, held_results, final_missing,
+                    call["seq"] in outside_approvals)
+                for value in extract(tool, body):
+                    extra = value if isinstance(value, dict) else {field: value}
+                    name_key = (extra.get(field), extra.get("unreadable", False))
+                    item = found.setdefault(name_key, {
+                        **extra, "tool": tool, "outcomes": []})
+                    if outcome not in item["outcomes"]:
+                        item["outcomes"].append(outcome)
+            return list(found.values()), unread
+
+        seen = {}
+        network = ((final or {}).get("matrix") or {}).get("network") or {}
+        observed = network.get("status") in ("observed", "enforced")
+        observer_lost = any(
+            r["event"]["type"] == "capture.gap"
+            and (r["event"].get("data") or {}).get("kind") == "observer_lost"
+            for r in records)
+        reported_by = set()
+        for record in records:
+            e, d = record["event"], record["event"].get("data") or {}
+            if e["type"] == "effect.observed":
+                if d.get("kind") in ("net", "connect") and isinstance(d.get("host"), str) and d["host"]:
+                    reported_by.add("observer" if d.get("kind") == "net" and not d.get("sensor") else "sensor")
+                    row = seen.setdefault(d["host"], {"reports": 0,
+                                                      "connections": 0,
+                                                      "has_connections": False})
+                    row["reports"] += 1
+                    if type(d.get("connections")) is int:
+                        row["connections"] += d["connections"]
+                        row["has_connections"] = True
+        path_names, path_unread = names(file_calls, _named_paths, "path")
+        host_names, host_unread = names(fetch_calls, _named_hosts, "host")
+        seen_hosts = []
+        for host, counts in seen.items():
+            connected = counts["has_connections"] and counts["connections"] > 0
+            seen_hosts.append({"host": host,
+                               "count": counts["connections"]
+                               if connected else counts["reports"],
+                               "unit": "connections" if connected else "reports"})
+        if observer_lost:
+            coverage = "lost"
+        elif final_missing:
+            coverage = "open"
+        elif not (final or {}).get("matrix"):
+            coverage = "unrecorded"
+        elif observed:
+            coverage = "observed"
+        elif seen_hosts:
+            coverage = "observer_uncovered" if reported_by == {"observer"} else "reported"
+        else:
+            coverage = "none"
+        source = {"sensor": "a sensor", "observer": "an egress observer"}
+        reported_source = " and ".join(source[k] for k in ("sensor", "observer") if k in reported_by) or None
+        rows.append({"run": key[1], "agent": agent, "identity": identity,
+                     "files_changed": {"reported": bool(effects), "count": sum(len(r["event"]["data"]["changes"])
+                                                                                  for r in effects),
+                                       "changes": ([{"path": path, "op": op}
+                                                    for path, op in changes.items()]
+                                                   if content_requested else None),
+                                       "unread": effects_unread,
+                                       "why": (unread_reason if (unread_reasons or {}).get(key) else
+                                               "the hook's paths are not in the vault "
+                                               "(redacted, expired or missing)") if effects_unread else None,
+                                       "more": more, "truncated": truncated},
+                     "paths_named": {"calls": len(file_calls),
+                                     "names": path_names,
+                                     "unread": path_unread,
+                                     "why": unread_reason if path_unread else None},
+                     "hosts_seen": {"coverage": coverage,
+                                    "observed": observed,
+                                    "observer_lost": observer_lost,
+                                    "reported_by": reported_source,
+                                    "hosts": seen_hosts},
+                     "hosts_named": {"calls": len(fetch_calls),
+                                     "names": host_names,
+                                     "unread": host_unread,
+                                     "why": unread_reason if host_unread else None},
+                     "unlisted_calls": {"shell_calls": shell_calls,
+                                        "other_calls": other_calls}})
+    return {"content_read": content_read, "runs": rows,
+            "not_listed": []}
+
+
+def _data_coverage(records, since, until):
+    """Final, observer-loss and approval context outside the window for the data page."""
+    return [record for record in records
+            if (record["event"]["type"] == "run.final" or
+                record["event"]["type"] in ("approval", "approval.request") or
+                record["event"]["type"] == "capture.gap" and
+                (record["event"].get("data") or {}).get("kind") == "observer_lost")
+            and not since <= ts_seconds(record["event"]["ts"]) < until]
+
+
+def _approved_retries_outside(records, until):
+    """Held-call run seqs whose consumed retry or retry result is at or after `until`."""
+    from .why.import_v2 import held_calls
+    calls = _calls(records)
+    folds, _ = held_calls(records)
+    outside = set()
+
+    def cut(record):
+        return record is not None and ts_seconds(record["event"]["ts"]) >= until
+
+    by_seq = {record["event"]["run_seq"]: record for record in records}
+    for retry_seq, held_seq in folds.items():
+        call = calls.get(held_seq) or {}
+        if cut(by_seq.get(retry_seq)) or cut(call.get("result")):
+            outside.add(held_seq)
+
+    for held in calls.values():
+        ran_by = (held.get("approval") or {}).get("ran_by")
+        if not ran_by:
+            continue
+        held_id = _call_id(held["decision"])
+        retry = next((call for call in calls.values()
+                      if _call_id(call["decision"]) == ran_by
+                      and (call.get("approval") or {}).get("retry_of") == held_id), None)
+        if retry and (cut(retry["decision"]) or cut(retry.get("result"))):
+            outside.add(held["seq"])
+    return outside
+
+
+def _data_content_records(records):
+    """Records whose private names the data page shows, with approved retries folded into their held call."""
+    effects = [record for record in records if record["event"]["type"] == "ext" and
+               (record["event"].get("data") or {}).get("name") == "workspace.effect"]
+    decisions = [call["decision"] for call in _calls(records).values()
+                 if not (call.get("approval") or {}).get("retry_of") and
+                 call["decision"]["event"].get("data", {}).get("tool") in DATA_TOOLS]
+    return effects + decisions
+
+
 def _where(x):
     """Where an example call was made: its run, and the sub-agent the harness said made it."""
     return f"run {x['run_id']}" + (f", subagent {x['agent_id']} as reported" if x.get("agent_id") else "")
@@ -635,24 +953,14 @@ def _answer(a):
         + " · break-glass" * a["break_glass"]
 
 
-def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None, notes=(), prices=None,
-          prices_source=None, work_content=False, security=False):
-    """The report (what --json prints) of the runs of config `cfg`'s store with a record in [since, until), seconds since
-    the epoch, of `tenant` or of every tenant. `content(run_id, records)`: the retained arguments of those decisions
-    ({run_seq: args}), view.dev_content_source's. `say(text)`: told how many runs are checked before the checks.
-    `work_content`: add shell decisions to those read through `content`; without it, only example calls are read.
-    `notes`: lines the report shows as they are, such as why its calls show no arguments (the list that
-    view.dev_content_source's `say` adds to while the report is built)."""
-    vkeys, note = view.store_trust(cfg, log_vkey)
-    tr = view.Translator(view.policy_reasons([cfg["policy"]] if cfg.get("policy") else [],
-                                             cfg.get("data_dir") and os.path.join(cfg["data_dir"], "policies")))
-    rules, waits, alerts, unread, hold_examples = {}, [], [], collections.Counter(), {}
-    work_runs = []
-    totals = {k: collections.Counter() for k in ("decisions", "holds", "answered", "gaps", "retries")}
-    words, first_ts = {}, None   # first_ts: the first record in the window, of any run
-    outages = collections.Counter()   # the hooks' accounts of signer outages: windows, events, windows that failed their check
-    policy_calls, policy_runs = collections.Counter(), collections.defaultdict(set)
-    observed_runs = set()
+def verify_store(cfg, vkeys, select, on_verified=None, say=None):
+    """Open `cfg`'s store read-only, check its newest checkpoint and every record against it (`_check_store`), let
+    `select(r, size, problem, edited)` choose runs to verify, read key records once, and verify each chosen run with
+    `view.check`. `select` returns `(rows, targets)` where `targets` is a list of `(row, key, count)` triples for runs
+    with `count > 0` covered records. Each target `row` has its `verdict` and `detail` updated in place; for verified
+    runs, `on_verified(row, key, rep, records)` is called when provided, else `verified[key] = (rep, records)` is
+    returned as `(store, rows, verified)`."""
+    verified = {}
     with tempfile.TemporaryDirectory(prefix="tk-report-") as tmp:
         trust = view.write_trust(os.path.join(tmp, "trust.json"), vkeys)
         r = view.reader(cfg)
@@ -675,102 +983,169 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
                      "doesn't match its event): each run holding one is listed FAILED" or
                      f"every record matches the signer's checkpoint of {size:,} records",
                      "records": held, "covered": size, "newer": max(held - size, 0)}
-            chosen = []   # (row, its run in the store, how many of its records to check: those the checkpoint covers)
-            for key, run in sorted(r.runs.items()):
-                why = edited.get(key) or problem and STORE_FAILED
-                if not edited.get(key) and (key[1] == SIGNER_RUN[1] or tenant and key[0] != tenant):
-                    continue   # checked above: listed only when it holds an edited record
-                covered = bisect.bisect_left(run["seqs"], size)
-                placed = 0 if why else covered   # the records that place it in time, and that its check reads
-                first, last = [next(r.iter_range(s, s + 1)) for s in (run["seqs"][0], run["seqs"][placed - 1])]
-                if placed:   # its first and last records the checkpoint covers, checked above: their times are signed
-                    try:
-                        if ts_seconds(last["event"]["ts"]) < since or ts_seconds(first["event"]["ts"]) >= until:
-                            continue
-                    except (KeyError, TypeError, ValueError):   # a signed time it can't read: shown, its check says why
-                        pass
-                # a run no checkpoint covers, or one that fails: named from the store, never counted
-                d = first["event"].get("data") or {}
-                name = (d.get("agent") or {}).get("name") if isinstance(d.get("agent"), dict) else None
-                chosen.append(({"tenant": key[0], "run_id": key[1], "agent": name if isinstance(name, str) else None,
-                                "identity": view._who(d["identity"]) if isinstance(d.get("identity"), dict) else None,
-                                "first_ts": first["event"].get("ts"), "last_ts": last["event"].get("ts"),
-                                "state": None, "verdict": "failed" if why else "pending",
-                                "detail": why or "no checkpoint covers it yet",
-                                "calls": {}, "gaps": 0, "not_covered": len(run["seqs"]) - covered},
-                               run, placed))
-            checked = [x for x in chosen if x[2]]
-            if say and checked:
-                say(f"checking {len(checked)} run{'s' * (len(checked) != 1)} ({sum(x[2] for x in checked):,} records) "
+            rows, targets = select(r, size, problem, edited)
+            if say and targets:
+                say(f"checking {len(targets)} run{'s' * (len(targets) != 1)} ({sum(n for _, _, n in targets):,} records) "
                     "with the verifier, as tracekit view does: a busy week can take a minute")
-            runs = [row for row, *_ in chosen]
             keys = None
-            if size > 0 and checked:
+            if size > 0 and targets:
                 try:
                     keys = bundle_v2.key_records(r, size)
                 except Exception:
                     # one that fails: each run's check reads them itself, and fails or errs on its own
                     pass
-            for row, run, _ in checked:
-                key = row["tenant"], row["run_id"]
+            checked_cache = {}
+            for row, key, _ in targets:
+                if key in checked_cache:
+                    st, res = checked_cache[key]
+                    row.update(st)
+                    if res is not None:
+                        if on_verified is not None:
+                            on_verified(row, key, *res)
+                        else:
+                            verified[key] = res
+                    continue
                 try:
                     rep, code, _, records = view.check(r, *key, cp[1], trust, keys=keys)
                 except Exception as x:   # one run never stops the others being reported, as in the viewer
-                    row.update(verdict="error", detail=f"not checked: {type(x).__name__}: {x}"[:200])
+                    st = {"verdict": "error", "detail": f"not checked: {type(x).__name__}: {x}"[:200]}
+                    row.update(st)
+                    checked_cache[key] = (st, None)
                     continue
                 if code:
-                    row.update(verdict="failed", detail=_failed(rep))
+                    st = {"verdict": "failed", "detail": _failed(rep)}
+                    row.update(st)
+                    checked_cache[key] = (st, None)
                     continue
-                mine = [x for x in records if since <= ts_seconds(x["event"]["ts"]) < until]
-                work_runs.append((key, row["agent"], row["identity"], mine))
-                first_ts = min([first_ts or until] + [ts_seconds(x["event"]["ts"]) for x in mine[:1]])
-                outcomes = {}   # each hold's: what it came to
-                rv = view.review(mine, rep, "verified", outcomes)
-                row.update(verdict="verified", detail=rep.assurance.split(";")[0],
-                           state=view.review(records, rep, "verified")["state"], calls=dict(rv["decisions"]),
-                           gaps=sum(rv["gaps"].values()))
-                held, held_waits = _tally(key, mine, tr, rules, unread)
-                waits += held_waits
-                if security:
-                    _security_tally(key, mine, policy_calls, policy_runs, observed_runs)
-                _hold_rules(tr, rules, mine, held_waits, outcomes)
-                for outcome, call in rv["hold_examples"].items():   # the first call of each outcome, of any run
-                    if outcome not in hold_examples and call in held:
-                        hold_examples[outcome] = key, held[call][2]
-                totals["decisions"].update(rv["decisions"])
-                totals["holds"].update(rv["holds"])
-                totals["retries"]["n"] += rv["retries"]
-                # answers to the holds in the window only, as Holds counts them
-                totals["answered"].update(_answer(a) for a in rv["approvals"]
-                                          if a["decision"] in ("approve", "reject") and a["tool_use_id"] in held)
-                totals["gaps"].update(rv["gaps"])
-                lacks = spool.read(mine)[1]
-                for x in mine:
-                    d = x["event"].get("data") or {}
-                    if x["event"]["type"] == "ext" and d.get("name") == "spool.window" and type(d.get("lines")) is int:
-                        cut = any(n.startswith("the seal counts")
-                                  for n in lacks.get((x["event"]["run_id"], x["event"].get("run_seq")), []))
-                        outages.update(windows=1, events=d["lines"], failed=d.get("integrity") != "ok" or cut)
-                words.update(rv.get("gap_words", {}))
+                st = {"verdict": "verified", "detail": rep.assurance.split(";")[0]}
+                row.update(st)
+                checked_cache[key] = (st, (rep, records))
+                if on_verified is not None:
+                    on_verified(row, key, rep, records)
+                else:
+                    verified[key] = (rep, records)
         finally:
             r.close()
+    return store, rows, verified
+
+
+def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None, notes=(), prices=None,
+          prices_source=None, work_content=False, security=False, data=False, data_content=False):
+    """The report (what --json prints) of the runs of config `cfg`'s store with a record in [since, until), seconds since
+    the epoch, of `tenant` or of every tenant. `content(run_id, records)`: the retained arguments of those decisions
+    ({run_seq: args}), view.dev_content_source's. `say(text)`: told how many runs are checked before the checks.
+    `work_content`: add shell decisions to those read through `content`; without it, only example calls are read.
+    `data`: add the --data object; `data_content`: read its private paths and call arguments.
+    `notes`: lines the report shows as they are, such as why its calls show no arguments (the list that
+    view.dev_content_source's `say` adds to while the report is built)."""
+    vkeys, note = view.store_trust(cfg, log_vkey)
+    tr = view.Translator(view.policy_reasons([cfg["policy"]] if cfg.get("policy") else [],
+                                             cfg.get("data_dir") and os.path.join(cfg["data_dir"], "policies")))
+    rules, waits, alerts, unread, hold_examples = {}, [], [], collections.Counter(), {}
+    work_runs, data_runs = [], []
+    approved_retries_outside = {}
+    totals = {k: collections.Counter() for k in ("decisions", "holds", "answered", "gaps", "retries")}
+    words, first_ts = {}, None   # first_ts: the first record in the window, of any run
+    outages = collections.Counter()   # the hooks' accounts of signer outages: windows, events, windows that failed their check
+    policy_calls, policy_runs = collections.Counter(), collections.defaultdict(set)
+    observed_runs = set()
+
+    def select(r, size, problem, edited):
+        chosen = []   # (row, key, how many of its records to check: those the checkpoint covers)
+        for key, run in sorted(r.runs.items()):
+            why = edited.get(key) or problem and STORE_FAILED
+            if not edited.get(key) and (key[1] == SIGNER_RUN[1] or tenant and key[0] != tenant):
+                continue   # checked above: listed only when it holds an edited record
+            covered = bisect.bisect_left(run["seqs"], size)
+            placed = 0 if why else covered   # the records that place it in time, and that its check reads
+            first, last = [next(r.iter_range(s, s + 1)) for s in (run["seqs"][0], run["seqs"][placed - 1])]
+            if placed:   # its first and last records the checkpoint covers, checked above: their times are signed
+                try:
+                    if ts_seconds(last["event"]["ts"]) < since or ts_seconds(first["event"]["ts"]) >= until:
+                        continue
+                except (KeyError, TypeError, ValueError):   # a signed time it can't read: shown, its check says why
+                    pass
+            # a run no checkpoint covers, or one that fails: named from the store, never counted
+            d = first["event"].get("data") or {}
+            name = (d.get("agent") or {}).get("name") if isinstance(d.get("agent"), dict) else None
+            chosen.append(({"tenant": key[0], "run_id": key[1], "agent": name if isinstance(name, str) else None,
+                            "identity": view._who(d["identity"]) if isinstance(d.get("identity"), dict) else None,
+                            "first_ts": first["event"].get("ts"), "last_ts": last["event"].get("ts"),
+                            "state": None, "verdict": "failed" if why else "pending",
+                            "detail": why or "no checkpoint covers it yet",
+                            "calls": {}, "gaps": 0, "not_covered": len(run["seqs"]) - covered},
+                           key, placed))
+        return [row for row, *_ in chosen], [x for x in chosen if x[2]]
+
+    def on_verified(row, key, rep, records):
+        nonlocal first_ts
+        mine = [x for x in records if since <= ts_seconds(x["event"]["ts"]) < until]
+        work_runs.append((key, row["agent"], row["identity"], mine))
+        if data:
+            data_runs.append((key, row["agent"], row["identity"],
+                              mine + _data_coverage(records, since, until)))
+            approved_retries_outside[key] = _approved_retries_outside(records, until)
+        first_ts = min([first_ts or until] + [ts_seconds(x["event"]["ts"]) for x in mine[:1]])
+        outcomes = {}   # each hold's: what it came to
+        rv = view.review(mine, rep, "verified", outcomes)
+        row.update(state=view.review(records, rep, "verified")["state"], calls=dict(rv["decisions"]),
+                   gaps=sum(rv["gaps"].values()))
+        held, held_waits = _tally(key, mine, tr, rules, unread)
+        waits.extend(held_waits)
+        if security:
+            _security_tally(key, mine, policy_calls, policy_runs, observed_runs)
+        _hold_rules(tr, rules, mine, held_waits, outcomes)
+        for outcome, call in rv["hold_examples"].items():   # the first call of each outcome, of any run
+            if outcome not in hold_examples and call in held:
+                hold_examples[outcome] = key, held[call][2]
+        totals["decisions"].update(rv["decisions"])
+        totals["holds"].update(rv["holds"])
+        totals["retries"]["n"] += rv["retries"]
+        # answers to the holds in the window only, as Holds counts them
+        totals["answered"].update(_answer(a) for a in rv["approvals"]
+                                  if a["decision"] in ("approve", "reject") and a["tool_use_id"] in held)
+        totals["gaps"].update(rv["gaps"])
+        lacks = spool.read(mine)[1]
+        for x in mine:
+            d = x["event"].get("data") or {}
+            if x["event"]["type"] == "ext" and d.get("name") == "spool.window" and type(d.get("lines")) is int:
+                cut = any(n.startswith("the seal counts")
+                          for n in lacks.get((x["event"]["run_id"], x["event"].get("run_seq")), []))
+                outages.update(windows=1, events=d["lines"], failed=d.get("integrity") != "ok" or cut)
+        words.update(rv.get("gap_words", {}))
+
+    store, runs, _ = verify_store(cfg, vkeys, select, on_verified=on_verified, say=say)
     wanted = collections.defaultdict(list)   # a run's example decisions: one content read per run
-    for key, x in [ex for g in rules.values() for ex in g["examples"]] + list(hold_examples.values()):
-        wanted[key].append(x)
+    if not data:
+        examples = [ex for g in rules.values() for ex in g["examples"]]
+        for key, x in examples + list(hold_examples.values()):
+            wanted[key].append(x)
     if work_content:
         for key, _, _, records in work_runs:
             wanted[key].extend(c["decision"] for c in _calls(records).values()
                                if c["decision"]["event"].get("data", {}).get("tool") in SHELL_TOOLS)
+    if data_content:
+        for key, _, _, records in work_runs:
+            wanted[key].extend(_data_content_records(records))
     args = {}
+    unread_reasons = {}
+    if data_content and content is None:
+        reason = next((note for note in notes
+                       if note.startswith("content was requested, but ")),
+                      "content was requested, but the content source could not be opened")
+        unread_reasons.update((key, reason) for key, *_ in data_runs)
     for key, recs in wanted.items() if content else ():
         try:
             args.update({(key, s): a for s, a in content(key[1], recs).items()})
         except EvidenceAlert as x:   # the vault's content does not open its record: none of it is shown
-            alerts.append(f"CONTENT NOT SHOWN for run {key[1]}: {x}")
+            alert = f"CONTENT NOT SHOWN for run {key[1]}: {x}"
+            alerts.append(alert)
+            unread_reasons[key] = alert
 
     def example(key, x):
         e = x["event"]
         return {"run_id": key[1], "run_seq": e["run_seq"], "call": call_text(e["data"].get("tool"),
+                                                                             None if data else
                                                                              args.get((key, e["run_seq"]))),
                 # a sub-agent's call: its agent_id as the harness reported it
                 **({"agent_id": e["agent_id"]} if e.get("agent_id", "main") != "main" else {})}
@@ -833,6 +1208,12 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
                      "unanswered": result["holds"]["oversight"]["unanswered"] if counted else None},
             "observed_effects": {"runs": len(observed_runs) if counted else None,
                                  "verified_runs": len(ok)}}
+    if data:
+        result["data"] = _data_report(data_runs, args, data_content,
+                                      unread_reasons,
+                                      bool(content) and data_content,
+                                      approved_retries_outside)
+        result["data"]["not_listed"] = [x["run_id"] for x in runs if x["verdict"] != "verified"]
     return result
 
 
@@ -1224,17 +1605,212 @@ def _security_answerers(asks, lead=False):
     return out
 
 
-def _wrapped(lines):
+def _wrapped(lines, whole=()):
     """Wrap terminal prose to 80 columns, leaving copyable paths and commands intact."""
     out = []
     for line in lines:
-        if line.startswith(("Source: ", "  tracekit export ", "  tracekit signer trust ", "  tracekit verify ")):
+        if line in whole or line.startswith(("Source: ", "  tracekit export ", "  tracekit signer trust ",
+                                             "  tracekit verify ")):
             out.append(line)
             continue
         indent = line[:len(line) - len(line.lstrip())]
         out.extend(textwrap.wrap(line, width=80, subsequent_indent=indent, break_long_words=True,
                                  break_on_hyphens=False, replace_whitespace=False) or [""])
     return out
+
+
+def _middle_escaped(value, width, mark="…"):
+    """Escape and middle-cut text without cutting one displayed escape sequence."""
+    pieces = [_escaped(char) for char in str(value)]
+    if sum(map(len, pieces)) <= width:
+        return "".join(pieces)
+    keep = width - len(mark)
+    left, right = [], []
+    left_width = (keep + 1) // 2
+    used = 0
+    for piece in pieces:
+        if used + len(piece) > left_width:
+            break
+        left.append(piece)
+        used += len(piece)
+    remaining = keep - used
+    used = 0
+    for piece in reversed(pieces[len(left):]):
+        if used + len(piece) > remaining:
+            break
+        right.append(piece)
+        used += len(piece)
+    return "".join(left) + mark + "".join(reversed(right))
+
+
+def _data_run_header(row):
+    """A run header whose untrusted agent and identity fit an 80-column terminal."""
+    agent = str(row.get("agent") or "?")
+    identity = str(row.get("identity") or "?")
+    agent_length = len(_escaped(agent))
+    identity_length = len(_escaped(identity))
+    minimum_agent = min(agent_length, 12)
+    fixed_text = f"run {row['run']}  "
+    fixed_length = len(_escaped(fixed_text))
+    minimum_fixed = min(fixed_length, 12)
+    identity_reserved = min(identity_length,
+                            max(1, 80 - minimum_agent - 2 - minimum_fixed))
+    fixed = _middle_escaped(
+        fixed_text, min(fixed_length, max(1, 80 - minimum_agent - 2 - identity_reserved)))
+    left = 80 - len(fixed)
+    identity_width = min(identity_length, max(1, left - minimum_agent - 2))
+    agent_width = min(24, agent_length, max(1, left - identity_width - 2))
+    identity_width = max(1, left - agent_width - 2)
+    return fixed + _middle_escaped(agent, agent_width) + "  " + \
+        _middle_escaped(identity, identity_width)
+
+
+def _name_suffix(name):
+    """Plain text for every distinct outcome of one private path or host."""
+    outcomes = name["outcomes"]
+    if outcomes == ["ran"]:
+        return ""
+    bits = ["ran" if outcome == "ran" else f"asked, {outcome}"
+            for outcome in outcomes]
+    return f" ({'; '.join(bits)})"
+
+
+def _name_lines(value, name):
+    """Keep a private name whole, moving its outcome below it when together they exceed 80 columns."""
+    line = f"    {value}"
+    suffix = _name_suffix(name)
+    if not suffix or len(_escaped(line + suffix)) <= 80:
+        return [line + suffix]
+    return [line, f"      {suffix.lstrip()}"]
+
+
+def _seen_count(row):
+    """A host count with what was counted, never a bare number."""
+    count, unit = row["count"], row["unit"]
+    singular = "connection" if unit == "connections" else "report"
+    return f"{count:,} {singular if count == 1 else unit}"
+
+
+def data_text(rep):
+    """The shareable --data page: paths and hosts, never file contents or command arguments."""
+    w, data = rep["window"], rep["data"]
+    ok = len(data["runs"])
+    out = ["Data touched and sent (paths and hosts as recorded; never contents or command arguments):",
+           f"Window: {_when(w['since'])} to {_when(w['until'])}",
+           f"Source: {rep['source']}" + (f" (tenant {rep['tenant']})" if rep["tenant"] else ""),
+           f"{len(rep['runs']):,} run{'s' * (len(rep['runs']) != 1)}; {ok:,} verify"]
+    whole = []
+    if not rep["runs"]:
+        out += ["", "No runs were recorded in this window."]
+    elif not ok:
+        out += ["", "No run verifies, so nothing here is counted."]
+    for row in data["runs"]:
+        out += ["", _data_run_header(row)]
+        files = row["files_changed"]
+        if not files["reported"]:
+            out.append("  files changed (hook's report): none reported")
+        elif files["changes"] is None:
+            out.append(f"  files changed (hook's report): {files['count']:,} change"
+                       f"{'s' * (files['count'] != 1)} reported; names kept "
+                       "privately (pass --content with the dev store or "
+                       "--data-dir to read them)")
+        elif not files["changes"] and not files["unread"] and \
+                not files["more"] and not files["truncated"]:
+            out.append("  files changed (hook's report): none reported")
+        else:
+            out.append("  files changed (hook's report):")
+            for change in files["changes"]:
+                line = f"    {change['op']} {change['path']}"
+                out.append(line)
+                whole.append(line)
+        if files["changes"] is not None and files["unread"]:
+            out.append(f"    {files['unread']:,} not read: {files['why']}")
+        if files["more"]:
+            out.append(f"    and {files['more']:,} more the hook did not list")
+        if files["truncated"]:
+            out.append("    the hook cut its list short")
+
+        paths = row["paths_named"]
+        label = "  paths the agent's file tools named (asked, not seen):"
+        if not paths["calls"]:
+            out.append(label + " none (this run used no file tool)")
+        elif paths["names"] is None:
+            out.append(label + f" {paths['calls']:,} call{'s' * (paths['calls'] != 1)} named paths: names kept "
+                       "privately (pass --content with the dev store or --data-dir to read them)")
+        elif not paths["names"]:
+            out.append(label + " none named")
+        else:
+            out.append(label)
+            for name in paths["names"]:
+                lines = _name_lines(name["path"], name)
+                out.extend(lines)
+                whole.append(lines[0])
+        if paths["names"] is not None and paths["unread"]:
+            out.append(f"    {paths['unread']:,} not read: {paths['why']}")
+
+        seen = row["hosts_seen"]
+        coverage = seen.get("coverage", "observed" if seen["observed"] else "none")
+        if coverage == "lost":
+            out.append("  hosts seen: observer lost during the run: hosts listed "
+                       "may be incomplete")
+        elif coverage == "reported":
+            out.append(f"  hosts seen (reported by {seen['reported_by']}; coverage not confirmed):")
+        elif coverage == "observer_uncovered":
+            out.append("  hosts seen (reported by an egress observer that did not cover this run):")
+        elif coverage == "open":
+            note = ("coverage is not known yet (no final record for this run in what was checked; "
+                    "the run may still be open)")
+            out.append((f"  hosts seen (reported by {seen['reported_by']}; {note}):"
+                        if seen["hosts"] else f"  hosts seen: {note}"))
+        elif coverage == "unrecorded":
+            note = "coverage was not recorded when this run was finalized"
+            out.append((f"  hosts seen (reported by {seen['reported_by']}; {note}):"
+                        if seen["hosts"] else f"  hosts seen: {note}"))
+        elif coverage == "none":
+            out.append("  hosts seen: not observed (the run's final record names no egress observer or sensor "
+                       "coverage)")
+        elif not seen["hosts"]:
+            out.append("  hosts seen: none observed (an egress observer covered this run)")
+        else:
+            out.append("  hosts seen:")
+        if seen["hosts"]:
+            for item in seen["hosts"]:
+                line = f"    {item['host']} ({_seen_count(item)})"
+                out.append(line)
+                whole.append(line)
+
+        hosts = row["hosts_named"]
+        label = "  hosts the agent's fetch tools named (asked, not seen):"
+        if not hosts["calls"]:
+            out.append(label + " none (this run used no fetch tool)")
+        elif hosts["names"] is None:
+            out.append(label + f" {hosts['calls']:,} fetch call{'s' * (hosts['calls'] != 1)}; hosts kept "
+                       "privately (pass --content with the dev store or --data-dir to read them)")
+        elif not hosts["names"]:
+            out.append(label + " none named")
+        else:
+            out.append(label)
+            for name in hosts["names"]:
+                value = name["host"] or "a URL with no readable host"
+                lines = _name_lines(value, name)
+                out.extend(lines)
+                whole.append(lines[0])
+        if hosts["names"] is not None and hosts["unread"]:
+            out.append(f"    {hosts['unread']:,} not read: {hosts['why']}")
+        omitted = row["unlisted_calls"]
+        if omitted["shell_calls"] or omitted["other_calls"]:
+            out.append(f"  not listed from this run: {omitted['shell_calls']:,} shell call"
+                       f"{'s' * (omitted['shell_calls'] != 1)} and {omitted['other_calls']:,} other tool call"
+                       f"{'s' * (omitted['other_calls'] != 1)} (MCP and other non-file, non-fetch tools); "
+                       "their paths and hosts were not read")
+
+    out += [f"Note: {note}" for note in rep["notes"]]
+    out += ["", *_integrity_lines(rep)]
+    out += ["", "Not listed: paths and hosts named by shell commands, MCP calls and other non-file, non-fetch tools; "
+            "files a run read without a file tool."]
+    escaped = [_escaped(line) for line in out]
+    whole_escaped = {_escaped(line) for line in whole}
+    return "\n".join(_wrapped(escaped, whole_escaped))
 
 
 def security_text(rep, config=None, data_dir=None):
@@ -1511,7 +2087,7 @@ def main(argv=None):
     ap.add_argument("--until", type=when, help="an ISO date or time, not included (default: now)")
     ap.add_argument("--tenant", help="this tenant's runs only (default: every tenant's)")
     ap.add_argument("--content", action="store_true", help="with the dev store or --data-dir: read work-done "
-                    "commands (a signed content.accessed record each)")
+                    "commands, and --data's private path and host names (a signed content.accessed record each)")
     ap.add_argument("--prices", metavar="FILE", help="a JSON price table (as `tracekit cost --prices` takes it): "
                     "Work done then shows cost for the models it names; with none it shows tokens only")
     ap.add_argument("--json", action="store_true", help="print the report as one JSON object")
@@ -1521,6 +2097,9 @@ def main(argv=None):
     o.add_argument("--security", action="store_true", help="print a page for a security reviewer: this machine's "
                    "doctor checks (now, not signed), the policy in force, asks and who answered, denies by rule, "
                    "gaps, runs that verify, and what isn't covered")
+    o.add_argument("--data", action="store_true", help="print per run the files changed (the hook's report), paths "
+                   "and hosts the agent's tools named (asked, not seen; names with --content), and hosts an observer "
+                   "saw; never contents or command arguments")
     a = ap.parse_args(argv)
     if a.json and a.share:
         ap.error("argument --share: not allowed with argument --json")
@@ -1532,32 +2111,39 @@ def main(argv=None):
         ap.error("--since must be before --until (default: now)")
     try:
         prices = a.prices and Prices.load(a.prices)
-        for model in prices.models if prices else ():
-            if not math.isfinite(prices.cost(model, {"input_tokens": 1, "output_tokens": 1,
-                                                     "cache_read_tokens": 1, "cache_write_tokens": 1})):
-                raise ValueError(f"{model}: a price that isn't a finite number")
-    except (OSError, ValueError, TypeError, AttributeError, ArithmeticError) as e:
+    except (OSError, ValueError) as e:
         print(f"tracekit report: --prices {a.prices}: {e}", file=sys.stderr)
         return 1
+    content = None
     try:
         cfg = store_config(a.config, a.data_dir)
         dev, notes = not (a.config or a.data_dir), []
-        content = None if a.share or a.security else view.dev_content_source("tracekit report", running, notes.append) if dev else \
+        content = None if a.share or a.security or a.data and not a.content else \
+            view.dev_content_source("tracekit report", running, notes.append) if dev else \
             view.store_content_source(a.data_dir, "tracekit report") if a.content else None
-        rep = build(cfg, a.since, time.time() if a.until is None else a.until, a.tenant, a.log_vkey,
+        if a.content and a.data and content is None:
+            notes.append("content was requested, but its source could not be opened; "
+                         "their arguments could not be read")
+        rep = build(cfg, a.since, time.time() if a.until is None else a.until,
                     # --share shows no call, so it reads none: each read is a signed content.accessed record
-                    content,
-                    lambda s: print(f"tracekit report: {s}", file=sys.stderr, flush=True), notes,
-                    prices, a.prices and os.path.basename(a.prices), a.content and not a.security, a.security)
+                    tenant=a.tenant, log_vkey=a.log_vkey, content=content,
+                    say=lambda s: print(f"tracekit report: {s}", file=sys.stderr, flush=True), notes=notes,
+                    prices=prices, prices_source=a.prices and os.path.basename(a.prices),
+                    work_content=a.content and not a.security and not a.data, security=a.security,
+                    data=a.data, data_content=a.data and a.content)
     except (OSError, ValueError, StorageCorrupt, StorageUnavailable) as e:
         print(f"tracekit report: {e}", file=sys.stderr)
         return 1
+    finally:
+        if hasattr(content, "close"):
+            content.close()
     if a.share:
         print(f"tracekit report: {SHARE_NOTE}", file=sys.stderr)
     if a.security:
         rep["security"]["machine"] = machine_security(a.config, a.data_dir)
     print(json.dumps(rep, indent=2) if a.json else share(rep) if a.share else
-          security_text(rep, a.config, a.data_dir) if a.security else text(rep, a.config, a.data_dir, a.content))
+          security_text(rep, a.config, a.data_dir) if a.security else data_text(rep) if a.data else
+          text(rep, a.config, a.data_dir, a.content))
     # as tracekit verify: 1 when the store or a run fails, or a run couldn't be checked
     return int(rep["store"]["verdict"] != "verified" or any(x["verdict"] in ("failed", "error") for x in rep["runs"]))
 
