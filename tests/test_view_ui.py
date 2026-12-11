@@ -3999,7 +3999,7 @@ class ApproveThenRetry(unittest.TestCase):
             process.stdout.write(JSON.stringify([build({json.dumps(rows())}), build({json.dumps(rows(result=True))}),
               build({json.dumps(rows(result=True, consume=True))}), build(late), build({json.dumps(rows(outcome="expired"))}),
               build({json.dumps(rows(outcome=None))}), build({json.dumps(rows(retry_decision="deny"))}),
-              build({json.dumps(rows(retry_first=True))})]));"""))
+              build({json.dumps(rows(retry_first=True))}), build({json.dumps(rows(result=True, outcome="expired"))})]));"""))
         self.assertEqual(out[0]["calls"], [['["r1","c1"]', True, "APPROVED"]])
         self.assertTrue(any("HOLD JOINED" in row for row in out[0]["folded"]))
         self.assertEqual(out[1]["foldIds"], [])
@@ -4017,6 +4017,12 @@ class ApproveThenRetry(unittest.TestCase):
         self.assertEqual(out[6]["foldIds"], [])
         self.assertEqual(out[7]["calls"], [['["r1","c1"]', True, "APPROVED"]])
         self.assertTrue(any("HOLD JOINED" in row for row in out[7]["folded"]))
+
+        expired = out[8]
+        self.assertEqual(expired["calls"], [['["r1","c1"]', True, "EXPIRED"],
+                                            ['["r1","c2"]', True, "EXPIRED · RAN ANYWAY"]])
+        self.assertEqual(expired["perm"], [["c2", "EXPIRED · RAN ANYWAY"], ["c1", "EXPIRED"]])
+        self.assertEqual(expired["sentence"], "Verified. 2 calls: 1 ran, 0 blocked, 2 held (2 expired).")
 
     def test_a_retry_with_the_held_calls_own_id_is_that_call_on_every_view(self):
         """LangGraph's retry reuses the held call's id and its consume names no held call: the tape opened a second call

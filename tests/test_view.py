@@ -64,10 +64,10 @@ def jkey(*parts):
 
 def page_js(names, script):
     """What `script` prints, run in Node after terminal.html's own definitions `names` (functions, one-line consts),
-    `jkey`, the key every Map the page keeps by call, approval or record is made with, and `whyKey`, the why server's."""
+    `jkey` and `whyKey` for record keys, and `joinedEnd` for the shared approval outcome."""
     page = observe.read_text(observe.UI)
     code = "".join(re.search(rf"^    (?:function {n}\(.*?^    }}|const {n} = .*?;)$", page, re.M | re.S).group(0) + "\n"
-                   for n in ("jkey", "whyKey", *names))
+                   for n in ("jkey", "whyKey", "joinedEnd", *names))
     # on stdin: Linux caps one argument at 128 KiB (MAX_ARG_STRLEN), which a test's records can pass
     return subprocess.run(["node", "-"], input=code + script, capture_output=True, encoding="utf-8", check=True).stdout
 
