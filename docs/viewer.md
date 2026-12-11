@@ -1154,16 +1154,18 @@ comments that would pass GitHub's 65,536-character limit drop whole runs or comm
 (GitHub's 65,536-character limit)` under the header or `+N more commands not shown (GitHub's 65,536-character limit)`
 at the end), the files it changed (from `workspace.effect`), the outcome of test/lint/build commands, "Said against did"
 from the text checks in `tracekit analyze --v2`, and separate verification commands for the reviewer and the author.
-Under the first line it grades six findings (Ask, Scope, Tests, People, Record, Policy), each `present`, `partial`,
-`missing` or `inconclusive` with a confidence and the record seqs it rests on; `--fail-on` turns them into an exit code,
-`--junit FILE` into JUnit XML, and `--packet-out` or `--note-out` into a packet (in a directory or a git note under
+Under the first line it grades seven findings (Ask, Scope, Tests, People, Record, Policy, Declaration), each `present`, `partial`,
+`missing` or `inconclusive` with a confidence and the record seqs it rests on; `--pr-body-file FILE` passes a pull request
+body offline for `Declaration`, `--no-runs` opts into a 0-run card when no packet exists, `--fail-on` turns findings into an
+exit code, `--junit FILE` into JUnit XML, and `--packet-out` or `--note-out` into a packet (in a directory or a git note under
 `refs/notes/tracekit`) that a reviewer's CI verifies without trusting the author.
 That workflow, and the Action's proof mode, are on the [proof page](proof.md).
 
 ```bash
 tracekit proof                                          # the dev signer's last finished run
 tracekit proof --commits origin/main..HEAD --packet-out .tracekit/packet   # also write the reviewer's packet
-tracekit proof --packet .tracekit/packet --trust trust.json --commits origin/main..HEAD   # reviewer side, offline
+tracekit proof --packet .tracekit/packet --trust trust.json --commits origin/main..HEAD --pr-body-file pr.md   # reviewer side, offline
+tracekit proof --no-runs --commits origin/main..HEAD --pr-body-file pr.md   # opt-in 0-run card (declarations only)
 tracekit proof --commits origin/main..HEAD --note-out   # attach the packet as a git note on HEAD
 tracekit proof --note --trust trust.json --commits origin/main..HEAD       # verify the git note, offline
 tracekit proof --commits origin/main..HEAD --fail-on partial --junit proof.xml            # a gate and a JUnit file

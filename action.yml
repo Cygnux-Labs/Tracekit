@@ -56,6 +56,10 @@ inputs:
     description: "Proof mode: empty fails the job only on what the proof says is wrong (a packet or opening that does not verify, a check that failed or whose outcome is unknown, a command left out of the packet with no shown check after it, a run still open when exported, a packet with no run that worked on this pull request); missing, partial or inconclusive also fail on a finding of that status or worse at medium confidence or higher; never fails only a packet that does not verify"
     required: false
     default: ""
+  allow-missing-packet:
+    description: "Proof mode: opt in to emitting a 0-run card (checking declarations only) when proof-packet does not exist on disk; false (default) keeps a missing packet an error"
+    required: false
+    default: "false"
 outputs:
   json:
     description: "The verifier's report (tracekit verify --json)"
@@ -92,6 +96,7 @@ runs:
         TK_PROOF_PACKET: ${{ inputs.proof-packet }}
         TK_PROOF_COMMITS: ${{ inputs.proof-commits }}
         TK_FAIL_ON: ${{ inputs.fail-on }}
+        TK_ALLOW_MISSING_PACKET: ${{ inputs.allow-missing-packet }}
       run: |
         # On a pull request, a trust, key or witness file in $GITHUB_WORKSPACE is the pull request's to change unless it
         # is in another checkout there: one in the pull request's own checkout (a work tree at its merge or head commit,
@@ -184,10 +189,36 @@ runs:
             fail_base "::error::proof mode needs the pull request's range: run it on a pull_request event, or give proof-commits (base..head)"
           fi
           card="$RUNNER_TEMP/tracekit-proof.md"
-          args=(proof --packet "$TK_PROOF_PACKET" --trust "$TK_TRUST" --junit "$RUNNER_TEMP/tracekit-proof.xml"
-                --commits "$commits")
+          pr_body_file="$RUNNER_TEMP/tracekit-pr-body.txt"
+          rm -f "$card" "$RUNNER_TEMP/tracekit-proof.xml" "$pr_body_file"
+          pr_body_args=()
+          if [ -n "$GITHUB_EVENT_PATH" ] && [ -f "$GITHUB_EVENT_PATH" ]; then
+            if python -I - "$GITHUB_EVENT_PATH" "$pr_body_file" <<'PY'
+        import json, sys
+        try:
+            with open(sys.argv[1], encoding="utf-8") as f:
+                ev = json.load(f)
+        except (OSError, ValueError):
+            sys.exit(1)
+        pr = ev.get("pull_request") if isinstance(ev, dict) else None
+        if not isinstance(pr, dict):
+            sys.exit(1)
+        body = pr.get("body")
+        with open(sys.argv[2], "w", encoding="utf-8") as f:
+            f.write(body if isinstance(body, str) else "")
+        PY
+            then
+              pr_body_args=(--pr-body-file "$pr_body_file")
+            fi
+          fi
+          if [ "$TK_ALLOW_MISSING_PACKET" = "true" ] && [ ! -e "$TK_PROOF_PACKET" ] && [ ! -L "$TK_PROOF_PACKET" ]; then
+            args=(proof --no-runs --junit "$RUNNER_TEMP/tracekit-proof.xml" --commits "$commits")
+          else
+            args=(proof --packet "$TK_PROOF_PACKET" --trust "$TK_TRUST" --junit "$RUNNER_TEMP/tracekit-proof.xml"
+                  --commits "$commits")
+          fi
+          args+=("${pr_body_args[@]}")
           [ -z "$TK_FAIL_ON" ] || args+=(--fail-on "$TK_FAIL_ON")
-          rm -f "$card" "$RUNNER_TEMP/tracekit-proof.xml"
           code=0
           tracekit "${args[@]}" > "$card" 2> "$errfile" || code=$?
           if [ -s "$errfile" ]; then cat "$errfile" >&2; fi

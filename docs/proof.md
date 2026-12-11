@@ -4,9 +4,10 @@ You are about to merge a pull request an agent wrote. The diff shows what change
 ran the tests after its last edit, which of the PR's files it actually wrote, who answered the call it was held on, or
 whether any of that is what the agent says it did.
 
-`tracekit proof` (experimental) answers from the agent's signed session. It grades six findings, each from signed records
-or from content checked against its signed commitment, and it can hand the reviewer's CI everything it needs to check
-the card without trusting the author: the card the CI posts says what CI verified, not what the author wrote.
+`tracekit proof` (experimental) answers from the agent's signed session. It grades seven findings, each from signed records
+or from content checked against its signed commitment (plus structured PR/commit declarations for Declaration), and it can
+hand the reviewer's CI everything it needs to check the card without trusting the author: the card the CI posts says what CI
+verified, not what the author wrote.
 
 The command's flags are in [viewer](viewer.md#proof-on-a-pull-request); this page is the pull-request workflow.
 
@@ -23,6 +24,7 @@ and the record seqs it rests on. The text card, `--json` and `--junit` carry the
 | **People** | no held calls, or every one was answered by a person, by the run's own user (self-approved: the agent runs as that user) or in the app's own prompt (the app's word) | a hold was answered by an agent approver (model output), or not at all | | |
 | **Record** | verified, no gaps | gaps (by kind) or records no checkpoint covers | | |
 | **Policy** | no call denied or held, or each hold ended as the signer recorded | a denied or held call ran anyway | | |
+| **Declaration** | AI assistance declared (PR body checkbox and/or commit trailer) and verified run(s) linked | no AI assistance declared (or PR body declares no AI) while verified run(s) are linked, or conflicting declarations | AI assistance declared, but no verified run is linked (`--no-runs` / `allow-missing-packet`) | no AI assistance declared and no verified run linked (low confidence: unrecorded agent help cannot be ruled out), or neither PR body nor commit range was given |
 
 - **Scope** compares `git diff --name-only` of the PR with the files the linked runs wrote. This is the only place
   content is graded: a PR file counts as written by a run only when the run's last signed workspace change of it has the
@@ -52,6 +54,53 @@ and the record seqs it rests on. The text card, `--json` and `--junit` carry the
 - **People** counts, it never ranks: prompts after the first, held calls, and who answered them (a person, the run's own
   user, an agent approver, or nobody), grouped as [`tracekit report`](viewer.md) groups them.
 - **Policy** is Tracekit's own: the denied and held calls by rule and how each hold ended.
+- **Declaration** compares what the pull request declares about AI help (a small documented list of PR body checkboxes and
+  commit trailers, below) against whether verified runs are linked to the PR. It never fails the default gate (a finding,
+  not a stop), participates in explicit `--fail-on missing|partial` like the other findings, and is excluded from
+  `proof.json` overclaim comparison (`_claimed_more`) because an author normally exports a packet before opening the PR.
+  The PR body and commit trailers feed **only** `Declaration`: raw PR body text and raw trailer values are never echoed
+  into the card, `--json` or `--junit`, and nothing written in the PR body can make the card claim a person reviewed
+  anything (`People` reads signed run records only).
+
+### Declarations read
+
+`tracekit proof` makes no network requests. It reads only two structured sources:
+
+1. **Commit trailers** (read locally with `git show -s --format=%(trailers:unfold,only)` over the commits from `--commits`):
+   - Dedicated AI-assistance trailer keys (case-insensitive key, any non-empty value): `Assisted-by:`, `AI-Assisted-By:`,
+     `Generated-by:`.
+   - Attribution trailer keys (`Co-authored-by:`, `Made-with:`): counted **only** when the value matches the documented
+     coding-agent allowlist: Claude (`@anthropic.com`, `Claude Code`, `Claude Opus/Sonnet/Haiku`, or bare `Claude`),
+     OpenAI Codex (`codex@openai.com`, `OpenAI Codex`, `codex[bot]`, or bare `Codex`), GitHub Copilot
+     (`copilot@github.com`, `copilot-swe-agent`, `GitHub Copilot`, `copilot[bot]`, or bare `Copilot`), Cursor
+     (`@cursor.com`, `Cursor Agent`, `cursor[bot]`, or bare `Cursor`), Gemini (`gemini-code-assist`, `gemini-cli`,
+     `Google Gemini`, `Gemini` with `@google.com` or `[bot]`, or bare `Gemini` / `Gemini CLI`), Aider (`aider.chat`,
+     `aider[bot]`, `aider (...)`, or bare `aider`), Devin (`devin-ai-integration`, `devin[bot]`, `devin@cognition`,
+     `Devin AI`), Windsurf / Codeium, Cline (`cline[bot]`, `Cline AI`, bare `Cline`) / Roo Code, OpenCode, Kilo Code, and
+     Amazon Q. Human co-authors, unlisted bots, and other trailers (`Signed-off-by:`, `Reviewed-by:`, `Acked-by:`,
+     `Tested-by:`) are ignored.
+2. **PR body task-list checkboxes** (passed offline via `--pr-body-file FILE`, bounded at 256 KiB; checked boxes `- [x]`,
+   `* [x]` or `+ [x]` at 0–3 leading spaces, case-insensitive `x`, parsed **only after stripping fenced code blocks and
+   HTML `<!-- ... -->` comments**; unchecked `[ ]` items and free-text prose are ignored):
+   - Positive AI-assistance checkboxes: checked items matching `AI/LLM/agent/coding-agent` + `assisted/generated/authored/written/aided/co-authored`, `assisted/generated/authored/written/created/developed by/with` an AI/LLM/agent or listed coding agent, `used/using` AI/LLM/coding-agent/AI tools, `with AI/LLM/agent assistance/help/tools`, or `AI/LLM/coding-agent assistance/help` (guarded against negation directly before the phrase).
+   - Explicit no-AI checkboxes: checked items matching `No AI [assistance/help/tools/used/involvement]`, `Not AI-assisted/generated/authored/written`, `Did not use AI/LLM/agent`, `Written/authored/created/made/developed/built/coded without AI/LLM/agent`, `Without AI/LLM/agent assistance/help/tools`, or `Human-only`. These count as **not declared** (raising confidence to `high` when verified runs are linked, and flagging a contradiction if both a positive and a no-AI box are checked).
+   - Review/approval boxes (such as `- [x] Reviewed by a human`) are ignored completely.
+
+The card prints fixed labels only (`PR body AI-assisted checkbox`, `commit trailer Assisted-by`,
+`commit trailer Co-authored-by (known agent)`, etc.) across the four cases:
+
+| Declared? | Verified runs linked? | Status · confidence | Card line |
+|---|---|---|---|
+| **Declared** | **Runs linked** | `present` · `high` | `AI assistance declared (<sources>); <N> verified run(s) linked` (with PR-file count when available) |
+| **Not declared** | **Runs linked** | `partial` · `high` (explicit no-AI box) or `medium` (absent/unchecked) | `PR body declares no AI assistance, but <N> verified run(s) linked (...)` or `no AI assistance declared (...), but <N> verified run(s) linked (...)` |
+| **Declared** | **No runs linked** | `missing` · `high` | `AI assistance declared (<sources>), but no verified run is linked to this PR` |
+| **Not declared** | **No runs linked** | `inconclusive` · `low` | `no AI assistance declared (...) and no verified run is linked (unrecorded agent help cannot be ruled out)` |
+
+To emit a 0-run card intentionally when a pull request carries no packet, opt in with `--no-runs` on the CLI (or
+`allow-missing-packet: "true"` in the Action): all seven findings are still emitted so `--json` and `--junit` keep one
+shape, with the six run-backed findings marked `inconclusive · low: no packet given`. Without `--no-runs` /
+`allow-missing-packet`, a missing packet remains an error so a typo or a forgotten packet cannot silently pass as a 0-run
+card.
 
 **What fails the job.** By default the reviewer side fails the job only on what the proof says is wrong: a bundle that
 does not verify, an opening that does not open its commitment (the card's first line says FAILED), a check whose last run
@@ -199,6 +248,7 @@ says so and exits `2`.
 - **People** — present · high: 0 prompts after the first; no held calls
 - **Record** — present · high: verified 1 run; no gaps; same-user signer; linked by position
 - **Policy** — present · high: no call was denied or held
+- **Declaration** — present · high: AI assistance declared (PR body AI-assisted checkbox); 1 verified run linked (wrote 1 of 1 PR files)
 ```
 
 The Record line is short on purpose: what the record was captured from and what it cannot see (the agent's hooks and
@@ -231,16 +281,23 @@ jobs:
           proof-packet: .tracekit/packet
           trust: .tracekit/trust.json         # a file in the PR's checkout is read from its base commit
           # fail-on: partial                  # stricter than the default; empty fails only on what the proof says is wrong
+          # allow-missing-packet: "true"      # opt in to a 0-run Declaration card on PRs without a packet
           comment: "true"
           github-token: ${{ secrets.GITHUB_TOKEN }}
 ```
 
 In proof mode the Action reads `trust` from the base commit (the same rule as for `bundle`: a trust file in the pull
-request's checkout is read as it was at the base, and one the pull request adds is refused), runs the reviewer side above, writes the card to the step summary, posts or updates the one
-`github-actions[bot]` comment it already keeps (a read-only fork token degrades to a notice), uploads the JUnit file as the
-`tracekit-proof-junit` artifact, and fails the job per `fail-on`. `proof-commits` overrides the range, which defaults to
-the pull request's base and head commits. Proof mode ignores `strict`, `require-anchor`, `key` and `witness` (those are for
-`bundle`), and the action says so with an error when it is given neither `bundle` nor `proof-packet`.
+request's checkout is read as it was at the base, and one the pull request adds is refused), extracts `pull_request.body`
+from `$GITHUB_EVENT_PATH` via `python -I` into `$RUNNER_TEMP/tracekit-pr-body.txt` and passes `--pr-body-file` (zero
+network calls and no shell interpolation of the PR body), runs the reviewer side above, writes the card to the step
+summary, posts or updates the one `github-actions[bot]` comment it already keeps (a read-only fork token degrades to a
+notice), uploads the JUnit file as the `tracekit-proof-junit` artifact, and fails the job per `fail-on`. `proof-commits`
+overrides the range, which defaults to the pull request's base and head commits. Setting `allow-missing-packet: "true"`
+opts into running `tracekit proof --no-runs` when `proof-packet` does not exist on disk (a present corrupt, tampered or
+foreign-only packet still fails closed; omitting `allow-missing-packet` keeps a missing packet an error). To refresh the
+card when only the pull request description changes, add `types: [opened, synchronize, reopened, edited]` under
+`on.pull_request`. Proof mode ignores `strict`, `require-anchor`, `key` and `witness` (those are for `bundle`), and the
+action says so with an error when it is given neither `bundle` nor `proof-packet`.
 
 ### Other forges
 
