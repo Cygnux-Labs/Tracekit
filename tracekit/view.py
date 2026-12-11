@@ -384,6 +384,18 @@ class Reasons(dict):
     """policy_hash -> {rule id: {reason[, remedy]}}, and `policies`: policy_hash -> that compiled policy."""
     policies = {}
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.engines = {}   # policy_hash -> its Engine, built when first asked for (engine)
+
+    def engine(self, h):
+        """The Engine of the policy `h` names, built once for these reasons and shared by every run and page read under
+        them (a policy hash names its exact contents); None for a policy they don't have, asked again next time, so a
+        policy added to `policies` later is found."""
+        if h not in self.engines and (pol := self.policies.get(h)):
+            self.engines[h] = Engine(pol)
+        return self.engines.get(h)
+
 
 def policy_reasons(paths=(), kept=None):
     """Reasons of the shipped packs, the policy files `paths` and the compiled policies a signer kept in directory
@@ -443,7 +455,6 @@ class Translator(observe.Translator):
     def __init__(self, reasons=None):
         super().__init__()
         self.reasons = reasons or {}
-        self.engines = {}   # policy_hash -> its Engine (None: a policy this viewer doesn't have), built when first read
         # approval_id -> (tool, rule ids, tool call id), and shadow suggestions: the newest MAX_RUNS_KEPT each, like agent_names
         self.requests, self.suggested = (observe._Bounded(observe.MAX_RUNS_KEPT),
                                          observe._Bounded(observe.MAX_RUNS_KEPT))
@@ -471,11 +482,8 @@ class Translator(observe.Translator):
         own checks, such as TK-UNKNOWN-TOOL, have none). The record names no class: a rule that matched under another
         one (a class hint the signer also checked, an MCP tool's bare name, the tool a renamed one spells) sets
         `other`."""
-        h = d.get("policy_hash")
-        if h not in self.engines:
-            pol = getattr(self.reasons, "policies", {}).get(h)
-            self.engines[h] = pol and Engine(pol)
-        eng, ids = self.engines[h], set(d.get("rule_ids") or ())
+        eng = self.reasons.engine(d.get("policy_hash")) if isinstance(self.reasons, Reasons) else None
+        ids = set(d.get("rule_ids") or ())
         # the engine never read the arguments (TK-ARGS-INVALID), or ran out of time and denied: no rule was read in full
         if not (eng and d.get("tool")) or "TK-ARGS-INVALID" in ids or d.get("nondeterministic"):
             return {}
