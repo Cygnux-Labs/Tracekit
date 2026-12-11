@@ -148,6 +148,16 @@ class ExportHtml(unittest.TestCase):
         for marker in MARKERS.values():
             self.assertNotIn(marker, page)
 
+    def test_with_json_stdout_is_only_the_json_object(self):
+        self.bundle, self.html = os.path.join(self.dir, "run.tkb"), os.path.join(self.dir, "run.html")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            cli.main(["export", "--v2", "--data-dir", self.cfg["data_dir"], "--run", self.run_id, "-o", self.bundle,
+                      "--html", self.html, "--json"])
+        got = json.loads(out.getvalue())
+        self.assertEqual((got["html"], got["html_verified"]), (self.html, True))
+        self.assertIn("run.html will show", err.getvalue())
+
     def test_html_needs_one_run(self):
         err = io.StringIO()
         with contextlib.redirect_stderr(err):

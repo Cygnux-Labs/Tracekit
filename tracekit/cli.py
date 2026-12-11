@@ -1538,13 +1538,15 @@ def _export_html(a, cfg, reader, tenant, note, show=print):
         purpose = "tracekit export --html"
         read = view.dev_content_source(purpose) if not a.data_dir else view.store_content_source(a.data_dir, purpose)
         content = read(a.run, [r for r in records if view.wanted(r)]) if read else {}
+    # under --json, stdout carries only the JSON object
+    say = (lambda s: print(s, file=sys.stderr)) if a.json else show
     for line in run_page.disclosure(a.html, a.out, a.content):
-        show(line)
+        say(line)
     sha = run_page.digest(a.out) if os.path.exists(a.out) else ""
     page = run_page.page(a.run, records, rep, code, os.path.basename(a.out), sha, content)
     write_atomic(a.html, page.encode("utf-8"))
     info["html"], info["html_verified"] = a.html, not code
-    show(f"wrote {a.html}: " + ("the run's page" if not code else
+    say(f"wrote {a.html}: " + ("the run's page" if not code else
                                 f"a FAILED page (the run does not verify: {', '.join(rep.failures) or 'unreadable'})"))
     return info
 
@@ -1738,7 +1740,8 @@ def _last(a):
     out = os.path.abspath(a.out or f"{run_id}.tkb")
     ns = argparse.Namespace(run=run_id, run_set=False, dev=not a.config, config=a.config, tenant=tenant, out=out,
                             otel=False,
-                            otel_endpoint=None, with_findings=False, json=False, data_dir=None, deadline=deadline)
+                            otel_endpoint=None, with_findings=False, json=False, data_dir=None, deadline=deadline,
+                            html=None, content=False)
     if _export_v2(ns, show=lambda s: None):
         return 1
     try:
