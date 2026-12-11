@@ -1,20 +1,23 @@
 """`tracekit postmortem` (#1382): a run that ended without finishing, over a real signer's store, without a socket. A
-run killed mid-call, beside runs that finished; one whose last record is the newest in the log; one the signer closed
-for being idle; and one whose last records no checkpoint covers yet."""
+run killed mid-call, beside runs that finished; one whose last record is the newest in the log; one waiting on a hold
+nobody answered; one the signer closed for being idle; one whose last records no checkpoint covers yet; one whose
+records are hours old by the log's own times; and one with an edited record."""
 import contextlib
+import datetime
 import io
 import json
 import os
 import sys
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_signer_service import tmpdir  # noqa: E402
 from tracekit import postmortem  # noqa: E402
 from tracekit.format import canon  # noqa: E402
 from tracekit.identity.base import CallerIdentity  # noqa: E402
-from tracekit.signer import service as svc  # noqa: E402
+from tracekit.signer import format_bridge, pipeline, service as svc  # noqa: E402
 
 POLICY = """description: postmortem test
 ask:
@@ -99,6 +102,38 @@ class Store:
     def records(self):
         return [(x["event"]["run_id"], x["event"]["type"]) for x in self.signer.log.storage.iter_range(0, sys.maxsize)]
 
+    def edit(self, pick, **fields):
+        """With the signer stopped, set `fields` in the event of each record `pick(event)` chooses and keep its stored
+        hash, as the agent's own user can in dev mode (test_report's edit); the seqs of the records edited."""
+        self.signer.close()
+        path = os.path.join(self.cfg["data_dir"], "store", "records.jsonl")
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        seqs = []
+        for i, line in enumerate(lines):
+            rec = json.loads(line)
+            if pick(rec["event"]):
+                rec["event"].update(fields)
+                lines[i] = json.dumps(rec, separators=(",", ":"))
+                seqs.append(i)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        return seqs
+
+
+class Clock:
+    """The signer's clock (now_ts, which stamps each record's ts), set by hand: `at` seconds since the epoch."""
+
+    def __init__(self, case, at):
+        self.at = at
+        for module in (pipeline, svc, format_bridge):
+            patch = mock.patch.object(module, "now_ts", self)
+            patch.start()
+            case.addCleanup(patch.stop)
+
+    def __call__(self):
+        return datetime.datetime.fromtimestamp(self.at, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
 
 class Postmortem(unittest.TestCase):
     def killed_mid_call(self, s):
@@ -130,13 +165,13 @@ class Postmortem(unittest.TestCase):
         self.assertEqual((rep["verdict"], rep["covered"], rep["records"]), ("verified", rep["records"], rep["records"]))
         self.assertEqual([(c["call"], c["decision"], c["hold"], c["result"], c["files"]) for c in rep["calls"]], [
             ("Read", "allowed", None, True, 0), ("Edit", "allowed", None, True, 1),
-            ("pay", "held", "not answered", False, 0), ("Bash", "allowed", None, False, 0)])
+            ("pay", "held", "not answered yet", False, 0), ("Bash", "allowed", None, False, 0)])
         self.assertEqual([u["approval_id"] for u in rep["unanswered"]], [aid])
         self.assertEqual(rep["files"]["modified"], 1)
         out = postmortem.text(rep)
         self.assertIn("All ", out)
         self.assertIn("Bash · allowed · no result recorded", out)
-        self.assertIn("pay · held, not answered · no result: it never ran", out)
+        self.assertIn("pay · held, not answered yet · no result: it never ran", out)
         self.assertIn(postmortem.QUIET, out)
         self.assertIn(f"Held calls nobody answered: 1: pay (approval {aid})", out)
         self.assertIn("Files the hook reported changed: 1 (1 modified), the hook's word", out)
@@ -174,6 +209,66 @@ class Postmortem(unittest.TestCase):
         [row] = postmortem.listing(s.cfg, silent_s=0)["runs"]
         self.assertEqual((row["run_id"], row["ending"]), (killed, "silent"))
         self.assertIn("silent for at least", row["how"])
+
+    def test_silence_is_the_logs_own_times_not_this_machines(self):
+        """Records five hours old by the log's own times, the killed run's last half an hour before the next run's:
+        silent for half an hour by the log, five hours by this machine's clock, which is never read."""
+        clock = Clock(self, time.time() - 5 * 3600)
+        s = Store(self)
+        s.finished()
+        killed, _ = self.killed_mid_call(s)
+        clock.at += 1800
+        s.finished()
+        self.assertEqual(postmortem.listing(s.cfg, silent_s=3600)["runs"], [])   # five hours by this machine's clock
+        [row] = postmortem.listing(s.cfg, silent_s=0)["runs"]
+        self.assertEqual((row["run_id"], row["ending"], row["silent_s"]), (killed, "silent", 1800))
+        self.assertIn("silent for at least 30 min", row["how"])
+        self.assertEqual(postmortem.account(s.cfg, killed, silent_s=0)["silent_s"], 1800)
+
+    def test_a_run_waiting_on_a_hold_nobody_answered_is_silent_never_said_to_have_crashed(self):
+        """Its last record is the approval request: waiting for a person (the signer's idle clock pauses while a hold
+        is pending), and how long it has waited is read from another run's later records."""
+        s = Store(self)
+        run = s.run()
+        s.call(run, "c1", "Read", {"file_path": "pager.py"})
+        aid = s.hold(run, "c2")
+        self.assertEqual(s.records()[-1], (run["run_id"], "approval.request"))
+        s.finished()
+        [row] = postmortem.listing(s.cfg, silent_s=0)["runs"]
+        self.assertEqual((row["run_id"], row["ending"], row["unanswered"]), (run["run_id"], "silent", 1))
+        rep = postmortem.account(s.cfg, run["run_id"], silent_s=0)
+        self.assertEqual((rep["ending"], [u["approval_id"] for u in rep["unanswered"]]), ("silent", [aid]))
+        self.assertEqual(rep["unanswered"][0]["outcome"], "not answered yet")
+        out = postmortem.text(rep) + postmortem.text(postmortem.listing(s.cfg, silent_s=0))
+        self.assertIn("still open, silent for at least", out)
+        self.assertIn(f"Held calls nobody answered: 1: pay (approval {aid})", out)
+        self.assertNotIn("crash", out.lower())
+
+    def test_a_run_with_an_edited_record_is_failed_and_says_nothing_of_itself(self):
+        s = Store(self)
+        s.finished()
+        killed, _ = self.killed_mid_call(s)
+        s.finished()
+        [seq] = s.edit(lambda e: e["run_id"] == killed and e["type"] == "policy.decision"
+                       and (e.get("data") or {}).get("tool") == "Bash", ts="2001-01-01T00:00:00.000000Z")
+        rep = postmortem.account(s.cfg, killed)
+        self.assertEqual(rep["verdict"], "failed")
+        self.assertIn(f"record {seq} was edited", rep["detail"])
+        for key in ("calls", "how", "last_ts", "silent_s", "ending", "agent", "unanswered"):
+            self.assertNotIn(key, rep)   # read from records that fail their check: not said
+        out = postmortem.text(rep)
+        self.assertEqual(out, f"Run {killed}: FAILED: {rep['detail']}. Its records aren't read: nothing here is "
+                              "verified.")
+        listed = postmortem.listing(s.cfg, silent_s=0)
+        self.assertEqual(listed["store"]["verdict"], "failed")
+        [row] = [x for x in listed["runs"] if x["run_id"] == killed]
+        self.assertEqual(set(row), {"tenant", "run_id", "failed"})
+        self.assertIn(f"  {killed}: FAILED: ", postmortem.text(listed))
+        for argv in ([killed], []):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(postmortem.main(argv + ["--data-dir", s.cfg["data_dir"]]), 1)
+            self.assertNotIn("still open", out.getvalue())
 
     def test_a_run_the_signer_closed_for_being_idle_counts_with_its_final_record(self):
         s = Store(self, idle_s=60)

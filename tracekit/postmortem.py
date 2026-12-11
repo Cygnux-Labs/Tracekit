@@ -13,11 +13,13 @@ run whose agent stopped is often the newest thing in the log until a session sta
 listed too, and says so. It says how long a run was silent, never why: a long build or test run is quiet too.
 
 Without RUN it lists those runs, newest first. With RUN it gives that run's account: how far its records verify, read
-as tracekit report reads the store (every record checked against the newest checkpoint, _check_store, then the run's
-records that checkpoint covers with verify.v2, view.check), so a record after the checkpoint is said as recorded and
-never as verified; how it ended; its last calls and whether each got a result; the holds nobody answered; the files the
-hook reported changed (workspace.effect, the hook's word); and its gaps. It reads the store as tracekit view does,
-without the signer's lock, and starts no signer. An operator summary, not evidence.
+through report.verify_store as tracekit report and tracekit diff read the store (every record checked against the
+newest checkpoint, then the run's records that checkpoint covers with verify.v2), so a record after the checkpoint is
+said as recorded and never as verified; how it ended; its last calls and whether each got a result; what each hold came
+to and the holds nobody answered (view.review's outcomes, as the viewer says them); the files the hook reported changed
+(workspace.effect, the hook's word); and its gaps. A run with a record that fails its check gets no account: only
+FAILED and why. It reads the store as tracekit view does, without the signer's lock, and starts no signer. An operator
+summary, not evidence.
 
     tracekit postmortem [RUN] [--dev | --config signer.yaml | --data-dir DIR] [--log-vkey VKEY] [--tenant T]
                         [--silent 10m] [--calls N] [--json]
@@ -25,14 +27,12 @@ without the signer's lock, and starts no signer. An operator summary, not eviden
 import argparse
 import bisect
 import json
-import os
 import re
 import sys
-import tempfile
+import types
 
 from . import report, view
 from .core import local_time, one_line
-from .format import checkpoint
 from .proof import _extract_workspace
 from .signer.pipeline import SIGNER_RUN
 from .storage.base import StorageCorrupt, StorageUnavailable
@@ -52,6 +52,11 @@ NO_ARGS = "Arguments aren't shown: the record holds only their salted hash."
 QUIET = ("A call with no result recorded may have been running when the run went quiet, or its result never reached "
          "the signer; what it changed on disk, if anything, isn't in the record.")
 DECIDED = {"allow": "allowed", "flag": "flagged", "deny": "blocked", "ask": "held"}
+UNANSWERED = (view.OPEN, "not answered")   # view.review's outcome of a hold nobody answered
+RAN = ("approved", "allowed by you")   # the outcomes of a hold after which the call could run
+# view.review reads a report's integrity and assurance; for a run no checkpoint covers yet there is none, and only the
+# outcomes of its holds are read from it
+UNCHECKED = types.SimpleNamespace(integrity="not checked", assurance="not checked")
 
 
 def _scan(r):
@@ -136,62 +141,46 @@ def _how(kind, silence, active, closed, read=False):
     return "finished: it was closed, not left open or closed for being idle"
 
 
-def _open(cfg, log_vkey):
-    """(reader, the newest checkpoint's (size, note) or None, its root, trust config path's TemporaryDirectory, trust
-    path): the store as tracekit report opens it, its newest checkpoint checked against the log key it pins."""
-    vkeys, _ = view.store_trust(cfg, log_vkey)
-    tmp = tempfile.TemporaryDirectory(prefix="tk-postmortem-")
-    trust = view.write_trust(os.path.join(tmp.name, "trust.json"), vkeys)
-    r = view.reader(cfg)
-    cp = r.checkpoint_latest()
-    if cp and cp[0] > r.tree.size:   # a checkpoint written while it opened: read again, as StoreFeed.refresh
-        r.close()
-        r = view.reader(cfg)
-    size, root = 0, None
-    if cp:
-        try:
-            _, size, root, _ = checkpoint.open_note(cp[1], vkeys)
-        except checkpoint.NoteError as e:
-            r.close()
-            tmp.cleanup()
-            raise ValueError(f"the store's newest checkpoint doesn't verify against the log key it pins ({e}): pin the "
-                             "signer's key with --log-vkey (tracekit signer vkey)") from None
-    return r, cp, size, root, tmp, trust
-
-
 def listing(cfg, silent_s=SILENT_S, tenant=None, log_vkey=None):
-    """{"store": its check, "runs": the runs that ended without finishing, newest first}, read as `account` reads
-    them, each named from the store (a run's records are verified only by its account)."""
-    r, _, size, root, tmp, _ = _open(cfg, log_vkey)
-    try:
-        problem, edited, _, held = report._check_store(r, size, root)
-        states, newest_seq, newest, end = _scan(r)
-    finally:
-        r.close()
-        tmp.cleanup()
+    """{"store": its check, "runs": the runs that ended without finishing, newest first}: the store read and checked by
+    report.verify_store, as `account` reads it, each run named from the store (its records are verified only by its
+    account). A run with an edited record, or every run of a store that fails its check, is listed with FAILED and why
+    alone: what it says of itself isn't read."""
+    vkeys, _ = view.store_trust(cfg, log_vkey)
+    seen = {}
+
+    def select(r, size, problem, edited):
+        seen.update(scan=_scan(r), problem=problem, edited=edited)
+        return [], []   # no run's records are verified for the list
+
+    store, _, _ = report.verify_store(cfg, vkeys, select)
+    (states, newest_seq, newest, end), problem, edited = seen["scan"], seen["problem"], seen["edited"]
     rows = []
     for key, s in states.items():
         if key[1] == SIGNER_RUN[1] or tenant and key[0] != tenant:
             continue
         kind, silence, active, closed = _ending(s, newest_seq, newest, silent_s)
-        if kind in ("idle", "silent", "unknown"):
-            rows.append({"tenant": key[0], "run_id": key[1], "agent": _agent(s["first"]), "ending": kind,
-                         "silent_s": silence, "last_ts": active.get("ts"), "closed_ts": closed,
-                         "how": _how(kind, silence, active, closed, end > s["last"]["seq"]),
-                         "unanswered": len(s["asked"]),
-                         "failed": edited.get(key) or problem or None, "seq": s["last"]["seq"]})
-    rows.sort(key=lambda x: x.pop("seq"), reverse=True)
-    return {"store": {"verdict": "failed" if problem else "verified", "detail": problem, "records": held,
-                      "covered": size},
-            "silent_s": silent_s, "runs": rows}
+        if kind not in ("idle", "silent", "unknown"):
+            continue
+        why = edited.get(key) or problem
+        rows.append(({"tenant": key[0], "run_id": key[1], "failed": why} if why else
+                     {"tenant": key[0], "run_id": key[1], "agent": _agent(s["first"]), "ending": kind,
+                      "silent_s": silence, "last_ts": active.get("ts"), "closed_ts": closed,
+                      "how": _how(kind, silence, active, closed, end > s["last"]["seq"]),
+                      "unanswered": len(s["asked"]), "failed": None}, s["last"]["seq"]))
+    rows.sort(key=lambda x: x[1], reverse=True)
+    return {"store": store, "silent_s": silent_s, "runs": [row for row, _ in rows]}
 
 
 def account(cfg, run_id, silent_s=SILENT_S, tenant=None, log_vkey=None, calls=CALLS, content=None):
-    """The account of run `run_id` (what --json prints). `content(run_id, records)`: the retained arguments of those
-    decisions ({run_seq: args}), view.dev_content_source's, as tracekit report reads them; None reads none. Raises
-    LookupError when no run, or more than one tenant's, has that id."""
-    r, cp, size, root, tmp, trust = _open(cfg, log_vkey)
-    try:
+    """The account of run `run_id` (what --json prints), its records checked by report.verify_store. `content(run_id,
+    records)`: the retained arguments of those decisions ({run_seq: args}), view.dev_content_source's, as tracekit
+    report reads them; None reads none. Raises LookupError when no run, or more than one tenant's, has that id. A run
+    that fails its check, or whose check can't run, has only its verdict and why: nothing it says of itself."""
+    vkeys, _ = view.store_trust(cfg, log_vkey)
+    seen = {}
+
+    def select(r, size, problem, edited):
         keys = sorted(k for k in r.runs
                       if k[1] == run_id and k[1] != SIGNER_RUN[1] and (tenant is None or k[0] == tenant))
         if not keys:
@@ -201,33 +190,31 @@ def account(cfg, run_id, silent_s=SILENT_S, tenant=None, log_vkey=None, calls=CA
             raise LookupError(f"run {run_id} is in more than one tenant ({', '.join(k[0] for k in keys)}): "
                               "pass --tenant")
         key = keys[0]
-        problem, edited, _, _ = report._check_store(r, size, root)
-        states, newest_seq, newest, end = _scan(r)
-        s = states[key]
-        kind, silence, active, closed = _ending(s, newest_seq, newest, silent_s)
         seqs = r.runs[key]["seqs"]
         covered = bisect.bisect_left(seqs, size)
-        out = {"tenant": key[0], "run_id": key[1], "agent": _agent(s["first"]), "ending": kind, "silent_s": silence,
-               "last_ts": active.get("ts"), "closed_ts": closed,
-               "how": _how(kind, silence, active, closed, end > s["last"]["seq"]),
-               "records": len(seqs), "covered": covered, "checkpoint": size, "verdict": None, "detail": None}
+        row = {"tenant": key[0], "run_id": key[1], "records": len(seqs), "covered": covered, "checkpoint": size}
         why = edited.get(key) or problem
-        records = []
         if why:
-            out.update(verdict="failed", detail=why)
-        elif covered:
-            rep, code, _, records = view.check(r, *key, cp[1], trust)
-            out.update(verdict="failed", detail=report._failed(rep)) if code else \
-                out.update(verdict="verified", detail=rep.assurance.split(";")[0])
-        else:
-            out.update(verdict="pending", detail="no checkpoint covers its records yet")
-        if out["verdict"] == "failed":
-            return out
-        tail = list(r.iter_run(*key))[len(records):]   # recorded after the newest checkpoint: never said as verified
-    finally:
-        r.close()
-        tmp.cleanup()
-    out.update(_details(key, records + tail, size, calls, content))
+            row.update(verdict="failed", detail=why)
+            return [row], []
+        seen.update(key=key, size=size, scan=_scan(r), all=list(r.iter_run(*key)))
+        row.update(verdict="pending" if not covered else None,
+                   detail="no checkpoint covers its records yet" if not covered else None)
+        return [row], [(row, key, covered)] if covered else []
+
+    _, [out], verified = report.verify_store(cfg, vkeys, select)
+    if out["verdict"] in ("failed", "error"):   # one whose check can't run says nothing of itself either
+        out["verdict"] = "failed"
+        return out
+    key, size, (states, newest_seq, newest, end) = seen["key"], seen["size"], seen["scan"]
+    s = states[key]
+    kind, silence, active, closed = _ending(s, newest_seq, newest, silent_s)
+    rep, records = verified.get(key, (None, []))
+    tail = seen["all"][len(records):]   # recorded after the newest checkpoint: never said as verified
+    out = {"tenant": key[0], "run_id": key[1], "agent": _agent(s["first"]), "ending": kind, "silent_s": silence,
+           "last_ts": active.get("ts"), "closed_ts": closed,
+           "how": _how(kind, silence, active, closed, end > s["last"]["seq"]), **out}
+    out.update(_details(key, records + tail, size, calls, content, rep or UNCHECKED, out["verdict"]))
     return out
 
 
@@ -236,54 +223,41 @@ def _named(tool, args):
     return report.call_text(tool, args) if args is not None else one_line(tool or "?")
 
 
-def _details(key, records, size, calls, content):
-    """The account's lines from the run's `records` (those the checkpoint of `size` records covers, then the rest)."""
-    decided, by_id, by_tool_call = {}, {}, {}
-    asked, gaps = {}, {}
+def _details(key, records, size, calls, content, rep, verdict):
+    """The account's lines from the run's `records` (those the checkpoint of `size` records covers, then the rest).
+    What each hold came to and the gaps are view.review's, from report `rep`; what review doesn't give is matched here:
+    each decision's result, and the files the hook reported for its call."""
+    outcomes = {}
+    rv = view.review(records, rep, verdict, outcomes)
+    decided, by_id, by_tool_call, requested = {}, {}, {}, {}
     for x in records:
         e, d = x["event"], x["event"].get("data") or {}
-        t, mine = e["type"], e["seq"] < size
+        t = e["type"]
         if t == "policy.decision":
             c = decided[e["run_seq"]] = {"run_seq": e["run_seq"], "tool": d.get("tool"),
                                          "tool_call_id": d.get("tool_use_id") or e.get("tool_call_id"),
-                                         "decision": d.get("decision"), "ts": e.get("ts"), "verified": mine,
-                                         "result": False, "files": 0, "hold": None, "record": x}
+                                         "decision": d.get("decision"), "ts": e.get("ts"), "verified": e["seq"] < size,
+                                         "result": False, "files": 0, "hold": outcomes.get(e["run_seq"]),
+                                         "record": x}
             by_id[d.get("decision_id")] = c
             by_tool_call[c["tool_call_id"]] = c
         elif t == "tool.result" and d.get("decision_id") in by_id:
             by_id[d["decision_id"]]["result"] = True
-        elif t == "approval.request":
-            asked[d.get("approval_id")] = (d.get("binding") or {}).get("tool_call_id") or e.get("tool_call_id")
-        elif t == "approval" and d.get("approval_id") in asked:
-            c = by_tool_call.get(asked.pop(d["approval_id"]))
-            if c:
-                c["hold"] = {"approve": "approved", "reject": "rejected"}.get(d.get("decision"), d.get("decision"))
-        elif t in ENDED and d.get("approval_id") in asked:
-            c = by_tool_call.get(asked.pop(d["approval_id"]))
-            if c:
-                c["hold"] = t.split(".")[1]
+        elif t == "approval.request":   # which approval a hold's call waited on, to name it
+            requested[(d.get("binding") or {}).get("tool_call_id") or e.get("tool_call_id")] = d.get("approval_id")
         elif t == "ext" and d.get("name") == "workspace.effect" and isinstance(d.get("changes"), list):
             c = by_tool_call.get(e.get("tool_call_id"))
             if c:
                 c["files"] += sum(isinstance(ch, dict) and ch.get("op") in ("created", "modified", "deleted")
                                   for ch in d["changes"])
-        if t == "capture.gap" or t.startswith("reconcile."):
-            kind = d.get("kind") or t
-            gaps.setdefault(kind, {"n": 0, "words": view.GAP_WORDS.get(kind, kind)})["n"] += 1
     last = [decided[k] for k in sorted(decided)][-calls:] if calls else []
+    held = [decided[k] for k in sorted(decided) if decided[k]["hold"] in UNANSWERED]
     args = {}
-    if content and last:
+    if content and (last or held):
         try:
-            args = content(key[1], [c["record"] for c in last])
+            args = content(key[1], [c["record"] for c in {id(c): c for c in last + held}.values()])
         except Exception:   # the vault's content doesn't open its record, or no signer to read it from: none shown
             args = {}
-    unanswered = []
-    for aid, tcid in asked.items():
-        c = by_tool_call.get(tcid)
-        if c:
-            c["hold"] = "not answered"
-        unanswered.append({"approval_id": aid, "tool_call_id": tcid,
-                           "call": c and _named(c["tool"], args.get(c["run_seq"])), "ts": c and c["ts"]})
     shown = []
     for c in last:
         shown.append({"call": _named(c["tool"], args.get(c["run_seq"])), "args": c["run_seq"] in args,
@@ -291,9 +265,13 @@ def _details(key, records, size, calls, content):
                       "decision": DECIDED.get(c["decision"], c["decision"]), "hold": c["hold"], "result": c["result"],
                       "files": c["files"], "ts": c["ts"], "verified": c["verified"]})
     ws = _extract_workspace(records, {})
-    return {"calls": shown, "calls_total": len(decided), "unanswered": unanswered,
+    return {"calls": shown, "calls_total": len(decided),
+            "unanswered": [{"approval_id": requested.get(c["tool_call_id"]), "tool_call_id": c["tool_call_id"],
+                            "call": _named(c["tool"], args.get(c["run_seq"])), "outcome": c["hold"], "ts": c["ts"]}
+                           for c in held],
             "files": {k: ws[k] for k in ("records", "created", "modified", "deleted", "total")},
-            "gaps": [{"kind": k, **v} for k, v in sorted(gaps.items())]}
+            "gaps": [{"kind": k, "n": n, "words": rv.get("gap_words", {}).get(k, k)}
+                     for k, n in sorted(rv["gaps"].items())]}
 
 
 def _call_line(c):
@@ -302,7 +280,7 @@ def _call_line(c):
         words.append("got a result")
     elif c["decision"] == "blocked":
         words.append("did not run")
-    elif c["hold"] in ("not answered", "rejected", "expired", "abandoned", "revoked"):
+    elif c["hold"] and not c["hold"].startswith(RAN):   # held, and never approved: the signer let it go no further
         words.append("no result: it never ran")
     else:
         words.append("no result recorded")
@@ -327,16 +305,18 @@ def text(rep, config=None, data_dir=None):
         lines.append(f"Runs that ended without finishing (silent for {_dur(rep['silent_s'])} or more, or closed by the "
                      "signer for being idle), newest first:")
         for x in rep["runs"]:
+            if x["failed"]:   # what a run that fails its check says of itself isn't read
+                lines.append(f"  {x['run_id']}: FAILED: {x['failed']}")
+                continue
             n = x["unanswered"]
             held = f" · {n} held call{'s' * (n != 1)} not answered" if n else ""
-            failed = f" · FAILED: {x['failed']}" if x["failed"] else ""
-            lines.append(f"  {x['agent']} {x['run_id']}: {x['how']}{held}{failed}")
+            lines.append(f"  {x['agent']} {x['run_id']}: {x['how']}{held}")
         lines.append(f"Each is named from the store; `tracekit postmortem RUN{flags}` checks a run's records and gives "
                      "its account.")
         return "\n".join(lines)
-    lines = [f"Run {rep['run_id']} ({rep['agent']}): {rep['how']}."]
     if rep["verdict"] == "failed":
-        return "\n".join(lines + [f"FAILED: {rep['detail']}. Its records aren't read: nothing here is verified."])
+        return f"Run {rep['run_id']}: FAILED: {rep['detail']}. Its records aren't read: nothing here is verified."
+    lines = [f"Run {rep['run_id']} ({rep['agent']}): {rep['how']}."]
     newer = rep["records"] - rep["covered"]
     if rep["verdict"] == "pending":
         lines.append(f"None of its {rep['records']} records is covered by a checkpoint yet, so all are shown as "
@@ -362,7 +342,7 @@ def text(rep, config=None, data_dir=None):
     lines.append("")
     if rep["unanswered"]:
         lines.append(f"Held calls nobody answered: {len(rep['unanswered'])}: " + "; ".join(
-            f"{u['call'] or u['tool_call_id']} (approval {u['approval_id']})" for u in rep["unanswered"]) + ".")
+            u["call"] + (f" (approval {u['approval_id']})" if u["approval_id"] else "") for u in rep["unanswered"]) + ".")
     else:
         lines.append("Held calls nobody answered: none.")
     f = rep["files"]

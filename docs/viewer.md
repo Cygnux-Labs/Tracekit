@@ -1108,6 +1108,65 @@ report is the operator's view of the operator's own store, so its verdicts are o
 laptop): to hand evidence to an auditor, export the runs that matter and have them verified with keys they pinned
 ([auditor guide](auditor-guide.md)). Its limits are in [limits](limits.md#weekly-report-tracekit-report).
 
+## A run that ended without finishing
+
+When an agent app crashes or is killed, its run stays open; after `idle_s` without a call (an hour by default) the
+signer closes it for being idle. `tracekit postmortem` (experimental) finds such runs and gives a plain account of
+one: when it went silent, what the agent was doing, which held call nobody answered, and what the record can and can't
+say.
+
+```bash
+tracekit postmortem                          # the dev signer's runs that ended without finishing, newest first
+tracekit postmortem --silent 30m             # list an open run once it has had no record for 30 min (default: 10m)
+tracekit postmortem RUN                      # one run's account
+tracekit postmortem RUN --data-dir ./data    # a signer data dir's store; --config signer.yaml for a configured one
+tracekit postmortem RUN --json               # the account as one JSON object
+```
+
+A run is listed when the signer closed it for being idle (the agent never closed it), or when it is still open and has
+had no record for `--silent`. That silence is read from the records alone: the time of the newest record in the log, of
+any run, the signer's own included, less the time of the run's last record: at least that long. The signer stamps both,
+so neither the hook's clock nor this machine's is read. A read of what was recorded isn't counted: the viewer,
+`tracekit report` and this command's own account each sign a `content.accessed` when they read a run's calls, and
+counting it would make a run seem quiet only since someone looked at it. When the run's last record is the newest in the
+log, reads apart, its silence isn't known from the records: the dev signer exits after 15 minutes without a call and
+writes nothing as it stops, so a run whose agent stopped is often the newest thing in the log. It is listed all the
+same, with *nothing newer is in the log: how long it has been silent isn't known from the records* (or *nothing newer is
+in the log but reads of what was recorded: …*). The command says how long a run was silent, never why: a long build or
+test run is quiet too.
+
+A run's account, from a scripted agent killed with `kill -9` while its test run had no result:
+
+```text
+Run e22be4644b49f465b2f2736d4c733b68 (claude-code): still open, last record at 2026-12-11 03:21 GMT; nothing newer is in the log but reads of what was recorded: how long it has been silent isn't known from the records.
+All 9 records verified (the signer's checkpoint of 11 records, at dev assurance).
+
+Its last 4 calls of 4, oldest first:
+  Read pager.py · allowed · got a result
+  Edit pager.py · allowed · got a result · the hook reported 1 file change
+  Bash git push origin main · held, not answered yet · no result: it never ran
+  Bash pytest -q tests/test_pager.py · allowed · no result recorded
+A call with no result recorded may have been running when the run went quiet, or its result never reached the signer; what it changed on disk, if anything, isn't in the record.
+
+Held calls nobody answered: 1: Bash git push origin main (approval apr-65088e04527f754820190082b7c355dc).
+Files the hook reported changed: 1 (1 modified), the hook's word, not checked against the disk.
+Gaps: none signed.
+
+Next: `tracekit export --v2 --dev --run e22be4644b49f465b2f2736d4c733b68` makes a bundle of it as it stands, for `tracekit verify` to check.
+```
+
+The account reads the store as `tracekit report` and `tracekit diff` do: every record is checked against the newest
+checkpoint, then the run's records that checkpoint covers are verified. A record after the checkpoint is shown as
+recorded, never as verified, and is marked *not yet covered by a checkpoint*; a run no checkpoint covers yet says none
+of its records is verified. A run with a record that fails its check gets no account: only FAILED and why, since nothing
+it says of itself can be relied on, and the list shows it the same way. What each held call came to is said in the
+viewer's words (*not answered yet*, *approved · ran*, *expired*, ...). A call with no result is named, not explained: it
+may have been running when the run went quiet, or its result never reached the signer. File changes are the hook's
+report (`workspace.effect`), not checked against the disk. With the dev store and its signer running, the last calls are
+named with their arguments from the content vault; each read is a signed `content.accessed` record, as with
+`tracekit report`. It reads the store without the signer's lock and never starts a signer. An operator summary, not
+evidence: `tracekit export --v2 --run RUN` makes the bundle an auditor verifies.
+
 ## Comparing two runs
 
 **(experimental)** `tracekit diff RUN_A RUN_B` compares two verified runs from the same v2 signer store side by side:
