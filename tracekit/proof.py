@@ -658,14 +658,19 @@ def _source_label(cfg, config, data_dir):
             "data-dir" if data_dir else "dev store")
 
 
+def _git_env():
+    return {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+
+
 def _run_cmd(argv, cwd=None, timeout=30):
-    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False, timeout=timeout)
+    env = _git_env() if (argv and argv[0] == "git") else None
+    return subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, check=False, timeout=timeout)
 
 
 def _git_bytes(args, cwd=None, stdin=None, timeout=30):
     return subprocess.run(
         ["git", "-c", "safe.bareRepository=explicit", *args],
-        cwd=cwd, input=stdin, capture_output=True, check=False, timeout=timeout,
+        cwd=cwd, input=stdin, env=_git_env(), capture_output=True, check=False, timeout=timeout,
     )
 
 
@@ -792,8 +797,9 @@ def _ignored(pr, paths):
     rest = [p for p in paths if p not in skip]
     if rest:
         try:
-            out = subprocess.run(["git", "check-ignore", "-z", "--stdin"], cwd=pr["cwd"], input="\0".join(rest) + "\0",
-                                 capture_output=True, text=True, check=False, timeout=30).stdout
+            out = subprocess.run(["git", "check-ignore", "-z", "--stdin"], cwd=pr["cwd"], env=_git_env(),
+                                 input="\0".join(rest) + "\0", capture_output=True, text=True, check=False,
+                                 timeout=30).stdout
             skip |= {p for p in out.split("\0") if p}
         except (OSError, subprocess.TimeoutExpired):
             pass
@@ -2298,14 +2304,25 @@ def build_from_note(trust, commits, notes_ref=None, repo_dir=None, pr_body=None)
             f"`tracekit proof --commits ... --note-out` or configure `notes.rewriteRef`)",
             full_ref, head, pr,
         )
+    if not _HEX_SHA.fullmatch(blob_oid):
+        return _note_failed_doc(f"cannot inspect note object for commit {head[:12]}", full_ref, head, pr)
 
     try:
-        sized = _git_bytes(["cat-file", "-s", blob_oid], cwd=repo_dir)
-        size = int(sized.stdout.decode("utf-8", "replace").strip()) if sized.returncode == 0 else -1
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+        checked = _git_bytes(
+            ["cat-file", "--batch-check=%(objecttype) %(objectsize)"],
+            cwd=repo_dir,
+            stdin=f"{blob_oid}\n".encode("ascii"),
+        )
+    except (OSError, subprocess.TimeoutExpired):
         return _note_failed_doc(f"cannot read note object size for commit {head[:12]}", full_ref, head, pr)
-    if size < 0:
+    if checked.returncode != 0:
         return _note_failed_doc(f"cannot inspect note object for commit {head[:12]}", full_ref, head, pr)
+    parts = checked.stdout.decode("utf-8", "replace").strip().split()
+    if len(parts) == 2 and parts[1] == "missing":
+        return _note_failed_doc(f"note object for commit {head[:12]} is not in this clone", full_ref, head, pr)
+    if len(parts) != 2 or parts[0] != "blob" or not parts[1].isdigit():
+        return _note_failed_doc(f"cannot inspect note object for commit {head[:12]}", full_ref, head, pr)
+    size = int(parts[1])
     if size > MAX_NOTE_READ_BYTES:
         return _note_failed_doc(
             f"note on commit {head[:12]} is {size:,} bytes, over the {MAX_NOTE_READ_BYTES // (1024 * 1024)} MiB limit",
@@ -2449,8 +2466,8 @@ def _blob(pr, commit, rel):
             elif not tree.stdout.strip():
                 cache[commit, rel] = None
             else:
-                blob = subprocess.run(["git", "show", f"{commit}:{rel}"], cwd=pr["cwd"], capture_output=True,
-                                      check=False, timeout=30)
+                blob = subprocess.run(["git", "show", f"{commit}:{rel}"], cwd=pr["cwd"], env=_git_env(),
+                                      capture_output=True, check=False, timeout=30)
                 cache[commit, rel] = blob.stdout if blob.returncode == 0 else "?"
         except (OSError, subprocess.TimeoutExpired):
             cache[commit, rel] = "?"

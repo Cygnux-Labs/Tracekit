@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import pathlib
 import re
 import shlex
 import shutil
@@ -4045,6 +4046,152 @@ class ProofCommitMatchingInputTests(unittest.TestCase):
                     self.assertFalse(proof._has_git_commit("git commit --dry-run"))
             finally:
                 proof._git_commit_scopes.cache_clear()
+
+
+def _git_version():
+    proc = subprocess.run(["git", "--version"], capture_output=True, text=True, check=False)
+    m = re.search(r"(\d+)\.(\d+)", proc.stdout or "")
+    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+
+class ProofGitNoLazyFetchTests(unittest.TestCase):
+    """Verify `tracekit proof --note` and local git readers never trigger partial-clone lazy fetches."""
+
+    def test_git_invocations_set_no_lazy_fetch_and_missing_note_blob_fails_closed(self):
+        head = "a" * 40
+        note_blob = "b" * 40
+        seen = []
+
+        def fake_run(cmd, **kwargs):
+            seen.append((cmd, kwargs.get("env") or {}, kwargs.get("input")))
+            text_mode = kwargs.get("text", False)
+            out = lambda s: s if text_mode else s.encode("utf-8")
+            if "check-ref-format" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, out(""), out(""))
+            if "--show-object-format" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, out("sha1\n"), out(""))
+            if "rev-list" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, out(f"{head}\n"), out(""))
+            if "diff-tree" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, out("app.py\n"), out(""))
+            if "show" in cmd and "-s" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, out("1700000000\n"), out(""))
+            if "--show-toplevel" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, out("/tmp/repo\n"), out(""))
+            if "rev-parse" in cmd and "--verify" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, out("c" * 40 + "\n"), out(""))
+            if "notes" in cmd and "list" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, out(f"{note_blob}\n"), out(""))
+            if "cat-file" in cmd and "--batch-check=%(objecttype) %(objectsize)" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, out(f"{note_blob} missing\n"), out(""))
+            raise AssertionError(f"unexpected git invocation: {cmd}")
+
+        with mock.patch.object(proof.subprocess, "run", side_effect=fake_run):
+            doc = proof.build_from_note(
+                "unused-trust.json", commits=[head], notes_ref="refs/notes/tracekit", repo_dir=".",
+            )
+
+        self.assertEqual(doc["runs"][0]["verdict"], "failed")
+        self.assertEqual(doc["runs"][0]["run_id"], "note")
+        self.assertIn("note not backed by a verified run", doc["runs"][0]["failure"])
+        self.assertIn("not in this clone", doc["runs"][0]["failure"])
+        self.assertEqual([(x["id"], x["status"]) for x in doc["findings"]], [("record", "missing")])
+        self.assertTrue(proof.failing(doc, "never"))
+        self.assertTrue(seen)
+        for cmd, env, _ in seen:
+            self.assertEqual(env.get("GIT_NO_LAZY_FETCH"), "1", f"missing GIT_NO_LAZY_FETCH=1 on {cmd}")
+        note_cmds = [cmd for cmd, _, _ in seen if any(
+            tok in cmd for tok in ("check-ref-format", "--verify", "notes", "cat-file")
+        )]
+        self.assertEqual(len(note_cmds), 4)
+        for cmd in note_cmds:
+            self.assertEqual(cmd[:3], ["git", "-c", "safe.bareRepository=explicit"], f"missing bare guard on {cmd}")
+
+    def test_non_blob_note_object_and_missing_blob_read_fail_closed(self):
+        head = "a" * 40
+        note_oid = "d" * 40
+
+        def fake_run(cmd, **kwargs):
+            text_mode = kwargs.get("text", False)
+            out = lambda s: s if text_mode else s.encode("utf-8")
+            if "check-ref-format" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, out(""), out(""))
+            if "--show-object-format" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, out("sha1\n"), out(""))
+            if "rev-list" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, out(f"{head}\n"), out(""))
+            if "diff-tree" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, out("app.py\n"), out(""))
+            if "show" in cmd and "-s" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, out("1700000000\n"), out(""))
+            if "--show-toplevel" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, out("/tmp/repo\n"), out(""))
+            if "rev-parse" in cmd and "--verify" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, out("c" * 40 + "\n"), out(""))
+            if "notes" in cmd and "list" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, out(f"{note_oid}\n"), out(""))
+            if "cat-file" in cmd and "--batch-check=%(objecttype) %(objectsize)" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, out("tree 128\n"), out(""))
+            if "ls-tree" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, out("100644 blob " + note_oid + "\tapp.py\n"), out(""))
+            if "show" in cmd and f"{head}:app.py" in cmd:
+                self.assertEqual((kwargs.get("env") or {}).get("GIT_NO_LAZY_FETCH"), "1")
+                return subprocess.CompletedProcess(cmd, 128, b"", b"missing blob")
+            raise AssertionError(f"unexpected git invocation: {cmd}")
+
+        with mock.patch.object(proof.subprocess, "run", side_effect=fake_run):
+            doc = proof.build_from_note(
+                "unused-trust.json", commits=[head], notes_ref="refs/notes/tracekit", repo_dir=".",
+            )
+            blob = proof._blob({"cwd": "."}, head, "app.py")
+
+        self.assertEqual(doc["runs"][0]["verdict"], "failed")
+        self.assertIn("cannot inspect note object", doc["runs"][0]["failure"])
+        self.assertEqual(blob, "?")
+
+    @unittest.skipUnless(_git_version() >= (2, 44), "GIT_NO_LAZY_FETCH requires git >= 2.44")
+    def test_partial_clone_does_not_lazy_fetch_note_blob(self):
+        def run_git(args, cwd, stdin=None):
+            return subprocess.run(
+                ["git", *args], cwd=cwd, input=stdin, capture_output=True, check=True, timeout=30,
+            )
+
+        with tempfile.TemporaryDirectory(prefix="tk-proof-partial-") as tmp:
+            src = os.path.join(tmp, "src")
+            dst = os.path.join(tmp, "dst")
+            os.makedirs(src, exist_ok=True)
+            run_git(["init", "-q"], cwd=src)
+            run_git(["config", "user.name", "Test User"], cwd=src)
+            run_git(["config", "user.email", "test@example.com"], cwd=src)
+            run_git(["config", "commit.gpgsign", "false"], cwd=src)
+            run_git(["config", "uploadpack.allowFilter", "true"], cwd=src)
+
+            with open(os.path.join(src, "app.py"), "w", encoding="utf-8") as f:
+                f.write("x = 1\n")
+            run_git(["add", "app.py"], cwd=src)
+            run_git(["commit", "-q", "-m", "initial"], cwd=src)
+            head = run_git(["rev-parse", "HEAD"], cwd=src).stdout.decode("ascii").strip()
+
+            blob_oid = run_git(
+                ["hash-object", "-w", "--stdin"], cwd=src, stdin=b'{"format":"tracekit.proof.note.v1"}\n',
+            ).stdout.decode("ascii").strip()
+            run_git(["notes", "--ref=refs/notes/tracekit", "add", "-C", blob_oid, head], cwd=src)
+
+            src_url = pathlib.Path(src).resolve().as_uri()
+            run_git(["clone", "-q", "--filter=blob:none", "--no-checkout", src_url, dst], cwd=tmp)
+            run_git(["fetch", "-q", "--filter=blob:none", "origin", "refs/notes/tracekit:refs/notes/tracekit"], cwd=dst)
+
+            pack_dir = os.path.join(dst, ".git", "objects", "pack")
+            packs_before = sorted(os.listdir(pack_dir)) if os.path.isdir(pack_dir) else []
+            doc = proof.build_from_note(os.path.join(tmp, "unused-trust.json"), commits=[head], repo_dir=dst)
+            packs_after = sorted(os.listdir(pack_dir)) if os.path.isdir(pack_dir) else []
+
+            self.assertEqual(packs_after, packs_before, "proof --note must not lazy-fetch promisor packs")
+            self.assertEqual(doc["runs"][0]["verdict"], "failed")
+            self.assertEqual(doc["runs"][0]["run_id"], "note")
+            self.assertIn("note not backed by a verified run", doc["runs"][0]["failure"])
+            self.assertIn("not in this clone", doc["runs"][0]["failure"])
+            self.assertTrue(proof.failing(doc, "never"))
 
 
 class ProofDocsTests(unittest.TestCase):
