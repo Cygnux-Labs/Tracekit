@@ -968,7 +968,8 @@ that isn't Tracekit's. Pi loads it at its next start (or `/reload`).
 The extension handles Pi's `tool_call` without blocking Pi's event loop: it runs
 `python -I -m tracekit.integrations.harness_hooks pi tool_call`, returns `{block: true, reason}` unless the hook exits
 0, and blocks on any error or after 600 s (Pi also blocks a call whose handler throws). It tells the hook to wait for a
-held call's approval (`TRACEKIT_APPROVAL_WAIT`), and Pi waits with it; answer it with `tracekit approvals approve`.
+held call's approval (`TRACEKIT_APPROVAL_WAIT`), and Pi waits with it, showing nothing meanwhile: `tracekit approvals
+list` names the held call, and `tracekit approvals approve` answers it.
 `tool_result`, `input`, `session_start` and `session_shutdown` are recorded; a hook that fails on one of them shows a
 warning in Pi and never stops it.
 

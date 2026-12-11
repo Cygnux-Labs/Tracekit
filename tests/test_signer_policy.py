@@ -3668,6 +3668,28 @@ class CodingPack(unittest.TestCase):
                 with self.subTest(pack=pack, engine=engine, command=command):
                     self.assertFalse(rules & set(svc.evaluate(e, tool, {"command": command})[0]["rule_ids"]))
 
+    def test_pi_session_files_are_transcripts_in_every_pack(self):
+        # Pi's session file is the transcript Tracekit hashes for its run: a write or delete of one, or of the home
+        # folder holding them, is denied as Codex's .codex/sessions is (TK-D008, TK-D009); reading them is not
+        denied = [("Bash", {"command": c}, "TK-D008") for c in (
+            "rm -rf ~/.pi", "rm -rf ~/.pi/agent", "rm -rf ~/.p*", "echo x > ~/.pi/agent/sessions/a.jsonl",
+            "rm -r ~/.pi/agent/sessions", "sed -i s/a/b/ ~/.pi/agent/sessions/--w--/s.jsonl")]
+        denied += [("Write", {"file_path": "/home/u/.pi/agent/sessions/--w--/s.jsonl", "content": "x"}, "TK-D009"),
+                   ("Edit", {"file_path": r"C:\Users\u\.pi\agent\sessions\s.jsonl"}, "TK-D009")]
+        kept = [("Bash", {"command": c}) for c in (
+            "cat ~/.pi/agent/sessions/s.jsonl", "ls ~/.pi/agent/sessions", "grep -r x ~/.pi/agent/sessions",
+            "rm -rf ~/.pip", "rm -rf ~/.pi-old", "rm ~/.pi/agent/settings.json", "rm -rf .pi")]
+        kept += [("Read", {"file_path": "/home/u/.pi/agent/sessions/s.jsonl"}),
+                 ("Write", {"file_path": "/repo/.pi/agent/sessionsx/a", "content": "x"})]
+        for pack, engine, e in self.every_pack():
+            for tool, args, rule in denied:
+                with self.subTest(pack=pack, engine=engine, args=str(args)[:60]):
+                    d = svc.evaluate(e, tool, args)[0]
+                    self.assertEqual((d["verdict"], rule in d["rule_ids"]), ("deny", True), d)
+            for tool, args in kept:
+                with self.subTest(pack=pack, engine=engine, args=str(args)[:60]):
+                    self.assertFalse({"TK-D008", "TK-D009"} & set(svc.evaluate(e, tool, args)[0]["rule_ids"]))
+
     def test_every_agent_is_in_each_list_that_names_the_agents(self):
         # #1420's third review: the lists that name each agent's folder or CLI, so the next agent added to one isn't
         # missed in another. Each folder TK-F015 holds whole is in the PowerShell rules' (TK-A088 to TK-A092, as

@@ -6950,7 +6950,7 @@ def _bases(commands, where, work):
 # a component of one of Tracekit's paths (TK-D007's) that a pattern in a word may stand for: `trace?it`, `*`
 _COMPONENTS = ("tracekit", "Application Support", "Library", "tracekit-signer", ".tracekit-signer", ".tracekit-client",
                ".local", "share", "lib", "data", "keys", "run", "site-packages", "dist-packages",
-               ".claude", ".codex", ".gemini")   # (and TK-D008's agents' folders under ~: _effects)
+               ".claude", ".codex", ".gemini", ".pi")   # (and TK-D008's agents' folders under ~: _effects)
 
 
 # the component of a Tracekit path a bare pattern under each of these stands for (`Application Support/*`)

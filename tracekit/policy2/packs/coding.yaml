@@ -212,15 +212,16 @@ deny:
     class: shell
     field: effects
     # each file a command writes or deletes, as TK-F015 reads them, so a listing, a read or text that names the
-    # folders isn't held: one in Claude Code's, Codex's or Gemini CLI's transcript folder, OpenCode's sessions (its
-    # data folder's opencode*.db, and storage/ before it), or a delete of a home folder holding them (~/.claude,
+    # folders isn't held: one in Claude Code's, Codex's, Gemini CLI's or Pi's (.pi/agent/sessions) transcript folder,
+    # OpenCode's sessions (its
+    # data folder's opencode*.db, and storage/ before it), or a delete of a home folder holding them (~/.claude, ~/.pi,
     # ~/.local/share; a home is ~, $HOME or an absolute /home/<u>, /Users/<u> or /root, so a project's .claude, or a
     # repo's build/home/u/.claude, isn't one). MAY_WRITE: any word, herestring or heredoc on a line whose writer gets
     # its files at run time (xargs rm, rm "$f") or in code it runs (docker exec c sh -c, perl -e, osascript, at from a
     # pipe), or whose commands the parser can't read (| sh, fish -c) with a writer's name or > in it, and a link ln or
     # cp -s/-l makes; a script the line writes, then runs, is read as that inline code, and may write each word the run
     # gives it. Anchored and lazy, so the fallback engine stays linear
-    pattern: '^(?:WRITE_TARGET|DELETE_TARGET|MAY_WRITE):[\w\W]*?(?:\.claude[/\\]projects|\.codex[/\\]sessions|\.gemini[/\\]tmp|(?:\.local[/\\]share|XDG_DATA_HOME\}?)[/\\](?:opencode|kilo)[/\\](?:storage(?:[/\\]|$)|(?:opencode|kilo)[^/\\]*\.db))|^DELETE_TARGET:(?:(?:~|\$\{?HOME\}?|(?:[a-z]:)?[/\\]+(?:private[/\\]+)?(?:var[/\\]+)?(?:(?:home|users)[/\\]+[^/\\]+|root))[/\\]+(?:\.claude|\.codex|\.gemini|\.local(?:[/\\]share(?:[/\\](?:opencode|kilo))?)?)|\$\{?XDG_DATA_HOME\}?(?:[/\\](?:opencode|kilo))?)[/\\]*\*?$'
+    pattern: '^(?:WRITE_TARGET|DELETE_TARGET|MAY_WRITE):[\w\W]*?(?:\.claude[/\\]projects|\.codex[/\\]sessions|\.pi[/\\]agent[/\\]sessions|\.gemini[/\\]tmp|(?:\.local[/\\]share|XDG_DATA_HOME\}?)[/\\](?:opencode|kilo)[/\\](?:storage(?:[/\\]|$)|(?:opencode|kilo)[^/\\]*\.db))|^DELETE_TARGET:(?:(?:~|\$\{?HOME\}?|(?:[a-z]:)?[/\\]+(?:private[/\\]+)?(?:var[/\\]+)?(?:(?:home|users)[/\\]+[^/\\]+|root))[/\\]+(?:\.claude|\.codex|\.gemini|\.pi(?:[/\\]+agent)?|\.local(?:[/\\]share(?:[/\\](?:opencode|kilo))?)?)|\$\{?XDG_DATA_HOME\}?(?:[/\\](?:opencode|kilo))?)[/\\]*\*?$'
     # not Claude Code's memory notes beside its transcripts (a .md file directly in a project's memory/, as TK-D009
     # reads them), which the agent writes and deletes; a link made there (MAY_WRITE) is still held
     unless: '^(?:WRITE_TARGET|DELETE_TARGET):(?:[\w\W]*?[/\\])?\.claude[/\\]projects[/\\][^/\\]+[/\\]memory[/\\][^/\\]+\.md$'
@@ -242,7 +243,7 @@ deny:
     class: fs
     tool: Write|Edit|MultiEdit|NotebookEdit
     field: path
-    pattern: '(^|/)(\.claude/projects|\.codex/sessions|\.gemini/tmp|\.config/(opencode|kilo)|\.local/share/(opencode|kilo)/storage)/|(^|/)\.local/share/(opencode|kilo)/(opencode|kilo)[^/]*\.db'
+    pattern: '(^|/)(\.claude/projects|\.codex/sessions|\.pi/agent/sessions|\.gemini/tmp|\.config/(opencode|kilo)|\.local/share/(opencode|kilo)/storage)/|(^|/)\.local/share/(opencode|kilo)/(opencode|kilo)[^/]*\.db'
     # Claude Code keeps the agent's own memory notes beside its transcripts: those it may write
     unless: '(^|/)\.claude/projects/[^/]+/memory/[^/]+\.md$'
     reason: writing to the agent harness's transcripts
