@@ -1651,7 +1651,7 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                 {"by": link["by"], "strength": "strong", "why": _packet_link(graded, pr)["why"]})
     doc["link"] = link
     doc["findings"] = _grade(graded, [r for r in results if r["verdict"] != "verified"], pr, link, pr_body=pr_body)
-    doc["outside_evidence"] = outside_git.read_commits(pr["shas"], cwd=pr["cwd"]) if pr else []
+    _attach_outside_evidence(doc, pr)
     if inputs is not None:
         inputs.extend(graded)
     return doc
@@ -1928,7 +1928,7 @@ def build_from_packet(packet_dir, trust, commits=(), repo_dir=None, pr_body=None
         notes.append(why or f"{PACKET_CARD} is not a card")
     # Reviewer mode reads outside git records directly from the checked-out commits, never from proof.json.
     if pr and all(r["verdict"] == "verified" for r in doc["runs"]):
-        doc["outside_evidence"] = outside_git.read_commits(pr["shas"], cwd=pr["cwd"])
+        _attach_outside_evidence(doc, pr)
     return doc
 
 
@@ -2345,11 +2345,21 @@ def build_from_note(trust, commits, notes_ref=None, repo_dir=None, pr_body=None)
     return doc
 
 
+def _attach_outside_evidence(doc, pr):
+    """Attach capped local outside git records (never graded) to `doc`, recording any omitted commits."""
+    recs, omitted = outside_git.read_commits_capped(pr["shas"], cwd=pr["cwd"]) if pr else ([], 0)
+    doc["outside_evidence"] = recs
+    if omitted:
+        doc["outside_evidence_omitted_commits"] = omitted
+    else:
+        doc.pop("outside_evidence_omitted_commits", None)
+
+
 def build_no_runs(commits=(), repo_dir=None, pr_body=None):
     """Opt-in reviewer-side 0-run card (no packet given): lists all seven findings, with the six run-backed findings
     inconclusive ("no packet given") and Declaration graded from `--commits` trailers and/or `--pr-body-file`."""
     pr = _resolve_commits(commits=commits, cwd=repo_dir)[3] if commits else None
-    return {
+    doc = {
         "marker": MARKER,
         "source": "no-runs",
         "trust": None,
@@ -2358,8 +2368,9 @@ def build_no_runs(commits=(), repo_dir=None, pr_body=None):
         "runs": [],
         "link": None,
         "findings": _grade_no_runs(pr, pr_body),
-        "outside_evidence": outside_git.read_commits(pr["shas"], cwd=pr["cwd"]) if pr else [],
     }
+    _attach_outside_evidence(doc, pr)
+    return doc
 
 
 def _ci_would_fail(card):
@@ -3266,8 +3277,7 @@ def _render_doc(doc, all_runs=None, dropped_runs=0):
         head += "\n\n" + note
     if any(r["verdict"] != "verified" for r in doc["runs"]) or not doc.get("findings"):
         return "\n\n".join(x for x in (head, rest, _packet_block(doc)) if x)   # a FAILED card says what in the packet did it
-    outside = outside_git.markdown_block(doc.get("outside_evidence") or ())
-    return "\n\n".join(x for x in (head, _findings_block(doc), _packet_block(doc), rest, outside) if x)
+    return "\n\n".join(x for x in (head, _findings_block(doc), _packet_block(doc), rest) if x)
 
 
 def _packet_block(doc):
@@ -3321,11 +3331,26 @@ def _render_runs(doc, all_runs, dropped_runs):
     return "\n".join(lines)
 
 
+def _append_outside_block(md, doc):
+    """Append unsigned outside git records strictly within the remaining space under `MAX_COMMENT_CHARS`."""
+    if any(r["verdict"] != "verified" for r in doc["runs"]) or not doc.get("findings"):
+        return md
+    remaining = MAX_COMMENT_CHARS - len(md) - 2
+    if remaining <= 0:
+        return md
+    outside = outside_git.markdown_block(
+        doc.get("outside_evidence") or (),
+        max_chars=remaining,
+        omitted_commits=int(doc.get("outside_evidence_omitted_commits") or 0),
+    )
+    return f"{md}\n\n{outside}" if outside else md
+
+
 def markdown(doc):
     """Render the build() dict as GitHub-flavoured Markdown within GitHub's 65,536-character comment limit."""
     md = _render_doc(doc)
     if len(md) <= MAX_COMMENT_CHARS:
-        return md
+        return _append_outside_block(md, doc)
 
     # Fit within MAX_COMMENT_CHARS by dropping whole runs/commands rather than cutting risky lines.
     all_runs = doc["runs"]
@@ -3383,7 +3408,7 @@ def markdown(doc):
         else:
             g["commands"].pop()
             g["omitted"] += 1
-    return cur
+    return _append_outside_block(cur, doc)
 
 
 def main(argv=None):

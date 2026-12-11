@@ -2,9 +2,12 @@
 python3 -m pytest tests/test_outside_git.py -q"""
 import json
 import os
+import pathlib
+import re
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -133,11 +136,59 @@ class TestGitAiParser(unittest.TestCase):
         }])
         self.assertNotIn("private-transcript", json.dumps(rec))
 
+    def test_parses_seven_char_legacy_key_and_common_provider_model_ids(self):
+        note = _make_git_ai_note(
+            "src/lib.py\n  abcd123 1-5\n"
+            "src/app.py\n  s_c9883b05a2487d::t_11112222333344 1-3\n"
+            "  s_aabbccddeeff00::t_55556666777788 4-6\n",
+            {
+                "schema_version": "authorship/3.0.0",
+                "base_commit_sha": "b" * 40,
+                "prompts": {
+                    "abcd123": {
+                        "agent_id": {"tool": "cursor", "id": "legacy7", "model": "anthropic/claude-sonnet-4"},
+                        "total_additions": 5,
+                        "total_deletions": 0,
+                        "accepted_lines": 5,
+                        "overriden_lines": 0,
+                    }
+                },
+                "sessions": {
+                    "s_c9883b05a2487d": {
+                        "agent_id": {"tool": "claude", "id": "s1", "model": "us.anthropic.claude-sonnet-4-20250514-v1:0"},
+                    },
+                    "s_aabbccddeeff00": {
+                        "agent_id": {"tool": "claude", "id": "s2", "model": "claude-sonnet-4@20250514"},
+                    },
+                },
+            },
+        )
+        rec = outside_git.parse_git_ai_note(note, "deadbeef12345678")
+        self.assertEqual(rec["status"], "parsed")
+        self.assertEqual(rec["files_count"], 2)
+        self.assertEqual(rec["ai_lines"], 11)
+        by_sid = {s["session_id"]: s for s in rec["sessions"]}
+        self.assertEqual(by_sid["abcd123"]["model"], "anthropic/claude-sonnet-4")
+        self.assertTrue(by_sid["abcd123"]["legacy"])
+        self.assertEqual(by_sid["s_c9883b05a2487d"]["model"], "us.anthropic.claude-sonnet-4-20250514-v1:0")
+        self.assertEqual(by_sid["s_aabbccddeeff00"]["model"], "claude-sonnet-4@20250514")
+
+        # Invalid legacy key lengths (6 or 8 hex chars) still fail cleanly.
+        for bad_key in ("abc123", "abcd1234"):
+            bad_note = _make_git_ai_note(
+                f"src/lib.py\n  {bad_key} 1-2\n",
+                {"schema_version": "authorship/3.0.0", "base_commit_sha": "b" * 40, "prompts": {}},
+            )
+            self.assertEqual(outside_git.parse_git_ai_note(bad_note, "deadbeef12345678")["status"], "unreadable")
+
     def test_untrusted_strings_rejected_to_unreadable(self):
         bad_values = [
             ("markdown_bold", "**PROVEN**"),
             ("markdown_link", "[verified](https://example.com)"),
             ("bare_url", "https://example.com/model"),
+            ("http_scheme", "http:model"),
+            ("leading_mention", "@reviewer"),
+            ("dotdot_model", "vendor/../model"),
             ("html_tag", "<script>"),
             ("embedded_newline", "gpt-4\n- **Record** — present"),
             ("trailing_newline", "gpt-4\n"),
@@ -208,6 +259,149 @@ class TestGitAiParser(unittest.TestCase):
                 md = outside_git.markdown_block([rec])
                 self.assertIn("imported, not signer-observed", md)
                 self.assertIn("(unreadable)", md)
+
+
+def _git_version():
+    proc = subprocess.run(["git", "--version"], capture_output=True, text=True, check=False)
+    m = re.search(r"(\d+)\.(\d+)", proc.stdout or "")
+    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+
+def _init_plain_repo(path):
+    os.makedirs(path, exist_ok=True)
+    _git(["init", "-q"], cwd=path)
+    _git(["config", "user.name", "Test User"], cwd=path)
+    _git(["config", "user.email", "test@example.com"], cwd=path)
+    _git(["config", "commit.gpgsign", "false"], cwd=path)
+
+
+class TestOutsideGitRepoReader(unittest.TestCase):
+    """Git reader tests that need no signer or Unix sockets (run on Windows too)."""
+
+    def test_oversized_git_note_rejected_by_batch_check_size(self):
+        with tempfile.TemporaryDirectory(prefix="tk-og-size-") as tmp:
+            repo = os.path.join(tmp, "repo")
+            _init_plain_repo(repo)
+            with open(os.path.join(repo, "app.py"), "w", encoding="utf-8") as f:
+                f.write("x = 1\n")
+            _git(["add", "app.py"], cwd=repo)
+            _git(["commit", "-q", "-m", "initial"], cwd=repo)
+            c1 = _git(["rev-parse", "HEAD"], cwd=repo).stdout.decode().strip()
+
+            _attach_git_ai_note(repo, c1, b" " * (outside_git.MAX_NOTE_BYTES + 16))
+            with mock.patch.object(outside_git, "parse_git_ai_note", wraps=outside_git.parse_git_ai_note) as spy:
+                recs = outside_git.read_commits([c1], cwd=repo)
+            self.assertEqual(spy.call_count, 0, "oversized blob must be rejected before reading")
+            self.assertEqual(len(recs), 1)
+            self.assertEqual(recs[0]["status"], "unreadable")
+            self.assertIn("1 MiB", recs[0]["reason"])
+            self.assertIs(recs[0]["verified"], False)
+
+    def test_git_invocations_enforce_no_lazy_fetch_and_explicit_bare_repo(self):
+        seen_calls = []
+
+        def fake_run(cmd, **kwargs):
+            seen_calls.append((cmd, kwargs.get("env") or {}))
+            if "rev-parse" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, b"a" * 40 + b"\n", b"")
+            if "notes" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, f"{'b' * 40} {'c' * 40}\n".encode(), b"")
+            if "--batch-check=%(objecttype) %(objectsize)" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, f"{'b' * 40} missing\n".encode(), b"")
+            raise AssertionError(f"unexpected git call: {cmd}")
+
+        with mock.patch.object(outside_git.subprocess, "run", side_effect=fake_run):
+            recs, omitted = outside_git.read_commits_capped(["c" * 40], cwd=".")
+        self.assertEqual(omitted, 0)
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(recs[0]["status"], "unreadable")
+        self.assertEqual(recs[0]["reason"], "note object is not in this clone")
+        self.assertTrue(seen_calls)
+        for cmd, env in seen_calls:
+            self.assertEqual(cmd[:3], ["git", "-c", "safe.bareRepository=explicit"])
+            self.assertEqual(env.get("GIT_NO_LAZY_FETCH"), "1")
+
+    @unittest.skipUnless(_git_version() >= (2, 44), "GIT_NO_LAZY_FETCH requires git >= 2.44")
+    def test_partial_clone_does_not_lazy_fetch_note_blobs(self):
+        with tempfile.TemporaryDirectory(prefix="tk-og-partial-") as tmp:
+            src = os.path.join(tmp, "src")
+            dst = os.path.join(tmp, "dst")
+            _init_plain_repo(src)
+            _git(["config", "uploadpack.allowFilter", "true"], cwd=src)
+            with open(os.path.join(src, "app.py"), "w", encoding="utf-8") as f:
+                f.write("x = 1\n")
+            _git(["add", "app.py"], cwd=src)
+            _git(["commit", "-q", "-m", "initial"], cwd=src)
+            c1 = _git(["rev-parse", "HEAD"], cwd=src).stdout.decode().strip()
+            _attach_git_ai_note(src, c1, _make_git_ai_note(
+                "app.py\n  s_c9883b05a2487d::t_11112222333344 1\n",
+                {
+                    "schema_version": "authorship/3.0.0",
+                    "base_commit_sha": c1,
+                    "prompts": {},
+                    "sessions": {
+                        "s_c9883b05a2487d": {
+                            "agent_id": {"tool": "claude", "id": "p1", "model": "claude-sonnet-4-5-20250514"},
+                        }
+                    },
+                },
+            ))
+
+            src_url = pathlib.Path(src).resolve().as_uri()
+            _git(["clone", "-q", "--filter=blob:none", "--no-checkout", src_url, dst], cwd=tmp)
+            _git(["fetch", "-q", "--filter=blob:none", "origin", "refs/notes/ai:refs/notes/ai"], cwd=dst)
+
+            pack_dir = os.path.join(dst, ".git", "objects", "pack")
+            packs_before = sorted(os.listdir(pack_dir)) if os.path.isdir(pack_dir) else []
+            recs, omitted = outside_git.read_commits_capped([c1], cwd=dst)
+            packs_after = sorted(os.listdir(pack_dir)) if os.path.isdir(pack_dir) else []
+
+            self.assertEqual(omitted, 0)
+            self.assertEqual(packs_after, packs_before, "reader must not lazy-fetch promisor packs")
+            self.assertEqual(len(recs), 1)
+            self.assertEqual(recs[0]["status"], "unreadable")
+            self.assertEqual(recs[0]["reason"], "note object is not in this clone")
+
+    def test_commit_cap_limits_read_and_reports_omitted_commits(self):
+        with tempfile.TemporaryDirectory(prefix="tk-og-cap-") as tmp:
+            repo = os.path.join(tmp, "repo")
+            _init_plain_repo(repo)
+            shas = []
+            for i in range(5):
+                with open(os.path.join(repo, "app.py"), "w", encoding="utf-8") as f:
+                    f.write(f"v = {i}\n")
+                _git(["add", "app.py"], cwd=repo)
+                _git(["commit", "-q", "-m", f"c{i}"], cwd=repo)
+                sha = _git(["rev-parse", "HEAD"], cwd=repo).stdout.decode().strip()
+                shas.append(sha)
+                _attach_git_ai_note(repo, sha, _make_git_ai_note(
+                    "app.py\n  s_c9883b05a2487d::t_11112222333344 1\n",
+                    {
+                        "schema_version": "authorship/3.0.0",
+                        "base_commit_sha": shas[0],
+                        "prompts": {},
+                        "sessions": {
+                            "s_c9883b05a2487d": {
+                                "agent_id": {"tool": "claude", "id": f"s{i}", "model": "claude-sonnet-4-5-20250514"},
+                            }
+                        },
+                    },
+                ))
+
+            with mock.patch.object(outside_git, "MAX_COMMITS", 3):
+                recs, omitted = outside_git.read_commits_capped(shas, cwd=repo, limit=3)
+                self.assertEqual(omitted, 2)
+                self.assertEqual([r["commit"] for r in recs], shas[-3:])
+
+                doc = proof.build_no_runs(commits=[f"{shas[0]}..{shas[-1]}"], repo_dir=repo)
+                # Range has 4 commits (shas[1..4]); with MAX_COMMITS=3, 1 earlier commit is omitted.
+                self.assertEqual(doc["outside_evidence_omitted_commits"], 1)
+                self.assertEqual([r["commit"] for r in doc["outside_evidence"]], shas[-3:])
+                md = proof.markdown(doc)
+                self.assertIn("+1 earlier commit not checked for outside git records", md)
+
+                rep_lines = "\n".join(outside_git.report_lines(recs, omitted_commits=omitted))
+                self.assertIn("+2 earlier commits not checked for outside git records", rep_lines)
 
 
 @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "no Unix sockets")
@@ -493,17 +687,6 @@ class TestOutsideGitProofAndReportInvariance(unittest.TestCase):
         self.assertEqual(doc["outside_evidence"], [])
         self.assertNotIn("Outside git records", proof.markdown(doc))
 
-    def test_oversized_git_note_rejected_by_cat_file_size(self):
-        repo, _, c1, _, _, _ = self._make_synthetic_repo()
-        _attach_git_ai_note(repo, c1, b" " * (outside_git.MAX_NOTE_BYTES + 16))
-        with mock.patch.object(outside_git, "parse_git_ai_note", wraps=outside_git.parse_git_ai_note) as spy:
-            recs = outside_git.read_commits([c1], cwd=repo)
-        self.assertEqual(spy.call_count, 0, "oversized blob must be rejected via cat-file -s before reading")
-        self.assertEqual(len(recs), 1)
-        self.assertEqual(recs[0]["status"], "unreadable")
-        self.assertIn("1 MiB", recs[0]["reason"])
-        self.assertIs(recs[0]["verified"], False)
-
     def test_report_with_repo_shows_unsigned_records_without_altering_signed_counts(self):
         repo, base, c1, c2, calc_body, test_body = self._make_synthetic_repo()
         self._record_matching_run(repo, base, calc_body, test_body)
@@ -564,12 +747,74 @@ class TestOutsideGitProofAndReportInvariance(unittest.TestCase):
         parsed = json.loads(out)
         self.assertEqual(len(parsed["outside_evidence"]), 2)
 
-        code_share, _, err_share = _run_cli(["report", "--data-dir", self.cfg["data_dir"], "--share", "--repo", repo])
-        self.assertEqual(code_share, 2)
-        self.assertIn("--repo", err_share)
+        for mode_flag in ("--share", "--security", "--data"):
+            code_refused, _, err_refused = _run_cli(
+                ["report", "--data-dir", self.cfg["data_dir"], mode_flag, "--repo", repo]
+            )
+            self.assertEqual(code_refused, 2, f"{mode_flag} --repo must be refused")
+            self.assertIn("--repo", err_refused)
 
         not_a_repo = os.path.join(self.root, "plain_dir")
         os.makedirs(not_a_repo)
         code_bad, _, err_bad = _run_cli(["report", "--data-dir", self.cfg["data_dir"], "--repo", not_a_repo])
         self.assertEqual(code_bad, 1)
         self.assertIn("not a git repository", err_bad)
+
+    def test_outside_block_never_displaces_signed_commands_near_comment_limit(self):
+        repo, base, c1, c2, calc_body, test_body = self._make_synthetic_repo()
+        rid = self._record_matching_run(repo, base, calc_body, test_body)
+        trust = view.write_trust(os.path.join(self.root, "trust_cap.json"), view.store_trust(self.cfg)[0])
+        packet_dir = os.path.join(self.root, "packet_cap")
+        commit_range = f"{base}..{c2}"
+
+        proof.build(
+            self.cfg, run_ids=[rid], connect=self._connect,
+            commits=[commit_range], repo_dir=repo, packet_out=packet_dir,
+        )
+        base_doc = proof.build_from_packet(packet_dir, trust, commits=[commit_range], repo_dir=repo)
+        # Populate 40 synthetic signed commands on the real reviewer card to exercise markdown() trimming.
+        run = base_doc["runs"][0]
+        cmds = [{"command": f"pytest tests/test_mod_{i:03d}.py " + ("x" * 60), "count": 1, "flags": []}
+                for i in range(40)]
+        run["commands"]["groups"] = [{"key": "test", "label": "Tests", "count": 40, "commands": cmds, "omitted": 0}]
+        run["commands"]["shell_total"] = 40
+
+        outside_records = [{
+            "format": "git-ai",
+            "ref": "refs/notes/ai",
+            "commit": f"{i:040x}",
+            "short_commit": f"{i:012x}",
+            "verified": False,
+            "label": outside_git.LABEL,
+            "status": "parsed",
+            "files_count": 3,
+            "ai_lines": 50,
+            "human_lines": 5,
+            "sessions": [
+                {"session_id": f"s_{i:014x}", "tool": "claude", "model": "claude-sonnet-4-5-20250514", "lines": 50, "legacy": False}
+            ],
+            "humans_count": 1,
+        } for i in range(1, 21)]
+        doc_with_notes = {**base_doc, "outside_evidence": outside_records}
+
+        # Case 1: room for only a subset of outside records — all 40 signed commands stay intact.
+        base_md_full = proof.markdown(base_doc)
+        tight_limit = len(base_md_full) + 500
+        with mock.patch.object(proof, "MAX_COMMENT_CHARS", tight_limit):
+            md_without = proof.markdown(base_doc)
+            md_with = proof.markdown(doc_with_notes)
+            self.assertLessEqual(len(md_with), tight_limit)
+            self.assertTrue(md_with.startswith(md_without + "\n\n**Outside git records**"))
+            self.assertIn("more outside git record", md_with)
+            self.assertIn("not shown", md_with)
+            for i in range(40):
+                self.assertIn(f"test_mod_{i:03d}.py", md_with)
+
+        # Case 2: signed card itself triggers command trimming — notes never push any signed command off.
+        trim_limit = len(base_md_full) - 600
+        with mock.patch.object(proof, "MAX_COMMENT_CHARS", trim_limit):
+            md_without = proof.markdown(base_doc)
+            md_with = proof.markdown(doc_with_notes)
+            self.assertLessEqual(len(md_with), trim_limit)
+            signed_part = md_with.split("\n\n**Outside git records**", 1)[0]
+            self.assertEqual(signed_part, md_without)

@@ -1227,7 +1227,10 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
                                       approved_retries_outside)
         result["data"]["not_listed"] = [x["run_id"] for x in runs if x["verdict"] != "verified"]
     if repo_dir is not None:
-        result["outside_evidence"] = outside_git.read_repo_window(repo_dir, since, until)
+        outside_recs, outside_omitted = outside_git.read_repo_window_capped(repo_dir, since, until)
+        result["outside_evidence"] = outside_recs
+        if outside_omitted:
+            result["outside_evidence_omitted_commits"] = outside_omitted
     return result
 
 
@@ -1999,7 +2002,10 @@ def text(rep, config=None, data_dir=None, work_content=False):
         out += ["", f"Signer outages: {o['windows']:,}, {o['events']:,} event{'s' * (o['events'] != 1)} in the hooks' "
                 f"accounts" + (f" ({o['failed']:,} failed its integrity check)" if o["failed"] else "")]
     out += ["", *_integrity_lines(rep)]
-    outside = outside_git.report_lines(rep.get("outside_evidence") or ())
+    outside = outside_git.report_lines(
+        rep.get("outside_evidence") or (),
+        omitted_commits=int(rep.get("outside_evidence_omitted_commits") or 0),
+    )
     if outside:
         out += ["", *outside]
     out += ["", *_operator_lines(rep, config, data_dir)]
@@ -2123,8 +2129,9 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.json and a.share:
         ap.error("argument --share: not allowed with argument --json")
-    if a.share and a.repo:
-        ap.error("--share prints Tracekit counts alone: drop --repo")
+    if a.repo and (a.share or a.security or a.data):
+        mode = "--share" if a.share else "--security" if a.security else "--data"
+        ap.error(f"{mode} does not include outside git records: drop --repo")
     if a.security and a.content:
         ap.error("--security reads no call content: drop --content")
     if a.content and a.config:

@@ -1,9 +1,10 @@
 """Read-only readers for unsigned outside git records (step 1: git-ai notes under `refs/notes/ai`).
 
 Every record read here is untrusted outside evidence:
-- Read strictly locally from git with zero network fetches.
+- Read strictly locally from git with zero network fetches (`GIT_NO_LAZY_FETCH=1`, `-c safe.bareRepository=explicit`).
 - Always labelled `imported, not signer-observed` with `verified: False`.
 - Stored strictly in `outside_evidence`; never fed into signed runs, proof findings, JUnit XML, or CI gates.
+- Bounded to the newest `MAX_COMMITS` commits and `MAX_NOTE_BYTES` per note blob (checked before reading).
 - Every untrusted string (tool, model, session id) is allowlist-checked against a strict ASCII charset and length
   cap at parse time, else replaced with `(unreadable)` so Markdown, HTML, links, control characters and long
   inputs never pass through.
@@ -30,11 +31,15 @@ MAX_LINE_NUMBER = 10_000_000
 
 _HEX_SHA = re.compile(r"[0-9a-fA-F]{7,40}", re.ASCII)
 _SAFE_TOOL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}", re.ASCII)
-_SAFE_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", re.ASCII)
-_SAFE_SESSION = re.compile(r"(?:s_[0-9a-f]{14}|[0-9a-f]{16})", re.ASCII)
+# Allow common provider/version separators (`/`, `:`, `@`) while starting with ASCII alphanumeric
+# so leading `@mentions` and URL schemes (`://`, `http:`, etc.) are rejected in `sanitize_model`.
+_SAFE_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,63}", re.ASCII)
+_BAD_MODEL_SCHEMES = ("http:", "https:", "ftp:", "file:", "javascript:", "data:", "mailto:")
+# Git AI Standard v3.0.0 §1.2.3.1: `s_<14hex>`, 16-hex legacy keys, and 7-hex legacy keys.
+_SAFE_SESSION = re.compile(r"(?:s_[0-9a-f]{14}|[0-9a-f]{16}|[0-9a-f]{7})", re.ASCII)
 _SESSION_TRACE_KEY = re.compile(r"(s_[0-9a-f]{14})::t_[0-9a-f]{14}", re.ASCII)
 _HUMAN_KEY = re.compile(r"h_[0-9a-f]{14}", re.ASCII)
-_LEGACY_KEY = re.compile(r"[0-9a-f]{16}", re.ASCII)
+_LEGACY_KEY = re.compile(r"(?:[0-9a-f]{16}|[0-9a-f]{7})", re.ASCII)
 _POS_INT = re.compile(r"[1-9][0-9]{0,7}", re.ASCII)
 
 
@@ -44,12 +49,17 @@ def sanitize_tool(value) -> str:
 
 
 def sanitize_model(value) -> str:
-    """Return `value` if it matches the strict ASCII model allowlist, else `(unreadable)`."""
-    return value if isinstance(value, str) and _SAFE_MODEL.fullmatch(value) else UNREADABLE
+    """Return `value` if it matches the strict ASCII model allowlist (excluding URLs/mentions), else `(unreadable)`."""
+    if not (isinstance(value, str) and _SAFE_MODEL.fullmatch(value)):
+        return UNREADABLE
+    low = value.lower()
+    if "://" in value or ".." in value or low.startswith(_BAD_MODEL_SCHEMES):
+        return UNREADABLE
+    return value
 
 
 def sanitize_session_key(value) -> str:
-    """Return `value` if it matches a git-ai v3 session id (`s_<14hex>`) or legacy hash (`<16hex>`)."""
+    """Return `value` if it matches a git-ai v3 session id (`s_<14hex>`) or legacy hash (`<16hex>` / `<7hex>`)."""
     return value if isinstance(value, str) and _SAFE_SESSION.fullmatch(value) else UNREADABLE
 
 
@@ -269,46 +279,106 @@ def parse_git_ai_note(raw_bytes: bytes, commit_sha: str) -> dict:
     }
 
 
-def _git_bytes(args: list[str], cwd=None, timeout: int = 30):
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, check=False, timeout=timeout)
+def _git_bytes(args: list[str], cwd=None, stdin=None, timeout: int = 30):
+    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+    return subprocess.run(
+        ["git", "-c", "safe.bareRepository=explicit", *args],
+        cwd=cwd, input=stdin, env=env, capture_output=True, check=False, timeout=timeout,
+    )
 
 
-def read_commits(shas, cwd=None) -> list[dict]:
-    """Read local `refs/notes/ai` records for `shas` without fetching or modifying git.
+def _lookup_note_oid(note_map: dict[str, str], sha: str) -> str | None:
+    if sha in note_map:
+        return note_map[sha]
+    if len(sha) < 40:
+        matches = [oid for commit, oid in note_map.items() if commit.startswith(sha)]
+        if len(matches) == 1:
+            return matches[0]
+    return None
 
-    Returns `[]` when git is unavailable, `cwd` is not a git repo, or `refs/notes/ai` is absent.
+
+def _batch_check_objects(oids: list[str], cwd=None) -> dict[str, tuple[str, int]]:
+    """Inspect `(object_type, size)` for each oid in one local `git cat-file --batch-check` call."""
+    if not oids:
+        return {}
+    stdin = ("\n".join(oids) + "\n").encode("ascii")
+    proc = _git_bytes(["cat-file", "--batch-check=%(objecttype) %(objectsize)"], cwd=cwd, stdin=stdin)
+    out = proc.stdout.decode("utf-8", "replace").splitlines()
+    if len(out) != len(oids):
+        return {}
+    info = {}
+    for oid, line in zip(oids, out):
+        parts = line.split()
+        if len(parts) == 2 and parts[1] == "missing":
+            info[oid] = ("missing", -1)
+        elif len(parts) == 2 and parts[1].isdigit():
+            info[oid] = (parts[0], int(parts[1]))
+        else:
+            info[oid] = ("unknown", -1)
+    return info
+
+
+def read_commits_capped(shas, cwd=None, limit: int | None = None) -> tuple[list[dict], int]:
+    """Read local `refs/notes/ai` records for up to the newest `limit` commits in `shas`.
+
+    Returns `(records, omitted_commits)`. Returns `([], 0)` when git is unavailable, `cwd` is not
+    a git repository, or `refs/notes/ai` is absent. Never fetches over the network.
     """
+    cap = MAX_COMMITS if limit is None else limit
     valid = [s.lower() for s in dict.fromkeys(shas or ()) if isinstance(s, str) and _HEX_SHA.fullmatch(s)]
     if not valid:
-        return []
+        return [], 0
     try:
         ref_chk = _git_bytes(["rev-parse", "--verify", "--quiet", GIT_AI_REF], cwd=cwd)
     except (OSError, subprocess.TimeoutExpired):
-        return []
+        return [], 0
     if ref_chk.returncode != 0:
-        return []
+        return [], 0
+
+    omitted = max(0, len(valid) - cap) if cap > 0 else len(valid)
+    kept = valid[-cap:] if (cap > 0 and omitted) else (valid if cap > 0 else [])
+    if not kept:
+        return [], omitted
+
+    try:
+        listed = _git_bytes(["notes", f"--ref={GIT_AI_REF}", "list"], cwd=cwd)
+    except (OSError, subprocess.TimeoutExpired):
+        return [], omitted
+    if listed.returncode != 0:
+        return [], omitted
+
+    note_map: dict[str, str] = {}
+    for line in listed.stdout.decode("utf-8", "replace").splitlines():
+        parts = line.split()
+        if len(parts) == 2 and _HEX_SHA.fullmatch(parts[0]) and _HEX_SHA.fullmatch(parts[1]):
+            note_map[parts[1].lower()] = parts[0].lower()
+
+    matched: list[tuple[str, str]] = []
+    for sha in kept:
+        oid = _lookup_note_oid(note_map, sha)
+        if oid is not None:
+            matched.append((sha, oid))
+    if not matched:
+        return [], omitted
+
+    unique_oids = list(dict.fromkeys(oid for _, oid in matched))
+    try:
+        obj_info = _batch_check_objects(unique_oids, cwd=cwd)
+    except (OSError, subprocess.TimeoutExpired):
+        obj_info = {}
 
     records = []
-    for sha in valid:
-        try:
-            listed = _git_bytes(["notes", f"--ref={GIT_AI_REF}", "list", sha], cwd=cwd)
-        except (OSError, subprocess.TimeoutExpired):
+    for sha, blob_oid in matched:
+        meta = obj_info.get(blob_oid)
+        if meta is None:
+            records.append(_unreadable(sha, "note object is not in this clone"))
             continue
-        if listed.returncode != 0 or not listed.stdout.strip():
+        obj_type, size = meta
+        if obj_type == "missing":
+            records.append(_unreadable(sha, "note object is not in this clone"))
             continue
-        blob_oid = listed.stdout.decode("utf-8", "replace").strip().split()[0]
-        if not _HEX_SHA.fullmatch(blob_oid):
-            records.append(_unreadable(sha, "invalid note object id"))
-            continue
-        try:
-            obj_type = _git_bytes(["cat-file", "-t", blob_oid], cwd=cwd)
-            if obj_type.returncode != 0 or obj_type.stdout.strip() != b"blob":
-                records.append(_unreadable(sha, "note object is not a blob"))
-                continue
-            sized = _git_bytes(["cat-file", "-s", blob_oid], cwd=cwd)
-            size = int(sized.stdout.decode("utf-8", "replace").strip()) if sized.returncode == 0 else -1
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            records.append(_unreadable(sha, "cannot inspect note object"))
+        if obj_type != "blob":
+            records.append(_unreadable(sha, "note object is not a blob"))
             continue
         if size < 0:
             records.append(_unreadable(sha, "cannot inspect note object"))
@@ -319,16 +389,22 @@ def read_commits(shas, cwd=None) -> list[dict]:
         try:
             blob = _git_bytes(["cat-file", "blob", blob_oid], cwd=cwd)
         except (OSError, subprocess.TimeoutExpired):
-            records.append(_unreadable(sha, "cannot read note object"))
+            records.append(_unreadable(sha, "note object is not in this clone"))
             continue
         if blob.returncode != 0:
-            records.append(_unreadable(sha, "cannot read note object"))
+            records.append(_unreadable(sha, "note object is not in this clone"))
             continue
         records.append(parse_git_ai_note(blob.stdout, sha))
-    return records
+    return records, omitted
 
 
-def read_repo_window(repo_dir: str, since_ts: float, until_ts: float) -> list[dict]:
+def read_commits(shas, cwd=None, limit: int | None = None) -> list[dict]:
+    """Read local `refs/notes/ai` records for up to the newest `limit` commits in `shas`."""
+    return read_commits_capped(shas, cwd=cwd, limit=limit)[0]
+
+
+def read_repo_window_capped(repo_dir: str, since_ts: float, until_ts: float,
+                            limit: int | None = None) -> tuple[list[dict], int]:
     """Read local `refs/notes/ai` records for commits in `[since_ts, until_ts)` in `repo_dir`."""
     if not repo_dir or not os.path.isdir(repo_dir):
         raise ValueError(f"--repo {repo_dir!r} does not exist or is not a directory")
@@ -342,16 +418,23 @@ def read_repo_window(repo_dir: str, since_ts: float, until_ts: float) -> list[di
         raise ValueError(f"--repo {repo_dir!r} is not a git repository")
 
     try:
+        ref_chk = _git_bytes(["rev-parse", "--verify", "--quiet", GIT_AI_REF], cwd=repo_dir)
+    except (OSError, subprocess.TimeoutExpired):
+        return [], 0
+    if ref_chk.returncode != 0:
+        return [], 0
+
+    try:
         # Filter the exact half-open [since_ts, until_ts) window locally to match `tracekit report`.
         proc = _git_bytes([
-            "rev-list", "--reverse", f"--max-count={MAX_COMMITS}",
+            "rev-list", "--reverse",
             f"--since={max(0, int(since_ts) - 1)}", f"--until={int(until_ts)}",
             "--format=%H %ct", "HEAD", "--",
         ], cwd=repo_dir)
     except (OSError, subprocess.TimeoutExpired):
-        return []
+        return [], 0
     if proc.returncode != 0:
-        return []
+        return [], 0
 
     shas = []
     for line in proc.stdout.decode("utf-8", "replace").splitlines():
@@ -360,7 +443,12 @@ def read_repo_window(repo_dir: str, since_ts: float, until_ts: float) -> list[di
             ct = int(parts[1])
             if since_ts <= ct < until_ts:
                 shas.append(parts[0])
-    return read_commits(shas, cwd=repo_dir)
+    return read_commits_capped(shas, cwd=repo_dir, limit=limit)
+
+
+def read_repo_window(repo_dir: str, since_ts: float, until_ts: float, limit: int | None = None) -> list[dict]:
+    """Read local `refs/notes/ai` records for commits in `[since_ts, until_ts)` in `repo_dir`."""
+    return read_repo_window_capped(repo_dir, since_ts, until_ts, limit=limit)[0]
 
 
 def _fmt_tok(value: str, markdown: bool) -> str:
@@ -412,27 +500,64 @@ def format_entry(rec: dict, markdown: bool = False) -> str:
     return f"{head} — {LABEL}: {', '.join(counts)}{sess_text}"
 
 
-def markdown_block(records) -> str:
-    """Render the separate unsigned outside-records Markdown section for `tracekit proof`, or `""` when empty."""
-    if not records:
+def _omitted_commits_note(omitted_commits: int) -> str:
+    return (f"+{omitted_commits} earlier commit{'s' * (omitted_commits != 1)} not checked for outside git records "
+            f"(limit: {MAX_COMMITS} commits)")
+
+
+def _more_records_note(hidden: int) -> str:
+    return f"+{hidden} more outside git record{'s' * (hidden != 1)} not shown"
+
+
+def markdown_block(records, max_chars: int | None = None, omitted_commits: int = 0) -> str:
+    """Render the separate unsigned outside-records Markdown section for `tracekit proof`, or `""` when empty.
+
+    When `max_chars` is set, fits strictly within `max_chars` (truncating outside records first so signed
+    evidence is never displaced; returns `""` if even the heading and summary cannot fit).
+    """
+    recs = list(records or ())
+    omitted_commits = max(0, int(omitted_commits or 0))
+    if not recs and not omitted_commits:
         return ""
-    lines = [f"**Outside git records** ({LABEL} — never verified, never graded)"]
-    for rec in records[:MAX_RECORDS_SHOWN]:
-        lines.append(f"- {format_entry(rec, markdown=True)}")
-    if len(records) > MAX_RECORDS_SHOWN:
-        extra = len(records) - MAX_RECORDS_SHOWN
-        lines.append(f"- +{extra} more outside git record{'s' * (extra != 1)}")
-    return "\n".join(lines)
+    header = f"**Outside git records** ({LABEL} — never verified, never graded)"
+    bullets = [f"- {format_entry(rec, markdown=True)}" for rec in recs[:MAX_RECORDS_SHOWN]]
+    cap_line = f"- {_omitted_commits_note(omitted_commits)}" if omitted_commits else None
+
+    def _assemble(n_shown: int, include_cap: bool = True) -> str:
+        lines = [header, *bullets[:n_shown]]
+        hidden = len(recs) - n_shown
+        if hidden > 0:
+            lines.append(f"- {_more_records_note(hidden)}")
+        if include_cap and cap_line:
+            lines.append(cap_line)
+        return "\n".join(lines)
+
+    if max_chars is None:
+        return _assemble(len(bullets))
+    if max_chars <= 0:
+        return ""
+    for n in range(len(bullets), -1, -1):
+        cand = _assemble(n, include_cap=True)
+        if len(cand) <= max_chars:
+            return cand
+    if cap_line and not recs:
+        cand = "\n".join((header, cap_line))
+        return cand if len(cand) <= max_chars else ""
+    cand = _assemble(0, include_cap=False)
+    return cand if len(cand) <= max_chars else ""
 
 
-def report_lines(records) -> list[str]:
+def report_lines(records, omitted_commits: int = 0) -> list[str]:
     """Render the separate unsigned outside-records block for `tracekit report`, or `[]` when empty."""
-    if not records:
+    recs = list(records or ())
+    omitted_commits = max(0, int(omitted_commits or 0))
+    if not recs and not omitted_commits:
         return []
     lines = [f"Outside git records ({LABEL} — never verified):"]
-    for rec in records[:MAX_RECORDS_SHOWN]:
+    for rec in recs[:MAX_RECORDS_SHOWN]:
         lines.append(f"  {format_entry(rec, markdown=False)}")
-    if len(records) > MAX_RECORDS_SHOWN:
-        extra = len(records) - MAX_RECORDS_SHOWN
-        lines.append(f"  +{extra} more outside git record{'s' * (extra != 1)}")
+    if len(recs) > MAX_RECORDS_SHOWN:
+        lines.append(f"  {_more_records_note(len(recs) - MAX_RECORDS_SHOWN)}")
+    if omitted_commits:
+        lines.append(f"  {_omitted_commits_note(omitted_commits)}")
     return lines
