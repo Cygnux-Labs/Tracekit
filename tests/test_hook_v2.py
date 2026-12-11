@@ -2941,7 +2941,30 @@ class RuntimeDirNames(unittest.TestCase):
                      temp(claude_code._state("s1", "t1")), temp(claude_code._look_path("s1", "t1")))
         for name in names:
             with self.subTest(name=name):
-                self.assertLessEqual(90 + 1 + len(os.path.basename(name)), 259)
+                self.assertLessEqual(claude_code.WINDOWS_RUNTIME_DIR_MAX + 1 + len(os.path.basename(name)), 259)
+
+    def test_a_runtime_dir_over_the_budget_is_named_only_with_windows_long_paths_off(self):
+        # #1459: a 93-character runtime dir blocked every call, and nothing said why
+        long, fits = "C:\\" + "d" * 97, "C:\\" + "d" * 87
+        with mock.patch("os.name", "nt"), mock.patch.object(claude_code, "_long_paths", return_value=False):
+            self.assertIn(f"the runtime dir {long} is 100 characters", claude_code.runtime_dir_too_long(long))
+            self.assertIsNone(claude_code.runtime_dir_too_long(fits))
+        with mock.patch("os.name", "nt"), mock.patch.object(claude_code, "_long_paths", return_value=True):
+            self.assertIsNone(claude_code.runtime_dir_too_long(long))
+        with mock.patch("os.name", "posix"):
+            self.assertIsNone(claude_code.runtime_dir_too_long(long))
+
+    def test_the_hook_error_says_the_runtime_dir_is_too_long_and_names_the_fix(self):
+        err, long = io.StringIO(), "C:\\" + "d" * 97
+        with mock.patch("os.name", "nt"), mock.patch.object(claude_code, "_long_paths", return_value=False), \
+                mock.patch.object(autospawn, "runtime_dir", lambda create=True: long), \
+                mock.patch.object(claude_code, "HookClient"), contextlib.redirect_stderr(err), \
+                mock.patch.object(claude_code, "_handle", side_effect=FileNotFoundError(2, "No such file", long)):
+            self.assertEqual(claude_code.handle({"hook_event_name": "PreToolUse", "session_id": "s",
+                                                 "tool_use_id": "t", "tool_name": "Bash"}), 2)
+        line, = err.getvalue().splitlines()
+        self.assertIn("is 100 characters", line)
+        self.assertTrue(line.endswith(claude_code.RUNTIME_DIR_FIX), line)
 
 
 class CodeModeRefusedCalls(unittest.TestCase):

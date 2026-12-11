@@ -612,6 +612,42 @@ def _state(*ids):
     return os.path.join(autospawn.runtime_dir(), "claude-code-" + ".".join(names) + ".json")
 
 
+# with Windows' long paths off a file's path is at most 259 characters, and the longest name the hook writes in the
+# runtime dir (a call's state in files.write's temp form) is 168, which leaves the dir 90 (RuntimeDirNames)
+WINDOWS_RUNTIME_DIR_MAX = 90
+RUNTIME_DIR_FIX = (f"set TRACEKIT_RUNTIME_DIR to a folder of your own of {WINDOWS_RUNTIME_DIR_MAX} characters or fewer, "
+                   "such as %USERPROFILE%\\tk, or turn on Windows long paths")
+
+
+def _long_paths():
+    """Whether Windows' long paths are on (LongPathsEnabled): Python's file calls then take paths past MAX_PATH."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\FileSystem") as k:
+            return winreg.QueryValueEx(k, "LongPathsEnabled")[0] == 1
+    except OSError:
+        return False
+
+
+def runtime_dir_too_long(d):
+    """Why runtime dir `d` leaves the hook's files no room under Windows' MAX_PATH, or None."""
+    if os.name != "nt" or len(d) <= WINDOWS_RUNTIME_DIR_MAX or _long_paths():
+        return None
+    return (f"the runtime dir {d} is {len(d)} characters, so with Windows' long paths off the hook's files under it "
+            "pass the 260-character path limit and every call the policy allows is blocked")
+
+
+def _no_room(e):
+    """'; <why>: <fix>' when `e` is a file error and the runtime dir is too long (runtime_dir_too_long), else ''."""
+    if not isinstance(e, OSError):
+        return ""
+    try:
+        why = runtime_dir_too_long(autospawn.runtime_dir(create=False))
+    except Exception:   # (an error's line, never a reason to let the call run)
+        return ""
+    return f"; {why}: {RUNTIME_DIR_FIX}" if why else ""
+
+
 def _short(i):
     """A name's part after the session's digest (SHORT)."""
     return hashlib.sha256(i.encode("utf-8", "surrogatepass")).hexdigest()[:SHORT]
@@ -2323,7 +2359,7 @@ def _event(p, end=None):
             print("\n".join(told), file=sys.stderr)
         return code, client
     except Exception as e:   # a signer refusal or a crash: never a reason to let the call run
-        print(f"[tracekit] hook error ({type(e).__name__}: {e}); {failed}", file=sys.stderr)
+        print(f"[tracekit] hook error ({type(e).__name__}: {e}); {failed}{_no_room(e)}", file=sys.stderr)
         return code, client
     finally:
         client.close()
