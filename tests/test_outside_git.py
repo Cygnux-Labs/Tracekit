@@ -258,6 +258,9 @@ class TestOutsideGitProofAndReportInvariance(unittest.TestCase):
         repo = os.path.join(self.root, "repo")
         os.makedirs(repo)
         _git(["init", "-q"], cwd=repo)
+        _git(["config", "user.name", "Test User"], cwd=repo)
+        _git(["config", "user.email", "test@example.com"], cwd=repo)
+        _git(["config", "commit.gpgsign", "false"], cwd=repo)
         with open(os.path.join(repo, "calc.py"), "w", encoding="utf-8") as f:
             f.write("def add(a, b):\n    return a - b\n")
         _git(["add", "calc.py"], cwd=repo)
