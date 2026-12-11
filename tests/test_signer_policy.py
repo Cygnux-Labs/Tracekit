@@ -7,6 +7,7 @@ import itertools
 import json
 import os
 import random
+import re
 import shutil
 import tempfile
 import time
@@ -3637,6 +3638,59 @@ class CodingPack(unittest.TestCase):
                 tool, mapped = agent_hooks.tool("pi", name, args, cwd=cwd)
                 decision, _, _ = svc.evaluate(self.e, tool, mapped)
                 self.assertIn(rule, decision["rule_ids"], decision)
+
+    def test_pi_folder_writes_other_ways_and_pi_without_its_extensions_are_held_in_every_pack(self):
+        # #1420's third review: a PowerShell cmdlet (TK-A088 to TK-A092), a program the parser doesn't know or a glob
+        # naming a file in .pi (TK-F015), and Pi started with no extensions, another agent dir or another extension
+        # (TK-A070), as for .codex and codex; reads of Pi's sessions, near names and an ordinary run stay unheld
+        held = [("PowerShell", "Set-Content -Path ~/.pi/agent/mcp.json -Value x", "TK-A088"),
+                ("PowerShell", r"Add-Content $HOME\.pi\agent\models.json x", "TK-A088"),
+                ("PowerShell", r"ri ~\.pi\agent\extensions\tracekit.ts", "TK-A088"),
+                ("Bash", "mytool ~/.pi/agent/mcp.json", "TK-F015"),
+                ("Bash", "./build.sh ~/.pi/agent/extensions/tracekit.ts", "TK-F015"),
+                ("Bash", "cp x ~/.p*/agent/mcp.json", "TK-F015"), ("Bash", "rm -rf ~/.p*", "TK-F015")]
+        held += [("Bash", c, "TK-A070") for c in (
+            "pi --no-extensions -p hi", "pi -ne", "pi --agent-dir /tmp/x", "pi --agent-dir=/tmp/x",
+            "PI_CODING_AGENT_DIR=/tmp/x pi -p hi", "pi -e ./x.ts", "pi --extension ./x.ts",
+            "npx @earendil-works/pi-coding-agent --no-extensions", "npx @earendil-works/pi-coding-agent@latest -ne")]
+        unheld = [("PowerShell", "Set-Content -Path ~/.pip/x -Value x"), ("PowerShell", "Set-Content -Path ~/.pirc -Value x"),
+                  ("Bash", "mytool ~/.pi/agent/sessions/a.jsonl"), ("Bash", "mytool ~/.pip/x"),
+                  ("Bash", "mytool ./my.pi/x"), ("Bash", "pi -p hi"), ("Bash", "pi --version"),
+                  ("Bash", "pip install -e ."), ("Bash", "PIP_INDEX_URL=https://pypi.org/simple pip -V")]
+        rules = {"TK-A088", "TK-A089", "TK-A090", "TK-A091", "TK-A092", "TK-F015", "TK-A070"}
+        for pack, engine, e in self.every_pack():
+            for tool, command, rule in held:
+                with self.subTest(pack=pack, engine=engine, command=command):
+                    d = svc.evaluate(e, tool, {"command": command})[0]
+                    self.assertIn(rule, d["rule_ids"], d)
+                    self.assertIn(d["verdict"], ("ask", "deny"), d)
+            for tool, command in unheld:
+                with self.subTest(pack=pack, engine=engine, command=command):
+                    self.assertFalse(rules & set(svc.evaluate(e, tool, {"command": command})[0]["rule_ids"]))
+
+    def test_every_agent_is_in_each_list_that_names_the_agents(self):
+        # #1420's third review: the lists that name each agent's folder or CLI, so the next agent added to one isn't
+        # missed in another. Each folder TK-F015 holds whole is in the PowerShell rules' (TK-A088 to TK-A092, as
+        # they spell it in any case), in the folders an unknown program may write (_AGENT_FOLDERS) and in those a
+        # pattern may make (_PROTECTED_PATHS); each harness the hooks install for is a CLI TK-A070 reads
+        pack = pc.build(os.path.join(PACKS, "coding.yaml"))[0]
+        rules = {r["id"]: r for kind in ("deny", "ask", "flag") for r in pack[kind]}
+        folders = re.search(r"\\\.\(\?:((?:[a-z]+\|)+[a-z]+)\)\(\?:\[/\\\\\]\|\$\)", rules["TK-F015"]["pattern"])
+        folders = folders.group(1).split("|")
+        self.assertIn("codex", folders)
+        for rid in ("TK-A088", "TK-A089", "TK-A090", "TK-A091", "TK-A092"):
+            spelled = [set(re.sub(r"\[([A-Z])[a-z]\]", lambda m: m[1].lower(), g).split("|")) for g in re.findall(
+                r"\\\.\(\?:((?:(?:\[[A-Z][a-z]\])+\|)+(?:\[[A-Z][a-z]\])+)\)", rules[rid]["pattern"])]
+            lists = [names for names in spelled if "codex" in names]
+            self.assertTrue(lists, rid)
+            for names in lists:
+                self.assertEqual(set(folders) - names, set(), rid)
+        self.assertEqual({"." + f for f in folders} - engine_mod._AGENT_FOLDERS, set())
+        self.assertEqual({("." + f,) for f in folders} - set(engine_mod._PROTECTED_PATHS), set())
+        # the CLI a harness's hooks are named for, where it differs; OpenClaw's plugin runs in its Gateway, a service
+        # its CLI starts in the background, so no call of an agent starts it
+        cli = {"cursor": "cursor-agent", "kiro": "kiro-cli", "openclaw": None}
+        self.assertEqual({cli.get(h, h) for h in agent_hooks.HARNESSES} - {None} - engine_mod._HARNESS_CLIS, set())
 
     def test_a_pi_edit_of_a_ci_workflow_that_sends_a_secret_is_held_as_claude_codes_is(self):
         # Pi sends an edit's texts as edits[].oldText and .newText: TK-A061 reads the new text as Claude Code's Edit's

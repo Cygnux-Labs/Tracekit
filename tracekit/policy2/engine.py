@@ -1858,17 +1858,18 @@ _PIP = re.compile(r"pip[0-9.]*")
 # the agent harnesses' CLIs (a hook or plugin of Tracekit's runs in their settings), also under the name a package
 # runner or an interpreter runs them by (npx @anthropic-ai/claude-code runs claude-code; node …/@openai/codex/…;
 # python -m hermes_cli.main; hermes-agent; CodeBuddy Code's codebuddy-code, cbc and codebuddy-lowmem; python -m gptme
-# and gptme's front ends, which load its plugins as it does)
+# and gptme's front ends, which load its plugins as it does; Pi's @earendil-works/pi-coding-agent)
 _HARNESS_CLIS = frozenset(("claude", "codex", "gemini", "qwen", "opencode", "kilo", "kilocode", "goose", "droid", "agy",
                            "antigravity", "crush", "devin", "hermes", "cline", "openhands", "cursor-agent", "copilot",
-                           "codebuddy", "gptme", "jcode", "kiro-cli", "interpreter", "interpreter-classic"))
+                           "codebuddy", "gptme", "jcode", "kiro-cli", "interpreter", "interpreter-classic", "pi"))
 _HARNESS_NAMES = {"claude-code": "claude", "gemini-cli": "gemini", "qwen-code": "qwen", "opencode-ai": "opencode",
                   "hermes-agent": "hermes", "hermes-acp": "hermes", "hermes_cli": "hermes",
                   "openhands-ai": "openhands", "codebuddy-code": "codebuddy", "cbc": "codebuddy",
-                  "codebuddy-lowmem": "codebuddy", "gptme-tui": "gptme", "gptme-acp": "gptme", "gptme-server": "gptme"}
+                  "codebuddy-lowmem": "codebuddy", "gptme-tui": "gptme", "gptme-acp": "gptme", "gptme-server": "gptme",
+                  "pi-coding-agent": "pi"}
 _HARNESS_PACKAGE = re.compile(r"(?<![\w.-])(?:@anthropic-ai/(claude-code)|@openai/(codex)|@google/(gemini-cli)|"
                               r"@qwen-code/(qwen-code)|(opencode-ai)|@kilocode/(cli)|(cline)|(hermes-agent)|"
-                              r"@github/(copilot)|@tencent-ai/(codebuddy-code))(?:/|$)")
+                              r"@github/(copilot)|@tencent-ai/(codebuddy-code)|@earendil-works/(pi-coding-agent))(?:/|$)")
 _AT_VERSION = re.compile(r"(?<=.)@[^@]*$")   # a package's version after its name (claude-code@latest)
 _JS_RUNTIMES = ("node", "nodejs", "bun", "deno", "tsx")
 # what makes a harness read settings other than the person's, or none: HOME, XDG_CONFIG_HOME, Windows' APPDATA and
@@ -1881,7 +1882,7 @@ _JS_RUNTIMES = ("node", "nodejs", "bun", "deno", "tsx")
 # _SESSION_START, _SESSION_END, _PRE_TOOL, _PRE_TOOL_TRANSFORM, _PRE_TOOL_TIMEOUT_MS, _PRE_TOOL_TRANSFORM_TIMEOUT_MS,
 # _POST_TOOL, _POST_TOOL_FEEDBACK, _POST_TOOL_FEEDBACK_TIMEOUT_MS — where "Lifecycle hooks. Empty env values disable
 # config-file hooks", so `JCODE_HOOK_POST_TOOL= jcode run x` runs jcode with its post-tool hook removed; Kiro CLI V3 /
-# 3.1.0+: KIRO_HOME and KIRO_DEFAULT_SETTINGS,
+# 3.1.0+: KIRO_HOME and KIRO_DEFAULT_SETTINGS; Pi 1.8.0: PI_CODING_AGENT_DIR (config.ts getAgentDir),
 # https://kiro.dev/docs/reference/settings/#environment-variables; Open Interpreter: INTERPRETER_HOME, which its
 # docs/acp.md spells out ("INTERPRETER_HOME=$HOME/.openinterpreter") as the home holding its config.toml, and its Python
 # build (the open-interpreter 0.4.3 wheel on PyPI, entry_points.txt) installs `interpreter`, `interpreter-classic`, `i`
@@ -1890,16 +1891,19 @@ _JS_RUNTIMES = ("node", "nodejs", "bun", "deno", "tsx")
 # loads other settings or none (claude --settings, --setting-sources and --bare; --config, --profile, but not gptme's
 # --profile, which profiles the run: _NOT_SETTINGS; copilot's --config-dir: _SETTINGS_OWN; codex's -p, and its -c only
 # for a key of its hooks, notify, sandbox, approvals or profiles, read in its whole value (`-c 'features={hooks=false}'`):
-# -c model_reasoning_effort=high is no such key, and codex's --disable of such a feature); hermes's -p
+# -c model_reasoning_effort=high is no such key, and codex's --disable of such a feature); hermes's -p; pi's
+# --no-extensions (-ne), which loads none of its extensions, Tracekit's among them, --agent-dir (the settings and
+# extensions of another folder) and --extension (-e), whose extension's tool_call can change a call after Tracekit
+# decides it
 _SETTINGS_VARIABLE = re.compile(r"HOME|USERPROFILE|APPDATA|LOCALAPPDATA|XDG_CONFIG_HOME|"
                                 r"JCODE_HOOKS_DISABLED|JCODE_HOOK_\w*|"
                                 r"(?:CLAUDE|CODEX|GEMINI|QWEN|OPENCODE|KILO|KILOCODE|GOOSE|FACTORY|DROID|ANTIGRAVITY|"
                                 r"AGY|CRUSH|DEVIN|HERMES|CLINE|OPENHANDS|CURSOR|COPILOT|"
-                                r"CODEBUDDY|JCODE|KIRO|INTERPRETER)_\w*(?:HOME|CONFIG|SETTING|DIR|PROFILE|SIMPLE|PLUGIN|PATH|ROOT|DATA)\w*",
+                                r"CODEBUDDY|JCODE|KIRO|INTERPRETER|PI)_\w*(?:HOME|CONFIG|SETTING|DIR|PROFILE|SIMPLE|PLUGIN|PATH|ROOT|DATA)\w*",
                                 re.I)
 _SETTINGS_OPTION = re.compile(r"--(?:settings|setting-sources|config|profile)(?:=[\w\W]*)?|--bare")
-_SETTINGS_SHORT = {"codex": ("-c", "-p"), "hermes": ("-p",)}
-_SETTINGS_OWN = {"copilot": ("--config-dir",)}   # a long option one harness alone reads so (also as --x=value)
+_SETTINGS_SHORT = {"codex": ("-c", "-p"), "hermes": ("-p",), "pi": ("-e",)}
+_SETTINGS_OWN = {"copilot": ("--config-dir",), "pi": ("--no-extensions", "-ne", "--agent-dir", "--extension")}   # a long option one harness alone reads so (also as --x=value)
 _NOT_SETTINGS = {"gptme": ("--profile",)}   # a _SETTINGS_OPTION a harness reads as no settings (in any form)
 _SETTINGS_KEY = re.compile(r"(?<![^\W_])(?:hooks?|notify|sandbox|approvals?|profiles?)(?![^\W_])", re.I)
 # the builtins that set a variable from their words (read's names, printf -v's, an assignment word)
@@ -4623,7 +4627,8 @@ def _root_glob(path):
 # profiles aren't listed; add a path here when a rule protects it
 _PROTECTED_PATHS = tuple(tuple(p.split("/")) for p in (
     ".claude", ".codex", ".gemini", ".opencode", ".kilo", ".kilocode", ".qwen", ".factory", ".devin", ".cline",
-    ".hermes", ".openhands", ".copilot", ".jcode", ".kiro", ".openinterpreter", ".codebuddy", ".claude.json", ".mcp.json",
+    ".hermes", ".openhands", ".copilot", ".jcode", ".kiro", ".openinterpreter", ".codebuddy", ".pi", ".claude.json",
+    ".mcp.json",
     ".cursor", ".agents", ".clinerules", ".github", ".goose", ".config",   # (a whole one deleted; or as the paths below)
     ".cursor/plugins", ".cursor/hooks.json", ".cursor/mcp.json", ".clinerules/hooks", "Documents/Cline/Hooks",
     ".github/hooks",
@@ -4898,9 +4903,11 @@ _ROOT_TAILS = frozenset(c.casefold() for place in _ROOT_PLACES for c in place)
 _ROOT_WORD = re.compile("|".join(re.escape(n) for n in sorted(_ROOT_TAILS)))
 _ROOT_CHAINS = frozenset(tuple(c.casefold() for c in place[:k]) for place in _ROOT_PLACES for k in range(1, len(place) + 1))
 # the folders of the agents' own state in a home, where TK-F015 holds a write to any file (an unknown program that names one may write
-# it): all but the folders of their session logs and caches, which a reader names every day
+# it): all but the folders of their session logs and caches, which a reader names every day (Pi's under its agent/ folder:
+# .pi/agent/sessions)
 _AGENT_FOLDERS = frozenset((".claude", ".codex", ".gemini", ".opencode", ".kilo", ".kilocode", ".qwen", ".factory", ".devin",
-                            ".cline", ".hermes", ".openhands", ".copilot", ".jcode", ".kiro", ".openinterpreter", ".codebuddy"))
+                            ".cline", ".hermes", ".openhands", ".copilot", ".jcode", ".kiro", ".openinterpreter", ".codebuddy",
+                            ".pi"))
 _LOG_FOLDERS = frozenset(("projects", "sessions", "todos", "statsig", "history", "log", "logs", "tmp", "debug",
                           "telemetry", "backups", "cache", "file-history", "chats", "checkpoints", "tasks"))
 # _PROTECTED_PATHS' parts of two or more but for the folders along a trust root (.cursor/hooks.json, .config/opencode, .github/hooks)
@@ -4924,8 +4931,9 @@ def _inside_protected(path):
         return False
     parts = tuple(_normal(path).casefold().split("/"))
     for j, p in enumerate(parts):
+        inside = parts[j + 2:] if p == ".pi" and parts[j + 1:j + 2] == ("agent",) else parts[j + 1:]
         if any(chain == parts[j:j + len(chain)] for chain in _CHAINS_AT.get(p, ())) or (
-                p in _AGENT_FOLDERS and j + 1 < len(parts) and parts[j + 1] not in _LOG_FOLDERS):
+                p in _AGENT_FOLDERS and inside and inside[0] not in _LOG_FOLDERS):
             return True
     return False
 

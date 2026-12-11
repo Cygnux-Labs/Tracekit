@@ -920,9 +920,9 @@ def _pi_path(path, cwd):
 def _pi_id(tid):
     """Pi's toolCallId as an id the signer takes. An OpenAI Responses provider's is `<call id>|<item id>` and a codemode
     script's call's `<codemode call id>/<n>`, which it refuses: such an id is `pi-` and its SHA-256, the same for the
-    call and its result, so they still pair."""
+    call and its result, so they still pair. An empty one is kept: the hook blocks a call with no id."""
     from .integrations.claude_code import ID
-    if not isinstance(tid, str) or ID.fullmatch(tid):
+    if not isinstance(tid, str) or not tid or ID.fullmatch(tid):
         return tid
     return "pi-" + hashlib.sha256(tid.encode()).hexdigest()[:32]
 

@@ -398,6 +398,11 @@ class Mapping(HarnessCase):
         self.assertNotEqual(*(agent_hooks.normalise("pi", dict(result, tool_use_id=t))["tool_use_id"]
                               for t in ("call_abc123|fc_1", "call_abc123|fc_2")))
         self.assertEqual(agent_hooks.normalise("pi", dict(result, tool_use_id="call_0_1"))["tool_use_id"], "call_0_1")
+        # an empty id is kept, and the hook blocks the call, as it does any call with no id
+        self.assertEqual(agent_hooks.normalise("pi", dict(result, tool_use_id=""))["tool_use_id"], "")
+        sent = len(self.sent)
+        self.assertNotEqual(self.hook("pi", dict(base, hook_event_name="tool_call", tool_use_id=""))[0], 0)
+        self.assertEqual(len(self.sent), sent)
 
     def test_openclaw_denies_calls_it_cant_decide_before_the_signer(self):
         # a call that sends nothing Tracekit decides it on, and typed text a line editor would act on, is denied in
