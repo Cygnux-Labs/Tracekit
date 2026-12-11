@@ -73,6 +73,7 @@ MAX_SEQS = 50           # record seqs a finding keeps per run in its JSON
 MAX_SEQS_SHOWN = 6       # record seqs a finding names in the card
 MAX_COMMENT_CHARS = 65536  # GitHub pull request comment body limit
 MAX_PR_BODY_BYTES = 256 * 1024  # bounded offline PR body file read (GitHub caps PR bodies at 65,536 chars)
+MAX_TRAILER_VALUE_CHARS = 512   # skip overly long Co-authored-by / Made-with values before matching
 FILE_WRITERS = frozenset(("Edit", "Write", "MultiEdit", "NotebookEdit"))
 CONFIDENCE = ("low", "medium", "high")
 # --fail-on LEVEL: the statuses that fail the gate (at medium confidence or higher)
@@ -116,7 +117,7 @@ _KNOWN_HOLD_OUTCOMES = frozenset((view.OPEN, "not answered", "within a grant", "
 # Documented declaration sources (docs/proof.md): structured PR body checkboxes and git commit trailers only.
 # Raw PR body text and raw trailer values are never echoed into the card, JSON, or JUnit.
 _FENCE_OPEN = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})")
-_CHECKED_BOX = re.compile(r"^[ ]{0,3}[-*+][ \t]+\[[xX]\][ \t]+(.+?)[ \t]*$")
+_CHECKED_BOX = re.compile(r"^[ ]{0,3}[-*+][ \t]+\[[xX]\][ \t]+(.+)$")
 _NEG_PREFIX = re.compile(r"\b(?:no|not|without|never)\s+(?:an?\s+|any\s+|use\s+of\s+)?$")
 _PR_NO_AI_PATTERNS = (
     re.compile(r"^no\s+(?:ai|llm|agent|coding[\s-]+agent)(?:\s+(?:assistance|help|tools?|used|was\s+used|involvement))?$"),
@@ -143,20 +144,57 @@ _AGENT_TRAILER_KEYS = {
     "co-authored-by": "commit trailer Co-authored-by (known agent)",
     "made-with": "commit trailer Made-with (known agent)",
 }
-_KNOWN_TRAILER_AGENTS = (
-    re.compile(r"(?:@anthropic\.com\b|\bclaude\s+(?:code|opus|sonnet|haiku)\b|^claude(?:\s*<[^>]*anthropic[^>]*>)?$)", re.I),
-    re.compile(r"(?:\bcodex@openai\.com\b|\bopenai\s+codex\b|\bcodex\[bot\]|^codex(?:\s*<[^>]*openai[^>]*>)?$)", re.I),
-    re.compile(r"(?:\bcopilot@github\.com\b|\bcopilot-swe-agent\b|\bgithub\s+copilot\b|\bcopilot\[bot\]|^copilot$)", re.I),
-    re.compile(r"(?:@cursor\.com\b|\bcursor\s+agent\b|\bcursor\[bot\]|^cursor$)", re.I),
-    re.compile(r"(?:\bgemini-code-assist\b|\bgemini-cli\b|\bgoogle\s+gemini\b|\bgemini\b.*(?:@google\.com\b|\[bot\])|^gemini(?:\s+cli)?$)", re.I),
-    re.compile(r"(?:\baider\b.*(?:\baider\.chat\b|\[bot\])|\baider\s*\(|^aider$)", re.I),
-    re.compile(r"(?:\bdevin-ai-integration\b|\bdevin\[bot\]|\bdevin@cognition|\bdevin\s+ai\b)", re.I),
-    re.compile(r"(?:\bwindsurf\b|\bcodeium\b)", re.I),
-    re.compile(r"(?:\bcline\[bot\]|\bcline\s+ai\b|^cline$|\broo[\s-]+code\b)", re.I),
-    re.compile(r"\bopencode\b", re.I),
-    re.compile(r"\bkilo[\s-]+code\b", re.I),
-    re.compile(r"\bamazon\s+q\b", re.I),
-)
+_KNOWN_AGENT_EMAILS = frozenset((
+    "noreply@anthropic.com",
+    "codex@openai.com",
+    "copilot@github.com",
+    "cursoragent@cursor.com",
+    "gemini@google.com",
+    "gemini-code-assist@google.com",
+    "aider@aider.chat",
+    "devin@cognition.ai",
+    "windsurf@codeium.com",
+    "noreply@opencode.ai",
+    "kilocode@kilocode.ai",
+    "noreply@kilocode.ai",
+    "cline@cline.bot",
+    "roo@roocode.com",
+    "q@amazon.com",
+))
+_KNOWN_GITHUB_BOT_LOGINS = frozenset((
+    "copilot",
+    "copilot-swe-agent[bot]",
+    "github-copilot[bot]",
+    "devin-ai-integration[bot]",
+    "gemini-code-assist[bot]",
+    "claude[bot]",
+    "codex[bot]",
+    "cursor[bot]",
+    "aider[bot]",
+    "cline[bot]",
+    "opencode[bot]",
+    "kilo-code[bot]",
+    "amazon-q-developer[bot]",
+))
+_KNOWN_MADE_WITH_AGENTS = frozenset((
+    "claude",
+    "claude code",
+    "codex",
+    "openai codex",
+    "copilot",
+    "github copilot",
+    "cursor",
+    "gemini",
+    "gemini cli",
+    "aider",
+    "devin",
+    "windsurf",
+    "cline",
+    "roo code",
+    "opencode",
+    "kilo code",
+    "amazon q",
+))
 
 
 @functools.lru_cache(maxsize=16)
@@ -851,7 +889,7 @@ def _parse_pr_body_declarations(text):
         m = _CHECKED_BOX.match(line)
         if not m:
             continue
-        label = re.sub(r"[*_`]+", "", m.group(1))
+        label = re.sub(r"[*_`]+", "", m.group(1).strip())
         label = re.sub(r"\s+", " ", label).strip().lower()
         if not label:
             continue
@@ -860,10 +898,51 @@ def _parse_pr_body_declarations(text):
             continue
         for pat in _PR_AI_PATTERNS:
             hit = pat.search(label)
-            if hit and not _NEG_PREFIX.search(label[:hit.start()]):
+            if hit and not _NEG_PREFIX.search(label[max(0, hit.start() - 32):hit.start()]):
                 ai = True
                 break
     return {"ai": ai, "no_ai": no_ai}
+
+
+def _extract_trailer_email(val):
+    """Extract the exact lowercased mailbox from a trailing `<addr>` in `val`, or None."""
+    v = val.strip()
+    if not v.endswith(">"):
+        return None
+    lt = v.rfind("<")
+    if lt == -1:
+        return None
+    addr = v[lt + 1:-1]
+    if not addr or "@" not in addr or any(c.isspace() or c in "<>" for c in addr):
+        return None
+    return addr.lower()
+
+
+def _is_known_agent_email(addr):
+    """Whether exact lowercased mailbox `addr` is one of the documented coding-agent addresses."""
+    if not addr:
+        return False
+    if addr in _KNOWN_AGENT_EMAILS:
+        return True
+    local, _, host = addr.partition("@")
+    if host != "users.noreply.github.com":
+        return False
+    if local in _KNOWN_GITHUB_BOT_LOGINS:
+        return True
+    prefix, plus, slug = local.partition("+")
+    return bool(plus and prefix.isdigit() and slug in _KNOWN_GITHUB_BOT_LOGINS)
+
+
+def _is_known_trailer_agent(key, val):
+    """Whether a `Co-authored-by:` or `Made-with:` trailer value matches the documented coding-agent allowlist."""
+    if len(val) > MAX_TRAILER_VALUE_CHARS:
+        return False
+    if key == "co-authored-by":
+        return _is_known_agent_email(_extract_trailer_email(val))
+    if key == "made-with":
+        norm = re.sub(r"\s+", " ", val).strip().lower()
+        return norm in _KNOWN_MADE_WITH_AGENTS or _is_known_agent_email(_extract_trailer_email(val))
+    return False
 
 
 def _commit_trailer_declarations(pr):
@@ -888,7 +967,7 @@ def _commit_trailer_declarations(pr):
             continue
         if k in _AI_TRAILER_KEYS:
             found.append(_AI_TRAILER_KEYS[k])
-        elif k in _AGENT_TRAILER_KEYS and any(pat.search(v) for pat in _KNOWN_TRAILER_AGENTS):
+        elif k in _AGENT_TRAILER_KEYS and _is_known_trailer_agent(k, v):
             found.append(_AGENT_TRAILER_KEYS[k])
     return list(dict.fromkeys(found)), True
 

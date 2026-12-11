@@ -3677,6 +3677,10 @@ class ProofTest(unittest.TestCase):
             with self.subTest(ignored=box):
                 self.assertEqual(proof._parse_pr_body_declarations(box), {"ai": False, "no_ai": False})
 
+        # Long ordinary checkbox lines (trailing spaces and long text) parse cleanly without backtracking.
+        self.assertEqual(proof._parse_pr_body_declarations("- [x] AI-assisted" + " " * 2048), {"ai": True, "no_ai": False})
+        self.assertEqual(proof._parse_pr_body_declarations("- [x] " + "ordinary text " * 200), {"ai": False, "no_ai": False})
+
         # Commit trailer allowlist checks via local scratch repo
         repo, git = self._init_git_repo()
         git("checkout", "-b", "trailers")
@@ -3686,21 +3690,34 @@ class ProofTest(unittest.TestCase):
             ("Generated-by: Demo", ["commit trailer Generated-by"]),
             ("Co-authored-by: Claude Opus 4 <noreply@anthropic.com>", ["commit trailer Co-authored-by (known agent)"]),
             ("Co-authored-by: Codex <codex@openai.com>", ["commit trailer Co-authored-by (known agent)"]),
-            ("Co-authored-by: copilot-swe-agent[bot] <1+Copilot@users.noreply.github.com>", ["commit trailer Co-authored-by (known agent)"]),
+            ("Co-authored-by: GitHub Copilot <copilot@github.com>", ["commit trailer Co-authored-by (known agent)"]),
+            ("Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>", ["commit trailer Co-authored-by (known agent)"]),
             ("Co-authored-by: Cursor <cursoragent@cursor.com>", ["commit trailer Co-authored-by (known agent)"]),
             ("Co-authored-by: Gemini CLI <gemini@google.com>", ["commit trailer Co-authored-by (known agent)"]),
             ("Co-authored-by: aider (model) <aider@aider.chat>", ["commit trailer Co-authored-by (known agent)"]),
-            ("Co-authored-by: devin-ai-integration[bot] <1+devin@users.noreply.github.com>", ["commit trailer Co-authored-by (known agent)"]),
-            ("Co-authored-by: Windsurf <w@codeium.com>", ["commit trailer Co-authored-by (known agent)"]),
-            ("Co-authored-by: Roo Code <r@example.invalid>", ["commit trailer Co-authored-by (known agent)"]),
-            ("Co-authored-by: OpenCode <o@example.invalid>", ["commit trailer Co-authored-by (known agent)"]),
-            ("Co-authored-by: Kilo Code <k@example.invalid>", ["commit trailer Co-authored-by (known agent)"]),
+            ("Co-authored-by: devin-ai-integration[bot] <158243242+devin-ai-integration[bot]@users.noreply.github.com>", ["commit trailer Co-authored-by (known agent)"]),
+            ("Co-authored-by: Windsurf <windsurf@codeium.com>", ["commit trailer Co-authored-by (known agent)"]),
+            ("Co-authored-by: Roo Code <roo@roocode.com>", ["commit trailer Co-authored-by (known agent)"]),
+            ("Co-authored-by: OpenCode <noreply@opencode.ai>", ["commit trailer Co-authored-by (known agent)"]),
+            ("Co-authored-by: Kilo Code <kilocode@kilocode.ai>", ["commit trailer Co-authored-by (known agent)"]),
+            ("Co-authored-by: Cline <cline@cline.bot>", ["commit trailer Co-authored-by (known agent)"]),
             ("Co-authored-by: Amazon Q <q@amazon.com>", ["commit trailer Co-authored-by (known agent)"]),
             ("Made-with: Cursor", ["commit trailer Made-with (known agent)"]),
+            ("Made-with: Claude Code", ["commit trailer Made-with (known agent)"]),
+            ("Made-with: OpenCode", ["commit trailer Made-with (known agent)"]),
+            # Human co-authors (including employees at vendor domains) and look-alike domains must be ignored:
+            ("Co-authored-by: Jane Doe <jane@anthropic.com>", []),
+            ("Co-authored-by: Sam Lee <sam@cursor.com>", []),
+            ("Co-authored-by: Pat <pat@codeium.com>", []),
+            ("Co-authored-by: Gemini Rao <gemini.rao@google.com>", []),
+            ("Co-authored-by: Claude <noreply@anthropic.com.evil.com>", []),
+            ("Co-authored-by: Codex <codex@openai.com.evil.com>", []),
+            ("Co-authored-by: Copilot <1+copilot@users.noreply.github.com.evil.com>", []),
             ("Co-authored-by: UnlistedBot <bot@example.invalid>", []),
             ("Co-authored-by: Alice <alice@example.invalid>", []),
             ("Co-authored-by: Devin Smith <devin@example.invalid>", []),
             ("Co-authored-by: Claude Dupont <claude@example.invalid>", []),
+            ("Co-authored-by: " + "a" * (proof.MAX_TRAILER_VALUE_CHARS + 16) + " <noreply@anthropic.com>", []),
             ("Made-with: Python", []),
             ("Signed-off-by: Alice <alice@example.invalid>", []),
         ]):

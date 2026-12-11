@@ -56,8 +56,8 @@ and the record seqs it rests on. The text card, `--json` and `--junit` carry the
 - **Policy** is Tracekit's own: the denied and held calls by rule and how each hold ended.
 - **Declaration** compares what the pull request declares about AI help (a small documented list of PR body checkboxes and
   commit trailers, below) against whether verified runs are linked to the PR. It never fails the default gate (a finding,
-  not a stop), participates in explicit `--fail-on missing|partial` like the other findings, and is excluded from
-  `proof.json` overclaim comparison (`_claimed_more`) because an author normally exports a packet before opening the PR.
+  not a stop), participates in explicit `--fail-on missing|partial` like the other findings, and is left out of the check
+  of what `proof.json` claims beyond CI's card because an author normally exports a packet before opening the PR.
   The PR body and commit trailers feed **only** `Declaration`: raw PR body text and raw trailer values are never echoed
   into the card, `--json` or `--junit`, and nothing written in the PR body can make the card claim a person reviewed
   anything (`People` reads signed run records only).
@@ -69,16 +69,22 @@ and the record seqs it rests on. The text card, `--json` and `--junit` carry the
 1. **Commit trailers** (read locally with `git show -s --format=%(trailers:unfold,only)` over the commits from `--commits`):
    - Dedicated AI-assistance trailer keys (case-insensitive key, any non-empty value): `Assisted-by:`, `AI-Assisted-By:`,
      `Generated-by:`.
-   - Attribution trailer keys (`Co-authored-by:`, `Made-with:`): counted **only** when the value matches the documented
-     coding-agent allowlist: Claude (`@anthropic.com`, `Claude Code`, `Claude Opus/Sonnet/Haiku`, or bare `Claude`),
-     OpenAI Codex (`codex@openai.com`, `OpenAI Codex`, `codex[bot]`, or bare `Codex`), GitHub Copilot
-     (`copilot@github.com`, `copilot-swe-agent`, `GitHub Copilot`, `copilot[bot]`, or bare `Copilot`), Cursor
-     (`@cursor.com`, `Cursor Agent`, `cursor[bot]`, or bare `Cursor`), Gemini (`gemini-code-assist`, `gemini-cli`,
-     `Google Gemini`, `Gemini` with `@google.com` or `[bot]`, or bare `Gemini` / `Gemini CLI`), Aider (`aider.chat`,
-     `aider[bot]`, `aider (...)`, or bare `aider`), Devin (`devin-ai-integration`, `devin[bot]`, `devin@cognition`,
-     `Devin AI`), Windsurf / Codeium, Cline (`cline[bot]`, `Cline AI`, bare `Cline`) / Roo Code, OpenCode, Kilo Code, and
-     Amazon Q. Human co-authors, unlisted bots, and other trailers (`Signed-off-by:`, `Reviewed-by:`, `Acked-by:`,
-     `Tested-by:`) are ignored.
+   - `Co-authored-by:` (values over 512 characters are skipped): counted **only** when the trailing `<mailbox>` matches an
+     exact documented agent address — never a whole company domain or a substring:
+     `<noreply@anthropic.com>` (Claude), `<codex@openai.com>` (OpenAI Codex), `<copilot@github.com>` (GitHub Copilot),
+     `<cursoragent@cursor.com>` (Cursor), `<gemini@google.com>` / `<gemini-code-assist@google.com>` (Gemini),
+     `<aider@aider.chat>` (Aider), `<devin@cognition.ai>` (Devin), `<windsurf@codeium.com>` (Windsurf),
+     `<noreply@opencode.ai>` (OpenCode), `<kilocode@kilocode.ai>` / `<noreply@kilocode.ai>` (Kilo Code),
+     `<cline@cline.bot>` (Cline), `<roo@roocode.com>` (Roo Code), `<q@amazon.com>` (Amazon Q), or an exact
+     `users.noreply.github.com` bot address (`<login>@users.noreply.github.com` or `<digits>+<login>@users.noreply.github.com`
+     for `copilot`, `copilot-swe-agent[bot]`, `github-copilot[bot]`, `devin-ai-integration[bot]`,
+     `gemini-code-assist[bot]`, `claude[bot]`, `codex[bot]`, `cursor[bot]`, `aider[bot]`, `cline[bot]`, `opencode[bot]`,
+     `kilo-code[bot]`, `amazon-q-developer[bot]`). Human co-authors (including employees at those domains), look-alike
+     domains, unlisted bots, and other trailers (`Signed-off-by:`, `Reviewed-by:`, `Acked-by:`, `Tested-by:`) are ignored.
+   - `Made-with:` (values over 512 characters are skipped): counted **only** for an exact listed agent name (`Claude`,
+     `Claude Code`, `Codex`, `OpenAI Codex`, `Copilot`, `GitHub Copilot`, `Cursor`, `Gemini`, `Gemini CLI`, `Aider`,
+     `Devin`, `Windsurf`, `Cline`, `Roo Code`, `OpenCode`, `Kilo Code`, `Amazon Q`) or one of the exact `<mailbox>`
+     addresses above.
 2. **PR body task-list checkboxes** (passed offline via `--pr-body-file FILE`, bounded at 256 KiB; checked boxes `- [x]`,
    `* [x]` or `+ [x]` at 0–3 leading spaces, case-insensitive `x`, parsed **only after stripping fenced code blocks and
    HTML `<!-- ... -->` comments**; unchecked `[ ]` items and free-text prose are ignored):
