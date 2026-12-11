@@ -1086,6 +1086,17 @@ class Translate(unittest.TestCase):
                                                           "X-3": {"reason": "side effect"}})   # report printed side_effect
         self.assertEqual(SERVER[SERVER_HASH]["TK-DB001"], {"reason": "dropping a database object"})
 
+    def test_translators_on_one_reasons_share_its_engine(self):
+        """A run's rows are translated by a Translator of their own (StoreFeed's /api/rows check): each reads the
+        policy's Engine its reasons keep, built once."""
+        reasons = view.Reasons(SERVER)
+        reasons.policies = SERVER.policies
+        dec = v2rec(2, "policy.decision", {"tool_use_id": "c3", "tool": "http_get", "decision": "deny",
+                                           "rule_ids": ["TK-S001"], "policy_hash": SERVER_HASH})
+        with mock.patch.object(view, "Engine", wraps=view.Engine) as built:
+            reads = [view.Translator(reasons).reads(dec["event"]["data"])["cls"] for _ in range(2)]
+        self.assertEqual((reads, built.call_count), (["http", "http"], 1))
+
     def test_a_calls_signed_provenance_rides_on_its_row(self):
         src = {"run_seq": 4, "tool": "fetch_page", "tool_call_id": "c2"}
         call, restarted, plain = self.feed(
