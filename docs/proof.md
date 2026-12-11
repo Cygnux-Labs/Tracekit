@@ -252,6 +252,88 @@ and let the exit code fail the job:
 tracekit proof --packet .tracekit/packet --trust .tracekit/trust.json --commits origin/main..HEAD --junit proof.xml
 ```
 
+## Git note: attach the packet without files in the tree
+
+Instead of committing `.tracekit/packet` into the branch, you can attach the same packet to the pull request's head
+commit as a git note under `refs/notes/tracekit` (overrideable with `--notes-ref`, which must stay under `refs/notes/`).
+The note holds a self-contained UTF-8 JSON envelope (`tracekit.proof.note.v1`) carrying a deterministic deflated zip of
+the exact packet layout (`runs.tkb` or `runs/*.tkb`, `openings.json`, `proof.json`), capped at 1 MiB on write (2 MiB on
+read, with bounded deflated-only extraction), so verification stays offline with no external artifact store.
+
+### Author: attach and push the note
+
+```sh
+tracekit proof --commits origin/main..HEAD --note-out
+git push origin refs/notes/tracekit
+```
+
+`--note-out` attaches the note to the head commit of `--commits` (the same range or single commit SHA you pass for a
+packet in the tree, and `--open-prompts` works the same way) and prints a confirmation line on stderr with the note
+size, target commit, ref, and push command. It refuses to silently overwrite an existing note on that commit; remove
+the old note first and rerun:
+
+```sh
+git notes --ref=tracekit remove <commit>
+tracekit proof --commits origin/main..HEAD --note-out
+```
+
+Because `refs/notes/tracekit` is a single ref across commits, if another author pushed notes to the same remote in the
+meantime, fetch into `FETCH_HEAD` and merge before pushing (notes on distinct commits merge cleanly):
+
+```sh
+git fetch origin refs/notes/tracekit
+git notes --ref=tracekit merge FETCH_HEAD
+git push origin refs/notes/tracekit
+```
+
+### Reviewer: fetch and verify the note in CI
+
+```sh
+git fetch origin +refs/notes/tracekit:refs/notes/tracekit
+tracekit proof --note --trust .tracekit/trust.json --commits origin/main..HEAD
+```
+
+On a pull request from a fork, the author pushes `refs/notes/tracekit` to their fork and CI fetches that ref from the
+fork's URL instead of `origin`.
+
+The note itself is written by the author and proves nothing on its own. `--note` checks `packet_sha256` against the
+decoded zip and `runs` against every verified run held in the packet's bundles (including any graded out as not this
+PR's work), extracts only allowed deflated packet files into a temporary directory under strict size and path checks,
+and runs the exact same offline verification and position re-linking as `--packet`. On a verified note it produces the
+same card as the same packet in the tree. When the notes ref is not fetched, the head commit has no note, the note is
+malformed, mismatched, or over the limit, the bundle fails verification against `--trust`, or no run in the note is
+placed at the PR's commits, CI prints a FAILED card reading `note not backed by a verified run`, grades nothing, and
+exits `1` (even under `--fail-on never`).
+
+### Rebase and amend
+
+By default, `git rebase` and `git commit --amend` leave notes behind on the old commit SHA. When CI checks the new head
+commit, `--note` fails with `note not backed by a verified run` (no note on commit) and reminds the author to re-attach
+it with `--note-out` or configure git to carry notes across rewrites:
+
+```sh
+git config notes.rewriteRef refs/notes/tracekit
+```
+
+When a note is carried across a rebase onto a newer base, CI still verifies the bundle and re-checks placement: a run
+whose signed look saw an ancestor of the new base links only when its last write of a PR file matches the new head's
+content (`Scope` checks every PR file). A clean rebase verifies; a rebase that changed files away from the run's writes
+or a note copied onto a branch from a different base fails as `note not backed by a verified run`. Copied onto another
+branch that shares the same base commit, the run is still placed at that base (just as with a packet copied in the
+tree), so the card verifies with `Scope` missing, `Tests` partial, and the author's card listed as saying more (exiting
+`0` unless `--fail-on missing`).
+
+### Packet in the tree vs. git note
+
+| Need | Packet in the tree (`--packet-out` / `--packet`) | Git note (`--note-out` / `--note`) |
+|---|---|---|
+| Clean diffs, tree and clones | Adds `.tracekit/packet/*` to PR diffs and checkouts (deleting before merge discards the proof) | Keeps diffs, working tree and default `git clone` clean while keeping proof attached to the commit |
+| Already-pushed or merged commits | Requires a new commit (changes SHA, breaks commit signatures, impossible after merge) | Can be attached post-hoc to any immutable pushed, tagged or merged commit |
+| Concurrent PRs | Fixed path (`.tracekit/packet`) conflicts across parallel PRs | Keyed per commit SHA; no tree merge conflicts (concurrent pushes only merge `refs/notes/tracekit`) |
+| CI and fork setup | Zero extra fetch config; `actions/checkout` brings the packet automatically | CI must explicitly fetch `refs/notes/tracekit` (from the fork on fork PRs) |
+| Rebase / amend ergonomics | Travels with the commit automatically | Stays on old SHA unless `notes.rewriteRef` is set or re-attached |
+| Oversized multi-run sessions | No 1 MiB note cap | Capped at 1 MiB encoded note; use `--packet-out` for larger sessions |
+
 ## What it cannot see
 
 The rows are in [limits](limits.md): the card is graded from what the agent's hooks and the observed workspace recorded,
