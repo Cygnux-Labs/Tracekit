@@ -397,6 +397,28 @@ tree), so the card verifies with `Scope` missing, `Tests` partial, and the autho
 | Rebase / amend ergonomics | Travels with the commit automatically | Stays on old SHA unless `notes.rewriteRef` is set or re-attached |
 | Oversized multi-run sessions | No 1 MiB note cap | Capped at 1 MiB encoded note; use `--packet-out` for larger sessions |
 
+## Outside git records
+
+When `--commits` is given on `tracekit proof` (author mode, `--packet`, `--note` or `--no-runs`), or when `--repo DIR`
+is passed to `tracekit report`, Tracekit also reads documented outside git records locally with no network fetches and
+places them in a separate `outside_evidence` list (`**Outside git records**` on the card, `Outside git records` in
+`tracekit report`).
+
+Every imported record is labelled **`imported, not signer-observed`** (`"verified": false` in `--json`):
+
+- It is never counted as verified, never links a run, and never changes any finding's status or confidence, `--junit`,
+  or the CI exit code.
+- In reviewer mode (`--packet` / `--note`), outside git records are read directly from the checked-out commits and never
+  trusted from `proof.json`.
+- Every string in an imported record (tool, model, session id) is treated as untrusted: cards and reports show fixed
+  labels and counts, and print strings only after a strict ASCII allowlist and length check — otherwise `(unreadable)`.
+- Only formats with public specifications are read (undocumented commit trailers such as `Claude-Session` are left out
+  unless publicly specified).
+
+| Format | Public specification | Where it lives in git | What is shown |
+|---|---|---|---|
+| **Git AI (`git-ai`)** | [Git AI Standard v3.0.0](https://github.com/git-ai-project/git-ai/blob/main/specs/git_ai_standard_v3.0.0.md) | `refs/notes/ai` git notes on commits (capped at 1 MiB per note) | Attested file count, AI-attributed and known-human line counts, and allowlisted session/tool/model summaries |
+
 ## What it cannot see
 
 The rows are in [limits](limits.md): the card is graded from what the agent's hooks and the observed workspace recorded,

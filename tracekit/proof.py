@@ -50,7 +50,7 @@ import zipfile
 import zlib
 from xml.etree import ElementTree
 
-from . import bundle_v2, cli, findings_text, findings_v2, privacy, report, taskfit, view
+from . import bundle_v2, cli, findings_text, findings_v2, outside_git, privacy, report, taskfit, view
 from .core import one_line
 from .format import checkpoint
 from .policy2 import grammar
@@ -1651,6 +1651,7 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                 {"by": link["by"], "strength": "strong", "why": _packet_link(graded, pr)["why"]})
     doc["link"] = link
     doc["findings"] = _grade(graded, [r for r in results if r["verdict"] != "verified"], pr, link, pr_body=pr_body)
+    doc["outside_evidence"] = outside_git.read_commits(pr["shas"], cwd=pr["cwd"]) if pr else []
     if inputs is not None:
         inputs.extend(graded)
     return doc
@@ -1830,11 +1831,11 @@ def _packet_card(runs, reps, openings, pr, pr_body=None):
                            "its range): not this PR's work"}]
         return {"marker": MARKER, "source": "packet", "trust": "the base branch's trust.json", "mode": "reviewer",
                 "label": "verified by CI against the pinned trust", "runs": bad, "link": None, "packet": packet,
-                "findings": _grade([], bad, pr, None)}
+                "findings": _grade([], bad, pr, None), "outside_evidence": []}
     link = _packet_link(graded, pr)
     return {"marker": MARKER, "source": "packet", "trust": "the base branch's trust.json", "mode": "reviewer",
             "label": "verified by CI against the pinned trust", "runs": results, "link": link, "packet": packet,
-            "findings": _grade(graded, [], pr, link, dropped, pr_body=pr_body)}
+            "findings": _grade(graded, [], pr, link, dropped, pr_body=pr_body), "outside_evidence": []}
 
 
 def _claimed_more(claimed, doc):
@@ -1913,7 +1914,7 @@ def build_from_packet(packet_dir, trust, commits=(), repo_dir=None, pr_body=None
     if bad:
         return {"marker": MARKER, "source": "packet", "trust": "the base branch's trust.json", "mode": "reviewer",
                 "label": "verified by CI against the pinned trust", "runs": bad, "link": None,
-                "findings": _grade([], bad, pr, None)}
+                "findings": _grade([], bad, pr, None), "outside_evidence": []}
     openings, why = _read_json(os.path.join(packet_dir, PACKET_OPENINGS))
     openings = (openings or {}).get("openings") if isinstance(openings, dict) else None
     doc = _packet_card(runs, reps, openings, pr, pr_body=pr_body)
@@ -1925,6 +1926,9 @@ def build_from_packet(packet_dir, trust, commits=(), repo_dir=None, pr_body=None
         doc["packet"]["claimed_more"] = _claimed_more(claimed["card"], doc)
     else:
         notes.append(why or f"{PACKET_CARD} is not a card")
+    # Reviewer mode reads outside git records directly from the checked-out commits, never from proof.json.
+    if pr and all(r["verdict"] == "verified" for r in doc["runs"]):
+        doc["outside_evidence"] = outside_git.read_commits(pr["shas"], cwd=pr["cwd"])
     return doc
 
 
@@ -2126,6 +2130,7 @@ def _note_failed_doc(reason, full_ref, head, pr):
         "runs": bad,
         "link": None,
         "findings": _grade([], bad, pr, None),
+        "outside_evidence": [],
     }
 
 
@@ -2353,6 +2358,7 @@ def build_no_runs(commits=(), repo_dir=None, pr_body=None):
         "runs": [],
         "link": None,
         "findings": _grade_no_runs(pr, pr_body),
+        "outside_evidence": outside_git.read_commits(pr["shas"], cwd=pr["cwd"]) if pr else [],
     }
 
 
@@ -3260,7 +3266,8 @@ def _render_doc(doc, all_runs=None, dropped_runs=0):
         head += "\n\n" + note
     if any(r["verdict"] != "verified" for r in doc["runs"]) or not doc.get("findings"):
         return "\n\n".join(x for x in (head, rest, _packet_block(doc)) if x)   # a FAILED card says what in the packet did it
-    return "\n\n".join(x for x in (head, _findings_block(doc), _packet_block(doc), rest) if x)
+    outside = outside_git.markdown_block(doc.get("outside_evidence") or ())
+    return "\n\n".join(x for x in (head, _findings_block(doc), _packet_block(doc), rest, outside) if x)
 
 
 def _packet_block(doc):

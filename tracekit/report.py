@@ -46,7 +46,7 @@ import textwrap
 import time
 
 from . import (__version__, agent_hooks, bundle_v2, constraints, egress, findings_effects, findings_text, fleet,
-               lessons, spool, view)
+               lessons, outside_git, spool, view)
 from .agent_hooks import AGENT_NAMES
 from .core import local_time, middle, one_line
 from .format import canon, checkpoint
@@ -1036,7 +1036,7 @@ def verify_store(cfg, vkeys, select, on_verified=None, say=None):
 
 
 def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None, notes=(), prices=None,
-          prices_source=None, work_content=False, security=False, data=False, data_content=False):
+          prices_source=None, work_content=False, security=False, data=False, data_content=False, repo_dir=None):
     """The report (what --json prints) of the runs of config `cfg`'s store with a record in [since, until), seconds since
     the epoch, of `tenant` or of every tenant. `content(run_id, records)`: the retained arguments of those decisions
     ({run_seq: args}), view.dev_content_source's. `say(text)`: told how many runs are checked before the checks.
@@ -1226,6 +1226,8 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
                                       bool(content) and data_content,
                                       approved_retries_outside)
         result["data"]["not_listed"] = [x["run_id"] for x in runs if x["verdict"] != "verified"]
+    if repo_dir is not None:
+        result["outside_evidence"] = outside_git.read_repo_window(repo_dir, since, until)
     return result
 
 
@@ -1996,7 +1998,11 @@ def text(rep, config=None, data_dir=None, work_content=False):
         o = rep["outages"]
         out += ["", f"Signer outages: {o['windows']:,}, {o['events']:,} event{'s' * (o['events'] != 1)} in the hooks' "
                 f"accounts" + (f" ({o['failed']:,} failed its integrity check)" if o["failed"] else "")]
-    out += ["", *_integrity_lines(rep), "", *_operator_lines(rep, config, data_dir)]
+    out += ["", *_integrity_lines(rep)]
+    outside = outside_git.report_lines(rep.get("outside_evidence") or ())
+    if outside:
+        out += ["", *outside]
+    out += ["", *_operator_lines(rep, config, data_dir)]
     return "\n".join(_escaped(line) for line in out)
 
 
@@ -2102,6 +2108,8 @@ def main(argv=None):
                     "commands, and --data's private path and host names (a signed content.accessed record each)")
     ap.add_argument("--prices", metavar="FILE", help="a JSON price table (as `tracekit cost --prices` takes it): "
                     "Work done then shows cost for the models it names; with none it shows tokens only")
+    ap.add_argument("--repo", metavar="DIR", help="optional local git repository: read documented unsigned outside git "
+                    "records (git-ai refs/notes/ai) for commits in the window; shown separately, never verified or counted")
     ap.add_argument("--json", action="store_true", help="print the report as one JSON object")
     o = ap.add_mutually_exclusive_group()
     o.add_argument("--share", action="store_true", help="print its counts alone, to post as a field report: no run id, "
@@ -2115,6 +2123,8 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.json and a.share:
         ap.error("argument --share: not allowed with argument --json")
+    if a.share and a.repo:
+        ap.error("--share prints Tracekit counts alone: drop --repo")
     if a.security and a.content:
         ap.error("--security reads no call content: drop --content")
     if a.content and a.config:
@@ -2148,7 +2158,7 @@ def main(argv=None):
                     say=lambda s: print(f"tracekit report: {s}", file=sys.stderr, flush=True), notes=notes,
                     prices=prices, prices_source=a.prices and os.path.basename(a.prices),
                     work_content=a.content and not a.security and not a.data, security=a.security,
-                    data=a.data, data_content=a.data and a.content)
+                    data=a.data, data_content=a.data and a.content, repo_dir=a.repo)
     except (OSError, ValueError, StorageCorrupt, StorageUnavailable) as e:
         print(f"tracekit report: {e}", file=sys.stderr)
         return 1
