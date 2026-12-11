@@ -4593,7 +4593,8 @@ def _collect_effects(parsed, work, tags, learned):
     if kinds & {"INTO_TARGET", "TREE_TARGET", "WORKTREE_TARGET"}:
         tags += ["WRITE_TARGET:" + p for k, p in resolved if k == "INTO_TARGET" and _holds_protected(p.rpartition("/")[0])] + [
             t for k, p in resolved if k in ("TREE_TARGET", "WORKTREE_TARGET") for t in [
-                "WRITE_TARGET:" + p, *_held_roots(p, k == "TREE_TARGET")]]
+                *["WRITE_TARGET:" + p] * (k == "TREE_TARGET" or not _WORKTREE_ROOT.fullmatch(p)),
+                *_held_roots(p, k == "TREE_TARGET")]]
 
 
 # where the Python the plugin's hook runs and a harness's hooks folder that no whole-folder rule keeps live, in full
@@ -5008,6 +5009,13 @@ def _held_roots(dest, home=True):  # (home False: a git worktree writer's folder
     holds none: what it names there is read as a path (_tree_writes)."""
     return ["ROOT_TARGET:" + r for r in _roots_below(dest, home, home)] + (
         ["ROOT_TARGET:" + dest] if home and _above_home(dest) else [])
+
+
+# one of Claude Code's or CodeBuddy Code's worktrees, named whole (#1387): git's folder there is its work tree, as the
+# main checkout's is, not a write of the worktree itself (TK-F015 holds that: rm -rf, a copy over it). Its name is no
+# dot folder and holds no expansion or glob, as TK-F015's worktree branch reads one
+_WORKTREE_ROOT = re.compile(r"(?:[\w\W]*[/\\])?\.(?:claude|codebuddy)[/\\]worktrees[/\\][^./\\$`*?\[{][^/\\$`*?\[{]*[/\\]?",
+                            re.IGNORECASE)
 
 
 def _find_starts(args):
@@ -6332,7 +6340,15 @@ def _tree_writes(exe, args, work):
                  w not in (".", "..", "*")] if writer else []
         shell.charge(work, len(folders or ["."]) * len(after))
         kept = [f for f in (folders or ["."]) if writer and not foreign and not _above_home(f)]
-        return ["WRITE_TARGET:" + f for f in folders + into] + ["TREE_TARGET:" + f for f in whole + into + named] + [
+        # a worktree named by one -C and no other folder option is its checkout (#1387); two -C's join, and --work-tree
+        # or --git-dir may place it elsewhere, so those stay a write of each folder. `worktree remove` and `move` delete
+        # or move the folder they run in, so it stays a write there, as `rm -rf` of it is
+        gone = sub == "worktree" and after[:1] in (["remove"], ["move"])
+        alone = folders[:1] if not gone and args[:i].count("-C") == 1 == len(folders) and not any(
+            a.startswith(("--work-tree", "--git-dir")) for a in args[:i]) and _WORKTREE_ROOT.fullmatch(folders[0]) else []
+        return ["WRITE_TARGET:" + f for f in [f for f in folders if f not in alone] + into + ["."] * (
+            gone and not folders)] + [
+            "TREE_TARGET:" + f for f in whole + into + named] + [
             "WORKTREE_TARGET:" + f for f in kept]
     else:
         return []
