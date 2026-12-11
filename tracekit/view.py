@@ -1269,10 +1269,13 @@ def store_content_source(data_dir, purpose="tracekit view", hint=None):
     same-user signer opened over it in content_only mode, granting this user only content_read and serving content_get
     on a socket in a temp dir, so each read is still one signed content.accessed record in that store without sweeping,
     finalizing runs, pruning approval files, expiring retained content, or snapshotting. None where there are no Unix
-    sockets."""
+    sockets. ValueError, with nothing written, where `data_dir` is no signer store: opening a signer there would create
+    a new one, so a mistyped path would read as an empty store with its own key."""
+    from .signer import service as svc
+    if not os.path.isfile(os.path.join(svc.data_dir_at(data_dir), "log.vkey")):
+        raise ValueError(f"{data_dir} has no log.vkey yet: start the signer once")
     if not hasattr(socket, "AF_UNIX"):   # lean: the dev signer's TCP endpoint (tcp_dev) is not wired here; add it for Windows
         return None
-    from .signer import service as svc
     from .transport import answering_hello, hello
     from .transport.unix import UnixServer
     try:
