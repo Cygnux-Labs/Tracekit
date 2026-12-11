@@ -37,13 +37,15 @@ Tool names are mapped onto Tracekit's policy vocabulary so the default rules app
     Open Interpreter  Codex's (a Codex fork, 0.0.61 recorded): Bash (its exec_command), apply_patch (the patch in
             `command`), mcp__s__t, view_image, spawn_agent and send_input, decided as Codex's are; under a non-native
             harness, Claude Code's tools as Claude Code's, and bash, exec_shell, write, write_file, edit, edit_file,
-            read, read_file, ReadMediaFile, glob, grep as Bash, Write, Edit, Read, Glob, Grep; a Read, Write or Edit
-            on every path it names (path, file_path, filePath); get_goal and other tools by name. A call from Code
+            read, read_file, ReadMediaFile, glob, grep as Bash, Write, Edit, Read, Glob, Grep, and list_dir with only
+            a path as LS; a Read, Write, Edit or LS on every path it names (path, file_path, filePath); get_goal,
+            grep_files, file_search and other tools by name. A call from Code
             Mode's exec has an exec-<uuid> call id
     Cursor  Shell, Read, Write, Grep, Delete, MCP:t   Bash, Read, Write, Grep, Edit, mcp__cursor__t (its hook sends an
             edit as a Write of the file); its transcripts' StrReplace, ApplyPatch, EditNotebook, search_replace, write,
             delete_file, edit_notebook -> Edit, Edit (all patch file headers in paths), NotebookEdit, Edit, Write, Edit,
-            NotebookEdit; WriteShellStdin, whose payload lacks the text it types, is denied in the hook
+            NotebookEdit; Fetch (url) and List (file_path, ignore), with nothing else sent, -> WebFetch, LS;
+            WriteShellStdin, whose payload lacks the text it types, is denied in the hook
     Gemini  run_shell_command, read_file, read_many_files, write_file, replace, glob, search_file_content,
             list_directory, web_fetch, google_web_search
             -> Bash, Read, Read, Write, Edit, Glob, Grep, LS, WebFetch, WebSearch (every path a file tool reads, under
@@ -214,6 +216,11 @@ CURSOR_EDITS = {"StrReplace": ("Edit", "path"), "search_replace": ("Edit", "file
                 "delete_file": ("Edit", "target_file"), "EditNotebook": ("NotebookEdit", "target_notebook"),
                 "edit_notebook": ("NotebookEdit", "target_notebook")}
 CURSOR_PATH_ARGS = ("file_path", "path", "target_file", "filePath", "target_notebook")
+# Fetch and List as its preToolUse hook sends them (createToolInput in Cursor 3.32.25's cursor-agent-exec and agent CLI
+# 2026.12.02): a WebFetch of `url`, an LS of `file_path` (with the `ignore` it also sends). A call without a non-empty
+# string there, a Fetch of a url that isn't http(s), or one with an argument its hook doesn't send, stays an unknown
+# tool
+CURSOR_READS = {"Fetch": ("WebFetch", ("url",)), "List": ("LS", ("file_path", "ignore"))}
 # OpenCode 2.x names bash `shell` and task `subagent`, and its read, write and edit read `path` (1.x: `filePath`); its
 # experimental_image_generate writes `path`, and reads its `images` as Kilo's generate_image reads `image` (tool())
 OPENCODE_TOOLS = {"bash": "Bash", "read": "Read", "write": "Write", "edit": "Edit", "apply_patch": "Edit",
@@ -498,10 +505,14 @@ CODEBUDDY_READS = {"NotebookRead": "notebook_path", "ViewImage": "image_path"}
 # `path`, a mention's app:// target too, is a Read of it, and a file item without one is blocked (_blocked)
 INTERPRETER_FILE_ITEMS = ("local_image", "local_audio", "skill")
 # the shell and file tools each non-native harness adds under other names (0.0.61's add_harness_alias_tools and
-# HarnessAliasHandler): exec_shell runs handle_bash, as bash does; ReadMediaFile reads `path` into the model's context
+# HarnessAliasHandler): exec_shell runs handle_bash, as bash does; ReadMediaFile reads `path` into the model's context.
+# deepseek-tui's list_dir lists the folder its ReadArgs `path` names (handle_deepseek_list_dir, core/src/tools/handlers/
+# harness_aliases.rs:3060 in 0.0.61, :3077 in 0.0.70). Its grep_files and file_search search the working folder and
+# read no path (DeepSeekGrepArgs, DeepSeekFileSearchArgs), so they stay unknown tools: a `path` the model sends them
+# isn't what they read
 INTERPRETER_TOOLS = {"bash": "Bash", "exec_shell": "Bash", "write": "Write", "write_file": "Write", "edit": "Edit",
                      "edit_file": "Edit", "read": "Read", "read_file": "Read", "ReadMediaFile": "Read",
-                     "glob": "Glob", "grep": "Grep"}
+                     "glob": "Glob", "grep": "Grep", "list_dir": "LS"}
 # the spellings its Read, Write and Edit handlers take a path under (serde aliases on ReadArgs, WriteArgs, EditArgs)
 INTERPRETER_PATH_KEYS = ("path", "file_path", "filePath")
 # jcode's tools (crates/jcode-app-core/src/tool): file tools read `file_path`, apply_patch `patch_text` (a call named
@@ -1077,8 +1088,15 @@ def tool(harness, name, ti, *, cwd=None, code_mode=False):
         return JCODE_TOOLS.get(name, name), ti
     if harness == "interpreter":   # its non-native harnesses' alias tools, as the calls they run
         sent, name = name, INTERPRETER_TOOLS.get(name, name)
-        if name in ("Read", "Write", "Edit"):   # every path the handler may read, so no spelling gets past the file rules
-            files = list(dict.fromkeys(ti[k] for k in INTERPRETER_PATH_KEYS if isinstance(ti.get(k), str) and ti[k]))
+        files = list(dict.fromkeys(ti[k] for k in INTERPRETER_PATH_KEYS if isinstance(ti.get(k), str) and ti[k]))
+        # a list_dir is an LS only with a path and no other argument; else it is decided below as any other call is,
+        # its `items` included (INTERPRETER_FILE_ITEMS)
+        ls = sent == "list_dir" and bool(files) and set(ti) <= set(INTERPRETER_PATH_KEYS)
+        if sent == "list_dir" and not ls:
+            name = sent
+        # every path the handler may read, so no spelling gets past the file rules (an LS's are recorded only: the
+        # packs don't class LS)
+        if name in ("Read", "Write", "Edit") or ls:
             ti["paths"], ti["file_path"] = files, files[0] if files else None
             # the text an edit writes, under Claude Code's name: EditArgs' newString, edit_file's replace
             spellings = (("search", "old_string"), ("replace", "new_string")) if sent == "edit_file" else \
@@ -1152,6 +1170,11 @@ def tool(harness, name, ti, *, cwd=None, code_mode=False):
         edit = CURSOR_EDITS.get(name)
         if edit and not isinstance(ti.get(edit[1]), str):   # no file to decide it on: left unmapped (CURSOR_EDITS)
             edit = None
+        read = CURSOR_READS.get(name)
+        if read and isinstance(ti.get(read[1][0]), str) and ti[read[1][0]] and set(ti) <= set(read[1]) and (
+                # only an http(s) url makes a Fetch a WebFetch: one of another scheme (file:) or of none keeps its name
+                name != "Fetch" or re.match(r"https?:", _url_text(ti["url"]), re.I | re.A)):
+            edit = read
         if edit and edit[0] == "NotebookEdit":   # v1 decides a NotebookEdit on its file_path and notebook_path
             ti["file_path"] = ti["notebook_path"] = ti["target_notebook"]
         for k in CURSOR_PATH_ARGS[1:]:

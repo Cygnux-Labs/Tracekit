@@ -35,7 +35,7 @@ from tracekit.policy2.engine import Engine
 from tracekit.sdk import autospawn
 from tracekit.sdk.client import Client, SignerUnavailable
 from tracekit.signer.rpc_schema import RPCError
-from tracekit.signer.service import SignerService, load_policy
+from tracekit.signer.service import SignerService, evaluate, load_policy
 from tracekit.testing import FakeSigner
 
 CODEX_DENY = 0 if os.name == "nt" else 2   # agent_hooks._exit: a blocked Codex call's exit status
@@ -1821,6 +1821,63 @@ class OnTheDevPolicy(HarnessCase):
                 self.assertIn(rule, json.loads(out)["errorMessage"])
         allowed = dict(base, preToolUse={"toolName": "read_file", "parameters": {"path": "/tmp/clinework/notes.txt"}})
         self.assertEqual(self.hook("cline", allowed, "PreToolUse")[:2], (0, "{}"))
+
+    def decided(self, sid):
+        """{tool_use_id: (tool, rule_ids)} of the policy decisions the signer signed for session `sid`."""
+        st, c = claude_code._load(claude_code._state(sid)), Client()
+        self.addCleanup(c.close)
+        evs = c.call("read", {"run_id": st["run_id"], "run_token": st["run_token"], "limit": 100})["events"]
+        return {e["data"]["tool_use_id"]: (e["data"]["tool"], e["data"]["rule_ids"]) for e in evs
+                if e["type"] == "policy.decision"}
+
+    def test_cursor_fetch_and_list_are_decided_as_webfetch_and_ls(self):
+        # #974: Cursor's Fetch and List were recorded under their own names as unknown tools (TK-UNKNOWN-TOOL); a Fetch
+        # reached the fetch rules only through the pack's case-insensitive `fetch` entry. Their input as Cursor's
+        # preToolUse hook builds it (createToolInput, Cursor 3.32.25):
+        # Fetch {url}, List {file_path, ignore}
+        def call(i, name, ti):
+            return self.hook("cursor", {"conversation_id": "cu-read", "hook_event_name": "preToolUse", "cwd": "/w",
+                                        "tool_name": name, "tool_use_id": f"r{i}", "tool_input": ti})
+        url = "http://localhost:8080/admin"
+        code, out, err = call(0, "Fetch", {"url": url})
+        self.assertEqual((code, json.loads(out)["permission"]), (2, "deny"), err)
+        self.assertEqual(call(1, "List", {"file_path": "/home/u/.ssh", "ignore": []})[0], 0)
+        # no url or file_path as a non-empty string, a url that isn't http(s) (the fetch rules would read a file: URL as
+        # a web page's), or an argument the mapping doesn't read: an unknown tool, as before
+        unread = (("Fetch", {}), ("Fetch", {"url": ""}), ("Fetch", {"url": [url]}),
+                  ("Fetch", {"url": "file:///w/.env"}),
+                  ("Fetch", {"url": "https://example.com", "file_path": "/w/a"}), ("List", {"ignore": []}),
+                  ("List", {"file_path": ""}), ("List", {"file_path": "/w", "recursive": True}))
+        for i, (name, ti) in enumerate(unread, 2):
+            call(i, name, ti)
+        decided = self.decided("cu-read")
+        # decided as a WebFetch there is, by the same rules
+        self.assertEqual(decided["r0"], ("WebFetch", evaluate(load_policy(), "WebFetch", {"url": url})[0]["rule_ids"]))
+        self.assertIn("TK-N003", decided["r0"][1])
+        self.assertEqual(decided["r1"], ("LS", ["TK-UNKNOWN-TOOL"]))   # as Claude Code's LS: the packs don't class LS
+        for i, (name, ti) in enumerate(unread, 2):
+            self.assertEqual(decided[f"r{i}"][0], name, ti)
+            self.assertIn("TK-UNKNOWN-TOOL", decided[f"r{i}"][1], ti)
+
+    def test_interpreter_list_dir_is_an_ls_and_its_searches_stay_unknown(self):
+        # #974: deepseek-tui's list_dir lists the folder its `path` names (ReadArgs, so file_path and filePath too);
+        # grep_files and file_search search the working folder whatever `path` says (Open Interpreter 0.0.61 and
+        # 0.0.70, handle_deepseek_grep_files and handle_deepseek_file_search), so a path beside them decides nothing
+        calls = [("list_dir", {"path": "/home/u/.ssh"}), ("list_dir", {"file_path": "/home/u/.ssh"}),
+                 ("list_dir", {"filePath": "/home/u/.ssh"}), ("list_dir", {}), ("list_dir", {"path": ""}),
+                 ("list_dir", {"path": 1}), ("list_dir", {"path": "/w", "recursive": True}),
+                 ("grep_files", {"pattern": "key", "path": "/home/u/.ssh"}), ("grep_files", {"pattern": "key"}),
+                 ("file_search", {"query": "id_rsa", "path": "/home/u/.ssh"})]
+        for i, (name, ti) in enumerate(calls):
+            code, _, err = self.hook("interpreter", {"session_id": "oi-read", "hook_event_name": "PreToolUse",
+                                                     "cwd": "/w", "tool_name": name, "tool_use_id": f"call_{i}",
+                                                     "tool_input": ti})
+            self.assertEqual(code, 0, err)
+        decided = self.decided("oi-read")
+        self.assertEqual([decided[f"call_{i}"] for i in range(3)], [("LS", ["TK-UNKNOWN-TOOL"])] * 3)
+        for i, (name, ti) in enumerate(calls[3:], 3):
+            self.assertEqual(decided[f"call_{i}"][0], name, ti)
+            self.assertIn("TK-UNKNOWN-TOOL", decided[f"call_{i}"][1], ti)
 
     def test_every_patch_target_and_write_stdin_are_decided(self):
         patch = ("*** Begin Patch\n*** Update File: README.md\n@@\n-a\n+b\n*** Update File: src/a.py\n*** Move to: {}\n"
