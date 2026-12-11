@@ -410,7 +410,8 @@ def make_handler(feed, token, allowed_hosts=None, secure=False, login=None, appr
     only: one of the Store's ingest tokens, else (none set) the token. A feed with `tips` (a tips.Page) answers
     /api/tips, the TIPS page's data (`?fresh=1` works it out again now), for the token only: it reads local transcripts
     and every tenant's runs. A feed with `fleet` (a fleet.Page) answers /api/fleet?range=24h|7d|30d&tz=ZONE, the FLEET
-    page's data, for the token only: every tenant's runs. A feed with `task` answers /api/task?tenant&run, a run's task
+    page's data, and /api/usual?tenant&run, where a run sits against its agent's usual range, for the token only: every
+    tenant's runs. A feed with `task` answers /api/task?tenant&run, a run's task
     fit (taskfit.py) once its analysis ran, in the session's tenant."""
     allowed = set(LOOPBACK_HOSTS) | {h.lower() for h in (allowed_hosts or ()) if h.lower() not in WILDCARD_HOSTS}
     pages = [p for p, on in (("/", feed is not None), ("/runs", runs), ("/approvals", approvals)) if on]
@@ -563,6 +564,14 @@ def make_handler(feed, token, allowed_hosts=None, secure=False, login=None, appr
                     return self._send(403, '{"error":"fleet needs the viewer token, not a sign-in"}')
                 q = parse_qs(u.query)
                 return self._send(200, feed.fleet(q.get("range", ["7d"])[0], q.get("tz", ["UTC"])[0]))
+            if u.path == "/api/usual" and getattr(feed, "fleet", None):   # a run against its agent's usual range
+                if not self._token_ok():   # its baseline is other runs: as FLEET, the token's only
+                    return self._send(403, '{"error":"fleet needs the viewer token, not a sign-in"}')
+                q = {k: v[0] for k, v in parse_qs(u.query).items()}
+                if not (q.get("tenant") and q.get("run")):
+                    return self._send(400, '{"error":"needs tenant and run"}')
+                body = feed.fleet.usual(q["tenant"], q["run"])
+                return self._send(200, body) if body is not None else self._send(404, '{"error":"not a run FLEET counts"}')
             if u.path == "/api/rows" and hasattr(feed, "rows"):   # a run of the store, verified again, in full
                 q = {k: v[0] for k, v in parse_qs(u.query).items()}
                 if not (q.get("tenant") and q.get("run")):
