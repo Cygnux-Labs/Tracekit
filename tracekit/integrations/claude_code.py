@@ -154,6 +154,9 @@ NOT_RUN_REFUSED_P = "not run: Claude Code refused it without asking (no prompt t
 REFUSALS = ("The user doesn't want to proceed with this tool use.",
             "The user doesn't want to take this action right now.")
 REFUSED_P = re.compile(r"Claude requested permissions to [^\n]+, but you haven't granted it yet\.")
+# lean: the decision Claude Code 2.1.339 writes beside the result of a call a PreToolUse hook's `ask` held in `claude -p`
+# (undocumented): a hook's own text as the result counts only with it, as a tool that ran gets none (#1458)
+HOOK_REJECT = {"decision": "reject", "reasonCode": "hook:PreToolUse"}
 # the same for a Code Mode script (Claude Code 2.1.325+: its REPL tool), refused as a whole or unfinished (#862)
 NO_POST_REPL = ("no PostToolUse came by the end of the session for this Code Mode script: refused as a whole (another "
                 "hook, the harness), interrupted, or it didn't finish")
@@ -1296,11 +1299,12 @@ def _pre(client, p, sid, tid, end=None):
                                       "wait as the first line says, then make the identical call again; if it is "
                                       "held again, tell the person and pass on what it says."))
             if _may_ask(client, p):   # Claude Code's own prompt; the person's answer reaches the signer only as _post says
-                keep(approval_id=aid, prompted=True, said=_what(tool, args), risky=_risk(tool, args, d, "allowed by you in Claude Code's prompt")[1])
+                ask = (f"Your agent wants to run {_what(tool, args)}: {_why(d)}. Allow?\n"
+                       f"Allowing records it as allowed by you in Claude Code. {_see(f'#approval={aid}')}")
+                keep(approval_id=aid, prompted=True, said=_what(tool, args), asked=_digest(ask),
+                     risky=_risk(tool, args, d, "allowed by you in Claude Code's prompt")[1])
                 print(json.dumps({"hookSpecificOutput": {
-                    "hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason":
-                    f"Your agent wants to run {_what(tool, args)}: {_why(d)}. Allow?\n"
-                    f"Allowing records it as allowed by you in Claude Code. {_see(f'#approval={aid}')}"}}))
+                    "hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": ask}}))
                 return 0
             return block(stopped(f"HELD, nothing ran: {aid}{_rules(d['rule_ids'])}"
                                   + (f", expires {expires}." if expires else "."), reason,
@@ -1867,23 +1871,30 @@ def prompted(run, prompt):
 
 
 def _result(transcript, tid):
-    """The transcript's tool_result block for call `tid`: the block, False when the transcript is read and holds none,
-    None when it can't be read (no path, a missing or unreadable file)."""
+    """The transcript's tool_result block for call `tid`, with the line that holds it: (line, block), False when the
+    transcript is read and holds none, None when it can't be read (no path, a missing or unreadable file)."""
     try:
         with open(transcript, encoding="utf-8", errors="replace") as f:
             for line in f:
                 if tid in line and '"tool_result"' in line:
-                    for b in (json.loads(line).get("message") or {}).get("content") or ():
+                    entry = json.loads(line)
+                    for b in (entry.get("message") or {}).get("content") or ():
                         if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") == tid:
-                            return b
+                            return entry, b
     except (OSError, TypeError, ValueError, AttributeError):
         return None
     return False
 
 
-def _refused(block):
-    """The reason tool_result `block` gives when it is Claude Code's own record of a refusal: NOT_RUN_REFUSED for its
-    prompt's, NOT_RUN_REFUSED_P for `claude -p`'s; else None."""
+def _digest(text):
+    """The digest of a text the hook gives Claude Code, kept to know it again as a call's result (_refused)."""
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _refused(entry, block, asked=None):
+    """The reason tool_result `block` (on transcript line `entry`) gives when it is Claude Code's own record of a
+    refusal: NOT_RUN_REFUSED for its prompt's; NOT_RUN_REFUSED_P for `claude -p`'s, or for all of the ask text the hook
+    gave the call (its digest `asked`) with HOOK_REJECT beside it; else None."""
     text = block.get("content")
     if isinstance(text, list):
         text = " ".join(x.get("text", "") for x in text if isinstance(x, dict))
@@ -1891,15 +1902,18 @@ def _refused(block):
         return None
     if text.strip().startswith(REFUSALS):
         return NOT_RUN_REFUSED
-    return NOT_RUN_REFUSED_P if REFUSED_P.fullmatch(text.strip()) else None
+    decided = entry.get("permissionDecision")
+    held = asked and _digest(text) == asked and isinstance(decided, dict) and HOOK_REJECT.items() <= decided.items()
+    return NOT_RUN_REFUSED_P if held or REFUSED_P.fullmatch(text.strip()) else None
 
 
-def _unrun_reason(transcript, tid):
+def _unrun_reason(transcript, tid, asked=None):
     """The reason a prompted call that got no PostToolUse did not run, or None when it may have: no result for it in a
-    transcript that is read, or Claude Code's refusal as its result. An unreadable transcript and any other result
-    (an error that is not the refusal included) mean it may have run."""
+    transcript that is read, or Claude Code's refusal as its result (_refused, with the digest `asked` of the hook's ask
+    text kept for the call). An unreadable transcript and any other result (an error that is not the refusal included)
+    mean it may have run."""
     found = _result(transcript, tid)
-    return NOT_RUN if found is False else _refused(found) if found else None
+    return NOT_RUN if found is False else _refused(*found, asked) if found else None
 
 
 def _unfinished(client, sid):
@@ -1914,7 +1928,7 @@ def _unfinished(client, sid):
         if isinstance(call, dict) and st and call.get("run_id") == st["run_id"] and "tool_call_id" in call:
             try:
                 why = call.get("prompted") and call.get("approval_id") and _unrun_reason(
-                    st.get("transcript"), call["tool_call_id"])
+                    st.get("transcript"), call["tool_call_id"], call.get("asked"))
                 if why:
                     run, _ = _run(client, sid, register=False)
                     run.call("approval_abandon", approval_id=call["approval_id"], reason=why)
