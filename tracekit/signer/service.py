@@ -3861,8 +3861,9 @@ class SignerService:
                        + ", ".join(ruled[0]["oversize"])[:600] + INSTEAD + remedy]
         if ruled and ruled[0].get("nondeterministic"):   # the rule it was matching when time ran out is no match
             reasons.append(f"nondeterministic: the fallback regex engine ran out of its {engine.REGEX_TIMEOUT_S:g} s on "
-                           "these arguments, so the call is denied; the rule it was matching then is among the rule ids "
-                           "without having matched (install google-re2 on the signer)")
+                           "these arguments, or couldn't compile a rule's pattern (the signer's log names it), so the "
+                           "call is denied; the rule it was matching then is among the rule ids without having matched "
+                           "(install google-re2 on the signer)")
         if ruled and ruled[0].get("error"):   # the record and the response say why, as for TK-OVERSIZE
             reasons = [f"TK-ENGINE-ERROR: the policy engine failed on these arguments ({ruled[0]['error']}), "
                        "so the call is denied"]
