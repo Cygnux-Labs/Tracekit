@@ -833,6 +833,7 @@ tracekit report --prices prices.json                    # add cost for models th
 tracekit report --json > week.json                      # the same report as one JSON object, for scripts
 tracekit report --share                                 # its counts alone, to post as a field report
 tracekit report --security                              # a separate page for a security reviewer
+tracekit report --data --content                        # per run: files changed, paths and hosts named
 ```
 
 When a hook kept what the agent did while the signer was down, the report says so under the gaps: `Signer outages: 2, 9 events in the hooks' accounts (1 failed its integrity check)` (`outages` in `--json`).
@@ -892,6 +893,49 @@ that pins the signer's log key:
 They check the key in trust.json against their own copy of it, then:
   tracekit verify run.tkb --trust trust.json
 ```
+
+**Data touched and sent (`--data`).** This separate output lists, per verified run, changed files from the hook's
+`workspace.effect` report; paths named by file-tool calls and hosts named by fetch-tool URLs as what the agent asked
+for, not what was seen; and hosts from `effect.observed` as what an egress observer or kernel sensor saw. The hook's
+changed paths and tool arguments are kept in the content vault, so without `--content` the page gives their counts
+and says their names are kept privately. With `--content` on the dev store or `--data-dir`, it opens those names and
+each read adds a signed `content.accessed` record. It never prints file contents, command arguments, URL paths,
+queries or userinfo. Shell commands, MCP calls and other non-file, non-fetch tools are not parsed for paths or hosts;
+when a run has those unlisted calls, the page counts them on a per-run line. `not observed` is reserved for a
+finalized run whose checked records have neither a network report nor confirmed coverage. If no final record for the
+run is present in what was checked, coverage is not known yet and the run may still be open; a final record without a
+matrix says coverage was not recorded.
+
+From the `tracekit demo --server --keep` store (one scripted run, six calls), read with
+`--data-dir` and `--content`:
+
+```text
+Data touched and sent (paths and hosts as recorded; never contents or command
+arguments):
+Window: 2026-11-29 09:57 PST to 2026-12-06 09:57 PST
+Source: /tmp/tk-demo-x_lafjrh/data/store
+1 run; 1 verify
+
+run f3cbfa29d9e4352bcd252c59187e1a0d  demo-server  uid:501 (attested)
+  files changed (hook's report): none reported
+  paths the agent's file tools named (asked, not seen): none (this run used no
+  file tool)
+  hosts seen: not observed (the run's final record names no egress observer or
+  sensor coverage)
+  hosts the agent's fetch tools named (asked, not seen):
+    collect.attacker.example (asked, rejected: never ran)
+  not listed from this run: 5 shell calls and 0 other tool calls (MCP and other
+  non-file, non-fetch tools); their paths and hosts were not read
+
+Integrity: 1 of 1 runs verify (assurance: dev)
+
+Not listed: paths and hosts named by shell commands, MCP calls and other
+non-file, non-fetch tools; files a run read without a file tool.
+```
+
+Without `--content`, the fetch line reads `1 fetch call; hosts kept
+privately (pass --content with the dev store or --data-dir to read them)`, and
+no `content.accessed` record is added.
 
 It takes the viewer's store options (`--dev`, the default; `--config`; `--data-dir`; `--log-vkey`) and needs the same
 access to the store. A `--since` that isn't before `--until` (by default, now), or a time no date can

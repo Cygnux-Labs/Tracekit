@@ -3946,10 +3946,10 @@ class DemoStoreContent(unittest.TestCase):
         self.assertEqual(snaps(), before_snaps)
         self.assertTrue(os.path.exists(leftover))
 
-        # 2. `tracekit report --data DIR --content` over a window with no reads leaves record count unchanged.
+        # 2. `tracekit report --data-dir DIR --content` over a window with no reads leaves record count unchanged.
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            code = weekly.main(["--data", d, "--content", "--since", "2020-01-01", "--until", "2020-01-02"])
+            code = weekly.main(["--data-dir", d, "--content", "--since", "2020-01-01", "--until", "2020-01-02"])
         self.assertEqual(code, 0)
         self.assertEqual(len(all_records()), len(before))
 
