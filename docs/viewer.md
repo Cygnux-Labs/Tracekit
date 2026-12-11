@@ -776,7 +776,9 @@ run with the code `tracekit verify` runs. The page is the observer's terminal, f
   that store's calls with what they ran. It opens a same-user signer over the store for content reads only, so reading
   content writes only the signed `content.accessed` records it always did (and a checkpoint note over them on close) —
   never sweeping or finalizing runs, pruning approval files, or expiring retained content. It refuses a store whose signer
-  is running and says to use `tracekit view --dev` instead.
+  is running and says to use `tracekit view --dev` instead; a store that fails its check against the signer's checkpoint
+  (an edited record, or hashes not making its root) gets no signer and no commands (checked once at startup), and a
+  folder with no signer store is refused.
 - **Asked and said** (with the dev signer's content): a person's prompt is a `PROMPT` row, and what the model said a
   `THINK` or `SAYS` row and an entry of the Reasoning panel, labelled by its form (full, summary, withheld: sealed or
   absent). A call's detail shows what was said before it in the message that asked for it, marked "signed before this
@@ -1040,7 +1042,9 @@ The command exits 1 when the store or a run fails, or a run can't be checked, as
   only some read, text says `at least`. Every JSON row has `shell_calls` with `total`, `read`, and `complete`. With
   `--data-dir --content`, a same-user signer opens retained arguments and reading content writes only the signed
   `content.accessed` records it always did (and a checkpoint note over them on close), without sweeping, finalizing
-  runs, or expiring retained content. Tokens use FLEET's once-per-turn counting. Response records without a usage
+  runs, or expiring retained content. When the store's check finds an edited record anywhere, no signer is opened and
+  no content is read or signed: the page comes without commands and stderr says why. Tokens use FLEET's once-per-turn
+  counting. Response records without a usage
   object are named separately, joined only by a shared exchange or tool_use id (a record with usage under that id
   counts the turn), and make a token total an `at least` count. `--prices FILE` takes the same table as
   `tracekit cost`; unnamed models are unpriced, never $0. The `work` object in `--json` has totals and rows by agent

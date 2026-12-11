@@ -537,6 +537,12 @@ def _check_store(r, size, root):
     return None, edited, count, n
 
 
+def no_content(problem, edited):
+    """The line (told by report and view) for a store that failed its check: --content reads nothing from it."""
+    return ("the store has an edited record" if edited else f"the store failed its check ({problem})") + \
+        ", so commands aren't shown; run `tracekit signer fsck` to see it"
+
+
 def _failed(rep):
     """The first failing check of verify.v2's report, with its first problem."""
     return next((f"{c['check']}: {(c['problems'] or [c['detail']])[0]}"[:200] for c in rep.checks
@@ -1049,8 +1055,10 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
     outages = collections.Counter()   # the hooks' accounts of signer outages: windows, events, windows that failed their check
     policy_calls, policy_runs = collections.Counter(), collections.defaultdict(set)
     observed_runs = set()
+    failed = []   # the store check's (problem, edited), told to `select`
 
     def select(r, size, problem, edited):
+        failed[:] = [problem, edited]
         chosen = []   # (row, key, how many of its records to check: those the checkpoint covers)
         for key, run in sorted(r.runs.items()):
             why = edited.get(key) or problem and STORE_FAILED
@@ -1115,6 +1123,10 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
         words.update(rv.get("gap_words", {}))
 
     store, runs, _ = verify_store(cfg, vkeys, select, on_verified=on_verified, say=say)
+    if content and store["verdict"] != "verified":   # no read signs a content.accessed onto an edited store
+        content = None
+        if say:
+            say(no_content(*failed))
     wanted = collections.defaultdict(list)   # a run's example decisions: one content read per run
     if not data:
         examples = [ex for g in rules.values() for ex in g["examples"]]
@@ -2118,12 +2130,18 @@ def main(argv=None):
     try:
         cfg = store_config(a.config, a.data_dir)
         dev, notes = not (a.config or a.data_dir), []
-        content = None if a.share or a.security or a.data and not a.content else \
-            view.dev_content_source("tracekit report", running, notes.append) if dev else \
-            view.store_content_source(a.data_dir, "tracekit report") if a.content else None
+        content, allowed = None, True
+        if not (a.share or a.security or a.data and not a.content):
+            if dev:
+                content = view.dev_content_source("tracekit report", running, notes.append)
+            elif a.content:
+                # lean: --data-dir --content hashes the store twice (here, then in verify_store); reuse the result in
+                # verify_store if --content on large stores gets slow
+                allowed = view.content_allowed(cfg, "tracekit report", a.log_vkey)
+                content = allowed and view.store_content_source(a.data_dir, "tracekit report") or None
         if a.content and a.data and content is None:
-            notes.append("content was requested, but its source could not be opened; "
-                         "their arguments could not be read")
+            why = "its source could not be opened" if allowed else "the store failed its check"
+            notes.append(f"content was requested, but {why}; their arguments could not be read")
         rep = build(cfg, a.since, time.time() if a.until is None else a.until,
                     # --share shows no call, so it reads none: each read is a signed content.accessed record
                     tenant=a.tenant, log_vkey=a.log_vkey, content=content,

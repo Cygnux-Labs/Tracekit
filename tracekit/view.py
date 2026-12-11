@@ -1272,6 +1272,44 @@ def dev_content_source(purpose="tracekit view", connect=None, say=None, chunk=No
     return read
 
 
+def require_signer_store(data_dir):
+    """ValueError unless `data_dir` holds a signer store: checked before any reader or signer opens it."""
+    from .signer import service as svc
+    if not os.path.isfile(os.path.join(svc.data_dir_at(data_dir), "log.vkey")):
+        raise ValueError(f"{data_dir} has no log.vkey yet: start the signer once")
+
+
+def content_allowed(cfg, purpose="tracekit view", log_vkey=None):
+    """False, and why on stderr, when the store fails the check tracekit report makes (a record edited, or the records'
+    hashes not making the root of the signer's newest checkpoint): no signer is opened over it, since a read could
+    sign a content.accessed onto it. ValueError where `cfg`'s data dir is no signer store."""
+    from . import report   # report imports this module
+    require_signer_store(cfg["data_dir"])
+    vkeys, _ = store_trust(cfg, log_vkey)
+    r, size, root, problem, edited = None, 0, None, None, {}
+    try:
+        r = reader(cfg)
+        cp = r.checkpoint_latest()
+        if cp and cp[0] > r.tree.size:   # a checkpoint written while it opened: read again, as verify_store
+            r.close()
+            r = reader(cfg)
+        if cp:
+            try:
+                _, size, root, _ = checkpoint.open_note(cp[1], vkeys)
+            except checkpoint.NoteError as e:
+                problem = f"its newest checkpoint doesn't verify against the log key it pins ({e})"
+        if not problem:
+            problem, edited, _, _ = report._check_store(r, size, root)
+    except StorageCorrupt as e:   # the store won't open or read: said like any other failed check, not a traceback
+        problem = str(e).split("; run ")[0]
+    finally:
+        if r:
+            r.close()
+    if problem or edited:
+        print(f"{purpose}: {report.no_content(problem, edited)}", file=sys.stderr)
+    return not (problem or edited)
+
+
 def store_content_source(data_dir, purpose="tracekit view", hint=None):
     """dev_content_source for a signer data dir that is not the dev signer's (a `tracekit demo --keep` store): a
     same-user signer opened over it in content_only mode, granting this user only content_read and serving content_get
@@ -1280,8 +1318,7 @@ def store_content_source(data_dir, purpose="tracekit view", hint=None):
     sockets. ValueError, with nothing written, where `data_dir` is no signer store: opening a signer there would create
     a new one, so a mistyped path would read as an empty store with its own key."""
     from .signer import service as svc
-    if not os.path.isfile(os.path.join(svc.data_dir_at(data_dir), "log.vkey")):
-        raise ValueError(f"{data_dir} has no log.vkey yet: start the signer once")
+    require_signer_store(data_dir)
     if not hasattr(socket, "AF_UNIX"):   # lean: the dev signer's TCP endpoint (tcp_dev) is not wired here; add it for Windows
         return None
     from .transport import answering_hello, hello
@@ -1293,6 +1330,10 @@ def store_content_source(data_dir, purpose="tracekit view", hint=None):
         command = hint or ("tracekit view --dev" if purpose == "tracekit view" else "tracekit report --content")
         print(f"{purpose}: a signer is running on {data_dir}, so commands are shown through it: "
               f"use `{command}` with the dev store", file=sys.stderr)
+        return None
+    except StorageCorrupt as e:   # an edited record: no run's commands are read, the page still comes
+        print(f"{purpose}: the store's signer won't open it ({str(e).split('; run ')[0]}), so commands aren't shown; "
+              "run `tracekit signer fsck` to see the edited records", file=sys.stderr)
         return None
     d = tempfile.mkdtemp(prefix="tk-view-", dir="/tmp" if os.path.isdir("/tmp") else None)   # macOS caps socket paths
     srv = UnixServer(os.path.join(d, "signer.sock"), answering_hello(service.handle_frame, hello()))
@@ -2449,7 +2490,9 @@ def main(argv=None):
                     if os.path.isdir(os.path.join(cfg["data_dir"], WHY_DIR)) else "--why"
             feed = None if runs or alone else StoreFeed(cfg, a.log_vkey, mirror,
                                                         dev_content_source() if dev else
-                                                        store_content_source(cfg["data_dir"]) if a.content and a.data_dir else None,
+                                                        store_content_source(cfg["data_dir"])
+                                                        if a.content and a.data_dir and content_allowed(cfg, log_vkey=a.log_vkey)
+                                                        else None,
                                                         dev_analysis() if dev else None, signer)
             if feed:   # FLEET: the verified runs' summaries
                 feed.fleet = fleet.Page(feed, prices, a.prices and os.path.basename(a.prices))

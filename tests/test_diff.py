@@ -4,6 +4,8 @@ import contextlib
 import io
 import json
 import os
+import pathlib
+import shutil
 import socket
 import sys
 import unittest
@@ -14,6 +16,7 @@ sys.path.insert(0, ROOT)
 from factories import wait_for  # noqa: E402
 from test_signer_service import tmpdir  # noqa: E402
 from tracekit import cli, diff as run_diff, view  # noqa: E402
+from tracekit.format.canon import event_hash  # noqa: E402
 from tracekit.identity.base import CallerIdentity  # noqa: E402
 from tracekit.sdk.client import Client  # noqa: E402
 from tracekit.signer import service as svc  # noqa: E402
@@ -403,6 +406,37 @@ class DiffStoreEndToEnd(unittest.TestCase):
         self.assertEqual(payload["runs"]["b"]["verdict"], "failed")
         for secret_key in ("alignment", "files", "checks", "delta"):
             self.assertNotIn(secret_key, payload)
+
+    def test_an_edited_store_opens_no_signer_and_writes_nothing_even_with_a_rewritten_hash(self):
+        """`--content` opens a signer over the store only once both runs verify against the signer's checkpoint: an edit
+        that keeps the record's hash, and one that rewrites it too, leave no file of the data dir changed."""
+        self._stop_signer()
+        for rehash in (False, True):
+            with self.subTest(rehash=rehash):
+                data = os.path.join(self.d, f"copy-{rehash}")
+                shutil.copytree(self.cfg["data_dir"], data)
+                log_path = os.path.join(data, "store", "records.jsonl")
+                with open(log_path, encoding="utf-8") as f:
+                    lines = f.read().splitlines()
+                i = next(i for i, line in enumerate(lines) if json.loads(line)["event"]["run_id"] == self.run_b)
+                rec = json.loads(lines[i])
+                rec["event"]["ts"] = "2001-01-01T00:00:00.000000Z"
+                if rehash:
+                    rec["hash"] = event_hash(rec["event"])
+                lines[i] = json.dumps(rec, separators=(",", ":"))
+                with open(log_path, "w", encoding="utf-8") as f:
+                    f.write("\n".join(lines) + "\n")
+
+                def whole():
+                    return {os.path.join(d, n): pathlib.Path(d, n).read_bytes()
+                            for d, _, names in os.walk(data) for n in names}
+                before = whole()
+                code, out, err = self._run_cli(self.run_a, self.run_b, "--data-dir", data, "--content")
+                self.assertEqual(code, 1, err)
+                self.assertIn("Nothing from either run is shown until both runs verify.", out)
+                for leaked in ("claude-code", "codex", "src/calc.py", "pytest", "Aligned calls"):
+                    self.assertNotIn(leaked, out)
+                self.assertEqual(whole(), before)
 
     def test_missing_and_pending_runs_fail_closed(self):
         code, out, _ = self._run_cli(self.run_a, "no-such-run", "--data-dir", self.cfg["data_dir"])
