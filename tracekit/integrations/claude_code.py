@@ -1084,7 +1084,13 @@ def _tail(client, path, st):
     gap for the run instead. A run whose state names no offsets (registered before its transcript was known, by an
     earlier hook) starts where the transcripts end the first time this runs, kept in the state so a retry after a
     failed start reads from the same place."""
-    if AGENT != "claude-code" or not (st and st.get("transcript")) or os.name == "nt":   # Claude Code only; POSIX only
+    if AGENT != "claude-code" or not (st and st.get("transcript")):   # Claude Code only
+        return
+    if os.name == "nt":   # the tailer is POSIX-only: a signed gap, once per run, not silence
+        if st.get("tailer") != st["run_id"]:
+            RunHandle(client, st).call("tailer_lost", reason="the transcript tailer does not run on Windows: model "
+                                       "messages are not recorded", offset=0)
+            files.write_json(path, dict(st, tailer=st["run_id"]))
         return
     if st.get("tailer") == st["run_id"]:
         _restart(client, path, st)
@@ -2036,6 +2042,9 @@ def _handle(client, p, event, sid, tid, end=None):
         try:
             if run:   # each hook is a process of its own: the session's stream and counter are in its state
                 st = run.registered
+                if AGENT == "claude-code" and not (st.get("transcript") or _transcript(p)):   # no tailer was ever started
+                    run.call("tailer_lost", reason="no hook payload of the session named its transcript: model "
+                             "messages are not recorded", offset=0)
                 last = [{"stream": st["stream"], "client_seq": st["seq"] - 1}] if st.get("seq") else []
                 run.call("close_run", reason=str(p.get("reason") or "session end")[:256],
                          **({"last_client_seq": last} if last else {}))
