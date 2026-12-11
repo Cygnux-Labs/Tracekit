@@ -535,7 +535,9 @@ in that row has a price, and `unpriced` counts calls without a price. Without `-
 These totals can differ from the FLEET page.
 
 Where a store has no such records (no AI approver decisions, no model exchanges, no findings), the panel says so
-instead of showing zeros. `/api/fleet?range=24h|7d|30d&tz=ZONE` answers the page, for the token only.
+instead of showing zeros. `/api/fleet?range=24h|7d|30d&tz=ZONE` answers the page, for the token only; while nothing in
+the store changes it reuses its last answer for up to a minute, so the page may be up to a minute behind the clock at
+its range edges.
 
 #### A run's usual range
 

@@ -216,11 +216,6 @@ def _status(first, times, since, prev):
     return "ongoing" if any(prev <= t < since for t in times) else "regressed"
 
 
-def _add(counts, n):
-    for j in range(4):
-        counts[j] += n[j]
-
-
 def build(runs, now, span, tz_name, prices=None):
     """The page's data over range `span` (RANGES) ending at `now` for `runs`, {(tenant, run_id): summary} of the runs
     that verified; days in the IANA time zone `tz_name` (UTC when this machine does not know it); `prices`: a
@@ -236,25 +231,27 @@ def build(runs, now, span, tz_name, prices=None):
     m1_date = (m0_date.replace(day=28) + datetime.timedelta(days=4)).replace(day=1)
     m0 = datetime.datetime.combine(m0_date, datetime.time(), tz).timestamp()
     m1 = datetime.datetime.combine(m1_date, datetime.time(), tz).timestamp()
-    day = lambda t: bisect.bisect_right(starts, t) - 1   # noqa: E731
+    bisect_right, n_buckets = bisect.bisect_right, len(starts)
     mine = {k: s for k, s in runs.items() if not s["analyzes"] and not s["replay_of"]}   # no agent's runs: analysis and replay
+    last_of = {k: -s["last"] for k, s in runs.items()}
     sets, names, at = collections.defaultdict(set), [], {}   # (what, *scope) -> the runs it counts; the runs linked
 
     def link(*key):
-        keys = sorted(sets.get(key, ()), key=lambda k: -runs[k]["last"])[:RUNS_MAX]
+        got = sets.get(key)
+        if not got:
+            return None
+        keys = sorted(got, key=last_of.__getitem__)[:RUNS_MAX]
         for k in keys:
             if k not in at:
                 at[k] = len(names)
                 names.append({"id": k[1], "tenant": k[0]})
-        return {"n": len(sets[key]), "runs": [at[k] for k in keys]} if sets.get(key) else None
+        return {"n": len(got), "runs": [at[k] for k in keys]}
 
-    def count(c, flags):
-        c["calls"] += 1
-        for name, bit in (("held", HELD), ("denied", DENIED), ("errors", ERROR)):
-            c[name] += bool(flags & bit)
-    buckets, agents, tools = [collections.Counter() for _ in starts], collections.defaultdict(collections.Counter), \
-        collections.defaultdict(collections.Counter)
-    total, before, latency = collections.Counter(), collections.Counter(), collections.defaultdict(list)
+    # fixed-slot counters [calls, held, denied, errors] avoid per-call Counter churn on large stores
+    buckets = [[0, 0, 0, 0, 0, 0, 0, 0] for _ in starts]   # calls, held, denied, errors, ok, err, den, hld
+    agents = {}   # agent -> [calls, held, denied, errors, runs, last, tokens]
+    tools = {}   # tool -> [calls, held, denied, errors]
+    total, before, latency = [0, 0, 0, 0], [0, 0, 0, 0], collections.defaultdict(list)
     # token counts: by model, agent and bucket in this range, by model and agent before it, and this calendar month
     by_model, by_agent, by_day, before_model, before_agent, by_month = \
         (collections.defaultdict(lambda: [0, 0, 0, 0]) for _ in range(6))
@@ -264,45 +261,155 @@ def build(runs, now, span, tz_name, prices=None):
             sets["replays",].add(k)
     for k, s in mine.items():
         a = s["agent"] or "?"
+        ag = agents.get(a)
+        if ag is None:
+            ag = agents[a] = [0, 0, 0, 0, 0, 0, 0]
         if s["first"] < until and s["last"] >= since:
-            agents[a]["runs"] += 1
-            agents[a]["last"] = max(agents[a]["last"], min(s["last"], until))
+            ag[4] += 1
+            last_t = s["last"] if s["last"] < until else until
+            if last_t > ag[5]:
+                ag[5] = last_t
             sets["runs",].add(k)
             sets["runs", a].add(k)
             if not s["final"]:
                 sets["open",].add(k)
+        # aggregate this run's calls into local counts and per-tool/day bitmasks so each set gets `k` once per run
+        r_calls = r_held = r_denied = r_errors = r_mask = 0
+        run_tools, run_days = {}, {}
+        b_idx, b_lo, b_hi, b, b_mask = -1, 1.0, 0.0, None, 0
+        last_tool, tc, t_mask = None, None, 0
         for t, tool, flags, ms in s["calls"]:
-            if prev <= t < since:
-                count(before, flags)
-            if not since <= t < until:
-                continue
-            i = day(t)
-            for c in (total, buckets[i], agents[a], tools[tool]):
-                count(c, flags)
-            buckets[i]["ok" if not flags else "err" if flags & ERROR else "den" if flags & DENIED else "hld"] += 1
-            for what, bit in (("calls", 0), ("held", HELD), ("denied", DENIED), ("errors", ERROR)):
-                if not bit or flags & bit:
-                    for scope in ((), ("agent", a), ("tool", tool), ("day", i)):
-                        sets[(what, *scope)].add(k)
-            if ms is not None:
-                latency[tool].append(ms)
-        for t, model, *n in s["tokens"]:
+            if since <= t < until:
+                if not (b_lo <= t < b_hi):
+                    if b_idx >= 0:
+                        run_days[b_idx] = run_days.get(b_idx, 0) | b_mask
+                    b_idx = bisect_right(starts, t) - 1
+                    b_lo = starts[b_idx]
+                    b_hi = starts[b_idx + 1] if b_idx + 1 < n_buckets else until
+                    b = buckets[b_idx]
+                    b_mask = 0
+                if tool != last_tool:
+                    if last_tool is not None:
+                        run_tools[last_tool] = run_tools.get(last_tool, 0) | t_mask
+                    last_tool = tool
+                    tc = tools.get(tool)
+                    if tc is None:
+                        tc = tools[tool] = [0, 0, 0, 0]
+                    t_mask = 0
+                r_calls += 1
+                b[0] += 1
+                tc[0] += 1
+                if flags:
+                    r_mask |= flags
+                    b_mask |= flags
+                    t_mask |= flags
+                    h = 1 if flags & HELD else 0
+                    dn = 1 if flags & DENIED else 0
+                    er = 1 if flags & ERROR else 0
+                    r_held += h
+                    r_denied += dn
+                    r_errors += er
+                    b[1] += h
+                    b[2] += dn
+                    b[3] += er
+                    b[5 if er else 6 if dn else 7] += 1
+                    tc[1] += h
+                    tc[2] += dn
+                    tc[3] += er
+                else:
+                    b[4] += 1
+                if ms is not None:
+                    latency[tool].append(ms)
+            elif prev <= t < since:
+                before[0] += 1
+                if flags:
+                    if flags & HELD:
+                        before[1] += 1
+                    if flags & DENIED:
+                        before[2] += 1
+                    if flags & ERROR:
+                        before[3] += 1
+        if b_idx >= 0:
+            run_days[b_idx] = run_days.get(b_idx, 0) | b_mask
+        if last_tool is not None:
+            run_tools[last_tool] = run_tools.get(last_tool, 0) | t_mask
+        if r_calls:
+            total[0] += r_calls
+            total[1] += r_held
+            total[2] += r_denied
+            total[3] += r_errors
+            ag[0] += r_calls
+            ag[1] += r_held
+            ag[2] += r_denied
+            ag[3] += r_errors
+            sets["calls",].add(k)
+            sets["calls", "agent", a].add(k)
+            if r_mask:
+                if r_mask & HELD:
+                    sets["held",].add(k)
+                    sets["held", "agent", a].add(k)
+                if r_mask & DENIED:
+                    sets["denied",].add(k)
+                    sets["denied", "agent", a].add(k)
+                if r_mask & ERROR:
+                    sets["errors",].add(k)
+                    sets["errors", "agent", a].add(k)
+            for tool, m in run_tools.items():
+                sets["calls", "tool", tool].add(k)
+                if m:
+                    if m & HELD:
+                        sets["held", "tool", tool].add(k)
+                    if m & DENIED:
+                        sets["denied", "tool", tool].add(k)
+                    if m & ERROR:
+                        sets["errors", "tool", tool].add(k)
+            for i, m in run_days.items():
+                sets["calls", "day", i].add(k)
+                if m:
+                    if m & HELD:
+                        sets["held", "day", i].add(k)
+                    if m & DENIED:
+                        sets["denied", "day", i].add(k)
+                    if m & ERROR:
+                        sets["errors", "day", i].add(k)
+        in_month = False
+        r_turns = 0
+        r_tok = 0
+        run_models = set()
+        for t, model, n0, n1, n2, n3 in s["tokens"]:
             if m0 <= t < until:
-                _add(by_month[model], n)
-                sets["month",].add(k)
+                acc = by_month[model]
+                acc[0] += n0; acc[1] += n1; acc[2] += n2; acc[3] += n3
+                in_month = True
             if prev <= t < since:
-                _add(before_model[model], n)
-                _add(before_agent[a, model], n)
+                acc = before_model[model]
+                acc[0] += n0; acc[1] += n1; acc[2] += n2; acc[3] += n3
+                acc = before_agent[a, model]
+                acc[0] += n0; acc[1] += n1; acc[2] += n2; acc[3] += n3
             elif since <= t < until:
-                _add(by_model[model], n)
-                _add(by_agent[a, model], n)
-                _add(by_day[day(t), model], n)
-                turns["all"] += 1
-                turns[a] += 1
-                agents[a]["tokens"] += sum(n)
+                acc = by_model[model]
+                acc[0] += n0; acc[1] += n1; acc[2] += n2; acc[3] += n3
+                acc = by_agent[a, model]
+                acc[0] += n0; acc[1] += n1; acc[2] += n2; acc[3] += n3
+                if not (b_lo <= t < b_hi):
+                    b_idx = bisect_right(starts, t) - 1
+                    b_lo = starts[b_idx]
+                    b_hi = starts[b_idx + 1] if b_idx + 1 < n_buckets else until
+                acc = by_day[b_idx, model]
+                acc[0] += n0; acc[1] += n1; acc[2] += n2; acc[3] += n3
+                r_turns += 1
+                r_tok += n0 + n1 + n2 + n3
+                run_models.add(model)
+        if in_month:
+            sets["month",].add(k)
+        if r_turns:
+            turns["all"] += r_turns
+            turns[a] += r_turns
+            ag[6] += r_tok
+            sets["model", "all"].add(k)
+            sets["agent", a, "tokens"].add(k)
+            for model in run_models:
                 sets["model", model].add(k)
-                sets["model", "all"].add(k)
-                sets["agent", a, "tokens"].add(k)
     # issues: a finding, or a held or denied call, grouped across runs by its rule; a findings run's findings are about
     # the run it analyzes, which must be counted
     seen, reasons = collections.defaultdict(list), {}
@@ -366,22 +473,23 @@ def build(runs, now, span, tz_name, prices=None):
     out = {
         "range": {"span": span, "since": since, "until": until, "previous": prev, "tz": tz_name, "starts": starts,
                   "bucket": "hour" if span == "24h" else "day"},
-        "totals": {k: total[k] for k in ("calls", "held", "denied", "errors")},
-        "previous": {k: before[k] for k in ("calls", "held", "denied", "errors")},
-        "buckets": [{**{k: b[k] for k in ("calls", "held", "denied", "errors", "ok", "err", "den", "hld")},
+        "totals": {"calls": total[0], "held": total[1], "denied": total[2], "errors": total[3]},
+        "previous": {"calls": before[0], "held": before[1], "denied": before[2], "errors": before[3]},
+        "buckets": [{"calls": b[0], "held": b[1], "denied": b[2], "errors": b[3],
+                     "ok": b[4], "err": b[5], "den": b[6], "hld": b[7],
                      "cost": day_cost[i] if prices else None, "runs": link("calls", "day", i)}
                     for i, b in enumerate(buckets)],
         "links": {k: link(k) for k in ("calls", "held", "denied", "errors", "runs")},
-        "agents": sorted(({"agent": a, "runs": link("runs", a), "last": c["last"], "turns": turns[a],
+        "agents": sorted(({"agent": a, "runs": link("runs", a), "last": c[5], "turns": turns[a],
                            "cost": by_cost[a] if prices and a in by_cost else None, "unpriced": by_unpriced[a],
                            "previous_cost": before_cost[a] if prices and a in before_cost else None,
                            "previous_tokens": sum(sum(n) for (agent, _), n in before_agent.items() if agent == a),
-                           **{k: c[k] for k in ("calls", "held", "denied", "errors", "tokens")},
+                           "calls": c[0], "held": c[1], "denied": c[2], "errors": c[3], "tokens": c[6],
                            "links": {k: link(k, "agent", a) for k in ("calls", "held", "denied", "errors")}}
-                          for a, c in agents.items() if a is not None and (c["runs"] or c["calls"])),
+                          for a, c in agents.items() if a is not None and (c[4] or c[0])),
                          key=lambda x: (-x["calls"], x["agent"])),
         "tools": [], "models": [], "issues": issues[:ISSUES_MAX], "issues_total": len(issues),
-        "approver": {"both": both, "agree": agree, "holds": total["held"],
+        "approver": {"both": both, "agree": agree, "holds": total[1],
                      "rules": [{"rule": r, "reason": reasons.get(r, ""), "n": n, "agree": g}
                                for r, (n, g) in sorted(pairs.items(), key=lambda x: (-x[1][0], x[0]))[:8]],
                      "disagree": link("disagree")},
@@ -396,9 +504,9 @@ def build(runs, now, span, tz_name, prices=None):
                   if prices and None in month_cost and month_elapsed >= PROJECT_AFTER_S else None,
                   "link": link("month")},
         "names": names}   # filled as the links below are made
-    for tool, c in sorted(tools.items(), key=lambda x: (-x[1]["calls"], x[0])):
-        ms = sorted(latency[tool])
-        out["tools"].append({"tool": tool, **{k: c[k] for k in ("calls", "held", "denied", "errors")},
+    for tool, c in sorted(tools.items(), key=lambda x: (-x[1][0], x[0])):
+        ms = sorted(latency.get(tool, ()))
+        out["tools"].append({"tool": tool, "calls": c[0], "held": c[1], "denied": c[2], "errors": c[3],
                              "p50": _pct(ms, .5), "p99": _pct(ms, .99), "timed": len(ms),
                              "links": {k: link(k, "tool", tool) for k in ("calls", "held", "denied", "errors")}})
     for model, n in sorted(by_model.items(), key=lambda x: -sum(x[1])):
@@ -452,10 +560,11 @@ def usual(runs, key):
 
 
 class Page:
-    """/api/fleet's answer: build() over the runs `feed` (a view.StoreFeed) has verified, with what it left out. Worked
-    out again at most every `ttl` seconds for each range and time zone asked for, one request at a time."""
+    """/api/fleet's answer: build() over the runs `feed` (a view.StoreFeed) has verified, with what it left out. Reused
+    while `feed.fleet_version` does not change, for up to `ttl` seconds for each range and time zone asked for, one
+    request at a time."""
 
-    def __init__(self, feed, prices=None, source=None, ttl=5):
+    def __init__(self, feed, prices=None, source=None, ttl=60):
         self.feed, self.prices, self.source, self.ttl = feed, prices, source, ttl
         self.lock, self.kept = threading.Lock(), {}
 
@@ -463,17 +572,20 @@ class Page:
         span, tz = span if span in RANGES else "7d", _tz(tz)[1]
         with self.lock:
             now = time.monotonic()
-            self.kept = {k: v for k, v in self.kept.items() if now - v[0] <= self.ttl}   # nothing older than ttl stays
-            at, body = self.kept.get((span, tz), (0.0, None))
-            if body is None:
-                runs, rest = self.feed.fleet_state()
-                out = build(runs, time.time(), span, tz, self.prices)
-                out["not_counted"] = rest
-                out["seal"] = {"chain": rest.pop("chain"), "runs": out["runs"], "records": out["records"]}
-                out["prices"] = self.prices and {"source": self.source, "currency": self.prices.currency,
-                                                 "models": len(self.prices.models)}
-                body = json.dumps(out, ensure_ascii=False)
-                self.kept[span, tz] = now, body
+            version = getattr(self.feed, "fleet_version", None)
+            self.kept = {k: v for k, v in self.kept.items() if now - v[0] < self.ttl and v[1] == version}
+            hit = self.kept.get((span, tz)) if self.ttl > 0 else None
+            if hit is not None:
+                return hit[2]
+            runs, rest = self.feed.fleet_state()
+            out = build(runs, time.time(), span, tz, self.prices)
+            out["not_counted"] = rest
+            out["seal"] = {"chain": rest.pop("chain"), "runs": out["runs"], "records": out["records"]}
+            out["prices"] = self.prices and {"source": self.source, "currency": self.prices.currency,
+                                             "models": len(self.prices.models)}
+            body = json.dumps(out, ensure_ascii=False)
+            if self.ttl > 0:
+                self.kept[span, tz] = now, version, body
             return body
 
     def usual(self, tenant, run_id):
