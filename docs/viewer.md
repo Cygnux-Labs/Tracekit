@@ -834,6 +834,7 @@ tracekit report --since 2026-10-19 --until 2026-10-26   # --until is not include
 tracekit report --config signer.yaml --tenant acme      # a configured signer's store, one tenant
 tracekit report --data-dir ./data --content             # read kept commands; every read is signed
 tracekit report --prices prices.json                    # add cost for models the table names
+tracekit report --repo .                                # also list unsigned outside git records (git-ai refs/notes/ai) in the window
 tracekit report --json > week.json                      # the same report as one JSON object, for scripts
 tracekit report --share                                 # its counts alone, to post as a field report
 tracekit report --security                              # a separate page for a security reviewer

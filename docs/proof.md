@@ -397,6 +397,39 @@ tree), so the card verifies with `Scope` missing, `Tests` partial, and the autho
 | Rebase / amend ergonomics | Travels with the commit automatically | Stays on old SHA unless `notes.rewriteRef` is set or re-attached |
 | Oversized multi-run sessions | No 1 MiB note cap | Capped at 1 MiB encoded note; use `--packet-out` for larger sessions |
 
+## Outside git records
+
+When `--commits` is given on `tracekit proof` (author mode, `--packet`, `--note` or `--no-runs`), or when `--repo DIR`
+is passed to the default `tracekit report` (refused with `--share`, `--security`, or `--data`), Tracekit also reads
+documented outside git records locally with no network fetches (`GIT_NO_LAZY_FETCH=1`, `-c safe.bareRepository=explicit`)
+and places them in a separate `outside_evidence` list (`**Outside git records**` on the card, `Outside git records` in
+`tracekit report`).
+
+Every imported record is labelled **`imported, not signer-observed`** (`"verified": false` in `--json`):
+
+- It is never counted as verified, never links a run, and never changes any finding's status or confidence, `--junit`,
+  or the CI exit code.
+- On the proof card, signed runs and commands are trimmed first under GitHub's 65,536-character limit; the outside
+  records block is appended only in the remaining space (truncating outside entries first so imported records never push
+  signed commands off the card).
+- Reads are bounded to the newest 200 commits (`MAX_COMMITS`) and 1 MiB per note blob (checked before reading). When a
+  range or window holds more than 200 commits and `refs/notes/ai` exists, the number of unchecked earlier commits is
+  shown on the card, in `report`, and in `--json` as `outside_evidence_omitted_commits`.
+- In reviewer mode (`--packet` / `--note`), outside git records are read directly from the checked-out commits and never
+  trusted from `proof.json`. In a blob-less partial clone where note objects are not locally present, git is prevented
+  from lazy-fetching them (`GIT_NO_LAZY_FETCH=1`) and the entry is shown as `(unreadable) (note object is not in this clone)`.
+- Every string in an imported record (tool, model, session id) is treated as untrusted: cards and reports show fixed
+  labels and counts, and print strings only after a strict ASCII allowlist and length check — otherwise `(unreadable)`.
+  Common model identifiers with `/`, `:`, or `@` (such as `anthropic/claude-sonnet-4`, Bedrock IDs, and Vertex IDs) are
+  accepted, while URL schemes (`://`, `http:`, etc.), leading `@mentions`, Markdown, HTML, newlines, and strings over
+  64 characters are rejected.
+- Only formats with public specifications are read (undocumented commit trailers such as `Claude-Session` are left out
+  unless publicly specified).
+
+| Format | Public specification | Where it lives in git | What is shown |
+|---|---|---|---|
+| **Git AI (`git-ai`)** | [Git AI Standard v3.0.0](https://github.com/git-ai-project/git-ai/blob/main/specs/git_ai_standard_v3.0.0.md) | `refs/notes/ai` git notes on commits (v3 `s_`/`h_` keys plus 16-hex and 7-hex legacy keys; capped at 1 MiB per note and newest 200 commits) | Attested file count, AI-attributed and known-human line counts, and allowlisted session/tool/model summaries |
+
 ## What it cannot see
 
 The rows are in [limits](limits.md): the card is graded from what the agent's hooks and the observed workspace recorded,
