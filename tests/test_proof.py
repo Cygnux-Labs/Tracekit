@@ -3677,10 +3677,6 @@ class ProofTest(unittest.TestCase):
             with self.subTest(ignored=box):
                 self.assertEqual(proof._parse_pr_body_declarations(box), {"ai": False, "no_ai": False})
 
-        # Long ordinary checkbox lines (trailing spaces and long text) parse cleanly without backtracking.
-        self.assertEqual(proof._parse_pr_body_declarations("- [x] AI-assisted" + " " * 2048), {"ai": True, "no_ai": False})
-        self.assertEqual(proof._parse_pr_body_declarations("- [x] " + "ordinary text " * 200), {"ai": False, "no_ai": False})
-
         # Commit trailer allowlist checks via local scratch repo
         repo, git = self._init_git_repo()
         git("checkout", "-b", "trailers")
@@ -3731,6 +3727,96 @@ class ProofTest(unittest.TestCase):
                 got, ok = proof._commit_trailer_declarations({"shas": [sha], "cwd": repo})
                 self.assertTrue(ok)
                 self.assertEqual(got, expected)
+
+    def test_declaration_checkbox_matcher_is_linear_and_non_backtracking(self):
+        # Structural AST check on _CHECKED_BOX so reverting to a lazy or trailing-quantifier pattern
+        # (such as `(.+?)[ \t]*$`) fails deterministically without running any pathological input.
+        try:
+            import re._parser as rp
+        except ImportError:
+            import sre_parse as rp
+
+        def structural_issues(pattern):
+            parsed = list(rp.parse(pattern))
+            issues = []
+            if not parsed or parsed[0] != (rp.AT, rp.AT_BEGINNING):
+                issues.append("missing start-of-line anchor")
+            if not parsed or parsed[-1] != (rp.AT, rp.AT_END):
+                issues.append("missing end-of-line anchor")
+
+            def walk(seq):
+                for op, av in seq:
+                    if op == rp.MIN_REPEAT:
+                        issues.append("contains lazy quantifier (MIN_REPEAT)")
+                        walk(av[2])
+                    elif op == rp.MAX_REPEAT:
+                        walk(av[2])
+                    elif op == rp.SUBPATTERN:
+                        walk(av[3])
+                    elif op == rp.BRANCH:
+                        for branch in av[1]:
+                            walk(branch)
+
+            walk(parsed)
+            groups = [(i, av) for i, (op, av) in enumerate(parsed) if op == rp.SUBPATTERN]
+            if len(groups) != 1:
+                issues.append(f"expected 1 capture group, got {len(groups)}")
+            else:
+                idx, av = groups[0]
+                if idx != len(parsed) - 2:
+                    issues.append("capture group must sit directly before end-of-line anchor (no trailing quantifier)")
+                body = list(av[3])
+                if (len(body) != 1 or body[0][0] != rp.MAX_REPEAT
+                        or body[0][1][:2] != (1, rp.MAXREPEAT)
+                        or list(body[0][1][2]) != [(rp.ANY, None)]):
+                    issues.append("capture group must be greedy (.+)")
+            return issues
+
+        # Current _CHECKED_BOX satisfies every linear-structure invariant.
+        self.assertEqual(structural_issues(proof._CHECKED_BOX.pattern), [])
+
+        # Synthetic structural fixtures prove the validator rejects the old backtracking pattern and variants.
+        disallowed = [
+            (r"^[ ]{0,3}[-*+][ \t]+\[[xX]\][ \t]+(.+?)[ \t]*$", "MIN_REPEAT"),
+            (r"^[ ]{0,3}[-*+][ \t]+\[[xX]\][ \t]+(.+)[ \t]*$", "no trailing quantifier"),
+            (r"[-*+][ \t]+\[[xX]\][ \t]+(.+)$", "missing start-of-line anchor"),
+        ]
+        for bad_pattern, expected_reason in disallowed:
+            with self.subTest(disallowed=bad_pattern):
+                problems = structural_issues(bad_pattern)
+                self.assertTrue(any(expected_reason in p for p in problems), problems)
+
+        # Deterministic operation count: _parse_pr_body_declarations dispatches once per yielded body line
+        # through proof._CHECKED_BOX, and handles ordinary short whitespace/tail cases accurately.
+        real_matcher = proof._CHECKED_BOX
+        calls = 0
+
+        class _CountingMatcher:
+            def match(self, line):
+                nonlocal calls
+                calls += 1
+                return real_matcher.match(line)
+
+        sample_body = "\n".join([
+            "Summary of change.",
+            "- [x] AI-assisted   ",
+            "- [x] AI-assisted   (note)",
+            "- [x] Added tests   x",
+            "- [x]    ",
+        ])
+        with mock.patch.object(proof, "_CHECKED_BOX", _CountingMatcher()):
+            got = proof._parse_pr_body_declarations(sample_body)
+        self.assertEqual(calls, 5)
+        self.assertEqual(got, {"ai": True, "no_ai": False})
+
+        for line, expected in (
+            ("- [x] AI-assisted   ", {"ai": True, "no_ai": False}),
+            ("- [x] AI-assisted   (note)", {"ai": True, "no_ai": False}),
+            ("- [x] Added tests   x", {"ai": False, "no_ai": False}),
+            ("- [x]    ", {"ai": False, "no_ai": False}),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(proof._parse_pr_body_declarations(line), expected)
 
     def test_declaration_excluded_from_claimed_more_and_cli_options(self):
         # _claimed_more ignores declaration (author usually exports proof.json before opening the PR)
