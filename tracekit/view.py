@@ -1278,22 +1278,25 @@ def content_allowed(cfg):
     return not (problem or edited)
 
 
-def store_content_source(data_dir, purpose="tracekit view"):
+def store_content_source(data_dir, purpose="tracekit view", hint=None):
     """dev_content_source for a signer data dir that is not the dev signer's (a `tracekit demo --keep` store): a
     same-user signer opened over it in content_only mode, granting this user only content_read and serving content_get
     on a socket in a temp dir, so each read is still one signed content.accessed record in that store without sweeping,
     finalizing runs, pruning approval files, expiring retained content, or snapshotting. None where there are no Unix
-    sockets."""
+    sockets. ValueError, with nothing written, where `data_dir` is no signer store: opening a signer there would create
+    a new one, so a mistyped path would read as an empty store with its own key."""
+    from .signer import service as svc
+    if not os.path.isfile(os.path.join(svc.data_dir_at(data_dir), "log.vkey")):
+        raise ValueError(f"{data_dir} has no log.vkey yet: start the signer once")
     if not hasattr(socket, "AF_UNIX"):   # lean: the dev signer's TCP endpoint (tcp_dev) is not wired here; add it for Windows
         return None
-    from .signer import service as svc
     from .transport import answering_hello, hello
     from .transport.unix import UnixServer
     try:
         service = svc.SignerService(data_dir, isolation="same-user", fsck_every_s=0,
                                     authorize={svc._dev_identity(): [svc.CONTENT_READ]}, content_only=True)
     except BlockingIOError:   # the store's own signer is running: it answers content reads (`tracekit view --dev`)
-        command = "tracekit view --dev" if purpose == "tracekit view" else "tracekit report --content"
+        command = hint or ("tracekit view --dev" if purpose == "tracekit view" else "tracekit report --content")
         print(f"{purpose}: a signer is running on {data_dir}, so commands are shown through it: "
               f"use `{command}` with the dev store", file=sys.stderr)
         return None
@@ -1391,6 +1394,9 @@ class StoreFeed:
         # them summed per day instead
         self.fleet_runs = {}
         self.fleet_found = {}   # (tenant, run_id) -> the viewer's own findings of the run, kept across its re-summaries
+        # counts each change to what fleet_state() reads (fleet_runs, fleet_found, runs' verdicts, listed, stopped),
+        # under self.lock
+        self.fleet_version = 0
         # (tenant, run_id) -> the run's task fit as /api/task serves it (taskfit.label's JSON): the newest TASKS_MAX bytes
         self.tasks, self.tasks_size = collections.OrderedDict(), 0
         self.verifying = threading.BoundedSemaphore(2)   # /api/rows checks at once
@@ -1427,6 +1433,12 @@ class StoreFeed:
         if hasattr(self.content, "close"):
             self.content.close()
 
+    def _set_stopped(self, msg):
+        with self.lock:
+            if self.stopped != msg:
+                self.stopped = msg
+                self.fleet_version += 1
+
     def _watch(self):
         seen = None
         try:
@@ -1443,15 +1455,15 @@ class StoreFeed:
                     seen = stamp
                     try:
                         self.refresh()
-                        self.stopped = None
+                        self._set_stopped(None)
                     except Exception as e:   # the store unreadable, its note gone or gone back, or a bug: said, tried again
                         print(f"tracekit view: cannot check {self.store}: {e!r}", file=sys.stderr, flush=True)
-                        self.stopped = f"verification stopped: {self.store} can't be checked ({type(e).__name__}: " \
-                                       f"{e}); no run is checked until it can be"
+                        self._set_stopped(f"verification stopped: {self.store} can't be checked ({type(e).__name__}: "
+                                          f"{e}); no run is checked until it can be")
                 self._stop.wait(min(POLL_S, max(0.05, self.due - time.monotonic())))   # a pause ending sooner
         except BaseException as e:   # whatever ends the watch but close(): the page stops saying LIVE
-            self.stopped = f"verification stopped ({type(e).__name__}: {e}): no run is checked until tracekit view " \
-                           "restarts"
+            self._set_stopped(f"verification stopped ({type(e).__name__}: {e}): no run is checked until tracekit view "
+                              "restarts")
             raise
 
     def refresh(self):
@@ -1490,8 +1502,11 @@ class StoreFeed:
                           "again", file=sys.stderr, flush=True)
                     self._again(None)
             self.noted, self.signed = (note[0], note[1]) if note else (0, None)
+            listed = {k for k in r.runs if k[1] != SIGNER_RUN[1]}
             with self.lock:
-                self.listed = {k for k in r.runs if k[1] != SIGNER_RUN[1]}
+                if listed != self.listed:
+                    self.listed = listed
+                    self.fleet_version += 1
             def order(kv):   # what runs added, the one checked longest ago first; then runs waiting for a re-check, in
                 state = self.runs.get(kv[0]) or {}   # the order they started waiting; then runs not checked yet, the
                 if state.get("count") and not state.get("again"):   # newest first, the signer's own after the agents'
@@ -1523,6 +1538,7 @@ class StoreFeed:
                     name = name if isinstance(name, str) else None
                     with self.lock:
                         self.runs[key] = {"count": 0, "shown": 0, "failed": None}
+                        self.fleet_version += 1
                         self._append([{**self.tr._base({"run_id": key[1]}, {}, "tk_run"), "tenant": key[0],
                                        "analysis": True, "review": {"verdict": "pending", "agent": name,
                                                                     "label": OPERATOR_SIDE}}], key)
@@ -1576,10 +1592,12 @@ class StoreFeed:
         until then a run that verified reads re-checking (a pending review), never its old verdict."""
         with self.lock:   # rows() too, off the watch thread
             self.detected += 1
+            changed = False
             for key, state in self.runs.items():
                 if keys is not None and key not in keys or state.get("again"):
                     continue
                 state["again"] = self.detected
+                changed = True
                 self.bundles.pop(key, None)
                 was = (self.latest.get(key) or self.kept.get(key) or {}).get("review")
                 if state.get("count") and not state.get("failed") and was:
@@ -1589,6 +1607,8 @@ class StoreFeed:
                     if key[1] == SIGNER_RUN[1]:
                         row.update(signer=True, agent="signer")
                     self._append([row], key)
+            if changed:
+                self.fleet_version += 1
 
     def _check(self, reader, note, key, count):
         """_verify, where an error gives the run a "not checked" row and is tried again as a run that did not grow
@@ -1608,6 +1628,7 @@ class StoreFeed:
             with self.lock:
                 self.runs[key] = dict(self.runs.get(key) or {"count": 0, "shown": 0}, count=count,
                                       failed="NOT CHECKED (error)", checked=time.monotonic(), again=False)
+                self.fleet_version += 1
                 self._append([dict(row, tenant=key[0])], key)
 
     def _verify(self, reader, note, key, count):
@@ -1700,12 +1721,15 @@ class StoreFeed:
         if key[1] == SIGNER_RUN[1]:
             new[-1].update(signer=True, agent="signer")
         with self.lock:
+            prev = self.runs.get(key) or {}
             self.runs[key] = state
             if code or not fleet_run:
                 self.fleet_runs.pop(key, None)
                 self.fleet_found.pop(key, None)   # it is analysed again if it verifies again
             else:
                 self.fleet_runs[key] = fleet_run
+            if key[1] != SIGNER_RUN[1] or bool(code) != bool(prev.get("failed")) or waited:
+                self.fleet_version += 1
             if code:   # its records, and the reports and findings of when it verified
                 for i, x in enumerate(self.records):
                     if x is not observe.RETRACTED and (x.get("tenant"), x.get("session_id")) == key:
@@ -1737,7 +1761,10 @@ class StoreFeed:
             row = {**self.tr._base(e, {}, "tk_run"), "analysis": True, "review": dict(rv, findings=summary)}
             with self.lock:
                 if key in self.fleet_runs:
-                    self.fleet_found[key] = fleet.findings(found, records)
+                    new_found = fleet.findings(found, records)
+                    if new_found != self.fleet_found.get(key, []):
+                        self.fleet_version += 1
+                    self.fleet_found[key] = new_found
                 self._append([dict(x, tenant=tenant) for x in found + [row]], key)
 
     def _mirrors(self):

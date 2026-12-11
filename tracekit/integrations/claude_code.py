@@ -147,14 +147,19 @@ NO_POST = ("no PostToolUse came by the end of the session: declined (the harness
 # the reason a held call's approval is withdrawn when the person's answer in Claude Code's prompt never came back
 NOT_RUN = "not run, refused or unanswered: no result for the call is in Claude Code's transcript"
 NOT_RUN_REFUSED = "not run: refused in Claude Code's prompt"   # its transcript holds Claude Code's refusal as the result
+NOT_RUN_REFUSED_P = "not run: Claude Code refused it without asking (no prompt to show, as in claude -p)"
 # lean: Claude Code's refusal texts as of 2026-11; a new wording falls back to the gap, which is the safe side; update
-# when Claude Code changes them
+# when Claude Code changes them. REFUSALS start its prompt's refusal; REFUSED_P is all of the result `claude -p` gives a
+# held call it refuses (seen in Claude Code 2.1.339), never a part of one: a command's own output can be any text
 REFUSALS = ("The user doesn't want to proceed with this tool use.",
             "The user doesn't want to take this action right now.")
+REFUSED_P = re.compile(r"Claude requested permissions to [^\n]+, but you haven't granted it yet\.")
 # the same for a Code Mode script (Claude Code 2.1.325+: its REPL tool), refused as a whole or unfinished (#862)
 NO_POST_REPL = ("no PostToolUse came by the end of the session for this Code Mode script: refused as a whole (another "
                 "hook, the harness), interrupted, or it didn't finish")
 READ_ONLY = frozenset({"Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "TodoWrite"})   # no look at the folder
+# the apps whose hooks give a call a before and an after event, one id on both and its folder: a look brackets the call
+LOOKS = frozenset({"claude-code", "codex", "cursor", "gemini-cli", "opencode", "kilo", "copilot"})
 REPL = "REPL"   # Claude Code's Code Mode tool: its code's own tool calls reach the hooks as calls of their own
 # a call Code Mode refused while its script ran, one line of the REPL's tool_response.refusedCalls (2.1.325):
 # - "Bash", refused: "<the error the code saw, JSON-quoted>"
@@ -162,9 +167,13 @@ REFUSED_LINE = re.compile(r'- "([^"]+)", refused: (".*")')
 RESUMED = ("resume", "fork")   # SessionStart sources whose transcript already holds the session's earlier history
 FRESH = ("startup", "clear")   # SessionStart sources of a new transcript
 ENDED = "ended"   # _state(sid, ENDED): a SessionEnd of the session came; kept as the session's state is (_prune)
-# _state(sid, SPOOL, run_id): what the hook kept of the session's events while the signer was down (tracekit.spool),
-# sent to the signer as its `spool` call once it answers again (_flush_spool)
+# _spool_base(_state(sid), run_id): what the hook kept of the session's events while the signer was down
+# (tracekit.spool), sent to the signer as its `spool` call once it answers again (_flush_spool)
 SPOOL = "spool"
+# the parts a name adds after the session's digest are cut to 16 hex, as a tailer's run id is: whole, a spool's or a
+# look's name with files.write's temp form around it was over Windows' 260-character MAX_PATH (#1434)
+SHORT = 16
+SPOOL_TAG = hashlib.sha256(SPOOL.encode()).hexdigest()[:SHORT]
 TALLY = "tally"   # _state(sid, TALLY): what the session's calls did, for the summary at Stop (_summary)
 ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")   # an id the signer takes (rpc_schema.ID)
 ASK_ENV = "TRACEKIT_ASK"   # 0: a held call is blocked with its approval's commands, never put to Claude Code's prompt
@@ -605,6 +614,53 @@ def _state(*ids):
     return os.path.join(autospawn.runtime_dir(), "claude-code-" + ".".join(names) + ".json")
 
 
+# with Windows' long paths off a file's path is at most 259 characters, and the longest name the hook writes in the
+# runtime dir (a call's state in files.write's temp form) is 168, which leaves the dir 90 (RuntimeDirNames)
+WINDOWS_RUNTIME_DIR_MAX = 90
+RUNTIME_DIR_FIX = (f"set TRACEKIT_RUNTIME_DIR to a folder of your own of {WINDOWS_RUNTIME_DIR_MAX} characters or fewer, "
+                   "such as %USERPROFILE%\\tk, or turn on Windows long paths")
+
+
+def _long_paths():
+    """Whether Windows' long paths are on (LongPathsEnabled): Python's file calls then take paths past MAX_PATH."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\FileSystem") as k:
+            return winreg.QueryValueEx(k, "LongPathsEnabled")[0] == 1
+    except OSError:
+        return False
+
+
+def runtime_dir_too_long(d):
+    """Why runtime dir `d` leaves the hook's files no room under Windows' MAX_PATH, or None."""
+    if os.name != "nt" or len(d) <= WINDOWS_RUNTIME_DIR_MAX or _long_paths():
+        return None
+    return (f"the runtime dir {d} is {len(d)} characters, so with Windows' long paths off the hook's files under it "
+            "pass the 260-character path limit and every call the policy allows is blocked")
+
+
+def _no_room(e):
+    """'; <why>: <fix>' when `e` is a file error and the runtime dir is too long (runtime_dir_too_long), else ''."""
+    if not isinstance(e, OSError):
+        return ""
+    try:
+        why = runtime_dir_too_long(autospawn.runtime_dir(create=False))
+    except Exception:   # (an error's line, never a reason to let the call run)
+        return ""
+    return f"; {why}: {RUNTIME_DIR_FIX}" if why else ""
+
+
+def _short(i):
+    """A name's part after the session's digest (SHORT)."""
+    return hashlib.sha256(i.encode("utf-8", "surrogatepass")).hexdigest()[:SHORT]
+
+
+def _look_path(sid, tid):
+    """Where _look_keep keeps the session's folder look for the call's PostToolUse: beside the session's state, as
+    nothing finds it by the call's state name."""
+    return f"{_state(sid)[:-len('.json')]}.{_short(tid)}.ws.json"
+
+
 def _transcript(p):
     """The session's transcript, which every Claude Code hook payload names (a subagent's too: the session's own)."""
     return p.get("transcript_path") if isinstance(p.get("transcript_path"), str) else None
@@ -706,14 +762,15 @@ def _next_seq(sid):
         return None
 
 
-def _spool_base(sid, run_id):
-    """The files of the session's spool for run `run_id`, without their extension (tracekit.spool.Spool)."""
-    return _state(sid, SPOOL, run_id)[:-len(".json")]
+def _spool_base(path, run_id):
+    """The files of the spool for run `run_id` of the session whose state is `path`, without their extension
+    (tracekit.spool.Spool)."""
+    return f"{path[:-len('.json')]}.{SPOOL_TAG}.{_short(run_id)}"
 
 
 def _spools(sid):
     """The session's spools, one for each run it kept events for."""
-    prefix = _state(sid, SPOOL)[:-len(".json")] + "."
+    prefix = f"{_state(sid)[:-len('.json')]}.{SPOOL_TAG}."
     return [spool.Spool(f[:-len(".json")]) for f in sorted(glob.glob(glob.escape(prefix) + "*.json"))]
 
 
@@ -759,7 +816,7 @@ def _spool_keep(sid, fields, used=0, seq=None, counted=True):
     with open(_state(sid)[:-len(".json")] + ".lock", "a") as lk:
         lock_file(lk)
         st = _load(_state(sid))
-        sp = st and spool.Spool(_spool_base(sid, st["run_id"]))
+        sp = st and spool.Spool(_spool_base(_state(sid), st["run_id"]))
         if not (st and not st.get("ended") and sp.state()):
             return False, False
         before = sp.pending()
@@ -843,8 +900,7 @@ def _register(client, path, prev=None, offsets=None, continues=True):
           **({"offsets": offsets} if offsets else {})}
     files.write_json(path, st)
     if out.get("spool_key"):   # the root key goes only into the spool's own state, which each line moves on (tracekit.spool)
-        spool.Spool(path[:-len(".json")] + "." + hashlib.sha256(SPOOL.encode()).hexdigest() + "."
-                    + hashlib.sha256(out["run_id"].encode()).hexdigest()).begin(out["run_id"], out["spool_key"])
+        spool.Spool(_spool_base(path, out["run_id"])).begin(out["run_id"], out["spool_key"])
     return st
 
 
@@ -1299,7 +1355,7 @@ def _beside(cwd):
 def _look_start(tool, cwd):
     """Begin the session's folder look before a call that may change it, beside its decide; None for a tool that
     only reads (READ_ONLY)."""
-    return None if AGENT != "claude-code" or tool in READ_ONLY else _beside(cwd)
+    return None if AGENT not in LOOKS or tool in READ_ONLY else _beside(cwd)
 
 
 def _look_keep(sid, tid, look):
@@ -1307,14 +1363,14 @@ def _look_keep(sid, tid, look):
     snap = look and look()
     if snap:
         with contextlib.suppress(OSError):
-            files.write_json(_state(sid, tid, "ws"), snap)
+            files.write_json(_look_path(sid, tid), snap)
 
 
 def _changed(client, sid, tid, after):
     """What the call changed in the folder `_look_keep` kept, sent as observe_workspace; nothing when it changed
     nothing. `after`: the folder's look begun beside the call's result (_beside). The call ran and its result is
     recorded: a report that can't be sent is only missing."""
-    path = _state(sid, tid, "ws")
+    path = _look_path(sid, tid)
     before = _load(path)
     if before is None:
         return
@@ -1462,7 +1518,7 @@ def _post(client, p, sid, tid):
     if not call or not st or call["run_id"] != st["run_id"]:
         print(f"[tracekit] no decision for tool call {tid}; result not recorded", file=sys.stderr)
         return 0
-    after = _beside(p.get("cwd")) if os.path.exists(_state(sid, tid, "ws")) else None   # git's time overlaps the rest
+    after = _beside(p.get("cwd")) if os.path.exists(_look_path(sid, tid)) else None   # git's time overlaps the rest
     from tracekit import model_receipt, privacy   # a PreToolUse never pays for them
     cc, ok, ti, resp, dotenv = _outcome(p)
     value = resp if resp is not None else ""
@@ -1826,11 +1882,16 @@ def _result(transcript, tid):
 
 
 def _refused(block):
-    """Whether tool_result `block` is Claude Code's own record of a refused permission prompt."""
+    """The reason tool_result `block` gives when it is Claude Code's own record of a refusal: NOT_RUN_REFUSED for its
+    prompt's, NOT_RUN_REFUSED_P for `claude -p`'s; else None."""
     text = block.get("content")
     if isinstance(text, list):
         text = " ".join(x.get("text", "") for x in text if isinstance(x, dict))
-    return block.get("is_error") is True and isinstance(text, str) and text.strip().startswith(REFUSALS)
+    if block.get("is_error") is not True or not isinstance(text, str):
+        return None
+    if text.strip().startswith(REFUSALS):
+        return NOT_RUN_REFUSED
+    return NOT_RUN_REFUSED_P if REFUSED_P.fullmatch(text.strip()) else None
 
 
 def _unrun_reason(transcript, tid):
@@ -1838,7 +1899,7 @@ def _unrun_reason(transcript, tid):
     transcript that is read, or Claude Code's refusal as its result. An unreadable transcript and any other result
     (an error that is not the refusal included) mean it may have run."""
     found = _result(transcript, tid)
-    return NOT_RUN if found is False else NOT_RUN_REFUSED if found and _refused(found) else None
+    return NOT_RUN if found is False else _refused(found) if found else None
 
 
 def _unfinished(client, sid):
@@ -1877,7 +1938,7 @@ def _prune():
     call's, which one that never got its PostToolUse leaves behind, or a lock no state needs) after the signer's
     default run idle timeout, when the signer has closed its run. A session's ENDED marker is kept as its state is."""
     from tracekit.signer.service import IDLE_S
-    now, ended, spooled = time.time(), _state("", ENDED).rsplit(".", 2)[1], _state("", SPOOL).rsplit(".", 2)[1]
+    now, ended, spooled = time.time(), _state("", ENDED).rsplit(".", 2)[1], SPOOL_TAG
     for f in sorted(glob.glob(os.path.join(glob.escape(autospawn.runtime_dir()), "claude-code-*")),
                     key=lambda f: f.endswith(".lock")):   # the state first, then the locks it no longer needs
         # lean: a lock goes only once its session state has; a hook that resumes that very session at this instant
@@ -2300,7 +2361,7 @@ def _event(p, end=None):
             print("\n".join(told), file=sys.stderr)
         return code, client
     except Exception as e:   # a signer refusal or a crash: never a reason to let the call run
-        print(f"[tracekit] hook error ({type(e).__name__}: {e}); {failed}", file=sys.stderr)
+        print(f"[tracekit] hook error ({type(e).__name__}: {e}); {failed}{_no_room(e)}", file=sys.stderr)
         return code, client
     finally:
         client.close()

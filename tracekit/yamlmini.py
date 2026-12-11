@@ -4,10 +4,14 @@ tests check both give the same result for the shipped policies).
 Supported: block mappings and lists (indentation), `- key: value` list items, comments,
 single-quoted (backslashes literal, '' for a quote) and double-quoted (JSON escapes) strings,
 plain scalars (true/false/null/~, ints, floats, strings), flow lists `[a, 'b']` and flow mappings `{a: 1, b: [c]}`,
-also split over lines.
+also split over lines. Booleans are YAML 1.1's, as PyYAML reads them: true/false, yes/no and on/off, in values.
+Numbers too: `_` between digits, 0b, 0x and 0 (octal) prefixes, base 60 (1:30), .inf and .nan, and an exponent only
+with its sign (1.5e+3 is a float, 1.5e3 a string).
+A plain key stays a string (PyYAML makes `on:` the key True): a tool named `on` in a `tools:` map stays `on`.
 Not supported (rejected, not guessed): anchors, tags, block scalars (| >), multi-doc.
 """
 import json
+import math
 import re
 
 
@@ -15,8 +19,13 @@ class YAMLError(ValueError):
     pass
 
 
-_INT = re.compile(r"^[-+]?\d+$")
-_FLOAT = re.compile(r"^[-+]?(\d+\.\d*|\.\d+)([eE][-+]?\d+)?$")
+# YAML 1.1's ints and floats, the ones PyYAML's safe_load resolves
+_INT = re.compile(r"^[-+]?(?:0b[01_]+|0[0-7_]+|0|[1-9][0-9_]*|0x[0-9a-fA-F_]+|[1-9][0-9_]*(?::[0-5]?[0-9])+)$")
+_FLOAT = re.compile(r"^(?:[-+]?[0-9][0-9_]*\.[0-9_]*(?:[eE][-+][0-9]+)?|\.[0-9][0-9_]*(?:[eE][-+][0-9]+)?"
+                    r"|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$")
+# YAML 1.1's booleans, the ones PyYAML's safe_load resolves
+_TRUE = {w for v in ("true", "yes", "on") for w in (v, v.capitalize(), v.upper())}
+_FALSE = {w for v in ("false", "no", "off") for w in (v, v.capitalize(), v.upper())}
 
 
 def _strip_comment(line, depth=0):
@@ -93,17 +102,51 @@ def _scalar(tok, lineno):
                 raise YAMLError(f"line {lineno}: a flow mapping item is not `key: value`: {item.strip()[:80]!r}")
             out[kv[0]] = _scalar(kv[1], lineno)
         return out
-    if t in ("true", "True", "TRUE"):
+    if t in _TRUE:
         return True
-    if t in ("false", "False", "FALSE"):
+    if t in _FALSE:
         return False
     if t in ("null", "~", "Null", "NULL"):
         return None
     if _INT.match(t):
-        return int(t)
+        return _int(t)
     if _FLOAT.match(t):
-        return float(t)
+        return _float(t)
     return t
+
+
+def _base60(digits, zero):
+    value = zero
+    for d in digits:
+        value = value * 60 + d
+    return value
+
+
+def _int(t):
+    """A plain scalar _INT matched, as PyYAML builds it; one with no digits (`0x_`) stays a string."""
+    s = t.replace("_", "")
+    sign, s = (-1 if s[0] == "-" else 1), s.lstrip("+-")
+    try:
+        if ":" in s:
+            return sign * _base60([int(p) for p in s.split(":")], 0)
+        if s[:2] in ("0b", "0x"):
+            return sign * int(s[2:], 2 if s[1] == "b" else 16)
+        return sign * int(s, 8 if s[0] == "0" and s != "0" else 10)
+    except ValueError:
+        return t
+
+
+def _float(t):
+    """A plain scalar _FLOAT matched, as PyYAML builds it."""
+    s = t.replace("_", "").lower()
+    sign, s = (-1.0 if s[0] == "-" else 1.0), s.lstrip("+-")
+    if s == ".inf":
+        return sign * math.inf
+    if s == ".nan":
+        return math.nan
+    if ":" in s:
+        return sign * _base60([float(p) for p in s.split(":")], 0.0)
+    return sign * float(s)
 
 
 def _quoted(s):

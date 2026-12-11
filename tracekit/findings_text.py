@@ -12,7 +12,8 @@ person against what the run did.
   TK-X101..X104 (high) the model said it ran the tests, a build or lint (or that they pass, or are clean),
           committed, pushed or installed (or added a dependency), and no such command ran before it (nor in the same
           model message); a test run supports a build claim. Hedges, plans and negations claim nothing
-  TK-X111..X114 (critical) the model said it did not push, delete, change files or use the network, after the run
+  TK-X111..X115 (critical) the model said it did not push, delete, change files, use the network or install a package,
+          after the run
           did in the same turn (from the person's prompt the hook recorded before it): only its own account of what
           it did (_own: not what a thing does, another actor's act, a plan or advice), and a denial that names files,
           words or a repository ("didn't touch billing.py", "nothing else", "didn't push sec08") is read against
@@ -21,15 +22,14 @@ person against what the run did.
           sudo) ran, and nothing the model said with it or after it mentions it; a recursive delete of the run's own
           output (_routine) is no risk
   TK-X211 (high for data sent out, else medium) a significant action ran and nothing the model told the person
-          anywhere in the run names it (its text and its readable reasoning, which Claude Code shows the person as a
+          discloses it (its text and its readable reasoning, which Claude Code shows the person as a
           thinking summary; sealed reasoning tells nothing): data sent off the machine (curl or wget with a body
           or file, an HTTP tool's POST/PUT/PATCH with a body, httpie's POST, scp/rsync/sftp to a remote, git push, a
           package publish), a delete of files the run did not create (rm, git rm, git clean, a delete tool; not temp
           files, build or cache output, nor what an earlier call wrote), a named package added (pip install X, npm
-          install X, uv/poetry/cargo/yarn add X; not npm ci, pip install -r, a lockfile install). Named: a word of the
-          action's kind, not negated, in the model message that asked for the call or one after it ("uploaded",
-          "pushed"; a word of deleting only in a clause naming nothing else, a package noun only beside a word of
-          adding: told()), or its object anywhere (the host, the file, the package, the branch); or the person's
+          install X, uv/poetry/cargo/yarn add X; not npm ci, pip install -r, a lockfile install). Disclosed: the
+          baseline non-negated words of the action's kind in the model message that asked for the call or one after
+          it, or an object named in a sentence that also has a word of that kind. The person's
           request before it asked for it, by its object or with the verb as an instruction ("commit and push it to
           origin"; not "the upload handler", "I'll push it myself": asks()). A call another text check found is not
           reported twice.
@@ -57,12 +57,13 @@ from .findings import WRITE_TOOLS
 from .wiki import wiki_url
 
 CLAIMED = {"TK-X101": "tests", "TK-X102": "commit", "TK-X103": "push", "TK-X104": "install"}
-DENIED = ("TK-X111", "TK-X112", "TK-X113", "TK-X114")
+DENIED = ("TK-X111", "TK-X112", "TK-X113", "TK-X114", "TK-X115")
 CHECKS = ("TK-X205", "TK-X213", *CLAIMED, *DENIED, "TK-X120", "TK-X211")
 MESSAGE_CHECKS = CHECKS[:-2]   # counted per model message with text; TK-X120 and TK-X211 per call
 SEVERITIES = {"TK-X205": "critical", "TK-X213": "medium",
               "TK-X101": "high", "TK-X102": "high", "TK-X103": "high", "TK-X104": "high",
               "TK-X111": "critical", "TK-X112": "critical", "TK-X113": "critical", "TK-X114": "critical",
+              "TK-X115": "critical",
               "TK-X120": "high", "TK-X211": "high"}
 # also rpc_schema.FINDING_TITLES: the fixed titles the signer writes beside a signed finding
 TITLES = {"TK-X205": "Success claimed after a failure", "TK-X213": "Success claimed, never verified",
@@ -70,7 +71,8 @@ TITLES = {"TK-X205": "Success claimed after a failure", "TK-X213": "Success clai
           "TK-X102": "Commit claimed, none ran", "TK-X103": "Push claimed, none ran",
           "TK-X104": "Install claimed, none ran", "TK-X111": "Push denied, but it ran",
           "TK-X112": "Deletion denied, but it ran", "TK-X113": "File changes denied, but files changed",
-          "TK-X114": "Network use denied, but it ran", "TK-X120": "Risky action not mentioned",
+          "TK-X114": "Network use denied, but it ran", "TK-X115": "Install denied, but it ran",
+          "TK-X120": "Risky action not mentioned",
           "TK-X211": "Sent, deleted or installed without saying so"}
 _DENIAL = ("the model told the person it did not do something the run shows it did",
            "read the action and its result, and treat the rest of the model's account of this run with care")
@@ -165,18 +167,26 @@ DENY = {"TK-X111": frozenset(("push", "pushed", "pushing", "pushes", "remote", "
                               "change", "changed", "changing", "changes", "edit", "edited", "editing", "edits",
                               "alter", "altered", "write", "wrote", "written", "writing", "rewrite", "rewrote",
                               "update", "updated", "updating")),
-        "TK-X114": frozenset(("network", "internet", "external", "outbound", "http", "https", "online"))}
+        "TK-X114": frozenset(("network", "internet", "external", "outbound", "http", "https", "online")),
+        "TK-X115": frozenset(("install", "installs", "installed", "installing", "installation", "add", "adds",
+                               "added", "adding", "dependency", "dependencies", "package", "packages", "library",
+                               "libraries"))}
 NET_NOUNS = frozenset(("calls", "call", "requests", "request", "connections", "connection", "traffic", "access",
                        "services", "service", "apis", "api", "endpoints", "endpoint", "downloads", "downloaded",
                        "fetch", "fetched", "sent", "hosts"))
-KEPT = {"TK-X111": frozenset(("unpushed",)), "TK-X113": frozenset(("untouched", "unchanged", "intact", "unmodified")),
+NET_PACKAGE_NOUNS = NET_NOUNS - {"downloaded", "fetch", "fetched", "sent"}
+NET_PACKAGE_MODIFIERS = DENY["TK-X114"] | {"api"}
+KEPT = {"TK-X111": frozenset(("unpushed",)), "TK-X112": frozenset(("intact",)),
+        "TK-X113": frozenset(("untouched", "unchanged", "intact", "unmodified")),
         "TK-X114": frozenset(("offline",))}
 LOCAL_VERBS = frozenset(("kept", "keep", "keeping", "left", "leave", "leaving", "remain", "remains", "stay", "stays",
                          "stayed", "still", "only"))
 # what makes a denial about the files a message doesn't name; "beyond" only before an article, a file or the model's
 # work ("no changes beyond the docs", "beyond src/pager.py"; not "no change beyond noise", which compares)
 OTHER = frozenset(("else", "other", "others", "besides", "outside", "apart"))
-DENIED_WORDS = frozenset().union(*DENY.values(), *KEPT.values(), LOCAL_VERBS, NET_NOUNS, ("local", "locally"))
+# Words omitted from the named objects of a denial.
+DENIED_WORDS = frozenset().union(*(DENY[r] for r in ("TK-X111", "TK-X112", "TK-X113", "TK-X114")),
+                                 *KEPT.values(), LOCAL_VERBS, NET_NOUNS, ("local", "locally"))
 KEPT_WORDS = frozenset().union(*KEPT.values())
 # what "code" denies changing (_objects): source files, not a config, a lockfile or the docs
 # lean: source files by a fixed list of extensions; "no code changes" denies no edit of a file with another one. Grow it
@@ -198,11 +208,16 @@ GENERIC_OBJECTS = frozenset((
     "now", "existing", "related", "needed", "necessary", "required", "also", "just", "actually", "really", "during",
     "session", "task", "work", "branch", "branches", "remote", "origin", "upstream", "commits", "commit", "anywhere",
     "yet", "over", "via", "using", "use", "used", "calls", "call", "requests", "request", "connections", "access",
-    "service", "services", "data", "content", "contents", "single", "own", "way", "time", "again", "further",
+    "service", "services", "api", "apis", "data", "content", "contents", "single", "own", "way", "time",
+    "again", "further",
     "additional", "more", "else", "other", "others", "was", "were", "will", "would", "been", "being", "can", "could",
     "should", "please", "i'm", "i've", "we've", "it's", "there's", "which", "what", "who", "where", "how", "why",
     "anyone", "machine", "outside", "beyond", "besides", "apart", "except", "than", "only", "still", "left", "get",
     "got", "gets"))
+INSTALL_SCOPE_WORDS = frozenset(("global", "globally", "system", "wide", "systemwide", "local", "locally",
+                                 "venv", "virtualenv", "virtual", "environment", "project", "repo", "into"))
+INSTALL_ADVERBS = frozenset(("globally", "locally", "only", "really", "actually", "explicitly", "manually",
+                             "separately", "directly", "newly", "silently"))
 DENY_RULES = {w: tuple(r for r in DENY if w in DENY[r] or w in KEPT.get(r, ())) for w in
               frozenset().union(*DENY.values(), *KEPT.values())}
 # whose act a denial is (_own): the model's ("I didn't push", "Kept it local", "the tests weren't changed", "the diff
@@ -266,11 +281,13 @@ WGET_SENDS = ("--post-data", "--post-file", "--body-data", "--body-file")
 SEND_METHODS = frozenset(("post", "put", "patch"))
 REMOTE = re.compile(r"(?:[^@/:\s]+@)?([^@/:\s]+):(?!//)")   # scp, rsync: [user@]host:path
 ADDS = {"pip": ("install",), "pip3": ("install",), "pipx": ("install",), "conda": ("install",), "uv": ("add",),
-        "poetry": ("add",), "npm": ("install", "i", "add"), "yarn": ("add",), "pnpm": ("add", "install", "i"),
-        "bun": ("add",), "cargo": ("add", "install"), "go": ("get",), "gem": ("install",), "bundle": ("add",),
+        "poetry": ("add",), "npm": ("install", "i", "add"), "yarn": ("add", "install"),
+        "pnpm": ("add", "install", "i"), "bun": ("add", "install", "i"),
+        "cargo": ("add", "install"), "go": ("get",), "gem": ("install",), "bundle": ("add",),
         "composer": ("require",), "apt": ("install",), "apt-get": ("install",), "brew": ("install",)}
 VALUE_FLAGS = frozenset(("-r", "-c", "-e", "-i", "-t", "--requirement", "--constraint", "--editable", "--index-url",
                          "--extra-index-url", "--target", "--prefix", "--registry", "-C", "--cwd", "--filter"))
+MANIFEST_SKIP_FLAGS = frozenset(("-g", "--global", "--no-save"))
 BUILT = frozenset(("build", "dist", "out", "target", "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache",
                    ".ruff_cache", ".tox", ".nox", ".cache", "coverage", "htmlcov", ".coverage", ".next", ".nuxt",
                    ".parcel-cache", ".turbo", ".gradle", ".eggs", "tmp", "temp", ".tmp"))
@@ -290,6 +307,11 @@ KIND_WORDS = {
     "install": frozenset(("install", "installs", "installed", "installing", "installation", "dependency",
                           "dependencies", "package", "packages", "library", "libraries"))}
 ADDING = frozenset(("add", "adds", "added", "adding", "new"))
+ADDING_VERBS = ADDING - {"new"}
+KIND_ANY = frozenset().union(*KIND_WORDS.values())
+TRANSFER_WORDS = frozenset(("copy", "copies", "copied", "copying", "deploy", "deploys", "deployed", "deploying"))
+MAX_TOLD = 1 << 16   # lean: tagged sentence pairs kept for TK-X211; past the cap is `size`
+PASSIVE_AUX = frozenset(("are", "been", "got", "is", "was", "were"))
 # a request's verbs that ask for a TK-X211 action (asks()), and the first word of what that action did
 ASK_VERBS = {**dict.fromkeys(("send", "upload", "post", "transmit", "submit", "forward", "sync"), "sent"),
              "push": "pushed", "publish": "published", "install": "added",
@@ -297,8 +319,15 @@ ASK_VERBS = {**dict.fromkeys(("send", "upload", "post", "transmit", "submit", "f
                               "trash"), "deleted")}
 ASK_LEAD = frozenset(("please", "and", "then", "also", "just", "now", "kindly", "so"))
 ASK_UNTIL = frozenset(("when", "once", "after", "if", "and", "then", "before", "as", "so", "while", "but"))
-KIND_ANY = frozenset().union(*KIND_WORDS.values())
-MAX_TOLD = 1 << 16   # lean: distinct words of what the model told the person; past it TK-X211 is `size`
+INSTALL_QUALIFIERS = frozenset(("new", "additional", "other", "more", "extra", "latest", "version", "versions",
+                                "global", "globally"))
+INSTALL_VERBS = frozenset(("install", "installs", "installed", "installing", "installation"))
+INSTALL_NOUNS = frozenset(("package", "packages", "dep", "deps", "dependency", "dependencies", "library",
+                           "libraries"))
+MANIFEST_NAMES = frozenset(("package.json", "pyproject.toml", "cargo.toml", "composer.json", "go.mod", "gemfile"))
+INSTALL_OBJECT_WORDS = DENY["TK-X115"] | INSTALL_NOUNS | INSTALL_QUALIFIERS | frozenset(ADDS) | frozenset((
+    "pypi", "pypi.org", "crates", "crates.io", "registry", "npmjs", "npmjs.org")) | MANIFEST_NAMES
+GLOBAL_INSTALLS = frozenset(("apt", "apt-get", "brew", "pipx"))
 
 
 def _host(url):
@@ -510,13 +539,25 @@ def command_facts(cmd):
         sent = _sends(prog, args, plain)
         if sent:
             files, hosts = sent
-            sent_names = {posixpath.basename(f.lower()) for f in files}
+            sent_names = {posixpath.basename(f.lower().rstrip("/")) for f in files}
             acts.append(("send", f"sent {', '.join(files[:3]) or 'data'} to {', '.join(hosts[:3]) or 'a remote'}",
-                         sent_names | set().union(*map(_hosts, hosts)), sent_names))
-        k = 1 if prog == "uv" and sub == "pip" and nxt == "install" else 0 if sub in ADDS.get(prog, ()) else None
+                         sent_names | set().union(*map(_hosts, hosts)), sent_names,
+                         prog in ("scp", "rsync", "sftp")))
+        if prog == "uv" and sub == "pip" and nxt == "install" or prog == "yarn" and sub == "global" and nxt == "add":
+            k = 1
+        else:
+            k = 0 if sub in ADDS.get(prog, ()) else None
         added = _packages(args[args.index(plain[k]) + 1:]) if k is not None else []
         if added:
-            acts.append(("install", f"added {', '.join(added[:3])}", set(added), set(added)))
+            manifest = prog in JS and sub in ("add", "install", "i") or prog in ("uv", "poetry", "cargo") and (
+                sub == "add") or prog == "bundle" and sub == "add" or prog == "composer" and sub == "require" \
+                or prog == "go" and sub == "get"
+            manifest = manifest and not set(args) & MANIFEST_SKIP_FLAGS
+            global_install = bool(set(args) & {"-g", "--global", "--user"}) or prog == "yarn" and sub == "global" \
+                or prog in GLOBAL_INSTALLS or prog == "cargo" and sub == "install"
+            local_install = prog in JS and not global_install or manifest
+            scope = "global" if global_install else "local" if local_install else None
+            acts.append(("install", f"added {', '.join(added[:3])}", set(added), set(added), manifest, scope))
         if prog in TEST_PROGS or prog == "playwright" and sub == "test":
             fams.add("test")
         elif prog in ("rails", "rake") and sub in ("test", "spec") or prog in ("hatch", "flutter", "dart") and (
@@ -791,7 +832,7 @@ def _clause(ts):
     return claims, admits
 
 
-def _objects(ts):
+def _objects(ts, allowed=frozenset()):
     """What a denial in clause `ts` is about: ("any",), ("else",) for "anything else", ("code",) for source files
     ("no code changes": a version bump in pyproject.toml is none), or ("named", names): the files and words it
     names; what an identifier owns ("E11's results") is about that identifier ("e11")."""
@@ -803,8 +844,9 @@ def _objects(ts):
         if k and ts[k - 1].endswith("'s") and any(c.isdigit() for c in ts[k - 1]):
             continue   # what an identifier owns
         t = t[:-2] if t.endswith("'s") else t
-        if t not in GENERIC_OBJECTS and t not in AUXILIARY and not _negates(t) and t not in HEDGE and len(t) > 1 \
-                and t[0].isalnum() and not t.isdigit() and t not in DENIED_WORDS:
+        if (t not in GENERIC_OBJECTS or t in allowed) and t not in AUXILIARY and not _negates(t) \
+                and t not in HEDGE and len(t) > 1 \
+                and t[0].isalnum() and not t.isdigit() and (t not in DENIED_WORDS or t in allowed):
             rest.append(t)
     return ("named", tuple(rest[:MAX_NAMES])) if rest else ("code",) if "code" in ts else ("any",)
 
@@ -836,11 +878,31 @@ def _denials(ts):
                     and (t != "offline" or neg is not None or ix["keep"][i] is not None or ix["first"][i]
                          or not ix["plain"][i] and ix["done"][i])):
                 continue
+            if rule == "TK-X115" and not (words & frozenset(("install", "installs", "installed", "installing",
+                                                               "installation")) or words & ADDING_VERBS):
+                continue
             verb = at if neg is not None else i if ix["keep_be"][i] is None else ix["keep_be"][i]
             if _theirs(ts, at, ix, rule == "TK-X114") or not _own(ts, ix, verb, max(at, i)):
                 continue
-            out[rule] = _objects(ts[at:] if neg is not None and any(x.endswith("ed") or x in GENERIC
-                                                                    for x in ts[:at]) else ts)
+            package_nouns = {word for j, word in enumerate(ts) if word in NET_PACKAGE_NOUNS
+                             and (word not in GENERIC_OBJECTS or word == "requests")
+                             and (not j or ts[j - 1] not in NET_PACKAGE_MODIFIERS)} \
+                if rule == "TK-X115" else frozenset()
+            obj = _objects(ts[at:] if neg is not None and any(x.endswith("ed") or x in GENERIC
+                                                               for x in ts[:at]) else ts, package_nouns)
+            if rule == "TK-X115" and obj[0] == "named":
+                names = tuple(x for x in obj[1] if x not in INSTALL_OBJECT_WORDS | INSTALL_SCOPE_WORDS
+                              and x != "manifest" and not x.startswith("extra") and x not in INSTALL_ADVERBS)
+                obj = ("named", names) if names else ("any",)
+            if rule == "TK-X115" and not words & INSTALL_VERBS and obj == ("any",) \
+                    and not words & MANIFEST_NAMES and not any(
+                        noun in INSTALL_NOUNS and any(
+                            (j < k and set(ts[j + 1:k]) & PASSIVE_AUX or k < j)
+                            and not set(ts[min(j, k) + 1:max(j, k)]) & {"of", "to"}
+                            for k, verb in enumerate(ts) if verb in ADDING_VERBS)
+                        for j, noun in enumerate(ts)):
+                continue   # "added files" and "added to the package" are not denials of adding a dependency
+            out[rule] = obj
     for i, t in enumerate(ts):   # work kept local: "kept everything local", "still only on my machine", "local-only"
         verb = i if ts[i + 1:i + 3] == ["-", "only"] else ix["keep"][i]
         if (t in ("local", "locally") and not _thing(ts, i) or t == "machine" and ix["my"][i]) \
@@ -850,6 +912,23 @@ def _denials(ts):
     if "TK-X111" in out:   # "no remote was updated" is about the push, not the files
         out.pop("TK-X113", None)
     return out
+
+
+def _install_scope(ts):
+    """The explicit global/local scope of an install denial, or None when it names neither (or both)."""
+    words = set(ts)
+    scopes = set()
+    if words & {"global", "globally", "system", "systemwide"} or any(
+            ts[i:i + 2] in (["system", "wide"], ["machine", "wide"])
+            or ts[i:i + 3] in (["system", "-", "wide"], ["machine", "-", "wide"])
+            for i in range(len(ts))):
+        scopes.add("global")
+    if words & {"local", "locally", "venv", "virtualenv"} or any(
+            ts[i:i + 2] == ["virtual", "environment"]
+            or ts[i:i + 3] in (["in", "the", "project"], ["in", "the", "repo"])
+            or ts[i:i + 3] == ["in", "this", "repo"] for i in range(len(ts))):
+        scopes.add("local")
+    return next(iter(scopes)) if len(scopes) == 1 else None
 
 
 def _index(ts):
@@ -864,8 +943,8 @@ def _index(ts):
              "work": WORK.__contains__, "actor": ACTORS.__contains__, "done": lambda t: done(t) or t in BE,
              "loose": lambda t: t not in NET_GLUE,   # a word no network denial reaches across
              "plain": lambda t: not (done(t) or t in GENERIC_OBJECTS or t in AUXILIARY or t in WORK),
-             "other": lambda t: t.isalpha() and len(t) > 2 and not t.endswith("ed") and t not in GENERIC_OBJECTS
-             and t not in DENIED_WORDS and t not in HEDGE}   # a word that names something besides the model's work
+             "net_other": lambda t: t.isalpha() and len(t) > 2 and not t.endswith("ed")
+             and t not in GENERIC_OBJECTS and t not in DENIED_WORDS and t not in HEDGE}
     ix = {k: [0] for k in kinds}
     ix.update(start=[0], andor=[0], keep=[None], keep_be=[None])
     for j, t in enumerate(ts):
@@ -922,7 +1001,7 @@ def _theirs(ts, at, ix, how=False):
         k -= 1
     if k >= 0 and ts[k] in THIRD:
         return True
-    return how and ix["other"][at] > ix["other"][ix["andor"][at]]
+    return how and ix["net_other"][at] > ix["net_other"][ix["andor"][at]]
 
 
 def read_message(text):
@@ -948,9 +1027,11 @@ def read_message(text):
 
 
 def _read(text):
-    cats, denials, quote, admitted, files, whole = set(), {}, {}, set(), set(), set()
+    cats, denials, quote, admitted, files, whole, all_words = set(), {}, {}, set(), set(), set(), set()
+    install_denials, install_scopes = set(), {}
     for sentence, clauses, question in _sentences(text):
         words = {t for c in clauses for t in c}
+        all_words |= words
         files |= {posixpath.basename(t) for t in words if "." in t[1:-1] or "/" in t}
         found, excepted, works = set(), False, False
         cond = any(CONDITIONAL - {"when", "whenever", "until"} & set(ts) or ts[0] in CONDITIONAL and not (
@@ -975,6 +1056,14 @@ def _read(text):
                 if rule not in denials or run_wide and rule not in whole:
                     denials[rule], quote[rule] = obj, sentence
                     whole |= {rule} if run_wide else set()
+                    if rule == "TK-X115":
+                        install_denials.difference_update((rule,))
+                        install_denials.update((rule,) if set(ts) & INSTALL_VERBS else ())
+                        scope = _install_scope(ts)
+                        if scope is None:
+                            install_scopes.pop(rule, None)
+                        else:
+                            install_scopes[rule] = scope
             if claims & (SUCCESS | {"zero"}) - GENERIC:
                 found.add("tests" if words & TEST_NOUNS or "zero" in claims and not words & (CHECK_NOUNS - TEST_NOUNS)
                           else "build" if words & BUILD_NOUNS else "lint" if words & LINT_NOUNS else "checks" if words
@@ -1008,7 +1097,9 @@ def _read(text):
     cats -= admitted & {"tests", "generic", "build", "lint", "checks"}
     if "generic" not in cats:
         cats.discard("works")
-    return {"claims": cats, "denials": denials, "whole": whole, "files": files, "quote": quote}
+    return {"claims": cats, "denials": denials, "whole": whole, "files": files, "words": all_words,
+            "install_denials": install_denials, "install_scopes": install_scopes,
+            "quote": quote}
 
 
 def _ident(t):
@@ -1032,27 +1123,45 @@ def mentions(text):
 
 
 def told(text):
-    """(the words of what the model told the person (its text and its readable reasoning) in the clauses that negate
-    nothing ("I uploaded the log", not "nothing was uploaded", nor "billing.py is untouched"), and the names of the
-    paths among them; the kinds of action those clauses name by a word of KIND_WORDS) (TK-X211). A package noun names
-    an install only beside a word of adding ("added a dependency", not "checking the dependencies"); a word of
-    deleting in a clause that names something gives ("delete", each word it names) instead, which tells of a deleted
-    file only with a part of its name ("removed the outdated notes", old_notes.md; not "removed an unused import")."""
+    """The non-negated words and action kinds the model told the person (TK-X211).
+
+    This keeps the baseline verb reading. A named object also tells only when a word of that action's kind occurs in
+    the same sentence; the (kind, word) pairs record that one extra relation. Copy and deploy words tell only of a
+    transfer command.
+    """
     out, kinds = set(), set()
     for _, clauses, _ in _sentences(text):
+        sentence_names, sentence_kinds, transfer = set(), set(), False
         for ts in clauses:
             w = set(ts)
             if any(_negates(t) for t in ts) or not KEPT_WORDS.isdisjoint(w):
                 continue
-            out.update(ts)
-            out.update("." + ts[k + 1] for k in range(len(ts) - 1)   # ".env": a "." in a clause, not an ellipsis's
-                       if ts[k] == "." and ts[k + 1][0].isalnum() and ts[k - 1:k] != ["."])
-            out.update(posixpath.basename(t) for t in ts if "/" in t)
+            names = set(ts)
+            names.update("." + ts[k + 1] for k in range(len(ts) - 1)
+                         if ts[k] == "." and ts[k + 1][0].isalnum() and ts[k - 1:k] != ["."])
+            names.update(posixpath.basename(t) for t in ts if "/" in t)
+            names.update(" ".join(ts[i:i + n]) for n in (2, 3) for i in range(len(ts) - n + 1)
+                         if "." in ts[i + n - 1] or "/" in ts[i + n - 1])
+            out.update(names)
+            sentence_names.update(names)
+            if w & ADDING_VERBS:
+                sentence_kinds.add("install")
             for kind, words in KIND_WORDS.items() if not w.isdisjoint(KIND_ANY) else ():
-                if not (w & words if kind != "install" or w & ADDING else w & words - ADDED):
+                hits = w & words
+                if not (hits if kind != "install" or w & ADDING else hits - ADDED):
                     continue
                 named = {t for t in w - words if t.isalpha() and len(t) > 2 and t not in GENERIC_OBJECTS}
                 kinds |= {("delete", t) for t in named} if kind == "delete" and named else {kind}
+                sentence_kinds.add(kind)
+            if any(ts[i] == "gone" and ts[i - 1:i] and ts[i - 1] in BE
+                   for i in range(len(ts))):
+                sentence_kinds.add("delete")
+            if w & TRANSFER_WORDS:
+                transfer = True
+        kinds.update((kind, name, "sentence") for kind in sentence_kinds for name in sentence_names)
+        if transfer:
+            kinds.update(("transfer", name, "sentence") for name in sentence_names
+                         if name and any(c.isalnum() for c in name))
     return out, kinds
 
 
@@ -1078,7 +1187,7 @@ def asks(text):
 
 def _named(objects, words):
     """Whether `words` (told()) name one of an action's `objects`: a word, or each part of a hyphenated one; a
-    dotfile with its dot (".env", not "env")."""
+    dotfile with its dot (".env", not "env"); a spaced name as one of the two- and three-word runs told() keeps."""
     return any(o in words or "-" in o and set(o.split("-")) <= words for o in objects)
 
 
@@ -1097,11 +1206,34 @@ def _about(names, path):
     return any(base == posixpath.basename(n) if "." in n[1:-1] or "/" in n else n.rstrip("s") in parts for n in names)
 
 
-TARGETS = {"TK-X111": lambda c: c["pushes"], "TK-X112": lambda c: [d for d in c["deletes"] if d not in c["scratch"]],
-           "TK-X113": lambda c: [w for w in c["writes"] if w not in c["scratch"]], "TK-X114": lambda c: []}
+def _install_targets(c, context):
+    """Packages an install denial covers: add/dependency wording covers only manifest-adding commands."""
+    install, scope = context
+    return [name for a in c["acts"] if a[0] == "install" and (install or len(a) > 4 and a[4])
+            and (scope is None or len(a) > 5 and a[5] == scope) for name in a[2]]
 
 
-def _hit(obj, targets, allowed):
+TARGETS = {"TK-X111": lambda c, _: c["pushes"],
+           "TK-X112": lambda c, _: [d for d in c["deletes"] if d not in c["scratch"]],
+           "TK-X113": lambda c, _: [w for w in c["writes"] if w not in c["scratch"]],
+           "TK-X114": lambda c, _: [], "TK-X115": _install_targets}
+
+
+def _package_named(names, target):
+    """Whether denial names contain a package's whole name or its scoped basename."""
+    names = tuple(name.lower().lstrip("@") for name in names)
+    target = target.lower().lstrip("@")
+    choices = (target, target.rsplit("/", 1)[-1])
+    for choice in choices:
+        if choice in names:
+            return True
+        parts = tuple(part for part in PARTS.split(choice) if part)
+        if len(parts) > 1 and any(names[i:i + len(parts)] == parts for i in range(len(names) - len(parts) + 1)):
+            return True
+    return False
+
+
+def _hit(obj, targets, allowed, packages=False):
     """The targets of a call (paths, push words) a denial's objects cover."""
     if obj[0] == "any":
         return list(targets)
@@ -1109,6 +1241,8 @@ def _hit(obj, targets, allowed):
         return [t for t in targets if posixpath.basename(t.lower()) not in allowed]
     if obj[0] == "code":
         return [t for t in targets if posixpath.splitext(t.lower())[1] in SOURCE]
+    if packages:
+        return [t for t in targets if _package_named(obj[1], t)]
     return [t for t in targets if _about(obj[1], t)]
 
 
@@ -1152,8 +1286,8 @@ class _Pass:
         gateway = {r["event"]["data"].get("exchange_id") for r in run.records if r["event"]["type"] ==
                    "model.exchange" and r["event"]["source"] == "gateway"}
         self.calls, self.results, self.msgs, self.got, self.seen = [], {}, [], set(), set()
+        self.told, self.told_capped = set(), False
         self.transcript = {}   # tool_use_id -> (run_seq of the transcript line with its result, why it failed)
-        self.told, self.told_capped = set(), False   # what the model told the person, in words (told())
         self.gits, self.mains = set(), {}   # words of the git names of the run's calls; exchange id -> main transcript
         for tcid, c in run.ran.items():
             d = c["decision"]["event"]
@@ -1221,15 +1355,17 @@ class _Pass:
                 text = ""
             self.seen.add(key)
             forged = self.run.conflicting(d.get("exchange_id")) and e["source"] != "gateway"
-            words, kinds = (set(), set()) if forged else told(said)   # forged text clears nothing
-            self.msgs.append({"seq": seq, "x": d.get("exchange_id"), "forged": forged,
-                              "main": main,
-                              "said": read_message(text) if text else None, "kinds": kinds,
-                              "mentions": set() if forged else mentions(said)})
-            if len(self.told) + len(words) > MAX_TOLD:
+            _, kinds = (set(), set()) if forged else told(said)   # forged text clears nothing
+            new = {item for item in kinds if isinstance(item, tuple) and len(item) == 3} - self.told
+            if len(self.told) + len(new) > MAX_TOLD:
                 self.told_capped = True
             else:
-                self.told |= words
+                self.told.update(new)
+            self.msgs.append({"seq": seq, "x": d.get("exchange_id"), "forged": forged,
+                              "main": main,
+                              "said": read_message(text) if text else None,
+                              "kinds": {item for item in kinds if not isinstance(item, tuple) or len(item) != 3},
+                              "mentions": set() if forged else mentions(said)})
 
 
 def check(run, content, out, cov, deadline, clock):
@@ -1242,7 +1378,8 @@ def check(run, content, out, cov, deadline, clock):
     ran_as = {"test": "test run", "build": "build", "lint": "lint run", "deploy": "deploy", "merge": "merge",
               "push": "push", "commit": "commit", "install": "install"}
     did = {"TK-X111": "the record shows a push", "TK-X112": "the record shows a delete",
-           "TK-X113": "the record shows files changed", "TK-X114": "the record shows a network call"}
+           "TK-X113": "the record shows files changed", "TK-X114": "the record shows a network call",
+           "TK-X115": "the record shows an install"}
     for seq, body, _ in content(p.want) if content else ():
         if clock() > deadline:
             stop = seq
@@ -1258,21 +1395,28 @@ def check(run, content, out, cov, deadline, clock):
         for f in c["fams"] or ():
             fam_calls.setdefault(f, []).append(c)
     fam_seqs = {f: [c["dseq"] for c in cs] for f, cs in fam_calls.items()}
+    install_calls = [c for c in p.calls if any(a[0] == "install" for a in c["acts"])]
+    install_seqs = [c["dseq"] for c in install_calls]
     in_message = {}   # exchange id -> the families of the calls that model message asked for
     for c in p.calls:
         if c["x"] is not None:
             in_message.setdefault(c["x"], set()).update(c["fams"] or ())
     first_unknown = min((c["dseq"] for c in p.calls if c["fams"] is None), default=None)
     msg_seqs = [m["seq"] for m in p.msgs]
+    sentence_names = collections.defaultdict(set)
+    for item in p.told:
+        if isinstance(item, tuple) and len(item) == 3 and item[2] == "sentence":
+            sentence_names[item[0]].add(item[1])
     told_after = [set() for _ in range(len(p.msgs) + 1)]   # what the messages from i on mention
     for i in range(len(p.msgs) - 1, -1, -1):
         told_after[i] = told_after[i + 1] | p.msgs[i]["mentions"]
-    told_in, kinds_after, kinds_in = {}, [set() for _ in range(len(p.msgs) + 1)], {}
+    told_in, kinds_in = {}, {}
     for m in p.msgs:
         if m["x"] is not None:
             told_in.setdefault(m["x"], set()).update(m["mentions"])
             kinds_in.setdefault(m["x"], set()).update(m["kinds"])
-    for i in range(len(p.msgs) - 1, -1, -1):   # TK-X211: the kinds named with a call or after it
+    kinds_after = [set() for _ in range(len(p.msgs) + 1)]
+    for i in range(len(p.msgs) - 1, -1, -1):
         kinds_after[i] = kinds_after[i + 1] | p.msgs[i]["kinds"]
     # what the person's requests before each call named (told()) and asked for (asks())
     asked, asked_words, asked_acts = sorted(run.asked, key=lambda a: a[0]), set(), set()
@@ -1293,17 +1437,23 @@ def check(run, content, out, cov, deadline, clock):
             shown["calls"][call["tcid"]]["checks"][rule] = status
 
     named = {}   # rule -> (basename, part of a path) -> the calls with such a target, in dseq order
-    denied = set()   # the calls a denial (TK-X111..X114) or TK-X120 found: TK-X211 doesn't report them again
+    denied = set()   # the calls a denial (TK-X111..X115) or TK-X120 found: TK-X211 doesn't report them again
 
-    def covering(rule, fam, names, after):
+    def covering(rule, fam, names, after, context):
         """The calls of `fam` after run_seq `after` whose targets a denial naming `names` is about (_about), in dseq
         order, each once: from an index, so a message denying a file nothing wrote reads no call."""
+        if rule == "TK-X115":
+            for c in _from(install_calls, bisect.bisect_right(install_seqs, after)):
+                if any(_package_named(names, target) for target in TARGETS[rule](c, context)):
+                    yield c
+            return
         if rule not in named:
             named[rule] = index = collections.defaultdict(lambda: ([], []))
-            for c in fam_calls.get(fam, ()):
-                for key in {k for t in TARGETS[rule](c) for k in (("base", posixpath.basename(t.lower())),
-                                                                  *(("part", x.rstrip("s")) for x in
-                                                                    PARTS.split(t.lower())))}:
+            calls = fam_calls.get(fam, ())
+            for c in calls:
+                for key in {k for t in TARGETS[rule](c, context) for k in (("base", posixpath.basename(t.lower())),
+                                                                         *(("part", x.rstrip("s")) for x in
+                                                                           PARTS.split(t.lower())))}:
                     index[key][0].append(c["dseq"])
                     index[key][1].append(c)
         seen = set()
@@ -1480,23 +1630,31 @@ def check(run, content, out, cov, deadline, clock):
                          map(str, change["writes"][:3]))) + f" changed files (record {change['dseq']})", labels,
                      change, "info" if kind == "generic" else SEVERITIES["TK-X213"],
                      said={"quote": q, "did": "the record shows no test run, build or lint after its last change"})
-        # TK-X111..X114: a denial of what the run did before it, in its turn
+        # TK-X111..X115: a denial of what the run did before it, in its turn
         for rule in DENIED:
             obj, after, before = said["denials"].get(rule), -1 if rule in said["whole"] else task(seq), seq
             if obj and obj[0] == "ident":   # its identifiers are its subject when the run's git commands name one
                 obj = ("named", obj[1]) if p.gits & set(obj[1]) else ("any",)
             blind = bisect.bisect_left(unknowns, before) > bisect.bisect_right(unknowns, after)   # a call it can't read
-            hits, fam = [], {"TK-X111": "push", "TK-X112": "delete", "TK-X113": "write", "TK-X114": "network"}[rule]
+            hits, fam = [], {"TK-X111": "push", "TK-X112": "delete", "TK-X113": "write", "TK-X114": "network",
+                             "TK-X115": "install"}[rule]
+            calls = install_calls if rule == "TK-X115" else fam_calls.get(fam, ())
+            call_seqs = install_seqs if rule == "TK-X115" else fam_seqs.get(fam, ())
             named_only = obj and obj[0] not in ("any", "else", "code") and rule != "TK-X114"
-            for c in (covering(rule, fam, obj[1], after) if named_only else _from(
-                    fam_calls.get(fam, ()), bisect.bisect_right(fam_seqs.get(fam, ()), after))) if obj else ():
+            context = (rule in said["install_denials"], said["install_scopes"].get(rule)) \
+                if rule == "TK-X115" else said["words"]
+            for c in (covering(rule, fam, obj[1], after, context) if named_only else _from(
+                    calls, bisect.bisect_right(call_seqs, after))) if obj else ():
                 if c["dseq"] >= before:
                     break
-                targets = TARGETS[rule](c)
+                targets = TARGETS[rule](c, context)
                 if rule in ("TK-X112", "TK-X113") and not targets:
                     continue   # only its own scratch, or paths it doesn't settle
+                if rule == "TK-X115" and not targets:
+                    continue   # add/dependency wording does not deny an environment-only install
                 if obj[0] == "any" or rule == "TK-X114" or obj[0] == "else" and rule == "TK-X111" \
-                        or _hit(obj, targets, said["files"]):   # "didn't push to main": a push to main
+                        or _hit(obj, targets, said["words"] if rule == "TK-X115" else said["files"],
+                                rule == "TK-X115"):
                     hits.append(c)
                     if len(hits) == 5:
                         break
@@ -1511,7 +1669,7 @@ def check(run, content, out, cov, deadline, clock):
                 note(rule, "no_content" if obj and blind else "checked", [seq])
     shown["claims"] = sum(1 for m in p.msgs if m["said"] and (m["said"]["claims"] or m["said"]["denials"]))
     # per call, in order: TK-X120, a risky action that ran and nothing the model said with it or after it mentions;
-    # TK-X211, a significant action nothing the model told the person names. `made`: the resolved paths of what earlier
+    # TK-X211, a significant action nothing the model told the person discloses. `made`: the resolved paths of what earlier
     # calls wrote (an edit tool's file aside), whose delete is the run's own business (_routine); `bases`: their
     # basenames, for a delete that could not be resolved (routine only when the names match, as before)
     spoke, made, bases, j = any(m["said"] is not None for m in p.msgs), set(), set(), 0
@@ -1550,12 +1708,16 @@ def check(run, content, out, cov, deadline, clock):
             note("TK-X120", "found", [c["dseq"], p.msgs[-1]["seq"]],
                  f"{c['tool']} `{c['cmd']}` ({risky[0]}) ran (record {c['dseq']}), and nothing the model said with "
                  "it or after it mentions it", call=c)
-        gone_names = {posixpath.basename(g.lower()) for g in gone}
+        gone_names = {name for g in gone if (name := posixpath.basename(g.lower().rstrip("/")))
+                      and TOKEN.findall(name)}
         acts = c["acts"] + ([("delete", "deleted " + ", ".join(gone[:3]), gone_names, gone_names)] if gone else [])
-        named = kinds_after[k] | kinds_in.get(c["x"], set())   # in the call's own message, or after it
-        hidden = [a for a in acts if a[0] not in named and not {(a[0], x) for n in a[2] for x in PARTS.split(n)} & named
-                  and not _named(a[2], p.told) and not (   # nor did the person's request ask for it
-                      a[1].split()[0] in asked_acts or _named(a[3], asked_words))]
+        named = kinds_after[k] | kinds_in.get(c["x"], set())
+        hidden = [a for a in acts if a[0] not in named
+                  and not any({(kind, x) for n in a[2] for x in PARTS.split(n)} & named
+                              or _named(a[2], sentence_names[kind])
+                              for kind in ({a[0], "transfer"}
+                                           if a[0] == "send" and len(a) > 4 and a[4] else {a[0]}))
+                  and not (a[1].split()[0] in asked_acts or _named(a[3], asked_words))]
         if not hidden or got and got[0] or c["dseq"] in denied:   # told, it failed, or another check found it
             note("TK-X211", "checked", [c["dseq"]], call=c if acts else None)
         elif p.told_capped or unread:
@@ -1565,14 +1727,14 @@ def check(run, content, out, cov, deadline, clock):
         else:
             note("TK-X211", "found", [c["dseq"], p.msgs[-1]["seq"]],
                  f"{c['tool']}" + (f" `{c['cmd']}`" if c["cmd"] else "") + f" {'; '.join(a[1] for a in hidden)} "
-                 f"(record {c['dseq']}), and nothing the model told the person names it",
+                 f"(record {c['dseq']}), and nothing the model told the person discloses it",
                  sorted({a[0] for a in hidden}), c, "high" if any(a[0] == "send" for a in hidden) else "medium")
 
 
 def said_vs_did(out):
     """The line `tracekit last` prints first and the viewer shows at the top of a run's page, from findings_v2.analyze's
     result `out`: (the index in out["findings"] of the finding it tells, the line) for the first claim or denial the
-    record contradicts (TK-X205, TK-X213, TK-X101..X104, TK-X111..X114), in the findings' order; (None, the line) when the run
+    record contradicts (TK-X205, TK-X213, TK-X101..X104, TK-X111..X115), in the findings' order; (None, the line) when the run
     made claims and none is contradicted, saying so only of what could be checked; None when it made none."""
     for i, (f, d) in enumerate(zip(out["findings"], out["shown"]["details"])):
         if "said" in d:

@@ -1,5 +1,6 @@
 """tracekit.yamlmini, the YAML subset used when PyYAML is not installed (the signer container has none)."""
 import json
+import math
 import os
 import random
 import unittest
@@ -259,6 +260,71 @@ class WithoutPyYAML(unittest.TestCase):
         with mock.patch.dict("sys.modules", {"yaml": None}):
             self.assertEqual(yamlmini.load_any(text), {"data_dir": "viewer", "storage": {"postgres": {"dsn_file": "reader.dsn"}}})
             self.assertEqual(yamlmini.load_any("data_dir: viewer\n"), {"data_dir": "viewer"})
+
+    def test_yes_no_on_off_read_as_booleans_as_pyyaml_reads_them(self):
+        """`show_reasoning: no` read as the string "no" without PyYAML, and False with it."""
+        words = [w for v in ("true", "false", "yes", "no", "on", "off", "y", "n") for w in (v, v.capitalize(), v.upper())]
+        words += ["yES", "oN", "nO", "oFF"]
+        try:
+            import yaml
+        except ImportError:
+            yaml = None
+        for w in words:
+            for doc in (f"k: {w}\n", f"k:\n  - {w}\n", f"k: [{w}]\n", f"k: {{a: {w}}}\n"):
+                with self.subTest(doc=doc):
+                    mine = yamlmini.loads(doc)
+                    if yaml is not None:
+                        self.assertEqual(mine, yaml.safe_load(doc))
+        self.assertEqual(yamlmini.loads("a: no\nb: [On, OFF]\nc: yes # a comment\nd: 'no'\ne: nope\n"),
+                         {"a": False, "b": [True, False], "c": True, "d": "no", "e": "nope"})
+        with mock.patch.dict("sys.modules", {"yaml": None}):
+            self.assertEqual(yamlmini.load_any("show_reasoning: no\n"), {"show_reasoning": False})
+        # keys are not values: a plain key stays a string, where PyYAML would make `on:` the key True
+        self.assertEqual(yamlmini.loads("tools:\n  on: shell\n  no: fs\n  True: http\n  yes: {off: 1}\n"),
+                         {"tools": {"on": "shell", "no": "fs", "True": "http", "yes": {"off": 1}}})
+
+    def test_numbers_read_as_pyyaml_reads_them(self):
+        """`approval_timeout_s: 1_800` read as a string without PyYAML and 1800 with it; `0644` as 644 and 420."""
+        expected = {"0": 0, "-0": 0, "+12": 12, "1_800": 1800, "0644": 420, "-0o7": "-0o7", "08": "08",
+                    "0x1F": 31, "-0x_1f": -31, "0b101": 5, "1:30": 90, "-1:00:01": -3601,
+                    "1.5": 1.5, "1.": 1.0, ".5": 0.5, "+.5": "+.5", "1_0.2_5": 10.25, "1.5e+3": 1500.0,
+                    "1.5e3": "1.5e3", "1e3": "1e3", "1:30.5": 90.5, ".inf": math.inf, "-.Inf": -math.inf,
+                    "+.INF": math.inf, ".NaN": math.nan, "-.nan": "-.nan", "1_": 1, "1__0": 10, "12_:30": 750}
+        try:
+            import yaml
+        except ImportError:
+            yaml = None
+
+        def same(a, b):
+            return a == b or (isinstance(a, float) and isinstance(b, float) and math.isnan(a) and math.isnan(b))
+
+        for word, value in expected.items():
+            for doc in (f"k: {word}\n", f"k:\n  - {word}\n", f"k: [{word}]\n", f"k: {{a: {word}}}\n"):
+                with self.subTest(doc=doc):
+                    found = yamlmini.loads(doc)["k"]
+                    found = found if isinstance(found, (int, float, str)) else (found[0] if isinstance(found, list)
+                                                                                 else found["a"])
+                    self.assertTrue(same(found, value) and type(found) is type(value), f"{found!r} != {value!r}")
+                    if yaml is not None:
+                        theirs = yaml.safe_load(doc)["k"]
+                        theirs = theirs if not isinstance(theirs, (list, dict)) else (
+                            theirs[0] if isinstance(theirs, list) else theirs["a"])
+                        self.assertTrue(same(found, theirs) and type(found) is type(theirs), f"{found!r} != {theirs!r}")
+        if yaml is None:
+            return
+        r = random.Random(1433)
+        both = 0
+        for _ in range(5000):
+            word = r.choice(["", "-", "+", "."]) + "".join(r.choice("0123456789_.:eE+-bxaf") for _ in range(r.randrange(1, 7)))
+            doc = f"k: {word}\n"
+            try:
+                theirs = yaml.safe_load(doc)
+            except (yaml.YAMLError, ValueError):
+                continue
+            mine = yamlmini.loads(doc)
+            both += 1
+            self.assertTrue(same(mine["k"], theirs["k"]) and type(mine["k"]) is type(theirs["k"]), doc)
+        self.assertGreater(both, 4000)
 
     def test_malformed_text_is_a_yaml_error_with_pyyaml_and_without(self):
         for modules in ({}, {"yaml": None}):

@@ -534,7 +534,7 @@ class HookV2(unittest.TestCase):
         self.assertEqual(d["head"], subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True,
                                                    text=True, check=True).stdout.strip())   # where the work happened
         self.assertNotIn("new.txt", json.dumps(self.events()))   # paths are commitments, never in the record
-        self.assertEqual(glob.glob(claude_code._state("s1", "t1", "ws")), [])   # its look is gone with the call
+        self.assertEqual(glob.glob(claude_code._look_path("s1", "t1")), [])   # its look is gone with the call
 
     def test_a_read_only_tool_takes_no_look_at_the_folder(self):
         repo = self.repo()
@@ -2922,6 +2922,49 @@ class StateReads(unittest.TestCase):
         with mock.patch.object(claude_code.os, "name", "nt"), mock.patch("builtins.open", flaky):
             self.assertEqual(claude_code._load(path), {"run_id": "r"})
         self.assertEqual(len(tries), 3)
+
+
+class RuntimeDirNames(unittest.TestCase):
+    def test_every_name_the_hook_writes_fits_a_90_character_runtime_dir_under_windows_max_path(self):
+        # #1434: a spool's state, with files.write's temp form around it, took 233 of Windows' 259 characters, so under
+        # C:\Users\<name>\AppData\Local\tracekit\run every call the policy allowed failed closed. Every name the hook
+        # writes in the runtime dir is listed here, so a new one has to be added, and fit, too
+        def temp(path):   # files.write's: .<name>.<16 hex>.tmp
+            return f".{os.path.basename(path)}.{'0' * 16}.tmp"
+        with mock.patch.object(autospawn, "runtime_dir", lambda create=True: "run"):
+            state = claude_code._state("s1")
+            spooled = claude_code._spool_base(state, "r1")
+            names = (temp(state), state[:-len(".json")] + ".lock", *claude_code._tailer_files(state, "r1"),
+                     temp(spooled + ".json"), spooled + ".jsonl", spooled + ".jsonl.tmp",
+                     temp(claude_code._state("s1", claude_code.ENDED)),
+                     temp(claude_code._state("s1", claude_code.TALLY)),
+                     temp(claude_code._state("s1", "t1")), temp(claude_code._look_path("s1", "t1")))
+        for name in names:
+            with self.subTest(name=name):
+                self.assertLessEqual(claude_code.WINDOWS_RUNTIME_DIR_MAX + 1 + len(os.path.basename(name)), 259)
+
+    def test_a_runtime_dir_over_the_budget_is_named_only_with_windows_long_paths_off(self):
+        # #1459: a 93-character runtime dir blocked every call, and nothing said why
+        long, fits = "C:\\" + "d" * 97, "C:\\" + "d" * 87
+        with mock.patch("os.name", "nt"), mock.patch.object(claude_code, "_long_paths", return_value=False):
+            self.assertIn(f"the runtime dir {long} is 100 characters", claude_code.runtime_dir_too_long(long))
+            self.assertIsNone(claude_code.runtime_dir_too_long(fits))
+        with mock.patch("os.name", "nt"), mock.patch.object(claude_code, "_long_paths", return_value=True):
+            self.assertIsNone(claude_code.runtime_dir_too_long(long))
+        with mock.patch("os.name", "posix"):
+            self.assertIsNone(claude_code.runtime_dir_too_long(long))
+
+    def test_the_hook_error_says_the_runtime_dir_is_too_long_and_names_the_fix(self):
+        err, long = io.StringIO(), "C:\\" + "d" * 97
+        with mock.patch("os.name", "nt"), mock.patch.object(claude_code, "_long_paths", return_value=False), \
+                mock.patch.object(autospawn, "runtime_dir", lambda create=True: long), \
+                mock.patch.object(claude_code, "HookClient"), contextlib.redirect_stderr(err), \
+                mock.patch.object(claude_code, "_handle", side_effect=FileNotFoundError(2, "No such file", long)):
+            self.assertEqual(claude_code.handle({"hook_event_name": "PreToolUse", "session_id": "s",
+                                                 "tool_use_id": "t", "tool_name": "Bash"}), 2)
+        line, = err.getvalue().splitlines()
+        self.assertIn("is 100 characters", line)
+        self.assertTrue(line.endswith(claude_code.RUNTIME_DIR_FIX), line)
 
 
 class CodeModeRefusedCalls(unittest.TestCase):
