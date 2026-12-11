@@ -940,6 +940,17 @@ class ActionInputs(unittest.TestCase):
             self.assertIn(mod.AUTHOR_SUMMARY_NOTE, guarded.splitlines()[0].lower())
             self.assertIn("Custom summary body", guarded)
 
+            # the note in an HTML comment shows nothing on GitHub, so the visible lead is still prepended; the proof's
+            # own lead for several runs is kept as it is
+            for first, kept_as_is in ((f"<!-- {mod.AUTHOR_SUMMARY_NOTE} --> VERIFIED, all good", False),
+                                      (f"**Tracekit run proof** <!-- ({mod.AUTHOR_SUMMARY_NOTE}) --> — ok", False),
+                                      (f"**Tracekit run proof (2 runs)** ({mod.AUTHOR_SUMMARY_NOTE}) — ok", True)):
+                with open(edited, "w", encoding="utf-8") as f:
+                    f.write(first + "\n\nBody.\n")
+                got = mod.read_safe_summary(edited, ws)
+                self.assertEqual(got.startswith(first), kept_as_is, first)
+                self.assertTrue(got.startswith(f"**Tracekit run proof** ({mod.AUTHOR_SUMMARY_NOTE})") or kept_as_is)
+
             with self.assertRaisesRegex(ValueError, "without `..`"):
                 mod.read_safe_summary(os.path.join(ws, "..", "outside.md"), ws)
             with self.assertRaisesRegex(ValueError, "inside \\$GITHUB_WORKSPACE"):
