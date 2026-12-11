@@ -55,6 +55,13 @@ HELD_AGENT = ("ask the person: approve or skip? Don't reword around the hold, bu
 BLOCKED_AGENT = "tell the person what you were doing and why it was blocked. " + OWN_STEP
 
 
+def empty_transcript(directory):
+    """A transcript file for a session to name, as Claude Code does; without one the hook records a tailer_lost gap."""
+    path = os.path.join(directory, "t.jsonl")
+    open(path, "w").close()
+    return path
+
+
 @unittest.skipUnless(os.name == "posix", "POSIX paths, signals and shells; DevSignerOverTcp (test_signer_dev.py) runs everywhere")
 class HookV2(unittest.TestCase):
     maxDiff = None   # a hook's whole stderr in a failure, a crash's stacks included
@@ -94,12 +101,6 @@ class HookV2(unittest.TestCase):
         proc.stdout.close()
         proc.stderr.close()
         return proc.returncode, err
-
-    def empty_transcript(self):
-        """A transcript file for a session to name, as Claude Code does; without one the hook records a tailer_lost gap."""
-        path = os.path.join(self.dir, "t.jsonl")
-        open(path, "w").close()
-        return path
 
     def start(self, **fields):
         """A SessionStart the hook lets through; when it doesn't, the failure shows the hook's stderr, which says why."""
@@ -1296,7 +1297,7 @@ class HookV2(unittest.TestCase):
 
     def test_a_call_that_gets_no_post_tool_use_completes_as_an_error_at_session_end(self):
         # declined in the harness's own prompt, or interrupted; at Stop a background sub-agent's call may still run
-        self.start(transcript_path=self.empty_transcript())
+        self.start(transcript_path=empty_transcript(self.dir))
         self.assertEqual(self.pre("ls"), (0, ""))
         for event in ("Stop", "UserPromptSubmit"):
             self.assertEqual(self.hook(event), (0, ""))
@@ -1879,7 +1880,7 @@ class HeldCalls(unittest.TestCase):
 
     def test_approve_then_retry_runs_the_same_call_once_and_the_run_verifies(self):
         os.environ["TRACEKIT_DEV_GRACE"] = "0.2"   # the dev signer started next makes a closed run final 0.2 s after
-        self.start(transcript_path=self.empty_transcript())
+        self.start(transcript_path=empty_transcript(self.dir))
         aid = self.held(self.UPLOAD, "t1")
         early = self.held(self.UPLOAD, "t2")   # the agent retries before the person answered: held again
         self.assertNotEqual(early, aid)
