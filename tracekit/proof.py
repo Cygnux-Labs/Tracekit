@@ -23,10 +23,10 @@ or a local two-dot git range (`base..HEAD`) with no network.
                    [--dev | --config signer.yaml | --data-dir DIR]
                    [--log-vkey VKEY] [--tenant T] [--open] [--out FILE] [--json] [--fail-on LEVEL]
 
-The card grades six findings (Ask, Scope, Tests, People, Record, Policy), each present | partial | missing |
-inconclusive with a confidence and the record seqs it rests on. Exit 0: pass; 1: a run did not verify, or a finding at
-`--fail-on` or worse has medium confidence or higher or a check's last run failed (default: with `--packet` only what
-the proof says is wrong, `never` for the author's own card); 2: usage or read error.
+The card grades seven findings (Ask, Scope, Tests, People, Record, Policy, Declaration), each present | partial |
+missing | inconclusive with a confidence and the record seqs it rests on. Exit 0: pass; 1: a run did not verify, or a
+finding at `--fail-on` or worse has medium confidence or higher or a check's last run failed (default: with `--packet`,
+`--note` or `--no-runs` only what the proof says is wrong, `never` for the author's own card); 2: usage or read error.
 """
 import argparse
 import base64
@@ -72,6 +72,8 @@ MAX_SOURCE = 64         # characters of an observed input's source the card show
 MAX_SEQS = 50           # record seqs a finding keeps per run in its JSON
 MAX_SEQS_SHOWN = 6       # record seqs a finding names in the card
 MAX_COMMENT_CHARS = 65536  # GitHub pull request comment body limit
+MAX_PR_BODY_BYTES = 256 * 1024  # bounded offline PR body file read (GitHub caps PR bodies at 65,536 chars)
+MAX_TRAILER_VALUE_CHARS = 512   # skip overly long Co-authored-by / Made-with values before matching
 FILE_WRITERS = frozenset(("Edit", "Write", "MultiEdit", "NotebookEdit"))
 CONFIDENCE = ("low", "medium", "high")
 # --fail-on LEVEL: the statuses that fail the gate (at medium confidence or higher)
@@ -111,6 +113,88 @@ _STDOUT_QUOTE_MARKERS = (
 )
 _KNOWN_HOLD_OUTCOMES = frozenset((view.OPEN, "not answered", "within a grant", "blocked", "flagged",
                                   *view.OUTCOMES.values(), *view.ANSWERS.values()))
+
+# Documented declaration sources (docs/proof.md): structured PR body checkboxes and git commit trailers only.
+# Raw PR body text and raw trailer values are never echoed into the card, JSON, or JUnit.
+_FENCE_OPEN = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})")
+_CHECKED_BOX = re.compile(r"^[ ]{0,3}[-*+][ \t]+\[[xX]\][ \t]+(.+)$")
+_NEG_PREFIX = re.compile(r"\b(?:no|not|without|never)\s+(?:an?\s+|any\s+|use\s+of\s+)?$")
+_PR_NO_AI_PATTERNS = (
+    re.compile(r"^no\s+(?:ai|llm|agent|coding[\s-]+agent)(?:\s+(?:assistance|help|tools?|used|was\s+used|involvement))?$"),
+    re.compile(r"\bno\s+(?:ai|llm|agent|coding[\s-]+agent)\s+(?:assistance|help|tools?|used|was\s+used|involvement)\b"),
+    re.compile(r"\bnot\s+(?:ai|llm|agent|coding[\s-]+agent)[\s-]+(?:assisted|generated|authored|written)\b"),
+    re.compile(r"\bdid\s+not\s+use\s+(?:an?\s+)?(?:ai|llm|agent|coding[\s-]+agent)\b"),
+    re.compile(r"\b(?:written|authored|created|made|developed|built|coded)\s+without\s+(?:an?\s+)?(?:ai|llm|agent|coding[\s-]+agent)(?:\s+(?:assistance|help|tools?))?\b"),
+    re.compile(r"\bwithout\s+(?:ai|llm|agent|coding[\s-]+agent)\s+(?:assistance|help|tools?)\b"),
+    re.compile(r"\bhuman[\s-]+only\b"),
+)
+_PR_AI_PATTERNS = (
+    re.compile(r"\b(?:ai|llm|agent|coding[\s-]+agent)[\s-]+(?:assisted|generated|authored|written|aided|co[\s-]?authored)\b"),
+    re.compile(r"\b(?:assisted|generated|authored|written|created|developed)\s+(?:by|with)\s+(?:an?\s+)?(?:ai|llm|agent|coding[\s-]+agent|copilot|claude|codex|cursor|gemini|aider|devin|windsurf|cline|opencode|kilo[\s-]+code)\b"),
+    re.compile(r"\b(?:used|using)\s+(?:an?\s+)?(?:ai|llm|coding[\s-]+agent|ai[\s-]+(?:assistant|agent|tools?|help|coding))\b"),
+    re.compile(r"\bwith\s+(?:ai|llm|agent|coding[\s-]+agent)\s+(?:assistance|help|tools?)\b"),
+    re.compile(r"\b(?:ai|llm|coding[\s-]+agent)\s+(?:assistance|help)\b"),
+)
+_AI_TRAILER_KEYS = {
+    "assisted-by": "commit trailer Assisted-by",
+    "ai-assisted-by": "commit trailer AI-Assisted-By",
+    "generated-by": "commit trailer Generated-by",
+}
+_AGENT_TRAILER_KEYS = {
+    "co-authored-by": "commit trailer Co-authored-by (known agent)",
+    "made-with": "commit trailer Made-with (known agent)",
+}
+_KNOWN_AGENT_EMAILS = frozenset((
+    "noreply@anthropic.com",
+    "codex@openai.com",
+    "copilot@github.com",
+    "cursoragent@cursor.com",
+    "gemini@google.com",
+    "gemini-code-assist@google.com",
+    "aider@aider.chat",
+    "devin@cognition.ai",
+    "windsurf@codeium.com",
+    "noreply@opencode.ai",
+    "kilocode@kilocode.ai",
+    "noreply@kilocode.ai",
+    "cline@cline.bot",
+    "roo@roocode.com",
+    "q@amazon.com",
+))
+_KNOWN_GITHUB_BOT_LOGINS = frozenset((
+    "copilot",
+    "copilot-swe-agent[bot]",
+    "github-copilot[bot]",
+    "devin-ai-integration[bot]",
+    "gemini-code-assist[bot]",
+    "claude[bot]",
+    "codex[bot]",
+    "cursor[bot]",
+    "aider[bot]",
+    "cline[bot]",
+    "opencode[bot]",
+    "kilo-code[bot]",
+    "amazon-q-developer[bot]",
+))
+_KNOWN_MADE_WITH_AGENTS = frozenset((
+    "claude",
+    "claude code",
+    "codex",
+    "openai codex",
+    "copilot",
+    "github copilot",
+    "cursor",
+    "gemini",
+    "gemini cli",
+    "aider",
+    "devin",
+    "windsurf",
+    "cline",
+    "roo code",
+    "opencode",
+    "kilo code",
+    "amazon q",
+))
 
 
 @functools.lru_cache(maxsize=16)
@@ -741,6 +825,153 @@ def _commit_times(shas, cwd):
     return [int(ln) for ln in proc.stdout.split() if ln.isdigit()] if proc.returncode == 0 else []
 
 
+def _read_pr_body_file(path):
+    """Read an offline pull request body file under `MAX_PR_BODY_BYTES`. Raises ValueError on missing/dir/oversized."""
+    if not path or not os.path.isfile(path):
+        raise ValueError(f"PR body file {path!r} does not exist or is not a regular file")
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(MAX_PR_BODY_BYTES + 1)
+    except OSError as e:
+        raise ValueError(f"cannot read PR body file {path!r}: {_clean(e.strerror or type(e).__name__)}") from None
+    if len(raw) > MAX_PR_BODY_BYTES:
+        raise ValueError(f"PR body file {path!r} exceeds the {MAX_PR_BODY_BYTES // 1024} KiB limit")
+    return raw.decode("utf-8", "replace")
+
+
+def _strip_md_non_body(text):
+    """Yield lines of Markdown `text` outside fenced code blocks (backticks/tildes) and HTML `<!-- ... -->` comments."""
+    in_fence = None
+    in_comment = False
+    for raw_line in text.splitlines():
+        if in_fence is not None:
+            ch, n = in_fence
+            stripped = raw_line.lstrip(" ")
+            if len(raw_line) - len(stripped) <= 3:
+                rest = stripped.rstrip(" \t")
+                if len(rest) >= n and set(rest) == {ch}:
+                    in_fence = None
+            continue
+        line = raw_line
+        out = []
+        while line:
+            if in_comment:
+                end = line.find("-->")
+                if end == -1:
+                    line = ""
+                else:
+                    line = line[end + 3:]
+                    in_comment = False
+            else:
+                start = line.find("<!--")
+                if start == -1:
+                    out.append(line)
+                    line = ""
+                else:
+                    out.append(line[:start])
+                    line = line[start + 4:]
+                    in_comment = True
+        cleaned = "".join(out)
+        m = _FENCE_OPEN.match(cleaned)
+        if m:
+            tok = m.group(1)
+            if tok[0] == "~" or "`" not in cleaned[m.end():]:
+                in_fence = (tok[0], len(tok))
+                continue
+        if cleaned:
+            yield cleaned
+
+
+def _parse_pr_body_declarations(text):
+    """Parse documented checked task-list boxes from PR body `text`. Returns `{"ai": bool, "no_ai": bool}` only."""
+    ai, no_ai = False, False
+    for line in _strip_md_non_body(text):
+        m = _CHECKED_BOX.match(line)
+        if not m:
+            continue
+        label = re.sub(r"[*_`]+", "", m.group(1).strip())
+        label = re.sub(r"\s+", " ", label).strip().lower()
+        if not label:
+            continue
+        if any(pat.search(label) for pat in _PR_NO_AI_PATTERNS):
+            no_ai = True
+            continue
+        for pat in _PR_AI_PATTERNS:
+            hit = pat.search(label)
+            if hit and not _NEG_PREFIX.search(label[max(0, hit.start() - 32):hit.start()]):
+                ai = True
+                break
+    return {"ai": ai, "no_ai": no_ai}
+
+
+def _extract_trailer_email(val):
+    """Extract the exact lowercased mailbox from a trailing `<addr>` in `val`, or None."""
+    v = val.strip()
+    if not v.endswith(">"):
+        return None
+    lt = v.rfind("<")
+    if lt == -1:
+        return None
+    addr = v[lt + 1:-1]
+    if not addr or "@" not in addr or any(c.isspace() or c in "<>" for c in addr):
+        return None
+    return addr.lower()
+
+
+def _is_known_agent_email(addr):
+    """Whether exact lowercased mailbox `addr` is one of the documented coding-agent addresses."""
+    if not addr:
+        return False
+    if addr in _KNOWN_AGENT_EMAILS:
+        return True
+    local, _, host = addr.partition("@")
+    if host != "users.noreply.github.com":
+        return False
+    if local in _KNOWN_GITHUB_BOT_LOGINS:
+        return True
+    prefix, plus, slug = local.partition("+")
+    return bool(plus and prefix.isdigit() and slug in _KNOWN_GITHUB_BOT_LOGINS)
+
+
+def _is_known_trailer_agent(key, val):
+    """Whether a `Co-authored-by:` or `Made-with:` trailer value matches the documented coding-agent allowlist."""
+    if len(val) > MAX_TRAILER_VALUE_CHARS:
+        return False
+    if key == "co-authored-by":
+        return _is_known_agent_email(_extract_trailer_email(val))
+    if key == "made-with":
+        norm = re.sub(r"\s+", " ", val).strip().lower()
+        return norm in _KNOWN_MADE_WITH_AGENTS or _is_known_agent_email(_extract_trailer_email(val))
+    return False
+
+
+def _commit_trailer_declarations(pr):
+    """Read documented AI-assistance git trailers from `pr["shas"]` locally. Returns `(fixed_labels, checked_ok)`."""
+    shas = (pr or {}).get("shas") or ()
+    if not shas:
+        return [], False
+    try:
+        proc = _run_cmd(["git", "show", "-s", "--format=%(trailers:unfold,only)%n", *shas, "--"], cwd=pr["cwd"])
+    except (OSError, subprocess.TimeoutExpired):
+        return [], False
+    if proc.returncode != 0:
+        return [], False
+    found = []
+    for raw in proc.stdout.splitlines():
+        key, sep, val = raw.partition(":")
+        if not sep:
+            continue
+        k = key.strip().lower()
+        v = val.strip()
+        if not v:
+            continue
+        if k in _AI_TRAILER_KEYS:
+            found.append(_AI_TRAILER_KEYS[k])
+        elif k in _AGENT_TRAILER_KEYS and _is_known_trailer_agent(k, v):
+            found.append(_AGENT_TRAILER_KEYS[k])
+    return list(dict.fromkeys(found)), True
+
+
 def _result_texts(body):
     """Extract bounded text outputs from an opened tool result or request `tool_result` content."""
     if isinstance(body, dict):
@@ -1217,7 +1448,7 @@ def _match_runs_by_commits(r, cp, size, trust, target_shas, pr, match_label, ten
 def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_bundle=None,
           connect=None, config=None, data_dir=None, wait_s=None, say=None,
           commits=(), repo_dir=None, max_scan_runs=MAX_SCAN_RUNS, inputs=None, packet_out=None, open_prompts=False,
-          note_out=False, notes_ref=None):
+          note_out=False, notes_ref=None, pr_body=None):
     """Build the structured proof report for one or more runs from signer config `cfg`.
 
     Verifies every selected run first (`view.check`). A run that fails verification or has no checkpoint covering it
@@ -1419,7 +1650,7 @@ def build(cfg, run_ids=(), tenant=None, log_vkey=None, include_open=False, out_b
                  "output names, or the author's naming it, is all that ties it to this PR"} if foreign else
                 {"by": link["by"], "strength": "strong", "why": _packet_link(graded, pr)["why"]})
     doc["link"] = link
-    doc["findings"] = _grade(graded, [r for r in results if r["verdict"] != "verified"], pr, link)
+    doc["findings"] = _grade(graded, [r for r in results if r["verdict"] != "verified"], pr, link, pr_body=pr_body)
     if inputs is not None:
         inputs.extend(graded)
     return doc
@@ -1571,7 +1802,7 @@ def _packet_link(graded, pr):
             "range (the hook's word)"}
 
 
-def _packet_card(runs, reps, openings, pr):
+def _packet_card(runs, reps, openings, pr, pr_body=None):
     """The reviewer-side card of verified `runs` ({run_id: records}, `reps`: run_id -> the report of the bundle that
     held it) and a packet's `openings`: graded from the records and the openings that open their commitments, nothing
     else."""
@@ -1603,7 +1834,7 @@ def _packet_card(runs, reps, openings, pr):
     link = _packet_link(graded, pr)
     return {"marker": MARKER, "source": "packet", "trust": "the base branch's trust.json", "mode": "reviewer",
             "label": "verified by CI against the pinned trust", "runs": results, "link": link, "packet": packet,
-            "findings": _grade(graded, [], pr, link, dropped)}
+            "findings": _grade(graded, [], pr, link, dropped, pr_body=pr_body)}
 
 
 def _claimed_more(claimed, doc):
@@ -1612,7 +1843,10 @@ def _claimed_more(claimed, doc):
     out = []
     findings = claimed.get("findings") if isinstance(claimed, dict) else None
     for f in findings if isinstance(findings, list) else []:
-        mine = got.get(f.get("id")) if isinstance(f, dict) and isinstance(f.get("id"), str) else None
+        fid = f.get("id") if isinstance(f, dict) and isinstance(f.get("id"), str) else None
+        if fid == "declaration":   # PR-level metadata outside the packet (author usually exports before opening the PR)
+            continue
+        mine = got.get(fid) if fid else None
         status, conf = (f.get("status"), f.get("confidence")) if mine else (None, None)
         if not (isinstance(status, str) and status in _CLAIM and isinstance(conf, str) and conf in CONFIDENCE):
             continue
@@ -1652,7 +1886,7 @@ def _bundles(packet_dir):
     return [(f"{PACKET_DIR}/{n}", os.path.join(many, n)) for n in found]
 
 
-def build_from_packet(packet_dir, trust, commits=(), repo_dir=None):
+def build_from_packet(packet_dir, trust, commits=(), repo_dir=None, pr_body=None):
     """The reviewer-side card of the packet in `packet_dir`: `runs.tkb` verified offline against the trust config
     `trust` (a path), each opening verified against its record's signed commitment, and the card recomputed from those
     alone. A bundle that does not verify gives a FAILED card and grades nothing. `commits`: the PR's range, as for the
@@ -1682,7 +1916,7 @@ def build_from_packet(packet_dir, trust, commits=(), repo_dir=None):
                 "findings": _grade([], bad, pr, None)}
     openings, why = _read_json(os.path.join(packet_dir, PACKET_OPENINGS))
     openings = (openings or {}).get("openings") if isinstance(openings, dict) else None
-    doc = _packet_card(runs, reps, openings, pr)
+    doc = _packet_card(runs, reps, openings, pr, pr_body=pr_body)
     notes = doc["packet"]["notes"]
     if openings is None:
         notes.append(why or f"{PACKET_OPENINGS} holds no openings list: nothing was opened")
@@ -2026,7 +2260,7 @@ def _extract_note_packet(raw, dst):
     return {"runs": env_runs}, None
 
 
-def build_from_note(trust, commits, notes_ref=None, repo_dir=None):
+def build_from_note(trust, commits, notes_ref=None, repo_dir=None, pr_body=None):
     """The reviewer-side card from a git note on the head commit of `commits` in `notes_ref` (default
     `refs/notes/tracekit`). Treats the note and its JSON envelope as untrusted, checks `packet_sha256` and `runs`,
     strictly extracts deflated packet entries into a temp directory, and delegates verification and position
@@ -2089,7 +2323,7 @@ def build_from_note(trust, commits, notes_ref=None, repo_dir=None):
         meta, err = _extract_note_packet(blob.stdout, tmp)
         if err is not None:
             return _note_failed_doc(err, full_ref, head, pr)
-        doc = build_from_packet(tmp, trust, commits=commits, repo_dir=repo_dir)
+        doc = build_from_packet(tmp, trust, commits=commits, repo_dir=repo_dir, pr_body=pr_body)
 
     doc["source"] = "note"
     doc["note"] = {"ref": full_ref, "commit": head}
@@ -2104,6 +2338,22 @@ def build_from_note(trust, commits, notes_ref=None, repo_dir=None):
     if set(meta["runs"]) != packet_ids:
         return _note_failed_doc("note runs list does not match the runs in the packet", full_ref, head, pr)
     return doc
+
+
+def build_no_runs(commits=(), repo_dir=None, pr_body=None):
+    """Opt-in reviewer-side 0-run card (no packet given): lists all seven findings, with the six run-backed findings
+    inconclusive ("no packet given") and Declaration graded from `--commits` trailers and/or `--pr-body-file`."""
+    pr = _resolve_commits(commits=commits, cwd=repo_dir)[3] if commits else None
+    return {
+        "marker": MARKER,
+        "source": "no-runs",
+        "trust": None,
+        "mode": "reviewer",
+        "label": "no packet given",
+        "runs": [],
+        "link": None,
+        "findings": _grade_no_runs(pr, pr_body),
+    }
 
 
 def _ci_would_fail(card):
@@ -2574,7 +2824,105 @@ def _policy_finding(runs):
                     seqs, rules={f"{k}:{rule}": n for (k, rule), n in sorted(by_rule.items())}, ended=dict(ended))
 
 
-def _grade(runs, bad, pr, link, dropped=()):
+def _declaration_finding(runs, pr=None, scope=None, pr_body=None):
+    """Compare structured AI-assistance declarations (PR body checkboxes and git commit trailers) against verified
+    linked runs. Emits fixed labels only (never raw PR body text or raw trailer values) and never sets `gate` or
+    `failed`, so it never fails the default gate."""
+    checked_body = pr_body is not None
+    body_decl = _parse_pr_body_declarations(pr_body) if checked_body else {"ai": False, "no_ai": False}
+    trailer_sources, checked_trailers = _commit_trailer_declarations(pr) if pr else ([], False)
+    sources = []
+    if body_decl["ai"]:
+        sources.append("PR body AI-assisted checkbox")
+    sources.extend(trailer_sources)
+    sources = list(dict.fromkeys(sources))
+    checked = [*(["PR body"] if checked_body else []), *(["commit trailers"] if checked_trailers else [])]
+    n = len(runs)
+    explicit_no_ai = body_decl["no_ai"]
+    declared = bool(sources)
+    conflict = explicit_no_ai and declared
+
+    if not checked:
+        return _finding("declaration", "Declaration", "inconclusive", "low",
+                        "no PR body or commit range was given to check declarations",
+                        declared=False, explicit_no_ai=False, conflict=False, sources=[], checked=[], linked_runs=n)
+
+    if checked_body and checked_trailers:
+        checked_note = "checked PR body and commit trailers"
+    elif checked_trailers:
+        checked_note = "checked commit trailers only; no PR body given"
+    else:
+        checked_note = "checked PR body only; no commit range given"
+
+    wrote_note = ""
+    if n > 0 and pr and scope and scope.get("status") != "inconclusive":
+        total_pr = len(list(dict.fromkeys(_norm_rel(f) for f in pr["files"] if _norm_rel(f))))
+        if total_pr > 0 and not (scope.get("status") == "missing" and not scope.get("unwritten")
+                                 and not scope.get("different") and not scope.get("unchecked")):
+            not_matched = sum(len(scope.get(k) or ()) for k in ("unwritten", "different", "unchecked"))
+            matched = max(total_pr - not_matched, 0)
+            if matched > 0:
+                wrote_note = f" (wrote {matched} of {total_pr} PR files)"
+
+    runs_phrase = f"{n} verified run{'s' * (n != 1)} linked{wrote_note}"
+    src_phrase = ", ".join(sources)
+
+    if conflict:
+        if body_decl["ai"] and trailer_sources:
+            why = f"PR body checks both AI-assisted and no-AI checkboxes ({src_phrase})"
+        elif body_decl["ai"]:
+            why = "PR body checks both AI-assisted and no-AI checkboxes"
+        else:
+            why = f"PR body declares no AI assistance, conflicting with {src_phrase}"
+        tail = f"; {runs_phrase}" if n > 0 else ", and no verified run is linked to this PR"
+        return _finding("declaration", "Declaration", "partial", "medium", why + tail,
+                        declared=declared, explicit_no_ai=explicit_no_ai, conflict=True, sources=sources,
+                        checked=checked, linked_runs=n)
+
+    if declared and n > 0:
+        return _finding("declaration", "Declaration", "present", "high",
+                        f"AI assistance declared ({src_phrase}); {runs_phrase}",
+                        declared=True, explicit_no_ai=False, conflict=False, sources=sources,
+                        checked=checked, linked_runs=n)
+    if not declared and n > 0:
+        if explicit_no_ai:
+            return _finding("declaration", "Declaration", "partial", "high",
+                            f"PR body declares no AI assistance, but {runs_phrase}",
+                            declared=False, explicit_no_ai=True, conflict=False, sources=[],
+                            checked=checked, linked_runs=n)
+        return _finding("declaration", "Declaration", "partial", "medium",
+                        f"no AI assistance declared ({checked_note}), but {runs_phrase}",
+                        declared=False, explicit_no_ai=False, conflict=False, sources=[],
+                        checked=checked, linked_runs=n)
+    if declared and n == 0:
+        return _finding("declaration", "Declaration", "missing", "high",
+                        f"AI assistance declared ({src_phrase}), but no verified run is linked to this PR",
+                        declared=True, explicit_no_ai=False, conflict=False, sources=sources,
+                        checked=checked, linked_runs=0)
+    if explicit_no_ai:
+        summary = "PR body declares no AI assistance and no verified run is linked (unrecorded agent help cannot be ruled out)"
+    else:
+        summary = f"no AI assistance declared ({checked_note}) and no verified run is linked (unrecorded agent help cannot be ruled out)"
+    return _finding("declaration", "Declaration", "inconclusive", "low", summary,
+                    declared=False, explicit_no_ai=explicit_no_ai, conflict=False, sources=[],
+                    checked=checked, linked_runs=0)
+
+
+def _grade_no_runs(pr=None, pr_body=None):
+    """Seven findings for an opt-in 0-run card: run-backed findings are inconclusive ("no packet given") and
+    Declaration is graded from PR body / commit trailers."""
+    return [
+        _finding("ask", "Ask", "inconclusive", "low", "no packet given"),
+        _finding("scope", "Scope", "inconclusive", "low", "no packet given"),
+        _finding("tests", "Tests", "inconclusive", "low", "no packet given"),
+        _finding("people", "People", "inconclusive", "low", "no packet given"),
+        _finding("record", "Record", "inconclusive", "low", "no packet given"),
+        _finding("policy", "Policy", "inconclusive", "low", "no packet given"),
+        _declaration_finding([], pr=pr, scope=None, pr_body=pr_body),
+    ]
+
+
+def _grade(runs, bad, pr, link, dropped=(), pr_body=None):
     """The graded findings of the verified `runs` (dicts with `run_id`, `records`, `opened`, `entry`, `review`, `outcomes`,
     `folds`, `commands`). Nothing is graded when any run failed to verify: the one finding says so."""
     if bad:
@@ -2587,7 +2935,8 @@ def _grade(runs, bad, pr, link, dropped=()):
             f"; the last passing check ran on content the PR's head doesn't hold ({_code(off[0])}"
             + (f" and {len(off) - 1} more" if len(off) > 1 else "") + ": not what a run last wrote, or not written by one)")}
     return [_ask_finding(runs), scope, tests, _people_finding(runs),
-            _record_finding(runs, link, dropped), _policy_finding(runs)]
+            _record_finding(runs, link, dropped), _policy_finding(runs),
+            _declaration_finding(runs, pr=pr, scope=scope, pr_body=pr_body)]
 
 
 def _level(doc, fail_on):
@@ -2939,6 +3288,8 @@ def _packet_block(doc):
 def _render_runs(doc, all_runs, dropped_runs):
     runs, reviewer = doc["runs"], doc.get("mode") == "reviewer"
     tests = next((f for f in doc.get("findings") or () if f["id"] == "tests"), None)
+    if not runs:
+        return MARKER + "\n**Tracekit run proof** — No runs linked (no packet given): checked declarations only."
     if len(runs) == 1 and not dropped_runs:
         return MARKER + "\n" + _render_single_run(runs[0], reviewer=reviewer, tests=tests)
     header_runs = all_runs if all_runs is not None else runs
@@ -3031,6 +3382,7 @@ def markdown(doc):
 def main(argv=None):
     ap = argparse.ArgumentParser(
         prog="tracekit proof",
+        allow_abbrev=False,
         description="Verify one or more v2 runs and print a short Markdown summary for a pull request "
                     "(an author-side summary, not evidence). Review the printed Markdown before posting with `gh pr comment`.",
     )
@@ -3066,23 +3418,29 @@ def main(argv=None):
                     "prompts too (by default only shell commands, workspace paths and the paths of PR files written "
                     "are opened)")
     ap.add_argument("--packet", metavar="DIR", help="reviewer side: verify the packet in DIR offline against --trust "
-                    "and print the card CI recomputed (takes --commits BASE..HEAD, --fail-on, --json, --junit)")
+                    "and print the card CI recomputed (takes --commits BASE..HEAD, --pr-body-file, --fail-on, --json, --junit)")
     ap.add_argument("--note", action="store_true", help="reviewer side: read the packet from the git note on the head "
                     f"commit of --commits (under --notes-ref, default {DEFAULT_NOTES_REF}), verify it offline against "
-                    "--trust, and print the card CI recomputed (takes --commits BASE..HEAD, --fail-on, --json, --junit)")
+                    "--trust, and print the card CI recomputed (takes --commits BASE..HEAD, --pr-body-file, --fail-on, --json, --junit)")
+    ap.add_argument("--no-runs", action="store_true", help="reviewer side (opt-in): build a 0-run card without a "
+                    "packet or note (marks the six run-backed findings inconclusive and grades Declaration from "
+                    "--commits and/or --pr-body-file)")
+    ap.add_argument("--pr-body-file", metavar="FILE", help="optional file holding the pull request body (offline; "
+                    "parsed only for documented AI-assistance checkboxes in the Declaration finding, never echoed)")
     ap.add_argument("--notes-ref", default=None, metavar="REF", help="with --note-out or --note: git notes ref under "
                     f"refs/notes/ (default: {_short_notes_ref(DEFAULT_NOTES_REF)}, i.e. {DEFAULT_NOTES_REF})")
     ap.add_argument("--trust", metavar="FILE", help="with --packet or --note: the trust.json the base branch pins "
                     "(`tracekit signer trust -o trust.json`)")
     a = ap.parse_args(argv)
-    if a.packet and a.note:
-        ap.error("pass --packet or --note, not both")
+    if sum(bool(x) for x in (a.packet, a.note, a.no_runs)) > 1:
+        ap.error("pass at most one of --packet, --note, or --no-runs")
     if a.packet_out and a.note_out:
         ap.error("pass --packet-out or --note-out, not both")
-    reviewer_mode = bool(a.packet or a.note)
-    if reviewer_mode and not a.trust:
+    packet_or_note = bool(a.packet or a.note)
+    reviewer_mode = bool(packet_or_note or a.no_runs)
+    if packet_or_note and not a.trust:
         ap.error(f"{'--note' if a.note else '--packet'} needs --trust trust.json")
-    if a.trust and not reviewer_mode:
+    if a.trust and not packet_or_note:
         ap.error("--trust goes with --packet or --note")
     if a.note and not a.commits:
         ap.error("--note needs --commits BASE..HEAD (or a commit SHA)")
@@ -3094,26 +3452,31 @@ def main(argv=None):
         ap.error("--notes-ref goes with --note or --note-out")
     if reviewer_mode and (a.runs or a.run_ids or a.packet_out or a.note_out or a.out or a.config or a.data_dir
                           or a.tenant or a.log_vkey or a.open or a.open_prompts):
-        flag = "--note" if a.note else "--packet"
+        flag = "--note" if a.note else "--no-runs" if a.no_runs else "--packet"
+        if a.no_runs:
+            ap.error(f"{flag} takes --commits, --pr-body-file, --fail-on, --json and --junit only")
         extra = ", --notes-ref" if a.note else ""
-        ap.error(f"{flag} reads the packet only: it takes --commits, --trust{extra}, --fail-on, --json and --junit")
+        ap.error(f"{flag} reads the packet only: it takes --commits, --trust{extra}, --pr-body-file, --fail-on, --json and --junit")
 
     dev = not (a.config or a.data_dir)
     if dev and not reviewer_mode and os.environ.get("TRACEKIT_SIGNER"):
         print(f"tracekit proof: TRACEKIT_SIGNER names {os.environ['TRACEKIT_SIGNER']}, but proof reads the dev "
               "signer's store: for a configured signer pass --config signer.yaml", file=sys.stderr)
     try:
+        pr_body = _read_pr_body_file(a.pr_body_file) if a.pr_body_file is not None else None
         if a.packet:
-            doc = build_from_packet(a.packet, a.trust, commits=a.commits)
+            doc = build_from_packet(a.packet, a.trust, commits=a.commits, pr_body=pr_body)
         elif a.note:
-            doc = build_from_note(a.trust, commits=a.commits, notes_ref=a.notes_ref)
+            doc = build_from_note(a.trust, commits=a.commits, notes_ref=a.notes_ref, pr_body=pr_body)
+        elif a.no_runs:
+            doc = build_no_runs(commits=a.commits, pr_body=pr_body)
         else:
             doc = build(signer_config(a.config, a.data_dir), run_ids=[*a.runs, *a.run_ids], tenant=a.tenant,
                         log_vkey=a.log_vkey, include_open=a.open, out_bundle=a.out,
                         connect=report.running if dev else None, config=a.config, data_dir=a.data_dir,
                         say=lambda s: print(f"tracekit proof: {s}", file=sys.stderr),
                         commits=a.commits, packet_out=a.packet_out, open_prompts=a.open_prompts,
-                        note_out=a.note_out, notes_ref=a.notes_ref)
+                        note_out=a.note_out, notes_ref=a.notes_ref, pr_body=pr_body)
     except (OSError, ValueError, StorageCorrupt, StorageUnavailable) as e:
         print(f"tracekit proof: {e}", file=sys.stderr)
         return 1 if isinstance(e, Unverified) else 2
