@@ -19,6 +19,8 @@ MARKER = "<!-- tracekit-proof-ci -->"
 PROOF_MARKER = "<!-- tracekit-proof -->"
 BOT_AUTHOR = "github-actions[bot]"
 AUTHOR_SUMMARY_NOTE = "an author-side summary, not evidence"
+# the proof's own lead line, which shows the note as text; the note anywhere else (an HTML comment) may show nothing
+AUTHOR_LEAD = re.compile(r"\*\*Tracekit run proof(?: \(\d+ runs\))?\*\* \(" + re.escape(AUTHOR_SUMMARY_NOTE) + r"\)")
 
 MAX_REASON_LINES = 5
 MAX_REASON_LINE_CHARS = 240
@@ -172,7 +174,7 @@ def read_safe_summary(summary_path: str, workspace: str) -> str:
         return ""
 
     first_line = body.split("\n", 1)[0]
-    if AUTHOR_SUMMARY_NOTE not in first_line.lower():
+    if not AUTHOR_LEAD.match(first_line):
         body = f"**Tracekit run proof** ({AUTHOR_SUMMARY_NOTE})\n\n{body}"
 
     if len(body) > MAX_SUMMARY_CHARS:
