@@ -445,28 +445,34 @@ class RealSigner(unittest.TestCase):
         self.assertEqual([e["data"].get("name") or e["data"].get("kind") for e in events if e["type"] in ("ext", "capture.gap")], [])
         self.assertIn("approval.request", [e["type"] for e in events])   # held for a Tracekit approval, as before
 
-    def session_end_events(self, transcript=None):
+    def session_end_events(self, transcript=None, results=None):
         """The events of a session whose push the hook put to Claude Code's prompt and that got no PostToolUse, read
-        after its SessionEnd."""
+        after its SessionEnd; `results`: the transcript's results (as transcript takes them) from the ask text the hook
+        gave the push, written once it was held."""
         from tracekit.integrations.claude_code import _state
         from tracekit.sdk.client import Client, RunHandle
+        transcript = transcript or (results and os.path.join(self.dir, "t.jsonl"))
         self.assertEqual(self.hook("SessionStart", source="startup", **({"transcript_path": transcript} if transcript else {})), (0, None))
         push = {"command": "git push origin main"}
         pre = self.hook("PreToolUse", tool_name="Bash", tool_input=push, tool_use_id="t1")
         self.assertEqual(pre[1]["hookSpecificOutput"]["permissionDecision"], "ask")
+        if results:
+            self.transcript(*results(pre[1]["hookSpecificOutput"]["permissionDecisionReason"]))
         with open(_state("s1")) as f:
             run = RunHandle(Client(), json.load(f))
         self.assertEqual(self.hook("SessionEnd", reason="prompt_input_exit"), (0, None))
         return run.call("read")["events"]
 
     def transcript(self, *results):
-        """A transcript file holding a tool_result line for each (tool_use_id, is_error, content) of `results`."""
+        """A transcript file holding a tool_result line for each (tool_use_id, is_error, content[, the line's other
+        fields]) of `results`, in UTF-8 as Claude Code writes it."""
         tx = os.path.join(self.dir, "t.jsonl")
-        with open(tx, "w") as f:
+        with open(tx, "w", encoding="utf-8") as f:
             f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": []}}) + "\n")
-            for tid, bad, content in results:
+            for tid, bad, content, *more in results:
                 f.write(json.dumps({"type": "user", "message": {"role": "user", "content": [
-                    {"type": "tool_result", "tool_use_id": tid, "content": content, "is_error": bad}]}}) + "\n")
+                    {"type": "tool_result", "tool_use_id": tid, "content": content, "is_error": bad}]},
+                    **(more[0] if more else {})}, ensure_ascii=False) + "\n")
         return tx
 
     REFUSAL_TEXTS = ("The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a "
@@ -553,6 +559,46 @@ class RealSigner(unittest.TestCase):
         events = self.session_end_events(self.transcript(("t1", False, self.P_REFUSAL)))
         self.assertEqual([e["data"]["kind"] for e in events if e["type"] == "capture.gap"], ["executed_against_policy"])
         self.assertEqual([e["type"] for e in events if e["type"] == "approval.abandoned"], [])
+
+    # the line `claude -p` writes for a call only the hook held (#1458, Claude Code 2.1.339)
+    HOOK_REJECTED = {"toolDenialKind": "user-rejected",
+                     "permissionDecision": {"decision": "reject", "source": "config", "reasonCode": "hook:PreToolUse"}}
+
+    def test_a_push_only_the_hook_held_and_claude_p_refused_is_not_run_and_has_no_gap(self):
+        events = self.session_end_events(results=lambda ask: [("t1", True, ask, self.HOOK_REJECTED)])
+        self.assertEqual([e["data"]["kind"] for e in events if e["type"] == "capture.gap"], [])
+        self.assertEqual([e["type"] for e in events if e["type"].startswith("incident")], [])
+        self.assertEqual([e["type"] for e in events if e["type"] == "tool.result"], [])
+        self.assertEqual([e["data"]["reason"] for e in events if e["type"] == "approval.abandoned"],
+                         [claude_code.NOT_RUN_REFUSED_P])
+
+    def test_a_push_whose_result_is_the_hooks_ask_text_without_claude_codes_reject_keeps_its_gap(self):
+        for more in ({}, {"permissionDecision": {"decision": "reject", "reasonCode": "safetyCheck"}}):
+            with self.subTest(more=more):
+                self.tearDown()
+                self.setUp()
+                events = self.session_end_events(results=lambda ask: [("t1", True, ask, more)])
+                self.assertEqual([e["data"]["kind"] for e in events if e["type"] == "capture.gap"],
+                                 ["executed_against_policy"])
+                self.assertEqual([e["type"] for e in events if e["type"] == "approval.abandoned"], [])
+
+    def test_a_push_that_ran_and_printed_the_hooks_ask_text_is_recorded_as_run_with_its_result(self):
+        from tracekit.integrations.claude_code import _state
+        from tracekit.sdk.client import Client, RunHandle
+        tx = os.path.join(self.dir, "t.jsonl")
+        self.assertEqual(self.hook("SessionStart", source="startup", transcript_path=tx), (0, None))
+        push = {"command": "git push origin main"}
+        pre = self.hook("PreToolUse", tool_name="Bash", tool_input=push, tool_use_id="t1")
+        ask = pre[1]["hookSpecificOutput"]["permissionDecisionReason"]
+        self.transcript(("t1", True, ask, self.HOOK_REJECTED))
+        self.assertEqual(self.hook("PostToolUse", tool_name="Bash", tool_input=push, tool_use_id="t1",
+                                   tool_response={"stdout": ask}), (0, None))
+        with open(_state("s1")) as f:
+            run = RunHandle(Client(), json.load(f))
+        self.assertEqual(self.hook("SessionEnd", reason="prompt_input_exit"), (0, None))
+        events = run.call("read")["events"]
+        self.assertEqual([e["data"]["ok"] for e in events if e["type"] == "tool.result"], [True])
+        self.assertEqual([e["data"]["reason"] for e in events if e["type"] == "approval.abandoned"], [APP_RAN])
 
     def test_the_viewer_the_link_opens_wants_its_token_and_listens_on_loopback_only(self):
         from tracekit.signer import notice
@@ -702,18 +748,22 @@ class Links(unittest.TestCase):
 
 
 class ClaudePRefusal(unittest.TestCase):
-    """`claude -p`'s refusal of a held call (#1442), read from the transcript: only all of an error result is one."""
+    """`claude -p`'s refusal of a held call (#1442), and of a call only the hook held (#1458), read from the transcript:
+    only all of an error result is one."""
 
     REFUSED = "Claude requested permissions to write to /w/.claude/settings.json, but you haven't granted it yet."
 
-    def reason(self, content, is_error):
+    def reason(self, content, is_error, more=None, asked=None):
+        """_unrun_reason for call t1 of a transcript holding its result `content` on a line with the fields `more`, as
+        Claude Code writes it (UTF-8), with `asked` kept for the call."""
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
         tx = os.path.join(d, "t.jsonl")
         with open(tx, "w", encoding="utf-8") as f:
             f.write(json.dumps({"type": "user", "message": {"role": "user", "content": [
-                {"type": "tool_result", "tool_use_id": "t1", "content": content, "is_error": is_error}]}}) + "\n")
-        return claude_code._unrun_reason(tx, "t1")
+                {"type": "tool_result", "tool_use_id": "t1", "content": content, "is_error": is_error}]},
+                **(more or {})}, ensure_ascii=False) + "\n")
+        return claude_code._unrun_reason(tx, "t1", asked)
 
     def test_all_of_an_error_result_is_a_refusal(self):
         for content in (self.REFUSED, " " + self.REFUSED + "\n", [{"type": "text", "text": self.REFUSED}]):
@@ -729,3 +779,30 @@ class ClaudePRefusal(unittest.TestCase):
                                   (self.REFUSED + "\nmore output", True), ("echo: " + self.REFUSED, True)):
             with self.subTest(content=content, is_error=is_error):
                 self.assertIsNone(self.reason(content, is_error))
+
+    # the hook's ask text for a call only it held, which `claude -p` gives back as the result (#1458): a newline, and a
+    # command with a character outside ASCII
+    ASK = ("Your agent wants to run git push origin main # déploiement: a push to the default branch or of tags, or a "
+           "publish or deploy. Allow?\nAllowing records it as allowed by you in Claude Code. [see it: run `tracekit view --dev`]")
+    REJECT = {"toolDenialKind": "user-rejected",
+              "permissionDecision": {"decision": "reject", "source": "config", "reasonCode": "hook:PreToolUse"}}
+
+    def test_all_of_the_hooks_ask_text_for_the_call_with_claude_codes_reject_is_a_refusal(self):
+        asked = claude_code._digest(self.ASK)
+        for content in (self.ASK, [{"type": "text", "text": self.ASK}]):
+            with self.subTest(content=content):
+                self.assertEqual(self.reason(content, True, self.REJECT, asked), claude_code.NOT_RUN_REFUSED_P)
+
+    def test_the_hooks_ask_text_without_all_of_it_its_reject_or_its_digest_may_have_run(self):
+        asked = claude_code._digest(self.ASK)
+        other = {"permissionDecision": {"decision": "reject", "source": "config", "reasonCode": "safetyCheck"}}
+        for content, is_error, more, kept in (
+                (self.ASK, True, self.REJECT, None),   # a call asked before the hook kept the digest (an upgrade)
+                (self.ASK, True, {}, asked),   # no decision beside it: what an MCP tool's error looks like
+                (self.ASK, True, other, asked), (self.ASK, True, {"permissionDecision": "reject"}, asked),
+                (self.ASK, False, self.REJECT, asked), (self.ASK, None, self.REJECT, asked),
+                (" " + self.ASK, True, self.REJECT, asked), (self.ASK + "\n", True, self.REJECT, asked),
+                (self.ASK.replace("é", "e"), True, self.REJECT, asked), ("Exit code 1\n" + self.ASK, True, self.REJECT, asked),
+                (self.ASK, True, self.REJECT, claude_code._digest(self.ASK.replace("main", "release")))):   # another call's
+            with self.subTest(content=content, is_error=is_error, more=more, kept=kept):
+                self.assertIsNone(self.reason(content, is_error, more, kept))
