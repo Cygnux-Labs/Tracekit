@@ -1120,7 +1120,8 @@ class HookWithNoTailer(unittest.TestCase):
 
     def event(self, name, **payload):
         p = {"hook_event_name": name, "session_id": "s1", **payload}
-        with mock.patch.object(self.cc.subprocess, "Popen"), mock.patch.object(self.cc, "system_config", return_value=None),                 contextlib.redirect_stderr(io.StringIO()):
+        with mock.patch.object(self.cc.subprocess, "Popen"), mock.patch.object(self.cc, "system_config", return_value=None), \
+                contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(self.cc._handle(self.client, p, name, "s1", None), 0)
 
     def gaps(self):
