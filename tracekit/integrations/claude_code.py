@@ -147,10 +147,13 @@ NO_POST = ("no PostToolUse came by the end of the session: declined (the harness
 # the reason a held call's approval is withdrawn when the person's answer in Claude Code's prompt never came back
 NOT_RUN = "not run, refused or unanswered: no result for the call is in Claude Code's transcript"
 NOT_RUN_REFUSED = "not run: refused in Claude Code's prompt"   # its transcript holds Claude Code's refusal as the result
+NOT_RUN_REFUSED_P = "not run: Claude Code refused it without asking (no prompt to show, as in claude -p)"
 # lean: Claude Code's refusal texts as of 2026-11; a new wording falls back to the gap, which is the safe side; update
-# when Claude Code changes them
+# when Claude Code changes them. REFUSALS start its prompt's refusal; REFUSED_P is all of the result `claude -p` gives a
+# held call it refuses (seen in Claude Code 2.1.339), never a part of one: a command's own output can be any text
 REFUSALS = ("The user doesn't want to proceed with this tool use.",
             "The user doesn't want to take this action right now.")
+REFUSED_P = re.compile(r"Claude requested permissions to [^\n]+, but you haven't granted it yet\.")
 # the same for a Code Mode script (Claude Code 2.1.325+: its REPL tool), refused as a whole or unfinished (#862)
 NO_POST_REPL = ("no PostToolUse came by the end of the session for this Code Mode script: refused as a whole (another "
                 "hook, the harness), interrupted, or it didn't finish")
@@ -1841,11 +1844,16 @@ def _result(transcript, tid):
 
 
 def _refused(block):
-    """Whether tool_result `block` is Claude Code's own record of a refused permission prompt."""
+    """The reason tool_result `block` gives when it is Claude Code's own record of a refusal: NOT_RUN_REFUSED for its
+    prompt's, NOT_RUN_REFUSED_P for `claude -p`'s; else None."""
     text = block.get("content")
     if isinstance(text, list):
         text = " ".join(x.get("text", "") for x in text if isinstance(x, dict))
-    return block.get("is_error") is True and isinstance(text, str) and text.strip().startswith(REFUSALS)
+    if block.get("is_error") is not True or not isinstance(text, str):
+        return None
+    if text.strip().startswith(REFUSALS):
+        return NOT_RUN_REFUSED
+    return NOT_RUN_REFUSED_P if REFUSED_P.fullmatch(text.strip()) else None
 
 
 def _unrun_reason(transcript, tid):
@@ -1853,7 +1861,7 @@ def _unrun_reason(transcript, tid):
     transcript that is read, or Claude Code's refusal as its result. An unreadable transcript and any other result
     (an error that is not the refusal included) mean it may have run."""
     found = _result(transcript, tid)
-    return NOT_RUN if found is False else NOT_RUN_REFUSED if found and _refused(found) else None
+    return NOT_RUN if found is False else _refused(found) if found else None
 
 
 def _unfinished(client, sid):
