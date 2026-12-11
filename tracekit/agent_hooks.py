@@ -218,7 +218,8 @@ CURSOR_EDITS = {"StrReplace": ("Edit", "path"), "search_replace": ("Edit", "file
 CURSOR_PATH_ARGS = ("file_path", "path", "target_file", "filePath", "target_notebook")
 # Fetch and List as its preToolUse hook sends them (createToolInput in Cursor 3.32.25's cursor-agent-exec and agent CLI
 # 2026.12.02): a WebFetch of `url`, an LS of `file_path` (with the `ignore` it also sends). A call without a non-empty
-# string there, or with an argument its hook doesn't send, stays an unknown tool
+# string there, a Fetch of a url that isn't http(s), or one with an argument its hook doesn't send, stays an unknown
+# tool
 CURSOR_READS = {"Fetch": ("WebFetch", ("url",)), "List": ("LS", ("file_path", "ignore"))}
 # OpenCode 2.x names bash `shell` and task `subagent`, and its read, write and edit read `path` (1.x: `filePath`); its
 # experimental_image_generate writes `path`, and reads its `images` as Kilo's generate_image reads `image` (tool())
@@ -1170,7 +1171,9 @@ def tool(harness, name, ti, *, cwd=None, code_mode=False):
         if edit and not isinstance(ti.get(edit[1]), str):   # no file to decide it on: left unmapped (CURSOR_EDITS)
             edit = None
         read = CURSOR_READS.get(name)
-        if read and isinstance(ti.get(read[1][0]), str) and ti[read[1][0]] and set(ti) <= set(read[1]):
+        if read and isinstance(ti.get(read[1][0]), str) and ti[read[1][0]] and set(ti) <= set(read[1]) and (
+                # only an http(s) url makes a Fetch a WebFetch: one of another scheme (file:) or of none keeps its name
+                name != "Fetch" or re.match(r"https?:", _url_text(ti["url"]), re.I | re.A)):
             edit = read
         if edit and edit[0] == "NotebookEdit":   # v1 decides a NotebookEdit on its file_path and notebook_path
             ti["file_path"] = ti["notebook_path"] = ti["target_notebook"]

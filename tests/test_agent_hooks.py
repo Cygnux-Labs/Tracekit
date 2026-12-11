@@ -2793,6 +2793,14 @@ class ListAndFetchMappings(unittest.TestCase):
         self.assertEqual(agent_hooks.tool("cursor", "List", {"file_path": "/w", "ignore": ["node_modules"]}),
                          ("LS", {"file_path": "/w", "ignore": ["node_modules"]}))
 
+    def test_a_cursor_fetch_is_a_webfetch_only_of_an_http_url(self):
+        # the scheme as a URL parser reads it (_url_text): any case, outer spaces and inner tabs dropped, ASCII only
+        for url, name in (("HTTP://x.example/", "WebFetch"), (" https://x.example/", "WebFetch"),
+                          ("ht\ttp://x.example/", "WebFetch"), ("http\u017f://x.example/", "Fetch"),
+                          ("x.example/a", "Fetch")):
+            with self.subTest(url=url):
+                self.assertEqual(agent_hooks.tool("cursor", "Fetch", {"url": url})[0], name)
+
 
 class CodexPatchHeaders(unittest.TestCase):
     """Codex (codex-rs/apply-patch) reads a hunk header after Begin Patch, an Add or a Delete hunk from the line with its

@@ -1726,8 +1726,10 @@ class OnTheDevPolicy(HarnessCase):
         code, out, err = call(0, "Fetch", {"url": url})
         self.assertEqual((code, json.loads(out)["permission"]), (2, "deny"), err)
         self.assertEqual(call(1, "List", {"file_path": "/home/u/.ssh", "ignore": []})[0], 0)
-        # no url or file_path as a non-empty string, or an argument the mapping doesn't read: an unknown tool, as before
+        # no url or file_path as a non-empty string, a url that isn't http(s) (the fetch rules would read a file: URL as
+        # a web page's), or an argument the mapping doesn't read: an unknown tool, as before
         unread = (("Fetch", {}), ("Fetch", {"url": ""}), ("Fetch", {"url": [url]}),
+                  ("Fetch", {"url": "file:///w/.env"}),
                   ("Fetch", {"url": "https://example.com", "file_path": "/w/a"}), ("List", {"ignore": []}),
                   ("List", {"file_path": ""}), ("List", {"file_path": "/w", "recursive": True}))
         for i, (name, ti) in enumerate(unread, 2):
