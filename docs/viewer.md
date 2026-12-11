@@ -11,7 +11,7 @@ Using 1.4.x? Its viewer, as it was then, is on [Viewer 1.4](viewer-1.4.md).
 | `tracekit view --why DIR` | why logs alone, each run's events on the tape |
 | `tracekit view --ledger [HOME]`, `tracekit view --bundle FILE` | the v1 ledger (`tracekitd`), or a v1 bundle once it verifies; loopback only |
 | `tracekit view --config signer.yaml` with `view.logs` | every log of a central deployment ([below](#central-viewer)) |
-| `tracekit proof` (`--run`, `--commits`, `--packet-out`, `--packet`, `--fail-on`, `--junit`) | not a page: a graded card of what one or more runs did, for a pull request, that a reviewer's CI can verify on its own ([below](#proof-on-a-pull-request), [proof](proof.md)) |
+| `tracekit proof` (`--run`, `--commits`, `--packet-out`, `--packet`, `--note-out`, `--note`, `--notes-ref`, `--fail-on`, `--junit`) | not a page: a graded card of what one or more runs did, for a pull request, that a reviewer's CI can verify on its own ([below](#proof-on-a-pull-request), [proof](proof.md)) |
 | `tracekit report` (`--dev`, `--config signer.yaml`, `--data-dir DIR`) | not a page: a week of the signer's store as plain text or JSON ([below](#weekly-report)) |
 | `tracekit diff RUN_A RUN_B` (`--dev`, `--config signer.yaml`, `--data-dir DIR`) | not a page: side-by-side comparison of two verified runs from the store ([below](#comparing-two-runs)) |
 | `tracekit tips` (`--dev`, `--data-dir DIR`) | not a page: the TIPS page's tips as plain text or JSON ([below](#tracekit-tips)) |
@@ -535,7 +535,35 @@ in that row has a price, and `unpriced` counts calls without a price. Without `-
 These totals can differ from the FLEET page.
 
 Where a store has no such records (no AI approver decisions, no model exchanges, no findings), the panel says so
-instead of showing zeros. `/api/fleet?range=24h|7d|30d&tz=ZONE` answers the page, for the token only.
+instead of showing zeros. `/api/fleet?range=24h|7d|30d&tz=ZONE` answers the page, for the token only; while nothing in
+the store changes it reuses its last answer for up to a minute, so the page may be up to a minute behind the clock at
+its range edges.
+
+#### A run's usual range
+
+Where FLEET is on, a run's review ends with **USUAL RANGE**: for each of calls, held calls, denied calls, errors, file
+changes, tokens and duration, the run's number beside what the same agent's runs usually do, marked **ABOVE IT** or
+**BELOW IT** when it is outside: "30 calls · usually 3 to 5 calls (median 4) · ABOVE IT". It is a way to notice a run
+worth opening, not a verdict, and it never holds, denies or changes a policy decision.
+
+- **The same agent** is the runs of the same tenant registered under the same agent name (the app's own claim, as in
+  AGENTS). The baseline is the last 20 of them that are final and began before this run, with the run itself left out.
+- **Only the runs FLEET counts**: verified up to a covering checkpoint, not waiting for a re-check, and not findings or
+  replay runs. A run that failed verification is never in a range and has none; the footer counts this tenant's runs
+  that were left out.
+- **The range** is the 10th to 90th percentile of the baseline by nearest rank, with its median, so one huge run among
+  the 20 doesn't move it much. Under 5 runs it says "not enough runs" and shows none; from 5 to 9 runs those
+  percentiles are the smallest and largest run, so it says "the last N runs ranged from" instead of "usually" and marks
+  nothing: a new run falls outside the extremes of N runs about 2 times in N + 1, so ABOVE IT and BELOW IT appear only
+  from 10 runs.
+- **The numbers** are FLEET's per-run summary: calls counted in each class as FLEET counts them, tokens of each model
+  turn once, duration from the run's first signed record to its last, and file changes from the hook's
+  `workspace.effect` records: each change a look lists plus those it found past its list (`more`). Paths there are
+  commitments, so a file changed by two calls counts twice. A run with no such record shows no file changes recorded,
+  not 0, and a run with no model turn (not every app reports them) shows no token counts recorded, not 0 tokens;
+  neither enters a baseline for that measure. A run still open shows its numbers so far.
+
+`/api/usual?tenant=T&run=R` answers it, for the token only; 404 for a run FLEET does not count.
 
 ### TIPS
 
@@ -786,6 +814,7 @@ instead; `?token=` on an `/api/` path is refused (401), so the token never sits 
 | `/api/rows?tenant=T&run=R` | `{rows}`: one run's rows from its bundle as verified (exported from the store, verified, then translated), for a run whose records left the live view (the page asks for it when you select such a run); checked again only once the run's own records grow, refused (404) once the viewer's own re-check fails the run, and answered 503 with `Retry-After` while two other runs are being checked (only a check reads the store; a run the viewer hasn't verified yet is 404); an OIDC session reads its tenant's runs only |
 | `/api/why/workspace`, `/api/why/runs/<id>` | the why logs, with `--why` ([below](#why)) |
 | `/api/fleet?range=24h\|7d\|30d&tz=ZONE` | the FLEET page ([above](#fleet)): the range's counts by day, issues, agents, tools, models, the AI approver's agreement and what was not counted; the token only, never an OIDC session |
+| `/api/usual?tenant=T&run=R` | a run against its agent's usual range ([above](#a-runs-usual-range)): each measure's value, the baseline's 10th to 90th percentile and median, and the runs it is over; the token only |
 | `/api/tips` | the TIPS page ([above](#tips)): what was read, the window, the price table's date and the three tips; the token only, never an OIDC session (it reads local transcripts and every tenant's runs), worked out again at most once a minute, or now with `?fresh=1` |
 
 The run pages and their API (`/runs`, `/api/runs`, `/api/run`, `/api/bundle`) are the central viewer's, served only
@@ -806,6 +835,7 @@ tracekit report --prices prices.json                    # add cost for models th
 tracekit report --json > week.json                      # the same report as one JSON object, for scripts
 tracekit report --share                                 # its counts alone, to post as a field report
 tracekit report --security                              # a separate page for a security reviewer
+tracekit report --data --content                        # per run: files changed, paths and hosts named
 ```
 
 When a hook kept what the agent did while the signer was down, the report says so under the gaps: `Signer outages: 2, 9 events in the hooks' accounts (1 failed its integrity check)` (`outages` in `--json`).
@@ -865,6 +895,49 @@ that pins the signer's log key:
 They check the key in trust.json against their own copy of it, then:
   tracekit verify run.tkb --trust trust.json
 ```
+
+**Data touched and sent (`--data`).** This separate output lists, per verified run, changed files from the hook's
+`workspace.effect` report; paths named by file-tool calls and hosts named by fetch-tool URLs as what the agent asked
+for, not what was seen; and hosts from `effect.observed` as what an egress observer or kernel sensor saw. The hook's
+changed paths and tool arguments are kept in the content vault, so without `--content` the page gives their counts
+and says their names are kept privately. With `--content` on the dev store or `--data-dir`, it opens those names and
+each read adds a signed `content.accessed` record. It never prints file contents, command arguments, URL paths,
+queries or userinfo. Shell commands, MCP calls and other non-file, non-fetch tools are not parsed for paths or hosts;
+when a run has those unlisted calls, the page counts them on a per-run line. `not observed` is reserved for a
+finalized run whose checked records have neither a network report nor confirmed coverage. If no final record for the
+run is present in what was checked, coverage is not known yet and the run may still be open; a final record without a
+matrix says coverage was not recorded.
+
+From the `tracekit demo --server --keep` store (one scripted run, six calls), read with
+`--data-dir` and `--content`:
+
+```text
+Data touched and sent (paths and hosts as recorded; never contents or command
+arguments):
+Window: 2026-11-29 09:57 PST to 2026-12-06 09:57 PST
+Source: /tmp/tk-demo-x_lafjrh/data/store
+1 run; 1 verify
+
+run f3cbfa29d9e4352bcd252c59187e1a0d  demo-server  uid:501 (attested)
+  files changed (hook's report): none reported
+  paths the agent's file tools named (asked, not seen): none (this run used no
+  file tool)
+  hosts seen: not observed (the run's final record names no egress observer or
+  sensor coverage)
+  hosts the agent's fetch tools named (asked, not seen):
+    collect.attacker.example (asked, rejected: never ran)
+  not listed from this run: 5 shell calls and 0 other tool calls (MCP and other
+  non-file, non-fetch tools); their paths and hosts were not read
+
+Integrity: 1 of 1 runs verify (assurance: dev)
+
+Not listed: paths and hosts named by shell commands, MCP calls and other
+non-file, non-fetch tools; files a run read without a file tool.
+```
+
+Without `--content`, the fetch line reads `1 fetch call; hosts kept
+privately (pass --content with the dev store or --data-dir to read them)`, and
+no `content.accessed` record is added.
 
 It takes the viewer's store options (`--dev`, the default; `--config`; `--data-dir`; `--log-vkey`) and needs the same
 access to the store. A `--since` that isn't before `--until` (by default, now), or a time no date can
@@ -1083,13 +1156,16 @@ at the end), the files it changed (from `workspace.effect`), the outcome of test
 from the text checks in `tracekit analyze --v2`, and separate verification commands for the reviewer and the author.
 Under the first line it grades six findings (Ask, Scope, Tests, People, Record, Policy), each `present`, `partial`,
 `missing` or `inconclusive` with a confidence and the record seqs it rests on; `--fail-on` turns them into an exit code,
-`--junit FILE` into JUnit XML, and `--packet-out` into a packet a reviewer's CI verifies without trusting the author.
+`--junit FILE` into JUnit XML, and `--packet-out` or `--note-out` into a packet (in a directory or a git note under
+`refs/notes/tracekit`) that a reviewer's CI verifies without trusting the author.
 That workflow, and the Action's proof mode, are on the [proof page](proof.md).
 
 ```bash
 tracekit proof                                          # the dev signer's last finished run
 tracekit proof --commits origin/main..HEAD --packet-out .tracekit/packet   # also write the reviewer's packet
 tracekit proof --packet .tracekit/packet --trust trust.json --commits origin/main..HEAD   # reviewer side, offline
+tracekit proof --commits origin/main..HEAD --note-out   # attach the packet as a git note on HEAD
+tracekit proof --note --trust trust.json --commits origin/main..HEAD       # verify the git note, offline
 tracekit proof --commits origin/main..HEAD --fail-on partial --junit proof.xml            # a gate and a JUnit file
 tracekit proof <run_id>                                 # positional RUN_ID (or repeatable --run)
 tracekit proof --commits origin/main..HEAD --out run.tkb > proof.md  # match one verified run to PR commits locally
@@ -1154,8 +1230,10 @@ export and trust commands (`tracekit export --v2` / `tracekit signer trust`).
   base commit or a commit of its range (the look's signed `head`) and that wrote a PR file (the link is **strong** and
   the card says it was made by position). A run at those commits that wrote none of the PR's files is listed on stderr,
   never added; `--run` includes it. A run that only touched a same-named file elsewhere is not linked: the command exits
-  `2` without guessing and lists up to 3 of those. A run whose looks say no `head` (only Claude Code's hook records it
-  today) is placed only by the commit its own `git commit` output names. A run whose looks carry a `head` must be placed this way, whatever its output names. Because commit matching reads retained content from the dev signer's content vault, `--config` and `--data-dir`
+  `2` without guessing and lists up to 3 of those. A run whose looks say no `head` (only the hooks of Claude Code,
+  Codex, Cursor, Gemini CLI, OpenCode, Kilo Code and Copilot CLI record it today) is placed only by the commit its own
+  `git commit` output names. A run whose looks carry a `head` must be placed this way, whatever its output names.
+  Because commit matching reads retained content from the dev signer's content vault, `--config` and `--data-dir`
   require explicit `--run` IDs.
 
 - **Review before posting (`gh`)**: `tracekit proof` has no GitHub client and makes no network requests. Every agent-

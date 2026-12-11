@@ -522,6 +522,38 @@ class RealSigner(unittest.TestCase):
         self.assertEqual([e["data"]["kind"] for e in events if e["type"] == "capture.gap"], ["executed_against_policy"])
         self.assertEqual([e["type"] for e in events if e["type"] == "approval.abandoned"], [])
 
+    P_REFUSAL = "Claude requested permissions to use Bash, but you haven't granted it yet."   # `claude -p`'s (#1442)
+
+    def test_a_push_claude_p_refused_is_not_run_and_has_no_gap(self):
+        events = self.session_end_events(self.transcript(("t1", True, self.P_REFUSAL)))
+        self.assertEqual([e["data"]["kind"] for e in events if e["type"] == "capture.gap"], [])
+        self.assertEqual([e["type"] for e in events if e["type"].startswith("incident")], [])
+        self.assertEqual([e["type"] for e in events if e["type"] == "tool.result"], [])
+        self.assertEqual([e["data"]["reason"] for e in events if e["type"] == "approval.abandoned"],
+                         [claude_code.NOT_RUN_REFUSED_P])
+
+    def test_a_push_that_ran_and_printed_claude_p_refusal_is_recorded_as_run_with_its_result(self):
+        from tracekit.integrations.claude_code import _state
+        from tracekit.sdk.client import Client, RunHandle
+        tx = self.transcript(("t1", False, self.P_REFUSAL))
+        self.assertEqual(self.hook("SessionStart", source="startup", transcript_path=tx), (0, None))
+        push = {"command": "git push origin main"}
+        pre = self.hook("PreToolUse", tool_name="Bash", tool_input=push, tool_use_id="t1")
+        self.assertEqual(pre[1]["hookSpecificOutput"]["permissionDecision"], "ask")
+        self.assertEqual(self.hook("PostToolUse", tool_name="Bash", tool_input=push, tool_use_id="t1",
+                                   tool_response={"stdout": self.P_REFUSAL}), (0, None))
+        with open(_state("s1")) as f:
+            run = RunHandle(Client(), json.load(f))
+        self.assertEqual(self.hook("SessionEnd", reason="prompt_input_exit"), (0, None))
+        events = run.call("read")["events"]
+        self.assertEqual([e["data"]["ok"] for e in events if e["type"] == "tool.result"], [True])
+        self.assertEqual([e["data"]["reason"] for e in events if e["type"] == "approval.abandoned"], [APP_RAN])
+
+    def test_a_push_whose_result_is_claude_p_refusal_but_not_an_error_keeps_its_gap(self):
+        events = self.session_end_events(self.transcript(("t1", False, self.P_REFUSAL)))
+        self.assertEqual([e["data"]["kind"] for e in events if e["type"] == "capture.gap"], ["executed_against_policy"])
+        self.assertEqual([e["type"] for e in events if e["type"] == "approval.abandoned"], [])
+
     def test_the_viewer_the_link_opens_wants_its_token_and_listens_on_loopback_only(self):
         from tracekit.signer import notice
         self.assertEqual(self.hook("SessionStart", source="startup"), (0, None))
@@ -667,3 +699,33 @@ class Links(unittest.TestCase):
         with mock.patch.dict(os.environ, {notice.VIEW_ENV: "0"}), mock.patch.object(notice.threading, "Thread") as t:
             notice.Viewer(self.dir).start()
         t.assert_not_called()
+
+
+class ClaudePRefusal(unittest.TestCase):
+    """`claude -p`'s refusal of a held call (#1442), read from the transcript: only all of an error result is one."""
+
+    REFUSED = "Claude requested permissions to write to /w/.claude/settings.json, but you haven't granted it yet."
+
+    def reason(self, content, is_error):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        tx = os.path.join(d, "t.jsonl")
+        with open(tx, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": content, "is_error": is_error}]}}) + "\n")
+        return claude_code._unrun_reason(tx, "t1")
+
+    def test_all_of_an_error_result_is_a_refusal(self):
+        for content in (self.REFUSED, " " + self.REFUSED + "\n", [{"type": "text", "text": self.REFUSED}]):
+            with self.subTest(content=content):
+                self.assertEqual(self.reason(content, True), claude_code.NOT_RUN_REFUSED_P)
+
+    def test_the_prompts_refusal_keeps_its_own_reason(self):
+        self.assertEqual(self.reason("The user doesn't want to proceed with this tool use. The tool use was rejected",
+                                     True), claude_code.NOT_RUN_REFUSED)
+
+    def test_the_wording_in_a_result_that_is_not_an_error_or_in_part_of_one_may_have_run(self):
+        for content, is_error in ((self.REFUSED, False), (self.REFUSED, None), ("Exit code 1\n" + self.REFUSED, True),
+                                  (self.REFUSED + "\nmore output", True), ("echo: " + self.REFUSED, True)):
+            with self.subTest(content=content, is_error=is_error):
+                self.assertIsNone(self.reason(content, is_error))

@@ -71,6 +71,38 @@ medium confidence or higher also fails), and `never` fails only an unverified pa
 `--packet`, fails only an unverified run unless `--fail-on` is given, so `tracekit proof > proof.md && gh pr comment` keeps
 working. The exit code is `0` for a pass, `1` for a failure, and `2` for a usage or read error.
 
+## Since the run
+
+You come back to a checkout an agent worked in, and it has moved on: your edits, a pull, a teammate's commit.
+`tracekit since [RUN]` (experimental) says what differs from where the run left it, file by file, and which of those
+files the run wrote:
+
+```
+$ tracekit since
+Run 7eb2017ae5481bd174fd1fe3f3bb5207 (verified). Its last look saw HEAD 6aa92dd9a7fd; this checkout is at 6aa92dd9a7fd, with uncommitted changes (git's word: this checkout now, not evidence).
+  M  app.py   written by the run, differs from its last signed change of it
+  ?  new.txt  not written by the run (reads not opened: --content)
+Run side: the verified run's signed records, 3 record(s) opened from the content vault (each read a signed content.accessed). Git side: this checkout, unsigned.
+```
+
+- **The run's side** is its verified records: the HEAD its last workspace look saw, and its last signed change of each
+  file it wrote. A `workspace.effect` record holds commitments, not paths, so the paths come from the content vault
+  (`--dev`, the default; `--config` and `--data-dir` read no vault, and then what the run did to a file is "unknown").
+  Each read is a signed `content.accessed`. `--content` also opens the calls' arguments to say which files it read.
+- **Git's side** is this checkout now, not evidence: the files that differ from the run's HEAD, committed since or not,
+  untracked ones included (`git diff --name-status <head>`, `git ls-files -o --exclude-standard`).
+- **A file the run wrote** is compared by content with the run's last signed change of it, as Scope compares a PR file
+  (LF and CRLF count as one content): its own uncommitted write isn't taken for a later change, and your uncommitted
+  edit of it is found. A file that is as the run left it is listed only where git lists it.
+- **A run with no HEAD** (an older hook, a look that fell back to a walk) is "unknown": nothing is guessed. A HEAD that
+  isn't in this repository (history rewritten, a shallow clone) is said, and only the files the run wrote are compared.
+- **An unverified run** shows nothing from it, names the failure, prints the commands to export and verify it, and
+  exits 1. `--json` prints the same answer as one object.
+
+A look reports only the files that differ from HEAD before or after a call. So a commit or checkout by the run after
+its last change of a file is seen only through a later look at another HEAD (then a file as that HEAD has it is as the
+run left it). Without one, a file the run's checkout put back to HEAD reads as differing from its last signed change.
+
 ## Author: write the packet
 
 ```sh
@@ -96,13 +128,13 @@ content, so a rebase or a first commit links honestly. For a look at the base or
 required, so a person's touch-ups after the agent stay honest. What a run wrote is the same in every repository (an
 empty file, a deleted file, `3.12`), so content alone never links a run: it grades Scope.
 
-Only Claude Code's hook records the repository position (`head`) today. A run from another app has no `head` on its
-looks, so it is never placed: when exactly one such run names a commit of the range in its own `git commit` output it
-is linked weakly by that commit (a SHA in tool output is not re-checked by CI, and a packet can't carry it); otherwise
-the author's packet refuses it (the refusal says the app doesn't record the repository position yet and that only
-Claude Code's hook does), as it refuses a run still open (the refusal names it: if it is another session, pass `--run` with the closed runs and
-the same `--commits`; if it is the session you are in, finish it first; or pass `--open`, which a reviewer's gate
-fails).
+Only the hooks of Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Kilo Code and Copilot CLI record the repository
+position (`head`) today. A run from another app has no `head` on its looks, so it is never placed: when exactly one such
+run names a commit of the range in its own `git commit` output it is linked weakly by that commit (a SHA in tool output
+is not re-checked by CI, and a packet can't carry it); otherwise the author's packet refuses it (the refusal says the
+app doesn't record the repository position yet and names the apps whose hooks do), as it refuses a run still open (the
+refusal names it: if it is another session, pass `--run` with the closed runs and the same `--commits`; if it is the
+session you are in, finish it first; or pass `--open`, which a reviewer's gate fails).
 To name the runs yourself, use `--run ID --commits RANGE`: they must be placed the same way. When several runs name a
 commit of the range, the command refuses and lists them.
 The card says how strongly: **strong** when the runs are placed; **weak** for a run named without a range, or the newest
@@ -219,6 +251,88 @@ and let the exit code fail the job:
 ```sh
 tracekit proof --packet .tracekit/packet --trust .tracekit/trust.json --commits origin/main..HEAD --junit proof.xml
 ```
+
+## Git note: attach the packet without files in the tree
+
+Instead of committing `.tracekit/packet` into the branch, you can attach the same packet to the pull request's head
+commit as a git note under `refs/notes/tracekit` (overrideable with `--notes-ref`, which must stay under `refs/notes/`).
+The note holds a self-contained UTF-8 JSON envelope (`tracekit.proof.note.v1`) carrying a deterministic deflated zip of
+the exact packet layout (`runs.tkb` or `runs/*.tkb`, `openings.json`, `proof.json`), capped at 1 MiB on write (2 MiB on
+read, with bounded deflated-only extraction), so verification stays offline with no external artifact store.
+
+### Author: attach and push the note
+
+```sh
+tracekit proof --commits origin/main..HEAD --note-out
+git push origin refs/notes/tracekit
+```
+
+`--note-out` attaches the note to the head commit of `--commits` (the same range or single commit SHA you pass for a
+packet in the tree, and `--open-prompts` works the same way) and prints a confirmation line on stderr with the note
+size, target commit, ref, and push command. It refuses to silently overwrite an existing note on that commit; remove
+the old note first and rerun:
+
+```sh
+git notes --ref=tracekit remove <commit>
+tracekit proof --commits origin/main..HEAD --note-out
+```
+
+Because `refs/notes/tracekit` is a single ref across commits, if another author pushed notes to the same remote in the
+meantime, fetch into `FETCH_HEAD` and merge before pushing (notes on distinct commits merge cleanly):
+
+```sh
+git fetch origin refs/notes/tracekit
+git notes --ref=tracekit merge FETCH_HEAD
+git push origin refs/notes/tracekit
+```
+
+### Reviewer: fetch and verify the note in CI
+
+```sh
+git fetch origin +refs/notes/tracekit:refs/notes/tracekit
+tracekit proof --note --trust .tracekit/trust.json --commits origin/main..HEAD
+```
+
+On a pull request from a fork, the author pushes `refs/notes/tracekit` to their fork and CI fetches that ref from the
+fork's URL instead of `origin`.
+
+The note itself is written by the author and proves nothing on its own. `--note` checks `packet_sha256` against the
+decoded zip and `runs` against every verified run held in the packet's bundles (including any graded out as not this
+PR's work), extracts only allowed deflated packet files into a temporary directory under strict size and path checks,
+and runs the exact same offline verification and position re-linking as `--packet`. On a verified note it produces the
+same card as the same packet in the tree. When the notes ref is not fetched, the head commit has no note, the note is
+malformed, mismatched, or over the limit, the bundle fails verification against `--trust`, or no run in the note is
+placed at the PR's commits, CI prints a FAILED card reading `note not backed by a verified run`, grades nothing, and
+exits `1` (even under `--fail-on never`).
+
+### Rebase and amend
+
+By default, `git rebase` and `git commit --amend` leave notes behind on the old commit SHA. When CI checks the new head
+commit, `--note` fails with `note not backed by a verified run` (no note on commit) and reminds the author to re-attach
+it with `--note-out` or configure git to carry notes across rewrites:
+
+```sh
+git config notes.rewriteRef refs/notes/tracekit
+```
+
+When a note is carried across a rebase onto a newer base, CI still verifies the bundle and re-checks placement: a run
+whose signed look saw an ancestor of the new base links only when its last write of a PR file matches the new head's
+content (`Scope` checks every PR file). A clean rebase verifies; a rebase that changed files away from the run's writes
+or a note copied onto a branch from a different base fails as `note not backed by a verified run`. Copied onto another
+branch that shares the same base commit, the run is still placed at that base (just as with a packet copied in the
+tree), so the card verifies with `Scope` missing, `Tests` partial, and the author's card listed as saying more (exiting
+`0` unless `--fail-on missing`).
+
+### Packet in the tree vs. git note
+
+| Need | Packet in the tree (`--packet-out` / `--packet`) | Git note (`--note-out` / `--note`) |
+|---|---|---|
+| Clean diffs, tree and clones | Adds `.tracekit/packet/*` to PR diffs and checkouts (deleting before merge discards the proof) | Keeps diffs, working tree and default `git clone` clean while keeping proof attached to the commit |
+| Already-pushed or merged commits | Requires a new commit (changes SHA, breaks commit signatures, impossible after merge) | Can be attached post-hoc to any immutable pushed, tagged or merged commit |
+| Concurrent PRs | Fixed path (`.tracekit/packet`) conflicts across parallel PRs | Keyed per commit SHA; no tree merge conflicts (concurrent pushes only merge `refs/notes/tracekit`) |
+| CI and fork setup | Zero extra fetch config; `actions/checkout` brings the packet automatically | CI must explicitly fetch `refs/notes/tracekit` (from the fork on fork PRs) |
+| Rebase / amend ergonomics | Travels with the commit automatically | Stays on old SHA unless `notes.rewriteRef` is set or re-attached |
+| Oversized multi-run sessions | No 1 MiB note cap | Capped at 1 MiB encoded note; use `--packet-out` for larger sessions |
 
 ## What it cannot see
 

@@ -3777,6 +3777,42 @@ class BoundedState(unittest.TestCase):
         self.assertEqual(list(login._sessions), ["live", "new", "newer"])
 
 
+class ContentNeedsAStore(unittest.TestCase):
+    """`--content` opened a signer over --data-dir before anything checked it, and a signer creates a store where there
+    is none: a mistyped path got a new store with its own key and read as an empty one (#1421)."""
+
+    def commands(self):
+        from tracekit import cli
+        return (("tracekit report", lambda d: cli.main(["report", "--data-dir", d, "--content"])),
+                ("tracekit view", lambda d: view.main(["--data-dir", d, "--content"])))
+
+    def run_command(self, main, d):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = main(d)
+        return code, err.getvalue().splitlines()[-1]
+
+    def test_a_missing_data_dir_is_refused_and_not_created(self):
+        import tempfile
+        parent = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, parent, True)
+        nope = os.path.join(parent, "no-such-store")
+        for purpose, main in self.commands():
+            with self.subTest(purpose):
+                self.assertEqual(self.run_command(main, nope), (1, f"{purpose}: no signer data dir at {nope}"))
+                self.assertFalse(os.path.exists(nope))
+
+    def test_a_folder_without_a_store_is_refused_and_left_empty(self):
+        import tempfile
+        empty = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, empty, True)
+        for purpose, main in self.commands():
+            with self.subTest(purpose):
+                self.assertEqual(self.run_command(main, empty),
+                                 (1, f"{purpose}: {empty} has no log.vkey yet: start the signer once"))
+                self.assertEqual(os.listdir(empty), [])
+
+
 @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "the store's signer is served on a Unix socket")
 class DemoStoreContent(unittest.TestCase):
     def test_a_kept_demo_store_shows_a_blocked_calls_command_through_a_signed_read(self):
@@ -3811,6 +3847,23 @@ class DemoStoreContent(unittest.TestCase):
         with contextlib.redirect_stderr(err):
             self.assertIsNone(view.store_content_source(d))
         self.assertIn("tracekit view --dev", err.getvalue())
+
+    def test_a_store_whose_signer_runs_still_reads_through_it_with_content(self):
+        """The store check doesn't stand in the way of a store whose own signer is running: it has a log.vkey, so
+        `report --content` goes on as before, through the running signer (#1421)."""
+        import tempfile
+        from tracekit import cli
+        from tracekit.signer import service as svc
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        running = svc.SignerService(d, isolation="same-user", fsck_every_s=0)
+        self.addCleanup(running.close)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = cli.main(["report", "--data-dir", d, "--content"])
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertIn(f"tracekit report: a signer is running on {d}", err.getvalue())
+        self.assertNotIn("no log.vkey", err.getvalue())
 
     def test_content_only_reads_leave_closing_run_for_own_signer_with_observer_coverage(self):
         """Opening a store with store_content_source or `tracekit report --data-dir --content` writes no records when
@@ -3893,10 +3946,10 @@ class DemoStoreContent(unittest.TestCase):
         self.assertEqual(snaps(), before_snaps)
         self.assertTrue(os.path.exists(leftover))
 
-        # 2. `tracekit report --data DIR --content` over a window with no reads leaves record count unchanged.
+        # 2. `tracekit report --data-dir DIR --content` over a window with no reads leaves record count unchanged.
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            code = weekly.main(["--data", d, "--content", "--since", "2020-01-01", "--until", "2020-01-02"])
+            code = weekly.main(["--data-dir", d, "--content", "--since", "2020-01-01", "--until", "2020-01-02"])
         self.assertEqual(code, 0)
         self.assertEqual(len(all_records()), len(before))
 

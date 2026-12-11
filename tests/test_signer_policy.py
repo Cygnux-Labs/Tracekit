@@ -8837,6 +8837,7 @@ class SignerPolicy(unittest.TestCase):
         self.assertEqual((d["decision"], d["rule_ids"]), ("deny", ["X-SLOW"]))
         self.assertTrue(d["reason"].startswith("nondeterministic: the fallback regex engine ran out of its 0.05 s"),
                         d["reason"])
+        self.assertIn("or couldn't compile a rule's pattern (the signer's log names it)", d["reason"])
         self.assertNotIn("a run of a", d["reason"])
         [rec] = [e["data"] for e in self.events() if e["type"] == "policy.decision"]
         self.assertEqual((rec["nondeterministic"], rec["reasons"]), (True, [d["reason"]]))

@@ -206,6 +206,28 @@ class WorkDone(unittest.TestCase):
         self.assertEqual(work["pushes"], {"asked": 1, "ran": 1, "failed": 0, "denied": 0})
         self.assertEqual(work["tests"], {"asked": 1, "ran": 1, "passed": 1})
 
+    def test_latest_approved_retry_result_decides_whether_a_commit_was_made(self):
+        def decision(seq, call, attempt=None):
+            return {"event": {"type": "policy.decision", "run_seq": seq,
+                              "tool_call_id": call, "attempt": attempt,
+                              "data": {"tool_use_id": call, "tool": "Bash",
+                                       "decision": "ask"}}}
+
+        held = {"decision": decision(1, "held"), "seq": 1,
+                "approval": {"ran_by": "retry"}}
+        failed = {"decision": decision(2, "retry", 1), "seq": 2,
+                  "approval": {"retry_of": "held"},
+                  "result": {"event": {"data": {"ok": False}}}}
+        passed = {"decision": decision(3, "retry", 2), "seq": 3,
+                  "approval": {"retry_of": "held"},
+                  "result": {"event": {"data": {"ok": True}}}}
+        with mock.patch.object(weekly, "_calls",
+                               return_value={1: held, 2: failed, 3: passed}):
+            work = weekly._work_done(
+                [(("default", "r1"), "codex", "person", [])],
+                {(("default", "r1"), 1): {"command": "git commit -m x"}})
+        self.assertEqual(work["commits"], {"asked": 1, "made": 1})
+
     def test_git_stash_push_is_not_a_push(self):
         records = [v2rec(0, "policy.decision", {"tool_use_id": "t", "decision_id": "d", "tool": "Bash",
                                                  "decision": "allow"}),
@@ -1489,6 +1511,691 @@ def _rep(*, days=7, store_verdict="verified", store_newer=0, runs=None, by_agent
             "rules": [], "gaps": gaps, "outages": outages, "notes": [], "alerts": [], "label": "operator-side"}
 
 
+class DataPage(unittest.TestCase):
+    def records(self):
+        long_path = "/workspace/" + "long-segment-" * 8 + "client.py"
+        records = [
+            v2rec(1, "ext", {"name": "workspace.effect", "changes": [
+                {"op": "created"}, {"op": "modified"}], "more": 2, "truncated": True}),
+            v2rec(2, "ext", {"name": "workspace.effect", "changes": [{"op": "deleted"}],
+                              "more": 0, "truncated": False}),
+            v2rec(3, "policy.decision", {"tool_use_id": "denied", "decision_id": "d3", "tool": "Read",
+                                          "decision": "deny"}),
+            v2rec(4, "policy.decision", {"tool_use_id": "rejected", "decision_id": "d4", "tool": "Write",
+                                          "decision": "ask"}),
+            v2rec(5, "approval.request", {"approval_id": "a4", "binding": {"tool_call_id": "rejected"}},
+                  tool_call_id="rejected"),
+            v2rec(6, "approval", {"approval_id": "a4", "tool_use_id": "rejected", "decision": "reject"}),
+            v2rec(7, "policy.decision", {"tool_use_id": "waiting", "decision_id": "d7", "tool": "Glob",
+                                          "decision": "ask"}),
+            v2rec(8, "policy.decision", {"tool_use_id": "missing", "decision_id": "d8", "tool": "Edit",
+                                          "decision": "allow"}),
+            v2rec(9, "policy.decision", {"tool_use_id": "fetch", "decision_id": "d9", "tool": "WebFetch",
+                                          "decision": "allow"}),
+            v2rec(10, "tool.result", {"tool_use_id": "fetch", "decision_id": "d9", "ok": True}),
+            v2rec(11, "effect.observed", {"kind": "net",
+                                           "host": "seen.example",
+                                           "connections": 39}),
+            v2rec(12, "effect.observed", {"kind": "connect",
+                                           "host": "seen.example",
+                                           "connections": 1}),
+            v2rec(13, "effect.observed", {"kind": "file", "path": "/tmp/x"}),
+            v2rec(14, "run.final", {"matrix": {
+                "network": {"status": "observed", "layers": ["egress"]}}}),
+        ]
+        key = ("default", "r1")
+        opened = {
+            (key, 1): {"paths": ["same.py", "other.py"]},
+            (key, 2): {"paths": ["same.py"]},
+            (key, 3): {"file_path": long_path},
+            (key, 4): {"file_path": "rejected.py"},
+            (key, 7): {"pattern": "tests/**/*.py"},
+            (key, 8): {"path": "missing.py"},
+            (key, 9): {"url": "https://user:secret@Collect.Example:8443/private?q=never-print"},
+        }
+        return key, long_path, records, opened
+
+    def test_data_json_dedupes_last_workspace_op_and_keeps_asked_apart_from_seen(self):
+        key, _, records, opened = self.records()
+        data = weekly._data_report([(key, "codex", "uid:501 (attested)", records)], opened, True)
+        [row] = data["runs"]
+        self.assertEqual(row["files_changed"], {
+            "reported": True, "count": 3,
+            "changes": [{"path": "same.py", "op": "deleted"}, {"path": "other.py", "op": "modified"}],
+            "unread": 0, "why": None, "more": 2, "truncated": True})
+        self.assertEqual(row["hosts_seen"], {
+            "coverage": "observed", "observed": True, "observer_lost": False,
+            "reported_by": "a sensor and an egress observer",
+            "hosts": [{"host": "seen.example", "count": 40,
+                       "unit": "connections"}]})
+        self.assertEqual(row["hosts_named"], {"calls": 1, "names": [
+            {"host": "collect.example", "unreadable": False,
+             "tool": "WebFetch", "outcomes": ["ran"]}],
+            "unread": 0, "why": None})
+        self.assertNotIn("user", str(row["hosts_named"]))
+        self.assertNotIn("private", str(row["hosts_named"]))
+        self.assertNotIn("never-print", str(row["hosts_named"]))
+
+    def test_data_json_lists_srt_request_host_only(self):
+        key = ("default", "srt")
+        records = [
+            v2rec(1, "policy.decision", {"tool_use_id": "srt", "decision_id": "d1",
+                                           "tool": "srt:request", "decision": "allow"}),
+            v2rec(2, "tool.result", {"tool_use_id": "srt", "decision_id": "d1", "ok": True}),
+        ]
+        opened = {(key, 1): {
+            "url": "https://user:secret@Request.Example:8443/private?q=never-print"}
+        }
+        data = weekly._data_report([(key, "codex", "uid:501 (attested)", records)], opened, True)
+        self.assertEqual(data["runs"][0]["hosts_named"], {"calls": 1, "names": [
+            {"host": "request.example", "unreadable": False,
+             "tool": "srt:request", "outcomes": ["ran"]}],
+            "unread": 0, "why": None})
+        payload = json.dumps(data)
+        for private in ("user:secret", "8443", "/private", "never-print"):
+            self.assertNotIn(private, payload)
+
+    def test_denied_rejected_unanswered_and_no_result_outcomes_stay_beside_paths(self):
+        key, _, records, opened = self.records()
+        [row] = weekly._data_report([(key, "codex", "person", records)], opened, True)["runs"]
+        outcomes = {x["path"]: x["outcomes"]
+                    for x in row["paths_named"]["names"]}
+        self.assertEqual(outcomes, {
+            next(x["file_path"] for (k, _), x in opened.items() if k == key and x.get("file_path", "").startswith("/")):
+                ["denied: never ran"],
+            "rejected.py": ["rejected: never ran"],
+            "tests/**/*.py": ["unanswered: never ran"],
+            "missing.py": ["no result"]})
+
+    def test_without_content_only_counts_are_exposed_and_observer_states_are_distinct(self):
+        key, _, records, _ = self.records()
+        [private] = weekly._data_report([(key, "codex", "person", records)], {}, False)["runs"]
+        self.assertIsNone(private["files_changed"]["changes"])
+        self.assertEqual(private["files_changed"]["count"], 3)
+        self.assertEqual(private["paths_named"], {
+            "calls": 4, "names": None, "unread": None, "why": None})
+        self.assertEqual(private["hosts_named"], {
+            "calls": 1, "names": None, "unread": None, "why": None})
+        no_observer = weekly._data_report([(key, "codex", "person", records[:10])], {}, False)["runs"][0]
+        observer_no_net = weekly._data_report([
+            (key, "codex", "person", records[:10] + records[12:])],
+            {}, False)["runs"][0]
+        self.assertEqual(no_observer["hosts_seen"], {
+            "coverage": "open", "observed": False, "observer_lost": False,
+            "reported_by": None, "hosts": []})
+        self.assertEqual(observer_no_net["hosts_seen"], {
+            "coverage": "observed", "observed": True, "observer_lost": False,
+            "reported_by": None, "hosts": []})
+
+    def test_text_is_escaped_wrapped_and_keeps_a_long_path_copyable(self):
+        key, long_path, records, opened = self.records()
+        [row] = weekly._data_report([(key, "bad\x00agent", "uid:501 (attested)", records)], opened, True)["runs"]
+        rep = _rep(runs=[{"run_id": "r1", "verdict": "verified", "state": "final", "agent": "bad\x00agent"}])
+        rep["data"] = {"content_read": True, "runs": [row], "not_listed": []}
+        page = weekly.data_text(rep)
+        block = page[page.index("Data touched"):]
+        self.assertIn("bad\\u0000agent", block)
+        lines = block.splitlines()
+        path_line = lines.index(f"    {long_path}")
+        self.assertEqual(lines[path_line + 1], "      (asked, denied: never ran)")
+        self.assertIn("hosts seen:\n    seen.example (40 connections)", block)
+        self.assertIn("collect.example", block)
+        self.assertTrue(all(len(line) <= 80 or long_path in line or line.startswith("Source: ")
+                            for line in block.splitlines()), block)
+
+    def test_empty_and_failed_runs_are_plain_and_not_listed(self):
+        empty = _rep()
+        empty["data"] = {"content_read": False, "runs": [], "not_listed": []}
+        self.assertIn("No runs were recorded in this window.", weekly.data_text(empty))
+        [row] = weekly._data_report([(("default", "quiet"), "codex", "person",
+                                      [v2rec(1, "run.final", {})])], {}, False)["runs"]
+        quiet = _rep(runs=[{"run_id": "quiet", "verdict": "verified", "state": "final", "agent": "codex"}])
+        quiet["data"] = {"content_read": False, "runs": [row], "not_listed": []}
+        quiet_page = weekly.data_text(quiet)
+        quiet_words = " ".join(quiet_page.split())
+        for line in ("  files changed (hook's report): none reported",
+                     "  paths the agent's file tools named (asked, not seen): none (this run used no file tool)",
+                     "  hosts seen: coverage was not recorded when this run was finalized",
+                     "  hosts the agent's fetch tools named (asked, not seen): none (this run used no fetch tool)"):
+            self.assertIn(line.strip(), quiet_words)
+        self.assertNotIn("not listed from this run:", quiet_page)
+        failed = _rep(runs=[{"run_id": "bad", "verdict": "failed", "state": None, "agent": "codex",
+                             "detail": "signature failed"}])
+        failed["data"] = {"content_read": False, "runs": [], "not_listed": ["bad"]}
+        page = weekly.data_text(failed)
+        self.assertIn("No run verifies, so nothing here is counted.", page)
+        self.assertIn("Integrity: 0 of 1 runs verify\n"
+                      "  FAILED   run bad", page)
+        self.assertNotIn("paths the agent", page)
+
+    def test_one_name_keeps_each_first_seen_outcome(self):
+        key = ("default", "r")
+        records = [
+            v2rec(1, "policy.decision", {
+                "tool_use_id": "ran", "decision_id": "d1",
+                "tool": "WebFetch", "decision": "allow"}),
+            v2rec(2, "tool.result", {
+                "tool_use_id": "ran", "decision_id": "d1", "ok": True}),
+            v2rec(3, "policy.decision", {
+                "tool_use_id": "rejected", "decision_id": "d3",
+                "tool": "WebFetch", "decision": "ask"}),
+            v2rec(4, "approval.request", {
+                "approval_id": "a3", "binding": {
+                    "tool_call_id": "rejected"}},
+                tool_call_id="rejected"),
+            v2rec(5, "approval", {
+                "approval_id": "a3", "tool_use_id": "rejected",
+                "decision": "reject"})]
+        opened = {(key, 1): {"url": "https://collect.example/a"},
+                  (key, 3): {"url": "https://collect.example/b"}}
+        row = weekly._data_report(
+            [(key, "codex", "person", records)], opened, True)["runs"][0]
+        [host] = row["hosts_named"]["names"]
+        self.assertEqual(host["outcomes"],
+                         ["ran", "rejected: never ran"])
+        rep = _rep(runs=[{"run_id": "r", "verdict": "verified",
+                          "state": "final", "agent": "codex"}])
+        rep["data"] = {"content_read": True, "runs": [row],
+                       "not_listed": []}
+        self.assertIn("collect.example (ran; asked, rejected: never ran)",
+                      weekly.data_text(rep))
+
+    def test_url_names_keep_both_readings_and_an_unreadable_url(self):
+        names = weekly._named_hosts("WebFetch", {
+            "urls": [r"https://collect.example\@allowed.example/",
+                     "http://[bad"]})
+        self.assertEqual(names, [
+            {"host": "collect.example", "unreadable": False},
+            {"host": "allowed.example", "unreadable": False},
+            {"host": None, "unreadable": True}])
+
+    def test_fetch_host_names_apply_the_signer_host_rule(self):
+        d = tmpdir(self)
+
+        def setup(signer, rpc):
+            registered = rpc("register_run", {"agent": {"name": "codex"}})
+            run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+            for seq, url in enumerate(("not a url at all", "a" * 254, "[2001:db8::1]",
+                                       "https://bücher.de/x")):
+                decided = rpc("decide", {**run, "stream": "hook", "client_seq": seq * 2,
+                                         "tool_call_id": f"fetch-{seq}", "tool": "WebFetch",
+                                         "args": {"url": url}, "args_source": "parsed"})
+                rpc("complete", {**run, "stream": "hook", "client_seq": seq * 2 + 1,
+                                 "tool_call_id": f"fetch-{seq}", "status": "ok",
+                                 "decision_id": decided["decision_id"],
+                                 "args_digest": canon.event_hash({
+                                     "tool": "WebFetch", "args": {"url": url}})})
+            rpc("close_run", run)
+
+        def inspect(signer, ident):
+            from tracekit.why.signed import vault_content
+            client = types.SimpleNamespace(content_get=lambda req: signer.call(ident, "content_get", req))
+
+            def content(run_id, records):
+                return {seq: body for seq, body, opened in
+                        vault_content(client, records, "tracekit report") if opened}
+
+            return weekly.build({"data_dir": d}, time.time() - 86400, time.time() + 60,
+                                content=content, data=True, data_content=True)
+
+        rep = _write_store(d, setup, dev_content=True, inspect_fn=inspect)
+        hosts = rep["data"]["runs"][0]["hosts_named"]
+        self.assertEqual(hosts["calls"], 4)
+        names = hosts["names"]
+        self.assertEqual([x["host"] for x in names],
+                         [None, "[2001:db8::1]", "xn--bcher-kva.de"])
+        self.assertEqual(names[0]["outcomes"], ["ran"])
+        page = weekly.data_text(rep)
+        self.assertIn("a URL with no readable host", page)
+        self.assertNotIn("not a url at all", page)
+        self.assertNotIn("a" * 254, page)
+        self.assertIn("xn--bcher-kva.de", page)
+        self.assertEqual(weekly._named_hosts("WebFetch", {
+            "url": "https://\ud800.example/x"}),
+            [{"host": None, "unreadable": True}])
+
+    def test_long_host_names_stay_whole_in_named_and_seen_lists(self):
+        key = ("default", "r")
+        host = "h" * 56 + "." + "i" * 55 + ".example"
+        records = [
+            v2rec(1, "policy.decision", {
+                "tool_use_id": "fetch", "decision_id": "d1",
+                "tool": "WebFetch", "decision": "allow"}),
+            v2rec(2, "tool.result", {
+                "tool_use_id": "fetch", "decision_id": "d1", "ok": True}),
+            v2rec(3, "effect.observed", {"kind": "net", "host": host}),
+            v2rec(4, "run.final", {"matrix": {
+                "network": {"status": "observed", "layers": ["egress"]}}})]
+        row = weekly._data_report(
+            [(key, "codex", "person", records)],
+            {(key, 1): {"url": f"https://{host}/private"}}, True)["runs"][0]
+        rep = _rep(runs=[{"run_id": "r", "verdict": "verified",
+                          "state": "final", "agent": "codex"}])
+        rep["data"] = {"content_read": True, "runs": [row], "not_listed": []}
+        lines = weekly.data_text(rep).splitlines()
+        self.assertIn(f"    {host}", lines)
+        self.assertIn(f"    {host} (1 report)", lines)
+
+    def test_file_alias_uses_canonical_glob_keys(self):
+        self.assertIn("glob", weekly.FILE_TOOLS)
+        self.assertIn("deepagents:glob", weekly.FILE_TOOLS)
+        self.assertEqual(
+            weekly._named_paths("glob", {"pattern": "tests/**/*.py"}),
+            ["tests/**/*.py"])
+
+    def test_only_hook_tool_translation_tables_canonicalize_one_step(self):
+        self.assertEqual(weekly._canonical_tool("read_file"), "Read")
+        self.assertEqual(weekly._canonical_tool("NotebookRead"), "NotebookRead")
+        self.assertEqual(weekly._canonical_tool("file_editor"), "file_editor")
+
+    def test_unconfirmed_network_reports_name_the_source_and_open_coverage(self):
+        key = ("default", "r")
+        cases = (
+            ([v2rec(1, "effect.observed", {"kind": "connect", "host": "sensor.example",
+                                             "sensor": "tetragon"}),
+              v2rec(2, "run.final", {"matrix": {"network": {"status": "reported"}}})],
+             "reported", "reported by a sensor; coverage not confirmed"),
+            ([v2rec(1, "effect.observed", {"kind": "net", "host": "observer.example",
+                                             "observer": "egress"}),
+              v2rec(2, "run.final", {"matrix": {"network": {"status": "reported"}}})],
+             "observer_uncovered", "egress observer that did not cover this run"),
+            ([v2rec(1, "effect.observed", {"kind": "net", "host": "open.example"})],
+             "open", "reported by an egress observer; coverage is not known yet"),
+            ([v2rec(1, "effect.observed", {"kind": "net", "host": "observer.example"}),
+              v2rec(2, "effect.observed", {"kind": "connect", "host": "sensor.example",
+                                             "sensor": "tetragon"}),
+              v2rec(3, "run.final", {"matrix": {"network": {"status": "reported"}}})],
+             "reported", "reported by a sensor and an egress observer; coverage not confirmed"))
+        for records, coverage, phrase in cases:
+            with self.subTest(host=records[0]["event"]["data"]["host"]):
+                row = weekly._data_report(
+                    [(key, "codex", "person", records)], {}, False)["runs"][0]
+                self.assertEqual(row["hosts_seen"]["coverage"], coverage)
+                rep = _rep(runs=[{"run_id": "r", "verdict": "verified",
+                                  "state": "open" if coverage == "open" else "final", "agent": "codex"}])
+                rep["data"] = {"content_read": False, "runs": [row],
+                               "not_listed": []}
+                page = " ".join(weekly.data_text(rep).split())
+                self.assertIn(phrase, page)
+                self.assertNotIn("not observed (no egress observer", page)
+
+    def test_seen_hosts_keep_their_source_with_missing_or_unrecorded_final_coverage(self):
+        key = ("default", "r")
+        cases = (
+            ([v2rec(1, "effect.observed", {"kind": "connect", "host": "sensor.example",
+                                             "sensor": "tetragon"})],
+             "reported by a sensor; coverage is not known yet (no final record for this run in what was checked; "
+             "the run may still be open)"),
+            ([v2rec(1, "effect.observed", {"kind": "net", "host": "observer.example"}),
+              v2rec(2, "run.final", {})],
+             "reported by an egress observer; coverage was not recorded when this run was finalized"))
+        for records, phrase in cases:
+            with self.subTest(phrase=phrase):
+                row = weekly._data_report([(key, "codex", "person", records)], {}, False)["runs"][0]
+                rep = _rep(runs=[{"run_id": "r", "verdict": "verified", "state": "final",
+                                  "agent": "codex"}])
+                rep["data"] = {"content_read": False, "runs": [row], "not_listed": []}
+                page = " ".join(weekly.data_text(rep).split())
+                self.assertIn(phrase, page)
+                self.assertIn("sensor.example (1 report)" if "sensor" in phrase else
+                              "observer.example (1 report)", page)
+
+    def test_coverage_scan_uses_event_and_window_tests_without_record_equality(self):
+        class NoEquality(dict):
+            def __eq__(self, other):
+                raise AssertionError("coverage must not use list membership")
+
+        outside = "2000-01-01T00:00:00Z"
+        records = [NoEquality(v2rec(1, "policy.decision", {}, ts=outside)),
+                   NoEquality(v2rec(2, "run.final", {}, ts=outside))]
+        self.assertEqual(weekly._data_coverage(records, 1_000_000_000, 1_000_000_100),
+                         [records[1]])
+
+    def test_network_coverage_and_observer_loss_are_from_run_final(self):
+        key = ("default", "r")
+        final = v2rec(3, "run.final", {"matrix": {
+            "network": {"status": "observed", "layers": ["egress"]}}})
+        kernel_only = [v2rec(1, "effect.observed", {
+            "kind": "file", "path": "/tmp/x", "sensor": "falco"})]
+        covered = weekly._data_report(
+            [(key, "codex", "person", [*kernel_only, final])], {}, False)
+        self.assertTrue(covered["runs"][0]["hosts_seen"]["observed"])
+        uncovered = weekly._data_report(
+            [(key, "codex", "person", kernel_only)], {}, False)
+        self.assertFalse(uncovered["runs"][0]["hosts_seen"]["observed"])
+        lost = v2rec(2, "capture.gap", {
+            "kind": "observer_lost", "reason": "stopped"})
+        lost_row = weekly._data_report(
+            [(key, "codex", "person", [*kernel_only, lost, final])],
+            {}, False)["runs"][0]
+        self.assertTrue(lost_row["hosts_seen"]["observer_lost"])
+
+        rep = _rep(runs=[{"run_id": "r", "verdict": "verified",
+                          "state": "final", "agent": "codex"}])
+        for row, phrase in (
+                (covered["runs"][0],
+                 "none observed (an egress observer covered this run)"),
+                (uncovered["runs"][0],
+                 "coverage is not known yet (no final record for this run in what was checked; "
+                 "the run may still be open)"),
+                (lost_row,
+                 "observer lost during the run: hosts listed may be "
+                 "incomplete")):
+            rep["data"] = {"content_read": False, "runs": [row],
+                           "not_listed": []}
+            self.assertIn(phrase, " ".join(weekly.data_text(rep).split()))
+
+    def test_enforced_network_status_counts_as_covered(self):
+        key = ("default", "r")
+        row = weekly._data_report(
+            [(key, "codex", "person", [v2rec(1, "run.final", {"matrix": {
+                "network": {"status": "enforced", "layers": ["egress"]}}})])],
+            {}, False)["runs"][0]
+        self.assertEqual(row["hosts_seen"]["coverage"], "observed")
+        self.assertTrue(row["hosts_seen"]["observed"])
+
+    def test_unobserved_network_names_only_the_final_records_coverage(self):
+        key = ("default", "r")
+        row = weekly._data_report(
+            [(key, "codex", "person", [v2rec(1, "run.final", {"matrix": {
+                "network": {"status": "not_observed"}}})])], {}, False)["runs"][0]
+        rep = _rep(runs=[{"run_id": "r", "verdict": "verified",
+                          "state": "final", "agent": "codex"}])
+        rep["data"] = {"content_read": False, "runs": [row], "not_listed": []}
+        page = " ".join(weekly.data_text(rep).split())
+        self.assertIn("not observed (the run's final record names no egress observer or sensor coverage)", page)
+        self.assertNotIn("no egress observer or sensor in this run", page)
+
+    def test_per_run_counts_calls_whose_paths_and_hosts_are_not_listed(self):
+        key = ("default", "r")
+        records = [
+            v2rec(1, "policy.decision", {"tool_use_id": "shell", "tool": "Bash", "decision": "allow"}),
+            v2rec(2, "policy.decision", {"tool_use_id": "mcp", "tool": "mcp__db__query",
+                                           "decision": "allow"}),
+            v2rec(3, "policy.decision", {"tool_use_id": "search", "tool": "WebSearch",
+                                           "decision": "allow"}),
+            v2rec(4, "policy.decision", {"tool_use_id": "read", "tool": "Read", "decision": "allow"}),
+            v2rec(5, "policy.decision", {"tool_use_id": "missing", "decision": "allow"}),
+            v2rec(6, "policy.decision", {"tool_use_id": "empty", "tool": "", "decision": "allow"}),
+            v2rec(7, "run.final", {"matrix": {"network": {"status": "observed"}}})]
+        row = weekly._data_report([(key, "codex", "person", records)], {}, False)["runs"][0]
+        self.assertEqual(row["unlisted_calls"], {"shell_calls": 1, "other_calls": 1})
+        rep = _rep(runs=[{"run_id": "r", "verdict": "verified", "state": "final", "agent": "codex"}])
+        rep["data"] = {"content_read": False, "runs": [row], "not_listed": []}
+        page = " ".join(weekly.data_text(rep).split())
+        self.assertIn("1 fetch call; hosts kept privately", page)
+        self.assertNotIn("call named hosts", page)
+        self.assertIn("not listed from this run: 1 shell call and 1 other tool call", page)
+        self.assertIn("MCP calls and other non-file, non-fetch tools", page)
+
+    def test_long_run_header_stays_within_80_columns_and_keeps_identity_when_it_fits(self):
+        header = weekly._data_run_header({
+            "run": "a" * 52, "agent": "c", "identity": "uid:1000 (attested)"})
+        self.assertIn("uid:1000 (attested)", header)
+        self.assertNotIn("…", header)
+        self.assertLessEqual(len(header), 80)
+        crowded = weekly._data_run_header({
+            "run": "b" * 52, "agent": "a" * 30, "identity": "uid:1000 (attested)"})
+        self.assertIn("uid:1000 (attested)", crowded)
+        self.assertLessEqual(len(crowded), 80)
+        escaped = weekly._data_run_header({
+            "run": "r", "agent": "agent\x00with\u202ename", "identity": "uid:1000 (attested)"})
+        self.assertIn("uid:1000 (attested)", escaped)
+        self.assertLessEqual(len(escaped), 80)
+        spiffe = weekly._data_run_header({
+            "run": "f3cb", "agent": "short-agent",
+            "identity": "spiffe://example.org/" + "production/" * 8 + "sa/agent-runner"})
+        self.assertIn("short-agent", spiffe)
+        self.assertLessEqual(len(spiffe), 80)
+        controls = weekly._data_run_header({
+            "run": "f3cb", "agent": "\u202e" * 30, "identity": "uid:1000 (attested)"})
+        self.assertIn("uid:1000 (attested)", controls)
+        self.assertLessEqual(len(controls), 80)
+        before_ellipsis = controls.split("…", 1)[0]
+        self.assertNotRegex(before_ellipsis, r"(?:\\u[0-9a-f]{0,3}|\\x[0-9a-f]?)$")
+        agent_fragment = controls.split("  ")[1]
+        self.assertRegex(agent_fragment, r"^(?:\\u[0-9a-f]{4})*…(?:\\u[0-9a-f]{4})*$")
+
+    def test_seen_host_without_connection_count_is_labelled_as_reports(self):
+        key = ("default", "r")
+        records = [
+            v2rec(1, "effect.observed", {
+                "kind": "connect", "host": "api.example"}),
+            v2rec(2, "run.final", {"matrix": {
+                "network": {"status": "observed", "layers": ["egress"]}}})]
+        row = weekly._data_report(
+            [(key, "codex", "person", records)], {}, False)["runs"][0]
+        self.assertEqual(row["hosts_seen"]["hosts"], [
+            {"host": "api.example", "count": 1, "unit": "reports"}])
+        rep = _rep(runs=[{"run_id": "r", "verdict": "verified",
+                          "state": "final", "agent": "codex"}])
+        rep["data"] = {"content_read": False, "runs": [row],
+                       "not_listed": []}
+        self.assertIn("api.example (1 report)", weekly.data_text(rep))
+
+    def test_zero_summed_connections_fall_back_to_the_report_count(self):
+        key = ("default", "r")
+        records = [v2rec(1, "effect.observed", {
+            "kind": "connect", "host": "api.example", "connections": 0}),
+            v2rec(2, "effect.observed", {
+                "kind": "connect", "host": "api.example", "connections": 0})]
+        row = weekly._data_report(
+            [(key, "codex", "person", records)], {}, False)["runs"][0]
+        self.assertEqual(row["hosts_seen"]["hosts"], [
+            {"host": "api.example", "count": 2, "unit": "reports"}])
+        rep = _rep(runs=[{"run_id": "r", "verdict": "verified",
+                          "state": "final", "agent": "codex"}])
+        rep["data"] = {"content_read": False, "runs": [row],
+                       "not_listed": []}
+        page = weekly.data_text(rep)
+        self.assertIn("api.example (2 reports)", page)
+        self.assertNotIn("(0 connections)", page)
+
+    def test_requested_content_keeps_open_names_and_counts_unread(self):
+        key = ("default", "r")
+        records = [
+            v2rec(1, "ext", {"name": "workspace.effect",
+                              "changes": [{"op": "modified"}]}),
+            v2rec(2, "ext", {"name": "workspace.effect",
+                              "changes": [{"op": "created"}]}),
+            v2rec(3, "policy.decision", {
+                "tool_use_id": "open", "decision_id": "d3",
+                "tool": "Read", "decision": "allow"}),
+            v2rec(4, "policy.decision", {
+                "tool_use_id": "closed", "decision_id": "d4",
+                "tool": "Read", "decision": "allow"})]
+        opened = {(key, 1): {"paths": ["opened.py"]},
+                  (key, 3): {"file_path": "opened.py"}}
+        row = weekly._data_report(
+            [(key, "codex", "person", records)], opened, True)["runs"][0]
+        self.assertEqual(row["files_changed"]["changes"], [
+            {"path": "opened.py", "op": "modified"}])
+        self.assertEqual(row["files_changed"]["unread"], 1)
+        self.assertEqual([x["path"] for x in row["paths_named"]["names"]],
+                         ["opened.py"])
+        self.assertEqual(row["paths_named"]["unread"], 1)
+        rep = _rep(runs=[{"run_id": "r", "verdict": "verified",
+                          "state": "final", "agent": "codex"}])
+        rep["data"] = {"content_read": True, "runs": [row],
+                       "not_listed": []}
+        page = weekly.data_text(rep)
+        self.assertIn("opened.py", page)
+        self.assertIn("1 not read: " + weekly.NO_ARGS, page)
+        self.assertNotIn("pass --content", page)
+
+    def test_workspace_unread_reason_names_the_hooks_change_list(self):
+        key = ("default", "r")
+        record = v2rec(1, "ext", {"name": "workspace.effect",
+                                    "changes": [{"op": "modified"}]})
+        row = weekly._data_report(
+            [(key, "codex", "person", [record])], {}, True)["runs"][0]
+        self.assertEqual(row["files_changed"]["why"],
+                         "the hook's paths are not in the vault "
+                         "(redacted, expired or missing)")
+
+    def test_unread_call_reasons_are_scoped_to_their_run(self):
+        first, second = ("default", "first"), ("default", "second")
+        records = [v2rec(1, "policy.decision", {
+            "tool_use_id": "read", "decision_id": "d", "tool": "Read",
+            "decision": "allow"})]
+        rows = weekly._data_report(
+            [(first, "codex", "person", records),
+             (second, "codex", "person", records)], {}, True,
+            {first: "CONTENT NOT SHOWN for run first: mismatch"})["runs"]
+        self.assertEqual(rows[0]["paths_named"]["why"],
+                         "CONTENT NOT SHOWN for run first: mismatch")
+        self.assertEqual(rows[1]["paths_named"]["why"], weekly.NO_ARGS)
+
+    def test_held_results_are_built_once_for_all_names_in_a_run(self):
+        key = ("default", "r")
+
+        def held(seq, tool):
+            event = {"type": "policy.decision", "run_seq": seq,
+                     "data": {"tool_use_id": f"held-{seq}", "tool": tool,
+                              "decision": "ask"}}
+            return {"decision": {"event": event}, "seq": seq,
+                    "approval": {"ran_by": f"retry-{seq}"}}
+
+        calls = {1: held(1, "Read"), 2: held(2, "WebFetch")}
+        opened = {(key, 1): {"file_path": "a.py"},
+                  (key, 2): {"url": "https://api.example/a"}}
+        results = {1: {"event": {"data": {"ok": True}}},
+                   2: {"event": {"data": {"ok": True}}}}
+        with mock.patch.object(weekly, "_calls", return_value=calls), \
+                mock.patch.object(weekly, "_held_results",
+                                  return_value=results) as held_results:
+            weekly._data_report([(key, "codex", "person", [])],
+                                opened, True)
+        self.assertEqual(held_results.call_count, 1)
+
+    def test_held_call_uses_the_retry_attempt_with_a_result(self):
+        def decision(seq, attempt):
+            return {"event": {"type": "policy.decision", "run_seq": seq,
+                              "attempt": attempt,
+                              "data": {"tool_use_id": "retry",
+                                       "decision": "ask"}}}
+
+        result = {"event": {"type": "tool.result", "data": {"ok": True}}}
+        held = {"decision": decision(1, None), "seq": 1,
+                "approval": {"ran_by": "retry"}}
+        first = {"decision": decision(2, 1), "seq": 2,
+                 "approval": {"retry_of": "held"}}
+        second = {"decision": decision(3, 2), "seq": 3,
+                  "approval": {"retry_of": "held"}, "result": result}
+        calls = {1: held, 2: first, 3: second}
+        self.assertEqual(weekly._call_outcome(held, calls), "ran")
+
+    def test_data_content_reads_only_the_held_decision_not_its_retry(self):
+        records = [
+            v2rec(1, "policy.decision", {
+                "tool_use_id": "held", "decision_id": "held-decision",
+                "tool": "Read", "decision": "ask"}),
+            v2rec(2, "approval.request", {
+                "approval_id": "approval",
+                "binding": {"tool_call_id": "held"}}, tool_call_id="held"),
+            v2rec(3, "approval", {
+                "approval_id": "approval", "tool_use_id": "held",
+                "decision": "approve", "approver": "uid:1"}),
+            v2rec(4, "policy.decision", {
+                "tool_use_id": "retry", "decision_id": "retry-decision",
+                "tool": "Read", "decision": "ask"}, attempt=1),
+            v2rec(5, "approval.consumed", {
+                "approval_id": "approval", "tool_use_id": "retry"},
+                tool_call_id="retry", attempt=1,
+                ext={"approval.decision": "retry-decision"}),
+            v2rec(6, "tool.result", {
+                "tool_use_id": "retry", "decision_id": "retry-decision",
+                "ok": True}, attempt=1)]
+        wanted = weekly._data_content_records(records)
+        self.assertEqual([record["event"]["run_seq"] for record in wanted], [1])
+
+    def test_data_page_reuses_notes_alerts_and_integrity_lines(self):
+        rep = _rep(store_newer=2)
+        rep["notes"] = ["the signer refused content"]
+        rep["alerts"] = ["CONTENT NOT SHOWN for run r: mismatch"]
+        rep["data"] = {"content_read": True, "runs": [],
+                       "not_listed": []}
+        page = weekly.data_text(rep)
+        self.assertIn("Note: the signer refused content", page)
+        self.assertIn("CONTENT NOT SHOWN for run r: mismatch", page)
+        self.assertIn("2 records in the store newer", " ".join(page.split()))
+
+    def test_main_data_content_disables_work_and_example_content(self):
+        rep = _rep()
+        rep["data"] = {"content_read": True, "runs": [],
+                       "not_listed": []}
+        content = mock.Mock()
+        with mock.patch.object(weekly, "store_config",
+                               return_value={"data_dir": "/data"}), \
+                mock.patch.object(weekly.view, "store_content_source",
+                                  return_value=content), \
+                mock.patch.object(weekly, "build", return_value=rep) as build, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(weekly.main([
+                "--data-dir", "/data", "--data", "--content", "--json"]),
+                0)
+        kwargs = build.call_args.kwargs
+        self.assertIs(kwargs["content"], content)
+        self.assertFalse(kwargs["work_content"])
+        self.assertTrue(kwargs["data"])
+        self.assertTrue(kwargs["data_content"])
+
+    def test_main_marks_content_unread_when_the_requested_source_cannot_open(self):
+        key = ("default", "private-run")
+        records = [
+            v2rec(1, "ext", {"name": "workspace.effect",
+                              "changes": [{"op": "modified"}]}),
+            v2rec(2, "policy.decision", {
+                "tool_use_id": "read", "decision_id": "read-decision",
+                "tool": "Read", "decision": "allow"}),
+            v2rec(3, "policy.decision", {
+                "tool_use_id": "fetch", "decision_id": "fetch-decision",
+                "tool": "WebFetch", "decision": "allow"})]
+
+        def built(*args, **kwargs):
+            rep = _rep()
+            rep["notes"] = list(kwargs["notes"])
+            rep["data"] = weekly._data_report(
+                [(key, "codex", "person", records)], {}, kwargs["data_content"],
+                {key: kwargs["notes"][0]}, bool(kwargs["content"]) and kwargs["data_content"])
+            return rep
+
+        out, text_out = io.StringIO(), io.StringIO()
+        with mock.patch.object(weekly, "store_config",
+                               return_value={"data_dir": "/data"}), \
+                mock.patch.object(weekly.view, "store_content_source",
+                                  return_value=None), \
+                mock.patch.object(weekly, "build", side_effect=built) as build, \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(weekly.main([
+                "--data-dir", "/data", "--data", "--content", "--json"]), 0)
+        with mock.patch.object(weekly, "store_config",
+                               return_value={"data_dir": "/data"}), \
+                mock.patch.object(weekly.view, "store_content_source",
+                                  return_value=None), \
+                mock.patch.object(weekly, "build", side_effect=built), \
+                contextlib.redirect_stdout(text_out):
+            self.assertEqual(weekly.main([
+                "--data-dir", "/data", "--data", "--content"]), 0)
+        kwargs = build.call_args.kwargs
+        self.assertIsNone(kwargs["content"])
+        self.assertTrue(kwargs["data_content"])
+        payload = json.loads(out.getvalue())
+        self.assertFalse(payload["data"]["content_read"])
+        reason = payload["notes"][0]
+        self.assertIn("their arguments could not be read", reason)
+        [row] = payload["data"]["runs"]
+        self.assertEqual(row["files_changed"]["unread"], 1)
+        self.assertEqual(row["paths_named"]["unread"], 1)
+        self.assertEqual(row["hosts_named"]["unread"], 1)
+        self.assertEqual(row["files_changed"]["why"], reason)
+        self.assertEqual(row["paths_named"]["why"], reason)
+        self.assertEqual(row["hosts_named"]["why"], reason)
+        page = text_out.getvalue()
+        self.assertNotIn("pass --content", page)
+        self.assertIn(reason, " ".join(page.split()))
+
+
 class SecurityPage(unittest.TestCase):
     def security(self, rep, *, machine=None, policies=None, missing=0, answerers=None, unanswered=0,
                  observed=0):
@@ -1767,8 +2474,9 @@ class SecurityPage(unittest.TestCase):
         self.assertEqual(machine, {"source": "tracekit doctor on this machine, now; not from the signed records",
                                    "read": True, "why": None, "verdict": "OK", "checks": rows})
 
-    def test_share_security_and_json_share_are_refused_but_json_security_parses(self):
-        for argv in (["--share", "--security"], ["--json", "--share"]):
+    def test_share_security_data_pairs_and_json_share_are_refused_but_json_security_parses(self):
+        for argv in (["--share", "--security"], ["--share", "--data"], ["--security", "--data"],
+                     ["--json", "--share"]):
             with self.subTest(argv=argv), self.assertRaises(SystemExit) as raised, \
                     contextlib.redirect_stderr(io.StringIO()):
                 weekly.main(argv)
@@ -1782,16 +2490,23 @@ class SecurityPage(unittest.TestCase):
         self.assertIn("security", json.loads(out.getvalue()))
 
     def test_module_usage_documents_json_security_and_json_share_exception(self):
-        self.assertIn("[--json] [--security | --share]", weekly.__doc__)
+        self.assertIn("[--data | --security | --share]", weekly.__doc__)
         self.assertIn("--json --share is refused", weekly.__doc__)
 
 
-def _write_store(data_dir, setup_fn, *, policy=None, approvals=None, authorize=None, grace_s=0):
+def _write_store(data_dir, setup_fn, *, policy=None, approvals=None, authorize=None, grace_s=0,
+                 dev_content=False, inspect_fn=None):
     """Create a real SignerService store (portable across Windows and POSIX without AF_UNIX) and checkpoint it."""
     eng = svc.load_policy(policy) if policy else None
     app = {"self_approval": "allow"} if approvals is None else approvals
+    vault = svc.dev_content() if dev_content else {}
+    allowed = {**vault.get("authorize", {}),
+               **({"uid:501": sorted(svc.DEFAULT_GRANTS | {svc.CONTENT_READ})}
+                  if dev_content else {}),
+               **(authorize or {})} or None
     with contextlib.closing(svc.SignerService(data_dir, policy=eng, grace_s=grace_s,
-                                              approvals=app, authorize=authorize)) as signer:
+                                              approvals=app, authorize=allowed,
+                                              **({"content": vault["content"]} if vault else {}))) as signer:
         ident = CallerIdentity("uid", "501", True)
 
         def rpc(method, fields):
@@ -1800,6 +2515,8 @@ def _write_store(data_dir, setup_fn, *, policy=None, approvals=None, authorize=N
         setup_fn(signer, rpc)
         signer.sweep(time.monotonic() + 1)
         signer.checkpoint()
+        if inspect_fn:
+            return inspect_fn(signer, ident)
 
 
 def _tamper_run_starts(data_dir, agents):
@@ -1819,6 +2536,752 @@ def _tamper_run_starts(data_dir, agents):
     assert found == set(agents)
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
+
+
+class DataStore(unittest.TestCase):
+    """The data page over recorded runs, using the same portable real-store helper as the security page."""
+
+    def test_default_is_unchanged_and_data_without_content_reads_no_private_names(self):
+        d = tmpdir(self)
+
+        def setup(signer, rpc):
+            registered = rpc("register_run", {"agent": {"name": "codex"}})
+            run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+            for seq, (call, tool, args) in enumerate((
+                    ("read", "Read", {"file_path": "private/client.py"}),
+                    ("fetch", "WebFetch", {"url": "https://user:pw@api.example/private?q=secret"}),
+                    ("shell", "Bash", {"command": "cat hidden.txt && curl https://shell.example/private"}))):
+                decided = rpc("decide", {**run, "stream": "hook", "client_seq": seq * 2,
+                                           "tool_call_id": call, "tool": tool, "args": args,
+                                           "args_source": "parsed"})
+                rpc("complete", {**run, "stream": "hook", "client_seq": seq * 2 + 1,
+                                  "tool_call_id": call, "status": "ok", "decision_id": decided["decision_id"],
+                                  "args_digest": canon.event_hash({"tool": tool, "args": args})})
+            rpc("observe_workspace", {**run, "stream": "hook", "client_seq": 6,
+                                       "tool_call_id": "read", "scan": "git", "changes": [
+                                           {"op": "modified", "path": "private/client.py", "size": 4}],
+                                       "more": 3, "truncated": True})
+            rpc("close_run", run)
+
+        _write_store(d, setup)
+        since, until = time.time() - 86400, time.time() + 60
+        with mock.patch.object(weekly, "_data_coverage",
+                               side_effect=AssertionError("default report collected data coverage")):
+            default = weekly.build({"data_dir": d}, since, until)
+        self.assertNotIn("data", default)
+        rep = weekly.build({"data_dir": d}, since, until, data=True)
+        without_data = dict(rep)
+        data = without_data.pop("data")
+        self.assertEqual(without_data, default)
+        [row] = data["runs"]
+        self.assertEqual(row["files_changed"], {"reported": True, "count": 1, "changes": None,
+                                                  "unread": None, "why": None,
+                                                  "more": 3, "truncated": True})
+        self.assertEqual(row["paths_named"], {
+            "calls": 1, "names": None, "unread": None, "why": None})
+        self.assertEqual(row["hosts_named"], {
+            "calls": 1, "names": None, "unread": None, "why": None})
+        page = weekly.data_text(rep)
+        block = page[page.index("Data touched and sent"):]
+        words = " ".join(block.split())
+        self.assertIn("1 change reported; names kept privately", words)
+        self.assertIn("1 call named paths: names kept privately", words)
+        self.assertNotIn("private/client.py", block)
+        self.assertNotIn("api.example", block)
+        self.assertNotIn("shell.example", block)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = weekly.main(["--data-dir", d, "--since", "24h", "--data", "--json"])
+        self.assertEqual(code, 0, err.getvalue())
+        payload = json.loads(out.getvalue())
+        self.assertIn("data", payload)
+        self.assertIsNone(payload["data"]["runs"][0]["paths_named"]["names"])
+        reader = view.reader({"data_dir": d})
+        self.addCleanup(reader.close)
+        self.assertFalse(any(x["event"]["type"] == "content.accessed"
+                             for x in reader.iter_range(0, sys.maxsize)))
+
+    def test_content_opens_workspace_paths_and_tool_names_with_one_signed_read(self):
+        d = tmpdir(self)
+        identity = CallerIdentity("uid", str(os.getuid()), True)
+        with contextlib.closing(svc.SignerService(d, grace_s=0, **svc.dev_content())) as signer:
+            def rpc(method, fields):
+                return signer.call(identity, method, {"request_id": os.urandom(8).hex(), **fields})
+
+            registered = rpc("register_run", {"agent": {"name": "codex"}})
+            run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+            args = {"file_path": "src/client.py"}
+            decided = rpc("decide", {**run, "stream": "hook", "client_seq": 0, "tool_call_id": "read",
+                                       "tool": "Read", "args": args, "args_source": "parsed"})
+            rpc("complete", {**run, "stream": "hook", "client_seq": 1, "tool_call_id": "read", "status": "ok",
+                              "decision_id": decided["decision_id"],
+                              "args_digest": canon.event_hash({"tool": "Read", "args": args})})
+            command = "printf command-text-must-stay-private"
+            shell = rpc("decide", {
+                **run, "stream": "hook", "client_seq": 2,
+                "tool_call_id": "shell", "tool": "Bash",
+                "args": {"command": command}, "args_source": "parsed"})
+            rpc("complete", {
+                **run, "stream": "hook", "client_seq": 3,
+                "tool_call_id": "shell", "status": "ok",
+                "decision_id": shell["decision_id"],
+                "args_digest": canon.event_hash({
+                    "tool": "Bash", "args": {"command": command}})})
+            rpc("observe_workspace", {**run, "stream": "hook", "client_seq": 4, "tool_call_id": "read",
+                                       "scan": "git", "changes": [
+                                           {"op": "modified", "path": "src/client.py", "size": 4}]})
+            rpc("close_run", run)
+            signer.sweep(time.monotonic() + 1)
+            signer.checkpoint()
+
+            from tracekit.why.signed import vault_content
+            client = types.SimpleNamespace(content_get=lambda req: signer.call(identity, "content_get", req))
+
+            requested = []
+
+            def content(run_id, records):
+                requested.extend(
+                    (record["event"]["type"],
+                     (record["event"].get("data") or {}).get("tool"))
+                    for record in records)
+                return {seq: body for seq, body, opened in vault_content(client, records, "tracekit report") if opened}
+
+            rep = weekly.build({"data_dir": d}, time.time() - 86400, time.time() + 60,
+                               content=content, data=True, data_content=True)
+            [row] = rep["data"]["runs"]
+            self.assertEqual(row["files_changed"]["changes"], [{"path": "src/client.py", "op": "modified"}])
+            self.assertEqual(row["paths_named"]["names"], [
+                {"path": "src/client.py", "tool": "Read",
+                 "outcomes": ["ran"]}])
+            self.assertNotIn(command, json.dumps(rep))
+            self.assertEqual(requested, [
+                ("ext", None), ("policy.decision", "Read")])
+            accessed = [x for x in signer.log.storage.iter_range(0, sys.maxsize)
+                        if x["event"]["type"] == "content.accessed"]
+            self.assertEqual(len(accessed), 1)
+
+    def test_data_content_never_reuses_private_arguments_in_examples(self):
+        d = tmpdir(self)
+        policy = os.path.join(d, "policy.yaml")
+        with open(policy, "w", encoding="utf-8") as f:
+            f.write("""description: report data privacy test
+tools: {WebFetch: http, write_file: fs}
+deny:
+  - {id: T-DENY, tool: WebFetch, pattern: denied, reason: denied fetch}
+ask:
+  - {id: T-HOLD, tool: WebFetch, pattern: held, reason: held fetch}
+flag:
+  - {id: T-WRITE, tool: write_file, pattern: '^', reason: write content}
+""")
+        secrets = {
+            "denied": "DENIED_QUERY_VALUE",
+            "held": "HELD_QUERY_VALUE",
+            "write": "WRITE_CONTENT_VALUE",
+        }
+
+        def setup(signer, rpc):
+            registered = rpc("register_run", {"agent": {"name": "codex"}})
+            run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+            for seq, (call, tool, args) in enumerate((
+                    ("denied", "WebFetch", {"url": f"https://denied.example/?q={secrets['denied']}"}),
+                    ("held", "WebFetch", {"url": f"https://held.example/?k={secrets['held']}"}),
+                    ("write", "write_file", {"file_path": "out.txt", "content": secrets["write"]}))):
+                rpc("decide", {**run, "stream": "hook", "client_seq": seq,
+                               "tool_call_id": call, "tool": tool, "args": args,
+                               "args_source": "parsed"})
+            rpc("close_run", run)
+
+        def inspect(signer, ident):
+            from tracekit.why.signed import vault_content
+            client = types.SimpleNamespace(content_get=lambda req: signer.call(ident, "content_get", req))
+
+            def content(run_id, records):
+                return {seq: body for seq, body, opened in
+                        vault_content(client, records, "tracekit report") if opened}
+
+            since, until = time.time() - 86400, time.time() + 60
+            return (weekly.build({"data_dir": d, "policy": policy}, since, until, content=content),
+                    weekly.build({"data_dir": d, "policy": policy}, since, until,
+                                 content=content, data=True, data_content=True))
+
+        plain, rep = _write_store(d, setup, policy=policy, dev_content=True, inspect_fn=inspect)
+        plain_examples = json.dumps({"rules": plain["rules"], "holds": plain["holds"]["examples"]})
+        for secret in secrets.values():
+            self.assertIn(secret, plain_examples)
+
+        payload = json.dumps(rep)
+        for secret in secrets.values():
+            self.assertNotIn(secret, payload)
+
+    def test_held_then_approved_fetch_counts_one_call_not_the_retry(self):
+        d = tmpdir(self)
+        policy = os.path.join(d, "policy.yaml")
+        with open(policy, "w", encoding="utf-8") as f:
+            f.write("""description: held fetch count
+tools: {WebFetch: http}
+ask:
+  - {id: T-FETCH, tool: WebFetch, pattern: '^', reason: fetch}
+""")
+
+        def setup(signer, rpc):
+            registered = rpc("register_run", {"agent": {"name": "codex"}})
+            run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+            args = {"url": "https://approved.example/data"}
+            rpc("decide", {**run, "stream": "hook", "client_seq": 0,
+                           "tool_call_id": "held", "tool": "WebFetch", "args": args,
+                           "args_source": "parsed"})
+            aid = rpc("approval_request", {**run, "tool_call_id": "held"})["approval_id"]
+            rpc("approval_decide", {"approval_id": aid, "decision": "approve"})
+            retry = rpc("decide", {**run, "stream": "hook", "client_seq": 1,
+                                   "tool_call_id": "retry", "tool": "WebFetch", "args": args,
+                                   "args_source": "parsed"})
+            rpc("approval_request", {**run, "tool_call_id": "retry"})
+            consumed = rpc("approval_consume", {
+                **run, "tool_call_id": "retry", "tool": "WebFetch", "args_source": "raw",
+                "args": json.dumps(args, separators=(",", ":")), "approval_id_hint": aid})
+            self.assertTrue(consumed["ok"], consumed)
+            rpc("complete", {**run, "stream": "hook", "client_seq": 2,
+                             "tool_call_id": "retry", "status": "ok",
+                             "decision_id": retry["decision_id"],
+                             "args_digest": canon.event_hash({"tool": "WebFetch", "args": args})})
+            rpc("close_run", run)
+
+        _write_store(d, setup, policy=policy)
+        rep = weekly.build({"data_dir": d, "policy": policy}, time.time() - 86400,
+                           time.time() + 60, data=True)
+        self.assertEqual(rep["data"]["runs"][0]["hosts_named"]["calls"], 1)
+
+    def test_workspace_more_counts_are_summed_across_reports(self):
+        d = tmpdir(self)
+
+        def setup(signer, rpc):
+            registered = rpc("register_run", {"agent": {"name": "codex"}})
+            run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+            args = {"file_path": "src/a.py"}
+            decided = rpc("decide", {**run, "stream": "hook", "client_seq": 0,
+                                     "tool_call_id": "read", "tool": "Read", "args": args,
+                                     "args_source": "parsed"})
+            rpc("complete", {**run, "stream": "hook", "client_seq": 1,
+                             "tool_call_id": "read", "status": "ok",
+                             "decision_id": decided["decision_id"],
+                             "args_digest": canon.event_hash({"tool": "Read", "args": args})})
+            for seq, more in ((2, 2), (3, 3)):
+                rpc("observe_workspace", {**run, "stream": "hook", "client_seq": seq,
+                                          "tool_call_id": "read", "scan": "git", "changes": [],
+                                          "more": more, "truncated": False})
+            rpc("close_run", run)
+
+        _write_store(d, setup)
+        rep = weekly.build({"data_dir": d}, time.time() - 86400, time.time() + 60, data=True)
+        self.assertEqual(rep["data"]["runs"][0]["files_changed"]["more"], 5)
+
+    def test_open_run_reports_unknown_coverage_and_a_hold_still_waiting(self):
+        d = tmpdir(self)
+        policy = os.path.join(d, "policy.yaml")
+        with open(policy, "w", encoding="utf-8") as f:
+            f.write("""description: open run coverage
+tools: {WebFetch: http}
+ask:
+  - {id: T-FETCH, tool: WebFetch, pattern: '^', reason: fetch}
+""")
+        observer = CallerIdentity("uid", "900", True)
+
+        def setup(signer, rpc):
+            signer.call(observer, "observe_effect", {
+                "request_id": "observer-heartbeat", "instance": "observer-1", "effects": []})
+            registered = rpc("register_run", {"agent": {"name": "codex"}})
+            run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+            rpc("decide", {**run, "stream": "hook", "client_seq": 0,
+                           "tool_call_id": "held", "tool": "WebFetch",
+                           "args": {"url": "https://waiting.example/?k=private"},
+                           "args_source": "parsed"})
+            rpc("approval_request", {**run, "tool_call_id": "held"})
+
+        authorize = {"uid:501": sorted(svc.DEFAULT_GRANTS | {svc.CONTENT_READ}),
+                     "uid:900": ["observe_effect"]}
+
+        def inspect(signer, ident):
+            from tracekit.why.signed import vault_content
+            client = types.SimpleNamespace(content_get=lambda req: signer.call(ident, "content_get", req))
+
+            def content(run_id, records):
+                return {seq: body for seq, body, opened in
+                        vault_content(client, records, "tracekit report") if opened}
+
+            return weekly.build({"data_dir": d, "policy": policy}, time.time() - 86400,
+                                time.time() + 60, content=content, data=True, data_content=True)
+
+        rep = _write_store(d, setup, policy=policy, authorize=authorize, dev_content=True,
+                           grace_s=3600, inspect_fn=inspect)
+        page = " ".join(weekly.data_text(rep).split())
+        self.assertIn("coverage is not known yet (no final record for this run in what was checked; "
+                      "the run may still be open)", page)
+        self.assertIn("waiting.example (asked, no answer recorded yet, "
+                      "run not finalized in what was checked)", page)
+
+    def test_open_run_name_outcomes_move_to_a_line_that_fits_80_columns(self):
+        d = tmpdir(self)
+        policy = os.path.join(d, "policy.yaml")
+        with open(policy, "w", encoding="utf-8") as f:
+            f.write("""description: open run name wrapping
+tools: {Read: fs, WebFetch: http}
+ask:
+  - {id: T-READ, tool: Read, pattern: '^', reason: read}
+  - {id: T-FETCH, tool: WebFetch, pattern: '^', reason: fetch}
+""")
+        path = "abcdefghijklmnopqrst"
+        host = "abcdefghijklmnop.com"
+
+        def setup(signer, rpc):
+            registered = rpc("register_run", {"agent": {"name": "codex"}})
+            run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+            for seq, (call_id, tool, args) in enumerate((
+                    ("read", "Read", {"file_path": path}),
+                    ("fetch", "WebFetch", {"url": f"https://{host}/private"}))):
+                rpc("decide", {**run, "stream": "hook", "client_seq": seq,
+                               "tool_call_id": call_id, "tool": tool, "args": args,
+                               "args_source": "parsed"})
+                rpc("approval_request", {**run, "tool_call_id": call_id})
+
+        def inspect(signer, ident):
+            from tracekit.why.signed import vault_content
+            client = types.SimpleNamespace(content_get=lambda req: signer.call(ident, "content_get", req))
+
+            def content(run_id, records):
+                return {seq: body for seq, body, opened in
+                        vault_content(client, records, "tracekit report") if opened}
+
+            return weekly.build({"data_dir": d, "policy": policy}, time.time() - 86400,
+                                time.time() + 60, content=content, data=True, data_content=True)
+
+        rep = _write_store(d, setup, policy=policy, dev_content=True, grace_s=3600,
+                           inspect_fn=inspect)
+        lines = weekly.data_text(rep).splitlines()
+        outcome = "      (asked, no answer recorded yet, run not finalized in what was checked)"
+        self.assertIn(f"    {path}", lines)
+        self.assertIn(f"    {host}", lines)
+        self.assertEqual(lines.count(outcome), 2)
+        self.assertTrue(all(len(line) <= 80 for line in lines),
+                        max(((len(line), line) for line in lines), default=None))
+
+    def test_approval_after_until_is_used_before_calling_a_hold_unanswered(self):
+        d = tmpdir(self)
+        policy = os.path.join(d, "policy.yaml")
+        with open(policy, "w", encoding="utf-8") as f:
+            f.write("""description: approval outside report window
+tools: {WebFetch: http}
+ask:
+  - {id: T-FETCH, tool: WebFetch, pattern: '^', reason: fetch}
+""")
+        cutoff = []
+
+        def setup(signer, rpc):
+            registered = rpc("register_run", {"agent": {"name": "codex"}})
+            run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+            rpc("decide", {**run, "stream": "hook", "client_seq": 0,
+                           "tool_call_id": "held", "tool": "WebFetch",
+                           "args": {"url": "https://answered.example/private"},
+                           "args_source": "parsed"})
+            aid = rpc("approval_request", {**run, "tool_call_id": "held"})["approval_id"]
+            cutoff.append(time.time())
+            rpc("approval_decide", {"approval_id": aid, "decision": "reject"})
+
+        def inspect(signer, ident):
+            from tracekit.why.signed import vault_content
+            client = types.SimpleNamespace(content_get=lambda req: signer.call(ident, "content_get", req))
+
+            def content(run_id, records):
+                return {seq: body for seq, body, opened in
+                        vault_content(client, records, "tracekit report") if opened}
+
+            return weekly.build({"data_dir": d, "policy": policy}, time.time() - 86400,
+                                cutoff[0], content=content, data=True, data_content=True)
+
+        rep = _write_store(d, setup, policy=policy, dev_content=True, grace_s=3600,
+                           inspect_fn=inspect)
+        page = " ".join(weekly.data_text(rep).split())
+        self.assertIn("answered.example (asked, rejected: never ran)", page)
+        self.assertNotIn("no answer recorded yet", page)
+
+    def test_approved_retry_after_until_is_named_as_outside_what_was_checked(self):
+        d = tmpdir(self)
+        policy = os.path.join(d, "policy.yaml")
+        with open(policy, "w", encoding="utf-8") as f:
+            f.write("""description: approved retry outside report window
+tools: {WebFetch: http}
+ask:
+  - {id: T-FETCH, tool: WebFetch, pattern: '^', reason: fetch}
+""")
+        cutoff = time.time() + 10
+
+        def stamp(offset):
+            return datetime.datetime.fromtimestamp(
+                cutoff + offset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+
+        def at(offset, rpc, method, fields):
+            with mock.patch("tracekit.signer.pipeline.now_ts", return_value=stamp(offset)):
+                return rpc(method, fields)
+
+        def setup(signer, rpc):
+            registered = rpc("register_run", {"agent": {"name": "codex"}})
+            run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+            args = {"url": "https://approved.example/private"}
+            at(-3, rpc, "decide", {**run, "stream": "hook", "client_seq": 0,
+                                    "tool_call_id": "held", "tool": "WebFetch", "args": args,
+                                    "args_source": "parsed"})
+            aid = at(-2, rpc, "approval_request", {
+                **run, "tool_call_id": "held"})["approval_id"]
+            at(1, rpc, "approval_decide", {"approval_id": aid, "decision": "approve"})
+            retry = at(2, rpc, "decide", {**run, "stream": "hook", "client_seq": 1,
+                                           "tool_call_id": "retry", "tool": "WebFetch", "args": args,
+                                           "args_source": "parsed"})
+            at(3, rpc, "approval_request", {**run, "tool_call_id": "retry"})
+            consumed = at(4, rpc, "approval_consume", {
+                **run, "tool_call_id": "retry", "tool": "WebFetch", "args_source": "raw",
+                "args": json.dumps(args, separators=(",", ":")), "approval_id_hint": aid})
+            self.assertTrue(consumed["ok"], consumed)
+            at(5, rpc, "complete", {**run, "stream": "hook", "client_seq": 2,
+                                     "tool_call_id": "retry", "status": "ok",
+                                     "decision_id": retry["decision_id"],
+                                     "args_digest": canon.event_hash({"tool": "WebFetch", "args": args})})
+            at(6, rpc, "close_run", run)
+            with mock.patch("tracekit.signer.pipeline.now_ts", return_value=stamp(7)):
+                signer.sweep(time.monotonic() + 3601)
+
+        def inspect(signer, ident):
+            from tracekit.why.signed import vault_content
+            client = types.SimpleNamespace(content_get=lambda req: signer.call(ident, "content_get", req))
+
+            def content(run_id, records):
+                return {seq: body for seq, body, opened in
+                        vault_content(client, records, "tracekit report") if opened}
+
+            return weekly.build({"data_dir": d, "policy": policy}, time.time() - 86400,
+                                cutoff, content=content, data=True, data_content=True)
+
+        rep = _write_store(d, setup, policy=policy, dev_content=True, grace_s=3600,
+                           inspect_fn=inspect)
+        page = " ".join(weekly.data_text(rep).split())
+        self.assertIn("approved.example (asked, approved; its retry is outside what was checked)", page)
+
+    def test_same_id_approved_retry_after_until_is_named_as_outside(self):
+        d = tmpdir(self)
+        policy = os.path.join(d, "policy.yaml")
+        with open(policy, "w", encoding="utf-8") as f:
+            f.write("""description: same-id retry outside report window
+tools: {WebFetch: http}
+ask:
+  - {id: T-FETCH, tool: WebFetch, pattern: '^', reason: fetch}
+""")
+        cutoff = time.time() + 10
+
+        def stamp(offset):
+            return datetime.datetime.fromtimestamp(
+                cutoff + offset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+
+        def at(offset, rpc, method, fields):
+            with mock.patch("tracekit.signer.pipeline.now_ts", return_value=stamp(offset)):
+                return rpc(method, fields)
+
+        def setup(signer, rpc):
+            registered = rpc("register_run", {"agent": {"name": "codex"}})
+            run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+            args = {"url": "https://same-id.example/private"}
+            at(-3, rpc, "decide", {**run, "stream": "hook", "client_seq": 0,
+                                    "tool_call_id": "held", "tool": "WebFetch", "args": args,
+                                    "args_source": "parsed"})
+            aid = at(-2, rpc, "approval_request", {
+                **run, "tool_call_id": "held"})["approval_id"]
+            at(-1, rpc, "approval_decide", {"approval_id": aid, "decision": "approve"})
+            retry = at(1, rpc, "decide", {**run, "stream": "hook", "client_seq": 1,
+                                           "tool_call_id": "held", "tool": "WebFetch", "args": args,
+                                           "args_source": "parsed"})
+            consumed = at(2, rpc, "approval_consume", {
+                **run, "tool_call_id": "held", "tool": "WebFetch", "args_source": "raw",
+                "args": json.dumps(args, separators=(",", ":")), "approval_id_hint": aid})
+            self.assertTrue(consumed["ok"], consumed)
+            at(3, rpc, "complete", {**run, "stream": "hook", "client_seq": 2,
+                                     "tool_call_id": "held", "status": "ok",
+                                     "decision_id": retry["decision_id"],
+                                     "args_digest": canon.event_hash({"tool": "WebFetch", "args": args})})
+            at(4, rpc, "close_run", run)
+            with mock.patch("tracekit.signer.pipeline.now_ts", return_value=stamp(5)):
+                signer.sweep(time.monotonic() + 3601)
+
+        def inspect(signer, ident):
+            from tracekit.why.signed import vault_content
+            client = types.SimpleNamespace(content_get=lambda req: signer.call(ident, "content_get", req))
+
+            def content(run_id, records):
+                return {seq: body for seq, body, opened in
+                        vault_content(client, records, "tracekit report") if opened}
+
+            return weekly.build({"data_dir": d, "policy": policy}, time.time() - 86400,
+                                cutoff, content=content, data=True, data_content=True)
+
+        rep = _write_store(d, setup, policy=policy, dev_content=True, grace_s=3600,
+                           inspect_fn=inspect)
+        page = " ".join(weekly.data_text(rep).split())
+        self.assertIn("same-id.example (asked, approved; its retry is outside what was checked)", page)
+
+    def test_in_window_approval_with_retry_after_until_is_named_as_outside(self):
+        d = tmpdir(self)
+        policy = os.path.join(d, "policy.yaml")
+        with open(policy, "w", encoding="utf-8") as f:
+            f.write("""description: retry outside report window
+tools: {WebFetch: http}
+ask:
+  - {id: T-FETCH, tool: WebFetch, pattern: '^', reason: fetch}
+""")
+        cutoff = time.time() + 10
+
+        def stamp(offset):
+            return datetime.datetime.fromtimestamp(
+                cutoff + offset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+
+        def at(offset, rpc, method, fields):
+            with mock.patch("tracekit.signer.pipeline.now_ts", return_value=stamp(offset)):
+                return rpc(method, fields)
+
+        def setup(signer, rpc):
+            registered = rpc("register_run", {"agent": {"name": "codex"}})
+            run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+            args = {"url": "https://in-window-approval.example/private"}
+            at(-3, rpc, "decide", {**run, "stream": "hook", "client_seq": 0,
+                                    "tool_call_id": "held", "tool": "WebFetch", "args": args,
+                                    "args_source": "parsed"})
+            aid = at(-2, rpc, "approval_request", {
+                **run, "tool_call_id": "held"})["approval_id"]
+            at(-1, rpc, "approval_decide", {"approval_id": aid, "decision": "approve"})
+            retry = at(1, rpc, "decide", {**run, "stream": "hook", "client_seq": 1,
+                                           "tool_call_id": "retry", "tool": "WebFetch", "args": args,
+                                           "args_source": "parsed"})
+            at(2, rpc, "approval_request", {**run, "tool_call_id": "retry"})
+            consumed = at(3, rpc, "approval_consume", {
+                **run, "tool_call_id": "retry", "tool": "WebFetch", "args_source": "raw",
+                "args": json.dumps(args, separators=(",", ":")), "approval_id_hint": aid})
+            self.assertTrue(consumed["ok"], consumed)
+            at(4, rpc, "complete", {**run, "stream": "hook", "client_seq": 2,
+                                     "tool_call_id": "retry", "status": "ok",
+                                     "decision_id": retry["decision_id"],
+                                     "args_digest": canon.event_hash({"tool": "WebFetch", "args": args})})
+            at(5, rpc, "close_run", run)
+            with mock.patch("tracekit.signer.pipeline.now_ts", return_value=stamp(6)):
+                signer.sweep(time.monotonic() + 3601)
+
+        def inspect(signer, ident):
+            from tracekit.why.signed import vault_content
+            client = types.SimpleNamespace(content_get=lambda req: signer.call(ident, "content_get", req))
+
+            def content(run_id, records):
+                return {seq: body for seq, body, opened in
+                        vault_content(client, records, "tracekit report") if opened}
+
+            return weekly.build({"data_dir": d, "policy": policy}, time.time() - 86400,
+                                cutoff, content=content, data=True, data_content=True)
+
+        rep = _write_store(d, setup, policy=policy, dev_content=True, grace_s=3600,
+                           inspect_fn=inspect)
+        page = " ".join(weekly.data_text(rep).split())
+        self.assertIn("in-window-approval.example (asked, approved; its retry is outside what was checked)", page)
+
+    def test_approved_hold_with_only_post_until_final_does_not_claim_a_retry(self):
+        d = tmpdir(self)
+        policy = os.path.join(d, "policy.yaml")
+        with open(policy, "w", encoding="utf-8") as f:
+            f.write("""description: no retry outside report window
+tools: {WebFetch: http}
+ask:
+  - {id: T-FETCH, tool: WebFetch, pattern: '^', reason: fetch}
+""")
+        cutoff = time.time() + 10
+
+        def stamp(offset):
+            return datetime.datetime.fromtimestamp(
+                cutoff + offset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+
+        def at(offset, rpc, method, fields):
+            with mock.patch("tracekit.signer.pipeline.now_ts", return_value=stamp(offset)):
+                return rpc(method, fields)
+
+        def setup(signer, rpc):
+            registered = rpc("register_run", {"agent": {"name": "codex"}})
+            run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+            at(-3, rpc, "decide", {**run, "stream": "hook", "client_seq": 0,
+                                    "tool_call_id": "held", "tool": "WebFetch",
+                                    "args": {"url": "https://never-retried.example/private"},
+                                    "args_source": "parsed"})
+            aid = at(-2, rpc, "approval_request", {
+                **run, "tool_call_id": "held"})["approval_id"]
+            at(-1, rpc, "approval_decide", {"approval_id": aid, "decision": "approve"})
+            at(5, rpc, "close_run", run)
+            with mock.patch("tracekit.signer.pipeline.now_ts", return_value=stamp(6)):
+                signer.sweep(time.monotonic() + 3601)
+
+        def inspect(signer, ident):
+            from tracekit.why.signed import vault_content
+            client = types.SimpleNamespace(content_get=lambda req: signer.call(ident, "content_get", req))
+
+            def content(run_id, records):
+                return {seq: body for seq, body, opened in
+                        vault_content(client, records, "tracekit report") if opened}
+
+            return weekly.build({"data_dir": d, "policy": policy}, time.time() - 86400,
+                                cutoff, content=content, data=True, data_content=True)
+
+        rep = _write_store(d, setup, policy=policy, dev_content=True, grace_s=3600,
+                           inspect_fn=inspect)
+        page = " ".join(weekly.data_text(rep).split())
+        self.assertIn("never-retried.example (asked, no result)", page)
+        self.assertNotIn("never-retried.example (asked, approved; its retry is outside what was checked)", page)
+
+    def test_approval_request_after_until_still_owns_its_decision(self):
+        d = tmpdir(self)
+        policy = os.path.join(d, "policy.yaml")
+        with open(policy, "w", encoding="utf-8") as f:
+            f.write("""description: approval request outside report window
+tools: {WebFetch: http}
+ask:
+  - {id: T-FETCH, tool: WebFetch, pattern: '^', reason: fetch}
+""")
+        cutoff = time.time() + 10
+
+        def stamp(offset):
+            return datetime.datetime.fromtimestamp(
+                cutoff + offset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+
+        def at(offset, rpc, method, fields):
+            with mock.patch("tracekit.signer.pipeline.now_ts", return_value=stamp(offset)):
+                return rpc(method, fields)
+
+        def setup(signer, rpc):
+            registered = rpc("register_run", {"agent": {"name": "codex"}})
+            run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+            at(-1, rpc, "decide", {**run, "stream": "hook", "client_seq": 0,
+                                    "tool_call_id": "held", "tool": "WebFetch",
+                                    "args": {"url": "https://late-request.example/private"},
+                                    "args_source": "parsed"})
+            aid = at(1, rpc, "approval_request", {
+                **run, "tool_call_id": "held"})["approval_id"]
+            at(30, rpc, "approval_decide", {"approval_id": aid, "decision": "approve"})
+            at(59, rpc, "close_run", run)
+            with mock.patch("tracekit.signer.pipeline.now_ts", return_value=stamp(60)):
+                signer.sweep(time.monotonic() + 3601)
+
+        def inspect(signer, ident):
+            from tracekit.why.signed import vault_content
+            client = types.SimpleNamespace(content_get=lambda req: signer.call(ident, "content_get", req))
+
+            def content(run_id, records):
+                return {seq: body for seq, body, opened in
+                        vault_content(client, records, "tracekit report") if opened}
+
+            return weekly.build({"data_dir": d, "policy": policy}, time.time() - 86400,
+                                cutoff, content=content, data=True, data_content=True)
+
+        rep = _write_store(d, setup, policy=policy, dev_content=True, grace_s=3600,
+                           inspect_fn=inspect)
+        page = " ".join(weekly.data_text(rep).split())
+        self.assertIn("late-request.example (asked, no result)", page)
+        self.assertNotIn("late-request.example (asked, approved; its retry is outside what was checked)", page)
+        self.assertNotIn("unanswered: never ran", page)
+
+    def test_final_without_matrix_says_coverage_was_not_recorded(self):
+        key = ("default", "imported")
+        row = weekly._data_report(
+            [(key, "codex", "person", [v2rec(1, "run.final", {})])], {}, False)["runs"][0]
+        rep = _rep(runs=[{"run_id": "imported", "verdict": "verified",
+                          "state": "final", "agent": "codex"}])
+        rep["data"] = {"content_read": False, "runs": [row], "not_listed": []}
+        self.assertIn("coverage was not recorded when this run was finalized",
+                      " ".join(weekly.data_text(rep).split()))
+
+    def test_held_read_and_retry_add_only_one_content_access_record(self):
+        d = tmpdir(self)
+        policy = os.path.join(d, "policy.yaml")
+        with open(policy, "w", encoding="utf-8") as f:
+            f.write("""description: report data retry test
+tools: {Read: fs}
+ask:
+  - {id: T-READ, tool: Read, pattern: '^', reason: reading}
+""")
+        identity = CallerIdentity("uid", str(os.getuid()), True)
+        with contextlib.closing(svc.SignerService(
+                d, policy=svc.load_policy(policy), grace_s=0,
+                approvals={"self_approval": "allow"},
+                **svc.dev_content())) as signer:
+            def rpc(method, fields):
+                return signer.call(identity, method, {
+                    "request_id": os.urandom(8).hex(), **fields})
+
+            registered = rpc("register_run", {"agent": {"name": "codex"}})
+            run = {"run_id": registered["run_id"],
+                   "run_token": registered["run_token"]}
+            args = {"file_path": "src/client.py"}
+            rpc("decide", {**run, "stream": "hook", "client_seq": 0,
+                            "tool_call_id": "held", "tool": "Read",
+                            "args": args, "args_source": "parsed"})
+            aid = rpc("approval_request", {
+                **run, "tool_call_id": "held"})["approval_id"]
+            rpc("approval_decide", {"approval_id": aid,
+                                     "decision": "approve"})
+            retry = rpc("decide", {
+                **run, "stream": "hook", "client_seq": 1,
+                "tool_call_id": "retry", "tool": "Read",
+                "args": args, "args_source": "parsed"})
+            rpc("approval_request", {**run, "tool_call_id": "retry"})
+            consumed = rpc("approval_consume", {
+                **run, "tool_call_id": "retry", "tool": "Read",
+                "args_source": "raw",
+                "args": json.dumps(args, separators=(",", ":")),
+                "approval_id_hint": aid})
+            self.assertTrue(consumed["ok"], consumed)
+            rpc("complete", {
+                **run, "stream": "hook", "client_seq": 2,
+                "tool_call_id": "retry", "status": "ok",
+                "decision_id": retry["decision_id"],
+                "args_digest": canon.event_hash({"tool": "Read",
+                                                   "args": args})})
+            rpc("close_run", run)
+            signer.sweep(time.monotonic() + 1)
+            signer.checkpoint()
+
+            from tracekit.why.signed import vault_content
+            client = types.SimpleNamespace(
+                content_get=lambda req: signer.call(identity,
+                                                    "content_get", req))
+
+            def content(run_id, records):
+                return {seq: body for seq, body, opened in vault_content(
+                    client, records, "tracekit report", chunk=1) if opened}
+
+            weekly.build({"data_dir": d}, time.time() - 86400,
+                         time.time() + 60, content=content, data=True,
+                         data_content=True)
+            accessed = [x for x in signer.log.storage.iter_range(
+                0, sys.maxsize) if x["event"]["type"] == "content.accessed"]
+            self.assertEqual(len(accessed), 1)
+
+    def test_no_runs_and_a_failed_run_have_no_data_rows(self):
+        d = tmpdir(self)
+        _write_store(d, lambda signer, rpc: None)
+        empty = weekly.build({"data_dir": d}, time.time() - 86400, time.time() + 60, data=True)
+        self.assertEqual(empty["data"], {"content_read": False, "runs": [], "not_listed": []})
+
+        def setup(signer, rpc):
+            registered = rpc("register_run", {"agent": {"name": "tamper-me"}})
+            run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+            rpc("decide", {**run, "stream": "hook", "client_seq": 0, "tool_call_id": "read", "tool": "Read",
+                           "args": {"file_path": "must-not-list"}, "args_source": "parsed"})
+            rpc("close_run", run)
+
+        d2 = tmpdir(self)
+        _write_store(d2, setup)
+        _tamper_run_starts(d2, {"tamper-me"})
+        failed = weekly.build({"data_dir": d2}, time.time() - 86400, time.time() + 60, data=True)
+        self.assertEqual(failed["data"]["runs"], [])
+        self.assertEqual(failed["data"]["not_listed"], [failed["runs"][0]["run_id"]])
+        self.assertNotIn("must-not-list", weekly.data_text(failed))
 
 
 class SecurityStore(unittest.TestCase):
