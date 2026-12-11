@@ -624,9 +624,10 @@ class WeeklyReport(unittest.TestCase):
         page = weekly.text(unreadable, data_dir=self.cfg["data_dir"], work_content=True)
         self.assertIn("shell calls not readable: 2 (their arguments could not be read)", page)
 
-    def edit(self, pick, **fields):
+    def edit(self, pick, rehash=False, **fields):
         """With the signer stopped, set `fields` in the event of each record `pick(event)` chooses and keep its stored
-        hash, as the agent's own user can in dev mode; the seqs of the records edited."""
+        hash (or, with `rehash`, set it to the new event's), as the agent's own user can in dev mode; the seqs of the
+        records edited."""
         self.service.close()
         path = os.path.join(self.cfg["data_dir"], "store", "records.jsonl")
         with open(path, encoding="utf-8") as f:
@@ -636,6 +637,8 @@ class WeeklyReport(unittest.TestCase):
             rec = json.loads(line)
             if pick(rec["event"]):
                 rec["event"].update(fields)
+                if rehash:
+                    rec["hash"] = canon.event_hash(rec["event"])
                 lines[i] = json.dumps(rec, separators=(",", ":"))
                 seqs.append(i)
         with open(path, "w", encoding="utf-8") as f:
@@ -1036,6 +1039,26 @@ class WeeklyReport(unittest.TestCase):
         self.assertIn(f"  FAILED   run {self.before} (claude-code): record {i} {weekly.EDITED}\n", out)
         self.assertIn("tracekit report: the store has an edited record, so commands aren't shown; "
                       "run `tracekit signer fsck` to see it\n", err)
+        self.assertNotIn("Traceback", err)
+
+    def test_content_on_a_store_whose_record_was_edited_and_rehashed_reads_and_signs_nothing(self):
+        """The edit's hash is rewritten too, so every record matches its own hash and only the signer's checkpoint
+        still disagrees: the check against it stops the read before a signer is opened over the store."""
+        [i] = self.edit(lambda e: (e["run_id"], e["type"]) == (self.before, "run.final"), rehash=True,
+                        ts="2001-01-01T00:00:00.000000Z")
+        data = self.cfg["data_dir"]
+
+        def state():
+            return {os.path.join(d, n): pathlib.Path(d, n).read_bytes() for d, _, names in os.walk(data) for n in names}
+        before = state()
+        self.assertLess(i, max(int(n.split(".")[0]) for n in os.listdir(os.path.join(data, "store", "snapshots"))) - 1)
+        code, out, err = self.command("--content")
+        self.assertEqual(state(), before)   # no content.accessed, no snapshot, no checkpoint, lock and witnessed.json too
+        self.assertEqual(code, 1)
+        self.assertIn("\nIntegrity: the store FAILED; ", out)
+        line = ("tracekit report: the store failed its check (its records' hashes don't make the root of the signer's "
+                "checkpoint: a record's hash was rewritten), so commands aren't shown; run `tracekit signer fsck` to see it\n")
+        self.assertEqual(err.count(line), 1)
         self.assertNotIn("Traceback", err)
 
     def test_build_reads_no_content_from_a_store_that_fails_its_check(self):
@@ -2176,6 +2199,7 @@ class DataPage(unittest.TestCase):
         content = mock.Mock()
         with mock.patch.object(weekly, "store_config",
                                return_value={"data_dir": "/data"}), \
+                mock.patch.object(weekly.view, "content_allowed", return_value=True), \
                 mock.patch.object(weekly.view, "store_content_source",
                                   return_value=content), \
                 mock.patch.object(weekly, "build", return_value=rep) as build, \
@@ -2212,6 +2236,7 @@ class DataPage(unittest.TestCase):
         out, text_out = io.StringIO(), io.StringIO()
         with mock.patch.object(weekly, "store_config",
                                return_value={"data_dir": "/data"}), \
+                mock.patch.object(weekly.view, "content_allowed", return_value=True), \
                 mock.patch.object(weekly.view, "store_content_source",
                                   return_value=None), \
                 mock.patch.object(weekly, "build", side_effect=built) as build, \
@@ -2220,6 +2245,7 @@ class DataPage(unittest.TestCase):
                 "--data-dir", "/data", "--data", "--content", "--json"]), 0)
         with mock.patch.object(weekly, "store_config",
                                return_value={"data_dir": "/data"}), \
+                mock.patch.object(weekly.view, "content_allowed", return_value=True), \
                 mock.patch.object(weekly.view, "store_content_source",
                                   return_value=None), \
                 mock.patch.object(weekly, "build", side_effect=built), \

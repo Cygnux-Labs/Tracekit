@@ -1264,17 +1264,41 @@ def dev_content_source(purpose="tracekit view", connect=None, say=None, chunk=No
     return read
 
 
-def content_allowed(cfg):
-    """False, and why on stderr, when the store has an edited record (the check tracekit report makes): no signer is
-    opened over it, since a read could sign a content.accessed onto it."""
+def require_signer_store(data_dir):
+    """ValueError unless `data_dir` holds a signer store: checked before any reader or signer opens it."""
+    from .signer import service as svc
+    if not os.path.isfile(os.path.join(svc.data_dir_at(data_dir), "log.vkey")):
+        raise ValueError(f"{data_dir} has no log.vkey yet: start the signer once")
+
+
+def content_allowed(cfg, purpose="tracekit view", log_vkey=None):
+    """False, and why on stderr, when the store fails the check tracekit report makes (a record edited, or the records'
+    hashes not making the root of the signer's newest checkpoint): no signer is opened over it, since a read could
+    sign a content.accessed onto it. ValueError where `cfg`'s data dir is no signer store."""
     from . import report   # report imports this module
-    r = reader(cfg)
+    require_signer_store(cfg["data_dir"])
+    vkeys, _ = store_trust(cfg, log_vkey)
+    r, size, root, problem, edited = None, 0, None, None, {}
     try:
-        problem, edited, _, _ = report._check_store(r, 0, None)
+        r = reader(cfg)
+        cp = r.checkpoint_latest()
+        if cp and cp[0] > r.tree.size:   # a checkpoint written while it opened: read again, as verify_store
+            r.close()
+            r = reader(cfg)
+        if cp:
+            try:
+                _, size, root, _ = checkpoint.open_note(cp[1], vkeys)
+            except checkpoint.NoteError as e:
+                problem = f"its newest checkpoint doesn't verify against the log key it pins ({e})"
+        if not problem:
+            problem, edited, _, _ = report._check_store(r, size, root)
+    except StorageCorrupt as e:   # the store won't open or read: said like any other failed check, not a traceback
+        problem = str(e).split("; run ")[0]
     finally:
-        r.close()
+        if r:
+            r.close()
     if problem or edited:
-        print(f"tracekit view: {report.no_content(problem, edited)}", file=sys.stderr)
+        print(f"{purpose}: {report.no_content(problem, edited)}", file=sys.stderr)
     return not (problem or edited)
 
 
@@ -1286,8 +1310,7 @@ def store_content_source(data_dir, purpose="tracekit view", hint=None):
     sockets. ValueError, with nothing written, where `data_dir` is no signer store: opening a signer there would create
     a new one, so a mistyped path would read as an empty store with its own key."""
     from .signer import service as svc
-    if not os.path.isfile(os.path.join(svc.data_dir_at(data_dir), "log.vkey")):
-        raise ValueError(f"{data_dir} has no log.vkey yet: start the signer once")
+    require_signer_store(data_dir)
     if not hasattr(socket, "AF_UNIX"):   # lean: the dev signer's TCP endpoint (tcp_dev) is not wired here; add it for Windows
         return None
     from .transport import answering_hello, hello
@@ -2460,7 +2483,8 @@ def main(argv=None):
             feed = None if runs or alone else StoreFeed(cfg, a.log_vkey, mirror,
                                                         dev_content_source() if dev else
                                                         store_content_source(cfg["data_dir"])
-                                                        if a.content and a.data_dir and content_allowed(cfg) else None,
+                                                        if a.content and a.data_dir and content_allowed(cfg, log_vkey=a.log_vkey)
+                                                        else None,
                                                         dev_analysis() if dev else None, signer)
             if feed:   # FLEET: the verified runs' summaries
                 feed.fleet = fleet.Page(feed, prices, a.prices and os.path.basename(a.prices))

@@ -2083,19 +2083,6 @@ def store_config(config, data_dir):
     return load_config(config) if config else {"data_dir": data_dir or dev_data_dir(create=False)}
 
 
-def lazy_content(data_dir):
-    """view.store_content_source over `data_dir`, opened at the first read: build() reads none from a store that fails
-    its check, and opening the signer first could sign onto it."""
-    src = []
-
-    def read(run_id, records):
-        if not src:
-            src.append(view.store_content_source(data_dir, "tracekit report"))
-        return src[0](run_id, records) if src[0] else {}
-    read.close = lambda: src and src[0] and src[0].close()
-    return read
-
-
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="tracekit report", description="what the agents did in a window, on one page, "
                                  "from the v2 signer's store (read as tracekit view reads it, while the signer runs): "
@@ -2143,12 +2130,18 @@ def main(argv=None):
     try:
         cfg = store_config(a.config, a.data_dir)
         dev, notes = not (a.config or a.data_dir), []
-        content = None if a.share or a.security or a.data and not a.content else \
-            view.dev_content_source("tracekit report", running, notes.append) if dev else \
-            lazy_content(a.data_dir) if a.content else None
+        content, allowed = None, True
+        if not (a.share or a.security or a.data and not a.content):
+            if dev:
+                content = view.dev_content_source("tracekit report", running, notes.append)
+            elif a.content:
+                # lean: --data-dir --content hashes the store twice (here, then in verify_store); reuse the result in
+                # verify_store if --content on large stores gets slow
+                allowed = view.content_allowed(cfg, "tracekit report", a.log_vkey)
+                content = allowed and view.store_content_source(a.data_dir, "tracekit report") or None
         if a.content and a.data and content is None:
-            notes.append("content was requested, but its source could not be opened; "
-                         "their arguments could not be read")
+            why = "its source could not be opened" if allowed else "the store failed its check"
+            notes.append(f"content was requested, but {why}; their arguments could not be read")
         rep = build(cfg, a.since, time.time() if a.until is None else a.until,
                     # --share shows no call, so it reads none: each read is a signed content.accessed record
                     tenant=a.tenant, log_vkey=a.log_vkey, content=content,

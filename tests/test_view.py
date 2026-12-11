@@ -3782,10 +3782,11 @@ class ContentNeedsAStore(unittest.TestCase):
     """`--content` opened a signer over --data-dir before anything checked it, and a signer creates a store where there
     is none: a mistyped path got a new store with its own key and read as an empty one (#1421)."""
 
-    def commands(self):
+    def commands(self, *extra):
         from tracekit import cli
-        return (("tracekit report", lambda d: cli.main(["report", "--data-dir", d, "--content"])),
-                ("tracekit view", lambda d: view.main(["--data-dir", d, "--content"])))
+        return (("tracekit report", lambda d: cli.main(["report", "--data-dir", d, "--content", *extra])),
+                ("tracekit view", lambda d: view.main(["--data-dir", d, "--content", *extra])),
+                ("tracekit diff", lambda d: cli.main(["diff", "run-a", "run-b", "--data-dir", d, "--content", *extra])))
 
     def run_command(self, main, d):
         err = io.StringIO()
@@ -3808,6 +3809,18 @@ class ContentNeedsAStore(unittest.TestCase):
         empty = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, empty, True)
         for purpose, main in self.commands():
+            with self.subTest(purpose):
+                self.assertEqual(self.run_command(main, empty),
+                                 (1, f"{purpose}: {empty} has no log.vkey yet: start the signer once"))
+                self.assertEqual(os.listdir(empty), [])
+
+    def test_a_pinned_log_vkey_does_not_skip_the_folder_check(self):
+        """With --log-vkey nothing reads the folder's own log.vkey, so only the folder check refuses an empty one."""
+        import tempfile
+        empty = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, empty, True)
+        pin = checkpoint.vkey("tracekit.local/pinned", checkpoint.ED25519, bytes(32))
+        for purpose, main in self.commands("--log-vkey", pin):
             with self.subTest(purpose):
                 self.assertEqual(self.run_command(main, empty),
                                  (1, f"{purpose}: {empty} has no log.vkey yet: start the signer once"))
@@ -3858,13 +3871,16 @@ class DemoStoreContent(unittest.TestCase):
         self.addCleanup(shutil.rmtree, os.path.dirname(data), True)
         return data
 
-    def edit_record(self, data, seq):
-        """Set the ts of record `seq` of the store, keeping its hash: the record no longer matches it."""
+    def edit_record(self, data, seq, rehash=False):
+        """Set the ts of record `seq` of the store, keeping its hash (the record no longer matches it) or, with
+        `rehash`, setting the hash to the new event's (the record matches, the signer's checkpoint doesn't)."""
         path = os.path.join(data, "store", "records.jsonl")
         with open(path, encoding="utf-8") as f:
             lines = f.read().splitlines()
         rec = json.loads(lines[seq])
         rec["event"]["ts"] = "2001-01-01T00:00:00.000000Z"
+        if rehash:
+            rec["hash"] = canon_hash(rec["event"])
         lines[seq] = json.dumps(rec, separators=(",", ":"))
         with open(path, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
@@ -3905,26 +3921,36 @@ class DemoStoreContent(unittest.TestCase):
         with open(os.path.join(data, "store", "records.jsonl"), encoding="utf-8") as f:
             self.assertNotIn("content.accessed", f.read())
 
+    def served_after_an_edit_before_its_snapshot(self, rehash):
+        """The stderr of `tracekit view --data-dir --content` over a demo store whose record 12 was edited: no signer
+        is opened over it, and no file of the data dir (lock and witnessed.json too) is touched."""
+        data = self.kept_demo_store()
+        self.edit_record(data, 12, rehash)
+        newest = max(int(n.split(".")[0]) for n in os.listdir(os.path.join(data, "store", "snapshots")))
+        self.assertLess(12, newest - 1)   # the replay doesn't reach the edit
+        def whole():
+            return {os.path.join(d, n): pathlib.Path(d, n).read_bytes() for d, _, names in os.walk(data) for n in names}
+        before = whole()
+        code, err, source = self.serve_content(data)
+        self.assertEqual(code, 0)
+        source.assert_not_called()
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(whole(), before)
+        return err
+
     def test_a_store_with_an_edited_record_before_its_snapshot_is_never_opened_by_a_signer(self):
         """The signer's replay starts from the newest snapshot and re-checks only its last record: an edit before that
         wasn't seen, so `--content` read the commands of the runs that verify and signed a content.accessed for each
         onto a store with an edited record. The viewer checks the store once at startup and opens no signer."""
-        data = self.kept_demo_store()
-        store = os.path.join(data, "store")
-        self.edit_record(data, 12)
-
-        def state():
-            return ([pathlib.Path(store, n).read_bytes() for n in ("records.jsonl", "checkpoint.note")],
-                    sorted(os.listdir(os.path.join(store, "snapshots"))))
-        before = state()
-        self.assertLess(12, max(int(n.split(".")[0]) for n in before[1]) - 1)   # the replay doesn't reach the edit
-        code, err, source = self.serve_content(data)
-        self.assertEqual(code, 0)
-        source.assert_not_called()
         self.assertIn("tracekit view: the store has an edited record, so commands aren't shown; "
-                      "run `tracekit signer fsck` to see it\n", err)
-        self.assertNotIn("Traceback", err)
-        self.assertEqual(state(), before)   # no content.accessed, no snapshot, no checkpoint
+                      "run `tracekit signer fsck` to see it\n", self.served_after_an_edit_before_its_snapshot(False))
+
+    def test_a_store_whose_record_was_edited_and_rehashed_is_never_opened_by_a_signer(self):
+        """The edit's hash is rewritten too: every record matches its own hash, and only the records' hashes against
+        the signer's newest checkpoint give it away, the check `tracekit report` makes."""
+        err = self.served_after_an_edit_before_its_snapshot(True)
+        self.assertIn("tracekit view: the store failed its check (", err)
+        self.assertIn("so commands aren't shown; run `tracekit signer fsck` to see it\n", err)
 
     def test_a_store_whose_signer_runs_still_reads_through_it_with_content(self):
         """The store check doesn't stand in the way of a store whose own signer is running: it has a log.vkey, so

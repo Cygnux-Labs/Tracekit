@@ -754,6 +754,7 @@ def main(argv=None):
             if dev:
                 open_content = lambda: view.dev_content_source("tracekit diff", report.running, notes.append)  # noqa: E731
             else:
+                view.require_signer_store(a.data_dir)
                 hint = f"tracekit diff {shlex.quote(a.run_a)} {shlex.quote(a.run_b)} --content"
                 open_content = lambda: view.store_content_source(a.data_dir, "tracekit diff", hint=hint)  # noqa: E731
         res = build(
