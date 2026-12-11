@@ -161,7 +161,7 @@ def read_safe_summary(summary_path: str, workspace: str) -> str:
     except OSError as exc:
         raise ValueError(f"summary {summary_path}: could not read file ({exc.strerror or exc})") from None
     truncated = len(data) > MAX_SUMMARY_BYTES
-    text = data[:MAX_SUMMARY_BYTES].decode("utf-8", errors="replace")
+    text = data[:MAX_SUMMARY_BYTES].decode("utf-8-sig", errors="replace")
     text = text.replace("\r\n", "\n").replace("\r", "\n")
 
     # Strip leading blank lines and any tracekit HTML comment markers so the proof's own
