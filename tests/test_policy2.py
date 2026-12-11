@@ -2429,6 +2429,24 @@ class Shell(unittest.TestCase):
             tk = engine._tracekit(p_ws, lambda *a: False, [0])
             self.assertTrue(any("$HOME/demo" in s for s in tk), repr(ws))
 
+    def test_a_fold_abort_inside_a_function_body_decides_the_line_unfolded(self):
+        """A function body is read by a parser with a copy of the line's state; a fold it finds unsafe there (a
+        substitution in a loop) raised an abort whose marks stayed on the copy, so the line was decided on no
+        commands and `rm -rf ~` after it was allowed."""
+        ten = "m10 m11 m12 m13 m14 m15 m16 m17 m18 m19"
+        for cmd in (f"for x in {ten}; do f() {{ echo `id`; }}; f; done; rm -rf ~",
+                    f"f() {{ for x in {ten}; do echo `id`; done; }}; f; rm -rf ~",
+                    f"for x in {ten}; do f() {{ echo `id`; }}; f; done; git push --force origin main"):
+            p = shell.analyse(cmd, fold=True)
+            self.assertTrue(p[5]["folded"] and p[5]["fold_unsafe"], cmd)
+            for name in ("dev", "coding", "server-core"):
+                for backend in BACKENDS:
+                    with self.subTest(cmd=cmd, pack=name, backend=backend):
+                        e = Engine(pc.build(os.path.join(PACKS, f"{name}.yaml"))[0], backend)
+                        got = e.decide("Bash", {"command": cmd})
+                        self.assertEqual(got["verdict"], "deny")
+                        self.assertEqual(got["rule_ids"], e.decide("Bash", {"command": cmd}, _fold=False)["rule_ids"])
+
     def test_fold_reserved_covers_policy2_literals(self):
         """Every digit-bearing literal token in tracekit/policy2/*.py and grammars/*.json must stay in _FOLD_RESERVED."""
         policy2_dir = os.path.dirname(shell.__file__)
