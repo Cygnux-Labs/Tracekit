@@ -33,6 +33,7 @@ import threading
 import time
 
 from . import lessons
+from . import usage as token_usage
 from .audit import _entry_time, _iter_transcripts, _safe_open
 from .hook import transcript_entries
 from .signer.service import _escaped
@@ -369,9 +370,9 @@ def read_codex_sessions(root, since):
     in every subagent's file, so keying on that would merge them), each step a token_usage_record (confirmed from real
     sessions: payload.usage carries input_tokens, cached_input_tokens, cache_write_input_tokens and output_tokens,
     the reasoning included; input_tokens already counts the cached and written ones, so a step's own input is the
-    rest). The model is the file's last turn_context. A usage record names no cache lifetime, so its writes are `w`
-    (priced at the API's default write), and no call ids are read yet, nor request latencies, so a Codex agent keeps no
-    call and the holds tip covers none of them."""
+    rest: usage.from_codex maps it, as the hook signs it). The model is the file's last turn_context. A usage record
+    names no cache lifetime, so its writes are `w` (priced at the API's default write), and no call ids are read yet,
+    nor request latencies, so a Codex agent keeps no call and the holds tip covers none of them."""
     agents, unreadable, files = {}, [], 0
     if not root or not os.path.isdir(root):
         return agents, files, unreadable
@@ -410,11 +411,11 @@ def read_codex_sessions(root, since):
                             continue
                         seen.add(rid)
                     s = _step(at.timestamp(), rid if isinstance(rid, str) else None, model, "codex")
-                    s["in"] = max(0, (_int(u.get("input_tokens")) or 0) - (_int(u.get("cached_input_tokens")) or 0)
-                                   - (_int(u.get("cache_write_input_tokens")) or 0))
-                    s["out"] = max(s["out"], _int(u.get("output_tokens")) or 0)
-                    s["cr"] = max(s["cr"], _int(u.get("cached_input_tokens")) or 0)
-                    s["w"] = max(s["w"], _int(u.get("cache_write_input_tokens")) or 0)
+                    c = token_usage.from_codex(u) or {}   # what the hook signs; an empty record is still a zero step
+                    s["in"] = c.get("input_tokens") or 0
+                    s["out"] = max(s["out"], c.get("output_tokens") or 0)
+                    s["cr"] = max(s["cr"], c.get("cache_read_tokens") or 0)
+                    s["w"] = max(s["w"], c.get("cache_write_tokens") or 0)
                     mine.append(s)
         except OSError as x:
             unreadable.append({"path": path, "error": f"cannot read: {x}"})
