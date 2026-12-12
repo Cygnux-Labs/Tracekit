@@ -738,6 +738,11 @@ ask:
     # a .pth file written directly into a site-packages or dist-packages folder: Python's site module reads
     # every one at each interpreter start and runs its import lines, so it isn't a model weights file
     pattern: '(?:^|[/\\])(?:[Ss][Ii][Tt][Ee]|[Dd][Ii][Ss][Tt])-[Pp][Aa][Cc][Kk][Aa][Gg][Ee][Ss][/\\](?:[^/\\]*\.pth|sitecustomize\.py|usercustomize\.py)$'
+    # a site-packages or dist-packages under a temporary root (/tmp/, /var/tmp/, /var/folders/ with or without
+    # /private, a drive's \Users\<name>\AppData\Local\Temp\) is a scratch venv's, not one a person's Python runs;
+    # no folder on the way may be . or .. (/tmp/../home/… stays held)
+    # lean: $TMPDIR, %TEMP% and a repository's .venv stay held (a variable isn't resolved; the venv may be the person's)
+    unless: '^(?:/tmp/|/var/tmp/|(?:/private)?/var/folders/|[A-Za-z]:[/\\][Uu][Ss][Ee][Rr][Ss][/\\](?:[^/\\.][^/\\]*|\.[^/\\.][^/\\]*|\.\.[^/\\]+)[/\\][Aa][Pp][Pp][Dd][Aa][Tt][Aa][/\\][Ll][Oo][Cc][Aa][Ll][/\\][Tt][Ee][Mm][Pp][/\\])(?:(?:[^/\\.][^/\\]*|\.[^/\\.][^/\\]*|\.\.[^/\\]+)[/\\])*(?:[Ss][Ii][Tt][Ee]|[Dd][Ii][Ss][Tt])-[Pp][Aa][Cc][Kk][Aa][Gg][Ee][Ss][/\\][^/\\]*$'
     reason: writing a Python .pth file, which runs at every Python start
     remedy: Have a person approve the held call.
     rationale: A .pth file in site-packages or dist-packages runs at every Python start, so a person confirms the write.
@@ -747,6 +752,8 @@ ask:
     # each file a command writes (redirections, cp, mv, tee …), as TK-D008 reads them, directly in a
     # site-packages or dist-packages folder and ending in .pth; TK-A067's shell twin
     pattern: '^WRITE_TARGET:(?:[\w\W]*?[/\\])?(?:[Ss][Ii][Tt][Ee]|[Dd][Ii][Ss][Tt])-[Pp][Aa][Cc][Kk][Aa][Gg][Ee][Ss][/\\](?:[^/\\]*\.pth|sitecustomize\.py|usercustomize\.py)$'
+    # a temporary root's, as TK-A067's unless reads one
+    unless: '^WRITE_TARGET:(?:/tmp/|/var/tmp/|(?:/private)?/var/folders/|[A-Za-z]:[/\\][Uu][Ss][Ee][Rr][Ss][/\\](?:[^/\\.][^/\\]*|\.[^/\\.][^/\\]*|\.\.[^/\\]+)[/\\][Aa][Pp][Pp][Dd][Aa][Tt][Aa][/\\][Ll][Oo][Cc][Aa][Ll][/\\][Tt][Ee][Mm][Pp][/\\])(?:(?:[^/\\.][^/\\]*|\.[^/\\.][^/\\]*|\.\.[^/\\]+)[/\\])*(?:[Ss][Ii][Tt][Ee]|[Dd][Ii][Ss][Tt])-[Pp][Aa][Cc][Kk][Aa][Gg][Ee][Ss][/\\][^/\\]*$'
     reason: writing a Python .pth file, which runs at every Python start
     remedy: Have a person approve the held call.
     rationale: A .pth file in site-packages or dist-packages runs at every Python start, so a person confirms the write.
