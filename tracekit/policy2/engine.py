@@ -22,7 +22,8 @@ from .. import privacy
 from . import classes, grammar, shell, source as source_reader
 from .lazyre import re
 from .compile import (APPROVER_RULES, BOUND_TYPES, CLASSES, LABELS_FIELD, RUN_LABELS, SECTIONS, anycase, canonical,
-                      labels_subject, literals, policy_hash, prefixes, requirements, subject_labels, translate)
+                      generated, labels_subject, literals, policy_hash, prefixes, requirements, subject_labels,
+                      translate)
 
 MAX_SUBJECT = source_reader.MAX_SUBJECT   # bytes of UTF-8; a longer subject is never cut or windowed, and the reader resolves no literal longer
 # a space inside one argv word, in the argv subject a rule also reads (_subjects): rules match argv joined by spaces,
@@ -1723,14 +1724,16 @@ def _after_lazy_any(part):
     return None
 
 
+@generated(3)
 def _search_parts(pattern):
     """The parts a search of a checked pattern is made of, each with a prefilter (compile.literals): (a top-level
-    alternative, the alternatives of its group after a lazy any, or None), for two or more parts or a group; else None."""
+    alternative, the alternatives of its group after a lazy any, or None), for two or more parts or a group; else None.
+    Tuples, read never changed: a generated table's are shared."""
     parts = []
     for a in _alternatives(pattern) or [pattern]:
         more = _after_lazy_any(a)
-        parts.append((a, more if more and all(map(literals, more)) else None))
-    return parts if (len(parts) > 1 or parts[0][1]) and all(literals(a) for a, _ in parts) else None
+        parts.append((a, tuple(more) if more and all(map(literals, more)) else None))
+    return tuple(parts) if (len(parts) > 1 or parts[0][1]) and all(literals(a) for a, _ in parts) else None
 
 
 def _finer(req, lits):
