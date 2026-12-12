@@ -4084,7 +4084,7 @@ class ApproveThenRetry(unittest.TestCase):
         self.assertEqual(expired["calls"], [['["r1","c1"]', True, "EXPIRED"],
                                             ['["r1","c2"]', True, "EXPIRED · RAN ANYWAY"]])
         self.assertEqual(expired["perm"], [["c2", "EXPIRED · RAN ANYWAY"], ["c1", "EXPIRED"]])
-        self.assertEqual(expired["sentence"], "Verified. 2 calls: 1 ran, 0 blocked, 2 held (2 expired).")
+        self.assertEqual(expired["sentence"], "Verified. 2 calls: 1 ran (1 after a hold: 1 expired), 0 blocked, 1 held (1 expired).")
 
     def test_a_retry_with_the_held_calls_own_id_is_that_call_on_every_view(self):
         """LangGraph's retry reuses the held call's id and its consume names no held call: the tape opened a second call

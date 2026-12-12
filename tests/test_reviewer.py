@@ -4,9 +4,7 @@ approvals: the signer's approval summaries, the Slack bridge, the viewer's appro
 import itertools
 import json
 import os
-import re
 import shutil
-import subprocess
 import threading
 import unittest
 from unittest import mock
@@ -14,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import test_agent_approvers as aa
 import test_signer_service as ts
+from test_view import page_js
 from tracekit import reviewer, slack_approvals, view
 from tracekit.sdk.client import RunHandle, SignerUnavailable
 from tracekit.signer.rpc_schema import REQUESTS, RESPONSES, RPCError, validate
@@ -507,13 +506,7 @@ class TestAgentLabels(Case):
         tr = view.Translator()
         call = {"approvals": [x for r in ts.records(self.dir) for x in tr.feed(r)
                               if (x.get("v2") or {}).get("approval") and x["v2"]["tool_use_id"] == "tc-1"]}
-        with open(view.observe.UI, encoding="utf-8") as f:
-            page = f.read()
-        # lastAnswer reads the ANSWER map of answer kinds, defined just before it
-        helper = (re.search(r"^\s*(const ANSWER = \{.*?\};)$", page, re.M | re.S).group(1) + "\n"
-                  + re.search(r"^\s*(const lastAnswer = .*;)$", page, re.M).group(1))
-        out = subprocess.run(["node", "-e", f"{helper} process.stdout.write(String(lastAnswer({json.dumps(call)})))"],
-                             capture_output=True, text=True, check=True).stdout
+        out = page_js(["ANSWER", "lastAnswer"], f"process.stdout.write(String(lastAnswer({json.dumps(call)})))")
         self.assertEqual(out, "revoked")
 
 
