@@ -632,15 +632,15 @@ PACKS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "packs")
 # (issue 769). An edited installed pack, a copy elsewhere, a user pack or one extending a bundled pack is linted.
 RELEASED = {
     "browser.yaml": "sha256:d5a4054654ebff3680c3840fcaea5c6842748137e7dd28444d3f212aff53a934",
-    "coding.yaml": "sha256:ef2efbc15c91240d83aca00b27e5af62225369b155a4fe6d8925383c6f3ca5e4",
-    "dev.yaml": "sha256:d4bd2a3f71d970a2da132b98d3c9fa7c16a6525ad4343699ed72ccf6a620d950",
+    "coding.yaml": "sha256:b9f2834a292b25d615bbcd854f9be3d4dff1d9e2ae6a245d0a674c72d9435793",
+    "dev.yaml": "sha256:102563510109f1757c3763349967bc150aeb1b3ff823600080e5ae2a33c33ccc",
     "server-cloud.yaml": "sha256:eec297914f50b4983ee815b86a951bf52f2eeb0f7572b4433a670f73ca31ae0b",
     "server-comms.yaml": "sha256:a2aec58f79bc3682290943b0ce818df9d2b02948610849a2669e1b2fc89cc9e1",
-    "server-core.yaml": "sha256:23ef0dc69b5b9de28fd739d46985cae33e7814992871b1c44543d9188706f431",
+    "server-core.yaml": "sha256:8ab4154354cb3abb9d3d58ac2c2960d88b11c48193c5e6037a871fa349c3ab7c",
     "server-data.yaml": "sha256:445e1333f93fb3e5837b670e8778bbf59eccc0e8de1a14d65b87e45f9f58271f",
     "server-net.yaml": "sha256:721dd1cffea3fbaa24b2b481b028c5c2e1de523aa260b5513c800c96527bdf88",
-    "server.yaml": "sha256:59476039f55deba5d18f5bceb7b4efec29bad471dc4e522ec5678776c6c24889",
-    "strict.yaml": "sha256:e59185d6cfd6baeba83ff1f42009a03f6741878068595db05e9c42ee6de3fe5c",
+    "server.yaml": "sha256:697b0184a4412c19caef9336e669c98538cc7f69f36a79b6e83c897ca71e146f",
+    "strict.yaml": "sha256:0326d19160915602769e156471999eea09c80035d8fb97d0acdaa7234bff16d0",
 }
 
 
