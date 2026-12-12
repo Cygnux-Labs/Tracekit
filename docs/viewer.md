@@ -79,6 +79,11 @@ computer's setting), light or dark, kept in this browser. The browser tab's titl
 The address bar follows what is open (`#run=…&view=graph&seq=42`, `#page=permissions`), so a link opens the same run,
 view and record, and Back and Forward step through what you opened. Links from before keep working: `#run=…` opens the
 run's page, and the old view names (`view=timeline` is CALLS with the why log's events) map to the new places.
+`tracekit view --run ID` (`--dev`, `--config` or `--data-dir`, as `tracekit view` takes them) prints the link that ends
+with `#run=ID`; an id the signer wouldn't take (1 to 128 letters, digits, `.`, `_`, `:` or `-`) is refused, and it
+doesn't go with `--approval`. As always, the printed link carries the viewer's token (none with `$TRACEKIT_VIEW_TOKEN`):
+to point someone else at a run, give them the command, not the link. A run the page doesn't list yet when it loads (on
+start the viewer checks the store's runs one at a time, newest first) opens DESK: open it from RUNS.
 `#approval=apr-…` opens the call that approval held, on its run's page; `tracekit view --approval apr-…` prints the
 link that ends with it (`tracekit approvals show` names that command). A held call whose records the page doesn't
 have yet (it shows the newest ones) opens nothing: open its run from RUNS. `#call=<run>:N` (a notice's link, which has no `&` for an app to escape) opens one call: `N` is its place in the run (the `run_seq` of its record), and the page writes the same number as you click. The older `#run=…&seq=N`, and its `&amp;seq=N` form, open the same call. These are the
