@@ -8,6 +8,7 @@ also split over lines. Booleans are YAML 1.1's, as PyYAML reads them: true/false
 Numbers too: `_` between digits, 0b, 0x and 0 (octal) prefixes, base 60 (1:30), .inf and .nan, and an exponent only
 with its sign (1.5e+3 is a float, 1.5e3 a string).
 A plain key stays a string (PyYAML makes `on:` the key True): a tool named `on` in a `tools:` map stays `on`.
+A leading byte order mark is skipped, as PyYAML skips it.
 Not supported (rejected, not guessed): anchors, tags, block scalars (| >), multi-doc.
 """
 import json
@@ -230,6 +231,7 @@ def _unclosed(text, lineno):
 
 
 def loads(text):
+    text = text.removeprefix("\ufeff")
     lines, open_ = [], None   # open_: a line whose flow list or mapping the next lines continue, and its open depth
     for n, raw in enumerate(text.splitlines(), 1):
         if "\t" in raw[:len(raw) - len(raw.lstrip())] and open_ is None:
@@ -324,6 +326,7 @@ def load_any(text):
     try:
         import yaml  # type: ignore
     except ImportError:
+        text = text.removeprefix("\ufeff")
         if text.lstrip().startswith("{"):
             return json.loads(text)
         return loads(text)
